@@ -1,0 +1,232 @@
+#!/usr/bin/env node
+/**
+ * Live E2E test for Aetheria Rig 3D / 2.5D Engine Routes:
+ *   - GET  /api/studio/rig/presets
+ *   - GET  /api/studio/rig/preview (valid specPath + path-traversal rejection)
+ *   - POST /api/studio/rig/preview (inline spec -> PNG bytes)
+ *   - POST /api/studio/rig/render  (2s 640x360 @ 24fps MP4 via headless wgpu -> FFmpeg + ffprobe validation + invalid payload rejection)
+ *
+ * Runs strictly inside an isolated os.tmpdir() workspace via e2e/live-stack.mjs.
+ */
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const { startLiveStack } = await import(pathToFileURL(path.join(REPO_ROOT, "e2e", "live-stack.mjs")).href);
+
+async function req(baseUrl, urlPath, { method = "GET", authHeader, body } = {}) {
+  const headers = {};
+  if (authHeader) headers.Authorization = authHeader;
+  if (body !== undefined) headers["Content-Type"] = "application/json";
+  const res = await fetch(`${baseUrl}${urlPath}`, {
+    method,
+    headers,
+    body: body !== undefined ? JSON.stringify(body) : undefined,
+  });
+  const buf = Buffer.from(await res.arrayBuffer());
+  let json = null;
+  try {
+    json = JSON.parse(buf.toString("utf8"));
+  } catch {}
+  return { ok: res.ok, status: res.status, buf, json, contentType: res.headers.get("content-type") || "" };
+}
+
+async function main() {
+  const stack = await startLiveStack({ startWeb: false });
+  try {
+    const wsDir = stack.workspaceDir;
+
+    // 1. Health check
+    const health = await req(stack.engineUrl, "/api/health", { authHeader: stack.authHeader });
+    assert.equal(health.status, 200);
+    assert.equal(health.json?.healthy, true, "engine must report healthy: true");
+
+    // 2. Presets endpoint
+    const presets = await req(stack.engineUrl, "/api/studio/rig/presets", { authHeader: stack.authHeader });
+    assert.equal(presets.status, 200, `presets failed: ${presets.buf.toString("utf8")}`);
+    assert.ok(presets.json?.data?.characters?.length >= 6, "expected >= 6 character presets");
+    assert.equal(presets.json?.data?.expressions?.length, 39, "expected 39 expressions");
+    assert.ok(presets.json?.data?.demoSpec, "expected demoSpec");
+
+    // 3. Write compact valid 2s rig-film.json in isolated temp workspace
+    const spec = {
+      version: 1,
+      mode: "3d-stickman",
+      width: 640,
+      height: 360,
+      fps: 24,
+      stage: {
+        preset: "taman_ghibli_sore",
+        props: [{ id: "bench1", kind: "park_bench", pos: [0.9, 0.0, -0.2], seat_height: 0.28 }],
+      },
+      actors: [{ id: "kribo", preset: "kribo" }],
+      timeline: [
+        { t: [0.0, 1.0], actor: "kribo", base: "idle", upper: "wave", expr: "senang" },
+        { t: [1.0, 2.0], actor: "kribo", base: "walk", move_to: [0.9, 0.0, 0.0], yaw: 90, yaw_to: 90, expr: "semangat" },
+      ],
+      camera: [{ t: [0.0, 2.0], mode: "track", target: "kribo", dist: 3.6, fov: 38 }],
+    };
+    fs.writeFileSync(path.join(wsDir, "rig-film.json"), JSON.stringify(spec, null, 2), "utf8");
+
+    // 4. GET /api/studio/rig/preview with valid specPath -> valid PNG magic header
+    const q = new URLSearchParams({
+      workspaceDir: wsDir,
+      specPath: "rig-film.json",
+      t: "0.5",
+      w: "320",
+      h: "180",
+    });
+    const prevGet = await req(stack.engineUrl, `/api/studio/rig/preview?${q.toString()}`, {
+      authHeader: stack.authHeader,
+    });
+    assert.equal(prevGet.status, 200, `GET preview failed: ${prevGet.buf.toString("utf8")}`);
+    assert.ok(prevGet.contentType.includes("image/png"), `expected image/png, got ${prevGet.contentType}`);
+    assert.deepEqual([...prevGet.buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], "valid PNG signature");
+
+    // 5. POST /api/studio/rig/preview with inline spec -> valid PNG
+    const prevPost = await req(stack.engineUrl, "/api/studio/rig/preview", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, spec, t: 1.4, w: 320, h: 180 },
+    });
+    assert.equal(prevPost.status, 200, `POST preview failed: ${prevPost.buf.toString("utf8")}`);
+    assert.deepEqual([...prevPost.buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47], "valid POST PNG signature");
+
+    // 6. POST /api/studio/rig/render -> valid H.264 MP4 verified by ffprobe
+    const renderRes = await req(stack.engineUrl, "/api/studio/rig/render", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, specPath: "rig-film.json", outputName: "e2e-rig-smoke.mp4" },
+    });
+    assert.equal(renderRes.status, 200, `render failed: ${renderRes.buf.toString("utf8")}`);
+    const outPath = renderRes.json?.data?.outputPath;
+    assert.ok(outPath && fs.existsSync(outPath), `missing output MP4: ${outPath}`);
+    assert.equal(renderRes.json?.data?.totalFrames, 48);
+
+    const probe = spawnSync(
+      "ffprobe",
+      [
+        "-v",
+        "error",
+        "-select_streams",
+        "v:0",
+        "-show_entries",
+        "stream=codec_name,width,height,nb_frames",
+        "-of",
+        "json",
+        outPath,
+      ],
+      { encoding: "utf8" }
+    );
+    assert.equal(probe.status, 0, `ffprobe failed: ${probe.stderr}`);
+    const stream = JSON.parse(probe.stdout)?.streams?.[0];
+    assert.equal(stream?.codec_name, "h264");
+    assert.equal(stream?.width, 640);
+    assert.equal(stream?.height, 360);
+    assert.equal(Number(stream?.nb_frames), 48);
+
+    // 7. Failure path 1: path traversal rejected cleanly (400)
+    const badPathQ = new URLSearchParams({
+      workspaceDir: wsDir,
+      specPath: "../../../Windows/win.ini",
+      t: "0",
+    });
+    const travRes = await req(stack.engineUrl, `/api/studio/rig/preview?${badPathQ.toString()}`, {
+      authHeader: stack.authHeader,
+    });
+    assert.equal(travRes.status, 400, `expected 400 on path traversal, got ${travRes.status}`);
+    assert.ok(travRes.json?.error, "expected clear error message on path traversal");
+
+    // 8. Failure path 2: invalid empty-actors spec rejected cleanly (400)
+    const badSpecRes = await req(stack.engineUrl, "/api/studio/rig/render", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, spec: { version: 1, mode: "3d-stickman", width: 640, height: 360, fps: 24, actors: [] } },
+    });
+    assert.equal(badSpecRes.status, 400, `expected 400 on empty actors, got ${badSpecRes.status}`);
+    assert.ok(badSpecRes.json?.error, "expected clear error message on invalid spec");
+
+    // 8b. Mannequin pointers + manual_poses -> POST /api/studio/rig/spec, GET /api/studio/rig/spec, POST /api/studio/rig/joints
+    const mannequinSpec = {
+      version: 1,
+      mode: "3d-stickman",
+      width: 640,
+      height: 360,
+      fps: 24,
+      stage: { preset: "studio_putih", props: [] },
+      actors: [
+        {
+          id: "mannequin_1",
+          preset: "mannequin",
+          pointers: [{ id: "topi", label: "Slot Topi", bone: "Head", offset: [0, 0.25, 0] }],
+          attachments: [],
+          manual_poses: [{ t: 0.5, hand_r: [0.35, 1.25, 0.12] }],
+        },
+      ],
+      timeline: [{ t: [0, 2.0], actor: "mannequin_1", base: "idle" }],
+      camera: [{ t: [0, 2.0], mode: "static_track", target: "mannequin_1", dist: 3.1, fov: 38 }],
+    };
+    const saveSpecRes = await req(stack.engineUrl, "/api/studio/rig/spec", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, specPath: "mannequin-e2e.json", spec: mannequinSpec },
+    });
+    assert.equal(saveSpecRes.status, 200, `save spec failed: ${saveSpecRes.buf.toString("utf8")}`);
+    assert.equal(saveSpecRes.json?.data?.saved, true);
+
+    const loadSpecRes = await req(
+      stack.engineUrl,
+      `/api/studio/rig/spec?workspaceDir=${encodeURIComponent(wsDir)}&specPath=mannequin-e2e.json`,
+      { authHeader: stack.authHeader }
+    );
+    assert.equal(loadSpecRes.status, 200);
+    assert.equal(loadSpecRes.json?.data?.exists, true);
+    assert.equal(loadSpecRes.json?.data?.spec?.actors?.[0]?.pointers?.[0]?.id, "topi");
+
+    const jointsRes = await req(stack.engineUrl, "/api/studio/rig/joints", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, spec: mannequinSpec, t: 0.5, w: 640, h: 360 },
+    });
+    assert.equal(jointsRes.status, 200, `joints failed: ${jointsRes.buf.toString("utf8")}`);
+    const dots = jointsRes.json?.data?.actors?.[0]?.dots || [];
+    assert.ok(dots.some((d) => d.id === "HandR" && d.draggable), "expected draggable HandR joint dot");
+    assert.ok(dots.some((d) => d.id === "topi" && d.kind === "pointer"), "expected custom topi pointer dot");
+
+    // Failure path 3: spec save path traversal blocked cleanly (400)
+    const badSaveRes = await req(stack.engineUrl, "/api/studio/rig/spec", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, specPath: "../../outside.json", spec: mannequinSpec },
+    });
+    assert.equal(badSaveRes.status, 400, `expected 400 on spec path traversal, got ${badSaveRes.status}`);
+
+    // 9. Confirm engine remains healthy after error paths
+    const healthAfter = await req(stack.engineUrl, "/api/health", { authHeader: stack.authHeader });
+    assert.equal(healthAfter.json?.healthy, true);
+
+    console.log(
+      "[RIG_STUDIO_E2E_PASS]",
+      JSON.stringify({
+        characters: presets.json.data.characters.length,
+        expressions: presets.json.data.expressions.length,
+        previewPngBytes: prevGet.buf.length,
+        renderMs: renderRes.json.data.renderMs,
+        msPerFrame: Number(renderRes.json.data.msPerFrame.toFixed(2)),
+        adapter: renderRes.json.data.adapter,
+        pathTraversalBlocked: true,
+        invalidSpecBlocked: true,
+      })
+    );
+  } finally {
+    await stack.stop();
+  }
+}
+
+main().catch((err) => {
+  console.error("[RIG_STUDIO_E2E_FAIL]", err);
+  process.exit(1);
+});
