@@ -1,0 +1,364 @@
+//! Declarative JSON contract (`rig-film.json`) for Aetheria Rig 3D & 2.5D films.
+
+use serde::{Deserialize, Serialize};
+
+fn default_version() -> u32 {
+    1
+}
+fn default_mode() -> String {
+    "3d-stickman".to_string()
+}
+fn default_width() -> u32 {
+    1280
+}
+fn default_height() -> u32 {
+    720
+}
+fn default_fps() -> u32 {
+    24
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RigFilmSpec {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default = "default_mode")]
+    pub mode: String,
+    #[serde(default = "default_width")]
+    pub width: u32,
+    #[serde(default = "default_height")]
+    pub height: u32,
+    #[serde(default = "default_fps")]
+    pub fps: u32,
+    #[serde(default)]
+    pub audio: Option<AudioSpec>,
+    #[serde(default)]
+    pub stage: StageSpec,
+    #[serde(default)]
+    pub actors: Vec<ActorSpec>,
+    #[serde(default)]
+    pub timeline: Vec<TimelineBeat>,
+    #[serde(default)]
+    pub camera: Vec<CameraBeat>,
+}
+
+impl RigFilmSpec {
+    /// Computes total film duration from timeline and camera beats (minimum 0.5s).
+    pub fn duration_sec(&self) -> f32 {
+        let mut max_t = 0.0f32;
+        for b in &self.timeline {
+            if b.t[1] > max_t {
+                max_t = b.t[1];
+            }
+        }
+        for c in &self.camera {
+            if c.t[1] > max_t {
+                max_t = c.t[1];
+            }
+        }
+        max_t.max(0.5)
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if self.width < 64 || self.width > 3840 || self.height < 64 || self.height > 3840 {
+            return Err(format!(
+                "Invalid rig film dimensions {}x{} (must be 64..=3840)",
+                self.width, self.height
+            ));
+        }
+        if self.fps == 0 || self.fps > 120 {
+            return Err(format!("Invalid fps {} (must be 1..=120)", self.fps));
+        }
+        if self.actors.is_empty() {
+            return Err("rig-film.json must define at least one actor".to_string());
+        }
+        for b in &self.timeline {
+            if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[1] < b.t[0] {
+                return Err(format!("Invalid timeline beat range [{}, {}]", b.t[0], b.t[1]));
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct AudioSpec {
+    #[serde(default)]
+    pub vo: Option<String>,
+    #[serde(default)]
+    pub bgm: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StageSpec {
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub backdrop_25d: Option<String>,
+    #[serde(default)]
+    pub backdrop_layers: Vec<BackdropLayerSpec>,
+    #[serde(default)]
+    pub sky_top: Option<String>,
+    #[serde(default)]
+    pub sky_bottom: Option<String>,
+    #[serde(default)]
+    pub ground_color: Option<String>,
+    #[serde(default)]
+    pub props: Vec<PropSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackdropLayerSpec {
+    pub image: String,
+    #[serde(default = "default_backdrop_z")]
+    pub depth_z: f32,
+    #[serde(default = "default_backdrop_width")]
+    pub width: f32,
+    #[serde(default = "default_backdrop_height")]
+    pub height: f32,
+    #[serde(default)]
+    pub offset: [f32; 2],
+    #[serde(default = "default_one")]
+    pub parallax: f32,
+}
+
+fn default_backdrop_z() -> f32 {
+    -5.0
+}
+fn default_backdrop_width() -> f32 {
+    12.0
+}
+fn default_backdrop_height() -> f32 {
+    6.75
+}
+fn default_one() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PropSpec {
+    pub id: String,
+    pub kind: String,
+    #[serde(default)]
+    pub pos: [f32; 3],
+    #[serde(default)]
+    pub yaw: f32,
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub seat_height: Option<f32>,
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActorSpec {
+    pub id: String,
+    #[serde(default = "default_preset")]
+    pub preset: String,
+    #[serde(default)]
+    pub start_pos: [f32; 3],
+    #[serde(default)]
+    pub start_yaw: f32,
+    #[serde(default = "default_one")]
+    pub scale: f32,
+    #[serde(default)]
+    pub style_override: Option<StyleOverride>,
+    /// When true, hides the default mannequin 3D body limbs so only LLM-attached 2.5D character artwork renders
+    /// while remaining 100% driven by the mannequin's 22-bone IK motion.
+    #[serde(default)]
+    pub hide_mannequin_body: bool,
+    /// User- or LLM-created custom anchor pointers attached to any bone (`Head`, `HandR`, `SpineUpper`, etc.).
+    #[serde(default)]
+    pub pointers: Vec<RigPointerSpec>,
+    /// 2.5D PNG character parts / sprites / props attached to any bone or custom pointer id.
+    #[serde(default)]
+    pub attachments: Vec<RigAttachmentSpec>,
+    /// Manual pose keyframes (e.g. created by dragging joint dots in the Mannequin UI popup or authored by the LLM).
+    #[serde(default)]
+    pub manual_poses: Vec<ManualPoseKeyframe>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RigPointerSpec {
+    pub id: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    /// Parent bone name (e.g. `Head`, `SpineUpper`, `HandL`, `HandR`, `Pelvis`, `FootL`, `FootR`).
+    pub bone: String,
+    /// Local offset in meters relative to parent bone.
+    #[serde(default)]
+    pub offset: [f32; 3],
+    /// Optional hex color hint for UI dot display (e.g. `#14b8a6`).
+    #[serde(default)]
+    pub color: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RigAttachmentSpec {
+    pub id: String,
+    /// Target bone name OR custom pointer id from `actor.pointers`.
+    pub target: String,
+    /// Relative path inside project workspace to PNG/JPG image (e.g. `img/hero_head.png`).
+    pub image: String,
+    /// World size `[width_m, height_m]` of the attached 2.5D artwork card.
+    #[serde(default = "default_attachment_size")]
+    pub size: [f32; 2],
+    /// Additional local offset `[x, y, z]` in meters.
+    #[serde(default)]
+    pub offset: [f32; 3],
+    /// If true (default), card faces the camera like a 2.5D sprite; if false, rotates rigidly in 3D with the bone.
+    #[serde(default = "default_true")]
+    pub billboard: bool,
+    /// Extra 2D roll angle in degrees.
+    #[serde(default)]
+    pub rotation_deg: f32,
+}
+
+fn default_attachment_size() -> [f32; 2] {
+    [0.52, 0.52]
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ManualPoseKeyframe {
+    pub t: f32,
+    /// Optional world-space or actor-relative offset `[x, y, z]` overrides for key IK handles.
+    #[serde(default)]
+    pub pelvis: Option<[f32; 3]>,
+    #[serde(default)]
+    pub head_euler_deg: Option<[f32; 3]>,
+    #[serde(default)]
+    pub hand_l: Option<[f32; 3]>,
+    #[serde(default)]
+    pub hand_r: Option<[f32; 3]>,
+    #[serde(default)]
+    pub foot_l: Option<[f32; 3]>,
+    #[serde(default)]
+    pub foot_r: Option<[f32; 3]>,
+    #[serde(default)]
+    pub spine_euler_deg: Option<[f32; 3]>,
+}
+
+fn default_preset() -> String {
+    "kribo".to_string()
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct StyleOverride {
+    pub skin: Option<String>,
+    pub hair: Option<String>,
+    pub shirt: Option<String>,
+    pub bowtie: Option<String>,
+    pub pants: Option<String>,
+    pub shoes: Option<String>,
+    pub outline: Option<String>,
+    pub glasses: Option<bool>,
+    pub hair_style: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TimelineBeat {
+    pub t: [f32; 2],
+    pub actor: String,
+    #[serde(default = "default_base_action")]
+    pub base: String,
+    #[serde(default)]
+    pub upper: Option<String>,
+    #[serde(default)]
+    pub upper_weight: Option<f32>,
+    #[serde(default)]
+    pub yaw: Option<f32>,
+    #[serde(default)]
+    pub yaw_to: Option<f32>,
+    #[serde(default)]
+    pub move_to: Option<[f32; 3]>,
+    #[serde(default)]
+    pub target_prop: Option<String>,
+    #[serde(default)]
+    pub expr: Option<String>,
+    #[serde(default)]
+    pub look_at: Option<[f32; 2]>,
+    #[serde(default)]
+    pub bvh: Option<String>,
+    #[serde(default)]
+    pub ease: Option<String>,
+    #[serde(default)]
+    pub speaking: Option<bool>,
+}
+
+fn default_base_action() -> String {
+    "idle".to_string()
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CameraBeat {
+    pub t: [f32; 2],
+    #[serde(default = "default_cam_mode")]
+    pub mode: String,
+    #[serde(default)]
+    pub target: Option<String>,
+    #[serde(default)]
+    pub target_pos: Option<[f32; 3]>,
+    #[serde(default)]
+    pub eye_pos: Option<[f32; 3]>,
+    #[serde(default)]
+    pub dist: Option<f32>,
+    #[serde(default)]
+    pub dist_to: Option<f32>,
+    #[serde(default)]
+    pub height: Option<f32>,
+    #[serde(default)]
+    pub angle_deg: Option<f32>,
+    #[serde(default)]
+    pub angle_to_deg: Option<f32>,
+    #[serde(default)]
+    pub fov: Option<f32>,
+    #[serde(default)]
+    pub roll_deg: Option<f32>,
+    #[serde(default)]
+    pub shake: Option<f32>,
+    #[serde(default)]
+    pub ease: Option<String>,
+}
+
+fn default_cam_mode() -> String {
+    "track".to_string()
+}
+
+/// Parses `#RRGGBB` or `#RRGGBBAA` hex colors into linear-friendly normalized `[r, g, b, a]` (0..=1).
+pub fn parse_hex_rgba(hex: &str, fallback: [f32; 4]) -> [f32; 4] {
+    let s = hex.trim().trim_start_matches('#');
+    let parse_byte = |range: std::ops::Range<usize>| -> Option<f32> {
+        u8::from_str_radix(s.get(range)?, 16).ok().map(|v| v as f32 / 255.0)
+    };
+    match s.len() {
+        6 => match (parse_byte(0..2), parse_byte(2..4), parse_byte(4..6)) {
+            (Some(r), Some(g), Some(b)) => [r, g, b, 1.0],
+            _ => fallback,
+        },
+        8 => match (
+            parse_byte(0..2),
+            parse_byte(2..4),
+            parse_byte(4..6),
+            parse_byte(6..8),
+        ) {
+            (Some(r), Some(g), Some(b), Some(a)) => [r, g, b, a],
+            _ => fallback,
+        },
+        _ => fallback,
+    }
+}
+
+/// Computes a harmonious cool-tinted Ghibli cel shadow color from a base color.
+pub fn derive_cel_shadow(base: [f32; 4]) -> [f32; 4] {
+    [
+        (base[0] * 0.68).clamp(0.0, 1.0),
+        (base[1] * 0.67).clamp(0.0, 1.0),
+        (base[2] * 0.74 + 0.03).clamp(0.0, 1.0),
+        base[3],
+    ]
+}

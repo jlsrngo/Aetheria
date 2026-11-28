@@ -1,0 +1,379 @@
+//! 3D Diorama stage props (park bench, table, tree, street lamp, ground) +
+//! 2.5D Ghibli watercolor parallax backdrop cards.
+
+use crate::camera::Camera3D;
+use crate::character::{MESH_BOX_UNIT, MESH_GROUND_QUAD, MESH_QUAD_25D, MESH_SPHERE};
+use crate::renderer::{DrawItem, DrawKind, RigRenderer};
+use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
+use glam::{Mat4, Quat, Vec3};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+
+pub struct StageEnvironment {
+    pub clear_color: [f32; 4],
+    pub light_dir: Vec3,
+    pub ground_color: [f32; 4],
+}
+
+pub fn resolve_stage_environment(spec: &StageSpec) -> StageEnvironment {
+    let preset = spec.preset.as_deref().unwrap_or("taman_ghibli_sore").to_ascii_lowercase();
+    let (mut clear, light, mut ground) = match preset.as_str() {
+        "kafe_hangat" => (
+            [0.95, 0.88, 0.78, 1.0],
+            Vec3::new(0.45, 0.82, 0.55),
+            [0.74, 0.59, 0.46, 1.0],
+        ),
+        "studio_putih" => (
+            [0.94, 0.96, 0.98, 1.0],
+            Vec3::new(0.55, 0.90, 0.65),
+            [0.90, 0.90, 0.88, 1.0],
+        ),
+        "jalan_senja" => (
+            [0.96, 0.76, 0.62, 1.0],
+            Vec3::new(-0.65, 0.55, 0.52),
+            [0.64, 0.61, 0.59, 1.0],
+        ),
+        _ => (
+            // `taman_ghibli_sore`: warm golden Ghibli afternoon sky + soft grassy-cream park path
+            [0.82, 0.91, 0.96, 1.0],
+            Vec3::new(0.58, 0.84, 0.60),
+            [0.72, 0.80, 0.61, 1.0],
+        ),
+    };
+    if let Some(ref c) = spec.sky_top {
+        clear = parse_hex_rgba(c, clear);
+    }
+    if let Some(ref g) = spec.ground_color {
+        ground = parse_hex_rgba(g, ground);
+    }
+    StageEnvironment {
+        clear_color: clear,
+        light_dir: light,
+        ground_color: ground,
+    }
+}
+
+fn tex_key_for_label(label: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    0x25D0_BACC_u64.hash(&mut h);
+    label.hash(&mut h);
+    h.finish()
+}
+
+/// Procedurally paints a painterly 2.5D Ghibli watercolor horizon card (soft sky gradient,
+/// warm clouds, distant rolling sage hills, and subtle foliage silhouettes) when no custom PNG is provided.
+fn generate_procedural_ghibli_backdrop(preset: &str, width: u32, height: u32) -> Vec<u8> {
+    let mut rgba = vec![0u8; (width * height * 4) as usize];
+    let is_sunset = preset.contains("senja") || preset.contains("sore");
+    for y in 0..height {
+        let v = y as f32 / (height - 1).max(1) as f32;
+        for x in 0..width {
+            let u = x as f32 / (width - 1).max(1) as f32;
+            // Sky gradient
+            let mut r = if is_sunset { 0.70 + 0.26 * v } else { 0.62 + 0.30 * v };
+            let mut g = if is_sunset { 0.84 + 0.08 * v } else { 0.82 + 0.14 * v };
+            let mut b = if is_sunset { 0.96 - 0.12 * v } else { 0.97 - 0.05 * v };
+
+            // Fluffy cumulus clouds (upper sky)
+            let cloud_wave = (u * 9.5).sin() * 0.045 + (u * 21.0 + 1.2).cos() * 0.02;
+            if v < 0.42 + cloud_wave && v > 0.12 - cloud_wave * 0.5 {
+                let puff = ((u * 6.0).sin() * (u * 13.0 + 0.7).cos()).max(0.0);
+                let c_mix = (puff * 0.55).clamp(0.0, 0.55);
+                r = r * (1.0 - c_mix) + 0.99 * c_mix;
+                g = g * (1.0 - c_mix) + 0.97 * c_mix;
+                b = b * (1.0 - c_mix) + 0.93 * c_mix;
+            }
+
+            // Distant misty blue-green hills
+            let far_hill = 0.66 + (u * 5.2).sin() * 0.045 + (u * 11.4).cos() * 0.02;
+            if v > far_hill {
+                r = 0.58;
+                g = 0.71;
+                b = 0.66;
+            }
+            // Midground lush Ghibli hill + tree silhouettes
+            let mid_hill = 0.74 + (u * 7.4 + 2.1).sin() * 0.035 + (u * 19.0).sin() * 0.012;
+            if v > mid_hill {
+                r = 0.46;
+                g = 0.64;
+                b = 0.46;
+            }
+
+            let idx = ((y * width + x) * 4) as usize;
+            rgba[idx] = (r.clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 1] = (g.clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 2] = (b.clamp(0.0, 1.0) * 255.0) as u8;
+            rgba[idx + 3] = 255;
+        }
+    }
+    rgba
+}
+
+fn ensure_image_texture(renderer: &mut RigRenderer, key: u64, path: &Path) -> bool {
+    if renderer.has_texture(key) {
+        return true;
+    }
+    if let Ok(img) = image::open(path) {
+        let rgba = img.to_rgba8();
+        renderer.upload_rgba_texture(key, rgba.width(), rgba.height(), rgba.as_raw());
+        return true;
+    }
+    false
+}
+
+fn prop_box(model: Mat4, color: [f32; 4], outline: [f32; 4]) -> DrawItem {
+    DrawItem {
+        mesh_key: MESH_BOX_UNIT,
+        model,
+        base_color: color,
+        shadow_color: derive_cel_shadow(color),
+        outline_color: outline,
+        outline_width: 0.009,
+        rim_strength: 0.25,
+        fog_strength: 0.22,
+        texture_key: None,
+        kind: DrawKind::Toon,
+    }
+}
+
+fn prop_sphere(model: Mat4, color: [f32; 4], outline: [f32; 4]) -> DrawItem {
+    DrawItem {
+        mesh_key: MESH_SPHERE,
+        model,
+        base_color: color,
+        shadow_color: derive_cel_shadow(color),
+        outline_color: outline,
+        outline_width: 0.010,
+        rim_strength: 0.35,
+        fog_strength: 0.22,
+        texture_key: None,
+        kind: DrawKind::Toon,
+    }
+}
+
+/// Appends floor, 2.5D Ghibli parallax backdrop cards, and all 3D diorama props to `out`.
+pub fn build_stage_draw_items(
+    spec: &StageSpec,
+    mode: &str,
+    env: &StageEnvironment,
+    camera: &Camera3D,
+    project_root: Option<&Path>,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) {
+    let ol = [0.18, 0.14, 0.12, 1.0];
+
+    // 1. 2.5D Ghibli Parallax Backdrop Cards (custom PNGs if present, or procedural Ghibli card)
+    let mut drew_backdrop = false;
+    for layer in &spec.backdrop_layers {
+        if let Some(root) = project_root {
+            let p = root.join(&layer.image);
+            let k = tex_key_for_label(&p.to_string_lossy());
+            if ensure_image_texture(renderer, k, &p) {
+                let px = camera.target.x * (1.0 - layer.parallax.clamp(0.0, 1.0)) + layer.offset[0];
+                let py = layer.height * 0.44 + layer.offset[1];
+                out.push(DrawItem {
+                    mesh_key: MESH_QUAD_25D,
+                    model: Mat4::from_scale_rotation_translation(
+                        Vec3::new(layer.width, layer.height, 1.0),
+                        Quat::IDENTITY,
+                        Vec3::new(px, py, layer.depth_z),
+                    ),
+                    base_color: [1.0, 1.0, 1.0, 1.0],
+                    shadow_color: [1.0; 4],
+                    outline_color: [0.0; 4],
+                    outline_width: 0.0,
+                    rim_strength: 0.0,
+                    fog_strength: 0.0,
+                    texture_key: Some(k),
+                    kind: DrawKind::Backdrop25d,
+                });
+                drew_backdrop = true;
+            }
+        }
+    }
+    if !drew_backdrop {
+        if let (Some(ref rel), Some(root)) = (&spec.backdrop_25d, project_root) {
+            let p = root.join(rel);
+            let k = tex_key_for_label(&p.to_string_lossy());
+            if ensure_image_texture(renderer, k, &p) {
+                out.push(DrawItem {
+                    mesh_key: MESH_QUAD_25D,
+                    model: Mat4::from_scale_rotation_translation(
+                        Vec3::new(16.0, 9.0, 1.0),
+                        Quat::IDENTITY,
+                        Vec3::new(camera.target.x * 0.65, 3.3, -6.5),
+                    ),
+                    base_color: [1.0, 1.0, 1.0, 1.0],
+                    shadow_color: [1.0; 4],
+                    outline_color: [0.0; 4],
+                    outline_width: 0.0,
+                    rim_strength: 0.0,
+                    fog_strength: 0.0,
+                    texture_key: Some(k),
+                    kind: DrawKind::Backdrop25d,
+                });
+                drew_backdrop = true;
+            }
+        }
+    }
+    if !drew_backdrop
+        && (mode.contains("2.5d") || spec.preset.as_deref() != Some("studio_putih"))
+    {
+        let preset_name = spec.preset.as_deref().unwrap_or("taman_ghibli_sore");
+        let k = tex_key_for_label(&format!("proc_ghibli_{}", preset_name));
+        if !renderer.has_texture(k) {
+            let rgba = generate_procedural_ghibli_backdrop(preset_name, 512, 288);
+            renderer.upload_rgba_texture(k, 512, 288, &rgba);
+        }
+        out.push(DrawItem {
+            mesh_key: MESH_QUAD_25D,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(20.0, 10.5, 1.0),
+                Quat::IDENTITY,
+                Vec3::new(camera.target.x * 0.72, 3.6, -7.8),
+            ),
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            shadow_color: [1.0; 4],
+            outline_color: [0.0; 4],
+            outline_width: 0.0,
+            rim_strength: 0.0,
+            fog_strength: 0.0,
+            texture_key: Some(k),
+            kind: DrawKind::Backdrop25d,
+        });
+    }
+
+    // 2. Ground plane + subtle warm walkway strip
+    out.push(DrawItem {
+        mesh_key: MESH_GROUND_QUAD,
+        model: Mat4::from_scale_rotation_translation(
+            Vec3::new(34.0, 1.0, 26.0),
+            Quat::IDENTITY,
+            Vec3::new(camera.target.x, 0.0, -2.0),
+        ),
+        base_color: env.ground_color,
+        shadow_color: derive_cel_shadow(env.ground_color),
+        outline_color: [0.0; 4],
+        outline_width: 0.0,
+        rim_strength: 0.0,
+        fog_strength: 0.45,
+        texture_key: None,
+        kind: DrawKind::ToonNoOutline,
+    });
+    if spec.preset.as_deref().unwrap_or("taman_ghibli_sore") == "taman_ghibli_sore" {
+        // Warm cream cobblestone park walkway along X axis
+        out.push(DrawItem {
+            mesh_key: MESH_GROUND_QUAD,
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(28.0, 1.0, 1.85),
+                Quat::IDENTITY,
+                Vec3::new(camera.target.x, 0.001, 0.15),
+            ),
+            base_color: [0.87, 0.83, 0.74, 1.0],
+            shadow_color: [0.78, 0.74, 0.66, 1.0],
+            outline_color: [0.0; 4],
+            outline_width: 0.0,
+            rim_strength: 0.0,
+            fog_strength: 0.35,
+            texture_key: None,
+            kind: DrawKind::ToonNoOutline,
+        });
+    }
+
+    // 3. Declarative 3D Diorama Props
+    for prop in &spec.props {
+        append_prop(prop, ol, out);
+    }
+}
+
+fn append_prop(prop: &PropSpec, ol: [f32; 4], out: &mut Vec<DrawItem>) {
+    let base = Vec3::from_array(prop.pos);
+    let rot = Quat::from_rotation_y(prop.yaw.to_radians());
+    let s = prop.scale.max(0.2);
+    let tf = |local_pos: Vec3, size: Vec3| -> Mat4 {
+        Mat4::from_scale_rotation_translation(size * s, rot, base + rot * (local_pos * s))
+    };
+
+    match prop.kind.trim().to_ascii_lowercase().as_str() {
+        "park_bench" | "bench" => {
+            let seat_h = prop.seat_height.unwrap_or(0.28);
+            let wood = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, [0.68, 0.47, 0.31, 1.0]))
+                .unwrap_or([0.68, 0.47, 0.31, 1.0]);
+            let iron = [0.22, 0.24, 0.27, 1.0];
+            // Seat plank
+            out.push(prop_box(tf(Vec3::new(0.0, seat_h, 0.0), Vec3::new(1.18, 0.055, 0.40)), wood, ol));
+            // Backrest planks
+            out.push(prop_box(tf(Vec3::new(0.0, seat_h + 0.24, -0.18), Vec3::new(1.18, 0.14, 0.045)), wood, ol));
+            out.push(prop_box(tf(Vec3::new(0.0, seat_h + 0.42, -0.20), Vec3::new(1.18, 0.13, 0.045)), wood, ol));
+            // Cast-iron legs & backrest supports
+            for sx in [-0.48f32, 0.48f32] {
+                out.push(prop_box(tf(Vec3::new(sx, seat_h * 0.5, 0.14), Vec3::new(0.05, seat_h, 0.05)), iron, ol));
+                out.push(prop_box(tf(Vec3::new(sx, seat_h * 0.5, -0.14), Vec3::new(0.05, seat_h, 0.05)), iron, ol));
+                out.push(prop_box(tf(Vec3::new(sx, seat_h + 0.26, -0.18), Vec3::new(0.045, 0.48, 0.045)), iron, ol));
+            }
+            // Contact shadow under bench
+            out.push(DrawItem {
+                mesh_key: MESH_GROUND_QUAD,
+                model: Mat4::from_scale_rotation_translation(Vec3::new(1.4 * s, 1.0, 0.65 * s), rot, Vec3::new(base.x, 0.003, base.z)),
+                base_color: [0.12, 0.10, 0.14, 0.35],
+                shadow_color: [0.12, 0.10, 0.14, 0.35],
+                outline_color: [0.0; 4],
+                outline_width: 0.0,
+                rim_strength: 0.0,
+                fog_strength: 0.0,
+                texture_key: None,
+                kind: DrawKind::ContactShadow,
+            });
+        }
+        "table" => {
+            let h = prop.seat_height.unwrap_or(0.58);
+            let wood = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, [0.72, 0.52, 0.35, 1.0]))
+                .unwrap_or([0.72, 0.52, 0.35, 1.0]);
+            out.push(prop_box(tf(Vec3::new(0.0, h, 0.0), Vec3::new(1.0, 0.06, 0.65)), wood, ol));
+            for (sx, sz) in [(-0.42, -0.25), (0.42, -0.25), (-0.42, 0.25), (0.42, 0.25)] {
+                out.push(prop_box(tf(Vec3::new(sx, h * 0.5, sz), Vec3::new(0.055, h, 0.055)), wood, ol));
+            }
+        }
+        "tree" => {
+            let trunk = [0.46, 0.32, 0.22, 1.0];
+            let leaf = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, [0.40, 0.64, 0.38, 1.0]))
+                .unwrap_or([0.40, 0.64, 0.38, 1.0]);
+            out.push(prop_box(tf(Vec3::new(0.0, 0.65, 0.0), Vec3::new(0.22, 1.3, 0.22)), trunk, ol));
+            for (lp, r) in [
+                (Vec3::new(0.0, 1.55, 0.0), 0.62),
+                (Vec3::new(-0.38, 1.38, 0.12), 0.45),
+                (Vec3::new(0.38, 1.40, -0.10), 0.46),
+                (Vec3::new(0.0, 1.92, -0.05), 0.44),
+            ] {
+                out.push(prop_sphere(tf(lp, Vec3::splat(r)), leaf, ol));
+            }
+        }
+        "lamp" | "street_lamp" => {
+            let iron = [0.22, 0.24, 0.27, 1.0];
+            let glow = [0.99, 0.91, 0.66, 1.0];
+            out.push(prop_box(tf(Vec3::new(0.0, 1.1, 0.0), Vec3::new(0.07, 2.2, 0.07)), iron, ol));
+            out.push(prop_sphere(tf(Vec3::new(0.0, 2.26, 0.0), Vec3::splat(0.16)), glow, ol));
+        }
+        _ => {
+            // Generic crate / podium / stool
+            let h = prop.seat_height.unwrap_or(0.32);
+            let col = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, [0.68, 0.56, 0.44, 1.0]))
+                .unwrap_or([0.68, 0.56, 0.44, 1.0]);
+            out.push(prop_box(tf(Vec3::new(0.0, h * 0.5, 0.0), Vec3::new(0.48, h, 0.48)), col, ol));
+        }
+    }
+}
