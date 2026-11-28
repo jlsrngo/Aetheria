@@ -41,6 +41,7 @@ pub mod project_registry;
 pub mod proxy_preview;
 pub mod reference_compare;
 pub mod renderer;
+pub mod rig_bridge;
 pub mod scheduler;
 pub mod script_generator;
 pub mod stage_extractor;
@@ -138,10 +139,30 @@ pub fn router() -> Router {
             "/api/studio/stream-video",
             get(media_stream::handle_stream_video),
         )
-        // Native Pure Rust Video Renderer
+        // Native Pure Rust Video Renderer & Aetheria Rig 3D/2.5D GPU Renderer
         .route(
             "/api/studio/native-render",
             post(native_renderer::handle_native_render),
+        )
+        .route(
+            "/api/studio/rig/presets",
+            get(rig_bridge::handle_rig_presets),
+        )
+        .route(
+            "/api/studio/rig/preview",
+            get(rig_bridge::handle_rig_preview).post(rig_bridge::handle_rig_preview_post),
+        )
+        .route(
+            "/api/studio/rig/render",
+            post(rig_bridge::handle_rig_render),
+        )
+        .route(
+            "/api/studio/rig/joints",
+            post(rig_bridge::handle_rig_joints),
+        )
+        .route(
+            "/api/studio/rig/spec",
+            get(rig_bridge::handle_rig_spec_get).post(rig_bridge::handle_rig_spec_save),
         )
         // 4. Background Scheduler & Auto-Posting Queue Daemon
         .route(
