@@ -1,5 +1,7 @@
 import React from "react";
 import {
+  Box,
+  Crosshair,
   Film,
   Grid,
   Maximize2,
@@ -21,6 +23,9 @@ export interface StudioPreviewHeaderProps {
   onRequestFullscreen: () => void;
   onProjectChanged: () => void;
   onProxyStreamChange?: (streamUrl: string | null) => void;
+  rigMode?: boolean;
+  onToggleRigMode?: () => void;
+  onOpenMannequinPopup?: () => void;
 }
 
 export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
@@ -31,6 +36,9 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
   onRequestFullscreen,
   onProjectChanged,
   onProxyStreamChange,
+  rigMode = false,
+  onToggleRigMode,
+  onOpenMannequinPopup,
 }) => {
   const pillBtnBase =
     "h-7 px-2.5 rounded-[var(--radius-pill)] border flex items-center justify-center gap-1.5 text-[11px] font-medium cursor-pointer transition-colors shrink-0";
@@ -54,6 +62,30 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          {onOpenMannequinPopup && (
+            <button
+              type="button"
+              onClick={onOpenMannequinPopup}
+              aria-label="Buka Popup Mannequin Rig"
+              title="Buka Popup Mannequin Patokan Gerak & Pointer Manual"
+              className={cn(pillBtnBase, pillBtnIdle)}
+            >
+              <Crosshair className="w-3.5 h-3.5 shrink-0" />
+              <span>Mannequin</span>
+            </button>
+          )}
+          {onToggleRigMode && (
+            <button
+              type="button"
+              onClick={onToggleRigMode}
+              aria-label="Toggle 3D Rig Preview"
+              title="Toggle Aetheria Rig 3D / 2.5D GPU Studio"
+              className={cn(pillBtnBase, rigMode ? pillBtnActive : pillBtnIdle)}
+            >
+              <Box className="w-3.5 h-3.5 shrink-0" />
+              <span>3D Rig</span>
+            </button>
+          )}
           <StudioProjectSelector onProjectChanged={onProjectChanged} />
           <StudioProxyControl onProxyStreamChange={onProxyStreamChange} />
           <span className="h-7 px-2.5 rounded-[var(--radius-pill)] bg-[var(--bg-card)] border border-[var(--border-color)] font-mono text-[10px] text-[var(--text-secondary)] font-medium inline-flex items-center shrink-0 whitespace-nowrap">

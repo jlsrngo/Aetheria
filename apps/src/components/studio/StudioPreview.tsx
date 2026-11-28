@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { useStudioCanvasInteractions } from "../../hooks/useStudioCanvasInteractions";
 import { useStudioFilmLoader } from "../../hooks/useStudioFilmLoader";
 import { useStudioStore } from "../../hooks/useStudioStore";
@@ -28,11 +28,20 @@ import { StudioPreviewHeader } from "./preview/StudioPreviewHeader";
 import { WorkspaceFilmErrorBanner } from "./preview/WorkspaceFilmErrorBanner";
 import { Timeline } from "./Timeline";
 
+const RigStudioPanel = lazy(() =>
+  import("./RigStudioPanel").then((m) => ({ default: m.RigStudioPanel }))
+);
+const RigMannequinModal = lazy(() =>
+  import("./RigMannequinModal").then((m) => ({ default: m.RigMannequinModal }))
+);
+
 export const StudioPreview: React.FC = () => {
   const playerRef = useRef<MotionPlayerHandle>(null);
   const lastFrameSyncRef = useRef<number>(0);
   const [modalLayer, setModalLayer] = useState<VideoLayerSpec | null>(null);
   const [proxyStreamUrl, setProxyStreamUrl] = useState<string | null>(null);
+  const [rigMode, setRigMode] = useState(false);
+  const [mannequinOpen, setMannequinOpen] = useState(false);
 
   const {
     activeComposition,
@@ -172,8 +181,22 @@ export const StudioPreview: React.FC = () => {
             reloadFilm();
           }}
           onProxyStreamChange={setProxyStreamUrl}
+          rigMode={rigMode}
+          onToggleRigMode={() => setRigMode((v) => !v)}
+          onOpenMannequinPopup={() => setMannequinOpen(true)}
         />
 
+      {rigMode ? (
+        <Suspense
+          fallback={
+            <div className="flex-1 flex items-center justify-center text-xs text-[var(--text-secondary)]">
+              Loading 3D Rig Studio...
+            </div>
+          }
+        >
+          <RigStudioPanel />
+        </Suspense>
+      ) : (
       <div className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
         <div
           ref={viewportRef}
@@ -300,9 +323,10 @@ export const StudioPreview: React.FC = () => {
           )}
         </div>
       </div>
+      )}
       </div>
 
-      {canvas.showTimeline && (
+      {!rigMode && canvas.showTimeline && (
         <Timeline
           compositionId={activeComposition.id}
           durationInFrames={workspaceDuration ?? durationInFrames}
@@ -346,6 +370,14 @@ export const StudioPreview: React.FC = () => {
           durationInFrames={durationInFrames}
           fps={activeComposition.fps}
         />
+      )}
+      {mannequinOpen && (
+        <Suspense fallback={null}>
+          <RigMannequinModal
+            isOpen={mannequinOpen}
+            onClose={() => setMannequinOpen(false)}
+          />
+        </Suspense>
       )}
     </div>
   );
