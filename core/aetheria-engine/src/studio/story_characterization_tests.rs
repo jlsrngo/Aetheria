@@ -42,8 +42,8 @@ fn k1_all_17_builtin_skill_examples_pass_lint_and_midpoints() {
     let skills = discover_builtin_mg_skill_examples();
     assert_eq!(
         skills.len(),
-        19,
-        "Expected 19 built-in mg-* skill examples with story.example.json"
+        21,
+        "Expected 21 built-in mg-* skill examples with story.example.json"
     );
 
     println!("\n=== K1 Verification: 17 Built-in mg-* Skill Examples ===");

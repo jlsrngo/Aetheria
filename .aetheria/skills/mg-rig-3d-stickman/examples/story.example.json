@@ -1,0 +1,67 @@
+{
+  "title": "Aetheria Rig — 3D Stickman & 2.5D Ghibli Park Walk",
+  "canvas": { "w": 1080, "h": 1920, "fps": 24 },
+  "aspect": "9:16",
+  "cameraStyle": "editorial",
+  "shots": [
+    {
+      "id": "shot_1_wave",
+      "start": 0.0,
+      "duration": 2.0,
+      "layout": "rig-3d-hero",
+      "headline": "Kribo Sapa & Putar",
+      "camera": { "mode": "track", "dist": 3.8, "fov": 38 }
+    },
+    {
+      "id": "shot_2_walk_sit",
+      "start": 2.0,
+      "duration": 7.3,
+      "layout": "rig-3d-diorama",
+      "headline": "Jalan Tegak & Duduk di Bangku",
+      "camera": { "mode": "orbit", "angle_deg": -14, "angle_to_deg": 18, "dist": 3.5 }
+    },
+    {
+      "id": "shot_3_turn360",
+      "start": 9.3,
+      "duration": 2.7,
+      "layout": "rig-3d-turntable",
+      "headline": "Berdiri & Putar 360°",
+      "camera": { "mode": "static_track", "dist": 3.8 }
+    }
+  ],
+  "captions": { "enabled": false },
+  "rigFilm": {
+    "version": 1,
+    "mode": "3d-stickman",
+    "width": 1080,
+    "height": 1920,
+    "fps": 24,
+    "stage": {
+      "preset": "taman_ghibli_sore",
+      "props": [
+        { "id": "bangku_1", "kind": "park_bench", "pos": [1.6, 0.0, -0.24], "seat_height": 0.28 },
+        { "id": "pohon_1", "kind": "tree", "pos": [-1.45, 0.0, -1.65] }
+      ]
+    },
+    "actors": [
+      {
+        "id": "kribo",
+        "preset": "kribo",
+        "style_override": { "shirt": "#2c2e34", "bowtie": "#448a90", "pants": "#a4a8ae", "outline": "#2a201c" }
+      }
+    ],
+    "timeline": [
+      { "t": [0.0, 1.5], "actor": "kribo", "base": "idle", "upper": "wave", "yaw": 0, "expr": "senang" },
+      { "t": [1.5, 2.0], "actor": "kribo", "base": "turn", "yaw": 0, "yaw_to": 90, "expr": "fokus" },
+      { "t": [2.0, 5.5], "actor": "kribo", "base": "walk", "move_to": [1.6, 0.0, 0.0], "yaw": 90, "expr": "senang" },
+      { "t": [5.5, 6.2], "actor": "kribo", "base": "turn", "yaw": 90, "yaw_to": 0, "move_to": [1.6, 0.0, -0.14] },
+      { "t": [6.2, 9.3], "actor": "kribo", "base": "sit_front", "target_prop": "bangku_1", "yaw": 0, "expr": "tenang" },
+      { "t": [9.3, 12.0], "actor": "kribo", "base": "stand_then_turn_360", "target_prop": "bangku_1", "yaw": 0, "yaw_to": 360, "expr": "semangat" }
+    ],
+    "camera": [
+      { "t": [0.0, 6.2], "mode": "track", "target": "kribo", "dist": 3.8, "fov": 38 },
+      { "t": [6.2, 9.3], "mode": "orbit", "target": "kribo", "angle_deg": -14, "angle_to_deg": 18, "dist": 3.5 },
+      { "t": [9.3, 12.0], "mode": "static_track", "target": "kribo", "dist": 3.8 }
+    ]
+  }
+}
