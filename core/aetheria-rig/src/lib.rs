@@ -17,6 +17,7 @@ pub mod renderer;
 pub mod scene;
 pub mod schema;
 pub mod skeleton;
+pub mod skin25d;
 pub mod spring;
 pub mod stage;
 
@@ -42,6 +43,7 @@ pub use schema::{
     TimelineBeat,
 };
 pub use skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
+pub use skin25d::{build_skinned_attachment_mesh, compute_auto_weights, BoneInfluence};
 pub use spring::{evaluate_stateless_spring, SpringParams};
 
 /// Encodes a tightly packed RGBA8 buffer (`width * height * 4`) into PNG bytes.

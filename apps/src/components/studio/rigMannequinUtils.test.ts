@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   addCustomPointer,
   createDefaultMannequinSpec,
+  defaultSkinChainForBone,
   deleteManualPoseAt,
   removeAttachment,
   removeCustomPointer,
@@ -67,5 +68,8 @@ describe("rigMannequinUtils", () => {
     expect(dx).toBeGreaterThan(0);
     expect(dy).toBeGreaterThan(0);
     expect(sanitizePointerId("  Slot Pedang #1 ")).toBe("slot_pedang_1");
+    expect(defaultSkinChainForBone("UpperArmR")).toEqual(["UpperArmR", "ForeArmR"]);
+    expect(defaultSkinChainForBone("SpineUpper")).toEqual(["Pelvis", "SpineLower", "SpineUpper"]);
+    expect(defaultSkinChainForBone("Head")).toBeUndefined();
   });
 });

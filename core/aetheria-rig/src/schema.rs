@@ -242,6 +242,10 @@ pub struct RigAttachmentSpec {
     /// Extra 2D roll angle in degrees.
     #[serde(default)]
     pub rotation_deg: f32,
+    /// Optional 2+ bone chain (`["UpperArmR", "ForeArmR"]`, `["Pelvis", "SpineLower", "SpineUpper"]`)
+    /// enabling smooth 2.5D Linear Blend Skinning (LBS) deformation across joints instead of a rigid card.
+    #[serde(default)]
+    pub skin_bones: Vec<String>,
 }
 
 fn default_attachment_size() -> [f32; 2] {

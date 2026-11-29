@@ -23,6 +23,8 @@ export interface RigTimelineBeat {
   yaw?: number | null;
   yaw_to?: number | null;
   move_to?: [number, number, number] | null;
+  path_points?: Array<[number, number, number]> | null;
+  orient_to_path?: boolean | null;
   target_prop?: string | null;
   expr?: string | null;
   speaking?: boolean | null;
@@ -44,6 +46,7 @@ export interface RigAttachmentSpec {
   offset: [number, number, number];
   billboard: boolean;
   rotation_deg?: number;
+  skin_bones?: string[];
 }
 
 export interface ManualPoseKeyframe {

@@ -270,3 +270,30 @@ export function toggleHideMannequinBody(
     ),
   };
 }
+
+/** Suggests a natural 2-3 bone LBS skinning chain so attached 2.5D PNG parts flex across joints. */
+export function defaultSkinChainForBone(target: string): string[] | undefined {
+  switch (target) {
+    case "SpineUpper":
+    case "Pelvis":
+      return ["Pelvis", "SpineLower", "SpineUpper"];
+    case "UpperArmL":
+    case "ForeArmL":
+    case "HandL":
+      return ["UpperArmL", "ForeArmL"];
+    case "UpperArmR":
+    case "ForeArmR":
+    case "HandR":
+      return ["UpperArmR", "ForeArmR"];
+    case "ThighL":
+    case "ShinL":
+    case "FootL":
+      return ["ThighL", "ShinL"];
+    case "ThighR":
+    case "ShinR":
+    case "FootR":
+      return ["ThighR", "ShinR"];
+    default:
+      return undefined;
+  }
+}

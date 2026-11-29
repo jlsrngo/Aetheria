@@ -10,6 +10,7 @@ use crate::motion::eval_ease;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{ActorSpec, ManualPoseKeyframe, RigPointerSpec};
 use crate::skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
+use crate::skin25d::build_skinned_attachment_mesh;
 use glam::{Mat4, Quat, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -143,6 +144,14 @@ fn attachment_tex_key(path: &Path) -> u64 {
     h.finish()
 }
 
+fn skinned_mesh_key(actor_id: &str, att_id: &str) -> u64 {
+    let mut h = DefaultHasher::new();
+    0x5C1A_25D0u64.hash(&mut h);
+    actor_id.hash(&mut h);
+    att_id.hash(&mut h);
+    h.finish()
+}
+
 /// Emits alpha-blended 2.5D PNG character parts / props attached to bones or custom pointers.
 pub fn append_actor_attachments(
     actor: &ActorSpec,
@@ -177,6 +186,38 @@ pub fn append_actor_attachments(
             } else {
                 continue;
             }
+        }
+
+        // If 2+ valid `skin_bones` are declared, deform a subdivided 2.5D grid via Linear Blend Skinning!
+        let skin_chain: Vec<BoneId> = att
+            .skin_bones
+            .iter()
+            .filter_map(|name| BoneId::from_name(name))
+            .collect();
+        if skin_chain.len() >= 2 {
+            let mesh = build_skinned_attachment_mesh(
+                skel,
+                &skin_chain,
+                att.size,
+                Vec3::from_array(att.offset),
+                6,
+                12,
+            );
+            let mkey = skinned_mesh_key(&actor.id, &att.id);
+            renderer.upload_mesh(mkey, &mesh);
+            out.push(DrawItem {
+                mesh_key: mkey,
+                model: Mat4::IDENTITY,
+                base_color: [1.0, 1.0, 1.0, 1.0],
+                shadow_color: [1.0; 4],
+                outline_color: [0.0; 4],
+                outline_width: 0.0,
+                rim_strength: 0.0,
+                fog_strength: 0.0,
+                texture_key: Some(key),
+                kind: DrawKind::FacePatch,
+            });
+            continue;
         }
 
         let (anchor_pos, anchor_rot) = if let Some(&(p, r)) = pointer_map.get(&att.target) {
@@ -405,6 +446,7 @@ mod tests {
                     offset: [0.0, 0.0, 0.05],
                     billboard: true,
                     rotation_deg: 0.0,
+                    skin_bones: Vec::new(),
                 }],
                 manual_poses: vec![
                     ManualPoseKeyframe {

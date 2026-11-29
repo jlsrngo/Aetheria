@@ -14,6 +14,7 @@ import { cn } from "../../lib/utils";
 import {
   addCustomPointer,
   createDefaultMannequinSpec,
+  defaultSkinChainForBone,
   deleteManualPoseAt,
   MANNEQUIN_BONE_OPTIONS,
   removeAttachment,
@@ -60,6 +61,7 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
   const [attTarget, setAttTarget] = useState("Head");
   const [attImage, setAttImage] = useState("");
   const [attSize, setAttSize] = useState("0.55");
+  const [attFlexSkin, setAttFlexSkin] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const prevBlobRef = useRef<string | null>(null);
@@ -247,6 +249,7 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
     e.preventDefault();
     if (!attImage.trim()) return;
     const sz = Math.max(0.1, Math.min(3.0, Number(attSize) || 0.55));
+    const skinChain = attFlexSkin ? defaultSkinChainForBone(attTarget) : undefined;
     setSpec((prev) =>
       upsertAttachment(prev, primaryActor.id, {
         id: `att_${attTarget}_${Date.now() % 1000}`,
@@ -254,11 +257,16 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
         image: attImage.trim(),
         size: [sz, sz],
         offset: [0, 0, 0.04],
-        billboard: true,
+        billboard: !skinChain,
+        ...(skinChain ? { skin_bones: skinChain } : {}),
       })
     );
     setAttImage("");
-    setStatusMsg(`Gambar ditempel ke "${attTarget}"`);
+    setStatusMsg(
+      skinChain
+        ? `Gambar lentur (LBS: ${skinChain.join(" → ")}) ditempel`
+        : `Gambar ditempel ke "${attTarget}"`
+    );
   };
 
   const handleSaveToWorkspace = async () => {
@@ -613,6 +621,19 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
                   Tempel
                 </button>
               </div>
+              {defaultSkinChainForBone(attTarget) && (
+                <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={attFlexSkin}
+                    onChange={(e) => setAttFlexSkin(e.target.checked)}
+                    className="w-3.5 h-3.5 accent-[#cf6613] cursor-pointer"
+                  />
+                  <span>
+                    Lentur Ikut Sendi 2.5D LBS ({defaultSkinChainForBone(attTarget)?.join(" → ")})
+                  </span>
+                </label>
+              )}
               {(primaryActor.attachments ?? []).length > 0 && (
                 <div className="flex flex-col gap-1 pt-1">
                   {(primaryActor.attachments ?? []).map((att) => (
