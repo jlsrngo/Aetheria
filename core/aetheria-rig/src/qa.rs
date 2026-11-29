@@ -78,7 +78,7 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
 
     for actor in &scene.spec.actors {
         let scale = actor.scale.max(0.2);
-        let props = scene.props_rig();
+        let props = scene.actor_props(actor);
         let max_leg_reach = (props.thigh_len + props.shin_len) * scale;
         let max_arm_reach = (props.upper_arm_len + props.fore_arm_len) * scale;
         let ankle_h = props.ankle_height * scale;

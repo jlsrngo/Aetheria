@@ -204,6 +204,42 @@ impl Default for RigProportions {
 }
 
 impl RigProportions {
+    /// 6.5-head stylized Anime Hero proportions (like Aria: athletic long legs, slim waist,
+    /// refined head scale ~1.66 m tall) for action/fantasy/anime characters.
+    pub fn anime_hero() -> Self {
+        Self {
+            pelvis_height: 0.845,
+            hip_half_width: 0.105,
+            thigh_len: 0.400,
+            shin_len: 0.395,
+            ankle_height: 0.068,
+            foot_len: 0.185,
+            spine_lower_len: 0.195,
+            spine_upper_len: 0.245,
+            neck_len: 0.075,
+            head_radius: 0.145,
+            shoulder_half_width: 0.185,
+            upper_arm_len: 0.275,
+            fore_arm_len: 0.255,
+        }
+    }
+
+    /// Selects proportions from actor preset or explicit override (`"anime"` / `"hero"` vs `"chibi"`).
+    pub fn for_preset(preset: &str, override_kind: Option<&str>) -> Self {
+        let pick = override_kind
+            .map(|s| s.trim().to_ascii_lowercase())
+            .filter(|s| !s.is_empty());
+        match pick.as_deref() {
+            Some("anime" | "hero" | "tall" | "human") => return Self::anime_hero(),
+            Some("chibi" | "stickman") => return Self::default(),
+            _ => {}
+        }
+        match preset.trim().to_ascii_lowercase().as_str() {
+            "aria" | "hero" | "anime_hero" => Self::anime_hero(),
+            _ => Self::default(),
+        }
+    }
+
     pub fn local_bind_offset(&self, bone: BoneId) -> Vec3 {
         match bone {
             BoneId::Root => Vec3::ZERO,
@@ -251,6 +287,8 @@ pub struct SkeletonPose {
     pub root_pos: Vec3,
     pub root_yaw_rad: f32,
     pub pelvis_offset: Vec3,
+    /// Volume-preserving cartoon/anime squash & stretch `(sx, sy, sz)` applied to torso & head.
+    pub squash_stretch: Vec3,
     pub local_rot: [Quat; BONE_COUNT],
     pub foot_ik_l: Option<FootIkTarget>,
     pub foot_ik_r: Option<FootIkTarget>,
@@ -264,6 +302,7 @@ impl Default for SkeletonPose {
             root_pos: Vec3::ZERO,
             root_yaw_rad: 0.0,
             pelvis_offset: Vec3::ZERO,
+            squash_stretch: Vec3::ONE,
             local_rot: [Quat::IDENTITY; BONE_COUNT],
             foot_ik_l: None,
             foot_ik_r: None,
@@ -349,6 +388,7 @@ impl SkeletonPose {
             root_pos: other.root_pos,
             root_yaw_rad: other.root_yaw_rad,
             pelvis_offset: self.pelvis_offset.lerp(other.pelvis_offset, w),
+            squash_stretch: self.squash_stretch.lerp(other.squash_stretch, w),
             local_rot,
             foot_ik_l: blend_foot(self.foot_ik_l, other.foot_ik_l),
             foot_ik_r: blend_foot(self.foot_ik_r, other.foot_ik_r),
@@ -363,6 +403,7 @@ pub struct WorldSkeleton {
     pub props: RigProportions,
     pub world_pos: [Vec3; BONE_COUNT],
     pub world_rot: [Quat; BONE_COUNT],
+    pub squash_stretch: Vec3,
     pub scale: f32,
 }
 
@@ -445,6 +486,7 @@ impl WorldSkeleton {
             props,
             world_pos,
             world_rot,
+            squash_stretch: pose.squash_stretch,
             scale,
         }
     }

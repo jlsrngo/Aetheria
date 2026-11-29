@@ -5,6 +5,7 @@
 //! - Weight-shifted full-body upper overrides (`wave`, `point`, `shrug`, `think_chin`, `talk_gesture`).
 
 use crate::motion::{eval_ease, ActorTimelineState};
+use crate::physics::{evaluate_ballistic_jump, volume_preserving_squash};
 use crate::skeleton::{BoneId, FootIkTarget, RigProportions, SkeletonPose};
 use glam::{Quat, Vec3};
 use std::f32::consts::{PI, TAU};
@@ -114,31 +115,35 @@ fn build_base_pose(
                 0.60
             };
 
+            // Proportion-aware scale factor (`1.0` for Chibi 0.53m legs, `1.5` for Anime Hero 0.80m legs)
+            let leg_ratio = ((props.thigh_len + props.shin_len) / 0.530).clamp(0.7, 2.0);
+            let s_leg = scale * leg_ratio;
+
             // Speed-coupled stride with EXACT zero-slip lock during flat stance (adapted from Sprite-Forge gait)
             let desired_half_stride = if is_run {
-                (0.205 + (st.move_speed - 1.20).clamp(-0.30, 1.20) * 0.04) * scale
+                (0.205 + (st.move_speed / leg_ratio - 1.20).clamp(-0.30, 1.20) * 0.04) * s_leg
             } else if is_sneak {
-                0.155 * scale
+                0.155 * s_leg
             } else {
-                (0.180 + (st.move_speed - 0.55).clamp(-0.20, 0.70) * 0.095) * scale
+                (0.180 + (st.move_speed / leg_ratio - 0.55).clamp(-0.20, 0.70) * 0.095) * s_leg
             };
 
             let (target_freq, half_stride) = if st.move_speed > 0.08 {
                 let raw_freq = (st.move_speed * stance_frac) / (2.0 * desired_half_stride);
                 let freq = raw_freq.clamp(
-                    if is_run { 1.45 } else { 0.78 },
+                    if is_run { 1.30 } else { 0.72 },
                     if is_run { 2.55 } else { 1.52 },
                 );
                 let exact_half = ((st.move_speed * stance_frac) / (2.0 * freq))
-                    .clamp(0.08 * scale, if is_run { 0.235 } else { 0.255 } * scale);
+                    .clamp(0.08 * s_leg, if is_run { 0.235 } else { 0.255 } * s_leg);
                 (freq, exact_half)
             } else {
                 let freq = if is_run {
-                    1.95
+                    1.85
                 } else if is_sneak {
-                    0.90
+                    0.88
                 } else {
-                    1.08
+                    1.02
                 };
                 (freq, desired_half_stride)
             };
@@ -147,29 +152,28 @@ fn build_base_pose(
             let phase = (st.local_t * target_freq * TAU + 0.56 * PI) % TAU;
 
             // Lively cartoon/anime vertical bounce & airborne flight:
-            // - Walk: peak at passing vault (p=0.32), cushion at early Down (p=0.07)
-            // - Run: deep athletic squash at mid-stance (p=0.18) -> launches UP into pure FLIGHT apex (p=0.43)
-            //   so legs NEVER hyper-extend/clamp during contact or toe-off!
             let vert_wave = if is_run {
                 -(phase * 2.0 - 0.35).sin()
             } else {
                 -(phase * 2.0 + 0.68).sin()
             };
             let (base_y, bob_amp) = if is_run {
-                // Run dips to 0.490 m (athletic spring-load) and launches to 0.582 m during airborne flight!
-                (-0.032, 0.046)
+                (-0.032 * leg_ratio, 0.046 * leg_ratio)
             } else if is_sneak {
-                (-0.076, 0.018)
+                (-0.076 * leg_ratio, 0.018 * leg_ratio)
             } else {
-                // Walk ranges 0.548 m (expressive cartoon cushion) .. 0.584 m (tall upright passing vault)
-                (-0.002, 0.018)
+                (-0.002 * leg_ratio, 0.018 * leg_ratio)
             };
+            // Subtle volume-preserving cartoon/anime squash & stretch on stride impact and airborne launch
+            pose.squash_stretch = volume_preserving_squash(
+                1.0 + vert_wave * if is_run { 0.045 } else { 0.016 },
+            );
 
             // Lateral weight shift OVER active support foot (Left = -X at phase ~ 0.55*PI, Right = +X at ~ 1.55*PI)
             let support_wave = (phase - 0.15).sin();
-            let lateral_sway = -support_wave * if is_run { 0.018 } else { 0.028 };
+            let lateral_sway = -support_wave * if is_run { 0.018 } else { 0.028 } * leg_ratio;
             // Rhythmic forward momentum surge (lunge on push-off, glide over vault)
-            let forward_surge = -(phase * 2.0 + 0.30).cos() * if is_run { 0.032 } else { 0.014 };
+            let forward_surge = -(phase * 2.0 + 0.30).cos() * if is_run { 0.032 } else { 0.014 } * leg_ratio;
             pose.pelvis_offset = Vec3::new(lateral_sway, base_y + vert_wave * bob_amp, forward_surge);
 
             // EXPRESSIVE CARTOON / ANIME SPINE WAVE (Delayed S-Curve Overlap: Pelvis -> Lower -> Upper -> Neck -> Head!)
@@ -231,15 +235,15 @@ fn build_base_pose(
             // - Swing: single unified `0.5 - 0.5 * cos(PI * u)` progression (STRICTLY MONOTONIC, ZERO JITTER!)
             let walk_hip_w = props.hip_half_width * scale * if is_run { 0.64 } else { 0.78 };
             let swing_lift = if is_run {
-                0.155 * scale // energetic anime/cartoon high heel-kick & knee-drive!
+                0.155 * s_leg // energetic anime/cartoon high heel-kick & knee-drive!
             } else if is_sneak {
-                0.048 * scale
+                0.048 * s_leg
             } else {
-                0.056 * scale
+                0.056 * s_leg
             };
             let heel_strike_pitch: f32 = if is_run { -0.28 } else { -0.34 }; // toes UP at heel contact
             let toe_off_pitch: f32 = if is_run { 0.68 } else { 0.48 };      // heel UP / strong toe push-off
-            let z_center_bias = if is_run { 0.028 } else { 0.014 } * scale;
+            let z_center_bias = if is_run { 0.028 } else { 0.014 } * s_leg;
 
             let y_heel_contact = shoe_ground_ankle_y(heel_strike_pitch, ankle_h, scale);
             let y_toe_release = shoe_ground_ankle_y(toe_off_pitch, ankle_h, scale);
@@ -471,33 +475,137 @@ fn build_base_pose(
             pose.set_euler(BoneId::UpperArmR, 0.10 * turn_vel, 0.0, 0.20 + turn_vel * 0.14);
             pose.set_euler(BoneId::ForeArmR, -0.24 - turn_vel * 0.2, 0.0, 0.0);
         }
-        "jump_land" => {
-            let p = st.beat_progress;
-            let y_jump = if p < 0.22 {
-                -0.11 * eval_ease(Some("in_quad"), p / 0.22)
-            } else if p < 0.76 {
-                let air = (p - 0.22) / 0.54;
-                (air * PI).sin() * 0.36 - 0.11 * (1.0 - air)
-            } else {
-                let land = (p - 0.76) / 0.24;
-                -0.095 * (land * PI).sin()
-            };
-            let crouch_lean = if p < 0.22 || p > 0.76 { 0.24 } else { -0.06 };
-            pose.pelvis_offset = Vec3::new(0.0, y_jump, 0.0);
-            pose.set_euler(BoneId::SpineLower, crouch_lean, 0.0, 0.0);
-            let air_lift = y_jump.max(0.0) * 0.75 * scale;
+        "jump" | "jump_land" => {
+            // True 9.81 m/s² ballistic gravity jump: anticipation -> parabolic air arc -> cushioned landing impulse!
+            let leg_ratio = ((props.thigh_len + props.shin_len) / 0.530).clamp(0.7, 2.0);
+            let jmp = evaluate_ballistic_jump(st.beat_progress, st.beat_dur, leg_ratio);
+            pose.pelvis_offset = Vec3::new(0.0, jmp.pelvis_y, 0.0);
+            pose.squash_stretch = jmp.squash_stretch;
+            pose.set_euler(BoneId::SpineLower, jmp.torso_lean * 0.65, 0.0, 0.0);
+            pose.set_euler(BoneId::SpineUpper, jmp.torso_lean * 0.35, 0.0, 0.0);
+            pose.set_euler(BoneId::Head, -jmp.torso_lean * 0.45, 0.0, 0.0);
+
             let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
-            fl.world_pos.y += air_lift;
-            fl.ground_locked = air_lift < 0.004;
-            fr.world_pos.y += air_lift;
-            fr.ground_locked = air_lift < 0.004;
+            if jmp.airborne {
+                // Classic anime asymmetric mid-air knee tuck (lead knee higher, trailing foot swept back!)
+                let tuck_z_l = 0.09 * scale * leg_ratio;
+                let tuck_z_r = -0.11 * scale * leg_ratio;
+                fl.world_pos += rot * Vec3::new(0.0, jmp.foot_air_y * scale, tuck_z_l);
+                fr.world_pos += rot * Vec3::new(0.0, jmp.foot_air_y * 0.86 * scale, tuck_z_r);
+                fl.ground_locked = false;
+                fr.ground_locked = false;
+                fl.foot_pitch_rad = 0.28;
+                fr.foot_pitch_rad = 0.44;
+            }
             pose.foot_ik_l = Some(fl);
             pose.foot_ik_r = Some(fr);
-            let arm_up = (y_jump.max(0.0) * 4.5).clamp(0.0, 1.9);
-            pose.set_euler(BoneId::UpperArmL, -0.25, 0.0, -0.25 - arm_up);
-            pose.set_euler(BoneId::ForeArmL, -0.35, 0.0, 0.0);
-            pose.set_euler(BoneId::UpperArmR, -0.25, 0.0, 0.25 + arm_up);
-            pose.set_euler(BoneId::ForeArmR, -0.35, 0.0, 0.0);
+
+            let air_f = (jmp.foot_air_y / (0.35 * leg_ratio)).clamp(0.0, 1.0);
+            let crouch_f = (-jmp.pelvis_y / (0.14 * leg_ratio)).clamp(0.0, 1.0);
+            pose.set_euler(BoneId::UpperArmL, -0.35 * air_f + 0.55 * crouch_f, 0.0, -0.22 - 1.15 * air_f);
+            pose.set_euler(BoneId::ForeArmL, -0.45 - 0.45 * air_f, 0.0, 0.0);
+            pose.set_euler(BoneId::UpperArmR, -0.45 * air_f + 0.55 * crouch_f, 0.0, 0.22 + 1.15 * air_f);
+            pose.set_euler(BoneId::ForeArmR, -0.45 - 0.45 * air_f, 0.0, 0.0);
+        }
+        "attack" | "slash" => {
+            // 4-Stage Anime Action Attack (matches aria-set.gif):
+            // 0..26% Wind-up coil -> 26..48% Explosive lunge & strike -> 48..74% Follow-through -> 74..100% Recovery
+            let p = st.beat_progress.clamp(0.0, 1.0);
+            let leg_ratio = ((props.thigh_len + props.shin_len) / 0.530).clamp(0.7, 2.0);
+            let (lunge_z, dip_y, twist_y, lean_x, arm_r_pitch, arm_r_roll, fore_r, arm_l_pitch, squash_sy) =
+                if p < 0.26 {
+                    let u = eval_ease(Some("out_cubic"), p / 0.26);
+                    (-0.08 * u, -0.07 * u, -0.58 * u, 0.14 * u, -1.65 * u, 0.72 * u, -0.95 * u, -0.35 * u, 1.0 - 0.06 * u)
+                } else if p < 0.48 {
+                    let u = eval_ease(Some("out_quart"), (p - 0.26) / 0.22);
+                    (
+                        -0.08 + 0.30 * u,
+                        -0.07 - 0.05 * (u * PI).sin(),
+                        -0.58 + 1.28 * u,
+                        0.14 + 0.22 * u,
+                        -1.65 + 0.95 * u,
+                        0.72 - 1.05 * u,
+                        -0.95 + 0.78 * u,
+                        -0.35 + 1.15 * u,
+                        1.0 + 0.07 * (u * PI).sin(),
+                    )
+                } else if p < 0.74 {
+                    let u = eval_ease(Some("out_cubic"), (p - 0.48) / 0.26);
+                    (
+                        0.22 - 0.04 * u,
+                        -0.07 + 0.02 * u,
+                        0.70 + 0.12 * u,
+                        0.36 - 0.06 * u,
+                        -0.70 + 0.25 * u,
+                        -0.33 - 0.10 * u,
+                        -0.17 - 0.12 * u,
+                        0.80 - 0.10 * u,
+                        1.0 - 0.03 * (1.0 - u),
+                    )
+                } else {
+                    let u = eval_ease(Some("in_out_cubic"), (p - 0.74) / 0.26);
+                    let r = 1.0 - u;
+                    (
+                        0.18 * r,
+                        -0.05 * r,
+                        0.82 * r,
+                        0.30 * r,
+                        -0.45 * r,
+                        -0.43 * r + 0.18 * u,
+                        -0.29 * r - 0.18 * u,
+                        0.70 * r,
+                        1.0,
+                    )
+                };
+
+            pose.pelvis_offset = Vec3::new(0.0, dip_y * leg_ratio, lunge_z * leg_ratio);
+            pose.squash_stretch = volume_preserving_squash(squash_sy);
+            pose.set_euler(BoneId::Pelvis, 0.08, twist_y * 0.45, 0.0);
+            pose.set_euler(BoneId::SpineLower, lean_x * 0.55, twist_y * 0.35, 0.0);
+            pose.set_euler(BoneId::SpineUpper, lean_x * 0.45, twist_y * 0.55, -twist_y * 0.12);
+            pose.set_euler(BoneId::Head, -lean_x * 0.55, -twist_y * 0.75, 0.0);
+
+            // Athletic combat stance feet (front foot steps into lunge, rear foot anchors firmly)
+            let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
+            let step_fwd = (lunge_z.max(0.0) * 1.15) * scale * leg_ratio;
+            fl.world_pos += rot * Vec3::new(-0.02 * scale, 0.0, step_fwd);
+            fr.world_pos += rot * Vec3::new(0.02 * scale, 0.0, -0.14 * scale * leg_ratio);
+            pose.foot_ik_l = Some(fl);
+            pose.foot_ik_r = Some(fr);
+
+            pose.set_euler(BoneId::UpperArmR, arm_r_pitch, 0.0, arm_r_roll);
+            pose.set_euler(BoneId::ForeArmR, fore_r, 0.0, 0.0);
+            pose.set_euler(BoneId::UpperArmL, arm_l_pitch, 0.0, -0.35);
+            pose.set_euler(BoneId::ForeArmL, -0.55, 0.0, 0.0);
+        }
+        "hurt" | "recoil" => {
+            // 3-Stage Impact Recoil: 0..24% sharp hit snap-back -> 24..62% stagger -> 62..100% recover
+            let p = st.beat_progress.clamp(0.0, 1.0);
+            let leg_ratio = ((props.thigh_len + props.shin_len) / 0.530).clamp(0.7, 2.0);
+            let hit = if p < 0.24 {
+                eval_ease(Some("out_quart"), p / 0.24)
+            } else if p < 0.62 {
+                1.0 - 0.18 * eval_ease(Some("in_out_sine"), (p - 0.24) / 0.38)
+            } else {
+                0.82 * (1.0 - eval_ease(Some("in_out_cubic"), (p - 0.62) / 0.38))
+            };
+            pose.pelvis_offset = Vec3::new(0.0, -0.075 * hit * leg_ratio, -0.14 * hit * leg_ratio);
+            pose.squash_stretch = volume_preserving_squash(1.0 - 0.08 * hit);
+            pose.set_euler(BoneId::Pelvis, -0.16 * hit, -0.18 * hit, 0.08 * hit);
+            pose.set_euler(BoneId::SpineLower, -0.24 * hit, -0.14 * hit, 0.0);
+            pose.set_euler(BoneId::SpineUpper, -0.22 * hit, -0.16 * hit, 0.12 * hit);
+            pose.set_euler(BoneId::Head, -0.32 * hit, 0.18 * hit, -0.14 * hit);
+
+            let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
+            fl.world_pos += rot * Vec3::new(0.0, 0.0, 0.06 * hit * scale * leg_ratio);
+            fr.world_pos += rot * Vec3::new(0.0, 0.0, -0.12 * hit * scale * leg_ratio);
+            pose.foot_ik_l = Some(fl);
+            pose.foot_ik_r = Some(fr);
+
+            pose.set_euler(BoneId::UpperArmL, -0.55 * hit, 0.0, -0.22 - 0.55 * hit);
+            pose.set_euler(BoneId::ForeArmL, -0.85 * hit - 0.18, 0.0, 0.0);
+            pose.set_euler(BoneId::UpperArmR, -0.45 * hit, 0.0, 0.22 + 0.62 * hit);
+            pose.set_euler(BoneId::ForeArmR, -0.75 * hit - 0.18, 0.0, 0.0);
         }
         _ => {
             // Organic living `idle`: breathing chest, subtle weight-shift sway, relaxed arm micro-swing

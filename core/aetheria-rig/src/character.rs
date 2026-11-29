@@ -55,10 +55,24 @@ pub struct CharacterStyle {
     pub glasses: GlassesStyle,
     pub has_bowtie: bool,
     pub is_mannequin: bool,
+    pub has_hero_cloth: bool,
+    pub has_sword: bool,
+    pub scarf: [f32; 4],
+    pub cape: [f32; 4],
 }
 
 pub fn list_character_presets() -> Vec<CharacterPresetInfo> {
     vec![
+        CharacterPresetInfo {
+            id: "aria".into(),
+            label: "Aria (Anime Hero + Fisika Kain)".into(),
+            description: "Proporsi anime 6.5 kepala dengan syal merah & jubah teal berfisika gravitasi Verlet + pedang".into(),
+            hair_style: HairStyle::NeatPart,
+            default_glasses: false,
+            shirt_hex: "#7c553b".into(),
+            pants_hex: "#3a3f4a".into(),
+            hair_hex: "#4a2e22".into(),
+        },
         CharacterPresetInfo {
             id: "mannequin".into(),
             label: "Mannequin (Patokan Gerak)".into(),
@@ -134,6 +148,23 @@ pub fn list_character_presets() -> Vec<CharacterPresetInfo> {
 
 pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> CharacterStyle {
     let mut st = match preset.trim().to_ascii_lowercase().as_str() {
+        "aria" | "hero" | "anime_hero" => CharacterStyle {
+            skin: parse_hex_rgba("#f5d6be", [0.96, 0.84, 0.75, 1.0]),
+            hair: parse_hex_rgba("#4a2e22", [0.29, 0.18, 0.13, 1.0]),
+            shirt: parse_hex_rgba("#7c553b", [0.49, 0.33, 0.23, 1.0]),
+            bowtie: parse_hex_rgba("#b8292f", [0.72, 0.16, 0.18, 1.0]),
+            pants: parse_hex_rgba("#3a3f4a", [0.23, 0.25, 0.29, 1.0]),
+            shoes: parse_hex_rgba("#6e452a", [0.43, 0.27, 0.16, 1.0]),
+            outline: parse_hex_rgba("#241a16", [0.14, 0.10, 0.09, 1.0]),
+            hair_style: HairStyle::NeatPart,
+            glasses: GlassesStyle::None,
+            has_bowtie: false,
+            is_mannequin: false,
+            has_hero_cloth: true,
+            has_sword: true,
+            scarf: parse_hex_rgba("#c92a2a", [0.79, 0.16, 0.16, 1.0]),
+            cape: parse_hex_rgba("#2d828a", [0.18, 0.51, 0.54, 1.0]),
+        },
         "mannequin" | "manekin" | "dummy" => CharacterStyle {
             skin: parse_hex_rgba("#dbd6ce", [0.86, 0.84, 0.81, 1.0]),
             hair: parse_hex_rgba("#cf6613", [0.81, 0.40, 0.07, 1.0]),
@@ -146,6 +177,10 @@ pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> Char
             glasses: GlassesStyle::None,
             has_bowtie: false,
             is_mannequin: true,
+            has_hero_cloth: false,
+            has_sword: false,
+            scarf: [0.79, 0.16, 0.16, 1.0],
+            cape: [0.18, 0.51, 0.54, 1.0],
         },
         "habibie" => CharacterStyle {
             skin: parse_hex_rgba("#f5d4b8", [0.96, 0.83, 0.72, 1.0]),
@@ -159,6 +194,10 @@ pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> Char
             glasses: GlassesStyle::Round,
             has_bowtie: true,
             is_mannequin: false,
+            has_hero_cloth: false,
+            has_sword: false,
+            scarf: [0.79, 0.16, 0.16, 1.0],
+            cape: [0.18, 0.51, 0.54, 1.0],
         },
         "bos" => CharacterStyle {
             skin: parse_hex_rgba("#f1cdb1", [0.95, 0.80, 0.69, 1.0]),
@@ -172,6 +211,10 @@ pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> Char
             glasses: GlassesStyle::Square,
             has_bowtie: true,
             is_mannequin: false,
+            has_hero_cloth: false,
+            has_sword: false,
+            scarf: [0.79, 0.16, 0.16, 1.0],
+            cape: [0.18, 0.51, 0.54, 1.0],
         },
         "nadia" => CharacterStyle {
             skin: parse_hex_rgba("#f4d5be", [0.96, 0.84, 0.75, 1.0]),
@@ -185,6 +228,10 @@ pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> Char
             glasses: GlassesStyle::None,
             has_bowtie: false,
             is_mannequin: false,
+            has_hero_cloth: false,
+            has_sword: false,
+            scarf: [0.79, 0.16, 0.16, 1.0],
+            cape: [0.18, 0.51, 0.54, 1.0],
         },
         "sari" => CharacterStyle {
             skin: parse_hex_rgba("#f5d4bc", [0.96, 0.83, 0.74, 1.0]),
@@ -198,6 +245,10 @@ pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> Char
             glasses: GlassesStyle::None,
             has_bowtie: false,
             is_mannequin: false,
+            has_hero_cloth: false,
+            has_sword: false,
+            scarf: [0.79, 0.16, 0.16, 1.0],
+            cape: [0.18, 0.51, 0.54, 1.0],
         },
         "raka" => CharacterStyle {
             skin: parse_hex_rgba("#ecc6a4", [0.93, 0.78, 0.64, 1.0]),
@@ -211,6 +262,10 @@ pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> Char
             glasses: GlassesStyle::None,
             has_bowtie: false,
             is_mannequin: false,
+            has_hero_cloth: false,
+            has_sword: false,
+            scarf: [0.79, 0.16, 0.16, 1.0],
+            cape: [0.18, 0.51, 0.54, 1.0],
         },
         _ => CharacterStyle {
             // Default: iconic `kribo`
@@ -225,6 +280,10 @@ pub fn resolve_character_style(preset: &str, ov: Option<&StyleOverride>) -> Char
             glasses: GlassesStyle::None,
             has_bowtie: true,
             is_mannequin: false,
+            has_hero_cloth: false,
+            has_sword: false,
+            scarf: [0.79, 0.16, 0.16, 1.0],
+            cape: [0.18, 0.51, 0.54, 1.0],
         },
     };
 
@@ -355,10 +414,11 @@ pub fn build_character_draw_items(
     ));
     let torso_mid = (spine_lo + neck) * 0.5;
     let torso_h = (neck - spine_lo).length().max(0.22 * s);
+    let sq = skel.squash_stretch;
     out.push(toon_item(
         MESH_SPHERE,
         Mat4::from_scale_rotation_translation(
-            Vec3::new(0.165 * s, torso_h * 0.62, 0.125 * s),
+            Vec3::new(0.165 * s * sq.x, torso_h * 0.62 * sq.y, 0.125 * s * sq.z),
             chest_rot,
             torso_mid,
         ),
@@ -367,18 +427,19 @@ pub fn build_character_draw_items(
         ow,
     ));
 
-    // 3. Neck & Head sphere
+    // 3. Neck & Head sphere (with subtle cartoon/anime squash-and-stretch on jump/run impacts)
     out.push(toon_item(
         MESH_LIMB_UNIT,
-        WorldSkeleton::segment_matrix(neck - Vec3::new(0.0, 0.02 * s, 0.0), head - Vec3::new(0.0, 0.12 * s, 0.0), root_fwd, 0.085 * s),
+        WorldSkeleton::segment_matrix(neck - Vec3::new(0.0, 0.02 * s, 0.0), head - Vec3::new(0.0, 0.08 * s, 0.0), root_fwd, 0.078 * s),
         style.skin,
         ol,
         ow * 0.7,
     ));
     let head_r = skel.props.head_radius * s;
+    let head_sq = Vec3::ONE.lerp(sq, 0.55);
     out.push(toon_item(
         MESH_SPHERE,
-        Mat4::from_scale_rotation_translation(Vec3::splat(head_r), head_rot, head),
+        Mat4::from_scale_rotation_translation(Vec3::splat(head_r) * head_sq, head_rot, head),
         style.skin,
         ol,
         ow * 1.15,
@@ -692,5 +753,128 @@ pub fn build_character_draw_items(
             ol,
             ow * 0.85,
         ));
+    }
+
+    // 9. Optional Hero Sword in HandR (for `aria` anime hero preset)
+    if style.has_sword {
+        let hand_r = skel.bone_pos(BoneId::HandR);
+        let hand_rot = skel.bone_rot(BoneId::HandR);
+        let blade_dir = (hand_rot * Vec3::new(0.0, -0.35, 0.94)).normalize_or_zero();
+        let hilt_start = hand_r - blade_dir * (0.12 * s);
+        let guard_pos = hand_r + blade_dir * (0.06 * s);
+        let blade_tip = hand_r + blade_dir * (0.74 * s);
+        // Leather grip
+        out.push(toon_item(
+            MESH_LIMB_UNIT,
+            WorldSkeleton::segment_matrix(hilt_start, guard_pos, root_fwd, 0.036 * s),
+            [0.24, 0.17, 0.13, 1.0],
+            ol,
+            ow * 0.6,
+        ));
+        // Crossguard
+        out.push(toon_item(
+            MESH_BOX_UNIT,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(0.16 * s, 0.032 * s, 0.036 * s),
+                hand_rot,
+                guard_pos,
+            ),
+            [0.74, 0.77, 0.82, 1.0],
+            ol,
+            ow * 0.6,
+        ));
+        // Sleek tapered steel blade
+        out.push(toon_item(
+            MESH_LIMB_UNIT,
+            WorldSkeleton::segment_matrix(guard_pos, blade_tip, root_fwd, 0.044 * s),
+            [0.84, 0.89, 0.95, 1.0],
+            ol,
+            ow * 0.65,
+        ));
+    }
+}
+
+/// Renders Verlet-physics cloth ribbons (flowing hero red scarf + layered teal shoulder cloak)
+/// driven by real 9.81 m/s² gravity, inertia, and traveling wind gusts.
+pub fn build_verlet_cloth_draw_items(
+    skel: &WorldSkeleton,
+    style: &CharacterStyle,
+    scarf_nodes: &[Vec3],
+    cape_nodes: &[Vec3],
+    out: &mut Vec<DrawItem>,
+) {
+    let s = skel.scale;
+    let ow = 0.009 * s;
+    let ol = style.outline;
+    let root_fwd = (skel.bone_rot(BoneId::Root) * Vec3::Z).normalize();
+    let neck = skel.bone_pos(BoneId::Neck);
+    let chest_rot = skel.bone_rot(BoneId::SpineUpper);
+
+    // Teal shoulder cowl collar + layered cape segments
+    if !cape_nodes.is_empty() {
+        out.push(toon_item(
+            MESH_SPHERE,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(0.22 * s, 0.095 * s, 0.17 * s),
+                chest_rot,
+                neck + chest_rot * Vec3::new(0.0, -0.04 * s, -0.02 * s),
+            ),
+            style.cape,
+            ol,
+            ow,
+        ));
+        for i in 0..cape_nodes.len().saturating_sub(1) {
+            let p0 = cape_nodes[i];
+            let p1 = cape_nodes[i + 1];
+            let width = (0.21 + i as f32 * 0.032) * s;
+            let diff = p1 - p0;
+            let len = diff.length().max(0.01);
+            let rot = crate::ik::rotation_from_limb_axis(diff / len, root_fwd, false);
+            out.push(toon_item(
+                MESH_BOX_UNIT,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(width, len * 1.12, 0.038 * s),
+                    rot,
+                    (p0 + p1) * 0.5,
+                ),
+                style.cape,
+                ol,
+                ow * 0.8,
+            ));
+        }
+    }
+
+    // Flowing red scarf collar wrap + Verlet ribbon tail segments
+    if !scarf_nodes.is_empty() {
+        out.push(toon_item(
+            MESH_SPHERE,
+            Mat4::from_scale_rotation_translation(
+                Vec3::new(0.115 * s, 0.055 * s, 0.115 * s),
+                chest_rot,
+                neck + chest_rot * Vec3::new(0.0, 0.01 * s, 0.01 * s),
+            ),
+            style.scarf,
+            ol,
+            ow * 0.85,
+        ));
+        for i in 0..scarf_nodes.len().saturating_sub(1) {
+            let p0 = scarf_nodes[i];
+            let p1 = scarf_nodes[i + 1];
+            let taper = 1.0 - (i as f32 / scarf_nodes.len() as f32) * 0.42;
+            let diff = p1 - p0;
+            let len = diff.length().max(0.01);
+            let rot = crate::ik::rotation_from_limb_axis(diff / len, root_fwd, false);
+            out.push(toon_item(
+                MESH_BOX_UNIT,
+                Mat4::from_scale_rotation_translation(
+                    Vec3::new(0.075 * s * taper, len * 1.15, 0.024 * s),
+                    rot,
+                    (p0 + p1) * 0.5,
+                ),
+                style.scarf,
+                ol,
+                ow * 0.75,
+            ));
+        }
     }
 }

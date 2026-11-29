@@ -4,13 +4,17 @@
 use crate::angular_spring::{apply_angular_springs, AngularSpringConfig};
 use crate::bvh::BvhClip;
 use crate::camera::evaluate_camera;
-use crate::character::{build_character_draw_items, ensure_shared_meshes, resolve_character_style, CharacterStyle};
+use crate::character::{
+    build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
+    resolve_character_style, CharacterStyle,
+};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
 use crate::mannequin::{
     append_actor_attachments, apply_manual_poses, project_actor_rig, ProjectedActorRig,
 };
 use crate::motion::{evaluate_actor_timeline, organic_blink_at};
+use crate::physics::{evaluate_verlet_chain, VerletChainParams};
 use crate::procedural::build_procedural_pose;
 use crate::renderer::{DrawItem, RigRenderer};
 use crate::schema::{ActorSpec, CameraBeat, PropSpec, RigFilmSpec, StageSpec, StyleOverride, TimelineBeat};
@@ -83,6 +87,11 @@ impl RigScene {
         self.props_rig
     }
 
+    /// Resolves per-actor proportions (e.g. Chibi 3D-stickman vs 6.5-head Anime Hero `aria`).
+    pub fn actor_props(&self, actor: &ActorSpec) -> RigProportions {
+        RigProportions::for_preset(&actor.preset, actor.proportions.as_deref())
+    }
+
     /// Public pose evaluator used by the pure-CPU motion QA verifier (`crate::qa`).
     pub fn eval_actor_pose_public(
         &self,
@@ -102,15 +111,16 @@ impl RigScene {
         t: f32,
         auto_vo: Option<(f32, Viseme)>,
     ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
+        let a_props = self.actor_props(actor);
         let tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
         let mut pose = if let Some(ref bvh_rel) = tl.bvh_path {
             if let Some(clip) = self.bvh_cache.get(bvh_rel) {
                 clip.sample_pose(tl.local_t, tl.pos, tl.yaw_deg.to_radians())
             } else {
-                build_procedural_pose(&tl, self.props_rig, actor.scale, t)
+                build_procedural_pose(&tl, a_props, actor.scale, t)
             }
         } else {
-            build_procedural_pose(&tl, self.props_rig, actor.scale, t)
+            build_procedural_pose(&tl, a_props, actor.scale, t)
         };
 
         // Smooth 0.28s full-body pose crossfade at every beat entry so actions never snap!
@@ -122,7 +132,7 @@ impl RigScene {
                 let mut prev_anchor_tl = prev_tl;
                 prev_anchor_tl.pos = tl.pos;
                 prev_anchor_tl.yaw_deg = tl.yaw_deg;
-                let prev_pose = build_procedural_pose(&prev_anchor_tl, self.props_rig, actor.scale, prev_t);
+                let prev_pose = build_procedural_pose(&prev_anchor_tl, a_props, actor.scale, prev_t);
                 let w = crate::motion::eval_ease(
                     Some("in_out_cubic"),
                     (tl.local_t / BEAT_BLEND_SEC).clamp(0.0, 1.0),
@@ -135,10 +145,10 @@ impl RigScene {
             let mut talk_tl = tl.clone();
             talk_tl.upper_action = Some("talk_gesture".into());
             talk_tl.upper_weight = 0.45;
-            let talk_pose = build_procedural_pose(&talk_tl, self.props_rig, actor.scale, t);
+            let talk_pose = build_procedural_pose(&talk_tl, a_props, actor.scale, t);
             pose.blend_upper(&talk_pose, 0.45);
         }
-        apply_manual_poses(&mut pose, &actor.manual_poses, self.props_rig, actor.scale, t);
+        apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
         (tl, pose)
     }
 
@@ -176,9 +186,11 @@ impl RigScene {
 
         // 1. Evaluate all actor timelines & skeletons
         let mut actor_positions: HashMap<String, Vec3> = HashMap::new();
-        let mut solved_actors: Vec<(&ActorSpec, WorldSkeleton, Vec3, Vec3, u64)> = Vec::new();
+        let mut solved_actors: Vec<(&ActorSpec, WorldSkeleton, Vec3, Vec3, Vec<Vec3>, Vec<Vec3>, u64)> =
+            Vec::new();
 
         for actor in &self.spec.actors {
+            let a_props = self.actor_props(actor);
             let auto_vo = vo_mouth.or_else(|| self.vo_lipsync.as_ref().map(|tr| tr.sample(t)));
             let (tl, mut pose) = self.eval_actor_pose_at(actor, &prop_map, t, auto_vo);
             // Chained stateless angular pendulum follow-through (Head, ForeArms, or custom spring_bones)
@@ -187,18 +199,17 @@ impl RigScene {
                 &mut pose,
                 t,
                 fps,
-                self.props_rig,
+                a_props,
                 actor.scale,
                 &spring_cfgs,
                 |tau| self.eval_actor_pose_at(actor, &prop_map, tau, None).1,
             );
-            let skel = WorldSkeleton::solve(&pose, self.props_rig, actor.scale);
+            let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
             actor_positions.insert(actor.id.clone(), pose.root_pos);
 
             // Stateless deterministic spring-bone bounce for hair & bowtie
-            let hair_params = match self
-                .actor_styles
-                .get(&actor.id)
+            let style_ref = self.actor_styles.get(&actor.id);
+            let hair_params = match style_ref
                 .map(|s| s.hair_style)
                 .unwrap_or(crate::character::HairStyle::Afro)
             {
@@ -209,14 +220,53 @@ impl RigScene {
             };
             let hair_offset = evaluate_stateless_spring(t, fps, hair_params, 10, |tau| {
                 let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
-                let w_tau = WorldSkeleton::solve(&p_tau, self.props_rig, actor.scale);
+                let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                 w_tau.bone_pos(BoneId::Head)
             });
             let bowtie_offset = evaluate_stateless_spring(t, fps, SpringParams::BOWTIE, 8, |tau| {
                 let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
-                let w_tau = WorldSkeleton::solve(&p_tau, self.props_rig, actor.scale);
+                let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                 w_tau.bone_pos(BoneId::Neck)
             });
+
+            // Stateless deterministic Verlet cloth chains (scarf & cape) for hero characters like `aria`
+            let (scarf_nodes, cape_nodes) = if style_ref.is_some_and(|s| s.has_hero_cloth) {
+                let scarf = evaluate_verlet_chain(
+                    t,
+                    fps,
+                    VerletChainParams::hero_scarf(actor.scale),
+                    |tau| {
+                        let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
+                        let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
+                        let neck_p = w_tau.bone_pos(BoneId::Neck);
+                        let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
+                        let back = -(chest_r * Vec3::Z).normalize_or_zero();
+                        let right = (chest_r * Vec3::X).normalize_or_zero();
+                        (neck_p + back * (0.09 * actor.scale), back, right)
+                    },
+                );
+                let cape = evaluate_verlet_chain(
+                    t,
+                    fps,
+                    VerletChainParams::hero_cape(actor.scale),
+                    |tau| {
+                        let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
+                        let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
+                        let neck_p = w_tau.bone_pos(BoneId::Neck);
+                        let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
+                        let back = -(chest_r * Vec3::Z).normalize_or_zero();
+                        let right = (chest_r * Vec3::X).normalize_or_zero();
+                        (
+                            neck_p + back * (0.11 * actor.scale) + Vec3::new(0.0, -0.04 * actor.scale, 0.0),
+                            back,
+                            right,
+                        )
+                    },
+                );
+                (scarf, cape)
+            } else {
+                (Vec::new(), Vec::new())
+            };
 
             // Face atlas lookup/rasterize (cached in GPU texture map)
             let style = self
@@ -262,7 +312,7 @@ impl RigScene {
                 renderer.upload_rgba_texture(face_key, FACE_TEX_SIZE, FACE_TEX_SIZE, &rgba);
             }
 
-            solved_actors.push((actor, skel, hair_offset, bowtie_offset, face_key));
+            solved_actors.push((actor, skel, hair_offset, bowtie_offset, scarf_nodes, cape_nodes, face_key));
         }
 
         // 2. Evaluate camera & stage
@@ -281,10 +331,13 @@ impl RigScene {
         );
 
         // 3. Emit character meshes (or hide mannequin body when LLM character attachments replace it)
-        for (actor, skel, hair_off, bt_off, face_key) in &solved_actors {
+        for (actor, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_key) in &solved_actors {
             if !actor.hide_mannequin_body {
                 if let Some(style) = self.actor_styles.get(&actor.id) {
                     build_character_draw_items(skel, style, *hair_off, *bt_off, *face_key, &mut items);
+                    if style.has_hero_cloth {
+                        build_verlet_cloth_draw_items(skel, style, scarf_nodes, cape_nodes, &mut items);
+                    }
                 }
             }
             append_actor_attachments(
@@ -322,18 +375,9 @@ impl RigScene {
         let mut actor_positions: HashMap<String, Vec3> = HashMap::new();
         let mut solved: Vec<(&ActorSpec, WorldSkeleton)> = Vec::with_capacity(self.spec.actors.len());
         for actor in &self.spec.actors {
-            let tl = evaluate_actor_timeline(actor, &self.spec.timeline, &prop_map, t);
-            let mut pose = if let Some(ref bvh_rel) = tl.bvh_path {
-                if let Some(clip) = self.bvh_cache.get(bvh_rel) {
-                    clip.sample_pose(tl.local_t, tl.pos, tl.yaw_deg.to_radians())
-                } else {
-                    build_procedural_pose(&tl, self.props_rig, actor.scale, t)
-                }
-            } else {
-                build_procedural_pose(&tl, self.props_rig, actor.scale, t)
-            };
-            apply_manual_poses(&mut pose, &actor.manual_poses, self.props_rig, actor.scale, t);
-            let skel = WorldSkeleton::solve(&pose, self.props_rig, actor.scale);
+            let a_props = self.actor_props(actor);
+            let (_, pose) = self.eval_actor_pose_at(actor, &prop_map, t, None);
+            let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
             actor_positions.insert(actor.id.clone(), pose.root_pos);
             solved.push((actor, skel));
         }
@@ -411,6 +455,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             attachments: Vec::new(),
             manual_poses: Vec::new(),
             spring_bones: Vec::new(),
+            proportions: None,
+            sprite_clips: HashMap::new(),
         }],
         timeline: vec![
             TimelineBeat {

@@ -461,6 +461,8 @@ mod tests {
                     },
                 ],
                 spring_bones: Vec::new(),
+                proportions: None,
+                sprite_clips: HashMap::new(),
             }],
             timeline: vec![],
             camera: vec![],

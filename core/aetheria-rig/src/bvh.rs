@@ -257,6 +257,7 @@ impl BvhClip {
             root_pos: anchor_pos + rot_y * Vec3::new(delta.x, 0.0, delta.z),
             root_yaw_rad: yaw_rad,
             pelvis_offset: Vec3::new(0.0, delta.y.clamp(-0.28, 0.25), 0.0),
+            squash_stretch: Vec3::ONE,
             local_rot,
             foot_ik_l: None,
             foot_ik_r: None,

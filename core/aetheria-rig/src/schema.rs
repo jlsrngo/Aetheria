@@ -180,6 +180,13 @@ pub struct ActorSpec {
     /// Optional per-bone angular pendulum spring overrides (defaults to natural Head + ForeArm follow-through).
     #[serde(default)]
     pub spring_bones: Vec<BoneSpringSpec>,
+    /// Optional body proportion override (`"chibi"` or `"anime"` / `"hero"`).
+    #[serde(default)]
+    pub proportions: Option<String>,
+    /// Optional 2.5D animated sprite clip directory map (e.g. `{ "walk": "sprites/aria-walk", "run": "sprites/aria-run" }`)
+    /// produced by `POST /api/studio/rig/sprite-ingest` (video2dsprite pipeline).
+    #[serde(default)]
+    pub sprite_clips: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

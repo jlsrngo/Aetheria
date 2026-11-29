@@ -11,6 +11,7 @@ pub mod mannequin;
 pub mod mesh;
 pub mod motion;
 pub mod motion_path;
+pub mod physics;
 pub mod procedural;
 pub mod qa;
 pub mod renderer;
@@ -25,8 +26,8 @@ pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
 pub use bvh::BvhClip;
 pub use camera::Camera3D;
 pub use character::{
-    build_character_draw_items, ensure_shared_meshes, list_character_presets,
-    resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
+    build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
+    list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use ik::{solve_ccd_ik_chain, JointLimits};
@@ -34,6 +35,10 @@ pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f3
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};
 pub use mesh::{MeshData, Vertex};
 pub use motion_path::{eval_penner_ease, sample_arc_length_path, PathSample};
+pub use physics::{
+    evaluate_ballistic_jump, evaluate_verlet_chain, volume_preserving_squash, BallisticJumpSample,
+    VerletChainParams, GRAVITY_M_S2,
+};
 pub use qa::{evaluate_rig_motion_qa, render_travel_qa_strip_png, ActorQaMetrics, RigQaReport};
 pub use renderer::{DrawItem, DrawKind, RigRenderer};
 pub use scene::{demo_12s_film_spec, RigScene};
