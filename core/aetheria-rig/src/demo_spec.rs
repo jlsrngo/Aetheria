@@ -95,6 +95,9 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 clip_id: None,
                 ease: None,
                 speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
             },
             TimelineBeat {
                 t: [1.5, 2.0],
@@ -114,6 +117,9 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 clip_id: None,
                 ease: None,
                 speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
             },
             TimelineBeat {
                 t: [2.0, 5.5],
@@ -133,6 +139,9 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 clip_id: None,
                 ease: None,
                 speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
             },
             TimelineBeat {
                 t: [5.5, 6.2],
@@ -152,6 +161,9 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 clip_id: None,
                 ease: None,
                 speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
             },
             TimelineBeat {
                 t: [6.2, 9.3],
@@ -171,6 +183,9 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 clip_id: None,
                 ease: None,
                 speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
             },
             TimelineBeat {
                 t: [9.3, 12.0],
@@ -190,6 +205,9 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 clip_id: None,
                 ease: None,
                 speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
             },
         ],
         camera: vec![

@@ -5,12 +5,13 @@ use crate::angular_spring::{apply_angular_springs, AngularSpringConfig};
 use crate::bvh::BvhClip;
 use crate::camera::evaluate_camera;
 use crate::character::{
-    build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
+    build_character_draw_items_with_hands, build_verlet_cloth_draw_items, ensure_shared_meshes,
     resolve_character_style, CharacterStyle,
 };
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::emit_gltf_actor;
 use crate::gltf_model::LoadedGltfModel;
+use crate::hand_rig::resolve_hand_poses;
 use crate::lipsync::LipSyncTrack;
 use crate::mannequin::{
     append_actor_attachments, apply_manual_poses, project_actor_rig, ProjectedActorRig,
@@ -92,13 +93,18 @@ impl RigScene {
     ) -> crate::skeleton::SkeletonPose {
         if let Some(ref bvh_rel) = tl.bvh_path {
             if let Some(clip) = self.bvh_cache.get(bvh_rel) {
-                return clip.sample_pose_grounded(
+                let mut pose = clip.sample_pose_grounded(
                     tl.local_t,
                     tl.pos,
                     tl.yaw_deg.to_radians(),
                     a_props,
                     scale,
                 );
+                if tl.upper_action.is_some() && tl.upper_weight > 0.01 {
+                    let upper_pose = build_procedural_pose(tl, a_props, scale, t);
+                    pose.blend_upper(&upper_pose, tl.upper_weight);
+                }
+                return pose;
             }
         }
         build_procedural_pose(tl, a_props, scale, t)
@@ -416,7 +422,25 @@ impl RigScene {
             }
             if !actor.hide_mannequin_body {
                 if let Some(style) = self.actor_styles.get(&actor.id) {
-                    build_character_draw_items(skel, style, *hair_off, *bt_off, *face_key, &mut items);
+                    let hands_dist = skel.bone_pos(BoneId::HandL).distance(skel.bone_pos(BoneId::HandR));
+                    let (hand_l, hand_r) = resolve_hand_poses(
+                        tl.upper_action.as_deref(),
+                        tl.hand_pose.as_deref(),
+                        tl.hand_l_pose.as_deref(),
+                        tl.hand_r_pose.as_deref(),
+                        hands_dist,
+                        actor.scale,
+                    );
+                    build_character_draw_items_with_hands(
+                        skel,
+                        style,
+                        *hair_off,
+                        *bt_off,
+                        *face_key,
+                        hand_l,
+                        hand_r,
+                        &mut items,
+                    );
                     if style.has_hero_cloth {
                         build_verlet_cloth_draw_items(skel, style, scarf_nodes, cape_nodes, &mut items);
                     }

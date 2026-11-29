@@ -425,6 +425,31 @@ fn map_vrm_bone_name(name: &str) -> Option<BoneId> {
     }
 }
 
+fn normalize_rigify_or_generic_bone(raw: &str) -> String {
+    let lower = raw.trim().to_ascii_lowercase();
+    let stripped = lower
+        .trim_start_matches("mixamorig:")
+        .trim_start_matches("def-")
+        .trim_start_matches("def_")
+        .replace("j_bip_c_", "")
+        .replace("j_bip_l_", "left")
+        .replace("j_bip_r_", "right");
+    // Move Blender `.l`/`.r` or `_l`/`_r` side suffix to `left`/`right` prefix
+    let side_prefixed = if let Some(base) = stripped.strip_suffix(".l").or_else(|| stripped.strip_suffix("_l")) {
+        format!("left{}", base)
+    } else if let Some(base) = stripped.strip_suffix(".r").or_else(|| stripped.strip_suffix("_r")) {
+        format!("right{}", base)
+    } else {
+        stripped
+    };
+    let norm: String = side_prefixed.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    match norm.as_str() {
+        "spine001" => "spine".to_string(),
+        "spine002" | "spine003" => "chest".to_string(),
+        _ => norm,
+    }
+}
+
 fn build_humanoid_bone_map(nodes: &[GltfNode], raw_json: Option<&Value>) -> HashMap<BoneId, usize> {
     let mut map = HashMap::new();
     // 1. VRM 0.x (`extensions.VRM.humanoid.humanBones`: array of `{ bone, node }`)
@@ -467,18 +492,9 @@ fn build_humanoid_bone_map(nodes: &[GltfNode], raw_json: Option<&Value>) -> Hash
             }
         }
     }
-    // 3. Fallback: Mixamo / Blender / Unity node name heuristics
+    // 3. Fallback: Mixamo / Blender Rigify (`DEF-*`) / Unity node name heuristics
     for (ni, node) in nodes.iter().enumerate() {
-        let norm: String = node
-            .name
-            .to_ascii_lowercase()
-            .replace("mixamorig:", "")
-            .replace("j_bip_c_", "")
-            .replace("j_bip_l_", "left")
-            .replace("j_bip_r_", "right")
-            .chars()
-            .filter(|c| c.is_ascii_alphanumeric())
-            .collect();
+        let norm = normalize_rigify_or_generic_bone(&node.name);
         if let Some(bid) = map_vrm_bone_name(&norm) {
             map.entry(bid).or_insert(ni);
         }
@@ -522,4 +538,38 @@ pub(crate) fn compute_rest_world_transforms(nodes: &[GltfNode]) -> (Vec<Mat4>, V
         resolve(i, nodes, &mut mats, &mut rots, &mut done);
     }
     (mats, rots)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_rigify_def_prefixed_quaternius_humanoid_bones() {
+        let names = [
+            "DEF-hips", "DEF-spine.001", "DEF-spine.002", "DEF-neck", "DEF-head",
+            "DEF-shoulder.L", "DEF-upper_arm.L", "DEF-forearm.L", "DEF-hand.L",
+            "DEF-shoulder.R", "DEF-upper_arm.R", "DEF-forearm.R", "DEF-hand.R",
+            "DEF-thigh.L", "DEF-shin.L", "DEF-foot.L",
+            "DEF-thigh.R", "DEF-shin.R", "DEF-foot.R",
+        ];
+        let nodes: Vec<GltfNode> = names
+            .iter()
+            .map(|&n| GltfNode {
+                name: n.to_string(),
+                parent: None,
+                rest_t: Vec3::ZERO,
+                rest_r: Quat::IDENTITY,
+                rest_s: Vec3::ONE,
+                mesh_idx: None,
+                skin_idx: None,
+            })
+            .collect();
+        let map = build_humanoid_bone_map(&nodes, None);
+        assert_eq!(map.len(), 19, "all 19 Rigify DEF-* humanoid bones should map: {:?}", map);
+        assert_eq!(map.get(&BoneId::Pelvis), Some(&0));
+        assert_eq!(map.get(&BoneId::UpperArmL), Some(&6));
+        assert_eq!(map.get(&BoneId::HandR), Some(&12));
+        assert_eq!(map.get(&BoneId::FootR), Some(&18));
+    }
 }

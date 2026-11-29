@@ -34,6 +34,9 @@ pub struct ActorTimelineState {
     pub look_at: [f32; 2],
     pub bvh_path: Option<String>,
     pub speaking: bool,
+    pub hand_pose: Option<String>,
+    pub hand_l_pose: Option<String>,
+    pub hand_r_pose: Option<String>,
 }
 
 /// Resolves continuous actor root position, yaw, active base/upper action, expression,
@@ -90,6 +93,9 @@ pub fn evaluate_actor_timeline(
                 look_at: cur_look,
                 bvh_path: None,
                 speaking: false,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
             };
         }
 
@@ -163,6 +169,9 @@ pub fn evaluate_actor_timeline(
                         .map(|id| format!("clip:{}", id))
                 }),
                 speaking: beat.speaking.unwrap_or(false),
+                hand_pose: beat.hand_pose.clone(),
+                hand_l_pose: beat.hand_l_pose.clone(),
+                hand_r_pose: beat.hand_r_pose.clone(),
             };
         }
 
@@ -194,6 +203,9 @@ pub fn evaluate_actor_timeline(
         look_at: cur_look,
         bvh_path: None,
         speaking: false,
+        hand_pose: None,
+        hand_l_pose: None,
+        hand_r_pose: None,
     }
 }
 

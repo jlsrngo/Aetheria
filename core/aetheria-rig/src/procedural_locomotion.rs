@@ -298,6 +298,9 @@ mod tests {
             look_at: [0.0, 0.0],
             bvh_path: None,
             speaking: false,
+            hand_pose: None,
+            hand_l_pose: None,
+            hand_r_pose: None,
         }
     }
 

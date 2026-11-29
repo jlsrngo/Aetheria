@@ -366,6 +366,13 @@ pub struct TimelineBeat {
     pub ease: Option<String>,
     #[serde(default)]
     pub speaking: Option<bool>,
+    /// Declarative hand pose for both hands (`relaxed`, `open`, `wave`, `fist`, `grip`, `point`, `peace`, `clasp`).
+    #[serde(default)]
+    pub hand_pose: Option<String>,
+    #[serde(default)]
+    pub hand_l_pose: Option<String>,
+    #[serde(default)]
+    pub hand_r_pose: Option<String>,
 }
 
 fn default_base_action() -> String {

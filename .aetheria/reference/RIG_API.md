@@ -60,7 +60,8 @@ Aetheria's pure-Rust GPU rigging engine (`aetheria-rig`) handles **natural chara
 ## Natural Motion & Timing Features (Handled by Engine)
 - **Base Actions & Closed Mocap Vocabulary:** use `clip_id: "<id from list_clips>"` (e.g. `s2_walk_neutral`, `s2_walk_proud`, `s2_walk_depressed`, `s2_idle_neutral`, `s3_walk_straight`, `s3_idle_standing`, `s3_walk_brisk`) for licensed mocap motion with automatic +Z heading alignment, grounding, and 0.28s crossfades; or procedural `base`: `idle`, `walk`, `run`, `sneak`, `attack`, `jump`, `hurt`, `sit_front`, `stand_up`, `turn`, `turn_360`, `stand_then_turn_360`.
 - **Curved Paths:** `path_points: [[x,y,z], ...]` + `orient_to_path: true`.
-- **Upper Overrides:** `wave`, `point`, `shrug`, `think_chin`, `hold_prop`, `talk_gesture`.
+- **Upper Overrides:** `wave`, `point`, `shrug`, `think_chin`, `hold_prop`, `talk_gesture` (can layer on top of `clip_id` mocap beats!).
+- **Articulated 5-Finger Hand Poses:** set `hand_pose` (or per-hand `hand_l_pose` / `hand_r_pose`) to `relaxed`, `open` (`wave`), `fist`, `grip`, `point`, `peace`, or `clasp` (auto-selected for `wave`, `point`, `hold_prop`, and close hand-clasping).
 - **Blender/Anime F-Curves (`ease` or `manual_poses[].bezier`):** `anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`, or explicit `[x1, y1, x2, y2]`.
 - **Anime *On-2s* Timing:** set `anime_stepped_fps: 12` (snappy 12fps anime character holds while camera stays silky at 24/30fps).
 - **Audio Lip-Sync:** point `audio.vo` to a workspace `.wav` file for automatic formant visemes (`A/I/U/E/O/M/F`) + talk micro-gestures.
