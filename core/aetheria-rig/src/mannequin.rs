@@ -418,6 +418,7 @@ mod tests {
                         ..Default::default()
                     },
                 ],
+                spring_bones: Vec::new(),
             }],
             timeline: vec![],
             camera: vec![],

@@ -1,6 +1,7 @@
 //! High-level `RigScene` orchestrator combining stage, actors, multi-layer motion,
 //! stateless deterministic spring physics, cached 2D curved faces, and 3D camera.
 
+use crate::angular_spring::{apply_angular_springs, AngularSpringConfig};
 use crate::bvh::BvhClip;
 use crate::camera::evaluate_camera;
 use crate::character::{build_character_draw_items, ensure_shared_meshes, resolve_character_style, CharacterStyle};
@@ -165,7 +166,18 @@ impl RigScene {
 
         for actor in &self.spec.actors {
             let auto_vo = vo_mouth.or_else(|| self.vo_lipsync.as_ref().map(|tr| tr.sample(t)));
-            let (tl, pose) = self.eval_actor_pose_at(actor, &prop_map, t, auto_vo);
+            let (tl, mut pose) = self.eval_actor_pose_at(actor, &prop_map, t, auto_vo);
+            // Chained stateless angular pendulum follow-through (Head, ForeArms, or custom spring_bones)
+            let spring_cfgs = AngularSpringConfig::from_specs(&actor.spring_bones);
+            apply_angular_springs(
+                &mut pose,
+                t,
+                fps,
+                self.props_rig,
+                actor.scale,
+                &spring_cfgs,
+                |tau| self.eval_actor_pose_at(actor, &prop_map, tau, None).1,
+            );
             let skel = WorldSkeleton::solve(&pose, self.props_rig, actor.scale);
             actor_positions.insert(actor.id.clone(), pose.root_pos);
 
@@ -384,6 +396,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             pointers: Vec::new(),
             attachments: Vec::new(),
             manual_poses: Vec::new(),
+            spring_bones: Vec::new(),
         }],
         timeline: vec![
             TimelineBeat {
@@ -395,6 +408,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 yaw: Some(0.0),
                 yaw_to: Some(0.0),
                 move_to: None,
+                path_points: None,
+                orient_to_path: None,
                 target_prop: None,
                 expr: Some("senang".into()),
                 look_at: None,
@@ -411,6 +426,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 yaw: Some(0.0),
                 yaw_to: Some(90.0),
                 move_to: None,
+                path_points: None,
+                orient_to_path: None,
                 target_prop: None,
                 expr: Some("fokus".into()),
                 look_at: None,
@@ -427,6 +444,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 yaw: Some(90.0),
                 yaw_to: Some(90.0),
                 move_to: Some([1.6, 0.0, 0.0]),
+                path_points: None,
+                orient_to_path: None,
                 target_prop: None,
                 expr: Some("senang".into()),
                 look_at: None,
@@ -443,6 +462,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 yaw: Some(90.0),
                 yaw_to: Some(0.0),
                 move_to: Some([1.6, 0.0, -0.14]),
+                path_points: None,
+                orient_to_path: None,
                 target_prop: None,
                 expr: Some("tenang".into()),
                 look_at: None,
@@ -459,6 +480,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 yaw: Some(0.0),
                 yaw_to: Some(0.0),
                 move_to: None,
+                path_points: None,
+                orient_to_path: None,
                 target_prop: Some("bangku_1".into()),
                 expr: Some("tenang".into()),
                 look_at: None,
@@ -475,6 +498,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 yaw: Some(0.0),
                 yaw_to: Some(360.0),
                 move_to: Some([1.6, 0.0, 0.16]),
+                path_points: None,
+                orient_to_path: None,
                 target_prop: Some("bangku_1".into()),
                 expr: Some("semangat".into()),
                 look_at: None,

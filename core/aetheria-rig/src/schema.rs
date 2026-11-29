@@ -177,6 +177,35 @@ pub struct ActorSpec {
     /// Manual pose keyframes (e.g. created by dragging joint dots in the Mannequin UI popup or authored by the LLM).
     #[serde(default)]
     pub manual_poses: Vec<ManualPoseKeyframe>,
+    /// Optional per-bone angular pendulum spring overrides (defaults to natural Head + ForeArm follow-through).
+    #[serde(default)]
+    pub spring_bones: Vec<BoneSpringSpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BoneSpringSpec {
+    pub bone: String,
+    #[serde(default = "default_spring_strength")]
+    pub strength: f32,
+    #[serde(default = "default_spring_damping")]
+    pub damping: f32,
+    #[serde(default = "default_spring_max_deg")]
+    pub max_swing_deg: f32,
+    #[serde(default = "default_spring_gain")]
+    pub gain: f32,
+}
+
+fn default_spring_strength() -> f32 {
+    0.45
+}
+fn default_spring_damping() -> f32 {
+    0.62
+}
+fn default_spring_max_deg() -> f32 {
+    12.0
+}
+fn default_spring_gain() -> f32 {
+    0.15
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -276,6 +305,14 @@ pub struct TimelineBeat {
     pub yaw_to: Option<f32>,
     #[serde(default)]
     pub move_to: Option<[f32; 3]>,
+    /// Optional intermediate 3D waypoints `[x, y, z]` defining a smooth arc-length curved motion path
+    /// from the beat's start position through `path_points` to `move_to`.
+    #[serde(default)]
+    pub path_points: Option<Vec<[f32; 3]>>,
+    /// When true (or automatically when `path_points` is set without an explicit `yaw_to`),
+    /// turns the character smoothly along the curved path's tangent direction.
+    #[serde(default)]
+    pub orient_to_path: Option<bool>,
     #[serde(default)]
     pub target_prop: Option<String>,
     #[serde(default)]

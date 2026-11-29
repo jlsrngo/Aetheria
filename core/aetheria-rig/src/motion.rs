@@ -1,51 +1,15 @@
 //! Easing curves, CubicBezier solver, and multi-layer actor timeline evaluation.
 
+use crate::motion_path::{eval_penner_ease, sample_arc_length_path, tangent_to_yaw_deg};
 use crate::schema::{ActorSpec, PropSpec, TimelineBeat};
 use glam::Vec3;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
-/// Evaluates named easing curves (`linear`, `in_quad`, `out_quad`, `in_out_quad`,
-/// `in_cubic`, `out_cubic`, `in_out_cubic`, `out_back`, `out_elastic`).
+/// Evaluates named easing curves across all 9 Penner families (`linear`, `in/out/in_out` for
+/// `quad`, `cubic`, `quart`, `quint`, `sine`, `back`, `circ`, `bounce`, `elastic`).
 pub fn eval_ease(name: Option<&str>, x: f32) -> f32 {
-    let t = x.clamp(0.0, 1.0);
-    match name.unwrap_or("in_out_cubic").trim().to_ascii_lowercase().as_str() {
-        "linear" => t,
-        "in_quad" | "ease_in" => t * t,
-        "out_quad" | "ease_out" => 1.0 - (1.0 - t) * (1.0 - t),
-        "in_out_quad" => {
-            if t < 0.5 {
-                2.0 * t * t
-            } else {
-                1.0 - (-2.0 * t + 2.0).powi(2) * 0.5
-            }
-        }
-        "in_cubic" => t * t * t,
-        "out_cubic" => 1.0 - (1.0 - t).powi(3),
-        "out_back" => {
-            let c1 = 1.70158;
-            let c3 = c1 + 1.0;
-            1.0 + c3 * (t - 1.0).powi(3) + c1 * (t - 1.0).powi(2)
-        }
-        "out_elastic" => {
-            if t <= 0.0 {
-                0.0
-            } else if t >= 1.0 {
-                1.0
-            } else {
-                let c4 = (2.0 * PI) / 3.0;
-                2.0f32.powf(-10.0 * t) * ((t * 10.0 - 0.75) * c4).sin() + 1.0
-            }
-        }
-        _ => {
-            // Smooth C1 cubic in-out
-            if t < 0.5 {
-                4.0 * t * t * t
-            } else {
-                1.0 - (-2.0 * t + 2.0).powi(3) * 0.5
-            }
-        }
-    }
+    eval_penner_ease(name, x)
 }
 
 /// Evaluates a 1D cubic Bezier ease `(p1x, p1y, p2x, p2y)` using Newton-Raphson iterations.
@@ -150,23 +114,36 @@ pub fn evaluate_actor_timeline(
             } else {
                 eval_ease(beat.ease.as_deref(), raw_p)
             };
-            let pos = start_pos.lerp(end_pos, p);
+            let has_curve = beat.path_points.as_ref().is_some_and(|w| !w.is_empty());
+            let (mut pos, path_tangent, travel_dist) = if has_curve {
+                let wps = beat.path_points.as_deref().unwrap_or(&[]);
+                let s = sample_arc_length_path(start_pos, wps, end_pos, p);
+                (s.pos, Some(s.tangent), s.total_length)
+            } else {
+                (start_pos.lerp(end_pos, p), None, start_pos.distance(end_pos))
+            };
+            let orient_path = beat
+                .orient_to_path
+                .unwrap_or(has_curve && beat.yaw_to.is_none());
             let yaw_deg = if beat.base == "stand_then_turn_360" {
                 // First 26% stand up smoothly at start_yaw, then spin cleanly with wind-up & settle
                 let spin_p = eval_ease(Some("in_out_cubic"), ((raw_p - 0.26) / 0.74).clamp(0.0, 1.0));
                 start_yaw + (end_yaw - start_yaw) * spin_p
+            } else if orient_path {
+                if let Some(tan) = path_tangent {
+                    tangent_to_yaw_deg(tan, start_yaw)
+                } else {
+                    tangent_to_yaw_deg(end_pos - start_pos, start_yaw)
+                }
             } else {
                 start_yaw + (end_yaw - start_yaw) * p
             };
-            let pos = if beat.base == "stand_then_turn_360" {
+            if beat.base == "stand_then_turn_360" {
                 // Step forward clear of the bench during the stand-up phase (0..34%) BEFORE spinning 360°!
                 let clear_p = eval_ease(Some("out_cubic"), (raw_p / 0.34).clamp(0.0, 1.0));
-                start_pos.lerp(end_pos, clear_p)
-            } else {
-                pos
-            };
-            let dist = start_pos.distance(end_pos);
-            let move_speed = if dur > 1e-3 { dist / dur } else { 0.0 };
+                pos = start_pos.lerp(end_pos, clear_p);
+            }
+            let move_speed = if dur > 1e-3 { travel_dist / dur } else { 0.0 };
 
             // Smooth fade-in / fade-out envelope on upper-body overrides
             let target_w = beat.upper_weight.unwrap_or(1.0).clamp(0.0, 1.0);
@@ -198,7 +175,15 @@ pub fn evaluate_actor_timeline(
 
         // Advance persistent state past finished beat
         cur_pos = end_pos;
-        cur_yaw = end_yaw;
+        cur_yaw = if beat.path_points.as_ref().is_some_and(|w| !w.is_empty())
+            && beat.orient_to_path.unwrap_or(beat.yaw_to.is_none())
+        {
+            let wps = beat.path_points.as_deref().unwrap_or(&[]);
+            let end_s = sample_arc_length_path(start_pos, wps, end_pos, 1.0);
+            tangent_to_yaw_deg(end_s.tangent, end_yaw)
+        } else {
+            end_yaw
+        };
     }
 
     ActorTimelineState {
