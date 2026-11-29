@@ -44,6 +44,8 @@ pub enum DrawKind {
     MToonNoOutline,
     /// Curved 2D face patch alpha-blended onto the front of a 3D head.
     FacePatch,
+    /// Double-sided 2.5D cut-out puppet layer (`z_order` controls deterministic back-to-front draw order).
+    CutoutPart(i32),
     /// Soft radial contact shadow quad on the floor.
     ContactShadow,
     /// 2.5D Ghibli parallax backdrop card (textured alpha quad).
@@ -93,6 +95,7 @@ pub struct RigRenderer {
     outline_pipeline: wgpu::RenderPipeline,
     toon_pipeline: wgpu::RenderPipeline,
     face_pipeline: wgpu::RenderPipeline,
+    cutout_pipeline: wgpu::RenderPipeline,
     shadow_25d_pipeline: wgpu::RenderPipeline,
     frame_bgl: wgpu::BindGroupLayout,
     object_bgl: wgpu::BindGroupLayout,
@@ -383,6 +386,51 @@ impl RigRenderer {
             cache: None,
         });
 
+        let cutout_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("cutout-25d-pipeline"),
+            layout: Some(&tex_pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &toon_mod,
+                entry_point: Some("vs_main"),
+                buffers: &[vertex_layout.clone()],
+                compilation_options: Default::default(),
+            },
+            fragment: Some(wgpu::FragmentState {
+                module: &toon_mod,
+                entry_point: Some("fs_main"),
+                targets: &[Some(wgpu::ColorTargetState {
+                    format: color_format,
+                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                    write_mask: wgpu::ColorWrites::ALL,
+                })],
+                compilation_options: Default::default(),
+            }),
+            primitive: wgpu::PrimitiveState {
+                topology: wgpu::PrimitiveTopology::TriangleList,
+                front_face: wgpu::FrontFace::Ccw,
+                cull_mode: None, // Double-sided so mirror_x and rotating 2.5D puppet cards never vanish
+                ..Default::default()
+            },
+            depth_stencil: Some(wgpu::DepthStencilState {
+                format: depth_format,
+                depth_write_enabled: false,
+                depth_compare: wgpu::CompareFunction::LessEqual,
+                stencil: Default::default(),
+                bias: wgpu::DepthBiasState {
+                    constant: -2,
+                    slope_scale: -1.0,
+                    clamp: 0.0,
+                },
+            }),
+            multisample: wgpu::MultisampleState {
+                count: MSAA_SAMPLES,
+                mask: !0,
+                alpha_to_coverage_enabled: false,
+            },
+            multiview: None,
+            cache: None,
+        });
+
         let shadow_25d_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("shadow-25d-pipeline"),
             layout: Some(&tex_pipeline_layout),
@@ -451,6 +499,7 @@ impl RigRenderer {
             outline_pipeline,
             toon_pipeline,
             face_pipeline,
+            cutout_pipeline,
             shadow_25d_pipeline,
             frame_bgl,
             object_bgl,
@@ -687,7 +736,10 @@ impl RigRenderer {
         let total_items = items.len().max(1);
         let mut obj_bytes = vec![0u8; total_items * stride];
         for (i, item) in items.iter().enumerate() {
-            let use_tex = if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline)
+            let use_tex = if matches!(item.kind, DrawKind::CutoutPart(_)) && item.texture_key.is_some()
+            {
+                3.0
+            } else if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline)
                 && item.texture_key.is_some()
             {
                 2.0
@@ -861,6 +913,42 @@ impl RigRenderer {
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     rpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                }
+            }
+
+            // 6. Double-sided 2.5D Cut-Out Puppet layers (GreasePencil-style z_order + back-to-front sort)
+            let mut cutout_indices: Vec<(usize, i32, f32)> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    if let DrawKind::CutoutPart(z_order) = item.kind {
+                        let dist2 = item.model.w_axis.truncate().distance_squared(camera.eye);
+                        Some((i, z_order, dist2))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !cutout_indices.is_empty() {
+                cutout_indices.sort_by(|a, b| {
+                    a.1.cmp(&b.1).then_with(|| b.2.total_cmp(&a.2))
+                });
+                rpass.set_pipeline(&self.cutout_pipeline);
+                rpass.set_bind_group(0, &frame_bg, &[]);
+                for (i, _, _) in cutout_indices {
+                    let item = &items[i];
+                    if let Some(gm) = self.meshes.get(&item.mesh_key) {
+                        let tbg = item
+                            .texture_key
+                            .and_then(|k| self.textures.get(&k))
+                            .map(|t| &t.bind_group)
+                            .unwrap_or(&self.default_tex_bg);
+                        rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                        rpass.set_bind_group(2, tbg, &[]);
+                        rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        rpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                    }
                 }
             }
         }

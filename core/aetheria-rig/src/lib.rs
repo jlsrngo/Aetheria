@@ -9,6 +9,8 @@ pub mod character_cloth;
 mod character_head;
 mod character_limbs;
 pub mod character_presets;
+pub mod cutout_rig;
+pub mod cutout_slice;
 pub mod demo_spec;
 pub mod face_atlas;
 pub mod fcurve;
@@ -45,6 +47,14 @@ pub use character::{
     build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
     list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
 };
+pub use cutout_rig::{
+    append_cutout_actor_draw_items, auto_fit_part_size, bind_cutout_rig, default_pivot_for_bone,
+    default_z_order_for_bone, CutoutBindInput, CutoutPartSpec, CutoutRigSpec, CutoutViewsSpec,
+    LoadedCutoutRig,
+};
+pub use cutout_slice::{
+    slice_cutout_sheet, CutoutSliceManifest, CutoutSliceOptions, CutoutSlicePart,
+};
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
 pub use gltf_actor::emit_gltf_actor;
@@ -69,7 +79,10 @@ pub use schema::{
     TimelineBeat,
 };
 pub use skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
-pub use skin25d::{build_skinned_attachment_mesh, compute_auto_weights, BoneInfluence};
+pub use skin25d::{
+    build_skinned_attachment_mesh, build_skinned_attachment_mesh_with_pivot, compute_auto_weights,
+    BoneInfluence, DualQuat,
+};
 pub use spring::{evaluate_stateless_spring, SpringParams};
 pub use sprite_clip::{
     detect_corner_key_rgb, emit_sprite_clip_actor, estimate_contact_foot_stride,

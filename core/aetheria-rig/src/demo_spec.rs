@@ -75,6 +75,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             sprite_clips: HashMap::new(),
             model_path: None,
             model_animation: None,
+            cutout_rig: None,
         }],
         timeline: vec![
             TimelineBeat {

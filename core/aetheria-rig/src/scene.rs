@@ -8,6 +8,7 @@ use crate::character::{
     build_character_draw_items_with_hands, build_verlet_cloth_draw_items, ensure_shared_meshes,
     resolve_character_style, CharacterStyle,
 };
+use crate::cutout_rig::{append_cutout_actor_draw_items, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::emit_gltf_actor;
 use crate::gltf_model::LoadedGltfModel;
@@ -40,6 +41,7 @@ pub struct RigScene {
     bvh_cache: HashMap<String, BvhClip>,
     sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     gltf_models_cache: HashMap<String, LoadedGltfModel>,
+    cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -61,6 +63,7 @@ impl RigScene {
             bvh_cache: caches.bvh_cache,
             sprite_clips_cache: caches.sprite_clips_cache,
             gltf_models_cache: caches.gltf_models_cache,
+            cutout_rigs_cache: caches.cutout_rigs_cache,
             vo_lipsync: caches.vo_lipsync,
         })
     }
@@ -69,9 +72,19 @@ impl RigScene {
         self.props_rig
     }
 
-    /// Resolves per-actor proportions (e.g. Chibi 3D-stickman vs 6.5-head Anime Hero `aria`).
+    /// Resolves per-actor proportions (e.g. Chibi 3D-stickman vs 6.5-head Anime Hero `aria`,
+    /// or `cutout-rig.json`'s declared proportions when `actor.proportions` is unset).
     pub fn actor_props(&self, actor: &ActorSpec) -> RigProportions {
-        RigProportions::for_preset(&actor.preset, actor.proportions.as_deref())
+        let cutout_prop = actor
+            .cutout_rig
+            .as_deref()
+            .map(str::trim)
+            .and_then(|rel| self.cutout_rigs_cache.get(rel))
+            .map(|r| r.spec.proportions.as_str());
+        RigProportions::for_preset(
+            &actor.preset,
+            actor.proportions.as_deref().or(cutout_prop),
+        )
     }
 
     /// Public pose evaluator used by the pure-CPU motion QA verifier (`crate::qa`).
@@ -406,6 +419,27 @@ impl RigScene {
                         &tl.base_action,
                         actor.model_animation.as_deref(),
                         face_state,
+                        renderer,
+                        &mut items,
+                    );
+                    append_actor_attachments(
+                        actor,
+                        skel,
+                        &camera,
+                        self.project_root.as_deref(),
+                        renderer,
+                        &mut items,
+                    );
+                    continue;
+                }
+            }
+            if let Some(rel_cutout) = actor.cutout_rig.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(loaded_cutout) = self.cutout_rigs_cache.get(rel_cutout) {
+                    append_cutout_actor_draw_items(
+                        &actor.id,
+                        loaded_cutout,
+                        skel,
+                        &camera,
                         renderer,
                         &mut items,
                     );

@@ -1,14 +1,16 @@
-//! 2.5D Mesh Linear Blend Skinning (LBS) for flexible PNG artwork attached to Mannequin bones
-//! (adapted from AniCraft ADR 0071 `skin.rs` + `weights.rs`).
+//! 2.5D Mesh Dual Quaternion Skinning (DQS) for flexible PNG artwork attached to Mannequin bones.
 //!
-//! Instead of rigid flat cards that crack open at elbows, knees, or waists, an LLM-generated PNG
-//! specifying `skin_bones: ["UpperArmR", "ForeArmR"]` (or `["Pelvis", "SpineLower", "SpineUpper"]`)
-//! is tessellated into a smooth 2.5D grid, automatically bound via inverse-4th-power segment distance
-//! (up to 4 bone influences normalized to 1), and deformed seamlessly in world space.
+//! DQS core math (conversion, antipodal hemisphere check, weighted accumulation, normalization,
+//! and vertex/normal transform) is adapted algorithmically from Blender (`GPL-2.0-or-later`):
+//! - `source/blender/blenkernel/intern/armature_deform.cc` (`BoneDeformDualQuaternionMixer`)
+//! - `source/blender/blenlib/intern/math_rotation_c.cc` (`mat4_to_dquat`, `add_weighted_dq_dq`, `mul_v3m3_dq`)
+//!
+//! Unlike Linear Blend Skinning (LBS), DQS preserves volume when 2.5D sleeves, limbs, or torsos bend
+//! 90 degrees+ at elbows, knees, or waists without collapsing inward ("candy-wrapper" artifact).
 
 use crate::mesh::{MeshData, Vertex};
 use crate::skeleton::{BoneId, SkeletonPose, WorldSkeleton};
-use glam::{Mat4, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 
 pub const MAX_INFLUENCES: usize = 4;
 const NEAR_FLOOR: f32 = 0.015;
@@ -18,6 +20,123 @@ const FAINT_WEIGHT: f32 = 0.01;
 pub struct BoneInfluence {
     pub bone_idx: usize,
     pub weight: f32,
+}
+
+/// Rigid-transform Dual Quaternion (`rot + epsilon * dual`), matching Blender's `DualQuat`
+/// layout for volume-preserving bone blending.
+#[derive(Debug, Clone, Copy)]
+pub struct DualQuat {
+    /// Non-dual rotation quaternion.
+    pub rot: Quat,
+    /// Dual translation quaternion in `[w, x, y, z]` order.
+    pub dual: [f32; 4],
+}
+
+impl DualQuat {
+    /// Zero accumulator matching Blender's zero-initialized mixer prior to bone accumulation.
+    pub const ZERO: Self = Self {
+        rot: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+        dual: [0.0; 4],
+    };
+
+    /// Constructs a unit dual quaternion from a rigid transform (`rot`, `translation`).
+    pub fn from_rot_translation(rot: Quat, t: Vec3) -> Self {
+        let q = rot.normalize();
+        // q_dual = 0.5 * (0, t) * q (matching `math_rotation_c.cc` lines 2055-2058)
+        let dual = [
+            -0.5 * (t.x * q.x + t.y * q.y + t.z * q.z),
+            0.5 * (t.x * q.w + t.y * q.z - t.z * q.y),
+            0.5 * (-t.x * q.z + t.y * q.w + t.z * q.x),
+            0.5 * (t.x * q.y - t.y * q.x + t.z * q.w),
+        ];
+        Self { rot: q, dual }
+    }
+
+    /// Constructs a rigid dual quaternion from a bone skinning transform `M = T_posed * T_rest^-1`.
+    pub fn from_rigid_mat4(m: Mat4) -> Self {
+        let (_, rot, trans) = m.to_scale_rotation_translation();
+        Self::from_rot_translation(rot, trans)
+    }
+
+    /// Accumulates `weight * other` using Blender's antipodal hemisphere sign check
+    /// (`dot(acc.rot, other.rot) < 0` -> flip sign) so vertices take the shortest rotation arc.
+    pub fn add_weighted(&mut self, other: &Self, weight: f32) {
+        let w = if self.rot.dot(other.rot) < 0.0 {
+            -weight
+        } else {
+            weight
+        };
+        self.rot = Quat::from_xyzw(
+            self.rot.x + w * other.rot.x,
+            self.rot.y + w * other.rot.y,
+            self.rot.z + w * other.rot.z,
+            self.rot.w + w * other.rot.w,
+        );
+        for i in 0..4 {
+            self.dual[i] += w * other.dual[i];
+        }
+    }
+
+    /// Scales accumulated components by `1 / total_weight` prior to vertex transformation.
+    pub fn normalize_by(&mut self, total_weight: f32) {
+        let inv = if total_weight.abs() > 1e-8 {
+            1.0 / total_weight
+        } else {
+            1.0
+        };
+        self.rot = Quat::from_xyzw(
+            self.rot.x * inv,
+            self.rot.y * inv,
+            self.rot.z * inv,
+            self.rot.w * inv,
+        );
+        for d in &mut self.dual {
+            *d *= inv;
+        }
+    }
+
+    /// Transforms position `p` and normal `n` via `mul_v3m3_dq` (matching `math_rotation_c.cc`
+    /// lines 2198-2249) without losing joint volume.
+    pub fn transform_point_and_normal(&self, p: Vec3, n: Vec3) -> (Vec3, Vec3) {
+        let w = self.rot.w;
+        let x = self.rot.x;
+        let y = self.rot.y;
+        let z = self.rot.z;
+        let len2 = w * w + x * x + y * y + z * z;
+        if len2 <= 1e-10 {
+            return (p, n);
+        }
+        let inv_len2 = 1.0 / len2;
+
+        let rot_m = Mat3::from_cols(
+            Vec3::new(
+                w * w + x * x - y * y - z * z,
+                2.0 * (x * y + w * z),
+                2.0 * (x * z - w * y),
+            ),
+            Vec3::new(
+                2.0 * (x * y - w * z),
+                w * w + y * y - x * x - z * z,
+                2.0 * (y * z + w * x),
+            ),
+            Vec3::new(
+                2.0 * (x * z + w * y),
+                2.0 * (y * z - w * x),
+                w * w + z * z - x * x - y * y,
+            ),
+        );
+
+        let [t0, t1, t2, t3] = self.dual;
+        let trans = Vec3::new(
+            2.0 * (-t0 * x + w * t1 - t2 * z + y * t3),
+            2.0 * (-t0 * y + t1 * z - x * t3 + w * t2),
+            2.0 * (-t0 * z + x * t2 + w * t3 - t1 * y),
+        );
+
+        let posed_p = (rot_m * p + trans) * inv_len2;
+        let posed_n = (rot_m * n).normalize_or_zero();
+        (posed_p, posed_n)
+    }
 }
 
 /// Shortest Euclidean distance from point `p` to 3D line segment `a..b`.
@@ -31,8 +150,8 @@ pub fn point_segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     p.distance(a + ab * t)
 }
 
-/// Computes normalized auto-binding LBS weights (`sum == 1.0`, `<= MAX_INFLUENCES`) using
-/// AniCraft's inverse-4th-power distance law to each bone segment in rest space.
+/// Computes normalized auto-binding weights (`sum == 1.0`, `<= MAX_INFLUENCES`) using
+/// inverse-4th-power distance falloff to each bone segment in rest space.
 pub fn compute_auto_weights(p_rest: Vec3, segments: &[(Vec3, Vec3)]) -> Vec<BoneInfluence> {
     let mut raw: Vec<BoneInfluence> = segments
         .iter()
@@ -70,7 +189,7 @@ pub fn compute_auto_weights(p_rest: Vec3, segments: &[(Vec3, Vec3)]) -> Vec<Bone
     raw
 }
 
-fn bone_rest_segment(rest: &WorldSkeleton, bone: BoneId) -> (Vec3, Vec3) {
+pub(crate) fn bone_rest_segment(rest: &WorldSkeleton, bone: BoneId) -> (Vec3, Vec3) {
     let start = rest.bone_pos(bone);
     let child = match bone {
         BoneId::Pelvis => Some(BoneId::SpineLower),
@@ -98,8 +217,7 @@ fn bone_rest_segment(rest: &WorldSkeleton, bone: BoneId) -> (Vec3, Vec3) {
     (start, end)
 }
 
-/// Builds a smoothly LBS-deformed 2.5D grid mesh in world space for an attachment bound to
-/// `skin_bones` (e.g. `["UpperArmR", "ForeArmR"]` or `["Pelvis", "SpineLower", "SpineUpper"]`).
+/// Builds a smoothly DQS-deformed 2.5D grid mesh in world space centered on the bone chain bounds.
 pub fn build_skinned_attachment_mesh(
     skel: &WorldSkeleton,
     skin_bones: &[BoneId],
@@ -108,14 +226,40 @@ pub fn build_skinned_attachment_mesh(
     cols: u32,
     rows: u32,
 ) -> MeshData {
-    let cols = cols.clamp(2, 16);
-    let rows = rows.clamp(2, 24);
+    build_skinned_attachment_mesh_with_pivot(
+        skel,
+        skin_bones,
+        size,
+        [0.5, 0.5],
+        offset,
+        false,
+        cols,
+        rows,
+    )
+}
+
+/// Builds a smoothly Dual-Quaternion-Skinned (DQS) 2.5D grid mesh anchored at normalized texture
+/// `pivot_uv` (`[0, 0]` top-left, `[1, 1]` bottom-right).
+/// When `pivot_uv == [0.5, 0.5]`, anchors at the chain bounding-box center; otherwise anchors at
+/// the primary bone's rest origin (`skin_bones[0]`) so shoulders/hips align cleanly with joints.
+#[allow(clippy::too_many_arguments)]
+pub fn build_skinned_attachment_mesh_with_pivot(
+    skel: &WorldSkeleton,
+    skin_bones: &[BoneId],
+    size: [f32; 2],
+    pivot_uv: [f32; 2],
+    offset: Vec3,
+    mirror_x: bool,
+    cols: u32,
+    rows: u32,
+) -> MeshData {
+    let cols = cols.clamp(2, 20);
+    let rows = rows.clamp(2, 28);
     let rest_pose = SkeletonPose::default();
     let rest = WorldSkeleton::solve(&rest_pose, skel.props, skel.scale);
 
-    // Collect rest segments and per-bone world skinning matrices: M_skin = T_posed * T_rest^-1
     let mut segments = Vec::with_capacity(skin_bones.len());
-    let mut skin_mats = Vec::with_capacity(skin_bones.len());
+    let mut bone_dqs = Vec::with_capacity(skin_bones.len());
     let mut min_p = Vec3::splat(f32::INFINITY);
     let mut max_p = Vec3::splat(f32::NEG_INFINITY);
 
@@ -127,33 +271,44 @@ pub fn build_skinned_attachment_mesh(
 
         let t_rest = Mat4::from_rotation_translation(rest.bone_rot(b), rest.bone_pos(b));
         let t_posed = Mat4::from_rotation_translation(skel.bone_rot(b), skel.bone_pos(b));
-        skin_mats.push(t_posed * t_rest.inverse());
+        let skin_mat = t_posed * t_rest.inverse();
+        bone_dqs.push(DualQuat::from_rigid_mat4(skin_mat));
     }
 
-    let center_rest = (min_p + max_p) * 0.5 + offset * skel.scale;
-    let half_w = (size[0].clamp(0.05, 4.0) * skel.scale) * 0.5;
-    let half_h = (size[1].clamp(0.05, 4.0) * skel.scale) * 0.5;
+    let use_chain_center = (pivot_uv[0] - 0.5).abs() < 1e-3 && (pivot_uv[1] - 0.5).abs() < 1e-3;
+    let anchor_rest = if use_chain_center || skin_bones.is_empty() {
+        (min_p + max_p) * 0.5 + offset * skel.scale
+    } else {
+        rest.bone_pos(skin_bones[0]) + offset * skel.scale
+    };
+
+    let full_w = size[0].clamp(0.04, 4.0) * skel.scale;
+    let full_h = size[1].clamp(0.04, 4.0) * skel.scale;
+    let pu_raw = pivot_uv[0].clamp(0.0, 1.0);
+    let pu_eff = if mirror_x { 1.0 - pu_raw } else { pu_raw };
+    let pv = pivot_uv[1].clamp(0.0, 1.0);
 
     let mut vertices = Vec::with_capacity(((cols + 1) * (rows + 1)) as usize);
     let mut indices = Vec::with_capacity((cols * rows * 6) as usize);
 
     for iy in 0..=rows {
-        let v = iy as f32 / rows as f32; // 0 = top (+half_h), 1 = bottom (-half_h)
-        let ly = (0.5 - v) * (half_h * 2.0);
+        let v = iy as f32 / rows as f32; // 0 = top (+Y), 1 = bottom (-Y)
+        let ly = (pv - v) * full_h;
         for ix in 0..=cols {
-            let u = ix as f32 / cols as f32;
-            let lx = (u - 0.5) * (half_w * 2.0);
-            let p_rest = center_rest + Vec3::new(lx, ly, 0.0);
+            let u_raw = ix as f32 / cols as f32;
+            let lx = (u_raw - pu_eff) * full_w;
+            let uv_u = if mirror_x { 1.0 - u_raw } else { u_raw };
+            let p_rest = anchor_rest + Vec3::new(lx, ly, 0.0);
 
             let weights = compute_auto_weights(p_rest, &segments);
-            let mut p_posed = Vec3::ZERO;
-            let mut n_posed = Vec3::ZERO;
+            let mut dq_acc = DualQuat::ZERO;
+            let mut w_tot = 0.0f32;
             for inf in weights {
-                let m = skin_mats[inf.bone_idx];
-                p_posed += m.transform_point3(p_rest) * inf.weight;
-                n_posed += m.transform_vector3(Vec3::Z) * inf.weight;
+                dq_acc.add_weighted(&bone_dqs[inf.bone_idx], inf.weight);
+                w_tot += inf.weight;
             }
-            let n = n_posed.normalize_or_zero();
+            dq_acc.normalize_by(w_tot);
+            let (p_posed, n) = dq_acc.transform_point_and_normal(p_rest, Vec3::Z);
             let n_arr = if n.length_squared() > 1e-6 {
                 n.to_array()
             } else {
@@ -163,7 +318,7 @@ pub fn build_skinned_attachment_mesh(
                 pos: p_posed.to_array(),
                 normal: n_arr,
                 smooth_normal: n_arr,
-                uv: [u, v],
+                uv: [uv_u, v],
             });
         }
     }
@@ -205,11 +360,12 @@ mod tests {
     }
 
     #[test]
-    fn skinned_25d_arm_bends_smoothly_along_90_degree_elbow() {
+    fn skinned_25d_arm_bends_with_dqs_preserving_elbow_volume_and_antipodal_continuity() {
         let props = RigProportions::default();
         let rest_skel = WorldSkeleton::solve(&SkeletonPose::default(), props, 1.0);
         let mut bent_pose = SkeletonPose::default();
-        bent_pose.set_euler(BoneId::ForeArmR, -1.45, 0.0, 0.0); // ~83° forward elbow bend
+        // Extreme ~155° elbow bend tests both volume preservation and antipodal quaternion continuity
+        bent_pose.set_euler(BoneId::ForeArmR, -2.70, 0.0, 0.0);
         let bent_skel = WorldSkeleton::solve(&bent_pose, props, 1.0);
 
         let bones = [BoneId::UpperArmR, BoneId::ForeArmR];
@@ -217,18 +373,66 @@ mod tests {
         let bent_mesh = build_skinned_attachment_mesh(&bent_skel, &bones, [0.16, 0.44], Vec3::ZERO, 4, 8);
 
         assert_eq!(rest_mesh.vertices.len(), 45);
-        // Top row (shoulder) stays essentially fixed; bottom row (wrist) swings forward (+Z)!
         let top_rest = Vec3::from_array(rest_mesh.vertices[2].pos);
         let top_bent = Vec3::from_array(bent_mesh.vertices[2].pos);
-        let bot_rest = Vec3::from_array(rest_mesh.vertices[42].pos);
-        let bot_bent = Vec3::from_array(bent_mesh.vertices[42].pos);
-
         assert!(top_rest.distance(top_bent) < 0.02, "shoulder vertices should stay anchored");
+
+        // Elbow mid-row width across X should NOT collapse even at 155° bend (LBS would shrink toward 0)
+        let mid_row = 4 * 5;
+        let left_edge = Vec3::from_array(bent_mesh.vertices[mid_row].pos);
+        let right_edge = Vec3::from_array(bent_mesh.vertices[mid_row + 4].pos);
+        let bent_width = left_edge.distance(right_edge);
         assert!(
-            bot_bent.z > bot_rest.z + 0.12,
-            "wrist vertices should swing forward (+Z) with forearm: rest={:?} bent={:?}",
-            bot_rest,
-            bot_bent
+            bent_width > 0.12,
+            "DQS must preserve elbow card width near 0.16m, got {}",
+            bent_width
         );
+
+        // Verify antipodal negation of a quaternion gives identical DQS output
+        let dq_pos = DualQuat::from_rot_translation(Quat::from_rotation_x(2.8), Vec3::new(0.1, 0.2, 0.3));
+        let mut dq_neg = dq_pos;
+        dq_neg.rot = -dq_neg.rot;
+        dq_neg.dual = dq_neg.dual.map(|v| -v);
+
+        let dq_base = DualQuat::from_rot_translation(Quat::IDENTITY, Vec3::ZERO);
+        let mut acc1 = DualQuat::ZERO;
+        acc1.add_weighted(&dq_base, 0.5);
+        acc1.add_weighted(&dq_pos, 0.5);
+        let mut acc2 = DualQuat::ZERO;
+        acc2.add_weighted(&dq_base, 0.5);
+        acc2.add_weighted(&dq_neg, 0.5);
+        let (p1, _) = acc1.transform_point_and_normal(Vec3::new(0.1, 0.0, 0.0), Vec3::Z);
+        let (p2, _) = acc2.transform_point_and_normal(Vec3::new(0.1, 0.0, 0.0), Vec3::Z);
+        assert!(p1.distance(p2) < 1e-5, "antipodal hemisphere check must be sign-invariant");
+
+        // Verify mirror_x with off-center pivot preserves anchor alignment & mirrors around joint X
+        let m_normal = build_skinned_attachment_mesh_with_pivot(
+            &rest_skel,
+            &bones,
+            [0.24, 0.60],
+            [0.25, 0.15],
+            Vec3::ZERO,
+            false,
+            4,
+            4,
+        );
+        let m_mirror = build_skinned_attachment_mesh_with_pivot(
+            &rest_skel,
+            &bones,
+            [0.24, 0.60],
+            [0.25, 0.15],
+            Vec3::ZERO,
+            true,
+            4,
+            4,
+        );
+        // Pixel UV (0.25, 0.15) lives at col=1 in m_normal and col=3 (u=0.75 -> uv_u=0.25) in m_mirror;
+        // both MUST map directly onto `UpperArmR` rest origin `x = shoulder_R.x`!
+        let sh_x = rest_skel.bone_pos(BoneId::UpperArmR).x;
+        let row_pivot = 0; // check near top row column alignment
+        let n_col1_x = m_normal.vertices[row_pivot * 5 + 1].pos[0];
+        let m_col3_x = m_mirror.vertices[row_pivot * 5 + 3].pos[0];
+        assert!((n_col1_x - sh_x).abs() < 1e-4, "normal pivot x must equal shoulder: {}", n_col1_x);
+        assert!((m_col3_x - sh_x).abs() < 1e-4, "mirrored pivot x must equal shoulder: {}", m_col3_x);
     }
 }

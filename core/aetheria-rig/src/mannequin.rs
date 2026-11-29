@@ -466,6 +466,7 @@ mod tests {
                 sprite_clips: HashMap::new(),
                 model_path: None,
                 model_animation: None,
+                cutout_rig: None,
             }],
             timeline: vec![],
             camera: vec![],

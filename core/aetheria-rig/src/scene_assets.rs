@@ -2,6 +2,7 @@
 //! packages, `.glb`/`.vrm` anime character models, and WAV lip-sync tracks).
 
 use crate::bvh::BvhClip;
+use crate::cutout_rig::LoadedCutoutRig;
 use crate::gltf_model::LoadedGltfModel;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
 use crate::motion_library::MotionLibrary;
@@ -14,6 +15,7 @@ pub(crate) struct SceneAssetCaches {
     pub bvh_cache: HashMap<String, BvhClip>,
     pub sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     pub gltf_models_cache: HashMap<String, LoadedGltfModel>,
+    pub cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -112,6 +114,35 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
+    // Preload 2.5D Cut-Out Puppet rigs (`cutout-rig.json`) strictly inside project_root
+    let mut cutout_rigs_cache = HashMap::new();
+    for a in &spec.actors {
+        if let Some(ref rel_rig) = a.cutout_rig {
+            let rel = rel_rig.trim();
+            if rel.is_empty() {
+                continue;
+            }
+            if rel.contains("..") || PathBuf::from(rel).is_absolute() {
+                return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
+            }
+            let root = project_root.ok_or_else(|| {
+                format!("Actor '{}' cutout_rig '{}' requires an isolated project root", a.id, rel)
+            })?;
+            if !cutout_rigs_cache.contains_key(rel) {
+                let full = root.join(rel);
+                let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                let canon_file = full
+                    .canonicalize()
+                    .map_err(|e| format!("Failed locating cutout_rig '{}': {}", rel, e))?;
+                if !canon_file.starts_with(&canon_root) {
+                    return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
+                }
+                let loaded = LoadedCutoutRig::load_from_path(&canon_file)?;
+                cutout_rigs_cache.insert(rel.to_string(), loaded);
+            }
+        }
+    }
+
     let vo_lipsync = project_root.and_then(|root| {
         let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
         let vo_path = root.join(vo_rel);
@@ -126,6 +157,7 @@ pub(crate) fn preload_scene_assets(
         bvh_cache,
         sprite_clips_cache,
         gltf_models_cache,
+        cutout_rigs_cache,
         vo_lipsync,
     })
 }

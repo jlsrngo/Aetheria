@@ -76,13 +76,18 @@ impl RigFilmSpec {
             return Err("rig-film.json must define at least one actor".to_string());
         }
         for a in &self.actors {
-            if let Some(ref mp) = a.model_path {
-                let trimmed = mp.trim();
-                if trimmed.contains("..") || std::path::Path::new(trimmed).is_absolute() {
-                    return Err(format!(
-                        "Actor '{}' model_path '{}' escapes isolated workspace",
-                        a.id, trimmed
-                    ));
+            for (field, path_opt) in [
+                ("model_path", a.model_path.as_deref()),
+                ("cutout_rig", a.cutout_rig.as_deref()),
+            ] {
+                if let Some(mp) = path_opt {
+                    let trimmed = mp.trim();
+                    if trimmed.contains("..") || std::path::Path::new(trimmed).is_absolute() {
+                        return Err(format!(
+                            "Actor '{}' {} '{}' escapes isolated workspace",
+                            a.id, field, trimmed
+                        ));
+                    }
                 }
             }
         }
@@ -208,6 +213,10 @@ pub struct ActorSpec {
     /// Optional explicit embedded glTF animation clip name (otherwise auto-matched to timeline action or retargeted from WorldSkeleton).
     #[serde(default)]
     pub model_animation: Option<String>,
+    /// Optional workspace-relative path to a 2.5D Cut-Out Puppet rig (`characters/<slug>/cutout-rig.json`)
+    /// rendered via layered double-sided PNG cards with joint pivots and DQS skinning.
+    #[serde(default)]
+    pub cutout_rig: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

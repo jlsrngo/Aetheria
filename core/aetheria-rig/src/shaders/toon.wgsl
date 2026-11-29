@@ -57,6 +57,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let l = normalize(frame.light_dir.xyz);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
 
+    if (obj.params.z > 2.5) {
+        // 2.5D Cut-Out Puppet layer: preserve hand-painted shading & ink outlines, apply layer tint/opacity
+        let tex = textureSample(face_tex, face_sampler, in.uv);
+        let alpha = tex.a * obj.base_color.a;
+        if (alpha < 0.04) {
+            discard;
+        }
+        let lit = abs(dot(n, l));
+        let soft_shade = mix(0.95, 1.02, smoothstep(0.0, 0.85, lit));
+        return vec4<f32>(clamp(tex.rgb * obj.base_color.rgb * soft_shade, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+    }
+
     if (obj.params.z > 1.5) {
         // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout)
         let tex = textureSample(face_tex, face_sampler, in.uv);

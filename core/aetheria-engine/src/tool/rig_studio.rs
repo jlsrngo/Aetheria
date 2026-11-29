@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use crate::paths::{contains_path, locate_ffmpeg_binary, now_ms};
 use crate::studio::rig_bridge::{
     decode_video_to_rgba_frames, parse_key_rgb_opt, render_rig_film_mp4_sync,
-    render_rig_preview_png_sync,
+    render_rig_preview_png_sync, run_cutout_bind_isolated, run_cutout_slice_isolated,
 };
 use crate::tool::path_guard::resolve_isolated_path;
 
@@ -29,8 +29,8 @@ pub fn rig_studio_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["presets", "list_clips", "preview", "qa", "render", "sprite_ingest"],
-                        "description": "Operation: `presets` (catalog), `list_clips` (closed motion clip vocabulary: id/tag/durasiDetik only), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest` (convert video/GIF into transparent 2D SpriteClip)."
+                        "enum": ["presets", "list_clips", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind"],
+                        "description": "Operation: `presets` (catalog), `list_clips` (closed motion clip vocabulary: id/tag/durasiDetik only), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest` (convert video/GIF into transparent 2D SpriteClip), `cutout_slice` (key background + slice 2.5D sheet into numbered parts + parts_grid.png), `cutout_bind` (map sliced parts onto bones -> cutout-rig.json)."
                     },
                     "specPath": {
                         "type": "string",
@@ -68,7 +68,32 @@ pub fn rig_studio_tool_definition() -> Value {
                     },
                     "keyColor": {
                         "type": "string",
-                        "description": "For `sprite_ingest`: `auto` or `#RRGGBB` chroma key color."
+                        "description": "For `sprite_ingest` or `cutout_slice`: `auto` or `#RRGGBB` chroma key color."
+                    },
+                    "inputImagePath": {
+                        "type": "string",
+                        "description": "For `cutout_slice`: workspace-relative 2.5D cut-out sheet path (e.g. `characters/girl/sheet.jpg`)."
+                    },
+                    "characterDir": {
+                        "type": "string",
+                        "description": "For `cutout_bind`: workspace-relative character folder (e.g. `characters/girl`) containing `cutout-slices.json`."
+                    },
+                    "name": {
+                        "type": "string",
+                        "description": "For `cutout_bind`: actor rig display name."
+                    },
+                    "proportions": {
+                        "type": "string",
+                        "enum": ["anime", "chibi"],
+                        "description": "For `cutout_bind`: skeleton proportions (default `anime`)."
+                    },
+                    "view": {
+                        "type": "string",
+                        "enum": ["front", "side"],
+                        "description": "For `cutout_bind`: camera view slot (`front` default or `side`)."
+                    },
+                    "bindings": {
+                        "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`."
                     }
                 },
                 "required": ["action"]
@@ -353,9 +378,72 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Err(e) => json!({ "ok": false, "error": format!("sprite_ingest worker failed: {}", e) }),
             }
         }
+        "cutout_slice" => {
+            let input_rel = args
+                .get("inputImagePath")
+                .or_else(|| args.get("input_image_path"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let out_rel = args
+                .get("outputDir")
+                .or_else(|| args.get("output_dir"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let ws_root = Path::new(workspace_dir);
+            let key_col = args.get("keyColor").or_else(|| args.get("key_color")).and_then(Value::as_str);
+            let tol = args.get("tolerance").and_then(Value::as_f64).map(|v| v as f32);
+            let pad = args.get("paddingPx").and_then(Value::as_u64).map(|v| v as u32);
+            match run_cutout_slice_isolated(ws_root, input_rel, out_rel, key_col, tol, pad).await {
+                Ok((manifest, grid_bytes)) => {
+                    let count = manifest.parts.len();
+                    let grid_rel = format!("{}/{}", out_rel.trim().trim_end_matches('/'), manifest.grid_preview);
+                    let mut out = json!({
+                        "ok": true,
+                        "manifest": manifest,
+                        "outputDir": out_rel.trim(),
+                        "output": format!("Sliced {} transparent cut-out parts into `{}` and rendered `{}` for vision mapping.", count, out_rel.trim(), grid_rel),
+                    });
+                    if let (Some(bytes), Some(obj)) = (grid_bytes, out.as_object_mut()) {
+                        obj.insert("_vision_images".into(), json!([format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&bytes))]));
+                        obj.insert("_vision_image_labels".into(), json!([format!("{} (map #N -> BoneId using cutout_bind)", grid_rel)]));
+                    }
+                    out
+                }
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        "cutout_bind" => {
+            let char_rel = args
+                .get("characterDir")
+                .or_else(|| args.get("character_dir"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let Some(bindings) = args.get("bindings") else {
+                return json!({ "ok": false, "error": "cutout_bind requires `bindings`" });
+            };
+            let ws_root = Path::new(workspace_dir);
+            match run_cutout_bind_isolated(
+                ws_root,
+                char_rel,
+                args.get("name").and_then(Value::as_str),
+                args.get("proportions").and_then(Value::as_str),
+                args.get("view").and_then(Value::as_str),
+                bindings,
+            )
+            .await
+            {
+                Ok(rig_spec) => json!({
+                    "ok": true,
+                    "rig": rig_spec,
+                    "rigPath": format!("{}/cutout-rig.json", char_rel.trim().trim_end_matches('/')),
+                    "output": format!("Bound cut-out puppet into `{}/cutout-rig.json`. Reference via `actors[].cutout_rig` in rig-film.json.", char_rel.trim().trim_end_matches('/')),
+                }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use presets | list_clips | preview | qa | render | sprite_ingest.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind.", other)
         }),
     }
 }
@@ -411,6 +499,63 @@ mod tests {
         // Path traversal must be rejected cleanly
         let bad = execute_rig_studio(&ws, &json!({ "action": "preview", "specPath": "../../outside.json" })).await;
         assert_eq!(bad["ok"], false);
+
+        // Cut-out 2.5D slice + bind via rig_studio + path traversal rejection
+        let mut sheet_rgba = vec![247u8; 100 * 80 * 4];
+        for i in (0..sheet_rgba.len()).step_by(4) {
+            sheet_rgba[i + 1] = 242;
+            sheet_rgba[i + 2] = 224;
+            sheet_rgba[i + 3] = 255;
+        }
+        for y in 15..55 {
+            for x in 20..70 {
+                let p = (y * 100 + x) * 4;
+                sheet_rgba[p] = 215;
+                sheet_rgba[p + 1] = 155;
+                sheet_rgba[p + 2] = 120;
+            }
+        }
+        let char_dir = tmp.join("characters").join("unit_girl");
+        std::fs::create_dir_all(&char_dir).expect("mkdir char");
+        let sheet_png = aetheria_rig::encode_rgba_png(100, 80, sheet_rgba).expect("png");
+        std::fs::write(char_dir.join("sheet.png"), sheet_png).expect("write sheet");
+
+        let cs = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "cutout_slice",
+                "inputImagePath": "characters/unit_girl/sheet.png",
+                "outputDir": "characters/unit_girl"
+            }),
+        )
+        .await;
+        assert_eq!(cs["ok"], true, "cutout_slice failed: {:?}", cs);
+        assert_eq!(cs["manifest"]["parts"].as_array().map(|a| a.len()), Some(1));
+        assert_eq!(cs["_vision_images"].as_array().map(|a| a.len()), Some(1));
+
+        let cb = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "cutout_bind",
+                "characterDir": "characters/unit_girl",
+                "name": "unit_girl",
+                "bindings": { "1": "Head" }
+            }),
+        )
+        .await;
+        assert_eq!(cb["ok"], true, "cutout_bind failed: {:?}", cb);
+        assert!(char_dir.join("cutout-rig.json").is_file());
+
+        let cs_bad = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "cutout_slice",
+                "inputImagePath": "../../outside.png",
+                "outputDir": "characters/unit_girl"
+            }),
+        )
+        .await;
+        assert_eq!(cs_bad["ok"], false);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
