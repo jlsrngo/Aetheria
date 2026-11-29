@@ -421,6 +421,7 @@ mod tests {
             width: 320,
             height: 320,
             fps: 24,
+            anime_stepped_fps: None,
             audio: None,
             stage: StageSpec { preset: Some("studio_putih".into()), ..Default::default() },
             actors: vec![ActorSpec {
@@ -463,6 +464,8 @@ mod tests {
                 spring_bones: Vec::new(),
                 proportions: None,
                 sprite_clips: HashMap::new(),
+                model_path: None,
+                model_animation: None,
             }],
             timeline: vec![],
             camera: vec![],

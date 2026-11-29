@@ -288,6 +288,87 @@ async function main() {
     });
     assert.equal(badIngestRes.status, 400, `expected 400 on sprite ingest traversal, got ${badIngestRes.status}`);
 
+    // 8d. Real .glb / .vrm MToon anime model loading + anime_stepped_fps + traversal guard
+    const modelsDir = path.join(wsDir, "models");
+    fs.mkdirSync(modelsDir, { recursive: true });
+    // Minimal spec-compliant binary GLB (single textured triangle)
+    const posF32 = new Float32Array([-0.4, 0.0, 0.0, 0.4, 0.0, 0.0, 0.0, 1.5, 0.0]);
+    const normF32 = new Float32Array([0, 0, 1, 0, 0, 1, 0, 0, 1]);
+    const uvF32 = new Float32Array([0, 1, 1, 1, 0.5, 0]);
+    const idxU16 = new Uint16Array([0, 1, 2, 0]);
+    const binBuf = Buffer.concat([
+      Buffer.from(posF32.buffer),
+      Buffer.from(normF32.buffer),
+      Buffer.from(uvF32.buffer),
+      Buffer.from(idxU16.buffer),
+    ]);
+    const gltfObj = {
+      asset: { version: "2.0" },
+      scene: 0,
+      scenes: [{ nodes: [0] }],
+      nodes: [{ name: "Hips", mesh: 0 }],
+      materials: [{ pbrMetallicRoughness: { baseColorFactor: [0.95, 0.82, 0.72, 1.0] } }],
+      meshes: [{ primitives: [{ attributes: { POSITION: 0, NORMAL: 1, TEXCOORD_0: 2 }, indices: 3, material: 0 }] }],
+      buffers: [{ byteLength: binBuf.length }],
+      bufferViews: [
+        { buffer: 0, byteOffset: 0, byteLength: 36 },
+        { buffer: 0, byteOffset: 36, byteLength: 36 },
+        { buffer: 0, byteOffset: 72, byteLength: 24 },
+        { buffer: 0, byteOffset: 96, byteLength: 6 },
+      ],
+      accessors: [
+        { bufferView: 0, componentType: 5126, count: 3, type: "VEC3", min: [-0.4, 0, 0], max: [0.4, 1.5, 0] },
+        { bufferView: 1, componentType: 5126, count: 3, type: "VEC3" },
+        { bufferView: 2, componentType: 5126, count: 3, type: "VEC2" },
+        { bufferView: 3, componentType: 5123, count: 3, type: "SCALAR" },
+      ],
+    };
+    let jsonBuf = Buffer.from(JSON.stringify(gltfObj), "utf8");
+    while (jsonBuf.length % 4 !== 0) jsonBuf = Buffer.concat([jsonBuf, Buffer.from(" ")]);
+    const glbHeader = Buffer.alloc(12);
+    glbHeader.write("glTF", 0, 4, "ascii");
+    glbHeader.writeUInt32LE(2, 4);
+    glbHeader.writeUInt32LE(12 + 8 + jsonBuf.length + 8 + binBuf.length, 8);
+    const jsonChunkHdr = Buffer.alloc(8);
+    jsonChunkHdr.writeUInt32LE(jsonBuf.length, 0);
+    jsonChunkHdr.write("JSON", 4, 4, "ascii");
+    const binChunkHdr = Buffer.alloc(8);
+    binChunkHdr.writeUInt32LE(binBuf.length, 0);
+    binChunkHdr.write("BIN\0", 4, 4, "ascii");
+    fs.writeFileSync(path.join(modelsDir, "e2e-hero.glb"), Buffer.concat([glbHeader, jsonChunkHdr, jsonBuf, binChunkHdr, binBuf]));
+
+    const glbSpec = {
+      version: 1,
+      mode: "3d-stickman",
+      width: 320,
+      height: 180,
+      fps: 24,
+      anime_stepped_fps: 12,
+      stage: { preset: "taman_ghibli_sore", props: [] },
+      actors: [{ id: "vrm_hero", preset: "aria", model_path: "models/e2e-hero.glb" }],
+      timeline: [{ t: [0, 1], actor: "vrm_hero", base: "idle", expr: "senang" }],
+      camera: [{ t: [0, 1], mode: "track", target: "vrm_hero", dist: 3.2 }],
+    };
+    const glbPrev = await req(stack.engineUrl, "/api/studio/rig/preview", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, spec: glbSpec, t: 0.4, w: 320, h: 180 },
+    });
+    assert.equal(glbPrev.status, 200, `glb actor preview failed: ${glbPrev.buf.toString("utf8")}`);
+    assert.deepEqual([...glbPrev.buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+    // Failure path 6: model_path path traversal blocked (400)
+    const badGlbRes = await req(stack.engineUrl, "/api/studio/rig/preview", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: {
+        workspaceDir: wsDir,
+        spec: { ...glbSpec, actors: [{ id: "bad", preset: "aria", model_path: "../../outside.vrm" }] },
+        t: 0,
+      },
+    });
+    assert.equal(badGlbRes.status, 400, `expected 400 on model_path traversal, got ${badGlbRes.status}`);
+
     // 9. Confirm engine remains healthy after error paths
     const healthAfter = await req(stack.engineUrl, "/api/health", { authHeader: stack.authHeader });
     assert.equal(healthAfter.json?.healthy, true);

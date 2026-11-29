@@ -90,6 +90,8 @@ export interface RigActorSpec {
   pointers?: RigPointerSpec[];
   attachments?: RigAttachmentSpec[];
   manual_poses?: ManualPoseKeyframe[];
+  model_path?: string | null;
+  model_animation?: string | null;
 }
 
 export interface RigFilmSpec {
@@ -98,6 +100,7 @@ export interface RigFilmSpec {
   width: number;
   height: number;
   fps: number;
+  anime_stepped_fps?: number | null;
   stage: {
     preset?: string | null;
     backdrop_25d?: string | null;

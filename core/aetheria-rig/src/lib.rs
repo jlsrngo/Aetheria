@@ -8,6 +8,8 @@ pub mod character_cloth;
 pub mod character_presets;
 pub mod demo_spec;
 pub mod face_atlas;
+pub mod gltf_actor;
+pub mod gltf_model;
 pub mod ik;
 pub mod lipsync;
 pub mod mannequin;
@@ -36,6 +38,8 @@ pub use character::{
     list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
+pub use gltf_actor::emit_gltf_actor;
+pub use gltf_model::LoadedGltfModel;
 pub use ik::{solve_ccd_ik_chain, JointLimits};
 pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f32, LipSyncTrack};
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};

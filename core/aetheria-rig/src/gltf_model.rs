@@ -1,0 +1,531 @@
+//! Pure-Rust glTF 2.0 / `.glb` / `.vrm` anime character loader (meshes, UV textures,
+//! 4-bone skinning weights, morph BlendShapes, animations, VRM/Mixamo humanoid map).
+
+use crate::skeleton::BoneId;
+use glam::{Mat4, Quat, Vec3};
+use serde_json::Value;
+use std::collections::HashMap;
+use std::path::Path;
+
+#[derive(Debug, Clone)]
+pub struct GltfTexture {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GltfMorphTarget {
+    pub name: String,
+    pub pos_deltas: Vec<[f32; 3]>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GltfPrimitive {
+    pub positions: Vec<[f32; 3]>,
+    pub normals: Vec<[f32; 3]>,
+    pub uvs: Vec<[f32; 2]>,
+    pub joints: Vec<[u16; 4]>,
+    pub weights: Vec<[f32; 4]>,
+    pub indices: Vec<u32>,
+    pub morph_targets: Vec<GltfMorphTarget>,
+    pub base_color: [f32; 4],
+    pub texture_idx: Option<usize>,
+    pub double_sided: bool,
+    pub alpha_cutout: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct GltfMesh {
+    pub primitives: Vec<GltfPrimitive>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GltfNode {
+    pub name: String,
+    pub parent: Option<usize>,
+    pub rest_t: Vec3,
+    pub rest_r: Quat,
+    pub rest_s: Vec3,
+    pub mesh_idx: Option<usize>,
+    pub skin_idx: Option<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GltfSkin {
+    pub joints: Vec<usize>,
+    pub inverse_bind_matrices: Vec<Mat4>,
+}
+
+#[derive(Debug, Clone)]
+pub enum GltfChannelValues {
+    Translations(Vec<Vec3>),
+    Rotations(Vec<Quat>),
+    Scales(Vec<Vec3>),
+}
+
+#[derive(Debug, Clone)]
+pub struct GltfAnimChannel {
+    pub node_idx: usize,
+    pub times: Vec<f32>,
+    pub values: GltfChannelValues,
+}
+
+#[derive(Debug, Clone)]
+pub struct GltfAnimClip {
+    pub name: String,
+    pub duration: f32,
+    pub channels: Vec<GltfAnimChannel>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LoadedGltfModel {
+    pub cache_id: String,
+    pub nodes: Vec<GltfNode>,
+    pub meshes: Vec<GltfMesh>,
+    pub skins: Vec<GltfSkin>,
+    pub textures: Vec<GltfTexture>,
+    pub animations: Vec<GltfAnimClip>,
+    pub humanoid_map: HashMap<BoneId, usize>,
+    pub rest_world_rots: Vec<Quat>,
+    pub min_y: f32,
+    pub rest_height_m: f32,
+}
+
+impl LoadedGltfModel {
+    pub fn load_from_path(path: &Path) -> Result<Self, String> {
+        let bytes = std::fs::read(path)
+            .map_err(|e| format!("Failed to read glTF/VRM '{}': {}", path.display(), e))?;
+        let raw_json = extract_gltf_json(&bytes);
+        let (doc, buffers, images) = gltf::import(path)
+            .map_err(|e| format!("Failed to parse glTF/VRM '{}': {}", path.display(), e))?;
+        Self::from_imported(
+            path.to_string_lossy().to_string(),
+            doc,
+            buffers,
+            images,
+            raw_json.as_ref(),
+        )
+    }
+
+    pub fn load_from_bytes(bytes: &[u8], label: &str) -> Result<Self, String> {
+        let raw_json = extract_gltf_json(bytes);
+        let (doc, buffers, images) = gltf::import_slice(bytes)
+            .map_err(|e| format!("Failed to parse glTF/VRM slice '{}': {}", label, e))?;
+        Self::from_imported(label.to_string(), doc, buffers, images, raw_json.as_ref())
+    }
+
+    fn from_imported(
+        cache_id: String,
+        doc: gltf::Document,
+        buffers: Vec<gltf::buffer::Data>,
+        images: Vec<gltf::image::Data>,
+        raw_json: Option<&Value>,
+    ) -> Result<Self, String> {
+        // 1. Convert decoded glTF images to tightly packed RGBA8
+        let textures: Vec<GltfTexture> = images.into_iter().map(convert_gltf_image_rgba).collect();
+
+        // 2. Build node hierarchy + parent pointers
+        let mut nodes: Vec<GltfNode> = doc
+            .nodes()
+            .map(|n| {
+                let (t, r, s) = n.transform().decomposed();
+                GltfNode {
+                    name: n.name().unwrap_or("").to_string(),
+                    parent: None,
+                    rest_t: Vec3::from_array(t),
+                    rest_r: Quat::from_xyzw(r[0], r[1], r[2], r[3]).normalize(),
+                    rest_s: Vec3::from_array(s),
+                    mesh_idx: n.mesh().map(|m| m.index()),
+                    skin_idx: n.skin().map(|sk| sk.index()),
+                }
+            })
+            .collect();
+        for n in doc.nodes() {
+            let p_idx = n.index();
+            for ch in n.children() {
+                if let Some(child) = nodes.get_mut(ch.index()) {
+                    child.parent = Some(p_idx);
+                }
+            }
+        }
+
+        // 3. Parse meshes, primitives, skinning attributes, and morph target names
+        let mut meshes = Vec::with_capacity(doc.meshes().len());
+        for mesh in doc.meshes() {
+            let target_names = read_mesh_target_names(raw_json, mesh.index());
+            let mut prims = Vec::new();
+            for prim in mesh.primitives() {
+                if prim.mode() != gltf::mesh::Mode::Triangles {
+                    continue;
+                }
+                let reader = prim.reader(|b| buffers.get(b.index()).map(|d| d.0.as_slice()));
+                let Some(positions_iter) = reader.read_positions() else {
+                    continue;
+                };
+                let positions: Vec<[f32; 3]> = positions_iter.collect();
+                let vcount = positions.len();
+                if vcount == 0 {
+                    continue;
+                }
+                let normals: Vec<[f32; 3]> = reader
+                    .read_normals()
+                    .map(|it| it.collect())
+                    .filter(|v: &Vec<[f32; 3]>| v.len() == vcount)
+                    .unwrap_or_else(|| vec![[0.0, 1.0, 0.0]; vcount]);
+                let uvs: Vec<[f32; 2]> = reader
+                    .read_tex_coords(0)
+                    .map(|tc| tc.into_f32().collect())
+                    .filter(|v: &Vec<[f32; 2]>| v.len() == vcount)
+                    .unwrap_or_else(|| vec![[0.0, 0.0]; vcount]);
+                let joints: Vec<[u16; 4]> = reader
+                    .read_joints(0)
+                    .map(|j| j.into_u16().collect())
+                    .filter(|v: &Vec<[u16; 4]>| v.len() == vcount)
+                    .unwrap_or_default();
+                let weights: Vec<[f32; 4]> = reader
+                    .read_weights(0)
+                    .map(|w| w.into_f32().collect())
+                    .filter(|v: &Vec<[f32; 4]>| v.len() == vcount)
+                    .unwrap_or_default();
+                let indices: Vec<u32> = reader
+                    .read_indices()
+                    .map(|i| i.into_u32().collect())
+                    .unwrap_or_else(|| (0..vcount as u32).collect());
+
+                let mut morph_targets = Vec::new();
+                for (mi, (pos_it, _, _)) in reader.read_morph_targets().enumerate() {
+                    if let Some(it) = pos_it {
+                        let deltas: Vec<[f32; 3]> = it.collect();
+                        if deltas.len() == vcount {
+                            let name = target_names
+                                .get(mi)
+                                .cloned()
+                                .unwrap_or_else(|| format!("morph_{}", mi));
+                            morph_targets.push(GltfMorphTarget {
+                                name,
+                                pos_deltas: deltas,
+                            });
+                        }
+                    }
+                }
+
+                let mat = prim.material();
+                let pbr = mat.pbr_metallic_roughness();
+                let base_color = pbr.base_color_factor();
+                let texture_idx = pbr.base_color_texture().map(|info| info.texture().source().index());
+                let alpha_cutout = mat.alpha_mode() != gltf::material::AlphaMode::Opaque;
+
+                prims.push(GltfPrimitive {
+                    positions,
+                    normals,
+                    uvs,
+                    joints,
+                    weights,
+                    indices,
+                    morph_targets,
+                    base_color,
+                    texture_idx,
+                    double_sided: mat.double_sided(),
+                    alpha_cutout,
+                });
+            }
+            meshes.push(GltfMesh { primitives: prims });
+        }
+
+        // 4. Parse skins & inverse bind matrices
+        let mut skins = Vec::with_capacity(doc.skins().len());
+        for skin in doc.skins() {
+            let joints: Vec<usize> = skin.joints().map(|j| j.index()).collect();
+            let reader = skin.reader(|b| buffers.get(b.index()).map(|d| d.0.as_slice()));
+            let ibms: Vec<Mat4> = reader
+                .read_inverse_bind_matrices()
+                .map(|it| it.map(|m| Mat4::from_cols_array_2d(&m)).collect())
+                .unwrap_or_else(|| vec![Mat4::IDENTITY; joints.len()]);
+            skins.push(GltfSkin {
+                joints,
+                inverse_bind_matrices: ibms,
+            });
+        }
+
+        // 5. Parse embedded animations (translation, rotation, scale)
+        let mut animations = Vec::new();
+        for (ai, anim) in doc.animations().enumerate() {
+            let mut channels = Vec::new();
+            let mut duration = 0.0f32;
+            for ch in anim.channels() {
+                let reader = ch.reader(|b| buffers.get(b.index()).map(|d| d.0.as_slice()));
+                let Some(times) = reader.read_inputs().map(|it| it.collect::<Vec<f32>>()) else {
+                    continue;
+                };
+                if let Some(&last_t) = times.last() {
+                    duration = duration.max(last_t);
+                }
+                let values = match reader.read_outputs() {
+                    Some(gltf::animation::util::ReadOutputs::Translations(it)) => {
+                        GltfChannelValues::Translations(it.map(Vec3::from_array).collect())
+                    }
+                    Some(gltf::animation::util::ReadOutputs::Rotations(rot)) => {
+                        GltfChannelValues::Rotations(
+                            rot.into_f32()
+                                .map(|q| Quat::from_xyzw(q[0], q[1], q[2], q[3]).normalize())
+                                .collect(),
+                        )
+                    }
+                    Some(gltf::animation::util::ReadOutputs::Scales(it)) => {
+                        GltfChannelValues::Scales(it.map(Vec3::from_array).collect())
+                    }
+                    _ => continue,
+                };
+                channels.push(GltfAnimChannel {
+                    node_idx: ch.target().node().index(),
+                    times,
+                    values,
+                });
+            }
+            if !channels.is_empty() {
+                animations.push(GltfAnimClip {
+                    name: anim.name().map(str::to_string).unwrap_or_else(|| format!("anim_{}", ai)),
+                    duration: duration.max(0.01),
+                    channels,
+                });
+            }
+        }
+
+        // 6. Map humanoid bones (VRM 0.x -> VRM 1.0 -> Mixamo/Blender name heuristics)
+        let humanoid_map = build_humanoid_bone_map(&nodes, raw_json);
+
+        // 7. Compute rest-pose world matrices, world rotations, and ground-aligned height bounds
+        let (rest_mats, rest_world_rots) = compute_rest_world_transforms(&nodes);
+        let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
+        for (ni, node) in nodes.iter().enumerate() {
+            if let Some(mi) = node.mesh_idx {
+                if let Some(m) = meshes.get(mi) {
+                    let wm = rest_mats[ni];
+                    for p in &m.primitives {
+                        for &pos in &p.positions {
+                            let wp = wm.transform_point3(Vec3::from_array(pos));
+                            min_y = min_y.min(wp.y);
+                            max_y = max_y.max(wp.y);
+                        }
+                    }
+                }
+            }
+        }
+        if !min_y.is_finite() || !max_y.is_finite() {
+            min_y = 0.0;
+            max_y = 1.65;
+        }
+        let rest_height_m = (max_y - min_y).max(0.1);
+
+        Ok(Self {
+            cache_id,
+            nodes,
+            meshes,
+            skins,
+            textures,
+            animations,
+            humanoid_map,
+            rest_world_rots,
+            min_y,
+            rest_height_m,
+        })
+    }
+
+    /// Finds an embedded animation clip by exact/case-insensitive or substring match.
+    pub fn find_animation(&self, query: &str) -> Option<&GltfAnimClip> {
+        let q = query.trim().to_ascii_lowercase();
+        if q.is_empty() {
+            return None;
+        }
+        self.animations
+            .iter()
+            .find(|a| a.name.to_ascii_lowercase() == q)
+            .or_else(|| {
+                self.animations
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().contains(&q))
+            })
+    }
+}
+
+fn extract_gltf_json(bytes: &[u8]) -> Option<Value> {
+    if bytes.len() >= 20 && &bytes[0..4] == b"glTF" {
+        let json_len = u32::from_le_bytes([bytes[12], bytes[13], bytes[14], bytes[15]]) as usize;
+        if &bytes[16..20] == b"JSON" && 20 + json_len <= bytes.len() {
+            return serde_json::from_slice(&bytes[20..20 + json_len]).ok();
+        }
+        None
+    } else {
+        serde_json::from_slice(bytes).ok()
+    }
+}
+
+fn read_mesh_target_names(raw_json: Option<&Value>, mesh_idx: usize) -> Vec<String> {
+    raw_json
+        .and_then(|v| v.get("meshes")?.get(mesh_idx)?.get("extras")?.get("targetNames")?.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn convert_gltf_image_rgba(img: gltf::image::Data) -> GltfTexture {
+    let px_count = (img.width as usize) * (img.height as usize);
+    let rgba = match img.format {
+        gltf::image::Format::R8G8B8A8 => img.pixels,
+        gltf::image::Format::R8G8B8 => {
+            let mut out = Vec::with_capacity(px_count * 4);
+            for c in img.pixels.chunks_exact(3) {
+                out.extend_from_slice(&[c[0], c[1], c[2], 255]);
+            }
+            out
+        }
+        gltf::image::Format::R8 => {
+            let mut out = Vec::with_capacity(px_count * 4);
+            for &g in &img.pixels {
+                out.extend_from_slice(&[g, g, g, 255]);
+            }
+            out
+        }
+        gltf::image::Format::R8G8 => {
+            let mut out = Vec::with_capacity(px_count * 4);
+            for c in img.pixels.chunks_exact(2) {
+                out.extend_from_slice(&[c[0], c[0], c[0], c[1]]);
+            }
+            out
+        }
+        _ => vec![255u8; px_count.max(1) * 4],
+    };
+    GltfTexture {
+        width: img.width.max(1),
+        height: img.height.max(1),
+        rgba,
+    }
+}
+
+fn map_vrm_bone_name(name: &str) -> Option<BoneId> {
+    match name.trim().to_ascii_lowercase().as_str() {
+        "hips" | "pelvis" => Some(BoneId::Pelvis),
+        "spine" => Some(BoneId::SpineLower),
+        "chest" | "upperchest" | "spine1" | "spine2" => Some(BoneId::SpineUpper),
+        "neck" => Some(BoneId::Neck),
+        "head" => Some(BoneId::Head),
+        "leftshoulder" => Some(BoneId::ClavicleL),
+        "leftupperarm" | "leftarm" => Some(BoneId::UpperArmL),
+        "leftlowerarm" | "leftforearm" => Some(BoneId::ForeArmL),
+        "lefthand" => Some(BoneId::HandL),
+        "rightshoulder" => Some(BoneId::ClavicleR),
+        "rightupperarm" | "rightarm" => Some(BoneId::UpperArmR),
+        "rightlowerarm" | "rightforearm" => Some(BoneId::ForeArmR),
+        "righthand" => Some(BoneId::HandR),
+        "leftupperleg" | "leftupleg" | "leftthigh" => Some(BoneId::ThighL),
+        "leftlowerleg" | "leftleg" | "leftshin" => Some(BoneId::ShinL),
+        "leftfoot" => Some(BoneId::FootL),
+        "rightupperleg" | "rightupleg" | "rightthigh" => Some(BoneId::ThighR),
+        "rightlowerleg" | "rightleg" | "rightshin" => Some(BoneId::ShinR),
+        "rightfoot" => Some(BoneId::FootR),
+        _ => None,
+    }
+}
+
+fn build_humanoid_bone_map(nodes: &[GltfNode], raw_json: Option<&Value>) -> HashMap<BoneId, usize> {
+    let mut map = HashMap::new();
+    // 1. VRM 0.x (`extensions.VRM.humanoid.humanBones`: array of `{ bone, node }`)
+    if let Some(arr) = raw_json.and_then(|v| {
+        v.get("extensions")?
+            .get("VRM")?
+            .get("humanoid")?
+            .get("humanBones")?
+            .as_array()
+    }) {
+        for entry in arr {
+            if let (Some(b), Some(ni)) = (
+                entry.get("bone").and_then(|x| x.as_str()),
+                entry.get("node").and_then(|x| x.as_u64()),
+            ) {
+                if let Some(bid) = map_vrm_bone_name(b) {
+                    if (ni as usize) < nodes.len() {
+                        map.entry(bid).or_insert(ni as usize);
+                    }
+                }
+            }
+        }
+    }
+    // 2. VRM 1.0 (`extensions.VRMC_vrm.humanoid.humanBones`: object `{ boneName: { node } }`)
+    if let Some(obj) = raw_json.and_then(|v| {
+        v.get("extensions")?
+            .get("VRMC_vrm")?
+            .get("humanoid")?
+            .get("humanBones")?
+            .as_object()
+    }) {
+        for (b, val) in obj {
+            if let (Some(bid), Some(ni)) = (
+                map_vrm_bone_name(b),
+                val.get("node").and_then(|x| x.as_u64()),
+            ) {
+                if (ni as usize) < nodes.len() {
+                    map.entry(bid).or_insert(ni as usize);
+                }
+            }
+        }
+    }
+    // 3. Fallback: Mixamo / Blender / Unity node name heuristics
+    for (ni, node) in nodes.iter().enumerate() {
+        let norm: String = node
+            .name
+            .to_ascii_lowercase()
+            .replace("mixamorig:", "")
+            .replace("j_bip_c_", "")
+            .replace("j_bip_l_", "left")
+            .replace("j_bip_r_", "right")
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .collect();
+        if let Some(bid) = map_vrm_bone_name(&norm) {
+            map.entry(bid).or_insert(ni);
+        }
+    }
+    map
+}
+
+pub(crate) fn compute_rest_world_transforms(nodes: &[GltfNode]) -> (Vec<Mat4>, Vec<Quat>) {
+    let n = nodes.len();
+    let mut mats = vec![Mat4::IDENTITY; n];
+    let mut rots = vec![Quat::IDENTITY; n];
+    let mut done = vec![false; n];
+
+    fn resolve(
+        i: usize,
+        nodes: &[GltfNode],
+        mats: &mut [Mat4],
+        rots: &mut [Quat],
+        done: &mut [bool],
+    ) {
+        if done[i] {
+            return;
+        }
+        let local_m =
+            Mat4::from_scale_rotation_translation(nodes[i].rest_s, nodes[i].rest_r, nodes[i].rest_t);
+        if let Some(p) = nodes[i].parent {
+            if p < nodes.len() && p != i {
+                resolve(p, nodes, mats, rots, done);
+                mats[i] = mats[p] * local_m;
+                rots[i] = (rots[p] * nodes[i].rest_r).normalize();
+                done[i] = true;
+                return;
+            }
+        }
+        mats[i] = local_m;
+        rots[i] = nodes[i].rest_r.normalize();
+        done[i] = true;
+    }
+
+    for i in 0..n {
+        resolve(i, nodes, &mut mats, &mut rots, &mut done);
+    }
+    (mats, rots)
+}

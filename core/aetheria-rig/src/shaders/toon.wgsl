@@ -57,6 +57,34 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let l = normalize(frame.light_dir.xyz);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
 
+    if (obj.params.z > 1.5) {
+        // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout)
+        let tex = textureSample(face_tex, face_sampler, in.uv);
+        let alpha = tex.a * obj.base_color.a;
+        if (alpha < 0.45) {
+            discard;
+        }
+        let albedo = tex.rgb * obj.base_color.rgb;
+        let ndotl = dot(n, l);
+        let band = smoothstep(0.02, 0.12, ndotl);
+        let shade_rgb = albedo * obj.shadow_color.rgb;
+        var col = mix(shade_rgb, albedo, band);
+
+        // Soft anime crown highlight
+        let spec_band = smoothstep(0.76, 0.86, ndotl);
+        col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(1.0)), spec_band * 0.42);
+
+        // Anime Fresnel rim light along lit silhouette edge
+        let ndotv = max(dot(n, v), 0.0);
+        let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
+        col = clamp(col + vec3<f32>(1.0, 0.96, 0.90) * rim * 0.40, vec3<f32>(0.0), vec3<f32>(1.0));
+
+        let dist = length(frame.camera_pos.xyz - in.world_pos);
+        let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
+        col = mix(col, frame.fog_color.rgb, fog_f);
+        return vec4<f32>(col, 1.0);
+    }
+
     if (obj.params.z > 0.5) {
         // Curved 2D face patch: sample crisp tiny-skia RGBA texture; discard transparent pixels
         let tex = textureSample(face_tex, face_sampler, in.uv);

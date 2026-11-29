@@ -30,6 +30,9 @@ pub struct RigFilmSpec {
     pub height: u32,
     #[serde(default = "default_fps")]
     pub fps: u32,
+    /// Optional Japanese anime "on-2s" stepped actor pose quantization (e.g. `12` fps while camera remains smooth at 24/30fps).
+    #[serde(default)]
+    pub anime_stepped_fps: Option<u32>,
     #[serde(default)]
     pub audio: Option<AudioSpec>,
     #[serde(default)]
@@ -71,6 +74,17 @@ impl RigFilmSpec {
         }
         if self.actors.is_empty() {
             return Err("rig-film.json must define at least one actor".to_string());
+        }
+        for a in &self.actors {
+            if let Some(ref mp) = a.model_path {
+                let trimmed = mp.trim();
+                if trimmed.contains("..") || std::path::Path::new(trimmed).is_absolute() {
+                    return Err(format!(
+                        "Actor '{}' model_path '{}' escapes isolated workspace",
+                        a.id, trimmed
+                    ));
+                }
+            }
         }
         for b in &self.timeline {
             if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[1] < b.t[0] {
@@ -187,6 +201,13 @@ pub struct ActorSpec {
     /// produced by `POST /api/studio/rig/sprite-ingest` (video2dsprite pipeline).
     #[serde(default)]
     pub sprite_clips: std::collections::HashMap<String, String>,
+    /// Optional workspace-relative path to a real 3D anime `.glb` / `.gltf` / `.vrm` character model
+    /// rendered with MToon cel-shading, 4-bone skeletal skinning, and BlendShape expressions/lip-sync.
+    #[serde(default)]
+    pub model_path: Option<String>,
+    /// Optional explicit embedded glTF animation clip name (otherwise auto-matched to timeline action or retargeted from WorldSkeleton).
+    #[serde(default)]
+    pub model_animation: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

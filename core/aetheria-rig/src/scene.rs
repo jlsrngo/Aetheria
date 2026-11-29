@@ -9,6 +9,8 @@ use crate::character::{
     resolve_character_style, CharacterStyle,
 };
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
+use crate::gltf_actor::emit_gltf_actor;
+use crate::gltf_model::LoadedGltfModel;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
 use crate::mannequin::{
     append_actor_attachments, apply_manual_poses, project_actor_rig, ProjectedActorRig,
@@ -35,6 +37,7 @@ pub struct RigScene {
     actor_styles: HashMap<String, CharacterStyle>,
     bvh_cache: HashMap<String, BvhClip>,
     sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
+    gltf_models_cache: HashMap<String, LoadedGltfModel>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -84,6 +87,35 @@ impl RigScene {
             }
         }
 
+        // Preload any referenced `.glb` / `.gltf` / `.vrm` anime character models strictly inside project_root
+        let mut gltf_models_cache = HashMap::new();
+        for a in &spec.actors {
+            if let Some(ref rel_model) = a.model_path {
+                let rel = rel_model.trim();
+                if rel.is_empty() {
+                    continue;
+                }
+                if rel.contains("..") || PathBuf::from(rel).is_absolute() {
+                    return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
+                }
+                let root = project_root.as_ref().ok_or_else(|| {
+                    format!("Actor '{}' model_path '{}' requires an isolated project root", a.id, rel)
+                })?;
+                if !gltf_models_cache.contains_key(rel) {
+                    let full = root.join(rel);
+                    let canon_root = root.canonicalize().unwrap_or_else(|_| root.clone());
+                    let canon_file = full
+                        .canonicalize()
+                        .map_err(|e| format!("Failed locating model_path '{}': {}", rel, e))?;
+                    if !canon_file.starts_with(&canon_root) {
+                        return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
+                    }
+                    let loaded = LoadedGltfModel::load_from_path(&canon_file)?;
+                    gltf_models_cache.insert(rel.to_string(), loaded);
+                }
+            }
+        }
+
         // Auto-load VO WAV lipsync track if `audio.vo` points to a `.wav` file
         let vo_lipsync = project_root.as_ref().and_then(|root| {
             let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
@@ -102,6 +134,7 @@ impl RigScene {
             actor_styles,
             bvh_cache,
             sprite_clips_cache,
+            gltf_models_cache,
             vo_lipsync,
         })
     }
@@ -197,6 +230,13 @@ impl RigScene {
     ) -> Result<Vec<u8>, String> {
         ensure_shared_meshes(renderer);
         let t = t_sec.max(0.0);
+        // Optional Japanese anime "on-2s" stepped actor timing (e.g. 12fps pose hold while camera glides at 24/30fps)
+        let t_pose = match self.spec.anime_stepped_fps {
+            Some(sfps) if sfps >= 4 && sfps < self.spec.fps => {
+                (t * sfps as f32).floor() / sfps as f32
+            }
+            _ => t,
+        };
         let fps = self.spec.fps.max(12) as f32;
 
         let prop_map: HashMap<String, &PropSpec> = self
@@ -217,18 +257,19 @@ impl RigScene {
             Vec3,
             Vec<Vec3>,
             Vec<Vec3>,
+            FaceState,
             u64,
         )> = Vec::new();
 
         for actor in &self.spec.actors {
             let a_props = self.actor_props(actor);
-            let auto_vo = vo_mouth.or_else(|| self.vo_lipsync.as_ref().map(|tr| tr.sample(t)));
-            let (tl, mut pose) = self.eval_actor_pose_at(actor, &prop_map, t, auto_vo);
+            let auto_vo = vo_mouth.or_else(|| self.vo_lipsync.as_ref().map(|tr| tr.sample(t_pose)));
+            let (tl, mut pose) = self.eval_actor_pose_at(actor, &prop_map, t_pose, auto_vo);
             // Chained stateless angular pendulum follow-through (Head, ForeArms, or custom spring_bones)
             let spring_cfgs = AngularSpringConfig::from_specs(&actor.spring_bones);
             apply_angular_springs(
                 &mut pose,
-                t,
+                t_pose,
                 fps,
                 a_props,
                 actor.scale,
@@ -249,12 +290,12 @@ impl RigScene {
                 }
                 _ => SpringParams::AFRO_HAIR,
             };
-            let hair_offset = evaluate_stateless_spring(t, fps, hair_params, 10, |tau| {
+            let hair_offset = evaluate_stateless_spring(t_pose, fps, hair_params, 10, |tau| {
                 let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
                 let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                 w_tau.bone_pos(BoneId::Head)
             });
-            let bowtie_offset = evaluate_stateless_spring(t, fps, SpringParams::BOWTIE, 8, |tau| {
+            let bowtie_offset = evaluate_stateless_spring(t_pose, fps, SpringParams::BOWTIE, 8, |tau| {
                 let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
                 let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                 w_tau.bone_pos(BoneId::Neck)
@@ -263,7 +304,7 @@ impl RigScene {
             // Stateless deterministic Verlet cloth chains (scarf & cape) for hero characters like `aria`
             let (scarf_nodes, cape_nodes) = if style_ref.is_some_and(|s| s.has_hero_cloth) {
                 let scarf = evaluate_verlet_chain(
-                    t,
+                    t_pose,
                     fps,
                     VerletChainParams::hero_scarf(actor.scale),
                     |tau| {
@@ -277,7 +318,7 @@ impl RigScene {
                     },
                 );
                 let cape = evaluate_verlet_chain(
-                    t,
+                    t_pose,
                     fps,
                     VerletChainParams::hero_cape(actor.scale),
                     |tau| {
@@ -309,7 +350,7 @@ impl RigScene {
             let (mouth_open, viseme) = if let Some((mo, v)) = auto_vo {
                 (mo, v)
             } else if tl.speaking {
-                let osc = ((t * 14.0).sin() * 0.5 + 0.5) * 0.72;
+                let osc = ((t_pose * 14.0).sin() * 0.5 + 0.5) * 0.72;
                 let v = if osc > 0.52 {
                     Viseme::A
                 } else if osc > 0.30 {
@@ -326,7 +367,7 @@ impl RigScene {
 
             let face_state = FaceState {
                 expr: tl.expr.clone(),
-                blink: organic_blink_at(&actor.id, t),
+                blink: organic_blink_at(&actor.id, t_pose),
                 look: tl.look_at,
                 mouth_open,
                 viseme,
@@ -351,6 +392,7 @@ impl RigScene {
                 bowtie_offset,
                 scarf_nodes,
                 cape_nodes,
+                face_state,
                 face_key,
             ));
         }
@@ -370,8 +412,8 @@ impl RigScene {
             &mut items,
         );
 
-        // 3. Emit 2.5D SpriteClip actors OR 3D toon character meshes + attachments
-        for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_key) in &solved_actors {
+        // 3. Emit 2.5D SpriteClip OR .glb/.vrm MToon Anime model OR 3D toon character meshes + attachments
+        for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_state, face_key) in &solved_actors {
             if !actor.sprite_clips.is_empty() {
                 let action_key = tl.base_action.trim().to_ascii_lowercase();
                 let clip_rel = actor
@@ -393,6 +435,33 @@ impl RigScene {
                         );
                         continue;
                     }
+                }
+            }
+            if let Some(rel_model) = actor.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(loaded_model) = self.gltf_models_cache.get(rel_model) {
+                    emit_gltf_actor(
+                        &actor.id,
+                        loaded_model,
+                        skel,
+                        tl.pos,
+                        tl.yaw_deg,
+                        actor.scale,
+                        tl.local_t,
+                        &tl.base_action,
+                        actor.model_animation.as_deref(),
+                        face_state,
+                        renderer,
+                        &mut items,
+                    );
+                    append_actor_attachments(
+                        actor,
+                        skel,
+                        &camera,
+                        self.project_root.as_deref(),
+                        renderer,
+                        &mut items,
+                    );
+                    continue;
                 }
             }
             if !actor.hide_mannequin_body {

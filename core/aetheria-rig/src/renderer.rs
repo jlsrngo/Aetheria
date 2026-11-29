@@ -38,6 +38,10 @@ pub enum DrawKind {
     Toon,
     /// Solid 3D toon mesh without ink outline (e.g. ground floor plane).
     ToonNoOutline,
+    /// Textured MToon anime cel-shaded 3D mesh (`.glb` / `.vrm`) with ink outline & alpha cutout.
+    MToon,
+    /// Textured MToon anime cel-shaded 3D mesh without backface outline (e.g. inner eye/lashes/hair).
+    MToonNoOutline,
     /// Curved 2D face patch alpha-blended onto the front of a 3D head.
     FacePatch,
     /// Soft radial contact shadow quad on the floor.
@@ -683,7 +687,11 @@ impl RigRenderer {
         let total_items = items.len().max(1);
         let mut obj_bytes = vec![0u8; total_items * stride];
         for (i, item) in items.iter().enumerate() {
-            let use_tex = if matches!(item.kind, DrawKind::FacePatch | DrawKind::Backdrop25d)
+            let use_tex = if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline)
+                && item.texture_key.is_some()
+            {
+                2.0
+            } else if matches!(item.kind, DrawKind::FacePatch | DrawKind::Backdrop25d)
                 && item.texture_key.is_some()
             {
                 1.0
@@ -780,27 +788,35 @@ impl RigRenderer {
                 }
             }
 
-            // 2. Opaque Toon solids (with & without outlines)
+            // 2. Opaque Toon & MToon Anime textured solids (with & without outlines)
             rpass.set_pipeline(&self.toon_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(item.kind, DrawKind::Toon | DrawKind::ToonNoOutline) {
+                if !matches!(
+                    item.kind,
+                    DrawKind::Toon | DrawKind::ToonNoOutline | DrawKind::MToon | DrawKind::MToonNoOutline
+                ) {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
+                    let tbg = item
+                        .texture_key
+                        .and_then(|k| self.textures.get(&k))
+                        .map(|t| &t.bind_group)
+                        .unwrap_or(&self.default_tex_bg);
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    rpass.set_bind_group(2, &self.default_tex_bg, &[]);
+                    rpass.set_bind_group(2, tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     rpass.draw_indexed(0..gm.index_count, 0, 0..1);
                 }
             }
 
-            // 3. Inverted-hull ink outlines on Toon solids
+            // 3. Inverted-hull ink outlines on Toon & MToon solids
             rpass.set_pipeline(&self.outline_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if item.kind != DrawKind::Toon || item.outline_width <= 0.0005 {
+                if !matches!(item.kind, DrawKind::Toon | DrawKind::MToon) || item.outline_width <= 0.0005 {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {

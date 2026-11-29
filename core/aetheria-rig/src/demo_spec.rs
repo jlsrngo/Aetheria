@@ -14,6 +14,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
         width: 1280,
         height: 720,
         fps: 24,
+        anime_stepped_fps: None,
         audio: None,
         stage: StageSpec {
             preset: Some("taman_ghibli_sore".into()),
@@ -72,6 +73,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             spring_bones: Vec::new(),
             proportions: None,
             sprite_clips: HashMap::new(),
+            model_path: None,
+            model_animation: None,
         }],
         timeline: vec![
             TimelineBeat {
