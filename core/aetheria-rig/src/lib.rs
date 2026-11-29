@@ -20,6 +20,7 @@ pub mod schema;
 pub mod skeleton;
 pub mod skin25d;
 pub mod spring;
+pub mod sprite_clip;
 pub mod stage;
 
 pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
@@ -50,6 +51,12 @@ pub use schema::{
 pub use skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
 pub use skin25d::{build_skinned_attachment_mesh, compute_auto_weights, BoneInfluence};
 pub use spring::{evaluate_stateless_spring, SpringParams};
+pub use sprite_clip::{
+    detect_corner_key_rgb, emit_sprite_clip_actor, estimate_contact_foot_stride,
+    pick_best_loop_window, register_and_crop_frames, soft_matte_key_frame,
+    write_sprite_clip_package, LoadedSpriteClip, RgbaFrame, SpriteClipManifest,
+    SpriteIngestOptions,
+};
 
 /// Encodes a tightly packed RGBA8 buffer (`width * height * 4`) into PNG bytes.
 pub fn encode_rgba_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {

@@ -20,6 +20,7 @@ use crate::renderer::{DrawItem, RigRenderer};
 use crate::schema::{ActorSpec, CameraBeat, PropSpec, RigFilmSpec, StageSpec, StyleOverride, TimelineBeat};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::spring::{evaluate_stateless_spring, SpringParams};
+use crate::sprite_clip::{emit_sprite_clip_actor, LoadedSpriteClip};
 use crate::stage::{build_stage_draw_items, resolve_stage_environment};
 use glam::Vec3;
 use std::collections::HashMap;
@@ -31,6 +32,7 @@ pub struct RigScene {
     props_rig: RigProportions,
     actor_styles: HashMap<String, CharacterStyle>,
     bvh_cache: HashMap<String, BvhClip>,
+    sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -62,6 +64,24 @@ impl RigScene {
             }
         }
 
+        // Preload any referenced 2.5D animated SpriteClip manifests (`actor.sprite_clips`)
+        let mut sprite_clips_cache = HashMap::new();
+        if let Some(ref root) = project_root {
+            for a in &spec.actors {
+                for rel_dir in a.sprite_clips.values() {
+                    if !rel_dir.trim().is_empty()
+                        && !rel_dir.contains("..")
+                        && !sprite_clips_cache.contains_key(rel_dir)
+                    {
+                        let p = root.join(rel_dir);
+                        if let Some(loaded) = LoadedSpriteClip::load_from_dir(&p) {
+                            sprite_clips_cache.insert(rel_dir.clone(), loaded);
+                        }
+                    }
+                }
+            }
+        }
+
         // Auto-load VO WAV lipsync track if `audio.vo` points to a `.wav` file
         let vo_lipsync = project_root.as_ref().and_then(|root| {
             let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
@@ -79,6 +99,7 @@ impl RigScene {
             props_rig: RigProportions::default(),
             actor_styles,
             bvh_cache,
+            sprite_clips_cache,
             vo_lipsync,
         })
     }
@@ -186,8 +207,16 @@ impl RigScene {
 
         // 1. Evaluate all actor timelines & skeletons
         let mut actor_positions: HashMap<String, Vec3> = HashMap::new();
-        let mut solved_actors: Vec<(&ActorSpec, WorldSkeleton, Vec3, Vec3, Vec<Vec3>, Vec<Vec3>, u64)> =
-            Vec::new();
+        let mut solved_actors: Vec<(
+            &ActorSpec,
+            crate::motion::ActorTimelineState,
+            WorldSkeleton,
+            Vec3,
+            Vec3,
+            Vec<Vec3>,
+            Vec<Vec3>,
+            u64,
+        )> = Vec::new();
 
         for actor in &self.spec.actors {
             let a_props = self.actor_props(actor);
@@ -294,7 +323,7 @@ impl RigScene {
             };
 
             let face_state = FaceState {
-                expr: tl.expr,
+                expr: tl.expr.clone(),
                 blink: organic_blink_at(&actor.id, t),
                 look: tl.look_at,
                 mouth_open,
@@ -312,7 +341,16 @@ impl RigScene {
                 renderer.upload_rgba_texture(face_key, FACE_TEX_SIZE, FACE_TEX_SIZE, &rgba);
             }
 
-            solved_actors.push((actor, skel, hair_offset, bowtie_offset, scarf_nodes, cape_nodes, face_key));
+            solved_actors.push((
+                actor,
+                tl,
+                skel,
+                hair_offset,
+                bowtie_offset,
+                scarf_nodes,
+                cape_nodes,
+                face_key,
+            ));
         }
 
         // 2. Evaluate camera & stage
@@ -330,8 +368,31 @@ impl RigScene {
             &mut items,
         );
 
-        // 3. Emit character meshes (or hide mannequin body when LLM character attachments replace it)
-        for (actor, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_key) in &solved_actors {
+        // 3. Emit 2.5D SpriteClip actors OR 3D toon character meshes + attachments
+        for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_key) in &solved_actors {
+            if !actor.sprite_clips.is_empty() {
+                let action_key = tl.base_action.trim().to_ascii_lowercase();
+                let clip_rel = actor
+                    .sprite_clips
+                    .get(&action_key)
+                    .or_else(|| actor.sprite_clips.get("idle"))
+                    .or_else(|| actor.sprite_clips.values().next());
+                if let Some(rel) = clip_rel {
+                    if let Some(loaded) = self.sprite_clips_cache.get(rel) {
+                        emit_sprite_clip_actor(
+                            loaded,
+                            tl.pos,
+                            tl.yaw_deg,
+                            actor.scale,
+                            tl.local_t,
+                            &camera,
+                            renderer,
+                            &mut items,
+                        );
+                        continue;
+                    }
+                }
+            }
             if !actor.hide_mannequin_body {
                 if let Some(style) = self.actor_styles.get(&actor.id) {
                     build_character_draw_items(skel, style, *hair_off, *bt_off, *face_key, &mut items);

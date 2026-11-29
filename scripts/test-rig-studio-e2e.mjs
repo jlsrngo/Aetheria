@@ -233,6 +233,61 @@ async function main() {
     });
     assert.equal(badQaRes.status, 400, `expected 400 on QA strip traversal, got ${badQaRes.status}`);
 
+    // 8c. video2dsprite pipeline (/api/studio/rig/sprite-ingest) + 2.5D SpriteClip live GPU preview + traversal guard
+    const ingestRes = await req(stack.engineUrl, "/api/studio/rig/sprite-ingest", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: {
+        workspaceDir: wsDir,
+        inputVideoPath: "output/e2e-rig-smoke.mp4",
+        outputDir: "sprites/e2e-walk",
+        clipName: "walk",
+        mode: "loop",
+        fps: 12,
+        maxWidth: 160,
+        minLoopFrames: 6,
+      },
+    });
+    assert.equal(ingestRes.status, 200, `sprite ingest failed: ${ingestRes.buf.toString("utf8")}`);
+    const spriteManifest = ingestRes.json?.data?.manifest;
+    assert.equal(spriteManifest?.schema, "aetheria.sprite_clip.v1");
+    assert.ok(spriteManifest?.frames?.length >= 6, "expected >= 6 packaged sprite frames");
+    assert.ok(fs.existsSync(path.join(wsDir, "sprites", "e2e-walk", "review-sheet.png")));
+
+    // Render a live 2.5D stage preview driven by the extracted SpriteClip actor!
+    const spriteSceneSpec = {
+      version: 1,
+      mode: "2.5d-ghibli",
+      width: 320,
+      height: 180,
+      fps: 24,
+      stage: { preset: "taman_ghibli_sore", props: [] },
+      actors: [
+        {
+          id: "hero2d",
+          preset: "aria",
+          sprite_clips: { walk: "sprites/e2e-walk" },
+        },
+      ],
+      timeline: [{ t: [0, 2], actor: "hero2d", base: "walk", move_to: [1.0, 0, 0], yaw: 90, yaw_to: 90 }],
+      camera: [{ t: [0, 2], mode: "track", target: "hero2d", dist: 3.2 }],
+    };
+    const spritePrev = await req(stack.engineUrl, "/api/studio/rig/preview", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, spec: spriteSceneSpec, t: 0.6, w: 320, h: 180 },
+    });
+    assert.equal(spritePrev.status, 200, `sprite actor preview failed: ${spritePrev.buf.toString("utf8")}`);
+    assert.deepEqual([...spritePrev.buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
+
+    // Failure path 5: sprite-ingest path traversal blocked (400)
+    const badIngestRes = await req(stack.engineUrl, "/api/studio/rig/sprite-ingest", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, inputVideoPath: "../../outside.mp4", outputDir: "sprites/bad" },
+    });
+    assert.equal(badIngestRes.status, 400, `expected 400 on sprite ingest traversal, got ${badIngestRes.status}`);
+
     // 9. Confirm engine remains healthy after error paths
     const healthAfter = await req(stack.engineUrl, "/api/health", { authHeader: stack.authHeader });
     assert.equal(healthAfter.json?.healthy, true);

@@ -168,6 +168,10 @@ pub fn router() -> Router {
             "/api/studio/rig/qa",
             post(rig_bridge::handle_rig_qa),
         )
+        .route(
+            "/api/studio/rig/sprite-ingest",
+            post(rig_bridge::handle_rig_sprite_ingest),
+        )
         // 4. Background Scheduler & Auto-Posting Queue Daemon
         .route(
             "/api/studio/schedule-post",
