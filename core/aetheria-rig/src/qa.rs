@@ -184,7 +184,7 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
                 }
             }
 
-            // Inter-frame pose continuity check (5 anchor joints in actor-local space)
+            // Inter-frame pose continuity check (max of individual anchor joints catches single-foot jitter!)
             let cur_joints = [
                 skel.bone_pos(BoneId::Pelvis) - pose.root_pos,
                 skel.bone_pos(BoneId::HandL) - pose.root_pos,
@@ -197,8 +197,7 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
                     .iter()
                     .zip(prev.iter())
                     .map(|(a, b)| a.distance(*b))
-                    .sum::<f32>()
-                    / 5.0;
+                    .fold(0.0f32, f32::max);
                 step_deltas.push(d);
             }
             prev_joints = Some(cur_joints);

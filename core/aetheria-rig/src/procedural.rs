@@ -62,6 +62,25 @@ fn planted_feet(
     (fl, fr)
 }
 
+/// Exact analytic lowest-point shoe offset below ankle for a given foot pitch (adapted from
+/// Agent Sprite Forge `foot_offset(angle)`), guaranteeing smooth floor contact during heel-strike
+/// and toe push-off with zero vertical pops or ground clipping.
+fn shoe_ground_ankle_y(pitch_rad: f32, ankle_h: f32, scale: f32) -> f32 {
+    let sp = pitch_rad.sin();
+    let cp = pitch_rad.cos();
+    let cy = ankle_h * 0.15;
+    let cz = 0.036 * scale;
+    let ry = ankle_h * 0.85;
+    let rz = 0.105 * scale;
+    let lowest = cz * sp + cy * cp + (ry * ry * cp * cp + rz * rz * sp * sp).sqrt();
+    lowest.max(ankle_h)
+}
+
+fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 fn build_base_pose(
     st: &ActorTimelineState,
     props: RigProportions,
@@ -83,237 +102,195 @@ fn build_base_pose(
             let is_run = st.base_action.eq_ignore_ascii_case("run");
             let is_sneak = st.base_action.eq_ignore_ascii_case("sneak");
 
-            // True human gait timing:
-            // - Walk: 60% stance / 40% swing -> 10% double-support on every step (both feet contact ground)
-            // - Sneak: 64% stance / 36% swing -> careful, deliberate weight transfer
-            // - Run: 38% stance / 62% swing -> true airborne flight phase
-            let stance_frac = if is_run {
-                0.38
+            // True anime/cartoon locomotion gait timing:
+            // - Walk: 60% stance / 40% swing -> 10% smooth double-support
+            // - Sneak: 64% stance / 36% swing -> deliberate creeping transfer
+            // - Run: 36% stance / 64% swing -> 14% pure airborne FLIGHT phase on every step!
+            let stance_frac: f32 = if is_run {
+                0.36
             } else if is_sneak {
                 0.64
             } else {
                 0.60
             };
 
-            // Grieve-style speed-coupled stride + exact zero-slip cadence:
-            // During stance (duration = stance_frac / freq), local foot Z travels `2 * half_stride` backward
-            // while root travels `move_speed * stance_frac / freq` forward -> EXACT 0.0 m/s ground slip!
+            // Speed-coupled stride with EXACT zero-slip lock during flat stance (adapted from Sprite-Forge gait)
             let desired_half_stride = if is_run {
-                (0.225 + (st.move_speed - 0.90).clamp(0.0, 1.2) * 0.08) * scale
+                (0.205 + (st.move_speed - 1.20).clamp(-0.30, 1.20) * 0.04) * scale
             } else if is_sneak {
-                0.150 * scale
+                0.155 * scale
             } else {
-                (0.168 + (st.move_speed - 0.45).clamp(-0.15, 0.70) * 0.095) * scale
+                (0.180 + (st.move_speed - 0.55).clamp(-0.20, 0.70) * 0.095) * scale
             };
 
             let (target_freq, half_stride) = if st.move_speed > 0.08 {
                 let raw_freq = (st.move_speed * stance_frac) / (2.0 * desired_half_stride);
                 let freq = raw_freq.clamp(
-                    if is_run { 1.35 } else { 0.74 },
-                    if is_run { 2.35 } else { 1.48 },
+                    if is_run { 1.45 } else { 0.78 },
+                    if is_run { 2.55 } else { 1.52 },
                 );
                 let exact_half = ((st.move_speed * stance_frac) / (2.0 * freq))
-                    .clamp(0.08 * scale, 0.255 * scale);
+                    .clamp(0.08 * scale, if is_run { 0.235 } else { 0.255 } * scale);
                 (freq, exact_half)
             } else {
                 let freq = if is_run {
-                    1.85
+                    1.95
                 } else if is_sneak {
-                    0.88
+                    0.90
                 } else {
-                    1.02
+                    1.08
                 };
                 (freq, desired_half_stride)
             };
 
-            // Start from mid-stance passing (`0.56 * PI`) so transitioning from standing smoothly takes Step 1
-            // instead of snapping into mid-stride splits on frame 0.
+            // Start from mid-stance passing (`0.56 * PI`) so idle -> walk/run steps out naturally
             let phase = (st.local_t * target_freq * TAU + 0.56 * PI) % TAU;
 
-            // True inverted-pendulum vertical pelvis wave (shifted +0.68 rad so shock absorption happens
-            // early while feet are spread, and pelvis is ALREADY TALL & STRAIGHT when feet pass each other!):
-            // - p = 0.00 (Heel strike): -0.63 -> leg reaches straight out into contact
-            // - p = 0.07 (Down / Loading): -1.00 -> LOWEST (0.554 m) smoothly cushioning landing weight
-            // - p = 0.25 (Passing): +0.63 -> pelvis already high (0.579 m, upright stance leg!)
-            // - p = 0.32 (Mid-Stance Vault): +1.00 -> HIGHEST (0.584 m, dead-straight tall support leg!)
-            let vert_wave = -(phase * 2.0 + 0.68).sin();
-            let bob_amp = if is_run {
-                0.030
-            } else if is_sneak {
-                0.013
+            // Lively cartoon/anime vertical bounce & airborne flight:
+            // - Walk: peak at passing vault (p=0.32), cushion at early Down (p=0.07)
+            // - Run: deep athletic squash at mid-stance (p=0.18) -> launches UP into pure FLIGHT apex (p=0.43)
+            //   so legs NEVER hyper-extend/clamp during contact or toe-off!
+            let vert_wave = if is_run {
+                -(phase * 2.0 - 0.35).sin()
             } else {
-                0.015
+                -(phase * 2.0 + 0.68).sin()
             };
-            // Max straight-leg hip height = ankle_h (0.055) + thigh (0.265) + shin (0.265) = 0.585 m.
-            // With pelvis_height = 0.568, base_y = +0.001 + 0.015 peaks at 0.584 m (upright straight vault)
-            // and dips to 0.554 m at early Down (smooth shock-absorption bend, ZERO passing squat!).
-            let base_y = if is_sneak {
-                -0.078
-            } else if is_run {
-                -0.014
+            let (base_y, bob_amp) = if is_run {
+                // Run dips to 0.490 m (athletic spring-load) and launches to 0.582 m during airborne flight!
+                (-0.032, 0.046)
+            } else if is_sneak {
+                (-0.076, 0.018)
             } else {
-                0.001
+                // Walk ranges 0.548 m (expressive cartoon cushion) .. 0.584 m (tall upright passing vault)
+                (-0.002, 0.018)
             };
 
-            // Lateral weight shift OVER the active stance leg:
-            // Left leg (-X) bears weight during phase ~ 0.55*PI -> pelvis shifts to -X!
-            // Right leg (+X) bears weight during phase ~ 1.55*PI -> pelvis shifts to +X!
-            let support_wave = (phase - 0.15).sin(); // +1 on Left stance, -1 on Right stance
-            let lateral_sway = -support_wave * if is_run { 0.014 } else { 0.022 };
-            // Subtle forward-back momentum surge (accelerates on push-off, eases over mid-stance vault)
-            let forward_surge = -(phase * 2.0).cos() * if is_run { 0.018 } else { 0.010 };
+            // Lateral weight shift OVER active support foot (Left = -X at phase ~ 0.55*PI, Right = +X at ~ 1.55*PI)
+            let support_wave = (phase - 0.15).sin();
+            let lateral_sway = -support_wave * if is_run { 0.018 } else { 0.028 };
+            // Rhythmic forward momentum surge (lunge on push-off, glide over vault)
+            let forward_surge = -(phase * 2.0 + 0.30).cos() * if is_run { 0.032 } else { 0.014 };
             pose.pelvis_offset = Vec3::new(lateral_sway, base_y + vert_wave * bob_amp, forward_surge);
 
-            // Pelvic rotations (right-handed +Y up, +Z forward, -X Left, +X Right):
-            // - yaw_y > 0 pushes Left hip (-X) forward (+Z) -> peaks at phase = 0 (Left heel strike)
-            // - roll_z < 0 drops Right hip (+X, swing leg) down while Left hip (-X, support) stays up!
-            let hip_twist = phase.cos() * if is_run { 0.18 } else { 0.135 };
-            let hip_roll = -support_wave * if is_run { 0.055 } else { 0.058 };
-            let hip_pitch = 0.025 + (phase * 2.0).cos() * 0.022;
+            // EXPRESSIVE CARTOON / ANIME SPINE WAVE (Delayed S-Curve Overlap: Pelvis -> Lower -> Upper -> Neck -> Head!)
+            // Each segment lags its parent by ~0.26 rad so the torso breathes & flows like hand-drawn animation.
+            let hip_twist = phase.cos() * if is_run { 0.28 } else { 0.165 };
+            let hip_roll = -support_wave * if is_run { 0.085 } else { 0.078 };
+            let hip_pitch = if is_run {
+                0.14 + (phase * 2.0 + 0.25).cos() * 0.055
+            } else {
+                0.03 + (phase * 2.0 + 0.25).cos() * 0.032
+            };
             pose.set_euler(BoneId::Pelvis, hip_pitch, hip_twist, hip_roll);
 
-            // Counter-rotating ribcage/shoulders & natural slight forward travel lean
             let forward_lean = if is_run {
-                0.20
+                0.29 // bold dynamic anime/cartoon sprint lean!
             } else if is_sneak {
-                0.22
+                0.24
             } else {
-                0.068
+                0.085
             };
+            // Delayed spine wave: lower spine lags pelvis by 0.28 rad, chest lags by 0.52 rad
+            let sp_lo_wave = -(phase * 2.0 + 0.40).sin();
+            let sp_up_wave = -(phase * 2.0 + 0.12).sin();
+            let chest_twist = -(phase - 0.14).cos() * if is_run { 0.34 } else { 0.20 };
+            let chest_roll = (phase - 0.30).sin() * if is_run { 0.065 } else { 0.062 };
+
             pose.set_euler(
                 BoneId::SpineLower,
-                forward_lean - hip_pitch * 0.5 + vert_wave * 0.015,
-                -hip_twist * 0.60,
-                -hip_roll * 0.55,
+                forward_lean * 0.62 - hip_pitch * 0.35 + sp_lo_wave * if is_run { 0.055 } else { 0.028 },
+                -hip_twist * 0.55,
+                -hip_roll * 0.45,
             );
             pose.set_euler(
                 BoneId::SpineUpper,
-                0.015 - vert_wave * 0.018,
-                -hip_twist * 1.35,
-                -hip_roll * 0.75,
+                forward_lean * 0.42 + sp_up_wave * if is_run { 0.065 } else { 0.036 },
+                chest_twist,
+                chest_roll,
             );
-            // Neck + Head stabilize horizon & lock gaze straight ahead with soft follow-through nod
-            let head_nod = -((phase * 2.0 - 0.35).sin()) * 0.028;
+
+            // Expressive cartoon/anime Head attitude: locks eyes forward with lively rhythmic nod & gentle swagger tilt
+            let head_nod = -((phase * 2.0 - 0.38).sin()) * if is_run { 0.085 } else { 0.052 };
+            let head_tilt = (phase - 0.42).sin() * if is_run { 0.055 } else { 0.058 };
+            let head_counter_yaw = -chest_twist * 0.58 - hip_twist * 0.22;
             pose.set_euler(
                 BoneId::Neck,
-                -forward_lean * 0.35,
-                hip_twist * 0.35,
-                hip_roll * 0.15,
+                -forward_lean * 0.38 + head_nod * 0.35,
+                head_counter_yaw * 0.45,
+                -chest_roll * 0.35,
             );
             pose.set_euler(
                 BoneId::Head,
-                -forward_lean * 0.55 + head_nod,
-                hip_twist * 0.55,
-                hip_roll * 0.15,
+                -forward_lean * 0.56 + head_nod,
+                head_counter_yaw * 0.55,
+                head_tilt,
             );
 
-            // Realistic human foot trajectory (heel-rocker -> flat zero-slip stance -> toe push-off ->
-            // low trailing-heel swing -> ballistic pendulum heel-strike reach)
-            let walk_hip_w = props.hip_half_width * scale * if is_run { 0.68 } else { 0.78 };
-            let swing_peak_lift = if is_run {
-                0.115 * scale
+            // C∞ ANTI-JITTER FOOT TRAJECTORY (inspired by Agent Sprite Forge `rig_animate.py` `_target` + `foot_offset`):
+            // - Stance: linear Z (EXACT 0 mm slip) + smooth C1 heel-to-toe roll with exact analytic floor height
+            // - Swing: single unified `0.5 - 0.5 * cos(PI * u)` progression (STRICTLY MONOTONIC, ZERO JITTER!)
+            let walk_hip_w = props.hip_half_width * scale * if is_run { 0.64 } else { 0.78 };
+            let swing_lift = if is_run {
+                0.155 * scale // energetic anime/cartoon high heel-kick & knee-drive!
             } else if is_sneak {
-                0.042 * scale
+                0.048 * scale
             } else {
-                0.052 * scale
+                0.056 * scale
             };
-            let heel_strike_pitch: f32 = if is_run { -0.24 } else { -0.32 }; // toes UP at heel contact
-            let toe_off_pitch: f32 = if is_run { 0.58 } else { 0.48 };      // heel UP / toes pushing ground
-            let heel_rocker_lift = 0.042 * scale * (-heel_strike_pitch).sin();
-            let toe_pivot_len = 0.072 * scale;
-            let z_center_bias = 0.012 * scale; // slightly ahead of hip for natural CoM alignment
+            let heel_strike_pitch: f32 = if is_run { -0.28 } else { -0.34 }; // toes UP at heel contact
+            let toe_off_pitch: f32 = if is_run { 0.68 } else { 0.48 };      // heel UP / strong toe push-off
+            let z_center_bias = if is_run { 0.028 } else { 0.014 } * scale;
+
+            let y_heel_contact = shoe_ground_ankle_y(heel_strike_pitch, ankle_h, scale);
+            let y_toe_release = shoe_ground_ankle_y(toe_off_pitch, ankle_h, scale);
 
             let foot_fn = |ph: f32, side: f32| -> FootIkTarget {
-                let p = ph.rem_euclid(TAU) / TAU; // 0.0 = Heel Strike
+                let p = ph.rem_euclid(TAU) / TAU; // 0.0 = Initial Contact
                 if p < stance_frac {
                     // STANCE PHASE (p in [0, stance_frac))
                     let u = p / stance_frac; // 0..1 linear
-                    let z_base = z_center_bias + half_stride * (1.0 - 2.0 * u);
+                    let z = z_center_bias + half_stride * (1.0 - 2.0 * u);
 
-                    if u < 0.17 {
-                        // Initial contact -> Loading response (Heel Rocker: heel stays on ground as sole rolls flat)
-                        let r = u / 0.17;
-                        let smooth = r * r * (3.0 - 2.0 * r);
-                        let pitch = heel_strike_pitch * (1.0 - smooth);
-                        let lift = heel_rocker_lift * (1.0 - smooth);
-                        FootIkTarget {
-                            world_pos: st.pos + rot * Vec3::new(side * walk_hip_w, ankle_h + lift, z_base),
-                            ground_locked: lift < 0.002,
-                            foot_yaw_rad: yaw_rad + side * 0.055, // natural subtle ~3° toe-out
-                            foot_pitch_rad: pitch,
-                        }
-                    } else if u <= 0.70 {
-                        // Mid-Stance: 100% flat sole locked tightly to ground (EXACT zero slip!)
-                        FootIkTarget {
-                            world_pos: st.pos + rot * Vec3::new(side * walk_hip_w, ankle_h, z_base),
-                            ground_locked: true,
-                            foot_yaw_rad: yaw_rad + side * 0.055,
-                            foot_pitch_rad: 0.0,
-                        }
-                    } else {
-                        // Terminal Stance -> Pre-Swing (Forefoot Rocker: heel peels up while toes stay planted!)
-                        let r = (u - 0.70) / 0.30;
-                        let ease_r = r * r * (2.0 - r * 0.65).min(1.0); // smooth toe roll acceleration
-                        let pitch = toe_off_pitch * ease_r;
-                        let heel_lift = toe_pivot_len * pitch.sin();
-                        let pivot_z_comp = toe_pivot_len * (1.0 - pitch.cos());
-                        FootIkTarget {
-                            world_pos: st.pos
-                                + rot * Vec3::new(side * walk_hip_w, ankle_h + heel_lift, z_base + pivot_z_comp),
-                            ground_locked: false,
-                            foot_yaw_rad: yaw_rad + side * 0.055,
-                            foot_pitch_rad: pitch,
-                        }
+                    // Smooth C1 pitch: heel strike (-0.34) -> flat mid-stance (0.0) -> toe push-off (+0.48/+0.68)
+                    let heel_blend = 1.0 - smoothstep(0.0, 0.20, u);
+                    let toe_blend = smoothstep(0.66, 1.0, u);
+                    let pitch = heel_strike_pitch * heel_blend + toe_off_pitch * toe_blend;
+                    let y = shoe_ground_ankle_y(pitch, ankle_h, scale);
+                    let is_flat = u >= 0.20 && u <= 0.66;
+
+                    FootIkTarget {
+                        world_pos: st.pos + rot * Vec3::new(side * walk_hip_w, y, z),
+                        ground_locked: is_flat,
+                        foot_yaw_rad: yaw_rad + side * 0.05,
+                        foot_pitch_rad: pitch,
                     }
                 } else {
                     // SWING PHASE (p in [stance_frac, 1.0))
                     let u = (p - stance_frac) / (1.0 - stance_frac); // 0..1
-
-                    // Exact boundary match at u = 0 (toe-off) and u = 1 (heel-strike):
-                    let z_start = z_center_bias - half_stride + toe_pivot_len * (1.0 - toe_off_pitch.cos());
+                    let z_start = z_center_bias - half_stride;
                     let z_end = z_center_bias + half_stride;
-                    let y_start = ankle_h + toe_pivot_len * toe_off_pitch.sin();
-                    let y_end = ankle_h + heel_rocker_lift;
 
-                    // Asymmetric ballistic pendulum Z progression:
-                    // Accelerates smoothly out of toe-off, whips forward through mid-swing,
-                    // then decelerates gently into heel-strike (zero robotic snap).
-                    let z_ease = if u < 0.55 {
-                        let k = u / 0.55;
-                        0.50 * k * k * (2.0 - k * 0.35) / 0.825
-                    } else {
-                        let k = (u - 0.55) / 0.45;
-                        0.50 + 0.50 * (1.0 - (1.0 - k).powi(2))
-                    }
-                    .clamp(0.0, 1.0);
+                    // Single C∞ cosine ease (strictly monotonic 0 -> 1, ZERO backward jump, ZERO jitter!)
+                    let z_ease = 0.5 - 0.5 * (u * PI).cos();
                     let z = z_start + (z_end - z_start) * z_ease;
 
-                    // Low, natural human swing arc:
-                    // Peaks early behind/under hip (~u = 0.25) as trailing heel flicks up,
-                    // skims low past passing ankle (~u = 0.50), then lowers smoothly into heel strike!
-                    let y_base = y_start * (1.0 - u) + y_end * u;
-                    let clearance_bump = ((u * PI).sin()) * (1.0 - 0.55 * u) * (swing_peak_lift - 0.020 * scale).max(0.012 * scale);
-                    let y = y_base + clearance_bump;
+                    // Smooth single-arch swing clearance (peaks slightly early on rear heel-kick, lands softly)
+                    let y_base = y_toe_release * (1.0 - u) + y_heel_contact * u;
+                    let arch = (u * PI).sin() * (1.16 - 0.32 * u);
+                    let y = y_base + arch * swing_lift;
 
-                    // Natural ankle pitch during swing:
-                    // Toe-off plantarflexion (+0.48) -> relaxed neutral at passing (0.0) -> dorsiflexed (-0.32) for heel strike
-                    let pitch = if u < 0.45 {
-                        let k = u / 0.45;
-                        let s = k * k * (3.0 - 2.0 * k);
-                        toe_off_pitch * (1.0 - s) - 0.05 * s
-                    } else {
-                        let k = (u - 0.45) / 0.55;
-                        let s = k * k * (3.0 - 2.0 * k);
-                        -0.05 * (1.0 - s) + heel_strike_pitch * s
-                    };
+                    // Smooth C∞ foot pitch roll from toe-off -> relaxed passing -> dorsiflexed heel-strike
+                    let s_pitch = 0.5 - 0.5 * (u * PI).cos();
+                    let mid_relax = -0.10 * (u * PI).sin();
+                    let pitch = toe_off_pitch * (1.0 - s_pitch) + heel_strike_pitch * s_pitch + mid_relax;
 
-                    // Tiny outward arc (~1 cm) during passing so swinging shoe clears stance ankle cleanly
+                    // Gentle outward swing arc (~1.2 cm) so feet glide past cleanly without clipping
                     let lateral_clear = side * (walk_hip_w + (u * PI).sin() * 0.012 * scale);
 
                     FootIkTarget {
                         world_pos: st.pos + rot * Vec3::new(lateral_clear, y, z),
                         ground_locked: false,
-                        foot_yaw_rad: yaw_rad + side * 0.055,
+                        foot_yaw_rad: yaw_rad + side * 0.05,
                         foot_pitch_rad: pitch,
                     }
                 }
@@ -322,49 +299,57 @@ fn build_base_pose(
             pose.foot_ik_l = Some(foot_fn(phase, -1.0));
             pose.foot_ik_r = Some(foot_fn(phase + PI, 1.0));
 
-            // TRUE CONTRA-LATERAL HUMAN ARM SWING with clavicle roll & overlapping forearm lag!
-            // Sign convention (hanging arm along -Y, right-handed +X axis):
-            //   pitch_x < 0 -> arm swings FORWARD (+Z)
-            //   pitch_x > 0 -> arm swings BACKWARD (-Z)
-            // At phase = 0 (Left Foot FORWARD, Right Foot BACKWARD):
-            //   Left Arm MUST swing BACKWARD (`arm_l > 0`), Right Arm MUST swing FORWARD (`arm_r < 0`)!
+            // EXPRESSIVE CONTRA-LATERAL CARTOON/ANIME ARM SWING with Clavicle Pump & Overlapping Forearm Lag!
+            // Sign convention (-Y hanging arm): pitch_x < 0 swings FORWARD (+Z), pitch_x > 0 swings BACKWARD (-Z).
+            // At phase = 0 (Left foot forward): Left arm swings BACK (>0), Right arm swings FORWARD (<0).
             let arm_amp = if is_run {
-                0.95
+                1.18 // bold athletic anime/cartoon sprint pump!
             } else if is_sneak {
-                0.30
+                0.34
             } else {
-                0.60
+                0.72 // generous lively cartoon walk swing!
             };
-            let arm_fwd_bias = if is_run { -0.10 } else { -0.06 }; // arms swing slightly further forward than back
-            let arm_phase = phase - 0.16; // arms lag leg stride slightly by inertia
-            let arm_l = arm_fwd_bias + arm_phase.cos() * arm_amp;  // > 0 (back) at phase=0, < 0 (fwd) at phase=PI
-            let arm_r = arm_fwd_bias - arm_phase.cos() * arm_amp;  // < 0 (fwd) at phase=0, > 0 (back) at phase=PI
+            let arm_fwd_bias = if is_run { -0.14 } else { -0.07 };
+            let arm_phase = phase - 0.14;
+            let arm_l = arm_fwd_bias + arm_phase.cos() * arm_amp;
+            let arm_r = arm_fwd_bias - arm_phase.cos() * arm_amp;
 
-            // Overlapping elbow flexion: forearm lags ~0.46 rad behind shoulder swing.
-            // Keeps a soft natural bend (~12°) behind the hip instead of locking stiff; bends ~37° swinging forward!
-            let fwd_l = (-((phase - 0.52).cos()) * 0.5 + 0.5).clamp(0.0, 1.0); // 1 when Left arm forward
-            let fwd_r = (((phase - 0.52).cos()) * 0.5 + 0.5).clamp(0.0, 1.0);  // 1 when Right arm forward
-            let elbow_min = if is_run { -0.92 } else { -0.20 };
-            let elbow_add = if is_run { -0.62 } else { -0.44 };
+            // Overlapping elbow flexion trailing shoulder swing by ~0.48 rad
+            let fwd_l = (-((phase - 0.48).cos()) * 0.5 + 0.5).clamp(0.0, 1.0);
+            let fwd_r = (((phase - 0.48).cos()) * 0.5 + 0.5).clamp(0.0, 1.0);
+            let elbow_min = if is_run { -1.25 } else { -0.22 }; // runner keeps elbows tightly bent ~75°-105°!
+            let elbow_add = if is_run { -0.55 } else { -0.56 };
 
-            // Clavicles protract forward with forward arm swing & counter-roll softly
-            pose.set_euler(BoneId::ClavicleL, 0.0, -arm_l * 0.24, -0.03 + fwd_l * 0.03);
+            let arm_out_base = if is_run { 0.16 } else { 0.11 };
+            let arm_in_carry = if is_run { 0.10 } else { 0.05 };
+
+            pose.set_euler(BoneId::ClavicleL, 0.0, -arm_l * 0.28, -0.04 + fwd_l * 0.05);
             pose.set_euler(
                 BoneId::UpperArmL,
                 arm_l,
-                fwd_l * 0.10,
-                -0.11 + fwd_l * 0.04, // subtle natural inward carry as hand swings forward
+                fwd_l * if is_run { 0.18 } else { 0.11 },
+                -arm_out_base + fwd_l * arm_in_carry,
             );
-            pose.set_euler(BoneId::ForeArmL, elbow_min + fwd_l * elbow_add, 0.0, 0.06 * fwd_l);
+            pose.set_euler(
+                BoneId::ForeArmL,
+                elbow_min + fwd_l * elbow_add,
+                0.0,
+                (if is_run { 0.22 } else { 0.08 }) * fwd_l,
+            );
 
-            pose.set_euler(BoneId::ClavicleR, 0.0, arm_r * 0.24, 0.03 - fwd_r * 0.03);
+            pose.set_euler(BoneId::ClavicleR, 0.0, arm_r * 0.28, 0.04 - fwd_r * 0.05);
             pose.set_euler(
                 BoneId::UpperArmR,
                 arm_r,
-                -fwd_r * 0.10,
-                0.11 - fwd_r * 0.04,
+                -fwd_r * if is_run { 0.18 } else { 0.11 },
+                arm_out_base - fwd_r * arm_in_carry,
             );
-            pose.set_euler(BoneId::ForeArmR, elbow_min + fwd_r * elbow_add, 0.0, -0.06 * fwd_r);
+            pose.set_euler(
+                BoneId::ForeArmR,
+                elbow_min + fwd_r * elbow_add,
+                0.0,
+                -(if is_run { 0.22 } else { 0.08 }) * fwd_r,
+            );
         }
         "sit_front" => {
             // 3-Stage Sit-Down: Anticipation lean (0..0.28s) -> Cushioned drop (0.28..0.70s) -> Living Seated Idle
@@ -710,5 +695,68 @@ mod tests {
             saw_weight_shift_over_left,
             "expected pelvis lateral weight shift toward -X over Left stance foot"
         );
+    }
+
+    #[test]
+    fn walk_and_run_have_zero_foot_jitter_and_run_has_true_airborne_flight() {
+        let props = RigProportions::default();
+        for (action, speed, expect_flight) in [("walk", 0.72f32, false), ("run", 1.55f32, true)] {
+            let mut prev_l_local_z: Option<f32> = None;
+            let mut prev_l_was_swing = false;
+            let mut max_foot_step = 0.0f32;
+            let mut prev_l_local: Option<Vec3> = None;
+            let mut saw_airborne_flight = false;
+
+            for step in 0..240 {
+                let t = step as f32 / 120.0; // high-res 120fps jitter check
+                let mut st = make_walk_state(t, speed);
+                st.base_action = action.to_string();
+                let pose = build_procedural_pose(&st, props, 1.0, t);
+                let skel = WorldSkeleton::solve(&pose, props, 1.0);
+
+                let fl = pose.foot_ik_l.expect("foot_ik_l");
+                let _ = pose.foot_ik_r.expect("foot_ik_r");
+                let fl_local = fl.world_pos - st.pos;
+
+                // Strictly monotonic forward Z throughout true mid-swing (above toe-off height) -> ZERO foot jitter!
+                let swing_thresh = if action == "run" { 0.078 } else { 0.052 };
+                let is_swing = !fl.ground_locked && fl.world_pos.y > props.ankle_height + swing_thresh;
+                if is_swing && prev_l_was_swing {
+                    if let Some(pz) = prev_l_local_z {
+                        assert!(
+                            fl_local.z >= pz - 0.002,
+                            "{} foot jittered backward during swing at t={:.3}: prev_z={:.4} cur_z={:.4}",
+                            action,
+                            t,
+                            pz,
+                            fl_local.z
+                        );
+                    }
+                }
+                if let Some(p_prev) = prev_l_local {
+                    max_foot_step = max_foot_step.max(fl_local.distance(p_prev));
+                }
+                prev_l_local = Some(fl_local);
+                prev_l_local_z = Some(fl_local.z);
+                prev_l_was_swing = is_swing;
+
+                // Check true airborne flight during run (both feet visibly off ground simultaneously!)
+                let yl = skel.bone_pos(BoneId::FootL).y;
+                let yr = skel.bone_pos(BoneId::FootR).y;
+                if yl > props.ankle_height + 0.025 && yr > props.ankle_height + 0.025 {
+                    saw_airborne_flight = true;
+                }
+            }
+
+            assert!(
+                max_foot_step < 0.032,
+                "{} had single-frame foot teleport/jitter ({:.4}m at 120fps)",
+                action,
+                max_foot_step
+            );
+            if expect_flight {
+                assert!(saw_airborne_flight, "run must exhibit true airborne flight phase");
+            }
+        }
     }
 }
