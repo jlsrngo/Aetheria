@@ -155,7 +155,13 @@ pub fn evaluate_actor_timeline(
                 seat_height: cur_seat,
                 expr: cur_expr,
                 look_at: cur_look,
-                bvh_path: beat.bvh.clone(),
+                bvh_path: beat.bvh.clone().or_else(|| {
+                    beat.clip_id
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(|id| format!("clip:{}", id))
+                }),
                 speaking: beat.speaking.unwrap_or(false),
             };
         }

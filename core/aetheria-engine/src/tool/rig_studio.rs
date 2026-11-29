@@ -4,8 +4,8 @@
 
 use aetheria_rig::{
     evaluate_rig_motion_qa, list_character_presets, render_travel_qa_strip_png,
-    supported_expressions, write_sprite_clip_package, RigFilmSpec, RigRenderer, RigScene,
-    SpriteIngestOptions,
+    supported_expressions, write_sprite_clip_package, MotionLibrary, RigFilmSpec, RigRenderer,
+    RigScene, SpriteIngestOptions,
 };
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -29,8 +29,8 @@ pub fn rig_studio_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["presets", "preview", "qa", "render", "sprite_ingest"],
-                        "description": "Operation: `presets` (catalog), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest` (convert video/GIF into transparent 2D SpriteClip)."
+                        "enum": ["presets", "list_clips", "preview", "qa", "render", "sprite_ingest"],
+                        "description": "Operation: `presets` (catalog), `list_clips` (closed motion clip vocabulary: id/tag/durasiDetik only), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest` (convert video/GIF into transparent 2D SpriteClip)."
                     },
                     "specPath": {
                         "type": "string",
@@ -131,6 +131,14 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             "fcurvePresets": ["anime_snap", "anime_anticipation", "anime_overshoot", "anime_hold", "snappy_in_out", "step", "in_out_cubic", "out_back"],
             "referenceDoc": ".aetheria/reference/RIG_API.md"
         }),
+        "list_clips" => match MotionLibrary::load_embedded() {
+            Ok(lib) => json!({
+                "ok": true,
+                "allowedTags": lib.allowed_tags,
+                "clips": lib.to_llm_catalog(),
+            }),
+            Err(e) => json!({ "ok": false, "error": e }),
+        },
         "preview" => {
             let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
                 Ok(v) => v,
@@ -347,7 +355,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         }
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use presets | preview | qa | render | sprite_ingest.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use presets | list_clips | preview | qa | render | sprite_ingest.", other)
         }),
     }
 }
@@ -367,6 +375,12 @@ mod tests {
         assert!(presets["characters"].as_array().is_some_and(|a| a.len() >= 8));
         assert!(presets["fcurvePresets"].as_array().is_some_and(|a| a.len() >= 6));
 
+        let clips = execute_rig_studio(&ws, &json!({ "action": "list_clips" })).await;
+        assert_eq!(clips["ok"], true);
+        assert!(clips["clips"].as_array().is_some_and(|a| a.len() >= 7));
+        let clips_str = clips.to_string();
+        assert!(!clips_str.contains(".bvh"), "LLM view must never expose raw .bvh paths");
+
         // Write valid 9:16 rig-film.json inside temp workspace
         let mut spec = aetheria_rig::demo_12s_film_spec();
         spec.width = 540;
@@ -384,6 +398,15 @@ mod tests {
         assert_eq!(qa["ok"], true, "qa failed: {:?}", qa);
         assert_eq!(qa["report"]["schema"], "aetheria.rig_qa.v1");
         assert!(tmp.join("output/rig-qa-strip.png").is_file());
+
+        // Unknown clip_id must be rejected cleanly by [PERIKSA]
+        let mut bad_clip_spec = aetheria_rig::demo_12s_film_spec();
+        bad_clip_spec.timeline[0].clip_id = Some("wild_unknown_backflip".to_string());
+        std::fs::write(tmp.join("bad-clip.json"), serde_json::to_string(&bad_clip_spec).expect("json"))
+            .expect("write bad spec");
+        let bad_clip = execute_rig_studio(&ws, &json!({ "action": "qa", "specPath": "bad-clip.json" })).await;
+        assert_eq!(bad_clip["ok"], false);
+        assert!(bad_clip["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
 
         // Path traversal must be rejected cleanly
         let bad = execute_rig_studio(&ws, &json!({ "action": "preview", "specPath": "../../outside.json" })).await;

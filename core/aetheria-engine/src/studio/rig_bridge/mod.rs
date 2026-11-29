@@ -12,7 +12,10 @@ pub use qa_sprite_handlers::{
 };
 pub(crate) use qa_sprite_handlers::{decode_video_to_rgba_frames, parse_key_rgb_opt};
 
-use aetheria_rig::{list_character_presets, supported_expressions, RigFilmSpec, RigRenderer, RigScene};
+use aetheria_rig::{
+    list_character_presets, supported_expressions, MotionLibrary, RigFilmSpec, RigRenderer,
+    RigScene,
+};
 use axum::{
     extract::Query,
     http::{header, StatusCode},
@@ -307,6 +310,27 @@ pub async fn handle_rig_presets() -> impl IntoResponse {
             "demoSpec": aetheria_rig::demo_12s_film_spec()
         }
     }))
+}
+
+/// `GET /api/studio/rig/clips` — returns the closed LLM-safe motion clip vocabulary (`id`, `tag`, `durasiDetik` only).
+pub async fn handle_rig_clips() -> impl IntoResponse {
+    match MotionLibrary::load_embedded() {
+        Ok(lib) => (
+            StatusCode::OK,
+            Json(json!({
+                "data": {
+                    "allowedTags": lib.allowed_tags,
+                    "clips": lib.to_llm_catalog(),
+                }
+            })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "error": e })),
+        )
+            .into_response(),
+    }
 }
 
 /// `GET /api/studio/rig/preview` — renders 1 frame PNG on GPU for fast UI scrubbing & QC.

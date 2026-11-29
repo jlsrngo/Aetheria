@@ -4,6 +4,7 @@
 use crate::bvh::BvhClip;
 use crate::gltf_model::LoadedGltfModel;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
+use crate::motion_library::MotionLibrary;
 use crate::schema::RigFilmSpec;
 use crate::sprite_clip::LoadedSpriteClip;
 use std::collections::HashMap;
@@ -22,6 +23,36 @@ pub(crate) fn preload_scene_assets(
 ) -> Result<SceneAssetCaches, String> {
     let mut bvh_cache = HashMap::new();
     let mut sprite_clips_cache = HashMap::new();
+
+    // Validate & preload closed-vocabulary `clip_id` beats via `[PERIKSA]`
+    let mut loaded_lib: Option<MotionLibrary> = None;
+    for beat in &spec.timeline {
+        if let Some(ref raw_id) = beat.clip_id {
+            let id = raw_id.trim();
+            if id.is_empty() {
+                continue;
+            }
+            let lib = match loaded_lib {
+                Some(ref l) => l,
+                None => {
+                    loaded_lib = Some(MotionLibrary::load_embedded()?);
+                    loaded_lib
+                        .as_ref()
+                        .ok_or_else(|| "[PERIKSA] Gagal inisialisasi MotionLibrary".to_string())?
+                }
+            };
+            let entry = lib.validate_selection(id, &[])?;
+            let cache_key = format!("clip:{}", id);
+            if !bvh_cache.contains_key(&cache_key) {
+                let clip_path = MotionLibrary::resolve_clip_file(entry, project_root)?;
+                let txt = std::fs::read_to_string(&clip_path)
+                    .map_err(|e| format!("[PERIKSA] Gagal baca klip '{}': {}", id, e))?;
+                let clip = BvhClip::parse(&txt)
+                    .map_err(|e| format!("[PERIKSA] Gagal parse BVH klip '{}': {}", id, e))?;
+                bvh_cache.insert(cache_key, clip);
+            }
+        }
+    }
     if let Some(root) = project_root {
         for beat in &spec.timeline {
             if let Some(ref rel) = beat.bvh {

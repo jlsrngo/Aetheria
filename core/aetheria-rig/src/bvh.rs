@@ -1,7 +1,9 @@
 //! Pure-Rust `.bvh` motion-capture parser and Mixamo / CMU -> 22-bone Aetheria Rig retargeter.
 
-use crate::skeleton::{BoneId, SkeletonPose, BONE_COUNT};
+use crate::bvh_retarget::{resolve_bvh_joint_map, BvhGroundedPlan, BvhSkeletonKind};
+use crate::skeleton::{BoneId, RigProportions, SkeletonPose, BONE_COUNT};
 use glam::{Quat, Vec3};
+use std::sync::Arc;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BvhChannel {
@@ -16,6 +18,7 @@ pub enum BvhChannel {
 #[derive(Debug, Clone)]
 pub struct BvhJoint {
     pub name: String,
+    pub parent: Option<usize>,
     pub mapped_bone: Option<BoneId>,
     pub offset: Vec3,
     pub channels: Vec<BvhChannel>,
@@ -25,10 +28,12 @@ pub struct BvhJoint {
 #[derive(Debug, Clone)]
 pub struct BvhClip {
     pub joints: Vec<BvhJoint>,
+    pub skeleton_kind: BvhSkeletonKind,
     pub frame_time: f32,
     pub frames: Vec<Vec<f32>>,
     pub total_channels: usize,
     pub auto_scale: f32,
+    pub(crate) grounded_default: Option<Arc<BvhGroundedPlan>>,
 }
 
 /// Maps standard Mixamo (`mixamorig:*`), CMU, and Blender/Rigify joint names to `BoneId`.
@@ -86,6 +91,8 @@ impl BvhClip {
         let mut total_channels = 0usize;
         let mut in_motion = false;
         let mut in_end_site = false;
+        let mut block_stack: Vec<Option<usize>> = Vec::new();
+        let mut pending_block: Option<Option<usize>> = None;
         let mut frame_time = 1.0 / 30.0f32;
         let mut frames: Vec<Vec<f32>> = Vec::new();
 
@@ -107,19 +114,30 @@ impl BvhClip {
                     "ROOT" | "JOINT" => {
                         in_end_site = false;
                         let name = parts.get(1).copied().unwrap_or("Joint").to_string();
+                        let parent = block_stack.iter().rev().find_map(|&opt| opt);
+                        let new_idx = joints.len();
                         joints.push(BvhJoint {
                             mapped_bone: map_bvh_joint_to_bone(&name),
                             name,
+                            parent,
                             offset: Vec3::ZERO,
                             channels: Vec::new(),
                             channel_start: total_channels,
                         });
+                        pending_block = Some(Some(new_idx));
                     }
                     "END" => {
                         in_end_site = true;
+                        pending_block = Some(None);
+                    }
+                    "{" => {
+                        block_stack.push(pending_block.take().unwrap_or(None));
                     }
                     "}" => {
-                        in_end_site = false;
+                        let popped = block_stack.pop().flatten();
+                        if popped.is_none() {
+                            in_end_site = false;
+                        }
                     }
                     "OFFSET" if !in_end_site => {
                         if let Some(j) = joints.last_mut() {
@@ -172,23 +190,67 @@ impl BvhClip {
             return Err("BVH file contains no valid joints or motion frames".to_string());
         }
 
-        // Auto-detect centimeter (Mixamo ~90cm hip) vs meter (~0.9m hip) unit scale
+        // Resolve convention-aware joint mapping (XSens/100STYLE vs Mixamo/CMU/Blender)
+        let raw_names: Vec<String> = joints.iter().map(|j| j.name.clone()).collect();
+        let (skeleton_kind, mapped) = resolve_bvh_joint_map(&raw_names);
+        for (j, mb) in joints.iter_mut().zip(mapped.into_iter()) {
+            j.mapped_bone = mb;
+        }
+
+        // Auto-detect centimeter (Mixamo/100STYLE) vs CMU vs meter unit scale
         let max_off = joints
             .iter()
             .map(|j| j.offset.length())
             .fold(0.0f32, f32::max);
-        let auto_scale = if max_off > 5.0 { 0.006 } else { 0.62 };
+        let auto_scale = if max_off > 20.0 {
+            0.006
+        } else if max_off > 5.0 {
+            0.037 // CMU (~7.4 shin units -> chibi leg ratio)
+        } else {
+            0.62
+        };
 
-        Ok(Self {
+        let mut clip = Self {
             joints,
+            skeleton_kind,
             frame_time,
             frames,
             total_channels,
             auto_scale,
-        })
+            grounded_default: None,
+        };
+        clip.grounded_default = BvhGroundedPlan::build(&clip, RigProportions::default(), 1.0).map(Arc::new);
+        Ok(clip)
+    }
+
+    /// Returns a trimmed sub-clip spanning `[start_frame..=end_frame]` (clamped to valid range)
+    /// with a freshly built grounded retargeting plan.
+    pub fn slice_frames(&self, start_frame: usize, end_frame: usize) -> Result<Self, String> {
+        if self.frames.is_empty() {
+            return Err("Cannot slice empty BVH clip".to_string());
+        }
+        let s = start_frame.min(self.frames.len() - 1);
+        let e = end_frame.min(self.frames.len() - 1);
+        if e <= s {
+            return Err(format!("Invalid BVH slice range [{}..={}] (len={})", start_frame, end_frame, self.frames.len()));
+        }
+        let mut sliced = Self {
+            joints: self.joints.clone(),
+            skeleton_kind: self.skeleton_kind,
+            frame_time: self.frame_time,
+            frames: self.frames[s..=e].to_vec(),
+            total_channels: self.total_channels,
+            auto_scale: self.auto_scale,
+            grounded_default: None,
+        };
+        sliced.grounded_default = BvhGroundedPlan::build(&sliced, RigProportions::default(), 1.0).map(Arc::new);
+        Ok(sliced)
     }
 
     pub fn duration_sec(&self) -> f32 {
+        if let Some(ref plan) = self.grounded_default {
+            return plan.duration_sec();
+        }
         (self.frames.len().saturating_sub(1) as f32) * self.frame_time
     }
 
@@ -276,6 +338,19 @@ impl BvhClip {
         props: crate::skeleton::RigProportions,
         scale: f32,
     ) -> SkeletonPose {
+        let def_props = RigProportions::default();
+        let is_default = (props.pelvis_height - def_props.pelvis_height).abs() < 1e-4
+            && (props.thigh_len - def_props.thigh_len).abs() < 1e-4
+            && (scale - 1.0).abs() < 1e-4;
+        if is_default {
+            if let Some(ref plan) = self.grounded_default {
+                return plan.sample_pose(local_t, anchor_pos, yaw_rad, scale);
+            }
+        } else if let Some(plan) = BvhGroundedPlan::build(self, props, scale) {
+            return plan.sample_pose(local_t, anchor_pos, yaw_rad, scale);
+        }
+
+        // Fallback for partial BVH skeletons without mapped legs
         let mut pose = self.sample_pose(local_t, anchor_pos, yaw_rad);
         let dt = self.frame_time.max(1.0 / 60.0);
         let prev_pose = self.sample_pose((local_t - dt).max(0.0), anchor_pos, yaw_rad);
@@ -289,16 +364,10 @@ impl BvhClip {
         let fl_prev = fk_prev.bone_pos(BoneId::FootL);
         let fr_prev = fk_prev.bone_pos(BoneId::FootR);
 
-        // Lift pelvis smoothly if either retargeted mocap foot dips below floor
         let min_foot_y = fl.y.min(fr.y);
-        let ground_lift = if min_foot_y < ankle_h {
-            ankle_h - min_foot_y
-        } else {
-            0.0
-        };
+        let ground_lift = if min_foot_y < ankle_h { ankle_h - min_foot_y } else { 0.0 };
         pose.pelvis_offset.y += ground_lift;
 
-        // Engage ground-locked Foot IK on stance foot (low height + low horizontal velocity)
         let make_foot_lock = |cur: Vec3, prev: Vec3| -> Option<crate::skeleton::FootIkTarget> {
             let lifted_y = cur.y + ground_lift;
             let horiz_speed = Vec3::new(cur.x - prev.x, 0.0, cur.z - prev.z).length() / dt;

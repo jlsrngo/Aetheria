@@ -3,8 +3,8 @@
 Aetheria's pure-Rust GPU rigging engine (`aetheria-rig`) handles **natural character biomechanics, physics, skinning, and rendering** so the LLM only authors compact declarative JSON (`rig-film.json`) and focuses skills purely on **visual style & storytelling**.
 
 ## Agent Workflow (4 Steps)
-1. **Inspect presets (optional):** call `rig_studio({ action: "presets" })`.
-2. **Write `rig-film.json`** inside the active isolated workspace using `write`.
+1. **Inspect presets & closed clip vocabulary:** call `rig_studio({ action: "presets" })` and `rig_studio({ action: "list_clips" })` (returns only `id`, `tag`, `durasiDetik`).
+2. **Write `rig-film.json`** inside the active isolated workspace using `write` — pick real mocap motion styles via `timeline[].clip_id` (validated by `[PERIKSA]`).
 3. **Self-verify motion & visuals:**
    - `rig_studio({ action: "qa", specPath: "rig-film.json" })` — checks `ikFootDriftMaxM`, `ikClampFrames`, `groundPenetrationMaxM`, `contralateralWalkOk`, and attaches an 8-frame contact-travel strip to vision.
    - `rig_studio({ action: "preview", specPath: "rig-film.json", timestamps: [0.5, 2.5, 5.0] })` — attaches GPU-rendered frames directly to vision.
@@ -58,7 +58,7 @@ Aetheria's pure-Rust GPU rigging engine (`aetheria-rig`) handles **natural chara
    - Instant zero-asset fallback; supports `hide_mannequin_body`, custom `pointers`, and 2.5D LBS `attachments` (`skin_bones`).
 
 ## Natural Motion & Timing Features (Handled by Engine)
-- **Base Actions:** `idle`, `walk`, `run`, `sneak`, `attack`, `jump`, `hurt`, `sit_front`, `stand_up`, `turn`, `turn_360`, `stand_then_turn_360`, or real mocap `bvh: "mocap/walk.bvh"` (auto ground foot-locking + crossfade).
+- **Base Actions & Closed Mocap Vocabulary:** use `clip_id: "<id from list_clips>"` (e.g. `s2_walk_neutral`, `s2_walk_proud`, `s2_walk_depressed`, `s2_idle_neutral`, `s3_walk_straight`, `s3_idle_standing`, `s3_walk_brisk`) for licensed mocap motion with automatic +Z heading alignment, grounding, and 0.28s crossfades; or procedural `base`: `idle`, `walk`, `run`, `sneak`, `attack`, `jump`, `hurt`, `sit_front`, `stand_up`, `turn`, `turn_360`, `stand_then_turn_360`.
 - **Curved Paths:** `path_points: [[x,y,z], ...]` + `orient_to_path: true`.
 - **Upper Overrides:** `wave`, `point`, `shrug`, `think_chin`, `hold_prop`, `talk_gesture`.
 - **Blender/Anime F-Curves (`ease` or `manual_poses[].bezier`):** `anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`, or explicit `[x1, y1, x2, y2]`.

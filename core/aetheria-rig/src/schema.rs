@@ -359,6 +359,9 @@ pub struct TimelineBeat {
     pub look_at: Option<[f32; 2]>,
     #[serde(default)]
     pub bvh: Option<String>,
+    /// Closed-vocabulary motion clip ID validated via `motion_library.json` (`[PERIKSA]`).
+    #[serde(default)]
+    pub clip_id: Option<String>,
     #[serde(default)]
     pub ease: Option<String>,
     #[serde(default)]

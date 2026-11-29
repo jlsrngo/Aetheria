@@ -149,6 +149,10 @@ pub fn router() -> Router {
             get(rig_bridge::handle_rig_presets),
         )
         .route(
+            "/api/studio/rig/clips",
+            get(rig_bridge::handle_rig_clips),
+        )
+        .route(
             "/api/studio/rig/preview",
             get(rig_bridge::handle_rig_preview).post(rig_bridge::handle_rig_preview_post),
         )

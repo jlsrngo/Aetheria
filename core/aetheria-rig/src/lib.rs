@@ -2,6 +2,7 @@
 
 pub mod angular_spring;
 pub mod bvh;
+pub mod bvh_retarget;
 pub mod camera;
 pub mod character;
 pub mod character_cloth;
@@ -16,6 +17,7 @@ pub mod lipsync;
 pub mod mannequin;
 pub mod mesh;
 pub mod motion;
+pub mod motion_library;
 pub mod motion_path;
 pub mod physics;
 pub mod procedural;
@@ -48,6 +50,7 @@ pub use ik::{solve_ccd_ik_chain, JointLimits};
 pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f32, LipSyncTrack};
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};
 pub use mesh::{MeshData, Vertex};
+pub use motion_library::{LlmClipView, MotionClipEntry, MotionLibrary};
 pub use motion_path::{eval_penner_ease, sample_arc_length_path, PathSample};
 pub use physics::{
     evaluate_ballistic_jump, evaluate_verlet_chain, volume_preserving_squash, BallisticJumpSample,
