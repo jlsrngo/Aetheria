@@ -1,34 +1,21 @@
 //! Easing curves, CubicBezier solver, and multi-layer actor timeline evaluation.
 
-use crate::motion_path::{eval_penner_ease, sample_arc_length_path, tangent_to_yaw_deg};
+use crate::fcurve::{eval_cubic_bezier, eval_fcurve_ease};
+use crate::motion_path::{sample_arc_length_path, tangent_to_yaw_deg};
 use crate::schema::{ActorSpec, PropSpec, TimelineBeat};
 use glam::Vec3;
 use std::collections::HashMap;
 use std::f32::consts::PI;
 
-/// Evaluates named easing curves across all 9 Penner families (`linear`, `in/out/in_out` for
-/// `quad`, `cubic`, `quart`, `quint`, `sine`, `back`, `circ`, `bounce`, `elastic`).
+/// Evaluates named easing curves across all 9 Penner families plus Blender/anime F-Curve presets
+/// (`anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`).
 pub fn eval_ease(name: Option<&str>, x: f32) -> f32 {
-    eval_penner_ease(name, x)
+    eval_fcurve_ease(name, None, x)
 }
 
-/// Evaluates a 1D cubic Bezier ease `(p1x, p1y, p2x, p2y)` using Newton-Raphson iterations.
+/// Evaluates a 1D cubic Bezier ease `(p1x, p1y, p2x, p2y)` using Newton-Raphson + bisection fallback.
 pub fn cubic_bezier_ease(p1x: f32, p1y: f32, p2x: f32, p2y: f32, x: f32) -> f32 {
-    let x = x.clamp(0.0, 1.0);
-    let mut u = x;
-    for _ in 0..6 {
-        let inv = 1.0 - u;
-        let bx = 3.0 * inv * inv * u * p1x + 3.0 * inv * u * u * p2x + u * u * u;
-        let dbx = 3.0 * inv * inv * p1x
-            + 6.0 * inv * u * (p2x - p1x)
-            + 3.0 * u * u * (1.0 - p2x);
-        if dbx.abs() < 1e-5 {
-            break;
-        }
-        u = (u - (bx - x) / dbx).clamp(0.0, 1.0);
-    }
-    let inv = 1.0 - u;
-    3.0 * inv * inv * u * p1y + 3.0 * inv * u * u * p2y + u * u * u
+    eval_cubic_bezier(p1x, p1y, p2x, p2y, x)
 }
 
 #[derive(Debug, Clone)]

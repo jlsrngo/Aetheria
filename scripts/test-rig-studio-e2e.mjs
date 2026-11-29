@@ -345,8 +345,18 @@ async function main() {
       fps: 24,
       anime_stepped_fps: 12,
       stage: { preset: "taman_ghibli_sore", props: [] },
-      actors: [{ id: "vrm_hero", preset: "aria", model_path: "models/e2e-hero.glb" }],
-      timeline: [{ t: [0, 1], actor: "vrm_hero", base: "idle", expr: "senang" }],
+      actors: [
+        {
+          id: "vrm_hero",
+          preset: "aria",
+          model_path: "models/e2e-hero.glb",
+          manual_poses: [
+            { t: 0.0, hand_r: [0.25, 0.85, 0.1], ease: "anime_snap" },
+            { t: 0.6, hand_r: [0.35, 1.45, 0.15], ease: "anime_overshoot" },
+          ],
+        },
+      ],
+      timeline: [{ t: [0, 1], actor: "vrm_hero", base: "walk", move_to: [0.8, 0, 0], ease: "anime_snap", expr: "senang" }],
       camera: [{ t: [0, 1], mode: "track", target: "vrm_hero", dist: 3.2 }],
     };
     const glbPrev = await req(stack.engineUrl, "/api/studio/rig/preview", {

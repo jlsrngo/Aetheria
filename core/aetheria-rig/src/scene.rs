@@ -11,7 +11,7 @@ use crate::character::{
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::emit_gltf_actor;
 use crate::gltf_model::LoadedGltfModel;
-use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
+use crate::lipsync::LipSyncTrack;
 use crate::mannequin::{
     append_actor_attachments, apply_manual_poses, project_actor_rig, ProjectedActorRig,
 };
@@ -19,6 +19,7 @@ use crate::motion::{evaluate_actor_timeline, organic_blink_at};
 use crate::physics::{evaluate_verlet_chain, VerletChainParams};
 use crate::procedural::build_procedural_pose;
 use crate::renderer::{DrawItem, RigRenderer};
+use crate::scene_assets::preload_scene_assets;
 use crate::schema::{ActorSpec, PropSpec, RigFilmSpec};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::spring::{evaluate_stateless_spring, SpringParams};
@@ -49,93 +50,17 @@ impl RigScene {
             let st = resolve_character_style(&a.preset, a.style_override.as_ref());
             actor_styles.insert(a.id.clone(), st);
         }
-
-        // Preload any referenced `.bvh` mocap clips safely relative to project_root
-        let mut bvh_cache = HashMap::new();
-        if let Some(ref root) = project_root {
-            for beat in &spec.timeline {
-                if let Some(ref rel) = beat.bvh {
-                    if !bvh_cache.contains_key(rel) {
-                        let p = root.join(rel);
-                        if p.is_file() {
-                            if let Ok(txt) = std::fs::read_to_string(&p) {
-                                if let Ok(clip) = BvhClip::parse(&txt) {
-                                    bvh_cache.insert(rel.clone(), clip);
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-
-        // Preload any referenced 2.5D animated SpriteClip manifests (`actor.sprite_clips`)
-        let mut sprite_clips_cache = HashMap::new();
-        if let Some(ref root) = project_root {
-            for a in &spec.actors {
-                for rel_dir in a.sprite_clips.values() {
-                    if !rel_dir.trim().is_empty()
-                        && !rel_dir.contains("..")
-                        && !sprite_clips_cache.contains_key(rel_dir)
-                    {
-                        let p = root.join(rel_dir);
-                        if let Some(loaded) = LoadedSpriteClip::load_from_dir(&p) {
-                            sprite_clips_cache.insert(rel_dir.clone(), loaded);
-                        }
-                    }
-                }
-            }
-        }
-
-        // Preload any referenced `.glb` / `.gltf` / `.vrm` anime character models strictly inside project_root
-        let mut gltf_models_cache = HashMap::new();
-        for a in &spec.actors {
-            if let Some(ref rel_model) = a.model_path {
-                let rel = rel_model.trim();
-                if rel.is_empty() {
-                    continue;
-                }
-                if rel.contains("..") || PathBuf::from(rel).is_absolute() {
-                    return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
-                }
-                let root = project_root.as_ref().ok_or_else(|| {
-                    format!("Actor '{}' model_path '{}' requires an isolated project root", a.id, rel)
-                })?;
-                if !gltf_models_cache.contains_key(rel) {
-                    let full = root.join(rel);
-                    let canon_root = root.canonicalize().unwrap_or_else(|_| root.clone());
-                    let canon_file = full
-                        .canonicalize()
-                        .map_err(|e| format!("Failed locating model_path '{}': {}", rel, e))?;
-                    if !canon_file.starts_with(&canon_root) {
-                        return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
-                    }
-                    let loaded = LoadedGltfModel::load_from_path(&canon_file)?;
-                    gltf_models_cache.insert(rel.to_string(), loaded);
-                }
-            }
-        }
-
-        // Auto-load VO WAV lipsync track if `audio.vo` points to a `.wav` file
-        let vo_lipsync = project_root.as_ref().and_then(|root| {
-            let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
-            let vo_path = root.join(vo_rel);
-            if vo_path.is_file() && vo_rel.to_ascii_lowercase().ends_with(".wav") {
-                load_wav_lipsync_track(&vo_path, spec.fps).ok()
-            } else {
-                None
-            }
-        });
+        let caches = preload_scene_assets(&spec, project_root.as_deref())?;
 
         Ok(Self {
             spec,
             project_root,
             props_rig: RigProportions::default(),
             actor_styles,
-            bvh_cache,
-            sprite_clips_cache,
-            gltf_models_cache,
-            vo_lipsync,
+            bvh_cache: caches.bvh_cache,
+            sprite_clips_cache: caches.sprite_clips_cache,
+            gltf_models_cache: caches.gltf_models_cache,
+            vo_lipsync: caches.vo_lipsync,
         })
     }
 
@@ -158,8 +83,29 @@ impl RigScene {
         self.eval_actor_pose_at(actor, prop_map, t, None)
     }
 
+    fn eval_raw_pose(
+        &self,
+        tl: &crate::motion::ActorTimelineState,
+        a_props: RigProportions,
+        scale: f32,
+        t: f32,
+    ) -> crate::skeleton::SkeletonPose {
+        if let Some(ref bvh_rel) = tl.bvh_path {
+            if let Some(clip) = self.bvh_cache.get(bvh_rel) {
+                return clip.sample_pose_grounded(
+                    tl.local_t,
+                    tl.pos,
+                    tl.yaw_deg.to_radians(),
+                    a_props,
+                    scale,
+                );
+            }
+        }
+        build_procedural_pose(tl, a_props, scale, t)
+    }
+
     /// Evaluates an actor's smoothly crossfaded pose (0.28s full-body C1 blend across beat transitions)
-    /// plus BVH retargeting, auto talk micro-gestures, and manual IK pose keyframes.
+    /// plus BVH grounded retargeting, auto talk micro-gestures, and manual F-Curve IK pose keyframes.
     fn eval_actor_pose_at(
         &self,
         actor: &ActorSpec,
@@ -169,26 +115,21 @@ impl RigScene {
     ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
         let a_props = self.actor_props(actor);
         let tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
-        let mut pose = if let Some(ref bvh_rel) = tl.bvh_path {
-            if let Some(clip) = self.bvh_cache.get(bvh_rel) {
-                clip.sample_pose(tl.local_t, tl.pos, tl.yaw_deg.to_radians())
-            } else {
-                build_procedural_pose(&tl, a_props, actor.scale, t)
-            }
-        } else {
-            build_procedural_pose(&tl, a_props, actor.scale, t)
-        };
+        let mut pose = self.eval_raw_pose(&tl, a_props, actor.scale, t);
 
-        // Smooth 0.28s full-body pose crossfade at every beat entry so actions never snap!
+        // Smooth 0.28s full-body pose crossfade across both procedural & BVH beats so actions never snap
         const BEAT_BLEND_SEC: f32 = 0.28;
         if tl.local_t < BEAT_BLEND_SEC && t > 0.02 {
             let prev_t = (t - tl.local_t - 0.002).max(0.0);
             let prev_tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, prev_t);
-            if prev_tl.base_action != tl.base_action || prev_tl.upper_action != tl.upper_action {
+            if prev_tl.base_action != tl.base_action
+                || prev_tl.upper_action != tl.upper_action
+                || prev_tl.bvh_path != tl.bvh_path
+            {
                 let mut prev_anchor_tl = prev_tl;
                 prev_anchor_tl.pos = tl.pos;
                 prev_anchor_tl.yaw_deg = tl.yaw_deg;
-                let prev_pose = build_procedural_pose(&prev_anchor_tl, a_props, actor.scale, prev_t);
+                let prev_pose = self.eval_raw_pose(&prev_anchor_tl, a_props, actor.scale, prev_t);
                 let w = crate::motion::eval_ease(
                     Some("in_out_cubic"),
                     (tl.local_t / BEAT_BLEND_SEC).clamp(0.0, 1.0),
@@ -439,14 +380,23 @@ impl RigScene {
             }
             if let Some(rel_model) = actor.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(loaded_model) = self.gltf_models_cache.get(rel_model) {
+                    let vel_dt = 0.04f32;
+                    let prev_tl = evaluate_actor_timeline(actor, &self.spec.timeline, &prop_map, (t - vel_dt).max(0.0));
+                    let actor_world_vel = if t > 1e-4 {
+                        (tl.pos - prev_tl.pos) / t.min(vel_dt).max(1e-3)
+                    } else {
+                        Vec3::ZERO
+                    };
                     emit_gltf_actor(
                         &actor.id,
                         loaded_model,
                         skel,
                         tl.pos,
+                        actor_world_vel,
                         tl.yaw_deg,
                         actor.scale,
                         tl.local_t,
+                        t,
                         &tl.base_action,
                         actor.model_animation.as_deref(),
                         face_state,

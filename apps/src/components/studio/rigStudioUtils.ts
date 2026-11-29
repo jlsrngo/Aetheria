@@ -58,6 +58,8 @@ export interface ManualPoseKeyframe {
   foot_l?: [number, number, number] | null;
   foot_r?: [number, number, number] | null;
   spine_euler_deg?: [number, number, number] | null;
+  ease?: string | null;
+  bezier?: [number, number, number, number] | null;
 }
 
 export interface ProjectedJointDot {

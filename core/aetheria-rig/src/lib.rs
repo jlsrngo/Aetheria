@@ -8,6 +8,7 @@ pub mod character_cloth;
 pub mod character_presets;
 pub mod demo_spec;
 pub mod face_atlas;
+pub mod fcurve;
 pub mod gltf_actor;
 pub mod gltf_model;
 pub mod ik;
@@ -22,6 +23,7 @@ pub mod procedural_locomotion;
 pub mod qa;
 pub mod renderer;
 pub mod scene;
+mod scene_assets;
 pub mod schema;
 pub mod skeleton;
 pub mod skin25d;
@@ -29,6 +31,7 @@ pub mod spring;
 pub mod sprite_actor;
 pub mod sprite_clip;
 pub mod stage;
+pub mod vrm_spring;
 
 pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
 pub use bvh::BvhClip;
@@ -38,6 +41,7 @@ pub use character::{
     list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
+pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
 pub use gltf_actor::emit_gltf_actor;
 pub use gltf_model::LoadedGltfModel;
 pub use ik::{solve_ccd_ik_chain, JointLimits};
@@ -66,6 +70,7 @@ pub use sprite_clip::{
     write_sprite_clip_package, LoadedSpriteClip, RgbaFrame, SpriteClipManifest,
     SpriteIngestOptions,
 };
+pub use vrm_spring::{apply_vrm_spring_bones, parse_vrm_spring_chains, VrmSpringChain, VrmSpringJoint};
 
 /// Encodes a tightly packed RGBA8 buffer (`width * height * 4`) into PNG bytes.
 pub fn encode_rgba_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {

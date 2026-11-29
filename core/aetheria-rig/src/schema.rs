@@ -302,6 +302,12 @@ pub struct ManualPoseKeyframe {
     pub foot_r: Option<[f32; 3]>,
     #[serde(default)]
     pub spine_euler_deg: Option<[f32; 3]>,
+    /// Optional Blender/anime F-Curve preset (`anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `step`).
+    #[serde(default)]
+    pub ease: Option<String>,
+    /// Optional explicit cubic Bézier handles `[x1, y1, x2, y2]` overriding `ease` on transition out of this keyframe.
+    #[serde(default)]
+    pub bezier: Option<[f32; 4]>,
 }
 
 fn default_preset() -> String {

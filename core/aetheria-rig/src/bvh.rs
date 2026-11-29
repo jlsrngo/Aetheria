@@ -265,6 +265,58 @@ impl BvhClip {
             hand_ik_r: None,
         }
     }
+
+    /// Samples a `.bvh` pose with automatic proportion-aware floor grounding & stance foot-locking:
+    /// prevents mocap feet from sinking below `y = 0` or skating during low-velocity ground contact.
+    pub fn sample_pose_grounded(
+        &self,
+        local_t: f32,
+        anchor_pos: Vec3,
+        yaw_rad: f32,
+        props: crate::skeleton::RigProportions,
+        scale: f32,
+    ) -> SkeletonPose {
+        let mut pose = self.sample_pose(local_t, anchor_pos, yaw_rad);
+        let dt = self.frame_time.max(1.0 / 60.0);
+        let prev_pose = self.sample_pose((local_t - dt).max(0.0), anchor_pos, yaw_rad);
+
+        let fk_cur = crate::skeleton::WorldSkeleton::solve(&pose, props, scale);
+        let fk_prev = crate::skeleton::WorldSkeleton::solve(&prev_pose, props, scale);
+
+        let ankle_h = props.ankle_height * scale;
+        let fl = fk_cur.bone_pos(BoneId::FootL);
+        let fr = fk_cur.bone_pos(BoneId::FootR);
+        let fl_prev = fk_prev.bone_pos(BoneId::FootL);
+        let fr_prev = fk_prev.bone_pos(BoneId::FootR);
+
+        // Lift pelvis smoothly if either retargeted mocap foot dips below floor
+        let min_foot_y = fl.y.min(fr.y);
+        let ground_lift = if min_foot_y < ankle_h {
+            ankle_h - min_foot_y
+        } else {
+            0.0
+        };
+        pose.pelvis_offset.y += ground_lift;
+
+        // Engage ground-locked Foot IK on stance foot (low height + low horizontal velocity)
+        let make_foot_lock = |cur: Vec3, prev: Vec3| -> Option<crate::skeleton::FootIkTarget> {
+            let lifted_y = cur.y + ground_lift;
+            let horiz_speed = Vec3::new(cur.x - prev.x, 0.0, cur.z - prev.z).length() / dt;
+            if lifted_y <= ankle_h + 0.032 * scale && horiz_speed < 0.30 {
+                Some(crate::skeleton::FootIkTarget {
+                    world_pos: Vec3::new(cur.x, ankle_h, cur.z),
+                    ground_locked: true,
+                    foot_yaw_rad: yaw_rad,
+                    foot_pitch_rad: 0.0,
+                })
+            } else {
+                None
+            }
+        };
+        pose.foot_ik_l = make_foot_lock(fl, fl_prev);
+        pose.foot_ik_r = make_foot_lock(fr, fr_prev);
+        pose
+    }
 }
 
 #[cfg(test)]
@@ -331,5 +383,12 @@ Frame Time: 0.0416667
         assert!(p_mid.root_pos.z > 0.01, "expected forward root delta from BVH, got {:?}", p_mid.root_pos);
         let skel = WorldSkeleton::solve(&p_mid, RigProportions::default(), 1.0);
         assert!(skel.bone_pos(BoneId::Head).y > 0.8);
+
+        // Grounded BVH retargeting clamps feet cleanly at or above ankle_height with zero floor penetration
+        let props = RigProportions::anime_hero();
+        let p_g = clip.sample_pose_grounded(0.0, Vec3::ZERO, 0.0, props, 1.0);
+        let skel_g = WorldSkeleton::solve(&p_g, props, 1.0);
+        assert!(skel_g.bone_pos(BoneId::FootL).y >= props.ankle_height - 0.002);
+        assert!(skel_g.bone_pos(BoneId::FootR).y >= props.ankle_height - 0.002);
     }
 }

@@ -7,6 +7,7 @@ use crate::gltf_model::{GltfAnimClip, GltfChannelValues, GltfPrimitive, LoadedGl
 use crate::mesh::{MeshData, Vertex};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, WorldSkeleton};
+use crate::vrm_spring::apply_vrm_spring_bones;
 use glam::{Mat4, Quat, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -283,9 +284,11 @@ pub fn emit_gltf_actor(
     model: &LoadedGltfModel,
     skel: &WorldSkeleton,
     world_pos: Vec3,
+    actor_world_vel: Vec3,
     yaw_deg: f32,
     scale: f32,
     local_t: f32,
+    global_t: f32,
     action_name: &str,
     explicit_anim: Option<&str>,
     face: &FaceState,
@@ -314,7 +317,20 @@ pub fn emit_gltf_actor(
         apply_world_skeleton_retarget(model, skel, &mut node_r);
     }
 
-    let world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
+    let mut world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
+    if !model.spring_chains.is_empty() {
+        // Transform world velocity into actor-local space before applying VRM SpringBone physics
+        let local_vel = Quat::from_rotation_y(-yaw_deg.to_radians()) * actor_world_vel;
+        apply_vrm_spring_bones(
+            &model.spring_chains,
+            &model.nodes,
+            &world_mats,
+            local_vel,
+            global_t,
+            &mut node_r,
+        );
+        world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
+    }
 
     // 3. Normalize to ~1.65m anime stature standing cleanly on y = 0 + actor root transform
     let target_h = 1.65 * scale;

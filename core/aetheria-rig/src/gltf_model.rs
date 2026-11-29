@@ -2,6 +2,7 @@
 //! 4-bone skinning weights, morph BlendShapes, animations, VRM/Mixamo humanoid map).
 
 use crate::skeleton::BoneId;
+use crate::vrm_spring::{parse_vrm_spring_chains, VrmSpringChain};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -87,6 +88,7 @@ pub struct LoadedGltfModel {
     pub textures: Vec<GltfTexture>,
     pub animations: Vec<GltfAnimClip>,
     pub humanoid_map: HashMap<BoneId, usize>,
+    pub spring_chains: Vec<VrmSpringChain>,
     pub rest_world_rots: Vec<Quat>,
     pub min_y: f32,
     pub rest_height_m: f32,
@@ -292,8 +294,9 @@ impl LoadedGltfModel {
             }
         }
 
-        // 6. Map humanoid bones (VRM 0.x -> VRM 1.0 -> Mixamo/Blender name heuristics)
+        // 6. Map humanoid bones + VRM SpringBone secondary cloth/hair chains
         let humanoid_map = build_humanoid_bone_map(&nodes, raw_json);
+        let spring_chains = parse_vrm_spring_chains(&nodes, raw_json);
 
         // 7. Compute rest-pose world matrices, world rotations, and ground-aligned height bounds
         let (rest_mats, rest_world_rots) = compute_rest_world_transforms(&nodes);
@@ -326,6 +329,7 @@ impl LoadedGltfModel {
             textures,
             animations,
             humanoid_map,
+            spring_chains,
             rest_world_rots,
             min_y,
             rest_height_m,
@@ -335,17 +339,11 @@ impl LoadedGltfModel {
     /// Finds an embedded animation clip by exact/case-insensitive or substring match.
     pub fn find_animation(&self, query: &str) -> Option<&GltfAnimClip> {
         let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() {
-            return None;
-        }
+        if q.is_empty() { return None; }
         self.animations
             .iter()
             .find(|a| a.name.to_ascii_lowercase() == q)
-            .or_else(|| {
-                self.animations
-                    .iter()
-                    .find(|a| a.name.to_ascii_lowercase().contains(&q))
-            })
+            .or_else(|| self.animations.iter().find(|a| a.name.to_ascii_lowercase().contains(&q)))
     }
 }
 
@@ -364,11 +362,7 @@ fn extract_gltf_json(bytes: &[u8]) -> Option<Value> {
 fn read_mesh_target_names(raw_json: Option<&Value>, mesh_idx: usize) -> Vec<String> {
     raw_json
         .and_then(|v| v.get("meshes")?.get(mesh_idx)?.get("extras")?.get("targetNames")?.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(str::to_string))
-                .collect()
-        })
+        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
         .unwrap_or_default()
 }
 

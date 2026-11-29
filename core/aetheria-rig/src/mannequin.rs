@@ -6,7 +6,7 @@
 
 use crate::camera::Camera3D;
 use crate::character::MESH_QUAD_25D;
-use crate::motion::eval_ease;
+use crate::fcurve::eval_fcurve_ease;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{ActorSpec, ManualPoseKeyframe, RigPointerSpec};
 use crate::skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
@@ -52,7 +52,7 @@ pub fn apply_manual_poses(
             if t >= w[0].t && t <= w[1].t {
                 let dur = (w[1].t - w[0].t).max(1e-4);
                 let raw = ((t - w[0].t) / dur).clamp(0.0, 1.0);
-                pair = (w[0], w[1], eval_ease(Some("in_out_cubic"), raw));
+                pair = (w[0], w[1], eval_fcurve_ease(w[0].ease.as_deref(), w[0].bezier, raw));
                 break;
             }
         }

@@ -1,0 +1,100 @@
+//! Isolated workspace asset preloader for `RigScene` (`.bvh` mocap clips, 2.5D `SpriteClip`
+//! packages, `.glb`/`.vrm` anime character models, and WAV lip-sync tracks).
+
+use crate::bvh::BvhClip;
+use crate::gltf_model::LoadedGltfModel;
+use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
+use crate::schema::RigFilmSpec;
+use crate::sprite_clip::LoadedSpriteClip;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+pub(crate) struct SceneAssetCaches {
+    pub bvh_cache: HashMap<String, BvhClip>,
+    pub sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
+    pub gltf_models_cache: HashMap<String, LoadedGltfModel>,
+    pub vo_lipsync: Option<LipSyncTrack>,
+}
+
+pub(crate) fn preload_scene_assets(
+    spec: &RigFilmSpec,
+    project_root: Option<&Path>,
+) -> Result<SceneAssetCaches, String> {
+    let mut bvh_cache = HashMap::new();
+    let mut sprite_clips_cache = HashMap::new();
+    if let Some(root) = project_root {
+        for beat in &spec.timeline {
+            if let Some(ref rel) = beat.bvh {
+                if !rel.contains("..") && !bvh_cache.contains_key(rel) {
+                    let p = root.join(rel);
+                    if p.is_file() {
+                        if let Ok(txt) = std::fs::read_to_string(&p) {
+                            if let Ok(clip) = BvhClip::parse(&txt) {
+                                bvh_cache.insert(rel.clone(), clip);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        for a in &spec.actors {
+            for rel_dir in a.sprite_clips.values() {
+                if !rel_dir.trim().is_empty()
+                    && !rel_dir.contains("..")
+                    && !sprite_clips_cache.contains_key(rel_dir)
+                {
+                    let p = root.join(rel_dir);
+                    if let Some(loaded) = LoadedSpriteClip::load_from_dir(&p) {
+                        sprite_clips_cache.insert(rel_dir.clone(), loaded);
+                    }
+                }
+            }
+        }
+    }
+
+    // Preload `.glb` / `.gltf` / `.vrm` models strictly inside project_root
+    let mut gltf_models_cache = HashMap::new();
+    for a in &spec.actors {
+        if let Some(ref rel_model) = a.model_path {
+            let rel = rel_model.trim();
+            if rel.is_empty() {
+                continue;
+            }
+            if rel.contains("..") || PathBuf::from(rel).is_absolute() {
+                return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
+            }
+            let root = project_root.ok_or_else(|| {
+                format!("Actor '{}' model_path '{}' requires an isolated project root", a.id, rel)
+            })?;
+            if !gltf_models_cache.contains_key(rel) {
+                let full = root.join(rel);
+                let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                let canon_file = full
+                    .canonicalize()
+                    .map_err(|e| format!("Failed locating model_path '{}': {}", rel, e))?;
+                if !canon_file.starts_with(&canon_root) {
+                    return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
+                }
+                let loaded = LoadedGltfModel::load_from_path(&canon_file)?;
+                gltf_models_cache.insert(rel.to_string(), loaded);
+            }
+        }
+    }
+
+    let vo_lipsync = project_root.and_then(|root| {
+        let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
+        let vo_path = root.join(vo_rel);
+        if vo_path.is_file() && vo_rel.to_ascii_lowercase().ends_with(".wav") {
+            load_wav_lipsync_track(&vo_path, spec.fps).ok()
+        } else {
+            None
+        }
+    });
+
+    Ok(SceneAssetCaches {
+        bvh_cache,
+        sprite_clips_cache,
+        gltf_models_cache,
+        vo_lipsync,
+    })
+}
