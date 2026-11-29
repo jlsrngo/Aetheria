@@ -322,7 +322,9 @@ impl SkeletonPose {
             match (a, b) {
                 (Some(fa), Some(fb)) => Some(FootIkTarget {
                     world_pos: fa.world_pos.lerp(fb.world_pos, w),
-                    ground_locked: fa.ground_locked && fb.ground_locked,
+                    ground_locked: fa.ground_locked
+                        && fb.ground_locked
+                        && fa.world_pos.distance(fb.world_pos) < 0.006,
                     foot_yaw_rad: fa.foot_yaw_rad + (fb.foot_yaw_rad - fa.foot_yaw_rad) * w,
                     foot_pitch_rad: fa.foot_pitch_rad + (fb.foot_pitch_rad - fa.foot_pitch_rad) * w,
                 }),

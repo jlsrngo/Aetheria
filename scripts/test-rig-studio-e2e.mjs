@@ -204,6 +204,35 @@ async function main() {
     });
     assert.equal(badSaveRes.status, 400, `expected 400 on spec path traversal, got ${badSaveRes.status}`);
 
+    // 8b. Quantitative Motion QA endpoint (/api/studio/rig/qa) + contact-travel strip + path traversal block
+    const qaRes = await req(stack.engineUrl, "/api/studio/rig/qa", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: {
+        workspaceDir: wsDir,
+        specPath: "rig-film.json",
+        writeStripPath: "output/e2e-qa-strip.png",
+        stripCols: 4,
+        stripRows: 1,
+      },
+    });
+    assert.equal(qaRes.status, 200, `rig qa failed: ${qaRes.buf.toString("utf8")}`);
+    const qaReport = qaRes.json?.data?.report;
+    assert.equal(qaReport?.schema, "aetheria.rig_qa.v1");
+    assert.notEqual(qaReport?.status, "fail", `unexpected QA fail: ${JSON.stringify(qaReport)}`);
+    assert.equal(qaReport?.actors?.[0]?.contralateralWalkOk, true);
+    assert.ok(qaReport?.actors?.[0]?.ikFootDriftMaxM < 0.008, "expected low foot drift");
+    const qaStripFile = path.join(wsDir, "output", "e2e-qa-strip.png");
+    assert.ok(fs.existsSync(qaStripFile), "expected QA travel strip PNG on disk");
+
+    // Failure path 4: QA writeStripPath path traversal blocked (400)
+    const badQaRes = await req(stack.engineUrl, "/api/studio/rig/qa", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, specPath: "rig-film.json", writeStripPath: "../../escape.png" },
+    });
+    assert.equal(badQaRes.status, 400, `expected 400 on QA strip traversal, got ${badQaRes.status}`);
+
     // 9. Confirm engine remains healthy after error paths
     const healthAfter = await req(stack.engineUrl, "/api/health", { authHeader: stack.authHeader });
     assert.equal(healthAfter.json?.healthy, true);

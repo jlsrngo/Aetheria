@@ -164,6 +164,10 @@ pub fn router() -> Router {
             "/api/studio/rig/spec",
             get(rig_bridge::handle_rig_spec_get).post(rig_bridge::handle_rig_spec_save),
         )
+        .route(
+            "/api/studio/rig/qa",
+            post(rig_bridge::handle_rig_qa),
+        )
         // 4. Background Scheduler & Auto-Posting Queue Daemon
         .route(
             "/api/studio/schedule-post",

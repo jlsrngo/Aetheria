@@ -23,7 +23,7 @@ Use this skill when the user wants **3D-Stickman** or **2.5D Ghibli Chibi** char
 - **Character Presets:** `mannequin` (neutral motion-reference dummy), `kribo`, `habibie`, `bos`, `nadia`, `sari`, `raka` (all support `style_override` hex colors, `glasses`, and `hair_style`).
 - **Stage Presets:** `taman_ghibli_sore`, `kafe_hangat`, `jalan_senja`, `studio_putih`.
 - **3D Props:** `park_bench` (`seat_height`), `table`, `tree`, `street_lamp`, `box`.
-- **Base Actions (Layer 0 — Ground-Locked 2-Bone IK):** `idle`, `walk`, `run`, `sneak`, `sit_front`, `stand_up`, `jump_land`, `turn`, `turn_360`, `stand_then_turn_360` (or `bvh: "mocap/clip.bvh"` for Mixamo/CMU mocap retargeting).
+- **Base Actions (Layer 0 — Ground-Locked 2-Bone IK):** `idle`, `walk`, `run`, `sneak`, `sit_front`, `stand_up`, `jump_land`, `turn`, `turn_360`, `stand_then_turn_360` (or `bvh: "mocap/clip.bvh"` for Mixamo/CMU mocap retargeting). Supports curved arc-length `path_points: [[x,y,z], ...]` + `orient_to_path: true` so walks curve naturally around props with zero foot-slip, plus 9 Penner easing families (`in/out/in_out` for `quad`, `cubic`, `quart`, `quint`, `sine`, `back`, `circ`, `bounce`, `elastic`) and automatic `Head`/`ForeArm` angular pendulum follow-through (`actors[].spring_bones`).
 - **Upper Overrides (Layer 1 — Masked Upper Body):** `wave`, `point`, `shrug`, `think_chin`, `hold_prop`, `talk_gesture`.
 - **Face Layer (Layer 2 — 39 Expressions + Auto WAV Lip-Sync):** `netral`, `senang`, `tenang`, `kaget`, `mikir`, `marah`, `sedih`, `semangat`, `jahil`, `malu`, `bingung`, `ngantuk`, `bangga`, `takut`, `fokus`, `sarkas`, `lega`, `curiga`, `terharu`, `kagum`, `lelah`, `serius`, `optimis`, `kecewa`, `lucu`, `panik`, `sombong`, `ramah`, `penasaran`, `yakin`, `ragu`, `kocak`, `santuy`, `kritis`, `antusias`, `syok`, `nyengir`, `melongo`, `tegang`.
 
@@ -40,5 +40,6 @@ Users can open the **Mannequin** popup in Studio to pose the 22-bone mannequin i
 2. Write declarative `rig-film.json` inside the active isolated workspace project folder.
    - Always connect `sit_front` beats to a matching `target_prop` (`park_bench` with `seat_height: 0.28`) so Ground Lock keeps both shoes flat at `y = 0`.
    - When `audio.vo` points to a `.wav` file inside the project, automatic formant lip-sync (`A/I/U/E/O/M/F`) and conversational micro-gestures drive the face & upper body automatically.
-3. Preview key beat timestamps via `GET /api/studio/rig/preview?specPath=rig-film.json&t=<sec>&w=640` (or `POST /api/studio/rig/preview`) and inspect the rendered PNG frames before exporting.
-4. Render the final H.264 MP4 via `POST /api/studio/rig/render` with `{ "specPath": "rig-film.json", "outputName": "<slug>.mp4" }`.
+3. Run quantitative motion QA via `POST /api/studio/rig/qa` with `{ "specPath": "rig-film.json", "writeStripPath": "output/qa-strip.png" }` to check `ikFootDriftMaxM`, `ikClampFrames`, `groundPenetrationMaxM`, `seamJumpRatio`, and `contralateralWalkOk`, and inspect `output/qa-strip.png` (green dots = planted feet, amber = swing). Fix any `"fail"` before rendering.
+4. Preview key beat timestamps via `GET /api/studio/rig/preview?specPath=rig-film.json&t=<sec>&w=640` (or `POST /api/studio/rig/preview`) and inspect the rendered PNG frames before exporting.
+5. Render the final H.264 MP4 via `POST /api/studio/rig/render` with `{ "specPath": "rig-film.json", "outputName": "<slug>.mp4" }`.

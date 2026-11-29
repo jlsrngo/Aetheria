@@ -12,6 +12,7 @@ pub mod mesh;
 pub mod motion;
 pub mod motion_path;
 pub mod procedural;
+pub mod qa;
 pub mod renderer;
 pub mod scene;
 pub mod schema;
@@ -32,6 +33,7 @@ pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f3
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};
 pub use mesh::{MeshData, Vertex};
 pub use motion_path::{eval_penner_ease, sample_arc_length_path, PathSample};
+pub use qa::{evaluate_rig_motion_qa, render_travel_qa_strip_png, ActorQaMetrics, RigQaReport};
 pub use renderer::{DrawItem, DrawKind, RigRenderer};
 pub use scene::{demo_12s_film_spec, RigScene};
 pub use schema::{

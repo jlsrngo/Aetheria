@@ -79,6 +79,20 @@ impl RigScene {
         })
     }
 
+    pub fn props_rig(&self) -> RigProportions {
+        self.props_rig
+    }
+
+    /// Public pose evaluator used by the pure-CPU motion QA verifier (`crate::qa`).
+    pub fn eval_actor_pose_public(
+        &self,
+        actor: &ActorSpec,
+        prop_map: &HashMap<String, &PropSpec>,
+        t: f32,
+    ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
+        self.eval_actor_pose_at(actor, prop_map, t, None)
+    }
+
     /// Evaluates an actor's smoothly crossfaded pose (0.28s full-body C1 blend across beat transitions)
     /// plus BVH retargeting, auto talk micro-gestures, and manual IK pose keyframes.
     fn eval_actor_pose_at(
