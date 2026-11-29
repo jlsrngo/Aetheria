@@ -1,22 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
-import {
-  Crosshair,
-  ImagePlus,
-  Loader2,
-  Plus,
-  RotateCcw,
-  Save,
-  Trash2,
-  X,
-} from "lucide-react";
+import { Crosshair, Loader2, RotateCcw, Save, X } from "lucide-react";
 import { API_BASE, activeDirectory, apiFetch } from "../../lib/api";
-import { cn } from "../../lib/utils";
+import { MannequinSidebar } from "./mannequin/MannequinSidebar";
+import { MannequinViewport } from "./mannequin/MannequinViewport";
 import {
   addCustomPointer,
   createDefaultMannequinSpec,
   defaultSkinChainForBone,
   deleteManualPoseAt,
-  MANNEQUIN_BONE_OPTIONS,
   removeAttachment,
   removeCustomPointer,
   screenDeltaToLocalDelta,
@@ -26,7 +17,6 @@ import {
 } from "./rigMannequinUtils";
 import {
   computeRigDuration,
-  formatRigTimecode,
   type ProjectedActorRig,
   type ProjectedJointDot,
   type RigFilmSpec,
@@ -52,16 +42,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
   const [saving, setSaving] = useState(false);
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-
-  // Add Pointer form state
-  const [newPtrId, setNewPtrId] = useState("");
-  const [newPtrBone, setNewPtrBone] = useState("Head");
-
-  // Add Attachment form state
-  const [attTarget, setAttTarget] = useState("Head");
-  const [attImage, setAttImage] = useState("");
-  const [attSize, setAttSize] = useState("0.55");
-  const [attFlexSkin, setAttFlexSkin] = useState(false);
 
   const stageRef = useRef<HTMLDivElement | null>(null);
   const prevBlobRef = useRef<string | null>(null);
@@ -180,11 +160,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
 
   if (!isOpen || !primaryActor) return null;
 
-  const dotMap = new Map<string, ProjectedJointDot>();
-  for (const d of projected?.dots ?? []) {
-    dotMap.set(d.id, d);
-  }
-
   const handleDotPointerDown = (dot: ProjectedJointDot, e: React.PointerEvent<HTMLButtonElement>) => {
     e.preventDefault();
     e.stopPropagation();
@@ -231,41 +206,34 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
     setStatusMsg(`Titik "${drag.dot.label}" digeser @ ${timeSec.toFixed(2)}s`);
   };
 
-  const handleAddPointer = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newPtrId.trim()) return;
+  const handleAddPointer = (id: string, bone: string) => {
     setSpec((prev) =>
       addCustomPointer(prev, primaryActor.id, {
-        id: newPtrId,
-        label: newPtrId.trim(),
-        bone: newPtrBone,
+        id,
+        label: id.trim(),
+        bone,
       })
     );
-    setNewPtrId("");
-    setStatusMsg(`Pointer baru ditambahkan ke tulang ${newPtrBone}`);
+    setStatusMsg(`Pointer baru ditambahkan ke tulang ${bone}`);
   };
 
-  const handleAddAttachment = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!attImage.trim()) return;
-    const sz = Math.max(0.1, Math.min(3.0, Number(attSize) || 0.55));
-    const skinChain = attFlexSkin ? defaultSkinChainForBone(attTarget) : undefined;
+  const handleAddAttachment = (target: string, image: string, sz: number, flexSkin: boolean) => {
+    const skinChain = flexSkin ? defaultSkinChainForBone(target) : undefined;
     setSpec((prev) =>
       upsertAttachment(prev, primaryActor.id, {
-        id: `att_${attTarget}_${Date.now() % 1000}`,
-        target: attTarget,
-        image: attImage.trim(),
+        id: `att_${target}_${Date.now() % 1000}`,
+        target,
+        image,
         size: [sz, sz],
         offset: [0, 0, 0.04],
         billboard: !skinChain,
         ...(skinChain ? { skin_bones: skinChain } : {}),
       })
     );
-    setAttImage("");
     setStatusMsg(
       skinChain
         ? `Gambar lentur (LBS: ${skinChain.join(" → ")}) ditempel`
-        : `Gambar ditempel ke "${attTarget}"`
+        : `Gambar ditempel ke "${target}"`
     );
   };
 
@@ -294,14 +262,6 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
       setSaving(false);
     }
   };
-
-  const targetChoices: Array<{ id: string; label: string }> = [
-    ...MANNEQUIN_BONE_OPTIONS,
-    ...(primaryActor.pointers ?? []).map((p) => ({
-      id: p.id,
-      label: `Pointer: ${p.label || p.id}`,
-    })),
-  ];
 
   return (
     <div
@@ -346,337 +306,39 @@ export const RigMannequinModal: React.FC<RigMannequinModalProps> = ({
 
         {/* Main 2-column body */}
         <div className="flex-1 min-h-0 grid grid-cols-1 lg:grid-cols-12 overflow-hidden">
-          {/* Left: Interactive Mannequin Viewport with draggable dots */}
-          <div className="lg:col-span-7 flex flex-col gap-2.5 p-3 border-b lg:border-b-0 lg:border-r border-[var(--border-color)] bg-[var(--bg-editor)]">
-            <div className="text-[11px] text-[var(--text-secondary)] flex items-center justify-between">
-              <span>
-                Klik &amp; geser titik berwarna (hijau = tangan IK, biru = kaki IK, oranye = kepala/pinggul, ungu = pointer kustom).
-              </span>
-              {loading && <Loader2 className="w-3.5 h-3.5 animate-spin text-[#cf6613]" />}
-            </div>
-
-            <div
-              ref={stageRef}
-              data-testid="mannequin-interactive-stage"
-              className="relative w-full aspect-video rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] overflow-hidden select-none"
-            >
-              {previewUrl ? (
-                <img
-                  src={previewUrl}
-                  alt="Mannequin Rig Preview"
-                  draggable={false}
-                  className="w-full h-full object-contain pointer-events-none"
-                />
-              ) : (
-                <div className="w-full h-full flex items-center justify-center text-xs text-[var(--text-secondary)]">
-                  Memuat Mannequin 3D...
-                </div>
-              )}
-
-              {/* Skeleton edge lines */}
-              <svg
-                viewBox="0 0 100 100"
-                preserveAspectRatio="none"
-                className="absolute inset-0 w-full h-full pointer-events-none"
-              >
-                {(projected?.edges ?? []).map(([aId, bId]) => {
-                  const a = dotMap.get(aId);
-                  const b = dotMap.get(bId);
-                  if (!a || !b) return null;
-                  return (
-                    <line
-                      key={`${aId}-${bId}`}
-                      x1={a.screen[0] * 100}
-                      y1={a.screen[1] * 100}
-                      x2={b.screen[0] * 100}
-                      y2={b.screen[1] * 100}
-                      stroke="rgba(255,255,255,0.65)"
-                      strokeWidth="0.45"
-                      strokeDasharray={b.kind === "pointer" ? "1.2 0.8" : undefined}
-                    />
-                  );
-                })}
-              </svg>
-
-              {/* Interactive motion & pointer dots */}
-              {(projected?.dots ?? []).map((dot) => {
-                const isSelected = selectedDotId === dot.id;
-                const sizePx = dot.draggable ? 16 : 9;
-                return (
-                  <button
-                    key={dot.id}
-                    type="button"
-                    data-testid={`rig-dot-${dot.id}`}
-                    aria-label={`Titik gerak ${dot.label}`}
-                    title={`${dot.label} (${dot.bone})${dot.draggable ? " — geser untuk mengatur pose" : ""}`}
-                    onPointerDown={(e) => handleDotPointerDown(dot, e)}
-                    onPointerUp={handleDotPointerUp}
-                    style={{
-                      left: `${dot.screen[0] * 100}%`,
-                      top: `${dot.screen[1] * 100}%`,
-                      width: `${sizePx}px`,
-                      height: `${sizePx}px`,
-                      backgroundColor: dot.color,
-                    }}
-                    className={cn(
-                      "absolute -translate-x-1/2 -translate-y-1/2 rounded-full border-2 border-white shadow-md transition-transform",
-                      dot.draggable ? "cursor-grab active:cursor-grabbing hover:scale-125" : "opacity-75 pointer-events-none",
-                      isSelected && "ring-2 ring-[#cf6613] scale-125"
-                    )}
-                  />
-                );
-              })}
-            </div>
-
-            {/* Keyframe scrub bar */}
-            <div className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
-              <div className="flex items-center gap-3">
-                <span className="font-mono text-[11px] tabular-nums w-16">
-                  {formatRigTimecode(timeSec, spec.fps)}
-                </span>
-                <input
-                  type="range"
-                  aria-label="Waktu Pose Mannequin"
-                  min={0}
-                  max={duration}
-                  step={0.1}
-                  value={timeSec}
-                  onChange={(e) => setTimeSec(Number(e.target.value))}
-                  className="flex-1 accent-[#cf6613] cursor-pointer"
-                />
-                <span className="font-mono text-[11px] text-[var(--text-secondary)]">
-                  {duration.toFixed(1)}s
-                </span>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
-                <span className="text-[var(--text-secondary)]">Keyframe Manual:</span>
-                {(primaryActor.manual_poses ?? []).length === 0 ? (
-                  <span className="text-[var(--text-dim)] italic">
-                    Geser titik gerak di atas untuk membuat keyframe otomatis
-                  </span>
-                ) : (
-                  (primaryActor.manual_poses ?? []).map((kf) => (
-                    <span
-                      key={kf.t}
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-[var(--radius-pill)] border border-[var(--border-color)] bg-[var(--bg-card)] font-mono text-[10px]"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => setTimeSec(kf.t)}
-                        className="cursor-pointer hover:text-[#cf6613]"
-                      >
-                        {kf.t.toFixed(2)}s
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={`Hapus keyframe ${kf.t.toFixed(2)}s`}
-                        onClick={() => setSpec((prev) => deleteManualPoseAt(prev, primaryActor.id, kf.t))}
-                        className="text-[var(--text-dim)] hover:text-red-400 cursor-pointer"
-                      >
-                        ×
-                      </button>
-                    </span>
-                  ))
-                )}
-              </div>
-            </div>
-          </div>
-
-          {/* Right: Pointer + LLM Image Attachment Manager */}
-          <div className="lg:col-span-5 flex flex-col gap-3 p-3 overflow-y-auto bg-[var(--bg-panel)]">
-            {/* Hide mannequin body toggle for pure LLM character artwork */}
-            <label className="flex items-center justify-between gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-card)] cursor-pointer text-xs">
-              <div>
-                <div className="font-medium">Sembunyikan Badan Mannequin</div>
-                <div className="text-[10px] text-[var(--text-secondary)]">
-                  Aktifkan saat gambar karakter buatan LLM sudah ditempel ke tulang/pointer
-                </div>
-              </div>
-              <input
-                type="checkbox"
-                aria-label="Sembunyikan Badan Mannequin"
-                checked={Boolean(primaryActor.hide_mannequin_body)}
-                onChange={(e) =>
-                  setSpec((prev) =>
-                    toggleHideMannequinBody(prev, primaryActor.id, e.target.checked)
-                  )
-                }
-                className="accent-[#cf6613] w-4 h-4 cursor-pointer"
-              />
-            </label>
-
-            {/* + Tambah Pointer */}
-            <form
-              onSubmit={handleAddPointer}
-              className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-card)]"
-            >
-              <div className="text-xs font-semibold flex items-center gap-1.5">
-                <Plus className="w-3.5 h-3.5 text-[#a855f7]" />
-                <span>Tambah Pointer Kustom</span>
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  aria-label="Nama Pointer Baru"
-                  placeholder="mis. topi, mikrofon, logo_dada"
-                  value={newPtrId}
-                  onChange={(e) => setNewPtrId(e.target.value)}
-                  className="flex-1 h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-xs"
-                />
-                <select
-                  aria-label="Tulang Induk Pointer"
-                  value={newPtrBone}
-                  onChange={(e) => setNewPtrBone(e.target.value)}
-                  className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-xs"
-                >
-                  {MANNEQUIN_BONE_OPTIONS.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.label}
-                    </option>
-                  ))}
-                </select>
-                <button
-                  type="submit"
-                  aria-label="Tambah Pointer"
-                  className="h-7 px-2.5 rounded-[var(--radius-control)] bg-[#cf6613] text-white text-xs font-medium cursor-pointer shrink-0"
-                >
-                  + Pointer
-                </button>
-              </div>
-              {(primaryActor.pointers ?? []).length > 0 && (
-                <div className="flex flex-col gap-1 pt-1">
-                  {(primaryActor.pointers ?? []).map((p) => (
-                    <div
-                      key={p.id}
-                      className="flex items-center justify-between text-[11px] px-2 py-1 rounded-[var(--radius-control)] bg-[var(--bg-panel)] border border-[var(--border-color)]"
-                    >
-                      <span>
-                        <strong className="text-[#a855f7]">{p.id}</strong> · {p.bone}
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Hapus pointer ${p.id}`}
-                        onClick={() =>
-                          setSpec((prev) => removeCustomPointer(prev, primaryActor.id, p.id))
-                        }
-                        className="text-[var(--text-dim)] hover:text-red-400 cursor-pointer"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </form>
-
-            {/* + Tempel Gambar Desain Karakter (LLM / User) */}
-            <form
-              onSubmit={handleAddAttachment}
-              className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-card)]"
-            >
-              <div className="text-xs font-semibold flex items-center gap-1.5">
-                <ImagePlus className="w-3.5 h-3.5 text-[#cf6613]" />
-                <span>Tempel Gambar Karakter / Prop ke Tulang</span>
-              </div>
-              <div className="grid grid-cols-3 gap-1.5">
-                <select
-                  aria-label="Target Tulang atau Pointer"
-                  value={attTarget}
-                  onChange={(e) => setAttTarget(e.target.value)}
-                  className="col-span-2 h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-xs"
-                >
-                  {targetChoices.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-                <input
-                  type="number"
-                  step="0.05"
-                  min="0.1"
-                  max="3.0"
-                  aria-label="Ukuran Gambar Meter"
-                  value={attSize}
-                  onChange={(e) => setAttSize(e.target.value)}
-                  title="Ukuran (meter)"
-                  className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-xs font-mono"
-                />
-              </div>
-              <div className="flex gap-1.5">
-                <input
-                  type="text"
-                  aria-label="Path Gambar Relatif Workspace"
-                  placeholder="img/karakter_kepala.png"
-                  value={attImage}
-                  onChange={(e) => setAttImage(e.target.value)}
-                  className="flex-1 h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-xs font-mono"
-                />
-                <button
-                  type="submit"
-                  aria-label="Tempel Gambar"
-                  className="h-7 px-2.5 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-panel)] hover:bg-[var(--bg-hover)] text-xs font-medium cursor-pointer shrink-0"
-                >
-                  Tempel
-                </button>
-              </div>
-              {defaultSkinChainForBone(attTarget) && (
-                <label className="flex items-center gap-2 text-[11px] text-[var(--text-secondary)] cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={attFlexSkin}
-                    onChange={(e) => setAttFlexSkin(e.target.checked)}
-                    className="w-3.5 h-3.5 accent-[#cf6613] cursor-pointer"
-                  />
-                  <span>
-                    Lentur Ikut Sendi 2.5D LBS ({defaultSkinChainForBone(attTarget)?.join(" → ")})
-                  </span>
-                </label>
-              )}
-              {(primaryActor.attachments ?? []).length > 0 && (
-                <div className="flex flex-col gap-1 pt-1">
-                  {(primaryActor.attachments ?? []).map((att) => (
-                    <div
-                      key={att.id}
-                      className="flex items-center justify-between text-[11px] px-2 py-1 rounded-[var(--radius-control)] bg-[var(--bg-panel)] border border-[var(--border-color)]"
-                    >
-                      <span className="truncate">
-                        <strong>{att.target}</strong> ← <code className="font-mono">{att.image}</code>
-                      </span>
-                      <button
-                        type="button"
-                        aria-label={`Hapus tempelan ${att.id}`}
-                        onClick={() =>
-                          setSpec((prev) => removeAttachment(prev, primaryActor.id, att.id))
-                        }
-                        className="text-[var(--text-dim)] hover:text-red-400 cursor-pointer ml-1"
-                      >
-                        <Trash2 className="w-3.5 h-3.5" />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </form>
-
-            {errorMsg && (
-              <div
-                role="alert"
-                className="p-2 rounded-[var(--radius-control)] border border-red-500/40 bg-red-500/10 text-xs text-red-400"
-              >
-                {errorMsg}
-              </div>
-            )}
-            {statusMsg && (
-              <div
-                data-testid="mannequin-status-msg"
-                className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-secondary)]"
-              >
-                {statusMsg}
-              </div>
-            )}
-          </div>
+          <MannequinViewport
+            stageRef={stageRef}
+            previewUrl={previewUrl}
+            projected={projected}
+            selectedDotId={selectedDotId}
+            loading={loading}
+            fps={spec.fps}
+            timeSec={timeSec}
+            duration={duration}
+            primaryActor={primaryActor}
+            onDotPointerDown={handleDotPointerDown}
+            onDotPointerUp={handleDotPointerUp}
+            onTimeChange={setTimeSec}
+            onDeleteManualPose={(t) =>
+              setSpec((prev) => deleteManualPoseAt(prev, primaryActor.id, t))
+            }
+          />
+          <MannequinSidebar
+            primaryActor={primaryActor}
+            statusMsg={statusMsg}
+            errorMsg={errorMsg}
+            onToggleHideBody={(checked) =>
+              setSpec((prev) => toggleHideMannequinBody(prev, primaryActor.id, checked))
+            }
+            onAddPointer={handleAddPointer}
+            onRemovePointer={(id) =>
+              setSpec((prev) => removeCustomPointer(prev, primaryActor.id, id))
+            }
+            onAddAttachment={handleAddAttachment}
+            onRemoveAttachment={(id) =>
+              setSpec((prev) => removeAttachment(prev, primaryActor.id, id))
+            }
+          />
         </div>
 
         {/* Footer */}
