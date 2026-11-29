@@ -36,11 +36,12 @@ Users can open the **Mannequin** popup in Studio to pose the 22-bone mannequin i
 - `actors[].manual_poses`: timestamped manual IK pose keyframes (`t`, `pelvis`, `head_euler_deg`, `hand_l`, `hand_r`, `foot_l`, `foot_r`, `spine_euler_deg`) smoothly interpolated onto the rig.
 - `POST /api/studio/rig/joints`: returns exact 3D world/local coordinates and projected 2D screen `(u, v)` coordinates for all joints and custom pointers at any timestamp `t`.
 
-## Authoring & Verification Workflow
-1. Inspect available presets via `GET /api/studio/rig/presets`.
-2. Write declarative `rig-film.json` inside the active isolated workspace project folder.
-   - Always connect `sit_front` beats to a matching `target_prop` (`park_bench` with `seat_height: 0.28`) so Ground Lock keeps both shoes flat at `y = 0`.
-   - When `audio.vo` points to a `.wav` file inside the project, automatic formant lip-sync (`A/I/U/E/O/M/F`) and conversational micro-gestures drive the face & upper body automatically.
-3. Run quantitative motion QA via `POST /api/studio/rig/qa` with `{ "specPath": "rig-film.json", "writeStripPath": "output/qa-strip.png" }` to check `ikFootDriftMaxM`, `ikClampFrames`, `groundPenetrationMaxM`, `seamJumpRatio`, and `contralateralWalkOk`, and inspect `output/qa-strip.png` (green dots = planted feet, amber = swing). Fix any `"fail"` before rendering.
-4. Preview key beat timestamps via `GET /api/studio/rig/preview?specPath=rig-film.json&t=<sec>&w=640` (or `POST /api/studio/rig/preview`) and inspect the rendered PNG frames before exporting.
-5. Render the final H.264 MP4 via `POST /api/studio/rig/render` with `{ "specPath": "rig-film.json", "outputName": "<slug>.mp4" }`.
+## Authoring & Verification Workflow (LLM-Driven via `rig_studio` Tool)
+Full JSON schema & anime capabilities live in `.aetheria/reference/RIG_API.md` (supports `.vrm`/`.glb` MToon + VRM SpringBone, 2D `SpriteClip`, `.bvh` grounded mocap, Blender Bezier F-Curves `anime_snap`/`anime_overshoot`/`anime_hold`, and `anime_stepped_fps: 12` on-2s timing).
+1. Inspect available presets via `rig_studio({ action: "presets" })`.
+2. Write declarative `rig-film.json` inside the active isolated workspace using `write` (prefer `1080×1920` 9:16 portrait for TikTok/Reels; bind `actors[].model_path` for `.vrm`/`.glb` or `actors[].sprite_clips` for 2D anime clips whenever available).
+   - Connect `sit_front` beats to a matching `target_prop` (`park_bench` with `seat_height: 0.28`) so Ground Lock keeps both shoes flat at `y = 0`.
+   - Point `audio.vo` to a workspace `.wav` file for automatic formant lip-sync (`A/I/U/E/O/M/F`) and talk micro-gestures.
+3. Run `rig_studio({ action: "qa", specPath: "rig-film.json" })` to inspect quantitative motion metrics (`ikFootDriftMaxM`, `ikClampFrames`, `groundPenetrationMaxM`, `contralateralWalkOk`) and the attached contact-travel review strip in vision. Fix any `"fail"` before exporting.
+4. Run `rig_studio({ action: "preview", specPath: "rig-film.json", timestamps: [0.5, 2.5, 5.0] })` to visually verify rendered frames in vision.
+5. Export the final H.264 MP4 via `rig_studio({ action: "render", specPath: "rig-film.json", outputName: "<slug>.mp4" })`.

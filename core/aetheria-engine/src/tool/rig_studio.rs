@@ -1,0 +1,394 @@
+//! Agent tool `rig_studio` — exposes Aetheria's pure-Rust 3D/2.5D anime rigging & GPU render
+//! engine directly to the LLM so the agent can drive characters via `rig-film.json`, inspect
+//! rendered PNG frames & motion QA strips via vision, ingest 2D SpriteClips, and export MP4.
+
+use aetheria_rig::{
+    evaluate_rig_motion_qa, list_character_presets, render_travel_qa_strip_png,
+    supported_expressions, write_sprite_clip_package, RigFilmSpec, RigRenderer, RigScene,
+    SpriteIngestOptions,
+};
+use base64::prelude::*;
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+
+use crate::paths::{contains_path, locate_ffmpeg_binary, now_ms};
+use crate::studio::rig_bridge::{
+    decode_video_to_rgba_frames, parse_key_rgb_opt, render_rig_film_mp4_sync,
+    render_rig_preview_png_sync,
+};
+use crate::tool::path_guard::resolve_isolated_path;
+
+pub fn rig_studio_tool_definition() -> Value {
+    json!({
+        "type": "function",
+        "function": {
+            "name": "rig_studio",
+            "description": "Drives Aetheria's headless GPU character rigging & anime animation engine from declarative `rig-film.json` (`.vrm`/`.glb` MToon + VRM SpringBone, `.bvh` grounded mocap, 2D SpriteClip, Blender Bezier F-Curves, 9:16 TikTok framing). Use `preview` or `qa` to visually inspect rendered PNG frames and foot-lock metrics before `render`.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {
+                        "type": "string",
+                        "enum": ["presets", "preview", "qa", "render", "sprite_ingest"],
+                        "description": "Operation: `presets` (catalog), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest` (convert video/GIF into transparent 2D SpriteClip)."
+                    },
+                    "specPath": {
+                        "type": "string",
+                        "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)."
+                    },
+                    "timestamps": {
+                        "type": "array",
+                        "items": { "type": "number" },
+                        "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)."
+                    },
+                    "outputName": {
+                        "type": "string",
+                        "description": "For `render`: output MP4 filename saved inside workspace `output/` (e.g. `anime-short.mp4`)."
+                    },
+                    "writeStripPath": {
+                        "type": "string",
+                        "description": "For `qa`: workspace-relative PNG path for contact-travel review strip (default: `output/rig-qa-strip.png`)."
+                    },
+                    "inputVideoPath": {
+                        "type": "string",
+                        "description": "For `sprite_ingest`: workspace-relative video/GIF path (e.g. `raw/aria-walk.mp4`)."
+                    },
+                    "outputDir": {
+                        "type": "string",
+                        "description": "For `sprite_ingest`: workspace-relative output directory (e.g. `sprites/aria-walk`)."
+                    },
+                    "mode": {
+                        "type": "string",
+                        "enum": ["loop", "one_shot"],
+                        "description": "For `sprite_ingest`: `loop` (auto-loop seam picker) or `one_shot`."
+                    },
+                    "fps": {
+                        "type": "integer",
+                        "description": "For `sprite_ingest`: sample FPS (6..30, default 12 for anime)."
+                    },
+                    "keyColor": {
+                        "type": "string",
+                        "description": "For `sprite_ingest`: `auto` or `#RRGGBB` chroma key color."
+                    }
+                },
+                "required": ["action"]
+            }
+        }
+    })
+}
+
+fn load_workspace_rig_spec(ws_dir: &str, spec_rel: &str) -> Result<(RigFilmSpec, PathBuf), String> {
+    let ws_root = Path::new(ws_dir);
+    let full = resolve_isolated_path(ws_dir, spec_rel)?;
+    if !contains_path(ws_root, &full) {
+        return Err(format!("specPath '{}' escapes isolated workspace", spec_rel));
+    }
+    let raw = std::fs::read_to_string(&full)
+        .map_err(|e| format!("Failed reading '{}': {}", spec_rel, e))?;
+    let spec: RigFilmSpec =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON in '{}': {}", spec_rel, e))?;
+    spec.validate()?;
+    let proj_root = full.parent().unwrap_or(ws_root).to_path_buf();
+    Ok((spec, proj_root))
+}
+
+fn preview_dimensions(spec: &RigFilmSpec) -> (u32, u32) {
+    if spec.height > spec.width {
+        let h = 640u32;
+        let w = ((spec.width as f32 / spec.height.max(1) as f32) * h as f32).round() as u32;
+        ((w / 2 * 2).clamp(160, 640), h)
+    } else {
+        let w = 640u32;
+        let h = ((spec.height as f32 / spec.width.max(1) as f32) * w as f32).round() as u32;
+        (w, (h / 2 * 2).clamp(160, 640))
+    }
+}
+
+pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
+    let action = args
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or("preview")
+        .trim()
+        .to_ascii_lowercase();
+    let spec_rel = args
+        .get("specPath")
+        .or_else(|| args.get("spec_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rig-film.json")
+        .to_string();
+
+    match action.as_str() {
+        "presets" => json!({
+            "ok": true,
+            "characters": list_character_presets(),
+            "expressions": supported_expressions(),
+            "stages": ["taman_ghibli_sore", "kafe_hangat", "jalan_senja", "studio_putih"],
+            "actionsBase": ["idle", "walk", "run", "sneak", "attack", "jump", "hurt", "sit_front", "stand_up", "turn", "turn_360", "stand_then_turn_360"],
+            "actionsUpper": ["wave", "point", "shrug", "think_chin", "hold_prop", "talk_gesture"],
+            "fcurvePresets": ["anime_snap", "anime_anticipation", "anime_overshoot", "anime_hold", "snappy_in_out", "step", "in_out_cubic", "out_back"],
+            "referenceDoc": ".aetheria/reference/RIG_API.md"
+        }),
+        "preview" => {
+            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
+                Ok(v) => v,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let dur = spec.duration_sec();
+            let mut times: Vec<f32> = args
+                .get("timestamps")
+                .and_then(Value::as_array)
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(Value::as_f64)
+                        .map(|v| (v as f32).clamp(0.0, dur))
+                        .take(4)
+                        .collect()
+                })
+                .unwrap_or_default();
+            if times.is_empty() {
+                times = vec![(dur * 0.15).min(0.5), dur * 0.5, dur * 0.85];
+            }
+            let (w, h) = preview_dimensions(&spec);
+            let out_dir = match resolve_isolated_path(workspace_dir, ".aetheria/rig-preview") {
+                Ok(p) => p,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let res = tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, Vec<Value>, Vec<String>), String> {
+                std::fs::create_dir_all(&out_dir)
+                    .map_err(|e| format!("Failed creating rig preview dir: {}", e))?;
+                let mut imgs = Vec::new();
+                let mut labels = Vec::new();
+                let mut files = Vec::new();
+                for (i, t) in times.into_iter().enumerate() {
+                    let png = render_rig_preview_png_sync(spec.clone(), Some(proj_root.clone()), t, w, h)?;
+                    let fname = format!("rig_preview_{}.png", i);
+                    let fpath = out_dir.join(&fname);
+                    std::fs::write(&fpath, &png)
+                        .map_err(|e| format!("Failed writing preview PNG: {}", e))?;
+                    imgs.push(Value::String(format!(
+                        "data:image/png;base64,{}",
+                        BASE64_STANDARD.encode(&png)
+                    )));
+                    labels.push(json!(format!("{} @ t={:.2}s ({}x{})", fname, t, w, h)));
+                    files.push(format!(".aetheria/rig-preview/{}", fname));
+                }
+                Ok((imgs, labels, files))
+            })
+            .await;
+
+            match res {
+                Ok(Ok((imgs, labels, files))) => json!({
+                    "ok": true,
+                    "specPath": spec_rel,
+                    "width": w,
+                    "height": h,
+                    "files": files,
+                    "output": format!("Rendered {} rig preview frame(s) ({}x{}) and attached to vision context.", files.len(), w, h),
+                    "_vision_images": imgs,
+                    "_vision_image_labels": labels,
+                }),
+                Ok(Err(e)) => json!({ "ok": false, "error": e }),
+                Err(e) => json!({ "ok": false, "error": format!("Rig preview worker failed: {}", e) }),
+            }
+        }
+        "qa" => {
+            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
+                Ok(v) => v,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let strip_rel = args
+                .get("writeStripPath")
+                .or_else(|| args.get("write_strip_path"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("output/rig-qa-strip.png")
+                .to_string();
+            let ws_root = Path::new(workspace_dir);
+            let strip_full = match resolve_isolated_path(workspace_dir, &strip_rel) {
+                Ok(p) if contains_path(ws_root, &p) => p,
+                Ok(_) => return json!({ "ok": false, "error": "writeStripPath escapes isolated workspace" }),
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let strip_rel_clone = strip_rel.clone();
+            let res = tokio::task::spawn_blocking(move || -> Result<(Value, String), String> {
+                let mut scene = RigScene::new(spec, Some(proj_root))?;
+                let report = evaluate_rig_motion_qa(&scene, None);
+                if let Some(parent) = strip_full.parent() {
+                    std::fs::create_dir_all(parent)
+                        .map_err(|e| format!("Failed creating QA strip dir: {}", e))?;
+                }
+                let mut renderer = RigRenderer::new()?;
+                let dur = scene.spec.duration_sec();
+                let png = render_travel_qa_strip_png(&mut scene, &mut renderer, 0.0, dur, 4, 2, 320, 180)?;
+                std::fs::write(&strip_full, &png)
+                    .map_err(|e| format!("Failed writing QA strip '{}': {}", strip_rel_clone, e))?;
+                let data_url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
+                let report_val = serde_json::to_value(report).map_err(|e| e.to_string())?;
+                Ok((report_val, data_url))
+            })
+            .await;
+
+            match res {
+                Ok(Ok((report, data_url))) => json!({
+                    "ok": true,
+                    "report": report,
+                    "stripPath": strip_rel,
+                    "output": format!("Rig motion QA completed and attached contact-travel strip ({}) to vision context.", strip_rel),
+                    "_vision_images": [data_url],
+                    "_vision_image_labels": [format!("{} (green=planted foot, amber=swing)", strip_rel)],
+                }),
+                Ok(Err(e)) => json!({ "ok": false, "error": e }),
+                Err(e) => json!({ "ok": false, "error": format!("Rig QA worker failed: {}", e) }),
+            }
+        }
+        "render" => {
+            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
+                Ok(v) => v,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let out_name = args
+                .get("outputName")
+                .or_else(|| args.get("output_name"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(|s| if s.ends_with(".mp4") { s.to_string() } else { format!("{}.mp4", s) })
+                .unwrap_or_else(|| format!("rig-{}.mp4", now_ms()));
+            let ws_root = Path::new(workspace_dir);
+            let out_full = match resolve_isolated_path(workspace_dir, &format!("output/{}", out_name)) {
+                Ok(p) if contains_path(ws_root, &p) => p,
+                Ok(_) => return json!({ "ok": false, "error": "outputName escapes isolated workspace" }),
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            match tokio::task::spawn_blocking(move || render_rig_film_mp4_sync(spec, Some(proj_root), &out_full)).await {
+                Ok(Ok(r)) => json!({
+                    "ok": true,
+                    "result": r,
+                    "output": format!("Rendered {} ({}x{} @ {}fps, {} frames in {}ms).", out_name, r.width, r.height, r.fps, r.total_frames, r.render_ms),
+                }),
+                Ok(Err(e)) => json!({ "ok": false, "error": e }),
+                Err(e) => json!({ "ok": false, "error": format!("Rig render worker failed: {}", e) }),
+            }
+        }
+        "sprite_ingest" => {
+            let input_rel = args
+                .get("inputVideoPath")
+                .or_else(|| args.get("input_video_path"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            let out_rel = args
+                .get("outputDir")
+                .or_else(|| args.get("output_dir"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("");
+            if input_rel.is_empty() || out_rel.is_empty() {
+                return json!({ "ok": false, "error": "sprite_ingest requires `inputVideoPath` and `outputDir`" });
+            }
+            let ws_root = Path::new(workspace_dir);
+            let input_full = match resolve_isolated_path(workspace_dir, input_rel) {
+                Ok(p) if contains_path(ws_root, &p) && p.is_file() => p,
+                Ok(p) if !contains_path(ws_root, &p) => return json!({ "ok": false, "error": "inputVideoPath escapes isolated workspace" }),
+                Ok(_) => return json!({ "ok": false, "error": format!("Input video not found: {}", input_rel) }),
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let out_full = match resolve_isolated_path(workspace_dir, out_rel) {
+                Ok(p) if contains_path(ws_root, &p) => p,
+                Ok(_) => return json!({ "ok": false, "error": "outputDir escapes isolated workspace" }),
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let Some(ffmpeg) = locate_ffmpeg_binary() else {
+                return json!({ "ok": false, "error": "FFmpeg binary not found for sprite_ingest" });
+            };
+            let fps = args.get("fps").and_then(Value::as_u64).unwrap_or(12).clamp(6, 30) as u32;
+            let mode = args.get("mode").and_then(Value::as_str).unwrap_or("loop").to_string();
+            let opts = SpriteIngestOptions {
+                name: out_rel.rsplit('/').next().unwrap_or("sprite_clip").to_string(),
+                mode,
+                fps,
+                world_height_m: 1.65,
+                key_rgb: parse_key_rgb_opt(args.get("keyColor").and_then(Value::as_str)),
+                tolerance: 0.22,
+                min_loop_frames: 8,
+            };
+            let out_rel_owned = out_rel.to_string();
+            let res = tokio::task::spawn_blocking(move || -> Result<(Value, Option<String>), String> {
+                let raw = decode_video_to_rgba_frames(&ffmpeg, &input_full, fps, 320, 180)?;
+                let manifest = write_sprite_clip_package(raw, &opts, &out_full)?;
+                let sheet_url = std::fs::read(out_full.join("review-sheet.png"))
+                    .ok()
+                    .map(|b| format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&b)));
+                Ok((serde_json::to_value(manifest).map_err(|e| e.to_string())?, sheet_url))
+            })
+            .await;
+
+            match res {
+                Ok(Ok((manifest, sheet_url))) => {
+                    let mut out = json!({
+                        "ok": true,
+                        "manifest": manifest,
+                        "outputDir": out_rel_owned,
+                        "output": format!("Extracted 2D SpriteClip into `{}` (bind via `actors[].sprite_clips`).", out_rel_owned),
+                    });
+                    if let (Some(url), Some(obj)) = (sheet_url, out.as_object_mut()) {
+                        obj.insert("_vision_images".into(), json!([url]));
+                        obj.insert("_vision_image_labels".into(), json!([format!("{}/review-sheet.png", out_rel_owned)]));
+                    }
+                    out
+                }
+                Ok(Err(e)) => json!({ "ok": false, "error": e }),
+                Err(e) => json!({ "ok": false, "error": format!("sprite_ingest worker failed: {}", e) }),
+            }
+        }
+        other => json!({
+            "ok": false,
+            "error": format!("Unknown rig_studio action '{}'. Use presets | preview | qa | render | sprite_ingest.", other)
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rig_studio_tool_executes_presets_preview_qa_and_blocks_traversal() {
+        let tmp = std::env::temp_dir().join(format!("aetheria_rig_tool_test_{}", now_ms()));
+        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let ws = tmp.to_string_lossy().to_string();
+
+        let presets = execute_rig_studio(&ws, &json!({ "action": "presets" })).await;
+        assert_eq!(presets["ok"], true);
+        assert!(presets["characters"].as_array().is_some_and(|a| a.len() >= 8));
+        assert!(presets["fcurvePresets"].as_array().is_some_and(|a| a.len() >= 6));
+
+        // Write valid 9:16 rig-film.json inside temp workspace
+        let mut spec = aetheria_rig::demo_12s_film_spec();
+        spec.width = 540;
+        spec.height = 960;
+        spec.anime_stepped_fps = Some(12);
+        std::fs::write(tmp.join("rig-film.json"), serde_json::to_string_pretty(&spec).expect("json"))
+            .expect("write spec");
+
+        let prev = execute_rig_studio(&ws, &json!({ "action": "preview", "timestamps": [0.5] })).await;
+        assert_eq!(prev["ok"], true, "preview failed: {:?}", prev);
+        assert_eq!(prev["_vision_images"].as_array().map(|a| a.len()), Some(1));
+        assert!(tmp.join(".aetheria/rig-preview/rig_preview_0.png").is_file());
+
+        let qa = execute_rig_studio(&ws, &json!({ "action": "qa" })).await;
+        assert_eq!(qa["ok"], true, "qa failed: {:?}", qa);
+        assert_eq!(qa["report"]["schema"], "aetheria.rig_qa.v1");
+        assert!(tmp.join("output/rig-qa-strip.png").is_file());
+
+        // Path traversal must be rejected cleanly
+        let bad = execute_rig_studio(&ws, &json!({ "action": "preview", "specPath": "../../outside.json" })).await;
+        assert_eq!(bad["ok"], false);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}

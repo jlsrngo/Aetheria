@@ -68,6 +68,23 @@ export const RigStudioPanel: React.FC = () => {
     void loadWorkspaceSpec();
   }, [loadWorkspaceSpec]);
 
+  // Auto-reload preview immediately when the LLM writes/edits rig-film.json or rig assets in workspace
+  useEffect(() => {
+    const onFileEdited = (event: Event) => {
+      const detail = (event as CustomEvent<{ path?: string; file?: string }>).detail;
+      const p = String(detail?.path || detail?.file || "").toLowerCase();
+      if (!p || p.includes("rig-film.json") || p.endsWith(".vrm") || p.endsWith(".glb") || p.endsWith(".bvh") || p.includes("sprite-clip.json")) {
+        void loadWorkspaceSpec();
+      }
+    };
+    window.addEventListener("aetheria:sse-file-edited", onFileEdited);
+    window.addEventListener("aetheria:file.edited", onFileEdited);
+    return () => {
+      window.removeEventListener("aetheria:sse-file-edited", onFileEdited);
+      window.removeEventListener("aetheria:file.edited", onFileEdited);
+    };
+  }, [loadWorkspaceSpec]);
+
   const duration = spec ? computeRigDuration(spec) : 12;
 
   useEffect(() => {

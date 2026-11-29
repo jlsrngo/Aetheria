@@ -145,7 +145,7 @@ pub async fn handle_rig_qa(Json(req): Json<RigQaRequest>) -> impl IntoResponse {
     }
 }
 
-fn parse_key_rgb_opt(raw: Option<&str>) -> Option<[u8; 3]> {
+pub(crate) fn parse_key_rgb_opt(raw: Option<&str>) -> Option<[u8; 3]> {
     let s = raw?.trim().trim_start_matches('#');
     if s.eq_ignore_ascii_case("auto") || s.len() != 6 {
         return None;
@@ -156,7 +156,7 @@ fn parse_key_rgb_opt(raw: Option<&str>) -> Option<[u8; 3]> {
     Some([r, g, b])
 }
 
-fn decode_video_to_rgba_frames(
+pub(crate) fn decode_video_to_rgba_frames(
     ffmpeg: &Path,
     input_video: &Path,
     fps: u32,

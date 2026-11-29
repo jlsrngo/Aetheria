@@ -96,7 +96,10 @@ test.describe("Aetheria Rig Minimal LLM-First Studio Panel E2E (Real Engine + GP
       camera: [{ t: [0, 4], mode: "track", target: "aria", dist: 3.2, fov: 44 }],
     };
     fs.writeFileSync(path.join(stack.workspaceDir, "rig-film.json"), JSON.stringify(llmSpec, null, 2), "utf8");
-    await page.getByRole("button", { name: "Muat Ulang Spec Rig" }).click();
+    // Simulate engine SSE file.edited notification after LLM writes rig-film.json -> auto-reloads with zero clicks!
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("aetheria:sse-file-edited", { detail: { path: "rig-film.json" } }));
+    });
     await expect(page.getByTestId("rig-spec-badge")).toContainText("rig-film.json", { timeout: 10_000 });
     await expect(page.getByTestId("rig-spec-badge")).toContainText("12fps");
 

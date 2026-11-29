@@ -87,6 +87,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 "film_scaffold"
                     | "film_audio"
                     | "capture_film_preview"
+                    | "rig_studio"
                     | "read"
                     | "write"
                     | "edit"
@@ -125,6 +126,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "sample_ref_region"
                 | "fetch_web_image"
                 | "capture_film_preview"
+                | "rig_studio"
         ),
         "qa-verifier" => matches!(
             name,
@@ -134,6 +136,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "bash"
                 | "codemode"
                 | "capture_film_preview"
+                | "rig_studio"
                 | "read_filmstrip"
                 | "inspect_ref_frame"
                 | "sample_ref_region"
@@ -576,6 +579,7 @@ mod tests {
                 "read",
                 "read_filmstrip",
                 "register_motion_style",
+                "rig_studio",
                 "sample_ref_region",
                 "task",
                 "webfetch",
@@ -610,6 +614,7 @@ mod tests {
                 "read_filmstrip",
                 "register_motion_style",
                 "render_video",
+                "rig_studio",
                 "sample_ref_region",
                 "task",
                 "webfetch",
@@ -637,6 +642,7 @@ mod tests {
                 "inspect_ref_frame",
                 "read",
                 "read_filmstrip",
+                "rig_studio",
                 "sample_ref_region",
                 "write",
             ]
@@ -659,6 +665,7 @@ mod tests {
                 "inspect_ref_frame",
                 "read",
                 "read_filmstrip",
+                "rig_studio",
                 "sample_ref_region",
                 "write",
             ]

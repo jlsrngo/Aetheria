@@ -27,6 +27,7 @@ pub mod ref_filmstrip;
 pub mod ref_probe;
 pub mod render;
 pub mod render_command;
+pub mod rig_studio;
 pub mod sfx;
 pub mod skill_inspector;
 pub mod skill_manager;
@@ -151,7 +152,7 @@ pub async fn execute_tool_call(
         });
     }
     let timeout_secs = match canonical {
-        "render_video" | "produce_video" | "film_audio" | "task" | "question" => 600,
+        "render_video" | "produce_video" | "film_audio" | "rig_studio" | "task" | "question" => 600,
         _ => 180,
     };
 
@@ -243,6 +244,9 @@ async fn execute_tool_call_inner(
         }
         "capture_film_preview" | "preview_film" | "screenshot_film" => {
             preview_film::execute_capture_film_preview(workspace_dir, arguments).await
+        }
+        "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
+            rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
             voicebox::execute_voicebox(workspace_dir, arguments).await

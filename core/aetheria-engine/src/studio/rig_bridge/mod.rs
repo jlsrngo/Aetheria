@@ -10,6 +10,7 @@ pub use mannequin_handlers::{
 pub use qa_sprite_handlers::{
     handle_rig_qa, handle_rig_sprite_ingest, RigQaRequest, RigSpriteIngestRequest,
 };
+pub(crate) use qa_sprite_handlers::{decode_video_to_rgba_frames, parse_key_rgb_opt};
 
 use aetheria_rig::{list_character_presets, supported_expressions, RigFilmSpec, RigRenderer, RigScene};
 use axum::{
