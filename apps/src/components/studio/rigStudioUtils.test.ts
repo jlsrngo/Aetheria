@@ -4,6 +4,7 @@ import {
   clampRigTime,
   computeRigDuration,
   formatRigTimecode,
+  resolveRigCanvasDimensions,
   type RigFilmSpec,
 } from "./rigStudioUtils";
 
@@ -59,5 +60,35 @@ describe("rigStudioUtils", () => {
       mode: "3d-stickman",
     });
     expect(samePreset.actors[0].style_override).toEqual({ shirt: "#2c2e34" });
+  });
+
+  it("applies 9:16 TikTok dimensions, Anime On-2s stepped fps, .vrm/.glb modelPath, and 2D SpriteClip", () => {
+    expect(resolveRigCanvasDimensions("9:16")).toEqual({
+      renderWidth: 1080,
+      renderHeight: 1920,
+      previewWidth: 360,
+      previewHeight: 640,
+    });
+    const tiktokSpec = applyQuickRigOverrides(
+      { ...SAMPLE_SPEC, camera: [{ t: [0, 6.5], mode: "track", dist: 3.8, fov: 38 }] },
+      {
+        characterPreset: "aria",
+        stagePreset: "jalan_senja",
+        expression: "semangat",
+        mode: "2.5d-ghibli",
+        aspect: "9:16",
+        animeOnTwos: true,
+        modelPath: "models/aria.vrm",
+        modelAnimation: "run",
+        spriteClipDir: "sprites/aria-walk",
+      }
+    );
+    expect(tiktokSpec.width).toBe(1080);
+    expect(tiktokSpec.height).toBe(1920);
+    expect(tiktokSpec.anime_stepped_fps).toBe(12);
+    expect(tiktokSpec.actors[0].model_path).toBe("models/aria.vrm");
+    expect(tiktokSpec.actors[0].model_animation).toBe("run");
+    expect(tiktokSpec.actors[0].sprite_clips?.walk).toBe("sprites/aria-walk");
+    expect(tiktokSpec.camera[0].fov).toBe(42);
   });
 });

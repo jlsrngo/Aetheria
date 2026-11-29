@@ -1,12 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Box, Film, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import { Box, Film, Layers, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { API_BASE, activeDirectory, apiFetch } from "../../lib/api";
 import { cn } from "../../lib/utils";
+import { RigAnimeAssetBar } from "./RigAnimeAssetBar";
 import {
   applyQuickRigOverrides,
   clampRigTime,
   computeRigDuration,
   formatRigTimecode,
+  resolveRigCanvasDimensions,
+  type RigAspectPreset,
   type RigFilmSpec,
   type RigPresetsPayload,
   type RigRenderResult,
@@ -15,10 +18,16 @@ import {
 export const RigStudioPanel: React.FC = () => {
   const [presets, setPresets] = useState<RigPresetsPayload | null>(null);
   const [loadingPresets, setLoadingPresets] = useState(true);
-  const [characterId, setCharacterId] = useState("kribo");
+  const [characterId, setCharacterId] = useState("aria");
   const [stageId, setStageId] = useState("taman_ghibli_sore");
   const [expression, setExpression] = useState("senang");
   const [mode, setMode] = useState<"3d-stickman" | "2.5d-ghibli">("3d-stickman");
+  const [aspect, setAspect] = useState<RigAspectPreset>("9:16");
+  const [animeOnTwos, setAnimeOnTwos] = useState(false);
+  const [showAssetBar, setShowAssetBar] = useState(false);
+  const [modelPath, setModelPath] = useState("");
+  const [modelAnimation, setModelAnimation] = useState("");
+  const [spriteClipDir, setSpriteClipDir] = useState("");
   const [timeSec, setTimeSec] = useState(0.75);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -61,10 +70,16 @@ export const RigStudioPanel: React.FC = () => {
         stagePreset: stageId,
         expression,
         mode,
+        aspect,
+        animeOnTwos,
+        modelPath,
+        modelAnimation,
+        spriteClipDir,
       })
     : null;
 
   const duration = activeSpec ? computeRigDuration(activeSpec) : 12;
+  const dims = resolveRigCanvasDimensions(aspect);
 
   useEffect(() => {
     if (!activeSpec) return;
@@ -80,8 +95,8 @@ export const RigStudioPanel: React.FC = () => {
             workspaceDir: activeDirectory(),
             spec: activeSpec,
             t: clampRigTime(timeSec, duration),
-            w: 640,
-            h: 360,
+            w: dims.previewWidth,
+            h: dims.previewHeight,
           }),
         });
         if (!res.ok) {
@@ -110,7 +125,22 @@ export const RigStudioPanel: React.FC = () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [presets, characterId, stageId, expression, mode, timeSec, duration]);
+  }, [
+    presets,
+    characterId,
+    stageId,
+    expression,
+    mode,
+    aspect,
+    animeOnTwos,
+    modelPath,
+    modelAnimation,
+    spriteClipDir,
+    timeSec,
+    duration,
+    dims.previewWidth,
+    dims.previewHeight,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -207,7 +237,56 @@ export const RigStudioPanel: React.FC = () => {
           </select>
         </label>
 
-        <div className="flex items-center gap-1 ml-auto">
+        <div className="flex flex-wrap items-center gap-1 ml-auto">
+          {(["9:16", "16:9"] as const).map((ar) => (
+            <button
+              key={ar}
+              type="button"
+              aria-label={`Rasio ${ar}`}
+              aria-pressed={aspect === ar}
+              onClick={() => setAspect(ar)}
+              className={cn(
+                "h-7 px-2 rounded-[var(--radius-pill)] border text-[11px] font-medium cursor-pointer transition-colors",
+                aspect === ar
+                  ? "bg-[#cf6613] text-white border-[#e07b27]"
+                  : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
+              )}
+            >
+              {ar === "9:16" ? "9:16 TikTok" : "16:9"}
+            </button>
+          ))}
+
+          <button
+            type="button"
+            aria-label="Toggle Anime On-2s 12fps"
+            aria-pressed={animeOnTwos}
+            onClick={() => setAnimeOnTwos((v) => !v)}
+            className={cn(
+              "h-7 px-2 rounded-[var(--radius-pill)] border text-[11px] font-medium cursor-pointer transition-colors",
+              animeOnTwos
+                ? "bg-[#cf6613] text-white border-[#e07b27]"
+                : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            On-2s
+          </button>
+
+          <button
+            type="button"
+            aria-label="Toggle Aset Anime VRM dan SpriteClip"
+            aria-expanded={showAssetBar}
+            onClick={() => setShowAssetBar((v) => !v)}
+            className={cn(
+              "h-7 px-2.5 rounded-[var(--radius-pill)] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors",
+              showAssetBar || modelPath || spriteClipDir
+                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] border-[#cf6613]"
+                : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            <Layers className="w-3 h-3 text-[#cf6613]" />
+            <span>Aset Anime</span>
+          </button>
+
           {(["3d-stickman", "2.5d-ghibli"] as const).map((m) => (
             <button
               key={m}
@@ -220,7 +299,7 @@ export const RigStudioPanel: React.FC = () => {
                   : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
               )}
             >
-              {m === "3d-stickman" ? "3D Stickman" : "2.5D Ghibli"}
+              {m === "3d-stickman" ? "3D" : "2.5D"}
             </button>
           ))}
 
@@ -236,6 +315,31 @@ export const RigStudioPanel: React.FC = () => {
           </button>
         </div>
       </div>
+
+      {showAssetBar && (
+        <RigAnimeAssetBar
+          modelPath={modelPath}
+          modelAnimation={modelAnimation}
+          spriteClipDir={spriteClipDir}
+          onApplyModel={(mp, anim) => {
+            setModelPath(mp);
+            setModelAnimation(anim);
+            if (mp) setSpriteClipDir("");
+          }}
+          onApplySpriteClip={(dir) => {
+            setSpriteClipDir(dir);
+            if (dir) {
+              setModelPath("");
+              setModelAnimation("");
+            }
+          }}
+          onResetAssets={() => {
+            setModelPath("");
+            setModelAnimation("");
+            setSpriteClipDir("");
+          }}
+        />
+      )}
 
       {/* Viewport */}
       <div className="flex-1 min-h-[240px] flex items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2">

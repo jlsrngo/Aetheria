@@ -31,10 +31,13 @@ test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browse
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
     const appErrors: string[] = [];
+    let allowExpected400 = false;
     page.on("pageerror", (err) => appErrors.push(`pageerror: ${err.message}`));
     page.on("console", (msg) => {
-      if (msg.type() === "error" && !msg.text().includes("fonts.googleapis.com")) {
-        appErrors.push(`console.error: ${msg.text()}`);
+      const txt = msg.text();
+      if (msg.type() === "error" && !txt.includes("fonts.googleapis.com")) {
+        if (allowExpected400 && txt.includes("400")) return;
+        appErrors.push(`console.error: ${txt}`);
       }
     });
 
@@ -59,24 +62,63 @@ test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browse
     const panel = page.getByTestId("rig-studio-panel");
     await expect(panel).toBeVisible({ timeout: 15_000 });
 
-    // Wait for live GPU-rendered PNG preview image to load with non-zero natural dimensions
     const previewImg = page.getByAltText("Aetheria Rig 3D Preview");
     await expect(previewImg).toBeVisible({ timeout: 20_000 });
-    await expect
-      .poll(async () => previewImg.evaluate((el: HTMLImageElement) => el.naturalWidth), {
-        timeout: 15_000,
-      })
-      .toBeGreaterThan(200);
 
-    // Switch character preset to Nadia and stage to Jalan Senja, then scrub timeline
+    // Default 9:16 TikTok portrait framing -> naturalHeight > naturalWidth
+    await expect
+      .poll(
+        async () =>
+          previewImg.evaluate((el: HTMLImageElement) => ({
+            w: el.naturalWidth,
+            h: el.naturalHeight,
+          })),
+        { timeout: 15_000 }
+      )
+      .toEqual({ w: 360, h: 640 });
+
+    // Switch to 16:9 landscape, enable Anime On-2s, switch character/stage, and scrub timeline
+    await page.getByRole("button", { name: "Rasio 16:9" }).click();
+    await page.getByRole("button", { name: "Toggle Anime On-2s 12fps" }).click();
     await page.getByLabel("Pilih Karakter 3D Rig").selectOption("nadia");
     await page.getByLabel("Pilih Panggung 3D").selectOption("jalan_senja");
     await page.getByLabel("Scrub Timeline 3D Rig").fill("7.5");
     await expect
-      .poll(async () => previewImg.evaluate((el: HTMLImageElement) => el.naturalWidth), {
-        timeout: 15_000,
-      })
-      .toBeGreaterThan(200);
+      .poll(
+        async () =>
+          previewImg.evaluate((el: HTMLImageElement) => ({
+            w: el.naturalWidth,
+            h: el.naturalHeight,
+          })),
+        { timeout: 15_000 }
+      )
+      .toEqual({ w: 640, h: 360 });
+
+    // Switch back to 9:16 TikTok & open Anime Asset bar (verify error handling on invalid path + clean recovery)
+    await page.getByRole("button", { name: "Rasio 9:16" }).click();
+    await page.getByRole("button", { name: "Toggle Aset Anime VRM dan SpriteClip" }).click();
+    await expect(page.getByTestId("rig-anime-asset-bar")).toBeVisible();
+
+    // Failure path: traversal path in VRM/GLB input produces clear alert without crashing
+    allowExpected400 = true;
+    await page.getByLabel("Path Model VRM atau GLB").fill("../../escape.vrm");
+    await page.getByRole("button", { name: "Terapkan Model VRM GLB" }).click();
+    await expect(page.getByRole("alert")).toBeVisible({ timeout: 10_000 });
+
+    // Reset assets -> recovers cleanly to 9:16 GPU preview
+    await page.getByRole("button", { name: "Reset Aset" }).click();
+    await expect(page.getByRole("alert")).toBeHidden({ timeout: 10_000 });
+    allowExpected400 = false;
+    await expect
+      .poll(
+        async () =>
+          previewImg.evaluate((el: HTMLImageElement) => ({
+            w: el.naturalWidth,
+            h: el.naturalHeight,
+          })),
+        { timeout: 15_000 }
+      )
+      .toEqual({ w: 360, h: 640 });
 
     // Inspect all 3 themes defined in apps/src/index.css
     const shotDir = process.env.AETHERIA_RIG_THEME_SHOTS_DIR;

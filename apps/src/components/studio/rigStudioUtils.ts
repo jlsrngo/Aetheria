@@ -92,6 +92,7 @@ export interface RigActorSpec {
   pointers?: RigPointerSpec[];
   attachments?: RigAttachmentSpec[];
   manual_poses?: ManualPoseKeyframe[];
+  sprite_clips?: Record<string, string>;
   model_path?: string | null;
   model_animation?: string | null;
 }
@@ -165,6 +166,38 @@ export function formatRigTimecode(tSec: number, fps: number): string {
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}:${String(frame).padStart(2, "0")}`;
 }
 
+export type RigAspectPreset = "9:16" | "16:9";
+
+export interface SpriteIngestManifest {
+  schema: string;
+  name: string;
+  mode: string;
+  fps: number;
+  width: number;
+  height: number;
+  loopSeamScore: number;
+  keyColorHex: string;
+  frames: string[];
+}
+
+export interface SpriteIngestResponse {
+  manifest: SpriteIngestManifest;
+  manifestPath: string;
+  reviewSheetPath: string;
+}
+
+export function resolveRigCanvasDimensions(aspect: RigAspectPreset): {
+  renderWidth: number;
+  renderHeight: number;
+  previewWidth: number;
+  previewHeight: number;
+} {
+  if (aspect === "9:16") {
+    return { renderWidth: 1080, renderHeight: 1920, previewWidth: 360, previewHeight: 640 };
+  }
+  return { renderWidth: 1280, renderHeight: 720, previewWidth: 640, previewHeight: 360 };
+}
+
 export function applyQuickRigOverrides(
   baseSpec: RigFilmSpec,
   overrides: {
@@ -172,8 +205,18 @@ export function applyQuickRigOverrides(
     stagePreset: string;
     expression: string;
     mode: "3d-stickman" | "2.5d-ghibli";
+    aspect?: RigAspectPreset;
+    animeOnTwos?: boolean;
+    modelPath?: string;
+    modelAnimation?: string;
+    spriteClipDir?: string;
   }
 ): RigFilmSpec {
+  const dims = overrides.aspect ? resolveRigCanvasDimensions(overrides.aspect) : null;
+  const trimmedModel = overrides.modelPath?.trim() || "";
+  const trimmedAnim = overrides.modelAnimation?.trim() || "";
+  const trimmedSprite = overrides.spriteClipDir?.trim() || "";
+
   const actors = baseSpec.actors.map((actor, idx) => {
     if (idx !== 0) return { ...actor };
     const changedPreset = overrides.characterPreset !== actor.preset;
@@ -181,20 +224,38 @@ export function applyQuickRigOverrides(
       ...actor,
       preset: overrides.characterPreset,
       style_override: changedPreset ? undefined : actor.style_override,
+      model_path: trimmedModel ? trimmedModel : undefined,
+      model_animation: trimmedModel && trimmedAnim ? trimmedAnim : undefined,
+      sprite_clips: trimmedSprite
+        ? { idle: trimmedSprite, walk: trimmedSprite, run: trimmedSprite }
+        : undefined,
     };
   });
   const timeline = baseSpec.timeline.map((beat) => ({
     ...beat,
     expr: overrides.expression || beat.expr,
   }));
+  const camera =
+    overrides.aspect === "9:16"
+      ? baseSpec.camera.map((c) => ({
+          ...c,
+          dist: typeof c.dist === "number" ? Number((c.dist * 0.92).toFixed(2)) : c.dist,
+          fov: typeof c.fov === "number" ? Math.max(42, c.fov) : 44,
+        }))
+      : baseSpec.camera;
+
   return {
     ...baseSpec,
     mode: overrides.mode,
+    width: dims ? dims.renderWidth : baseSpec.width,
+    height: dims ? dims.renderHeight : baseSpec.height,
+    anime_stepped_fps: overrides.animeOnTwos ? 12 : undefined,
     stage: {
       ...baseSpec.stage,
       preset: overrides.stagePreset,
     },
     actors,
     timeline,
+    camera,
   };
 }
