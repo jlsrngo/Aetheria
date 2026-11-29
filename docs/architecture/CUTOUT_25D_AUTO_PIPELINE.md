@@ -197,3 +197,9 @@ Silakan pilih/komentari poin di bawah supaya arah implementasinya pas dengan yan
 3. **Wajah karakter cut-out:** untuk awal, cukup **kepala utuh ikut gerak/miring/angguk** (100% menjaga lukisan asli tanpa risiko gambar mata/mulut bertabrakan), atau mau sekalian rencanakan fitur **kedip/mulut bicara** di fase berikutnya?
 4. **Provider `generate_image` di Blok 2:** provider apa yang kamu pakai sehari-hari di AetheriaNexus (mis. **Gemini / Google**, **OpenAI**, atau bridge tertentu) agar endpoint image-gen yang kita bangun pertama langsung cocok dengan akunmu?
 5. **Mode otomatis tanpa bertanya:** apakah otomatis langsung merender video contoh 5 detik setiap kali user paste gambar karakter di chat, atau hanya saat user mengetik kata pemicu ringan (mis. *"gerakkan"*, *"buat video"*, *"animasikan"*) agar paste gambar biasa (mis. screenshot bug/UI) tidak salah dikira karakter?
+
+---
+
+## 7. Lanjutan Diskusi: LLM Menggambar Bentuk, Auto-Bone & Zero-Math JSON
+
+Untuk memperluas sistem agar LLM dapat berperan layaknya arsitek/produser di Blender (menggambar 2D/3D secara prosedural, membuat tulang kustom + *auto-weight*, melenturkan kain/rambut berbasis pin, dan memverifikasi siluet terhadap referensi) cukup dengan JSON deklaratif tanpa menghitung matematika rumit — lihat hasil audit lengkap `anicraft`, `solidcraft`, `texturecraft`, dan `blender` beserta rancangan modulnya di **[LLM_CREATIVE_JSON_ARCHITECTURE.md](LLM_CREATIVE_JSON_ARCHITECTURE.md)**.
