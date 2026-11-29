@@ -955,17 +955,58 @@ mod tests {
 
     #[test]
     fn positive_example_story_file_passes_lint() {
-        let example_path = crate::paths::project_root()
+        let tmp = std::env::temp_dir().join(format!(
+            "aetheria-positive-story-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let sample_story = json!({
+            "title": "Sample Canonical Story",
+            "canvas": { "w": 1080, "h": 1920, "fps": 30 },
+            "cast": [
+                { "id": "petani", "asset": { "kind": "humanoid", "accessories": ["hat-conical", "towel"], "palette": { "primary": "#60A5FA" }, "scale": 1.0 } }
+            ],
+            "props": [
+                { "id": "bunga", "asset": { "kind": "flower-row", "scale": 1.0 } }
+            ],
+            "shots": [
+                { "id": "shot1", "start": 0.0, "duration": 5.0, "focus": "petani", "camera": { "preset": "wide" }, "stage": "open-field", "actions": [{ "target": "petani", "anim": "idle", "at": 0.0, "dur": 5.0 }] },
+                { "id": "shot2", "start": 5.0, "duration": 5.0, "focus": "petani", "camera": { "preset": "medium" }, "stage": "open-field", "actions": [{ "target": "petani", "anim": "walk", "at": 0.0, "dur": 5.0 }] },
+                { "id": "shot3", "start": 10.0, "duration": 5.0, "focus": ["petani", "bunga"], "camera": { "preset": "close" }, "stage": "open-field", "actions": [{ "target": "bunga", "anim": "grow", "at": 0.0, "dur": 4.5 }] },
+                { "id": "shot4", "start": 15.0, "duration": 5.0, "focus": "petani", "camera": { "preset": "dolly-in" }, "stage": "open-field", "actions": [{ "target": "petani", "anim": "wave", "at": 0.0, "dur": 4.0 }] },
+                { "id": "shot5", "start": 20.0, "duration": 5.0, "focus": "petani", "camera": { "preset": "orbit" }, "stage": "open-field", "actions": [{ "target": "petani", "anim": "cheer", "at": 0.0, "dur": 4.0 }] },
+                { "id": "shot6", "start": 25.0, "duration": 5.0, "focus": "petani", "camera": { "preset": "wide" }, "stage": "open-field", "actions": [{ "target": "petani", "anim": "idle", "at": 0.0, "dur": 5.0 }] }
+            ],
+            "captions": { "enabled": true }
+        });
+        let story_path = tmp.join("story.example.json");
+        std::fs::write(&story_path, serde_json::to_string_pretty(&sample_story).unwrap()).unwrap();
+
+        let rep = lint_story_file(&story_path);
+        assert!(rep.valid, "sample story should pass lint, got: {:?}", rep.issues);
+        assert_eq!(rep.total_shots, 6);
+        assert_eq!(rep.custom_shots, 0);
+        assert!((rep.total_duration - 30.0).abs() < 0.01);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        // If external skill pack is locally pulled into .aetheria/skills, verify its example too.
+        let pulled_example = crate::paths::project_root()
             .join(".aetheria")
             .join("skills")
             .join("mg-soft-clay-story")
             .join("examples")
             .join("story.example.json");
-        let rep = lint_story_file(&example_path);
-        assert!(rep.valid, "story.example.json should pass lint, got: {:?}", rep.issues);
-        assert_eq!(rep.total_shots, 6);
-        assert_eq!(rep.custom_shots, 0);
-        assert!((rep.total_duration - 30.0).abs() < 0.01);
+        if pulled_example.is_file() {
+            let pulled_rep = lint_story_file(&pulled_example);
+            assert!(
+                pulled_rep.valid,
+                "pulled mg-soft-clay-story/examples/story.example.json should pass lint, got: {:?}",
+                pulled_rep.issues
+            );
+        }
     }
 
     #[test]

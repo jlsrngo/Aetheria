@@ -12,16 +12,21 @@ use super::story_lint::{
     lint_story_json_value, reconcile_story_snapshot_and_rollback, story_shot_midpoints,
 };
 
-fn discover_builtin_mg_skill_examples() -> Vec<(String, PathBuf, PathBuf)> {
-    let repo_root = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .and_then(|p| p.parent())
-        .expect("resolve repo root from CARGO_MANIFEST_DIR")
-        .to_path_buf();
-    let skills_root = repo_root.join(".aetheria").join("skills");
+fn discover_pulled_mg_skill_examples() -> Vec<(String, PathBuf, PathBuf)> {
+    let skills_root = std::env::var_os("AETHERIA_SKILLS_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| {
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .parent()
+                .and_then(|p| p.parent())
+                .expect("resolve repo root from CARGO_MANIFEST_DIR")
+                .join(".aetheria")
+                .join("skills")
+        });
     let mut entries = Vec::new();
-    let read_dir = std::fs::read_dir(&skills_root)
-        .unwrap_or_else(|e| panic!("failed to read {}: {}", skills_root.display(), e));
+    let Ok(read_dir) = std::fs::read_dir(&skills_root) else {
+        return entries;
+    };
     for entry in read_dir.flatten() {
         let name = entry.file_name().to_string_lossy().to_string();
         if !name.starts_with("mg-") {
@@ -39,14 +44,49 @@ fn discover_builtin_mg_skill_examples() -> Vec<(String, PathBuf, PathBuf)> {
 
 #[test]
 fn k1_all_17_builtin_skill_examples_pass_lint_and_midpoints() {
-    let skills = discover_builtin_mg_skill_examples();
-    assert_eq!(
-        skills.len(),
-        21,
-        "Expected 21 built-in mg-* skill examples with story.example.json"
-    );
+    // Always verify Dialect A canonical story normalization, lint, and midpoints against a self-contained temp kit.
+    let tmp = std::env::temp_dir().join(format!(
+        "aetheria-k1-canonical-a-{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
 
-    println!("\n=== K1 Verification: 17 Built-in mg-* Skill Examples ===");
+    let kit = json!({
+        "renderer": "2d-canonical-test",
+        "useThree": false,
+        "scripts": ["script/story-runtime.js"],
+        "enums": {
+            "layout": ["hero", "detail", "outro"]
+        }
+    });
+    std::fs::write(tmp.join("kit.json"), serde_json::to_string_pretty(&kit).unwrap()).unwrap();
+
+    let canonical_story = json!({
+        "title": "Canonical Dialect A Fixture",
+        "canvas": { "w": 1080, "h": 1920, "fps": 30 },
+        "captions": { "enabled": false },
+        "shots": [
+            { "id": "s1", "start": 0.0, "duration": 2.5, "layout": "hero" },
+            { "id": "s2", "start": 2.5, "duration": 3.0, "layout": "detail" },
+            { "id": "s3", "start": 5.5, "duration": 2.5, "layout": "outro" }
+        ]
+    });
+    let fixture_story_path = tmp.join("story.example.json");
+    std::fs::write(
+        &fixture_story_path,
+        serde_json::to_string_pretty(&canonical_story).unwrap(),
+    )
+    .unwrap();
+
+    let mut targets = vec![(
+        "fixture-canonical-a".to_string(),
+        tmp.clone(),
+        fixture_story_path,
+    )];
+    targets.extend(discover_pulled_mg_skill_examples());
+
+    println!("\n=== K1 Verification: Canonical Fixture + Pulled mg-* Skill Examples ===");
     println!(
         "{:<24} | {:<7} | {:<5} | {:<5} | {:<4} | {}",
         "Skill", "KitLoad", "Valid", "Shots", "Mids", "Issue Codes"
@@ -54,7 +94,7 @@ fn k1_all_17_builtin_skill_examples_pass_lint_and_midpoints() {
     println!("{}", "-".repeat(100));
 
     let mut failed_skills = Vec::new();
-    for (name, examples_dir, story_path) in &skills {
+    for (name, examples_dir, story_path) in &targets {
         let raw = std::fs::read_to_string(story_path)
             .unwrap_or_else(|e| panic!("read {}: {}", story_path.display(), e));
         let val: Value = serde_json::from_str(&raw)
@@ -106,9 +146,11 @@ fn k1_all_17_builtin_skill_examples_pass_lint_and_midpoints() {
         );
     }
 
+    let _ = std::fs::remove_dir_all(&tmp);
+
     assert!(
         failed_skills.is_empty(),
-        "All 17 built-in skills must pass lint_story_json_value, failures:\n{}",
+        "Canonical fixture and all pulled skills must pass lint_story_json_value, failures:\n{}",
         failed_skills.join("\n")
     );
 }

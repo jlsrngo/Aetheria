@@ -1,3 +1,4 @@
+import os from "node:os";
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
@@ -29,12 +30,81 @@ const FORBIDDEN_SKILL_PATTERNS: ReadonlyArray<{ label: string; regex: RegExp }> 
 ];
 
 function listMgSkillFiles(): string[] {
-  const skillsRoot = path.join(REPO_ROOT, ".aetheria", "skills");
+  const skillsRoot = process.env.AETHERIA_SKILLS_DIR || path.join(REPO_ROOT, ".aetheria", "skills");
+  if (!fs.existsSync(skillsRoot)) {
+    return [];
+  }
   return fs
     .readdirSync(skillsRoot, { withFileTypes: true })
     .filter((d) => d.isDirectory() && d.name.startsWith("mg-"))
     .map((d) => path.join(skillsRoot, d.name, "SKILL.md"))
+    .filter((p) => fs.existsSync(p))
     .sort();
+}
+
+function lintSkillMarkdown(rel: string, content: string): string[] {
+  const violations: string[] = [];
+  for (const rule of FORBIDDEN_SKILL_PATTERNS) {
+    if (rule.regex.test(content)) {
+      violations.push(`${rel}: matched forbidden pattern "${rule.label}"`);
+    }
+  }
+  for (const [idx, line] of content.split(/\r?\n/).entries()) {
+    if (
+      /drawTopHeader/.test(line) &&
+      !/(DO NOT|NEVER|FORBIDDEN|ZERO|OMIT|optional)/i.test(line)
+    ) {
+      violations.push(`${rel}:${idx + 1}: mandatory drawTopHeader mention -> "${line.trim()}"`);
+    }
+  }
+  return violations;
+}
+
+function validateSkillAnatomy(skillDir: string, skillName: string): string[] {
+  const violations: string[] = [];
+  const camRef = path.join(skillDir, "references", "camera.md");
+  if (!fs.existsSync(camRef)) {
+    violations.push(`${skillName}: missing references/camera.md`);
+  }
+
+  const assetsDir = path.join(skillDir, "assets");
+  if (!fs.existsSync(assetsDir)) {
+    violations.push(`${skillName}: missing assets/ directory`);
+  } else {
+    const images = fs
+      .readdirSync(assetsDir, { withFileTypes: true })
+      .filter((d) => d.isFile() && /\.(png|jpe?g)$/i.test(d.name))
+      .filter((d) => fs.statSync(path.join(assetsDir, d.name)).size > 2048);
+    const names = new Set(images.map((d) => d.name));
+    if (!names.has("qc-sheet-example.jpg")) {
+      violations.push(`${skillName}: missing assets/qc-sheet-example.jpg`);
+    }
+    if (!names.has("character-gallery.png") && !names.has("visual-gallery.png")) {
+      violations.push(`${skillName}: missing assets/character-gallery.png or visual-gallery.png`);
+    }
+  }
+
+  const storyPath = path.join(skillDir, "examples", "story.example.json");
+  if (!fs.existsSync(storyPath)) {
+    violations.push(`${skillName}: missing examples/story.example.json`);
+  } else {
+    const story = JSON.parse(fs.readFileSync(storyPath, "utf8")) as {
+      canvas?: { w?: number; h?: number };
+      meta?: { width?: number; height?: number };
+      cameraStyle?: string;
+      shots?: Array<{ camera?: unknown }>;
+    };
+    const w = story.canvas?.w ?? story.meta?.width;
+    const h = story.canvas?.h ?? story.meta?.height;
+    if (w !== 1080 || h !== 1920) {
+      violations.push(`${skillName}: default canvas must be 1080x1920 (got ${String(w)}x${String(h)})`);
+    }
+    const hasCam = Boolean(story.cameraStyle) || (story.shots ?? []).some((s) => Boolean(s.camera));
+    if (!hasCam) {
+      violations.push(`${skillName}: missing root cameraStyle or per-shot camera configuration`);
+    }
+  }
+  return violations;
 }
 
 function parseRuntimeAmApiExports(): Set<string> {
@@ -55,30 +125,20 @@ function parseRuntimeAmApiExports(): Set<string> {
 }
 
 describe("Harness F1 spec guards (skill-lint & AM API parity)", () => {
-  it("lints all 21 mg-* SKILL.md files against forbidden engine/non-harness boilerplate", () => {
-    const skillFiles = listMgSkillFiles();
-    // 16 original mg-* skills + mg-product-keynote + mg-cobalt-editorial + mg-stikman-cerita + mg-snappy-tech-showcase + mg-rig-3d-stickman
-    expect(skillFiles.length).toBe(21);
+  it("lints skill markdown rules on fixtures and all locally pulled mg-* SKILL.md files", () => {
+    expect(
+      lintSkillMarkdown("fixture-clean.md", "# Clean Motion Skill\n\nDO NOT call drawTopHeader().\n"),
+    ).toEqual([]);
+    const negative = lintSkillMarkdown(
+      "fixture-bad.md",
+      "Set window.renderAt = function() {}; render to output/video.mp4; call AM.drawTopHeader(ctx);",
+    );
+    expect(negative.length).toBeGreaterThanOrEqual(3);
 
     const violations: string[] = [];
-    for (const file of skillFiles) {
+    for (const file of listMgSkillFiles()) {
       const rel = path.relative(REPO_ROOT, file);
-      const content = fs.readFileSync(file, "utf8");
-
-      for (const rule of FORBIDDEN_SKILL_PATTERNS) {
-        if (rule.regex.test(content)) {
-          violations.push(`${rel}: matched forbidden pattern "${rule.label}"`);
-        }
-      }
-
-      for (const [idx, line] of content.split(/\r?\n/).entries()) {
-        if (
-          /drawTopHeader/.test(line) &&
-          !/(DO NOT|NEVER|FORBIDDEN|ZERO|OMIT|optional)/i.test(line)
-        ) {
-          violations.push(`${rel}:${idx + 1}: mandatory drawTopHeader mention -> "${line.trim()}"`);
-        }
-      }
+      violations.push(...lintSkillMarkdown(rel, fs.readFileSync(file, "utf8")));
     }
 
     expect(violations).toEqual([]);
@@ -626,55 +686,34 @@ describe("Harness F1 spec guards (skill-lint & AM API parity)", () => {
     }
   });
 
-  it("enforces standardized skill anatomy, English assets, 9:16 portrait defaults, and active camera config on all 19 mg-* skills", () => {
-    const skillFiles = listMgSkillFiles();
+  it("enforces standardized skill anatomy, portrait defaults, and active camera config on fixtures and pulled mg-* skills", () => {
+    const tmpSkill = fs.mkdtempSync(path.join(os.tmpdir(), "aetheria-skill-anatomy-"));
+    try {
+      fs.mkdirSync(path.join(tmpSkill, "references"), { recursive: true });
+      fs.mkdirSync(path.join(tmpSkill, "assets"), { recursive: true });
+      fs.mkdirSync(path.join(tmpSkill, "examples"), { recursive: true });
+      fs.writeFileSync(path.join(tmpSkill, "references", "camera.md"), "# Camera\n");
+      const dummyBytes = Buffer.alloc(4096, 1);
+      fs.writeFileSync(path.join(tmpSkill, "assets", "qc-sheet-example.jpg"), dummyBytes);
+      fs.writeFileSync(path.join(tmpSkill, "assets", "visual-gallery.png"), dummyBytes);
+      fs.writeFileSync(
+        path.join(tmpSkill, "examples", "story.example.json"),
+        JSON.stringify({ canvas: { w: 1080, h: 1920 }, cameraStyle: "editorial", shots: [] }),
+      );
+      expect(validateSkillAnatomy(tmpSkill, "fixture-skill")).toEqual([]);
+
+      fs.rmSync(path.join(tmpSkill, "references", "camera.md"));
+      expect(validateSkillAnatomy(tmpSkill, "fixture-skill")).toContain(
+        "fixture-skill: missing references/camera.md",
+      );
+    } finally {
+      fs.rmSync(tmpSkill, { recursive: true, force: true });
+    }
+
     const violations: string[] = [];
-    for (const file of skillFiles) {
+    for (const file of listMgSkillFiles()) {
       const skillDir = path.dirname(file);
-      const skillName = path.basename(skillDir);
-
-      const camRef = path.join(skillDir, "references", "camera.md");
-      if (!fs.existsSync(camRef)) {
-        violations.push(`${skillName}: missing references/camera.md`);
-      }
-
-      const assetsDir = path.join(skillDir, "assets");
-      if (!fs.existsSync(assetsDir)) {
-        violations.push(`${skillName}: missing assets/ directory`);
-      } else {
-        const images = fs
-          .readdirSync(assetsDir, { withFileTypes: true })
-          .filter((d) => d.isFile() && /\.(png|jpe?g)$/i.test(d.name))
-          .filter((d) => fs.statSync(path.join(assetsDir, d.name)).size > 2048);
-        const names = new Set(images.map((d) => d.name));
-        if (!names.has("qc-sheet-example.jpg")) {
-          violations.push(`${skillName}: missing assets/qc-sheet-example.jpg`);
-        }
-        if (!names.has("character-gallery.png") && !names.has("visual-gallery.png")) {
-          violations.push(`${skillName}: missing assets/character-gallery.png or visual-gallery.png`);
-        }
-      }
-
-      const storyPath = path.join(skillDir, "examples", "story.example.json");
-      if (!fs.existsSync(storyPath)) {
-        violations.push(`${skillName}: missing examples/story.example.json`);
-      } else {
-        const story = JSON.parse(fs.readFileSync(storyPath, "utf8")) as {
-          canvas?: { w?: number; h?: number };
-          meta?: { width?: number; height?: number };
-          cameraStyle?: string;
-          shots?: Array<{ camera?: unknown }>;
-        };
-        const w = story.canvas?.w ?? story.meta?.width;
-        const h = story.canvas?.h ?? story.meta?.height;
-        if (w !== 1080 || h !== 1920) {
-          violations.push(`${skillName}: default canvas must be 1080x1920 (got ${String(w)}x${String(h)})`);
-        }
-        const hasCam = Boolean(story.cameraStyle) || (story.shots ?? []).some((s) => Boolean(s.camera));
-        if (!hasCam) {
-          violations.push(`${skillName}: missing root cameraStyle or per-shot camera configuration`);
-        }
-      }
+      violations.push(...validateSkillAnatomy(skillDir, path.basename(skillDir)));
     }
     expect(violations).toEqual([]);
   });

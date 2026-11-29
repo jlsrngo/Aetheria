@@ -511,43 +511,126 @@ mod tests {
 
     #[test]
     fn all_18_builtin_skill_examples_remain_lint_valid_with_camera_validator() {
-        let skills_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join(".aetheria")
-            .join("skills");
-        let mut checked = 0usize;
-        for entry in std::fs::read_dir(&skills_root).unwrap().flatten() {
-            let name = entry.file_name().to_string_lossy().to_string();
-            if !name.starts_with("mg-") {
-                continue;
-            }
-            let ex_dir = entry.path().join("examples");
-            let story_path = ex_dir.join("story.example.json");
-            if !story_path.is_file() {
-                continue;
-            }
-            if let Some(kit) = load_kit_manifest(&ex_dir) {
-                let raw = std::fs::read_to_string(&story_path).unwrap();
-                let val: Value = serde_json::from_str(&raw).unwrap();
-                let rep = lint_generic_kit_story_value(
-                    val.as_object().unwrap(),
-                    &kit,
-                    None,
-                    &name,
-                    vec![],
-                );
-                let cam_errs: Vec<_> = rep
-                    .issues
-                    .iter()
-                    .filter(|i| i.code == STORY_CAMERA_INVALID_CODE)
-                    .collect();
-                assert!(cam_errs.is_empty(), "{name} had camera lint errors: {:?}", cam_errs);
-                checked += 1;
+        // Always verify camera validator against a self-contained generic-kit fixture (positive + negative).
+        let kit = KitManifest {
+            renderer: "2d-camera-lint-test".to_string(),
+            use_three: false,
+            scripts: vec!["script/story-runtime.js".to_string()],
+            layout_enum: vec!["hero".to_string()],
+            background_enum: Vec::new(),
+            component_enum: Vec::new(),
+            limits: Default::default(),
+            camera: KitCameraConfig {
+                enabled: true,
+                max_zoom: Some(1.6),
+                max_pan: Some(0.4),
+                max_roll_deg: Some(12.0),
+                custom_moves: None,
+            },
+        };
+        let valid_story = serde_json::json!({
+            "title": "Camera Validator Fixture",
+            "canvas": { "w": 1080, "h": 1920, "fps": 30 },
+            "cameraStyle": "editorial",
+            "captions": { "enabled": false },
+            "shots": [
+                {
+                    "id": "s1",
+                    "start": 0.0,
+                    "duration": 3.0,
+                    "layout": "hero",
+                    "camera": { "move": "push-in", "intensity": 0.4, "zoomTo": 1.25 }
+                },
+                {
+                    "id": "s2",
+                    "start": 3.0,
+                    "duration": 3.0,
+                    "layout": "hero",
+                    "camera": { "move": "pan", "dir": "left", "panXTo": -0.2, "rollToDeg": 4.0 }
+                }
+            ]
+        });
+        let valid_rep = lint_generic_kit_story_value(
+            valid_story.as_object().unwrap(),
+            &kit,
+            None,
+            "fixture",
+            vec![],
+        );
+        let valid_cam_errs: Vec<_> = valid_rep
+            .issues
+            .iter()
+            .filter(|i| i.code == STORY_CAMERA_INVALID_CODE)
+            .collect();
+        assert!(valid_cam_errs.is_empty(), "fixture had camera errors: {:?}", valid_cam_errs);
+
+        let bad_story = serde_json::json!({
+            "title": "Invalid Camera Move Fixture",
+            "canvas": { "w": 1080, "h": 1920, "fps": 30 },
+            "captions": { "enabled": false },
+            "shots": [
+                {
+                    "id": "s1",
+                    "start": 0.0,
+                    "duration": 3.0,
+                    "layout": "hero",
+                    "camera": { "move": "teleport-glitch", "zoomTo": 99.0 }
+                }
+            ]
+        });
+        let bad_rep = lint_generic_kit_story_value(
+            bad_story.as_object().unwrap(),
+            &kit,
+            None,
+            "bad-fixture",
+            vec![],
+        );
+        assert!(
+            bad_rep.issues.iter().any(|i| i.code == STORY_CAMERA_INVALID_CODE),
+            "expected STORY_CAMERA_INVALID for bogus move/zoom"
+        );
+
+        // Additionally validate every pulled mg-* skill example when .aetheria/skills is present locally.
+        let skills_root = std::env::var_os("AETHERIA_SKILLS_DIR")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join(".aetheria")
+                    .join("skills")
+            });
+        if skills_root.is_dir() {
+            for entry in std::fs::read_dir(&skills_root).unwrap().flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if !name.starts_with("mg-") {
+                    continue;
+                }
+                let ex_dir = entry.path().join("examples");
+                let story_path = ex_dir.join("story.example.json");
+                if !story_path.is_file() {
+                    continue;
+                }
+                if let Some(kit) = load_kit_manifest(&ex_dir) {
+                    let raw = std::fs::read_to_string(&story_path).unwrap();
+                    let val: Value = serde_json::from_str(&raw).unwrap();
+                    let rep = lint_generic_kit_story_value(
+                        val.as_object().unwrap(),
+                        &kit,
+                        None,
+                        &name,
+                        vec![],
+                    );
+                    let cam_errs: Vec<_> = rep
+                        .issues
+                        .iter()
+                        .filter(|i| i.code == STORY_CAMERA_INVALID_CODE)
+                        .collect();
+                    assert!(cam_errs.is_empty(), "{name} had camera lint errors: {:?}", cam_errs);
+                }
             }
         }
-        assert!(checked >= 15, "Expected >=15 generic-kit builtin skills, checked {checked}");
     }
 }

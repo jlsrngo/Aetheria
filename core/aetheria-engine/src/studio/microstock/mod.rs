@@ -99,7 +99,7 @@ pub fn build_microstock_hard_override_block(workspace_dir: &str) -> Option<Strin
 /// Builds the `<adobe_stock_microstock_mode>` system prompt injection when Microstock mode (`M`) is active.
 pub fn build_active_microstock_prompt_block(workspace_dir: &str) -> Option<String> {
     let lock = active_microstock_lock(workspace_dir)?;
-    let skill_md = include_str!("../../../../../.aetheria/skills/adobe-stock/SKILL.md");
+    let skill_md = include_str!("adobe_stock_prompt.md");
 
     Some(format!(
         "<adobe_stock_microstock_mode>\n\

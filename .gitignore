@@ -41,6 +41,8 @@ scratch/
 # Runtime sessions & workspace caches
 .aetheria/sessions/
 .aetheria/config.json
+.aetheria/skills/
+.aetheria/plugins/
 **/.aetheria/sessions/
 **/.aetheria/backups/
 **/.aetheria/attachments/

@@ -25,6 +25,8 @@
     "test:parity:golden": "node scripts/parity/record-golden.mjs",
     "test:parity:self": "node scripts/parity/self-test.mjs",
     "bundle:prepare": "node scripts/prepare-bundle.cjs",
+    "skills:pull": "node scripts/pull-skills.mjs",
+    "skills:test": "node scripts/verify-skills.mjs",
     "tauri": "npx @tauri-apps/cli",
     "tauri:dev": "npx @tauri-apps/cli dev",
     "tauri:build": "npm run build && npx @tauri-apps/cli build",

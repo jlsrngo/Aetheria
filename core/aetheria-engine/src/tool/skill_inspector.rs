@@ -52,28 +52,40 @@ pub(crate) fn inspect_plugin_directory(
         });
     }
 
-    // 2. Sub-skills in `skills/`
+    // 2. Sub-skills in `skills/` or directly at pack root (`<skill>/SKILL.md`)
     let subskills_dir = effective_dir.join("skills");
-    if subskills_dir.is_dir() {
-        if let Ok(entries) = std::fs::read_dir(&subskills_dir) {
-            for entry in entries.flatten() {
+    let scan_root = if subskills_dir.is_dir() {
+        Some(subskills_dir)
+    } else if !root_skill.is_file() {
+        Some(effective_dir.clone())
+    } else {
+        None
+    };
+    if let Some(dir) = scan_root {
+        if let Ok(mut entries) = std::fs::read_dir(&dir)
+            .map(|rd| rd.flatten().collect::<Vec<_>>())
+        {
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries {
                 let p = entry.path();
-                if p.is_dir() {
-                    let sub_md = p.join("SKILL.md");
-                    if sub_md.is_file() {
-                        let sub_name = p
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("skill")
-                            .to_string();
-                        let sub_desc = extract_description_from_skill_md(&sub_md)
-                            .unwrap_or_else(|| format!("Skill: {}", sub_name));
-                        discovered_skills.push(PluginSkillEntry {
-                            name: sub_name,
-                            path: sub_md.display().to_string(),
-                            description: sub_desc,
-                        });
-                    }
+                if !p.is_dir() {
+                    continue;
+                }
+                let Some(sub_name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                    continue;
+                };
+                if sub_name.starts_with('.') {
+                    continue;
+                }
+                let sub_md = p.join("SKILL.md");
+                if sub_md.is_file() {
+                    let sub_desc = extract_description_from_skill_md(&sub_md)
+                        .unwrap_or_else(|| format!("Skill: {}", sub_name));
+                    discovered_skills.push(PluginSkillEntry {
+                        name: sub_name,
+                        path: sub_md.display().to_string(),
+                        description: sub_desc,
+                    });
                 }
             }
         }
@@ -297,6 +309,46 @@ mod tests {
         assert!(result.is_ok(), "Expected motion graphics plugin to pass validation!");
 
         let _ = std::fs::remove_dir_all(&dummy_dir);
+    }
+
+    #[test]
+    fn test_inspect_root_level_skill_pack_discovers_all_skills() {
+        let pack_dir = std::env::temp_dir().join(format!(
+            "aetheria_root_pack_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&pack_dir);
+        std::fs::create_dir_all(pack_dir.join("mg-alpha")).unwrap();
+        std::fs::create_dir_all(pack_dir.join("mg-beta")).unwrap();
+        std::fs::create_dir_all(pack_dir.join(".git")).unwrap();
+
+        std::fs::write(
+            pack_dir.join("plugin.json"),
+            r#"{"name":"aetheria-skills-apps","version":"1.0.0","description":"External motion graphics skills"}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            pack_dir.join("mg-alpha").join("SKILL.md"),
+            "---\nname: mg-alpha\ndescription: Motion graphics alpha kit\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pack_dir.join("mg-beta").join("SKILL.md"),
+            "---\nname: mg-beta\ndescription: Motion graphics beta kit\n---\n",
+        )
+        .unwrap();
+        std::fs::write(
+            pack_dir.join(".git").join("SKILL.md"),
+            "ignored internal metadata\n",
+        )
+        .unwrap();
+
+        let rec = inspect_plugin_directory(&pack_dir, None, "aetheria-skills-apps", "github:jlsrngo/aetheria-skills-apps");
+        let names: Vec<_> = rec.skills.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, vec!["mg-alpha", "mg-beta"]);
+        assert!(validate_motion_graphics_domain(&pack_dir, &rec).is_ok());
+
+        let _ = std::fs::remove_dir_all(&pack_dir);
     }
 }
 

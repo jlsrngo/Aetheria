@@ -21,11 +21,19 @@ async function applyTheme(page: Page, theme: "dark" | "light" | "neobrutalism") 
 test.describe("Skill Manager Modal (/add skill) E2E (Real Engine + Browser)", () => {
   let stack: LiveStack;
   let draftTempDir = "";
-  const testSlug = `e2e-ui-skill-${Date.now()}`;
+  const stamp = Date.now();
+  const testSlug = `e2e-ui-skill-${stamp}`;
+  const protectedSlug = `e2e-protected-skill-${stamp}`;
   const installedSkillDir = path.join(REPO_ROOT, ".aetheria", "skills", testSlug);
+  const protectedSkillDir = path.join(REPO_ROOT, ".aetheria", "skills", protectedSlug);
 
   test.beforeEach(async () => {
     stack = await startLiveStack();
+    fs.mkdirSync(protectedSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(protectedSkillDir, "SKILL.md"),
+      `---\nname: ${protectedSlug}\ndescription: Temporary protected built-in E2E fixture.\n---\n# ${protectedSlug}\n`
+    );
     draftTempDir = fs.mkdtempSync(path.join(os.tmpdir(), "aetheria-ui-skill-draft-"));
     fs.mkdirSync(path.join(draftTempDir, "examples", "script"), { recursive: true });
     fs.writeFileSync(
@@ -44,6 +52,7 @@ test.describe("Skill Manager Modal (/add skill) E2E (Real Engine + Browser)", ()
 
   test.afterEach(async () => {
     fs.rmSync(installedSkillDir, { recursive: true, force: true });
+    fs.rmSync(protectedSkillDir, { recursive: true, force: true });
     if (draftTempDir) fs.rmSync(draftTempDir, { recursive: true, force: true });
     await stack?.stop();
   });
@@ -121,11 +130,11 @@ test.describe("Skill Manager Modal (/add skill) E2E (Real Engine + Browser)", ()
     await expect(page.getByText("Kelola & Buat Skill Motion")).toBeVisible({ timeout: 10_000 });
     await page.getByRole("tab", { name: /Kelola/i }).click();
 
-    // Verify custom skill is listed with Hapus button, and built-in mg-soft-clay-story is locked
+    // Verify custom skill is listed with Hapus button, and protected built-in skill is locked
     await expect(page.getByText(`/${testSlug}`, { exact: true })).toBeVisible({ timeout: 10_000 });
     await expect(page.getByRole("button", { name: `Hapus skill /${testSlug}` })).toBeVisible();
-    await expect(page.getByText("/mg-soft-clay-story", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Hapus skill /mg-soft-clay-story" })).toHaveCount(0);
+    await expect(page.getByText(`/${protectedSlug}`, { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: `Hapus skill /${protectedSlug}` })).toHaveCount(0);
 
     // Visual verification across all 3 themes
     const shotDir = process.env.E2E_SCREENSHOT_DIR || stack.screenshotDir;
