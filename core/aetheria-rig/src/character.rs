@@ -267,7 +267,8 @@ pub fn ensure_shared_meshes(renderer: &mut RigRenderer) {
         renderer.upload_mesh(MESH_CAPSULE_UNIT, &mesh::capsule(0.5, 1.0, 20, 6, true));
     }
     if !renderer.has_mesh(MESH_LIMB_UNIT) {
-        renderer.upload_mesh(MESH_LIMB_UNIT, &mesh::tapered_limb(0.42, 0.52, 1.0, 16));
+        // Anatomically tapered proximal (0.52 at p0: hip/shoulder/knee/elbow) -> distal (0.44 at p1: knee/elbow/ankle/wrist)
+        renderer.upload_mesh(MESH_LIMB_UNIT, &mesh::tapered_limb(0.52, 0.44, 1.0, 16));
     }
     if !renderer.has_mesh(MESH_BOX_UNIT) {
         renderer.upload_mesh(MESH_BOX_UNIT, &mesh::box_mesh([0.5, 0.5, 0.5]));
@@ -340,13 +341,13 @@ pub fn build_character_draw_items(
         kind: DrawKind::ContactShadow,
     });
 
-    // 2. Pelvis shorts/hips sphere + smooth tapered torso (shirt)
+    // 2. Pelvis shorts/hips sphere (tucked neatly under shirt) + smooth tapered torso (shirt)
     out.push(toon_item(
         MESH_SPHERE,
         Mat4::from_scale_rotation_translation(
-            Vec3::new(0.145 * s, 0.105 * s, 0.118 * s),
+            Vec3::new(0.140 * s, 0.098 * s, 0.100 * s),
             skel.bone_rot(BoneId::Pelvis),
-            pelvis + Vec3::new(0.0, 0.02 * s, 0.0),
+            pelvis + skel.bone_rot(BoneId::Pelvis) * Vec3::new(0.0, 0.024 * s, 0.008 * s),
         ),
         style.pants,
         ol,
@@ -602,19 +603,20 @@ pub fn build_character_draw_items(
         let p_el = skel.bone_pos(farm);
         let p_wr = skel.bone_pos(hand);
         if !style.is_mannequin {
+            // Flush joint filler spheres matched to limb radii (zero bulging pads or dark action-figure rings)
             out.push(toon_item(
                 MESH_SPHERE,
-                Mat4::from_scale_rotation_translation(Vec3::splat(0.056 * s), skel.bone_rot(uarm), p_sh),
+                Mat4::from_scale_rotation_translation(Vec3::splat(0.046 * s), skel.bone_rot(uarm), p_sh),
                 style.shirt,
                 ol,
-                ow * 0.75,
+                ow * 0.25,
             ));
             out.push(toon_item(
                 MESH_SPHERE,
-                Mat4::from_scale_rotation_translation(Vec3::splat(0.046 * s), skel.bone_rot(farm), p_el),
+                Mat4::from_scale_rotation_translation(Vec3::splat(0.040 * s), skel.bone_rot(farm), p_el),
                 style.shirt,
                 ol,
-                ow * 0.72,
+                ow * 0.25,
             ));
         }
         out.push(toon_item(
@@ -661,13 +663,13 @@ pub fn build_character_draw_items(
             ol,
             ow * 0.9,
         ));
-        // Smooth knee cap sphere so 90° sitting/running bends stay completely full
+        // Flush knee filler sphere so 90° sitting/running bends stay full without a dark horizontal seam when straight
         out.push(toon_item(
             MESH_SPHERE,
-            Mat4::from_scale_rotation_translation(Vec3::splat(0.062 * s), skel.bone_rot(shin), p_knee),
+            Mat4::from_scale_rotation_translation(Vec3::splat(0.056 * s), skel.bone_rot(shin), p_knee),
             style.pants,
             ol,
-            ow * 0.75,
+            ow * 0.20,
         ));
         out.push(toon_item(
             MESH_LIMB_UNIT,
