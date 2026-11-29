@@ -1,33 +1,31 @@
-import React, { useEffect, useRef, useState } from "react";
-import { Box, Film, Layers, Loader2, RefreshCw, Sparkles } from "lucide-react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
+import { Box, Film, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { API_BASE, activeDirectory, apiFetch } from "../../lib/api";
-import { cn } from "../../lib/utils";
-import { RigAnimeAssetBar } from "./RigAnimeAssetBar";
 import {
-  applyQuickRigOverrides,
   clampRigTime,
   computeRigDuration,
   formatRigTimecode,
-  resolveRigCanvasDimensions,
-  type RigAspectPreset,
   type RigFilmSpec,
-  type RigPresetsPayload,
   type RigRenderResult,
 } from "./rigStudioUtils";
 
+function computePreviewSize(spec: RigFilmSpec): { w: number; h: number } {
+  const sw = Math.max(64, spec.width || 1080);
+  const sh = Math.max(64, spec.height || 1920);
+  if (sh > sw) {
+    const h = 640;
+    const w = Math.max(160, Math.round((sw / sh) * h / 2) * 2);
+    return { w, h };
+  }
+  const w = 640;
+  const h = Math.max(160, Math.round((sh / sw) * w / 2) * 2);
+  return { w, h };
+}
+
 export const RigStudioPanel: React.FC = () => {
-  const [presets, setPresets] = useState<RigPresetsPayload | null>(null);
-  const [loadingPresets, setLoadingPresets] = useState(true);
-  const [characterId, setCharacterId] = useState("aria");
-  const [stageId, setStageId] = useState("taman_ghibli_sore");
-  const [expression, setExpression] = useState("senang");
-  const [mode, setMode] = useState<"3d-stickman" | "2.5d-ghibli">("3d-stickman");
-  const [aspect, setAspect] = useState<RigAspectPreset>("9:16");
-  const [animeOnTwos, setAnimeOnTwos] = useState(false);
-  const [showAssetBar, setShowAssetBar] = useState(false);
-  const [modelPath, setModelPath] = useState("");
-  const [modelAnimation, setModelAnimation] = useState("");
-  const [spriteClipDir, setSpriteClipDir] = useState("");
+  const [spec, setSpec] = useState<RigFilmSpec | null>(null);
+  const [specSource, setSpecSource] = useState<string>("rig-film.json");
+  const [loadingSpec, setLoadingSpec] = useState(true);
   const [timeSec, setTimeSec] = useState(0.75);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
@@ -36,54 +34,46 @@ export const RigStudioPanel: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const prevBlobUrlRef = useRef<string | null>(null);
 
-  useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const res = await apiFetch(`${API_BASE}/studio/rig/presets`);
-        if (!res.ok) {
-          throw new Error(`HTTP ${res.status}`);
-        }
-        const body = (await res.json()) as { data?: RigPresetsPayload };
-        if (!cancelled && body.data) {
-          setPresets(body.data);
-          setErrorMsg(null);
-        }
-      } catch (err) {
-        if (!cancelled) {
-          setErrorMsg(
-            err instanceof Error ? `Gagal memuat preset Rig: ${err.message}` : "Gagal memuat preset Rig"
-          );
-        }
-      } finally {
-        if (!cancelled) setLoadingPresets(false);
+  const loadWorkspaceSpec = useCallback(async () => {
+    setLoadingSpec(true);
+    try {
+      const ws = activeDirectory();
+      const q = ws ? `?workspaceDir=${encodeURIComponent(ws)}` : "";
+      const res = await apiFetch(`${API_BASE}/studio/rig/spec${q}`);
+      const body = (await res.json()) as {
+        data?: { exists: boolean; path: string; spec: RigFilmSpec };
+        error?: string;
+      };
+      if (!res.ok || !body.data?.spec) {
+        throw new Error(body.error || `HTTP ${res.status}`);
       }
-    })();
-    return () => {
-      cancelled = true;
-    };
+      const loaded = body.data.spec;
+      // Default to TikTok-first 9:16 portrait when workspace has no rig-film.json yet
+      const effectiveSpec: RigFilmSpec = body.data.exists
+        ? loaded
+        : { ...loaded, width: 1080, height: 1920 };
+      setSpec(effectiveSpec);
+      setSpecSource(body.data.exists ? body.data.path : "Default · Siap diatur LLM");
+      setErrorMsg(null);
+    } catch (err) {
+      setErrorMsg(
+        err instanceof Error ? `Gagal memuat rig-film.json: ${err.message}` : "Gagal memuat rig-film.json"
+      );
+    } finally {
+      setLoadingSpec(false);
+    }
   }, []);
 
-  const activeSpec: RigFilmSpec | null = presets
-    ? applyQuickRigOverrides(presets.demoSpec, {
-        characterPreset: characterId,
-        stagePreset: stageId,
-        expression,
-        mode,
-        aspect,
-        animeOnTwos,
-        modelPath,
-        modelAnimation,
-        spriteClipDir,
-      })
-    : null;
+  useEffect(() => {
+    void loadWorkspaceSpec();
+  }, [loadWorkspaceSpec]);
 
-  const duration = activeSpec ? computeRigDuration(activeSpec) : 12;
-  const dims = resolveRigCanvasDimensions(aspect);
+  const duration = spec ? computeRigDuration(spec) : 12;
 
   useEffect(() => {
-    if (!activeSpec) return;
+    if (!spec) return;
     const ctrl = new AbortController();
+    const { w, h } = computePreviewSize(spec);
     const timer = window.setTimeout(async () => {
       setPreviewLoading(true);
       try {
@@ -93,10 +83,10 @@ export const RigStudioPanel: React.FC = () => {
           signal: ctrl.signal,
           body: JSON.stringify({
             workspaceDir: activeDirectory(),
-            spec: activeSpec,
+            spec,
             t: clampRigTime(timeSec, duration),
-            w: dims.previewWidth,
-            h: dims.previewHeight,
+            w,
+            h,
           }),
         });
         if (!res.ok) {
@@ -125,22 +115,7 @@ export const RigStudioPanel: React.FC = () => {
       window.clearTimeout(timer);
       ctrl.abort();
     };
-  }, [
-    presets,
-    characterId,
-    stageId,
-    expression,
-    mode,
-    aspect,
-    animeOnTwos,
-    modelPath,
-    modelAnimation,
-    spriteClipDir,
-    timeSec,
-    duration,
-    dims.previewWidth,
-    dims.previewHeight,
-  ]);
+  }, [spec, timeSec, duration]);
 
   useEffect(() => {
     return () => {
@@ -151,7 +126,7 @@ export const RigStudioPanel: React.FC = () => {
   }, []);
 
   const handleRenderMp4 = async () => {
-    if (!activeSpec || rendering) return;
+    if (!spec || rendering) return;
     setRendering(true);
     setRenderResult(null);
     setErrorMsg(null);
@@ -161,8 +136,8 @@ export const RigStudioPanel: React.FC = () => {
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           workspaceDir: activeDirectory(),
-          spec: activeSpec,
-          outputName: `rig-${characterId}-${Date.now()}.mp4`,
+          spec,
+          outputName: `rig-${Date.now()}.mp4`,
         }),
       });
       const json = (await res.json()) as { data?: RigRenderResult; error?: string };
@@ -177,136 +152,47 @@ export const RigStudioPanel: React.FC = () => {
     }
   };
 
+  const ratioLabel = spec
+    ? spec.height > spec.width
+      ? `9:16 · ${spec.width}×${spec.height}`
+      : `${spec.width}×${spec.height}`
+    : "9:16";
+
   return (
     <div
       data-testid="rig-studio-panel"
-      className="flex-1 min-h-0 flex flex-col gap-3 p-3 bg-[var(--bg-editor)] text-[var(--text-primary)] overflow-y-auto"
+      className="flex-1 min-h-0 flex flex-col gap-2.5 p-3 bg-[var(--bg-editor)] text-[var(--text-primary)] overflow-y-auto"
     >
-      {/* Top control bar */}
-      <div className="flex flex-wrap items-center gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
-        <span className="inline-flex items-center gap-1.5 text-xs font-semibold mr-1">
-          <Box className="w-3.5 h-3.5 text-[#cf6613]" />
-          <span>Aetheria Rig 3D / 2.5D</span>
-        </span>
-
-        <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-          <span>Karakter</span>
-          <select
-            aria-label="Pilih Karakter 3D Rig"
-            value={characterId}
-            onChange={(e) => setCharacterId(e.target.value)}
-            className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] text-[11px]"
+      {/* Minimal LLM-first header bar */}
+      <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
+        <div className="flex items-center gap-2 min-w-0">
+          <Box className="w-3.5 h-3.5 text-[#cf6613] shrink-0" />
+          <span className="text-xs font-semibold truncate">Aetheria Rig</span>
+          <span
+            data-testid="rig-spec-badge"
+            className="px-2 py-0.5 rounded-[var(--radius-pill)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono text-[var(--text-secondary)] truncate"
           >
-            {(presets?.characters ?? []).map((c) => (
-              <option key={c.id} value={c.id}>
-                {c.label}
-              </option>
-            ))}
-          </select>
-        </label>
+            {specSource} · {ratioLabel}
+            {spec?.anime_stepped_fps ? ` · ${spec.anime_stepped_fps}fps` : ""}
+          </span>
+        </div>
 
-        <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-          <span>Panggung</span>
-          <select
-            aria-label="Pilih Panggung 3D"
-            value={stageId}
-            onChange={(e) => setStageId(e.target.value)}
-            className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] text-[11px]"
-          >
-            {(presets?.stages ?? []).map((s) => (
-              <option key={s.id} value={s.id}>
-                {s.label}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <label className="flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
-          <span>Ekspresi</span>
-          <select
-            aria-label="Pilih Ekspresi Wajah"
-            value={expression}
-            onChange={(e) => setExpression(e.target.value)}
-            className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] text-[11px]"
-          >
-            {(presets?.expressions ?? ["senang", "tenang", "semangat", "mikir"]).map((ex) => (
-              <option key={ex} value={ex}>
-                {ex}
-              </option>
-            ))}
-          </select>
-        </label>
-
-        <div className="flex flex-wrap items-center gap-1 ml-auto">
-          {(["9:16", "16:9"] as const).map((ar) => (
-            <button
-              key={ar}
-              type="button"
-              aria-label={`Rasio ${ar}`}
-              aria-pressed={aspect === ar}
-              onClick={() => setAspect(ar)}
-              className={cn(
-                "h-7 px-2 rounded-[var(--radius-pill)] border text-[11px] font-medium cursor-pointer transition-colors",
-                aspect === ar
-                  ? "bg-[#cf6613] text-white border-[#e07b27]"
-                  : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              {ar === "9:16" ? "9:16 TikTok" : "16:9"}
-            </button>
-          ))}
-
+        <div className="flex items-center gap-1.5 shrink-0">
           <button
             type="button"
-            aria-label="Toggle Anime On-2s 12fps"
-            aria-pressed={animeOnTwos}
-            onClick={() => setAnimeOnTwos((v) => !v)}
-            className={cn(
-              "h-7 px-2 rounded-[var(--radius-pill)] border text-[11px] font-medium cursor-pointer transition-colors",
-              animeOnTwos
-                ? "bg-[#cf6613] text-white border-[#e07b27]"
-                : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
-            )}
+            onClick={() => void loadWorkspaceSpec()}
+            disabled={loadingSpec}
+            aria-label="Muat Ulang Spec Rig"
+            title="Muat ulang rig-film.json dari workspace"
+            className="w-7 h-7 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
           >
-            On-2s
+            <RefreshCw className={`w-3.5 h-3.5 ${loadingSpec ? "animate-spin" : ""}`} />
           </button>
-
-          <button
-            type="button"
-            aria-label="Toggle Aset Anime VRM dan SpriteClip"
-            aria-expanded={showAssetBar}
-            onClick={() => setShowAssetBar((v) => !v)}
-            className={cn(
-              "h-7 px-2.5 rounded-[var(--radius-pill)] border text-[11px] font-medium inline-flex items-center gap-1 cursor-pointer transition-colors",
-              showAssetBar || modelPath || spriteClipDir
-                ? "bg-[var(--bg-hover)] text-[var(--text-primary)] border-[#cf6613]"
-                : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
-            )}
-          >
-            <Layers className="w-3 h-3 text-[#cf6613]" />
-            <span>Aset Anime</span>
-          </button>
-
-          {(["3d-stickman", "2.5d-ghibli"] as const).map((m) => (
-            <button
-              key={m}
-              type="button"
-              onClick={() => setMode(m)}
-              className={cn(
-                "h-7 px-2.5 rounded-[var(--radius-pill)] border text-[11px] font-medium cursor-pointer transition-colors",
-                mode === m
-                  ? "bg-[#cf6613] text-white border-[#e07b27]"
-                  : "bg-[var(--bg-card)] text-[var(--text-secondary)] border-[var(--border-color)] hover:text-[var(--text-primary)]"
-              )}
-            >
-              {m === "3d-stickman" ? "3D" : "2.5D"}
-            </button>
-          ))}
 
           <button
             type="button"
             onClick={() => void handleRenderMp4()}
-            disabled={!activeSpec || rendering}
+            disabled={!spec || rendering}
             aria-label="Render 3D Rig MP4"
             className="h-7 px-3 rounded-[var(--radius-control)] bg-[#cf6613] text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
           >
@@ -316,34 +202,9 @@ export const RigStudioPanel: React.FC = () => {
         </div>
       </div>
 
-      {showAssetBar && (
-        <RigAnimeAssetBar
-          modelPath={modelPath}
-          modelAnimation={modelAnimation}
-          spriteClipDir={spriteClipDir}
-          onApplyModel={(mp, anim) => {
-            setModelPath(mp);
-            setModelAnimation(anim);
-            if (mp) setSpriteClipDir("");
-          }}
-          onApplySpriteClip={(dir) => {
-            setSpriteClipDir(dir);
-            if (dir) {
-              setModelPath("");
-              setModelAnimation("");
-            }
-          }}
-          onResetAssets={() => {
-            setModelPath("");
-            setModelAnimation("");
-            setSpriteClipDir("");
-          }}
-        />
-      )}
-
-      {/* Viewport */}
-      <div className="flex-1 min-h-[240px] flex items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2">
-        {loadingPresets ? (
+      {/* Clean full-focus GPU Viewport */}
+      <div className="flex-1 min-h-[260px] flex items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2">
+        {loadingSpec && !previewUrl ? (
           <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
             <Loader2 className="w-4 h-4 animate-spin" />
             <span>Menyiapkan GPU Aetheria Rig...</span>
@@ -357,7 +218,7 @@ export const RigStudioPanel: React.FC = () => {
         ) : (
           <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
             <Sparkles className="w-4 h-4" />
-            <span>Belum ada frame preview</span>
+            <span>Minta Agent LLM membuat atau mengubah adegan di rig-film.json</span>
           </div>
         )}
         {previewLoading && (
@@ -368,10 +229,10 @@ export const RigStudioPanel: React.FC = () => {
         )}
       </div>
 
-      {/* Scrubbing timeline bar */}
-      <div className="flex items-center gap-3 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
+      {/* Compact scrub bar */}
+      <div className="flex items-center gap-3 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <span className="font-mono text-[11px] text-[var(--text-primary)] tabular-nums w-16">
-          {formatRigTimecode(timeSec, activeSpec?.fps ?? 24)}
+          {formatRigTimecode(timeSec, spec?.fps ?? 24)}
         </span>
         <input
           type="range"
@@ -403,7 +264,7 @@ export const RigStudioPanel: React.FC = () => {
             Selesai: <code className="font-mono">{renderResult.outputPath}</code> ({renderResult.width}×{renderResult.height} · {renderResult.totalFrames} frame)
           </span>
           <span className="font-mono text-[11px]">
-            {(renderResult.renderMs / 1000).toFixed(2)}s ({renderResult.msPerFrame.toFixed(1)} ms/frame · {renderResult.adapter})
+            {(renderResult.renderMs / 1000).toFixed(2)}s ({renderResult.msPerFrame.toFixed(1)} ms/frame)
           </span>
         </div>
       )}

@@ -15,7 +15,7 @@ async function applyTheme(page: Page, theme: "dark" | "light" | "neobrutalism") 
   }, theme);
 }
 
-test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browser)", () => {
+test.describe("Aetheria Rig Minimal LLM-First Studio Panel E2E (Real Engine + GPU + Browser)", () => {
   let stack: LiveStack;
 
   test.beforeEach(async () => {
@@ -26,7 +26,7 @@ test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browse
     await stack?.stop();
   });
 
-  test("toggles 3D Rig panel, loads presets & live GPU preview, switches character/stage, scrubs timeline, and renders across all 3 themes without console errors", async ({
+  test("renders minimal LLM-first 9:16 GPU preview, reloads LLM-written rig-film.json, handles invalid spec cleanly, and renders across all 3 themes", async ({
     page,
   }) => {
     await page.setViewportSize({ width: 1440, height: 900 });
@@ -45,9 +45,11 @@ test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browse
       localStorage.setItem("aetheria_active_folder", ws);
     }, stack.workspaceDir);
 
+    if (!stack.webUrl) {
+      throw new Error("Live web server URL not started");
+    }
     await page.goto(stack.webUrl, { waitUntil: "domcontentloaded" });
 
-    // Open Studio preview tab if not already visible
     const rigToggle = page.getByRole("button", { name: "Toggle 3D Rig Preview" });
     if (!(await rigToggle.isVisible().catch(() => false))) {
       const studioBtn = page.getByRole("button", { name: /Studio/i }).first();
@@ -62,10 +64,13 @@ test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browse
     const panel = page.getByTestId("rig-studio-panel");
     await expect(panel).toBeVisible({ timeout: 15_000 });
 
+    // Confirm minimal UI: no cluttered dropdowns or form drawers
+    await expect(panel.locator("select")).toHaveCount(0);
+
     const previewImg = page.getByAltText("Aetheria Rig 3D Preview");
     await expect(previewImg).toBeVisible({ timeout: 20_000 });
 
-    // Default 9:16 TikTok portrait framing -> naturalHeight > naturalWidth
+    // Default 9:16 portrait preview (360x640)
     await expect
       .poll(
         async () =>
@@ -77,48 +82,30 @@ test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browse
       )
       .toEqual({ w: 360, h: 640 });
 
-    // Switch to 16:9 landscape, enable Anime On-2s, switch character/stage, and scrub timeline
-    await page.getByRole("button", { name: "Rasio 16:9" }).click();
-    await page.getByRole("button", { name: "Toggle Anime On-2s 12fps" }).click();
-    await page.getByLabel("Pilih Karakter 3D Rig").selectOption("nadia");
-    await page.getByLabel("Pilih Panggung 3D").selectOption("jalan_senja");
-    await page.getByLabel("Scrub Timeline 3D Rig").fill("7.5");
+    // Simulate LLM writing a custom 9:16 Anime On-2s rig-film.json into workspace -> 1-click reload
+    const llmSpec = {
+      version: 1,
+      mode: "3d-stickman",
+      width: 1080,
+      height: 1920,
+      fps: 24,
+      anime_stepped_fps: 12,
+      stage: { preset: "jalan_senja", props: [] },
+      actors: [{ id: "aria", preset: "aria", start_pos: [0, 0, 0], start_yaw: 15 }],
+      timeline: [{ t: [0, 4], actor: "aria", base: "walk", move_to: [1.2, 0, 0], yaw: 80, yaw_to: 80, expr: "semangat" }],
+      camera: [{ t: [0, 4], mode: "track", target: "aria", dist: 3.2, fov: 44 }],
+    };
+    fs.writeFileSync(path.join(stack.workspaceDir, "rig-film.json"), JSON.stringify(llmSpec, null, 2), "utf8");
+    await page.getByRole("button", { name: "Muat Ulang Spec Rig" }).click();
+    await expect(page.getByTestId("rig-spec-badge")).toContainText("rig-film.json", { timeout: 10_000 });
+    await expect(page.getByTestId("rig-spec-badge")).toContainText("12fps");
+
+    await page.getByLabel("Scrub Timeline 3D Rig").fill("2.5");
     await expect
-      .poll(
-        async () =>
-          previewImg.evaluate((el: HTMLImageElement) => ({
-            w: el.naturalWidth,
-            h: el.naturalHeight,
-          })),
-        { timeout: 15_000 }
-      )
-      .toEqual({ w: 640, h: 360 });
-
-    // Switch back to 9:16 TikTok & open Anime Asset bar (verify error handling on invalid path + clean recovery)
-    await page.getByRole("button", { name: "Rasio 9:16" }).click();
-    await page.getByRole("button", { name: "Toggle Aset Anime VRM dan SpriteClip" }).click();
-    await expect(page.getByTestId("rig-anime-asset-bar")).toBeVisible();
-
-    // Failure path: traversal path in VRM/GLB input produces clear alert without crashing
-    allowExpected400 = true;
-    await page.getByLabel("Path Model VRM atau GLB").fill("../../escape.vrm");
-    await page.getByRole("button", { name: "Terapkan Model VRM GLB" }).click();
-    await expect(page.getByRole("alert")).toBeVisible({ timeout: 10_000 });
-
-    // Reset assets -> recovers cleanly to 9:16 GPU preview
-    await page.getByRole("button", { name: "Reset Aset" }).click();
-    await expect(page.getByRole("alert")).toBeHidden({ timeout: 10_000 });
-    allowExpected400 = false;
-    await expect
-      .poll(
-        async () =>
-          previewImg.evaluate((el: HTMLImageElement) => ({
-            w: el.naturalWidth,
-            h: el.naturalHeight,
-          })),
-        { timeout: 15_000 }
-      )
-      .toEqual({ w: 360, h: 640 });
+      .poll(async () => previewImg.evaluate((el: HTMLImageElement) => el.naturalHeight), {
+        timeout: 15_000,
+      })
+      .toBe(640);
 
     // Inspect all 3 themes defined in apps/src/index.css
     const shotDir = process.env.AETHERIA_RIG_THEME_SHOTS_DIR;
@@ -127,9 +114,16 @@ test.describe("Aetheria Rig 3D/2.5D Studio Panel E2E (Real Engine + GPU + Browse
       await applyTheme(page, theme);
       await page.waitForTimeout(120);
       if (shotDir) {
-        await page.screenshot({ path: path.join(shotDir, `rig_panel_${theme}.png`) });
+        await page.screenshot({ path: path.join(shotDir, `rig_minimal_${theme}.png`) });
       }
     }
+
+    // Failure path: malformed rig-film.json shows clear alert without crashing
+    allowExpected400 = true;
+    fs.writeFileSync(path.join(stack.workspaceDir, "rig-film.json"), "{ invalid json", "utf8");
+    await page.getByRole("button", { name: "Muat Ulang Spec Rig" }).click();
+    await expect(page.getByRole("alert")).toBeVisible({ timeout: 10_000 });
+    allowExpected400 = false;
 
     expect(appErrors).toEqual([]);
   });
