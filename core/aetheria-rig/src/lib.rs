@@ -10,6 +10,7 @@ pub mod character_cloth;
 mod character_head;
 mod character_limbs;
 pub mod character_presets;
+pub mod control_rig;
 pub mod cutout_rig;
 pub mod cutout_slice;
 pub mod decal_paint;
@@ -53,6 +54,9 @@ pub use camera::Camera3D;
 pub use character::{
     build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
     list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
+};
+pub use control_rig::{
+    evaluate_control_rig_pose, ArmControl, ControlRigKeyframe, ControlRigPose, LegControl,
 };
 pub use cutout_rig::{
     append_cutout_actor_draw_items, auto_fit_part_size, bind_cutout_rig, default_pivot_for_bone,

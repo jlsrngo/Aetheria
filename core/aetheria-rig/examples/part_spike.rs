@@ -347,6 +347,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             model_path: None,
             model_animation: None,
             cutout_rig: None,
+            control_rig_keys: Vec::new(),
         }],
         timeline: vec![TimelineBeat {
             t: [0.0, 1.0],

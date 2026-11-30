@@ -135,7 +135,21 @@ impl RigScene {
         auto_vo: Option<(f32, Viseme)>,
     ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
         let a_props = self.actor_props(actor);
-        let tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
+        let mut tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
+        if !actor.control_rig_keys.is_empty() {
+            let mut pose = crate::control_rig::evaluate_control_rig_pose(
+                &actor.control_rig_keys,
+                t,
+                tl.pos,
+                tl.yaw_deg.to_radians(),
+                a_props,
+                actor.scale,
+            );
+            apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
+            tl.yaw_deg = pose.root_yaw_rad.to_degrees();
+            tl.pos = pose.root_pos;
+            return (tl, pose);
+        }
         let mut pose = self.eval_raw_pose(&tl, a_props, actor.scale, t);
 
         // Smooth 0.45s full-body pose crossfade across both procedural & BVH beats so actions flow organically

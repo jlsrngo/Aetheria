@@ -318,23 +318,24 @@ fn apply_world_skeleton_retarget(
                 false,
             )
         } else if nm.contains("robo_shoulder") {
-            let back_yaw = if is_joy_dance { 0.56 } else { 0.24 };
+            // Keep mecha companion arm cleanly swept behind back so it never clips human arms/chest during turns
+            let back_yaw = 0.72f32;
             (
                 Some(Quat::from_euler(
                     EulerRot::YXZ,
-                    back_yaw + r_s0 * 0.10 + bag_sway * 0.5,
-                    0.12 + r_b0 * 0.08 + bag_bounce * 1.1,
-                    -0.14 + r_b0 * 0.07,
+                    back_yaw + r_s0 * 0.08 + bag_sway * 0.4,
+                    0.16 + r_b0 * 0.06 + bag_bounce * 0.8,
+                    -0.18 + r_b0 * 0.05,
                 )),
                 false,
             )
         } else if nm.contains("robo_upper_arm") {
-            let out_roll = if is_joy_dance { 0.46 } else { 0.30 };
+            let out_roll = 0.48f32;
             let poise = Quat::from_euler(
                 EulerRot::YXZ,
-                0.22 + r_s1 * 0.10,
-                0.38 + r_b1 * 0.10 + bag_bounce * 0.9,
-                out_roll + r_b1 * 0.10 + bag_sway * 0.6,
+                0.28 + r_s1 * 0.08,
+                0.44 + r_b1 * 0.08 + bag_bounce * 0.7,
+                out_roll + r_b1 * 0.08 + bag_sway * 0.4,
             );
             (Some((poise * robo_t_to_down).normalize()), false)
         } else if nm.contains("robo_forearm") {

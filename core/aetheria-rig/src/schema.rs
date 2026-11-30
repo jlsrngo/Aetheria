@@ -217,6 +217,11 @@ pub struct ActorSpec {
     /// rendered via layered double-sided PNG cards with joint pivots and DQS skinning.
     #[serde(default)]
     pub cutout_rig: Option<String>,
+    /// Optional LLM-directed Anatomical Control Rig keyframes (`turnYawDeg`, `crouch`, `leanForward`,
+    /// `chestTwist`, `armL/R`, `legL/R`). When non-empty, drives the full body with strict 1-DOF
+    /// anatomical hinges, torso anti-clipping, and 2-bone grounded Foot IK.
+    #[serde(default)]
+    pub control_rig_keys: Vec<crate::control_rig::ControlRigKeyframe>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -167,6 +167,7 @@ fn render_motion_video(
     out_strip: &PathBuf,
     ref_match: bool,
     bvh_file: Option<&str>,
+    control_rig_demo: bool,
 ) -> Result<(), String> {
     let parent = model_path
         .parent()
@@ -191,7 +192,7 @@ fn render_motion_video(
         fps,
         anime_stepped_fps: None,
         audio: None,
-        stage: if bvh_file.is_some() {
+        stage: if bvh_file.is_some() || control_rig_demo {
             StageSpec {
                 preset: Some("studio_putih".into()),
                 backdrop_25d: None,
@@ -229,8 +230,130 @@ fn render_motion_video(
             model_path: Some(fname),
             model_animation: None,
             cutout_rig: None,
+            control_rig_keys: if control_rig_demo {
+                use aetheria_rig::{ArmControl, ControlRigKeyframe, ControlRigPose, LegControl};
+                vec![
+                    // 0.0s: Confident standing idle
+                    ControlRigKeyframe {
+                        t: 0.0,
+                        ease: Some("in_out_cubic".into()),
+                        pose: ControlRigPose {
+                            arm_l: ArmControl { bend: 0.14, out: 0.06, ..Default::default() },
+                            arm_r: ArmControl { bend: 0.14, out: 0.06, ..Default::default() },
+                            ..Default::default()
+                        },
+                    },
+                    // 1.1s: Wide outward step + deep squat crouch + expressive pointing gesture
+                    ControlRigKeyframe {
+                        t: 1.1,
+                        ease: Some("in_out_cubic".into()),
+                        pose: ControlRigPose {
+                            crouch: 0.72,
+                            lean_forward: 0.30,
+                            hip_sway: -0.45,
+                            chest_twist: 0.35,
+                            head_yaw: -12.0,
+                            arm_l: ArmControl { raise: 0.55, forward: 0.75, out: 0.25, bend: 0.30, ..Default::default() },
+                            arm_r: ArmControl { raise: 0.25, forward: 0.35, out: -0.25, bend: 0.65, ..Default::default() },
+                            leg_l: LegControl { out: 0.48, forward: 0.12, lift: 0.0, turn_deg: 20.0 },
+                            leg_r: LegControl { out: 0.28, forward: -0.08, lift: 0.0, turn_deg: 12.0 },
+                            ..Default::default()
+                        },
+                    },
+                    // 2.3s: Full 90-deg turn left + high knee march + arm across chest (anti-clipped!)
+                    ControlRigKeyframe {
+                        t: 2.3,
+                        ease: Some("in_out_cubic".into()),
+                        pose: ControlRigPose {
+                            turn_yaw_deg: -90.0,
+                            crouch: 0.18,
+                            lean_forward: 0.35,
+                            head_yaw: 22.0,
+                            arm_l: ArmControl { raise: 0.45, forward: 0.65, out: -0.30, bend: 0.78, ..Default::default() },
+                            arm_r: ArmControl { raise: 0.15, forward: -0.35, out: 0.15, bend: 0.35, ..Default::default() },
+                            leg_l: LegControl { forward: 0.52, out: 0.05, lift: 0.58, turn_deg: 0.0 },
+                            leg_r: LegControl { forward: -0.15, out: 0.05, lift: 0.0, turn_deg: 0.0 },
+                            ..Default::default()
+                        },
+                    },
+                    // 3.6s: Smooth 180-deg sweep to +90-deg right + wide open arms + head look back at camera
+                    ControlRigKeyframe {
+                        t: 3.6,
+                        ease: Some("in_out_cubic".into()),
+                        pose: ControlRigPose {
+                            turn_yaw_deg: 85.0,
+                            crouch: 0.35,
+                            lean_side: 0.28,
+                            chest_twist: -0.45,
+                            head_yaw: -48.0,
+                            head_roll: 10.0,
+                            arm_l: ArmControl { raise: 0.60, forward: 0.10, out: 0.85, bend: 0.22, ..Default::default() },
+                            arm_r: ArmControl { raise: 0.55, forward: 0.15, out: 0.80, bend: 0.25, ..Default::default() },
+                            leg_l: LegControl { forward: -0.18, out: 0.20, lift: 0.0, turn_deg: 15.0 },
+                            leg_r: LegControl { forward: 0.28, out: 0.25, lift: 0.0, turn_deg: 20.0 },
+                            ..Default::default()
+                        },
+                    },
+                    // 4.9s: Turn back to front + celebratory high wave + lively hip sway
+                    ControlRigKeyframe {
+                        t: 4.9,
+                        ease: Some("in_out_cubic".into()),
+                        pose: ControlRigPose {
+                            turn_yaw_deg: 0.0,
+                            crouch: 0.10,
+                            lean_side: -0.22,
+                            hip_sway: 0.40,
+                            head_roll: -10.0,
+                            arm_l: ArmControl { raise: 0.95, forward: 0.15, out: 0.45, bend: 0.52, ..Default::default() },
+                            arm_r: ArmControl { raise: 0.20, forward: 0.20, out: 0.35, bend: 0.45, ..Default::default() },
+                            leg_l: LegControl { out: 0.22, forward: 0.05, lift: 0.0, turn_deg: 10.0 },
+                            leg_r: LegControl { out: 0.22, forward: -0.05, lift: 0.0, turn_deg: 10.0 },
+                            ..Default::default()
+                        },
+                    },
+                    // 6.0s: Relaxed upbeat finish
+                    ControlRigKeyframe {
+                        t: 6.0,
+                        ease: Some("in_out_cubic".into()),
+                        pose: ControlRigPose {
+                            turn_yaw_deg: 0.0,
+                            crouch: 0.05,
+                            arm_l: ArmControl { raise: 0.85, forward: 0.15, out: 0.35, bend: 0.42, ..Default::default() },
+                            arm_r: ArmControl { raise: 0.15, forward: 0.25, out: 0.20, bend: 0.35, ..Default::default() },
+                            leg_l: LegControl { out: 0.18, lift: 0.0, ..Default::default() },
+                            leg_r: LegControl { out: 0.18, lift: 0.0, ..Default::default() },
+                            ..Default::default()
+                        },
+                    },
+                ]
+            } else {
+                Vec::new()
+            },
         }],
-        timeline: if ref_match || bvh_file.is_some() {
+        timeline: if control_rig_demo {
+            vec![TimelineBeat {
+                t: [0.0, 6.0],
+                actor: "hero".into(),
+                base: "idle".into(),
+                upper: None,
+                upper_weight: None,
+                yaw: Some(0.0),
+                yaw_to: Some(0.0),
+                move_to: None,
+                path_points: None,
+                orient_to_path: None,
+                bvh: None,
+                clip_id: None,
+                target_prop: None,
+                expr: Some("happy".into()),
+                speaking: Some(false),
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
+                look_at: None,
+                ease: Some("in_out_sine".into()),
+            }]
+        } else if ref_match || bvh_file.is_some() {
             vec![TimelineBeat {
                 t: [0.0, 6.0],
                 actor: "hero".into(),
@@ -323,7 +446,7 @@ fn render_motion_video(
             },
         ]
         },
-        camera: if bvh_file.is_some() {
+        camera: if bvh_file.is_some() || control_rig_demo {
             vec![CameraBeat {
                 t: [0.0, 6.0],
                 mode: "static".into(),
@@ -494,6 +617,7 @@ fn main() {
     let mut video_mode = false;
     let mut ref_match = false;
     let mut bvh_file: Option<String> = None;
+    let mut control_rig_demo = false;
     for i in 1..args.len() {
         if args[i] == "--model" {
             model_path = args.get(i + 1).map(PathBuf::from);
@@ -506,6 +630,10 @@ fn main() {
             video_mode = true;
             ref_match = true;
             bvh_file = args.get(i + 1).cloned();
+        } else if args[i] == "--control-rig" {
+            video_mode = true;
+            ref_match = true;
+            control_rig_demo = true;
         }
     }
     let Some(mp) = model_path.filter(|p| p.exists()) else {
@@ -516,7 +644,9 @@ fn main() {
     if video_mode {
         let out_dir = PathBuf::from("scratch/vrm_test");
         std::fs::create_dir_all(&out_dir).expect("mkdir");
-        let out_mp4 = out_dir.join(if bvh_file.is_some() {
+        let out_mp4 = out_dir.join(if control_rig_demo {
+            "seed_san_control_rig_9x16.mp4"
+        } else if bvh_file.is_some() {
             "seed_san_bvh_9x16.mp4"
         } else if ref_match {
             "seed_san_joy_dance_9x16.mp4"
@@ -524,7 +654,7 @@ fn main() {
             "seed_san_motion_9x16.mp4"
         });
         let out_strip = out_dir.join("motion_strip.png");
-        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip, ref_match, bvh_file.as_deref()) {
+        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip, ref_match, bvh_file.as_deref(), control_rig_demo) {
             eprintln!("{}", e);
             std::process::exit(1);
         }

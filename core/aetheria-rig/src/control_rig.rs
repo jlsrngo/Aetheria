@@ -1,0 +1,410 @@
+//! Anatomical Control Rig for LLM-directed freeform 3D character animation.
+//!
+//! Instead of asking an LLM to author raw 20-bone Euler angles (which causes stiff/inverted joints),
+//! the LLM authors high-level semantic controls (`ControlRigKeyframe`) specifying *which* body parts
+//! move and *how far* (`turn_yaw_deg`, `crouch`, `lean_forward`, `chest_twist`, `arm_l/r`, `leg_l/r`),
+//! while Rust strictly enforces human anatomical joint limits, 1-DOF elbow/knee hinges, torso-capsule
+//! anti-clipping, 2-bone grounded Foot IK, and smooth F-Curve interpolation.
+
+use crate::fcurve::eval_fcurve_ease;
+use crate::skeleton::{BoneId, FootIkTarget, RigProportions, SkeletonPose};
+use glam::{EulerRot, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+
+/// Semantic arm control (`-1..1` normalized ranges, clamped to human anatomy).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArmControl {
+    /// Arm elevation: `-0.5` relaxed down, `0.0` natural hang, `0.5` shoulder level, `1.0` overhead.
+    #[serde(default)]
+    pub raise: f32,
+    /// Forward/backward reach: `-0.6` behind back, `0.0` side, `1.0` straight forward.
+    #[serde(default)]
+    pub forward: f32,
+    /// Lateral spread: `-0.5` across chest (anti-clipped!), `0.0` neutral, `1.0` wide T-spread.
+    #[serde(default)]
+    pub out: f32,
+    /// Strict 1-DOF elbow flexion (`0.0` nearly straight 6 deg .. `1.0` tightly bent 132 deg).
+    #[serde(default)]
+    pub bend: f32,
+    /// Upper-arm axial roll (`-1.0` inward .. `+1.0` outward).
+    #[serde(default)]
+    pub twist: f32,
+}
+
+impl ArmControl {
+    fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        Self {
+            raise: f(self.raise, -0.5, 1.0),
+            forward: f(self.forward, -0.6, 1.0),
+            out: f(self.out, -0.55, 1.0),
+            bend: f(self.bend, 0.0, 1.0),
+            twist: f(self.twist, -1.0, 1.0),
+        }
+    }
+
+    fn lerp(self, other: Self, w: f32) -> Self {
+        let l = |a: f32, b: f32| a + (b - a) * w;
+        Self {
+            raise: l(self.raise, other.raise),
+            forward: l(self.forward, other.forward),
+            out: l(self.out, other.out),
+            bend: l(self.bend, other.bend),
+            twist: l(self.twist, other.twist),
+        }
+    }
+}
+
+/// Semantic leg & foot control (solved through 2-bone IK with strict forward knee pole).
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegControl {
+    /// Forward/backward step (`-0.8` step back .. `+1.0` step/kick forward).
+    #[serde(default)]
+    pub forward: f32,
+    /// Outward/inward step (`-0.35` cross slightly inward .. `+1.0` wide side step/kick).
+    #[serde(default)]
+    pub out: f32,
+    /// Vertical lift off the ground (`0.0` firmly planted on floor .. `1.0` high knee/kick).
+    #[serde(default)]
+    pub lift: f32,
+    /// Foot turnout around vertical axis in degrees (`-40` inward .. `+55` outward).
+    #[serde(default)]
+    pub turn_deg: f32,
+}
+
+impl LegControl {
+    fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        Self {
+            forward: f(self.forward, -0.8, 1.0),
+            out: f(self.out, -0.35, 1.0),
+            lift: f(self.lift, 0.0, 1.0),
+            turn_deg: f(self.turn_deg, -40.0, 55.0),
+        }
+    }
+
+    fn lerp(self, other: Self, w: f32) -> Self {
+        let l = |a: f32, b: f32| a + (b - a) * w;
+        Self {
+            forward: l(self.forward, other.forward),
+            out: l(self.out, other.out),
+            lift: l(self.lift, other.lift),
+            turn_deg: l(self.turn_deg, other.turn_deg),
+        }
+    }
+}
+
+/// Full-body semantic pose controlled by the LLM.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlRigPose {
+    /// Full body yaw rotation in degrees (`-180..+180`, wraps smoothly across 360 deg).
+    #[serde(default)]
+    pub turn_yaw_deg: f32,
+    /// Squat / knee-bend depth (`0.0` standing tall .. `1.0` deep crouch, keeps planted feet nailed!).
+    #[serde(default)]
+    pub crouch: f32,
+    /// Torso forward/backward lean (`-0.6` lean back .. `+1.0` bow/lean forward).
+    #[serde(default)]
+    pub lean_forward: f32,
+    /// Lateral torso tilt (`-1.0` right .. `+1.0` left).
+    #[serde(default)]
+    pub lean_side: f32,
+    /// Ribcage/shoulder counter-twist (`-1.0` right .. `+1.0` left, up to +-42 deg).
+    #[serde(default)]
+    pub chest_twist: f32,
+    /// Lateral hip shift over planted feet (`-1.0` right .. `+1.0` left).
+    #[serde(default)]
+    pub hip_sway: f32,
+    /// Head yaw in degrees (`-65..+65`).
+    #[serde(default)]
+    pub head_yaw: f32,
+    /// Head pitch in degrees (`-38..+38`, positive looks down).
+    #[serde(default)]
+    pub head_pitch: f32,
+    /// Head roll/tilt in degrees (`-30..+30`).
+    #[serde(default)]
+    pub head_roll: f32,
+    #[serde(default)]
+    pub arm_l: ArmControl,
+    #[serde(default)]
+    pub arm_r: ArmControl,
+    #[serde(default)]
+    pub leg_l: LegControl,
+    #[serde(default)]
+    pub leg_r: LegControl,
+}
+
+impl ControlRigPose {
+    pub fn sanitized(self) -> Self {
+        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+        let yaw = if self.turn_yaw_deg.is_finite() {
+            self.turn_yaw_deg.rem_euclid(360.0)
+        } else {
+            0.0
+        };
+        Self {
+            turn_yaw_deg: if yaw > 180.0 { yaw - 360.0 } else { yaw },
+            crouch: f(self.crouch, 0.0, 1.0),
+            lean_forward: f(self.lean_forward, -0.6, 1.0),
+            lean_side: f(self.lean_side, -1.0, 1.0),
+            chest_twist: f(self.chest_twist, -1.0, 1.0),
+            hip_sway: f(self.hip_sway, -1.0, 1.0),
+            head_yaw: f(self.head_yaw, -65.0, 65.0),
+            head_pitch: f(self.head_pitch, -38.0, 38.0),
+            head_roll: f(self.head_roll, -30.0, 30.0),
+            arm_l: self.arm_l.sanitized(),
+            arm_r: self.arm_r.sanitized(),
+            leg_l: self.leg_l.sanitized(),
+            leg_r: self.leg_r.sanitized(),
+        }
+    }
+
+    pub fn lerp(self, other: Self, w: f32) -> Self {
+        let l = |a: f32, b: f32| a + (b - a) * w;
+        // Shortest-arc yaw interpolation across +-180 deg boundary
+        let mut dyaw = (other.turn_yaw_deg - self.turn_yaw_deg) % 360.0;
+        if dyaw > 180.0 {
+            dyaw -= 360.0;
+        } else if dyaw < -180.0 {
+            dyaw += 360.0;
+        }
+        Self {
+            turn_yaw_deg: self.turn_yaw_deg + dyaw * w,
+            crouch: l(self.crouch, other.crouch),
+            lean_forward: l(self.lean_forward, other.lean_forward),
+            lean_side: l(self.lean_side, other.lean_side),
+            chest_twist: l(self.chest_twist, other.chest_twist),
+            hip_sway: l(self.hip_sway, other.hip_sway),
+            head_yaw: l(self.head_yaw, other.head_yaw),
+            head_pitch: l(self.head_pitch, other.head_pitch),
+            head_roll: l(self.head_roll, other.head_roll),
+            arm_l: self.arm_l.lerp(other.arm_l, w),
+            arm_r: self.arm_r.lerp(other.arm_r, w),
+            leg_l: self.leg_l.lerp(other.leg_l, w),
+            leg_r: self.leg_r.lerp(other.leg_r, w),
+        }
+    }
+}
+
+/// Timed keyframe for an actor's Anatomical Control Rig track.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ControlRigKeyframe {
+    pub t: f32,
+    #[serde(default)]
+    pub ease: Option<String>,
+    #[serde(flatten)]
+    pub pose: ControlRigPose,
+}
+
+fn solve_arm_rotations(ctrl: ArmControl, is_left: bool) -> (Quat, Quat) {
+    // WorldSkeleton convention: Left limbs sit at `-X`, Right limbs at `+X`, arms hang along `-Y`.
+    // Right-hand Rz(a) maps (0,-1,0) -> (+sin(a), -cos(a), 0), so Left outward abduction is `roll_z < 0` (`sign = -1.0`).
+    let sign = if is_left { -1.0f32 } else { 1.0f32 };
+    let c = ctrl.sanitized();
+
+    // Torso-capsule anti-clipping: when arm crosses inward (`out < -0.10`), push it forward
+    // so forearm & hand stay cleanly in front of the chest instead of clipping into the tunic!
+    let inward_clip = (-c.out - 0.10).max(0.0);
+    let safe_fwd = (c.forward + inward_clip * 0.72).clamp(-0.6, 1.0);
+
+    // Upper-arm orientation in WorldSkeleton rest frame (-Y hanging down, -X left, +X right, +Z forward):
+    // - `pitch_x`: negative pitches -Y forward (+Z) up toward overhead
+    // - `roll_z`: negative abducts LeftArm (-X) outward/upward; positive abducts RightArm (+X) outward/upward
+    // - `yaw_y`: axial shoulder twist
+    let pitch_x = -(safe_fwd * 1.48 + c.raise.max(0.0) * 0.32).clamp(-0.95, 2.55);
+    let abduct = (0.14 + c.out * 1.38 + c.raise * 1.15).clamp(-0.38, 2.75);
+    let roll_z = sign * abduct;
+    let yaw_y = sign * (c.twist * 0.65 - inward_clip * 0.55);
+
+    let upper_q = Quat::from_euler(EulerRot::YXZ, yaw_y, pitch_x, roll_z).normalize();
+
+    // Strict 1-DOF anatomical elbow hinge around local X: `[6 deg, 132 deg]` (never bends backward!)
+    let elbow_rad = (6.0f32 + c.bend * 126.0f32).to_radians();
+    let fore_q = Quat::from_rotation_x(-elbow_rad).normalize();
+    (upper_q, fore_q)
+}
+
+/// Evaluates an actor's `ControlRigKeyframe` track at `t` into a grounded, anatomically-safe `SkeletonPose`.
+pub fn evaluate_control_rig_pose(
+    keys: &[ControlRigKeyframe],
+    t: f32,
+    anchor_pos: Vec3,
+    base_yaw_rad: f32,
+    props: RigProportions,
+    scale: f32,
+) -> SkeletonPose {
+    if keys.is_empty() {
+        return SkeletonPose::default();
+    }
+
+    let mut sorted: Vec<&ControlRigKeyframe> = keys.iter().collect();
+    sorted.sort_by(|a, b| a.t.total_cmp(&b.t));
+
+    let p = if t <= sorted[0].t {
+        sorted[0].pose.sanitized()
+    } else if t >= sorted[sorted.len() - 1].t {
+        sorted[sorted.len() - 1].pose.sanitized()
+    } else {
+        let mut idx = 0usize;
+        for i in 0..(sorted.len() - 1) {
+            if t >= sorted[i].t && t <= sorted[i + 1].t {
+                idx = i;
+                break;
+            }
+        }
+        let k0 = sorted[idx];
+        let k1 = sorted[idx + 1];
+        let span = (k1.t - k0.t).max(1e-4);
+        let u = ((t - k0.t) / span).clamp(0.0, 1.0);
+        let w = eval_fcurve_ease(k1.ease.as_deref().or(k0.ease.as_deref()), None, u);
+        k0.pose.sanitized().lerp(k1.pose.sanitized(), w).sanitized()
+    };
+
+    let s = scale.max(0.2);
+    let yaw_rad = base_yaw_rad + p.turn_yaw_deg.to_radians();
+    let rot_y = Quat::from_rotation_y(yaw_rad);
+
+    // Pelvis height & lateral sway over planted feet (crouch lowers pelvis up to 36% of leg length)
+    let leg_len = (props.thigh_len + props.shin_len) * s;
+    let crouch_drop = p.crouch * (0.34 * leg_len);
+    let hip_sway_x = p.hip_sway * (0.11 * s);
+
+    let mut pose = SkeletonPose::default();
+    pose.root_pos = anchor_pos + rot_y * Vec3::new(hip_sway_x, 0.0, 0.0);
+    pose.root_yaw_rad = yaw_rad;
+    pose.pelvis_offset = Vec3::new(0.0, -crouch_drop / s, 0.0);
+
+    // Split torso lean, side sway, and twist organically across SpineLower -> SpineUpper -> Neck -> Head
+    let lean_f = p.lean_forward * 0.58;
+    let lean_s = p.lean_side * 0.36;
+    let twist = p.chest_twist * 0.72;
+    pose.set_rot(BoneId::Pelvis, Quat::from_euler(EulerRot::YXZ, twist * 0.18, lean_f * 0.22, 0.0));
+    pose.set_rot(
+        BoneId::SpineLower,
+        Quat::from_euler(EulerRot::YXZ, twist * 0.42, lean_f * 0.42, lean_s * 0.45),
+    );
+    pose.set_rot(
+        BoneId::SpineUpper,
+        Quat::from_euler(EulerRot::YXZ, twist * 0.40, lean_f * 0.36, lean_s * 0.55),
+    );
+    pose.set_rot(
+        BoneId::Neck,
+        Quat::from_euler(
+            EulerRot::YXZ,
+            p.head_yaw.to_radians() * 0.38,
+            p.head_pitch.to_radians() * 0.38,
+            p.head_roll.to_radians() * 0.35,
+        ),
+    );
+    pose.set_rot(
+        BoneId::Head,
+        Quat::from_euler(
+            EulerRot::YXZ,
+            p.head_yaw.to_radians() * 0.62,
+            p.head_pitch.to_radians() * 0.62,
+            p.head_roll.to_radians() * 0.65,
+        ),
+    );
+
+    // Arms: strict 1-DOF anatomical elbows + torso anti-clipping
+    let (ul, fl) = solve_arm_rotations(p.arm_l, true);
+    let (ur, fr) = solve_arm_rotations(p.arm_r, false);
+    pose.set_rot(BoneId::UpperArmL, ul);
+    pose.set_rot(BoneId::ForeArmL, fl);
+    pose.set_rot(BoneId::UpperArmR, ur);
+    pose.set_rot(BoneId::ForeArmR, fr);
+
+    // Legs: 2-bone Foot IK with strict forward knee pole & automatic ground lock when `lift <= 0.02`
+    let ankle_h = props.ankle_height * s;
+    let stance_half_w = props.hip_half_width * s * 1.15;
+    let build_foot_ik = |ctrl: LegControl, sign: f32| -> FootIkTarget {
+        let local_x = sign * (stance_half_w + ctrl.out * (0.36 * s));
+        let local_z = ctrl.forward * (0.44 * s);
+        let local_y = ankle_h + ctrl.lift * (0.46 * s);
+        let grounded = ctrl.lift <= 0.02;
+        FootIkTarget {
+            world_pos: anchor_pos + rot_y * Vec3::new(local_x, local_y, local_z),
+            ground_locked: grounded,
+            foot_yaw_rad: yaw_rad + sign * ctrl.turn_deg.to_radians(),
+            foot_pitch_rad: if grounded { 0.0 } else { ctrl.lift * 0.25 },
+        }
+    };
+    pose.foot_ik_l = Some(build_foot_ik(p.leg_l, -1.0));
+    pose.foot_ik_r = Some(build_foot_ik(p.leg_r, 1.0));
+
+    pose
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::skeleton::WorldSkeleton;
+
+    #[test]
+    fn control_rig_clamps_extreme_llm_inputs_without_nan_or_inverted_joints() {
+        let keys = vec![ControlRigKeyframe {
+            t: 0.0,
+            ease: None,
+            pose: ControlRigPose {
+                turn_yaw_deg: 999.0,
+                crouch: 50.0,
+                lean_forward: f32::NAN,
+                lean_side: -99.0,
+                chest_twist: 42.0,
+                hip_sway: -5.0,
+                head_yaw: 300.0,
+                head_pitch: -300.0,
+                head_roll: 200.0,
+                arm_l: ArmControl { raise: 9.0, forward: 9.0, out: -9.0, bend: -5.0, twist: 9.0 },
+                arm_r: ArmControl { raise: -9.0, forward: -9.0, out: 9.0, bend: 9.0, twist: -9.0 },
+                leg_l: LegControl { forward: 9.0, out: -9.0, lift: -5.0, turn_deg: 999.0 },
+                leg_r: LegControl { forward: -9.0, out: 9.0, lift: 9.0, turn_deg: -999.0 },
+            },
+        }];
+        let props = RigProportions::anime_hero();
+        let pose = evaluate_control_rig_pose(&keys, 0.0, Vec3::ZERO, 0.0, props, 1.0);
+        let skel = WorldSkeleton::solve(&pose, props, 1.0);
+        for bi in 0..crate::skeleton::BONE_COUNT {
+            let p = skel.world_pos[bi];
+            assert!(p.is_finite(), "bone {bi} produced non-finite position: {p:?}");
+        }
+        // Left foot has lift clamped to 0 -> must be grounded near ankle height
+        assert!(skel.bone_pos(BoneId::FootL).y <= props.ankle_height + 0.03);
+        // Right foot has lift clamped to 1 -> must be clearly elevated
+        assert!(skel.bone_pos(BoneId::FootR).y > props.ankle_height + 0.25);
+    }
+
+    #[test]
+    fn control_rig_interpolates_smoothly_across_90deg_turn_and_deep_crouch() {
+        let keys = vec![
+            ControlRigKeyframe {
+                t: 0.0,
+                ease: Some("in_out_cubic".into()),
+                pose: ControlRigPose::default(),
+            },
+            ControlRigKeyframe {
+                t: 1.0,
+                ease: Some("in_out_cubic".into()),
+                pose: ControlRigPose {
+                    turn_yaw_deg: 90.0,
+                    crouch: 0.75,
+                    arm_l: ArmControl { raise: 0.9, out: 0.3, bend: 0.5, ..Default::default() },
+                    ..Default::default()
+                },
+            },
+        ];
+        let props = RigProportions::anime_hero();
+        let p0 = evaluate_control_rig_pose(&keys, 0.0, Vec3::ZERO, 0.0, props, 1.0);
+        let pm = evaluate_control_rig_pose(&keys, 0.5, Vec3::ZERO, 0.0, props, 1.0);
+        let p1 = evaluate_control_rig_pose(&keys, 1.0, Vec3::ZERO, 0.0, props, 1.0);
+        assert!((pm.root_yaw_rad.to_degrees() - 45.0).abs() < 1.0);
+        assert!(p1.pelvis_offset.y < p0.pelvis_offset.y - 0.15);
+        let s1 = WorldSkeleton::solve(&p1, props, 1.0);
+        assert!(s1.bone_pos(BoneId::FootL).y <= props.ankle_height + 0.02);
+        assert!(s1.bone_pos(BoneId::FootR).y <= props.ankle_height + 0.02);
+    }
+}

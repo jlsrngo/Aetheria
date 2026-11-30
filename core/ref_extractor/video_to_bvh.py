@@ -387,6 +387,38 @@ def _solve_anatomical_arm(
     return R_up, R_fore_world
 
 
+def _solve_anatomical_leg(
+    hip: np.ndarray,
+    knee: np.ndarray,
+    ank: np.ndarray,
+    pel_fwd: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Solves twist-stabilized thigh rotation and a strict 1-DOF anatomical hinge knee.
+
+    Guarantees knees ONLY bend anatomically backward (`[4 deg, 132 deg]` along `+localX` around
+    the knee hinge), NEVER backward-inverted or sideways even under 90-deg profile self-occlusion!
+    """
+    u_th = _norm(knee - hip, np.array([0.0, -1.0, 0.0]))
+    u_sh = _norm(ank - knee, u_th)
+
+    # True anatomical knee flexion angle clamped strictly to [4 deg, 132 deg]
+    cos_k = float(np.clip(np.dot(u_th, u_sh), -1.0, 1.0))
+    bend = float(np.clip(np.arccos(cos_k), np.radians(4.0), np.radians(132.0)))
+
+    # Knee bends backward (-pel_fwd) in local thigh frame; build orthonormal frame (-Y = thigh, +Z = pel_fwd)
+    y_axis = -u_th
+    fwd_proj = pel_fwd - np.dot(pel_fwd, y_axis) * y_axis
+    z_axis = _norm(fwd_proj, np.array([0.0, 0.0, 1.0]))
+    x_axis = _norm(np.cross(y_axis, z_axis), np.array([1.0, 0.0, 0.0]))
+    z_axis = _norm(np.cross(x_axis, y_axis), z_axis)
+    R_thigh = np.column_stack([x_axis, y_axis, z_axis])
+
+    # Strict 1-DOF hinge around local +X: `+bend` rotates -Y backward toward -Z (anatomical knee bend!)
+    R_shin_local = Rotation.from_euler("x", bend, degrees=False).as_matrix()
+    R_shin_world = R_thigh @ R_shin_local
+    return R_thigh, R_shin_world
+
+
 def solve_frame_bvh(
     w: np.ndarray,
     im: np.ndarray,
@@ -416,13 +448,15 @@ def solve_frame_bvh(
     hips_y = float(np.clip(92.0 - vert_drop_cm, 54.0, 112.0))
     hips_z = 0.0
 
-    # Pelvis & Spine world orientations (keep pelvis 65% upright, and level hip roll during 2-foot stance
-    # so neither leg looks shorter/tiptoeing when both feet are standing on the floor!)
+    # Pelvis & Spine world orientations (keep pelvis upright; only damp hip roll when facing camera in quiet 2-foot stance)
     ank_dy_pre = abs(float(w[L_ANK][1] - w[R_ANK][1]))
     hip_diff = (w[L_HIP] - w[R_HIP]).copy()
-    if ank_dy_pre < 0.085:
-        dual_hip_w = (1.0 - ank_dy_pre / 0.085) ** 1.1
-        hip_diff[1] *= (1.0 - 0.90 * dual_hip_w)
+    torso_up_pre = _norm(sh_mid - hip_mid, np.array([0.0, 1.0, 0.0]))
+    pel_fwd_pre = _norm(np.cross(_norm(hip_diff, np.array([1.0, 0.0, 0.0])), torso_up_pre), np.array([0.0, 0.0, 1.0]))
+    facing_cam = abs(float(pel_fwd_pre[2])) > 0.72
+    if facing_cam and ank_dy_pre < 0.055:
+        dual_hip_w = (1.0 - ank_dy_pre / 0.055) ** 1.1
+        hip_diff[1] *= (1.0 - 0.85 * dual_hip_w)
     hip_left = _norm(hip_diff, np.array([1.0, 0.0, 0.0]))
     sh_left = _norm(w[L_SH] - w[R_SH], np.array([1.0, 0.0, 0.0]))
     torso_up = _norm(sh_mid - hip_mid, np.array([0.0, 1.0, 0.0]))
@@ -442,32 +476,56 @@ def solve_frame_bvh(
     R_head = _rot_from_axes(head_left, head_up, head_fwd)
     R_neck = _slerp_mat(R_chest, R_head, 0.45)
 
-    # Arms: twist-stabilized upper arm + strict 1-DOF anatomical hinge elbow (zero broken bends!)
-    R_l_arm, R_l_fore = _solve_anatomical_arm(w[L_SH], w[L_EL], w[L_WR], True, chest_fwd, torso_up)
-    R_r_arm, R_r_fore = _solve_anatomical_arm(w[R_SH], w[R_EL], w[R_WR], False, chest_fwd, torso_up)
+    # Anti-clipping torso capsule guard: push elbows & wrists outside the torso cylinder (r = 0.14m)
+    # so arms crossing in front of the chest (e.g. dance/turn moves) never sink into the tunic/straps!
+    def _push_outside_torso(pt: np.ndarray, min_r: float) -> np.ndarray:
+        seg = sh_mid - hip_mid
+        seg_len2 = max(float(np.dot(seg, seg)), 1e-5)
+        u = float(np.clip(np.dot(pt - hip_mid, seg) / seg_len2, 0.0, 1.0))
+        closest = hip_mid + seg * u
+        diff = pt - closest
+        # Radial vector perpendicular to torso axis
+        rad = diff - np.dot(diff, torso_up) * torso_up
+        r = float(np.linalg.norm(rad))
+        if r < min_r:
+            dir_out = (rad / r) if r > 1e-4 else chest_fwd
+            return pt + dir_out * (min_r - r)
+        return pt
 
-    # Legs (rest along -Y) + anatomical stance-width separation (prevents tightrope/colliding feet)
-    # + dual-foot Y & monocular-Z alignment when both ankles are near the floor (prevents 1-foot back-hover!)
+    l_el_safe = _push_outside_torso(w[L_EL], 0.135)
+    l_wr_safe = _push_outside_torso(w[L_WR], 0.155)
+    r_el_safe = _push_outside_torso(w[R_EL], 0.135)
+    r_wr_safe = _push_outside_torso(w[R_WR], 0.155)
+
+    # Arms: twist-stabilized upper arm + strict 1-DOF anatomical hinge elbow (zero broken bends!)
+    R_l_arm, R_l_fore = _solve_anatomical_arm(w[L_SH], l_el_safe, l_wr_safe, True, chest_fwd, torso_up)
+    R_r_arm, R_r_fore = _solve_anatomical_arm(w[R_SH], r_el_safe, r_wr_safe, False, chest_fwd, torso_up)
+
+    # Legs (rest along -Y): preserve FULL freedom for 90-deg turns, profile strides, and inward/outward swings!
+    # Only apply gentle front-facing 2-foot stabilization when truly facing camera (`facing_cam`) AND both
+    # feet are close in Y (< 5.5cm) AND not in a wide front-back stride (< 16cm in Z).
     hip_w = float(np.linalg.norm(w[L_HIP] - w[R_HIP]))
-    min_ankle_sep = max(1.05 * hip_w, 0.21)
     l_knee = w[L_KNEE].copy()
     r_knee = w[R_KNEE].copy()
     l_ank = w[L_ANK].copy()
     r_ank = w[R_ANK].copy()
-    ankle_sep = float(np.dot(l_ank - r_ank, hip_left))
-    if ankle_sep < min_ankle_sep:
-        push = 0.5 * (min_ankle_sep - ankle_sep) * hip_left
-        l_ank = l_ank + push
-        r_ank = r_ank - push
-        l_knee = l_knee + 0.55 * push
-        r_knee = r_knee - 0.55 * push
-
-    # When both feet are within 8.5cm vertically (2-foot standing/bouncing), remove MediaPipe's fake monocular
-    # front/back Z split AND equalize knee/ankle Y so BOTH legs have identical length & hit the exact same floor line!
     ank_dy = abs(float(l_ank[1] - r_ank[1]))
-    if ank_dy < 0.085:
-        dual_w = (1.0 - ank_dy / 0.085) ** 1.1
-        # Keep hip-roll level during 2-foot stance so pelvis doesn't tilt sideways to equalize leg reach
+    ank_dz = abs(float(l_ank[2] - r_ank[2]))
+
+    # Gentle anti-collision separation (12cm) only when ankles would physically interpenetrate
+    if facing_cam and ank_dz < 0.12:
+        min_ankle_sep = max(0.75 * hip_w, 0.13)
+        ankle_sep = float(np.dot(l_ank - r_ank, hip_left))
+        if ankle_sep < min_ankle_sep:
+            push = 0.5 * (min_ankle_sep - ankle_sep) * hip_left
+            l_ank = l_ank + push
+            r_ank = r_ank - push
+            l_knee = l_knee + 0.45 * push
+            r_knee = r_knee - 0.45 * push
+
+    if facing_cam and ank_dy < 0.055 and ank_dz < 0.16:
+        dual_w = ((1.0 - ank_dy / 0.055) * (1.0 - ank_dz / 0.16)) ** 1.1
+        # Keep hip-roll level during quiet front-facing 2-foot stance
         l_hip_eff = w[L_HIP].copy()
         r_hip_eff = w[R_HIP].copy()
         mid_hip_y = 0.5 * (l_hip_eff[1] + r_hip_eff[1])
@@ -477,16 +535,14 @@ def solve_frame_bvh(
         low_y = min(float(l_ank[1]), float(r_ank[1]))
         l_ank[1] = l_ank[1] + (low_y - l_ank[1]) * (0.95 * dual_w)
         r_ank[1] = r_ank[1] + (low_y - r_ank[1]) * (0.95 * dual_w)
-        # Always keep both ankles aligned under hips in Z during 2-foot stance (not only during crouch!)
-        # so feet NEVER jump forward/backward 15cm in depth when transitioning between standing and crouching!
-        l_ank[2] = l_ank[2] + (l_hip_eff[2] - l_ank[2]) * (0.95 * dual_w)
-        r_ank[2] = r_ank[2] + (r_hip_eff[2] - r_ank[2]) * (0.95 * dual_w)
+        l_ank[2] = l_ank[2] + (l_hip_eff[2] - l_ank[2]) * (0.90 * dual_w)
+        r_ank[2] = r_ank[2] + (r_hip_eff[2] - r_ank[2]) * (0.90 * dual_w)
         mid_knee_y = 0.5 * (l_knee[1] + r_knee[1])
-        l_knee[1] = l_knee[1] + (mid_knee_y - l_knee[1]) * (0.90 * dual_w)
-        r_knee[1] = r_knee[1] + (mid_knee_y - r_knee[1]) * (0.90 * dual_w)
+        l_knee[1] = l_knee[1] + (mid_knee_y - l_knee[1]) * (0.85 * dual_w)
+        r_knee[1] = r_knee[1] + (mid_knee_y - r_knee[1]) * (0.85 * dual_w)
         mid_knee_z = 0.5 * (l_knee[2] + r_knee[2])
-        l_knee[2] = l_knee[2] + (mid_knee_z - l_knee[2]) * (0.90 * dual_w)
-        r_knee[2] = r_knee[2] + (mid_knee_z - r_knee[2]) * (0.90 * dual_w)
+        l_knee[2] = l_knee[2] + (mid_knee_z - l_knee[2]) * (0.85 * dual_w)
+        r_knee[2] = r_knee[2] + (mid_knee_z - r_knee[2]) * (0.85 * dual_w)
         # Counter-shift ankles by `-hips_x` (clamped to natural +-7cm) during 2-foot stance so BOTH FEET
         # STAY NAILED TO THE FLOOR without excessive parallelogram leg slant (`//` `\\`)!
         hips_x = float(np.clip(hips_x, -7.5, 7.5))
@@ -541,12 +597,11 @@ def solve_frame_bvh(
             fwd = _norm(0.35 * fwd + 0.65 * pel_xz, pel_xz)
         return _rot_align_axis(np.array([0.0, 0.0, 1.0]), fwd, np.array([0.0, 1.0, 0.0]))
 
-    R_l_up = _rot_align_axis(np.array([0.0, -1.0, 0.0]), l_knee - l_hip_eff, pel_fwd)
-    R_l_leg = _rot_align_axis(np.array([0.0, -1.0, 0.0]), l_ank - l_knee, pel_fwd)
+    # Strict 1-DOF anatomical knees (impossible to bend backward/inverted even in 90-deg profile view!)
+    R_l_up, R_l_leg = _solve_anatomical_leg(l_hip_eff, l_knee, l_ank, pel_fwd)
     R_l_foot = _solve_foot_rot(w[L_HEEL], w[L_FOOT])
 
-    R_r_up = _rot_align_axis(np.array([0.0, -1.0, 0.0]), r_knee - r_hip_eff, pel_fwd)
-    R_r_leg = _rot_align_axis(np.array([0.0, -1.0, 0.0]), r_ank - r_knee, pel_fwd)
+    R_r_up, R_r_leg = _solve_anatomical_leg(r_hip_eff, r_knee, r_ank, pel_fwd)
     R_r_foot = _solve_foot_rot(w[R_HEEL], w[R_FOOT])
 
     world_rots: Dict[str, np.ndarray] = {

@@ -467,6 +467,7 @@ mod tests {
                 model_path: None,
                 model_animation: None,
                 cutout_rig: None,
+            control_rig_keys: Vec::new(),
             }],
             timeline: vec![],
             camera: vec![],
