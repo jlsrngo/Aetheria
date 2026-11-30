@@ -5,6 +5,7 @@ struct FrameUniform {
     camera_pos: vec4<f32>,
     light_dir: vec4<f32>,
     fog_color: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
 };
 
 struct ObjectUniform {
@@ -12,11 +13,13 @@ struct ObjectUniform {
     base_color: vec4<f32>,
     shadow_color: vec4<f32>,
     outline_color: vec4<f32>,
-    // x = outline_width, y = rim_strength, z = use_texture (0/1), w = fog_strength
+    // x = outline_width, y = rim_strength, z = use_texture (0/1/2/3), w = fog_strength
     params: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
 @group(1) @binding(0) var<uniform> obj: ObjectUniform;
 @group(2) @binding(0) var face_tex: texture_2d<f32>;
 @group(2) @binding(1) var face_sampler: sampler;
@@ -51,11 +54,91 @@ fn vs_main(in: VsIn) -> VsOut {
     return out;
 }
 
+fn hash31(p: vec3<f32>) -> f32 {
+    let q = fract(p * 0.1031);
+    let d = dot(q, q.yzx + vec3<f32>(33.33));
+    return fract((q.x + q.y) * q.z + d);
+}
+
+fn brush_noise_3d(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+    let n000 = hash31(i + vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = hash31(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = hash31(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = hash31(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = hash31(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = hash31(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = hash31(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = hash31(i + vec3<f32>(1.0, 1.0, 1.0));
+    let nx00 = mix(n000, n100, u.x);
+    let nx10 = mix(n010, n110, u.x);
+    let nx01 = mix(n001, n101, u.x);
+    let nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+fn apply_painterly_finish(col_in: vec3<f32>, world_pos: vec3<f32>, clip_xy: vec2<f32>, ndotl: f32, p_str: f32) -> vec3<f32> {
+    // Subtle multi-scale gouache brush variation + warm paper grain
+    let b1 = brush_noise_3d(world_pos * 14.0);
+    let b2 = brush_noise_3d(world_pos * 34.0 + vec3<f32>(4.1, 7.3, 2.9));
+    let brush = (b1 * 0.65 + b2 * 0.35) - 0.5;
+    let grain = hash31(vec3<f32>(floor(clip_xy * 0.5), 1.0)) - 0.5;
+    // Slight warm midtone lift near terminator + subtle pigment texture
+    let term = exp(-pow((ndotl - 0.10) / 0.22, 2.0));
+    var c = col_in * (1.0 + brush * 0.14 * p_str + grain * 0.045 * p_str);
+    c = mix(c, c * vec3<f32>(1.04, 0.99, 0.93), term * 0.35 * p_str);
+    return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn srgb_to_linear_vec3(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
+
+fn linear_to_srgb_vec3(c: vec3<f32>) -> vec3<f32> {
+    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+}
+
+// Gentle anime filmic tone curve (preserves pastel skin & saturated cloth without harsh highlight clipping)
+fn anime_filmic_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let e = x * 1.08;
+    let a = 2.15;
+    let b = 0.04;
+    let c = 2.05;
+    let d = 0.56;
+    let f = 0.14;
+    return clamp((e * (a * e + b)) / (e * (c * e + d) + f), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// 3x3 PCF directional shadow map lookup (NprV2 only; returns 0.0 in shadow, 1.0 in light)
+fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let bias_pos = world_pos + n * 0.008 + l * 0.006;
+    let lp = frame.light_view_proj * vec4<f32>(bias_pos, 1.0);
+    let ndc = lp.xyz / max(lp.w, 1e-5);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let depth = ndc.z;
+    if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || depth <= 0.0 || depth >= 1.0) {
+        return 1.0;
+    }
+    let texel = 1.0 / 2048.0;
+    var acc = 0.0;
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.35;
+            acc = acc + textureSampleCompare(shadow_map, shadow_sampler, uv + off, depth - 0.0012);
+        }
+    }
+    return acc / 9.0;
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let n = normalize(in.world_normal);
     let l = normalize(frame.light_dir.xyz);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    let p_str = frame.light_dir.w;
+    let is_v2 = frame.camera_pos.w > 1.5;
 
     if (obj.params.z > 2.5) {
         // 2.5D Cut-Out Puppet layer: preserve hand-painted shading & ink outlines, apply layer tint/opacity
@@ -76,10 +159,22 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (alpha < 0.45) {
             discard;
         }
-        let albedo = tex.rgb * obj.base_color.rgb;
-        let ndotl = dot(n, l);
-        let band = smoothstep(0.02, 0.12, ndotl);
-        let shade_rgb = albedo * obj.shadow_color.rgb;
+        let tex_rgb = select(tex.rgb, srgb_to_linear_vec3(tex.rgb), is_v2);
+        let base_rgb = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
+        let shadow_mul = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
+        let albedo = tex_rgb * base_rgb;
+        var ndotl = dot(n, l);
+        if (p_str > 0.001) {
+            let edge_n = brush_noise_3d(in.world_pos * 16.0) - 0.5;
+            ndotl = ndotl + edge_n * 0.16 * p_str;
+        }
+        var band = smoothstep(0.02, 0.12, ndotl);
+        if (is_v2) {
+            let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
+            // Soft anime cast shadow (hair onto forehead, chin onto neck, arms onto torso)
+            band = band * mix(0.28, 1.0, shadow_vis);
+        }
+        let shade_rgb = albedo * shadow_mul;
         var col = mix(shade_rgb, albedo, band);
 
         // Soft anime crown highlight
@@ -90,6 +185,18 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let ndotv = max(dot(n, v), 0.0);
         let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
         col = clamp(col + vec3<f32>(1.0, 0.96, 0.90) * rim * 0.40, vec3<f32>(0.0), vec3<f32>(1.0));
+        if (p_str > 0.001) {
+            // Subtle anime half-vector specular sheen (hair/crown highlight) + painterly finish
+            let h_vec = normalize(l + v);
+            let ndoth = max(dot(n, h_vec), 0.0);
+            let anime_sheen = smoothstep(0.84, 0.94, ndoth) * smoothstep(0.0, 0.35, ndotl);
+            col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * anime_sheen * 0.22 * p_str, vec3<f32>(0.0), vec3<f32>(1.0));
+            col = apply_painterly_finish(col, in.world_pos, in.clip_pos.xy, ndotl, p_str);
+        }
+
+        if (is_v2) {
+            col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+        }
 
         let dist = length(frame.camera_pos.xyz - in.world_pos);
         let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
@@ -108,10 +215,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return vec4<f32>(clamp(tex.rgb * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), tex.a);
     }
 
-    // 2-band Ghibli cel shading with soft transition terminator
-    let ndotl = dot(n, l);
-    let band = smoothstep(0.06, 0.14, ndotl);
-    var col = mix(obj.shadow_color.rgb, obj.base_color.rgb, band);
+    // 2-band Ghibli cel shading with soft transition terminator (plus optional painterly brush edge)
+    var ndotl = dot(n, l);
+    if (p_str > 0.001) {
+        let edge_n = brush_noise_3d(in.world_pos * 16.0) - 0.5;
+        ndotl = ndotl + edge_n * 0.16 * p_str;
+    }
+    var band = smoothstep(0.06, 0.14, ndotl);
+    if (is_v2) {
+        let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
+        band = band * mix(0.28, 1.0, shadow_vis);
+    }
+    let b_col = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
+    let s_col = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
+    var col = mix(s_col, b_col, band);
 
     // Subtle warm top-light highlight on upper-lit crown
     let spec_band = smoothstep(0.76, 0.84, ndotl);
@@ -121,6 +238,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let ndotv = max(dot(n, v), 0.0);
     let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.1, 0.45, ndotl) * obj.params.y;
     col = clamp(col + vec3<f32>(0.98, 0.94, 0.86) * rim * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
+    if (p_str > 0.001) {
+        col = apply_painterly_finish(col, in.world_pos, in.clip_pos.xy, ndotl, p_str);
+    }
+    if (is_v2) {
+        col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+    }
 
     // Optional gentle atmospheric distance fog
     let dist = length(frame.camera_pos.xyz - in.world_pos);

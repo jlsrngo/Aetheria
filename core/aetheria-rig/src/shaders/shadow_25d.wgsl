@@ -5,6 +5,7 @@ struct FrameUniform {
     camera_pos: vec4<f32>,
     light_dir: vec4<f32>,
     fog_color: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
 };
 
 struct ObjectUniform {

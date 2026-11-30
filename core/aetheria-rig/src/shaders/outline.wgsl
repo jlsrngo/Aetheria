@@ -5,6 +5,7 @@ struct FrameUniform {
     camera_pos: vec4<f32>,
     light_dir: vec4<f32>,
     fog_color: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
 };
 
 struct ObjectUniform {
@@ -41,9 +42,20 @@ fn vs_main(in: VsIn) -> VsOut {
     );
     let world_n = normalize(n_mat * in.smooth_normal);
 
-    // Distance-aware world extrusion clamped so close-ups never bloat and wide shots stay crisp
+    // Distance-aware world extrusion clamped so close-ups never bloat and wide shots stay crisp.
+    // Respect fine artist-authored VRM MToon outlines (< 2.5 mm) while preserving legacy 2 mm floor.
     let cam_dist = length(frame.camera_pos.xyz - world_pos);
-    let width = clamp(obj.params.x * clamp(cam_dist / 3.5, 0.55, 1.85), 0.002, 0.032);
+    let min_w = select(0.002, 0.0003, obj.params.x < 0.0025);
+    var width = clamp(obj.params.x * clamp(cam_dist / 3.5, 0.55, 1.85), min_w, 0.032);
+    // Optional Blender-Lite variable-width sketchy ink (thicker on shadow side, thinner on lit side)
+    let p_str = frame.light_dir.w;
+    if (p_str > 0.001) {
+        let l = normalize(frame.light_dir.xyz);
+        let ndotl = dot(world_n, l);
+        let light_scale = mix(1.38, 0.58, smoothstep(-0.4, 0.6, ndotl));
+        let pressure = 1.0 + 0.16 * sin(dot(world_pos, vec3<f32>(37.0, 53.0, 29.0)));
+        width = width * mix(1.0, light_scale * pressure, p_str);
+    }
     let extruded = world_pos + world_n * width;
     out.clip_pos = frame.view_proj * vec4<f32>(extruded, 1.0);
     return out;

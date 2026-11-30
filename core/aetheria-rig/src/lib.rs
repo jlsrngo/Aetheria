@@ -1,6 +1,7 @@
 //! Aetheria Rig — Pure-Rust 3D & 2.5D rigging, IK, motion, and headless `wgpu` toon renderer.
 
 pub mod angular_spring;
+pub mod anime_base;
 pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
@@ -11,6 +12,7 @@ mod character_limbs;
 pub mod character_presets;
 pub mod cutout_rig;
 pub mod cutout_slice;
+pub mod decal_paint;
 pub mod demo_spec;
 pub mod face_atlas;
 pub mod fcurve;
@@ -21,9 +23,13 @@ pub mod ik;
 pub mod lipsync;
 pub mod mannequin;
 pub mod mesh;
+pub mod mesh_modifiers;
 pub mod motion;
 pub mod motion_library;
 pub mod motion_path;
+pub mod part_attach;
+pub mod part_mesh;
+pub mod part_spec;
 pub mod physics;
 pub mod procedural;
 pub mod procedural_locomotion;
@@ -32,6 +38,7 @@ pub mod renderer;
 pub mod scene;
 mod scene_assets;
 pub mod schema;
+pub mod silhouette_guide;
 pub mod skeleton;
 pub mod skin25d;
 pub mod spring;
@@ -71,7 +78,7 @@ pub use physics::{
     VerletChainParams, GRAVITY_M_S2,
 };
 pub use qa::{evaluate_rig_motion_qa, render_travel_qa_strip_png, ActorQaMetrics, RigQaReport};
-pub use renderer::{DrawItem, DrawKind, RigRenderer};
+pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer};
 pub use scene::{demo_12s_film_spec, RigScene};
 pub use schema::{
     ActorSpec, AudioSpec, BackdropLayerSpec, BoneSpringSpec, CameraBeat, ManualPoseKeyframe,
@@ -115,6 +122,7 @@ mod tests {
             ("outline.wgsl", renderer::OUTLINE_WGSL),
             ("toon.wgsl", renderer::TOON_WGSL),
             ("shadow_25d.wgsl", renderer::SHADOW_25D_WGSL),
+            ("shadow_depth.wgsl", renderer::SHADOW_DEPTH_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("WGSL parse failed for {}: {}", name, e.emit_to_string(src)));

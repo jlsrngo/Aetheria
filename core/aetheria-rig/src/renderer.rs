@@ -10,8 +10,19 @@ use wgpu::util::DeviceExt;
 pub const OUTLINE_WGSL: &str = include_str!("shaders/outline.wgsl");
 pub const TOON_WGSL: &str = include_str!("shaders/toon.wgsl");
 pub const SHADOW_25D_WGSL: &str = include_str!("shaders/shadow_25d.wgsl");
+pub const SHADOW_DEPTH_WGSL: &str = include_str!("shaders/shadow_depth.wgsl");
 
 const MSAA_SAMPLES: u32 = 4;
+const SHADOW_MAP_SIZE: u32 = 2048;
+
+/// Render pipeline profile (Audit §G9): `Legacy` preserves bit-exact G7 hashes;
+/// `NprV2` enables sRGB linear shading, Filmic anime tonemapping, mipmaps + 8x anisotropy,
+/// and 2048x2048 3x3 PCF directional shadows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RenderProfile {
+    Legacy,
+    NprV2,
+}
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -20,6 +31,7 @@ struct FrameUniform {
     camera_pos: [f32; 4],
     light_dir: [f32; 4],
     fog_color: [f32; 4],
+    light_view_proj: [[f32; 4]; 4],
 }
 
 #[repr(C)]
@@ -74,7 +86,8 @@ struct GpuMesh {
 
 struct GpuTexture {
     _texture: wgpu::Texture,
-    bind_group: wgpu::BindGroup,
+    bind_group_legacy: wgpu::BindGroup,
+    bind_group_v2: wgpu::BindGroup,
 }
 
 struct RenderTargets {
@@ -92,19 +105,28 @@ pub struct RigRenderer {
     device: wgpu::Device,
     queue: wgpu::Queue,
     adapter_summary: String,
+    shadow_depth_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     toon_pipeline: wgpu::RenderPipeline,
     face_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
     shadow_25d_pipeline: wgpu::RenderPipeline,
     frame_bgl: wgpu::BindGroupLayout,
+    shadow_frame_bgl: wgpu::BindGroupLayout,
     object_bgl: wgpu::BindGroupLayout,
     tex_bgl: wgpu::BindGroupLayout,
-    sampler: wgpu::Sampler,
-    default_tex_bg: wgpu::BindGroup,
+    sampler_legacy: wgpu::Sampler,
+    sampler_v2: wgpu::Sampler,
+    _shadow_map_tex: wgpu::Texture,
+    shadow_map_view: wgpu::TextureView,
+    shadow_sampler: wgpu::Sampler,
+    default_tex_bg_legacy: wgpu::BindGroup,
+    default_tex_bg_v2: wgpu::BindGroup,
     meshes: HashMap<u64, GpuMesh>,
     textures: HashMap<u64, GpuTexture>,
     targets: Option<RenderTargets>,
+    painterly_strength: f32,
+    render_profile: RenderProfile,
 }
 
 impl RigRenderer {
@@ -157,16 +179,34 @@ impl RigRenderer {
 
         let frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("rig-frame-bgl"),
-            entries: &[wgpu::BindGroupLayoutEntry {
-                binding: 0,
-                visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
-                ty: wgpu::BindingType::Buffer {
-                    ty: wgpu::BufferBindingType::Uniform,
-                    has_dynamic_offset: false,
-                    min_binding_size: None,
+            entries: &[
+                wgpu::BindGroupLayoutEntry {
+                    binding: 0,
+                    visibility: wgpu::ShaderStages::VERTEX_FRAGMENT,
+                    ty: wgpu::BindingType::Buffer {
+                        ty: wgpu::BufferBindingType::Uniform,
+                        has_dynamic_offset: false,
+                        min_binding_size: None,
+                    },
+                    count: None,
                 },
-                count: None,
-            }],
+                wgpu::BindGroupLayoutEntry {
+                    binding: 1,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Depth,
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Comparison),
+                    count: None,
+                },
+            ],
         });
 
         let object_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -244,12 +284,67 @@ impl RigRenderer {
             label: Some("shadow-25d-wgsl"),
             source: wgpu::ShaderSource::Wgsl(SHADOW_25D_WGSL.into()),
         });
+        let shadow_depth_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("shadow-depth-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(SHADOW_DEPTH_WGSL.into()),
+        });
+
+        let shadow_frame_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("rig-shadow-frame-bgl"),
+            entries: &[wgpu::BindGroupLayoutEntry {
+                binding: 0,
+                visibility: wgpu::ShaderStages::VERTEX,
+                ty: wgpu::BindingType::Buffer {
+                    ty: wgpu::BufferBindingType::Uniform,
+                    has_dynamic_offset: false,
+                    min_binding_size: None,
+                },
+                count: None,
+            }],
+        });
 
         let outline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("outline-pl"),
             bind_group_layouts: &[&frame_bgl, &object_bgl],
             push_constant_ranges: &[],
         });
+        let shadow_depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some("shadow-depth-pl"),
+            bind_group_layouts: &[&shadow_frame_bgl, &object_bgl],
+            push_constant_ranges: &[],
+        });
+        let shadow_depth_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("rig-shadow-depth-pipeline"),
+                layout: Some(&shadow_depth_layout),
+                vertex: wgpu::VertexState {
+                    module: &shadow_depth_mod,
+                    entry_point: Some("vs_main"),
+                    buffers: &[vertex_layout.clone()],
+                    compilation_options: Default::default(),
+                },
+                fragment: None,
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: Some(wgpu::Face::Back),
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: Default::default(),
+                    bias: wgpu::DepthBiasState {
+                        constant: 2,
+                        slope_scale: 1.5,
+                        clamp: 0.0,
+                    },
+                }),
+                multisample: wgpu::MultisampleState::default(),
+                multiview: None,
+                cache: None,
+            });
         let tex_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("toon-pl"),
             bind_group_layouts: &[&frame_bgl, &object_bgl, &tex_bgl],
@@ -472,12 +567,51 @@ impl RigRenderer {
             cache: None,
         });
 
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("rig-linear-sampler"),
+        let sampler_legacy = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rig-linear-sampler-legacy"),
             address_mode_u: wgpu::AddressMode::ClampToEdge,
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Nearest,
+            lod_min_clamp: 0.0,
+            lod_max_clamp: 0.0,
+            anisotropy_clamp: 1,
+            ..Default::default()
+        });
+        let sampler_v2 = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rig-aniso8-mipmap-sampler-v2"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 8,
+            ..Default::default()
+        });
+
+        let shadow_map_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("rig-shadow-map-2048"),
+            size: wgpu::Extent3d {
+                width: SHADOW_MAP_SIZE,
+                height: SHADOW_MAP_SIZE,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth32Float,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let shadow_map_view = shadow_map_tex.create_view(&wgpu::TextureViewDescriptor::default());
+        let shadow_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rig-shadow-cmp-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            compare: Some(wgpu::CompareFunction::LessEqual),
             ..Default::default()
         });
 
@@ -486,7 +620,8 @@ impl RigRenderer {
             &device,
             &queue,
             &tex_bgl,
-            &sampler,
+            &sampler_legacy,
+            &sampler_v2,
             1,
             1,
             &[255, 255, 255, 255],
@@ -496,24 +631,49 @@ impl RigRenderer {
             device,
             queue,
             adapter_summary,
+            shadow_depth_pipeline,
             outline_pipeline,
             toon_pipeline,
             face_pipeline,
             cutout_pipeline,
             shadow_25d_pipeline,
             frame_bgl,
+            shadow_frame_bgl,
             object_bgl,
             tex_bgl,
-            sampler,
-            default_tex_bg: default_tex.bind_group,
+            sampler_legacy,
+            sampler_v2,
+            _shadow_map_tex: shadow_map_tex,
+            shadow_map_view,
+            shadow_sampler,
+            default_tex_bg_legacy: default_tex.bind_group_legacy,
+            default_tex_bg_v2: default_tex.bind_group_v2,
             meshes: HashMap::new(),
             textures: HashMap::new(),
             targets: None,
+            painterly_strength: 0.0,
+            render_profile: RenderProfile::Legacy,
         })
     }
 
     pub fn adapter_summary(&self) -> &str {
         &self.adapter_summary
+    }
+
+    /// Sets the render profile (`Legacy` for bit-exact G7 compatibility, `NprV2` for sRGB + Filmic +
+    /// mipmap/aniso8x + 2048 PCF directional shadows).
+    pub fn set_render_profile(&mut self, profile: RenderProfile) {
+        self.render_profile = profile;
+    }
+
+    /// Sets opt-in painterly NPR shader & variable-width sketchy ink strength in `[0.0, 1.0]`.
+    /// Default `0.0` preserves bit-exact G7 cel-shading compatibility.
+    pub fn set_painterly_strength(&mut self, strength: f32) {
+        self.painterly_strength = if strength.is_finite() {
+            strength.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
     }
 
     pub fn has_mesh(&self, key: u64) -> bool {
@@ -554,7 +714,8 @@ impl RigRenderer {
             &self.device,
             &self.queue,
             &self.tex_bgl,
-            &self.sampler,
+            &self.sampler_legacy,
+            &self.sampler_v2,
             width,
             height,
             rgba,
@@ -562,48 +723,96 @@ impl RigRenderer {
         self.textures.insert(key, gpu_tex);
     }
 
+    fn downsample_rgba_box(src: &[u8], sw: u32, sh: u32) -> (u32, u32, Vec<u8>) {
+        let dw = (sw / 2).max(1);
+        let dh = (sh / 2).max(1);
+        let mut dst = vec![0u8; (dw * dh * 4) as usize];
+        for y in 0..dh {
+            let sy0 = (y * 2).min(sh - 1);
+            let sy1 = (sy0 + 1).min(sh - 1);
+            for x in 0..dw {
+                let sx0 = (x * 2).min(sw - 1);
+                let sx1 = (sx0 + 1).min(sw - 1);
+                let idx = [
+                    ((sy0 * sw + sx0) * 4) as usize,
+                    ((sy0 * sw + sx1) * 4) as usize,
+                    ((sy1 * sw + sx0) * 4) as usize,
+                    ((sy1 * sw + sx1) * 4) as usize,
+                ];
+                let di = ((y * dw + x) * 4) as usize;
+                for c in 0..4 {
+                    let sum: u32 = idx.iter().map(|&i| src[i + c] as u32).sum();
+                    dst[di + c] = ((sum + 2) / 4) as u8;
+                }
+            }
+        }
+        (dw, dh, dst)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     fn create_gpu_texture(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         tex_bgl: &wgpu::BindGroupLayout,
-        sampler: &wgpu::Sampler,
+        sampler_legacy: &wgpu::Sampler,
+        sampler_v2: &wgpu::Sampler,
         width: u32,
         height: u32,
         rgba: &[u8],
     ) -> GpuTexture {
+        let w = width.max(1);
+        let h = height.max(1);
+        let mip_levels = (w.max(h) as f32).log2().floor() as u32 + 1;
         let size = wgpu::Extent3d {
-            width: width.max(1),
-            height: height.max(1),
+            width: w,
+            height: h,
             depth_or_array_layers: 1,
         };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rig-rgba-tex"),
             size,
-            mip_level_count: 1,
+            mip_level_count: mip_levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
-        queue.write_texture(
-            wgpu::TexelCopyTextureInfo {
-                texture: &texture,
-                mip_level: 0,
-                origin: wgpu::Origin3d::ZERO,
-                aspect: wgpu::TextureAspect::All,
-            },
-            rgba,
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(4 * size.width),
-                rows_per_image: Some(size.height),
-            },
-            size,
-        );
+
+        let mut cur_w = w;
+        let mut cur_h = h;
+        let mut cur_data = rgba.to_vec();
+        for level in 0..mip_levels {
+            queue.write_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d::ZERO,
+                    aspect: wgpu::TextureAspect::All,
+                },
+                &cur_data,
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(4 * cur_w),
+                    rows_per_image: Some(cur_h),
+                },
+                wgpu::Extent3d {
+                    width: cur_w,
+                    height: cur_h,
+                    depth_or_array_layers: 1,
+                },
+            );
+            if level + 1 < mip_levels {
+                let (nw, nh, next_data) = Self::downsample_rgba_box(&cur_data, cur_w, cur_h);
+                cur_w = nw;
+                cur_h = nh;
+                cur_data = next_data;
+            }
+        }
+
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rig-tex-bg"),
+        let bind_group_legacy = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rig-tex-bg-legacy"),
             layout: tex_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
@@ -612,13 +821,28 @@ impl RigRenderer {
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler),
+                    resource: wgpu::BindingResource::Sampler(sampler_legacy),
+                },
+            ],
+        });
+        let bind_group_v2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rig-tex-bg-v2"),
+            layout: tex_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(&view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::Sampler(sampler_v2),
                 },
             ],
         });
         GpuTexture {
             _texture: texture,
-            bind_group,
+            bind_group_legacy,
+            bind_group_v2,
         }
     }
 
@@ -700,15 +924,31 @@ impl RigRenderer {
         let height = height.max(16);
         self.ensure_targets(width, height);
 
+        let is_v2 = self.render_profile == RenderProfile::NprV2;
+        let l_norm = light_dir.normalize_or_zero();
+        let l_dir = if l_norm.length_squared() > 1e-6 {
+            l_norm
+        } else {
+            Vec3::new(0.5, 0.8, 0.5).normalize()
+        };
+        let shadow_eye = camera.target + l_dir * 6.5;
+        let shadow_up = if l_dir.y.abs() > 0.96 { Vec3::Z } else { Vec3::Y };
+        let light_view = Mat4::look_at_rh(shadow_eye, camera.target, shadow_up);
+        let light_proj = Mat4::orthographic_rh(-2.6, 2.6, -2.6, 2.6, 0.2, 16.0);
+        let light_vp = light_proj * light_view;
+
         let aspect = width as f32 / height as f32;
         let frame_u = FrameUniform {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
-            camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 1.0],
-            light_dir: {
-                let l = light_dir.normalize_or_zero();
-                [l.x, l.y, l.z, 0.0]
-            },
+            camera_pos: [
+                camera.eye.x,
+                camera.eye.y,
+                camera.eye.z,
+                if is_v2 { 2.0 } else { 1.0 },
+            ],
+            light_dir: [l_dir.x, l_dir.y, l_dir.z, self.painterly_strength],
             fog_color: clear_color,
+            light_view_proj: light_vp.to_cols_array_2d(),
         };
         let frame_buf = self
             .device
@@ -720,6 +960,25 @@ impl RigRenderer {
         let frame_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("rig-frame-bg"),
             layout: &self.frame_bgl,
+            entries: &[
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&self.shadow_map_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(&self.shadow_sampler),
+                },
+            ],
+        });
+
+        let shadow_frame_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rig-shadow-frame-bg"),
+            layout: &self.shadow_frame_bgl,
             entries: &[wgpu::BindGroupEntry {
                 binding: 0,
                 resource: frame_buf.as_entire_binding(),
@@ -791,6 +1050,52 @@ impl RigRenderer {
                 label: Some("rig-encoder"),
             });
 
+        // Pass 0 (NprV2 only): Render 2048x2048 directional shadow map for opaque solids
+        if is_v2 {
+            let mut spass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("rig-shadow-depth-pass"),
+                color_attachments: &[],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &self.shadow_map_view,
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            spass.set_pipeline(&self.shadow_depth_pipeline);
+            spass.set_bind_group(0, &shadow_frame_bg, &[]);
+            for (i, item) in items.iter().enumerate() {
+                if !matches!(
+                    item.kind,
+                    DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
+                ) {
+                    continue;
+                }
+                if let Some(gm) = self.meshes.get(&item.mesh_key) {
+                    spass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                    spass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                    spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    spass.draw_indexed(0..gm.index_count, 0, 0..1);
+                }
+            }
+        }
+
+        let default_tbg = if is_v2 {
+            &self.default_tex_bg_v2
+        } else {
+            &self.default_tex_bg_legacy
+        };
+        let pick_tbg = |key_opt: Option<u64>| {
+            key_opt
+                .and_then(|k| self.textures.get(&k))
+                .map(|t| if is_v2 { &t.bind_group_v2 } else { &t.bind_group_legacy })
+                .unwrap_or(default_tbg)
+        };
+
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("rig-main-pass"),
@@ -827,11 +1132,7 @@ impl RigRenderer {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    let tbg = item
-                        .texture_key
-                        .and_then(|k| self.textures.get(&k))
-                        .map(|t| &t.bind_group)
-                        .unwrap_or(&self.default_tex_bg);
+                    let tbg = pick_tbg(item.texture_key);
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                     rpass.set_bind_group(2, tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
@@ -851,11 +1152,7 @@ impl RigRenderer {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    let tbg = item
-                        .texture_key
-                        .and_then(|k| self.textures.get(&k))
-                        .map(|t| &t.bind_group)
-                        .unwrap_or(&self.default_tex_bg);
+                    let tbg = pick_tbg(item.texture_key);
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                     rpass.set_bind_group(2, tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
@@ -868,7 +1165,7 @@ impl RigRenderer {
             rpass.set_pipeline(&self.outline_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(item.kind, DrawKind::Toon | DrawKind::MToon) || item.outline_width <= 0.0005 {
+                if !matches!(item.kind, DrawKind::Toon | DrawKind::MToon) || item.outline_width <= 0.0002 {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
@@ -888,7 +1185,7 @@ impl RigRenderer {
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    rpass.set_bind_group(2, &self.default_tex_bg, &[]);
+                    rpass.set_bind_group(2, default_tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     rpass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -903,11 +1200,7 @@ impl RigRenderer {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    let tbg = item
-                        .texture_key
-                        .and_then(|k| self.textures.get(&k))
-                        .map(|t| &t.bind_group)
-                        .unwrap_or(&self.default_tex_bg);
+                    let tbg = pick_tbg(item.texture_key);
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                     rpass.set_bind_group(2, tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
@@ -938,11 +1231,7 @@ impl RigRenderer {
                 for (i, _, _) in cutout_indices {
                     let item = &items[i];
                     if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                        let tbg = item
-                            .texture_key
-                            .and_then(|k| self.textures.get(&k))
-                            .map(|t| &t.bind_group)
-                            .unwrap_or(&self.default_tex_bg);
+                        let tbg = pick_tbg(item.texture_key);
                         rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                         rpass.set_bind_group(2, tbg, &[]);
                         rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
