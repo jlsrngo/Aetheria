@@ -2,6 +2,10 @@
 //! 4-bone skinning weights, morph BlendShapes, animations, VRM/Mixamo humanoid map).
 
 use crate::skeleton::BoneId;
+use crate::vrm_extensions::{
+    find_vrm_eye_nodes, parse_mtoon_material_params, parse_vrm_expressions, MToonMaterialParams,
+    VrmExpression,
+};
 use crate::vrm_spring::{parse_vrm_spring_chains, VrmSpringChain};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::Value;
@@ -36,8 +40,11 @@ pub struct GltfPrimitive {
     pub alpha_cutout: bool,
     pub alpha_blend: bool,
     pub material_name: String,
+    pub material_idx: Option<usize>,
     /// Authored VRM MToon outline width in world meters (`Some(0.0)` = disabled, `None` = non-VRM default).
     pub mtoon_outline_width: Option<f32>,
+    pub mtoon: MToonMaterialParams,
+    pub mtoon_matcap_tint: Option<[f32; 3]>,
     pub emissive_factor: [f32; 3],
 }
 
@@ -93,6 +100,9 @@ pub struct LoadedGltfModel {
     pub textures: Vec<GltfTexture>,
     pub animations: Vec<GltfAnimClip>,
     pub humanoid_map: HashMap<BoneId, usize>,
+    pub left_eye_node: Option<usize>,
+    pub right_eye_node: Option<usize>,
+    pub expressions: Vec<VrmExpression>,
     pub spring_chains: Vec<VrmSpringChain>,
     pub rest_world_rots: Vec<Quat>,
     pub min_y: f32,
@@ -224,8 +234,15 @@ impl LoadedGltfModel {
                 let alpha_cutout = mat.alpha_mode() == gltf::material::AlphaMode::Mask;
                 let alpha_blend = mat.alpha_mode() == gltf::material::AlphaMode::Blend;
                 let material_name = mat.name().unwrap_or("").to_string();
-                let mtoon_outline_width = raw_json
-                    .and_then(|j| parse_mtoon_outline_width(j, mat.index(), &material_name));
+                let material_idx = mat.index();
+                let mtoon = raw_json
+                    .map(|j| parse_mtoon_material_params(j, material_idx, &material_name))
+                    .unwrap_or_default();
+                let mtoon_outline_width = mtoon.outline_width;
+                let mtoon_matcap_tint = mtoon
+                    .matcap_tex_idx
+                    .and_then(|ti| textures.get(ti))
+                    .and_then(sample_matcap_highlight_tint);
                 let emissive_factor = mat.emissive_factor();
 
                 prims.push(GltfPrimitive {
@@ -242,7 +259,10 @@ impl LoadedGltfModel {
                     alpha_cutout,
                     alpha_blend,
                     material_name,
+                    material_idx,
                     mtoon_outline_width,
+                    mtoon,
+                    mtoon_matcap_tint,
                     emissive_factor,
                 });
             }
@@ -308,8 +328,10 @@ impl LoadedGltfModel {
             }
         }
 
-        // 6. Map humanoid bones + VRM SpringBone secondary cloth/hair chains
+        // 6. Map humanoid bones, eye nodes, VRMC_vrm expressions, + VRM SpringBone secondary chains
         let humanoid_map = build_humanoid_bone_map(&nodes, raw_json);
+        let (left_eye_node, right_eye_node) = find_vrm_eye_nodes(&nodes, raw_json);
+        let expressions = parse_vrm_expressions(raw_json);
         let spring_chains = parse_vrm_spring_chains(&nodes, raw_json);
 
         // 7. Compute rest-pose world matrices, world rotations, and ground-aligned height bounds
@@ -343,6 +365,9 @@ impl LoadedGltfModel {
             textures,
             animations,
             humanoid_map,
+            left_eye_node,
+            right_eye_node,
+            expressions,
             spring_chains,
             rest_world_rots,
             min_y,
@@ -516,43 +541,38 @@ fn build_humanoid_bone_map(nodes: &[GltfNode], raw_json: Option<&Value>) -> Hash
     map
 }
 
-/// Reads VRM 1.0 (`VRMC_materials_mtoon`) or VRM 0.0 (`extensions.VRM.materialProperties`)
-/// authored outline width in world meters (`Some(0.0)` when `none`).
-fn parse_mtoon_outline_width(
-    raw_json: &Value,
-    mat_idx: Option<usize>,
-    mat_name: &str,
-) -> Option<f32> {
-    if let Some(idx) = mat_idx {
-        if let Some(mt) = raw_json
-            .pointer(&format!("/materials/{}/extensions/VRMC_materials_mtoon", idx))
-        {
-            let mode = mt.get("outlineWidthMode").and_then(|v| v.as_str()).unwrap_or("none");
-            if mode == "none" {
-                return Some(0.0);
-            }
-            let factor = mt
-                .get("outlineWidthFactor")
-                .and_then(|v| v.as_f64())
-                .unwrap_or(0.0012) as f32;
-            return Some(factor.clamp(0.0, 0.015));
-        }
+/// Extracts a normalized highlight tint from an embedded MToon matcap / `_SphereAdd` sphere texture.
+fn sample_matcap_highlight_tint(tex: &GltfTexture) -> Option<[f32; 3]> {
+    let w = tex.width as usize;
+    let h = tex.height as usize;
+    if w == 0 || h == 0 || tex.rgba.len() < w * h * 4 {
+        return None;
     }
-    if let Some(props) = raw_json.pointer("/extensions/VRM/materialProperties").and_then(|v| v.as_array()) {
-        for mp in props {
-            if mp.get("name").and_then(|v| v.as_str()) == Some(mat_name) {
-                let fp = mp.get("floatProperties")?;
-                let mode = fp.get("_OutlineWidthMode").and_then(|v| v.as_f64()).unwrap_or(0.0);
-                if mode < 0.5 {
-                    return Some(0.0);
-                }
-                // VRM 0.0 _OutlineWidth is in cm (0.1..1.0) -> convert to meters
-                let w_cm = fp.get("_OutlineWidth").and_then(|v| v.as_f64()).unwrap_or(0.15) as f32;
-                return Some((w_cm * 0.005).clamp(0.0, 0.015));
+    let (mut acc, mut cnt) = ([0.0f32; 3], 0.0f32);
+    for y in (h / 8)..(h / 2).max(1) {
+        for x in (w / 4)..((3 * w) / 4).max(1) {
+            let idx = (y * w + x) * 4;
+            let r = tex.rgba[idx] as f32 / 255.0;
+            let g = tex.rgba[idx + 1] as f32 / 255.0;
+            let b = tex.rgba[idx + 2] as f32 / 255.0;
+            let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            if lum > 0.25 {
+                acc[0] += r;
+                acc[1] += g;
+                acc[2] += b;
+                cnt += 1.0;
             }
         }
     }
-    None
+    if cnt > 0.5 {
+        Some([
+            (acc[0] / cnt).clamp(0.0, 1.0),
+            (acc[1] / cnt).clamp(0.0, 1.0),
+            (acc[2] / cnt).clamp(0.0, 1.0),
+        ])
+    } else {
+        None
+    }
 }
 
 pub(crate) fn compute_rest_world_transforms(nodes: &[GltfNode]) -> (Vec<Mat4>, Vec<Quat>) {

@@ -37,6 +37,7 @@ pub(crate) fn append_torso_and_shadow(
         fog_strength: 0.0,
         texture_key: None,
         kind: DrawKind::ContactShadow,
+        ..Default::default()
     });
 
     out.push(toon_item(

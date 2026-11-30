@@ -18,7 +18,7 @@ fn default_fps() -> u32 {
     24
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RigFilmSpec {
     #[serde(default = "default_version")]
     pub version: u32,
@@ -33,6 +33,12 @@ pub struct RigFilmSpec {
     /// Optional Japanese anime "on-2s" stepped actor pose quantization (e.g. `12` fps while camera remains smooth at 24/30fps).
     #[serde(default)]
     pub anime_stepped_fps: Option<u32>,
+    /// Optional render pipeline profile (`"npr_v2"` vs `"legacy"`). Production callers default to `"npr_v2"`.
+    #[serde(default)]
+    pub render_profile: Option<String>,
+    /// Optional painterly shader & sketchy ink strength in `0.0..=1.0` (defaults to `0.22` in `npr_v2`).
+    #[serde(default)]
+    pub painterly_strength: Option<f32>,
     #[serde(default)]
     pub audio: Option<AudioSpec>,
     #[serde(default)]
@@ -72,6 +78,23 @@ impl RigFilmSpec {
         if self.fps == 0 || self.fps > 120 {
             return Err(format!("Invalid fps {} (must be 1..=120)", self.fps));
         }
+        if let Some(ref prof) = self.render_profile {
+            let low = prof.trim().to_ascii_lowercase();
+            if !low.is_empty() && !matches!(low.as_str(), "legacy" | "npr_v2" | "nprv2" | "v2") {
+                return Err(format!(
+                    "[PERIKSA] render_profile '{}' tidak dikenal (gunakan 'npr_v2' atau 'legacy')",
+                    prof
+                ));
+            }
+        }
+        if let Some(ps) = self.painterly_strength {
+            if !ps.is_finite() || !(0.0..=1.0).contains(&ps) {
+                return Err(format!(
+                    "[PERIKSA] painterly_strength {} harus dalam 0.0..=1.0",
+                    ps
+                ));
+            }
+        }
         if self.actors.is_empty() {
             return Err("rig-film.json must define at least one actor".to_string());
         }
@@ -80,6 +103,7 @@ impl RigFilmSpec {
                 ("model_path", a.model_path.as_deref()),
                 ("cutout_rig", a.cutout_rig.as_deref()),
                 ("marker_track_path", a.marker_track_path.as_deref()),
+                ("part_set", a.part_set.as_deref()),
             ] {
                 if let Some(mp) = path_opt {
                     let trimmed = mp.trim();
@@ -90,6 +114,9 @@ impl RigFilmSpec {
                         ));
                     }
                 }
+            }
+            if let Some(ref ps) = a.inline_part_set {
+                crate::part_spec::validate_part_set(ps)?;
             }
         }
         for b in &self.timeline {
@@ -171,7 +198,7 @@ pub struct PropSpec {
     pub color: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ActorSpec {
     pub id: String,
     #[serde(default = "default_preset")]
@@ -227,6 +254,12 @@ pub struct ActorSpec {
     /// produced by `core/ref_extractor/marker_tracker.py` (LLM-anchored 13-point optical flow).
     #[serde(default)]
     pub marker_track_path: Option<String>,
+    /// Optional workspace-relative path to a Blender-Lite 3D accessory `PartSetSpec` JSON (`parts/*.json`).
+    #[serde(default)]
+    pub part_set: Option<String>,
+    /// Optional inline Blender-Lite 3D accessory `PartSetSpec` attached to this actor's bones.
+    #[serde(default)]
+    pub inline_part_set: Option<crate::part_spec::PartSetSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

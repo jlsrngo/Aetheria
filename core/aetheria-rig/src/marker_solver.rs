@@ -170,6 +170,7 @@ impl MarkerTrack {
 
         // Pass 1: compute robust clip-level anatomical proportions from the tracked markers
         let mut torso_lens = Vec::with_capacity(doc.frames.len());
+        let mut head_rises = Vec::with_capacity(doc.frames.len());
         let mut shoulder_ws = Vec::with_capacity(doc.frames.len());
         let mut upper_arms = Vec::with_capacity(doc.frames.len() * 2);
         let mut foot_ys = Vec::with_capacity(doc.frames.len() * 2);
@@ -180,6 +181,9 @@ impl MarkerTrack {
             if let (Some(ch), Some(pv)) = (aspect_pt(f, "chest", aspect), aspect_pt(f, "pelvis", aspect)) {
                 torso_lens.push((ch - pv).length());
                 pelvis_xs.push(pv.x);
+                if let Some(hd) = aspect_pt(f, "head", aspect) {
+                    head_rises.push((hd.y - ch.y).max(0.0));
+                }
             }
             if let (Some(sl), Some(sr)) = (aspect_pt(f, "shoulderL", aspect), aspect_pt(f, "shoulderR", aspect)) {
                 shoulder_ws.push((sl.x - sr.x).abs());
@@ -199,6 +203,7 @@ impl MarkerTrack {
         }
 
         let torso_ref = percentile(&mut torso_lens, 0.50).max(0.08);
+        let head_rise_ref = percentile(&mut head_rises, 0.65).max(torso_ref * 0.28);
         let max_shoulder_w = percentile(&mut shoulder_ws, 0.92).max(torso_ref * 0.42);
         let upper_arm_ref = percentile(&mut upper_arms, 0.80).max(torso_ref * 0.45);
         let floor_y = percentile(&mut foot_ys, 0.06);
@@ -211,11 +216,63 @@ impl MarkerTrack {
         }
         let hip_h_ref = percentile(&mut hip_hs, 0.88).max(torso_ref * 0.90);
 
-        // Pass 2: convert each tracked frame to a ControlRigKeyframe with smoothed yaw continuity
-        let mut keys = Vec::with_capacity(doc.frames.len());
-        let mut prev_yaw_deg = 0.0f32;
-
+        // Pass 1b: extract unwrapped raw yaws and smooth with a zero-phase 5-tap symmetric kernel
+        // (eliminates 0.35 causal EMA phase lag on fast body turns).
+        let mut raw_yaws = Vec::with_capacity(doc.frames.len());
+        let mut sign_mem = 1.0f32;
         for f in &doc.frames {
+            let pelvis = aspect_pt(f, "pelvis", aspect).unwrap_or(Vec2::new(med_pelvis_x, floor_y + hip_h_ref));
+            let chest = aspect_pt(f, "chest", aspect).unwrap_or(pelvis + Vec2::new(0.0, torso_ref));
+            let head = aspect_pt(f, "head", aspect).unwrap_or(chest + Vec2::new(0.0, torso_ref * 0.42));
+            let shoulder_l = aspect_pt(f, "shoulderL", aspect).unwrap_or(chest + Vec2::new(max_shoulder_w * 0.5, 0.0));
+            let shoulder_r = aspect_pt(f, "shoulderR", aspect).unwrap_or(chest - Vec2::new(max_shoulder_w * 0.5, 0.0));
+            let elbow_l = aspect_pt(f, "elbowL", aspect).unwrap_or(shoulder_l - Vec2::new(0.0, upper_arm_ref));
+            let elbow_r = aspect_pt(f, "elbowR", aspect).unwrap_or(shoulder_r - Vec2::new(0.0, upper_arm_ref));
+            let hand_l = aspect_pt(f, "handL", aspect).unwrap_or(elbow_l - Vec2::new(0.0, upper_arm_ref * 0.9));
+            let hand_r = aspect_pt(f, "handR", aspect).unwrap_or(elbow_r - Vec2::new(0.0, upper_arm_ref * 0.9));
+            let knee_l = aspect_pt(f, "kneeL", aspect).unwrap_or(pelvis + Vec2::new(torso_ref * 0.16, -hip_h_ref * 0.5));
+            let knee_r = aspect_pt(f, "kneeR", aspect).unwrap_or(pelvis + Vec2::new(-torso_ref * 0.16, -hip_h_ref * 0.5));
+
+            let sh_ratio = ((shoulder_l.x - shoulder_r.x) / max_shoulder_w).clamp(-1.0, 1.0);
+            let abs_yaw_deg = sh_ratio.acos().to_degrees().clamp(0.0, 135.0);
+            let cue_x = (head.x - chest.x) * 1.4
+                + ((knee_l.x + knee_r.x) * 0.5 - pelvis.x) * 1.2
+                + ((hand_l.x + hand_r.x) * 0.5 - chest.x) * 0.5;
+            let raw_yaw = if abs_yaw_deg < 14.0 {
+                0.0
+            } else if cue_x.abs() > torso_ref * 0.04 {
+                sign_mem = if cue_x >= 0.0 { 1.0 } else { -1.0 };
+                sign_mem * abs_yaw_deg
+            } else {
+                sign_mem * abs_yaw_deg
+            };
+            raw_yaws.push(raw_yaw);
+        }
+
+        let smoothed_yaws: Vec<f32> = if raw_yaws.len() >= 3 {
+            let weights = [0.12f32, 0.22, 0.32, 0.22, 0.12];
+            let last = raw_yaws.len() - 1;
+            (0..raw_yaws.len())
+                .map(|i| {
+                    weights
+                        .iter()
+                        .enumerate()
+                        .map(|(k, &w)| {
+                            let idx = (i as isize + k as isize - 2).clamp(0, last as isize) as usize;
+                            raw_yaws[idx] * w
+                        })
+                        .sum()
+                })
+                .collect()
+        } else {
+            raw_yaws.clone()
+        };
+
+        // Pass 2: convert each tracked frame to ControlRigKeyframe with real 3D spine pitch, chest twist & head pitch
+        let mut keys = Vec::with_capacity(doc.frames.len());
+        let hip_w_ref = (torso_ref * 0.36).max(1e-4);
+
+        for (fi, f) in doc.frames.iter().enumerate() {
             let pelvis = aspect_pt(f, "pelvis", aspect).unwrap_or(Vec2::new(med_pelvis_x, floor_y + hip_h_ref));
             let chest = aspect_pt(f, "chest", aspect).unwrap_or(pelvis + Vec2::new(0.0, torso_ref));
             let head = aspect_pt(f, "head", aspect).unwrap_or(chest + Vec2::new(0.0, torso_ref * 0.42));
@@ -230,36 +287,40 @@ impl MarkerTrack {
             let foot_l = aspect_pt(f, "footL", aspect).unwrap_or(pelvis + Vec2::new(torso_ref * 0.18, -hip_h_ref));
             let foot_r = aspect_pt(f, "footR", aspect).unwrap_or(pelvis + Vec2::new(-torso_ref * 0.18, -hip_h_ref));
 
-            // Estimate torso yaw from signed shoulder horizontal span (frontal -> +1, profile -> 0, back -> -1)
-            let sh_ratio = ((shoulder_l.x - shoulder_r.x) / max_shoulder_w).clamp(-1.0, 1.0);
-            let abs_yaw_deg = sh_ratio.acos().to_degrees().clamp(0.0, 135.0);
-            // Determine turn direction from head/knees/hands facing offset (positive = image-RIGHT -> +yaw)
-            let cue_x = (head.x - chest.x) * 1.4
-                + ((knee_l.x + knee_r.x) * 0.5 - pelvis.x) * 1.2
-                + ((hand_l.x + hand_r.x) * 0.5 - chest.x) * 0.5;
-            let raw_yaw_deg = if abs_yaw_deg < 14.0 {
-                0.0
-            } else if cue_x.abs() > torso_ref * 0.04 {
-                if cue_x >= 0.0 { abs_yaw_deg } else { -abs_yaw_deg }
-            } else if prev_yaw_deg >= 0.0 {
-                abs_yaw_deg
-            } else {
-                -abs_yaw_deg
-            };
-            // Smooth yaw to prevent sudden left/right sign flips near frontal pose
-            let turn_yaw_deg = prev_yaw_deg + (raw_yaw_deg - prev_yaw_deg) * 0.35;
-            prev_yaw_deg = turn_yaw_deg;
+            let turn_yaw_deg = smoothed_yaws[fi];
+            let yaw_rad = turn_yaw_deg.to_radians();
 
             let cur_hip_h = (pelvis.y - floor_y).max(0.02);
             let crouch = ((hip_h_ref - cur_hip_h) / (0.42 * hip_h_ref)).clamp(0.0, 0.92);
             let hip_sway = (-(pelvis.x - med_pelvis_x) / (0.42 * torso_ref)).clamp(-1.0, 1.0);
             let lean_side = (-(chest.x - pelvis.x) / torso_ref * 1.35).clamp(-0.85, 0.85);
+
+            // Recover real spine lean_forward from torso foreshortening + lateral facing spine shift
+            let torso_len_now = (chest - pelvis).length();
+            let foreshorten = (torso_len_now / torso_ref).clamp(0.45, 1.0);
+            let foreshorten_pitch = foreshorten.acos() * 0.85;
+            let side_pitch = if turn_yaw_deg.abs() > 20.0 {
+                ((chest.x - pelvis.x) * yaw_rad.sin().signum() / torso_ref) * 0.65
+            } else {
+                0.0
+            };
+            let lean_forward = (foreshorten_pitch + side_pitch + crouch * 0.12).clamp(-0.35, 0.85);
+
+            // Recover chest_twist from shoulder-line asymmetry & shoulder vs lower-body baseline delta
+            let sh_asym = ((shoulder_l.x - chest.x).abs() - (shoulder_r.x - chest.x).abs()) / max_shoulder_w;
+            let sh_tilt = ((shoulder_l.y - shoulder_r.y) / max_shoulder_w).clamp(-0.5, 0.5);
+            let hip_span_ratio = ((knee_l.x - knee_r.x) / hip_w_ref).clamp(-1.0, 1.0);
+            let sh_span_ratio = ((shoulder_l.x - shoulder_r.x) / max_shoulder_w).clamp(-1.0, 1.0);
+            let chest_twist = (sh_asym * 2.1 + (sh_span_ratio - hip_span_ratio) * 0.35 + sh_tilt * 0.25).clamp(-0.72, 0.72);
+
+            // Recover head_pitch from head-above-chest vertical elevation ratio vs neutral clip reference
+            let head_rise = (head.y - chest.y).max(0.0);
+            let head_pitch = ((head_rise_ref - head_rise) / (0.38 * head_rise_ref) * 28.0).clamp(-26.0, 32.0);
             let head_roll = (-(head.x - chest.x) / torso_ref * 32.0).clamp(-26.0, 26.0);
             let head_yaw = (-turn_yaw_deg * 0.30).clamp(-45.0, 45.0);
 
             let arm_l = solve_arm_from_2d(shoulder_l, elbow_l, hand_l, upper_arm_ref, true);
             let arm_r = solve_arm_from_2d(shoulder_r, elbow_r, hand_r, upper_arm_ref, false);
-            let yaw_rad = turn_yaw_deg.to_radians();
             let leg_l = solve_leg_from_2d(pelvis, knee_l, foot_l, floor_y, hip_h_ref, torso_ref, yaw_rad, true);
             let leg_r = solve_leg_from_2d(pelvis, knee_r, foot_r, floor_y, hip_h_ref, torso_ref, yaw_rad, false);
 
@@ -269,19 +330,21 @@ impl MarkerTrack {
                 pose: ControlRigPose {
                     turn_yaw_deg,
                     crouch,
-                    lean_forward: crouch * 0.25,
+                    lean_forward,
                     lean_side,
-                    chest_twist: 0.0,
+                    chest_twist,
                     hip_sway,
                     head_yaw,
-                    head_pitch: 0.0,
+                    head_pitch,
                     head_roll,
                     arm_l,
                     arm_r,
                     leg_l,
                     leg_r,
+                    ..Default::default()
                 }
                 .sanitized(),
+                ..Default::default()
             });
         }
 
@@ -300,6 +363,96 @@ impl MarkerTrack {
         scale: f32,
     ) -> SkeletonPose {
         evaluate_control_rig_pose(&self.keys, t, anchor_pos, base_yaw_rad, props, scale)
+    }
+
+    /// Compresses dense frame-by-frame marker solves into rhythmic ~0.25s..0.40s keyframe peaks
+    /// annotated with anime F-Curve easings (`anime_snap`, `anime_overshoot`, `anime_hold`, `in_out_cubic`).
+    pub fn extract_control_rig_keys(&self) -> Vec<ControlRigKeyframe> {
+        let n = self.keys.len();
+        if n <= 2 {
+            return self.keys.clone();
+        }
+        let pose_dist = |a: &ControlRigPose, b: &ControlRigPose| -> f32 {
+            ((a.turn_yaw_deg - b.turn_yaw_deg).abs() / 45.0)
+                + (a.crouch - b.crouch).abs() * 1.4
+                + (a.lean_forward - b.lean_forward).abs() * 1.1
+                + (a.chest_twist - b.chest_twist).abs() * 1.2
+                + (a.arm_l.raise - b.arm_l.raise).abs() * 1.5
+                + (a.arm_r.raise - b.arm_r.raise).abs() * 1.5
+                + (a.arm_l.forward - b.arm_l.forward).abs()
+                + (a.arm_r.forward - b.arm_r.forward).abs()
+                + (a.leg_l.lift - b.leg_l.lift).abs() * 1.4
+                + (a.leg_r.lift - b.leg_r.lift).abs() * 1.4
+        };
+
+        let mut motion_score = vec![0.0f32; n];
+        for i in 1..(n - 1) {
+            let v_prev = pose_dist(&self.keys[i - 1].pose, &self.keys[i].pose);
+            let v_next = pose_dist(&self.keys[i].pose, &self.keys[i + 1].pose);
+            // Acceleration spike / turning point peak score
+            let accel = (v_next - v_prev).abs();
+            motion_score[i] = accel + (v_prev + v_next) * 0.35;
+        }
+
+        const MIN_STEP_SEC: f32 = 0.25;
+        const MAX_STEP_SEC: f32 = 0.40;
+        let mut selected = vec![0usize];
+        let mut last_idx = 0usize;
+        let end_t = self.keys[n - 1].t;
+
+        while last_idx + 1 < n - 1 {
+            let cur_t = self.keys[last_idx].t;
+            if end_t - cur_t <= MAX_STEP_SEC {
+                break;
+            }
+            let win_lo = cur_t + MIN_STEP_SEC;
+            let win_hi = (cur_t + MAX_STEP_SEC).min(end_t - 0.05);
+            let mut best_idx = None;
+            let mut best_score = -1.0f32;
+            for i in (last_idx + 1)..(n - 1) {
+                let ti = self.keys[i].t;
+                if ti >= win_lo && ti <= win_hi && motion_score[i] > best_score {
+                    best_score = motion_score[i];
+                    best_idx = Some(i);
+                }
+            }
+            let pick = best_idx.unwrap_or_else(|| {
+                // If timestamps are sparser than 0.4s, pick next immediate key past last_idx
+                ((last_idx + 1)..(n - 1))
+                    .find(|&i| self.keys[i].t >= win_lo)
+                    .unwrap_or(last_idx + 1)
+            });
+            selected.push(pick);
+            last_idx = pick;
+        }
+        selected.push(n - 1);
+
+        selected
+            .iter()
+            .enumerate()
+            .map(|(k, &idx)| {
+                let mut kf = self.keys[idx].clone();
+                if k == 0 {
+                    kf.ease = Some("in_out_cubic".to_string());
+                } else {
+                    let prev_idx = selected[k - 1];
+                    let delta = pose_dist(&self.keys[prev_idx].pose, &kf.pose);
+                    kf.ease = Some(
+                        if delta > 1.2 {
+                            "anime_snap"
+                        } else if delta > 0.55 {
+                            "anime_overshoot"
+                        } else if delta < 0.08 {
+                            "anime_hold"
+                        } else {
+                            "in_out_cubic"
+                        }
+                        .to_string(),
+                    );
+                }
+                kf
+            })
+            .collect()
     }
 }
 
@@ -365,5 +518,39 @@ mod tests {
             track.keys[1].pose.arm_r.raise > track.keys[0].pose.arm_r.raise + 0.30,
             "raised right arm marker should raise ArmR control"
         );
+    }
+
+    #[test]
+    fn marker_solver_recovers_lean_twist_head_pitch_and_extracts_peak_keys() {
+        let mut frames = Vec::new();
+        for i in 0..31 {
+            let t = i as f32 / 30.0;
+            let mut f = sample_standing_frame(t, 0.0, i >= 10 && i <= 18);
+            if (8..=16).contains(&i) {
+                // Forward lean (chest dips closer to pelvis) + asymmetric shoulder twist + chin nod down
+                f.markers.insert("chest".into(), vec![0.50, 0.34, 1.0]);
+                f.markers.insert("head".into(), vec![0.50, 0.25, 1.0]);
+                f.markers.insert("shoulderL".into(), vec![0.64, 0.34, 1.0]);
+                f.markers.insert("shoulderR".into(), vec![0.44, 0.36, 1.0]);
+            }
+            frames.push(f);
+        }
+        let doc = MarkerTrackDoc {
+            version: 1,
+            fps: 30.0,
+            width: 540,
+            height: 960,
+            duration: 1.0,
+            frames,
+        };
+        let track = MarkerTrack::from_doc(&doc).expect("track solve");
+        let peak = &track.keys[12];
+        assert!(peak.pose.lean_forward > 0.25, "expected real lean_forward > 0.25, got {}", peak.pose.lean_forward);
+        assert!(peak.pose.chest_twist.abs() > 0.15, "expected real chest_twist, got {}", peak.pose.chest_twist);
+        assert!(peak.pose.head_pitch > 5.0, "expected chin nod head_pitch > 5 deg, got {}", peak.pose.head_pitch);
+
+        let compressed = track.extract_control_rig_keys();
+        assert!(compressed.len() >= 3 && compressed.len() < track.keys.len(), "expected compacted keyframe peaks (got {})", compressed.len());
+        assert!(compressed.iter().any(|k| k.ease.as_deref() == Some("anime_snap") || k.ease.as_deref() == Some("anime_overshoot")));
     }
 }

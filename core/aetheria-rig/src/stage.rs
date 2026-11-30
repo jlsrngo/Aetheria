@@ -134,6 +134,7 @@ fn prop_box(model: Mat4, color: [f32; 4], outline: [f32; 4]) -> DrawItem {
         fog_strength: 0.22,
         texture_key: None,
         kind: DrawKind::Toon,
+        ..Default::default()
     }
 }
 
@@ -149,6 +150,7 @@ fn prop_sphere(model: Mat4, color: [f32; 4], outline: [f32; 4]) -> DrawItem {
         fog_strength: 0.22,
         texture_key: None,
         kind: DrawKind::Toon,
+        ..Default::default()
     }
 }
 
@@ -188,6 +190,7 @@ pub fn build_stage_draw_items(
                     fog_strength: 0.0,
                     texture_key: Some(k),
                     kind: DrawKind::Backdrop25d,
+                    ..Default::default()
                 });
                 drew_backdrop = true;
             }
@@ -213,6 +216,7 @@ pub fn build_stage_draw_items(
                     fog_strength: 0.0,
                     texture_key: Some(k),
                     kind: DrawKind::Backdrop25d,
+                    ..Default::default()
                 });
                 drew_backdrop = true;
             }
@@ -242,6 +246,7 @@ pub fn build_stage_draw_items(
             fog_strength: 0.0,
             texture_key: Some(k),
             kind: DrawKind::Backdrop25d,
+            ..Default::default()
         });
     }
 
@@ -261,6 +266,7 @@ pub fn build_stage_draw_items(
         fog_strength: 0.45,
         texture_key: None,
         kind: DrawKind::ToonNoOutline,
+        ..Default::default()
     });
     if spec.preset.as_deref().unwrap_or("taman_ghibli_sore") == "taman_ghibli_sore" {
         // Warm cream cobblestone park walkway along X axis
@@ -279,6 +285,7 @@ pub fn build_stage_draw_items(
             fog_strength: 0.35,
             texture_key: None,
             kind: DrawKind::ToonNoOutline,
+            ..Default::default()
         });
     }
 
@@ -328,6 +335,7 @@ fn append_prop(prop: &PropSpec, ol: [f32; 4], out: &mut Vec<DrawItem>) {
                 fog_strength: 0.0,
                 texture_key: None,
                 kind: DrawKind::ContactShadow,
+                ..Default::default()
             });
         }
         "table" => {

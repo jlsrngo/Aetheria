@@ -72,6 +72,7 @@ pub(crate) fn toon_item(
         fog_strength: 0.15,
         texture_key: None,
         kind: DrawKind::Toon,
+        ..Default::default()
     }
 }
 

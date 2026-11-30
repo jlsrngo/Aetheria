@@ -175,14 +175,46 @@ def export_grid_sheet(
     cv2.imwrite(out_path, sheet)
 
 
+def compute_dis_flow(prev_gray: np.ndarray, next_gray: np.ndarray) -> Optional[np.ndarray]:
+    """Computes fast CPU dense DIS optical flow at 0.5x scale and upsamples velocity vectors."""
+    h, w = prev_gray.shape[:2]
+    if h < 16 or w < 16 or not hasattr(cv2, "DISOpticalFlow_create"):
+        return None
+    half_w, half_h = max(8, w // 2), max(8, h // 2)
+    p_small = cv2.resize(prev_gray, (half_w, half_h), interpolation=cv2.INTER_AREA)
+    n_small = cv2.resize(next_gray, (half_w, half_h), interpolation=cv2.INTER_AREA)
+    dis = cv2.DISOpticalFlow_create(cv2.DISOPTICAL_FLOW_PRESET_FAST)
+    flow_small = dis.calc(p_small, n_small, None)
+    flow = cv2.resize(flow_small, (w, h), interpolation=cv2.INTER_LINEAR)
+    flow[:, :, 0] *= float(w) / float(half_w)
+    flow[:, :, 1] *= float(h) / float(half_h)
+    return flow
+
+
+def _sample_dense_flow_median(flow: np.ndarray, x: float, y: float, radius: int = 3) -> Tuple[float, float]:
+    h, w = flow.shape[:2]
+    ix = int(round(x))
+    iy = int(round(y))
+    x0 = max(0, ix - radius)
+    x1 = min(w, ix + radius + 1)
+    y0 = max(0, iy - radius)
+    y1 = min(h, iy + radius + 1)
+    patch = flow[y0:y1, x0:x1]
+    if patch.size == 0:
+        return 0.0, 0.0
+    return float(np.median(patch[:, :, 0])), float(np.median(patch[:, :, 1]))
+
+
 def step_constellation(
     prev_gray: np.ndarray,
     next_gray: np.ndarray,
     centers: np.ndarray,
+    dense_flow: Optional[np.ndarray] = None,
 ) -> Tuple[np.ndarray, np.ndarray]:
     """
-    Tracks M markers from prev_gray -> next_gray using a 5-point constellation
-    per marker + forward-backward consistency check.
+    Hybrid LK 5-point constellation + dense DIS optical flow consensus tracker.
+    Uses forward-backward consistency checking and falls back to dense DIS flow
+    when rapid whip/blur breaks sparse LK patches.
     Returns (next_centers [M, 2], step_confidence [M]).
     """
     m = centers.shape[0]
@@ -202,14 +234,40 @@ def step_constellation(
 
     next_centers = centers.copy()
     confs = np.zeros(m, dtype=np.float32)
+    max_step = 0.12 * math.hypot(w, h)
 
     for i in range(m):
         good = valid[i] & (fb_err[i] < 4.5)
+        dis_dx, dis_dy = (0.0, 0.0)
+        has_dis = dense_flow is not None
+        if has_dis:
+            dis_dx, dis_dy = _sample_dense_flow_median(dense_flow, float(centers[i, 0]), float(centers[i, 1]))
+
         if np.any(good):
-            dx = float(np.median(deltas[i, good, 0]))
-            dy = float(np.median(deltas[i, good, 1]))
-            # Reject single-frame teleportation (> 12% of frame diagonal)
-            max_step = 0.12 * math.hypot(w, h)
+            lk_dx = float(np.median(deltas[i, good, 0]))
+            lk_dy = float(np.median(deltas[i, good, 1]))
+            med_err = float(np.median(fb_err[i, good]))
+            inlier_ratio = float(np.sum(good)) / float(k)
+            lk_conf = float(np.clip(inlier_ratio * math.exp(-med_err * 0.35), 0.05, 1.0))
+
+            if has_dis:
+                disagree = math.hypot(lk_dx - dis_dx, lk_dy - dis_dy)
+                if disagree < 4.5:
+                    dx = 0.80 * lk_dx + 0.20 * dis_dx
+                    dy = 0.80 * lk_dy + 0.20 * dis_dy
+                    conf = min(1.0, lk_conf * 1.08)
+                elif med_err < 2.2:
+                    dx = 0.65 * lk_dx + 0.35 * dis_dx
+                    dy = 0.65 * lk_dy + 0.35 * dis_dy
+                    conf = lk_conf * 0.82
+                else:
+                    dx = 0.35 * lk_dx + 0.65 * dis_dx
+                    dy = 0.35 * lk_dy + 0.65 * dis_dy
+                    conf = max(0.18, lk_conf * 0.55)
+            else:
+                dx, dy = lk_dx, lk_dy
+                conf = lk_conf
+
             step_len = math.hypot(dx, dy)
             if step_len > max_step:
                 scale = max_step / step_len
@@ -217,9 +275,16 @@ def step_constellation(
                 dy *= scale
             next_centers[i, 0] = float(np.clip(centers[i, 0] + dx, 1.0, w - 2.0))
             next_centers[i, 1] = float(np.clip(centers[i, 1] + dy, 1.0, h - 2.0))
-            med_err = float(np.median(fb_err[i, good]))
-            inlier_ratio = float(np.sum(good)) / float(k)
-            confs[i] = float(np.clip(inlier_ratio * math.exp(-med_err * 0.35), 0.05, 1.0))
+            confs[i] = float(np.clip(conf, 0.05, 1.0))
+        elif has_dis:
+            step_len = math.hypot(dis_dx, dis_dy)
+            if step_len > max_step:
+                scale = max_step / step_len
+                dis_dx *= scale
+                dis_dy *= scale
+            next_centers[i, 0] = float(np.clip(centers[i, 0] + dis_dx, 1.0, w - 2.0))
+            next_centers[i, 1] = float(np.clip(centers[i, 1] + dis_dy, 1.0, h - 2.0))
+            confs[i] = 0.28
         else:
             confs[i] = 0.05
 
@@ -231,6 +296,7 @@ def track_direction(
     start_idx: int,
     end_idx: int,
     init_centers: np.ndarray,
+    flow_cache: Optional[Dict[Tuple[int, int], Optional[np.ndarray]]] = None,
 ) -> Tuple[Dict[int, np.ndarray], Dict[int, np.ndarray]]:
     """Tracks markers linearly from start_idx to end_idx (inclusive)."""
     step = 1 if end_idx >= start_idx else -1
@@ -244,8 +310,15 @@ def track_direction(
     idx = start_idx
     while idx != end_idx:
         nxt = idx + step
-        curr_pos, step_conf = step_constellation(gray_frames[idx], gray_frames[nxt], curr_pos)
-        # Gentle confidence decay with distance from anchor + drop on high FB error
+        dense_flow = None
+        if flow_cache is not None:
+            key = (idx, nxt)
+            if key not in flow_cache:
+                flow_cache[key] = compute_dis_flow(gray_frames[idx], gray_frames[nxt])
+            dense_flow = flow_cache[key]
+        curr_pos, step_conf = step_constellation(
+            gray_frames[idx], gray_frames[nxt], curr_pos, dense_flow=dense_flow
+        )
         cum_conf = np.clip(cum_conf * (0.985 + 0.015 * step_conf) * (0.55 + 0.45 * step_conf), 0.05, 1.0)
         pos_map[nxt] = curr_pos.copy()
         conf_map[nxt] = cum_conf.copy()
@@ -322,11 +395,12 @@ def track_markers_from_anchors(
 
     pos_out = np.zeros((n, m, 2), dtype=np.float32)
     conf_out = np.zeros((n, m), dtype=np.float32)
+    flow_cache: Dict[Tuple[int, int], Optional[np.ndarray]] = {}
 
     # 1. Before first anchor (track backward)
     first_idx, first_pts = anchors[0]
     if first_idx > 0:
-        b_pos, b_conf = track_direction(gray_frames, first_idx, 0, first_pts)
+        b_pos, b_conf = track_direction(gray_frames, first_idx, 0, first_pts, flow_cache=flow_cache)
         for t in range(0, first_idx + 1):
             pos_out[t] = b_pos[t]
             conf_out[t] = b_conf[t]
@@ -338,8 +412,8 @@ def track_markers_from_anchors(
     for k in range(len(anchors) - 1):
         idx0, pts0 = anchors[k]
         idx1, pts1 = anchors[k + 1]
-        fwd_pos, fwd_conf = track_direction(gray_frames, idx0, idx1, pts0)
-        bwd_pos, bwd_conf = track_direction(gray_frames, idx1, idx0, pts1)
+        fwd_pos, fwd_conf = track_direction(gray_frames, idx0, idx1, pts0, flow_cache=flow_cache)
+        bwd_pos, bwd_conf = track_direction(gray_frames, idx1, idx0, pts1, flow_cache=flow_cache)
         span = max(1, idx1 - idx0)
         for t in range(idx0, idx1 + 1):
             u = float(t - idx0) / float(span)
@@ -355,14 +429,101 @@ def track_markers_from_anchors(
     # 3. After last anchor (track forward)
     last_idx, last_pts = anchors[-1]
     if last_idx < n - 1:
-        f_pos, f_conf = track_direction(gray_frames, last_idx, n - 1, last_pts)
+        f_pos, f_conf = track_direction(gray_frames, last_idx, n - 1, last_pts, flow_cache=flow_cache)
         for t in range(last_idx, n):
             pos_out[t] = f_pos[t]
             conf_out[t] = f_conf[t]
 
     anchor_indices = [idx for idx, _ in anchors]
+    pos_out = enforce_bone_length_consistency(pos_out, conf_out, anchor_indices, w, h)
     pos_out = smooth_trajectories(pos_out, anchor_indices, sigma=1.1)
     return pos_out, conf_out, anchor_indices
+
+
+def enforce_bone_length_consistency(
+    pos_arr: np.ndarray,
+    conf_arr: np.ndarray,
+    anchor_indices: List[int],
+    w: int,
+    h: int,
+) -> np.ndarray:
+    """Clamps implausible limb stretching on low-confidence frames using high-confidence bone spans."""
+    n = pos_arr.shape[0]
+    if n < 3:
+        return pos_arr
+    name_to_idx = {name: i for i, name in enumerate(MARKER_NAMES)}
+    out = pos_arr.copy()
+    anchor_set = set(anchor_indices)
+    pairs = [
+        ("chest", "head"),
+        ("pelvis", "chest"),
+        ("shoulderL", "elbowL"),
+        ("elbowL", "handL"),
+        ("shoulderR", "elbowR"),
+        ("elbowR", "handR"),
+        ("pelvis", "kneeL"),
+        ("kneeL", "footL"),
+        ("pelvis", "kneeR"),
+        ("kneeR", "footR"),
+    ]
+    for parent_n, child_n in pairs:
+        pi, ci = name_to_idx[parent_n], name_to_idx[child_n]
+        high = (conf_arr[:, pi] >= 0.65) & (conf_arr[:, ci] >= 0.65)
+        dists = np.linalg.norm(out[:, ci, :] - out[:, pi, :], axis=1)
+        ref_dists = dists[high] if np.any(high) else dists
+        max_len = float(np.percentile(ref_dists, 90)) * 1.32
+        max_len = max(max_len, 16.0)
+        for t in range(n):
+            if t in anchor_set or conf_arr[t, ci] >= 0.45:
+                continue
+            vec = out[t, ci, :] - out[t, pi, :]
+            d = float(np.linalg.norm(vec))
+            if d > max_len and d > 1e-4:
+                clamped = out[t, pi, :] + (vec / d) * max_len
+                out[t, ci, 0] = float(np.clip(clamped[0], 1.0, max(2, w - 2)))
+                out[t, ci, 1] = float(np.clip(clamped[1], 1.0, max(2, h - 2)))
+    return out
+
+
+def extract_reanchor_segments(
+    confs: np.ndarray,
+    fps: float,
+    threshold: float = 0.42,
+) -> List[dict]:
+    """Identifies contiguous low-confidence frame spans needing LLM Vision re-anchoring."""
+    n, m = confs.shape
+    min_per_frame = np.min(confs, axis=1)
+    segments: List[dict] = []
+    start = None
+    for t in range(n):
+        is_low = float(min_per_frame[t]) < threshold
+        if is_low and start is None:
+            start = t
+        elif (not is_low or t == n - 1) and start is not None:
+            end = t if (not is_low) else t
+            if not is_low:
+                end = t - 1
+            if end - start >= 1:
+                seg_confs = min_per_frame[start : end + 1]
+                peak_rel = int(np.argmin(seg_confs))
+                peak_f = start + peak_rel
+                worst = [
+                    MARKER_NAMES[i]
+                    for i in range(m)
+                    if float(np.min(confs[start : end + 1, i])) < threshold
+                ]
+                segments.append(
+                    {
+                        "startFrame": start,
+                        "endFrame": end,
+                        "peakFrame": peak_f,
+                        "t": round(peak_f / max(fps, 1e-3), 4),
+                        "minConfidence": round(float(np.min(seg_confs)), 3),
+                        "worstMarkers": worst[:5],
+                    }
+                )
+            start = None
+    return segments[:12]
 
 
 def draw_marker_overlay(
@@ -458,6 +619,12 @@ def main() -> int:
     ap.add_argument("--out", help="Output tracked markers JSON path")
     ap.add_argument("--preview-sheet", help="Output 6-frame red-dot overlay contact sheet PNG")
     ap.add_argument("--preview-video", help="Output red-dot overlay preview MP4")
+    ap.add_argument(
+        "--confidence-threshold",
+        type=float,
+        default=0.42,
+        help="Minimum marker confidence threshold before flagging a segment for re-anchoring",
+    )
     args = ap.parse_args()
 
     bgr_frames, gray_frames, fps, w, h = load_video_clip(
@@ -480,6 +647,7 @@ def main() -> int:
 
         frames_out = []
         low_conf_times = []
+        thresh = max(0.1, min(0.9, float(args.confidence_threshold)))
         for idx in range(len(bgr_frames)):
             t_sec = round(idx / fps, 4)
             mk_out = {}
@@ -492,11 +660,13 @@ def main() -> int:
                 if c < min_c:
                     min_c = c
             frames_out.append({"t": t_sec, "markers": mk_out})
-            if min_c < 0.40:
+            if min_c < thresh:
                 low_conf_times.append(t_sec)
 
+        reanchor_segments = extract_reanchor_segments(confs, fps, threshold=thresh)
         out_doc = {
             "version": 1,
+            "trackerMode": "hybrid_lk_dis_v2",
             "fps": round(fps, 3),
             "width": w,
             "height": h,
@@ -504,6 +674,7 @@ def main() -> int:
             "markerNames": MARKER_NAMES,
             "anchorFrames": anchor_indices,
             "lowConfidenceTimes": low_conf_times[:24],
+            "reanchorSuggestions": reanchor_segments,
             "frames": frames_out,
         }
 
@@ -513,7 +684,8 @@ def main() -> int:
                 json.dump(out_doc, f, indent=2)
             print(
                 f"MARKERS_OK: {args.out} ({len(frames_out)} frames, "
-                f"anchors={anchor_indices}, low_conf={len(low_conf_times)})"
+                f"anchors={anchor_indices}, low_conf={len(low_conf_times)}, "
+                f"reanchor_segments={len(reanchor_segments)})"
             )
 
     return 0

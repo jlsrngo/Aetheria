@@ -7,6 +7,7 @@ use crate::gltf_model::LoadedGltfModel;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
 use crate::marker_solver::MarkerTrack;
 use crate::motion_library::MotionLibrary;
+use crate::part_attach::{prepare_part_set, PreparedPartSet};
 use crate::schema::RigFilmSpec;
 use crate::sprite_clip::LoadedSpriteClip;
 use std::collections::HashMap;
@@ -18,6 +19,7 @@ pub(crate) struct SceneAssetCaches {
     pub gltf_models_cache: HashMap<String, LoadedGltfModel>,
     pub cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     pub marker_tracks_cache: HashMap<String, MarkerTrack>,
+    pub part_sets_cache: HashMap<String, PreparedPartSet>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -173,6 +175,42 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
+    let mut part_sets_cache = HashMap::new();
+    for a in &spec.actors {
+        if let Some(ref rel_ps) = a.part_set {
+            let rel = rel_ps.trim();
+            if !rel.is_empty() {
+                if rel.contains("..") || PathBuf::from(rel).is_absolute() {
+                    return Err(format!("Actor '{}' part_set '{}' escapes isolated workspace", a.id, rel));
+                }
+                let root = project_root.ok_or_else(|| {
+                    format!("Actor '{}' part_set '{}' requires an isolated project root", a.id, rel)
+                })?;
+                if !part_sets_cache.contains_key(rel) {
+                    let full = root.join(rel);
+                    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                    let canon_file = full
+                        .canonicalize()
+                        .map_err(|e| format!("Failed locating part_set '{}': {}", rel, e))?;
+                    if !canon_file.starts_with(&canon_root) {
+                        return Err(format!("Actor '{}' part_set '{}' escapes isolated workspace", a.id, rel));
+                    }
+                    let raw = std::fs::read_to_string(&canon_file)
+                        .map_err(|e| format!("Failed reading part_set '{}': {}", rel, e))?;
+                    let ps_spec: crate::part_spec::PartSetSpec = serde_json::from_str(&raw)
+                        .map_err(|e| format!("[PERIKSA] Invalid part_set JSON '{}': {}", rel, e))?;
+                    let prepared = prepare_part_set(&ps_spec, &HashMap::new(), canon_file.parent())?;
+                    part_sets_cache.insert(rel.to_string(), prepared);
+                }
+            }
+        }
+        if let Some(ref inline_ps) = a.inline_part_set {
+            let key = format!("inline:{}", a.id);
+            let prepared = prepare_part_set(inline_ps, &HashMap::new(), project_root)?;
+            part_sets_cache.insert(key, prepared);
+        }
+    }
+
     let vo_lipsync = project_root.and_then(|root| {
         let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
         let vo_path = root.join(vo_rel);
@@ -189,6 +227,7 @@ pub(crate) fn preload_scene_assets(
         gltf_models_cache,
         cutout_rigs_cache,
         marker_tracks_cache,
+        part_sets_cache,
         vo_lipsync,
     })
 }

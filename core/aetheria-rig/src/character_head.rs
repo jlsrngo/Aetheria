@@ -80,6 +80,7 @@ pub(crate) fn append_head_and_hair(
             fog_strength: 0.0,
             texture_key: Some(face_tex_key),
             kind: DrawKind::FacePatch,
+            ..Default::default()
         });
     } else {
         let joint_col = style.hair;

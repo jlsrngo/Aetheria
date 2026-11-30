@@ -14,6 +14,9 @@ struct ObjectUniform {
     shadow_color: vec4<f32>,
     outline_color: vec4<f32>,
     params: vec4<f32>,
+    rim_color: vec4<f32>,
+    mtoon_params: vec4<f32>,
+    uv_transform: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;

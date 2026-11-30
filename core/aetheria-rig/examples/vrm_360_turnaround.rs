@@ -192,6 +192,8 @@ fn render_motion_video(
         height: h,
         fps,
         anime_stepped_fps: None,
+        render_profile: None,
+        painterly_strength: None,
         audio: None,
         stage: if bvh_file.is_some() || control_rig_demo || markers_file.is_some() {
             StageSpec {
@@ -245,6 +247,7 @@ fn render_motion_video(
                             arm_r: ArmControl { bend: 0.14, out: 0.06, ..Default::default() },
                             ..Default::default()
                         },
+                        ..Default::default()
                     },
                     // 1.1s: Wide outward step + deep squat crouch + expressive pointing gesture
                     ControlRigKeyframe {
@@ -262,6 +265,7 @@ fn render_motion_video(
                             leg_r: LegControl { out: 0.28, forward: -0.08, lift: 0.0, turn_deg: 12.0 },
                             ..Default::default()
                         },
+                        ..Default::default()
                     },
                     // 2.3s: Full 90-deg turn left + high knee march + arm across chest (anti-clipped!)
                     ControlRigKeyframe {
@@ -278,6 +282,7 @@ fn render_motion_video(
                             leg_r: LegControl { forward: -0.15, out: 0.05, lift: 0.0, turn_deg: 0.0 },
                             ..Default::default()
                         },
+                        ..Default::default()
                     },
                     // 3.6s: Smooth 180-deg sweep to +90-deg right + wide open arms + head look back at camera
                     ControlRigKeyframe {
@@ -296,6 +301,7 @@ fn render_motion_video(
                             leg_r: LegControl { forward: 0.28, out: 0.25, lift: 0.0, turn_deg: 20.0 },
                             ..Default::default()
                         },
+                        ..Default::default()
                     },
                     // 4.9s: Turn back to front + celebratory high wave + lively hip sway
                     ControlRigKeyframe {
@@ -313,6 +319,7 @@ fn render_motion_video(
                             leg_r: LegControl { out: 0.22, forward: -0.05, lift: 0.0, turn_deg: 10.0 },
                             ..Default::default()
                         },
+                        ..Default::default()
                     },
                     // 6.0s: Relaxed upbeat finish
                     ControlRigKeyframe {
@@ -327,12 +334,14 @@ fn render_motion_video(
                             leg_r: LegControl { out: 0.18, lift: 0.0, ..Default::default() },
                             ..Default::default()
                         },
+                        ..Default::default()
                     },
                 ]
             } else {
                 Vec::new()
             },
             marker_track_path: None,
+            ..Default::default()
         }],
         timeline: if control_rig_demo || markers_file.is_some() {
             vec![TimelineBeat {

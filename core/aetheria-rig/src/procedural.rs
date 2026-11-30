@@ -133,9 +133,9 @@ fn build_base_pose(
                     0 => {
                         let hop_p = (t / 0.48).clamp(0.0, 1.0);
                         let land_p = ((t - 0.48) / 0.47).clamp(0.0, 1.0);
-                        let hop_arc = (hop_p * PI).sin();
-                        let squat = eval_ease(Some("out_back"), (land_p / 0.55).clamp(0.0, 1.0)).clamp(0.0, 1.06)
-                            * (1.0 - 0.35 * eval_ease(Some("in_out_cubic"), ((land_p - 0.55) / 0.45).clamp(0.0, 1.0)));
+                        let hop_arc = (eval_ease(Some("anime_snap"), hop_p) * PI).sin().max(0.0);
+                        let squat = eval_ease(Some("anime_anticipation"), (land_p / 0.55).clamp(0.0, 1.0)).clamp(-0.08, 1.08)
+                            * (1.0 - 0.35 * eval_ease(Some("anime_overshoot"), ((land_p - 0.55) / 0.45).clamp(0.0, 1.0)));
                         let py = (-0.024 - 0.070 * squat - 0.018 * (1.0 - hop_arc)).min(-0.016);
                         let px = -0.048 * hop_arc + 0.022 * squat;
                         let lean = 0.11 * squat - 0.03 * hop_arc;
@@ -189,7 +189,7 @@ fn build_base_pose(
                     2 => {
                         let u = ((t - 2.15) / 1.60).clamp(0.0, 1.0);
                         let pump = (u * TAU * 2.0).sin();
-                        let crouch = eval_ease(Some("in_out_cubic"), (u * PI).sin());
+                        let crouch = eval_ease(Some("anime_overshoot"), (u * PI).sin().clamp(0.0, 1.0));
                         let dip = (-pump).max(0.0);
                         let pop = pump.max(0.0);
                         let k_l = (u * TAU * 1.5).sin().max(0.0) * 0.24;
@@ -248,23 +248,23 @@ fn build_base_pose(
                 }
             };
 
-            // C1-continuous 0.32s cubic crossfades across all beat boundaries (0.95s, 2.15s, 3.75s)!
+            // Snappy F-Curve crossfades across all beat boundaries (0.95s, 2.15s, 3.75s)!
             let t = global_t % 6.0;
             const XFADE: f32 = 0.32;
             let f = if t < 0.95 - XFADE * 0.5 {
                 eval_beat(0, t)
             } else if t < 0.95 + XFADE * 0.5 {
-                let w = eval_ease(Some("in_out_cubic"), (t - (0.95 - XFADE * 0.5)) / XFADE);
+                let w = eval_ease(Some("snappy_in_out"), (t - (0.95 - XFADE * 0.5)) / XFADE);
                 eval_beat(0, t).lerp(eval_beat(1, t), w)
             } else if t < 2.15 - XFADE * 0.5 {
                 eval_beat(1, t)
             } else if t < 2.15 + XFADE * 0.5 {
-                let w = eval_ease(Some("in_out_cubic"), (t - (2.15 - XFADE * 0.5)) / XFADE);
+                let w = eval_ease(Some("anime_snap"), (t - (2.15 - XFADE * 0.5)) / XFADE);
                 eval_beat(1, t).lerp(eval_beat(2, t), w)
             } else if t < 3.75 - XFADE * 0.5 {
                 eval_beat(2, t)
             } else if t < 3.75 + XFADE * 0.5 {
-                let w = eval_ease(Some("in_out_cubic"), (t - (3.75 - XFADE * 0.5)) / XFADE);
+                let w = eval_ease(Some("anime_hold"), (t - (3.75 - XFADE * 0.5)) / XFADE);
                 eval_beat(2, t).lerp(eval_beat(3, t), w)
             } else {
                 eval_beat(3, t)
@@ -274,7 +274,9 @@ fn build_base_pose(
             let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
 
             pose.pelvis_offset = f.pel * leg_ratio;
-            pose.squash_stretch = Vec3::ONE;
+            let hop_lift = f.lift_l.max(f.lift_r);
+            let squash_sy = 1.0 + hop_lift * 0.24 + (f.pel.y + 0.032) * 1.15;
+            pose.squash_stretch = volume_preserving_squash(squash_sy);
             pose.set_euler(BoneId::Pelvis, f.pel_e.x, f.pel_e.y, f.pel_e.z);
             pose.set_euler(BoneId::SpineLower, f.sp_lo.x, f.sp_lo.y, f.sp_lo.z);
             pose.set_euler(BoneId::SpineUpper, f.sp_up.x, f.sp_up.y, f.sp_up.z);

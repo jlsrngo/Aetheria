@@ -344,6 +344,7 @@ impl PreparedPartSet {
                 fog_strength: 0.20,
                 texture_key: part.texture_key,
                 kind,
+                ..Default::default()
             });
         }
     }

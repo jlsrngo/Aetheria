@@ -4,9 +4,15 @@
 use crate::character::MESH_GROUND_QUAD;
 use crate::face_atlas::{FaceState, Viseme};
 use crate::gltf_model::{GltfAnimClip, GltfChannelValues, GltfPrimitive, LoadedGltfModel};
+use crate::gltf_retarget_ext::{
+    apply_eye_bone_look, apply_post_smooth_leg_ik_grounding, apply_robo_chain_ccd_ik,
+    resolve_finger_curl_and_splay,
+};
+use crate::hand_rig::HandPose;
 use crate::mesh::{MeshData, Vertex};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, WorldSkeleton};
+use crate::vrm_extensions::{evaluate_vrm_expressions, EvaluatedVrmExpressions};
 use crate::vrm_spring::{apply_vrm_spring_bones_stateful, VrmSpringRuntime};
 use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use std::collections::hash_map::DefaultHasher;
@@ -83,6 +89,8 @@ fn apply_world_skeleton_retarget(
     global_t: f32,
     action_name: &str,
     face: &FaceState,
+    hand_l: HandPose,
+    hand_r: HandPose,
     node_t: &mut [Vec3],
     node_r: &mut [Quat],
 ) {
@@ -388,77 +396,49 @@ fn apply_world_skeleton_retarget(
                 0.92
             };
 
-            let (finger_idx, rest_curl, splay_dir) = if nm.contains("thumb") {
-                (0.0f32, 0.26f32, 0.12f32)
-            } else if nm.contains("index") {
-                (1.0f32, 0.40f32, 0.08f32)
-            } else if nm.contains("middle") {
-                (2.0f32, 0.52f32, 0.0f32)
-            } else if nm.contains("ring") {
-                (3.0f32, 0.64f32, -0.07f32)
-            } else {
-                (4.0f32, 0.74f32, -0.14f32)
-            };
+            let hand_r_raise = ((skel.bone_pos(BoneId::HandR).y - skel.bone_pos(BoneId::UpperArmR).y) + 0.08)
+                .clamp(0.0, 0.36)
+                / 0.36;
+            let hand_l_raise = ((skel.bone_pos(BoneId::HandL).y - skel.bone_pos(BoneId::UpperArmL).y) + 0.08)
+                .clamp(0.0, 0.36)
+                / 0.36;
+            let is_talking = face.mouth_open > 0.04 || action_name.eq_ignore_ascii_case("talk_gesture");
+            let talk_cadence = if is_talking { 0.5 + 0.5 * (global_t * 4.4).sin() } else { 0.0 };
+            let is_walking = action_name.eq_ignore_ascii_case("walk") || action_name.eq_ignore_ascii_case("run");
+            let hand_raise = if is_left { hand_l_raise } else { hand_r_raise };
+            let hp = if is_left { hand_l } else { hand_r };
 
-            let (curl, spread_z) = if is_robo {
-                // Expressive cascading mecha-hand flex wave (clearly alive & mechanical-organic!)
-                let wave = (global_t * 2.1 - finger_idx * 0.48).sin();
-                let grip = 0.48 + wave * 0.36;
-                let splay = if is_proximal { splay_dir * (0.35 - wave * 0.55) } else { 0.0 };
-                ((grip * seg_mul).clamp(0.05, 1.18), splay)
-            } else {
-                let hand_r_raise = ((skel.bone_pos(BoneId::HandR).y - skel.bone_pos(BoneId::UpperArmR).y) + 0.08)
-                    .clamp(0.0, 0.36)
-                    / 0.36;
-                let hand_l_raise = ((skel.bone_pos(BoneId::HandL).y - skel.bone_pos(BoneId::UpperArmL).y) + 0.08)
-                    .clamp(0.0, 0.36)
-                    / 0.36;
-                let is_talking = face.mouth_open > 0.04 || action_name.eq_ignore_ascii_case("talk_gesture");
-                let talk_cadence = if is_talking { 0.5 + 0.5 * (global_t * 4.4).sin() } else { 0.0 };
-                let is_walking = action_name.eq_ignore_ascii_case("walk") || action_name.eq_ignore_ascii_case("run");
-
-                let raise = if is_left { hand_l_raise } else { hand_r_raise };
-                let side_phase = if is_left { 0.0 } else { 1.6 };
-                // Per-finger cascading ripple (index leads, pinky follows!)
-                let ripple = (global_t * 3.2 + side_phase - finger_idx * 0.38).sin();
-                let walk_flex = if is_walking {
-                    (global_t * 5.2 + side_phase - finger_idx * 0.28).sin() * 0.18
-                } else {
-                    0.0
-                };
-                // Open hand smoothly when waving or gesturing while talking; tight FIST during Beat 3 joy_dance fist-pump!
-                let joy_t = global_t % 6.0;
-                let joy_fist = is_joy_dance && (2.15..3.75).contains(&joy_t);
-                let joy_open_wave = is_joy_dance && is_left && ((0.95..2.15).contains(&joy_t) || joy_t >= 3.75);
-                let (target_curl, open_amt) = if joy_fist {
-                    let fist_base = if nm.contains("thumb") { 0.85 } else { 1.18 };
-                    (fist_base + ripple * 0.05, 0.0f32)
-                } else if joy_open_wave {
-                    (0.05 + ripple.abs() * 0.08, 1.0f32)
-                } else {
-                    let oa = (raise * 0.88 + talk_cadence * 0.55).clamp(0.0, 0.92);
-                    let tc = rest_curl * (1.0 - oa * 0.82)
-                        + ripple * (0.14 + oa * 0.08)
-                        + walk_flex;
-                    (tc, oa)
-                };
-                let splay = if is_proximal {
-                    let sign = if is_left { 1.0 } else { -1.0 };
-                    if joy_fist {
-                        0.0
-                    } else {
-                        sign * splay_dir * (0.25 + open_amt * 1.25 + ripple * 0.25)
-                    }
-                } else {
-                    0.0
-                };
-                ((target_curl * seg_mul).clamp(0.02, 1.42), splay)
-            };
+            let (curl, spread_z) = resolve_finger_curl_and_splay(
+                hp,
+                &nm,
+                is_left,
+                is_proximal,
+                seg_mul,
+                is_robo,
+                is_joy_dance,
+                global_t,
+                hand_raise,
+                talk_cadence,
+                is_walking,
+            );
 
             let finger_q = Quat::from_euler(EulerRot::YXZ, 0.0, curl, spread_z);
             node_r[ni] = (node_r[ni] * finger_q).normalize();
         }
     }
+
+    let rest_s: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_s).collect();
+    apply_robo_chain_ccd_ik(
+        model,
+        skel,
+        global_t,
+        action_name,
+        node_t,
+        node_r,
+        &rest_s,
+        compute_world_matrices,
+    );
+    apply_eye_bone_look(model, face, node_r);
 }
 
 fn compute_world_matrices(
@@ -585,6 +565,18 @@ fn morph_weight_for_target(name: &str, face: &FaceState, global_t: f32, action_n
     if (n.contains("sad") || n.contains("sorrow")) && (expr == "sedih" || expr == "sad") {
         return 0.85;
     }
+    if n == "look_left" || n == "lookleft" {
+        return (-face.look[0].clamp(-1.0, 1.0)).max(0.0);
+    }
+    if n == "look_right" || n == "lookright" {
+        return face.look[0].clamp(-1.0, 1.0).max(0.0);
+    }
+    if n == "look_up" || n == "lookup" {
+        return face.look[1].clamp(-1.0, 1.0).max(0.0);
+    }
+    if n == "look_down" || n == "lookdown" {
+        return (-face.look[1].clamp(-1.0, 1.0)).max(0.0);
+    }
     if (n.contains("surprised") || n.contains("shock") || n == "face_surprise")
         && (expr == "kaget" || expr == "surprised")
     {
@@ -595,12 +587,14 @@ fn morph_weight_for_target(name: &str, face: &FaceState, global_t: f32, action_n
 
 fn build_skinned_mesh(
     prim: &GltfPrimitive,
+    mesh_idx: usize,
     skin_mats: Option<&[Mat4]>,
     foot_joint_mask: Option<&[bool]>,
     node_mat: Mat4,
     face: &FaceState,
     global_t: f32,
     action_name: &str,
+    expr_eval: &EvaluatedVrmExpressions,
 ) -> (MeshData, f32) {
     let vcount = prim.positions.len();
     let has_skin = skin_mats.is_some()
@@ -610,7 +604,12 @@ fn build_skinned_mesh(
     let morph_ws: Vec<f32> = prim
         .morph_targets
         .iter()
-        .map(|mt| morph_weight_for_target(&mt.name, face, global_t, action_name))
+        .enumerate()
+        .map(|(mi, mt)| {
+            let bind_w = expr_eval.morph_weights.get(&(mesh_idx, mi)).copied().unwrap_or(0.0);
+            let name_w = morph_weight_for_target(&mt.name, face, global_t, action_name);
+            bind_w.max(name_w)
+        })
         .collect();
 
     let mut foot_min_y = f32::INFINITY;
@@ -821,6 +820,11 @@ pub struct GltfPoseSmoother {
 }
 
 impl GltfPoseSmoother {
+    pub(crate) fn has_valid_history(&self, global_t: f32, n_t: usize, n_r: usize) -> bool {
+        let dt = global_t - self.last_t;
+        self.node_r.len() == n_r && self.node_t.len() == n_t && dt > 1e-5 && dt <= 0.25
+    }
+
     /// Temporally smooths the floor-contact `min_foot_y` so landing/crossover between Left and Right
     /// feet never causes a 1-frame vertical jolt/flicker.
     fn smooth_min_foot_y(&mut self, raw_min_y: f32) -> f32 {
@@ -1005,7 +1009,7 @@ pub fn emit_gltf_actor(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
-    emit_gltf_actor_smooth(
+    emit_gltf_actor_with_hands(
         actor_id,
         model,
         skel,
@@ -1018,6 +1022,8 @@ pub fn emit_gltf_actor(
         action_name,
         explicit_anim,
         face,
+        HandPose::Relaxed,
+        HandPose::Relaxed,
         None,
         renderer,
         out,
@@ -1042,6 +1048,49 @@ pub fn emit_gltf_actor_smooth(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
+    emit_gltf_actor_with_hands(
+        actor_id,
+        model,
+        skel,
+        world_pos,
+        actor_world_vel,
+        yaw_deg,
+        scale,
+        local_t,
+        global_t,
+        action_name,
+        explicit_anim,
+        face,
+        HandPose::Relaxed,
+        HandPose::Relaxed,
+        smoother,
+        renderer,
+        out,
+    );
+}
+
+/// Emits a skinned `.glb` / `.vrm` actor with explicit left/right `HandPose` gestures,
+/// eye bone/morph look, `VRMC_vrm.expressions`, `squash_stretch`, and post-smoothing leg IK.
+#[allow(clippy::too_many_arguments)]
+pub fn emit_gltf_actor_with_hands(
+    actor_id: &str,
+    model: &LoadedGltfModel,
+    skel: &WorldSkeleton,
+    world_pos: Vec3,
+    actor_world_vel: Vec3,
+    yaw_deg: f32,
+    scale: f32,
+    local_t: f32,
+    global_t: f32,
+    action_name: &str,
+    explicit_anim: Option<&str>,
+    face: &FaceState,
+    hand_l: HandPose,
+    hand_r: HandPose,
+    smoother: Option<&mut GltfPoseSmoother>,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) {
     // 1. Upload embedded textures once
     for (ti, tex) in model.textures.iter().enumerate() {
         let tk = gltf_tex_key(&model.cache_id, ti);
@@ -1061,11 +1110,29 @@ pub fn emit_gltf_actor_smooth(
     if let Some(clip) = clip_opt {
         apply_embedded_clip(clip, local_t, &mut node_t, &mut node_r, &mut node_s);
     } else if !model.humanoid_map.is_empty() {
-        apply_world_skeleton_retarget(model, skel, global_t, action_name, face, &mut node_t, &mut node_r);
+        apply_world_skeleton_retarget(
+            model, skel, global_t, action_name, face, hand_l, hand_r, &mut node_t, &mut node_r,
+        );
     }
     let mut smoother = smoother;
     if let Some(sm) = smoother.as_deref_mut() {
+        let had_hist = sm.has_valid_history(global_t, node_t.len(), node_r.len());
+        let pre_mats = if had_hist {
+            Some(compute_world_matrices(model, &node_t, &node_r, &node_s))
+        } else {
+            None
+        };
         sm.filter(model, global_t, action_name, &mut node_t, &mut node_r);
+        if let Some(ref pre) = pre_mats {
+            apply_post_smooth_leg_ik_grounding(
+                model,
+                pre,
+                &node_t,
+                &mut node_r,
+                &node_s,
+                compute_world_matrices,
+            );
+        }
     }
 
     let local_vel = Quat::from_rotation_y(-yaw_deg.to_radians()) * actor_world_vel;
@@ -1130,6 +1197,7 @@ pub fn emit_gltf_actor_smooth(
     // 3. Skin all primitives, apply pose-driven anime cloth folds on cloth materials (`huku_bake`, etc.),
     // and measure exact lowest FOOT/TOE vertex so toes & heels stay pinned cleanly above the floor!
     let cloth_state = ClothFoldState::from_skeleton(skel, local_vel, global_t);
+    let expr_eval = evaluate_vrm_expressions(&model.expressions, &model.nodes, face, global_t, action_name);
     let mut skinned_prims: Vec<(&GltfPrimitive, u64)> = Vec::new();
     let mut min_foot_y = f32::INFINITY;
     for (ni, node) in model.nodes.iter().enumerate() {
@@ -1170,12 +1238,14 @@ pub fn emit_gltf_actor_smooth(
         for (pi, prim) in mesh_def.primitives.iter().enumerate() {
             let (mut skinned, f_min_y) = build_skinned_mesh(
                 prim,
+                mi,
                 skin_mats.as_deref(),
                 foot_mask.as_deref(),
                 world_mats[ni],
                 face,
                 global_t,
                 action_name,
+                &expr_eval,
             );
             if is_cloth_material(&prim.material_name) {
                 apply_pose_driven_cloth_folds(&mut skinned, &cloth_state, model.rest_height_m);
@@ -1189,10 +1259,15 @@ pub fn emit_gltf_actor_smooth(
         }
     }
 
-    // 4. Normalize to ~1.65m anime stature (uniform scale -> zero warp!) + smoothed toe/heel floor pin (+3mm)
+    // 4. Normalize to ~1.65m anime stature + ground-anchored `squash_stretch` + smoothed toe/heel floor pin (+3mm)
     // + continuous stance-foot XZ anchor lock so foot touchdown has ZERO 1-frame jolt/flicker!
     let target_h = 1.65 * scale;
     let norm_s = target_h / model.rest_height_m.max(0.1);
+    let ss = Vec3::new(
+        if skel.squash_stretch.x.is_finite() { skel.squash_stretch.x.clamp(0.76, 1.30) } else { 1.0 },
+        if skel.squash_stretch.y.is_finite() { skel.squash_stretch.y.clamp(0.76, 1.30) } else { 1.0 },
+        if skel.squash_stretch.z.is_finite() { skel.squash_stretch.z.clamp(0.76, 1.30) } else { 1.0 },
+    );
     let raw_min_y = if min_foot_y.is_finite() { min_foot_y } else { model.min_y };
     let effective_min_y = if let Some(sm) = smoother.as_deref_mut() {
         sm.smooth_min_foot_y(raw_min_y)
@@ -1201,7 +1276,7 @@ pub fn emit_gltf_actor_smooth(
     };
     let base_root_model = Mat4::from_translation(world_pos + Vec3::new(0.0, 0.003, 0.0))
         * Mat4::from_rotation_y(yaw_deg.to_radians())
-        * Mat4::from_scale(Vec3::splat(norm_s))
+        * Mat4::from_scale(Vec3::new(norm_s * ss.x, norm_s * ss.y, norm_s * ss.z))
         * Mat4::from_translation(Vec3::new(0.0, -effective_min_y, 0.0));
 
     let pin_xz = if let Some(sm) = smoother.as_deref_mut() {
@@ -1236,6 +1311,7 @@ pub fn emit_gltf_actor_smooth(
         fog_strength: 0.0,
         texture_key: None,
         kind: DrawKind::ContactShadow,
+        ..Default::default()
     });
     for foot_ni in [foot_l_ni, foot_r_ni].into_iter().flatten() {
         if let Some(&fm) = world_mats.get(foot_ni) {
@@ -1261,6 +1337,7 @@ pub fn emit_gltf_actor_smooth(
                     fog_strength: 0.0,
                     texture_key: None,
                     kind: DrawKind::ContactShadow,
+                    ..Default::default()
                 });
             }
         }
@@ -1309,9 +1386,33 @@ pub fn emit_gltf_actor_smooth(
                 prim.base_color
             };
 
-            // Warm anime cel shade multiplier (clean warm-peach tint on face, soft cool-violet on clothes/hair)
+            // Merge VRM expression material/UV overrides + MToon authored material properties
+            let mat_ovr = prim
+                .material_idx
+                .and_then(|mi| expr_eval.by_material_idx.get(&mi))
+                .or_else(|| expr_eval.by_material_name.get(&mat_l));
+            let base_c = mat_ovr
+                .and_then(|o| o.base_color)
+                .unwrap_or(base_c);
+            let emissive_boost = mat_ovr.and_then(|o| o.emissive_color).unwrap_or([0.0; 3]);
+            let base_c = if emissive_boost[0] + emissive_boost[1] + emissive_boost[2] > 0.01 {
+                [
+                    (base_c[0] + emissive_boost[0]).clamp(0.0, 1.0),
+                    (base_c[1] + emissive_boost[1]).clamp(0.0, 1.0),
+                    (base_c[2] + emissive_boost[2]).clamp(0.0, 1.0),
+                    base_c[3],
+                ]
+            } else {
+                base_c
+            };
+
+            // Warm anime cel shade multiplier (prefer authored MToon shadeColorFactor / _ShadeColor!)
             let shade_mul = if is_emissive {
                 if tkey.is_some() { [1.0, 1.0, 1.0, 1.0] } else { base_c }
+            } else if let Some(ovr_sc) = mat_ovr.and_then(|o| o.shade_color) {
+                ovr_sc
+            } else if let Some(mtoon_sc) = prim.mtoon.shade_color {
+                mtoon_sc
             } else if tkey.is_some() {
                 if is_face_skin {
                     [0.91, 0.83, 0.81, 1.0]
@@ -1322,17 +1423,48 @@ pub fn emit_gltf_actor_smooth(
                 crate::schema::derive_cel_shadow(base_c)
             };
 
+            let mut rim_rgb = mat_ovr
+                .and_then(|o| o.rim_color)
+                .unwrap_or(prim.mtoon.rim_color);
+            let mut rim_strength = if is_face_skin && prim.mtoon.shade_color.is_none() {
+                0.35
+            } else {
+                prim.mtoon.rim_strength
+            };
+            if let Some(mc) = prim.mtoon_matcap_tint {
+                rim_rgb = [
+                    (rim_rgb[0] * 0.65 + mc[0] * 0.35).clamp(0.0, 1.0),
+                    (rim_rgb[1] * 0.65 + mc[1] * 0.35).clamp(0.0, 1.0),
+                    (rim_rgb[2] * 0.65 + mc[2] * 0.35).clamp(0.0, 1.0),
+                ];
+                rim_strength = (rim_strength + 0.18).clamp(0.0, 1.0);
+            }
+            let outline_c = mat_ovr
+                .and_then(|o| o.outline_color)
+                .unwrap_or([0.14, 0.10, 0.12, 1.0]);
+            let uv_tf = mat_ovr
+                .and_then(|o| o.uv_transform)
+                .unwrap_or(prim.mtoon.uv_transform);
+
             out.push(DrawItem {
                 mesh_key: mkey,
                 model: root_model,
                 base_color: base_c,
                 shadow_color: shade_mul,
-                outline_color: [0.14, 0.10, 0.12, 1.0],
+                outline_color: outline_c,
                 outline_width: outline_w,
-                rim_strength: if is_face_skin { 0.35 } else { 0.65 },
+                rim_strength,
                 fog_strength: 0.12,
                 texture_key: tkey,
                 kind,
+                rim_color: [rim_rgb[0], rim_rgb[1], rim_rgb[2], prim.mtoon.rim_power],
+                mtoon_params: [
+                    prim.mtoon.shade_shift,
+                    prim.mtoon.shade_toony,
+                    prim.mtoon.rim_lift,
+                    1.0,
+                ],
+                uv_transform: uv_tf,
             });
     }
 }
@@ -1373,6 +1505,9 @@ mod tests {
             textures: Vec::new(),
             animations: Vec::new(),
             humanoid_map,
+            left_eye_node: None,
+            right_eye_node: None,
+            expressions: Vec::new(),
             spring_chains: Vec::new(),
             rest_world_rots,
             min_y: 0.0,
@@ -1385,7 +1520,17 @@ mod tests {
 
         let mut node_t: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_t).collect();
         let mut node_r: Vec<Quat> = model.nodes.iter().map(|n| n.rest_r).collect();
-        apply_world_skeleton_retarget(&model, &skel, 0.2, "idle", &FaceState::default(), &mut node_t, &mut node_r);
+        apply_world_skeleton_retarget(
+            &model,
+            &skel,
+            0.2,
+            "idle",
+            &FaceState::default(),
+            HandPose::Relaxed,
+            HandPose::Relaxed,
+            &mut node_t,
+            &mut node_r,
+        );
         let mats = compute_world_matrices(&model, &node_t, &node_r, &vec![Vec3::ONE; model.nodes.len()]);
 
         let uarm_dir = (mats[3].w_axis.truncate() - mats[2].w_axis.truncate()).normalize();
@@ -1399,5 +1544,96 @@ mod tests {
         let finger_world_dir = mats[5].to_scale_rotation_translation().1 * Vec3::Y;
         let finger_in_hand = hand_rot.inverse() * finger_world_dir;
         assert!(finger_in_hand.z > 0.10, "finger curled backward instead of inward toward palm: {finger_in_hand:?}");
+
+        // Explicit HandPose::Open extends index straighter than HandPose::Fist
+        let mut nr_open = model.nodes.iter().map(|n| n.rest_r).collect::<Vec<_>>();
+        let mut nr_fist = model.nodes.iter().map(|n| n.rest_r).collect::<Vec<_>>();
+        apply_world_skeleton_retarget(
+            &model, &skel, 0.2, "idle", &FaceState::default(),
+            HandPose::Open, HandPose::Open, &mut node_t.clone(), &mut nr_open,
+        );
+        apply_world_skeleton_retarget(
+            &model, &skel, 0.2, "idle", &FaceState::default(),
+            HandPose::Fist, HandPose::Fist, &mut node_t.clone(), &mut nr_fist,
+        );
+        let mats_open = compute_world_matrices(&model, &node_t, &nr_open, &vec![Vec3::ONE; model.nodes.len()]);
+        let mats_fist = compute_world_matrices(&model, &node_t, &nr_fist, &vec![Vec3::ONE; model.nodes.len()]);
+        let f_open = (mats_open[4].to_scale_rotation_translation().1.inverse()
+            * (mats_open[5].to_scale_rotation_translation().1 * Vec3::Y)).z;
+        let f_fist = (mats_fist[4].to_scale_rotation_translation().1.inverse()
+            * (mats_fist[5].to_scale_rotation_translation().1 * Vec3::Y)).z;
+        assert!(f_fist > f_open + 0.35, "Fist should curl index significantly deeper than Open (fist_z={f_fist:.3}, open_z={f_open:.3})");
+    }
+
+    #[test]
+    fn eye_look_rotates_vrm_eye_nodes_and_evaluates_vrm1_expressions() {
+        use crate::gltf_model::{GltfMesh, GltfMorphTarget, GltfPrimitive};
+        use crate::vrm_extensions::{
+            evaluate_vrm_expressions, MToonMaterialParams, VrmExpression, VrmMaterialColorBind,
+            VrmMaterialColorType, VrmMorphBind, VrmTextureTransformBind,
+        };
+        let nodes = vec![
+            GltfNode { name: "Head".into(), parent: None, rest_t: Vec3::new(0.0, 1.4, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: Some(0), skin_idx: None },
+            GltfNode { name: "LeftEye".into(), parent: Some(0), rest_t: Vec3::new(0.03, 0.05, 0.06), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+        ];
+        let model = LoadedGltfModel {
+            cache_id: "eye_expr_test".into(),
+            nodes,
+            meshes: vec![GltfMesh {
+                primitives: vec![GltfPrimitive {
+                    positions: vec![[0.0, 0.0, 0.0]],
+                    normals: vec![[0.0, 0.0, 1.0]],
+                    uvs: vec![[0.0, 0.0]],
+                    joints: Vec::new(),
+                    weights: Vec::new(),
+                    indices: vec![0],
+                    morph_targets: vec![GltfMorphTarget { name: "m0".into(), pos_deltas: vec![[0.0, 0.02, 0.0]] }],
+                    base_color: [1.0; 4],
+                    texture_idx: None,
+                    double_sided: false,
+                    alpha_cutout: false,
+                    alpha_blend: false,
+                    material_name: "eye_mat".into(),
+                    material_idx: Some(0),
+                    mtoon_outline_width: Some(0.0),
+                    mtoon: MToonMaterialParams::default(),
+                    mtoon_matcap_tint: None,
+                    emissive_factor: [0.0; 3],
+                }],
+            }],
+            skins: Vec::new(),
+            textures: Vec::new(),
+            animations: Vec::new(),
+            humanoid_map: [(BoneId::Head, 0)].into_iter().collect(),
+            left_eye_node: Some(1),
+            right_eye_node: None,
+            expressions: vec![VrmExpression {
+                name: "happy".into(),
+                morph_binds: vec![VrmMorphBind { node_idx: Some(0), mesh_idx: None, index: 0, weight: 0.9 }],
+                texture_transform_binds: vec![VrmTextureTransformBind { material_idx: 0, scale: [1.0, 1.0], offset: [0.25, 0.0] }],
+                material_color_binds: vec![VrmMaterialColorBind {
+                    material_idx: Some(0),
+                    material_name: None,
+                    bind_type: VrmMaterialColorType::ShadeColor,
+                    target_value: [0.6, 0.4, 0.5, 1.0],
+                }],
+            }],
+            spring_chains: Vec::new(),
+            rest_world_rots: vec![Quat::IDENTITY, Quat::IDENTITY],
+            min_y: 0.0,
+            rest_height_m: 1.5,
+        };
+
+        let skel = WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::anime_hero(), 1.0);
+        let face = FaceState { expr: "senang".into(), look: [0.8, 0.0], ..Default::default() };
+        let mut nt: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_t).collect();
+        let mut nr: Vec<Quat> = model.nodes.iter().map(|n| n.rest_r).collect();
+        apply_world_skeleton_retarget(&model, &skel, 0.1, "idle", &face, HandPose::Relaxed, HandPose::Relaxed, &mut nt, &mut nr);
+        assert!(nr[1].angle_between(Quat::IDENTITY) > 0.10, "leftEye should rotate with face.look");
+
+        let ev = evaluate_vrm_expressions(&model.expressions, &model.nodes, &face, 0.1, "idle");
+        assert!(ev.morph_weights.get(&(0, 0)).copied().unwrap_or(0.0) > 0.5);
+        assert!(ev.by_material_idx.get(&0).and_then(|o| o.uv_transform).unwrap()[2] > 0.15);
+        assert!(ev.by_material_idx.get(&0).and_then(|o| o.shade_color).is_some());
     }
 }

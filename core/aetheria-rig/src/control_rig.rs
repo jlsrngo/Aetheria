@@ -7,6 +7,7 @@
 //! anti-clipping, 2-bone grounded Foot IK, and smooth F-Curve interpolation.
 
 use crate::fcurve::eval_fcurve_ease;
+use crate::physics::volume_preserving_squash;
 use crate::skeleton::{BoneId, FootIkTarget, RigProportions, SkeletonPose};
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -135,6 +136,21 @@ pub struct ControlRigPose {
     pub leg_l: LegControl,
     #[serde(default)]
     pub leg_r: LegControl,
+    /// Airborne vertical jump height in meters (`0.0..=2.0`), cleanly lifting pelvis and releasing foot ground-lock.
+    #[serde(default)]
+    pub jump_height: f32,
+    /// Left clavicle shrug amount (`-1.0` depressed .. `0.0` neutral .. `+1.0` lifted).
+    #[serde(default)]
+    pub shoulder_shrug_l: f32,
+    /// Right clavicle shrug amount (`-1.0` depressed .. `0.0` neutral .. `+1.0` lifted).
+    #[serde(default)]
+    pub shoulder_shrug_r: f32,
+    /// Optional explicit squash & stretch `(sx, sy, sz)` multiplier (`0.78..=1.28`).
+    #[serde(default)]
+    pub squash_stretch: Option<[f32; 3]>,
+    /// When true, aims head & pupils smoothly toward active camera even across body turns.
+    #[serde(default)]
+    pub look_at_camera: bool,
 }
 
 impl ControlRigPose {
@@ -145,6 +161,13 @@ impl ControlRigPose {
         } else {
             0.0
         };
+        let ss = self.squash_stretch.map(|[sx, sy, sz]| {
+            [
+                if sx.is_finite() { sx.clamp(0.78, 1.28) } else { 1.0 },
+                if sy.is_finite() { sy.clamp(0.78, 1.28) } else { 1.0 },
+                if sz.is_finite() { sz.clamp(0.78, 1.28) } else { 1.0 },
+            ]
+        });
         Self {
             turn_yaw_deg: if yaw > 180.0 { yaw - 360.0 } else { yaw },
             crouch: f(self.crouch, 0.0, 1.0),
@@ -159,6 +182,11 @@ impl ControlRigPose {
             arm_r: self.arm_r.sanitized(),
             leg_l: self.leg_l.sanitized(),
             leg_r: self.leg_r.sanitized(),
+            jump_height: f(self.jump_height, 0.0, 2.0),
+            shoulder_shrug_l: f(self.shoulder_shrug_l, -1.0, 1.0),
+            shoulder_shrug_r: f(self.shoulder_shrug_r, -1.0, 1.0),
+            squash_stretch: ss,
+            look_at_camera: self.look_at_camera,
         }
     }
 
@@ -171,6 +199,13 @@ impl ControlRigPose {
         } else if dyaw < -180.0 {
             dyaw += 360.0;
         }
+        let ss = if self.squash_stretch.is_some() || other.squash_stretch.is_some() {
+            let a = self.squash_stretch.unwrap_or([1.0, 1.0, 1.0]);
+            let b = other.squash_stretch.unwrap_or([1.0, 1.0, 1.0]);
+            Some([l(a[0], b[0]), l(a[1], b[1]), l(a[2], b[2])])
+        } else {
+            None
+        };
         Self {
             turn_yaw_deg: self.turn_yaw_deg + dyaw * w,
             crouch: l(self.crouch, other.crouch),
@@ -185,17 +220,28 @@ impl ControlRigPose {
             arm_r: self.arm_r.lerp(other.arm_r, w),
             leg_l: self.leg_l.lerp(other.leg_l, w),
             leg_r: self.leg_r.lerp(other.leg_r, w),
+            jump_height: l(self.jump_height, other.jump_height),
+            shoulder_shrug_l: l(self.shoulder_shrug_l, other.shoulder_shrug_l),
+            shoulder_shrug_r: l(self.shoulder_shrug_r, other.shoulder_shrug_r),
+            squash_stretch: ss,
+            look_at_camera: if w >= 0.5 { other.look_at_camera } else { self.look_at_camera },
         }
     }
 }
 
 /// Timed keyframe for an actor's Anatomical Control Rig track.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ControlRigKeyframe {
     pub t: f32,
     #[serde(default)]
     pub ease: Option<String>,
+    #[serde(default)]
+    pub hand_pose: Option<String>,
+    #[serde(default)]
+    pub hand_l_pose: Option<String>,
+    #[serde(default)]
+    pub hand_r_pose: Option<String>,
     #[serde(flatten)]
     pub pose: ControlRigPose,
 }
@@ -268,15 +314,25 @@ pub fn evaluate_control_rig_pose(
     let yaw_rad = base_yaw_rad + p.turn_yaw_deg.to_radians();
     let rot_y = Quat::from_rotation_y(yaw_rad);
 
-    // Pelvis height & lateral sway over planted feet (crouch lowers pelvis up to 36% of leg length)
+    // Pelvis height & lateral sway over planted feet (crouch lowers pelvis; jump lifts whole body cleanly)
     let leg_len = (props.thigh_len + props.shin_len) * s;
     let crouch_drop = p.crouch * (0.34 * leg_len);
+    let jump_y = p.jump_height * s;
     let hip_sway_x = p.hip_sway * (0.11 * s);
 
     let mut pose = SkeletonPose::default();
-    pose.root_pos = anchor_pos + rot_y * Vec3::new(hip_sway_x, 0.0, 0.0);
+    pose.root_pos = anchor_pos + rot_y * Vec3::new(hip_sway_x, 0.0, 0.0) + Vec3::new(0.0, jump_y, 0.0);
     pose.root_yaw_rad = yaw_rad;
     pose.pelvis_offset = Vec3::new(0.0, -crouch_drop / s, 0.0);
+    pose.squash_stretch = if let Some([sx, sy, sz]) = p.squash_stretch {
+        Vec3::new(sx, sy, sz)
+    } else if jump_y > 0.02 {
+        volume_preserving_squash(1.0 + (p.jump_height * 0.14).clamp(0.0, 0.12))
+    } else if p.crouch > 0.35 {
+        volume_preserving_squash(1.0 - (p.crouch - 0.35) * 0.12)
+    } else {
+        Vec3::ONE
+    };
 
     // Split torso lean, side sway, and twist organically across SpineLower -> SpineUpper -> Neck -> Head
     let lean_f = p.lean_forward * 0.58;
@@ -310,6 +366,14 @@ pub fn evaluate_control_rig_pose(
         ),
     );
 
+    // Clavicle shoulder shrug (Left -X lifts on -Z roll; Right +X lifts on +Z roll)
+    if p.shoulder_shrug_l.abs() > 1e-4 {
+        pose.set_euler(BoneId::ClavicleL, -p.shoulder_shrug_l.max(0.0) * 0.08, 0.0, -p.shoulder_shrug_l * 0.32);
+    }
+    if p.shoulder_shrug_r.abs() > 1e-4 {
+        pose.set_euler(BoneId::ClavicleR, -p.shoulder_shrug_r.max(0.0) * 0.08, 0.0, p.shoulder_shrug_r * 0.32);
+    }
+
     // Arms: strict 1-DOF anatomical elbows + torso anti-clipping
     let (ul, fl) = solve_arm_rotations(p.arm_l, true);
     let (ur, fr) = solve_arm_rotations(p.arm_r, false);
@@ -318,25 +382,71 @@ pub fn evaluate_control_rig_pose(
     pose.set_rot(BoneId::UpperArmR, ur);
     pose.set_rot(BoneId::ForeArmR, fr);
 
-    // Legs: 2-bone Foot IK with strict forward knee pole & automatic ground lock when `lift <= 0.02`
+    // Legs: 2-bone Foot IK with strict forward knee pole & automatic ground lock when `lift <= 0.02` & not jumping
     let ankle_h = props.ankle_height * s;
     let stance_half_w = props.hip_half_width * s * 1.15;
+    let is_airborne = p.jump_height > 0.015;
     let build_foot_ik = |ctrl: LegControl, sign: f32| -> FootIkTarget {
         let local_x = sign * (stance_half_w + ctrl.out * (0.36 * s));
         let local_z = ctrl.forward * (0.44 * s);
-        let local_y = ankle_h + ctrl.lift * (0.46 * s);
-        let grounded = ctrl.lift <= 0.02;
+        let air_tuck = if is_airborne { (p.jump_height * 0.16).min(0.14) * s } else { 0.0 };
+        let local_y = ankle_h + jump_y + air_tuck + ctrl.lift * (0.46 * s);
+        let grounded = !is_airborne && ctrl.lift <= 0.02;
         FootIkTarget {
             world_pos: anchor_pos + rot_y * Vec3::new(local_x, local_y, local_z),
             ground_locked: grounded,
             foot_yaw_rad: yaw_rad + sign * ctrl.turn_deg.to_radians(),
-            foot_pitch_rad: if grounded { 0.0 } else { ctrl.lift * 0.25 },
+            foot_pitch_rad: if grounded { 0.0 } else if is_airborne { -0.22 } else { ctrl.lift * 0.25 },
         }
     };
     pose.foot_ik_l = Some(build_foot_ik(p.leg_l, -1.0));
     pose.foot_ik_r = Some(build_foot_ik(p.leg_r, 1.0));
 
     pose
+}
+
+/// Extracts active `look_at_camera` flag & per-keyframe hand pose overrides from `keys` at `t`.
+pub fn sample_control_rig_meta(
+    keys: &[ControlRigKeyframe],
+    t: f32,
+) -> (bool, Option<String>, Option<String>, Option<String>) {
+    if keys.is_empty() {
+        return (false, None, None, None);
+    }
+    let mut sorted: Vec<&ControlRigKeyframe> = keys.iter().collect();
+    sorted.sort_by(|a, b| a.t.total_cmp(&b.t));
+    if t <= sorted[0].t {
+        let k = sorted[0];
+        return (
+            k.pose.look_at_camera,
+            k.hand_pose.clone(),
+            k.hand_l_pose.clone(),
+            k.hand_r_pose.clone(),
+        );
+    }
+    if t >= sorted[sorted.len() - 1].t {
+        let k = sorted[sorted.len() - 1];
+        return (
+            k.pose.look_at_camera,
+            k.hand_pose.clone(),
+            k.hand_l_pose.clone(),
+            k.hand_r_pose.clone(),
+        );
+    }
+    for w in sorted.windows(2) {
+        if t >= w[0].t && t <= w[1].t {
+            let mid = 0.5 * (w[0].t + w[1].t);
+            let look = if t >= mid { w[1].pose.look_at_camera } else { w[0].pose.look_at_camera };
+            let active = w[0];
+            return (
+                look,
+                active.hand_pose.clone(),
+                active.hand_l_pose.clone(),
+                active.hand_r_pose.clone(),
+            );
+        }
+    }
+    (false, None, None, None)
 }
 
 #[cfg(test)]
@@ -363,7 +473,9 @@ mod tests {
                 arm_r: ArmControl { raise: -9.0, forward: -9.0, out: 9.0, bend: 9.0, twist: -9.0 },
                 leg_l: LegControl { forward: 9.0, out: -9.0, lift: -5.0, turn_deg: 999.0 },
                 leg_r: LegControl { forward: -9.0, out: 9.0, lift: 9.0, turn_deg: -999.0 },
+                ..Default::default()
             },
+            ..Default::default()
         }];
         let props = RigProportions::anime_hero();
         let pose = evaluate_control_rig_pose(&keys, 0.0, Vec3::ZERO, 0.0, props, 1.0);
@@ -385,6 +497,7 @@ mod tests {
                 t: 0.0,
                 ease: Some("in_out_cubic".into()),
                 pose: ControlRigPose::default(),
+                ..Default::default()
             },
             ControlRigKeyframe {
                 t: 1.0,
@@ -395,6 +508,7 @@ mod tests {
                     arm_l: ArmControl { raise: 0.9, out: 0.3, bend: 0.5, ..Default::default() },
                     ..Default::default()
                 },
+                ..Default::default()
             },
         ];
         let props = RigProportions::anime_hero();
@@ -406,5 +520,35 @@ mod tests {
         let s1 = WorldSkeleton::solve(&p1, props, 1.0);
         assert!(s1.bone_pos(BoneId::FootL).y <= props.ankle_height + 0.02);
         assert!(s1.bone_pos(BoneId::FootR).y <= props.ankle_height + 0.02);
+    }
+
+    #[test]
+    fn control_rig_jump_height_shrug_hands_and_squash_stretch_work() {
+        let keys = vec![
+            ControlRigKeyframe {
+                t: 0.0,
+                hand_pose: Some("peace".into()),
+                pose: ControlRigPose {
+                    shoulder_shrug_l: 0.9,
+                    shoulder_shrug_r: -0.5,
+                    jump_height: 0.45,
+                    squash_stretch: Some([0.92, 1.12, 0.92]),
+                    look_at_camera: true,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        ];
+        let props = RigProportions::anime_hero();
+        let pose = evaluate_control_rig_pose(&keys, 0.0, Vec3::ZERO, 0.0, props, 1.0);
+        assert!((pose.root_pos.y - 0.45).abs() < 1e-4);
+        assert!(!pose.foot_ik_l.unwrap().ground_locked);
+        assert!(!pose.foot_ik_r.unwrap().ground_locked);
+        assert!((pose.squash_stretch.y - 1.12).abs() < 1e-4);
+        assert_ne!(pose.local_rot[BoneId::ClavicleL.idx()], Quat::IDENTITY);
+        assert_ne!(pose.local_rot[BoneId::ClavicleR.idx()], Quat::IDENTITY);
+        let (look_cam, hp, _, _) = sample_control_rig_meta(&keys, 0.0);
+        assert!(look_cam);
+        assert_eq!(hp.as_deref(), Some("peace"));
     }
 }

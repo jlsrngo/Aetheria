@@ -90,6 +90,7 @@ pub fn emit_sprite_clip_actor(
         fog_strength: 0.0,
         texture_key: None,
         kind: DrawKind::ContactShadow,
+        ..Default::default()
     });
 
     // Camera-facing billboard plane anchored cleanly on ground (`center_y = h_m * 0.5`)
@@ -117,5 +118,6 @@ pub fn emit_sprite_clip_actor(
         fog_strength: 0.0,
         texture_key: Some(tex_key),
         kind: DrawKind::FacePatch,
+        ..Default::default()
     });
 }

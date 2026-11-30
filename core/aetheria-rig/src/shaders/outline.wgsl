@@ -15,6 +15,9 @@ struct ObjectUniform {
     outline_color: vec4<f32>,
     // x = outline_width (world meters), y = rim_strength, z = use_texture (0/1), w = fog_strength
     params: vec4<f32>,
+    rim_color: vec4<f32>,
+    mtoon_params: vec4<f32>,
+    uv_transform: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;

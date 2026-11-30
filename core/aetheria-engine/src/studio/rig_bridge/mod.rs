@@ -18,8 +18,8 @@ pub use qa_sprite_handlers::{
 pub(crate) use qa_sprite_handlers::{decode_video_to_rgba_frames, parse_key_rgb_opt};
 
 use aetheria_rig::{
-    list_character_presets, supported_expressions, MotionLibrary, RigFilmSpec, RigRenderer,
-    RigScene,
+    list_character_presets, supported_expressions, MotionLibrary, RenderProfile, RigFilmSpec,
+    RigRenderer, RigScene,
 };
 use axum::{
     extract::Query,
@@ -165,6 +165,11 @@ pub fn render_rig_preview_png_sync(
     let w = width.clamp(64, 1920);
     let h = height.clamp(64, 1920);
     let mut renderer = RigRenderer::new()?;
+    renderer.apply_spec_render_settings(
+        spec.render_profile.as_deref(),
+        spec.painterly_strength,
+        RenderProfile::NprV2,
+    );
     let mut scene = RigScene::new(spec, project_root)?;
     let rgba = scene.render_frame_rgba(&mut renderer, t_sec, w, h)?;
     aetheria_rig::encode_rgba_png(w, h, rgba)
@@ -193,6 +198,11 @@ pub fn render_rig_film_mp4_sync(
     let total_frames = ((duration_sec * fps as f32).round() as usize).max(1);
 
     let mut renderer = RigRenderer::new()?;
+    renderer.apply_spec_render_settings(
+        spec.render_profile.as_deref(),
+        spec.painterly_strength,
+        RenderProfile::NprV2,
+    );
     let adapter = renderer.adapter_summary().to_string();
     let audio_vo_path = spec
         .audio

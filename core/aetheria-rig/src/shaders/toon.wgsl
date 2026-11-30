@@ -15,6 +15,12 @@ struct ObjectUniform {
     outline_color: vec4<f32>,
     // x = outline_width, y = rim_strength, z = use_texture (0/1/2/3), w = fog_strength
     params: vec4<f32>,
+    // rgb = MToon rim tint, w = rim Fresnel power
+    rim_color: vec4<f32>,
+    // x = shade_shift, y = shade_toony, z = rim_lift, w = use_custom_mtoon (0/1)
+    mtoon_params: vec4<f32>,
+    // xy = UV scale, zw = UV offset (default [1, 1, 0, 0])
+    uv_transform: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -50,7 +56,7 @@ fn vs_main(in: VsIn) -> VsOut {
     out.clip_pos = frame.view_proj * wp;
     out.world_pos = wp.xyz;
     out.world_normal = normalize(n_mat * in.normal);
-    out.uv = in.uv;
+    out.uv = in.uv * obj.uv_transform.xy + obj.uv_transform.zw;
     return out;
 }
 
@@ -168,7 +174,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let edge_n = brush_noise_3d(in.world_pos * 16.0) - 0.5;
             ndotl = ndotl + edge_n * 0.16 * p_str;
         }
-        var band = smoothstep(0.02, 0.12, ndotl);
+        let use_mtoon = obj.mtoon_params.w > 0.5;
+        let shade_shift = select(0.0, obj.mtoon_params.x, use_mtoon);
+        let shade_toony = select(0.90, obj.mtoon_params.y, use_mtoon);
+        let half_w = mix(0.28, 0.025, clamp(shade_toony, 0.0, 1.0));
+        let band_lo = select(0.02, clamp(0.07 - shade_shift - half_w, -1.0, 0.98), use_mtoon);
+        let band_hi = select(0.12, max(band_lo + 0.005, 0.07 - shade_shift + half_w), use_mtoon);
+        var band = smoothstep(band_lo, band_hi, ndotl);
         if (is_v2) {
             let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
             // Soft anime cast shadow (hair onto forehead, chin onto neck, arms onto torso)
@@ -181,10 +193,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let spec_band = smoothstep(0.76, 0.86, ndotl);
         col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(1.0)), spec_band * 0.42);
 
-        // Anime Fresnel rim light along lit silhouette edge
+        // Anime Fresnel rim light along lit silhouette edge (respects MToon rimColor/lift/power)
         let ndotv = max(dot(n, v), 0.0);
-        let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
-        col = clamp(col + vec3<f32>(1.0, 0.96, 0.90) * rim * 0.40, vec3<f32>(0.0), vec3<f32>(1.0));
+        let rim_pow = select(3.0, max(obj.rim_color.w, 0.5), use_mtoon);
+        let rim_lift = select(0.0, obj.mtoon_params.z, use_mtoon);
+        let rim_rgb_raw = select(vec3<f32>(1.0, 0.96, 0.90), obj.rim_color.rgb, use_mtoon);
+        let rim_rgb = select(rim_rgb_raw, srgb_to_linear_vec3(rim_rgb_raw), is_v2 && use_mtoon);
+        let rim = pow(clamp(1.0 - ndotv + rim_lift, 0.0, 1.0), rim_pow) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
+        col = clamp(col + rim_rgb * rim * 0.40, vec3<f32>(0.0), vec3<f32>(1.0));
         if (p_str > 0.001) {
             // Subtle anime half-vector specular sheen (hair/crown highlight) + painterly finish
             let h_vec = normalize(l + v);

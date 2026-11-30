@@ -255,6 +255,11 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                         .map_err(|e| format!("Failed creating QA strip dir: {}", e))?;
                 }
                 let mut renderer = RigRenderer::new()?;
+                renderer.apply_spec_render_settings(
+                    scene.spec.render_profile.as_deref(),
+                    scene.spec.painterly_strength,
+                    aetheria_rig::RenderProfile::NprV2,
+                );
                 let dur = scene.spec.duration_sec();
                 let png = render_travel_qa_strip_png(&mut scene, &mut renderer, 0.0, dur, 4, 2, 320, 180)?;
                 std::fs::write(&strip_full, &png)

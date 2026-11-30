@@ -15,6 +15,9 @@ struct ObjectUniform {
     outline_color: vec4<f32>,
     // z > 0.5 => textured 2.5D backdrop card; z <= 0.5 => procedural soft radial contact shadow
     params: vec4<f32>,
+    rim_color: vec4<f32>,
+    mtoon_params: vec4<f32>,
+    uv_transform: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;

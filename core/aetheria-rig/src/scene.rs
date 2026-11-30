@@ -8,9 +8,11 @@ use crate::character::{
     build_character_draw_items_with_hands, build_verlet_cloth_draw_items, ensure_shared_meshes,
     resolve_character_style, CharacterStyle,
 };
+use crate::control_rig::sample_control_rig_meta;
 use crate::cutout_rig::{append_cutout_actor_draw_items, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
-use crate::gltf_actor::{emit_gltf_actor_smooth, GltfPoseSmoother};
+use crate::gltf_actor::emit_gltf_actor_with_hands;
+use crate::gltf_actor::GltfPoseSmoother;
 use crate::gltf_model::LoadedGltfModel;
 use crate::hand_rig::resolve_hand_poses;
 use crate::lipsync::LipSyncTrack;
@@ -18,6 +20,7 @@ use crate::mannequin::{
     append_actor_attachments, apply_manual_poses, project_actor_rig, ProjectedActorRig,
 };
 use crate::motion::{evaluate_actor_timeline, organic_blink_at};
+use crate::part_attach::PreparedPartSet;
 use crate::physics::{evaluate_verlet_chain, VerletChainParams};
 use crate::procedural::build_procedural_pose;
 use crate::renderer::{DrawItem, RigRenderer};
@@ -44,6 +47,7 @@ pub struct RigScene {
     gltf_smoother_cache: HashMap<String, GltfPoseSmoother>,
     cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
+    part_sets_cache: HashMap<String, PreparedPartSet>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -68,6 +72,7 @@ impl RigScene {
             gltf_smoother_cache: HashMap::new(),
             cutout_rigs_cache: caches.cutout_rigs_cache,
             marker_tracks_cache: caches.marker_tracks_cache,
+            part_sets_cache: caches.part_sets_cache,
             vo_lipsync: caches.vo_lipsync,
         })
     }
@@ -127,8 +132,27 @@ impl RigScene {
         build_procedural_pose(tl, a_props, scale, t)
     }
 
+    fn apply_vo_talk_overlay(
+        tl: &crate::motion::ActorTimelineState,
+        pose: &mut crate::skeleton::SkeletonPose,
+        a_props: RigProportions,
+        scale: f32,
+        t: f32,
+        auto_vo: Option<(f32, Viseme)>,
+        arms_locked: bool,
+    ) {
+        if tl.upper_action.is_none() && auto_vo.is_some_and(|(open, _)| open > 0.14) {
+            let mut talk_tl = tl.clone();
+            talk_tl.upper_action = Some("talk_gesture".into());
+            let w = if arms_locked { 0.22 } else { 0.45 };
+            talk_tl.upper_weight = w;
+            let talk_pose = build_procedural_pose(&talk_tl, a_props, scale, t);
+            pose.blend_upper(&talk_pose, w);
+        }
+    }
+
     /// Evaluates an actor's smoothly crossfaded pose (0.28s full-body C1 blend across beat transitions)
-    /// plus BVH grounded retargeting, auto talk micro-gestures, and manual F-Curve IK pose keyframes.
+    /// plus BVH grounded retargeting, ControlRig keyframes, auto talk micro-gestures, and manual F-Curve IK.
     fn eval_actor_pose_at(
         &self,
         actor: &ActorSpec,
@@ -141,9 +165,10 @@ impl RigScene {
         if let Some(rel_mk) = actor.marker_track_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             if let Some(track) = self.marker_tracks_cache.get(rel_mk) {
                 let mut pose = track.sample_pose(t, tl.pos, tl.yaw_deg.to_radians(), a_props, actor.scale);
-                apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
                 tl.yaw_deg = pose.root_yaw_rad.to_degrees();
                 tl.pos = pose.root_pos;
+                Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true);
+                apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
                 return (tl, pose);
             }
         }
@@ -156,9 +181,20 @@ impl RigScene {
                 a_props,
                 actor.scale,
             );
-            apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
+            let (_, ck_hp, ck_hl, ck_hr) = sample_control_rig_meta(&actor.control_rig_keys, t);
+            if tl.hand_pose.is_none() {
+                tl.hand_pose = ck_hp;
+            }
+            if tl.hand_l_pose.is_none() {
+                tl.hand_l_pose = ck_hl;
+            }
+            if tl.hand_r_pose.is_none() {
+                tl.hand_r_pose = ck_hr;
+            }
             tl.yaw_deg = pose.root_yaw_rad.to_degrees();
             tl.pos = pose.root_pos;
+            Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true);
+            apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
             return (tl, pose);
         }
         let mut pose = self.eval_raw_pose(&tl, a_props, actor.scale, t);
@@ -184,13 +220,7 @@ impl RigScene {
             }
         }
 
-        if tl.upper_action.is_none() && auto_vo.is_some_and(|(open, _)| open > 0.14) {
-            let mut talk_tl = tl.clone();
-            talk_tl.upper_action = Some("talk_gesture".into());
-            talk_tl.upper_weight = 0.45;
-            let talk_pose = build_procedural_pose(&talk_tl, a_props, actor.scale, t);
-            pose.blend_upper(&talk_pose, 0.45);
-        }
+        Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, false);
         apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
         (tl, pose)
     }
@@ -250,8 +280,26 @@ impl RigScene {
             .map(|p| (p.id.clone(), p))
             .collect();
 
-        // 1. Evaluate all actor timelines & skeletons
+        // 1a. Evaluate base poses & collect actor root positions so Camera3D resolves cleanly
         let mut actor_positions: HashMap<String, Vec3> = HashMap::new();
+        let mut base_evals: Vec<(
+            &ActorSpec,
+            crate::motion::ActorTimelineState,
+            crate::skeleton::SkeletonPose,
+            Option<(f32, Viseme)>,
+        )> = Vec::with_capacity(self.spec.actors.len());
+
+        for actor in &self.spec.actors {
+            let auto_vo = vo_mouth.or_else(|| self.vo_lipsync.as_ref().map(|tr| tr.sample(t_pose)));
+            let (tl, pose) = self.eval_actor_pose_at(actor, &prop_map, t_pose, auto_vo);
+            actor_positions.insert(actor.id.clone(), pose.root_pos);
+            base_evals.push((actor, tl, pose, auto_vo));
+        }
+
+        // 1b. Evaluate active camera so `lookAtCamera` actors keep head & eyes trained on the lens
+        let camera = evaluate_camera(&self.spec.camera, &actor_positions, t);
+        let env = resolve_stage_environment(&self.spec.stage);
+
         let mut solved_actors: Vec<(
             &ActorSpec,
             crate::motion::ActorTimelineState,
@@ -262,12 +310,32 @@ impl RigScene {
             Vec<Vec3>,
             FaceState,
             u64,
-        )> = Vec::new();
+        )> = Vec::with_capacity(base_evals.len());
 
-        for actor in &self.spec.actors {
+        for (actor, mut tl, mut pose, auto_vo) in base_evals {
             let a_props = self.actor_props(actor);
-            let auto_vo = vo_mouth.or_else(|| self.vo_lipsync.as_ref().map(|tr| tr.sample(t_pose)));
-            let (tl, mut pose) = self.eval_actor_pose_at(actor, &prop_map, t_pose, auto_vo);
+            let look_cam = !actor.control_rig_keys.is_empty()
+                && sample_control_rig_meta(&actor.control_rig_keys, t_pose).0;
+            if look_cam {
+                let pre_skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
+                let head_pos = pre_skel.bone_pos(BoneId::Head);
+                let to_cam = camera.eye - head_pos;
+                let horiz = (to_cam.x * to_cam.x + to_cam.z * to_cam.z).sqrt().max(1e-4);
+                let cam_yaw = to_cam.x.atan2(to_cam.z);
+                let rel_yaw = (cam_yaw - pose.root_yaw_rad + std::f32::consts::PI)
+                    .rem_euclid(std::f32::consts::TAU)
+                    - std::f32::consts::PI;
+                let neck_yaw = rel_yaw.clamp(-1.22, 1.22);
+                let pitch = (-to_cam.y.atan2(horiz)).clamp(-0.52, 0.52);
+                pose.set_euler(BoneId::Neck, pitch * 0.35, neck_yaw * 0.38, 0.0);
+                pose.set_euler(BoneId::Head, pitch * 0.65, neck_yaw * 0.62, 0.0);
+                let rem_yaw = (rel_yaw - neck_yaw * 0.85).clamp(-0.45, 0.45);
+                tl.look_at = [
+                    (rem_yaw / 0.45).clamp(-1.0, 1.0),
+                    (-pitch / 0.52).clamp(-1.0, 1.0),
+                ];
+            }
+
             // Chained stateless angular pendulum follow-through (Head, ForeArms, or custom spring_bones)
             let spring_cfgs = AngularSpringConfig::from_specs(&actor.spring_bones);
             apply_angular_springs(
@@ -280,7 +348,6 @@ impl RigScene {
                 |tau| self.eval_actor_pose_at(actor, &prop_map, tau, None).1,
             );
             let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
-            actor_positions.insert(actor.id.clone(), pose.root_pos);
 
             // Stateless deterministic spring-bone bounce for hair & bowtie
             let style_ref = self.actor_styles.get(&actor.id);
@@ -400,10 +467,7 @@ impl RigScene {
             ));
         }
 
-        // 2. Evaluate camera & stage
-        let camera = evaluate_camera(&self.spec.camera, &actor_positions, t);
-        let env = resolve_stage_environment(&self.spec.stage);
-
+        // 2. Build 3D stage environment using resolved Camera3D & StageEnvironment
         let mut items: Vec<DrawItem> = Vec::with_capacity(96);
         build_stage_draw_items(
             &self.spec.stage,
@@ -440,6 +504,15 @@ impl RigScene {
                     }
                 }
             }
+            let hands_dist = skel.bone_pos(BoneId::HandL).distance(skel.bone_pos(BoneId::HandR));
+            let (hand_l, hand_r) = resolve_hand_poses(
+                tl.upper_action.as_deref(),
+                tl.hand_pose.as_deref(),
+                tl.hand_l_pose.as_deref(),
+                tl.hand_r_pose.as_deref(),
+                hands_dist,
+                actor.scale,
+            );
             if let Some(rel_model) = actor.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(loaded_model) = self.gltf_models_cache.get(rel_model) {
                     let vel_dt = 0.04f32;
@@ -464,7 +537,7 @@ impl RigScene {
                         .gltf_smoother_cache
                         .entry(actor.id.clone())
                         .or_default();
-                    emit_gltf_actor_smooth(
+                    emit_gltf_actor_with_hands(
                         &actor.id,
                         loaded_model,
                         skel,
@@ -477,6 +550,8 @@ impl RigScene {
                         &tl.base_action,
                         actor.model_animation.as_deref(),
                         face_state,
+                        hand_l,
+                        hand_r,
                         Some(smoother),
                         renderer,
                         &mut items,
@@ -515,15 +590,6 @@ impl RigScene {
             }
             if !actor.hide_mannequin_body {
                 if let Some(style) = self.actor_styles.get(&actor.id) {
-                    let hands_dist = skel.bone_pos(BoneId::HandL).distance(skel.bone_pos(BoneId::HandR));
-                    let (hand_l, hand_r) = resolve_hand_poses(
-                        tl.upper_action.as_deref(),
-                        tl.hand_pose.as_deref(),
-                        tl.hand_l_pose.as_deref(),
-                        tl.hand_r_pose.as_deref(),
-                        hands_dist,
-                        actor.scale,
-                    );
                     build_character_draw_items_with_hands(
                         skel,
                         style,
@@ -547,6 +613,16 @@ impl RigScene {
                 renderer,
                 &mut items,
             );
+            if let Some(rel_ps) = actor.part_set.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(ps) = self.part_sets_cache.get(rel_ps) {
+                    ps.emit_draw_items(skel, renderer, &mut items);
+                }
+            }
+            if actor.inline_part_set.is_some() {
+                if let Some(ps) = self.part_sets_cache.get(&format!("inline:{}", actor.id)) {
+                    ps.emit_draw_items(skel, renderer, &mut items);
+                }
+            }
             extra_draw_hook(actor, skel, renderer, &mut items);
         }
 
@@ -587,5 +663,99 @@ impl RigScene {
             .into_iter()
             .map(|(actor, skel)| project_actor_rig(actor, &skel, &camera, aspect))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control_rig::{ControlRigKeyframe, ControlRigPose};
+    use crate::part_spec::{PartSetSpec, PartSpec};
+
+    #[test]
+    fn scene_wires_inline_part_set_look_at_camera_and_talk_overlay_on_control_rig() {
+        let mut spec = demo_12s_film_spec();
+        spec.timeline.truncate(1);
+        spec.timeline[0].t = [0.0, 2.0];
+        spec.timeline[0].upper = None;
+        spec.actors[0].control_rig_keys = vec![ControlRigKeyframe {
+            t: 0.0,
+            hand_pose: Some("peace".into()),
+            pose: ControlRigPose {
+                turn_yaw_deg: 90.0,
+                look_at_camera: true,
+                ..Default::default()
+            },
+            ..Default::default()
+        }];
+        spec.actors[0].inline_part_set = Some(PartSetSpec {
+            version: 1,
+            parts: vec![PartSpec {
+                id: "hero_shield".into(),
+                bone: "ForeArmL".into(),
+                prim: "box".into(),
+                size: Some([0.12, 0.22, 0.04]),
+                round: Some(0.01),
+                profile: None,
+                path: None,
+                radius_profile: None,
+                color: "#d97706".into(),
+                at: [0.0, 0.0, 0.08],
+                rot_deg: [0.0, 0.0, 0.0],
+                rel: None,
+                decal: None,
+                mirror_bone: None,
+                modifiers: Vec::new(),
+            }],
+        });
+
+        let mut scene = RigScene::new(spec, None).expect("scene init");
+        assert!(scene.part_sets_cache.contains_key("inline:kribo"));
+
+        // Evaluate VO talk overlay on ControlRigKeyframe without dropping handPose
+        let prop_map = HashMap::new();
+        let (tl_talk, pose_talk) = scene.eval_actor_pose_at(
+            &scene.spec.actors[0],
+            &prop_map,
+            0.4,
+            Some((0.65, Viseme::A)),
+        );
+        let (_tl_silent, pose_silent) = scene.eval_actor_pose_at(
+            &scene.spec.actors[0],
+            &prop_map,
+            0.4,
+            None,
+        );
+        assert_eq!(tl_talk.hand_pose.as_deref(), Some("peace"));
+        assert!(
+            pose_talk.local_rot[BoneId::ForeArmL.idx()]
+                .angle_between(pose_silent.local_rot[BoneId::ForeArmL.idx()])
+                > 0.03,
+            "VO talk_gesture should still animate upper body during ControlRigKeyframe"
+        );
+
+        // Render frame and assert PartSet item emitted AND Head turned back toward camera (+Z) despite +90° body yaw
+        let mut renderer = RigRenderer::new().expect("wgpu init");
+        let mut head_rot_observed = glam::Quat::IDENTITY;
+        let mut saw_part_mesh = false;
+        let _rgba = scene
+            .render_frame_rgba_with_hook(&mut renderer, 0.4, 160, 120, None, |_a, skel, _r, items| {
+                head_rot_observed = skel.bone_rot(BoneId::Head);
+                if items.len() > 20 {
+                    saw_part_mesh = true;
+                }
+            })
+            .expect("render frame");
+        assert!(saw_part_mesh, "expected inline PartSet draw item emitted");
+        let head_fwd = head_rot_observed * Vec3::Z;
+        assert!(
+            head_fwd.z > 0.20,
+            "expected lookAtCamera to turn Head back toward camera (+Z) despite 90 deg torso yaw, got {head_fwd:?}"
+        );
+
+        // Path traversal in part_set must be rejected cleanly
+        let mut bad = demo_12s_film_spec();
+        bad.actors[0].part_set = Some("../../secret-parts.json".into());
+        assert!(bad.validate().is_err());
     }
 }

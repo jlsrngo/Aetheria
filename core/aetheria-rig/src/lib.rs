@@ -19,6 +19,7 @@ pub mod face_atlas;
 pub mod fcurve;
 pub mod gltf_actor;
 pub mod gltf_model;
+mod gltf_retarget_ext;
 pub mod hand_rig;
 pub mod ik;
 pub mod lipsync;
@@ -47,6 +48,7 @@ pub mod spring;
 pub mod sprite_actor;
 pub mod sprite_clip;
 pub mod stage;
+pub mod vrm_extensions;
 pub mod vrm_spring;
 
 pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
@@ -57,7 +59,8 @@ pub use character::{
     list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
 };
 pub use control_rig::{
-    evaluate_control_rig_pose, ArmControl, ControlRigKeyframe, ControlRigPose, LegControl,
+    evaluate_control_rig_pose, sample_control_rig_meta, ArmControl, ControlRigKeyframe,
+    ControlRigPose, LegControl,
 };
 pub use marker_solver::{MarkerFrameDoc, MarkerTrack, MarkerTrackDoc};
 pub use cutout_rig::{
@@ -70,7 +73,7 @@ pub use cutout_slice::{
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
-pub use gltf_actor::emit_gltf_actor;
+pub use gltf_actor::{emit_gltf_actor, emit_gltf_actor_with_hands};
 pub use gltf_model::LoadedGltfModel;
 pub use hand_rig::HandPose;
 pub use ik::{solve_ccd_ik_chain, JointLimits};
@@ -165,6 +168,7 @@ mod tests {
             fog_strength: 0.0,
             texture_key: None,
             kind: DrawKind::Toon,
+            ..Default::default()
         };
 
         let _ = renderer
@@ -341,6 +345,7 @@ mod tests {
                 fog_strength: 0.3,
                 texture_key: None,
                 kind: DrawKind::ToonNoOutline,
+                ..Default::default()
             });
             build_character_draw_items(&skel, &style, Vec3::ZERO, Vec3::ZERO, fkey, &mut items);
 

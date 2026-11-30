@@ -76,13 +76,13 @@ pub fn resolve_hand_poses(
 }
 
 #[derive(Debug, Clone, Copy)]
-struct FingerAngles {
-    splay: f32,
-    curl_prox: f32,
-    curl_dist: f32,
+pub(crate) struct FingerAngles {
+    pub splay: f32,
+    pub curl_prox: f32,
+    pub curl_dist: f32,
 }
 
-fn finger_profile(pose: HandPose) -> ([FingerAngles; 4], (f32, f32, f32)) {
+pub(crate) fn finger_profile(pose: HandPose) -> ([FingerAngles; 4], (f32, f32, f32)) {
     // Returns ([index, middle, ring, pinky], (thumb_abduct, thumb_curl_prox, thumb_curl_dist))
     match pose {
         HandPose::Open => (
@@ -154,6 +154,7 @@ fn hand_toon(mesh_key: u64, model: Mat4, skin: [f32; 4], ol: [f32; 4], ow: f32) 
         fog_strength: 0.0,
         texture_key: None,
         kind: DrawKind::Toon,
+        ..Default::default()
     }
 }
 

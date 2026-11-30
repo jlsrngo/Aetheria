@@ -42,6 +42,9 @@ struct ObjectUniform {
     shadow_color: [f32; 4],
     outline_color: [f32; 4],
     params: [f32; 4],
+    rim_color: [f32; 4],
+    mtoon_params: [f32; 4],
+    uv_transform: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,6 +79,32 @@ pub struct DrawItem {
     pub fog_strength: f32,
     pub texture_key: Option<u64>,
     pub kind: DrawKind,
+    /// `[r, g, b, fresnel_power]` for MToon rim lighting (`Default`: `[1.0, 0.96, 0.90, 3.0]`).
+    pub rim_color: [f32; 4],
+    /// `[shade_shift, shade_toony, rim_lift, use_custom_mtoon]` (`Default`: `[0.0, 0.90, 0.0, 0.0]`).
+    pub mtoon_params: [f32; 4],
+    /// `[scale_x, scale_y, offset_x, offset_y]` (`Default`: `[1.0, 1.0, 0.0, 0.0]`).
+    pub uv_transform: [f32; 4],
+}
+
+impl Default for DrawItem {
+    fn default() -> Self {
+        Self {
+            mesh_key: 0,
+            model: Mat4::IDENTITY,
+            base_color: [1.0, 1.0, 1.0, 1.0],
+            shadow_color: [0.8, 0.8, 0.85, 1.0],
+            outline_color: [0.14, 0.10, 0.12, 1.0],
+            outline_width: 0.0,
+            rim_strength: 0.0,
+            fog_strength: 0.0,
+            texture_key: None,
+            kind: DrawKind::Toon,
+            rim_color: [1.0, 0.96, 0.90, 3.0],
+            mtoon_params: [0.0, 0.90, 0.0, 0.0],
+            uv_transform: [1.0, 1.0, 0.0, 0.0],
+        }
+    }
 }
 
 struct GpuMesh {
@@ -676,6 +705,27 @@ impl RigRenderer {
         };
     }
 
+    /// Applies film-level `render_profile` & `painterly_strength` settings with a caller-chosen
+    /// fallback (`NprV2` for production preview/render/qa, `Legacy` for G7 unit invariance).
+    pub fn apply_spec_render_settings(
+        &mut self,
+        render_profile: Option<&str>,
+        painterly_strength: Option<f32>,
+        default_profile: RenderProfile,
+    ) {
+        let profile = match render_profile.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(s) => match s.to_ascii_lowercase().as_str() {
+                "legacy" => RenderProfile::Legacy,
+                "npr_v2" | "nprv2" | "v2" => RenderProfile::NprV2,
+                _ => default_profile,
+            },
+            None => default_profile,
+        };
+        self.set_render_profile(profile);
+        let default_painterly = if profile == RenderProfile::NprV2 { 0.22 } else { 0.0 };
+        self.set_painterly_strength(painterly_strength.unwrap_or(default_painterly));
+    }
+
     pub fn has_mesh(&self, key: u64) -> bool {
         self.meshes.contains_key(&key)
     }
@@ -1015,6 +1065,9 @@ impl RigRenderer {
                 shadow_color: item.shadow_color,
                 outline_color: item.outline_color,
                 params: [item.outline_width, item.rim_strength, use_tex, item.fog_strength],
+                rim_color: item.rim_color,
+                mtoon_params: item.mtoon_params,
+                uv_transform: item.uv_transform,
             };
             let start = i * stride;
             obj_bytes[start..start + obj_size].copy_from_slice(bytemuck::bytes_of(&u));

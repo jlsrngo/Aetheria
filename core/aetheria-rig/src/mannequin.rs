@@ -216,6 +216,7 @@ pub fn append_actor_attachments(
                 fog_strength: 0.0,
                 texture_key: Some(key),
                 kind: DrawKind::FacePatch,
+                ..Default::default()
             });
             continue;
         }
@@ -258,6 +259,7 @@ pub fn append_actor_attachments(
             fog_strength: 0.0,
             texture_key: Some(key),
             kind: DrawKind::FacePatch,
+            ..Default::default()
         });
     }
 }
@@ -422,6 +424,8 @@ mod tests {
             height: 320,
             fps: 24,
             anime_stepped_fps: None,
+            render_profile: None,
+            painterly_strength: None,
             audio: None,
             stage: StageSpec { preset: Some("studio_putih".into()), ..Default::default() },
             actors: vec![ActorSpec {
@@ -469,6 +473,7 @@ mod tests {
                 cutout_rig: None,
             control_rig_keys: Vec::new(),
         marker_track_path: None,
+                ..Default::default()
             }],
             timeline: vec![],
             camera: vec![],

@@ -427,6 +427,7 @@ pub fn append_cutout_actor_draw_items(
         fog_strength: 0.0,
         texture_key: None,
         kind: DrawKind::ContactShadow,
+        ..Default::default()
     });
 
     // Multi-angle view swap when optional `side` view is provided and camera sees >55° side profile
@@ -498,6 +499,7 @@ pub fn append_cutout_actor_draw_items(
                 fog_strength: 0.0,
                 texture_key: Some(tex_key),
                 kind: DrawKind::CutoutPart(z_order),
+                ..Default::default()
             });
             continue;
         }
@@ -546,6 +548,7 @@ pub fn append_cutout_actor_draw_items(
             fog_strength: 0.0,
             texture_key: Some(tex_key),
             kind: DrawKind::CutoutPart(z_order),
+            ..Default::default()
         });
     }
 }

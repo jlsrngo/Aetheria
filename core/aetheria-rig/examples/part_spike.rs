@@ -313,6 +313,8 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
         height: RENDER_H,
         fps: 30,
         anime_stepped_fps: None,
+        render_profile: None,
+        painterly_strength: None,
         audio: None,
         stage: StageSpec {
             preset: Some("studio_clean".into()),
@@ -349,6 +351,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             cutout_rig: None,
             control_rig_keys: Vec::new(),
             marker_track_path: None,
+            ..Default::default()
         }],
         timeline: vec![TimelineBeat {
             t: [0.0, 1.0],
