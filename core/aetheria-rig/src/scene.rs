@@ -418,9 +418,20 @@ impl RigScene {
             if let Some(rel_model) = actor.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(loaded_model) = self.gltf_models_cache.get(rel_model) {
                     let vel_dt = 0.04f32;
-                    let prev_tl = evaluate_actor_timeline(actor, &self.spec.timeline, &prop_map, (t - vel_dt).max(0.0));
+                    let prev_t = (t - vel_dt).max(0.0);
+                    let (prev_tl, prev_pose) = self.eval_actor_pose_at(actor, &prop_map, prev_t, None);
+                    let prev_skel = WorldSkeleton::solve(&prev_pose, self.actor_props(actor), actor.scale);
+                    let dt_eff = t.min(vel_dt).max(1e-3);
+                    // Measure true 3D head/body velocity (horizontal walk + vertical jump/hop bounce!)
+                    // so VRM SpringBone hair & cables fly up on descent and lag down on takeoff under gravity!
                     let actor_world_vel = if t > 1e-4 {
-                        (tl.pos - prev_tl.pos) / t.min(vel_dt).max(1e-3)
+                        let root_v = (tl.pos - prev_tl.pos) / dt_eff;
+                        let head_local_v = (skel.bone_pos(BoneId::Head) - prev_skel.bone_pos(BoneId::Head)) / dt_eff;
+                        Vec3::new(
+                            root_v.x + head_local_v.x * 0.55,
+                            head_local_v.y,
+                            root_v.z + head_local_v.z * 0.55,
+                        )
                     } else {
                         Vec3::ZERO
                     };

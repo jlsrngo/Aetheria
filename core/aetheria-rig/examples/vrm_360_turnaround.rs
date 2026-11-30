@@ -306,22 +306,40 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
         ]
         },
         camera: if ref_match {
-            vec![CameraBeat {
-                t: [0.0, 6.0],
-                mode: "orbit".into(),
-                target: Some("hero".into()),
-                target_pos: None,
-                eye_pos: None,
-                dist: Some(3.15),
-                dist_to: Some(2.95),
-                height: Some(0.10),
-                angle_deg: Some(0.0),
-                angle_to_deg: Some(0.0),
-                fov: Some(34.0),
-                roll_deg: None,
-                shake: None,
-                ease: Some("in_out_sine".into()),
-            }]
+            vec![
+                CameraBeat {
+                    t: [0.0, 3.75],
+                    mode: "orbit".into(),
+                    target: Some("hero".into()),
+                    target_pos: None,
+                    eye_pos: None,
+                    dist: Some(3.15),
+                    dist_to: Some(2.95),
+                    height: Some(0.10),
+                    angle_deg: Some(0.0),
+                    angle_to_deg: Some(4.0),
+                    fov: Some(34.0),
+                    roll_deg: None,
+                    shake: None,
+                    ease: Some("in_out_sine".into()),
+                },
+                CameraBeat {
+                    t: [3.75, 6.0],
+                    mode: "orbit".into(),
+                    target: Some("hero".into()),
+                    target_pos: None,
+                    eye_pos: None,
+                    dist: Some(2.95),
+                    dist_to: Some(2.38),
+                    height: Some(0.16),
+                    angle_deg: Some(4.0),
+                    angle_to_deg: Some(-4.0),
+                    fov: Some(33.0),
+                    roll_deg: None,
+                    shake: None,
+                    ease: Some("in_out_sine".into()),
+                },
+            ]
         } else {
             vec![
             CameraBeat {

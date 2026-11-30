@@ -7,7 +7,7 @@ use crate::gltf_model::{GltfAnimClip, GltfChannelValues, GltfPrimitive, LoadedGl
 use crate::mesh::{MeshData, Vertex};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, WorldSkeleton};
-use crate::vrm_spring::apply_vrm_spring_bones;
+use crate::vrm_spring::{apply_vrm_spring_bones_stateful, VrmSpringRuntime};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -203,9 +203,13 @@ fn apply_world_skeleton_retarget(
                 0.06 + breath_lag2 * 0.09,
                 0.06 - (global_t * 2.2 - 0.8).sin() * 0.06,
             ),
-            // Subtle relaxed knee softness so legs never look locked ramrod-straight
-            BoneId::ThighL | BoneId::ThighR => Quat::from_rotation_x(-0.035),
-            BoneId::ShinL | BoneId::ShinR => Quat::from_rotation_x(0.065),
+            // Subtle relaxed knee softness in idle only (never distort active IK legs in walk/joy_dance!)
+            BoneId::ThighL | BoneId::ThighR if action_name.eq_ignore_ascii_case("idle") => {
+                Quat::from_rotation_x(-0.035)
+            }
+            BoneId::ShinL | BoneId::ShinR if action_name.eq_ignore_ascii_case("idle") => {
+                Quat::from_rotation_x(0.065)
+            }
             _ => Quat::IDENTITY,
         };
         if life_delta != Quat::IDENTITY {
@@ -296,30 +300,57 @@ fn apply_world_skeleton_retarget(
                 )),
                 false,
             )
+        } else if nm.contains("hair_sub") {
+            let sub_depth = if nm.contains(".001") { 1.4 } else { 0.85 };
+            let sub_w = (global_t * 3.8 - sub_depth * 0.45).sin();
+            (
+                Some(Quat::from_euler(
+                    EulerRot::YXZ,
+                    sub_w * 0.08 * sub_depth,
+                    bag_bounce * 1.8 * sub_depth + sub_w * 0.12,
+                    bag_sway * 1.4 * sub_depth,
+                )),
+                false,
+            )
         } else if nm.contains("robo_root_pole") {
             (
                 Some(Quat::from_euler(EulerRot::YXZ, r_s0 * 0.08 + bag_sway * 0.6, r_b0 * 0.06 + bag_bounce, r_b0 * 0.05)),
                 false,
             )
         } else if nm.contains("robo_shoulder") {
-            // Poise slightly behind/beside left shoulder with clean 360° clearance
+            let back_yaw = if is_joy_dance { 0.56 } else { 0.24 };
             (
-                Some(Quat::from_euler(EulerRot::YXZ, 0.16 + r_s0 * 0.09, 0.06 + r_b0 * 0.07 + bag_bounce * 0.8, -0.08 + r_b0 * 0.06)),
+                Some(Quat::from_euler(
+                    EulerRot::YXZ,
+                    back_yaw + r_s0 * 0.10 + bag_sway * 0.5,
+                    0.12 + r_b0 * 0.08 + bag_bounce * 1.1,
+                    -0.14 + r_b0 * 0.07,
+                )),
                 false,
             )
         } else if nm.contains("robo_upper_arm") {
-            // Lower mechanical upper arm from horizontal T-pose down beside torso/back with clean clearance
-            let poise = Quat::from_euler(EulerRot::YXZ, 0.10 + r_s1 * 0.09, 0.28 + r_b1 * 0.08, 0.28 + r_b1 * 0.09);
+            let out_roll = if is_joy_dance { 0.46 } else { 0.30 };
+            let poise = Quat::from_euler(
+                EulerRot::YXZ,
+                0.22 + r_s1 * 0.10,
+                0.38 + r_b1 * 0.10 + bag_bounce * 0.9,
+                out_roll + r_b1 * 0.10 + bag_sway * 0.6,
+            );
             (Some((poise * robo_t_to_down).normalize()), false)
         } else if nm.contains("robo_forearm") {
-            // Natural ~92 deg forward elbow bend keeping mechanical hand poised at waist/rib height
+            let pitch_f = if is_joy_dance { -1.25 } else { -1.62 };
             (
-                Some(Quat::from_euler(EulerRot::YXZ, -0.14 + r_s2 * 0.11, -1.62 + r_b2 * 0.14, 0.10 + r_b2 * 0.09)),
+                Some(Quat::from_euler(
+                    EulerRot::YXZ,
+                    -0.24 + r_s2 * 0.12,
+                    pitch_f + r_b2 * 0.16 + bag_bounce * 1.2,
+                    0.26 + r_b2 * 0.10,
+                )),
                 true,
             )
         } else if nm.contains("robo_hand") {
             (
-                Some(Quat::from_euler(EulerRot::YXZ, r_s2 * 0.15, -0.22 + r_b3 * 0.14, r_b3 * 0.10)),
+                Some(Quat::from_euler(EulerRot::YXZ, r_s2 * 0.15, -0.18 + r_b3 * 0.16, r_b3 * 0.12)),
                 true,
             )
         } else {
@@ -394,18 +425,33 @@ fn apply_world_skeleton_retarget(
                 } else {
                     0.0
                 };
-                // Open hand smoothly when waving or gesturing while talking
-                let open_amt = (raise * 0.88 + talk_cadence * 0.55).clamp(0.0, 0.92);
-                let target_curl = rest_curl * (1.0 - open_amt * 0.82)
-                    + ripple * (0.14 + open_amt * 0.08)
-                    + walk_flex;
+                // Open hand smoothly when waving or gesturing while talking; tight FIST during Beat 3 joy_dance fist-pump!
+                let joy_t = global_t % 6.0;
+                let joy_fist = is_joy_dance && (2.15..3.75).contains(&joy_t);
+                let joy_open_wave = is_joy_dance && is_left && ((0.95..2.15).contains(&joy_t) || joy_t >= 3.75);
+                let (target_curl, open_amt) = if joy_fist {
+                    let fist_base = if nm.contains("thumb") { 0.85 } else { 1.18 };
+                    (fist_base + ripple * 0.05, 0.0f32)
+                } else if joy_open_wave {
+                    (0.05 + ripple.abs() * 0.08, 1.0f32)
+                } else {
+                    let oa = (raise * 0.88 + talk_cadence * 0.55).clamp(0.0, 0.92);
+                    let tc = rest_curl * (1.0 - oa * 0.82)
+                        + ripple * (0.14 + oa * 0.08)
+                        + walk_flex;
+                    (tc, oa)
+                };
                 let splay = if is_proximal {
                     let sign = if is_left { 1.0 } else { -1.0 };
-                    sign * splay_dir * (0.25 + open_amt * 1.15 + ripple * 0.25)
+                    if joy_fist {
+                        0.0
+                    } else {
+                        sign * splay_dir * (0.25 + open_amt * 1.25 + ripple * 0.25)
+                    }
                 } else {
                     0.0
                 };
-                ((target_curl * seg_mul).clamp(0.02, 1.12), splay)
+                ((target_curl * seg_mul).clamp(0.02, 1.42), splay)
             };
 
             let finger_q = Quat::from_euler(EulerRot::YXZ, 0.0, curl, spread_z);
@@ -455,29 +501,79 @@ fn compute_world_matrices(
     mats
 }
 
-fn morph_weight_for_target(name: &str, face: &FaceState) -> f32 {
+fn morph_weight_for_target(name: &str, face: &FaceState, global_t: f32, action_name: &str) -> f32 {
     let n = name.trim().to_ascii_lowercase();
     let expr = face.expr.trim().to_ascii_lowercase();
     let mo = face.mouth_open.clamp(0.0, 1.0);
-    if n == "aa" || n == "a" || n == "vrc.v_aa" || n == "fcl_mth_a" {
+    let is_joy = action_name.eq_ignore_ascii_case("joy_dance");
+
+    // Smoothly ramped 4-beat facial animation for `joy_dance` (no binary 1-frame expression pops!)
+    if is_joy {
+        let jt = global_t % 6.0;
+        let smooth_box = |a: f32, b: f32, r: f32| -> f32 {
+            let in_w = ((jt - (a - r)) / (2.0 * r)).clamp(0.0, 1.0);
+            let out_w = ((b + r - jt) / (2.0 * r)).clamp(0.0, 1.0);
+            let s1 = in_w * in_w * (3.0 - 2.0 * in_w);
+            let s2 = out_w * out_w * (3.0 - 2.0 * out_w);
+            s1 * s2
+        };
+        let beat3_w = smooth_box(2.15, 3.75, 0.16);
+        let beat2_sq = smooth_box(1.35, 1.95, 0.16);
+        let eyes_closed = (beat3_w + beat2_sq).clamp(0.0, 1.0);
+        let hop_laugh = 0.45 + 0.45 * (global_t * 6.8).sin().abs();
+
+        if n == "eye_v" {
+            return beat3_w * 0.95;
+        }
+        if n == "eye_smile" {
+            return beat2_sq * 0.90;
+        }
+        if n == "face_happy" {
+            return beat2_sq * 0.45;
+        }
+        if n == "eye_open" || n == "eye_brow_up" {
+            return (1.0 - eyes_closed) * 0.75;
+        }
+        if n == "cheek" || n == "cheek_pop" {
+            return 0.65 + 0.28 * beat3_w + 0.12 * hop_laugh;
+        }
+        if n == "lip_a" || n == "mouse_open" {
+            return (hop_laugh * (0.75 + 0.25 * beat3_w)).clamp(0.28, 0.94);
+        }
+        if n == "mouth_wide" || n == "lip_up" {
+            return 0.80;
+        }
+        if n == "look_left" {
+            return (global_t * 1.4).sin().max(0.0) * 0.35;
+        }
+        if n == "look_right" {
+            return (-(global_t * 1.4).sin()).max(0.0) * 0.35;
+        }
+        if n.contains("blink") || n == "eye_close" || n == "fcl_eye_close" {
+            return (1.0 - eyes_closed) * face.blink.clamp(0.0, 1.0);
+        }
+        return 0.0;
+    }
+
+    if n == "aa" || n == "a" || n == "vrc.v_aa" || n == "fcl_mth_a" || n == "lip_a" || n == "mouse_open" {
         return if face.viseme == Viseme::A { mo.max(0.15) } else { 0.0 };
     }
-    if n == "ih" || n == "i" || n == "vrc.v_ih" || n == "fcl_mth_i" {
+    if n == "ih" || n == "i" || n == "vrc.v_ih" || n == "fcl_mth_i" || n == "lip_i" {
         return if face.viseme == Viseme::I { mo.max(0.15) } else { 0.0 };
     }
-    if n == "ou" || n == "u" || n == "vrc.v_ou" || n == "fcl_mth_u" {
+    if n == "ou" || n == "u" || n == "vrc.v_ou" || n == "fcl_mth_u" || n == "lip_u" {
         return if face.viseme == Viseme::U { mo.max(0.15) } else { 0.0 };
     }
-    if n == "ee" || n == "e" || n == "vrc.v_e" || n == "fcl_mth_e" {
+    if n == "ee" || n == "e" || n == "vrc.v_e" || n == "fcl_mth_e" || n == "lip_e" {
         return if face.viseme == Viseme::E { mo.max(0.15) } else { 0.0 };
     }
-    if n == "oh" || n == "o" || n == "vrc.v_oh" || n == "fcl_mth_o" {
+    if n == "oh" || n == "o" || n == "vrc.v_oh" || n == "fcl_mth_o" || n == "lip_o" {
         return if face.viseme == Viseme::O { mo.max(0.15) } else { 0.0 };
     }
-    if n.contains("blink") || n == "fcl_eye_close" {
+    if n.contains("blink") || n == "eye_close" || n == "fcl_eye_close" {
         return face.blink.clamp(0.0, 1.0);
     }
-    if (n.contains("happy") || n.contains("joy") || n.contains("smile"))
+    if (n.contains("happy") || n.contains("joy") || n.contains("smile") || n == "cheek")
         && (expr == "senang" || expr == "semangat" || expr == "happy")
     {
         return 0.85;
@@ -488,7 +584,9 @@ fn morph_weight_for_target(name: &str, face: &FaceState) -> f32 {
     if (n.contains("sad") || n.contains("sorrow")) && (expr == "sedih" || expr == "sad") {
         return 0.85;
     }
-    if (n.contains("surprised") || n.contains("shock")) && (expr == "kaget" || expr == "surprised") {
+    if (n.contains("surprised") || n.contains("shock") || n == "face_surprise")
+        && (expr == "kaget" || expr == "surprised")
+    {
         return 0.85;
     }
     0.0
@@ -497,9 +595,12 @@ fn morph_weight_for_target(name: &str, face: &FaceState) -> f32 {
 fn build_skinned_mesh(
     prim: &GltfPrimitive,
     skin_mats: Option<&[Mat4]>,
+    foot_joint_mask: Option<&[bool]>,
     node_mat: Mat4,
     face: &FaceState,
-) -> MeshData {
+    global_t: f32,
+    action_name: &str,
+) -> (MeshData, f32) {
     let vcount = prim.positions.len();
     let has_skin = skin_mats.is_some()
         && prim.joints.len() == vcount
@@ -508,9 +609,10 @@ fn build_skinned_mesh(
     let morph_ws: Vec<f32> = prim
         .morph_targets
         .iter()
-        .map(|mt| morph_weight_for_target(&mt.name, face))
+        .map(|mt| morph_weight_for_target(&mt.name, face, global_t, action_name))
         .collect();
 
+    let mut foot_min_y = f32::INFINITY;
     let mut vertices = Vec::with_capacity(vcount);
     for i in 0..vcount {
         let mut p = Vec3::from_array(prim.positions[i]);
@@ -522,6 +624,7 @@ fn build_skinned_mesh(
         }
         let n = Vec3::from_array(prim.normals[i]);
 
+        let mut foot_w = 0.0f32;
         let (final_p, final_n) = if has_skin {
             let mats = skin_mats.expect("checked");
             let js = prim.joints[i];
@@ -537,6 +640,11 @@ fn build_skinned_mesh(
                     sum_p += m.transform_point3(p) * w;
                     sum_n += m.transform_vector3(n) * w;
                     w_tot += w;
+                    if let Some(mask) = foot_joint_mask {
+                        if mask.get(ji).copied().unwrap_or(false) {
+                            foot_w += w;
+                        }
+                    }
                 }
             }
             if w_tot > 1e-4 {
@@ -551,6 +659,9 @@ fn build_skinned_mesh(
             )
         };
 
+        if foot_w > 0.25 && final_p.y.is_finite() && final_p.y < foot_min_y {
+            foot_min_y = final_p.y;
+        }
         let nn = if final_n.length_squared() > 1e-6 {
             final_n
         } else {
@@ -569,17 +680,16 @@ fn build_skinned_mesh(
         indices: prim.indices.clone(),
     };
     mesh.compute_welded_smooth_normals();
-    mesh
+    (mesh, foot_min_y)
 }
 
-/// Deterministic per-actor inertial joint smoother (frame-rate-independent exponential slerp).
-/// Eliminates velocity/acceleration kinks across beat transitions and gait switches so VRM/glTF
-/// motion feels weighted and buttery-smooth like a Blender F-curve rig.
+/// Deterministic per-actor inertial joint smoother + stateful Verlet SpringBone runtime.
 #[derive(Debug, Clone, Default)]
 pub struct GltfPoseSmoother {
     last_t: f32,
     node_t: Vec<Vec3>,
     node_r: Vec<Quat>,
+    pub spring_rt: VrmSpringRuntime,
 }
 
 impl GltfPoseSmoother {
@@ -604,11 +714,11 @@ impl GltfPoseSmoother {
         }
         self.last_t = global_t;
 
-        // Snappier inertial smoothing during energetic dance so bouncy hits stay crisp & juicy
-        let crisp_scale = if action_name.eq_ignore_ascii_case("joy_dance") { 0.38f32 } else { 1.0f32 };
+        // Silky inertial smoothing during joy_dance (0.78x base tau) + NaN-proof nlerp/slerp guard
+        // (prevents sticky NaN quaternions if any joint approaches dot >= 1.0 or antipodal flip!)
+        let crisp_scale = if action_name.eq_ignore_ascii_case("joy_dance") { 0.78f32 } else { 1.0f32 };
         for i in 0..node_r.len() {
             let nm = model.nodes[i].name.to_ascii_lowercase();
-            // Legs/feet track tightly (zero foot slip); torso/arms/fingers/mecha glide with weighted inertia
             let base_tau = if nm.contains("robo_") {
                 0.140f32
             } else if nm.contains("thigh")
@@ -636,18 +746,42 @@ impl GltfPoseSmoother {
             {
                 0.095f32
             } else {
-                // spine, chest, neck, head
                 0.080f32
             };
             let tau = (base_tau * crisp_scale).max(0.012);
             let alpha = (1.0 - (-dt / tau).exp()).clamp(0.05, 1.0);
-            self.node_t[i] = self.node_t[i].lerp(node_t[i], alpha);
-            let mut target_r = node_r[i];
-            if self.node_r[i].dot(target_r) < 0.0 {
-                target_r = -target_r;
+            if node_t[i].is_finite() {
+                if !self.node_t[i].is_finite() {
+                    self.node_t[i] = node_t[i];
+                } else {
+                    self.node_t[i] = self.node_t[i].lerp(node_t[i], alpha);
+                }
+                node_t[i] = self.node_t[i];
             }
-            self.node_r[i] = self.node_r[i].slerp(target_r, alpha).normalize();
-            node_t[i] = self.node_t[i];
+            let mut target_r = if node_r[i].is_finite() && node_r[i].length_squared() > 1e-6 {
+                node_r[i].normalize()
+            } else {
+                model.nodes[i].rest_r
+            };
+            if !self.node_r[i].is_finite() || self.node_r[i].length_squared() < 1e-6 {
+                self.node_r[i] = target_r;
+            } else {
+                let mut dot = self.node_r[i].dot(target_r);
+                if dot < 0.0 {
+                    target_r = -target_r;
+                    dot = -dot;
+                }
+                let blended = if dot > 0.9995 {
+                    self.node_r[i].lerp(target_r, alpha)
+                } else {
+                    self.node_r[i].slerp(target_r, alpha)
+                };
+                self.node_r[i] = if blended.is_finite() && blended.length_squared() > 1e-6 {
+                    blended.normalize()
+                } else {
+                    target_r
+                };
+            }
             node_r[i] = self.node_r[i];
         }
     }
@@ -728,32 +862,95 @@ pub fn emit_gltf_actor_smooth(
     } else if !model.humanoid_map.is_empty() {
         apply_world_skeleton_retarget(model, skel, global_t, action_name, face, &mut node_t, &mut node_r);
     }
-    if let Some(sm) = smoother {
+    let mut smoother = smoother;
+    if let Some(sm) = smoother.as_deref_mut() {
         sm.filter(model, global_t, action_name, &mut node_t, &mut node_r);
     }
 
+    let local_vel = Quat::from_rotation_y(-yaw_deg.to_radians()) * actor_world_vel;
     let mut world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
     if !model.spring_chains.is_empty() {
-        // Transform world velocity into actor-local space before applying VRM SpringBone physics
-        let local_vel = Quat::from_rotation_y(-yaw_deg.to_radians()) * actor_world_vel;
-        apply_vrm_spring_bones(
+        let spring_rt = smoother.as_deref_mut().map(|sm| &mut sm.spring_rt);
+        apply_vrm_spring_bones_stateful(
             &model.spring_chains,
             &model.nodes,
             &world_mats,
             local_vel,
             global_t,
+            spring_rt,
             &mut node_r,
         );
         world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
     }
 
-    // 3. Normalize to ~1.65m anime stature standing cleanly on y = 0 + actor root transform
+    // 3. Skin all primitives and measure the exact lowest FOOT/TOE vertex using actual FootL/FootR/toe
+    // skin-joint weights so toes & heels stay mathematically pinned above the y = 0.001 walkway plane!
+    let foot_l_ni = model.humanoid_map.get(&BoneId::FootL).copied();
+    let foot_r_ni = model.humanoid_map.get(&BoneId::FootR).copied();
+    let mut skinned_prims: Vec<(&GltfPrimitive, u64)> = Vec::new();
+    let mut min_foot_y = f32::INFINITY;
+    for (ni, node) in model.nodes.iter().enumerate() {
+        let Some(mi) = node.mesh_idx else { continue };
+        let Some(mesh_def) = model.meshes.get(mi) else { continue };
+
+        let (skin_mats, foot_mask): (Option<Vec<Mat4>>, Option<Vec<bool>>) =
+            if let Some(skin) = node.skin_idx.and_then(|si| model.skins.get(si)) {
+                let mats = skin
+                    .joints
+                    .iter()
+                    .enumerate()
+                    .map(|(ji, &joint_node)| {
+                        let ibm = skin
+                            .inverse_bind_matrices
+                            .get(ji)
+                            .copied()
+                            .unwrap_or(Mat4::IDENTITY);
+                        world_mats.get(joint_node).copied().unwrap_or(Mat4::IDENTITY) * ibm
+                    })
+                    .collect();
+                let mask = skin
+                    .joints
+                    .iter()
+                    .map(|&jn| {
+                        let nm = model.nodes.get(jn).map(|n| n.name.to_ascii_lowercase()).unwrap_or_default();
+                        Some(jn) == foot_l_ni
+                            || Some(jn) == foot_r_ni
+                            || ((nm.contains("foot") || nm.contains("toe") || nm.contains("ankle"))
+                                && !nm.contains("rope"))
+                    })
+                    .collect();
+                (Some(mats), Some(mask))
+            } else {
+                (None, None)
+            };
+
+        for (pi, prim) in mesh_def.primitives.iter().enumerate() {
+            let (skinned, f_min_y) = build_skinned_mesh(
+                prim,
+                skin_mats.as_deref(),
+                foot_mask.as_deref(),
+                world_mats[ni],
+                face,
+                global_t,
+                action_name,
+            );
+            if f_min_y < min_foot_y {
+                min_foot_y = f_min_y;
+            }
+            let mkey = gltf_mesh_key(actor_id, ni, pi);
+            renderer.upload_mesh(mkey, &skinned);
+            skinned_prims.push((prim, mkey));
+        }
+    }
+
+    // 4. Normalize to ~1.65m anime stature (uniform scale -> zero warp!) + exact toe/heel floor pin (+3mm above walkway)!
     let target_h = 1.65 * scale;
     let norm_s = target_h / model.rest_height_m.max(0.1);
-    let root_model = Mat4::from_translation(world_pos)
+    let effective_min_y = if min_foot_y.is_finite() { min_foot_y } else { model.min_y };
+    let root_model = Mat4::from_translation(world_pos + Vec3::new(0.0, 0.003, 0.0))
         * Mat4::from_rotation_y(yaw_deg.to_radians())
         * Mat4::from_scale(Vec3::splat(norm_s))
-        * Mat4::from_translation(Vec3::new(0.0, -model.min_y, 0.0));
+        * Mat4::from_translation(Vec3::new(0.0, -effective_min_y, 0.0));
 
     // Soft radial contact shadow on ground
     out.push(DrawItem {
@@ -773,30 +970,8 @@ pub fn emit_gltf_actor_smooth(
         kind: DrawKind::ContactShadow,
     });
 
-    // 4. Skin & emit all mesh primitives with MToon anime shading + ink outline
-    for (ni, node) in model.nodes.iter().enumerate() {
-        let Some(mi) = node.mesh_idx else { continue };
-        let Some(mesh_def) = model.meshes.get(mi) else { continue };
-
-        let skin_mats: Option<Vec<Mat4>> = node.skin_idx.and_then(|si| model.skins.get(si)).map(|skin| {
-            skin.joints
-                .iter()
-                .enumerate()
-                .map(|(ji, &joint_node)| {
-                    let ibm = skin
-                        .inverse_bind_matrices
-                        .get(ji)
-                        .copied()
-                        .unwrap_or(Mat4::IDENTITY);
-                    world_mats.get(joint_node).copied().unwrap_or(Mat4::IDENTITY) * ibm
-                })
-                .collect()
-        });
-
-        for (pi, prim) in mesh_def.primitives.iter().enumerate() {
-            let skinned = build_skinned_mesh(prim, skin_mats.as_deref(), world_mats[ni], face);
-            let mkey = gltf_mesh_key(actor_id, ni, pi);
-            renderer.upload_mesh(mkey, &skinned);
+    // 5. Emit all skinned mesh primitives with MToon anime shading + ink outline
+    for (prim, mkey) in skinned_prims {
 
             let tkey = prim.texture_idx.map(|ti| gltf_tex_key(&model.cache_id, ti));
             let mat_l = prim.material_name.to_ascii_lowercase();
@@ -863,7 +1038,6 @@ pub fn emit_gltf_actor_smooth(
                 texture_key: tkey,
                 kind,
             });
-        }
     }
 }
 

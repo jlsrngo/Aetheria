@@ -213,6 +213,15 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
     chains
 }
 
+/// Stateful per-actor Verlet tip positions for true frame-to-frame gravity & jump-bounce momentum.
+/// Automatically resets cleanly on time rewind/discontinuity (`dt <= 0` or `dt > 0.25`) for 100% determinism.
+#[derive(Debug, Clone, Default)]
+pub struct VrmSpringRuntime {
+    last_t: f32,
+    /// Flat per-joint `(prev_tip, cur_tip)` in actor-local space across all chains.
+    tips: Vec<(Vec3, Vec3)>,
+}
+
 /// Evaluates stateless deterministic VRM SpringBone sway (gravity + actor momentum + gentle anime wind)
 /// and applies local rotational offsets directly into `node_r`.
 pub fn apply_vrm_spring_bones(
@@ -223,12 +232,51 @@ pub fn apply_vrm_spring_bones(
     t_sec: f32,
     node_r: &mut [Quat],
 ) {
+    apply_vrm_spring_bones_stateful(
+        chains,
+        nodes,
+        base_world_mats,
+        actor_world_vel,
+        t_sec,
+        None,
+        node_r,
+    );
+}
+
+/// Evaluates VRM SpringBone physics with optional stateful per-actor Verlet momentum (`runtime`).
+/// When `runtime` is `Some`, real frame-to-frame inertia makes hair bangs, ponytails, and cables
+/// visibly fly UP when landing from a hop and whip DOWN on takeoff under true gravity!
+pub fn apply_vrm_spring_bones_stateful(
+    chains: &[VrmSpringChain],
+    nodes: &[GltfNode],
+    base_world_mats: &[Mat4],
+    actor_world_vel: Vec3,
+    t_sec: f32,
+    mut runtime: Option<&mut VrmSpringRuntime>,
+    node_r: &mut [Quat],
+) {
     if chains.is_empty() {
         return;
     }
-    const STEPS: usize = 32;
-    const DT: f32 = 1.0 / 60.0;
-    let start_t = (t_sec - (STEPS as f32) * DT).max(0.0);
+    let total_joints: usize = chains.iter().map(|c| c.joints.len()).sum();
+    let mut use_stateful = false;
+    let mut frame_dt = 1.0f32 / 30.0;
+    if let Some(rt) = runtime.as_deref_mut() {
+        let dt = t_sec - rt.last_t;
+        if rt.tips.len() == total_joints && dt > 1e-5 && dt <= 0.25 {
+            use_stateful = true;
+            frame_dt = dt;
+        } else {
+            rt.tips.clear();
+            rt.tips.resize(total_joints, (Vec3::ZERO, Vec3::ZERO));
+        }
+        rt.last_t = t_sec;
+    }
+
+    const STATELESS_STEPS: usize = 32;
+    const STATELESS_DT: f32 = 1.0 / 60.0;
+    let start_t = (t_sec - (STATELESS_STEPS as f32) * STATELESS_DT).max(0.0);
+    let mut flat_idx = 0usize;
 
     for (ci, chain) in chains.iter().enumerate() {
         let phase_seed = ci as f32 * 1.37;
@@ -236,6 +284,8 @@ pub fn apply_vrm_spring_bones(
         // so child joints stay continuous and kink-free instead of using stale base rotations.
         let mut acc_world_delta = Quat::IDENTITY;
         for (ji, joint) in chain.joints.iter().enumerate() {
+            let j_slot = flat_idx;
+            flat_idx += 1;
             let ni = joint.node_idx;
             if ni >= nodes.len() || ni >= base_world_mats.len() {
                 continue;
@@ -247,62 +297,102 @@ pub fn apply_vrm_spring_bones(
                 continue;
             }
 
-            let len = joint.bone_length.max(0.04);
-            let mut prev_tip = base_pos + rest_world_dir * len;
-            let mut cur_tip = prev_tip;
-            let depth_gain = 1.0 + (ji as f32) * 0.22;
-            let smooth_drag = joint.drag_force.clamp(0.42, 0.78);
-            let walk_speed = actor_world_vel.length().clamp(0.0, 2.5);
+            let len = joint.bone_length.max(0.05);
+            let depth_gain = 1.0 + (ji as f32) * 0.28;
+            let walk_speed = actor_world_vel.length().clamp(0.0, 3.2);
 
-            // Critically-damped stateless Verlet integration (visible Ghibli/anime breeze + step bounce, zero jitter)
-            for step in 0..=STEPS {
-                let tau = start_t + step as f32 * DT;
-                let vel = (cur_tip - prev_tip) * (1.0 - smooth_drag);
-                prev_tip = cur_tip;
+            let cur_tip = if use_stateful {
+                let rt = runtime.as_deref_mut().expect("checked");
+                let (mut prev_tip, mut tip) = rt.tips[j_slot];
+                // Sub-step Verlet (4 substeps per frame) for rock-solid bouncy gravity hair with zero explosion
+                let sub_steps = 4usize;
+                let sub_dt = frame_dt / (sub_steps as f32);
+                let drag = (joint.drag_force * 0.42).clamp(0.08, 0.24);
+                for s in 0..sub_steps {
+                    let tau = t_sec - frame_dt + (s as f32 + 1.0) * sub_dt;
+                    let vel = (tip - prev_tip) * (1.0 - drag);
+                    prev_tip = tip;
 
-                // Expressive low-frequency anime breeze traveling smoothly down hair & dangling cables
-                let gust_wave = (tau * 1.75 - ji as f32 * 0.52 + phase_seed).sin() * 0.72
-                    + (tau * 2.95 - ji as f32 * 0.35 + phase_seed * 0.6).cos() * 0.28;
-                let wind = Vec3::new(
-                    0.58 * gust_wave,
-                    0.16 * gust_wave.abs(),
-                    -0.68 * (0.40 + 0.60 * gust_wave.abs()),
-                ) * depth_gain;
+                    let gust = (tau * 2.0 - ji as f32 * 0.55 + phase_seed).sin() * 0.72
+                        + (tau * 3.4 - ji as f32 * 0.35 + phase_seed * 0.6).cos() * 0.28;
+                    let wind = Vec3::new(0.85 * gust, 0.22 * gust.abs(), -0.75 * (0.35 + 0.65 * gust.abs())) * depth_gain;
 
-                // Step-bounce & hip-sway secondary impulse during locomotion (makes hair & cable bounce per step!)
-                let step_bounce = if walk_speed > 0.08 {
-                    Vec3::new(
-                        (tau * 3.6 - ji as f32 * 0.4 + phase_seed).cos() * walk_speed * 0.95,
-                        (tau * 7.2 - ji as f32 * 0.35).sin() * walk_speed * 1.45,
-                        0.0,
-                    ) * depth_gain
-                } else {
-                    Vec3::ZERO
-                };
+                    // Real 3D gravity + vertical jump/drop whip!
+                    // Falling (vel.y < 0) -> inertia.y > 0 lifts hair UP; jumping (vel.y > 0) -> pulls hair DOWN!
+                    let v_clamped = actor_world_vel.clamp_length_max(3.5);
+                    let inertia = Vec3::new(-v_clamped.x * 3.8, -v_clamped.y * 7.5, -v_clamped.z * 3.8) * depth_gain;
+                    let grav = joint.gravity_dir * (joint.gravity_power * 5.2 + 2.4);
+                    let restore = rest_world_dir * (joint.stiffness * 6.8 + 3.2);
 
-                // External acceleration: gravity + inertial lag opposite to velocity + step bounce + anime breeze
-                let inertia = -actor_world_vel.clamp_length_max(2.5) * (2.15 * depth_gain);
-                let grav = joint.gravity_dir * (joint.gravity_power * 2.8);
-                let restore = rest_world_dir * (joint.stiffness * 3.8);
+                    let next_tip = tip + vel + (restore + grav + inertia + wind) * (sub_dt * sub_dt);
+                    let dir = (next_tip - base_pos).normalize_or_zero();
+                    tip = base_pos
+                        + if dir.length_squared() > 1e-4 {
+                            dir * len
+                        } else {
+                            rest_world_dir * len
+                        };
+                }
+                rt.tips[j_slot] = (prev_tip, tip);
+                tip
+            } else {
+                let mut prev_tip = base_pos + rest_world_dir * len;
+                let mut tip = prev_tip;
+                let smooth_drag = joint.drag_force.clamp(0.42, 0.78);
+                for step in 0..=STATELESS_STEPS {
+                    let tau = start_t + step as f32 * STATELESS_DT;
+                    let vel = (tip - prev_tip) * (1.0 - smooth_drag);
+                    prev_tip = tip;
 
-                let next_tip =
-                    cur_tip + vel + (restore + grav + inertia + wind + step_bounce) * (DT * DT);
-                let dir = (next_tip - base_pos).normalize_or_zero();
-                cur_tip = base_pos
-                    + if dir.length_squared() > 1e-4 {
-                        dir * len
+                    let gust_wave = (tau * 1.75 - ji as f32 * 0.52 + phase_seed).sin() * 0.72
+                        + (tau * 2.95 - ji as f32 * 0.35 + phase_seed * 0.6).cos() * 0.28;
+                    let wind = Vec3::new(
+                        0.58 * gust_wave,
+                        0.16 * gust_wave.abs(),
+                        -0.68 * (0.40 + 0.60 * gust_wave.abs()),
+                    ) * depth_gain;
+                    let step_bounce = if walk_speed > 0.08 {
+                        Vec3::new(
+                            (tau * 3.6 - ji as f32 * 0.4 + phase_seed).cos() * walk_speed * 0.95,
+                            (tau * 7.2 - ji as f32 * 0.35).sin() * walk_speed * 1.45,
+                            0.0,
+                        ) * depth_gain
                     } else {
-                        rest_world_dir * len
+                        Vec3::ZERO
                     };
-            }
+                    let vel_clamped = actor_world_vel.clamp_length_max(3.2);
+                    let inertia = Vec3::new(
+                        -vel_clamped.x * 2.15,
+                        -vel_clamped.y * 4.20,
+                        -vel_clamped.z * 2.15,
+                    ) * depth_gain;
+                    let grav = joint.gravity_dir * (joint.gravity_power * 3.4);
+                    let restore = rest_world_dir * (joint.stiffness * 3.4);
+
+                    let next_tip = tip
+                        + vel
+                        + (restore + grav + inertia + wind + step_bounce) * (STATELESS_DT * STATELESS_DT);
+                    let dir = (next_tip - base_pos).normalize_or_zero();
+                    tip = base_pos
+                        + if dir.length_squared() > 1e-4 {
+                            dir * len
+                        } else {
+                            rest_world_dir * len
+                        };
+                }
+                if let Some(rt) = runtime.as_deref_mut() {
+                    rt.tips[j_slot] = (tip, tip);
+                }
+                tip
+            };
 
             let final_dir = (cur_tip - base_pos).normalize_or_zero();
             if final_dir.length_squared() > 1e-4 {
                 let mut delta_world = Quat::from_rotation_arc(rest_world_dir, final_dir);
-                // Smooth per-joint bend clamp (<= 34 deg) so multi-joint tails/wires curve smoothly
+                // Allow lively 46° per-joint hair/cable bounce while keeping chains kink-free
                 let (axis, angle) = delta_world.to_axis_angle();
-                if angle > 0.60 {
-                    delta_world = Quat::from_axis_angle(axis, 0.60);
+                if angle > 0.80 {
+                    delta_world = Quat::from_axis_angle(axis, 0.80);
                 }
                 let parent_world_rot = nodes[ni]
                     .parent
