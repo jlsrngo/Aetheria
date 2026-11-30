@@ -86,6 +86,7 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
         let mut planted_count = 0usize;
         let mut max_drift = 0.0f32;
         let mut clamp_frames = 0usize;
+        let mut non_finite_frames = 0usize;
         let mut max_ground_pen = 0.0f32;
         let mut prev_l_planted: Option<Vec3> = None;
         let mut prev_r_planted: Option<Vec3> = None;
@@ -98,6 +99,22 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
             let t = f as f32 * dt;
             let (tl, pose) = scene.eval_actor_pose_public(actor, &prop_map, t);
             let skel = WorldSkeleton::solve(&pose, props, scale);
+
+            let check_bones = [
+                BoneId::Pelvis,
+                BoneId::Head,
+                BoneId::ThighL,
+                BoneId::ShinL,
+                BoneId::FootL,
+                BoneId::ThighR,
+                BoneId::ShinR,
+                BoneId::FootR,
+                BoneId::HandL,
+                BoneId::HandR,
+            ];
+            if check_bones.iter().any(|&b| !skel.bone_pos(b).is_finite()) {
+                non_finite_frames += 1;
+            }
 
             let mut frame_clamped = false;
 
@@ -218,6 +235,13 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
 
         let mut status = "pass";
         let mut issues = Vec::new();
+        if non_finite_frames > 0 {
+            status = worst_status(status, "fail");
+            issues.push(format!(
+                "non_finite_joint: {} frames produced NaN/Inf bone positions",
+                non_finite_frames
+            ));
+        }
         if max_drift >= 0.025 {
             status = worst_status(status, "fail");
             issues.push(format!(
@@ -418,5 +442,118 @@ mod tests {
         let report = evaluate_rig_motion_qa(&scene, Some(12));
         assert_eq!(report.status, "fail");
         assert!(report.actors[0].ik_clamp_frames > 5);
+    }
+
+    #[test]
+    fn aria_joy_dance_passes_rig_motion_qa_and_intact_limbs() {
+        use crate::schema::{ActorSpec, CameraBeat, RigFilmSpec, TimelineBeat};
+        let spec = RigFilmSpec {
+            version: 1,
+            mode: "3d-stickman".into(),
+            width: 720,
+            height: 1280,
+            fps: 30,
+            actors: vec![ActorSpec {
+                id: "aria".into(),
+                preset: "aria".into(),
+                scale: 1.0,
+                ..Default::default()
+            }],
+            timeline: vec![TimelineBeat {
+                t: [0.0, 3.0],
+                actor: "aria".into(),
+                base: "joy_dance".into(),
+                upper: None,
+                upper_weight: None,
+                yaw: None,
+                yaw_to: None,
+                move_to: None,
+                path_points: None,
+                orient_to_path: None,
+                target_prop: None,
+                expr: Some("senang".into()),
+                look_at: None,
+                bvh: None,
+                clip_id: None,
+                ease: None,
+                speaking: None,
+                hand_pose: Some("open".into()),
+                hand_l_pose: None,
+                hand_r_pose: None,
+            }],
+            camera: vec![CameraBeat {
+                t: [0.0, 3.0],
+                mode: "track".into(),
+                target: Some("aria".into()),
+                target_pos: None,
+                eye_pos: None,
+                dist: Some(2.75),
+                dist_to: None,
+                height: Some(0.20),
+                angle_deg: Some(8.0),
+                angle_to_deg: None,
+                fov: Some(36.0),
+                roll_deg: None,
+                shake: None,
+                ease: None,
+            }],
+            ..Default::default()
+        };
+        let scene = RigScene::new(spec, None).expect("aria joy_dance scene");
+        let prop_map = HashMap::new();
+        let actor = &scene.spec.actors[0];
+        let a_props = scene.actor_props(actor);
+        for f in 0..90 {
+            let t = f as f32 / 30.0;
+            let (_tl, pose) = scene.eval_actor_pose_public(actor, &prop_map, t);
+            let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
+            for b in [
+                BoneId::Pelvis,
+                BoneId::Head,
+                BoneId::ThighL,
+                BoneId::ShinL,
+                BoneId::FootL,
+                BoneId::ThighR,
+                BoneId::ShinR,
+                BoneId::FootR,
+                BoneId::HandL,
+                BoneId::HandR,
+            ] {
+                assert!(
+                    skel.bone_pos(b).is_finite(),
+                    "non-finite {:?} at frame {} t={:.3}",
+                    b,
+                    f,
+                    t
+                );
+            }
+            let hl = skel.bone_pos(BoneId::ThighL).distance(skel.bone_pos(BoneId::ShinL));
+            let sl = skel.bone_pos(BoneId::ShinL).distance(skel.bone_pos(BoneId::FootL));
+            let hr = skel.bone_pos(BoneId::ThighR).distance(skel.bone_pos(BoneId::ShinR));
+            let sr = skel.bone_pos(BoneId::ShinR).distance(skel.bone_pos(BoneId::FootR));
+            assert!(
+                (hl - a_props.thigh_len).abs() < 0.005 && (sl - a_props.shin_len).abs() < 0.005,
+                "left leg bone collapse at f={} t={:.3}: ({:.4}, {:.4})",
+                f,
+                t,
+                hl,
+                sl
+            );
+            assert!(
+                (hr - a_props.thigh_len).abs() < 0.005 && (sr - a_props.shin_len).abs() < 0.005,
+                "right leg bone collapse at f={} t={:.3}: ({:.4}, {:.4})",
+                f,
+                t,
+                hr,
+                sr
+            );
+        }
+        let report = evaluate_rig_motion_qa(&scene, Some(30));
+        assert_eq!(report.status, "pass", "issues: {:?}", report.actors[0].issues);
+        assert!(
+            report.actors[0].seam_jump_ratio <= 6.5,
+            "expected smooth joy_dance without seam jump, got {:.2}x",
+            report.actors[0].seam_jump_ratio
+        );
     }
 }

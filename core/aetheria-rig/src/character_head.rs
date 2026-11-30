@@ -115,10 +115,15 @@ pub(crate) fn append_head_and_hair(
     }
 
     // 4. Hair / Hijab sculpted silhouette with deterministic spring-bone bounce
+    // Fitted skullcaps stay tightly rooted to the cranium (`scalp_base`) so fast jumps/turns never
+    // slide hair across the eyes; loose locks (Afro lobes, ponytail tail, jambul tuft, hijab drape)
+    // carry full secondary spring lag.
+    let scalp_base = head + hair_spring_offset * 0.10;
     let hair_base = head + hair_spring_offset;
     match style.hair_style {
         HairStyle::None => {}
         HairStyle::Afro => {
+            let afro_base = head + hair_spring_offset * 0.65;
             let lobes: [([f32; 3], f32); 11] = [
                 ([0.0, 0.16, -0.05], 0.195),
                 ([-0.15, 0.13, -0.02], 0.155),
@@ -133,7 +138,7 @@ pub(crate) fn append_head_and_hair(
                 ([0.14, -0.02, -0.14], 0.140),
             ];
             for (off, rad) in lobes {
-                let lp = hair_base + head_rot * (Vec3::from_array(off) * s);
+                let lp = afro_base + head_rot * (Vec3::from_array(off) * s);
                 out.push(toon_item(
                     MESH_SPHERE,
                     Mat4::from_scale_rotation_translation(Vec3::splat(rad * s), head_rot, lp),
@@ -149,7 +154,7 @@ pub(crate) fn append_head_and_hair(
                 Mat4::from_scale_rotation_translation(
                     Vec3::new(head_r * 1.15, head_r * 1.14, head_r * 1.06),
                     head_rot,
-                    hair_base + head_rot * Vec3::new(0.0, 0.015 * s, -0.068 * s),
+                    scalp_base + head_rot * Vec3::new(0.0, 0.015 * s, -0.068 * s),
                 ),
                 style.hair,
                 ol,
@@ -173,7 +178,7 @@ pub(crate) fn append_head_and_hair(
                 Mat4::from_scale_rotation_translation(
                     Vec3::new(head_r * 1.07, head_r * 0.92, head_r * 1.06),
                     head_rot,
-                    hair_base + head_rot * Vec3::new(0.0, 0.055 * s, -0.03 * s),
+                    scalp_base + head_rot * Vec3::new(0.0, 0.055 * s, -0.03 * s),
                 ),
                 style.hair,
                 ol,
@@ -198,7 +203,7 @@ pub(crate) fn append_head_and_hair(
                 Mat4::from_scale_rotation_translation(
                     Vec3::new(head_r * 1.05, head_r * 0.88, head_r * 1.05),
                     head_rot,
-                    hair_base + head_rot * Vec3::new(0.0, 0.055 * s, -0.03 * s),
+                    scalp_base + head_rot * Vec3::new(0.0, 0.055 * s, -0.03 * s),
                 ),
                 style.hair,
                 ol,
@@ -224,7 +229,7 @@ pub(crate) fn append_head_and_hair(
                 Mat4::from_scale_rotation_translation(
                     Vec3::new(head_r * 1.06, head_r * 0.88, head_r * 1.06),
                     head_rot,
-                    hair_base + head_rot * Vec3::new(0.0, 0.06 * s, z_off * s),
+                    scalp_base + head_rot * Vec3::new(0.0, 0.06 * s, z_off * s),
                 ),
                 style.hair,
                 ol,

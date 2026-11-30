@@ -133,9 +133,10 @@ fn build_base_pose(
                     0 => {
                         let hop_p = (t / 0.48).clamp(0.0, 1.0);
                         let land_p = ((t - 0.48) / 0.47).clamp(0.0, 1.0);
-                        let hop_arc = (eval_ease(Some("anime_snap"), hop_p) * PI).sin().max(0.0);
-                        let squat = eval_ease(Some("anime_anticipation"), (land_p / 0.55).clamp(0.0, 1.0)).clamp(-0.08, 1.08)
-                            * (1.0 - 0.35 * eval_ease(Some("anime_overshoot"), ((land_p - 0.55) / 0.45).clamp(0.0, 1.0)));
+                        let hop_arc = (eval_ease(Some("in_out_sine"), hop_p) * PI).sin().max(0.0);
+                        let squat = (eval_ease(Some("in_out_cubic"), (land_p / 0.55).clamp(0.0, 1.0))
+                            * (1.0 - 0.25 * eval_ease(Some("in_out_cubic"), ((land_p - 0.55) / 0.45).clamp(0.0, 1.0))))
+                            .clamp(0.0, 1.0);
                         let py = (-0.024 - 0.070 * squat - 0.018 * (1.0 - hop_arc)).min(-0.016);
                         let px = -0.048 * hop_arc + 0.022 * squat;
                         let lean = 0.11 * squat - 0.03 * hop_arc;
@@ -162,7 +163,7 @@ fn build_base_pose(
                         let bounce = (u * TAU * 2.0).sin();
                         let dip = (-bounce).max(0.0);
                         let pop = bounce.max(0.0);
-                        let r_tap = (u * PI).sin().powf(1.2) * 0.18;
+                        let r_tap = (u * PI).sin().max(0.0).powf(1.2) * 0.18;
                         let wag = (t * 7.4).sin();
                         let wag_f = (t * 7.4 - 0.58).sin();
                         let wag_h = (t * 7.4 - 1.05).sin();
@@ -189,7 +190,7 @@ fn build_base_pose(
                     2 => {
                         let u = ((t - 2.15) / 1.60).clamp(0.0, 1.0);
                         let pump = (u * TAU * 2.0).sin();
-                        let crouch = eval_ease(Some("anime_overshoot"), (u * PI).sin().clamp(0.0, 1.0));
+                        let crouch = eval_ease(Some("in_out_sine"), (u * PI).sin().clamp(0.0, 1.0));
                         let dip = (-pump).max(0.0);
                         let pop = pump.max(0.0);
                         let k_l = (u * TAU * 1.5).sin().max(0.0) * 0.24;
@@ -254,17 +255,17 @@ fn build_base_pose(
             let f = if t < 0.95 - XFADE * 0.5 {
                 eval_beat(0, t)
             } else if t < 0.95 + XFADE * 0.5 {
-                let w = eval_ease(Some("snappy_in_out"), (t - (0.95 - XFADE * 0.5)) / XFADE);
+                let w = eval_ease(Some("in_out_cubic"), (t - (0.95 - XFADE * 0.5)) / XFADE);
                 eval_beat(0, t).lerp(eval_beat(1, t), w)
             } else if t < 2.15 - XFADE * 0.5 {
                 eval_beat(1, t)
             } else if t < 2.15 + XFADE * 0.5 {
-                let w = eval_ease(Some("anime_snap"), (t - (2.15 - XFADE * 0.5)) / XFADE);
+                let w = eval_ease(Some("in_out_cubic"), (t - (2.15 - XFADE * 0.5)) / XFADE);
                 eval_beat(1, t).lerp(eval_beat(2, t), w)
             } else if t < 3.75 - XFADE * 0.5 {
                 eval_beat(2, t)
             } else if t < 3.75 + XFADE * 0.5 {
-                let w = eval_ease(Some("anime_hold"), (t - (3.75 - XFADE * 0.5)) / XFADE);
+                let w = eval_ease(Some("in_out_cubic"), (t - (3.75 - XFADE * 0.5)) / XFADE);
                 eval_beat(2, t).lerp(eval_beat(3, t), w)
             } else {
                 eval_beat(3, t)

@@ -301,11 +301,11 @@ async function main() {
     assert.equal(prevV2.status, 200, `NprV2 preview failed: ${prevV2.buf.toString("utf8")}`);
     assert.deepEqual([...prevV2.buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 
-    // Compare against explicit legacy profile -> outputs must both be valid PNGs and visually distinct!
+    // Compare against explicit legacy profile (using camelCase renderProfile/painterlyStrength too) -> must both be valid PNGs & visually distinct!
     const prevLegacy = await req(stack.engineUrl, "/api/studio/rig/preview", {
       method: "POST",
       authHeader: stack.authHeader,
-      body: { workspaceDir: wsDir, spec: { ...nprSpec, render_profile: "legacy", painterly_strength: 0.0 }, t: 0.5, w: 320, h: 180 },
+      body: { workspaceDir: wsDir, spec: { ...nprSpec, renderProfile: "legacy", painterlyStrength: 0.0 }, t: 0.5, w: 320, h: 180 },
     });
     assert.equal(prevLegacy.status, 200, `Legacy preview failed: ${prevLegacy.buf.toString("utf8")}`);
     assert.notEqual(
@@ -313,6 +313,33 @@ async function main() {
       0,
       "Production NprV2 preview must differ from explicit Legacy render_profile",
     );
+
+    // 2b. Verify camelCase `controlRigKeys` actually drives 3D joint positions (jumpHeight +0.35m & turnYawDeg 90deg)
+    const jointsT0 = await req(stack.engineUrl, "/api/studio/rig/joints", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, spec: nprSpec, t: 0.0, w: 320, h: 180 },
+    });
+    const jointsT05 = await req(stack.engineUrl, "/api/studio/rig/joints", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: { workspaceDir: wsDir, spec: nprSpec, t: 0.5, w: 320, h: 180 },
+    });
+    assert.equal(jointsT0.status, 200);
+    assert.equal(jointsT05.status, 200);
+    const dotOf = (res, id) => (res.json?.data?.actors?.[0]?.dots || []).find((d) => d.id === id);
+    const pelvis0 = dotOf(jointsT0, "Pelvis");
+    const pelvis05 = dotOf(jointsT05, "Pelvis");
+    const footL0 = dotOf(jointsT0, "FootL");
+    const footL05 = dotOf(jointsT05, "FootL");
+    const footR05 = dotOf(jointsT05, "FootR");
+    assert.ok(pelvis0 && pelvis05 && footL0 && footL05 && footR05, "missing Pelvis/Foot dots from /rig/joints");
+    const pelvisLift = pelvis05.worldPos[1] - pelvis0.worldPos[1];
+    const footLift = footL05.worldPos[1] - footL0.worldPos[1];
+    const yawZSep = Math.abs(footL05.worldPos[2] - footR05.worldPos[2]);
+    assert.ok(pelvisLift > 0.25, `expected camelCase controlRigKeys jumpHeight lift on Pelvis >0.25m, got ${pelvisLift.toFixed(4)}m`);
+    assert.ok(footLift > 0.25, `expected camelCase controlRigKeys jumpHeight lift on FootL >0.25m, got ${footLift.toFixed(4)}m`);
+    assert.ok(yawZSep > 0.20, `expected camelCase controlRigKeys turnYawDeg=90 Z-separation >0.20m, got ${yawZSep.toFixed(4)}m`);
 
     // 3. Test MarkerTrack + QA + MP4 render
     const markerSpec = {

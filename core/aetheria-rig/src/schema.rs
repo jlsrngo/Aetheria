@@ -31,13 +31,13 @@ pub struct RigFilmSpec {
     #[serde(default = "default_fps")]
     pub fps: u32,
     /// Optional Japanese anime "on-2s" stepped actor pose quantization (e.g. `12` fps while camera remains smooth at 24/30fps).
-    #[serde(default)]
+    #[serde(default, alias = "animeSteppedFps")]
     pub anime_stepped_fps: Option<u32>,
     /// Optional render pipeline profile (`"npr_v2"` vs `"legacy"`). Production callers default to `"npr_v2"`.
-    #[serde(default)]
+    #[serde(default, alias = "renderProfile")]
     pub render_profile: Option<String>,
     /// Optional painterly shader & sketchy ink strength in `0.0..=1.0` (defaults to `0.22` in `npr_v2`).
-    #[serde(default)]
+    #[serde(default, alias = "painterlyStrength")]
     pub painterly_strength: Option<f32>,
     #[serde(default)]
     pub audio: Option<AudioSpec>,
@@ -140,15 +140,15 @@ pub struct AudioSpec {
 pub struct StageSpec {
     #[serde(default)]
     pub preset: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "backdrop25d")]
     pub backdrop_25d: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "backdropLayers")]
     pub backdrop_layers: Vec<BackdropLayerSpec>,
-    #[serde(default)]
+    #[serde(default, alias = "skyTop")]
     pub sky_top: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "skyBottom")]
     pub sky_bottom: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "groundColor")]
     pub ground_color: Option<String>,
     #[serde(default)]
     pub props: Vec<PropSpec>,
@@ -157,7 +157,7 @@ pub struct StageSpec {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackdropLayerSpec {
     pub image: String,
-    #[serde(default = "default_backdrop_z")]
+    #[serde(default = "default_backdrop_z", alias = "depthZ")]
     pub depth_z: f32,
     #[serde(default = "default_backdrop_width")]
     pub width: f32,
@@ -192,7 +192,7 @@ pub struct PropSpec {
     pub yaw: f32,
     #[serde(default = "default_one")]
     pub scale: f32,
-    #[serde(default)]
+    #[serde(default, alias = "seatHeight")]
     pub seat_height: Option<f32>,
     #[serde(default)]
     pub color: Option<String>,
@@ -203,17 +203,17 @@ pub struct ActorSpec {
     pub id: String,
     #[serde(default = "default_preset")]
     pub preset: String,
-    #[serde(default)]
+    #[serde(default, alias = "startPos")]
     pub start_pos: [f32; 3],
-    #[serde(default)]
+    #[serde(default, alias = "startYaw")]
     pub start_yaw: f32,
     #[serde(default = "default_one")]
     pub scale: f32,
-    #[serde(default)]
+    #[serde(default, alias = "styleOverride")]
     pub style_override: Option<StyleOverride>,
     /// When true, hides the default mannequin 3D body limbs so only LLM-attached 2.5D character artwork renders
     /// while remaining 100% driven by the mannequin's 22-bone IK motion.
-    #[serde(default)]
+    #[serde(default, alias = "hideMannequinBody")]
     pub hide_mannequin_body: bool,
     /// User- or LLM-created custom anchor pointers attached to any bone (`Head`, `HandR`, `SpineUpper`, etc.).
     #[serde(default)]
@@ -222,43 +222,43 @@ pub struct ActorSpec {
     #[serde(default)]
     pub attachments: Vec<RigAttachmentSpec>,
     /// Manual pose keyframes (e.g. created by dragging joint dots in the Mannequin UI popup or authored by the LLM).
-    #[serde(default)]
+    #[serde(default, alias = "manualPoses")]
     pub manual_poses: Vec<ManualPoseKeyframe>,
     /// Optional per-bone angular pendulum spring overrides (defaults to natural Head + ForeArm follow-through).
-    #[serde(default)]
+    #[serde(default, alias = "springBones")]
     pub spring_bones: Vec<BoneSpringSpec>,
     /// Optional body proportion override (`"chibi"` or `"anime"` / `"hero"`).
     #[serde(default)]
     pub proportions: Option<String>,
     /// Optional 2.5D animated sprite clip directory map (e.g. `{ "walk": "sprites/aria-walk", "run": "sprites/aria-run" }`)
     /// produced by `POST /api/studio/rig/sprite-ingest` (video2dsprite pipeline).
-    #[serde(default)]
+    #[serde(default, alias = "spriteClips")]
     pub sprite_clips: std::collections::HashMap<String, String>,
     /// Optional workspace-relative path to a real 3D anime `.glb` / `.gltf` / `.vrm` character model
     /// rendered with MToon cel-shading, 4-bone skeletal skinning, and BlendShape expressions/lip-sync.
-    #[serde(default)]
+    #[serde(default, alias = "modelPath")]
     pub model_path: Option<String>,
     /// Optional explicit embedded glTF animation clip name (otherwise auto-matched to timeline action or retargeted from WorldSkeleton).
-    #[serde(default)]
+    #[serde(default, alias = "modelAnimation")]
     pub model_animation: Option<String>,
     /// Optional workspace-relative path to a 2.5D Cut-Out Puppet rig (`characters/<slug>/cutout-rig.json`)
     /// rendered via layered double-sided PNG cards with joint pivots and DQS skinning.
-    #[serde(default)]
+    #[serde(default, alias = "cutoutRig")]
     pub cutout_rig: Option<String>,
     /// Optional LLM-directed Anatomical Control Rig keyframes (`turnYawDeg`, `crouch`, `leanForward`,
     /// `chestTwist`, `armL/R`, `legL/R`). When non-empty, drives the full body with strict 1-DOF
     /// anatomical hinges, torso anti-clipping, and 2-bone grounded Foot IK.
-    #[serde(default)]
+    #[serde(default, alias = "controlRigKeys")]
     pub control_rig_keys: Vec<crate::control_rig::ControlRigKeyframe>,
     /// Optional workspace-relative path to a Motion Capture Marker track JSON (`markers/*.json`)
     /// produced by `core/ref_extractor/marker_tracker.py` (LLM-anchored 13-point optical flow).
-    #[serde(default)]
+    #[serde(default, alias = "markerTrackPath")]
     pub marker_track_path: Option<String>,
     /// Optional workspace-relative path to a Blender-Lite 3D accessory `PartSetSpec` JSON (`parts/*.json`).
-    #[serde(default)]
+    #[serde(default, alias = "partSet")]
     pub part_set: Option<String>,
     /// Optional inline Blender-Lite 3D accessory `PartSetSpec` attached to this actor's bones.
-    #[serde(default)]
+    #[serde(default, alias = "inlinePartSet")]
     pub inline_part_set: Option<crate::part_spec::PartSetSpec>,
 }
 
@@ -269,7 +269,7 @@ pub struct BoneSpringSpec {
     pub strength: f32,
     #[serde(default = "default_spring_damping")]
     pub damping: f32,
-    #[serde(default = "default_spring_max_deg")]
+    #[serde(default = "default_spring_max_deg", alias = "maxSwingDeg")]
     pub max_swing_deg: f32,
     #[serde(default = "default_spring_gain")]
     pub gain: f32,
@@ -320,11 +320,11 @@ pub struct RigAttachmentSpec {
     #[serde(default = "default_true")]
     pub billboard: bool,
     /// Extra 2D roll angle in degrees.
-    #[serde(default)]
+    #[serde(default, alias = "rotationDeg")]
     pub rotation_deg: f32,
     /// Optional 2+ bone chain (`["UpperArmR", "ForeArmR"]`, `["Pelvis", "SpineLower", "SpineUpper"]`)
     /// enabling smooth 2.5D Linear Blend Skinning (LBS) deformation across joints instead of a rigid card.
-    #[serde(default)]
+    #[serde(default, alias = "skinBones")]
     pub skin_bones: Vec<String>,
 }
 
@@ -342,17 +342,17 @@ pub struct ManualPoseKeyframe {
     /// Optional world-space or actor-relative offset `[x, y, z]` overrides for key IK handles.
     #[serde(default)]
     pub pelvis: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "headEulerDeg")]
     pub head_euler_deg: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "handL")]
     pub hand_l: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "handR")]
     pub hand_r: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "footL")]
     pub foot_l: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "footR")]
     pub foot_r: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "spineEulerDeg")]
     pub spine_euler_deg: Option<[f32; 3]>,
     /// Optional Blender/anime F-Curve preset (`anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `step`).
     #[serde(default)]
@@ -376,6 +376,7 @@ pub struct StyleOverride {
     pub shoes: Option<String>,
     pub outline: Option<String>,
     pub glasses: Option<bool>,
+    #[serde(alias = "hairStyle")]
     pub hair_style: Option<String>,
 }
 
@@ -387,43 +388,43 @@ pub struct TimelineBeat {
     pub base: String,
     #[serde(default)]
     pub upper: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "upperWeight")]
     pub upper_weight: Option<f32>,
     #[serde(default)]
     pub yaw: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "yawTo")]
     pub yaw_to: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "moveTo")]
     pub move_to: Option<[f32; 3]>,
     /// Optional intermediate 3D waypoints `[x, y, z]` defining a smooth arc-length curved motion path
     /// from the beat's start position through `path_points` to `move_to`.
-    #[serde(default)]
+    #[serde(default, alias = "pathPoints")]
     pub path_points: Option<Vec<[f32; 3]>>,
     /// When true (or automatically when `path_points` is set without an explicit `yaw_to`),
     /// turns the character smoothly along the curved path's tangent direction.
-    #[serde(default)]
+    #[serde(default, alias = "orientToPath")]
     pub orient_to_path: Option<bool>,
-    #[serde(default)]
+    #[serde(default, alias = "targetProp")]
     pub target_prop: Option<String>,
     #[serde(default)]
     pub expr: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "lookAt")]
     pub look_at: Option<[f32; 2]>,
     #[serde(default)]
     pub bvh: Option<String>,
     /// Closed-vocabulary motion clip ID validated via `motion_library.json` (`[PERIKSA]`).
-    #[serde(default)]
+    #[serde(default, alias = "clipId")]
     pub clip_id: Option<String>,
     #[serde(default)]
     pub ease: Option<String>,
     #[serde(default)]
     pub speaking: Option<bool>,
     /// Declarative hand pose for both hands (`relaxed`, `open`, `wave`, `fist`, `grip`, `point`, `peace`, `clasp`).
-    #[serde(default)]
+    #[serde(default, alias = "handPose")]
     pub hand_pose: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "handLPose")]
     pub hand_l_pose: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "handRPose")]
     pub hand_r_pose: Option<String>,
 }
 
@@ -438,23 +439,23 @@ pub struct CameraBeat {
     pub mode: String,
     #[serde(default)]
     pub target: Option<String>,
-    #[serde(default)]
+    #[serde(default, alias = "targetPos")]
     pub target_pos: Option<[f32; 3]>,
-    #[serde(default)]
+    #[serde(default, alias = "eyePos")]
     pub eye_pos: Option<[f32; 3]>,
     #[serde(default)]
     pub dist: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "distTo")]
     pub dist_to: Option<f32>,
     #[serde(default)]
     pub height: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "angleDeg")]
     pub angle_deg: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "angleToDeg")]
     pub angle_to_deg: Option<f32>,
     #[serde(default)]
     pub fov: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "rollDeg")]
     pub roll_deg: Option<f32>,
     #[serde(default)]
     pub shake: Option<f32>,
@@ -498,4 +499,67 @@ pub fn derive_cel_shadow(base: [f32; 4]) -> [f32; 4] {
         (base[2] * 0.74 + 0.03).clamp(0.0, 1.0),
         base[3],
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn schema_accepts_camel_case_and_snake_case_equally() {
+        let camel_json = r##"{
+            "version": 1,
+            "width": 720,
+            "height": 1280,
+            "fps": 30,
+            "animeSteppedFps": 12,
+            "renderProfile": "npr_v2",
+            "painterlyStrength": 0.25,
+            "stage": {
+                "skyTop": "#abc123",
+                "groundColor": "#334455",
+                "props": [
+                    { "id": "b1", "kind": "park_bench", "seatHeight": 0.30 }
+                ]
+            },
+            "actors": [
+                {
+                    "id": "aria",
+                    "preset": "aria",
+                    "startPos": [0.1, 0.0, 0.2],
+                    "startYaw": 15.0,
+                    "hideMannequinBody": false,
+                    "partSet": "parts/aria_gear.json",
+                    "markerTrackPath": "markers/track.json",
+                    "controlRigKeys": [
+                        {
+                            "t": 0.5,
+                            "jumpHeight": 0.42,
+                            "shoulderShrugL": 0.7,
+                            "handLPose": "peace",
+                            "lookAtCamera": true
+                        }
+                    ]
+                }
+            ],
+            "timeline": [
+                { "t": [0.0, 1.5], "actor": "aria", "base": "idle", "handLPose": "wave", "targetProp": "b1" }
+            ],
+            "camera": [
+                { "t": [0.0, 1.5], "mode": "track", "angleDeg": 12.0, "distTo": 2.5 }
+            ]
+        }"##;
+        let film: RigFilmSpec = serde_json::from_str(camel_json).expect("camelCase RigFilmSpec");
+        assert_eq!(film.anime_stepped_fps, Some(12));
+        assert_eq!(film.render_profile.as_deref(), Some("npr_v2"));
+        assert!((film.painterly_strength.unwrap() - 0.25).abs() < 1e-5);
+        assert_eq!(film.actors[0].part_set.as_deref(), Some("parts/aria_gear.json"));
+        assert_eq!(film.actors[0].marker_track_path.as_deref(), Some("markers/track.json"));
+        assert_eq!(film.actors[0].control_rig_keys.len(), 1);
+        assert!((film.actors[0].control_rig_keys[0].pose.jump_height - 0.42).abs() < 1e-5);
+        assert_eq!(film.timeline[0].hand_l_pose.as_deref(), Some("wave"));
+        assert_eq!(film.timeline[0].target_prop.as_deref(), Some("b1"));
+        assert_eq!(film.camera[0].angle_deg, Some(12.0));
+        assert_eq!(film.camera[0].dist_to, Some(2.5));
+    }
 }
