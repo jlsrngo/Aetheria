@@ -20,23 +20,30 @@ pub fn build_procedural_pose(
 ) -> SkeletonPose {
     let mut base = build_base_pose(st, props, scale, global_t);
     if let Some(ref upper_name) = st.upper_action {
-        let upper = build_upper_override(upper_name, st.local_t, global_t);
+        let upper = build_upper_override(upper_name, st.local_t, st.beat_progress, global_t);
         let w = st.upper_weight.clamp(0.0, 1.0);
         base.blend_upper(&upper, w);
         // Full-body weight-shift & joyful bounce during expressive upper gestures (prevents frozen lower torso!)
         if upper_name.eq_ignore_ascii_case("wave") && st.base_action.eq_ignore_ascii_case("idle") {
-            let bounce = (st.local_t * 4.75 * PI).sin().abs() * 0.012;
-            base.pelvis_offset += Vec3::new(-0.022 * w, bounce * w, 0.0);
-            let hip_q = Quat::from_euler(glam::EulerRot::YXZ, 0.06 * w, 0.0, -0.05 * w);
+            let p = st.beat_progress.clamp(0.0, 1.0);
+            let env = smoothstep_p(0.0, 0.24, p) * (1.0 - smoothstep_p(0.76, 1.0, p));
+            let bounce = (st.local_t * 3.8 * PI).sin().abs() * 0.010 * env;
+            base.pelvis_offset += Vec3::new(-0.024 * w * env, bounce * w, 0.0);
+            let hip_q = Quat::from_euler(glam::EulerRot::YXZ, 0.07 * w * env, 0.0, -0.055 * w * env);
             base.local_rot[BoneId::Pelvis.idx()] = (base.local_rot[BoneId::Pelvis.idx()] * hip_q).normalize();
-            let sp_q = Quat::from_euler(glam::EulerRot::YXZ, 0.05 * w, -0.03 * w, -0.07 * w);
+            let sp_q = Quat::from_euler(glam::EulerRot::YXZ, 0.06 * w * env, -0.03 * w * env, -0.065 * w * env);
             base.local_rot[BoneId::SpineLower.idx()] = (base.local_rot[BoneId::SpineLower.idx()] * sp_q).normalize();
         }
     } else if st.speaking {
-        let talk = build_upper_override("talk_gesture", st.local_t, global_t);
+        let talk = build_upper_override("talk_gesture", st.local_t, st.beat_progress, global_t);
         base.blend_upper(&talk, 0.55);
     }
     base
+}
+
+fn smoothstep_p(edge0: f32, edge1: f32, x: f32) -> f32 {
+    let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn planted_feet(
@@ -81,6 +88,83 @@ fn build_base_pose(
     let rot = Quat::from_rotation_y(yaw_rad);
 
     match st.base_action.trim().to_ascii_lowercase().as_str() {
+        "joy_dance" => {
+            // Energetic Pixar/cartoon joyful bouncy march + big expressive wave & cheer (matches Pinterest ref):
+            // Deep pelvis squash-pop, high alternating knees with toe-point, C/S-curve spine Line of Action,
+            // dynamic clavicle lift, wide counter-balancing right arm, and lively left-arm wave/cheer!
+            let phase = global_t * 1.15 * TAU;
+            let s = phase.sin();
+            let lift_l = s.max(0.0).powf(0.82);
+            let lift_r = (-s).max(0.0).powf(0.82);
+            let lr = lift_l - lift_r; // +1 when left knee up, -1 when right knee up
+            let dip = (phase * 2.0).cos().max(0.0); // peaks on every foot landing
+            let pop = (lift_l + lift_r).clamp(0.0, 1.0);
+            let leg_ratio = ((props.thigh_len + props.shin_len) / 0.530).clamp(0.7, 2.0);
+
+            // Real juicy pelvis bounce & weight transfer over the planted foot
+            let pel_y = (-0.072 * dip + 0.058 * pop - 0.025) * leg_ratio;
+            let pel_x = -lr * 0.068 * leg_ratio;
+            pose.pelvis_offset = Vec3::new(pel_x, pel_y, 0.0);
+            pose.squash_stretch = volume_preserving_squash(1.0 + pop * 0.045 - dip * 0.045);
+
+            // C-curve / S-curve Line of Action through Pelvis -> SpineLower -> SpineUpper -> Head
+            pose.set_euler(BoneId::Pelvis, 0.04 + dip * 0.06, lr * 0.16, lr * 0.14);
+            pose.set_euler(BoneId::SpineLower, -0.03 + dip * 0.06, -lr * 0.12, -lr * 0.17);
+            pose.set_euler(BoneId::SpineUpper, -0.05 + pop * 0.06, -lr * 0.14, -lr * 0.15);
+            pose.set_euler(BoneId::Neck, 0.02, lr * 0.06, lr * 0.08);
+            pose.set_euler(
+                BoneId::Head,
+                -0.05 + (phase * 2.0 - 0.55).sin() * 0.11,
+                (phase * 0.5).sin() * 0.14,
+                lr * 0.16,
+            );
+
+            // High alternating knee-lift march with crisp grounded standing foot & expressive toe-point
+            let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
+            fl.world_pos += rot * Vec3::new(-0.045 * scale - lift_l * 0.065 * scale, lift_l * 0.34 * scale * leg_ratio, lift_l * 0.11 * scale);
+            fl.ground_locked = lift_l < 0.03;
+            fl.foot_yaw_rad = yaw_rad - 0.16 - lift_l * 0.12;
+            fl.foot_pitch_rad = lift_l * 0.48;
+
+            fr.world_pos += rot * Vec3::new(0.045 * scale + lift_r * 0.065 * scale, lift_r * 0.34 * scale * leg_ratio, lift_r * 0.11 * scale);
+            fr.ground_locked = lift_r < 0.03;
+            fr.foot_yaw_rad = yaw_rad + 0.16 + lift_r * 0.12;
+            fr.foot_pitch_rad = lift_r * 0.48;
+            pose.foot_ik_l = Some(fl);
+            pose.foot_ik_r = Some(fr);
+
+            // Left arm (viewer's right): smoothly alternates between big high wave & joyful elbow cheer-pump!
+            let wave_mode = 0.5 + 0.5 * (global_t * 1.15 - 0.9).sin();
+            let wag_arm = (global_t * 6.8).sin();
+            let wag_fore = (global_t * 6.8 - 0.65).sin();
+            let wag_hand = (global_t * 6.8 - 1.15).sin();
+            pose.set_euler(BoneId::ClavicleL, 0.0, 0.0, -0.20 - wave_mode * 0.14);
+            pose.set_euler(
+                BoneId::UpperArmL,
+                -0.45 - wave_mode * 0.25,
+                -0.18,
+                -1.55 - wave_mode * 0.58 - wag_arm * 0.16,
+            );
+            // Bend elbow UPWARD (+roll, -pitch) so the waving hand pops high beside her head like REF!
+            pose.set_euler(
+                BoneId::ForeArmL,
+                -0.85 - (1.0 - wave_mode) * 0.45,
+                0.0,
+                0.45 + wag_fore * 0.40 * wave_mode,
+            );
+            pose.set_euler(BoneId::HandL, -0.10, 0.0, wag_hand * 0.36 * wave_mode);
+
+            // Right arm (viewer's left): wide dynamic counter-balance swing (like swinging the briefcase in ref!)
+            pose.set_euler(BoneId::ClavicleR, 0.0, 0.0, 0.08 + lr * 0.12);
+            pose.set_euler(
+                BoneId::UpperArmR,
+                -0.12 + lr * 0.36,
+                -0.10,
+                0.48 + lr * 0.34 + pop * 0.12,
+            );
+            pose.set_euler(BoneId::ForeArmR, -0.44 - pop * 0.22, 0.0, -0.12);
+            pose.set_euler(BoneId::HandR, 0.10, 0.0, lr * 0.22);
+        }
         "walk" | "run" | "sneak" => {
             apply_locomotion_pose(&mut pose, st, props, scale, yaw_rad, rot, ankle_h);
         }
@@ -337,41 +421,73 @@ fn build_base_pose(
             pose.set_euler(BoneId::ForeArmR, -0.75 * hit - 0.18, 0.0, 0.0);
         }
         _ => {
-            // Organic living `idle`: breathing chest, subtle weight-shift sway, relaxed arm micro-swing
-            let sway = (global_t * 0.85).sin();
-            pose.pelvis_offset = Vec3::new(sway * 0.012, breath * 0.008, 0.0);
-            pose.set_euler(BoneId::Pelvis, 0.0, sway * 0.03, sway * 0.02);
-            pose.set_euler(BoneId::SpineUpper, breath * 0.032, -sway * 0.04, -sway * 0.025);
-            pose.set_euler(BoneId::Head, breath * 0.025, (global_t * 0.65).sin() * 0.09, sway * 0.03);
-            let (fl, fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
+            // Relaxed contrapposto living `idle`: asymmetric natural stance, weight shifted onto support hip,
+            // S-curve spine counter-tilt, gentle breathing, curious head drift, and relaxed asymmetric arms.
+            let sway = (global_t * 0.78).sin();
+            let sway_lag = (global_t * 0.78 - 0.65).sin();
+            let breath_lag = (global_t * 1.9 - 0.50).sin();
+            pose.pelvis_offset = Vec3::new(-0.024 + sway * 0.016, -0.014 + breath * 0.009, 0.0);
+            pose.set_euler(BoneId::Pelvis, 0.025, 0.04 + sway * 0.035, -0.048 + sway * 0.028);
+            pose.set_euler(BoneId::SpineLower, 0.015 + breath * 0.018, -0.02 - sway * 0.025, 0.032 - sway * 0.022);
+            pose.set_euler(BoneId::SpineUpper, breath_lag * 0.036, -0.03 - sway_lag * 0.04, 0.025 - sway_lag * 0.024);
+            pose.set_euler(
+                BoneId::Head,
+                -0.02 + breath_lag * 0.028,
+                (global_t * 0.58 + 0.3).sin() * 0.11,
+                -0.03 + sway_lag * 0.048,
+            );
+            let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
+            // Natural staggered contrapposto foot placement (never frozen parallel robot feet!)
+            fl.world_pos += rot * Vec3::new(-0.012 * scale, 0.0, -0.038 * scale);
+            fl.foot_yaw_rad = yaw_rad - 0.10;
+            fr.world_pos += rot * Vec3::new(0.016 * scale, 0.0, 0.058 * scale);
+            fr.foot_yaw_rad = yaw_rad + 0.18;
             pose.foot_ik_l = Some(fl);
             pose.foot_ik_r = Some(fr);
-            pose.set_euler(BoneId::UpperArmL, 0.04 + sway * 0.03, 0.0, -0.18 - breath * 0.035);
-            pose.set_euler(BoneId::ForeArmL, -0.18 - breath * 0.03, 0.0, 0.0);
-            pose.set_euler(BoneId::UpperArmR, 0.04 - sway * 0.03, 0.0, 0.18 + breath * 0.035);
-            pose.set_euler(BoneId::ForeArmR, -0.18 - breath * 0.03, 0.0, 0.0);
+            pose.set_euler(BoneId::UpperArmL, 0.06 + sway * 0.035, 0.0, -0.14 - breath * 0.03);
+            pose.set_euler(BoneId::ForeArmL, -0.26 - breath_lag * 0.035, 0.0, 0.08);
+            pose.set_euler(BoneId::UpperArmR, 0.03 - sway * 0.035, 0.0, 0.13 + breath * 0.03);
+            pose.set_euler(BoneId::ForeArmR, -0.20 - breath_lag * 0.035, 0.0, -0.06);
         }
     }
 
     pose
 }
 
-fn build_upper_override(action: &str, local_t: f32, global_t: f32) -> SkeletonPose {
+fn build_upper_override(action: &str, local_t: f32, beat_progress: f32, global_t: f32) -> SkeletonPose {
     let mut p = SkeletonPose::default();
     match action.trim().to_ascii_lowercase().as_str() {
         "wave" => {
-            // Overlapping wave: forearm lags 0.72 rad behind upper arm for authentic flexible wrist/elbow drag!
-            let wag_arm = (local_t * 8.5).sin();
-            let wag_forearm = (local_t * 8.5 - 0.72).sin();
-            let nod = (local_t * 4.25).sin();
-            p.set_euler(BoneId::SpineUpper, -0.05, 0.10, -0.09);
-            p.set_euler(BoneId::Head, -0.05 + nod * 0.05, 0.06, 0.13 + wag_arm * 0.05);
-            p.set_euler(BoneId::ClavicleR, 0.0, 0.0, 0.18);
-            p.set_euler(BoneId::UpperArmR, -0.22, 0.0, 2.28 + wag_arm * 0.22);
-            p.set_euler(BoneId::ForeArmR, -0.15, 0.0, 0.42 + wag_forearm * 0.44);
-            // Left arm counter-balances naturally outward instead of hanging dead
-            p.set_euler(BoneId::UpperArmL, 0.06, 0.0, -0.34 - nod * 0.05);
-            p.set_euler(BoneId::ForeArmL, -0.32, 0.0, 0.18);
+            // 3-Stage Natural Wave: smooth forward arc-up -> fluid overlapping-drag wave -> cushioned lower-down
+            // (eliminates stiff sideways T-pose snap at start/end!)
+            let bp = beat_progress.clamp(0.0, 1.0);
+            let env = smoothstep_p(0.0, 0.24, bp) * (1.0 - smoothstep_p(0.76, 1.0, bp));
+            let wag_arm = (local_t * 6.8).sin();
+            let wag_forearm = (local_t * 6.8 - 0.68).sin();
+            let wag_wrist = (local_t * 6.8 - 1.18).sin();
+            let nod = (local_t * 3.4).sin();
+
+            p.set_euler(BoneId::SpineUpper, -0.04 * env, 0.11 * env, -0.08 * env);
+            p.set_euler(BoneId::Neck, -0.02 * env, 0.04 * env, 0.04 * env);
+            p.set_euler(BoneId::Head, -0.04 * env + nod * 0.045 * env, 0.07 * env, (0.12 + wag_arm * 0.05) * env);
+            p.set_euler(BoneId::ClavicleR, 0.0, 0.0, 0.14 * env);
+            // Arc forward & up cleanly beside cheek/head (keeps waving hand comfortably inside 9:16 frame)
+            p.set_euler(
+                BoneId::UpperArmR,
+                0.04 + env * 0.24,
+                env * (-0.48),
+                0.14 + env * (0.98 + wag_arm * 0.11),
+            );
+            p.set_euler(
+                BoneId::ForeArmR,
+                -0.20 - env * 0.12,
+                0.0,
+                env * (1.58 + wag_forearm * 0.26),
+            );
+            p.set_euler(BoneId::HandR, -0.06 * env, 1.10 * env, env * wag_wrist * 0.22);
+            // Left arm rests relaxed near hip with subtle counter-balance (never stiffly flared out)
+            p.set_euler(BoneId::UpperArmL, 0.06 + nod * 0.03, 0.0, -0.14 - env * 0.08);
+            p.set_euler(BoneId::ForeArmL, -0.26 - env * 0.08, 0.0, 0.10);
         }
         "point" => {
             let pulse = (local_t * 4.5).sin() * 0.05;

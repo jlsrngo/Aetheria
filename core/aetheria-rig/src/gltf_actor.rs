@@ -8,7 +8,7 @@ use crate::mesh::{MeshData, Vertex};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, WorldSkeleton};
 use crate::vrm_spring::apply_vrm_spring_bones;
-use glam::{Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -75,10 +75,15 @@ fn apply_embedded_clip(
     }
 }
 
-/// Retargets Aetheria `WorldSkeleton` joint rotations onto a VRM / Mixamo humanoid hierarchy.
+/// Retargets Aetheria `WorldSkeleton` joint rotations & pelvis weight-shift onto a VRM / Mixamo humanoid hierarchy,
+/// plus expressive context-aware cascading finger animation and organic secondary sway on mechanical/backpack joints.
 fn apply_world_skeleton_retarget(
     model: &LoadedGltfModel,
     skel: &WorldSkeleton,
+    global_t: f32,
+    action_name: &str,
+    face: &FaceState,
+    node_t: &mut [Vec3],
     node_r: &mut [Quat],
 ) {
     let root_rot_inv = skel.bone_rot(BoneId::Root).inverse();
@@ -104,36 +109,308 @@ fn apply_world_skeleton_retarget(
         (BoneId::FootR, Some(BoneId::ShinR)),
     ];
 
+    // Detect X-axis handedness mismatch between WorldSkeleton (UpperArmR on +X) and VRM/glTF
+    // (where VRM 1.0 rightUpperArm is on -X). When mirrored across YZ, (qx, qy, qz, qw) -> (qx, -qy, -qz, qw).
+    let mirror_x = model
+        .humanoid_map
+        .get(&BoneId::UpperArmR)
+        .and_then(|&ri| model.humanoid_map.get(&BoneId::ForeArmR).map(|&fi| (ri, fi)))
+        .is_some_and(|(ri, fi)| (model.rest_world_rots[ri] * model.nodes[fi].rest_t).x < -0.02);
+
+    // Transfer pelvis vertical bounce & lateral weight shift into VRM hips (so body breathes & bounces naturally!)
+    if let Some(&pel_ni) = model.humanoid_map.get(&BoneId::Pelvis) {
+        let local_pel = root_rot_inv * (skel.bone_pos(BoneId::Pelvis) - skel.bone_pos(BoneId::Root));
+        let rest_pel_y = skel.props.pelvis_height * skel.scale;
+        let dy = (local_pel.y - rest_pel_y).clamp(-0.22, 0.14);
+        let dx = if mirror_x { -local_pel.x } else { local_pel.x }.clamp(-0.08, 0.08);
+        let model_scale = (model.rest_height_m / (1.65 * skel.scale.max(0.1))).clamp(0.4, 2.0);
+        node_t[pel_ni] = model.nodes[pel_ni].rest_t + Vec3::new(dx * model_scale, dy * model_scale, 0.0);
+    }
+
+    // Organic overlapping-action breathing & micro-sway phases (prevents stiff/robotic posture)
+    let breath = (global_t * 1.85).sin();
+    let breath_lag1 = (global_t * 1.85 - 0.45).sin();
+    let breath_lag2 = (global_t * 1.85 - 0.90).sin();
+    let sway_slow = (global_t * 0.95).sin();
+    let sway_lag1 = (global_t * 0.95 - 0.55).sin();
+    let sway_lag2 = (global_t * 0.95 - 1.10).sin();
+
+    let arm_t_to_down = |uarm: BoneId, farm: BoneId| -> Quat {
+        if let (Some(&ni), Some(&ci)) = (model.humanoid_map.get(&uarm), model.humanoid_map.get(&farm))
+        {
+            let vrm_arm_dir =
+                (model.rest_world_rots[ni] * model.nodes[ci].rest_t).normalize_or_zero();
+            if vrm_arm_dir.length_squared() > 0.5 {
+                return Quat::from_rotation_arc(vrm_arm_dir, Vec3::NEG_Y);
+            }
+        }
+        Quat::IDENTITY
+    };
+    let t_to_down_l = arm_t_to_down(BoneId::UpperArmL, BoneId::ForeArmL);
+    let t_to_down_r = arm_t_to_down(BoneId::UpperArmR, BoneId::ForeArmR);
+
     for &(bid, parent_bid) in pairs {
         let Some(&ni) = model.humanoid_map.get(&bid) else {
             continue;
         };
-        let parent_rot = parent_bid
+        let parent_world_a = parent_bid
             .map(|pb| skel.bone_rot(pb))
             .unwrap_or_else(|| skel.bone_rot(BoneId::Root));
-        let mut rel_delta = if parent_bid.is_none() {
+        let mut delta_actor = if parent_bid.is_none() {
             (root_rot_inv * skel.bone_rot(bid)).normalize()
         } else {
-            (parent_rot.inverse() * skel.bone_rot(bid)).normalize()
+            (parent_world_a.inverse() * skel.bone_rot(bid)).normalize()
         };
-        // VRM/Mixamo rest pose is horizontal T-pose (±X in world space), whereas WorldSkeleton
-        // rest pose hangs down (-Y). Detect horizontal world rest arm and lower it automatically.
-        if matches!(bid, BoneId::UpperArmL | BoneId::UpperArmR) {
-            let child_bid = if bid == BoneId::UpperArmL {
-                BoneId::ForeArmL
-            } else {
-                BoneId::ForeArmR
-            };
-            if let Some(&ci) = model.humanoid_map.get(&child_bid) {
-                let world_arm = model.rest_world_rots[ni] * model.nodes[ci].rest_t;
-                if world_arm.x.abs() > world_arm.y.abs() * 1.15 {
-                    let sign = if world_arm.x > 0.0 { -1.0f32 } else { 1.0f32 };
-                    let t_to_down = Quat::from_rotation_z(sign * 1.15);
-                    rel_delta = (t_to_down * rel_delta).normalize();
-                }
-            }
+        if mirror_x {
+            delta_actor = Quat::from_xyzw(delta_actor.x, -delta_actor.y, -delta_actor.z, delta_actor.w);
         }
-        node_r[ni] = (model.nodes[ni].rest_r * rel_delta).normalize();
+
+        // VRM/Mixamo rest pose is typically T-pose (arms ±X), whereas WorldSkeleton rest pose
+        // hangs arms down (-Y). UpperArm absorbs `t_to_down`, so ForeArm & Hand must conjugate
+        // in that post-T-to-down A-pose parent frame instead of the raw T-pose parent frame.
+        if bid == BoneId::UpperArmL {
+            delta_actor = (delta_actor * t_to_down_l).normalize();
+        } else if bid == BoneId::UpperArmR {
+            delta_actor = (delta_actor * t_to_down_r).normalize();
+        }
+
+        // Layered secondary life (relaxed shoulders, soft knees, breathing, contrapposto hip/spine sway, alive head, soft elbows/wrists)
+        let life_delta = match bid {
+            BoneId::Pelvis => Quat::from_euler(EulerRot::YXZ, breath * 0.025, 0.02, sway_slow * 0.032),
+            BoneId::SpineLower => Quat::from_euler(EulerRot::YXZ, 0.0, 0.025 + breath * 0.028, -sway_slow * 0.026),
+            BoneId::SpineUpper => Quat::from_euler(EulerRot::YXZ, sway_lag1 * 0.032, 0.02 + breath_lag1 * 0.036, sway_lag1 * 0.022),
+            BoneId::Neck => Quat::from_euler(EulerRot::YXZ, sway_lag2 * 0.04, breath_lag2 * 0.028, sway_lag2 * 0.03),
+            BoneId::Head => Quat::from_euler(
+                EulerRot::YXZ,
+                (global_t * 0.75 + 0.4).sin() * 0.075,
+                breath_lag2 * 0.035,
+                sway_lag2 * 0.055,
+            ),
+            // Gentle relaxed shoulder drop + breathing rise (prevents rigid T-bar shoulders)
+            BoneId::ClavicleL => Quat::from_rotation_z(-0.055 + breath * 0.038),
+            BoneId::ClavicleR => Quat::from_rotation_z(0.055 - breath * 0.038),
+            BoneId::ForeArmL | BoneId::ForeArmR => Quat::from_rotation_x(-0.10 + breath_lag1 * 0.04),
+            // Overlapping wrist follow-through so hands feel soft & fluid, never rigid paddles
+            BoneId::HandL => Quat::from_euler(
+                EulerRot::YXZ,
+                sway_lag2 * 0.06,
+                0.06 + breath_lag2 * 0.09,
+                -0.06 + (global_t * 2.2 - 0.8).sin() * 0.06,
+            ),
+            BoneId::HandR => Quat::from_euler(
+                EulerRot::YXZ,
+                -sway_lag2 * 0.06,
+                0.06 + breath_lag2 * 0.09,
+                0.06 - (global_t * 2.2 - 0.8).sin() * 0.06,
+            ),
+            // Subtle relaxed knee softness so legs never look locked ramrod-straight
+            BoneId::ThighL | BoneId::ThighR => Quat::from_rotation_x(-0.035),
+            BoneId::ShinL | BoneId::ShinR => Quat::from_rotation_x(0.065),
+            _ => Quat::IDENTITY,
+        };
+        if life_delta != Quat::IDENTITY {
+            delta_actor = (delta_actor * life_delta).normalize();
+        }
+
+        // Conjugate `delta_actor` from actor-world space into glTF node `ni`'s parent-local space
+        let parent_rest_world_r = model.nodes[ni]
+            .parent
+            .and_then(|p| model.rest_world_rots.get(p).copied())
+            .unwrap_or(Quat::IDENTITY);
+        let eff_parent_rest = match bid {
+            BoneId::ForeArmL | BoneId::HandL => (t_to_down_l * parent_rest_world_r).normalize(),
+            BoneId::ForeArmR | BoneId::HandR => (t_to_down_r * parent_rest_world_r).normalize(),
+            _ => parent_rest_world_r,
+        };
+        let delta_parent_local =
+            (eff_parent_rest.inverse() * delta_actor * eff_parent_rest).normalize();
+        node_r[ni] = (delta_parent_local * model.nodes[ni].rest_r).normalize();
+    }
+
+    // Articulated organic poise & cascading overlapping-action wave for backpack mechanical extension + relaxed fingers
+    let r_b0 = (global_t * 1.65).sin();
+    let r_b1 = (global_t * 1.65 - 0.45).sin();
+    let r_b2 = (global_t * 1.65 - 0.90).sin();
+    let r_b3 = (global_t * 1.65 - 1.35).sin();
+    let r_s0 = (global_t * 1.05 + 0.6).cos();
+    let r_s1 = (global_t * 1.05 + 0.15).cos();
+    let r_s2 = (global_t * 1.05 - 0.30).cos();
+
+    // Detect backpack mechanical arm T-pose rest direction (e.g. +X) and lower to -Y A-pose frame
+    let robo_t_to_down = model
+        .nodes
+        .iter()
+        .enumerate()
+        .find(|(_, n)| n.name.to_ascii_lowercase().contains("robo_upper_arm"))
+        .and_then(|(ui, _)| {
+            model
+                .nodes
+                .iter()
+                .find(|cn| {
+                    cn.parent == Some(ui)
+                        && cn.name.to_ascii_lowercase().contains("robo_forearm")
+                })
+                .map(|cn| (model.rest_world_rots[ui] * cn.rest_t).normalize_or_zero())
+        })
+        .filter(|d| d.length_squared() > 0.5)
+        .map(|d| Quat::from_rotation_arc(d, Vec3::NEG_Y))
+        .unwrap_or(Quat::IDENTITY);
+
+    let is_walk_act = action_name.eq_ignore_ascii_case("walk") || action_name.eq_ignore_ascii_case("run");
+    let is_joy_dance = action_name.eq_ignore_ascii_case("joy_dance");
+    let bag_bounce = if is_joy_dance {
+        (global_t * 14.4 - 0.35).sin() * 0.11
+    } else if is_walk_act {
+        (global_t * 7.2 - 0.35).sin() * 0.055
+    } else {
+        r_b0 * 0.022
+    };
+    let bag_sway = if is_joy_dance {
+        (global_t * 7.2 - 0.45).cos() * 0.14
+    } else if is_walk_act {
+        (global_t * 3.6 - 0.45).cos() * 0.065
+    } else {
+        r_s0 * 0.032
+    };
+
+    for (ni, node) in model.nodes.iter().enumerate() {
+        let nm = node.name.to_ascii_lowercase();
+        let (robo_world_delta, use_robo_apose_parent) = if nm == "bagpack" || nm == "backpack" {
+            // Subtle weighted backpack jiggle & bounce synced to breathing and footsteps
+            (
+                Some(Quat::from_euler(EulerRot::YXZ, bag_sway * 0.7, bag_bounce, -bag_sway * 0.85)),
+                false,
+            )
+        } else if nm.contains("bag_rope") {
+            // Cascading pendulum sway on dangling backpack straps/ropes (.001 -> .002)
+            let depth = if nm.contains(".002") { 2.0 } else if nm.contains(".001") { 1.0 } else { 0.0 };
+            let side = if nm.contains("_l") { 1.0 } else { -1.0 };
+            let rope_w = (global_t * 2.6 - depth * 0.55 + side * 0.7).sin();
+            let walk_amp = if is_walk_act { 0.16 } else { 0.08 };
+            (
+                Some(Quat::from_euler(
+                    EulerRot::YXZ,
+                    rope_w * walk_amp * 0.5,
+                    rope_w * walk_amp * (1.0 + depth * 0.35),
+                    side * rope_w * walk_amp * 0.65,
+                )),
+                false,
+            )
+        } else if nm.contains("robo_root_pole") {
+            (
+                Some(Quat::from_euler(EulerRot::YXZ, r_s0 * 0.08 + bag_sway * 0.6, r_b0 * 0.06 + bag_bounce, r_b0 * 0.05)),
+                false,
+            )
+        } else if nm.contains("robo_shoulder") {
+            // Poise slightly behind/beside left shoulder with clean 360° clearance
+            (
+                Some(Quat::from_euler(EulerRot::YXZ, 0.16 + r_s0 * 0.09, 0.06 + r_b0 * 0.07 + bag_bounce * 0.8, -0.08 + r_b0 * 0.06)),
+                false,
+            )
+        } else if nm.contains("robo_upper_arm") {
+            // Lower mechanical upper arm from horizontal T-pose down beside torso/back with clean clearance
+            let poise = Quat::from_euler(EulerRot::YXZ, 0.10 + r_s1 * 0.09, 0.28 + r_b1 * 0.08, 0.28 + r_b1 * 0.09);
+            (Some((poise * robo_t_to_down).normalize()), false)
+        } else if nm.contains("robo_forearm") {
+            // Natural ~92 deg forward elbow bend keeping mechanical hand poised at waist/rib height
+            (
+                Some(Quat::from_euler(EulerRot::YXZ, -0.14 + r_s2 * 0.11, -1.62 + r_b2 * 0.14, 0.10 + r_b2 * 0.09)),
+                true,
+            )
+        } else if nm.contains("robo_hand") {
+            (
+                Some(Quat::from_euler(EulerRot::YXZ, r_s2 * 0.15, -0.22 + r_b3 * 0.14, r_b3 * 0.10)),
+                true,
+            )
+        } else {
+            (None, false)
+        };
+
+        if let Some(delta_w) = robo_world_delta {
+            let parent_rest_world_r = node
+                .parent
+                .and_then(|p| model.rest_world_rots.get(p).copied())
+                .unwrap_or(Quat::IDENTITY);
+            let eff_parent_rest = if use_robo_apose_parent {
+                (robo_t_to_down * parent_rest_world_r).normalize()
+            } else {
+                parent_rest_world_r
+            };
+            let delta_parent_local =
+                (eff_parent_rest.inverse() * delta_w * eff_parent_rest).normalize();
+            node_r[ni] = (delta_parent_local * model.nodes[ni].rest_r).normalize();
+        } else if nm.contains("f_index") || nm.contains("f_middle") || nm.contains("f_ring") || nm.contains("f_pinky") || nm.contains("thumb") {
+            // Context-aware, cascading organic finger animation (+localX curls INWARD toward palm in Rigify/VRM):
+            // - Raised hand (wave): opens warmly with soft splay + cascading finger ripple
+            // - Talking/gesturing: expressive open/close cadence with index-to-pinky wave
+            // - Walking/idle: relaxed cup with living rhythmic flex & per-finger phase lag
+            // - Mecha companion hand (`robo_f_*`): slow expressive cascading finger flex & grip breathing
+            let is_robo = nm.contains("robo_");
+            let is_left = nm.ends_with(".l") || nm.contains("_l");
+            let is_proximal = nm.contains(".01") || nm.contains("proximal");
+            let seg_mul = if nm.contains(".02") || nm.contains("intermediate") {
+                1.25
+            } else if nm.contains(".03") || nm.contains("distal") {
+                0.80
+            } else {
+                0.92
+            };
+
+            let (finger_idx, rest_curl, splay_dir) = if nm.contains("thumb") {
+                (0.0f32, 0.26f32, 0.12f32)
+            } else if nm.contains("index") {
+                (1.0f32, 0.40f32, 0.08f32)
+            } else if nm.contains("middle") {
+                (2.0f32, 0.52f32, 0.0f32)
+            } else if nm.contains("ring") {
+                (3.0f32, 0.64f32, -0.07f32)
+            } else {
+                (4.0f32, 0.74f32, -0.14f32)
+            };
+
+            let (curl, spread_z) = if is_robo {
+                // Expressive cascading mecha-hand flex wave (clearly alive & mechanical-organic!)
+                let wave = (global_t * 2.1 - finger_idx * 0.48).sin();
+                let grip = 0.48 + wave * 0.36;
+                let splay = if is_proximal { splay_dir * (0.35 - wave * 0.55) } else { 0.0 };
+                ((grip * seg_mul).clamp(0.05, 1.18), splay)
+            } else {
+                let hand_r_raise = ((skel.bone_pos(BoneId::HandR).y - skel.bone_pos(BoneId::UpperArmR).y) + 0.08)
+                    .clamp(0.0, 0.36)
+                    / 0.36;
+                let hand_l_raise = ((skel.bone_pos(BoneId::HandL).y - skel.bone_pos(BoneId::UpperArmL).y) + 0.08)
+                    .clamp(0.0, 0.36)
+                    / 0.36;
+                let is_talking = face.mouth_open > 0.04 || action_name.eq_ignore_ascii_case("talk_gesture");
+                let talk_cadence = if is_talking { 0.5 + 0.5 * (global_t * 4.4).sin() } else { 0.0 };
+                let is_walking = action_name.eq_ignore_ascii_case("walk") || action_name.eq_ignore_ascii_case("run");
+
+                let raise = if is_left { hand_l_raise } else { hand_r_raise };
+                let side_phase = if is_left { 0.0 } else { 1.6 };
+                // Per-finger cascading ripple (index leads, pinky follows!)
+                let ripple = (global_t * 3.2 + side_phase - finger_idx * 0.38).sin();
+                let walk_flex = if is_walking {
+                    (global_t * 5.2 + side_phase - finger_idx * 0.28).sin() * 0.18
+                } else {
+                    0.0
+                };
+                // Open hand smoothly when waving or gesturing while talking
+                let open_amt = (raise * 0.88 + talk_cadence * 0.55).clamp(0.0, 0.92);
+                let target_curl = rest_curl * (1.0 - open_amt * 0.82)
+                    + ripple * (0.14 + open_amt * 0.08)
+                    + walk_flex;
+                let splay = if is_proximal {
+                    let sign = if is_left { 1.0 } else { -1.0 };
+                    sign * splay_dir * (0.25 + open_amt * 1.15 + ripple * 0.25)
+                } else {
+                    0.0
+                };
+                ((target_curl * seg_mul).clamp(0.02, 1.12), splay)
+            };
+
+            let finger_q = Quat::from_euler(EulerRot::YXZ, 0.0, curl, spread_z);
+            node_r[ni] = (node_r[ni] * finger_q).normalize();
+        }
     }
 }
 
@@ -295,6 +572,87 @@ fn build_skinned_mesh(
     mesh
 }
 
+/// Deterministic per-actor inertial joint smoother (frame-rate-independent exponential slerp).
+/// Eliminates velocity/acceleration kinks across beat transitions and gait switches so VRM/glTF
+/// motion feels weighted and buttery-smooth like a Blender F-curve rig.
+#[derive(Debug, Clone, Default)]
+pub struct GltfPoseSmoother {
+    last_t: f32,
+    node_t: Vec<Vec3>,
+    node_r: Vec<Quat>,
+}
+
+impl GltfPoseSmoother {
+    pub fn filter(
+        &mut self,
+        model: &LoadedGltfModel,
+        global_t: f32,
+        action_name: &str,
+        node_t: &mut [Vec3],
+        node_r: &mut [Quat],
+    ) {
+        let dt = global_t - self.last_t;
+        if self.node_r.len() != node_r.len()
+            || self.node_t.len() != node_t.len()
+            || dt <= 1e-5
+            || dt > 0.25
+        {
+            self.node_t = node_t.to_vec();
+            self.node_r = node_r.to_vec();
+            self.last_t = global_t;
+            return;
+        }
+        self.last_t = global_t;
+
+        // Snappier inertial smoothing during energetic dance so bouncy hits stay crisp & juicy
+        let crisp_scale = if action_name.eq_ignore_ascii_case("joy_dance") { 0.38f32 } else { 1.0f32 };
+        for i in 0..node_r.len() {
+            let nm = model.nodes[i].name.to_ascii_lowercase();
+            // Legs/feet track tightly (zero foot slip); torso/arms/fingers/mecha glide with weighted inertia
+            let base_tau = if nm.contains("robo_") {
+                0.140f32
+            } else if nm.contains("thigh")
+                || nm.contains("shin")
+                || nm.contains("leg")
+                || nm.contains("knee")
+                || nm.contains("foot")
+                || nm.contains("ankle")
+                || nm.contains("toe")
+            {
+                0.025f32
+            } else if nm.contains("hips") || nm.contains("pelvis") || nm.contains("root") {
+                0.055f32
+            } else if nm.contains("f_index")
+                || nm.contains("f_middle")
+                || nm.contains("f_ring")
+                || nm.contains("f_pinky")
+                || nm.contains("thumb")
+            {
+                0.065f32
+            } else if nm.contains("arm")
+                || nm.contains("hand")
+                || nm.contains("shoulder")
+                || nm.contains("clavicle")
+            {
+                0.095f32
+            } else {
+                // spine, chest, neck, head
+                0.080f32
+            };
+            let tau = (base_tau * crisp_scale).max(0.012);
+            let alpha = (1.0 - (-dt / tau).exp()).clamp(0.05, 1.0);
+            self.node_t[i] = self.node_t[i].lerp(node_t[i], alpha);
+            let mut target_r = node_r[i];
+            if self.node_r[i].dot(target_r) < 0.0 {
+                target_r = -target_r;
+            }
+            self.node_r[i] = self.node_r[i].slerp(target_r, alpha).normalize();
+            node_t[i] = self.node_t[i];
+            node_r[i] = self.node_r[i];
+        }
+    }
+}
+
 /// Emits a fully skinned, textured MToon anime `.glb` / `.vrm` actor standing cleanly on `y = 0`.
 pub fn emit_gltf_actor(
     actor_id: &str,
@@ -309,6 +667,43 @@ pub fn emit_gltf_actor(
     action_name: &str,
     explicit_anim: Option<&str>,
     face: &FaceState,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) {
+    emit_gltf_actor_smooth(
+        actor_id,
+        model,
+        skel,
+        world_pos,
+        actor_world_vel,
+        yaw_deg,
+        scale,
+        local_t,
+        global_t,
+        action_name,
+        explicit_anim,
+        face,
+        None,
+        renderer,
+        out,
+    );
+}
+
+/// Emits a skinned `.glb` / `.vrm` actor with optional per-actor inertial joint smoothing.
+pub fn emit_gltf_actor_smooth(
+    actor_id: &str,
+    model: &LoadedGltfModel,
+    skel: &WorldSkeleton,
+    world_pos: Vec3,
+    actor_world_vel: Vec3,
+    yaw_deg: f32,
+    scale: f32,
+    local_t: f32,
+    global_t: f32,
+    action_name: &str,
+    explicit_anim: Option<&str>,
+    face: &FaceState,
+    smoother: Option<&mut GltfPoseSmoother>,
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
@@ -331,7 +726,10 @@ pub fn emit_gltf_actor(
     if let Some(clip) = clip_opt {
         apply_embedded_clip(clip, local_t, &mut node_t, &mut node_r, &mut node_s);
     } else if !model.humanoid_map.is_empty() {
-        apply_world_skeleton_retarget(model, skel, &mut node_r);
+        apply_world_skeleton_retarget(model, skel, global_t, action_name, face, &mut node_t, &mut node_r);
+    }
+    if let Some(sm) = smoother {
+        sm.filter(model, global_t, action_name, &mut node_t, &mut node_r);
     }
 
     let mut world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
@@ -466,5 +864,70 @@ pub fn emit_gltf_actor(
                 kind,
             });
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::gltf_model::GltfNode;
+    use crate::skeleton::{RigProportions, SkeletonPose};
+    use std::collections::HashMap;
+
+    #[test]
+    fn tpose_retarget_preserves_elbow_flexion_and_inward_finger_curl() {
+        // Minimal VRM 1.0 T-pose right arm chain: SpineUpper -> ClavicleR -> UpperArmR (-X) -> ForeArmR -> HandR -> f_index.01.R
+        // with Rigify axes: localY along -X (RotZ(+90°)), localZ = palm (-Y) via RotX(+90°) after RotZ(+90°).
+        let rot_uarm_r = Quat::from_rotation_z(std::f32::consts::FRAC_PI_2);
+        let rot_hand_r = rot_uarm_r * Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+        let nodes = vec![
+            GltfNode { name: "chest".into(), parent: None, rest_t: Vec3::new(0.0, 1.1, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+            GltfNode { name: "shoulder.R".into(), parent: Some(0), rest_t: Vec3::new(-0.08, 0.25, 0.0), rest_r: rot_uarm_r, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+            GltfNode { name: "upper_arm.R".into(), parent: Some(1), rest_t: Vec3::new(0.0, 0.10, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+            GltfNode { name: "forearm.R".into(), parent: Some(2), rest_t: Vec3::new(0.0, 0.26, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+            GltfNode { name: "hand.R".into(), parent: Some(3), rest_t: Vec3::new(0.0, 0.24, 0.0), rest_r: Quat::from_rotation_x(std::f32::consts::FRAC_PI_2), rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+            GltfNode { name: "f_index.01.R".into(), parent: Some(4), rest_t: Vec3::new(0.0, 0.08, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+        ];
+        let rest_world_rots = vec![Quat::IDENTITY, rot_uarm_r, rot_uarm_r, rot_uarm_r, rot_hand_r, rot_hand_r];
+        let mut humanoid_map = HashMap::new();
+        humanoid_map.insert(BoneId::SpineUpper, 0);
+        humanoid_map.insert(BoneId::ClavicleR, 1);
+        humanoid_map.insert(BoneId::UpperArmR, 2);
+        humanoid_map.insert(BoneId::ForeArmR, 3);
+        humanoid_map.insert(BoneId::HandR, 4);
+        let model = LoadedGltfModel {
+            cache_id: "tpose_test".into(),
+            nodes,
+            meshes: Vec::new(),
+            skins: Vec::new(),
+            textures: Vec::new(),
+            animations: Vec::new(),
+            humanoid_map,
+            spring_chains: Vec::new(),
+            rest_world_rots,
+            min_y: 0.0,
+            rest_height_m: 1.55,
+        };
+
+        let mut pose = SkeletonPose::default();
+        pose.set_euler(BoneId::ForeArmR, -0.80, 0.0, 0.0); // ~46° forward elbow flexion
+        let skel = WorldSkeleton::solve(&pose, RigProportions::anime_hero(), 1.0);
+
+        let mut node_t: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_t).collect();
+        let mut node_r: Vec<Quat> = model.nodes.iter().map(|n| n.rest_r).collect();
+        apply_world_skeleton_retarget(&model, &skel, 0.2, "idle", &FaceState::default(), &mut node_t, &mut node_r);
+        let mats = compute_world_matrices(&model, &node_t, &node_r, &vec![Vec3::ONE; model.nodes.len()]);
+
+        let uarm_dir = (mats[3].w_axis.truncate() - mats[2].w_axis.truncate()).normalize();
+        let farm_dir = (mats[4].w_axis.truncate() - mats[3].w_axis.truncate()).normalize();
+        let elbow_deg = uarm_dir.dot(farm_dir).clamp(-1.0, 1.0).acos().to_degrees();
+        assert!(elbow_deg > 35.0, "ForeArmR flexion collapsed to {elbow_deg:.1}° (T-pose conjugation bug)");
+        assert!(farm_dir.z > 0.55, "ForeArmR should bend forward (+Z), got {farm_dir:?}");
+
+        // Finger curl must rotate toward palm (hand local +Z), never backward (-Z)
+        let hand_rot = mats[4].to_scale_rotation_translation().1;
+        let finger_world_dir = mats[5].to_scale_rotation_translation().1 * Vec3::Y;
+        let finger_in_hand = hand_rot.inverse() * finger_world_dir;
+        assert!(finger_in_hand.z > 0.10, "finger curled backward instead of inward toward palm: {finger_in_hand:?}");
     }
 }

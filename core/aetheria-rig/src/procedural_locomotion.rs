@@ -243,35 +243,35 @@ pub(crate) fn apply_locomotion_pose(
     let elbow_min = if is_run { -1.25 } else { -0.22 };
     let elbow_add = if is_run { -0.55 } else { -0.56 };
 
-    let arm_out_base = if is_run { 0.16 } else { 0.11 };
-    let arm_in_carry = if is_run { 0.10 } else { 0.05 };
+    let arm_out_base = if is_run { 0.18 } else { 0.16 };
+    let arm_in_carry = if is_run { 0.04 } else { 0.01 };
 
-    pose.set_euler(BoneId::ClavicleL, 0.0, -arm_l * 0.28, -0.04 + fwd_l * 0.05);
+    pose.set_euler(BoneId::ClavicleL, 0.0, -arm_l * 0.18, -0.04 + fwd_l * 0.04);
     pose.set_euler(
         BoneId::UpperArmL,
         arm_l,
-        fwd_l * if is_run { 0.18 } else { 0.11 },
+        arm_l * 0.18 + fwd_l * if is_run { 0.04 } else { 0.01 },
         -arm_out_base + fwd_l * arm_in_carry,
     );
     pose.set_euler(
         BoneId::ForeArmL,
         elbow_min + fwd_l * elbow_add,
         0.0,
-        (if is_run { 0.22 } else { 0.08 }) * fwd_l,
+        (if is_run { 0.08 } else { 0.02 }) * fwd_l,
     );
 
-    pose.set_euler(BoneId::ClavicleR, 0.0, arm_r * 0.28, 0.04 - fwd_r * 0.05);
+    pose.set_euler(BoneId::ClavicleR, 0.0, arm_r * 0.18, 0.04 - fwd_r * 0.04);
     pose.set_euler(
         BoneId::UpperArmR,
         arm_r,
-        -fwd_r * if is_run { 0.18 } else { 0.11 },
+        -arm_r * 0.18 - fwd_r * if is_run { 0.04 } else { 0.01 },
         arm_out_base - fwd_r * arm_in_carry,
     );
     pose.set_euler(
         BoneId::ForeArmR,
         elbow_min + fwd_r * elbow_add,
         0.0,
-        -(if is_run { 0.22 } else { 0.08 }) * fwd_r,
+        -(if is_run { 0.08 } else { 0.02 }) * fwd_r,
     );
 }
 

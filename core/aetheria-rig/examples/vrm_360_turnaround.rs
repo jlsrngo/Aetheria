@@ -161,7 +161,7 @@ fn render_walk_strip(
     Ok(())
 }
 
-fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &PathBuf) -> Result<(), String> {
+fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &PathBuf, ref_match: bool) -> Result<(), String> {
     let parent = model_path
         .parent()
         .ok_or_else(|| "Model has no parent dir".to_string())?
@@ -174,8 +174,8 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
 
     let w: u32 = 540;
     let h: u32 = 960;
-    let fps: u32 = 30;
-    let total_frames: u32 = 180; // 6.0 seconds
+    let fps: u32 = if ref_match { 30 } else { 60 };
+    let total_frames: u32 = fps * 6; // 6.0 seconds
 
     let spec = RigFilmSpec {
         version: 1,
@@ -212,59 +212,15 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
             model_animation: None,
             cutout_rig: None,
         }],
-        timeline: vec![
-            TimelineBeat {
-                t: [0.0, 1.6],
+        timeline: if ref_match {
+            vec![TimelineBeat {
+                t: [0.0, 6.0],
                 actor: "hero".into(),
-                base: "idle".into(),
-                upper: Some("wave".into()),
-                upper_weight: Some(1.0),
-                yaw: Some(0.0),
-                yaw_to: Some(25.0),
-                move_to: None,
-                path_points: None,
-                orient_to_path: None,
-                bvh: None,
-                clip_id: None,
-                target_prop: None,
-                expr: Some("happy".into()),
-                speaking: None,
-                hand_pose: None,
-                hand_l_pose: None,
-                hand_r_pose: None,
-                look_at: None,
-                ease: None,
-            },
-            TimelineBeat {
-                t: [1.6, 4.2],
-                actor: "hero".into(),
-                base: "walk".into(),
+                base: "joy_dance".into(),
                 upper: None,
                 upper_weight: None,
-                yaw: Some(25.0),
-                yaw_to: Some(25.0),
-                move_to: Some([0.55, 0.0, 0.65]),
-                path_points: None,
-                orient_to_path: Some(true),
-                bvh: None,
-                clip_id: None,
-                target_prop: None,
-                expr: Some("neutral".into()),
-                speaking: None,
-                hand_pose: None,
-                hand_l_pose: None,
-                hand_r_pose: None,
-                look_at: None,
-                ease: None,
-            },
-            TimelineBeat {
-                t: [4.2, 6.0],
-                actor: "hero".into(),
-                base: "idle".into(),
-                upper: Some("wave".into()),
-                upper_weight: Some(1.0),
-                yaw: Some(25.0),
-                yaw_to: Some(-10.0),
+                yaw: Some(0.0),
+                yaw_to: Some(0.0),
                 move_to: None,
                 path_points: None,
                 orient_to_path: None,
@@ -277,43 +233,131 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
                 hand_l_pose: None,
                 hand_r_pose: None,
                 look_at: None,
-                ease: None,
+                ease: Some("in_out_sine".into()),
+            }]
+        } else {
+            vec![
+            TimelineBeat {
+                t: [0.0, 1.9],
+                actor: "hero".into(),
+                base: "idle".into(),
+                upper: Some("wave".into()),
+                upper_weight: Some(1.0),
+                yaw: Some(-6.0),
+                yaw_to: Some(16.0),
+                move_to: None,
+                path_points: None,
+                orient_to_path: None,
+                bvh: None,
+                clip_id: None,
+                target_prop: None,
+                expr: Some("happy".into()),
+                speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
+                look_at: None,
+                ease: Some("in_out_sine".into()),
             },
-        ],
-        camera: vec![
-            CameraBeat {
-                t: [0.0, 4.2],
+            TimelineBeat {
+                t: [1.9, 4.4],
+                actor: "hero".into(),
+                base: "walk".into(),
+                upper: None,
+                upper_weight: None,
+                yaw: Some(16.0),
+                yaw_to: Some(16.0),
+                move_to: Some([0.38, 0.0, 0.55]),
+                path_points: None,
+                orient_to_path: Some(true),
+                bvh: None,
+                clip_id: None,
+                target_prop: None,
+                expr: Some("neutral".into()),
+                speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
+                look_at: None,
+                ease: Some("in_out_sine".into()),
+            },
+            TimelineBeat {
+                t: [4.4, 6.0],
+                actor: "hero".into(),
+                base: "idle".into(),
+                upper: Some("talk_gesture".into()),
+                upper_weight: Some(0.65),
+                yaw: Some(16.0),
+                yaw_to: Some(-8.0),
+                move_to: None,
+                path_points: None,
+                orient_to_path: None,
+                bvh: None,
+                clip_id: None,
+                target_prop: None,
+                expr: Some("happy".into()),
+                speaking: Some(true),
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
+                look_at: None,
+                ease: Some("in_out_sine".into()),
+            },
+        ]
+        },
+        camera: if ref_match {
+            vec![CameraBeat {
+                t: [0.0, 6.0],
                 mode: "orbit".into(),
                 target: Some("hero".into()),
                 target_pos: None,
                 eye_pos: None,
                 dist: Some(3.15),
                 dist_to: Some(2.95),
-                height: Some(0.18),
-                angle_deg: Some(-15.0),
-                angle_to_deg: Some(145.0),
-                fov: Some(36.0),
+                height: Some(0.10),
+                angle_deg: Some(0.0),
+                angle_to_deg: Some(0.0),
+                fov: Some(34.0),
                 roll_deg: None,
                 shake: None,
-                ease: None,
-            },
+                ease: Some("in_out_sine".into()),
+            }]
+        } else {
+            vec![
             CameraBeat {
-                t: [4.2, 6.0],
+                t: [0.0, 4.4],
                 mode: "orbit".into(),
                 target: Some("hero".into()),
                 target_pos: None,
                 eye_pos: None,
-                dist: Some(2.95),
-                dist_to: Some(2.15),
-                height: Some(0.22),
-                angle_deg: Some(145.0),
-                angle_to_deg: Some(10.0),
+                dist: Some(3.05),
+                dist_to: Some(2.75),
+                height: Some(0.16),
+                angle_deg: Some(-18.0),
+                angle_to_deg: Some(46.0),
+                fov: Some(35.0),
+                roll_deg: None,
+                shake: None,
+                ease: Some("in_out_sine".into()),
+            },
+            CameraBeat {
+                t: [4.4, 6.0],
+                mode: "orbit".into(),
+                target: Some("hero".into()),
+                target_pos: None,
+                eye_pos: None,
+                dist: Some(2.75),
+                dist_to: Some(2.58),
+                height: Some(0.14),
+                angle_deg: Some(46.0),
+                angle_to_deg: Some(14.0),
                 fov: Some(34.0),
                 roll_deg: None,
                 shake: None,
-                ease: None,
+                ease: Some("in_out_sine".into()),
             },
-        ],
+        ]
+        },
     };
 
     let mut scene = RigScene::new(spec, Some(parent))?;
@@ -395,11 +439,15 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let mut model_path: Option<PathBuf> = None;
     let mut video_mode = false;
+    let mut ref_match = false;
     for i in 1..args.len() {
         if args[i] == "--model" {
             model_path = args.get(i + 1).map(PathBuf::from);
         } else if args[i] == "--video" {
             video_mode = true;
+        } else if args[i] == "--ref-match" {
+            video_mode = true;
+            ref_match = true;
         }
     }
     let Some(mp) = model_path.filter(|p| p.exists()) else {
@@ -410,9 +458,13 @@ fn main() {
     if video_mode {
         let out_dir = PathBuf::from("scratch/vrm_test");
         std::fs::create_dir_all(&out_dir).expect("mkdir");
-        let out_mp4 = out_dir.join("seed_san_motion_9x16.mp4");
+        let out_mp4 = out_dir.join(if ref_match {
+            "seed_san_joy_dance_9x16.mp4"
+        } else {
+            "seed_san_motion_9x16.mp4"
+        });
         let out_strip = out_dir.join("motion_strip.png");
-        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip) {
+        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip, ref_match) {
             eprintln!("{}", e);
             std::process::exit(1);
         }

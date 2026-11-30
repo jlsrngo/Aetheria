@@ -10,7 +10,7 @@ use crate::character::{
 };
 use crate::cutout_rig::{append_cutout_actor_draw_items, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
-use crate::gltf_actor::emit_gltf_actor;
+use crate::gltf_actor::{emit_gltf_actor_smooth, GltfPoseSmoother};
 use crate::gltf_model::LoadedGltfModel;
 use crate::hand_rig::resolve_hand_poses;
 use crate::lipsync::LipSyncTrack;
@@ -41,6 +41,7 @@ pub struct RigScene {
     bvh_cache: HashMap<String, BvhClip>,
     sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     gltf_models_cache: HashMap<String, LoadedGltfModel>,
+    gltf_smoother_cache: HashMap<String, GltfPoseSmoother>,
     cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     vo_lipsync: Option<LipSyncTrack>,
 }
@@ -63,6 +64,7 @@ impl RigScene {
             bvh_cache: caches.bvh_cache,
             sprite_clips_cache: caches.sprite_clips_cache,
             gltf_models_cache: caches.gltf_models_cache,
+            gltf_smoother_cache: HashMap::new(),
             cutout_rigs_cache: caches.cutout_rigs_cache,
             vo_lipsync: caches.vo_lipsync,
         })
@@ -136,8 +138,8 @@ impl RigScene {
         let tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
         let mut pose = self.eval_raw_pose(&tl, a_props, actor.scale, t);
 
-        // Smooth 0.28s full-body pose crossfade across both procedural & BVH beats so actions never snap
-        const BEAT_BLEND_SEC: f32 = 0.28;
+        // Smooth 0.45s full-body pose crossfade across both procedural & BVH beats so actions flow organically
+        const BEAT_BLEND_SEC: f32 = 0.45;
         if tl.local_t < BEAT_BLEND_SEC && t > 0.02 {
             let prev_t = (t - tl.local_t - 0.002).max(0.0);
             let prev_tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, prev_t);
@@ -422,7 +424,11 @@ impl RigScene {
                     } else {
                         Vec3::ZERO
                     };
-                    emit_gltf_actor(
+                    let smoother = self
+                        .gltf_smoother_cache
+                        .entry(actor.id.clone())
+                        .or_default();
+                    emit_gltf_actor_smooth(
                         &actor.id,
                         loaded_model,
                         skel,
@@ -435,6 +441,7 @@ impl RigScene {
                         &tl.base_action,
                         actor.model_animation.as_deref(),
                         face_state,
+                        Some(smoother),
                         renderer,
                         &mut items,
                     );

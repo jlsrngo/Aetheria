@@ -226,19 +226,23 @@ pub fn apply_vrm_spring_bones(
     if chains.is_empty() {
         return;
     }
-    const STEPS: usize = 24;
+    const STEPS: usize = 32;
     const DT: f32 = 1.0 / 60.0;
     let start_t = (t_sec - (STEPS as f32) * DT).max(0.0);
 
     for (ci, chain) in chains.iter().enumerate() {
         let phase_seed = ci as f32 * 1.37;
+        // Track accumulated chain rotation down multi-joint chains (e.g. TailHair, RoboWire)
+        // so child joints stay continuous and kink-free instead of using stale base rotations.
+        let mut acc_world_delta = Quat::IDENTITY;
         for (ji, joint) in chain.joints.iter().enumerate() {
             let ni = joint.node_idx;
             if ni >= nodes.len() || ni >= base_world_mats.len() {
                 continue;
             }
             let (_, base_world_rot, base_pos) = base_world_mats[ni].to_scale_rotation_translation();
-            let rest_world_dir = (base_world_rot * joint.rest_local_dir).normalize_or_zero();
+            let cur_base_rot = (acc_world_delta * base_world_rot).normalize();
+            let rest_world_dir = (cur_base_rot * joint.rest_local_dir).normalize_or_zero();
             if rest_world_dir.length_squared() < 1e-4 {
                 continue;
             }
@@ -246,26 +250,43 @@ pub fn apply_vrm_spring_bones(
             let len = joint.bone_length.max(0.04);
             let mut prev_tip = base_pos + rest_world_dir * len;
             let mut cur_tip = prev_tip;
-            let depth_gain = 1.0 + (ji as f32) * 0.28;
+            let depth_gain = 1.0 + (ji as f32) * 0.22;
+            let smooth_drag = joint.drag_force.clamp(0.42, 0.78);
+            let walk_speed = actor_world_vel.length().clamp(0.0, 2.5);
 
-            // Stateless Verlet warmup integrating gravity, actor inertia lag, and traveling wind gust
+            // Critically-damped stateless Verlet integration (visible Ghibli/anime breeze + step bounce, zero jitter)
             for step in 0..=STEPS {
                 let tau = start_t + step as f32 * DT;
-                let vel = (cur_tip - prev_tip) * (1.0 - joint.drag_force);
+                let vel = (cur_tip - prev_tip) * (1.0 - smooth_drag);
                 prev_tip = cur_tip;
 
-                // Subtle anime breeze + secondary harmonic wave down the chain
-                let gust_wave = (tau * 2.8 - ji as f32 * 0.65 + phase_seed).sin() * 0.55
-                    + (tau * 5.1 + phase_seed).cos() * 0.22;
-                let wind = Vec3::new(0.28 * gust_wave, 0.06 * gust_wave.abs(), -0.45 * (0.4 + 0.6 * gust_wave.abs()))
-                    * depth_gain;
+                // Expressive low-frequency anime breeze traveling smoothly down hair & dangling cables
+                let gust_wave = (tau * 1.75 - ji as f32 * 0.52 + phase_seed).sin() * 0.72
+                    + (tau * 2.95 - ji as f32 * 0.35 + phase_seed * 0.6).cos() * 0.28;
+                let wind = Vec3::new(
+                    0.58 * gust_wave,
+                    0.16 * gust_wave.abs(),
+                    -0.68 * (0.40 + 0.60 * gust_wave.abs()),
+                ) * depth_gain;
 
-                // External acceleration: gravity + inertial lag opposite to actor velocity + wind
-                let inertia = -actor_world_vel * (1.65 * depth_gain);
-                let grav = joint.gravity_dir * (joint.gravity_power * 3.8);
-                let restore = rest_world_dir * (joint.stiffness * 6.5);
+                // Step-bounce & hip-sway secondary impulse during locomotion (makes hair & cable bounce per step!)
+                let step_bounce = if walk_speed > 0.08 {
+                    Vec3::new(
+                        (tau * 3.6 - ji as f32 * 0.4 + phase_seed).cos() * walk_speed * 0.95,
+                        (tau * 7.2 - ji as f32 * 0.35).sin() * walk_speed * 1.45,
+                        0.0,
+                    ) * depth_gain
+                } else {
+                    Vec3::ZERO
+                };
 
-                let next_tip = cur_tip + vel + (restore + grav + inertia + wind) * (DT * DT);
+                // External acceleration: gravity + inertial lag opposite to velocity + step bounce + anime breeze
+                let inertia = -actor_world_vel.clamp_length_max(2.5) * (2.15 * depth_gain);
+                let grav = joint.gravity_dir * (joint.gravity_power * 2.8);
+                let restore = rest_world_dir * (joint.stiffness * 3.8);
+
+                let next_tip =
+                    cur_tip + vel + (restore + grav + inertia + wind + step_bounce) * (DT * DT);
                 let dir = (next_tip - base_pos).normalize_or_zero();
                 cur_tip = base_pos
                     + if dir.length_squared() > 1e-4 {
@@ -278,18 +299,20 @@ pub fn apply_vrm_spring_bones(
             let final_dir = (cur_tip - base_pos).normalize_or_zero();
             if final_dir.length_squared() > 1e-4 {
                 let mut delta_world = Quat::from_rotation_arc(rest_world_dir, final_dir);
-                // Clamp extreme single-joint bend to <= 52 deg so hair/cloth never self-intersects violently
+                // Smooth per-joint bend clamp (<= 34 deg) so multi-joint tails/wires curve smoothly
                 let (axis, angle) = delta_world.to_axis_angle();
-                if angle > 0.90 {
-                    delta_world = Quat::from_axis_angle(axis, 0.90);
+                if angle > 0.60 {
+                    delta_world = Quat::from_axis_angle(axis, 0.60);
                 }
                 let parent_world_rot = nodes[ni]
                     .parent
                     .and_then(|p| base_world_mats.get(p))
-                    .map(|m| m.to_scale_rotation_translation().1)
+                    .map(|m| (acc_world_delta * m.to_scale_rotation_translation().1).normalize())
                     .unwrap_or(Quat::IDENTITY);
-                let delta_local = (parent_world_rot.inverse() * delta_world * parent_world_rot).normalize();
+                let delta_local =
+                    (parent_world_rot.inverse() * delta_world * parent_world_rot).normalize();
                 node_r[ni] = (delta_local * node_r[ni]).normalize();
+                acc_world_delta = (delta_world * acc_world_delta).normalize();
             }
         }
     }
