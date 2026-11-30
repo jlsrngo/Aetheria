@@ -188,6 +188,22 @@ impl RigScene {
         height: u32,
         vo_mouth: Option<(f32, Viseme)>,
     ) -> Result<Vec<u8>, String> {
+        self.render_frame_rgba_with_hook(renderer, t_sec, width, height, vo_mouth, |_, _, _, _| {})
+    }
+
+    /// Renders a single frame with an optional per-actor extra `DrawItem` hook (Opsi A spike hook).
+    pub fn render_frame_rgba_with_hook<F>(
+        &mut self,
+        renderer: &mut RigRenderer,
+        t_sec: f32,
+        width: u32,
+        height: u32,
+        vo_mouth: Option<(f32, Viseme)>,
+        mut extra_draw_hook: F,
+    ) -> Result<Vec<u8>, String>
+    where
+        F: FnMut(&ActorSpec, &WorldSkeleton, &mut RigRenderer, &mut Vec<DrawItem>),
+    {
         ensure_shared_meshes(renderer);
         let t = t_sec.max(0.0);
         // Optional Japanese anime "on-2s" stepped actor timing (e.g. 12fps pose hold while camera glides at 24/30fps)
@@ -488,6 +504,7 @@ impl RigScene {
                 renderer,
                 &mut items,
             );
+            extra_draw_hook(actor, skel, renderer, &mut items);
         }
 
         renderer.render_frame_rgba(width, height, env.clear_color, env.light_dir, &camera, &items)
