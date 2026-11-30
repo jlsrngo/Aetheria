@@ -79,6 +79,7 @@ impl RigFilmSpec {
             for (field, path_opt) in [
                 ("model_path", a.model_path.as_deref()),
                 ("cutout_rig", a.cutout_rig.as_deref()),
+                ("marker_track_path", a.marker_track_path.as_deref()),
             ] {
                 if let Some(mp) = path_opt {
                     let trimmed = mp.trim();
@@ -222,6 +223,10 @@ pub struct ActorSpec {
     /// anatomical hinges, torso anti-clipping, and 2-bone grounded Foot IK.
     #[serde(default)]
     pub control_rig_keys: Vec<crate::control_rig::ControlRigKeyframe>,
+    /// Optional workspace-relative path to a Motion Capture Marker track JSON (`markers/*.json`)
+    /// produced by `core/ref_extractor/marker_tracker.py` (LLM-anchored 13-point optical flow).
+    #[serde(default)]
+    pub marker_track_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

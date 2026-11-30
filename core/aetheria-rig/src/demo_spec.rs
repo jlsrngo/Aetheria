@@ -77,6 +77,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             model_animation: None,
             cutout_rig: None,
             control_rig_keys: Vec::new(),
+            marker_track_path: None,
         }],
         timeline: vec![
             TimelineBeat {

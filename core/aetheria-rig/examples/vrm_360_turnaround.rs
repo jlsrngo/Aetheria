@@ -168,6 +168,7 @@ fn render_motion_video(
     ref_match: bool,
     bvh_file: Option<&str>,
     control_rig_demo: bool,
+    markers_file: Option<&str>,
 ) -> Result<(), String> {
     let parent = model_path
         .parent()
@@ -192,7 +193,7 @@ fn render_motion_video(
         fps,
         anime_stepped_fps: None,
         audio: None,
-        stage: if bvh_file.is_some() || control_rig_demo {
+        stage: if bvh_file.is_some() || control_rig_demo || markers_file.is_some() {
             StageSpec {
                 preset: Some("studio_putih".into()),
                 backdrop_25d: None,
@@ -230,7 +231,9 @@ fn render_motion_video(
             model_path: Some(fname),
             model_animation: None,
             cutout_rig: None,
-            control_rig_keys: if control_rig_demo {
+            control_rig_keys: if let Some(mp_str) = markers_file {
+                aetheria_rig::MarkerTrack::load_from_file(std::path::Path::new(mp_str))?.keys
+            } else if control_rig_demo {
                 use aetheria_rig::{ArmControl, ControlRigKeyframe, ControlRigPose, LegControl};
                 vec![
                     // 0.0s: Confident standing idle
@@ -329,8 +332,9 @@ fn render_motion_video(
             } else {
                 Vec::new()
             },
+            marker_track_path: None,
         }],
-        timeline: if control_rig_demo {
+        timeline: if control_rig_demo || markers_file.is_some() {
             vec![TimelineBeat {
                 t: [0.0, 6.0],
                 actor: "hero".into(),
@@ -446,7 +450,7 @@ fn render_motion_video(
             },
         ]
         },
-        camera: if bvh_file.is_some() || control_rig_demo {
+        camera: if bvh_file.is_some() || control_rig_demo || markers_file.is_some() {
             vec![CameraBeat {
                 t: [0.0, 6.0],
                 mode: "static".into(),
@@ -617,6 +621,7 @@ fn main() {
     let mut video_mode = false;
     let mut ref_match = false;
     let mut bvh_file: Option<String> = None;
+    let mut markers_file: Option<String> = None;
     let mut control_rig_demo = false;
     for i in 1..args.len() {
         if args[i] == "--model" {
@@ -630,6 +635,10 @@ fn main() {
             video_mode = true;
             ref_match = true;
             bvh_file = args.get(i + 1).cloned();
+        } else if args[i] == "--markers" {
+            video_mode = true;
+            ref_match = true;
+            markers_file = args.get(i + 1).cloned();
         } else if args[i] == "--control-rig" {
             video_mode = true;
             ref_match = true;
@@ -644,7 +653,9 @@ fn main() {
     if video_mode {
         let out_dir = PathBuf::from("scratch/vrm_test");
         std::fs::create_dir_all(&out_dir).expect("mkdir");
-        let out_mp4 = out_dir.join(if control_rig_demo {
+        let out_mp4 = out_dir.join(if markers_file.is_some() {
+            "seed_san_markers_9x16.mp4"
+        } else if control_rig_demo {
             "seed_san_control_rig_9x16.mp4"
         } else if bvh_file.is_some() {
             "seed_san_bvh_9x16.mp4"
@@ -654,7 +665,15 @@ fn main() {
             "seed_san_motion_9x16.mp4"
         });
         let out_strip = out_dir.join("motion_strip.png");
-        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip, ref_match, bvh_file.as_deref(), control_rig_demo) {
+        if let Err(e) = render_motion_video(
+            &mp,
+            &out_mp4,
+            &out_strip,
+            ref_match,
+            bvh_file.as_deref(),
+            control_rig_demo,
+            markers_file.as_deref(),
+        ) {
             eprintln!("{}", e);
             std::process::exit(1);
         }

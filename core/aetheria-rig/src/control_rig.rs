@@ -33,7 +33,7 @@ pub struct ArmControl {
 }
 
 impl ArmControl {
-    fn sanitized(self) -> Self {
+    pub(crate) fn sanitized(self) -> Self {
         let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
         Self {
             raise: f(self.raise, -0.5, 1.0),
@@ -75,7 +75,7 @@ pub struct LegControl {
 }
 
 impl LegControl {
-    fn sanitized(self) -> Self {
+    pub(crate) fn sanitized(self) -> Self {
         let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
         Self {
             forward: f(self.forward, -0.8, 1.0),

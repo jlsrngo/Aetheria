@@ -5,6 +5,7 @@ use crate::bvh::BvhClip;
 use crate::cutout_rig::LoadedCutoutRig;
 use crate::gltf_model::LoadedGltfModel;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
+use crate::marker_solver::MarkerTrack;
 use crate::motion_library::MotionLibrary;
 use crate::schema::RigFilmSpec;
 use crate::sprite_clip::LoadedSpriteClip;
@@ -16,6 +17,7 @@ pub(crate) struct SceneAssetCaches {
     pub sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     pub gltf_models_cache: HashMap<String, LoadedGltfModel>,
     pub cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
+    pub marker_tracks_cache: HashMap<String, MarkerTrack>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -119,26 +121,54 @@ pub(crate) fn preload_scene_assets(
     for a in &spec.actors {
         if let Some(ref rel_rig) = a.cutout_rig {
             let rel = rel_rig.trim();
+            if !rel.is_empty() {
+                if rel.contains("..") || PathBuf::from(rel).is_absolute() {
+                    return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
+                }
+                let root = project_root.ok_or_else(|| {
+                    format!("Actor '{}' cutout_rig '{}' requires an isolated project root", a.id, rel)
+                })?;
+                if !cutout_rigs_cache.contains_key(rel) {
+                    let full = root.join(rel);
+                    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+                    let canon_file = full
+                        .canonicalize()
+                        .map_err(|e| format!("Failed locating cutout_rig '{}': {}", rel, e))?;
+                    if !canon_file.starts_with(&canon_root) {
+                        return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
+                    }
+                    let loaded = LoadedCutoutRig::load_from_path(&canon_file)?;
+                    cutout_rigs_cache.insert(rel.to_string(), loaded);
+                }
+            }
+        }
+    }
+
+    // Preload isolated workspace Motion Capture Marker tracks (`markers/*.json`)
+    let mut marker_tracks_cache = HashMap::new();
+    for a in &spec.actors {
+        if let Some(ref rel_mk) = a.marker_track_path {
+            let rel = rel_mk.trim();
             if rel.is_empty() {
                 continue;
             }
             if rel.contains("..") || PathBuf::from(rel).is_absolute() {
-                return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
+                return Err(format!("Actor '{}' marker_track_path '{}' escapes isolated workspace", a.id, rel));
             }
             let root = project_root.ok_or_else(|| {
-                format!("Actor '{}' cutout_rig '{}' requires an isolated project root", a.id, rel)
+                format!("Actor '{}' marker_track_path '{}' requires an isolated project root", a.id, rel)
             })?;
-            if !cutout_rigs_cache.contains_key(rel) {
+            if !marker_tracks_cache.contains_key(rel) {
                 let full = root.join(rel);
                 let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
                 let canon_file = full
                     .canonicalize()
-                    .map_err(|e| format!("Failed locating cutout_rig '{}': {}", rel, e))?;
+                    .map_err(|e| format!("Failed locating marker_track_path '{}': {}", rel, e))?;
                 if !canon_file.starts_with(&canon_root) {
-                    return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
+                    return Err(format!("Actor '{}' marker_track_path '{}' escapes isolated workspace", a.id, rel));
                 }
-                let loaded = LoadedCutoutRig::load_from_path(&canon_file)?;
-                cutout_rigs_cache.insert(rel.to_string(), loaded);
+                let loaded = MarkerTrack::load_from_file(&canon_file)?;
+                marker_tracks_cache.insert(rel.to_string(), loaded);
             }
         }
     }
@@ -158,6 +188,7 @@ pub(crate) fn preload_scene_assets(
         sprite_clips_cache,
         gltf_models_cache,
         cutout_rigs_cache,
+        marker_tracks_cache,
         vo_lipsync,
     })
 }

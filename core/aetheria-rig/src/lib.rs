@@ -23,6 +23,7 @@ pub mod hand_rig;
 pub mod ik;
 pub mod lipsync;
 pub mod mannequin;
+pub mod marker_solver;
 pub mod mesh;
 pub mod mesh_modifiers;
 pub mod motion;
@@ -58,6 +59,7 @@ pub use character::{
 pub use control_rig::{
     evaluate_control_rig_pose, ArmControl, ControlRigKeyframe, ControlRigPose, LegControl,
 };
+pub use marker_solver::{MarkerFrameDoc, MarkerTrack, MarkerTrackDoc};
 pub use cutout_rig::{
     append_cutout_actor_draw_items, auto_fit_part_size, bind_cutout_rig, default_pivot_for_bone,
     default_z_order_for_bone, CutoutBindInput, CutoutPartSpec, CutoutRigSpec, CutoutViewsSpec,

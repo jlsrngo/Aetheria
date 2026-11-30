@@ -43,6 +43,7 @@ pub struct RigScene {
     gltf_models_cache: HashMap<String, LoadedGltfModel>,
     gltf_smoother_cache: HashMap<String, GltfPoseSmoother>,
     cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
+    marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -66,6 +67,7 @@ impl RigScene {
             gltf_models_cache: caches.gltf_models_cache,
             gltf_smoother_cache: HashMap::new(),
             cutout_rigs_cache: caches.cutout_rigs_cache,
+            marker_tracks_cache: caches.marker_tracks_cache,
             vo_lipsync: caches.vo_lipsync,
         })
     }
@@ -136,6 +138,15 @@ impl RigScene {
     ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
         let a_props = self.actor_props(actor);
         let mut tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
+        if let Some(rel_mk) = actor.marker_track_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(track) = self.marker_tracks_cache.get(rel_mk) {
+                let mut pose = track.sample_pose(t, tl.pos, tl.yaw_deg.to_radians(), a_props, actor.scale);
+                apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
+                tl.yaw_deg = pose.root_yaw_rad.to_degrees();
+                tl.pos = pose.root_pos;
+                return (tl, pose);
+            }
+        }
         if !actor.control_rig_keys.is_empty() {
             let mut pose = crate::control_rig::evaluate_control_rig_pose(
                 &actor.control_rig_keys,
