@@ -161,7 +161,13 @@ fn render_walk_strip(
     Ok(())
 }
 
-fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &PathBuf, ref_match: bool) -> Result<(), String> {
+fn render_motion_video(
+    model_path: &PathBuf,
+    out_mp4: &PathBuf,
+    out_strip: &PathBuf,
+    ref_match: bool,
+    bvh_file: Option<&str>,
+) -> Result<(), String> {
     let parent = model_path
         .parent()
         .ok_or_else(|| "Model has no parent dir".to_string())?
@@ -185,14 +191,26 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
         fps,
         anime_stepped_fps: None,
         audio: None,
-        stage: StageSpec {
-            preset: Some("taman_ghibli_sore".into()),
-            backdrop_25d: None,
-            backdrop_layers: Vec::new(),
-            sky_top: None,
-            sky_bottom: None,
-            ground_color: None,
-            props: Vec::new(),
+        stage: if bvh_file.is_some() {
+            StageSpec {
+                preset: Some("studio_putih".into()),
+                backdrop_25d: None,
+                backdrop_layers: Vec::new(),
+                sky_top: Some("#36454E".into()),
+                sky_bottom: Some("#556A73".into()),
+                ground_color: Some("#4C5D66".into()),
+                props: Vec::new(),
+            }
+        } else {
+            StageSpec {
+                preset: Some("taman_ghibli_sore".into()),
+                backdrop_25d: None,
+                backdrop_layers: Vec::new(),
+                sky_top: None,
+                sky_bottom: None,
+                ground_color: None,
+                props: Vec::new(),
+            }
         },
         actors: vec![ActorSpec {
             id: "hero".into(),
@@ -212,7 +230,7 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
             model_animation: None,
             cutout_rig: None,
         }],
-        timeline: if ref_match {
+        timeline: if ref_match || bvh_file.is_some() {
             vec![TimelineBeat {
                 t: [0.0, 6.0],
                 actor: "hero".into(),
@@ -224,7 +242,7 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
                 move_to: None,
                 path_points: None,
                 orient_to_path: None,
-                bvh: None,
+                bvh: bvh_file.map(str::to_string),
                 clip_id: None,
                 target_prop: None,
                 expr: Some("happy".into()),
@@ -305,7 +323,24 @@ fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &Path
             },
         ]
         },
-        camera: if ref_match {
+        camera: if bvh_file.is_some() {
+            vec![CameraBeat {
+                t: [0.0, 6.0],
+                mode: "static".into(),
+                target: None,
+                target_pos: Some([0.0, 0.85, -0.6]),
+                eye_pos: Some([0.0, 0.90, 2.55]),
+                dist: None,
+                dist_to: None,
+                height: None,
+                angle_deg: None,
+                angle_to_deg: None,
+                fov: Some(34.0),
+                roll_deg: None,
+                shake: None,
+                ease: None,
+            }]
+        } else if ref_match {
             vec![
                 CameraBeat {
                     t: [0.0, 3.75],
@@ -458,6 +493,7 @@ fn main() {
     let mut model_path: Option<PathBuf> = None;
     let mut video_mode = false;
     let mut ref_match = false;
+    let mut bvh_file: Option<String> = None;
     for i in 1..args.len() {
         if args[i] == "--model" {
             model_path = args.get(i + 1).map(PathBuf::from);
@@ -466,6 +502,10 @@ fn main() {
         } else if args[i] == "--ref-match" {
             video_mode = true;
             ref_match = true;
+        } else if args[i] == "--bvh" {
+            video_mode = true;
+            ref_match = true;
+            bvh_file = args.get(i + 1).cloned();
         }
     }
     let Some(mp) = model_path.filter(|p| p.exists()) else {
@@ -476,13 +516,15 @@ fn main() {
     if video_mode {
         let out_dir = PathBuf::from("scratch/vrm_test");
         std::fs::create_dir_all(&out_dir).expect("mkdir");
-        let out_mp4 = out_dir.join(if ref_match {
+        let out_mp4 = out_dir.join(if bvh_file.is_some() {
+            "seed_san_bvh_9x16.mp4"
+        } else if ref_match {
             "seed_san_joy_dance_9x16.mp4"
         } else {
             "seed_san_motion_9x16.mp4"
         });
         let out_strip = out_dir.join("motion_strip.png");
-        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip, ref_match) {
+        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip, ref_match, bvh_file.as_deref()) {
             eprintln!("{}", e);
             std::process::exit(1);
         }

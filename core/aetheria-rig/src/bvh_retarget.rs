@@ -542,7 +542,12 @@ impl BvhGroundedPlan {
             return SkeletonPose::default();
         }
         let dur = self.duration_sec().max(self.frame_time);
-        let wrapped_t = local_t.rem_euclid(dur);
+        // Clamp tiny end-of-clip overshoot (e.g. 5.967s on a 5.958s clip) instead of wrapping to Frame 0 on the final frame!
+        let wrapped_t = if local_t >= 0.0 && local_t <= dur + 0.25 {
+            local_t.min(dur)
+        } else {
+            local_t.rem_euclid(dur)
+        };
         let f_pos = wrapped_t / self.frame_time;
         let i1 = (f_pos.floor() as usize).min(n - 1);
         let i2 = (i1 + 1).min(n - 1);

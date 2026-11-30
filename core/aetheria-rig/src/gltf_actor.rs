@@ -8,7 +8,7 @@ use crate::mesh::{MeshData, Vertex};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, WorldSkeleton};
 use crate::vrm_spring::{apply_vrm_spring_bones_stateful, VrmSpringRuntime};
-use glam::{EulerRot, Mat4, Quat, Vec3};
+use glam::{EulerRot, Mat4, Quat, Vec2, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 
@@ -176,7 +176,7 @@ fn apply_world_skeleton_retarget(
 
         // Layered secondary life (relaxed shoulders, soft knees, breathing, contrapposto hip/spine sway, alive head, soft elbows/wrists)
         let life_delta = match bid {
-            BoneId::Pelvis => Quat::from_euler(EulerRot::YXZ, breath * 0.025, 0.02, sway_slow * 0.032),
+            BoneId::Pelvis => Quat::from_euler(EulerRot::YXZ, breath * 0.020, 0.015, 0.0),
             BoneId::SpineLower => Quat::from_euler(EulerRot::YXZ, 0.0, 0.025 + breath * 0.028, -sway_slow * 0.026),
             BoneId::SpineUpper => Quat::from_euler(EulerRot::YXZ, sway_lag1 * 0.032, 0.02 + breath_lag1 * 0.036, sway_lag1 * 0.022),
             BoneId::Neck => Quat::from_euler(EulerRot::YXZ, sway_lag2 * 0.04, breath_lag2 * 0.028, sway_lag2 * 0.03),
@@ -683,16 +683,209 @@ fn build_skinned_mesh(
     (mesh, foot_min_y)
 }
 
-/// Deterministic per-actor inertial joint smoother + stateful Verlet SpringBone runtime.
+/// Real-time joint bend factors + body velocity driving pose-reactive cloth creases & hem billow
+/// on rigidly-skinned cloth materials (e.g. `huku_bake`, shirts, pants, skirts) without warping rigid belts/skin.
+#[derive(Debug, Clone, Copy, Default)]
+struct ClothFoldState {
+    waist_bend: f32,
+    knee_l_bend: f32,
+    knee_r_bend: f32,
+    hip_l_bend: f32,
+    hip_r_bend: f32,
+    elbow_l_bend: f32,
+    elbow_r_bend: f32,
+    local_vel: Vec3,
+    global_t: f32,
+}
+
+impl ClothFoldState {
+    fn from_skeleton(skel: &WorldSkeleton, local_vel: Vec3, global_t: f32) -> Self {
+        let rel_angle = |a: BoneId, b: BoneId| -> f32 {
+            let qa = skel.bone_rot(a).normalize();
+            let qb = skel.bone_rot(b).normalize();
+            2.0 * qa.dot(qb).abs().clamp(0.0, 1.0).acos()
+        };
+        Self {
+            waist_bend: (rel_angle(BoneId::Pelvis, BoneId::SpineUpper) / 0.45).clamp(0.0, 1.0),
+            knee_l_bend: (rel_angle(BoneId::ThighL, BoneId::ShinL) / 1.05).clamp(0.0, 1.0),
+            knee_r_bend: (rel_angle(BoneId::ThighR, BoneId::ShinR) / 1.05).clamp(0.0, 1.0),
+            hip_l_bend: (rel_angle(BoneId::Pelvis, BoneId::ThighL) / 0.90).clamp(0.0, 1.0),
+            hip_r_bend: (rel_angle(BoneId::Pelvis, BoneId::ThighR) / 0.90).clamp(0.0, 1.0),
+            elbow_l_bend: (rel_angle(BoneId::UpperArmL, BoneId::ForeArmL) / 1.35).clamp(0.0, 1.0),
+            elbow_r_bend: (rel_angle(BoneId::UpperArmR, BoneId::ForeArmR) / 1.35).clamp(0.0, 1.0),
+            local_vel,
+            global_t,
+        }
+    }
+}
+
+fn is_cloth_material(mat_name: &str) -> bool {
+    let m = mat_name.to_ascii_lowercase();
+    let excluded = ["metal", "belt", "buckle", "plastic", "glass", "eye", "hair", "body", "skin", "face", "shoe"];
+    if excluded.iter().any(|k| m.contains(k)) {
+        return false;
+    }
+    let cloth_keys = ["huku", "cloth", "shirt", "pant", "skirt", "coat", "dress", "tunic", "jacket", "hoodie", "uniform", "fabric", "tops", "bottoms", "sleeve"];
+    cloth_keys.iter().any(|k| m.contains(k))
+}
+
+/// Applies pose-driven anime cloth crease normals + tiny micro-relief on cloth primitives when joints bend,
+/// plus subtle inertial billow strictly on the free lower tunic/skirt hem (never warping the rigid belt!).
+fn apply_pose_driven_cloth_folds(mesh: &mut MeshData, cf: &ClothFoldState, rest_h: f32) {
+    let h_inv = 1.0 / rest_h.max(0.5);
+    let bounce_flare = (-cf.local_vel.y * 0.85).clamp(-1.0, 1.0);
+    let sway_drag = (-cf.local_vel.x * 0.65).clamp(-1.0, 1.0);
+
+    for v in &mut mesh.vertices {
+        let p = Vec3::from_array(v.pos);
+        let n = Vec3::from_array(v.normal);
+        let hy = (p.y * h_inv).clamp(0.0, 1.0);
+        let is_left = p.x >= 0.0;
+
+        // 1. Pants & knee compression folds (hy in 0.16..0.44): horizontal creases across bent knees/thighs
+        let kb = if is_left { cf.knee_l_bend } else { cf.knee_r_bend };
+        let hb = if is_left { cf.hip_l_bend } else { cf.hip_r_bend };
+        let knee_zone = ((hy - 0.16) / 0.06).clamp(0.0, 1.0) * ((0.45 - hy) / 0.06).clamp(0.0, 1.0);
+        let knee_amt = (kb * 0.90 + hb * 0.35).clamp(0.0, 1.0) * knee_zone;
+
+        // 2. Tunic & waist creases (hy in 0.46..0.75, attenuated right on belt band 0.54..0.58)
+        let belt_guard = 1.0 - (((0.025 - (hy - 0.56).abs()) / 0.025).clamp(0.0, 1.0) * 0.85);
+        let torso_zone = ((hy - 0.45) / 0.05).clamp(0.0, 1.0) * ((0.76 - hy) / 0.06).clamp(0.0, 1.0) * belt_guard;
+        let torso_amt = (cf.waist_bend * 0.75 + 0.45 * (cf.hip_l_bend + cf.hip_r_bend) * 0.5 + 0.18).clamp(0.0, 1.0) * torso_zone;
+
+        // 3. Sleeve elbow creases (arms: |x| > 0.15m, hy > 0.55)
+        let eb = if is_left { cf.elbow_l_bend } else { cf.elbow_r_bend };
+        let arm_zone = ((p.x.abs() - 0.14) / 0.05).clamp(0.0, 1.0) * ((hy - 0.55) / 0.05).clamp(0.0, 1.0);
+        let arm_amt = eb * arm_zone;
+
+        let mut crease_n_y = 0.0f32;
+        let mut crease_n_x = 0.0f32;
+        let mut relief_m = 0.0f32;
+
+        if knee_amt > 0.02 {
+            let ph = hy * 118.0 + p.x * 16.0;
+            let wave = ph.sin() + 0.42 * (ph * 1.9 + 0.7).sin();
+            crease_n_y += wave * 0.42 * knee_amt;
+            crease_n_x += (ph * 0.8).cos() * 0.14 * knee_amt;
+            relief_m += wave * 0.0014 * knee_amt;
+        }
+        if torso_amt > 0.02 {
+            let ph = hy * 92.0 + p.x * 20.0 * if is_left { 1.0 } else { -1.0 };
+            let wave = ph.sin() + 0.35 * (hy * 175.0 - p.x * 14.0).sin();
+            crease_n_y += wave * 0.34 * torso_amt;
+            crease_n_x += (ph * 0.7).cos() * 0.16 * torso_amt;
+            relief_m += wave * 0.0011 * torso_amt;
+        }
+        if arm_amt > 0.02 {
+            let ph = p.x * 78.0 + hy * 30.0;
+            let wave = ph.sin();
+            crease_n_x += wave * 0.35 * arm_amt;
+            relief_m += wave * 0.0010 * arm_amt;
+        }
+
+        // 4. Subtle inertial billow strictly on free lower tunic hem (hy in 0.41..0.52, below belt!)
+        let hem_zone = ((hy - 0.41) / 0.03).clamp(0.0, 1.0) * ((0.52 - hy) / 0.04).clamp(0.0, 1.0);
+        if hem_zone > 0.01 {
+            let ripple = (p.x * 24.0 + cf.global_t * 5.2).sin() * 0.5 + 0.5;
+            let outward = (0.0022 * bounce_flare + 0.0016 * ripple * (bounce_flare.abs() + sway_drag.abs())) * hem_zone;
+            let horiz_n = Vec3::new(n.x, 0.0, n.z).normalize_or_zero();
+            let sway_vec = Vec3::new(sway_drag * 0.0032 * hem_zone, 0.0, 0.0);
+            let next_p = p + horiz_n * outward + sway_vec + n * relief_m;
+            v.pos = next_p.to_array();
+            crease_n_y += (bounce_flare * 0.18 + (ripple - 0.5) * 0.16) * hem_zone;
+        } else if relief_m.abs() > 1e-6 {
+            v.pos = (p + n * relief_m).to_array();
+        }
+
+        if crease_n_y.abs() > 1e-4 || crease_n_x.abs() > 1e-4 {
+            let perturbed = (n + Vec3::new(crease_n_x, crease_n_y, 0.0)).normalize_or_zero();
+            if perturbed.length_squared() > 1e-6 {
+                v.normal = perturbed.to_array();
+            }
+        }
+    }
+}
+
+/// Deterministic per-actor inertial joint smoother + stateful Verlet SpringBone + stance-foot XZ lock.
 #[derive(Debug, Clone, Default)]
 pub struct GltfPoseSmoother {
     last_t: f32,
     node_t: Vec<Vec3>,
     node_r: Vec<Quat>,
     pub spring_rt: VrmSpringRuntime,
+    stance_anchor_l: Option<Vec2>,
+    stance_anchor_r: Option<Vec2>,
+    pin_offset_xz: Vec2,
+    smoothed_min_foot_y: Option<f32>,
 }
 
 impl GltfPoseSmoother {
+    /// Temporally smooths the floor-contact `min_foot_y` so landing/crossover between Left and Right
+    /// feet never causes a 1-frame vertical jolt/flicker.
+    fn smooth_min_foot_y(&mut self, raw_min_y: f32) -> f32 {
+        if !raw_min_y.is_finite() {
+            return self.smoothed_min_foot_y.unwrap_or(0.0);
+        }
+        let next = match self.smoothed_min_foot_y {
+            Some(prev) if prev.is_finite() => {
+                // Instant downward floor protection (0mm clip) + fast upward follow (0.72) so
+                // rapid squat/stand transitions never lag behind and shift soles up/down by 10+ pixels!
+                if raw_min_y < prev {
+                    raw_min_y
+                } else {
+                    prev + (raw_min_y - prev) * 0.72
+                }
+            }
+            _ => raw_min_y,
+        };
+        self.smoothed_min_foot_y = Some(next);
+        next
+    }
+
+    /// Locks planted stance foot/feet to stationary world XZ anchors using continuous weights
+    /// so descending foot touchdown blends in smoothly with zero 1-frame twitch.
+    fn solve_stance_xz_pin(
+        &mut self,
+        raw_fl: Option<(Vec3, f32)>,
+        raw_fr: Option<(Vec3, f32)>,
+        scale: f32,
+    ) -> Vec2 {
+        let update_foot = |slot: &mut Option<Vec2>, info: Option<(Vec3, f32)>| -> (Vec2, f32) {
+            let Some((pos, h_above)) = info else {
+                *slot = None;
+                return (Vec2::ZERO, 0.0);
+            };
+            let xz = Vec2::new(pos.x, pos.z);
+            let w = (1.0 - (h_above / (0.075 * scale.max(0.2))).clamp(0.0, 1.0)).powi(2);
+            if w <= 0.02 {
+                *slot = None;
+                return (Vec2::ZERO, 0.0);
+            }
+            let anchor = *slot.get_or_insert(xz + self.pin_offset_xz);
+            (anchor - xz, w)
+        };
+
+        let (corr_l, wl) = update_foot(&mut self.stance_anchor_l, raw_fl);
+        let (corr_r, wr) = update_foot(&mut self.stance_anchor_r, raw_fr);
+        let w_sum = wl + wr;
+        let target_corr = if w_sum > 1e-4 {
+            (corr_l * wl + corr_r * wr) / w_sum
+        } else {
+            self.pin_offset_xz * 0.88
+        };
+        // Tight lock when firmly planted (0.95) kills 100% of X/Z foot sliding during rapid knee bends,
+        // while still blending smoothly (0.35) when transitioning between stance and swing!
+        let s = scale.max(0.2);
+        let clamped = Vec2::new(
+            target_corr.x.clamp(-0.14 * s, 0.14 * s),
+            target_corr.y.clamp(-0.28 * s, 0.28 * s),
+        );
+        let lock_w = wl.max(wr);
+        let blend = if lock_w > 0.78 { 1.0 } else { 0.35 };
+        self.pin_offset_xz = self.pin_offset_xz.lerp(clamped, blend);
+        self.pin_offset_xz
+    }
+
     pub fn filter(
         &mut self,
         model: &LoadedGltfModel,
@@ -710,6 +903,10 @@ impl GltfPoseSmoother {
             self.node_t = node_t.to_vec();
             self.node_r = node_r.to_vec();
             self.last_t = global_t;
+            self.stance_anchor_l = None;
+            self.stance_anchor_r = None;
+            self.pin_offset_xz = Vec2::ZERO;
+            self.smoothed_min_foot_y = None;
             return;
         }
         self.last_t = global_t;
@@ -719,9 +916,14 @@ impl GltfPoseSmoother {
         let crisp_scale = if action_name.eq_ignore_ascii_case("joy_dance") { 0.78f32 } else { 1.0f32 };
         for i in 0..node_r.len() {
             let nm = model.nodes[i].name.to_ascii_lowercase();
+            // Unify pelvis + legs + feet to the exact same tau (0.048s) so hips and ankles stay
+            // 100% phase-locked with zero relative vibration at ground contact!
             let base_tau = if nm.contains("robo_") {
                 0.140f32
-            } else if nm.contains("thigh")
+            } else if nm.contains("hips")
+                || nm.contains("pelvis")
+                || nm.contains("root")
+                || nm.contains("thigh")
                 || nm.contains("shin")
                 || nm.contains("leg")
                 || nm.contains("knee")
@@ -729,9 +931,7 @@ impl GltfPoseSmoother {
                 || nm.contains("ankle")
                 || nm.contains("toe")
             {
-                0.025f32
-            } else if nm.contains("hips") || nm.contains("pelvis") || nm.contains("root") {
-                0.055f32
+                0.048f32
             } else if nm.contains("f_index")
                 || nm.contains("f_middle")
                 || nm.contains("f_ring")
@@ -869,6 +1069,49 @@ pub fn emit_gltf_actor_smooth(
 
     let local_vel = Quat::from_rotation_y(-yaw_deg.to_radians()) * actor_world_vel;
     let mut world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
+
+    // 2b. World-space flat-sole leveling on planted foot/feet (eliminates ankle pitch/roll tremble at floor contact!)
+    let foot_l_ni = model.humanoid_map.get(&BoneId::FootL).copied();
+    let foot_r_ni = model.humanoid_map.get(&BoneId::FootR).copied();
+    let fl_y = foot_l_ni.and_then(|i| world_mats.get(i)).map(|m| m.w_axis.y);
+    let fr_y = foot_r_ni.and_then(|i| world_mats.get(i)).map(|m| m.w_axis.y);
+    let lowest_ankle_y = match (fl_y, fr_y) {
+        (Some(a), Some(b)) => a.min(b),
+        (Some(a), None) => a,
+        (None, Some(b)) => b,
+        (None, None) => 0.0,
+    };
+    let mut leveled_any = false;
+    for fni in [foot_l_ni, foot_r_ni].into_iter().flatten() {
+        let fy = world_mats[fni].w_axis.y;
+        let h_above = (fy - lowest_ankle_y).max(0.0);
+        // Smoothly flatten sole pitch & roll well before touchdown (9.5cm ramp) so landing has zero ankle snap
+        let flat_w = (1.0 - (h_above / 0.095).clamp(0.0, 1.0)).powi(2);
+        if flat_w > 0.01 {
+            let parent_w_rot = model.nodes[fni]
+                .parent
+                .and_then(|p| world_mats.get(p))
+                .map(|m| Quat::from_mat4(m).normalize())
+                .unwrap_or(Quat::IDENTITY);
+            let cur_w_rot = (parent_w_rot * node_r[fni]).normalize();
+            let rest_w_rot = model.rest_world_rots.get(fni).copied().unwrap_or(Quat::IDENTITY);
+            // Extract yaw-only delta around world +Y from `cur_w_rot * rest_w_rot^-1` so sole stays 100% level!
+            let delta_w = (cur_w_rot * rest_w_rot.inverse()).normalize();
+            let (yaw_only, _, _) = delta_w.to_euler(EulerRot::YXZ);
+            let flat_w_rot = (Quat::from_rotation_y(yaw_only) * rest_w_rot).normalize();
+            let flat_local = (parent_w_rot.inverse() * flat_w_rot).normalize();
+            let mut tgt = flat_local;
+            if node_r[fni].dot(tgt) < 0.0 {
+                tgt = -tgt;
+            }
+            node_r[fni] = node_r[fni].slerp(tgt, flat_w).normalize();
+            leveled_any = true;
+        }
+    }
+    if leveled_any {
+        world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
+    }
+
     if !model.spring_chains.is_empty() {
         let spring_rt = smoother.as_deref_mut().map(|sm| &mut sm.spring_rt);
         apply_vrm_spring_bones_stateful(
@@ -883,10 +1126,9 @@ pub fn emit_gltf_actor_smooth(
         world_mats = compute_world_matrices(model, &node_t, &node_r, &node_s);
     }
 
-    // 3. Skin all primitives and measure the exact lowest FOOT/TOE vertex using actual FootL/FootR/toe
-    // skin-joint weights so toes & heels stay mathematically pinned above the y = 0.001 walkway plane!
-    let foot_l_ni = model.humanoid_map.get(&BoneId::FootL).copied();
-    let foot_r_ni = model.humanoid_map.get(&BoneId::FootR).copied();
+    // 3. Skin all primitives, apply pose-driven anime cloth folds on cloth materials (`huku_bake`, etc.),
+    // and measure exact lowest FOOT/TOE vertex so toes & heels stay pinned cleanly above the floor!
+    let cloth_state = ClothFoldState::from_skeleton(skel, local_vel, global_t);
     let mut skinned_prims: Vec<(&GltfPrimitive, u64)> = Vec::new();
     let mut min_foot_y = f32::INFINITY;
     for (ni, node) in model.nodes.iter().enumerate() {
@@ -925,7 +1167,7 @@ pub fn emit_gltf_actor_smooth(
             };
 
         for (pi, prim) in mesh_def.primitives.iter().enumerate() {
-            let (skinned, f_min_y) = build_skinned_mesh(
+            let (mut skinned, f_min_y) = build_skinned_mesh(
                 prim,
                 skin_mats.as_deref(),
                 foot_mask.as_deref(),
@@ -934,6 +1176,9 @@ pub fn emit_gltf_actor_smooth(
                 global_t,
                 action_name,
             );
+            if is_cloth_material(&prim.material_name) {
+                apply_pose_driven_cloth_folds(&mut skinned, &cloth_state, model.rest_height_m);
+            }
             if f_min_y < min_foot_y {
                 min_foot_y = f_min_y;
             }
@@ -943,25 +1188,47 @@ pub fn emit_gltf_actor_smooth(
         }
     }
 
-    // 4. Normalize to ~1.65m anime stature (uniform scale -> zero warp!) + exact toe/heel floor pin (+3mm above walkway)!
+    // 4. Normalize to ~1.65m anime stature (uniform scale -> zero warp!) + smoothed toe/heel floor pin (+3mm)
+    // + continuous stance-foot XZ anchor lock so foot touchdown has ZERO 1-frame jolt/flicker!
     let target_h = 1.65 * scale;
     let norm_s = target_h / model.rest_height_m.max(0.1);
-    let effective_min_y = if min_foot_y.is_finite() { min_foot_y } else { model.min_y };
-    let root_model = Mat4::from_translation(world_pos + Vec3::new(0.0, 0.003, 0.0))
+    let raw_min_y = if min_foot_y.is_finite() { min_foot_y } else { model.min_y };
+    let effective_min_y = if let Some(sm) = smoother.as_deref_mut() {
+        sm.smooth_min_foot_y(raw_min_y)
+    } else {
+        raw_min_y
+    };
+    let base_root_model = Mat4::from_translation(world_pos + Vec3::new(0.0, 0.003, 0.0))
         * Mat4::from_rotation_y(yaw_deg.to_radians())
         * Mat4::from_scale(Vec3::splat(norm_s))
         * Mat4::from_translation(Vec3::new(0.0, -effective_min_y, 0.0));
 
-    // Soft radial contact shadow on ground
+    let pin_xz = if let Some(sm) = smoother.as_deref_mut() {
+        let fl_w = foot_l_ni.and_then(|i| world_mats.get(i)).map(|m| (base_root_model * *m).w_axis.truncate());
+        let fr_w = foot_r_ni.and_then(|i| world_mats.get(i)).map(|m| (base_root_model * *m).w_axis.truncate());
+        let min_fy = match (fl_w, fr_w) {
+            (Some(a), Some(b)) => a.y.min(b.y),
+            (Some(a), None) => a.y,
+            (None, Some(b)) => b.y,
+            (None, None) => 0.0,
+        };
+        let to_info = |p: Option<Vec3>| p.map(|v| (v, (v.y - min_fy).max(0.0)));
+        sm.solve_stance_xz_pin(to_info(fl_w), to_info(fr_w), scale)
+    } else {
+        Vec2::ZERO
+    };
+    let root_model = Mat4::from_translation(Vec3::new(pin_xz.x, 0.0, pin_xz.y)) * base_root_model;
+
+    // Soft radial body shadow + crisp per-foot AO contact shadows so planted soles read firmly grounded
     out.push(DrawItem {
         mesh_key: MESH_GROUND_QUAD,
         model: Mat4::from_scale_rotation_translation(
-            Vec3::new(0.68 * scale, 1.0, 0.56 * scale),
+            Vec3::new(0.64 * scale, 1.0, 0.52 * scale),
             Quat::IDENTITY,
-            Vec3::new(world_pos.x, 0.004, world_pos.z),
+            Vec3::new(world_pos.x + pin_xz.x, 0.004, world_pos.z + pin_xz.y),
         ),
-        base_color: [0.10, 0.09, 0.14, 0.42],
-        shadow_color: [0.10, 0.09, 0.14, 0.42],
+        base_color: [0.10, 0.09, 0.14, 0.30],
+        shadow_color: [0.10, 0.09, 0.14, 0.30],
         outline_color: [0.0; 4],
         outline_width: 0.0,
         rim_strength: 0.0,
@@ -969,6 +1236,34 @@ pub fn emit_gltf_actor_smooth(
         texture_key: None,
         kind: DrawKind::ContactShadow,
     });
+    for foot_ni in [foot_l_ni, foot_r_ni].into_iter().flatten() {
+        if let Some(&fm) = world_mats.get(foot_ni) {
+            let f_world = (root_model * fm).w_axis.truncate();
+            // Ankle is ~0.07-0.11m above sole when planted; fade shadow out smoothly as foot lifts
+            let lift = (f_world.y - 0.11 * scale).max(0.0);
+            let ground_w = (1.0 - (lift / (0.28 * scale)).clamp(0.0, 1.0)).powi(2);
+            if ground_w > 0.04 {
+                let sz = (0.24 + 0.08 * (1.0 - ground_w)) * scale;
+                let a = 0.56 * ground_w;
+                out.push(DrawItem {
+                    mesh_key: MESH_GROUND_QUAD,
+                    model: Mat4::from_scale_rotation_translation(
+                        Vec3::new(sz * 0.85, 1.0, sz * 1.15),
+                        Quat::from_rotation_y(yaw_deg.to_radians()),
+                        Vec3::new(f_world.x, 0.005, f_world.z + 0.03 * scale),
+                    ),
+                    base_color: [0.07, 0.06, 0.10, a],
+                    shadow_color: [0.07, 0.06, 0.10, a],
+                    outline_color: [0.0; 4],
+                    outline_width: 0.0,
+                    rim_strength: 0.0,
+                    fog_strength: 0.0,
+                    texture_key: None,
+                    kind: DrawKind::ContactShadow,
+                });
+            }
+        }
+    }
 
     // 5. Emit all skinned mesh primitives with MToon anime shading + ink outline
     for (prim, mkey) in skinned_prims {
