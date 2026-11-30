@@ -34,6 +34,11 @@ pub struct GltfPrimitive {
     pub texture_idx: Option<usize>,
     pub double_sided: bool,
     pub alpha_cutout: bool,
+    pub alpha_blend: bool,
+    pub material_name: String,
+    /// Authored VRM MToon outline width in world meters (`Some(0.0)` = disabled, `None` = non-VRM default).
+    pub mtoon_outline_width: Option<f32>,
+    pub emissive_factor: [f32; 3],
 }
 
 #[derive(Debug, Clone)]
@@ -216,7 +221,12 @@ impl LoadedGltfModel {
                 let pbr = mat.pbr_metallic_roughness();
                 let base_color = pbr.base_color_factor();
                 let texture_idx = pbr.base_color_texture().map(|info| info.texture().source().index());
-                let alpha_cutout = mat.alpha_mode() != gltf::material::AlphaMode::Opaque;
+                let alpha_cutout = mat.alpha_mode() == gltf::material::AlphaMode::Mask;
+                let alpha_blend = mat.alpha_mode() == gltf::material::AlphaMode::Blend;
+                let material_name = mat.name().unwrap_or("").to_string();
+                let mtoon_outline_width = raw_json
+                    .and_then(|j| parse_mtoon_outline_width(j, mat.index(), &material_name));
+                let emissive_factor = mat.emissive_factor();
 
                 prims.push(GltfPrimitive {
                     positions,
@@ -230,6 +240,10 @@ impl LoadedGltfModel {
                     texture_idx,
                     double_sided: mat.double_sided(),
                     alpha_cutout,
+                    alpha_blend,
+                    material_name,
+                    mtoon_outline_width,
+                    emissive_factor,
                 });
             }
             meshes.push(GltfMesh { primitives: prims });
@@ -500,6 +514,45 @@ fn build_humanoid_bone_map(nodes: &[GltfNode], raw_json: Option<&Value>) -> Hash
         }
     }
     map
+}
+
+/// Reads VRM 1.0 (`VRMC_materials_mtoon`) or VRM 0.0 (`extensions.VRM.materialProperties`)
+/// authored outline width in world meters (`Some(0.0)` when `none`).
+fn parse_mtoon_outline_width(
+    raw_json: &Value,
+    mat_idx: Option<usize>,
+    mat_name: &str,
+) -> Option<f32> {
+    if let Some(idx) = mat_idx {
+        if let Some(mt) = raw_json
+            .pointer(&format!("/materials/{}/extensions/VRMC_materials_mtoon", idx))
+        {
+            let mode = mt.get("outlineWidthMode").and_then(|v| v.as_str()).unwrap_or("none");
+            if mode == "none" {
+                return Some(0.0);
+            }
+            let factor = mt
+                .get("outlineWidthFactor")
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0012) as f32;
+            return Some(factor.clamp(0.0, 0.015));
+        }
+    }
+    if let Some(props) = raw_json.pointer("/extensions/VRM/materialProperties").and_then(|v| v.as_array()) {
+        for mp in props {
+            if mp.get("name").and_then(|v| v.as_str()) == Some(mat_name) {
+                let fp = mp.get("floatProperties")?;
+                let mode = fp.get("_OutlineWidthMode").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                if mode < 0.5 {
+                    return Some(0.0);
+                }
+                // VRM 0.0 _OutlineWidth is in cm (0.1..1.0) -> convert to meters
+                let w_cm = fp.get("_OutlineWidth").and_then(|v| v.as_f64()).unwrap_or(0.15) as f32;
+                return Some((w_cm * 0.005).clamp(0.0, 0.015));
+            }
+        }
+    }
+    None
 }
 
 pub(crate) fn compute_rest_world_transforms(nodes: &[GltfNode]) -> (Vec<Mat4>, Vec<Quat>) {

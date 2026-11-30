@@ -111,11 +111,28 @@ fn apply_world_skeleton_retarget(
         let parent_rot = parent_bid
             .map(|pb| skel.bone_rot(pb))
             .unwrap_or_else(|| skel.bone_rot(BoneId::Root));
-        let rel_delta = if parent_bid.is_none() {
+        let mut rel_delta = if parent_bid.is_none() {
             (root_rot_inv * skel.bone_rot(bid)).normalize()
         } else {
             (parent_rot.inverse() * skel.bone_rot(bid)).normalize()
         };
+        // VRM/Mixamo rest pose is horizontal T-pose (±X in world space), whereas WorldSkeleton
+        // rest pose hangs down (-Y). Detect horizontal world rest arm and lower it automatically.
+        if matches!(bid, BoneId::UpperArmL | BoneId::UpperArmR) {
+            let child_bid = if bid == BoneId::UpperArmL {
+                BoneId::ForeArmL
+            } else {
+                BoneId::ForeArmR
+            };
+            if let Some(&ci) = model.humanoid_map.get(&child_bid) {
+                let world_arm = model.rest_world_rots[ni] * model.nodes[ci].rest_t;
+                if world_arm.x.abs() > world_arm.y.abs() * 1.15 {
+                    let sign = if world_arm.x > 0.0 { -1.0f32 } else { 1.0f32 };
+                    let t_to_down = Quat::from_rotation_z(sign * 1.15);
+                    rel_delta = (t_to_down * rel_delta).normalize();
+                }
+            }
+        }
         node_r[ni] = (model.nodes[ni].rest_r * rel_delta).normalize();
     }
 }
@@ -384,26 +401,66 @@ pub fn emit_gltf_actor(
             renderer.upload_mesh(mkey, &skinned);
 
             let tkey = prim.texture_idx.map(|ti| gltf_tex_key(&model.cache_id, ti));
-            let kind = if prim.alpha_cutout || prim.double_sided {
-                DrawKind::MToonNoOutline
+            let mat_l = prim.material_name.to_ascii_lowercase();
+            let is_eye_or_mouth = [
+                "eye", "iris", "lash", "brow", "mouth", "teeth", "tongue", "highlight", "blush",
+                "cheek", "tear", "sclera", "cornea", "lip",
+            ]
+            .iter()
+            .any(|kw| mat_l.contains(kw));
+            let is_face_skin = ["face", "head", "skin"].iter().any(|kw| mat_l.contains(kw));
+
+            let (kind, outline_w) = if prim.alpha_blend && tkey.is_some() {
+                (DrawKind::FacePatch, 0.0)
+            } else if let Some(mtoon_w) = prim.mtoon_outline_width {
+                if mtoon_w <= 1e-5 || prim.alpha_cutout || prim.double_sided || is_eye_or_mouth {
+                    (DrawKind::MToonNoOutline, 0.0)
+                } else {
+                    (DrawKind::MToon, mtoon_w * scale)
+                }
+            } else if prim.alpha_cutout || prim.double_sided || is_eye_or_mouth {
+                (DrawKind::MToonNoOutline, 0.0)
+            } else if is_face_skin {
+                (DrawKind::MToon, 0.0024 * scale)
             } else {
-                DrawKind::MToon
+                (DrawKind::MToon, 0.0072 * scale)
             };
-            // Warm anime cel shade multiplier (soft violet-rose tint instead of muddy grey)
-            let shade_mul = if tkey.is_some() {
-                [0.82, 0.77, 0.85, 1.0]
+
+            // Emissive accents (e.g. VRM glowing details like `green_emit`): unshaded bright self-lit color
+            let is_emissive = prim.emissive_factor[0] + prim.emissive_factor[1] + prim.emissive_factor[2] > 0.15
+                || mat_l.contains("emit");
+            let base_c = if is_emissive && tkey.is_none() {
+                [
+                    (prim.base_color[0] + prim.emissive_factor[0]).clamp(0.0, 1.0),
+                    (prim.base_color[1] + prim.emissive_factor[1]).clamp(0.0, 1.0),
+                    (prim.base_color[2] + prim.emissive_factor[2]).clamp(0.0, 1.0),
+                    prim.base_color[3],
+                ]
             } else {
-                crate::schema::derive_cel_shadow(prim.base_color)
+                prim.base_color
+            };
+
+            // Warm anime cel shade multiplier (clean warm-peach tint on face, soft cool-violet on clothes/hair)
+            let shade_mul = if is_emissive {
+                if tkey.is_some() { [1.0, 1.0, 1.0, 1.0] } else { base_c }
+            } else if tkey.is_some() {
+                if is_face_skin {
+                    [0.91, 0.83, 0.81, 1.0]
+                } else {
+                    [0.82, 0.78, 0.86, 1.0]
+                }
+            } else {
+                crate::schema::derive_cel_shadow(base_c)
             };
 
             out.push(DrawItem {
                 mesh_key: mkey,
                 model: root_model,
-                base_color: prim.base_color,
+                base_color: base_c,
                 shadow_color: shade_mul,
-                outline_color: [0.15, 0.11, 0.13, 1.0],
-                outline_width: if kind == DrawKind::MToon { 0.0075 * scale } else { 0.0 },
-                rim_strength: 0.65,
+                outline_color: [0.14, 0.10, 0.12, 1.0],
+                outline_width: outline_w,
+                rim_strength: if is_face_skin { 0.35 } else { 0.65 },
                 fog_strength: 0.12,
                 texture_key: tkey,
                 kind,

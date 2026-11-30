@@ -1,0 +1,507 @@
+//! Renders an 8-angle 360° turnaround (standard MToon vs Painterly NPR) + 4-frame walk strip
+//! for any `.vrm` or `.glb` humanoid anime character loaded into `aetheria-rig`.
+//!
+//! Run:
+//!   cargo run -p aetheria-rig --example vrm_360_turnaround -- --model scratch/vrm_test/Seed-san.vrm
+
+use aetheria_rig::part_attach::fnv1a_64;
+use aetheria_rig::{
+    emit_gltf_actor, ensure_shared_meshes, ActorSpec, BoneId, Camera3D, CameraBeat, FaceState,
+    LoadedGltfModel, RenderProfile, RigFilmSpec, RigProportions, RigRenderer, RigScene,
+    SkeletonPose, StageSpec, TimelineBeat, Viseme, WorldSkeleton,
+};
+use glam::{EulerRot, Quat, Vec3};
+use image::{ImageBuffer, Rgba, RgbaImage};
+use std::collections::HashMap;
+use std::f32::consts::TAU;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::{Command, Stdio};
+use std::time::Instant;
+
+const TILE_W: u32 = 448;
+const TILE_H: u32 = 672;
+const BG_PAPER: [f32; 4] = [0.875, 0.835, 0.695, 1.0];
+
+fn render_turnaround_sheet(
+    model: &LoadedGltfModel,
+    renderer: &mut RigRenderer,
+    painterly: f32,
+    out_path: &PathBuf,
+) -> Result<(Vec<String>, f64), String> {
+    renderer.set_painterly_strength(painterly);
+    let props = RigProportions::anime_hero();
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 0.92, 2.75),
+        target: Vec3::new(0.0, 0.82, 0.0),
+        fov_deg: 34.0,
+        ..Default::default()
+    };
+    let light_dir = Vec3::new(0.55, 0.78, 0.55).normalize();
+    let yaws = [0.0f32, 45.0, 90.0, 135.0, 180.0, 225.0, 270.0, 315.0];
+    let face = FaceState {
+        expr: "neutral".into(),
+        mouth_open: 0.0,
+        viseme: Viseme::Rest,
+        ..Default::default()
+    };
+
+    let mut sheet = RgbaImage::from_pixel(TILE_W * 4, TILE_H * 2, Rgba([235, 229, 207, 255]));
+    let mut hashes = Vec::new();
+    let mut total_ms = 0.0;
+
+    for (idx, &yaw) in yaws.iter().enumerate() {
+        let mut pose = SkeletonPose::default();
+        pose.root_yaw_rad = yaw.to_radians();
+        // Relaxed natural anime A-pose (arms gently lowered to sides from VRM T-pose)
+        pose.set_rot(BoneId::UpperArmL, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, -1.10));
+        pose.set_rot(BoneId::UpperArmR, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, 1.10));
+        pose.set_rot(BoneId::ForeArmL, Quat::from_euler(EulerRot::YXZ, 0.0, -0.15, -0.06));
+        pose.set_rot(BoneId::ForeArmR, Quat::from_euler(EulerRot::YXZ, 0.0, -0.15, 0.06));
+        let skel = WorldSkeleton::solve(&pose, props, 1.0);
+
+        let t0 = Instant::now();
+        let mut items = Vec::new();
+        emit_gltf_actor(
+            "vrm_actor",
+            model,
+            &skel,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            yaw,
+            1.0,
+            0.0,
+            0.0,
+            "idle",
+            None,
+            &face,
+            renderer,
+            &mut items,
+        );
+        let rgba = renderer.render_frame_rgba(TILE_W, TILE_H, BG_PAPER, light_dir, &cam, &items)?;
+        total_ms += t0.elapsed().as_secs_f64() * 1000.0;
+        hashes.push(format!("{:016x}", fnv1a_64(&rgba)));
+
+        let tile: RgbaImage = ImageBuffer::from_raw(TILE_W, TILE_H, rgba)
+            .ok_or_else(|| "Bad tile RGBA".to_string())?;
+        let col = (idx % 4) as u32;
+        let row = (idx / 4) as u32;
+        image::imageops::overlay(&mut sheet, &tile, (col * TILE_W) as i64, (row * TILE_H) as i64);
+    }
+
+    sheet
+        .save(out_path)
+        .map_err(|e| format!("Failed saving {}: {}", out_path.display(), e))?;
+    Ok((hashes, total_ms / yaws.len() as f64))
+}
+
+fn render_walk_strip(
+    model: &LoadedGltfModel,
+    renderer: &mut RigRenderer,
+    out_path: &PathBuf,
+) -> Result<(), String> {
+    renderer.set_painterly_strength(0.55);
+    let props = RigProportions::anime_hero();
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 0.92, 2.85),
+        target: Vec3::new(0.0, 0.82, 0.0),
+        fov_deg: 34.0,
+        ..Default::default()
+    };
+    let light_dir = Vec3::new(0.55, 0.78, 0.55).normalize();
+    let face = FaceState {
+        expr: "happy".into(),
+        mouth_open: 0.25,
+        viseme: Viseme::A,
+        ..Default::default()
+    };
+
+    let mut strip = RgbaImage::from_pixel(TILE_W * 4, TILE_H, Rgba([235, 229, 207, 255]));
+    for (idx, &phase_frac) in [0.0f32, 0.25, 0.50, 0.75].iter().enumerate() {
+        let phase = phase_frac * TAU;
+        let yaw = 35.0f32;
+        let mut pose = SkeletonPose::default();
+        pose.root_yaw_rad = yaw.to_radians();
+        pose.set_rot(BoneId::UpperArmL, Quat::from_euler(EulerRot::YXZ, 0.0, -phase.sin() * 0.35, -1.12));
+        pose.set_rot(BoneId::UpperArmR, Quat::from_euler(EulerRot::YXZ, 0.0, phase.sin() * 0.35, 1.12));
+        pose.set_rot(BoneId::ForeArmL, Quat::from_euler(EulerRot::YXZ, 0.0, -0.30, 0.08));
+        pose.set_rot(BoneId::ForeArmR, Quat::from_euler(EulerRot::YXZ, 0.0, -0.30, -0.08));
+        pose.set_rot(BoneId::ThighL, Quat::from_rotation_x(phase.sin() * 0.42));
+        pose.set_rot(BoneId::ShinL, Quat::from_rotation_x((-phase.sin()).max(0.0) * 0.50));
+        pose.set_rot(BoneId::ThighR, Quat::from_rotation_x(-phase.sin() * 0.42));
+        pose.set_rot(BoneId::ShinR, Quat::from_rotation_x((phase.sin()).max(0.0) * 0.50));
+
+        let skel = WorldSkeleton::solve(&pose, props, 1.0);
+        let mut items = Vec::new();
+        emit_gltf_actor(
+            "vrm_actor",
+            model,
+            &skel,
+            Vec3::ZERO,
+            Vec3::new(0.0, 0.0, 1.0),
+            yaw,
+            1.0,
+            phase_frac,
+            phase_frac,
+            "walk",
+            None,
+            &face,
+            renderer,
+            &mut items,
+        );
+        let rgba = renderer.render_frame_rgba(TILE_W, TILE_H, BG_PAPER, light_dir, &cam, &items)?;
+        let tile: RgbaImage = ImageBuffer::from_raw(TILE_W, TILE_H, rgba)
+            .ok_or_else(|| "Bad walk tile".to_string())?;
+        image::imageops::overlay(&mut strip, &tile, (idx as u32 * TILE_W) as i64, 0);
+    }
+
+    strip
+        .save(out_path)
+        .map_err(|e| format!("Failed saving {}: {}", out_path.display(), e))?;
+    Ok(())
+}
+
+fn render_motion_video(model_path: &PathBuf, out_mp4: &PathBuf, out_strip: &PathBuf) -> Result<(), String> {
+    let parent = model_path
+        .parent()
+        .ok_or_else(|| "Model has no parent dir".to_string())?
+        .to_path_buf();
+    let fname = model_path
+        .file_name()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| "Bad model filename".to_string())?
+        .to_string();
+
+    let w: u32 = 540;
+    let h: u32 = 960;
+    let fps: u32 = 30;
+    let total_frames: u32 = 180; // 6.0 seconds
+
+    let spec = RigFilmSpec {
+        version: 1,
+        mode: "3d-stickman".into(),
+        width: w,
+        height: h,
+        fps,
+        anime_stepped_fps: None,
+        audio: None,
+        stage: StageSpec {
+            preset: Some("taman_ghibli_sore".into()),
+            backdrop_25d: None,
+            backdrop_layers: Vec::new(),
+            sky_top: None,
+            sky_bottom: None,
+            ground_color: None,
+            props: Vec::new(),
+        },
+        actors: vec![ActorSpec {
+            id: "hero".into(),
+            preset: "aria".into(),
+            start_pos: [0.0, 0.0, -0.6],
+            start_yaw: 0.0,
+            scale: 1.0,
+            style_override: None,
+            hide_mannequin_body: true,
+            pointers: Vec::new(),
+            attachments: Vec::new(),
+            manual_poses: Vec::new(),
+            spring_bones: Vec::new(),
+            proportions: Some("anime_hero".into()),
+            sprite_clips: HashMap::new(),
+            model_path: Some(fname),
+            model_animation: None,
+            cutout_rig: None,
+        }],
+        timeline: vec![
+            TimelineBeat {
+                t: [0.0, 1.6],
+                actor: "hero".into(),
+                base: "idle".into(),
+                upper: Some("wave".into()),
+                upper_weight: Some(1.0),
+                yaw: Some(0.0),
+                yaw_to: Some(25.0),
+                move_to: None,
+                path_points: None,
+                orient_to_path: None,
+                bvh: None,
+                clip_id: None,
+                target_prop: None,
+                expr: Some("happy".into()),
+                speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
+                look_at: None,
+                ease: None,
+            },
+            TimelineBeat {
+                t: [1.6, 4.2],
+                actor: "hero".into(),
+                base: "walk".into(),
+                upper: None,
+                upper_weight: None,
+                yaw: Some(25.0),
+                yaw_to: Some(25.0),
+                move_to: Some([0.55, 0.0, 0.65]),
+                path_points: None,
+                orient_to_path: Some(true),
+                bvh: None,
+                clip_id: None,
+                target_prop: None,
+                expr: Some("neutral".into()),
+                speaking: None,
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
+                look_at: None,
+                ease: None,
+            },
+            TimelineBeat {
+                t: [4.2, 6.0],
+                actor: "hero".into(),
+                base: "idle".into(),
+                upper: Some("wave".into()),
+                upper_weight: Some(1.0),
+                yaw: Some(25.0),
+                yaw_to: Some(-10.0),
+                move_to: None,
+                path_points: None,
+                orient_to_path: None,
+                bvh: None,
+                clip_id: None,
+                target_prop: None,
+                expr: Some("happy".into()),
+                speaking: Some(true),
+                hand_pose: None,
+                hand_l_pose: None,
+                hand_r_pose: None,
+                look_at: None,
+                ease: None,
+            },
+        ],
+        camera: vec![
+            CameraBeat {
+                t: [0.0, 4.2],
+                mode: "orbit".into(),
+                target: Some("hero".into()),
+                target_pos: None,
+                eye_pos: None,
+                dist: Some(3.15),
+                dist_to: Some(2.95),
+                height: Some(0.18),
+                angle_deg: Some(-15.0),
+                angle_to_deg: Some(145.0),
+                fov: Some(36.0),
+                roll_deg: None,
+                shake: None,
+                ease: None,
+            },
+            CameraBeat {
+                t: [4.2, 6.0],
+                mode: "orbit".into(),
+                target: Some("hero".into()),
+                target_pos: None,
+                eye_pos: None,
+                dist: Some(2.95),
+                dist_to: Some(2.15),
+                height: Some(0.22),
+                angle_deg: Some(145.0),
+                angle_to_deg: Some(10.0),
+                fov: Some(34.0),
+                roll_deg: None,
+                shake: None,
+                ease: None,
+            },
+        ],
+    };
+
+    let mut scene = RigScene::new(spec, Some(parent))?;
+    let mut renderer = RigRenderer::new()?;
+    renderer.set_render_profile(RenderProfile::NprV2);
+    renderer.set_painterly_strength(0.55);
+
+    let mut child = Command::new("ffmpeg")
+        .args([
+            "-y",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            &format!("{}x{}", w, h),
+            "-r",
+            &fps.to_string(),
+            "-i",
+            "-",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-crf",
+            "18",
+            "-movflags",
+            "+faststart",
+        ])
+        .arg(out_mp4)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed spawning ffmpeg: {}", e))?;
+
+    let mut stdin = child.stdin.take().ok_or_else(|| "No ffmpeg stdin".to_string())?;
+    let strip_frames = [12u32, 38, 66, 98, 136, 166];
+    let sw = 270u32;
+    let sh = 480u32;
+    let mut strip = RgbaImage::from_pixel(sw * 6, sh, Rgba([24, 24, 28, 255]));
+    let t_start = Instant::now();
+
+    for f in 0..total_frames {
+        let t = f as f32 / fps as f32;
+        let rgba = scene.render_frame_rgba(&mut renderer, t, w, h)?;
+        stdin
+            .write_all(&rgba)
+            .map_err(|e| format!("ffmpeg write failed at frame {}: {}", f, e))?;
+
+        if let Some(si) = strip_frames.iter().position(|&sf| sf == f) {
+            let im: RgbaImage = ImageBuffer::from_raw(w, h, rgba).unwrap();
+            let rs = image::imageops::resize(&im, sw, sh, image::imageops::FilterType::Triangle);
+            image::imageops::overlay(&mut strip, &rs, (si as u32 * sw) as i64, 0);
+        }
+    }
+    drop(stdin);
+    let status = child.wait().map_err(|e| format!("ffmpeg wait failed: {}", e))?;
+    if !status.success() {
+        return Err(format!("ffmpeg exited with {}", status));
+    }
+
+    strip
+        .save(out_strip)
+        .map_err(|e| format!("Failed saving motion strip: {}", e))?;
+    let elapsed = t_start.elapsed().as_secs_f64();
+    println!(
+        "VIDEO_OK: {} ({} frames in {:.2}s, {:.1} ms/frame) | STRIP: {}",
+        out_mp4.display(),
+        total_frames,
+        elapsed,
+        (elapsed * 1000.0) / total_frames as f64,
+        out_strip.display()
+    );
+    Ok(())
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    let mut model_path: Option<PathBuf> = None;
+    let mut video_mode = false;
+    for i in 1..args.len() {
+        if args[i] == "--model" {
+            model_path = args.get(i + 1).map(PathBuf::from);
+        } else if args[i] == "--video" {
+            video_mode = true;
+        }
+    }
+    let Some(mp) = model_path.filter(|p| p.exists()) else {
+        eprintln!("[PERIKSA] --model <path.vrm|.glb> wajib diisi dan harus ada");
+        std::process::exit(1);
+    };
+
+    if video_mode {
+        let out_dir = PathBuf::from("scratch/vrm_test");
+        std::fs::create_dir_all(&out_dir).expect("mkdir");
+        let out_mp4 = out_dir.join("seed_san_motion_9x16.mp4");
+        let out_strip = out_dir.join("motion_strip.png");
+        if let Err(e) = render_motion_video(&mp, &out_mp4, &out_strip) {
+            eprintln!("{}", e);
+            std::process::exit(1);
+        }
+        return;
+    }
+
+    let bytes = std::fs::read(&mp).expect("read model");
+    let model = LoadedGltfModel::load_from_bytes(&bytes, "vrm_test").expect("parse VRM/GLB");
+
+    let mut renderer = RigRenderer::new().expect("RigRenderer::new");
+    ensure_shared_meshes(&mut renderer);
+
+    let out_dir = PathBuf::from("scratch/vrm_test");
+    std::fs::create_dir_all(&out_dir).expect("mkdir");
+
+    let p_mtoon = out_dir.join("turnaround_mtoon.png");
+    let p_paint = out_dir.join("turnaround_painterly.png");
+    let p_walk = out_dir.join("walk_strip.png");
+    let p_face = out_dir.join("face_closeup.png");
+
+    let (h_mtoon, ms_mtoon) = {
+        renderer.set_render_profile(RenderProfile::Legacy);
+        render_turnaround_sheet(&model, &mut renderer, 0.0, &p_mtoon).expect("mtoon sheet")
+    };
+    let (h_paint, ms_paint) = {
+        renderer.set_render_profile(RenderProfile::NprV2);
+        render_turnaround_sheet(&model, &mut renderer, 0.55, &p_paint).expect("painterly sheet")
+    };
+    renderer.set_render_profile(RenderProfile::NprV2);
+    render_walk_strip(&model, &mut renderer, &p_walk).expect("walk strip");
+
+    // 512x512 face close-up to verify crisp eyes, lashes, and mouth without outline artifacts
+    renderer.set_painterly_strength(0.45);
+    let mut fpose = SkeletonPose::default();
+    fpose.set_rot(BoneId::UpperArmL, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, -1.10));
+    fpose.set_rot(BoneId::UpperArmR, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, 1.10));
+    let fskel = WorldSkeleton::solve(&fpose, RigProportions::anime_hero(), 1.0);
+    let mut fitems = Vec::new();
+    let fstate = FaceState {
+        expr: "neutral".into(),
+        mouth_open: 0.0,
+        viseme: Viseme::Rest,
+        ..Default::default()
+    };
+    emit_gltf_actor(
+        "vrm_actor",
+        &model,
+        &fskel,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        "idle",
+        None,
+        &fstate,
+        &mut renderer,
+        &mut fitems,
+    );
+    let fcam = Camera3D {
+        eye: Vec3::new(0.0, 1.46, 0.72),
+        target: Vec3::new(0.0, 1.44, 0.0),
+        fov_deg: 32.0,
+        ..Default::default()
+    };
+    let frgba = renderer
+        .render_frame_rgba(512, 512, BG_PAPER, Vec3::new(0.45, 0.75, 0.65).normalize(), &fcam, &fitems)
+        .expect("face closeup");
+    ImageBuffer::<Rgba<u8>, _>::from_raw(512, 512, frgba)
+        .unwrap()
+        .save(&p_face)
+        .expect("save face closeup");
+
+    let report = serde_json::json!({
+        "model": mp.display().to_string(),
+        "adapter": renderer.adapter_summary(),
+        "nodes": model.nodes.len(),
+        "humanoidBonesMapped": model.humanoid_map.len(),
+        "springChains": model.spring_chains.len(),
+        "avgMsMtoon": ms_mtoon,
+        "avgMsPainterly": ms_paint,
+        "mtoonHashes": h_mtoon,
+        "painterlyHashes": h_paint,
+        "sheets": {
+            "mtoon": p_mtoon.display().to_string(),
+            "painterly": p_paint.display().to_string(),
+            "walk": p_walk.display().to_string()
+        }
+    });
+    println!("{}", serde_json::to_string_pretty(&report).unwrap());
+}
