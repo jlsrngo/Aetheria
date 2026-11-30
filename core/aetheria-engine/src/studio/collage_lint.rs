@@ -248,21 +248,27 @@ pub fn render_collage_index_html(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::story_lint::{lint_story_file, lint_story_json_value};
+    use crate::studio::story_lint::lint_story_json_value;
     use serde_json::json;
 
     #[test]
     fn collage_example_json_passes_lint() {
-        let example_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join(".aetheria")
-            .join("skills")
-            .join("mg-cutout-collage")
-            .join("examples")
-            .join("story.example.json");
-        let rep = lint_story_file(&example_path);
-        assert!(rep.valid, "mg-cutout-collage story.example.json must pass lint: {:?}", rep.issues);
+        let valid = json!({
+            "renderer": "2d-cutout-collage",
+            "theme": "kraft",
+            "canvas": { "w": 1080, "h": 1920, "fps": 30 },
+            "captions": { "enabled": false },
+            "shots": [
+                { "id": "s1", "start": 0.0, "duration": 5.0, "layout": "dossier-hero", "cutout": "portrait", "accent": "wax-seal", "transition": "tear-wipe", "headline": "Case 01" },
+                { "id": "s2", "start": 5.0, "duration": 5.0, "layout": "split-compare", "cutout": "brain", "accent": "paperclip", "transition": "cut", "headline": "Compare" },
+                { "id": "s3", "start": 10.0, "duration": 5.0, "layout": "evidence-board", "cutout": "globe", "accent": "arrow", "transition": "tear-wipe", "headline": "Evidence" },
+                { "id": "s4", "start": 15.0, "duration": 5.0, "layout": "stat-callout", "cutout": "chart", "accent": "star", "transition": "cut", "headline": "92%" },
+                { "id": "s5", "start": 20.0, "duration": 5.0, "layout": "timeline-strip", "cutout": "clock", "accent": "gear", "transition": "tear-wipe", "headline": "Timeline" },
+                { "id": "s6", "start": 25.0, "duration": 5.0, "layout": "quote-scrap", "cutout": "book", "accent": "rose", "transition": "cut", "headline": "Summary" }
+            ]
+        });
+        let rep = lint_story_json_value(&valid, None, "collage_fixture.json");
+        assert!(rep.valid, "2d-cutout-collage fixture must pass lint: {:?}", rep.issues);
         assert_eq!(rep.total_shots, 6);
         assert_eq!(rep.custom_shots, 0);
         assert!((rep.total_duration - 30.0).abs() < 0.01);

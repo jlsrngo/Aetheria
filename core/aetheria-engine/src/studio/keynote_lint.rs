@@ -199,21 +199,27 @@ pub fn render_keynote_index_html(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::story_lint::{lint_story_file, lint_story_json_value};
+    use crate::studio::story_lint::lint_story_json_value;
     use serde_json::json;
 
     #[test]
     fn keynote_example_json_passes_lint() {
-        let example_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("..")
-            .join("..")
-            .join(".aetheria")
-            .join("skills")
-            .join("mg-product-keynote")
-            .join("examples")
-            .join("story.example.json");
-        let rep = lint_story_file(&example_path);
-        assert!(rep.valid, "mg-product-keynote story.example.json must pass lint: {:?}", rep.issues);
+        let valid = json!({
+            "renderer": "2d-product-keynote",
+            "theme": "obsidian-pro",
+            "canvas": { "w": 1920, "h": 1080, "fps": 30 },
+            "captions": { "enabled": false },
+            "shots": [
+                { "id": "s1", "start": 0.0, "duration": 4.0, "layout": "brand-intro", "device": "laptop", "icon": "spark", "transition": "zoom-cross", "headline": "Intro" },
+                { "id": "s2", "start": 4.0, "duration": 4.0, "layout": "hero-device", "device": "phone", "icon": "bolt", "transition": "slide-push", "headline": "Hero" },
+                { "id": "s3", "start": 8.0, "duration": 4.0, "layout": "bento-grid", "device": "tablet", "icon": "layers", "transition": "cut", "headline": "Grid" },
+                { "id": "s4", "start": 12.0, "duration": 4.0, "layout": "spec-counter", "device": "chip", "icon": "cpu", "transition": "zoom-cross", "headline": "Specs" },
+                { "id": "s5", "start": 16.0, "duration": 4.0, "layout": "ui-showcase", "device": "watch", "icon": "shield", "transition": "slide-push", "headline": "UI" },
+                { "id": "s6", "start": 20.0, "duration": 4.0, "layout": "cta-outro", "device": "card", "icon": "check", "transition": "cut", "headline": "CTA" }
+            ]
+        });
+        let rep = lint_story_json_value(&valid, None, "keynote_fixture.json");
+        assert!(rep.valid, "2d-product-keynote fixture must pass lint: {:?}", rep.issues);
         assert_eq!(rep.total_shots, 6);
         assert!((rep.total_duration - 24.0).abs() < 0.01);
     }

@@ -206,6 +206,9 @@ mod prompt_tests {
                 })],
             );
         });
+        let skill_dir = dir.join(".aetheria").join("skills").join("mg-soft-clay-story");
+        let _ = std::fs::create_dir_all(&skill_dir);
+        let _ = std::fs::write(skill_dir.join("SKILL.md"), "# Soft Clay Story\nFixture skill.");
 
         let injected = resolve_parent_skill_or_voice_directive(
             &parent_id,

@@ -430,9 +430,14 @@ fn resolve_dynamic_style_or_skill_command_inner(
         return None;
     }
 
-    let aetheria_skills_dir = root.join(".aetheria").join("skills");
+    let mut skill_roots = Vec::new();
+    if !workspace_dir.trim().is_empty() {
+        skill_roots.push(Path::new(workspace_dir).join(".aetheria").join("skills"));
+    }
+    skill_roots.push(root.join(".aetheria").join("skills"));
 
     for tag in &slash_tags {
+        for aetheria_skills_dir in &skill_roots {
         if aetheria_skills_dir.is_dir() {
             if let Ok(entries) = std::fs::read_dir(&aetheria_skills_dir) {
                 for entry in entries.flatten() {
@@ -685,6 +690,7 @@ fn resolve_dynamic_style_or_skill_command_inner(
                 }
             }
         }
+        }
     }
 
     None
@@ -872,8 +878,28 @@ mod tests {
 
     #[test]
     fn slash_skill_command_injects_examples_kit_for_soft_clay_story() {
-        let resolved = resolve_dynamic_style_or_skill_command("", "/mg-soft-clay-story /audio:mystery")
-            .expect("mg-soft-clay-story should resolve");
+        let dir = std::env::temp_dir().join(format!(
+            "aetheria_cmd_res_test_{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        let skill_dir = dir.join(".aetheria").join("skills").join("mg-soft-clay-story");
+        let _ = std::fs::create_dir_all(skill_dir.join("examples").join("script"));
+        let _ = std::fs::write(skill_dir.join("SKILL.md"), "# Soft Clay Story\nUse clay shading.");
+        let _ = std::fs::write(skill_dir.join("tokens.json"), r##"{"palette":{"bg":"#F4EFEA"}}"##);
+        let _ = std::fs::write(
+            skill_dir.join("examples").join("script").join("clay-kit.js"),
+            "window.ClayKit = { version: 1 };",
+        );
+
+        let resolved = resolve_dynamic_style_or_skill_command(
+            &dir.to_string_lossy(),
+            "/mg-soft-clay-story /audio:mystery",
+        )
+        .expect("mg-soft-clay-story should resolve");
+        let _ = std::fs::remove_dir_all(&dir);
         assert!(resolved.contains("SKILL DIRECTIVES"));
         assert!(resolved.contains("DESIGN TOKENS"));
         assert!(resolved.contains("REFERENCE EXAMPLE (examples/script/clay-kit.js"));

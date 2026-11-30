@@ -514,19 +514,21 @@ mod tests {
         // Always verify camera validator against a self-contained generic-kit fixture (positive + negative).
         let kit = KitManifest {
             renderer: "2d-camera-lint-test".to_string(),
+            core: None,
+            camera: Some(serde_json::json!({
+                "enabled": true,
+                "maxZoom": 1.6,
+                "maxPan": 0.4,
+                "maxRollDeg": 12.0,
+            })),
             use_three: false,
+            background: "#0F1115".to_string(),
             scripts: vec!["script/story-runtime.js".to_string()],
-            layout_enum: vec!["hero".to_string()],
-            background_enum: Vec::new(),
-            component_enum: Vec::new(),
-            limits: Default::default(),
-            camera: KitCameraConfig {
-                enabled: true,
-                max_zoom: Some(1.6),
-                max_pan: Some(0.4),
-                max_roll_deg: Some(12.0),
-                custom_moves: None,
-            },
+            enums: std::collections::HashMap::from([(
+                "layout".to_string(),
+                vec!["hero".to_string()],
+            )]),
+            limits: None,
         };
         let valid_story = serde_json::json!({
             "title": "Camera Validator Fixture",
