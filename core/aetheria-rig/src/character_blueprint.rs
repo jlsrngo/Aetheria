@@ -13,7 +13,8 @@ use crate::mesh_modifiers::{apply_modifiers, validate_modifiers, ModifierSpec};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba};
 use crate::sculpt25d::{
-    build_extruded_polygon_mesh, build_tube_lathe_along_chain, rest_chain_world_points, SculptSpec,
+    build_extruded_polygon_mesh, build_revolve_mesh, build_tube_lathe_along_chain,
+    rest_chain_world_points, SculptSpec,
 };
 use crate::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton};
 use crate::skin25d::BoneInfluence;
@@ -288,6 +289,7 @@ impl CompiledBlueprint {
                         );
                         build_tube_lathe_along_chain(&pts, &geom.profile_width, geom.radial_segments)?
                     }
+                    "revolve" => build_revolve_mesh(&geom.points, geom.radial_segments)?,
                     _ => build_extruded_polygon_mesh(&geom.points, geom.depth)?,
                 }
             } else if let Some(v2) = &part.vector_2d {

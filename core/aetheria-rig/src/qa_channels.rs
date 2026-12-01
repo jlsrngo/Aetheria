@@ -160,6 +160,8 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
 
         let mut prev_l_planted: Option<Vec3> = None;
         let mut prev_r_planted: Option<Vec3> = None;
+        let mut prev_root_pos: Option<Vec3> = None;
+        let mut prev_root_yaw: Option<f32> = None;
         let mut prev_anchors: Option<[Vec3; 6]> = None;
         let mut first_anchors: Option<[Vec3; 6]> = None;
         let mut step_deltas: Vec<f32> = Vec::with_capacity(total_frames);
@@ -197,12 +199,22 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
             let (_tl, pose) = scene.eval_actor_pose_public(actor, &prop_map, t);
             let skel = WorldSkeleton::solve(&pose, props, scale);
 
+            let in_place_yaw_delta = match (prev_root_pos, prev_root_yaw) {
+                (Some(prp), Some(pry)) => {
+                    let root_horiz = Vec3::new(pose.root_pos.x - prp.x, 0.0, pose.root_pos.z - prp.z).length();
+                    let dyaw = pose.root_yaw_rad - pry;
+                    if root_horiz <= 1e-4 && dyaw.abs() > 1e-4 { Some(dyaw) } else { None }
+                }
+                _ => None,
+            };
+
             let mut frame_clamped = false;
             for (is_left, target_opt, thigh_b, foot_b) in [
                 (true, pose.foot_ik_l, BoneId::ThighL, BoneId::FootL),
                 (false, pose.foot_ik_r, BoneId::ThighR, BoneId::FootR),
             ] {
                 let prev_slot = if is_left { &mut prev_l_planted } else { &mut prev_r_planted };
+                let prev_before = *prev_slot;
                 let (pen, slide_opt, clamped, _) = crate::qa::step_foot_ik_kinematics(
                     &skel,
                     target_opt,
@@ -218,10 +230,21 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
                     frame_clamped = true;
                 }
                 if let Some(horiz) = slide_opt {
-                    // Measured on EVERY ground_locked foot regardless of base_action (M3 step 1)
-                    max_drift = max_drift.max(horiz);
+                    // Measured on EVERY ground_locked foot regardless of base_action (M3 step 1).
+                    // During pure in-place pivot spins (turnYawDeg with stationary root_pos),
+                    // subtract the rigid pivot arc around root_pos so smooth spins do not false-positive.
+                    let eff_drift = match (in_place_yaw_delta, prev_before, *prev_slot) {
+                        (Some(dyaw), Some(p0), Some(p1)) => {
+                            let expected = pose.root_pos + glam::Quat::from_rotation_y(dyaw) * (p0 - pose.root_pos);
+                            Vec3::new(p1.x - expected.x, 0.0, p1.z - expected.z).length()
+                        }
+                        _ => horiz,
+                    };
+                    max_drift = max_drift.max(eff_drift);
                 }
             }
+            prev_root_pos = Some(pose.root_pos);
+            prev_root_yaw = Some(pose.root_yaw_rad);
             for (target_opt, uarm_b) in [(pose.hand_ik_l, BoneId::UpperArmL), (pose.hand_ik_r, BoneId::UpperArmR)] {
                 if let Some(hik) = target_opt {
                     if skel.bone_pos(uarm_b).distance(hik.world_pos) > max_arm_reach * 1.08 {
@@ -245,13 +268,14 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
             }
             prev_rots = Some(skel.world_rot);
 
+            let inv_yaw = glam::Quat::from_rotation_y(-pose.root_yaw_rad);
             let anchors = [
-                skel.bone_pos(BoneId::Pelvis) - Vec3::new(pose.root_pos.x, 0.0, pose.root_pos.z),
-                skel.bone_pos(BoneId::Head) - pose.root_pos,
-                skel.bone_pos(BoneId::HandL) - pose.root_pos,
-                skel.bone_pos(BoneId::HandR) - pose.root_pos,
-                skel.bone_pos(BoneId::FootL) - pose.root_pos,
-                skel.bone_pos(BoneId::FootR) - pose.root_pos,
+                inv_yaw * (skel.bone_pos(BoneId::Pelvis) - Vec3::new(pose.root_pos.x, 0.0, pose.root_pos.z)),
+                inv_yaw * (skel.bone_pos(BoneId::Head) - pose.root_pos),
+                inv_yaw * (skel.bone_pos(BoneId::HandL) - pose.root_pos),
+                inv_yaw * (skel.bone_pos(BoneId::HandR) - pose.root_pos),
+                inv_yaw * (skel.bone_pos(BoneId::FootL) - pose.root_pos),
+                inv_yaw * (skel.bone_pos(BoneId::FootR) - pose.root_pos),
             ];
             if first_anchors.is_none() {
                 first_anchors = Some(anchors);

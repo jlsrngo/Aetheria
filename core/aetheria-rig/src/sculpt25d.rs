@@ -54,8 +54,17 @@ impl SculptSpec {
                 }
                 Ok(())
             }
+            "revolve" => {
+                if self.points.len() < 2 || self.points.len() > 48 {
+                    return Err(format!("[PERIKSA] {ctx}.geometry.points harus 2..=48 titik [r, y] untuk revolve"));
+                }
+                if self.points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite() || p[0] < 0.0 || p[0] > 2.0 || p[1].abs() > 3.0) {
+                    return Err(format!("[PERIKSA] {ctx}.geometry.points revolve harus r in [0..=2], |y| <= 3"));
+                }
+                Ok(())
+            }
             other => Err(format!(
-                "[PERIKSA] {ctx}.geometry.kind='{other}' tidak dikenal (nilai valid: [tube_lathe, extrude])"
+                "[PERIKSA] {ctx}.geometry.kind='{other}' tidak dikenal (nilai valid: [tube_lathe, extrude, revolve])"
             )),
         }
     }
@@ -173,6 +182,66 @@ pub fn build_extruded_polygon_mesh(points: &[[f32; 2]], depth: f32) -> Result<Me
     Ok(mesh)
 }
 
+/// Builds a 360-degree surface of revolution around the Y axis from `[radius, y]` 2D profile points.
+pub fn build_revolve_mesh(profile_pts: &[[f32; 2]], radial_segs: u32) -> Result<MeshData, String> {
+    if profile_pts.len() < 2 || profile_pts.len() > 48 {
+        return Err(format!("[PERIKSA] revolve.points.len()={} harus 2..=48", profile_pts.len()));
+    }
+    if profile_pts
+        .iter()
+        .any(|p| !p[0].is_finite() || !p[1].is_finite() || p[0] < 0.0 || p[0] > 2.0 || p[1].abs() > 3.0)
+    {
+        return Err("[PERIKSA] revolve.points harus finite dengan r in [0..=2], |y| <= 3".into());
+    }
+    let segs = radial_segs.clamp(8, 32);
+    let rings = profile_pts.len();
+    let mut vertices = Vec::with_capacity(rings * (segs as usize + 1));
+    let mut indices = Vec::with_capacity((rings - 1) * (segs as usize) * 6);
+
+    for (ri, &[r, y]) in profile_pts.iter().enumerate() {
+        let v = ri as f32 / (rings - 1).max(1) as f32;
+        let dy = if ri + 1 < rings {
+            profile_pts[ri + 1][1] - y
+        } else {
+            y - profile_pts[ri - 1][1]
+        };
+        let dr = if ri + 1 < rings {
+            profile_pts[ri + 1][0] - r
+        } else {
+            r - profile_pts[ri - 1][0]
+        };
+        let n_rad = dy;
+        let n_y = -dr;
+        for si in 0..=segs {
+            let u = si as f32 / segs as f32;
+            let th = u * std::f32::consts::TAU;
+            let (s, c) = th.sin_cos();
+            let pos = [r * c, y, r * s];
+            let nrm = Vec3::new(n_rad * c, n_y, n_rad * s).normalize_or_zero();
+            let n = if nrm.length_squared() > 1e-6 { nrm } else { Vec3::new(c, 0.0, s) };
+            vertices.push(Vertex {
+                pos,
+                normal: n.to_array(),
+                smooth_normal: n.to_array(),
+                uv: [u, v],
+            });
+        }
+    }
+    let stride = segs + 1;
+    for ri in 0..(rings as u32 - 1) {
+        for si in 0..segs {
+            let a = ri * stride + si;
+            let b = a + 1;
+            let c = a + stride;
+            let d = c + 1;
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
+        }
+    }
+    let mut mesh = MeshData { vertices, indices };
+    mesh.compute_welded_smooth_normals();
+    Ok(mesh)
+}
+
 /// Tri-axis dominant-normal UV projection (`auto_unwrap`, TextureCraft `unwrap.rs` chart packing).
 pub fn auto_unwrap_planar_charts(mesh: &mut MeshData) {
     if mesh.vertices.is_empty() {
@@ -212,6 +281,9 @@ mod tests {
 
         let poly = build_extruded_polygon_mesh(&[[-0.1, -0.1], [0.1, -0.1], [0.12, 0.12], [-0.12, 0.1]], 0.05).unwrap();
         assert!(!poly.vertices.is_empty() && !poly.indices.is_empty());
+        let rev = build_revolve_mesh(&[[0.02, 0.0], [0.14, 0.12], [0.06, 0.25], [0.0, 0.30]], 16).unwrap();
+        assert!(rev.vertices.len() > 50 && rev.indices.len() > 120);
+        assert!(build_revolve_mesh(&[[-0.1, 0.0], [0.1, 0.2]], 12).unwrap_err().contains("[PERIKSA]"));
         assert!(build_tube_lathe_along_chain(&[Vec3::ZERO], &[0.05], 8).unwrap_err().contains("[PERIKSA]"));
     }
 }

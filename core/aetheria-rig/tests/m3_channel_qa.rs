@@ -122,3 +122,13 @@ fn k6_detects_all_8_injected_defects_and_passes_3_clean_controls_under_4kib() {
     assert_ne!(r_t2.status, "pass");
     assert!(r_t2.channels.iter().any(|c| c.ch == "wristRollR" && c.sat_pct >= 25.0), "r_t2: {:?}", r_t2);
 }
+
+#[test]
+fn k7_t3_double_spin_passes_without_false_positive_drift_or_seam_jump() {
+    // Smooth 5s turn motion: 90 deg/s (0..2s), hold (2..3s), 360 deg/s double spin (3..5s)
+    let double_spin = r#"{"version":1,"id":"t3_double_spin","duration":5.0,"loop":false,"tracks":[{"ch":"turnYawDeg","rate":{"from":0,"keys":[[0,90],[1.8,90],[2.0,0],[3.0,0],[3.2,360],[4.8,360],[5.0,0]]}}]}"#;
+    let qa = evaluate_rig_channel_qa(&build_scene_with_channel_json(double_spin), Some(24));
+    assert_eq!(qa.status, "pass", "t3_double_spin should pass cleanly without false positive: {:?}", qa.issues);
+    assert!(qa.feet.planted_drift_max_m < 0.008, "drift too high: {}", qa.feet.planted_drift_max_m);
+    assert!(qa.seam.jump_ratio <= 6.5, "seam jump too high: {}", qa.seam.jump_ratio);
+}
