@@ -10,7 +10,7 @@ use crate::face_atlas::FaceState;
 use crate::gltf_cloth::{
     apply_pose_driven_cloth_folds, compute_model_hem_band, is_cloth_material, ClothFoldState,
 };
-use crate::gltf_model::{GltfAnimClip, GltfChannelValues, GltfPrimitive, LoadedGltfModel};
+use crate::gltf_model::{GltfAnimClip, GltfChannelValues, GltfInterpolation, GltfPrimitive, LoadedGltfModel};
 use crate::gltf_profile::{apply_profile_secondary_nodes, ModelProfileSpec};
 use crate::gltf_retarget_ext::{
     apply_eye_bone_look, apply_post_smooth_leg_ik_grounding, apply_profile_chain_ccd_ik,
@@ -58,7 +58,46 @@ fn sample_keyframe_index(times: &[f32], t: f32) -> (usize, usize, f32) {
     (lo, hi, ((t - times[lo]) / span).clamp(0.0, 1.0))
 }
 
-fn apply_embedded_clip(
+fn eval_cubic_spline_vec3(vs: &[Vec3], lo: usize, hi: usize, alpha: f32, dt: f32) -> Vec3 {
+    if lo == hi {
+        return vs[lo * 3 + 1];
+    }
+    let p0 = vs[lo * 3 + 1];
+    let b0 = vs[lo * 3 + 2] * dt;
+    let a1 = vs[hi * 3] * dt;
+    let p1 = vs[hi * 3 + 1];
+    let t = alpha;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    (2.0 * t3 - 3.0 * t2 + 1.0) * p0
+        + (t3 - 2.0 * t2 + t) * b0
+        + (-2.0 * t3 + 3.0 * t2) * p1
+        + (t3 - t2) * a1
+}
+
+fn eval_cubic_spline_quat(qs: &[Quat], lo: usize, hi: usize, alpha: f32, dt: f32) -> Quat {
+    if lo == hi {
+        return qs[lo * 3 + 1].normalize();
+    }
+    let q0 = qs[lo * 3 + 1];
+    let b0 = glam::Vec4::new(qs[lo * 3 + 2].x, qs[lo * 3 + 2].y, qs[lo * 3 + 2].z, qs[lo * 3 + 2].w) * dt;
+    let a1 = glam::Vec4::new(qs[hi * 3].x, qs[hi * 3].y, qs[hi * 3].z, qs[hi * 3].w) * dt;
+    let mut p1 = glam::Vec4::new(qs[hi * 3 + 1].x, qs[hi * 3 + 1].y, qs[hi * 3 + 1].z, qs[hi * 3 + 1].w);
+    let p0 = glam::Vec4::new(q0.x, q0.y, q0.z, q0.w);
+    if p0.dot(p1) < 0.0 {
+        p1 = -p1;
+    }
+    let t = alpha;
+    let t2 = t * t;
+    let t3 = t2 * t;
+    let res = (2.0 * t3 - 3.0 * t2 + 1.0) * p0
+        + (t3 - 2.0 * t2 + t) * b0
+        + (-2.0 * t3 + 3.0 * t2) * p1
+        + (t3 - t2) * a1;
+    Quat::from_xyzw(res.x, res.y, res.z, res.w).normalize()
+}
+
+pub(crate) fn apply_embedded_clip(
     clip: &GltfAnimClip,
     local_t_sec: f32,
     node_t: &mut [Vec3],
@@ -74,15 +113,39 @@ fn apply_embedded_clip(
         if ch.node_idx >= node_t.len() || ch.times.is_empty() {
             continue;
         }
-        let (lo, hi, alpha) = sample_keyframe_index(&ch.times, t);
-        match &ch.values {
-            GltfChannelValues::Translations(vs) if hi < vs.len() => {
+        let (lo, hi, raw_alpha) = sample_keyframe_index(&ch.times, t);
+        let alpha = match ch.interpolation {
+            GltfInterpolation::Step => 0.0,
+            _ => raw_alpha,
+        };
+        let dt = if hi > lo {
+            (ch.times[hi] - ch.times[lo]).max(1e-6)
+        } else {
+            0.0
+        };
+        match (&ch.values, ch.interpolation) {
+            (GltfChannelValues::Translations(vs), GltfInterpolation::CubicSpline)
+                if hi * 3 + 1 < vs.len() =>
+            {
+                node_t[ch.node_idx] = eval_cubic_spline_vec3(vs, lo, hi, alpha, dt);
+            }
+            (GltfChannelValues::Translations(vs), _) if hi < vs.len() => {
                 node_t[ch.node_idx] = vs[lo].lerp(vs[hi], alpha);
             }
-            GltfChannelValues::Rotations(qs) if hi < qs.len() => {
+            (GltfChannelValues::Rotations(qs), GltfInterpolation::CubicSpline)
+                if hi * 3 + 1 < qs.len() =>
+            {
+                node_r[ch.node_idx] = eval_cubic_spline_quat(qs, lo, hi, alpha, dt);
+            }
+            (GltfChannelValues::Rotations(qs), _) if hi < qs.len() => {
                 node_r[ch.node_idx] = qs[lo].slerp(qs[hi], alpha).normalize();
             }
-            GltfChannelValues::Scales(vs) if hi < vs.len() => {
+            (GltfChannelValues::Scales(vs), GltfInterpolation::CubicSpline)
+                if hi * 3 + 1 < vs.len() =>
+            {
+                node_s[ch.node_idx] = eval_cubic_spline_vec3(vs, lo, hi, alpha, dt);
+            }
+            (GltfChannelValues::Scales(vs), _) if hi < vs.len() => {
                 node_s[ch.node_idx] = vs[lo].lerp(vs[hi], alpha);
             }
             _ => {}
@@ -136,11 +199,13 @@ fn apply_world_skeleton_retarget(
 
     if let Some(&pel_ni) = model.humanoid_map.get(&BoneId::Pelvis) {
         let local_pel = root_rot_inv * (skel.bone_pos(BoneId::Pelvis) - skel.bone_pos(BoneId::Root));
-        let rest_pel_y = skel.props.pelvis_height * skel.scale;
+        let rest_pel_y = (skel.props.pelvis_height * skel.scale).max(0.1);
         let dy = (local_pel.y - rest_pel_y).clamp(-0.22, 0.14);
         let dx = if mirror_x { -local_pel.x } else { local_pel.x }.clamp(-0.08, 0.08);
-        let model_scale = (model.rest_height_m / (1.65 * skel.scale.max(0.1))).clamp(0.4, 2.0);
-        node_t[pel_ni] = model.nodes[pel_ni].rest_t + Vec3::new(dx * model_scale, dy * model_scale, 0.0);
+        let dz = local_pel.z.clamp(-0.08, 0.08);
+        let hip_ratio = (model.rest_hip_height_m / rest_pel_y).clamp(0.25, 4.0);
+        node_t[pel_ni] = model.nodes[pel_ni].rest_t
+            + Vec3::new(dx * hip_ratio, dy * hip_ratio, dz * hip_ratio);
     }
 
     let breath = (global_t * 1.85).sin();
@@ -327,6 +392,51 @@ pub fn emit_gltf_actor_with_profile(
     face: &FaceState,
     hand_l: HandPose,
     hand_r: HandPose,
+    smoother: Option<&mut GltfPoseSmoother>,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) -> std::collections::HashMap<BoneId, Mat4> {
+    emit_gltf_actor_with_profile_and_clip(
+        actor_id,
+        model,
+        profile,
+        None,
+        skel,
+        world_pos,
+        actor_world_vel,
+        yaw_deg,
+        scale,
+        local_t,
+        global_t,
+        action_name,
+        explicit_anim,
+        face,
+        hand_l,
+        hand_r,
+        smoother,
+        renderer,
+        out,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn emit_gltf_actor_with_profile_and_clip(
+    actor_id: &str,
+    model: &LoadedGltfModel,
+    profile: Option<&ModelProfileSpec>,
+    retarget_clip_override: Option<&GltfAnimClip>,
+    skel: &WorldSkeleton,
+    world_pos: Vec3,
+    actor_world_vel: Vec3,
+    yaw_deg: f32,
+    scale: f32,
+    local_t: f32,
+    global_t: f32,
+    action_name: &str,
+    explicit_anim: Option<&str>,
+    face: &FaceState,
+    hand_l: HandPose,
+    hand_r: HandPose,
     mut smoother: Option<&mut GltfPoseSmoother>,
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
@@ -342,8 +452,8 @@ pub fn emit_gltf_actor_with_profile(
     let mut node_r: Vec<Quat> = model.nodes.iter().map(|n| n.rest_r).collect();
     let mut node_s: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_s).collect();
 
-    let clip_opt = explicit_anim
-        .and_then(|q| model.find_animation(q))
+    let clip_opt = retarget_clip_override
+        .or_else(|| explicit_anim.and_then(|q| model.find_animation(q)))
         .or_else(|| model.find_animation(action_name));
     if let Some(clip) = clip_opt {
         apply_embedded_clip(clip, local_t, &mut node_t, &mut node_r, &mut node_s);
@@ -720,7 +830,7 @@ mod tests {
             cache_id: "tpose_test".into(), nodes, meshes: Vec::new(), skins: Vec::new(),
             textures: Vec::new(), animations: Vec::new(), humanoid_map,
             left_eye_node: None, right_eye_node: None, expressions: Vec::new(),
-            spring_chains: Vec::new(), rest_world_rots, min_y: 0.0, rest_height_m: 1.55,
+            spring_chains: Vec::new(), rest_world_rots, rest_world_pos: Vec::new(), min_y: 0.0, rest_height_m: 1.55, rest_hip_height_m: 0.85,
         };
         let mut pose = SkeletonPose::default();
         pose.set_euler(BoneId::ForeArmR, -0.80, 0.0, 0.0);
@@ -760,7 +870,7 @@ mod tests {
                 texture_transform_binds: vec![VrmTextureTransformBind { material_idx: 0, scale: [1.0, 1.0], offset: [0.25, 0.0] }],
                 material_color_binds: vec![VrmMaterialColorBind { material_idx: Some(0), material_name: None, bind_type: VrmMaterialColorType::ShadeColor, target_value: [0.9, 0.7, 0.7, 1.0] }],
             }],
-            spring_chains: Vec::new(), rest_world_rots: vec![Quat::IDENTITY; 2], min_y: 0.0, rest_height_m: 1.6,
+            spring_chains: Vec::new(), rest_world_rots: vec![Quat::IDENTITY; 2], rest_world_pos: Vec::new(), min_y: 0.0, rest_height_m: 1.6, rest_hip_height_m: 0.85,
         };
         let face = FaceState { expr: "happy".into(), look: [0.7, 0.3], ..Default::default() };
         let skel = WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::anime_hero(), 1.0);

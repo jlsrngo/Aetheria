@@ -526,6 +526,7 @@ mod tests {
                 roll_deg: None,
                 shake: None,
                 ease: None,
+                ..Default::default()
             }],
             ..Default::default()
         };

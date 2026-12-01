@@ -8,7 +8,8 @@ use crate::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
 use crate::control_channels::ControlChannels;
 use crate::character_def::{CharacterCatalog, CharacterDef};
 use crate::cutout_rig::LoadedCutoutRig;
-use crate::gltf_model::LoadedGltfModel;
+use crate::gltf_clip_retarget::retarget_gltf_clip_to_target;
+use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
 use crate::gltf_profile::ModelProfileSpec;
 use crate::gltf_variant::build_gltf_model_variant;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
@@ -35,6 +36,7 @@ pub(crate) struct SceneAssetCaches {
     pub part_sets_cache: HashMap<String, PreparedPartSet>,
     pub blueprints_cache: HashMap<String, CompiledBlueprint>,
     pub unified_rigs_cache: HashMap<String, UnifiedAnimeRig>,
+    pub retargeted_clips_cache: HashMap<String, GltfAnimClip>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -218,6 +220,66 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
+    // Preload and retarget external `.gltf`/`.glb` animation clips via hip-height ratio
+    let mut retarget_clip_sources: HashMap<String, LoadedGltfModel> = HashMap::new();
+    let mut retargeted_clips_cache: HashMap<String, GltfAnimClip> = HashMap::new();
+    for a in &spec.actors {
+        let Some(ref rel_model) = a.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let target_key = if a.variant.is_some() {
+            format!("{}::actor::{}", rel_model, a.id)
+        } else {
+            rel_model.to_string()
+        };
+        let Some(target_model) = gltf_models_cache.get(&target_key).or_else(|| gltf_models_cache.get(*rel_model)) else {
+            continue;
+        };
+        let mut clip_rels: Vec<String> = Vec::new();
+        if let Some(rel_rc) = a.retarget_clip_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            clip_rels.push(rel_rc.to_string());
+        }
+        for b in &spec.timeline {
+            if b.actor == a.id {
+                if let Some(rel_rc) = b.retarget_clip_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !clip_rels.iter().any(|x| x == rel_rc) {
+                        clip_rels.push(rel_rc.to_string());
+                    }
+                }
+            }
+        }
+        for clip_rel in clip_rels {
+            let cache_k = format!("{}::{}", a.id, clip_rel);
+            if retargeted_clips_cache.contains_key(&cache_k) {
+                continue;
+            }
+            if !retarget_clip_sources.contains_key(&clip_rel) {
+                let canon_file = resolve_isolated_file(
+                    project_root,
+                    &clip_rel,
+                    &format!("Actor '{}'", a.id),
+                    "retarget_clip_path",
+                )?;
+                let loaded_src = LoadedGltfModel::load_from_path(&canon_file)?;
+                retarget_clip_sources.insert(clip_rel.clone(), loaded_src);
+            }
+            let src_model = &retarget_clip_sources[&clip_rel];
+            let src_clip = a
+                .model_animation
+                .as_deref()
+                .and_then(|q| src_model.find_animation(q))
+                .or_else(|| src_model.animations.first())
+                .ok_or_else(|| {
+                    format!(
+                        "[PERIKSA] retarget_clip_path '{}' tidak memiliki animation clip",
+                        clip_rel
+                    )
+                })?;
+            let retargeted = retarget_gltf_clip_to_target(src_clip, src_model, target_model);
+            retargeted_clips_cache.insert(cache_k, retargeted);
+        }
+    }
+
     // Preload 2.5D Cut-Out Puppet rigs (`cutout-rig.json`) strictly inside project_root
     let mut cutout_rigs_cache = HashMap::new();
     for a in &spec.actors {
@@ -384,6 +446,7 @@ pub(crate) fn preload_scene_assets(
         part_sets_cache,
         blueprints_cache,
         unified_rigs_cache,
+        retargeted_clips_cache,
         vo_lipsync,
     })
 }

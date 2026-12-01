@@ -4,6 +4,7 @@ pub mod angular_spring;
 pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
+pub mod camera_fit;
 pub mod catalog_meta;
 pub mod channel_motion;
 mod channel_motion_parse;
@@ -28,6 +29,7 @@ pub mod face_atlas;
 pub mod fcurve;
 pub mod gbuffer_pass;
 pub mod gltf_actor;
+pub mod gltf_clip_retarget;
 mod gltf_cloth;
 pub mod gltf_model;
 pub mod gltf_profile;
@@ -81,6 +83,8 @@ pub mod vrm_spring;
 pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
 pub use bvh::BvhClip;
 pub use camera::Camera3D;
+pub use camera_fit::{accumulate_skeleton_aabb, solve_union_fit_camera, WorldAabb};
+pub use gltf_clip_retarget::{normalize_bone_key, retarget_gltf_clip_to_target};
 pub use catalog_meta::{CatalogMeta, StageMetaEntry};
 pub use channel_motion::{
     sample_channel_motion, ChannelEvent, ChannelFollowSpec, ChannelKey, ChannelMotionDoc,

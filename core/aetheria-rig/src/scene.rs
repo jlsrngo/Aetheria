@@ -3,7 +3,8 @@
 
 use crate::angular_spring::{apply_angular_springs, AngularSpringConfig};
 use crate::bvh::BvhClip;
-use crate::camera::evaluate_camera_with_targets;
+use crate::camera::{evaluate_camera_with_overrides, Camera3D};
+use crate::camera_fit::{accumulate_skeleton_aabb, solve_union_fit_camera, WorldAabb};
 use crate::character::{
     build_character_draw_items_with_hands, build_verlet_cloth_draw_items, ensure_shared_meshes,
     resolve_character_style, CharacterStyle,
@@ -11,8 +12,8 @@ use crate::character::{
 use crate::control_rig::sample_control_rig_meta;
 use crate::cutout_rig::{append_cutout_actor_draw_items, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
-use crate::gltf_actor::{emit_gltf_actor_with_profile, GltfPoseSmoother};
-use crate::gltf_model::LoadedGltfModel;
+use crate::gltf_actor::{emit_gltf_actor_with_profile_and_clip, GltfPoseSmoother};
+use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
 use crate::gltf_profile::ModelProfileSpec;
 use crate::hand_rig::resolve_hand_poses;
 use crate::lipsync::LipSyncTrack;
@@ -58,6 +59,8 @@ pub struct RigScene {
     part_sets_cache: HashMap<String, PreparedPartSet>,
     blueprints_cache: HashMap<String, crate::character_blueprint::CompiledBlueprint>,
     unified_rigs_cache: HashMap<String, crate::unified_anime_base::UnifiedAnimeRig>,
+    retargeted_clips_cache: HashMap<String, GltfAnimClip>,
+    union_fit_cameras: HashMap<usize, Camera3D>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -67,7 +70,7 @@ impl RigScene {
         let actor_styles = resolve_actor_styles(&spec, project_root.as_deref())?;
         let caches = preload_scene_assets(&spec, project_root.as_deref(), &actor_styles)?;
 
-        Ok(Self {
+        let mut scene = Self {
             spec,
             project_root,
             props_rig: RigProportions::default(),
@@ -84,8 +87,84 @@ impl RigScene {
             part_sets_cache: caches.part_sets_cache,
             blueprints_cache: caches.blueprints_cache,
             unified_rigs_cache: caches.unified_rigs_cache,
+            retargeted_clips_cache: caches.retargeted_clips_cache,
+            union_fit_cameras: HashMap::new(),
             vo_lipsync: caches.vo_lipsync,
-        })
+        };
+        scene.precompute_union_fit_cameras();
+        Ok(scene)
+    }
+
+    /// Precomputes fixed Global Union-AABB cameras for any `CameraBeat { mode: "union_fit" }`.
+    fn precompute_union_fit_cameras(&mut self) {
+        let aspect = (self.spec.width.max(1) as f32) / (self.spec.height.max(1) as f32);
+        let prop_map: HashMap<String, &PropSpec> = self
+            .spec
+            .stage
+            .props
+            .iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+        let mut computed: HashMap<usize, Camera3D> = HashMap::new();
+        for (bi, beat) in self.spec.camera.iter().enumerate() {
+            if !beat.mode.trim().eq_ignore_ascii_case("union_fit") {
+                continue;
+            }
+            let samples = beat.fit_samples.unwrap_or(24).clamp(2, 256);
+            let target_actors: Vec<&ActorSpec> = match beat.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(tid) => {
+                    let matched: Vec<&ActorSpec> = self.spec.actors.iter().filter(|a| a.id == tid).collect();
+                    if matched.is_empty() {
+                        self.spec.actors.iter().collect()
+                    } else {
+                        matched
+                    }
+                }
+                None => self.spec.actors.iter().collect(),
+            };
+            let mut aabb = WorldAabb::empty();
+            for s in 0..samples {
+                let u = if samples > 1 { s as f32 / (samples - 1) as f32 } else { 0.0 };
+                let ts = beat.t[0] + (beat.t[1] - beat.t[0]).max(0.0) * u;
+                for &actor in &target_actors {
+                    let (_, pose) = self.eval_actor_pose_at(actor, &prop_map, ts, None);
+                    let a_props = self.actor_props(actor);
+                    let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
+                    let actor_h = actor
+                        .model_path
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|p| !p.is_empty())
+                        .and_then(|rel| {
+                            let mk = if actor.variant.is_some() {
+                                format!("{}::actor::{}", rel, actor.id)
+                            } else {
+                                rel.to_string()
+                            };
+                            self.gltf_models_cache.get(&mk).or_else(|| self.gltf_models_cache.get(rel))
+                        })
+                        .map(|m| m.rest_height_m);
+                    accumulate_skeleton_aabb(&skel, actor.scale, actor_h, &mut aabb);
+                }
+                if let Some(ref tid) = beat.target {
+                    if let Some(prop) = prop_map.get(tid) {
+                        let p = evaluate_prop_transform(prop, ts).0;
+                        aabb.include_sphere(p, 0.35);
+                    }
+                }
+            }
+            let cam = solve_union_fit_camera(
+                aabb,
+                beat.angle_deg.unwrap_or(0.0),
+                beat.pitch_deg.unwrap_or(8.0),
+                beat.fov.unwrap_or(38.0),
+                aspect,
+                beat.margin.unwrap_or(0.08),
+                beat.roll_deg.unwrap_or(0.0),
+            );
+            computed.insert(bi, cam);
+        }
+        self.union_fit_cameras = computed;
     }
 
     pub fn props_rig(&self) -> RigProportions {
@@ -459,7 +538,13 @@ impl RigScene {
             .iter()
             .map(|p| (p.id.clone(), evaluate_prop_transform(p, t).0))
             .collect();
-        let camera = evaluate_camera_with_targets(&self.spec.camera, &actor_positions, Some(&prop_pos_map), t);
+        let camera = evaluate_camera_with_overrides(
+            &self.spec.camera,
+            &actor_positions,
+            Some(&prop_pos_map),
+            Some(&self.union_fit_cameras),
+            t,
+        );
         let env = resolve_stage_environment(&self.spec.stage);
 
         let mut solved_actors: Vec<(
@@ -706,14 +791,25 @@ impl RigScene {
                     } else {
                         Vec3::ZERO
                     };
+                    let retarget_clip_override = self
+                        .spec
+                        .timeline
+                        .iter()
+                        .find(|b| b.actor == actor.id && t >= b.t[0] && t <= b.t[1])
+                        .and_then(|b| b.retarget_clip_path.as_deref())
+                        .or(actor.retarget_clip_path.as_deref())
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .and_then(|rel_rc| self.retargeted_clips_cache.get(&format!("{}::{}", actor.id, rel_rc)));
                     let smoother = self
                         .gltf_smoother_cache
                         .entry(actor.id.clone())
                         .or_default();
-                    let vrm_joints = emit_gltf_actor_with_profile(
+                    let vrm_joints = emit_gltf_actor_with_profile_and_clip(
                         &actor.id,
                         loaded_model,
                         profile,
+                        retarget_clip_override,
                         skel,
                         tl.pos,
                         actor_world_vel,
@@ -870,7 +966,13 @@ impl RigScene {
             solved.push((actor, skel));
         }
 
-        let camera = evaluate_camera_with_targets(&self.spec.camera, &actor_positions, None, t);
+        let camera = evaluate_camera_with_overrides(
+            &self.spec.camera,
+            &actor_positions,
+            None,
+            Some(&self.union_fit_cameras),
+            t,
+        );
         solved
             .into_iter()
             .map(|(actor, skel)| project_actor_rig(actor, &skel, &camera, aspect))

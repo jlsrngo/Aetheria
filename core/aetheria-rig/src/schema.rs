@@ -109,6 +109,7 @@ impl RigFilmSpec {
                 ("part_set", a.part_set.as_deref()),
                 ("character_def", a.character_def.as_deref()),
                 ("blueprint_path", a.blueprint_path.as_deref()),
+                ("retarget_clip_path", a.retarget_clip_path.as_deref()),
             ] {
                 if let Some(mp) = path_opt {
                     let trimmed = mp.trim();
@@ -155,6 +156,33 @@ impl RigFilmSpec {
                     return Err(format!(
                         "[PERIKSA] timeline beat motion_clip '{}' escapes isolated workspace",
                         trimmed
+                    ));
+                }
+            }
+            if let Some(ref rc) = b.retarget_clip_path {
+                let trimmed = rc.trim();
+                if trimmed.contains("..") || std::path::Path::new(trimmed).is_absolute() {
+                    return Err(format!(
+                        "[PERIKSA] timeline beat retarget_clip_path '{}' escapes isolated workspace",
+                        trimmed
+                    ));
+                }
+            }
+        }
+        for cb in &self.camera {
+            if let Some(m) = cb.margin {
+                if !m.is_finite() || !(0.0..=0.4).contains(&m) {
+                    return Err(format!(
+                        "[PERIKSA] CameraBeat margin {} harus dalam 0.0..=0.4",
+                        m
+                    ));
+                }
+            }
+            if let Some(fs) = cb.fit_samples {
+                if fs == 0 || fs > 256 {
+                    return Err(format!(
+                        "[PERIKSA] CameraBeat fit_samples {} harus dalam 1..=256",
+                        fs
                     ));
                 }
             }
@@ -333,6 +361,9 @@ pub struct ActorSpec {
     /// Optional inline `"aetheria.character-blueprint/v1"` creative character blueprint.
     #[serde(default, alias = "inlineBlueprint")]
     pub inline_blueprint: Option<crate::character_blueprint::CharacterBlueprintSpec>,
+    /// Optional workspace-relative path to external `.gltf`/`.glb` skeletal animation clip retargeted via hip-height ratio.
+    #[serde(default, alias = "retargetClipPath")]
+    pub retarget_clip_path: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -522,13 +553,16 @@ pub struct TimelineBeat {
     /// Optional per-beat 1D fBm Noise F-modifier strength (`0..=0.25`) for subtle alive motion jitter.
     #[serde(default, alias = "noiseStrength")]
     pub noise_strength: Option<f32>,
+    /// Optional workspace-relative path to external `.gltf`/`.glb` skeletal animation clip retargeted to actor's model.
+    #[serde(default, alias = "retargetClipPath")]
+    pub retarget_clip_path: Option<String>,
 }
 
 fn default_base_action() -> String {
     "idle".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CameraBeat {
     pub t: [f32; 2],
     #[serde(default = "default_cam_mode")]
@@ -557,6 +591,15 @@ pub struct CameraBeat {
     pub shake: Option<f32>,
     #[serde(default)]
     pub ease: Option<String>,
+    /// Optional elevation pitch angle in degrees for `"union_fit"` camera mode (default `8.0`).
+    #[serde(default, alias = "pitchDeg")]
+    pub pitch_deg: Option<f32>,
+    /// Number of evenly-spaced time samples over `[t_start, t_end]` for `"union_fit"` mode (default `24`).
+    #[serde(default, alias = "fitSamples")]
+    pub fit_samples: Option<usize>,
+    /// Normalized viewport border margin in `0.0..=0.4` for `"union_fit"` mode (default `0.08`).
+    #[serde(default)]
+    pub margin: Option<f32>,
 }
 
 fn default_cam_mode() -> String {

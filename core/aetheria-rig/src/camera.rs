@@ -161,6 +161,18 @@ pub fn evaluate_camera_with_targets(
     prop_positions: Option<&HashMap<String, Vec3>>,
     t: f32,
 ) -> Camera3D {
+    evaluate_camera_with_overrides(beats, actor_positions, prop_positions, None, t)
+}
+
+/// Evaluates the active `CameraBeat` with optional precomputed fixed `Camera3D` overrides
+/// (e.g., Global Union-AABB `union_fit` camera solved once over `[t_start, t_end]`).
+pub fn evaluate_camera_with_overrides(
+    beats: &[CameraBeat],
+    actor_positions: &HashMap<String, Vec3>,
+    prop_positions: Option<&HashMap<String, Vec3>>,
+    beat_overrides: Option<&HashMap<usize, Camera3D>>,
+    t: f32,
+) -> Camera3D {
     let default_target = actor_positions
         .values()
         .next()
@@ -182,11 +194,28 @@ pub fn evaluate_camera_with_targets(
         };
     };
 
-    let cur = eval_single_camera_beat(&beats[idx], actor_positions, prop_positions, default_target, t);
+    let resolve_beat = |bi: usize, bt: f32| -> Camera3D {
+        if let Some(fixed) = beat_overrides.and_then(|m| m.get(&bi)).copied() {
+            let mut cam = fixed;
+            if let Some(sh) = beats[bi].shake {
+                if sh > 0.0 {
+                    let sx = (bt * 17.3).sin() * sh * 0.03;
+                    let sy = (bt * 23.7).cos() * sh * 0.025;
+                    cam.eye += Vec3::new(sx, sy, 0.0);
+                    cam.target += Vec3::new(sx * 0.5, sy * 0.5, 0.0);
+                }
+            }
+            cam
+        } else {
+            eval_single_camera_beat(&beats[bi], actor_positions, prop_positions, default_target, bt)
+        }
+    };
+
+    let cur = resolve_beat(idx, t);
     let blend_dur = 0.55f32;
     let since_start = t - beats[idx].t[0];
     if idx > 0 && since_start >= 0.0 && since_start < blend_dur {
-        let prev = eval_single_camera_beat(&beats[idx - 1], actor_positions, prop_positions, default_target, beats[idx - 1].t[1]);
+        let prev = resolve_beat(idx - 1, beats[idx - 1].t[1]);
         let w = smoothstep01(since_start / blend_dur);
         return Camera3D {
             eye: prev.eye.lerp(cur.eye, w),

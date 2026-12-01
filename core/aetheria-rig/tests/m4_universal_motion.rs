@@ -69,12 +69,14 @@ fn universal_motion_cases_1_to_14_timed_props_camera_ease_overlay_reach_and_vali
         dist: Some(2.0), dist_to: Some(4.0), angle_deg: Some(0.0), angle_to_deg: Some(90.0),
         ease: Some("linear".into()),
         target_pos: None, eye_pos: None, height: Some(0.2), fov: None, roll_deg: None, shake: None,
+        ..Default::default()
     }], &actors_pos, Some(&props_pos), 0.5);
     let cam_snap = evaluate_camera_with_targets(&[CameraBeat {
         t: [0.0, 2.0], mode: "orbit".into(), target: Some("cup_1".into()),
         dist: Some(2.0), dist_to: Some(4.0), angle_deg: Some(0.0), angle_to_deg: Some(90.0),
         ease: Some("anime_snap".into()),
         target_pos: None, eye_pos: None, height: Some(0.2), fov: None, roll_deg: None, shake: None,
+        ..Default::default()
     }], &actors_pos, Some(&props_pos), 0.5);
     assert!((cam_lin.target - pm).length() < 1e-4);
     assert!(cam_snap.eye.distance(cam_lin.eye) > 0.15, "CameraBeat.ease must visibly alter motion curve");

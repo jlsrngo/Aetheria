@@ -77,10 +77,24 @@ pub enum GltfChannelValues {
     Scales(Vec<Vec3>),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GltfInterpolation {
+    Linear,
+    Step,
+    CubicSpline,
+}
+
+impl Default for GltfInterpolation {
+    fn default() -> Self {
+        Self::Linear
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GltfAnimChannel {
     pub node_idx: usize,
     pub times: Vec<f32>,
+    pub interpolation: GltfInterpolation,
     pub values: GltfChannelValues,
 }
 
@@ -105,8 +119,10 @@ pub struct LoadedGltfModel {
     pub expressions: Vec<VrmExpression>,
     pub spring_chains: Vec<VrmSpringChain>,
     pub rest_world_rots: Vec<Quat>,
+    pub rest_world_pos: Vec<Vec3>,
     pub min_y: f32,
     pub rest_height_m: f32,
+    pub rest_hip_height_m: f32,
 }
 
 impl LoadedGltfModel {
@@ -313,9 +329,15 @@ impl LoadedGltfModel {
                     }
                     _ => continue,
                 };
+                let interpolation = match ch.sampler().interpolation() {
+                    gltf::animation::Interpolation::Step => GltfInterpolation::Step,
+                    gltf::animation::Interpolation::CubicSpline => GltfInterpolation::CubicSpline,
+                    gltf::animation::Interpolation::Linear => GltfInterpolation::Linear,
+                };
                 channels.push(GltfAnimChannel {
                     node_idx: ch.target().node().index(),
                     times,
+                    interpolation,
                     values,
                 });
             }
@@ -334,8 +356,9 @@ impl LoadedGltfModel {
         let expressions = parse_vrm_expressions(raw_json);
         let spring_chains = parse_vrm_spring_chains(&nodes, raw_json);
 
-        // 7. Compute rest-pose world matrices, world rotations, and ground-aligned height bounds
+        // 7. Compute rest-pose world matrices, world rotations, world positions, and hip-height bounds
         let (rest_mats, rest_world_rots) = compute_rest_world_transforms(&nodes);
+        let rest_world_pos: Vec<Vec3> = rest_mats.iter().map(|m| m.w_axis.truncate()).collect();
         let (mut min_y, mut max_y) = (f32::INFINITY, f32::NEG_INFINITY);
         for (ni, node) in nodes.iter().enumerate() {
             if let Some(mi) = node.mesh_idx {
@@ -352,10 +375,25 @@ impl LoadedGltfModel {
             }
         }
         if !min_y.is_finite() || !max_y.is_finite() {
+            for s in &skins {
+                for &ji in &s.joints {
+                    if let Some(wp) = rest_world_pos.get(ji) {
+                        min_y = min_y.min(wp.y);
+                        max_y = max_y.max(wp.y);
+                    }
+                }
+            }
+        }
+        if !min_y.is_finite() || !max_y.is_finite() {
             min_y = 0.0;
             max_y = 1.65;
         }
         let rest_height_m = (max_y - min_y).max(0.1);
+        let rest_hip_height_m = humanoid_map
+            .get(&BoneId::Pelvis)
+            .and_then(|&pel_ni| rest_world_pos.get(pel_ni))
+            .map(|wp| (wp.y - min_y).max(0.05))
+            .unwrap_or_else(|| (rest_height_m * 0.52).max(0.05));
 
         Ok(Self {
             cache_id,
@@ -370,8 +408,10 @@ impl LoadedGltfModel {
             expressions,
             spring_chains,
             rest_world_rots,
+            rest_world_pos,
             min_y,
             rest_height_m,
+            rest_hip_height_m,
         })
     }
 
