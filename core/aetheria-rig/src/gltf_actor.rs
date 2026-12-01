@@ -618,7 +618,17 @@ pub fn emit_gltf_actor_with_profile(
     model
         .humanoid_map
         .iter()
-        .filter_map(|(&bone, &ni)| world_mats.get(ni).map(|&wm| (bone, root_model * wm)))
+        .filter_map(|(&bone, &ni)| {
+            world_mats.get(ni).map(|&wm| {
+                let rest_inv = model
+                    .rest_world_rots
+                    .get(ni)
+                    .copied()
+                    .unwrap_or(Quat::IDENTITY)
+                    .inverse();
+                (bone, root_model * wm * Mat4::from_quat(rest_inv))
+            })
+        })
         .collect()
 }
 

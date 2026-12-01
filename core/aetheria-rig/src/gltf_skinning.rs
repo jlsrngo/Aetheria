@@ -272,7 +272,13 @@ pub fn compute_vrm_humanoid_joint_matrices(
     let mut out = std::collections::HashMap::with_capacity(model.humanoid_map.len());
     for (&bid, &ni) in &model.humanoid_map {
         if let Some(&m) = local_mats.get(ni) {
-            out.insert(bid, root_m * m);
+            let rest_inv = model
+                .rest_world_rots
+                .get(ni)
+                .copied()
+                .unwrap_or(Quat::IDENTITY)
+                .inverse();
+            out.insert(bid, root_m * m * Mat4::from_quat(rest_inv));
         }
     }
     out

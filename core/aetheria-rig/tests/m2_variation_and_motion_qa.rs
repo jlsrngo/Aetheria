@@ -140,10 +140,10 @@ fn m2_vrm_joint_delta_g4_proportion_experiment_and_blind_variant_sheet() {
     renderer.set_render_profile(RenderProfile::NprV2);
     renderer.set_painterly_strength(0.35);
 
-    let out_dir = if Path::new("scratch/vrm_test").exists() {
-        Path::new("scratch/vrm_test")
-    } else {
+    let out_dir = if Path::new("../../scratch/vrm_test").exists() {
         Path::new("../../scratch/vrm_test")
+    } else {
+        Path::new("scratch/vrm_test")
     };
     let cam = Camera3D {
         eye: Vec3::new(0.0, 0.92, 2.65),

@@ -52,8 +52,10 @@
 
 ---
 
-## 4. VRoid Studio Sample Models (`AvatarSample_D`, `Base Female`) — **TERBLOKIR (HTTP 403 pada teks primer)**
+## 4. VRoid Studio Sample Models (`AvatarSample_D`, `Base Female`) — **TIDAK DIPAKAI (HTTP 403 langsung + larangan pembangun karakter di pedoman resmi)**
 
-- **Percobaan akses primer:** `https://vroid.com/en/studio/guidelines` → mengembalikan `HTTP Error 403: Forbidden` (tanggal 2026-12-01).
-- **Catatan sekunder (belum terverifikasi primer):** Sumber sekunder (`vroid.pixiv.help`) menyatakan model sampel modern `AvatarSample_A..Z` **bukan CC0** (hak cipta tetap milik pixiv Inc., hanya model lama *Beta Ver* `AvatarSample_1..4` yang pernah dirilis CC0), dan aplikasi yang mengekspor mesh VRoid hasil deformasi membutuhkan lisensi terpisah dari pixiv.
-- **Status:** **Terblokir** untuk `AvatarSample_D` & `Base Female` hingga teks primer dapat dibaca langsung oleh owner; sebagai gantinya, M0 memakai 2 model resmi VRM 1.0 berlisensi primer jelas (`Seed-san.vrm` dan `VRM1_Constraint_Twist_Sample.vrm`, total `21,70 MB` `< 100 MB`).
+- **Percobaan akses HTTP langsung:** `https://vroid.com/en/studio/guidelines` → mengembalikan `HTTP Error 403: Forbidden` (anti-bot/WAF pada fetch langsung, tanggal 2026-12-01).
+- **Ringkasan pedoman resmi (`vroid.com/en/studio/guidelines` & `vroid.pixiv.help` via `search_web`, tanggal 2026-12-01):**
+  - Model bawaan/preset VRoid Studio modern (`AvatarSample_A..Z`, `Base Female` v1.0+) **bukan CC0** — hak cipta tetap dimiliki pixiv Inc.; hanya sebagian model era Beta (`AvatarSample_D` / *Darkness_Shibu*, `β Ver AvatarSample_1..2`) yang dulu pernah berlisensi CC0 pada fase Beta sebelum diubah di rilis v1.0.
+  - Pedoman VRoid Studio juga **melarang penggunaan data/komponen VRoid Studio untuk membangun aplikasi/alat pembuat karakter otomatis** (*character generation tools*) serta mewajibkan lisensi terpisah jika aplikasi mengekspor mesh VRoid hasil deformasi.
+- **Keputusan arsitektur:** Kita **tidak** memakai maupun mendistribusikan `AvatarSample_D` / `Base Female`; seluruh pipeline Jalur A M0–M3 memakai 2 model sampel resmi **VRM Public License 1.0** yang teks primernya terbaca utuh di atas (`Seed-san.vrm` dan `VRM1_Constraint_Twist_Sample.vrm`, total `21,70 MB` `< 100 MB`).
