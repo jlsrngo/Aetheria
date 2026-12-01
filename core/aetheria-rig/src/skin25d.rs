@@ -337,6 +337,60 @@ pub fn build_skinned_attachment_mesh_with_pivot(
     MeshData { vertices, indices }
 }
 
+/// Computes a camera-facing billboard quaternion at `world_pos` with optional upright Y-only axis
+/// and 2D roll angle in degrees (shared by `RigAttachmentSpec`, `CutoutPartSpec`, and `SpriteClip`).
+pub fn camera_facing_billboard_rot(
+    camera_eye: Vec3,
+    world_pos: Vec3,
+    upright_y_only: bool,
+    roll_deg: f32,
+) -> Quat {
+    let mut to_cam = camera_eye - world_pos;
+    if upright_y_only {
+        to_cam.y = 0.0;
+    }
+    let to_cam = to_cam.normalize_or_zero();
+    let right = Vec3::Y.cross(to_cam).normalize_or_zero();
+    let roll = Quat::from_rotation_z(roll_deg.to_radians());
+    if upright_y_only {
+        if right.length_squared() > 1e-4 {
+            Quat::from_mat3(&Mat3::from_cols(right, Vec3::Y, to_cam)) * roll
+        } else {
+            roll
+        }
+    } else {
+        let up = to_cam.cross(right).normalize_or_zero();
+        if right.length_squared() > 1e-4 && up.length_squared() > 1e-4 {
+            Quat::from_mat3(&Mat3::from_cols(right, up, to_cam)) * roll
+        } else {
+            roll
+        }
+    }
+}
+
+/// Constructs an unshaded textured 2.5D card `DrawItem` (shared across DQS parts, cutouts, attachments, sprites).
+pub fn make_25d_card_draw_item(
+    mesh_key: u64,
+    model: Mat4,
+    texture_key: u64,
+    base_color: [f32; 4],
+    kind: crate::renderer::DrawKind,
+) -> crate::renderer::DrawItem {
+    crate::renderer::DrawItem {
+        mesh_key,
+        model,
+        base_color,
+        shadow_color: [1.0; 4],
+        outline_color: [0.0; 4],
+        outline_width: 0.0,
+        rim_strength: 0.0,
+        fog_strength: 0.0,
+        texture_key: Some(texture_key),
+        kind,
+        ..Default::default()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -202,30 +202,24 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
                 (true, pose.foot_ik_l, BoneId::ThighL, BoneId::FootL),
                 (false, pose.foot_ik_r, BoneId::ThighR, BoneId::FootR),
             ] {
-                let foot_pos = skel.bone_pos(foot_b);
-                max_ground_pen = max_ground_pen.max((ankle_h - foot_pos.y).max(0.0));
-                if let Some(ik_t) = target_opt {
-                    max_ground_pen = max_ground_pen.max((ankle_h - ik_t.world_pos.y).max(0.0));
-                    if skel.bone_pos(thigh_b).distance(ik_t.world_pos) > max_leg_reach * 1.03 {
-                        frame_clamped = true;
-                    }
-                    if ik_t.ground_locked {
-                        let prev_slot = if is_left { &mut prev_l_planted } else { &mut prev_r_planted };
-                        if let Some(prev) = *prev_slot {
-                            // Measured on EVERY ground_locked foot regardless of base_action (M3 step 1)
-                            let horiz = Vec3::new(foot_pos.x - prev.x, 0.0, foot_pos.z - prev.z).length();
-                            max_drift = max_drift.max(horiz);
-                        }
-                        *prev_slot = Some(foot_pos);
-                    } else if is_left {
-                        prev_l_planted = None;
-                    } else {
-                        prev_r_planted = None;
-                    }
-                } else if is_left {
-                    prev_l_planted = None;
-                } else {
-                    prev_r_planted = None;
+                let prev_slot = if is_left { &mut prev_l_planted } else { &mut prev_r_planted };
+                let (pen, slide_opt, clamped, _) = crate::qa::step_foot_ik_kinematics(
+                    &skel,
+                    target_opt,
+                    thigh_b,
+                    foot_b,
+                    ankle_h,
+                    max_leg_reach * 1.03,
+                    true,
+                    prev_slot,
+                );
+                max_ground_pen = max_ground_pen.max(pen);
+                if clamped {
+                    frame_clamped = true;
+                }
+                if let Some(horiz) = slide_opt {
+                    // Measured on EVERY ground_locked foot regardless of base_action (M3 step 1)
+                    max_drift = max_drift.max(horiz);
                 }
             }
             for (target_opt, uarm_b) in [(pose.hand_ik_l, BoneId::UpperArmL), (pose.hand_ik_r, BoneId::UpperArmR)] {

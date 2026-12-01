@@ -145,3 +145,54 @@ fn universal_motion_cases_1_to_14_timed_props_camera_ease_overlay_reach_and_vali
     bad.actors[0].manual_poses.push(aetheria_rig::ManualPoseKeyframe { t: 0.2, pelvis: Some([f32::NAN, 0.0, 0.0]), ..Default::default() });
     assert!(bad.validate().unwrap_err().contains("[PERIKSA]"));
 }
+
+#[test]
+fn universal_motion_unified_easing_control_rig_overlay_and_billboard_helper() {
+    // Phase 3: MotionClipDef accepts all 28+ fcurve Penner/anime easing presets (e.g. out_bounce, in_out_quad)
+    let clip_raw = r#"{
+      "version": 1, "id": "unified_ease_clip", "durationSec": 2.0,
+      "keys": [
+        { "t": 0.0, "ease": "linear", "crouch": 0.0 },
+        { "t": 1.0, "ease": "out_bounce", "crouch": 0.4 },
+        { "t": 2.0, "ease": "in_out_quad", "crouch": 0.0 }
+      ]
+    }"#;
+    let clip = aetheria_rig::MotionClipDef::from_json_str(clip_raw).expect("28+ fcurve easings accepted by MotionClipDef");
+    assert_eq!(clip.keys.len(), 3);
+
+    // Phase 3: controlRigLayerMode: "overlay" layers armR raise cleanly onto walk beat without zeroing legs
+    let mut ov_spec = base_spec_with_table_and_cup();
+    ov_spec.timeline[0].base = "walk".into();
+    ov_spec.timeline[0].focus_target = Some("cup_1".into());
+    ov_spec.actors[0].control_rig_layer_mode = Some("overlay".into());
+    ov_spec.actors[0].control_rig_keys = vec![
+        aetheria_rig::ControlRigKeyframe {
+            t: 0.0,
+            pose: aetheria_rig::ControlRigPose { arm_l: aetheria_rig::ArmControl { raise: 0.75, ..Default::default() }, ..Default::default() },
+            ..Default::default()
+        },
+        aetheria_rig::ControlRigKeyframe {
+            t: 2.0,
+            pose: aetheria_rig::ControlRigPose { arm_l: aetheria_rig::ArmControl { raise: 0.75, ..Default::default() }, ..Default::default() },
+            ..Default::default()
+        },
+    ];
+    let ov_scene = RigScene::new(ov_spec.clone(), None).expect("overlay controlRigKeys scene");
+    let pm: HashMap<String, &PropSpec> = ov_scene.spec.stage.props.iter().map(|p| (p.id.clone(), p)).collect();
+    let (_tl, ov_pose) = ov_scene.eval_actor_pose_public(&ov_scene.spec.actors[0], &pm, 0.8);
+    assert!(ov_pose.local_rot[BoneId::UpperArmL.idx()].angle_between(Quat::IDENTITY) > 0.4, "overlay upper-arm pose active");
+    assert!(ov_pose.foot_ik_l.is_some() && ov_pose.foot_ik_r.is_some(), "walk feet preserved under overlay");
+
+    // Validation rejects invalid controlRigLayerMode & NaN controlRigKeys
+    let mut bad_mode = ov_spec.clone();
+    bad_mode.actors[0].control_rig_layer_mode = Some("blend_unknown".into());
+    assert!(bad_mode.validate().unwrap_err().contains("[PERIKSA]"));
+    let mut bad_nan = ov_spec;
+    bad_nan.actors[0].control_rig_keys[0].pose.crouch = f32::NAN;
+    assert!(bad_nan.validate().unwrap_err().contains("[PERIKSA]"));
+
+    // Phase 4: Shared billboard helper produces normalized rotation for upright & spherical cards
+    let r_full = aetheria_rig::skin25d::camera_facing_billboard_rot(glam::Vec3::new(1.0, 2.0, 4.0), glam::Vec3::ZERO, false, 15.0);
+    let r_up = aetheria_rig::skin25d::camera_facing_billboard_rot(glam::Vec3::new(1.0, 2.0, 4.0), glam::Vec3::ZERO, true, 0.0);
+    assert!(r_full.is_normalized() && r_up.is_normalized());
+}

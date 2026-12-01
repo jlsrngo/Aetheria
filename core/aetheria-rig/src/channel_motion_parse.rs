@@ -9,26 +9,6 @@ use serde::de::{self, Deserializer};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serializer};
 
-pub(crate) const EASE_HINT_LIST: &[&str] = &[
-    "linear", "in_out_cubic", "in_cubic", "out_cubic", "in_out_sine", "in_sine", "out_sine",
-    "in_out_quad", "out_back", "anime_snap", "anime_anticipation", "anime_overshoot",
-    "anime_hold", "snappy_in_out", "step",
-];
-
-pub(crate) fn is_valid_ease_name(raw: &str) -> bool {
-    let k = raw.trim().to_ascii_lowercase();
-    if matches!(
-        k.as_str(),
-        "linear" | "ease_in" | "ease_out" | "anime_snap" | "snap" | "anime_anticipation"
-            | "anticipation" | "anime_overshoot" | "overshoot" | "anime_hold" | "hold"
-            | "step" | "constant" | "snappy_in_out"
-    ) {
-        return true;
-    }
-    const FAMS: [&str; 9] = ["quad", "cubic", "quart", "quint", "sine", "circ", "back", "bounce", "elastic"];
-    ["in_", "out_", "in_out_"].iter().any(|p| k.strip_prefix(p).is_some_and(|r| FAMS.contains(&r)))
-}
-
 impl serde::Serialize for ChannelKey {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         let mut seq = s.serialize_seq(Some(if self.ease.is_some() { 3 } else { 2 }))?;

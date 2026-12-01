@@ -7,7 +7,9 @@ use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
 use crate::cutout_slice::CutoutSliceManifest;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
-use crate::skin25d::build_skinned_attachment_mesh_with_pivot;
+use crate::skin25d::{
+    build_skinned_attachment_mesh_with_pivot, camera_facing_billboard_rot, make_25d_card_draw_item,
+};
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -488,19 +490,13 @@ pub fn append_cutout_actor_draw_items(
             );
             let mkey = cutout_dqs_mesh_key(actor_id, &part.id);
             renderer.upload_mesh(mkey, &mesh);
-            out.push(DrawItem {
-                mesh_key: mkey,
-                model: Mat4::IDENTITY,
+            out.push(make_25d_card_draw_item(
+                mkey,
+                Mat4::IDENTITY,
+                tex_key,
                 base_color,
-                shadow_color: [1.0; 4],
-                outline_color: [0.0; 4],
-                outline_width: 0.0,
-                rim_strength: 0.0,
-                fog_strength: 0.0,
-                texture_key: Some(tex_key),
-                kind: DrawKind::CutoutPart(z_order),
-                ..Default::default()
-            });
+                DrawKind::CutoutPart(z_order),
+            ));
             continue;
         }
 
@@ -514,18 +510,10 @@ pub fn append_cutout_actor_draw_items(
             skel.bone_pos(bone)
         };
         let anchor_pos = bone_pos + bone_rot * (Vec3::from_array(part.offset) * s);
-        let roll = Quat::from_rotation_z(part.rotation_deg.to_radians());
         let rot = if part.billboard {
-            let to_c = (camera.eye - anchor_pos).normalize_or_zero();
-            let right = Vec3::Y.cross(to_c).normalize_or_zero();
-            let up = to_c.cross(right).normalize_or_zero();
-            if right.length_squared() > 1e-4 && up.length_squared() > 1e-4 {
-                Quat::from_mat3(&glam::Mat3::from_cols(right, up, to_c)) * roll
-            } else {
-                roll
-            }
+            camera_facing_billboard_rot(camera.eye, anchor_pos, false, part.rotation_deg)
         } else {
-            bone_rot * roll
+            bone_rot * Quat::from_rotation_z(part.rotation_deg.to_radians())
         };
 
         let w = world_size[0].clamp(0.04, 4.0) * s;
@@ -537,19 +525,13 @@ pub fn append_cutout_actor_draw_items(
             * Mat4::from_scale(Vec3::new(sx, h, 1.0));
         let model = Mat4::from_rotation_translation(rot, anchor_pos) * pivot_local;
 
-        out.push(DrawItem {
-            mesh_key: MESH_QUAD_25D,
+        out.push(make_25d_card_draw_item(
+            MESH_QUAD_25D,
             model,
+            tex_key,
             base_color,
-            shadow_color: [1.0; 4],
-            outline_color: [0.0; 4],
-            outline_width: 0.0,
-            rim_strength: 0.0,
-            fog_strength: 0.0,
-            texture_key: Some(tex_key),
-            kind: DrawKind::CutoutPart(z_order),
-            ..Default::default()
-        });
+            DrawKind::CutoutPart(z_order),
+        ));
     }
 }
 

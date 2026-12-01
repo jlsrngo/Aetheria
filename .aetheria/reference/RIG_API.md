@@ -55,7 +55,7 @@ Supports `renderProfile` (`"npr_v2"` | `"legacy"`), `painterlyStrength` (`0.0..=
 - `controlRigKeys`: strict 1-DOF elbow (`6°..132°`) & knee hinges, torso anti-clipping, grounded 2-Bone Foot IK when `leg.lift <= 0.02`. Ranges (from `control_channels.json` via `describe`): `turnYawDeg` `[-180, 180]` (wrap), `crouch` `[0, 1]`, `jumpHeight` `[0, 2]`, `leanForward` `[-0.6, 1]`, `leanSide`/`chestTwist`/`hipSway` `[-1, 1]`, `headYaw` `[-65, 65]`, `headPitch` `[-38, 38]`, `headRoll` `[-30, 30]`. Also supports `actors[].channelMotionPath` (`*.channel.json`) and `actors[].inlineChannelMotion` (priority: `markerTrackPath` > `channelMotion` > `controlRigKeys` > procedural).
 - `markerTrackPath`: workspace-relative path to `markers.json` produced by `core/ref_extractor/marker_tracker.py` (13 anatomical markers).
 - `partSet` / `inlinePartSet`: up to `24` procedural 3D parts (`box`, `sphere`, `capsule`, `lathe`, `sweep`) anchored to humanoid bones (or VRM joints when `modelPath` is set); supports `"color": "@palette.<slot>"` and `"spring": "hair" | "bowtie" | "secondary"`.
-- Timed Props, Camera Easing & Semantic Targets: `stage.props[].keys` (`t, pos, pathPoints, yaw, scale, ease`) + `attachTo` (`{ actor, bone, offset, fromT, toT }`), `camera[].ease`, `channelMotion.layerMode` (`"replace" | "overlay"` over walk/clip), and `timeline[].{focusTarget, reachProp, reachHand}`. Cross-refs validated with `[PERIKSA]`.
+- Timed Props, Camera Easing & Semantic Targets: `stage.props[].keys` (`t, pos, pathPoints, yaw, scale, ease`) + `attachTo` (`{ actor, bone, offset, fromT, toT }`), `camera[].ease`, `channelMotion.layerMode` & `actors[].controlRigLayerMode` (`"replace" | "overlay"` over walk/clip), and `timeline[].{focusTarget, reachProp, reachHand}`. Cross-refs validated with `[PERIKSA]`.
 
 ---
 
@@ -81,7 +81,7 @@ Reuse valid catalog module IDs in `include` (`describe` lists modules) and add u
 
 ## 3. Reusable Motion Clip (`*.motion.json` — `MotionClipDef`)
 
-Max `64 KiB`, `1..=256` monotonically increasing keyframes, `durationSec` in `(0.05..=120.0]`. Valid `ease`: `linear`, `in_out_cubic`, `in_out_sine`, `out_back`, `anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`.
+Max `64 KiB`, `1..=256` monotonically increasing keyframes, `durationSec` in `(0.05..=120.0]`. Valid `ease`: any `fcurve` preset (`linear`, `in_*`/`out_*`/`in_out_*` across `quad`/`cubic`/`quart`/`quint`/`sine`/`circ`/`back`/`bounce`/`elastic`, `anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`).
 
 ```json
 {

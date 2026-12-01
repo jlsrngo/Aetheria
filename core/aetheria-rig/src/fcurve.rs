@@ -1,6 +1,56 @@
 //! Blender-style Pose-to-Pose Cubic Bézier F-Curve solver for snappy anime timing
 //! (`anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, or explicit `[x1, y1, x2, y2]`).
 
+pub const FCURVE_EASE_HINTS: &[&str] = &[
+    "linear",
+    "in_out_cubic",
+    "in_cubic",
+    "out_cubic",
+    "in_out_sine",
+    "in_sine",
+    "out_sine",
+    "in_out_quad",
+    "out_back",
+    "in_out_elastic",
+    "out_bounce",
+    "anime_snap",
+    "anime_anticipation",
+    "anime_overshoot",
+    "anime_hold",
+    "snappy_in_out",
+    "step",
+];
+
+/// Validates any anime preset or Penner easing name supported by `eval_fcurve_ease`.
+pub fn is_valid_fcurve_ease_name(raw: &str) -> bool {
+    let k = raw.trim().to_ascii_lowercase();
+    if matches!(
+        k.as_str(),
+        "linear"
+            | "ease_in"
+            | "ease_out"
+            | "anime_snap"
+            | "snap"
+            | "anime_anticipation"
+            | "anticipation"
+            | "anime_overshoot"
+            | "overshoot"
+            | "anime_hold"
+            | "hold"
+            | "step"
+            | "constant"
+            | "snappy_in_out"
+    ) {
+        return true;
+    }
+    const FAMS: [&str; 9] = [
+        "quad", "cubic", "quart", "quint", "sine", "circ", "back", "bounce", "elastic",
+    ];
+    ["in_", "out_", "in_out_"]
+        .iter()
+        .any(|p| k.strip_prefix(p).is_some_and(|r| FAMS.contains(&r)))
+}
+
 /// Solves a 1D normalized cubic Bézier easing curve `B(0)=(0,0), B(1)=(x1,y1), B(2)=(x2,y2), B(3)=(1,1)`
 /// for time `t in [0, 1]` using Newton-Raphson with guaranteed monotonic bisection fallback.
 /// Allows overshoot (`y > 1.0`) and anticipation (`y < 0.0`) just like Blender's Graph Editor.

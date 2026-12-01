@@ -264,7 +264,11 @@ impl RigScene {
                 return (tl, pose);
             }
         }
-        if !actor.control_rig_keys.is_empty() {
+        let cr_is_overlay = actor
+            .control_rig_layer_mode
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"));
+        if !actor.control_rig_keys.is_empty() && !cr_is_overlay {
             let mut pose = crate::control_rig::evaluate_control_rig_pose(
                 &actor.control_rig_keys,
                 t,
@@ -285,6 +289,17 @@ impl RigScene {
             }
             tl.yaw_deg = pose.root_yaw_rad.to_degrees();
             tl.pos = pose.root_pos;
+            apply_beat_semantic_targets(
+                &mut pose,
+                &tl,
+                &actor.id,
+                &self.spec.actors,
+                &self.spec.timeline,
+                prop_map,
+                a_props,
+                actor.scale,
+                t,
+            );
             Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true);
             apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
             return (tl, pose);
@@ -311,6 +326,19 @@ impl RigScene {
                 );
                 pose = prev_pose.blend_full(&pose, w);
             }
+        }
+
+        if cr_is_overlay && !actor.control_rig_keys.is_empty() {
+            let reg = crate::control_channels::ControlChannels::load_embedded();
+            crate::universal_motion::apply_control_rig_keys_overlay(
+                &mut pose,
+                &actor.control_rig_keys,
+                reg,
+                &mut tl,
+                a_props,
+                actor.scale,
+                t,
+            );
         }
 
         if let Some(compiled) = cm_compiled {

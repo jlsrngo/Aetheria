@@ -4,6 +4,7 @@
 //! validated strictly with `[PERIKSA]` before evaluation (Prompt 21 M2 G2/G4/G7/G8).
 
 use crate::control_rig::{evaluate_control_rig_pose, ControlRigKeyframe};
+use crate::fcurve::{is_valid_fcurve_ease_name, FCURVE_EASE_HINTS};
 use crate::skeleton::{RigProportions, SkeletonPose};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -12,19 +13,6 @@ use std::path::Path;
 pub const MAX_MOTION_CLIP_BYTES: usize = 64 * 1024;
 pub const MAX_MOTION_CLIP_KEYS: usize = 256;
 pub const MAX_MOTION_CLIP_DURATION_SEC: f32 = 120.0;
-
-const VALID_EASES: &[&str] = &[
-    "linear",
-    "in_out_cubic",
-    "in_out_sine",
-    "out_back",
-    "anime_snap",
-    "anime_anticipation",
-    "anime_overshoot",
-    "anime_hold",
-    "snappy_in_out",
-    "step",
-];
 
 const EMBEDDED_JOY_DANCE_JSON: &str = include_str!("../assets/clips/joy_dance.motion.json");
 
@@ -132,12 +120,11 @@ impl MotionClipDef {
             prev_t = k.t;
 
             if let Some(ref ez) = k.ease {
-                let e = ez.trim().to_ascii_lowercase();
-                if !e.is_empty() && !VALID_EASES.contains(&e.as_str()) {
+                if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
                     return Err(format!(
-                        "[PERIKSA] motionClip.keys[{i}].ease='{}' tidak dikenal (nilai valid: [{}])",
+                        "[PERIKSA] motionClip.keys[{i}].ease='{}' tidak dikenal (contoh valid: [{}])",
                         ez,
-                        VALID_EASES.join(", ")
+                        FCURVE_EASE_HINTS.join(", ")
                     ));
                 }
             }

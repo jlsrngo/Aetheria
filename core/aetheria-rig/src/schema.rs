@@ -274,6 +274,9 @@ pub struct ActorSpec {
     /// anatomical hinges, torso anti-clipping, and 2-bone grounded Foot IK.
     #[serde(default, alias = "controlRigKeys")]
     pub control_rig_keys: Vec<crate::control_rig::ControlRigKeyframe>,
+    /// Optional layer composition mode for `controlRigKeys` (`"replace"` default or `"overlay"` over beats).
+    #[serde(default, alias = "controlRigLayerMode")]
+    pub control_rig_layer_mode: Option<String>,
     /// Optional workspace-relative path to a Motion Capture Marker track JSON (`markers/*.json`)
     /// produced by `core/ref_extractor/marker_tracker.py` (LLM-anchored 13-point optical flow).
     #[serde(default, alias = "markerTrackPath")]

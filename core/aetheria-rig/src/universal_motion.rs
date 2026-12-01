@@ -2,10 +2,12 @@
 //! `layerMode: "overlay"` mixer, semantic `focusTarget` / `reachProp`, and full `RigFilmSpec` validation).
 
 use crate::channel_motion::CompiledChannelMotion;
-use crate::channel_motion_parse::is_valid_ease_name;
 use crate::control_channels::ControlChannels;
-use crate::control_rig::solve_control_rig_pose;
-use crate::fcurve::eval_fcurve_ease;
+use crate::control_rig::{
+    evaluate_control_rig_pose, sample_control_rig_meta, solve_control_rig_pose, ControlRigKeyframe,
+    CHANNEL_ACCESSOR_IDS,
+};
+use crate::fcurve::{eval_fcurve_ease, is_valid_fcurve_ease_name};
 use crate::motion::{evaluate_actor_timeline, ActorTimelineState};
 use crate::motion_path::sample_arc_length_path;
 use crate::schema::{ActorSpec, ManualPoseKeyframe, PropSpec, RigFilmSpec, TimelineBeat};
@@ -78,8 +80,31 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         if aid.is_empty() || !actor_ids.insert(aid) {
             return Err(format!("[PERIKSA] actors[{ai}].id '{}' kosong atau ganda", a.id));
         }
+        if let Some(ref mode) = a.control_rig_layer_mode {
+            let low = mode.trim().to_ascii_lowercase();
+            if !low.is_empty() && !matches!(low.as_str(), "replace" | "overlay") {
+                return Err(format!(
+                    "[PERIKSA] actors[{ai}].controlRigLayerMode='{mode}' tidak valid (nilai valid: [replace, overlay])"
+                ));
+            }
+        }
         for (mi, mp) in a.manual_poses.iter().enumerate() {
             validate_manual_pose(ai, mi, mp)?;
+        }
+        for (ki, ck) in a.control_rig_keys.iter().enumerate() {
+            if !ck.t.is_finite() {
+                return Err(format!("[PERIKSA] actors[{ai}].controlRigKeys[{ki}].t non-finite"));
+            }
+            for s in 0..33 {
+                if let Some(v) = ck.pose.get(s) {
+                    if !v.is_finite() {
+                        return Err(format!(
+                            "[PERIKSA] actors[{ai}].controlRigKeys[{ki}].{} mengandung NaN/Inf",
+                            CHANNEL_ACCESSOR_IDS[s]
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -107,7 +132,7 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
             }
             prev_t = k.t;
             if let Some(ref ez) = k.ease {
-                if !ez.trim().is_empty() && !is_valid_ease_name(ez) {
+                if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
                     return Err(format!("[PERIKSA] stage.props[{pi}].keys[{ki}].ease='{ez}' tidak dikenal"));
                 }
             }
@@ -169,7 +194,7 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
             }
         }
         if let Some(ref ez) = c.ease {
-            if !ez.trim().is_empty() && !is_valid_ease_name(ez) {
+            if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
                 return Err(format!("[PERIKSA] camera[{ci}].ease='{ez}' tidak dikenal"));
             }
         }
@@ -241,28 +266,13 @@ pub fn resolve_scene_props_at(
     out
 }
 
-/// Applies `layerMode: "overlay"` channel motion onto an existing base locomotion/clip pose without
-/// overwriting unrelated legs or root travel.
-pub fn apply_channel_motion_overlay(
+fn apply_rig_pose_group_mask(
     pose: &mut SkeletonPose,
-    cm: &CompiledChannelMotion,
-    reg: &ControlChannels,
+    overlay: &SkeletonPose,
+    groups: &HashSet<&str>,
+    meta: (Option<String>, Option<String>, Option<String>),
     tl: &mut ActorTimelineState,
-    a_props: RigProportions,
-    scale: f32,
-    t: f32,
 ) {
-    let (rig_pose, (_, cm_hp, cm_hl, cm_hr)) = cm.sample_with_meta(reg, t);
-    let overlay = solve_control_rig_pose(rig_pose, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
-
-    let mut groups: HashSet<&str> = HashSet::new();
-    for tr in &cm.doc.tracks {
-        if let Ok(idx) = reg.index_of(&tr.ch) {
-            if let Some(def) = reg.get(idx) {
-                groups.insert(def.group.as_str());
-            }
-        }
-    }
     let copy = |dst: &mut SkeletonPose, bones: &[BoneId]| {
         for &b in bones {
             dst.local_rot[b.idx()] = overlay.local_rot[b.idx()];
@@ -289,13 +299,71 @@ pub fn apply_channel_motion_overlay(
     if groups.contains("legR") {
         pose.foot_ik_r = overlay.foot_ik_r;
     }
+    if tl.hand_pose.is_none() {
+        tl.hand_pose = meta.0;
+    }
+    if tl.hand_l_pose.is_none() {
+        tl.hand_l_pose = meta.1;
+    }
+    if tl.hand_r_pose.is_none() {
+        tl.hand_r_pose = meta.2;
+    }
+}
+
+/// Applies `layerMode: "overlay"` channel motion onto an existing base locomotion/clip pose without
+/// overwriting unrelated legs or root travel.
+pub fn apply_channel_motion_overlay(
+    pose: &mut SkeletonPose,
+    cm: &CompiledChannelMotion,
+    reg: &ControlChannels,
+    tl: &mut ActorTimelineState,
+    a_props: RigProportions,
+    scale: f32,
+    t: f32,
+) {
+    let (rig_pose, (_, cm_hp, cm_hl, cm_hr)) = cm.sample_with_meta(reg, t);
+    let overlay = solve_control_rig_pose(rig_pose, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
+
+    let mut groups: HashSet<&str> = HashSet::new();
+    for tr in &cm.doc.tracks {
+        if let Ok(idx) = reg.index_of(&tr.ch) {
+            if let Some(def) = reg.get(idx) {
+                groups.insert(def.group.as_str());
+            }
+        }
+    }
+    apply_rig_pose_group_mask(pose, &overlay, &groups, (cm_hp, cm_hl, cm_hr), tl);
     crate::custom_bone_channels::apply_bone_channel_euler_deltas(
         pose,
         &cm.sample_custom_bone_values(t),
     );
-    if tl.hand_pose.is_none() { tl.hand_pose = cm_hp; }
-    if tl.hand_l_pose.is_none() { tl.hand_l_pose = cm_hl; }
-    if tl.hand_r_pose.is_none() { tl.hand_r_pose = cm_hr; }
+}
+
+/// Applies `controlRigLayerMode: "overlay"` onto an existing beat pose using only active non-default bone groups.
+pub fn apply_control_rig_keys_overlay(
+    pose: &mut SkeletonPose,
+    keys: &[ControlRigKeyframe],
+    reg: &ControlChannels,
+    tl: &mut ActorTimelineState,
+    a_props: RigProportions,
+    scale: f32,
+    t: f32,
+) {
+    if keys.is_empty() {
+        return;
+    }
+    let overlay = evaluate_control_rig_pose(keys, t, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
+    let (_, hp, hl, hr) = sample_control_rig_meta(keys, t);
+    let mut groups: HashSet<&str> = HashSet::new();
+    for slot in 0..30 {
+        let def_val = reg.get(slot).map_or(0.0, |c| c.default);
+        if keys.iter().any(|k| k.pose.get(slot).is_some_and(|v| (v - def_val).abs() > 1e-4)) {
+            if let Some(ch_def) = reg.get(slot) {
+                groups.insert(ch_def.group.as_str());
+            }
+        }
+    }
+    apply_rig_pose_group_mask(pose, &overlay, &groups, (hp, hl, hr), tl);
 }
 
 /// Applies beat-level `focusTarget` (look-at) and `reachProp` (2-bone hand IK) semantic actions.

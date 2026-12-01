@@ -4,14 +4,14 @@
 //! (`keys`, closed-form piecewise-linear `rate`, or lagged `follow`) plus additive `osc`
 //! sinusoids with linear `env` envelopes, and discrete step `events`.
 
-use crate::channel_motion_parse::{is_valid_ease_name, validate_tv_series, EASE_HINT_LIST};
+use crate::channel_motion_parse::validate_tv_series;
 use crate::control_channels::ControlChannels;
 use crate::control_rig::{solve_control_rig_pose, ControlRigPose, CHANNEL_ACCESSOR_IDS};
 use crate::custom_bone_channels::{
     apply_bone_channel_euler_deltas, compile_custom_bone_channels, sanitize_bounds_value,
     ChannelBounds, CompiledBoneChannel, CustomBoneChannelDef,
 };
-use crate::fcurve::eval_fcurve_ease;
+use crate::fcurve::{eval_fcurve_ease, is_valid_fcurve_ease_name, FCURVE_EASE_HINTS};
 use crate::hand_rig::HandPose;
 use crate::skeleton::{RigProportions, SkeletonPose};
 use glam::Vec3;
@@ -306,8 +306,8 @@ impl ChannelMotionDoc {
                 validate_tv_series(&format!("tracks[{ti}].keys"), self.duration, keys.iter().enumerate().map(|(i, k)| (i, k.t, k.v)), keys.len(), None)?;
                 for (ki, k) in keys.iter().enumerate() {
                     if let Some(ref ez) = k.ease {
-                        if !ez.trim().is_empty() && !is_valid_ease_name(ez) {
-                            return Err(format!("[PERIKSA] tracks[{ti}].keys[{ki}].ease='{}' tidak dikenal (nilai valid: [{}])", ez, EASE_HINT_LIST.join(", ")));
+                        if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
+                            return Err(format!("[PERIKSA] tracks[{ti}].keys[{ki}].ease='{}' tidak dikenal (nilai valid: [{}])", ez, FCURVE_EASE_HINTS.join(", ")));
                         }
                     }
                 }

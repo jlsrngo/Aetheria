@@ -79,6 +79,27 @@ async function main() {
     assert.equal(data?.qaV2?.feet?.clampFrames, 0, `expected 0 clampFrames on reachable prop, got ${JSON.stringify(data?.qaV2)}`);
     console.log(`UNIVERSAL_MOTION_QA_OK: ${qText.length} bytes, status=${data.qaV2.status}`);
 
+    // Verify controlRigLayerMode: "overlay" layers armL raise cleanly over walk beat via live engine
+    const crOvSpec = {
+      ...spec,
+      actors: [{
+        id: "hero",
+        preset: "aria",
+        controlRigLayerMode: "overlay",
+        controlRigKeys: [
+          { t: 0.0, armL: { raise: 0.65 } },
+          { t: 2.0, armL: { raise: 0.65 } },
+        ],
+      }],
+    };
+    const crRes = await fetch(`${engineUrl}/api/studio/rig/qa`, {
+      method: "POST",
+      headers: { Authorization: authHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceDir, spec: crOvSpec, includeStrip: false }),
+    });
+    assert.equal(crRes.status, 200, `expected 200 for controlRigLayerMode overlay, got ${crRes.status}`);
+    console.log("CONTROL_RIG_OVERLAY_OK");
+
     // Failure path: missing focusTarget prop must fail loudly with [PERIKSA] and keep engine healthy
     const badSpec = {
       ...spec,

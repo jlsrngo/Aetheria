@@ -3,6 +3,7 @@
 use crate::camera::Camera3D;
 use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
+use crate::skin25d::{camera_facing_billboard_rot, make_25d_card_draw_item};
 use crate::sprite_clip::SpriteClipManifest;
 use glam::{Mat4, Quat, Vec3};
 use std::collections::hash_map::DefaultHasher;
@@ -95,29 +96,18 @@ pub fn emit_sprite_clip_actor(
 
     // Camera-facing billboard plane anchored cleanly on ground (`center_y = h_m * 0.5`)
     let center = Vec3::new(world_pos.x, world_pos.y + h_m * 0.5, world_pos.z);
-    let to_cam = Vec3::new(camera.eye.x - center.x, 0.0, camera.eye.z - center.z).normalize_or_zero();
-    let right = Vec3::Y.cross(to_cam).normalize_or_zero();
-    let rot = if right.length_squared() > 1e-4 {
-        Quat::from_mat3(&glam::Mat3::from_cols(right, Vec3::Y, to_cam))
-    } else {
-        Quat::IDENTITY
-    };
+    let rot = camera_facing_billboard_rot(camera.eye, center, true, 0.0);
+    let right = rot * Vec3::X;
 
     // Auto horizontal flip when actor faces left relative to camera right vector
     let actor_fwd = Quat::from_rotation_y(yaw_deg.to_radians()) * Vec3::Z;
     let flip_x = if actor_fwd.dot(right) < -0.15 { -1.0 } else { 1.0 };
 
-    out.push(DrawItem {
-        mesh_key: MESH_QUAD_25D,
-        model: Mat4::from_scale_rotation_translation(Vec3::new(w_m * flip_x, h_m, 1.0), rot, center),
-        base_color: [1.0, 1.0, 1.0, 1.0],
-        shadow_color: [1.0; 4],
-        outline_color: [0.0; 4],
-        outline_width: 0.0,
-        rim_strength: 0.0,
-        fog_strength: 0.0,
-        texture_key: Some(tex_key),
-        kind: DrawKind::FacePatch,
-        ..Default::default()
-    });
+    out.push(make_25d_card_draw_item(
+        MESH_QUAD_25D,
+        Mat4::from_scale_rotation_translation(Vec3::new(w_m * flip_x, h_m, 1.0), rot, center),
+        tex_key,
+        [1.0, 1.0, 1.0, 1.0],
+        DrawKind::FacePatch,
+    ));
 }

@@ -82,6 +82,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             model_animation: None,
             cutout_rig: None,
             control_rig_keys: Vec::new(),
+            control_rig_layer_mode: None,
             marker_track_path: None,
             channel_motion_path: None,
             inline_channel_motion: None,

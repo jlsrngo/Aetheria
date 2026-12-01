@@ -10,7 +10,9 @@ use crate::fcurve::eval_fcurve_ease;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{ActorSpec, ManualPoseKeyframe, RigPointerSpec};
 use crate::skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
-use crate::skin25d::build_skinned_attachment_mesh;
+use crate::skin25d::{
+    build_skinned_attachment_mesh, camera_facing_billboard_rot, make_25d_card_draw_item,
+};
 use glam::{Mat4, Quat, Vec3, Vec4};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
@@ -205,19 +207,13 @@ pub fn append_actor_attachments(
             );
             let mkey = skinned_mesh_key(&actor.id, &att.id);
             renderer.upload_mesh(mkey, &mesh);
-            out.push(DrawItem {
-                mesh_key: mkey,
-                model: Mat4::IDENTITY,
-                base_color: [1.0, 1.0, 1.0, 1.0],
-                shadow_color: [1.0; 4],
-                outline_color: [0.0; 4],
-                outline_width: 0.0,
-                rim_strength: 0.0,
-                fog_strength: 0.0,
-                texture_key: Some(key),
-                kind: DrawKind::FacePatch,
-                ..Default::default()
-            });
+            out.push(make_25d_card_draw_item(
+                mkey,
+                Mat4::IDENTITY,
+                key,
+                [1.0, 1.0, 1.0, 1.0],
+                DrawKind::FacePatch,
+            ));
             continue;
         }
 
@@ -229,18 +225,10 @@ pub fn append_actor_attachments(
         };
 
         let world_pos = anchor_pos + anchor_rot * (Vec3::from_array(att.offset) * skel.scale);
-        let roll = Quat::from_rotation_z(att.rotation_deg.to_radians());
         let rot = if att.billboard {
-            let to_cam = (camera.eye - world_pos).normalize_or_zero();
-            let right = Vec3::Y.cross(to_cam).normalize_or_zero();
-            let up = to_cam.cross(right).normalize_or_zero();
-            if right.length_squared() > 1e-4 && up.length_squared() > 1e-4 {
-                Quat::from_mat3(&glam::Mat3::from_cols(right, up, to_cam)) * roll
-            } else {
-                roll
-            }
+            camera_facing_billboard_rot(camera.eye, world_pos, false, att.rotation_deg)
         } else {
-            anchor_rot * roll
+            anchor_rot * Quat::from_rotation_z(att.rotation_deg.to_radians())
         };
 
         let size = Vec3::new(
@@ -248,19 +236,13 @@ pub fn append_actor_attachments(
             att.size[1].clamp(0.05, 4.0) * skel.scale,
             1.0,
         );
-        out.push(DrawItem {
-            mesh_key: MESH_QUAD_25D,
-            model: Mat4::from_scale_rotation_translation(size, rot, world_pos),
-            base_color: [1.0, 1.0, 1.0, 1.0],
-            shadow_color: [1.0; 4],
-            outline_color: [0.0; 4],
-            outline_width: 0.0,
-            rim_strength: 0.0,
-            fog_strength: 0.0,
-            texture_key: Some(key),
-            kind: DrawKind::FacePatch,
-            ..Default::default()
-        });
+        out.push(make_25d_card_draw_item(
+            MESH_QUAD_25D,
+            Mat4::from_scale_rotation_translation(size, rot, world_pos),
+            key,
+            [1.0, 1.0, 1.0, 1.0],
+            DrawKind::FacePatch,
+        ));
     }
 }
 

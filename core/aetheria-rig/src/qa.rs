@@ -58,6 +58,43 @@ fn worst_status<'a>(a: &'a str, b: &'a str) -> &'a str {
     }
 }
 
+/// Evaluates one leg's ground penetration, IK reach clamp, and planted horizontal foot slide.
+pub(crate) fn step_foot_ik_kinematics(
+    skel: &WorldSkeleton,
+    target_opt: Option<crate::skeleton::FootIkTarget>,
+    thigh_b: BoneId,
+    foot_b: BoneId,
+    ankle_h: f32,
+    reach_limit: f32,
+    include_target_y: bool,
+    prev_planted: &mut Option<Vec3>,
+) -> (f32, Option<f32>, bool, bool) {
+    let foot_pos = skel.bone_pos(foot_b);
+    let mut pen = (ankle_h - foot_pos.y).max(0.0);
+    let mut clamped = false;
+    let mut slide = None;
+    let mut locked = false;
+    if let Some(ik_t) = target_opt {
+        if include_target_y {
+            pen = pen.max((ankle_h - ik_t.world_pos.y).max(0.0));
+        }
+        if skel.bone_pos(thigh_b).distance(ik_t.world_pos) > reach_limit {
+            clamped = true;
+        }
+        if ik_t.ground_locked {
+            locked = true;
+            slide = prev_planted
+                .map(|prev| Vec3::new(foot_pos.x - prev.x, 0.0, foot_pos.z - prev.z).length());
+            *prev_planted = Some(foot_pos);
+        } else {
+            *prev_planted = None;
+        }
+    } else {
+        *prev_planted = None;
+    }
+    (pen, slide, clamped, locked)
+}
+
 /// Evaluates biomechanical motion quality across the entire film (pure CPU kinematics, fast).
 pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQaReport {
     let fps = sample_fps.unwrap_or(scene.spec.fps).clamp(8, 60);
@@ -119,52 +156,36 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
             let mut frame_clamped = false;
 
             // Check Left & Right Foot IK drift, reach clamp, and ground penetration
+            let is_steady_locomotion = (tl.base_action.eq_ignore_ascii_case("walk")
+                || tl.base_action.eq_ignore_ascii_case("run")
+                || tl.base_action.eq_ignore_ascii_case("sneak"))
+                && tl.local_t > 0.30;
             for (is_left, target_opt, thigh_b, foot_b) in [
                 (true, pose.foot_ik_l, BoneId::ThighL, BoneId::FootL),
                 (false, pose.foot_ik_r, BoneId::ThighR, BoneId::FootR),
             ] {
-                let foot_pos = skel.bone_pos(foot_b);
-                let pen = (ankle_h - foot_pos.y).max(0.0);
-                if pen > max_ground_pen {
-                    max_ground_pen = pen;
+                let prev_slot = if is_left { &mut prev_l_planted } else { &mut prev_r_planted };
+                let (pen, slide_opt, clamped, locked) = step_foot_ik_kinematics(
+                    &skel,
+                    target_opt,
+                    thigh_b,
+                    foot_b,
+                    ankle_h,
+                    max_leg_reach * 1.03,
+                    false,
+                    prev_slot,
+                );
+                max_ground_pen = max_ground_pen.max(pen);
+                if clamped {
+                    frame_clamped = true;
                 }
-
-                if let Some(ik_t) = target_opt {
-                    let hip = skel.bone_pos(thigh_b);
-                    let req_dist = hip.distance(ik_t.world_pos);
-                    if req_dist > max_leg_reach * 1.03 {
-                        frame_clamped = true;
-                    }
-                    if ik_t.ground_locked {
-                        planted_count += 1;
-                        let prev_slot = if is_left {
-                            &mut prev_l_planted
-                        } else {
-                            &mut prev_r_planted
-                        };
-                        if let Some(prev) = *prev_slot {
-                            // Measure planted foot slide during steady locomotion (past the 0.28s beat crossfade)
-                            let horiz = Vec3::new(foot_pos.x - prev.x, 0.0, foot_pos.z - prev.z).length();
-                            if (tl.base_action.eq_ignore_ascii_case("walk")
-                                || tl.base_action.eq_ignore_ascii_case("run")
-                                || tl.base_action.eq_ignore_ascii_case("sneak"))
-                                && tl.local_t > 0.30
-                            {
-                                if horiz > max_drift {
-                                    max_drift = horiz;
-                                }
-                            }
+                if locked {
+                    planted_count += 1;
+                    if is_steady_locomotion {
+                        if let Some(horiz) = slide_opt {
+                            max_drift = max_drift.max(horiz);
                         }
-                        *prev_slot = Some(foot_pos);
-                    } else if is_left {
-                        prev_l_planted = None;
-                    } else {
-                        prev_r_planted = None;
                     }
-                } else if is_left {
-                    prev_l_planted = None;
-                } else {
-                    prev_r_planted = None;
                 }
             }
 

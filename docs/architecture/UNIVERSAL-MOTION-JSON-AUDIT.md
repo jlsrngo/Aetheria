@@ -236,3 +236,13 @@ Di lapis `aetheria-rig`, perluasan paling higienis tidak membuat skema asing, me
 1. **Pertahankan prinsip arsitektur ganda yang sudah sehat:** jangan menulis ulang `aetheria-motion.js`/`story-core.js` ke Rust atau membuang `WorldSkeleton` 22 tulang; fokuskan integrasi lewat kontrak JSON yang rapi.
 2. **Mulai eksekusi teknis berurutan dari Prompt 22 M1–M3** terlebih dahulu: registry kanal tunggal + dokumen kanal numerik (`keys`/`rate`/`osc`/`follow`) + QA terpadu (`qa.rs` & `qa_channels.rs`) secara langsung menjawab gap animasi karakter tanpa menambah duplikasi.
 3. **Setelah Prompt 22 stabil, tutup 3 celah nyata yang paling membatasi Universal Motion JSON:** (a) hentikan early-return `control_rig_keys` agar bisa berlapis dengan `walk`/timeline lain, (b) sambungkan `CameraBeat.ease` & validator penuh di `RigFilmSpec::validate`, dan (c) tambahkan transform/attachment berbasis waktu pada `PropSpec` + aksi `look_at`/`reach`.
+
+---
+
+## 15. Status Implementasi Terverifikasi (Phase 1–5)
+
+Seluruh bagian Roadmap Phase 1–5 di atas telah terimplementasi pada jalur `aetheria-rig` (dengan tetap menjaga arsitektur ganda Rust Rig + HTML/Story runtime sesuai §14 #1):
+- **Phase 1 & 2 (Numeric Channels + Unified Foot Kinematics QA):** `control_channels.json` + `channel_motion.rs` + `custom_bone_channels.rs` + `qa_channels.rs`, serta ekstraksi helper bersama `step_foot_ik_kinematics` di `qa.rs` untuk `qa.rs`, `qa_channels.rs`, dan `motion_qa.rs`.
+- **Phase 3 (Unifikasi Easing, Kamera & Layering):** `is_valid_fcurve_ease_name` tunggal di `fcurve.rs` dipakai `MotionClipDef`, `ChannelMotionDoc`, dan `PropTransformKey`; `CameraBeat.ease` & dynamic prop target aktif di `camera.rs`; `channelMotion.layerMode: "overlay"` & `actors[].controlRigLayerMode: "overlay"` berbagi helper `apply_rig_pose_group_mask` tanpa memutus beat locomotion/clip.
+- **Phase 4 (Konsolidasi Billboard 2.5D & Prop Animatable):** helper `camera_facing_billboard_rot` & `make_25d_card_draw_item` tunggal di `skin25d.rs` dipakai seragam oleh `mannequin.rs`, `cutout_rig.rs`, dan `sprite_actor.rs`; `PropSpec.keys` (`pos`, `pathPoints`, `yaw`, `scale`, `ease`) & `attachTo` aktif di `stage.rs` / `universal_motion.rs`.
+- **Phase 5 (Semantic Targets & Validasi Penuh):** `TimelineBeat.{focusTarget, reachProp, reachHand}` aktif di `controlRigKeys`, `channelMotion`, dan timeline procedural/BVH; seluruh cross-reference & NaN dicek `[PERIKSA]` oleh `validate_universal_spec`; `RIG_API.md` dan E2E `scripts/test-universal-motion-e2e.mjs` lulus penuh.

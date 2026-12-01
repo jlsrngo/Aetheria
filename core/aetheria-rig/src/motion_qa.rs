@@ -69,38 +69,26 @@ where
     for i in 0..n {
         let skel = &skels[i];
         let pose = &poses[i];
-        let fl = skel.bone_pos(BoneId::FootL);
-        let fr = skel.bone_pos(BoneId::FootR);
-        ground_penetration_max_m = ground_penetration_max_m
-            .max((ankle_h - fl.y).max(0.0))
-            .max((ankle_h - fr.y).max(0.0));
-
-        if let Some(t_l) = pose.foot_ik_l {
-            if t_l.ground_locked {
-                if let Some(prev) = prev_l_planted {
-                    let slide = Vec3::new(fl.x - prev.x, 0.0, fl.z - prev.z).length();
-                    ik_foot_drift_max_m = ik_foot_drift_max_m.max(slide);
-                }
-                prev_l_planted = Some(fl);
-            } else {
-                prev_l_planted = None;
-            }
-            if (t_l.world_pos - skel.bone_pos(BoneId::ThighL)).length() > max_leg_reach {
+        for (target_opt, thigh_b, foot_b, prev_slot) in [
+            (pose.foot_ik_l, BoneId::ThighL, BoneId::FootL, &mut prev_l_planted),
+            (pose.foot_ik_r, BoneId::ThighR, BoneId::FootR, &mut prev_r_planted),
+        ] {
+            let (pen, slide_opt, clamped, _) = crate::qa::step_foot_ik_kinematics(
+                skel,
+                target_opt,
+                thigh_b,
+                foot_b,
+                ankle_h,
+                max_leg_reach,
+                false,
+                prev_slot,
+            );
+            ground_penetration_max_m = ground_penetration_max_m.max(pen);
+            if clamped {
                 ik_clamp_frames += 1;
             }
-        }
-        if let Some(t_r) = pose.foot_ik_r {
-            if t_r.ground_locked {
-                if let Some(prev) = prev_r_planted {
-                    let slide = Vec3::new(fr.x - prev.x, 0.0, fr.z - prev.z).length();
-                    ik_foot_drift_max_m = ik_foot_drift_max_m.max(slide);
-                }
-                prev_r_planted = Some(fr);
-            } else {
-                prev_r_planted = None;
-            }
-            if (t_r.world_pos - skel.bone_pos(BoneId::ThighR)).length() > max_leg_reach {
-                ik_clamp_frames += 1;
+            if let Some(slide) = slide_opt {
+                ik_foot_drift_max_m = ik_foot_drift_max_m.max(slide);
             }
         }
 
