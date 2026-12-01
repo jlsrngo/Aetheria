@@ -47,7 +47,7 @@ npm run build                 # tsc --noEmit + vite build
 
 | Bila perubahan menyentuh | Wajib | Jika tidak bisa dijalankan |
 |---|---|---|
-| `core/` atau `src-tauri/` | `cargo test --workspace` | Tulis "Rust tidak terverifikasi: <alasan>". Dilarang menyatakan selesai untuk Rust yang tidak pernah dikompilasi. |
+| `core/` atau `src-tauri/` | `cargo test --workspace` *(kecuali pengerjaan multi-topik/bertahap: per topik cukup compile & test crate yang berubah dengan `cargo test -p <crate>` + `npm run build:engine` + `typecheck`/`vitest` bila relevan + E2E topik, tanpa compile crate tak tersentuh seperti `src-tauri`; lalu **wajib** jalankan `cargo test --workspace` / `npm run test:fast` penuh 1× di topik terakhir sebelum selesai)* | Tulis "Rust tidak terverifikasi: <alasan>". Dilarang menyatakan selesai untuk Rust yang tidak pernah dikompilasi. |
 | dependensi (`package.json`, `Cargo.toml`) | lockfile (`package-lock.json` / `Cargo.lock`) ikut berubah; lisensi dependensi kompatibel dengan GPL-3.0-or-later | — |
 
 Catatan lingkungan: target resmi adalah Windows. Di Linux, `cargo test` gagal bila paket dev GTK3 dan WebKitGTK tidak terpasang (dibutuhkan `wry`/`tao`).
@@ -101,9 +101,9 @@ Catatan lingkungan: target resmi adalah Windows. Di Linux, `cargo test` gagal bi
 * **Aturan keras agent:** Dilarang memakai `--release` untuk dev/E2E (`npm run bundle:prepare`, `npm run tauri:build`, `npm run start`, atau `cargo build/run --release`). Jalur release hanya boleh dijalankan untuk `tauri:build`, `bundle:prepare`, dan pengukuran performa saat diminta eksplisit.
 * **Disiplin iterasi cepat (anti-invalidasi cache):**
   1. **Bekukan tree saat test/build jalan:** jangan mengedit atau meng-commit file di `core/`, `src-tauri/`, atau `Cargo.toml` ketika `cargo test` / `build:engine` sedang berjalan — satu edit di tengah jalan memaksa rebuild ulang (5–12 menit).
-  2. **Iterasi harian pakai tes terarah:** selama coding, jalankan `npm run test:engine`, `cargo test -p aetheria-motion`, atau `cargo test -p aetheria-rig --lib` — tunda `cargo test --workspace` dan `-p aetheria-desktop` sampai seluruh edit selesai.
+  2. **Iterasi harian & per-topik pakai tes terarah:** selama coding maupun gate antara pada rangkaian multi-topik, jalankan hanya crate yang berubah (`npm run test:engine`, `cargo test -p aetheria-motion`, atau `cargo test -p aetheria-rig`) + `npm run build:engine` + E2E topik — tunda `cargo test --workspace`, `-p aetheria-desktop`, dan `npm run test:fast` sampai topik terakhir / seluruh edit selesai.
   3. **Jangan sentuh `Cargo.toml` tanpa alasan tugas:** mengubah profil, feature, atau dependensi meng-invalidasi seluruh cache crate pihak ketiga.
-  4. **Gate final gunakan `npm run test:fast`:** hindari menjalankan `typecheck` → `build` → `vitest` → `cargo test --workspace` → `build:engine` → `visual-regression` secara serial satu per satu; pakailah `npm run test:fast` pada tree beku (plus spec Playwright atau skrip E2E khusus bila area yang diubah memerlukannya).
+  4. **Gate final gunakan `npm run test:fast`:** hindari menjalankan `typecheck` → `build` → `vitest` → `cargo test --workspace` → `build:engine` → `visual-regression` secara serial satu per satu, dan hindari menjalankan `npm run test:fast` berulang di setiap sub-topik ketika Rust masih berubah; pakailah `npm run test:fast` 1× di akhir pada tree beku (plus spec Playwright atau skrip E2E khusus bila area yang diubah memerlukannya).
 
 **Catatan engine & lingkungan**
 
