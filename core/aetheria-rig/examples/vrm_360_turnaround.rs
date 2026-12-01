@@ -720,48 +720,54 @@ fn main() {
     renderer.set_render_profile(RenderProfile::NprV2);
     render_walk_strip(&model, &mut renderer, &p_walk).expect("walk strip");
 
-    // 512x512 face close-up to verify crisp eyes, lashes, and mouth without outline artifacts
+    // 3-angle face close-up strip (0°, 45°, 90°) to verify crisp eyes, lashes, nose, and mouth (Prompt 20 M0.3/G5)
     renderer.set_painterly_strength(0.45);
     let mut fpose = SkeletonPose::default();
     fpose.set_rot(BoneId::UpperArmL, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, -1.10));
     fpose.set_rot(BoneId::UpperArmR, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, 1.10));
-    let fskel = WorldSkeleton::solve(&fpose, RigProportions::anime_hero(), 1.0);
-    let mut fitems = Vec::new();
     let fstate = FaceState {
         expr: "neutral".into(),
         mouth_open: 0.0,
         viseme: Viseme::Rest,
         ..Default::default()
     };
-    emit_gltf_actor(
-        "vrm_actor",
-        &model,
-        &fskel,
-        Vec3::ZERO,
-        Vec3::ZERO,
-        0.0,
-        1.0,
-        0.0,
-        0.0,
-        "idle",
-        None,
-        &fstate,
-        &mut renderer,
-        &mut fitems,
-    );
     let fcam = Camera3D {
         eye: Vec3::new(0.0, 1.46, 0.72),
         target: Vec3::new(0.0, 1.44, 0.0),
         fov_deg: 32.0,
         ..Default::default()
     };
-    let frgba = renderer
-        .render_frame_rgba(512, 512, BG_PAPER, Vec3::new(0.45, 0.75, 0.65).normalize(), &fcam, &fitems)
-        .expect("face closeup");
-    ImageBuffer::<Rgba<u8>, _>::from_raw(512, 512, frgba)
-        .unwrap()
-        .save(&p_face)
-        .expect("save face closeup");
+    let face_yaws = [0.0f32, 45.0, 90.0];
+    let mut face_strip = RgbaImage::from_pixel(512 * face_yaws.len() as u32, 512, Rgba([235, 229, 207, 255]));
+    for (idx, &fyaw) in face_yaws.iter().enumerate() {
+        let mut p = fpose.clone();
+        p.root_yaw_rad = fyaw.to_radians();
+        let fskel = WorldSkeleton::solve(&p, RigProportions::anime_hero(), 1.0);
+        let mut fitems = Vec::new();
+        emit_gltf_actor(
+            "vrm_actor",
+            &model,
+            &fskel,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            fyaw,
+            1.0,
+            0.0,
+            0.0,
+            "idle",
+            None,
+            &fstate,
+            &mut renderer,
+            &mut fitems,
+        );
+        let frgba = renderer
+            .render_frame_rgba(512, 512, BG_PAPER, Vec3::new(0.45, 0.75, 0.65).normalize(), &fcam, &fitems)
+            .expect("face closeup");
+        let tile = ImageBuffer::<Rgba<u8>, _>::from_raw(512, 512, frgba).unwrap();
+        image::imageops::overlay(&mut face_strip, &tile, (idx as u32 * 512) as i64, 0);
+    }
+    face_strip.save(&p_face).expect("save face closeup strip");
+    let inverted_tris = aetheria_rig::count_model_inverted_triangles(&model);
 
     let report = serde_json::json!({
         "model": mp.display().to_string(),
@@ -769,6 +775,7 @@ fn main() {
         "nodes": model.nodes.len(),
         "humanoidBonesMapped": model.humanoid_map.len(),
         "springChains": model.spring_chains.len(),
+        "invertedTriangles": inverted_tris,
         "avgMsMtoon": ms_mtoon,
         "avgMsPainterly": ms_paint,
         "mtoonHashes": h_mtoon,
@@ -776,7 +783,8 @@ fn main() {
         "sheets": {
             "mtoon": p_mtoon.display().to_string(),
             "painterly": p_paint.display().to_string(),
-            "walk": p_walk.display().to_string()
+            "walk": p_walk.display().to_string(),
+            "faceCloseups": p_face.display().to_string()
         }
     });
     println!("{}", serde_json::to_string_pretty(&report).unwrap());

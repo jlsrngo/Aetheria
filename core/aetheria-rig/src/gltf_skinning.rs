@@ -277,3 +277,92 @@ pub fn compute_vrm_humanoid_joint_matrices(
     }
     out
 }
+
+/// Counts triangles whose geometric winding normal (`(p1-p0) x (p2-p0)`) opposes the average vertex
+/// normal (`dot < 0.0`), used by G5 winding/inversion checks (Prompt 20 M0.3).
+pub fn count_inverted_triangles(mesh: &MeshData) -> usize {
+    let mut inverted = 0usize;
+    for tri in mesh.indices.chunks_exact(3) {
+        let (Some(v0), Some(v1), Some(v2)) = (
+            mesh.vertices.get(tri[0] as usize),
+            mesh.vertices.get(tri[1] as usize),
+            mesh.vertices.get(tri[2] as usize),
+        ) else {
+            continue;
+        };
+        let p0 = Vec3::from_array(v0.pos);
+        let p1 = Vec3::from_array(v1.pos);
+        let p2 = Vec3::from_array(v2.pos);
+        let face_n = (p1 - p0).cross(p2 - p0);
+        if face_n.length_squared() < 1e-12 {
+            continue;
+        }
+        let avg_n = Vec3::from_array(v0.normal) + Vec3::from_array(v1.normal) + Vec3::from_array(v2.normal);
+        if avg_n.length_squared() > 1e-12 && face_n.dot(avg_n) < 0.0 {
+            inverted += 1;
+        }
+    }
+    inverted
+}
+
+/// Counts inverted triangles across all single-sided rest-pose primitives in a `LoadedGltfModel`.
+pub fn count_model_inverted_triangles(model: &LoadedGltfModel) -> usize {
+    let mut total = 0usize;
+    for mesh_def in &model.meshes {
+        for prim in &mesh_def.primitives {
+            if prim.double_sided {
+                continue;
+            }
+            for tri in prim.indices.chunks_exact(3) {
+                let (Some(&p0), Some(&p1), Some(&p2)) = (
+                    prim.positions.get(tri[0] as usize),
+                    prim.positions.get(tri[1] as usize),
+                    prim.positions.get(tri[2] as usize),
+                ) else {
+                    continue;
+                };
+                let (Some(&n0), Some(&n1), Some(&n2)) = (
+                    prim.normals.get(tri[0] as usize),
+                    prim.normals.get(tri[1] as usize),
+                    prim.normals.get(tri[2] as usize),
+                ) else {
+                    continue;
+                };
+                let face_n = (Vec3::from_array(p1) - Vec3::from_array(p0))
+                    .cross(Vec3::from_array(p2) - Vec3::from_array(p0));
+                if face_n.length_squared() < 1e-12 {
+                    continue;
+                }
+                let avg_n = Vec3::from_array(n0) + Vec3::from_array(n1) + Vec3::from_array(n2);
+                if avg_n.length_squared() > 1e-12 && face_n.dot(avg_n) < 0.0 {
+                    total += 1;
+                }
+            }
+        }
+    }
+    total
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inverted_triangle_counter_detects_flipped_winding() {
+        let ccw = MeshData {
+            vertices: vec![
+                Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] },
+                Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0] },
+                Vertex { pos: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0] },
+            ],
+            indices: vec![0, 1, 2],
+        };
+        assert_eq!(count_inverted_triangles(&ccw), 0);
+
+        let cw = MeshData {
+            vertices: ccw.vertices.clone(),
+            indices: vec![0, 2, 1],
+        };
+        assert_eq!(count_inverted_triangles(&cw), 1);
+    }
+}

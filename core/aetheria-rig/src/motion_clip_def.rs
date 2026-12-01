@@ -45,6 +45,14 @@ fn default_ver() -> u32 {
 }
 
 impl MotionClipDef {
+    pub fn embedded_joy_dance() -> &'static Self {
+        static CACHE: std::sync::OnceLock<MotionClipDef> = std::sync::OnceLock::new();
+        CACHE.get_or_init(|| {
+            Self::from_json_str(EMBEDDED_JOY_DANCE_JSON)
+                .expect("embedded assets/clips/joy_dance.motion.json must be valid")
+        })
+    }
+
     pub fn load_embedded_joy_dance() -> Result<Self, String> {
         Self::from_json_str(EMBEDDED_JOY_DANCE_JSON)
     }

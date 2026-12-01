@@ -230,6 +230,7 @@ fn runtime_wires_vrm_profile_variant_and_vrm_joint_part_set() {
     // Recolor the first cloth material in Seed-san.vrm
     let loaded_probe = aetheria_rig::gltf_model::LoadedGltfModel::load_from_path(&tmp.join("Seed-san.vrm"))
         .expect("probe Seed-san.vrm");
+    let _inv = aetheria_rig::count_model_inverted_triangles(&loaded_probe);
     let recolor_mat = loaded_probe
         .meshes
         .iter()

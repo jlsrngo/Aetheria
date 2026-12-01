@@ -75,11 +75,13 @@ pub use control_rig::{
     ControlRigPose, LegControl,
 };
 pub use marker_solver::{MarkerFrameDoc, MarkerTrack, MarkerTrackDoc};
-pub use gltf_skinning::compute_vrm_humanoid_joint_matrices;
+pub use gltf_skinning::{
+    compute_vrm_humanoid_joint_matrices, count_inverted_triangles, count_model_inverted_triangles,
+};
 pub use gltf_variant::{
     build_gltf_model_variant, composite_decal_onto_rgba, measure_proportion_scale_experiment,
-    recolor_rgba_copy, GltfVariantSpec, MaterialDecalSpec, MaterialRecolorSpec,
-    ProportionExperimentReport,
+    recolor_rgba_copy, suggest_recolors_from_silhouette, GltfVariantSpec, MaterialDecalSpec,
+    MaterialRecolorSpec, ProportionExperimentReport,
 };
 pub use motion_clip_def::MotionClipDef;
 pub use motion_qa::{evaluate_motion_clip_qa, MotionKinematicsQa};

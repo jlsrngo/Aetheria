@@ -1,9 +1,13 @@
 import { execSync } from 'node:child_process'
-import { readFileSync } from 'node:fs'
+import { readFileSync, realpathSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+
+// Resolve canonical realpath so Windows directory junctions (e.g. ArunakiNexus -> Aetheria)
+// do not cause Rollup to emit relative paths like "../../Aetheria/apps/index.html".
+const APP_ROOT = realpathSync(fileURLToPath(new URL('.', import.meta.url)))
 
 // No cwd: git searches upward itself, so this works whether vite is invoked from the repo
 // root or from apps/web. Shortcut: reading git at config load assumes a .git is reachable -
@@ -17,6 +21,7 @@ const git = (cmd: string) => {
 }
 
 export default defineConfig({
+  root: APP_ROOT,
   base: './',
   plugins: [react(), tailwindcss()],
   optimizeDeps: {

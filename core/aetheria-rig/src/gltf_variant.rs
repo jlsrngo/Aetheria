@@ -495,4 +495,99 @@ mod tests {
         let r = MaterialRecolorSpec { material: "Tops_01_CLOTH".into(), hue_shift_deg: 0.0, sat_scale: 1.0, val_scale: 1.0, tint_hex: None, tint_strength: 0.0 };
         assert!(recolor_rgba_copy(&huge, &r).unwrap_err().contains("[PERIKSA]"));
     }
+
+    #[test]
+    fn silhouette_recolor_suggestion_extracts_dominant_palette_deterministically() {
+        // 8x8 RGBA image: top half saturated blue (#2040d0), bottom half warm gold (#e0a020)
+        let mut rgba = vec![0u8; 8 * 8 * 4];
+        for y in 0..8 {
+            for x in 0..8 {
+                let i = (y * 8 + x) * 4;
+                if y < 4 {
+                    rgba[i] = 0x20; rgba[i + 1] = 0x40; rgba[i + 2] = 0xd0; rgba[i + 3] = 255;
+                } else {
+                    rgba[i] = 0xe0; rgba[i + 1] = 0xa0; rgba[i + 2] = 0x20; rgba[i + 3] = 255;
+                }
+            }
+        }
+        let mats = vec!["Tops_01_CLOTH".to_string(), "Hair_00_HAIR".to_string()];
+        let s1 = suggest_recolors_from_silhouette(&rgba, 8, 8, &mats).expect("suggest 1");
+        let s2 = suggest_recolors_from_silhouette(&rgba, 8, 8, &mats).expect("suggest 2");
+        assert_eq!(s1.len(), 2);
+        assert_eq!(s1[0].tint_hex, s2[0].tint_hex);
+        assert_eq!(s1[1].tint_hex, s2[1].tint_hex);
+        assert_ne!(s1[0].tint_hex, s1[1].tint_hex);
+    }
+}
+
+/// Deterministic CPU silhouette-to-palette recolor suggestion (Prompt 20 M2.5):
+/// quantizes opaque pixels of a reference silhouette/artwork RGBA buffer into 4-bit RGB bins,
+/// picks the top distinct dominant colors, and emits `MaterialRecolorSpec` tint suggestions
+/// for `target_materials`.
+pub fn suggest_recolors_from_silhouette(
+    rgba: &[u8],
+    width: u32,
+    height: u32,
+    target_materials: &[String],
+) -> Result<Vec<MaterialRecolorSpec>, String> {
+    if width == 0 || height == 0 || rgba.len() < (width as usize * height as usize * 4) {
+        return Err("[PERIKSA] Buffer RGBA siluet kosong atau ukurannya tidak cocok".to_string());
+    }
+    if target_materials.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut bins: HashMap<(u8, u8, u8), (u64, u64, u64, u64)> = HashMap::new();
+    for px in rgba.chunks_exact(4) {
+        if px[3] < 128 {
+            continue;
+        }
+        let key = (px[0] >> 4, px[1] >> 4, px[2] >> 4);
+        let e = bins.entry(key).or_insert((0, 0, 0, 0));
+        e.0 += 1;
+        e.1 += px[0] as u64;
+        e.2 += px[1] as u64;
+        e.3 += px[2] as u64;
+    }
+    if bins.is_empty() {
+        return Err("[PERIKSA] Siluet tidak memiliki piksel opak untuk saran palet".to_string());
+    }
+    let mut ranked: Vec<((u8, u8, u8), (u64, u64, u64, u64))> = bins.into_iter().collect();
+    ranked.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));
+
+    let mut chosen: Vec<[u8; 3]> = Vec::new();
+    for (_, (cnt, sr, sg, sb)) in &ranked {
+        let rgb = [(*sr / *cnt) as u8, (*sg / *cnt) as u8, (*sb / *cnt) as u8];
+        let too_close = chosen.iter().any(|c| {
+            let dr = rgb[0] as i32 - c[0] as i32;
+            let dg = rgb[1] as i32 - c[1] as i32;
+            let db = rgb[2] as i32 - c[2] as i32;
+            dr * dr + dg * dg + db * db < 36 * 36
+        });
+        if !too_close {
+            chosen.push(rgb);
+            if chosen.len() >= target_materials.len() {
+                break;
+            }
+        }
+    }
+    if chosen.is_empty() {
+        let (_, (cnt, sr, sg, sb)) = ranked[0];
+        chosen.push([(sr / cnt) as u8, (sg / cnt) as u8, (sb / cnt) as u8]);
+    }
+
+    Ok(target_materials
+        .iter()
+        .enumerate()
+        .map(|(i, mat)| {
+            let [r, g, b] = chosen[i % chosen.len()];
+            MaterialRecolorSpec {
+                material: mat.clone(),
+                hue_shift_deg: 0.0,
+                sat_scale: 1.0,
+                val_scale: 1.0,
+                tint_hex: Some(format!("#{:02x}{:02x}{:02x}", r, g, b)),
+                tint_strength: 0.55,
+            }
+        })
+        .collect())
 }
