@@ -96,8 +96,14 @@ Catatan lingkungan: target resmi adalah Windows. Di Linux, `cargo test` gagal bi
 | Compile & tes harian engine (`core/`) | `npm run build:engine` / `npm run dev:engine` / `npm run check:rs` (atau `npm run dev:desktop` / `npm run dev:app`) | **Debug incremental (`~4.6 detik` setelah cache dependensi)**. Pakai ini untuk iterasi coding, bugfix, dan tes API/Playwright (`e2e/live-stack.mjs` otomatis memilih biner terbaru di `target/debug` atau `target/release`). |
 | Verifikasi desktop Tauri harian (`src-tauri/` + UI) | `npm run tauri:dev` | **Debug + Vite HMR (`devUrl`)**. Menjalankan shell desktop Tauri mode debug tanpa full release link maupun re-embed `apps/dist`. |
 | Full rilis / `.exe` portable & installer | `npm run bundle:prepare` (atau `npm run tauri:build`, `npm run start`) | **Release penuh (`--release`, LTO `thin`, `codegen-units = 1`)**. Hanya dijalankan untuk `tauri:build`, `bundle:prepare`, dan pengukuran performa. |
+| Gate final terpadu lintas-lapisan | `npm run test:fast` (atau `-- --allow-dirty` sebelum commit) | **Terorkestrasi (`~70–80 detik` saat cache hangat)**. Paralel `cargo test --workspace` ‖ `vite build`, lalu `typecheck` ‖ `vitest` ‖ `build:engine` → 2× social E2E + `visual-regression` tanpa duplikasi `tsc`/`aetheria-motion`. |
 
 * **Aturan keras agent:** Dilarang memakai `--release` untuk dev/E2E (`npm run bundle:prepare`, `npm run tauri:build`, `npm run start`, atau `cargo build/run --release`). Jalur release hanya boleh dijalankan untuk `tauri:build`, `bundle:prepare`, dan pengukuran performa saat diminta eksplisit.
+* **Disiplin iterasi cepat (anti-invalidasi cache):**
+  1. **Bekukan tree saat test/build jalan:** jangan mengedit atau meng-commit file di `core/`, `src-tauri/`, atau `Cargo.toml` ketika `cargo test` / `build:engine` sedang berjalan — satu edit di tengah jalan memaksa rebuild ulang (5–12 menit).
+  2. **Iterasi harian pakai tes terarah:** selama coding, jalankan `npm run test:engine`, `cargo test -p aetheria-motion`, atau `cargo test -p aetheria-rig --lib` — tunda `cargo test --workspace` dan `-p aetheria-desktop` sampai seluruh edit selesai.
+  3. **Jangan sentuh `Cargo.toml` tanpa alasan tugas:** mengubah profil, feature, atau dependensi meng-invalidasi seluruh cache crate pihak ketiga.
+  4. **Gate final gunakan `npm run test:fast`:** hindari menjalankan `typecheck` → `build` → `vitest` → `cargo test --workspace` → `build:engine` → `visual-regression` secara serial satu per satu; pakailah `npm run test:fast` pada tree beku (plus spec Playwright atau skrip E2E khusus bila area yang diubah memerlukannya).
 
 **Catatan engine & lingkungan**
 
