@@ -370,6 +370,38 @@ impl ChannelMotionDoc {
 }
 
 impl CompiledChannelMotion {
+    pub(crate) fn track_count(&self) -> usize { self.tracks.len() }
+
+    pub(crate) fn track_meta(&self, ti: usize) -> (usize, usize, bool, bool) {
+        let tr = &self.tracks[ti];
+        let is_rate = matches!(tr.base, CompiledBase::Rate(_));
+        let is_animated = match &tr.base {
+            CompiledBase::Keys(k) => k.len() >= 2 || !tr.osc.is_empty(),
+            CompiledBase::Rate(_) | CompiledBase::Follow { .. } => true,
+            CompiledBase::DefaultVal(_) => !tr.osc.is_empty(),
+        };
+        (tr.slot, tr.reg_idx, is_rate, is_animated)
+    }
+
+    pub(crate) fn eval_track_raw_and_clean(&self, reg: &ControlChannels, ti: usize, wt: f32) -> (f32, f32) {
+        let raw = self.eval_track_raw(reg, ti, wt);
+        let clean = sanitize_channel_value(reg, self.tracks[ti].reg_idx, raw);
+        (raw, clean)
+    }
+
+    pub(crate) fn aliasing_risks(&self, fps: u32) -> Vec<String> {
+        let nyquist = (fps as f32) * 0.5;
+        let mut risks = Vec::new();
+        for (tr_raw, _) in self.doc.tracks.iter().zip(self.tracks.iter()) {
+            for (oi, osc) in tr_raw.osc.iter().enumerate() {
+                if osc.hz > nyquist {
+                    risks.push(format!("{} osc[{}]: {:.2} Hz exceeds Nyquist {:.1} Hz (fps={})", tr_raw.ch, oi, osc.hz, nyquist, fps));
+                }
+            }
+        }
+        risks
+    }
+
     pub fn wrap_time(&self, t: f32) -> f32 {
         if self.doc.looping && self.doc.duration > 1e-4 { t.rem_euclid(self.doc.duration) } else { t.clamp(0.0, self.doc.duration) }
     }

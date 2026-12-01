@@ -109,6 +109,22 @@ impl RigScene {
         self.eval_actor_pose_at(actor, prop_map, t, None)
     }
 
+    pub(crate) fn actor_channel_motion(
+        &self,
+        actor: &ActorSpec,
+    ) -> Option<&crate::channel_motion::CompiledChannelMotion> {
+        self.channel_motions_cache
+            .get(&format!("inline:{}", actor.id))
+            .or_else(|| {
+                actor
+                    .channel_motion_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|rel| self.channel_motions_cache.get(rel))
+            })
+    }
+
     fn eval_raw_pose(
         &self,
         tl: &crate::motion::ActorTimelineState,

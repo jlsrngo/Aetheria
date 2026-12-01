@@ -49,6 +49,7 @@ pub mod physics;
 pub mod procedural;
 pub mod procedural_locomotion;
 pub mod qa;
+pub mod qa_channels;
 pub mod renderer;
 pub mod scene;
 mod scene_assets;
@@ -117,7 +118,14 @@ pub use physics::{
     evaluate_ballistic_jump, evaluate_verlet_chain, volume_preserving_squash, BallisticJumpSample,
     VerletChainParams, GRAVITY_M_S2,
 };
-pub use qa::{evaluate_rig_motion_qa, render_travel_qa_strip_png, ActorQaMetrics, RigQaReport};
+pub use qa::{
+    evaluate_rig_channel_qa, evaluate_rig_motion_qa, render_travel_qa_strip_png, ActorQaMetrics,
+    RigQaReport,
+};
+pub use qa_channels::{
+    evaluate_channel_qa, ChannelQaMetric, ChannelQaReport, FootQaSummary, JointQaMetric,
+    SeamSummary,
+};
 pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer};
 pub use scene::{demo_12s_film_spec, RigScene};
 pub use schema::{

@@ -52,7 +52,7 @@ Supports `renderProfile` (`"npr_v2"` | `"legacy"`), `painterlyStrength` (`0.0..=
 ### Limits & Rules (`[PERIKSA]`)
 - Dimensions: `64..=3840`, `fps`: `1..=120`. All workspace paths must be relative (no `..` or absolute paths).
 - Custom characters & clips: `actors[].characterDef` (`characters/*.json`) / `inlineCharacterDef` (`CharacterDef`, max `16` primitives, validated against catalog modules), `timeline[].motionClip` (`*.motion.json`), `actors[].modelProfile` (`*.profile.json`), and `actors[].variant` (`GltfVariantSpec` recolors + decals).
-- `controlRigKeys`: strict 1-DOF elbow (`6°..132°`) & knee hinges, torso anti-clipping, grounded 2-Bone Foot IK when `leg.lift <= 0.02`. Ranges: `turnYawDeg` `[-180, 180]`, `crouch`/`jumpHeight` `[0, 1]`, `leanForward` `[-0.6, 1]`, `leanSide`/`chestTwist`/`hipSway` `[-1, 1]`, `headYaw` `[-65, 65]`, `headPitch` `[-38, 38]`, `headRoll` `[-30, 30]`.
+- `controlRigKeys`: strict 1-DOF elbow (`6°..132°`) & knee hinges, torso anti-clipping, grounded 2-Bone Foot IK when `leg.lift <= 0.02`. Ranges (from `control_channels.json` via `describe`): `turnYawDeg` `[-180, 180]` (wrap), `crouch` `[0, 1]`, `jumpHeight` `[0, 2]`, `leanForward` `[-0.6, 1]`, `leanSide`/`chestTwist`/`hipSway` `[-1, 1]`, `headYaw` `[-65, 65]`, `headPitch` `[-38, 38]`, `headRoll` `[-30, 30]`. Also supports `actors[].channelMotionPath` (`*.channel.json`) and `actors[].inlineChannelMotion` (priority: `markerTrackPath` > `channelMotion` > `controlRigKeys` > procedural).
 - `markerTrackPath`: workspace-relative path to `markers.json` produced by `core/ref_extractor/marker_tracker.py` (13 anatomical markers).
 - `partSet` / `inlinePartSet`: up to `24` procedural 3D parts (`box`, `sphere`, `capsule`, `lathe`, `sweep`) anchored to humanoid bones (or VRM joints when `modelPath` is set); supports `"color": "@palette.<slot>"` and `"spring": "hair" | "bowtie" | "secondary"`.
 
@@ -139,3 +139,38 @@ Without a profile, VRM actors animate 100% generically from `humanoid_map` and `
   ]
 }
 ```
+
+---
+
+## 6. Gerak Sebagai Angka (`*.channel.json` — Channel Motion)
+
+Stateless (`<= 16 KiB`, `duration` `0.05..=60s`, `<= 40` tracks, `<= 64` keys, `<= 3` osc per track, `<= 64` events). Call `rig_studio({ action: "describe" })` (`controlChannels`) for all 33 continuous + 4 discrete channels, units (`norm`, `deg`, `m`, `scale`), and numeric anchors (e.g. `armR.raise`: `0.5`=shoulder, `1.0`=overhead; `crouch`: `0`=standing, `1.0`=deep squat; omit `squash.*` to keep auto volume squash).
+
+**Composition Order:** `final(t) = clamp_or_wrap(base(t) + sum_k amp_k * env_k(t) * sin(2*pi*(hz_k*t + phase_k)))`, where `base` is at most one of:
+- `keys`: `[[t, v], [t, v, "ease"]]` (per-channel easing)
+- `rate`: `{ "from": v0, "keys": [[t, dv_dt]] }` (closed-form integral `from + ∫ r(s) ds`, allows multi-turn `>360°` on `turnYawDeg`)
+- `follow`: `{ "of": "<ch>", "lagSec": 0..2, "gain": k }` (unclamped `gain * src(max(0, t - lagSec))`, depth `<= 3`)
+- `events`: `[[t, "handPose"|"handLPose"|"handRPose", "open"|"relaxed"|"fist"|"grip"|"point"|"peace"|"clasp"], [t, "lookAtCamera", true|false]]`
+
+```json
+{
+  "version": 1,
+  "id": "wave_and_turn_example",
+  "duration": 3.0,
+  "loop": false,
+  "tracks": [
+    { "ch": "turnYawDeg", "rate": { "from": 0, "keys": [[0, 0], [1.0, 45], [2.5, 0]] } },
+    { "ch": "armR.raise", "keys": [[0, 0.0], [0.6, 0.9, "in_out_cubic"], [2.4, 0.9], [3.0, 0.0, "in_out_cubic"]] },
+    { "ch": "armR.out", "keys": [[0, 0.3]], "osc": [{ "amp": 0.25, "hz": 1.6, "phase": 0.0, "env": [[0.5, 0], [0.8, 1], [2.2, 1], [2.5, 0]] }] },
+    { "ch": "armR.twist", "follow": { "of": "armR.out", "lagSec": 0.1, "gain": 0.5 } }
+  ],
+  "events": [[0.0, "lookAtCamera", true], [0.5, "handRPose", "open"], [2.6, "handRPose", "relaxed"]]
+}
+```
+
+**Reading `qaV2` (`aetheria.channel_qa.v1` from `design_preview` / `qa`):**
+- `channels[].satPct`: clamping % (`warn >= 10%`, `fail >= 40%` — reduce `amp`, `gain`, or `rate`)
+- `joints[].peakAngVelDegS`: peak joint speed (`warn >= 720°/s`, `fail >= 1440°/s`)
+- `feet.{plantedDriftMaxM, groundPenMaxM, clampFrames}`: checked on EVERY `ground_locked` frame (`drift warn >= 0.008 m`, `fail >= 0.025 m`; `pen fail > 0.005 m`)
+- `seam.jumpRatio` (`warn > 6.5x`), `aliasRisk` (`hz > fps/2`), `issues`: deterministic numeric fixes (no `includeImages` needed until `status == "pass"`).
+

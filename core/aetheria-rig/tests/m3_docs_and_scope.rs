@@ -5,7 +5,8 @@
 
 use aetheria_rig::gltf_profile::ModelProfileSpec;
 use aetheria_rig::{
-    evaluate_motion_clip_qa, GltfVariantSpec, MotionClipDef, RigFilmSpec, RigProportions, RigScene,
+    evaluate_motion_clip_qa, evaluate_rig_channel_qa, ChannelMotionDoc, ControlChannels,
+    GltfVariantSpec, MotionClipDef, RigFilmSpec, RigProportions, RigScene,
 };
 use std::path::{Path, PathBuf};
 
@@ -49,7 +50,7 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     );
 
     let blocks = extract_json_blocks(&raw);
-    assert_eq!(blocks.len(), 5, "expected 5 JSON examples in RIG_API.md");
+    assert_eq!(blocks.len(), 6, "expected 6 JSON examples in RIG_API.md");
 
     // 1. RigFilmSpec example
     let film: RigFilmSpec = serde_json::from_str(&blocks[0]).expect("parse RigFilmSpec example");
@@ -74,7 +75,26 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     // 5. ModelProfileSpec example
     let prof: ModelProfileSpec = serde_json::from_str(&blocks[4]).expect("parse ModelProfileSpec example");
     prof.validate().expect("ModelProfileSpec::validate");
-    println!("M3_RIG_API_OK: {} bytes, 5/5 JSON examples validated", raw.len());
+
+    // 6. ChannelMotionDoc example (covers keys, rate, osc+env, follow, events & passes qaV2, K4b)
+    let reg = ControlChannels::load_embedded();
+    let cm_doc = ChannelMotionDoc::from_json_str(&blocks[5], reg).expect("ChannelMotionDoc example valid");
+    assert!(cm_doc.tracks.iter().any(|t| t.keys.is_some()));
+    assert!(cm_doc.tracks.iter().any(|t| t.rate.is_some()));
+    assert!(cm_doc.tracks.iter().any(|t| !t.osc.is_empty()));
+    assert!(cm_doc.tracks.iter().any(|t| t.follow.is_some()));
+    assert!(!cm_doc.events.is_empty());
+    let mut cm_film = serde_json::from_str::<RigFilmSpec>(&blocks[0]).unwrap();
+    cm_film.timeline.truncate(1);
+    cm_film.timeline[0].t = [0.0, cm_doc.duration];
+    cm_film.camera.truncate(1);
+    cm_film.camera[0].t = [0.0, cm_doc.duration];
+    cm_film.actors[0].control_rig_keys.clear();
+    cm_film.actors[0].inline_channel_motion = Some(cm_doc);
+    let cm_scene = RigScene::new(cm_film, None).expect("RigScene::new on ChannelMotion example");
+    let qa_v2 = evaluate_rig_channel_qa(&cm_scene, Some(24));
+    assert_eq!(qa_v2.status, "pass", "RIG_API.md ChannelMotion example QA failed: {:?}", qa_v2.issues);
+    println!("M3_RIG_API_OK: {} bytes, 6/6 JSON examples validated", raw.len());
 }
 
 #[test]

@@ -28,8 +28,8 @@ async function main() {
       duration: 4.0,
       loop: false,
       tracks: [
-        { ch: "armR.raise", keys: [[0, 0.0], [0.45, 0.9, "anime_snap"], [3.3, 0.9], [4.0, 0.0, "in_out_cubic"]] },
-        { ch: "armR.out", keys: [[0, 0.3]], osc: [{ amp: 0.35, hz: 2.2, env: [[0.4, 0], [0.7, 1], [3.1, 1], [3.4, 0]] }] },
+        { ch: "armR.raise", keys: [[0, 0.0], [0.6, 0.9, "in_out_cubic"], [3.2, 0.9], [4.0, 0.0, "in_out_cubic"]] },
+        { ch: "armR.out", keys: [[0, 0.3]], osc: [{ amp: 0.28, hz: 1.8, env: [[0.6, 0], [0.9, 1], [3.0, 1], [3.3, 0]] }] },
         { ch: "armR.twist", follow: { of: "armR.out", lagSec: 0.1, gain: 0.5 } },
       ],
       events: [[0.5, "handRPose", "open"], [3.5, "handRPose", "relaxed"]],
@@ -56,7 +56,13 @@ async function main() {
     });
     const qText = await qr.text();
     assert.equal(qr.status, 200, `expected 200 QA, got ${qr.status}: ${qText}`);
-    console.log(`CHANNEL_MOTION_QA_OK: ${qText.length} bytes`);
+    assert.ok(qText.length <= 4096, `QA response too large: ${qText.length} bytes > 4096`);
+    const qJson = JSON.parse(qText);
+    const qaV2 = qJson?.data?.qaV2 ?? qJson?.qaV2;
+    assert.equal(qaV2?.schema, "aetheria.channel_qa.v1", "expected qaV2 aetheria.channel_qa.v1");
+    assert.equal(qaV2?.status, "pass", `expected clean wave pass, got ${JSON.stringify(qaV2?.issues)}`);
+    assert.equal(qaV2?.channels?.length, 3, "expected 3 active channel metrics in qaV2");
+    console.log(`CHANNEL_MOTION_QA_OK: ${qText.length} bytes, qaV2.status=${qaV2.status}`);
 
     // Failure path: unknown channel via inlineChannelMotion must return loud [PERIKSA] without crash
     const badSpec = {

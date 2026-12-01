@@ -309,6 +309,14 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
     }
 }
 
+/// Calls `qa_channels::evaluate_channel_qa` (M3 `qaV2` numerical feedback without altering legacy `qa`).
+pub fn evaluate_rig_channel_qa(
+    scene: &RigScene,
+    sample_fps: Option<u32>,
+) -> crate::qa_channels::ChannelQaReport {
+    crate::qa_channels::evaluate_channel_qa(scene, sample_fps)
+}
+
 /// Renders a tiled contact-travel QA review PNG with planted-foot contact markers
 /// (green = planted ground-locked foot, amber = airborne swinging foot).
 pub fn render_travel_qa_strip_png(

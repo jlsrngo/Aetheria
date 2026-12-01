@@ -3,9 +3,10 @@
 //! rendered PNG frames & motion QA strips via vision, ingest 2D SpriteClips, and export MP4.
 
 use aetheria_rig::{
-    evaluate_rig_motion_qa, list_character_presets, render_travel_qa_strip_png,
-    supported_expressions, write_sprite_clip_package, CatalogMeta, CharacterCatalog,
-    MotionLibrary, RigFilmSpec, RigRenderer, RigScene, SpriteIngestOptions,
+    evaluate_rig_channel_qa, evaluate_rig_motion_qa, list_character_presets,
+    render_travel_qa_strip_png, supported_expressions, write_sprite_clip_package, CatalogMeta,
+    CharacterCatalog, ControlChannels, MotionLibrary, RigFilmSpec, RigRenderer, RigScene,
+    SpriteIngestOptions,
 };
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -148,6 +149,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
     match action.as_str() {
         "describe" => {
             let meta = CatalogMeta::load_embedded();
+            let reg = ControlChannels::load_embedded();
             let cat = CharacterCatalog::load_embedded();
             let mut mods_by_cat: std::collections::BTreeMap<String, Vec<String>> =
                 std::collections::BTreeMap::new();
@@ -170,7 +172,11 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 "actionsUpper": meta.actions_upper,
                 "fcurvePresets": meta.fcurve_presets,
                 "bones": meta.bones,
-                "controlRigRanges": meta.control_rig_ranges,
+                "controlRigRanges": reg.ranges_map(),
+                "controlChannels": {
+                    "channels": &reg.channels,
+                    "discreteChannels": &reg.discrete_channels
+                },
                 "clips": clips,
                 "referenceDoc": ".aetheria/reference/RIG_API.md"
             })
@@ -198,6 +204,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
             let qa_report = evaluate_rig_motion_qa(&scene, Some(12));
+            let qa_v2 = evaluate_rig_channel_qa(&scene, Some(12));
             let include_images = args
                 .get("includeImages")
                 .and_then(Value::as_bool)
@@ -208,6 +215,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 "durationSec": spec.duration_sec(),
                 "actorCount": spec.actors.len(),
                 "qa": qa_report,
+                "qaV2": qa_v2,
             });
             if include_images {
                 let dur = spec.duration_sec();
@@ -316,9 +324,10 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
             let strip_rel_clone = strip_rel.clone();
-            let res = tokio::task::spawn_blocking(move || -> Result<(Value, String), String> {
+            let res = tokio::task::spawn_blocking(move || -> Result<(Value, Value, String), String> {
                 let mut scene = RigScene::new(spec, Some(proj_root))?;
                 let report = evaluate_rig_motion_qa(&scene, None);
+                let qa_v2 = evaluate_rig_channel_qa(&scene, None);
                 if let Some(parent) = strip_full.parent() {
                     std::fs::create_dir_all(parent)
                         .map_err(|e| format!("Failed creating QA strip dir: {}", e))?;
@@ -335,14 +344,16 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     .map_err(|e| format!("Failed writing QA strip '{}': {}", strip_rel_clone, e))?;
                 let data_url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
                 let report_val = serde_json::to_value(report).map_err(|e| e.to_string())?;
-                Ok((report_val, data_url))
+                let qa_v2_val = serde_json::to_value(qa_v2).map_err(|e| e.to_string())?;
+                Ok((report_val, qa_v2_val, data_url))
             })
             .await;
 
             match res {
-                Ok(Ok((report, data_url))) => json!({
+                Ok(Ok((report, qa_v2, data_url))) => json!({
                     "ok": true,
                     "report": report,
+                    "qaV2": qa_v2,
                     "stripPath": strip_rel,
                     "output": format!("Rig motion QA completed and attached contact-travel strip ({}) to vision context.", strip_rel),
                     "_vision_images": [data_url],
@@ -537,6 +548,11 @@ mod tests {
         assert!(presets["characters"].as_array().is_some_and(|a| a.len() >= 8));
         assert!(presets["fcurvePresets"].as_array().is_some_and(|a| a.len() >= 6));
 
+        let desc = execute_rig_studio(&ws, &json!({ "action": "describe" })).await;
+        assert_eq!(desc["ok"], true);
+        assert_eq!(desc["controlChannels"]["channels"].as_array().map(|a| a.len()), Some(33));
+        assert_eq!(desc["controlRigRanges"]["jumpHeight"], json!([0.0, 2.0]));
+
         let clips = execute_rig_studio(&ws, &json!({ "action": "list_clips" })).await;
         assert_eq!(clips["ok"], true);
         assert!(clips["clips"].as_array().is_some_and(|a| a.len() >= 7));
@@ -556,9 +572,14 @@ mod tests {
         assert_eq!(prev["_vision_images"].as_array().map(|a| a.len()), Some(1));
         assert!(tmp.join(".aetheria/rig-preview/rig_preview_0.png").is_file());
 
+        let dp = execute_rig_studio(&ws, &json!({ "action": "design_preview" })).await;
+        assert_eq!(dp["ok"], true);
+        assert_eq!(dp["qaV2"]["schema"], "aetheria.channel_qa.v1");
+
         let qa = execute_rig_studio(&ws, &json!({ "action": "qa" })).await;
         assert_eq!(qa["ok"], true, "qa failed: {:?}", qa);
         assert_eq!(qa["report"]["schema"], "aetheria.rig_qa.v1");
+        assert_eq!(qa["qaV2"]["schema"], "aetheria.channel_qa.v1");
         assert!(tmp.join("output/rig-qa-strip.png").is_file());
 
         // Unknown clip_id must be rejected cleanly by [PERIKSA]

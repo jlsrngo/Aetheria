@@ -2,8 +2,8 @@
 //! pure-Rust `video2dsprite` clip ingestion (`POST /api/studio/rig/sprite-ingest`).
 
 use aetheria_rig::{
-    evaluate_rig_motion_qa, render_travel_qa_strip_png, write_sprite_clip_package, RgbaFrame,
-    RigFilmSpec, RigRenderer, RigScene, SpriteIngestOptions,
+    evaluate_rig_channel_qa, evaluate_rig_motion_qa, render_travel_qa_strip_png,
+    write_sprite_clip_package, RgbaFrame, RigFilmSpec, RigRenderer, RigScene, SpriteIngestOptions,
 };
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
@@ -103,6 +103,7 @@ pub async fn handle_rig_qa(Json(req): Json<RigQaRequest>) -> impl IntoResponse {
     let res = tokio::task::spawn_blocking(move || -> Result<serde_json::Value, String> {
         let mut scene = RigScene::new(spec, Some(proj_root))?;
         let report = evaluate_rig_motion_qa(&scene, sample_fps);
+        let qa_v2 = evaluate_rig_channel_qa(&scene, sample_fps);
         let mut strip_saved: Option<String> = None;
 
         if let Some((rel, full_path)) = strip_target {
@@ -134,6 +135,7 @@ pub async fn handle_rig_qa(Json(req): Json<RigQaRequest>) -> impl IntoResponse {
 
         Ok(json!({
             "report": report,
+            "qaV2": qa_v2,
             "stripPath": strip_saved,
         }))
     })
