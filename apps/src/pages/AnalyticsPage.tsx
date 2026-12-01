@@ -20,6 +20,11 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../lib/utils";
+import {
+  connectSocialAccount,
+  revokeSocialAccount,
+  syncSocialAnalytics,
+} from "../lib/socialApi";
 
 type TimeRange = "7d" | "30d" | "90d" | "all";
 type SocialPlatform = "tiktok" | "reels" | "shorts";
@@ -154,25 +159,36 @@ export const AnalyticsPage = memo(function AnalyticsPage() {
 
   const isConnected = currentAccount.status === "connected";
 
-  const handleSyncMetrics = () => {
+  const handleSyncMetrics = async () => {
     if (!isConnected) {
       toast.error(`Please connect your ${getPlatformLabel(activePlatform)} account first.`);
       setIsProfileModalOpen(true);
       return;
     }
     setIsSyncing(true);
-    toast.loading(`Fetching latest ${getPlatformLabel(activePlatform)} telemetry...`, { id: "sync-toast" });
-    setTimeout(() => {
-      setIsSyncing(false);
+    toast.loading(`Syncing ${getPlatformLabel(activePlatform)} telemetry via engine...`, { id: "sync-toast" });
+    try {
+      const res = await syncSocialAnalytics(activePlatform);
       setAccounts((prev) => ({
         ...prev,
         [activePlatform]: {
           ...prev[activePlatform],
-          lastSync: "Just now",
+          lastSync: res.synced ? "Just now (Engine)" : "Local queue only",
         },
       }));
-      toast.success(`${getPlatformLabel(activePlatform)} metrics updated!`, { id: "sync-toast" });
-    }, 1100);
+      if (res.synced) {
+        toast.success(res.message, { id: "sync-toast" });
+      } else {
+        toast.warning(res.message, { id: "sync-toast" });
+      }
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? `Sync failed: ${err.message}` : "Engine unreachable while syncing metrics.",
+        { id: "sync-toast" }
+      );
+    } finally {
+      setIsSyncing(false);
+    }
   };
 
   const handleAvatarFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -217,6 +233,15 @@ export const AnalyticsPage = memo(function AnalyticsPage() {
       [activePlatform]: updated,
     }));
 
+    if (draftKey.trim()) {
+      void connectSocialAccount({
+        provider: activePlatform,
+        handle: cleanHandle,
+        accessToken: draftKey.trim(),
+        authMethod: draftMethod,
+      }).catch(() => {});
+    }
+
     setIsProfileModalOpen(false);
     toast.success(`${getPlatformLabel(activePlatform)} profile for ${cleanHandle} saved successfully!`);
   };
@@ -230,6 +255,7 @@ export const AnalyticsPage = memo(function AnalyticsPage() {
         lastSync: "Disconnected",
       },
     }));
+    void revokeSocialAccount(activePlatform).catch(() => {});
     setIsProfileModalOpen(false);
     toast.info(`${getPlatformLabel(activePlatform)} account disconnected.`);
   };

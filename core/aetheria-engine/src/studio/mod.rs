@@ -41,6 +41,7 @@ pub mod renderer;
 pub mod rig_bridge;
 pub mod scheduler;
 pub mod script_generator;
+pub mod social_publisher;
 pub mod stage_extractor;
 pub mod collage_lint;
 pub mod generic_kit_lint;
@@ -57,7 +58,7 @@ pub mod types;
 pub mod video_reference;
 
 use axum::{
-    routing::{get, post},
+    routing::{delete, get, post},
     Router,
 };
 
@@ -186,6 +187,27 @@ pub fn router() -> Router {
         .route(
             "/api/studio/schedule-cancel",
             post(scheduler::handle_schedule_cancel),
+        )
+        .route(
+            "/api/studio/schedule-publish-now",
+            post(social_publisher::handle_schedule_publish_now),
+        )
+        .route(
+            "/api/studio/social/accounts",
+            get(crate::cred_store::social_vault::handle_social_accounts_list)
+                .post(crate::cred_store::social_vault::handle_social_account_connect),
+        )
+        .route(
+            "/api/studio/social/accounts/:provider",
+            delete(crate::cred_store::social_vault::handle_social_account_revoke),
+        )
+        .route(
+            "/api/studio/social/analytics-sync",
+            post(social_publisher::handle_social_analytics_sync),
+        )
+        .route(
+            "/api/studio/social/assist-copy",
+            post(social_publisher::handle_social_assist_copy),
         )
         // 5. Creative AI Script-to-Composition Orchestrator
         .route(

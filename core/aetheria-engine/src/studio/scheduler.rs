@@ -32,32 +32,54 @@ pub fn save_scheduled_posts() {
 
 pub fn start_scheduler_daemon() {
     tokio::spawn(async move {
-        println!("[nexus-scheduler] Background Posting Queue Daemon active (30s polling)");
+        println!("[nexus-scheduler] Background Rolling-Queue Daemon active (30s polling)");
         loop {
             tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
             let now = now_ms();
+            let due_posts: Vec<ScheduledPost> = {
+                let guard = get_scheduled_posts_store().read().unwrap_or_else(|e| e.into_inner());
+                let window_ids = super::social_publisher::compute_rolling_push_candidates(
+                    &guard,
+                    now,
+                    0,
+                    super::social_publisher::MAX_ROLLING_SLOTS_PER_PLATFORM,
+                );
+                guard
+                    .iter()
+                    .filter(|p| window_ids.contains(&p.id))
+                    .cloned()
+                    .collect()
+            };
             let mut updated = false;
-            {
-                let mut posts = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
-                for post in posts.iter_mut() {
-                    if post.status == "scheduled" && post.scheduled_time <= now {
-                        println!(
-                            "[nexus-scheduler] Auto-publishing: [{}] {} to {}",
-                            post.id, post.title, post.platform
-                        );
-                        post.status = "published".to_string();
+            for post in due_posts {
+                let res = super::social_publisher::publish_post_via_adapter(&post).await;
+                {
+                    let mut guard = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
+                    if let Some(item) = guard.iter_mut().find(|p| p.id == post.id) {
+                        match &res {
+                            Ok(_) => {
+                                item.status = "published".to_string();
+                                item.error = None;
+                            }
+                            Err(e) => {
+                                item.status = "failed".to_string();
+                                item.error = Some(e.clone());
+                            }
+                        }
                         updated = true;
-                        crate::session::message::emit_event(
-                            "global",
-                            "studio.post_published",
-                            json!({
-                                "id": post.id,
-                                "title": post.title,
-                                "platform": post.platform,
-                                "timestamp": now
-                            }),
-                        );
                     }
+                }
+                if res.is_ok() {
+                    crate::session::message::emit_event(
+                        "global",
+                        "studio.post_published",
+                        json!({
+                            "id": post.id,
+                            "title": post.title,
+                            "platform": post.platform,
+                            "timestamp": now
+                        }),
+                    );
                 }
             }
             if updated {

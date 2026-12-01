@@ -7,16 +7,18 @@ import {
   Calendar,
   CheckCircle2,
   Film,
+  Sparkles,
   Zap,
 } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../lib/utils";
+import { assistSocialCopy } from "../lib/socialApi";
 import { useScheduleStore } from "../hooks/useScheduleStore";
 import { useVideoStock } from "../hooks/useVideoStock";
 import type { ScheduledPost, ScheduleStatus } from "../types/schedule";
 
 export const SchedulePage = memo(function SchedulePage() {
-  const { schedule, queuePost, updatePostTime, cancelPost, markPublished, autoScheduleStock } =
+  const { schedule, queuePost, updatePostTime, updatePostCopy, cancelPost, publishPostNow, autoScheduleStock } =
     useScheduleStore();
   const { stock, updateStockStatus } = useVideoStock();
 
@@ -67,15 +69,34 @@ export const SchedulePage = memo(function SchedulePage() {
     toast.info(`Cancelled scheduled post "${post.videoTitle}"`);
   };
 
-  const handlePublishNow = (post: ScheduledPost) => {
-    toast.loading(`Publishing "${post.videoTitle}" to TikTok...`, { id: `pub-${post.id}` });
-    setTimeout(() => {
-      markPublished(post.id);
+  const handlePublishNow = async (post: ScheduledPost) => {
+    toast.loading(`Publishing "${post.videoTitle}" via engine...`, { id: `pub-${post.id}` });
+    const res = await publishPostNow(post);
+    if (res.ok) {
       if (post.stockId) {
         updateStockStatus(post.stockId, "published");
       }
-      toast.success(`Published to TikTok successfully!`, { id: `pub-${post.id}` });
-    }, 1200);
+      toast.success(res.message || "Published successfully!", { id: `pub-${post.id}` });
+    } else {
+      toast.error(res.message, { id: `pub-${post.id}` });
+    }
+  };
+
+  const handleAssistCopy = async (post: ScheduledPost) => {
+    toast.loading(`Optimizing caption & hashtags...`, { id: `copy-${post.id}` });
+    try {
+      const suggestion = await assistSocialCopy({
+        title: post.videoTitle,
+        platform: post.platform,
+      });
+      updatePostCopy(post.id, suggestion.hook, suggestion.caption, suggestion.tags);
+      toast.success(`Caption & hashtags updated (${suggestion.bestTimeHint})`, { id: `copy-${post.id}` });
+    } catch (err) {
+      toast.error(
+        err instanceof Error ? err.message : "Engine unreachable for copy assist.",
+        { id: `copy-${post.id}` }
+      );
+    }
   };
 
   const handleAutoFill = () => {
@@ -260,6 +281,16 @@ export const SchedulePage = memo(function SchedulePage() {
                 <div className="flex items-center gap-1.5 shrink-0 self-end sm:self-center">
                   {post.status === "queued" && (
                     <>
+                      <button
+                        type="button"
+                        onClick={() => handleAssistCopy(post)}
+                        className="h-7 px-2.5 rounded-lg bg-[var(--bg-input)] hover:bg-[var(--bg-hover)] border border-[var(--border-color)] text-xs text-[var(--text-secondary)] hover:text-white flex items-center gap-1 transition-colors cursor-pointer"
+                        title="Generate optimized hook, caption, and hashtags"
+                      >
+                        <Sparkles className="w-3.5 h-3.5 text-sky-400" />
+                        <span>AI Copy</span>
+                      </button>
+
                       <button
                         type="button"
                         onClick={() => handleOpenEdit(post)}

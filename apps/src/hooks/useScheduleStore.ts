@@ -1,6 +1,12 @@
 import { useState, useEffect, useCallback } from "react";
 import type { ScheduledPost } from "../types/schedule";
 import type { StockVideoItem } from "../types/stock";
+import {
+  cancelPostOnEngine,
+  parseScheduleTimestampMs,
+  publishPostNowOnEngine,
+  schedulePostOnEngine,
+} from "../lib/socialApi";
 
 const STORAGE_KEY = "aetheria_schedule_posts";
 
@@ -80,6 +86,14 @@ export function useScheduleStore() {
       id: `sched-${Date.now().toString(36)}`,
     };
     setSchedule((prev) => [newPost, ...prev]);
+    void schedulePostOnEngine({
+      title: newPost.videoTitle,
+      videoPath: newPost.stockId || "output/video.mp4",
+      caption: newPost.caption,
+      tags: newPost.tags,
+      platform: newPost.platform,
+      scheduledTime: parseScheduleTimestampMs(newPost.scheduledDate, newPost.scheduledTime),
+    }).catch(() => {});
     return newPost;
   }, []);
 
@@ -91,8 +105,15 @@ export function useScheduleStore() {
     );
   }, []);
 
+  const updatePostCopy = useCallback((id: string, hook: string, caption: string, tags: string[]) => {
+    setSchedule((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, hook, caption, tags } : item))
+    );
+  }, []);
+
   const cancelPost = useCallback((id: string) => {
     setSchedule((prev) => prev.filter((item) => item.id !== id));
+    void cancelPostOnEngine(id).catch(() => {});
   }, []);
 
   const markPublished = useCallback((id: string) => {
@@ -108,6 +129,39 @@ export function useScheduleStore() {
       )
     );
   }, []);
+
+  const markFailed = useCallback((id: string) => {
+    setSchedule((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, status: "failed" } : item))
+    );
+  }, []);
+
+  const publishPostNow = useCallback(
+    async (post: ScheduledPost): Promise<{ ok: boolean; message: string }> => {
+      try {
+        const res = await publishPostNowOnEngine({
+          id: post.id,
+          title: post.videoTitle,
+          videoPath: post.stockId || "output/video.mp4",
+          caption: post.caption,
+          tags: post.tags,
+          platform: post.platform,
+          scheduledTime: parseScheduleTimestampMs(post.scheduledDate, post.scheduledTime),
+          status: post.status,
+          createdAt: Date.now(),
+        });
+        markPublished(post.id);
+        return { ok: true, message: res.message };
+      } catch (err) {
+        markFailed(post.id);
+        return {
+          ok: false,
+          message: err instanceof Error ? err.message : "Failed contacting social publisher engine.",
+        };
+      }
+    },
+    [markFailed, markPublished]
+  );
 
   const autoScheduleStock = useCallback((readyItems: StockVideoItem[]) => {
     const slots = [
@@ -143,8 +197,11 @@ export function useScheduleStore() {
     schedule,
     queuePost,
     updatePostTime,
+    updatePostCopy,
     cancelPost,
     markPublished,
+    markFailed,
+    publishPostNow,
     autoScheduleStock,
   };
 }
