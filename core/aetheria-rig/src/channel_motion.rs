@@ -107,6 +107,8 @@ pub struct ChannelMotionDoc {
     pub duration: f32,
     #[serde(rename = "loop", default)]
     pub looping: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none", alias = "layerMode")]
+    pub layer_mode: Option<String>,
     pub tracks: Vec<ChannelTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ChannelEvent>,
@@ -252,6 +254,12 @@ impl ChannelMotionDoc {
         if self.events.len() > MAX_CHANNEL_EVENTS {
             return Err(format!("[PERIKSA] channelMotion.events.len()={} melebihi batas {MAX_CHANNEL_EVENTS}", self.events.len()));
         }
+        if let Some(ref lm) = self.layer_mode {
+            let low = lm.trim().to_ascii_lowercase();
+            if !low.is_empty() && !matches!(low.as_str(), "replace" | "overlay") {
+                return Err(format!("[PERIKSA] channelMotion.layerMode='{}' tidak valid (nilai valid: [replace, overlay])", lm));
+            }
+        }
 
         let mut ch_to_track: HashMap<&str, usize> = HashMap::with_capacity(self.tracks.len());
         let mut reg_indices = Vec::with_capacity(self.tracks.len());
@@ -370,6 +378,13 @@ impl ChannelMotionDoc {
 }
 
 impl CompiledChannelMotion {
+    pub fn is_overlay(&self) -> bool {
+        self.doc
+            .layer_mode
+            .as_deref()
+            .is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"))
+    }
+
     pub(crate) fn track_count(&self) -> usize { self.tracks.len() }
 
     pub(crate) fn track_meta(&self, ti: usize) -> (usize, usize, bool, bool) {

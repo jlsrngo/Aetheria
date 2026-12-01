@@ -33,6 +33,9 @@ pub struct ActorTimelineState {
     pub hand_pose: Option<String>,
     pub hand_l_pose: Option<String>,
     pub hand_r_pose: Option<String>,
+    pub focus_target: Option<String>,
+    pub reach_prop: Option<String>,
+    pub reach_hand: Option<String>,
 }
 
 /// Resolves continuous actor root position, yaw, active base/upper action, expression,
@@ -93,6 +96,9 @@ pub fn evaluate_actor_timeline(
                 hand_pose: None,
                 hand_l_pose: None,
                 hand_r_pose: None,
+                focus_target: None,
+                reach_prop: None,
+                reach_hand: None,
             };
         }
 
@@ -175,6 +181,9 @@ pub fn evaluate_actor_timeline(
                 hand_pose: beat.hand_pose.clone(),
                 hand_l_pose: beat.hand_l_pose.clone(),
                 hand_r_pose: beat.hand_r_pose.clone(),
+                focus_target: beat.focus_target.clone(),
+                reach_prop: beat.reach_prop.clone(),
+                reach_hand: beat.reach_hand.clone(),
             };
         }
 
@@ -210,6 +219,9 @@ pub fn evaluate_actor_timeline(
         hand_pose: None,
         hand_l_pose: None,
         hand_r_pose: None,
+        focus_target: None,
+        reach_prop: None,
+        reach_hand: None,
     }
 }
 

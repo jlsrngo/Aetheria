@@ -57,20 +57,30 @@ fn smoothstep01(x: f32) -> f32 {
 fn eval_single_camera_beat(
     beat: &CameraBeat,
     actor_positions: &HashMap<String, Vec3>,
+    prop_positions: Option<&HashMap<String, Vec3>>,
     default_target: Vec3,
     t: f32,
 ) -> Camera3D {
     let dur = (beat.t[1] - beat.t[0]).max(1e-4);
-    let p = smoothstep01((t - beat.t[0]) / dur);
+    let raw_u = ((t - beat.t[0]) / dur).clamp(0.0, 1.0);
+    let p = beat
+        .ease
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|ez| crate::fcurve::eval_fcurve_ease(Some(ez), None, raw_u))
+        .unwrap_or_else(|| smoothstep01(raw_u));
 
     let mut target = if let Some(tp) = beat.target_pos {
         Vec3::from_array(tp)
     } else if let Some(ref tid) = beat.target {
-        actor_positions
-            .get(tid)
-            .copied()
-            .unwrap_or(Vec3::ZERO)
-            + Vec3::new(0.0, 0.82, 0.0)
+        if let Some(apos) = actor_positions.get(tid) {
+            *apos + Vec3::new(0.0, 0.82, 0.0)
+        } else if let Some(ppos) = prop_positions.and_then(|m| m.get(tid)) {
+            *ppos
+        } else {
+            Vec3::ZERO + Vec3::new(0.0, 0.82, 0.0)
+        }
     } else {
         default_target
     };
@@ -145,6 +155,16 @@ pub fn evaluate_camera(
     actor_positions: &HashMap<String, Vec3>,
     t: f32,
 ) -> Camera3D {
+    evaluate_camera_with_targets(beats, actor_positions, None, t)
+}
+
+/// Evaluates the active `CameraBeat` supporting optional timed prop world positions and `CameraBeat.ease`.
+pub fn evaluate_camera_with_targets(
+    beats: &[CameraBeat],
+    actor_positions: &HashMap<String, Vec3>,
+    prop_positions: Option<&HashMap<String, Vec3>>,
+    t: f32,
+) -> Camera3D {
     let default_target = actor_positions
         .values()
         .next()
@@ -166,11 +186,11 @@ pub fn evaluate_camera(
         };
     };
 
-    let cur = eval_single_camera_beat(&beats[idx], actor_positions, default_target, t);
+    let cur = eval_single_camera_beat(&beats[idx], actor_positions, prop_positions, default_target, t);
     let blend_dur = 0.55f32;
     let since_start = t - beats[idx].t[0];
     if idx > 0 && since_start >= 0.0 && since_start < blend_dur {
-        let prev = eval_single_camera_beat(&beats[idx - 1], actor_positions, default_target, beats[idx - 1].t[1]);
+        let prev = eval_single_camera_beat(&beats[idx - 1], actor_positions, prop_positions, default_target, beats[idx - 1].t[1]);
         let w = smoothstep01(since_start / blend_dur);
         return Camera3D {
             eye: prev.eye.lerp(cur.eye, w),

@@ -253,6 +253,9 @@ mod tests {
                 beat_progress: (t / 6.0).clamp(0.0, 1.0),
                 move_speed: 0.0,
                 seat_height: 0.30,
+                focus_target: None,
+                reach_prop: None,
+                reach_hand: None,
             };
             build_procedural_pose(&tl, props, 1.0, t)
         };

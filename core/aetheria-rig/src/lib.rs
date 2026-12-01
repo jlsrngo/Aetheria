@@ -59,6 +59,7 @@ pub mod spring;
 pub mod sprite_actor;
 pub mod sprite_clip;
 pub mod stage;
+pub mod universal_motion;
 pub mod vrm_extensions;
 pub mod vrm_spring;
 
@@ -142,6 +143,11 @@ pub use sprite_clip::{
     pick_best_loop_window, register_and_crop_frames, soft_matte_key_frame,
     write_sprite_clip_package, LoadedSpriteClip, RgbaFrame, SpriteClipManifest,
     SpriteIngestOptions,
+};
+pub use stage::{build_stage_draw_items, build_stage_draw_items_at, resolve_stage_environment};
+pub use universal_motion::{
+    evaluate_prop_transform, resolve_scene_props_at, validate_universal_spec, PropAttachmentSpec,
+    PropTransformKey,
 };
 pub use vrm_spring::{apply_vrm_spring_bones, parse_vrm_spring_chains, VrmSpringChain, VrmSpringJoint};
 

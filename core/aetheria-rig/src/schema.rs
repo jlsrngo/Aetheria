@@ -143,6 +143,7 @@ impl RigFilmSpec {
                 }
             }
         }
+        crate::universal_motion::validate_universal_spec(self)?;
         Ok(())
     }
 }
@@ -201,7 +202,7 @@ fn default_one() -> f32 {
     1.0
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PropSpec {
     pub id: String,
     pub kind: String,
@@ -215,6 +216,10 @@ pub struct PropSpec {
     pub seat_height: Option<f32>,
     #[serde(default)]
     pub color: Option<String>,
+    #[serde(default)]
+    pub keys: Vec<crate::universal_motion::PropTransformKey>,
+    #[serde(default, alias = "attachTo")]
+    pub attach_to: Option<crate::universal_motion::PropAttachmentSpec>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -425,7 +430,7 @@ pub struct StyleOverride {
     pub modules: std::collections::HashMap<String, String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TimelineBeat {
     pub t: [f32; 2],
     pub actor: String,
@@ -474,6 +479,12 @@ pub struct TimelineBeat {
     pub hand_l_pose: Option<String>,
     #[serde(default, alias = "handRPose")]
     pub hand_r_pose: Option<String>,
+    #[serde(default, alias = "focusTarget")]
+    pub focus_target: Option<String>,
+    #[serde(default, alias = "reachProp")]
+    pub reach_prop: Option<String>,
+    #[serde(default, alias = "reachHand")]
+    pub reach_hand: Option<String>,
 }
 
 fn default_base_action() -> String {

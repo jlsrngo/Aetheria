@@ -367,6 +367,7 @@ fn render_motion_video(
                 hand_r_pose: None,
                 look_at: None,
                 ease: Some("in_out_sine".into()),
+                ..Default::default()
             }]
         } else if ref_match || bvh_file.is_some() {
             vec![TimelineBeat {
@@ -391,6 +392,7 @@ fn render_motion_video(
                 hand_r_pose: None,
                 look_at: None,
                 ease: Some("in_out_sine".into()),
+                ..Default::default()
             }]
         } else {
             vec![
@@ -416,6 +418,7 @@ fn render_motion_video(
                 hand_r_pose: None,
                 look_at: None,
                 ease: Some("in_out_sine".into()),
+                ..Default::default()
             },
             TimelineBeat {
                 t: [1.9, 4.4],
@@ -439,6 +442,7 @@ fn render_motion_video(
                 hand_r_pose: None,
                 look_at: None,
                 ease: Some("in_out_sine".into()),
+                ..Default::default()
             },
             TimelineBeat {
                 t: [4.4, 6.0],
@@ -462,6 +466,7 @@ fn render_motion_video(
                 hand_r_pose: None,
                 look_at: None,
                 ease: Some("in_out_sine".into()),
+                ..Default::default()
             },
         ]
         },

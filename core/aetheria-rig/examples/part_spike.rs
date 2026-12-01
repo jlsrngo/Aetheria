@@ -375,6 +375,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             hand_r_pose: None,
             look_at: None,
             ease: None,
+            ..Default::default()
         }],
         camera: vec![CameraBeat {
             t: [0.0, 1.0],

@@ -34,6 +34,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                     scale: 1.0,
                     seat_height: Some(0.28),
                     color: None,
+                    ..Default::default()
                 },
                 PropSpec {
                     id: "pohon_1".into(),
@@ -43,6 +44,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                     scale: 1.0,
                     seat_height: None,
                     color: None,
+                    ..Default::default()
                 },
                 PropSpec {
                     id: "lampu_1".into(),
@@ -52,6 +54,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                     scale: 1.0,
                     seat_height: None,
                     color: None,
+                    ..Default::default()
                 },
             ],
         },
@@ -112,6 +115,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 hand_pose: None,
                 hand_l_pose: None,
                 hand_r_pose: None,
+                ..Default::default()
             },
             TimelineBeat {
                 t: [1.5, 2.0],
@@ -135,6 +139,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 hand_pose: None,
                 hand_l_pose: None,
                 hand_r_pose: None,
+                ..Default::default()
             },
             TimelineBeat {
                 t: [2.0, 5.5],
@@ -158,6 +163,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 hand_pose: None,
                 hand_l_pose: None,
                 hand_r_pose: None,
+                ..Default::default()
             },
             TimelineBeat {
                 t: [5.5, 6.2],
@@ -181,6 +187,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 hand_pose: None,
                 hand_l_pose: None,
                 hand_r_pose: None,
+                ..Default::default()
             },
             TimelineBeat {
                 t: [6.2, 9.3],
@@ -204,6 +211,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 hand_pose: None,
                 hand_l_pose: None,
                 hand_r_pose: None,
+                ..Default::default()
             },
             TimelineBeat {
                 t: [9.3, 12.0],
@@ -227,6 +235,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 hand_pose: None,
                 hand_l_pose: None,
                 hand_r_pose: None,
+                ..Default::default()
             },
         ],
         camera: vec![

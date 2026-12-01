@@ -488,7 +488,7 @@ mod tests {
                 speaking: None,
                 hand_pose: Some("open".into()),
                 hand_l_pose: None,
-                hand_r_pose: None,
+                ..Default::default()
             }],
             camera: vec![CameraBeat {
                 t: [0.0, 3.0],

@@ -71,7 +71,7 @@ fn legacy_to_keys_only_doc(id: &str, dur: f32, keys: &[ControlRigKeyframe]) -> C
         }).collect()),
         rate: None, follow: None, osc: Vec::new(),
     }).collect();
-    ChannelMotionDoc { version: 1, id: id.into(), duration: dur, looping: false, tracks, events: Vec::new() }
+    ChannelMotionDoc { version: 1, id: id.into(), duration: dur, looping: false, layer_mode: None, tracks, events: Vec::new() }
 }
 
 fn dense_keys_for(doc_json: &str, step: f32) -> (Vec<ControlRigKeyframe>, usize) {

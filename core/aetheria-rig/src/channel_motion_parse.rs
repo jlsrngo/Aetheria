@@ -134,6 +134,7 @@ impl<'de> de::Deserialize<'de> for ChannelMotionDoc {
             id: String,
             #[serde(alias = "durationSec")] duration: f32,
             #[serde(rename = "loop", alias = "looping", default)] looping: bool,
+            #[serde(default, alias = "layerMode")] layer_mode: Option<String>,
             tracks: Vec<RawTrack>,
             #[serde(default)] events: Vec<serde_json::Value>,
         }
@@ -165,7 +166,7 @@ impl<'de> de::Deserialize<'de> for ChannelMotionDoc {
             .map(|(ei, ev)| parse_event_value(ev, ei))
             .collect::<Result<Vec<_>, _>>()
             .map_err(de::Error::custom)?;
-        Ok(Self { version: raw.version, id: raw.id, duration: raw.duration, looping: raw.looping, tracks, events })
+        Ok(Self { version: raw.version, id: raw.id, duration: raw.duration, looping: raw.looping, layer_mode: raw.layer_mode, tracks, events })
     }
 }
 

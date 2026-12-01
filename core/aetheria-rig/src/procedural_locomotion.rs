@@ -302,6 +302,9 @@ mod tests {
             hand_pose: None,
             hand_l_pose: None,
             hand_r_pose: None,
+            focus_target: None,
+            reach_prop: None,
+            reach_hand: None,
         }
     }
 

@@ -175,6 +175,21 @@ pub fn build_stage_draw_items(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
+    build_stage_draw_items_at(spec, mode, env, camera, project_root, None, renderer, out);
+}
+
+/// Time-aware stage builder supporting resolved `PropSpec` animated transforms and `attachTo` overrides.
+#[allow(clippy::too_many_arguments)]
+pub fn build_stage_draw_items_at(
+    spec: &StageSpec,
+    mode: &str,
+    env: &StageEnvironment,
+    camera: &Camera3D,
+    project_root: Option<&Path>,
+    prop_overrides: Option<&std::collections::HashMap<String, (Vec3, Quat, f32)>>,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) {
     let ol = [0.18, 0.14, 0.12, 1.0];
 
     // 1. 2.5D Ghibli Parallax Backdrop Cards (custom PNGs if present, or procedural Ghibli card)
@@ -299,14 +314,25 @@ pub fn build_stage_draw_items(
 
     // 3. Declarative 3D Diorama Props
     for prop in &spec.props {
-        append_prop(prop, ol, out);
+        let override_tf = prop_overrides.and_then(|m| m.get(&prop.id).copied());
+        append_prop(prop, override_tf, ol, out);
     }
 }
 
-fn append_prop(prop: &PropSpec, ol: [f32; 4], out: &mut Vec<DrawItem>) {
-    let base = Vec3::from_array(prop.pos);
-    let rot = Quat::from_rotation_y(prop.yaw.to_radians());
-    let s = prop.scale.max(0.2);
+fn append_prop(
+    prop: &PropSpec,
+    override_tf: Option<(Vec3, Quat, f32)>,
+    ol: [f32; 4],
+    out: &mut Vec<DrawItem>,
+) {
+    let (base, rot, raw_scale) = override_tf.unwrap_or_else(|| {
+        (
+            Vec3::from_array(prop.pos),
+            Quat::from_rotation_y(prop.yaw.to_radians()),
+            prop.scale,
+        )
+    });
+    let s = raw_scale.max(0.2);
     let tf = |local_pos: Vec3, size: Vec3| -> Mat4 {
         Mat4::from_scale_rotation_translation(size * s, rot, base + rot * (local_pos * s))
     };
