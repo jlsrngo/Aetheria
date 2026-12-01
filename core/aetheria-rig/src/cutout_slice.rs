@@ -21,6 +21,8 @@ pub struct CutoutSliceOptions {
     pub padding_px: u32,
     /// Minimum pixel area for a kept component (`None` = auto scaled by image resolution).
     pub min_area_px: Option<usize>,
+    /// Optional Pilar 1 OKLab quantization + smooth SVG / crisp `tiny-skia` vectorization pass per part.
+    pub vectorize: Option<crate::raster_vectorize::VectorizeOptions>,
 }
 
 impl Default for CutoutSliceOptions {
@@ -30,6 +32,7 @@ impl Default for CutoutSliceOptions {
             tolerance: 0.11,
             padding_px: 4,
             min_area_px: None,
+            vectorize: None,
         }
     }
 }
@@ -40,6 +43,10 @@ pub struct CutoutSlicePart {
     pub index: usize,
     pub id: String,
     pub file: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub svg_file: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette_hex: Vec<String>,
     pub bbox: [u32; 4],
     pub width: u32,
     pub height: u32,
@@ -433,7 +440,17 @@ pub fn slice_cutout_sheet(
             }
         }
 
-        let png = crate::encode_rgba_png(pw, ph, sub_rgba)?;
+        let (out_w, out_h, out_rgba, svg_file, palette_hex) = if let Some(ref vopts) = opts.vectorize {
+            let vres = crate::raster_vectorize::vectorize_rgba_part(pw, ph, &sub_rgba, vopts)?;
+            let svg_rel = format!("parts/{}.svg", id);
+            std::fs::write(out_dir.join(&svg_rel), vres.svg_text.as_bytes())
+                .map_err(|e| format!("Failed writing '{}': {}", svg_rel, e))?;
+            (vres.crisp_width, vres.crisp_height, vres.crisp_rgba, Some(svg_rel), vres.palette_hex)
+        } else {
+            (pw, ph, sub_rgba, None, Vec::new())
+        };
+
+        let png = crate::encode_rgba_png(out_w, out_h, out_rgba)?;
         std::fs::write(out_dir.join(&rel_file), png)
             .map_err(|e| format!("Failed writing '{}': {}", rel_file, e))?;
 
@@ -441,11 +458,13 @@ pub fn slice_cutout_sheet(
             index: num,
             id,
             file: rel_file,
+            svg_file,
+            palette_hex,
             bbox: [comp.min_x, comp.min_y, comp.max_x - comp.min_x + 1, comp.max_y - comp.min_y + 1],
-            width: pw,
-            height: ph,
+            width: out_w,
+            height: out_h,
             area_px: comp.area,
-            aspect: pw as f32 / ph.max(1) as f32,
+            aspect: out_w as f32 / out_h.max(1) as f32,
         });
     }
 

@@ -4,7 +4,7 @@
 
 use aetheria_rig::{
     bind_cutout_rig, slice_cutout_sheet, CutoutBindInput, CutoutRigSpec, CutoutSliceManifest,
-    CutoutSliceOptions,
+    CutoutSliceOptions, VectorizeOptions,
 };
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
@@ -25,6 +25,14 @@ pub struct RigCutoutSliceRequest {
     pub key_color: Option<String>,
     pub tolerance: Option<f32>,
     pub padding_px: Option<u32>,
+    #[serde(default)]
+    pub vectorize: Option<bool>,
+    #[serde(default)]
+    pub max_colors: Option<usize>,
+    #[serde(default)]
+    pub grid_snap: Option<bool>,
+    #[serde(default)]
+    pub outline_width_px: Option<f32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -52,6 +60,23 @@ fn resolve_checked(ws_root: &Path, rel: &str, label: &str) -> Result<PathBuf, St
     Ok(full)
 }
 
+pub(crate) fn build_vectorize_options(
+    vectorize: Option<bool>,
+    max_colors: Option<usize>,
+    grid_snap: Option<bool>,
+    outline_width_px: Option<f32>,
+) -> Option<VectorizeOptions> {
+    if !vectorize.unwrap_or(false) {
+        return None;
+    }
+    Some(VectorizeOptions {
+        max_colors: max_colors.unwrap_or(0).min(32),
+        grid_snap: grid_snap.unwrap_or(false),
+        outline_width_px: outline_width_px.unwrap_or(1.5).clamp(0.0, 8.0),
+        ..Default::default()
+    })
+}
+
 /// Shared workspace-isolated runner reused by both `/api/studio/rig/cutout-slice` and `rig_studio`.
 pub(crate) async fn run_cutout_slice_isolated(
     ws_root: &Path,
@@ -60,6 +85,7 @@ pub(crate) async fn run_cutout_slice_isolated(
     key_color: Option<&str>,
     tolerance: Option<f32>,
     padding_px: Option<u32>,
+    vectorize_opts: Option<VectorizeOptions>,
 ) -> Result<(CutoutSliceManifest, Option<Vec<u8>>), String> {
     let input_full = resolve_checked(ws_root, input_rel, "inputImagePath")?;
     if !input_full.is_file() {
@@ -71,6 +97,7 @@ pub(crate) async fn run_cutout_slice_isolated(
         tolerance: tolerance.unwrap_or(0.11).clamp(0.05, 0.65),
         padding_px: padding_px.unwrap_or(4).min(24),
         min_area_px: None,
+        vectorize: vectorize_opts,
     };
 
     tokio::task::spawn_blocking(move || {
@@ -167,6 +194,12 @@ pub async fn handle_rig_cutout_slice(Json(req): Json<RigCutoutSliceRequest>) -> 
         Ok(p) => p,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
+    let vopts = build_vectorize_options(
+        req.vectorize,
+        req.max_colors,
+        req.grid_snap,
+        req.outline_width_px,
+    );
     match run_cutout_slice_isolated(
         &ws_root,
         &req.input_image_path,
@@ -174,6 +207,7 @@ pub async fn handle_rig_cutout_slice(Json(req): Json<RigCutoutSliceRequest>) -> 
         req.key_color.as_deref(),
         req.tolerance,
         req.padding_px,
+        vopts,
     )
     .await
     {

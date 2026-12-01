@@ -47,6 +47,7 @@ pub mod motion_clip_def;
 pub mod motion_library;
 pub mod motion_path;
 pub mod motion_qa;
+pub mod oklab;
 pub mod part_attach;
 pub mod part_mesh;
 pub mod part_spec;
@@ -55,6 +56,8 @@ pub mod procedural;
 pub mod procedural_locomotion;
 pub mod qa;
 pub mod qa_channels;
+pub mod raster_vectorize;
+mod raster_vectorize_grid;
 pub mod renderer;
 pub mod scene;
 mod scene_assets;
@@ -113,6 +116,11 @@ pub use cutout_rig::{
 };
 pub use cutout_slice::{
     slice_cutout_sheet, CutoutSliceManifest, CutoutSliceOptions, CutoutSlicePart,
+};
+pub use oklab::Oklab;
+pub use raster_vectorize::{
+    quantize_oklab_regions, vectorize_rgba_part, PaletteEdits, VectorizeOptions, VectorizeResult,
+    VectorizedRegion,
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};

@@ -14,8 +14,9 @@ use std::path::{Path, PathBuf};
 
 use crate::paths::{contains_path, locate_ffmpeg_binary, now_ms};
 use crate::studio::rig_bridge::{
-    decode_video_to_rgba_frames, parse_key_rgb_opt, render_rig_film_mp4_sync,
-    render_rig_preview_png_sync, run_cutout_bind_isolated, run_cutout_slice_isolated,
+    build_vectorize_options, decode_video_to_rgba_frames, parse_key_rgb_opt,
+    render_rig_film_mp4_sync, render_rig_preview_png_sync, run_cutout_bind_isolated,
+    run_cutout_slice_isolated,
 };
 use crate::tool::path_guard::resolve_isolated_path;
 
@@ -74,6 +75,22 @@ pub fn rig_studio_tool_definition() -> Value {
                     "inputImagePath": {
                         "type": "string",
                         "description": "For `cutout_slice`: workspace-relative 2.5D cut-out sheet path (e.g. `characters/girl/sheet.jpg`)."
+                    },
+                    "vectorize": {
+                        "type": "boolean",
+                        "description": "For `cutout_slice`: run OKLab quantization + smooth SVG Bezier + crisp tiny-skia PNG reconstruction per sliced part."
+                    },
+                    "maxColors": {
+                        "type": "integer",
+                        "description": "For `cutout_slice` with `vectorize=true`: max palette colors (`0` = auto elbow/tail 2..32)."
+                    },
+                    "gridSnap": {
+                        "type": "boolean",
+                        "description": "For `cutout_slice` with `vectorize=true`: detect pixel/mixel grid scale and snap cleanly before vectorizing."
+                    },
+                    "outlineWidthPx": {
+                        "type": "number",
+                        "description": "For `cutout_slice` with `vectorize=true`: stroke outline width in pixels (default `1.5`)."
                     },
                     "characterDir": {
                         "type": "string",
@@ -493,7 +510,17 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let key_col = args.get("keyColor").or_else(|| args.get("key_color")).and_then(Value::as_str);
             let tol = args.get("tolerance").and_then(Value::as_f64).map(|v| v as f32);
             let pad = args.get("paddingPx").and_then(Value::as_u64).map(|v| v as u32);
-            match run_cutout_slice_isolated(ws_root, input_rel, out_rel, key_col, tol, pad).await {
+            let vectorize = args.get("vectorize").and_then(Value::as_bool);
+            let max_colors = args.get("maxColors").or_else(|| args.get("max_colors")).and_then(Value::as_u64).map(|v| v as usize);
+            let grid_snap = args.get("gridSnap").or_else(|| args.get("grid_snap")).and_then(Value::as_bool);
+            let outline_width_px = args.get("outlineWidthPx").or_else(|| args.get("outline_width_px")).and_then(Value::as_f64).map(|v| v as f32);
+            let vopts = build_vectorize_options(
+                vectorize,
+                max_colors,
+                grid_snap,
+                outline_width_px,
+            );
+            match run_cutout_slice_isolated(ws_root, input_rel, out_rel, key_col, tol, pad, vopts).await {
                 Ok((manifest, grid_bytes)) => {
                     let count = manifest.parts.len();
                     let grid_rel = format!("{}/{}", out_rel.trim().trim_end_matches('/'), manifest.grid_preview);
