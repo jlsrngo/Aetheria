@@ -30,8 +30,8 @@ pub fn rig_studio_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind"],
-                        "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`."
+                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "blueprint_validate", "blueprint_build", "compare_silhouette"],
+                        "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`."
                     },
                     "specPath": {
                         "type": "string",
@@ -95,6 +95,21 @@ pub fn rig_studio_tool_definition() -> Value {
                     },
                     "bindings": {
                         "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`."
+                    },
+                    "blueprint": {
+                        "description": "For `blueprint_validate` / `blueprint_build`: inline `aetheria.character-blueprint/v1` JSON."
+                    },
+                    "blueprintPath": {
+                        "type": "string",
+                        "description": "For `blueprint_validate` / `blueprint_build`: workspace-relative path to `*.blueprint.json`."
+                    },
+                    "referenceImagePath": {
+                        "type": "string",
+                        "description": "For `compare_silhouette`: workspace-relative reference image path."
+                    },
+                    "renderImagePath": {
+                        "type": "string",
+                        "description": "For `compare_silhouette`: workspace-relative rendered frame path."
                     }
                 },
                 "required": ["action"]
@@ -526,9 +541,12 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Err(e) => json!({ "ok": false, "error": e }),
             }
         }
+        "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
+        "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,
+        "compare_silhouette" => crate::tool::rig_blueprint_cmds::execute_compare_silhouette(workspace_dir, args).await,
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette.", other)
         }),
     }
 }

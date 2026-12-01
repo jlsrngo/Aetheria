@@ -169,17 +169,29 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let base_rgb = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
         let shadow_mul = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
         let albedo = tex_rgb * base_rgb;
+        let is_face_sdf = is_v2 && (obj.mtoon_params.w > 1.5);
         var ndotl = dot(n, l);
+        if (is_face_sdf) {
+            // Blender-Lite NprV2 360° anime face SDF shadow curve: avoids polygon nose/cheek triangles
+            let f_len = max(length(obj.mtoon_params.xy), 0.001);
+            let head_fwd = vec3<f32>(obj.mtoon_params.x / f_len, 0.0, obj.mtoon_params.y / f_len);
+            let head_right = vec3<f32>(-head_fwd.z, 0.0, head_fwd.x);
+            let lx = dot(l, head_right);
+            let lz = dot(l, head_fwd);
+            let face_dir_x = clamp((in.uv.x - 0.5) * 2.0, -1.0, 1.0);
+            let face_sdf_ndotl = clamp(lz * 0.72 + face_dir_x * lx * 0.65 + (0.35 - abs(face_dir_x) * 0.28), -1.0, 1.0);
+            ndotl = mix(ndotl, face_sdf_ndotl, 0.80);
+        }
         if (p_str > 0.001) {
             let edge_n = brush_noise_3d(in.world_pos * 16.0) - 0.5;
             ndotl = ndotl + edge_n * 0.16 * p_str;
         }
-        let use_mtoon = obj.mtoon_params.w > 0.5;
-        let shade_shift = select(0.0, clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
-        let shade_toony = select(0.90, obj.mtoon_params.y, use_mtoon);
+        let use_mtoon = (obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5);
+        let shade_shift = select(select(0.0, 0.04, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
+        let shade_toony = select(select(0.90, 0.92, is_face_sdf), obj.mtoon_params.y, use_mtoon);
         let half_w = mix(0.28, 0.055, clamp(shade_toony, 0.0, 1.0));
-        let band_lo = select(0.02, clamp(0.07 - shade_shift - half_w, -1.0, 0.98), use_mtoon);
-        let band_hi = select(0.12, max(band_lo + 0.005, 0.07 - shade_shift + half_w), use_mtoon);
+        let band_lo = select(select(0.02, clamp(0.07 - shade_shift - half_w, -1.0, 0.98), is_face_sdf), clamp(0.07 - shade_shift - half_w, -1.0, 0.98), use_mtoon);
+        let band_hi = select(select(0.12, max(band_lo + 0.005, 0.07 - shade_shift + half_w), is_face_sdf), max(band_lo + 0.005, 0.07 - shade_shift + half_w), use_mtoon);
         var band = smoothstep(band_lo, band_hi, ndotl);
         if (is_v2) {
             let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);

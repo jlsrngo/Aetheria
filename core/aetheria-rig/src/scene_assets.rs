@@ -4,6 +4,7 @@
 use crate::bvh::BvhClip;
 use crate::channel_motion::{ChannelMotionDoc, CompiledChannelMotion};
 use crate::character::{resolve_character_from_def, resolve_character_style, CharacterStyle};
+use crate::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
 use crate::control_channels::ControlChannels;
 use crate::character_def::{CharacterCatalog, CharacterDef};
 use crate::cutout_rig::LoadedCutoutRig;
@@ -16,7 +17,9 @@ use crate::motion_clip_def::MotionClipDef;
 use crate::motion_library::MotionLibrary;
 use crate::part_attach::{prepare_part_set_with_palette, PreparedPartSet};
 use crate::schema::RigFilmSpec;
+use crate::skeleton::RigProportions;
 use crate::sprite_clip::LoadedSpriteClip;
+use crate::unified_anime_base::UnifiedAnimeRig;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -30,6 +33,8 @@ pub(crate) struct SceneAssetCaches {
     pub marker_tracks_cache: HashMap<String, MarkerTrack>,
     pub channel_motions_cache: HashMap<String, CompiledChannelMotion>,
     pub part_sets_cache: HashMap<String, PreparedPartSet>,
+    pub blueprints_cache: HashMap<String, CompiledBlueprint>,
+    pub unified_rigs_cache: HashMap<String, UnifiedAnimeRig>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -328,6 +333,35 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
+    let mut blueprints_cache = HashMap::new();
+    let mut unified_rigs_cache = HashMap::new();
+    for a in &spec.actors {
+        if let Some(ref rel_bp) = a.blueprint_path {
+            let rel = rel_bp.trim();
+            if !rel.is_empty() && !blueprints_cache.contains_key(rel) {
+                let canon_file = resolve_isolated_file(project_root, rel, &a.id, "blueprint_path")?;
+                let raw = std::fs::read_to_string(&canon_file)
+                    .map_err(|e| format!("Failed reading blueprint_path '{}': {}", rel, e))?;
+                let bp_spec: CharacterBlueprintSpec = serde_json::from_str(&raw)
+                    .map_err(|e| format!("[PERIKSA] Invalid blueprint JSON '{}': {}", rel, e))?;
+                let compiled = CompiledBlueprint::compile(&bp_spec, &a.id)?;
+                blueprints_cache.insert(rel.to_string(), compiled);
+            }
+        }
+        if let Some(ref inline_bp) = a.inline_blueprint {
+            let compiled = CompiledBlueprint::compile(inline_bp, &a.id)?;
+            blueprints_cache.insert(format!("inline:{}", a.id), compiled);
+        }
+        if matches!(
+            a.skin_mode.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            Some("unified" | "unified_anime")
+        ) {
+            let props = RigProportions::for_preset(&a.preset, a.proportions.as_deref());
+            let morphs = a.morphs.clone().unwrap_or_default();
+            unified_rigs_cache.insert(a.id.clone(), UnifiedAnimeRig::build(&a.id, props, &morphs));
+        }
+    }
+
     let vo_lipsync = project_root.and_then(|root| {
         let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
         let vo_path = root.join(vo_rel);
@@ -348,6 +382,8 @@ pub(crate) fn preload_scene_assets(
         marker_tracks_cache,
         channel_motions_cache,
         part_sets_cache,
+        blueprints_cache,
+        unified_rigs_cache,
         vo_lipsync,
     })
 }

@@ -3,6 +3,7 @@
 //! - Extracts EVERY ```json block in `RIG_API.md` and validates it against the real Rust validator!
 //! - Verifies every shipped `assets/clips/*.motion.json` <= 4 KiB (G6) and passes `MotionClipDef::validate()`.
 
+use aetheria_rig::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
 use aetheria_rig::gltf_profile::ModelProfileSpec;
 use aetheria_rig::{
     evaluate_motion_clip_qa, evaluate_rig_channel_qa, ChannelMotionDoc, ControlChannels,
@@ -50,7 +51,7 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     );
 
     let blocks = extract_json_blocks(&raw);
-    assert_eq!(blocks.len(), 6, "expected 6 JSON examples in RIG_API.md");
+    assert_eq!(blocks.len(), 7, "expected 7 JSON examples in RIG_API.md");
 
     // 1. RigFilmSpec example
     let film: RigFilmSpec = serde_json::from_str(&blocks[0]).expect("parse RigFilmSpec example");
@@ -94,7 +95,12 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     let cm_scene = RigScene::new(cm_film, None).expect("RigScene::new on ChannelMotion example");
     let qa_v2 = evaluate_rig_channel_qa(&cm_scene, Some(24));
     assert_eq!(qa_v2.status, "pass", "RIG_API.md ChannelMotion example QA failed: {:?}", qa_v2.issues);
-    println!("M3_RIG_API_OK: {} bytes, 6/6 JSON examples validated", raw.len());
+
+    // 7. CharacterBlueprintSpec example
+    let bp: CharacterBlueprintSpec = serde_json::from_str(&blocks[6]).expect("parse CharacterBlueprintSpec example");
+    CompiledBlueprint::compile(&bp, &bp.name).expect("CompiledBlueprint::compile on RIG_API.md example");
+
+    println!("M3_RIG_API_OK: {} bytes, 7/7 JSON examples validated", raw.len());
 }
 
 #[test]

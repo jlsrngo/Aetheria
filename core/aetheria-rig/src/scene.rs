@@ -56,6 +56,8 @@ pub struct RigScene {
     marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
     channel_motions_cache: HashMap<String, crate::channel_motion::CompiledChannelMotion>,
     part_sets_cache: HashMap<String, PreparedPartSet>,
+    blueprints_cache: HashMap<String, crate::character_blueprint::CompiledBlueprint>,
+    unified_rigs_cache: HashMap<String, crate::unified_anime_base::UnifiedAnimeRig>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -80,6 +82,8 @@ impl RigScene {
             marker_tracks_cache: caches.marker_tracks_cache,
             channel_motions_cache: caches.channel_motions_cache,
             part_sets_cache: caches.part_sets_cache,
+            blueprints_cache: caches.blueprints_cache,
+            unified_rigs_cache: caches.unified_rigs_cache,
             vo_lipsync: caches.vo_lipsync,
         })
     }
@@ -757,8 +761,33 @@ impl RigScene {
                     continue;
                 }
             }
-            if !actor.hide_mannequin_body {
-                if let Some(style) = self.actor_styles.get(&actor.id) {
+            let active_bp = actor
+                .blueprint_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|rel| self.blueprints_cache.get(rel))
+                .or_else(|| {
+                    actor
+                        .inline_blueprint
+                        .as_ref()
+                        .and_then(|_| self.blueprints_cache.get(&format!("inline:{}", actor.id)))
+                });
+            let suppress_mannequin_by_bp = active_bp.is_some_and(|bp| bp.has_unified_base());
+            if let Some(bp) = active_bp {
+                bp.emit_draw_items(
+                    &actor.id,
+                    skel,
+                    t,
+                    self.actor_styles.get(&actor.id),
+                    renderer,
+                    &mut items,
+                );
+            }
+            if !actor.hide_mannequin_body && !suppress_mannequin_by_bp {
+                if let (Some(unified), Some(style)) = (self.unified_rigs_cache.get(&actor.id), self.actor_styles.get(&actor.id)) {
+                    unified.emit_draw_items(&actor.id, skel, style, renderer, &mut items);
+                } else if let Some(style) = self.actor_styles.get(&actor.id) {
                     build_character_draw_items_with_hands(
                         skel,
                         style,

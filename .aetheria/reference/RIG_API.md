@@ -179,3 +179,44 @@ Stateless (`<= 16 KiB`, `duration` `0.05..=60s`, `<= 40` tracks, `<= 64` keys, `
 - `feet.{plantedDriftMaxM, groundPenMaxM, clampFrames}`: checked on EVERY `ground_locked` frame (`drift warn >= 0.008 m`, `fail >= 0.025 m`; `pen fail > 0.005 m`)
 - `seam.jumpRatio` (`warn > 6.5x`), `aliasRisk` (`hz > fps/2`), `issues`: deterministic numeric fixes (no `includeImages` needed until `status == "pass"`).
 
+---
+
+## 7. Unified Anime Base & Character Blueprint (`aetheria.character-blueprint/v1`)
+
+Opt-in smooth continuous DQS anime base via `actors[].skinMode: "unified"` + `morphs` (`headRatio`, `cheekFullness`, `chinSharpness`, `jawWidth`, `faceLength`, `shoulderWidth`, `limbSlimness`, `eyeStyle`, `irisColor`, `mouthShape`), OR compose non-humanoid appendages/creatures with `actors[].blueprintPath` / `inlineBlueprint` (validated by `rig_studio` sub-actions `blueprint_validate`, `blueprint_build`, `compare_silhouette`):
+- `skeleton.customChains`: attach procedural chains (`tail`, `ear_L` + `mirrorX: "ear_R"`, `spring`: `"fluffy"|"bouncy"|"cloth"|"stiff"`) to any humanoid bone.
+- `parts[].geometry`: `"tube_lathe"` along custom chain, `"extrude"` 2D polygon; OR `vector2d` (`ellipse|capsule|teardrop|star|freehand`); `modifiers`: `subsurf`, `solidify`, `cloth_folds`, `shrinkwrap`, `curve_ribbon`; `warpOverrides` MLS pins + painterly `paint` (`brush_stroke|wash|hatch|stitch|face_preset`).
+
+```json
+{
+  "schema": "aetheria.character-blueprint/v1",
+  "name": "fox_chibi",
+  "skeleton": {
+    "mode": "humanoid22",
+    "proportions": "chibi",
+    "customChains": [
+      { "name": "tail", "attach": "Pelvis", "offset": [0, 0.05, -0.1], "dir": [0, 0.3, -1.0], "segments": 4, "length": 0.65, "spring": "fluffy" },
+      { "name": "ear_L", "attach": "Head", "offset": [-0.11, 0.16, 0], "dir": [-0.35, 1.0, 0], "segments": 2, "length": 0.22, "spring": "bouncy", "mirrorX": "ear_R" }
+    ]
+  },
+  "base": { "unifiedAnime": true, "morphs": { "headRatio": 1.15, "cheekFullness": 0.35, "chinSharpness": 0.5 } },
+  "parts": [
+    {
+      "id": "fox_tail",
+      "geometry": { "type": "tubeLathe", "chain": "tail", "radii": [0.05, 0.12, 0.02], "radialSegments": 10 },
+      "skin": { "bones": ["tail"], "autoWeight": "heat" },
+      "color": "#F2A65A"
+    },
+    {
+      "id": "fox_ear_L",
+      "geometry": { "type": "tubeLathe", "chain": "ear_L", "radii": [0.06, 0.005], "radialSegments": 10 },
+      "skin": { "bones": ["ear_L"], "autoWeight": "heat" },
+      "mirrorTo": "fox_ear_R",
+      "mirrorBones": { "ear_L": "ear_R" },
+      "color": "#E67E22"
+    }
+  ]
+}
+```
+
+

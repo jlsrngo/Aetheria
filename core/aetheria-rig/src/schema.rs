@@ -108,6 +108,7 @@ impl RigFilmSpec {
                 ("channel_motion_path", a.channel_motion_path.as_deref()),
                 ("part_set", a.part_set.as_deref()),
                 ("character_def", a.character_def.as_deref()),
+                ("blueprint_path", a.blueprint_path.as_deref()),
             ] {
                 if let Some(mp) = path_opt {
                     let trimmed = mp.trim();
@@ -127,6 +128,21 @@ impl RigFilmSpec {
             }
             if let Some(ref cm) = a.inline_channel_motion {
                 cm.compile(crate::control_channels::ControlChannels::load_embedded())?;
+            }
+            if let Some(ref sm) = a.skin_mode {
+                let s = sm.trim().to_ascii_lowercase();
+                if !matches!(s.as_str(), "" | "mannequin" | "capsule" | "unified" | "unified_anime") {
+                    return Err(format!(
+                        "[PERIKSA] Actor '{}' skinMode='{}' tidak dikenal (nilai valid: [mannequin, unified])",
+                        a.id, sm
+                    ));
+                }
+            }
+            if let Some(ref morphs) = a.morphs {
+                morphs.validate(&format!("Actor '{}'.morphs", a.id))?;
+            }
+            if let Some(ref bp) = a.inline_blueprint {
+                crate::character_blueprint::validate_character_blueprint(bp)?;
             }
         }
         for b in &self.timeline {
@@ -305,6 +321,18 @@ pub struct ActorSpec {
     /// Optional deterministic CPU recolor & UV-decal variant applied to `model_path` without mutating the base model.
     #[serde(default)]
     pub variant: Option<crate::gltf_variant::GltfVariantSpec>,
+    /// Optional Blender-Lite skinning mode (`"mannequin"` default or `"unified"` continuous DQS anime base).
+    #[serde(default, alias = "skinMode")]
+    pub skin_mode: Option<String>,
+    /// Optional anime shape-key morphs when `skinMode == "unified"`.
+    #[serde(default)]
+    pub morphs: Option<crate::unified_anime_base::AnimeMorphSpec>,
+    /// Optional workspace-relative path to `"aetheria.character-blueprint/v1"` JSON (`characters/*.blueprint.json`).
+    #[serde(default, alias = "blueprintPath")]
+    pub blueprint_path: Option<String>,
+    /// Optional inline `"aetheria.character-blueprint/v1"` creative character blueprint.
+    #[serde(default, alias = "inlineBlueprint")]
+    pub inline_blueprint: Option<crate::character_blueprint::CharacterBlueprintSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

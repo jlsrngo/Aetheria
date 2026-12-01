@@ -19,6 +19,10 @@ pub enum ModifierSpec {
     Solidify { thickness: f32 },
     /// Organic cloth-fold displacement along normals, tapered at top/bottom seams.
     ClothFolds { amp: f32, freq: f32 },
+    /// Clamps vertices smoothly outside a vertical cylinder/torso envelope (`radius + offset`) to avoid inner clipping.
+    Shrinkwrap { target_radius: f32, offset: f32 },
+    /// Tapers and twists ribbons/hair strands smoothly along UV `v` (`width_taper` 0..0.95, `twist_deg` -180..180).
+    CurveRibbon { width_taper: f32, twist_deg: f32 },
 }
 
 pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String> {
@@ -61,6 +65,34 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
                     ));
                 }
             }
+            ModifierSpec::Shrinkwrap { target_radius, offset } => {
+                if !target_radius.is_finite() || *target_radius <= 0.01 || *target_radius > 1.5 {
+                    return Err(format!(
+                        "[PERIKSA] {}.modifiers[{}].shrinkwrap.target_radius harus (0.01; 1.5]",
+                        ctx, i
+                    ));
+                }
+                if !offset.is_finite() || *offset < 0.0 || *offset > 0.25 {
+                    return Err(format!(
+                        "[PERIKSA] {}.modifiers[{}].shrinkwrap.offset harus [0; 0.25]",
+                        ctx, i
+                    ));
+                }
+            }
+            ModifierSpec::CurveRibbon { width_taper, twist_deg } => {
+                if !width_taper.is_finite() || *width_taper < 0.0 || *width_taper > 0.95 {
+                    return Err(format!(
+                        "[PERIKSA] {}.modifiers[{}].curve_ribbon.width_taper harus [0; 0.95]",
+                        ctx, i
+                    ));
+                }
+                if !twist_deg.is_finite() || *twist_deg < -180.0 || *twist_deg > 180.0 {
+                    return Err(format!(
+                        "[PERIKSA] {}.modifiers[{}].curve_ribbon.twist_deg harus [-180; 180]",
+                        ctx, i
+                    ));
+                }
+            }
         }
     }
     Ok(())
@@ -81,6 +113,29 @@ pub fn apply_modifiers(mesh: &mut MeshData, mods: &[ModifierSpec], part_id: &str
             }
             ModifierSpec::ClothFolds { amp, freq } => {
                 apply_cloth_folds(mesh, *amp, *freq);
+            }
+            ModifierSpec::Shrinkwrap { target_radius, offset } => {
+                let min_r = target_radius + offset;
+                for v in &mut mesh.vertices {
+                    let r_xz = (v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]).sqrt();
+                    if r_xz > 1e-5 && r_xz < min_r {
+                        let s = min_r / r_xz;
+                        v.pos[0] *= s;
+                        v.pos[2] *= s;
+                    }
+                }
+            }
+            ModifierSpec::CurveRibbon { width_taper, twist_deg } => {
+                for v in &mut mesh.vertices {
+                    let u_t = v.uv[1].clamp(0.0, 1.0);
+                    let scale_xz = (1.0 - width_taper * u_t).max(0.05);
+                    let ang = (twist_deg * u_t).to_radians();
+                    let (sa, ca) = ang.sin_cos();
+                    let x = v.pos[0] * scale_xz;
+                    let z = v.pos[2] * scale_xz;
+                    v.pos[0] = x * ca - z * sa;
+                    v.pos[2] = x * sa + z * ca;
+                }
             }
         }
         if mesh.vertices.len() > MAX_VERTS_PER_PART {

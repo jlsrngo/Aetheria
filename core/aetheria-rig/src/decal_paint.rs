@@ -86,7 +86,70 @@ pub enum PaintOp {
         dy: f32,
         op_ref: Box<PaintOp>,
     },
+    BrushStroke {
+        points: Vec<[f32; 2]>,
+        color: String,
+        width: f32,
+        #[serde(default)]
+        taper: f32,
+        #[serde(default = "default_one")]
+        opacity: f32,
+    },
+    Wash {
+        cx: f32,
+        cy: f32,
+        r: f32,
+        color: String,
+        #[serde(default = "default_wash_op")]
+        opacity: f32,
+    },
+    Hatch {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        spacing: f32,
+        #[serde(default = "default_hatch_ang", alias = "angleDeg")]
+        angle_deg: f32,
+        color: String,
+        #[serde(default = "default_one", alias = "strokeW")]
+        stroke_w: f32,
+        #[serde(default)]
+        cross: bool,
+    },
+    Stitch {
+        points: Vec<[f32; 2]>,
+        color: String,
+        #[serde(default = "default_dash", alias = "dashLen")]
+        dash_len: f32,
+        #[serde(default = "default_dash", alias = "gapLen")]
+        gap_len: f32,
+        #[serde(default = "default_one", alias = "strokeW")]
+        stroke_w: f32,
+    },
+    FacePreset {
+        #[serde(default = "default_eye_style", alias = "eyeStyle")]
+        eye_style: String,
+        #[serde(default = "default_iris", alias = "irisColor")]
+        iris_color: String,
+        #[serde(default = "default_one", alias = "lashWeight")]
+        lash_weight: f32,
+        #[serde(default = "default_wash_op", alias = "blushStrength")]
+        blush_strength: f32,
+        #[serde(default, alias = "browAngle")]
+        brow_angle: f32,
+        #[serde(default = "default_mouth", alias = "mouthShape")]
+        mouth_shape: String,
+    },
 }
+
+fn default_one() -> f32 { 1.0 }
+fn default_wash_op() -> f32 { 0.45 }
+fn default_hatch_ang() -> f32 { 45.0 }
+fn default_dash() -> f32 { 8.0 }
+fn default_eye_style() -> String { "anime".to_string() }
+fn default_iris() -> String { "#355c9a".to_string() }
+fn default_mouth() -> String { "smile".to_string() }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -271,6 +334,13 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             validate_op(op_ref, idx, false)?;
             Ok(*count as usize)
         }
+        other => {
+            if let Some(n) = crate::decal_paint_brushes::validate_painterly_op(other, &prefix)? {
+                Ok(n)
+            } else {
+                unreachable!()
+            }
+        }
     }
 }
 
@@ -431,6 +501,9 @@ fn execute_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform) -> Result<(), String
                 execute_op(pm, op_ref, shift)?;
             }
         }
+        other => {
+            let _ = crate::decal_paint_brushes::execute_painterly_op(pm, other, xf)?;
+        }
     }
     Ok(())
 }
@@ -546,5 +619,37 @@ mod tests {
             assert!(res.is_err(), "G2 case {} must be rejected", idx);
             assert!(res.unwrap_err().contains("[PERIKSA]"));
         }
+    }
+
+    #[test]
+    fn painterly_brushes_wash_hatch_stitch_and_face_preset_are_deterministic() {
+        let spec = PaintSpec {
+            version: 1,
+            size: [256, 256],
+            ops: vec![
+                PaintOp::Fill { color: "#fde2d4".into() },
+                PaintOp::FacePreset {
+                    eye_style: "anime".into(), iris_color: "#2c64a8".into(),
+                    lash_weight: 1.2, blush_strength: 0.6, brow_angle: 5.0, mouth_shape: "smile".into(),
+                },
+                PaintOp::Wash { cx: 128.0, cy: 190.0, r: 42.0, color: "#ff99aa".into(), opacity: 0.35 },
+                PaintOp::BrushStroke {
+                    points: vec![[32.0, 220.0], [128.0, 232.0], [224.0, 220.0]],
+                    color: "#223344".into(), width: 6.0, taper: 0.7, opacity: 0.9,
+                },
+                PaintOp::Hatch {
+                    x: 16.0, y: 16.0, w: 64.0, h: 64.0, spacing: 12.0, angle_deg: 45.0,
+                    color: "#334455".into(), stroke_w: 1.5, cross: true,
+                },
+                PaintOp::Stitch {
+                    points: vec![[20.0, 240.0], [236.0, 240.0]],
+                    color: "#f5d780".into(), dash_len: 8.0, gap_len: 6.0, stroke_w: 2.0,
+                },
+            ],
+        };
+        let r1 = paint_to_rgba(&spec).expect("painterly render");
+        let r2 = paint_to_rgba(&spec).expect("painterly render 2");
+        assert_eq!(r1.len(), 256 * 256 * 4);
+        assert_eq!(r1, r2);
     }
 }

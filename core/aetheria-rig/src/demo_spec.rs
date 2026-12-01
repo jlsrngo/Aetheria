@@ -92,6 +92,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             inline_character_def: None,
             model_profile: None,
             variant: None,
+            ..Default::default()
         }],
         timeline: vec![
             TimelineBeat {

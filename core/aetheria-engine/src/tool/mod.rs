@@ -27,6 +27,7 @@ pub mod ref_filmstrip;
 pub mod ref_probe;
 pub mod render;
 pub mod render_command;
+pub mod rig_blueprint_cmds;
 pub mod rig_studio;
 pub mod sfx;
 pub mod skill_inspector;
