@@ -1,67 +1,120 @@
 # Aetheria Rig Engine Contract (`RIG_API.md`)
 
-Aetheria's pure-Rust GPU rigging engine (`aetheria-rig`) handles **natural character biomechanics, physics, skinning, and rendering** so the LLM only authors compact declarative JSON (`rig-film.json`) and focuses skills purely on **visual style & storytelling**.
+Pure-Rust GPU rigging, biomechanics, physics, and MToon toon renderer (`aetheria-rig`).
+**Lightweight Workflow (1 write + ≤ 2 verify calls per artifact):**
+1. Inspect data-generated catalog once: `rig_studio({ action: "describe" })` (returns characters, modules by category, bones, `controlRigRanges`, stages, actions, fcurves, clips).
+2. Write declarative JSON (`rig-film.json`, `*.motion.json`, or `*.profile.json`) in the active isolated workspace.
+3. Verify numerically first (≤ 4 KiB JSON, zero image payload): `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` — pass `includeImages: true` only when visual frames are needed, or call `rig_studio({ action: "qa", specPath: "rig-film.json" })`.
+4. Export final MP4: `rig_studio({ action: "render", specPath: "rig-film.json", outputName: "<slug>.mp4" })`.
 
-## Agent Workflow (4 Steps)
-1. **Inspect presets & closed clip vocabulary:** call `rig_studio({ action: "presets" })` and `rig_studio({ action: "list_clips" })` (returns only `id`, `tag`, `durasiDetik`).
-2. **Write `rig-film.json`** inside the active isolated workspace using `write` — pick real mocap motion styles via `timeline[].clip_id` (validated by `[PERIKSA]`).
-3. **Self-verify motion & visuals:**
-   - `rig_studio({ action: "qa", specPath: "rig-film.json" })` — checks `ikFootDriftMaxM`, `ikClampFrames`, `groundPenetrationMaxM`, `contralateralWalkOk`, and attaches an 8-frame contact-travel strip to vision.
-   - `rig_studio({ action: "preview", specPath: "rig-film.json", timestamps: [0.5, 2.5, 5.0] })` — attaches GPU-rendered frames directly to vision.
-4. **Export MP4:** `rig_studio({ action: "render", specPath: "rig-film.json", outputName: "<slug>.mp4" })`.
+Unknown IDs (preset, hair/module, bone, palette slot, material, ease) always fail loudly with `[PERIKSA]` + valid options (no silent fallback).
 
-## Minimal `rig-film.json` Schema (9:16 TikTok-First)
+---
+
+## 1. `rig-film.json` (`RigFilmSpec`) — Complete Example
+
+Supports `renderProfile` (`"npr_v2"` | `"legacy"`), `painterlyStrength` (`0.0..=1.0`), `.vrm`/`.glb` (`modelPath`), procedural characters (`preset` + `styleOverride.palette`/`modules`), `controlRigKeys`, `markerTrackPath`, `partSet`/`inlinePartSet`, `manualPoses`, `springBones`, and `audio.vo` WAV lip-sync.
+
 ```json
 {
   "version": 1,
   "mode": "3d-stickman",
-  "width": 1080,
-  "height": 1920,
-  "fps": 24,
-  "anime_stepped_fps": 12,
-  "audio": { "vo": "audio/vo.wav" },
-  "stage": {
-    "preset": "jalan_senja",
-    "backdrop_25d": "img/anime_bg.png",
-    "props": [
-      { "id": "bench_1", "kind": "park_bench", "pos": [1.4, 0.0, -0.25], "seat_height": 0.28 }
-    ]
-  },
+  "width": 540,
+  "height": 960,
+  "fps": 30,
+  "renderProfile": "npr_v2",
+  "painterlyStrength": 0.25,
+  "stage": { "preset": "studio_putih" },
   "actors": [
     {
       "id": "hero",
       "preset": "aria",
-      "model_path": "models/aria.vrm",
-      "start_pos": [0, 0, 0],
-      "start_yaw": 15,
-      "scale": 1.0
+      "styleOverride": {
+        "palette": { "hair": "#3a2520", "shirt": "#2e5c8a" },
+        "modules": { "hair": "ponytail" }
+      },
+      "controlRigKeys": [
+        { "t": 0.0, "ease": "in_out_cubic", "crouch": 0.0, "armR": { "raise": 0.2, "bend": 0.2 } },
+        { "t": 1.8, "ease": "in_out_cubic", "turnYawDeg": -90.0, "crouch": 0.4, "armR": { "raise": 0.85, "bend": 0.25 }, "legL": { "lift": 0.5, "forward": 0.4 } },
+        { "t": 3.6, "ease": "in_out_cubic", "turnYawDeg": 0.0, "crouch": 0.0, "armR": { "raise": 0.2, "bend": 0.2 } }
+      ]
     }
   ],
   "timeline": [
-    { "t": [0.0, 1.5], "actor": "hero", "base": "idle", "upper": "wave", "expr": "senang" },
-    { "t": [1.5, 4.0], "actor": "hero", "base": "walk", "move_to": [1.4, 0, 0], "yaw": 85, "yaw_to": 85, "ease": "anime_snap", "expr": "semangat" }
+    { "t": [0.0, 3.6], "actor": "hero", "base": "idle", "expr": "neutral" }
   ],
   "camera": [
-    { "t": [0.0, 4.0], "mode": "track", "target": "hero", "dist": 3.2, "height": 0.42, "fov": 44 }
+    { "t": [0.0, 3.6], "mode": "static", "eyePos": [0, 0.9, 2.6], "targetPos": [0, 0.85, 0], "fov": 34 }
   ]
 }
 ```
 
-## Actor Rendering Modes (Pick Best Asset Available)
-1. **Real Anime 3D Model (`.vrm` / `.glb`) — Highest 3D Quality:**
-   - Set `actors[].model_path` (workspace-relative, e.g. `"models/aria.vrm"`).
-   - Engine automatically applies **MToon textured cel-shading + ink outline**, **4-bone skeletal skinning**, **VRM 0.x/1.0 SpringBone hair/cape/skirt physics**, **BlendShape expressions & WAV lip-sync**, and **humanoid retargeting** (or embedded glTF clip via `model_animation`).
-2. **2D Animated `SpriteClip` (ala hand-drawn / AI anime sprite sets):**
-   - Convert a video/GIF once via `rig_studio({ action: "sprite_ingest", inputVideoPath: "raw/walk.mp4", outputDir: "sprites/walk", mode: "loop", fps: 12 })`.
-   - Bind via `actors[].sprite_clips: { "idle": "sprites/idle", "walk": "sprites/walk", "run": "sprites/run" }`.
-3. **Built-in Procedural Presets (`aria`, `mannequin`, `kribo`, `habibie`, `bos`, `nadia`, `sari`, `raka`):**
-   - Instant zero-asset fallback; supports `hide_mannequin_body`, custom `pointers`, and 2.5D LBS `attachments` (`skin_bones`).
+### Limits & Rules (`[PERIKSA]`)
+- Dimensions: `64..=3840`, `fps`: `1..=120`. All workspace paths must be relative (no `..` or absolute paths).
+- `controlRigKeys`: strict 1-DOF elbow (`6°..132°`) & knee hinges, torso anti-clipping, grounded 2-Bone Foot IK when `leg.lift <= 0.02`. Ranges: `turnYawDeg` `[-180, 180]`, `crouch`/`jumpHeight` `[0, 1]`, `leanForward` `[-0.6, 1]`, `leanSide`/`chestTwist`/`hipSway` `[-1, 1]`, `headYaw` `[-65, 65]`, `headPitch` `[-38, 38]`, `headRoll` `[-30, 30]`.
+- `markerTrackPath`: workspace-relative path to `markers.json` produced by `core/ref_extractor/marker_tracker.py` (13 anatomical markers).
+- `partSet` / `inlinePartSet`: up to `24` procedural 3D parts (`box`, `sphere`, `capsule`, `lathe`, `sweep`) anchored to humanoid bones.
 
-## Natural Motion & Timing Features (Handled by Engine)
-- **Base Actions & Closed Mocap Vocabulary:** use `clip_id: "<id from list_clips>"` (e.g. `s2_walk_neutral`, `s2_walk_proud`, `s2_walk_depressed`, `s2_idle_neutral`, `s3_walk_straight`, `s3_idle_standing`, `s3_walk_brisk`) for licensed mocap motion with automatic +Z heading alignment, grounding, and 0.28s crossfades; or procedural `base`: `idle`, `walk`, `run`, `sneak`, `attack`, `jump`, `hurt`, `sit_front`, `stand_up`, `turn`, `turn_360`, `stand_then_turn_360`.
-- **Curved Paths:** `path_points: [[x,y,z], ...]` + `orient_to_path: true`.
-- **Upper Overrides:** `wave`, `point`, `shrug`, `think_chin`, `hold_prop`, `talk_gesture` (can layer on top of `clip_id` mocap beats!).
-- **Articulated 5-Finger Hand Poses:** set `hand_pose` (or per-hand `hand_l_pose` / `hand_r_pose`) to `relaxed`, `open` (`wave`), `fist`, `grip`, `point`, `peace`, or `clasp` (auto-selected for `wave`, `point`, `hold_prop`, and close hand-clasping).
-- **Blender/Anime F-Curves (`ease` or `manual_poses[].bezier`):** `anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`, or explicit `[x1, y1, x2, y2]`.
-- **Anime *On-2s* Timing:** set `anime_stepped_fps: 12` (snappy 12fps anime character holds while camera stays silky at 24/30fps).
-- **Audio Lip-Sync:** point `audio.vo` to a workspace `.wav` file for automatic formant visemes (`A/I/U/E/O/M/F`) + talk micro-gestures.
+---
+
+## 2. Reusable Motion Clip (`*.motion.json` — `MotionClipDef`)
+
+Max `64 KiB`, `1..=256` monotonically increasing keyframes, `durationSec` in `(0.05..=120.0]`. Valid `ease`: `linear`, `in_out_cubic`, `in_out_sine`, `out_back`, `anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`.
+
+```json
+{
+  "version": 1,
+  "id": "wave_greeting",
+  "durationSec": 2.0,
+  "looping": false,
+  "keys": [
+    { "t": 0.0, "ease": "in_out_cubic", "crouch": 0.05, "armR": { "raise": 0.15, "bend": 0.15 } },
+    { "t": 1.0, "ease": "in_out_cubic", "crouch": 0.12, "headRoll": 8.0, "armR": { "raise": 0.88, "out": 0.35, "bend": 0.30 } },
+    { "t": 2.0, "ease": "in_out_cubic", "crouch": 0.05, "armR": { "raise": 0.15, "bend": 0.15 } }
+  ]
+}
+```
+
+---
+
+## 3. VRM Variant (`GltfVariantSpec`) — Recolor & UV Decals
+
+Deterministic CPU recolor + UV decal compositing on a copied RGBA texture (`<= 2048x2048`, `<= 16` decals per model). VRoid material conventions: `*_SKIN`, `*_CLOTH`, `*_HAIR`, `*_FACE`, `*_EYE`.
+
+```json
+{
+  "recolors": [
+    { "material": "Tops_01_CLOTH", "hueShiftDeg": 120.0, "satScale": 1.15, "valScale": 0.95, "tintHex": "#2c6cb0", "tintStrength": 0.35 }
+  ],
+  "decals": [
+    {
+      "id": "emblem_1",
+      "material": "Tops_01_CLOTH",
+      "uvRect": [0.3, 0.3, 0.55, 0.55],
+      "paint": {
+        "version": 1,
+        "size": [128, 128],
+        "ops": [{ "op": "ellipse", "cx": 64.0, "cy": 64.0, "rx": 40.0, "ry": 40.0, "color": "#ffd84d" }]
+      }
+    }
+  ]
+}
+```
+
+---
+
+## 4. Optional VRM Model Profile (`*.profile.json` — `ModelProfileSpec`)
+
+Without a profile, VRM actors animate 100% generically from `humanoid_map` and `spring_chains` (zero node-name heuristics). Max `32 KiB`, `<= 32` secondary rules.
+
+```json
+{
+  "version": 1,
+  "id": "custom_companion",
+  "hemBand": [0.40, 0.52],
+  "clothMaterialKeywords": ["tunic"],
+  "secondaryNodes": [
+    { "match": "backpack", "exact": true, "kind": "backpack_bounce" }
+  ]
+}
+```

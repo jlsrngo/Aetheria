@@ -5,6 +5,7 @@ pub mod anime_base;
 pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
+pub mod catalog_meta;
 pub mod character;
 pub mod character_cloth;
 pub mod character_def;
@@ -62,6 +63,7 @@ pub mod vrm_spring;
 pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
 pub use bvh::BvhClip;
 pub use camera::Camera3D;
+pub use catalog_meta::{CatalogMeta, StageMetaEntry};
 pub use character::{
     build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
     list_character_presets, resolve_character_from_def, resolve_character_style,

@@ -1,0 +1,63 @@
+{
+  "version": 1,
+  "stages": [
+    { "id": "taman_ghibli_sore", "label": "Taman Ghibli Sore" },
+    { "id": "kafe_hangat", "label": "Kafe Hangat" },
+    { "id": "jalan_senja", "label": "Jalan Senja" },
+    { "id": "studio_putih", "label": "Studio Putih Bersih" }
+  ],
+  "actionsBase": [
+    "idle",
+    "walk",
+    "run",
+    "sneak",
+    "attack",
+    "jump",
+    "hurt",
+    "sit_front",
+    "stand_up",
+    "turn",
+    "turn_360",
+    "stand_then_turn_360",
+    "joy_dance"
+  ],
+  "actionsUpper": [
+    "wave",
+    "point",
+    "shrug",
+    "think_chin",
+    "hold_prop",
+    "talk_gesture"
+  ],
+  "fcurvePresets": [
+    "linear",
+    "in_out_cubic",
+    "in_out_sine",
+    "out_back",
+    "anime_snap",
+    "anime_anticipation",
+    "anime_overshoot",
+    "anime_hold",
+    "snappy_in_out",
+    "step"
+  ],
+  "bones": [
+    "Root", "Pelvis", "SpineLower", "SpineUpper", "Neck", "Head",
+    "ClavicleL", "UpperArmL", "ForeArmL", "HandL",
+    "ClavicleR", "UpperArmR", "ForeArmR", "HandR",
+    "ThighL", "ShinL", "FootL", "ToeL",
+    "ThighR", "ShinR", "FootR", "ToeR"
+  ],
+  "controlRigRanges": {
+    "turnYawDeg": [-180.0, 180.0],
+    "crouch": [0.0, 1.0],
+    "jumpHeight": [0.0, 1.0],
+    "leanForward": [-0.6, 1.0],
+    "leanSide": [-1.0, 1.0],
+    "chestTwist": [-1.0, 1.0],
+    "hipSway": [-1.0, 1.0],
+    "headYaw": [-65.0, 65.0],
+    "headPitch": [-38.0, 38.0],
+    "headRoll": [-30.0, 30.0]
+  }
+}

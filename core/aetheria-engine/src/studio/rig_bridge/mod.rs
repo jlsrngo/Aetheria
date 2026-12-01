@@ -308,20 +308,16 @@ pub fn render_rig_film_mp4_sync(
     })
 }
 
-/// `GET /api/studio/rig/presets` — returns available character presets, stage presets, and 39 expressions.
+/// `GET /api/studio/rig/presets` — returns data-generated character presets, stage presets, and 39 expressions.
 pub async fn handle_rig_presets() -> impl IntoResponse {
+    let meta = aetheria_rig::CatalogMeta::load_embedded();
     Json(json!({
         "data": {
             "characters": list_character_presets(),
             "expressions": supported_expressions(),
-            "stages": [
-                { "id": "taman_ghibli_sore", "label": "Taman Ghibli Sore" },
-                { "id": "kafe_hangat", "label": "Kafe Hangat" },
-                { "id": "jalan_senja", "label": "Jalan Senja" },
-                { "id": "studio_putih", "label": "Studio Putih Bersih" }
-            ],
-            "actionsBase": ["idle", "walk", "run", "sneak", "sit_front", "stand_up", "jump_land", "turn", "turn_360", "stand_then_turn_360"],
-            "actionsUpper": ["wave", "point", "shrug", "think_chin", "hold_prop", "talk_gesture"],
+            "stages": meta.stages,
+            "actionsBase": meta.actions_base,
+            "actionsUpper": meta.actions_upper,
             "demoSpec": aetheria_rig::demo_12s_film_spec()
         }
     }))

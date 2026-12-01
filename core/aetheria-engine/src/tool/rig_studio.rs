@@ -4,8 +4,8 @@
 
 use aetheria_rig::{
     evaluate_rig_motion_qa, list_character_presets, render_travel_qa_strip_png,
-    supported_expressions, write_sprite_clip_package, MotionLibrary, RigFilmSpec, RigRenderer,
-    RigScene, SpriteIngestOptions,
+    supported_expressions, write_sprite_clip_package, CatalogMeta, CharacterCatalog,
+    MotionLibrary, RigFilmSpec, RigRenderer, RigScene, SpriteIngestOptions,
 };
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -29,8 +29,8 @@ pub fn rig_studio_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["presets", "list_clips", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind"],
-                        "description": "Operation: `presets` (catalog), `list_clips` (closed motion clip vocabulary: id/tag/durasiDetik only), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest` (convert video/GIF into transparent 2D SpriteClip), `cutout_slice` (key background + slice 2.5D sheet into numbered parts + parts_grid.png), `cutout_bind` (map sliced parts onto bones -> cutout-rig.json)."
+                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind"],
+                        "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`."
                     },
                     "specPath": {
                         "type": "string",
@@ -146,16 +146,85 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         .to_string();
 
     match action.as_str() {
-        "presets" => json!({
-            "ok": true,
-            "characters": list_character_presets(),
-            "expressions": supported_expressions(),
-            "stages": ["taman_ghibli_sore", "kafe_hangat", "jalan_senja", "studio_putih"],
-            "actionsBase": ["idle", "walk", "run", "sneak", "attack", "jump", "hurt", "sit_front", "stand_up", "turn", "turn_360", "stand_then_turn_360"],
-            "actionsUpper": ["wave", "point", "shrug", "think_chin", "hold_prop", "talk_gesture"],
-            "fcurvePresets": ["anime_snap", "anime_anticipation", "anime_overshoot", "anime_hold", "snappy_in_out", "step", "in_out_cubic", "out_back"],
-            "referenceDoc": ".aetheria/reference/RIG_API.md"
-        }),
+        "describe" => {
+            let meta = CatalogMeta::load_embedded();
+            let cat = CharacterCatalog::load_embedded();
+            let mut mods_by_cat: std::collections::BTreeMap<String, Vec<String>> =
+                std::collections::BTreeMap::new();
+            for m in &cat.modules {
+                mods_by_cat
+                    .entry(m.category.clone())
+                    .or_default()
+                    .push(m.id.clone());
+            }
+            let clips = MotionLibrary::load_embedded()
+                .map(|l| l.to_llm_catalog())
+                .unwrap_or_default();
+            json!({
+                "ok": true,
+                "defaultCharacter": cat.default_character,
+                "characters": list_character_presets(),
+                "modulesByCategory": mods_by_cat,
+                "stages": meta.stage_ids(),
+                "actionsBase": meta.actions_base,
+                "actionsUpper": meta.actions_upper,
+                "fcurvePresets": meta.fcurve_presets,
+                "bones": meta.bones,
+                "controlRigRanges": meta.control_rig_ranges,
+                "clips": clips,
+                "referenceDoc": ".aetheria/reference/RIG_API.md"
+            })
+        }
+        "presets" => {
+            let meta = CatalogMeta::load_embedded();
+            json!({
+                "ok": true,
+                "characters": list_character_presets(),
+                "expressions": supported_expressions(),
+                "stages": meta.stage_ids(),
+                "actionsBase": meta.actions_base,
+                "actionsUpper": meta.actions_upper,
+                "fcurvePresets": meta.fcurve_presets,
+                "referenceDoc": ".aetheria/reference/RIG_API.md"
+            })
+        }
+        "design_preview" => {
+            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
+                Ok(v) => v,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let scene = match RigScene::new(spec.clone(), Some(proj_root.clone())) {
+                Ok(s) => s,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let qa_report = evaluate_rig_motion_qa(&scene, Some(12));
+            let include_images = args
+                .get("includeImages")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let mut resp = json!({
+                "ok": true,
+                "specPath": spec_rel,
+                "durationSec": spec.duration_sec(),
+                "actorCount": spec.actors.len(),
+                "qa": qa_report,
+            });
+            if include_images {
+                let dur = spec.duration_sec();
+                let ts = [0.0f32, (dur * 0.5).min(dur), (dur * 0.9).min(dur)];
+                let mut b64s = Vec::new();
+                for t in ts {
+                    if let Ok(png) = render_rig_preview_png_sync(spec.clone(), Some(proj_root.clone()), t, 360, 640) {
+                        b64s.push(json!({
+                            "t": t,
+                            "dataUrl": format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png))
+                        }));
+                    }
+                }
+                resp["frames"] = Value::Array(b64s);
+            }
+            resp
+        }
         "list_clips" => match MotionLibrary::load_embedded() {
             Ok(lib) => json!({
                 "ok": true,
