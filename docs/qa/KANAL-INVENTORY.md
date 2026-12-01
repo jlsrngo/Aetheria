@@ -93,3 +93,13 @@ Sejak `856c8ee`, Prompt 20 & Prompt 21 (M0–M3 + M3.5) sudah selesai di repo:
 | 4 | `m4_wave_with_hand_lag_4s`: `armR.raise` `0->0.9->0`, `armR.out` `0.3 + 0.35*sin(2.2Hz)*env`, `armR.twist` ikuti `armR.out` lag `0.10s` gain `0.5`, `handRPose="open"` di `0.5..3.5s` | `33` keys (`dt=0.125s`) | **`3.075 B`** | `pass` (`0` issues) | Melebihi target K5 `3 KiB` bila 2+ kanal berosilasi; jeda `0.10s` terpaksa dipanggang ke keyframe statis. |
 | 5 | `m5_jump_crouch_antic_2_4s`: crouch `0.65` di `0.55s`, puncak lompat `0.72m` + lengan naik `0.85` di `1.15s`, landing `0.52` di `1.75s`, pulih di `2.4s` | `5` keys | `384 B` | `pass` (`0` issues) | Satu-satunya `ease` per segmen memaksa antisipasi & gerakan lengan punya kurva identik. |
 | 6 | `m6_head_follow_chest_lag_3s`: `chestTwist` `0 -> 0.65 -> 0` dalam `2.0s`, `headYaw` ikuti `chestTwist` lag `0.12s` gain `20`, `3.0 s` | `25` keys (`dt=0.125s`) | `1.171 B` | `pass` (`0` issues) | Jeda `0.12s` antarkanal harus disampel rapat `0.125s` agar tak patah; 1 ubahan lag = tulis ulang semua keyframe. |
+
+---
+
+## 6. Status Akhir Implementasi (M0–M3, Tier 2 & K1–K10)
+
+- **M1 (`control_channels.json` + `control_channels.rs` + `control_rig.rs`):** 33 kanal kontinu + 4 kanal diskret (`lookAtCamera`, `handPose`, `handLPose`, `handRPose`) dikunci dari registry JSON tunggal (`75e1ed3`). Drift `assets/catalog_meta.json` `jumpHeight` disamakan ke `[0.0, 2.0]` dan dijaga oleh tes kontrak `k4_catalog_meta_control_rig_ranges_match_registry`.
+- **Tier 2 (`custom_bone_channels.rs`):** Kanal numerik bebas (`customChannels[]`, maks `16` per dokumen) dapat diikat lewat JSON ke salah satu dari 22 `BoneId` (`pitch`/`yaw`/`roll`, batas derajat `[-180, 180]`) tanpa mengubah Rust, mendukung penuh `keys`/`rate`/`follow`/`osc`, mode `overlay`, serta pelaporan angka `qaV2`.
+- **M2 (`channel_motion.rs` + `channel_motion_parse.rs` + `scene.rs`):** Evaluator stateless `keys`/`rate`/`follow`/`osc`/`env` terpasang di `ActorSpec.{channelMotionPath, inlineChannelMotion}` (`b5fca2a`); `K5` 6 gerak uji terkompresi jauh di bawah `3 KiB` (termasuk gerak periodik `<= 0,333×` baseline).
+- **M3 (`qa_channels.rs` + `rig_studio.rs` + `RIG_API.md`):** `evaluate_rig_channel_qa` (`qaV2` `aetheria.channel_qa.v1`) mengukur drift kaki pada **setiap** frame `ground_locked` tanpa syarat `base_action` (menutup Dugaan (a) tanpa mengubah aksi `qa` lama), `describe` membaca langsung registry, `RIG_API.md` tetap `< 16 KiB` (`904b571`).
+- **M3-LLM / K7 (`scripts/bench-k7-channels.mjs` + `KANAL-K7-BENCH.md`):** `4/5` lulus gate ketat `qaV2` oleh `ComboMaut` lokal (`$0`), ukuran JSON `5.828 B` vs `13.547 B` baseline lama (`aee497d`).

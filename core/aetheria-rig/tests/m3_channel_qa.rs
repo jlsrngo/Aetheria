@@ -115,4 +115,10 @@ fn k6_detects_all_8_injected_defects_and_passes_3_clean_controls_under_4kib() {
     for r in [&r1, &r2, &r3, &r4, &r5, &r6, &r7, &r8] {
         assert!(serde_json::to_string(r).unwrap().len() <= 4096);
     }
+
+    // Tier 2 custom bone channels also feed qaV2 saturation & channel metrics
+    let t2_sat = r#"{"version":1,"id":"t2_sat","duration":2.0,"customChannels":[{"id":"wristRollR","bone":"HandR","axis":"roll","min":-20,"max":20}],"tracks":[{"ch":"wristRollR","osc":[{"amp":20.0,"hz":2.0}],"keys":[[0,15.0]]}]}"#;
+    let r_t2 = evaluate_rig_channel_qa(&build_scene_with_channel_json(t2_sat), Some(24));
+    assert_ne!(r_t2.status, "pass");
+    assert!(r_t2.channels.iter().any(|c| c.ch == "wristRollR" && c.sat_pct >= 25.0), "r_t2: {:?}", r_t2);
 }

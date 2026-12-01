@@ -71,7 +71,7 @@ fn legacy_to_keys_only_doc(id: &str, dur: f32, keys: &[ControlRigKeyframe]) -> C
         }).collect()),
         rate: None, follow: None, osc: Vec::new(),
     }).collect();
-    ChannelMotionDoc { version: 1, id: id.into(), duration: dur, looping: false, layer_mode: None, tracks, events: Vec::new() }
+    ChannelMotionDoc { version: 1, id: id.into(), duration: dur, looping: false, layer_mode: None, custom_channels: Vec::new(), tracks, events: Vec::new() }
 }
 
 fn dense_keys_for(doc_json: &str, step: f32) -> (Vec<ControlRigKeyframe>, usize) {
@@ -387,5 +387,54 @@ fn k5_k8_dugaan_c_sizes_compression_approx_error_joy_dance_and_blind_sheet() {
         }
         sheet.save(out_dir.join("blind_m2_sheet.png")).unwrap();
         std::fs::write(out_dir.join("blind_m2_key.txt"), key_lines.join("\n")).unwrap();
+    }
+}
+
+#[test]
+fn tier2_custom_bone_channels_bind_compose_and_reject_bad_inputs() {
+    let reg = ControlChannels::load_embedded();
+    let raw = r#"{
+      "version": 1,
+      "id": "tier2_hand_head",
+      "duration": 2.0,
+      "customChannels": [
+        { "id": "wristPitchR", "bone": "HandR", "axis": "pitch", "min": -45, "max": 45 },
+        { "id": "wristRollR", "bone": "HandR", "axis": "roll", "min": -30, "max": 30 }
+      ],
+      "tracks": [
+        { "ch": "wristPitchR", "keys": [[0, 0], [1, 30, "linear"], [2, 0]] },
+        { "ch": "wristRollR", "follow": { "of": "wristPitchR", "lagSec": 0.1, "gain": 0.5 } }
+      ]
+    }"#;
+    let compiled = ChannelMotionDoc::from_json_str(raw, reg).unwrap().compile(reg).unwrap();
+    let skel_pose = compiled.sample_skeleton_pose(reg, 1.0, Vec3::ZERO, 0.0, RigProportions::anime_hero(), 1.0);
+    let ang = skel_pose.local_rot[BoneId::HandR.idx()].angle_between(glam::Quat::IDENTITY).to_degrees();
+    assert!(ang > 25.0 && ang < 40.0, "expected HandR combined pitch+roll ~32 deg, got {ang}");
+
+    // Overlay mode also applies Tier 2 custom bone channels on top of procedural walk
+    let raw_ov = r#"{
+      "version": 1, "id": "tier2_overlay", "duration": 2.0, "layerMode": "overlay",
+      "customChannels": [{ "id": "neckNod", "bone": "Neck", "axis": "pitch", "min": -20, "max": 20 }],
+      "tracks": [{ "ch": "neckNod", "keys": [[0, 15], [2, 15]] }]
+    }"#;
+    let mut sp = aetheria_rig::scene::demo_12s_film_spec();
+    sp.timeline.truncate(1);
+    sp.timeline[0].t = [0.0, 2.0];
+    sp.timeline[0].base = "walk".into();
+    sp.actors[0].inline_channel_motion = Some(ChannelMotionDoc::from_json_str(raw_ov, reg).unwrap());
+    let sc = RigScene::new(sp, None).unwrap();
+    let (_, ov_pose) = sc.eval_actor_pose_public(&sc.spec.actors[0], &HashMap::new(), 1.0);
+    let neck_ang = ov_pose.local_rot[BoneId::Neck.idx()].angle_between(glam::Quat::IDENTITY).to_degrees();
+    assert!(neck_ang >= 14.0, "expected Neck pitch overlay >= 14 deg, got {neck_ang}");
+
+    // Adversarial rejections with [PERIKSA]
+    for bad in [
+        r#"{"version":1,"id":"b1","duration":2,"customChannels":[{"id":"wristX","bone":"TailBone","axis":"pitch","min":-20,"max":20}],"tracks":[]}"#,
+        r#"{"version":1,"id":"b2","duration":2,"customChannels":[{"id":"wristX","bone":"HandR","axis":"twist4d","min":-20,"max":20}],"tracks":[]}"#,
+        r#"{"version":1,"id":"b3","duration":2,"customChannels":[{"id":"headYaw","bone":"Head","axis":"yaw","min":-20,"max":20}],"tracks":[]}"#,
+        r#"{"version":1,"id":"b4","duration":2,"customChannels":[{"id":"wide","bone":"HandR","axis":"pitch","min":-220,"max":220}],"tracks":[]}"#,
+    ] {
+        let err = ChannelMotionDoc::from_json_str(bad, reg).unwrap_err();
+        assert!(err.contains("[PERIKSA]"), "missing [PERIKSA]: {err}");
     }
 }

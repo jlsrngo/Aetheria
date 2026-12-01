@@ -27,10 +27,14 @@ async function main() {
       id: "m4_wave",
       duration: 4.0,
       loop: false,
+      customChannels: [
+        { id: "wristFlickR", bone: "HandR", axis: "roll", min: -30, max: 30 },
+      ],
       tracks: [
         { ch: "armR.raise", keys: [[0, 0.0], [0.6, 0.9, "in_out_cubic"], [3.2, 0.9], [4.0, 0.0, "in_out_cubic"]] },
         { ch: "armR.out", keys: [[0, 0.3]], osc: [{ amp: 0.28, hz: 1.8, env: [[0.6, 0], [0.9, 1], [3.0, 1], [3.3, 0]] }] },
         { ch: "armR.twist", follow: { of: "armR.out", lagSec: 0.1, gain: 0.5 } },
+        { ch: "wristFlickR", follow: { of: "armR.out", lagSec: 0.08, gain: 30 } },
       ],
       events: [[0.5, "handRPose", "open"], [3.5, "handRPose", "relaxed"]],
     };
@@ -61,7 +65,8 @@ async function main() {
     const qaV2 = qJson?.data?.qaV2 ?? qJson?.qaV2;
     assert.equal(qaV2?.schema, "aetheria.channel_qa.v1", "expected qaV2 aetheria.channel_qa.v1");
     assert.equal(qaV2?.status, "pass", `expected clean wave pass, got ${JSON.stringify(qaV2?.issues)}`);
-    assert.equal(qaV2?.channels?.length, 3, "expected 3 active channel metrics in qaV2");
+    assert.equal(qaV2?.channels?.length, 4, "expected 4 active channel metrics (3 Tier1 + 1 Tier2) in qaV2");
+    assert.ok(qaV2?.channels?.some((c) => c.ch === "wristFlickR"), "expected Tier 2 wristFlickR metric in qaV2");
     console.log(`CHANNEL_MOTION_QA_OK: ${qText.length} bytes, qaV2.status=${qaV2.status}`);
 
     // Failure path: unknown channel via inlineChannelMotion must return loud [PERIKSA] without crash
@@ -82,6 +87,31 @@ async function main() {
     const bText = await br.text();
     assert.ok(bText.includes("[PERIKSA]"), `expected [PERIKSA] in error: ${bText}`);
     console.log("UNKNOWN_CHANNEL_FAILURE_OK:", bText.slice(0, 140));
+
+    // Failure path 2: unknown Tier 2 customChannels bone must also return loud [PERIKSA]
+    const badBoneSpec = {
+      ...baseSpec,
+      actors: [{
+        id: "hero",
+        preset: "aria",
+        inlineChannelMotion: {
+          version: 1,
+          id: "bad_bone",
+          duration: 2.0,
+          customChannels: [{ id: "wingL", bone: "WingBone", axis: "pitch", min: -20, max: 20 }],
+          tracks: [{ ch: "wingL", keys: [[0, 10]] }],
+        },
+      }],
+    };
+    const b2 = await fetch(`${engineUrl}/api/studio/rig/qa`, {
+      method: "POST",
+      headers: { Authorization: authHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceDir, spec: badBoneSpec, includeStrip: false }),
+    });
+    assert.ok(b2.status >= 400 && b2.status < 500, `expected 4xx on bad Tier 2 bone, got ${b2.status}`);
+    const b2Text = await b2.text();
+    assert.ok(b2Text.includes("[PERIKSA]"), `expected [PERIKSA] in Tier 2 bone error: ${b2Text}`);
+    console.log("UNKNOWN_TIER2_BONE_FAILURE_OK:", b2Text.slice(0, 140));
 
     const hr2 = await fetch(`${engineUrl}/api/health`, { headers: { Authorization: authHeader } });
     assert.equal(hr2.status, 200);

@@ -289,6 +289,10 @@ pub fn apply_channel_motion_overlay(
     if groups.contains("legR") {
         pose.foot_ik_r = overlay.foot_ik_r;
     }
+    crate::custom_bone_channels::apply_bone_channel_euler_deltas(
+        pose,
+        &cm.sample_custom_bone_values(t),
+    );
     if tl.hand_pose.is_none() { tl.hand_pose = cm_hp; }
     if tl.hand_l_pose.is_none() { tl.hand_l_pose = cm_hl; }
     if tl.hand_r_pose.is_none() { tl.hand_r_pose = cm_hr; }

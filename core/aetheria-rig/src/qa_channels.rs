@@ -5,8 +5,7 @@
 //! planted foot drift, ground penetration, seam/loop jump ratio, aliasing risk, and dead tracks.
 
 use crate::channel_motion::CompiledChannelMotion;
-use crate::control_channels::ControlChannels;
-use crate::control_rig::CHANNEL_ACCESSOR_IDS;
+use crate::custom_bone_channels::ChannelBounds;
 use crate::scene::RigScene;
 use crate::skeleton::{BoneId, WorldSkeleton};
 use glam::{Quat, Vec3};
@@ -92,7 +91,7 @@ const JOINT_GROUPS: &[(&str, &[BoneId])] = &[
 
 struct TrackAcc {
     id: String,
-    reg_idx: usize,
+    bounds: ChannelBounds,
     is_rate: bool,
     is_animated: bool,
     vals: Vec<f32>,
@@ -104,7 +103,6 @@ struct TrackAcc {
 }
 
 pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> ChannelQaReport {
-    let reg = ControlChannels::load_embedded();
     let fps = sample_fps.unwrap_or(scene.spec.fps).clamp(8, 60);
     let dur = scene.spec.duration_sec();
     let total_frames = ((dur * fps as f32).ceil() as usize).clamp(2, 600);
@@ -134,11 +132,10 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
             .map(|cm| {
                 let mut v = Vec::with_capacity(cm.track_count());
                 for ti in 0..cm.track_count() {
-                    let (slot, reg_idx, is_rate, is_animated) = cm.track_meta(ti);
-                    let id = CHANNEL_ACCESSOR_IDS[slot].to_string();
+                    let (id, bounds, is_rate, is_animated) = cm.track_meta(ti);
                     v.push(TrackAcc {
-                        id,
-                        reg_idx,
+                        id: id.to_string(),
+                        bounds,
                         is_rate,
                         is_animated,
                         vals: Vec::with_capacity(total_frames),
@@ -173,25 +170,24 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
             if let Some(cm) = cm_opt {
                 let wt = cm.wrap_time(t);
                 for (ti, acc) in track_accs.iter_mut().enumerate() {
-                    let (raw, clean) = cm.eval_track_raw_and_clean(reg, ti, wt);
+                    let (raw, clean) = cm.eval_track_raw_and_clean(ti, wt);
                     acc.vals.push(clean);
-                    if let Some(ch) = reg.get(acc.reg_idx) {
-                        if !ch.wrap {
-                            let over_hi = raw > ch.max + 1e-4;
-                            let under_lo = raw < ch.min - 1e-4;
-                            let at_hi = (raw - ch.default).abs() > 1e-4 && raw >= ch.max - 1e-4;
-                            let at_lo = (raw - ch.default).abs() > 1e-4 && raw <= ch.min + 1e-4;
-                            if over_hi || under_lo || at_hi || at_lo {
-                                acc.sat_frames += 1;
-                                acc.sat_t_min.get_or_insert(t);
-                                acc.sat_t_max = Some(t);
-                                if over_hi || at_hi {
-                                    acc.sat_side = "max";
-                                    acc.max_windup_excess = acc.max_windup_excess.max((raw - ch.max).max(0.0));
-                                } else {
-                                    acc.sat_side = "min";
-                                    acc.max_windup_excess = acc.max_windup_excess.max((ch.min - raw).max(0.0));
-                                }
+                    let ch = acc.bounds;
+                    if !ch.wrap {
+                        let over_hi = raw > ch.max + 1e-4;
+                        let under_lo = raw < ch.min - 1e-4;
+                        let at_hi = (raw - ch.default).abs() > 1e-4 && raw >= ch.max - 1e-4;
+                        let at_lo = (raw - ch.default).abs() > 1e-4 && raw <= ch.min + 1e-4;
+                        if over_hi || under_lo || at_hi || at_lo {
+                            acc.sat_frames += 1;
+                            acc.sat_t_min.get_or_insert(t);
+                            acc.sat_t_max = Some(t);
+                            if over_hi || at_hi {
+                                acc.sat_side = "max";
+                                acc.max_windup_excess = acc.max_windup_excess.max((raw - ch.max).max(0.0));
+                            } else {
+                                acc.sat_side = "min";
+                                acc.max_windup_excess = acc.max_windup_excess.max((ch.min - raw).max(0.0));
                             }
                         }
                     }
@@ -296,7 +292,7 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
             let mean = acc.vals.iter().sum::<f32>() / n as f32;
             let variance = acc.vals.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / n as f32;
             let sat_pct = (acc.sat_frames as f32 / n as f32) * 100.0;
-            let is_wrap = reg.get(acc.reg_idx).is_some_and(|c| c.wrap);
+            let is_wrap = acc.bounds.wrap;
 
             let mut peak_rate = 0.0f32;
             let mut peak_accel = 0.0f32;

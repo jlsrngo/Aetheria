@@ -7,6 +7,10 @@
 use crate::channel_motion_parse::{is_valid_ease_name, validate_tv_series, EASE_HINT_LIST};
 use crate::control_channels::ControlChannels;
 use crate::control_rig::{solve_control_rig_pose, ControlRigPose, CHANNEL_ACCESSOR_IDS};
+use crate::custom_bone_channels::{
+    apply_bone_channel_euler_deltas, compile_custom_bone_channels, sanitize_bounds_value,
+    ChannelBounds, CompiledBoneChannel, CustomBoneChannelDef,
+};
 use crate::fcurve::eval_fcurve_ease;
 use crate::hand_rig::HandPose;
 use crate::skeleton::{RigProportions, SkeletonPose};
@@ -109,6 +113,8 @@ pub struct ChannelMotionDoc {
     pub looping: bool,
     #[serde(default, skip_serializing_if = "Option::is_none", alias = "layerMode")]
     pub layer_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty", alias = "custom_channels")]
+    pub custom_channels: Vec<CustomBoneChannelDef>,
     pub tracks: Vec<ChannelTrack>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<ChannelEvent>,
@@ -176,10 +182,17 @@ enum CompiledBase {
     Follow { of_track: Option<usize>, src_default: f32, lag_sec: f32, gain: f32 },
 }
 
+#[derive(Debug, Clone, Copy)]
+enum TrackBinding {
+    Tier1 { slot: usize },
+    Tier2 { bone_ch: CompiledBoneChannel },
+}
+
 #[derive(Debug, Clone)]
 struct CompiledTrack {
-    slot: usize,
-    reg_idx: usize,
+    id: String,
+    binding: TrackBinding,
+    bounds: ChannelBounds,
     base: CompiledBase,
     osc: Vec<ChannelOscSpec>,
 }
@@ -202,17 +215,6 @@ fn eval_env(env: &[TimeValueTuple], t: f32) -> f32 {
         }
     }
     env[last].v
-}
-
-fn sanitize_channel_value(reg: &ControlChannels, reg_idx: usize, raw: f32) -> f32 {
-    let Some(ch) = reg.get(reg_idx) else { return raw };
-    if ch.wrap {
-        if !raw.is_finite() { ch.default } else {
-            let span = (ch.max - ch.min).max(1e-6);
-            let shifted = (raw - ch.default).rem_euclid(span);
-            if shifted > (ch.max - ch.default) { shifted - span + ch.default } else { shifted + ch.default }
-        }
-    } else if raw.is_finite() { raw.clamp(ch.min, ch.max) } else { ch.default }
 }
 
 impl ChannelMotionDoc {
@@ -261,29 +263,41 @@ impl ChannelMotionDoc {
             }
         }
 
+        let (custom_defs, custom_by_id) = compile_custom_bone_channels(&self.custom_channels, reg)?;
+        let resolve_bounds = |name: &str| -> Result<(String, TrackBinding, ChannelBounds), String> {
+            let trimmed = name.trim();
+            if let Some(&ci) = custom_by_id.get(trimmed) {
+                let bone_ch = custom_defs[ci];
+                return Ok((trimmed.to_string(), TrackBinding::Tier2 { bone_ch }, bone_ch.bounds));
+            }
+            let ri = reg.index_of(trimmed)?;
+            let ch_def = reg.get(ri).expect("valid");
+            let slot = CHANNEL_ACCESSOR_IDS.iter().position(|&k| k == ch_def.id)
+                .ok_or_else(|| format!("[PERIKSA] kanal '{}' belum terhubung ke accessor", name))?;
+            Ok((
+                ch_def.id.clone(),
+                TrackBinding::Tier1 { slot },
+                ChannelBounds { min: ch_def.min, max: ch_def.max, default: ch_def.default, wrap: ch_def.wrap },
+            ))
+        };
+
         let mut ch_to_track: HashMap<&str, usize> = HashMap::with_capacity(self.tracks.len());
-        let mut reg_indices = Vec::with_capacity(self.tracks.len());
-        let mut slots = Vec::with_capacity(self.tracks.len());
+        let mut resolved = Vec::with_capacity(self.tracks.len());
         for (ti, tr) in self.tracks.iter().enumerate() {
             if reg.is_discrete(&tr.ch) {
                 return Err(format!("[PERIKSA] tracks[{ti}].ch='{}' adalah kanal diskret (gunakan 'events', bukan 'tracks')", tr.ch));
             }
-            let ri = reg.index_of(&tr.ch)?;
-            let ch_id = reg.get(ri).expect("valid").id.as_str();
-            let slot = CHANNEL_ACCESSOR_IDS.iter().position(|&k| k == ch_id)
-                .ok_or_else(|| format!("[PERIKSA] tracks[{ti}].ch='{}' belum terhubung ke accessor", tr.ch))?;
-            if ch_to_track.insert(tr.ch.as_str(), ti).is_some() {
+            let (id, binding, bounds) = resolve_bounds(&tr.ch)?;
+            if ch_to_track.insert(tr.ch.trim(), ti).is_some() {
                 return Err(format!("[PERIKSA] tracks[{ti}].ch='{}' terdefinisi ganda", tr.ch));
             }
-            reg_indices.push(ri);
-            slots.push(slot);
+            resolved.push((id, binding, bounds));
         }
 
         let mut compiled_tracks = Vec::with_capacity(self.tracks.len());
         for (ti, tr) in self.tracks.iter().enumerate() {
-            let ri = reg_indices[ti];
-            let ch_def = reg.get(ri).expect("valid");
-            let width = ch_def.max - ch_def.min;
+            let (ref id, binding, bounds) = resolved[ti];
+            let width = bounds.max - bounds.min;
             let src_count = usize::from(tr.keys.is_some()) + usize::from(tr.rate.is_some()) + usize::from(tr.follow.is_some());
             if src_count > 1 {
                 return Err(format!("[PERIKSA] tracks[{ti}] ('{}') hanya boleh memiliki satu sumber dasar (keys, rate, atau follow)", tr.ch));
@@ -299,22 +313,22 @@ impl ChannelMotionDoc {
                 }
                 CompiledBase::Keys(keys.clone())
             } else if let Some(ref rspec) = tr.rate {
-                CompiledBase::Rate(CompiledRate::build(rspec, self.duration, ch_def.wrap, width, ti)?)
+                CompiledBase::Rate(CompiledRate::build(rspec, self.duration, bounds.wrap, width, ti)?)
             } else if let Some(ref fspec) = tr.follow {
                 if reg.is_discrete(&fspec.of) {
                     return Err(format!("[PERIKSA] tracks[{ti}].follow.of='{}' adalah kanal diskret", fspec.of));
                 }
-                let src_ri = reg.index_of(&fspec.of)?;
-                let src_default = reg.get(src_ri).map_or(0.0, |c| c.default);
+                let (_, _, src_bounds) = resolve_bounds(&fspec.of)?;
+                let src_default = src_bounds.default;
                 if !fspec.lag_sec.is_finite() || fspec.lag_sec < 0.0 || fspec.lag_sec > MAX_FOLLOW_LAG_SEC {
                     return Err(format!("[PERIKSA] tracks[{ti}].follow.lagSec={} harus dalam 0.0..={MAX_FOLLOW_LAG_SEC}", fspec.lag_sec));
                 }
                 if !fspec.gain.is_finite() || fspec.gain.abs() > width {
                     return Err(format!("[PERIKSA] tracks[{ti}].follow.gain={} di luar [-{width}, {width}]", fspec.gain));
                 }
-                CompiledBase::Follow { of_track: ch_to_track.get(fspec.of.as_str()).copied(), src_default, lag_sec: fspec.lag_sec, gain: fspec.gain }
+                CompiledBase::Follow { of_track: ch_to_track.get(fspec.of.trim()).copied(), src_default, lag_sec: fspec.lag_sec, gain: fspec.gain }
             } else {
-                CompiledBase::DefaultVal(ch_def.default)
+                CompiledBase::DefaultVal(bounds.default)
             };
 
             if tr.osc.len() > MAX_CHANNEL_OSCILLATORS {
@@ -334,7 +348,7 @@ impl ChannelMotionDoc {
                     validate_tv_series(&format!("tracks[{ti}].osc[{oi}].env"), self.duration, env.iter().enumerate().map(|(i, p)| (i, p.t, p.v)), env.len(), Some((0.0, 1.0)))?;
                 }
             }
-            compiled_tracks.push(CompiledTrack { slot: slots[ti], reg_idx: ri, base, osc: tr.osc.clone() });
+            compiled_tracks.push(CompiledTrack { id: id.clone(), binding, bounds, base, osc: tr.osc.clone() });
         }
 
         for start in 0..compiled_tracks.len() {
@@ -387,7 +401,7 @@ impl CompiledChannelMotion {
 
     pub(crate) fn track_count(&self) -> usize { self.tracks.len() }
 
-    pub(crate) fn track_meta(&self, ti: usize) -> (usize, usize, bool, bool) {
+    pub(crate) fn track_meta(&self, ti: usize) -> (&str, ChannelBounds, bool, bool) {
         let tr = &self.tracks[ti];
         let is_rate = matches!(tr.base, CompiledBase::Rate(_));
         let is_animated = match &tr.base {
@@ -395,12 +409,12 @@ impl CompiledChannelMotion {
             CompiledBase::Rate(_) | CompiledBase::Follow { .. } => true,
             CompiledBase::DefaultVal(_) => !tr.osc.is_empty(),
         };
-        (tr.slot, tr.reg_idx, is_rate, is_animated)
+        (&tr.id, tr.bounds, is_rate, is_animated)
     }
 
-    pub(crate) fn eval_track_raw_and_clean(&self, reg: &ControlChannels, ti: usize, wt: f32) -> (f32, f32) {
-        let raw = self.eval_track_raw(reg, ti, wt);
-        let clean = sanitize_channel_value(reg, self.tracks[ti].reg_idx, raw);
+    pub(crate) fn eval_track_raw_and_clean(&self, ti: usize, wt: f32) -> (f32, f32) {
+        let raw = self.eval_track_raw(ti, wt);
+        let clean = sanitize_bounds_value(self.tracks[ti].bounds, raw);
         (raw, clean)
     }
 
@@ -421,16 +435,16 @@ impl CompiledChannelMotion {
         if self.doc.looping && self.doc.duration > 1e-4 { t.rem_euclid(self.doc.duration) } else { t.clamp(0.0, self.doc.duration) }
     }
 
-    fn eval_track_raw(&self, reg: &ControlChannels, ti: usize, t: f32) -> f32 {
+    fn eval_track_raw(&self, ti: usize, t: f32) -> f32 {
         let tr = &self.tracks[ti];
-        let is_wrap = reg.get(tr.reg_idx).is_some_and(|c| c.wrap);
+        let is_wrap = tr.bounds.wrap;
         let base_val = match &tr.base {
             CompiledBase::DefaultVal(d) => *d,
             CompiledBase::Keys(keys) => eval_keys_scalar(keys, t, is_wrap),
             CompiledBase::Rate(r) => r.eval(t),
             CompiledBase::Follow { of_track, src_default, lag_sec, gain } => {
                 let lag_t = (t - *lag_sec).max(0.0);
-                let src = of_track.map_or(*src_default, |s| self.eval_track_raw(reg, s, lag_t));
+                let src = of_track.map_or(*src_default, |s| self.eval_track_raw(s, lag_t));
                 *gain * src
             }
         };
@@ -443,14 +457,28 @@ impl CompiledChannelMotion {
         (base_val as f64 + osc_sum) as f32
     }
 
-    pub fn sample_pose_values(&self, reg: &ControlChannels, t: f32) -> ControlRigPose {
+    pub fn sample_pose_values(&self, _reg: &ControlChannels, t: f32) -> ControlRigPose {
         let wt = self.wrap_time(t);
         let mut out = ControlRigPose::default();
         for (ti, tr) in self.tracks.iter().enumerate() {
-            let clean = sanitize_channel_value(reg, tr.reg_idx, self.eval_track_raw(reg, ti, wt));
-            let _ = out.set(tr.slot, clean);
+            if let TrackBinding::Tier1 { slot } = tr.binding {
+                let clean = sanitize_bounds_value(tr.bounds, self.eval_track_raw(ti, wt));
+                let _ = out.set(slot, clean);
+            }
         }
         out.look_at_camera = self.sample_events_at(wt).0;
+        out
+    }
+
+    pub fn sample_custom_bone_values(&self, t: f32) -> Vec<(CompiledBoneChannel, f32)> {
+        let wt = self.wrap_time(t);
+        let mut out = Vec::new();
+        for (ti, tr) in self.tracks.iter().enumerate() {
+            if let TrackBinding::Tier2 { bone_ch } = tr.binding {
+                let clean = sanitize_bounds_value(tr.bounds, self.eval_track_raw(ti, wt));
+                out.push((bone_ch, clean));
+            }
+        }
         out
     }
 
@@ -480,7 +508,9 @@ impl CompiledChannelMotion {
     }
 
     pub fn sample_skeleton_pose(&self, reg: &ControlChannels, t: f32, anchor_pos: Vec3, base_yaw_rad: f32, props: RigProportions, scale: f32) -> SkeletonPose {
-        solve_control_rig_pose(self.sample_pose_values(reg, t), anchor_pos, base_yaw_rad, props, scale)
+        let mut pose = solve_control_rig_pose(self.sample_pose_values(reg, t), anchor_pos, base_yaw_rad, props, scale);
+        apply_bone_channel_euler_deltas(&mut pose, &self.sample_custom_bone_values(t));
+        pose
     }
 }
 

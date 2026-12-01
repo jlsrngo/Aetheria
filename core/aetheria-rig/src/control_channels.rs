@@ -229,4 +229,21 @@ mod tests {
         let bad = r#"{ "version": 1, "channels": [{ "id": "x", "unit": "bogus", "min": 0, "max": 1, "default": 0, "group": "root", "anchors": [{"v":0,"a":1,"label":"a"},{"v":1,"label":"b"}] }] }"#;
         assert!(ControlChannels::from_json_str(bad).unwrap_err().contains("[PERIKSA]"));
     }
+
+    #[test]
+    fn k4_catalog_meta_control_rig_ranges_match_registry() {
+        let reg = ControlChannels::load_embedded();
+        let meta = crate::catalog_meta::CatalogMeta::load_embedded();
+        assert!(!meta.control_rig_ranges.is_empty());
+        for (id, bounds) in &meta.control_rig_ranges {
+            let ri = reg.index_of(id).expect("catalog_meta range key exists in registry");
+            let ch = reg.get(ri).expect("valid channel");
+            assert!(
+                (bounds[0] - ch.min).abs() < 1e-5 && (bounds[1] - ch.max).abs() < 1e-5,
+                "catalog_meta range drift for '{id}': meta={bounds:?} vs registry=[{}, {}]",
+                ch.min,
+                ch.max
+            );
+        }
+    }
 }

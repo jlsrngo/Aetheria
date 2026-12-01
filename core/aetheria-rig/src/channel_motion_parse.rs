@@ -4,6 +4,7 @@ use crate::channel_motion::{
     ChannelEvent, ChannelFollowSpec, ChannelKey, ChannelMotionDoc, ChannelOscSpec,
     ChannelRateSpec, ChannelTrack, EventValue, TimeValueTuple, MAX_CHANNEL_KEYS,
 };
+use crate::custom_bone_channels::CustomBoneChannelDef;
 use serde::de::{self, Deserializer};
 use serde::ser::SerializeSeq;
 use serde::{Deserialize, Serializer};
@@ -135,6 +136,7 @@ impl<'de> de::Deserialize<'de> for ChannelMotionDoc {
             #[serde(alias = "durationSec")] duration: f32,
             #[serde(rename = "loop", alias = "looping", default)] looping: bool,
             #[serde(default, alias = "layerMode")] layer_mode: Option<String>,
+            #[serde(default, alias = "custom_channels")] custom_channels: Vec<CustomBoneChannelDef>,
             tracks: Vec<RawTrack>,
             #[serde(default)] events: Vec<serde_json::Value>,
         }
@@ -166,7 +168,7 @@ impl<'de> de::Deserialize<'de> for ChannelMotionDoc {
             .map(|(ei, ev)| parse_event_value(ev, ei))
             .collect::<Result<Vec<_>, _>>()
             .map_err(de::Error::custom)?;
-        Ok(Self { version: raw.version, id: raw.id, duration: raw.duration, looping: raw.looping, layer_mode: raw.layer_mode, tracks, events })
+        Ok(Self { version: raw.version, id: raw.id, duration: raw.duration, looping: raw.looping, layer_mode: raw.layer_mode, custom_channels: raw.custom_channels, tracks, events })
     }
 }
 

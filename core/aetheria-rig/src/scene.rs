@@ -233,6 +233,10 @@ impl RigScene {
                     a_props,
                     actor.scale,
                 );
+                crate::custom_bone_channels::apply_bone_channel_euler_deltas(
+                    &mut pose,
+                    &compiled.sample_custom_bone_values(t),
+                );
                 if tl.hand_pose.is_none() {
                     tl.hand_pose = cm_hp;
                 }

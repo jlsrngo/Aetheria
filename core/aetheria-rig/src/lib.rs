@@ -15,6 +15,7 @@ mod character_limbs;
 pub mod character_presets;
 pub mod control_channels;
 pub mod control_rig;
+pub mod custom_bone_channels;
 pub mod cutout_rig;
 pub mod cutout_slice;
 pub mod decal_paint;
@@ -79,6 +80,7 @@ pub use character::{
 };
 pub use character_def::{CharacterCatalog, CharacterDef, CharacterModule};
 pub use control_channels::{ChannelAnchor, ChannelDef, ControlChannels};
+pub use custom_bone_channels::{BoneAxis, CustomBoneChannelDef};
 pub use control_rig::{
     evaluate_control_rig_pose, sample_control_rig_meta, solve_control_rig_pose, ArmControl,
     ControlRigKeyframe, ControlRigPose, LegControl, CHANNEL_ACCESSOR_IDS,
