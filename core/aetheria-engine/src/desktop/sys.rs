@@ -1,6 +1,5 @@
 //! System, updater, notification, and static web distribution serving.
 
-use super::workspace::get_active_workspace_root;
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
 use crate::paths::aetheria_dot_dir;
 use axum::{
@@ -27,13 +26,6 @@ pub async fn handle_engine_info() -> Response {
         "runtime": "rust"
     }))
     .into_response()
-}
-
-pub async fn handle_video_render(Json(payload): Json<Value>) -> impl IntoResponse {
-    let workspace = get_active_workspace_root().unwrap_or_default();
-    let session_id = payload.get("session_id").and_then(|v| v.as_str()).unwrap_or("video_session");
-    let res = crate::tool::render::execute_render_video(session_id, &workspace, &payload).await;
-    Json(res)
 }
 
 /// Validates that an external URL is strictly a well-formed HTTP/HTTPS URL with no control

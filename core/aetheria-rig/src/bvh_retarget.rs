@@ -3,6 +3,7 @@
 //! contact pinning, reach-safe pelvis grounding, and Catmull-Rom sampling.
 
 use crate::bvh::{map_bvh_joint_to_bone, BvhChannel, BvhClip, BvhJoint};
+use crate::motion_path::catmull_rom;
 use crate::skeleton::{BoneId, FootIkTarget, RigProportions, SkeletonPose, BONE_COUNT};
 use glam::{Quat, Vec3};
 
@@ -333,15 +334,6 @@ fn build_pinned_foot_track(
     targets
 }
 
-fn catmull_rom_vec3(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
-    let t2 = t * t;
-    let t3 = t2 * t;
-    0.5 * ((2.0 * p1)
-        + (-p0 + p2) * t
-        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
-        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3)
-}
-
 impl BvhGroundedPlan {
     /// Builds a proportion-scaled, stance-pinned grounded trajectory plan for `clip`.
     /// Returns `None` if the BVH skeleton lacks mapped leg joints (fallback to simple FK).
@@ -560,9 +552,9 @@ impl BvhGroundedPlan {
         let f2 = &self.frames[i2];
         let f3 = &self.frames[i3];
 
-        let hips = catmull_rom_vec3(f0.hips_pos, f1.hips_pos, f2.hips_pos, f3.hips_pos, u);
-        let mut tgt_l = catmull_rom_vec3(f0.target_l, f1.target_l, f2.target_l, f3.target_l, u);
-        let mut tgt_r = catmull_rom_vec3(f0.target_r, f1.target_r, f2.target_r, f3.target_r, u);
+        let hips = catmull_rom(f0.hips_pos, f1.hips_pos, f2.hips_pos, f3.hips_pos, u);
+        let mut tgt_l = catmull_rom(f0.target_l, f1.target_l, f2.target_l, f3.target_l, u);
+        let mut tgt_r = catmull_rom(f0.target_r, f1.target_r, f2.target_r, f3.target_r, u);
         tgt_l.y = tgt_l.y.max(self.ankle_height_scaled);
         tgt_r.y = tgt_r.y.max(self.ankle_height_scaled);
 

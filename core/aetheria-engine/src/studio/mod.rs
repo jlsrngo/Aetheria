@@ -8,11 +8,10 @@
 //! - `gpu`: Hardware accelerator detection (NVENC / AMF / QSV) and telemetry.
 //! - `subtitles`: TikTok viral subtitle and caption chunking.
 //! - `scheduler`: Social media auto-posting queue and background daemon.
-//! - `timeline` & `script_generator`: 12-layer NLE timeline calculator and AI script generator.
+//! - `script_generator`: AI script generator.
 //! - `presets` & `video_reference`: Voicebox preset studio and video reference extractor.
 //! - `motion`, `motion_linter` & `film_inspector`: HTML motion film routes, determinism linter, and project inspector.
 //! - `film_static_server`, `ffmpeg_pipeline`, `cdp_ws` & `html_renderer`: Pure-Rust headless browser CDP + FFmpeg renderer.
-//! - `native_renderer` & `native_canvas`: FFmpeg pipe renderer and RGBA software rasterizer.
 
 pub mod asset_registry;
 pub mod assets;
@@ -32,8 +31,6 @@ pub mod microstock;
 pub mod motion;
 pub(crate) mod motion_blur;
 pub mod motion_linter;
-pub mod native_canvas;
-pub mod native_renderer;
 pub mod presets;
 pub(crate) mod preview_browser;
 pub mod preview_capture;
@@ -56,7 +53,6 @@ pub mod story_lint;
 mod story_characterization_tests;
 pub mod styles;
 pub mod subtitles;
-pub mod timeline;
 pub mod types;
 pub mod video_reference;
 
@@ -67,10 +63,8 @@ use axum::{
 
 pub use compositions::default_presets;
 pub use scheduler::start_scheduler_daemon;
-pub use timeline::build_composition_layers_rust;
 pub use types::{
-    CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, RustVideoLayerSpec,
-    ScheduledPost, SubtitleCue,
+    CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, ScheduledPost, SubtitleCue,
 };
 
 pub fn router() -> Router {
@@ -139,11 +133,7 @@ pub fn router() -> Router {
             "/api/studio/stream-video",
             get(media_stream::handle_stream_video),
         )
-        // Native Pure Rust Video Renderer & Aetheria Rig 3D/2.5D GPU Renderer
-        .route(
-            "/api/studio/native-render",
-            post(native_renderer::handle_native_render),
-        )
+        // Aetheria Rig 3D/2.5D GPU Renderer
         .route(
             "/api/studio/rig/presets",
             get(rig_bridge::handle_rig_presets),
@@ -202,12 +192,7 @@ pub fn router() -> Router {
             "/api/studio/generate-script",
             post(script_generator::handle_generate_script),
         )
-        // 6. Native Rust 12-Layer NLE Timeline Calculator
-        .route(
-            "/api/studio/layers",
-            post(timeline::handle_compute_layers).get(timeline::handle_get_active_layers),
-        )
-        // 7. Voicebox Preset & Video Reference Studio
+        // 6. Voicebox Preset & Video Reference Studio
         .route(
             "/api/studio/voice-presets",
             post(presets::handle_get_voice_presets).get(presets::handle_get_voice_presets),

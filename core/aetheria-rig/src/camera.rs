@@ -1,5 +1,6 @@
 //! Cinematic 3D camera supporting track, orbit, push/pull, crane, OTS, roll, and deterministic micro-shake.
 
+use crate::motion_path::smoothstep01;
 use crate::schema::CameraBeat;
 use glam::{Mat4, Vec3};
 use std::collections::HashMap;
@@ -47,11 +48,6 @@ impl Camera3D {
         let view = Mat4::look_at_rh(self.eye, self.target, up);
         proj * view
     }
-}
-
-fn smoothstep01(x: f32) -> f32 {
-    let c = x.clamp(0.0, 1.0);
-    c * c * (3.0 - 2.0 * c)
 }
 
 fn eval_single_camera_beat(

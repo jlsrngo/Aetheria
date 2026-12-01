@@ -5,6 +5,7 @@
 //! - Weight-shifted full-body upper overrides (`wave`, `point`, `shrug`, `think_chin`, `talk_gesture`).
 
 use crate::motion::{eval_ease, ActorTimelineState};
+use crate::motion_path::smoothstep_range;
 use crate::physics::{evaluate_ballistic_jump, volume_preserving_squash};
 use crate::procedural_locomotion::apply_locomotion_pose;
 use crate::skeleton::{BoneId, FootIkTarget, RigProportions, SkeletonPose};
@@ -26,7 +27,7 @@ pub fn build_procedural_pose(
         // Full-body weight-shift & joyful bounce during expressive upper gestures (prevents frozen lower torso!)
         if upper_name.eq_ignore_ascii_case("wave") && st.base_action.eq_ignore_ascii_case("idle") {
             let p = st.beat_progress.clamp(0.0, 1.0);
-            let env = smoothstep_p(0.0, 0.24, p) * (1.0 - smoothstep_p(0.76, 1.0, p));
+            let env = smoothstep_range(0.0, 0.24, p) * (1.0 - smoothstep_range(0.76, 1.0, p));
             let bounce = (st.local_t * 3.8 * PI).sin().abs() * 0.010 * env;
             base.pelvis_offset += Vec3::new(-0.024 * w * env, bounce * w, 0.0);
             let hip_q = Quat::from_euler(glam::EulerRot::YXZ, 0.07 * w * env, 0.0, -0.055 * w * env);
@@ -39,11 +40,6 @@ pub fn build_procedural_pose(
         base.blend_upper(&talk, 0.55);
     }
     base
-}
-
-fn smoothstep_p(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 fn planted_feet(
@@ -394,7 +390,7 @@ fn build_upper_override(action: &str, local_t: f32, beat_progress: f32, global_t
             // 3-Stage Natural Wave: smooth forward arc-up -> fluid overlapping-drag wave -> cushioned lower-down
             // (eliminates stiff sideways T-pose snap at start/end!)
             let bp = beat_progress.clamp(0.0, 1.0);
-            let env = smoothstep_p(0.0, 0.24, bp) * (1.0 - smoothstep_p(0.76, 1.0, bp));
+            let env = smoothstep_range(0.0, 0.24, bp) * (1.0 - smoothstep_range(0.76, 1.0, bp));
             let wag_arm = (local_t * 6.8).sin();
             let wag_forearm = (local_t * 6.8 - 0.68).sin();
             let wag_wrist = (local_t * 6.8 - 1.18).sin();

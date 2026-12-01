@@ -631,16 +631,6 @@ fn emit_contact_shadows(
 }
 
 /// Pure-CPU deterministic FNV-1a 64-bit hash of all skinned vertex positions for a `LoadedGltfModel`.
-pub fn hash_skinned_actor_vertices(
-    model: &LoadedGltfModel,
-    skel: &WorldSkeleton,
-    global_t: f32,
-    action_name: &str,
-    face: &FaceState,
-) -> u64 {
-    hash_skinned_actor_vertices_with_profile(model, None, skel, global_t, action_name, face)
-}
-
 pub fn hash_skinned_actor_vertices_with_profile(
     model: &LoadedGltfModel,
     profile: Option<&ModelProfileSpec>,

@@ -241,3 +241,18 @@ Jangan memecah ke banyak crate/package baru; struktur 3 crate Cargo (`aetheria-r
    - **Langkah 2:** Hapus dead code & duplikasi internal P2/P3 yang 0 consumer (setelah persetujuan owner di §18).
    - **Langkah 3:** Konsolidasikan kurva `fcurve.rs`, `CameraBeat.ease`, dan helper DQS/billboard `skin25d.rs`.
    - **Langkah 4:** Bangun layer mixer `RigScene`, animasi `PropSpec`, dan semantic action interpreter tanpa memutus `rig-film.json` / `story.json` lama.
+
+---
+
+## 20. Status Eksekusi Cleanup & Konsolidasi
+
+Seluruh item bersih-bersih aman dan konsolidasi teknis telah diselesaikan lintas commit `aee497d`, `030c0dc`, `8b4c0c9`, `2b35011`, dan eksekusi cleanup akhir:
+- **Dihapus permanen (`DEAD_CODE_CONFIRMED` & prototipe/endpoint 0-consumer):**
+  - Rig: `core/aetheria-rig/src/anime_base.rs`, `core/aetheria-rig/src/silhouette_guide.rs`, `motion.rs::cubic_bezier_ease`, `gltf_actor.rs::{emit_gltf_actor_smooth, emit_gltf_actor_with_hands, hash_skinned_actor_vertices}`.
+  - Frontend & Scripts: `apps/src/components/studio/panels/htmlFilmInspectorUtils.ts` (+ `.test.ts`), `MotionContext.tsx::useMotionFrame`, `scripts/start-prod.cjs`.
+  - Engine menganggur: `core/aetheria-engine/src/studio/native_renderer.rs`, `native_canvas.rs` (`/api/studio/native-render`), `timeline.rs` (`/api/studio/layers` + `RustVideoLayerSpec`/`ComputeLayersPayload`), dan `desktop/sys.rs::handle_video_render` (`/api/video/render`).
+- **Dikonsolidasikan (`P1`–`P3`):** validator `fcurve.rs`, billboard 2.5D & builder `DrawItem` di `skin25d.rs` (`mannequin.rs`, `cutout_rig.rs`, `sprite_actor.rs`), helper kaki QA `step_foot_ik_kinematics` di `qa.rs` (`qa_channels.rs`, `motion_qa.rs`), layer overlay bersama di `universal_motion.rs`, serta util matematika `smoothstep01`/`smoothstep_range`/`catmull_rom` di `motion_path.rs` (`camera.rs`, `procedural.rs`, `procedural_locomotion.rs`, `bvh_retarget.rs`).
+- **Sengaja dipertahankan karena masih memiliki kontrak/tes/UI aktif:**
+  - `studio/script_generator.rs` (`/api/studio/generate-script`) dan `studio/subtitles.rs` (`/api/studio/generate-subtitles`): terhubung langsung dan diuji oleh `core/aetheria-engine/src/engine_endpoints.rs:158-190`.
+  - `NexusVideoProps` (`apps/src/types/video.ts`) & `ClipEditModal.tsx`: fallback editor Studio yang aktif dipakai UI dan diuji Playwright `e2e/studio-editor-reliability.spec.ts`.
+  - `scripts/dev-app.cjs` bertanda `skip-worktree` lokal serta artefak untracked lokal di `apps/public/` (`conspiracy_preview.html`, `tahukah_kamu_preview.html`, `mg-styles/*`) dibiarkan utuh tanpa sentuh.

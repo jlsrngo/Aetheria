@@ -219,23 +219,3 @@ pub struct GenerateScriptPayload {
     pub auto_register: Option<bool>,
 }
 
-#[derive(Serialize, Deserialize, Clone, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct RustVideoLayerSpec {
-    pub id: String,
-    pub track_code: String,
-    pub label: String,
-    pub kind: String,
-    pub from: u32,
-    pub duration_in_frames: u32,
-    pub visible: bool,
-}
-
-#[derive(Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
-pub struct ComputeLayersPayload {
-    pub composition_id: Option<String>,
-    pub props: Option<Value>,
-    pub total_frames: Option<u32>,
-}
-

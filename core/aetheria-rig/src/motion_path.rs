@@ -185,7 +185,16 @@ pub fn sample_arc_length_path(
     }
 }
 
-fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
+pub(crate) fn smoothstep01(x: f32) -> f32 {
+    let c = x.clamp(0.0, 1.0);
+    c * c * (3.0 - 2.0 * c)
+}
+
+pub(crate) fn smoothstep_range(edge0: f32, edge1: f32, x: f32) -> f32 {
+    smoothstep01((x - edge0) / (edge1 - edge0).max(1e-5))
+}
+
+pub(crate) fn catmull_rom(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, t: f32) -> Vec3 {
     let t2 = t * t;
     let t3 = t2 * t;
     0.5 * ((2.0 * p1)

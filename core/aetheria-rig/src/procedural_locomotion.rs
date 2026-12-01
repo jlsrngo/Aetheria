@@ -2,6 +2,7 @@
 //! C∞ anti-jitter cosine swing, delayed S-curve spine wave, and airborne flight phase.
 
 use crate::motion::ActorTimelineState;
+use crate::motion_path::smoothstep_range;
 use crate::physics::volume_preserving_squash;
 use crate::skeleton::{BoneId, FootIkTarget, RigProportions, SkeletonPose};
 use glam::{Quat, Vec3};
@@ -19,11 +20,6 @@ fn shoe_ground_ankle_y(pitch_rad: f32, ankle_h: f32, scale: f32) -> f32 {
     let rz = 0.105 * scale;
     let lowest = cz * sp + cy * cp + (ry * ry * cp * cp + rz * rz * sp * sp).sqrt();
     lowest.max(ankle_h)
-}
-
-fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
-    let t = ((x - edge0) / (edge1 - edge0).max(1e-5)).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }
 
 /// Applies `walk`, `run`, or `sneak` locomotion pose directly onto `pose`.
@@ -183,8 +179,8 @@ pub(crate) fn apply_locomotion_pose(
             let u = p / stance_frac;
             let z = z_center_bias + half_stride * (1.0 - 2.0 * u);
 
-            let heel_blend = 1.0 - smoothstep(0.0, 0.20, u);
-            let toe_blend = smoothstep(0.66, 1.0, u);
+            let heel_blend = 1.0 - smoothstep_range(0.0, 0.20, u);
+            let toe_blend = smoothstep_range(0.66, 1.0, u);
             let pitch = heel_strike_pitch * heel_blend + toe_off_pitch * toe_blend;
             let y = shoe_ground_ankle_y(pitch, ankle_h, scale);
             let is_flat = u >= 0.20 && u <= 0.66;
