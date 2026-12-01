@@ -469,6 +469,7 @@
         tracks,
         behaviors,
         followLag,
+        effects: Array.isArray(spec.effects) ? spec.effects.slice() : null,
         _base: {
           x: initX,
           y: initY,
@@ -545,6 +546,7 @@
               visible: b.visible,
               tracks: layer.tracks,
               behaviors: layer.behaviors,
+              effects: layer.effects,
             };
         if (writeLive && (layer.tracks || layer.behaviors)) {
           layer.x = b.x;
@@ -572,10 +574,129 @@
             reportMissingBehaviorsOnce();
           }
         }
+        if (Array.isArray(layer.effects) && layer.effects.length > 0) {
+          const effEval = evaluateLayerEffectStack(layer.id, layer.effects, sampleT);
+          target.x = (Number(target.x) || 0) + effEval.moves.sum[0];
+          target.y = (Number(target.y) || 0) + effEval.moves.sum[1];
+          target._effectMoves = effEval.moves;
+          target._effectDeferred = effEval.deferredPasses;
+        } else {
+          target._effectMoves = null;
+          target._effectDeferred = null;
+        }
         if (layer.update) {
           layer.update(target, sampleT);
         }
         return target;
+      }
+
+      function evalSingleEffectAt(eff, sampleT) {
+        const span = Array.isArray(eff.t) ? eff.t : null;
+        const t0 = span ? Number(span[0]) || 0 : 0;
+        const t1 = span ? Number(span[1]) : Infinity;
+        const delta = Array.isArray(eff.delta) ? [Number(eff.delta[0]) || 0, Number(eff.delta[1]) || 0] : [0, 0];
+        if (sampleT < t0) {
+          return { active: false, factor: 0, reported: [0, 0] };
+        }
+        if (sampleT <= t1) {
+          const u = Number.isFinite(t1) ? clamp((sampleT - t0) / Math.max(1e-5, t1 - t0), 0, 1) : 1;
+          return { active: true, factor: u, reported: [delta[0] * u, delta[1] * u] };
+        }
+        if (!eff.holdEnd) {
+          return { active: false, factor: 0, reported: [0, 0] };
+        }
+        const linked = eff.linkedContent !== false;
+        if (linked) {
+          return { active: true, factor: 1, reported: [delta[0], delta[1]] };
+        }
+        if (eff.movePivot) {
+          return { active: true, factor: 0, reported: [delta[0], delta[1]] };
+        }
+        return { active: false, factor: 0, reported: [0, 0] };
+      }
+
+      function evaluateLayerEffectStack(layerId, effects, sampleT) {
+        const moves = { shift: [0, 0], sum: [0, 0], min: [0, 0], max: [0, 0] };
+        const phase1 = [];
+        const phase2 = [];
+        const phase3 = [];
+        const deferredPasses = [];
+        let activeGroup = null;
+        let nextGroup = 0;
+
+        for (let ei = 0; ei < effects.length; ei++) {
+          const eff = effects[ei] || {};
+          const s = evalSingleEffectAt(eff, sampleT);
+          const basePivot = Array.isArray(eff.basePivot) ? eff.basePivot : [0, 0];
+          const effectivePivot = [
+            (Number(basePivot[0]) || 0) + moves.shift[0],
+            (Number(basePivot[1]) || 0) + moves.shift[1],
+          ];
+          const nextClips = ei + 1 < effects.length && Boolean(effects[ei + 1] && effects[ei + 1].clipToPrevious);
+
+          if (eff.clipToPrevious) {
+            const px = moves.sum[0] + s.reported[0];
+            const py = moves.sum[1] + s.reported[1];
+            moves.min[0] = Math.min(moves.min[0], px);
+            moves.min[1] = Math.min(moves.min[1], py);
+            moves.max[0] = Math.max(moves.max[0], px);
+            moves.max[1] = Math.max(moves.max[1], py);
+            const gid = activeGroup !== null ? activeGroup : nextGroup++;
+            activeGroup = gid;
+            if (eff.deferred) {
+              const dp = {
+                targetId: layerId,
+                effectId: String(eff.id || ei),
+                kind: String(eff.kind || "glow"),
+                phase: 3,
+                clipToPrevious: true,
+                groupIndex: gid,
+                effectivePivot,
+                factor: s.factor,
+              };
+              deferredPasses.push(dp);
+              phase3.push(dp);
+            } else {
+              phase1.push({ index: ei, phase: 1, clipGroup: gid, effectivePivot, factor: s.factor });
+            }
+          } else {
+            moves.sum[0] += s.reported[0];
+            moves.sum[1] += s.reported[1];
+            if (eff.movePivot) {
+              moves.shift[0] += s.reported[0];
+              moves.shift[1] += s.reported[1];
+            }
+            moves.min[0] = Math.min(moves.min[0], moves.sum[0]);
+            moves.min[1] = Math.min(moves.min[1], moves.sum[1]);
+            moves.max[0] = Math.max(moves.max[0], moves.sum[0]);
+            moves.max[1] = Math.max(moves.max[1], moves.sum[1]);
+            if (eff.deferred) {
+              activeGroup = null;
+              const gid = nextGroup++;
+              const dp = {
+                targetId: layerId,
+                effectId: String(eff.id || ei),
+                kind: String(eff.kind || "afterimage"),
+                phase: 2,
+                clipToPrevious: false,
+                groupIndex: gid,
+                effectivePivot,
+                factor: s.factor,
+              };
+              deferredPasses.push(dp);
+              phase2.push(dp);
+            } else {
+              const gid = nextClips ? nextGroup++ : null;
+              activeGroup = gid;
+              phase1.push({ index: ei, phase: 1, clipGroup: gid, effectivePivot, factor: s.factor });
+            }
+          }
+        }
+        return {
+          moves,
+          steps: phase1.concat(phase2, phase3),
+          deferredPasses,
+        };
       }
 
       for (let i = 0; i < layers.length; i++) {
@@ -623,6 +744,8 @@
           matrix: worldMat,
           opacity: worldOpacity,
           visible: worldVisible,
+          effectMoves: st._effectMoves || null,
+          deferredPasses: st._effectDeferred || [],
           localToWorld: function (lx, ly) {
             return applyMatrixToPoint(worldMat, Number(lx) || 0, Number(ly) || 0);
           },
@@ -887,7 +1010,17 @@
         global.AM.postProcess(ctx, sec, opts.postProcess);
       }
 
-      return { renderedLayers, camera: cam, worldMap };
+      const deferredPasses = [];
+      for (let i = 0; i < ordered.length; i++) {
+        const wEntry = worldMap[ordered[i].id];
+        if (wEntry && Array.isArray(wEntry.deferredPasses) && wEntry.deferredPasses.length > 0) {
+          for (let j = 0; j < wEntry.deferredPasses.length; j++) {
+            deferredPasses.push(wEntry.deferredPasses[j]);
+          }
+        }
+      }
+
+      return { renderedLayers, camera: cam, worldMap, deferredPasses };
     }
 
     return {

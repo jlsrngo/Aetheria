@@ -7,6 +7,10 @@
 use crate::contract::{
     validate_universal_motion_doc, TransformSpec, UniversalDomain, UniversalMotionDoc,
 };
+use crate::effects::{
+    evaluate_effect_stack, hash_effects_prefix, DeferredPassSpec, EffectPrefixCache, EffectSpec,
+    PrefixCacheKey,
+};
 use crate::interaction::{
     AttachmentEdge, AttachmentGraph, InteractionActionKind, InteractionEvent,
     ResolvedWorldTransform,
@@ -42,6 +46,8 @@ pub struct DomainFrameOutput {
 pub struct UniversalFrameSnapshot {
     pub t: f32,
     pub domains: BTreeMap<UniversalDomain, DomainFrameOutput>,
+    #[serde(default)]
+    pub deferred_passes: Vec<DeferredPassSpec>,
 }
 
 pub trait DomainEvaluator: Send + Sync {
@@ -289,6 +295,18 @@ impl UniversalMotionRuntime {
         doc: &UniversalMotionDoc,
         t_sec: f32,
     ) -> Result<UniversalFrameSnapshot, String> {
+        let mut cache = EffectPrefixCache::default();
+        self.evaluate_frame_with_cache(doc, t_sec, &mut cache)
+    }
+
+    /// Evaluates one synchronized multi-domain frame with 3-phase composable effects
+    /// (`MovePivot`, `HoldEnd`, `ClipToPrevious`, `Deferred`) and prefix-checkpointed LRU caching.
+    pub fn evaluate_frame_with_cache(
+        &self,
+        doc: &UniversalMotionDoc,
+        t_sec: f32,
+        cache: &mut EffectPrefixCache,
+    ) -> Result<UniversalFrameSnapshot, String> {
         validate_universal_motion_doc(doc)?;
         let t = sample_time_clamped(t_sec, doc.duration);
 
@@ -408,7 +426,51 @@ impl UniversalMotionRuntime {
             }
         }
 
-        Ok(UniversalFrameSnapshot { t, domains })
+        // 4. Evaluate composable effect stacks on objects + timeline items and record prefix checkpoints
+        let mut deferred_passes = Vec::new();
+        let gen_id = cache.generation();
+        for o in &doc.objects {
+            let mut combined: Vec<EffectSpec> = o.effects.clone();
+            for item in &doc.timeline {
+                if item.target_id == o.id && t >= item.t[0] && t <= item.t[1] {
+                    combined.extend(item.effects.clone());
+                }
+            }
+            if combined.is_empty() {
+                continue;
+            }
+            let eval = evaluate_effect_stack(&o.id, &combined, t);
+            deferred_passes.extend(eval.deferred_passes.clone());
+            if eval.checkpoint_eligible {
+                let hashes = hash_effects_prefix(&combined);
+                for ci in 0..combined.len().saturating_sub(1) {
+                    if EffectPrefixCache::is_safe_checkpoint(&combined, ci) {
+                        let key = PrefixCacheKey {
+                            target_id: o.id.clone(),
+                            checkpoint_idx: ci,
+                            prefix_hash: hashes[ci],
+                        };
+                        if let Ok(bytes) = serde_json::to_vec(&eval) {
+                            let _ = cache.put(gen_id, key, bytes);
+                        }
+                    }
+                }
+            }
+            if let Some(dom_out) = domains.get_mut(&o.domain) {
+                if let Some(obj_val) = dom_out.entities.get_mut(&o.id) {
+                    if let Some(map) = obj_val.as_object_mut() {
+                        map.insert("effectMoves".into(), json!(eval.moves));
+                        map.insert("effectSteps".into(), json!(eval.steps));
+                    }
+                }
+            }
+        }
+
+        Ok(UniversalFrameSnapshot {
+            t,
+            domains,
+            deferred_passes,
+        })
     }
 }
 

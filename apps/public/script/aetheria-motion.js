@@ -3154,6 +3154,169 @@
     return morphed;
   }
 
+  /**
+   * Composable Effect Stack evaluator (MovePivot, HoldEnd, ClipToPrevious, 3-phase Deferred).
+   */
+  function composeEffects(targetId, effects, tSec) {
+    const list = Array.isArray(effects) ? effects : [];
+    const sec = Number.isFinite(Number(tSec)) ? Number(tSec) : 0;
+    const moves = { shift: [0, 0], sum: [0, 0], min: [0, 0], max: [0, 0] };
+    const phase1 = [];
+    const phase2 = [];
+    const phase3 = [];
+    const deferredPasses = [];
+    let activeGroup = null;
+    let nextGroup = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const eff = list[i] || {};
+      const span = Array.isArray(eff.t) ? eff.t : null;
+      const t0 = span ? Number(span[0]) || 0 : 0;
+      const t1 = span ? Number(span[1]) : Infinity;
+      const delta = Array.isArray(eff.delta) ? [Number(eff.delta[0]) || 0, Number(eff.delta[1]) || 0] : [0, 0];
+      let factor = 0;
+      let reported = [0, 0];
+      if (sec >= t0 && sec <= t1) {
+        const u = Number.isFinite(t1) ? clamp((sec - t0) / Math.max(1e-5, t1 - t0), 0, 1) : 1;
+        factor = u;
+        reported = [delta[0] * u, delta[1] * u];
+      } else if (sec > t1 && eff.holdEnd) {
+        const linked = eff.linkedContent !== false;
+        if (linked) {
+          factor = 1;
+          reported = [delta[0], delta[1]];
+        } else if (eff.movePivot) {
+          factor = 0;
+          reported = [delta[0], delta[1]];
+        }
+      }
+      const bp = Array.isArray(eff.basePivot) ? eff.basePivot : [0, 0];
+      const effectivePivot = [(Number(bp[0]) || 0) + moves.shift[0], (Number(bp[1]) || 0) + moves.shift[1]];
+      const nextClips = i + 1 < list.length && Boolean(list[i + 1] && list[i + 1].clipToPrevious);
+
+      if (eff.clipToPrevious) {
+        const px = moves.sum[0] + reported[0];
+        const py = moves.sum[1] + reported[1];
+        moves.min[0] = Math.min(moves.min[0], px);
+        moves.min[1] = Math.min(moves.min[1], py);
+        moves.max[0] = Math.max(moves.max[0], px);
+        moves.max[1] = Math.max(moves.max[1], py);
+        const gid = activeGroup !== null ? activeGroup : nextGroup++;
+        activeGroup = gid;
+        if (eff.deferred) {
+          const dp = {
+            targetId: String(targetId || "layer"),
+            effectId: String(eff.id || i),
+            kind: String(eff.kind || "glow"),
+            phase: 3,
+            clipToPrevious: true,
+            groupIndex: gid,
+            effectivePivot,
+            factor,
+          };
+          deferredPasses.push(dp);
+          phase3.push(dp);
+        } else {
+          phase1.push({ index: i, phase: 1, clipGroup: gid, effectivePivot, factor, reported });
+        }
+      } else {
+        moves.sum[0] += reported[0];
+        moves.sum[1] += reported[1];
+        if (eff.movePivot) {
+          moves.shift[0] += reported[0];
+          moves.shift[1] += reported[1];
+        }
+        moves.min[0] = Math.min(moves.min[0], moves.sum[0]);
+        moves.min[1] = Math.min(moves.min[1], moves.sum[1]);
+        moves.max[0] = Math.max(moves.max[0], moves.sum[0]);
+        moves.max[1] = Math.max(moves.max[1], moves.sum[1]);
+        if (eff.deferred) {
+          activeGroup = null;
+          const gid = nextGroup++;
+          const dp = {
+            targetId: String(targetId || "layer"),
+            effectId: String(eff.id || i),
+            kind: String(eff.kind || "afterimage"),
+            phase: 2,
+            clipToPrevious: false,
+            groupIndex: gid,
+            effectivePivot,
+            factor,
+          };
+          deferredPasses.push(dp);
+          phase2.push(dp);
+        } else {
+          const gid = nextClips ? nextGroup++ : null;
+          activeGroup = gid;
+          phase1.push({ index: i, phase: 1, clipGroup: gid, effectivePivot, factor, reported });
+        }
+      }
+    }
+    const checkpointEligible = list.length >= 2 && !list.some((e) => e && e.clipToPrevious && e.deferred);
+    return { moves, steps: phase1.concat(phase2, phase3), deferredPasses, checkpointEligible };
+  }
+
+  /**
+   * Prefix-checkpointed LRU cache with monotonic `generation` stale-async protection.
+   */
+  function createEffectPrefixCache(maxBytes) {
+    const cap = Math.max(1024, Number(maxBytes) || 16 * 1024 * 1024);
+    let generation = 1;
+    let usedBytes = 0;
+    let tick = 0;
+    const map = new Map();
+
+    function isSafeCheckpoint(effects, idx) {
+      if (!Array.isArray(effects) || effects.length < 2) return false;
+      if (effects.some((e) => e && e.clipToPrevious && e.deferred)) return false;
+      return idx + 1 < effects.length && !(effects[idx + 1] && effects[idx + 1].clipToPrevious);
+    }
+
+    return {
+      getGeneration: () => generation,
+      getUsedBytes: () => usedBytes,
+      isSafeCheckpoint,
+      clear: () => {
+        map.clear();
+        usedBytes = 0;
+        generation += 1;
+      },
+      put: (expectedGen, key, byteSize, payload) => {
+        if (expectedGen !== generation) return false;
+        const size = Math.max(1, Number(byteSize) || 1);
+        if (size > cap) return false;
+        if (map.has(key)) {
+          usedBytes -= map.get(key).byteSize;
+          map.delete(key);
+        }
+        while (usedBytes + size > cap && map.size > 0) {
+          let oldestK = null;
+          let oldestTick = Infinity;
+          for (const [k, v] of map.entries()) {
+            if (v.tick < oldestTick) {
+              oldestTick = v.tick;
+              oldestK = k;
+            }
+          }
+          if (oldestK === null) break;
+          usedBytes -= map.get(oldestK).byteSize;
+          map.delete(oldestK);
+        }
+        tick += 1;
+        usedBytes += size;
+        map.set(key, { byteSize: size, payload, tick });
+        return true;
+      },
+      get: (key) => {
+        const hit = map.get(key);
+        if (!hit) return null;
+        tick += 1;
+        hit.tick = tick;
+        return hit.payload;
+      },
+    };
+  }
+
   const API = {
     TAU,
     clamp,
@@ -3251,6 +3414,8 @@
     drawMorphPolygon,
     evalCameraTrack,
     applyTrackedCamera,
+    composeEffects,
+    createEffectPrefixCache,
   };
 
   global.AetheriaMotion = API;

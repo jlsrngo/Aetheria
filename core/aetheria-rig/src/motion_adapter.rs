@@ -52,6 +52,7 @@ pub fn rig_film_to_universal_motion(spec: &RigFilmSpec) -> Result<UniversalMotio
                 from_t: att.from_t,
                 to_t: att.to_t,
             }),
+            effects: Vec::new(),
             metadata: HashMap::new(),
         })
         .collect();
@@ -93,6 +94,7 @@ pub fn rig_film_to_universal_motion(spec: &RigFilmSpec) -> Result<UniversalMotio
             path_points: b.path_points.clone().unwrap_or_default(),
             ease: b.ease.clone(),
             weight: 1.0,
+            effects: Vec::new(),
         })
         .collect();
 

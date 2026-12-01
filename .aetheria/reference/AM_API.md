@@ -89,6 +89,8 @@ Do NOT call `Math.random()`, `Date.now()`, `performance.now()`, `requestAnimatio
 - `AM.drawShapePath(ctx, paths, opts?)` — renders `ShapePath` or polygon lists with composable `trim`, `roundCorners`, `puckerBloat`, `wigglePaths`, `fill`, `stroke`
 - `AM.repeatDraw(ctx, opts, drawFn)` — After Effects Repeater (`{ copies, offset, anchor, position, scale, rotation, startOpacity, endOpacity, composite }`)
 - `AM.polystarPath(opts?)` — generates AE star/polygon `ShapePath` (`{ points, outerRadius, innerRadius, cx, cy, rotationDeg, star }`)
+- `AM.composeEffects(targetId, effects, tSec)` — evaluates composable effect stack (`movePivot`, `holdEnd`, `clipToPrevious`, `deferred`) returning `{ moves, steps, deferredPasses, checkpointEligible }`
+- `AM.createEffectPrefixCache(maxBytes?)` — creates byte-budgeted LRU prefix cache with `generation` stale-async guard and `isSafeCheckpoint(effects, idx)`
 - `AM.textReveal(text, reveal = 1)` — slice text deterministically by character ratio (`0..1`)
 - `AM.clipWipe(ctx, x, y, w, h, reveal, drawFn)` — horizontal clip-rect wipe around `drawFn()`
 - `AM.drawSVGPath(ctx, pathStr, x, y, w, h, opts?)` — stroke/fill SVG path via `Path2D` (`{ viewBoxW, viewBoxH, fill, stroke, progress, lineWidth, lineCap, lineJoin, approxLength }`)

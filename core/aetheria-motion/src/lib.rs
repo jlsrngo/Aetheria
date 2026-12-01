@@ -4,6 +4,7 @@
 //! Universal Motion JSON drives Rig (3D/2.5D), Objects, Cameras, and 2D/HTML/SVG/Text/Shape/Effects.
 
 pub mod contract;
+pub mod effects;
 pub mod interaction;
 pub mod interpolation;
 pub mod overlay;
@@ -15,6 +16,11 @@ pub use contract::{
     UniversalAction, UniversalActor, UniversalCamera, UniversalChannelTrack, UniversalDomain,
     UniversalKeyframe, UniversalMotionDoc, UniversalObject, UniversalTarget,
     UniversalTimelineItem, CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
+};
+pub use effects::{
+    composite_effects_rgba, eval_effect_at_time, evaluate_effect_stack, hash_effects_prefix,
+    validate_effects, DeferredPassSpec, EffectExecutionStep, EffectMoves, EffectPrefixCache,
+    EffectSpec, EffectStackEvaluation, EvaluatedEffectSample, PrefixCacheKey,
 };
 pub use interaction::{
     resolve_local_anchor, AnchorKind, AttachmentEdge, AttachmentGraph, InteractionActionKind,

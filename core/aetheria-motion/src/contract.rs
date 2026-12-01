@@ -1,6 +1,7 @@
 //! Fase 1A — Decoupled Universal Motion JSON Contract (`aetheria.universal-motion/v1`),
 //! schema versioning, v0->v1 migration, and strict `[PERIKSA]` validation.
 
+use crate::effects::{validate_effects, EffectSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -83,6 +84,8 @@ pub struct UniversalObject {
     pub anchors: HashMap<String, [f32; 3]>,
     #[serde(default)]
     pub attach: Option<AttachmentSpec>,
+    #[serde(default)]
+    pub effects: Vec<EffectSpec>,
     #[serde(default)]
     pub metadata: HashMap<String, Value>,
 }
@@ -177,6 +180,8 @@ pub struct UniversalTimelineItem {
     pub ease: Option<String>,
     #[serde(default = "default_weight")]
     pub weight: f32,
+    #[serde(default)]
+    pub effects: Vec<EffectSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,6 +368,9 @@ pub fn validate_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<(), Str
                 }
             }
         }
+        if !o.effects.is_empty() {
+            validate_effects(&o.effects, &format!("objects[{i}]"))?;
+        }
     }
     for (i, c) in doc.cameras.iter().enumerate() {
         if c.id.trim().is_empty() || !ids.insert(c.id.clone()) {
@@ -404,6 +412,9 @@ pub fn validate_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<(), Str
         }
         if !item.weight.is_finite() || item.weight < 0.0 || item.weight > 1.0 {
             return Err(format!("[PERIKSA] timeline[{i}].weight harus [0..=1]"));
+        }
+        if !item.effects.is_empty() {
+            validate_effects(&item.effects, &format!("timeline[{i}]"))?;
         }
     }
 

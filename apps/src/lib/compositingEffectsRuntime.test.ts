@@ -74,4 +74,57 @@ describe("Tahap 4 Track Mattes, Echo Trails & WebGL2 Optical Passes", () => {
       /unknown matte mode/,
     );
   });
+
+  it("evaluates MovePivot, HoldEnd, 3-phase Deferred effects and PrefixCache generation in AM & AetheriaStage", () => {
+    const motionCode = fs.readFileSync(
+      path.join(REPO_ROOT, "apps", "public", "script", "aetheria-motion.js"),
+      "utf8",
+    );
+    const fakeWin: Record<string, unknown> = {};
+    new Function("window", motionCode)(fakeWin);
+    const AM = fakeWin.AM as {
+      composeEffects: (
+        id: string,
+        fx: Array<Record<string, unknown>>,
+        t: number,
+      ) => {
+        moves: { shift: [number, number]; sum: [number, number]; max: [number, number] };
+        steps: Array<{ effectivePivot: [number, number]; factor: number }>;
+        deferredPasses: Array<{ phase: number; clipToPrevious: boolean }>;
+      };
+      createEffectPrefixCache: (cap?: number) => {
+        getGeneration: () => number;
+        isSafeCheckpoint: (fx: Array<Record<string, unknown>>, idx: number) => boolean;
+        put: (g: number, k: string, bytes: number, val: unknown) => boolean;
+        get: (k: string) => unknown;
+        clear: () => void;
+      };
+    };
+
+    const fx = [
+      { id: "m1", kind: "translate", t: [0, 1], delta: [20, -10], movePivot: true, holdEnd: true },
+      { id: "g1", kind: "glow", t: [0, 1], delta: [4, 4], clipToPrevious: true, deferred: true, holdEnd: true },
+      { id: "t1", kind: "tint", basePivot: [10, 10] },
+    ];
+    const res = AM.composeEffects("card", fx, 1.5);
+    expect(res.moves.shift).toEqual([20, -10]);
+    expect(res.moves.max).toEqual([24, 0]);
+    expect(res.deferredPasses).toHaveLength(1);
+    expect(res.deferredPasses[0].phase).toBe(3);
+    expect(res.steps[1].effectivePivot).toEqual([30, 0]);
+
+    const cache = AM.createEffectPrefixCache(2048);
+    const g1 = cache.getGeneration();
+    expect(cache.isSafeCheckpoint(fx.slice(0, 2), 0)).toBe(false);
+    expect(cache.put(g1, "k1", 512, { ok: true })).toBe(true);
+    cache.clear();
+    expect(cache.put(g1, "k1", 512, { ok: false })).toBe(false);
+
+    const { AetheriaStage } = loadTahap4Sandbox();
+    const stage = AetheriaStage.createStage({ width: 640, height: 360 });
+    stage.addLayer({ id: "card", x: 100, y: 100, effects: fx });
+    const worldMap = (stage as unknown as { resolveWorldState: (t: number) => Record<string, { matrix: number[] }> }).resolveWorldState(1.5);
+    expect(worldMap.card.matrix[4]).toBeCloseTo(120, 3);
+    expect(worldMap.card.matrix[5]).toBeCloseTo(90, 3);
+  });
 });
