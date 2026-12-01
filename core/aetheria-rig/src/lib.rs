@@ -1,7 +1,6 @@
 //! Aetheria Rig — Pure-Rust 3D & 2.5D rigging, IK, motion, and headless `wgpu` toon renderer.
 
 pub mod angular_spring;
-pub mod anime_base;
 pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
@@ -54,7 +53,6 @@ pub mod renderer;
 pub mod scene;
 mod scene_assets;
 pub mod schema;
-pub mod silhouette_guide;
 pub mod skeleton;
 pub mod skin25d;
 pub mod spring;
@@ -105,7 +103,7 @@ pub use cutout_slice::{
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
-pub use gltf_actor::{emit_gltf_actor, emit_gltf_actor_with_hands};
+pub use gltf_actor::emit_gltf_actor;
 pub use gltf_model::LoadedGltfModel;
 pub use hand_rig::HandPose;
 pub use ik::{solve_ccd_ik_chain, JointLimits};

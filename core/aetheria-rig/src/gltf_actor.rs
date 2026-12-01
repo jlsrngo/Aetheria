@@ -311,57 +311,6 @@ pub fn emit_gltf_actor(
 }
 
 #[allow(clippy::too_many_arguments)]
-pub fn emit_gltf_actor_smooth(
-    actor_id: &str,
-    model: &LoadedGltfModel,
-    skel: &WorldSkeleton,
-    world_pos: Vec3,
-    actor_world_vel: Vec3,
-    yaw_deg: f32,
-    scale: f32,
-    local_t: f32,
-    global_t: f32,
-    action_name: &str,
-    explicit_anim: Option<&str>,
-    face: &FaceState,
-    smoother: Option<&mut GltfPoseSmoother>,
-    renderer: &mut RigRenderer,
-    out: &mut Vec<DrawItem>,
-) {
-    let _ = emit_gltf_actor_with_profile(
-        actor_id, model, None, skel, world_pos, actor_world_vel, yaw_deg, scale, local_t,
-        global_t, action_name, explicit_anim, face, HandPose::Relaxed, HandPose::Relaxed,
-        smoother, renderer, out,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-pub fn emit_gltf_actor_with_hands(
-    actor_id: &str,
-    model: &LoadedGltfModel,
-    skel: &WorldSkeleton,
-    world_pos: Vec3,
-    actor_world_vel: Vec3,
-    yaw_deg: f32,
-    scale: f32,
-    local_t: f32,
-    global_t: f32,
-    action_name: &str,
-    explicit_anim: Option<&str>,
-    face: &FaceState,
-    hand_l: HandPose,
-    hand_r: HandPose,
-    smoother: Option<&mut GltfPoseSmoother>,
-    renderer: &mut RigRenderer,
-    out: &mut Vec<DrawItem>,
-) {
-    let _ = emit_gltf_actor_with_profile(
-        actor_id, model, None, skel, world_pos, actor_world_vel, yaw_deg, scale, local_t,
-        global_t, action_name, explicit_anim, face, hand_l, hand_r, smoother, renderer, out,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
 pub fn emit_gltf_actor_with_profile(
     actor_id: &str,
     model: &LoadedGltfModel,

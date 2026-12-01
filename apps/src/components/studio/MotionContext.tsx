@@ -1,4 +1,4 @@
-import React, { createContext, useCallback, useContext, useSyncExternalStore } from "react";
+import React, { createContext, useContext } from "react";
 
 export type FrameListener = (frame: number) => void;
 export type SubscribeFrameFn = (listener: FrameListener) => () => void;
@@ -45,15 +45,6 @@ export const MotionProvider: React.FC<{
 }> = ({ value, children }) => (
   <MotionContext.Provider value={value}>{children}</MotionContext.Provider>
 );
-
-export function useMotionFrame(): number {
-  const { subscribeFrame, getCurrentFrame } = useContext(MotionContext);
-  const subscribe = useCallback(
-    (onStoreChange: () => void) => subscribeFrame(() => onStoreChange()),
-    [subscribeFrame]
-  );
-  return useSyncExternalStore(subscribe, getCurrentFrame, getCurrentFrame);
-}
 
 export function useMotionFrameSubscription(): {
   subscribeFrame: SubscribeFrameFn;

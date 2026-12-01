@@ -1,6 +1,6 @@
 //! Easing curves, CubicBezier solver, and multi-layer actor timeline evaluation.
 
-use crate::fcurve::{eval_cubic_bezier, eval_fcurve_ease};
+use crate::fcurve::eval_fcurve_ease;
 use crate::motion_path::{sample_arc_length_path, tangent_to_yaw_deg};
 use crate::schema::{ActorSpec, PropSpec, TimelineBeat};
 use glam::Vec3;
@@ -11,11 +11,6 @@ use std::f32::consts::PI;
 /// (`anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`).
 pub fn eval_ease(name: Option<&str>, x: f32) -> f32 {
     eval_fcurve_ease(name, None, x)
-}
-
-/// Evaluates a 1D cubic Bezier ease `(p1x, p1y, p2x, p2y)` using Newton-Raphson + bisection fallback.
-pub fn cubic_bezier_ease(p1x: f32, p1y: f32, p2x: f32, p2y: f32, x: f32) -> f32 {
-    eval_cubic_bezier(p1x, p1y, p2x, p2y, x)
 }
 
 #[derive(Debug, Clone)]
