@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "id": "hero_spin",
+  "durationSec": 3.2,
+  "looping": false,
+  "keys": [
+    {
+      "t": 0.0,
+      "ease": "in_out_cubic",
+      "turnYawDeg": 0.0,
+      "crouch": 0.10,
+      "armL": { "raise": 0.20, "out": 0.14, "bend": 0.20 },
+      "armR": { "raise": 0.20, "out": 0.14, "bend": 0.20 }
+    },
+    {
+      "t": 0.85,
+      "ease": "in_out_cubic",
+      "turnYawDeg": -65.0,
+      "crouch": 0.18,
+      "leanForward": 0.08,
+      "headYaw": 14.0,
+      "armL": { "raise": 0.65, "forward": 0.35, "out": 0.35, "bend": 0.25 },
+      "armR": { "raise": 0.35, "forward": 0.20, "out": 0.25, "bend": 0.45 },
+      "legL": { "out": 0.16, "forward": 0.06, "lift": 0.0 },
+      "legR": { "out": 0.16, "forward": -0.04, "lift": 0.0 }
+    },
+    {
+      "t": 1.60,
+      "ease": "in_out_cubic",
+      "turnYawDeg": 0.0,
+      "crouch": 0.12,
+      "armL": { "raise": 0.50, "out": 0.30, "bend": 0.25 },
+      "armR": { "raise": 0.50, "out": 0.30, "bend": 0.25 },
+      "legL": { "out": 0.16, "forward": 0.0, "lift": 0.0 },
+      "legR": { "out": 0.16, "forward": 0.0, "lift": 0.0 }
+    },
+    {
+      "t": 2.35,
+      "ease": "in_out_cubic",
+      "turnYawDeg": 65.0,
+      "crouch": 0.16,
+      "headYaw": -14.0,
+      "armL": { "raise": 0.35, "forward": 0.25, "out": 0.25, "bend": 0.40 },
+      "armR": { "raise": 0.78, "forward": 0.30, "out": 0.42, "bend": 0.22 },
+      "legL": { "out": 0.16, "forward": -0.04, "lift": 0.0 },
+      "legR": { "out": 0.18, "forward": 0.06, "lift": 0.0 }
+    },
+    {
+      "t": 3.2,
+      "ease": "in_out_cubic",
+      "turnYawDeg": 0.0,
+      "crouch": 0.08,
+      "armL": { "raise": 0.55, "out": 0.35, "bend": 0.20 },
+      "armR": { "raise": 0.55, "out": 0.35, "bend": 0.20 }
+    }
+  ]
+}

@@ -1,0 +1,59 @@
+{
+  "version": 1,
+  "defaultCharacter": "mika_witch",
+  "defaultHairSpring": { "stiffness": 110.0, "damping": 12.0, "mass": 1.0, "maxOffset": 0.07, "gravitySag": -0.008 },
+  "modules": [
+    {
+      "id": "twin_tails",
+      "category": "hair",
+      "hairSpring": { "stiffness": 105.0, "damping": 11.0, "mass": 1.0, "maxOffset": 0.075, "gravitySag": -0.010 },
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.055, -0.03], "scale": [1.07, 0.92, 1.06], "scaleMode": "headRadius", "color": "@hair", "outlineScale": 1.0, "springChannel": "hair", "springWeight": 0.10 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [-0.20, 0.01, -0.14], "scale": [0.085, 0.165, 0.085], "rotEuler": [0.0, 0.0, 0.32], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 1.0 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.20, 0.01, -0.14], "scale": [0.085, 0.165, 0.085], "rotEuler": [0.0, 0.0, -0.32], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 1.0 }
+      ]
+    },
+    {
+      "id": "wizard_hat",
+      "category": "hat",
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.18, 0.0], "scale": [0.34, 0.04, 0.34], "color": "@hat", "outlineScale": 0.9 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.32, -0.02], "scale": [0.15, 0.22, 0.15], "rotEuler": [0.0, -0.15, 0.0], "color": "@hat", "outlineScale": 0.9 }
+      ]
+    },
+    {
+      "id": "magic_staff",
+      "category": "held",
+      "primitives": [
+        { "mesh": "limb", "anchorBone": "HandR", "color": "@staff", "outlineScale": 0.65, "segment": { "dirLocal": [0.0, -0.25, 0.96], "startDist": -0.35, "endDist": 0.85, "radius": 0.028 } },
+        { "mesh": "sphere", "anchorBone": "HandR", "color": "@orb", "outlineScale": 0.6, "scale": [0.075, 0.075, 0.075], "segmentOffset": { "dirLocal": [0.0, -0.25, 0.96], "dist": 0.90 } }
+      ]
+    }
+  ],
+  "characters": [
+    {
+      "id": "mika_witch",
+      "label": "Mika (Penyihir Kuncir Ganda)",
+      "description": "Karakter data-only dengan rambut kuncir ganda membal, topi penyihir, dan tongkat sihir",
+      "include": ["twin_tails", "wizard_hat", "magic_staff"],
+      "glasses": "none",
+      "palette": { "skin": "#f5d6be", "hair": "#5a326e", "shirt": "#3a2c54", "pants": "#262038", "shoes": "#2d2428", "outline": "#1e1624", "hat": "#2f2447", "staff": "#6b482e", "orb": "#5ce1e6" }
+    },
+    {
+      "id": "kuro_ninja",
+      "label": "Kuro (Ninja Angin)",
+      "description": "Karakter data-only dengan jubah gelap dan tongkat pegang",
+      "include": ["twin_tails", "magic_staff"],
+      "glasses": "none",
+      "palette": { "skin": "#f2cfb4", "hair": "#1f232b", "shirt": "#252932", "pants": "#1b1e26", "shoes": "#14161c", "outline": "#121318", "staff": "#383d47", "orb": "#e65c5c" }
+    },
+    {
+      "id": "budi_explorer",
+      "label": "Budi (Penjelajah Topi)",
+      "description": "Karakter data-only berkacamata bulat dengan topi penjelajah",
+      "include": ["wizard_hat"],
+      "glasses": "round",
+      "palette": { "skin": "#ecc6a4", "hair": "#2b2420", "shirt": "#5d7a5a", "pants": "#4a3f35", "shoes": "#3a2b22", "outline": "#261d18", "hat": "#a67c52" }
+    }
+  ]
+}
