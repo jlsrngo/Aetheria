@@ -2,6 +2,7 @@
 //! 2.5D Ghibli watercolor parallax backdrop cards.
 
 use crate::camera::Camera3D;
+use crate::catalog_meta::{CatalogMeta, StageMetaEntry};
 use crate::character::{MESH_BOX_UNIT, MESH_GROUND_QUAD, MESH_QUAD_25D, MESH_SPHERE};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
@@ -14,33 +15,40 @@ pub struct StageEnvironment {
     pub clear_color: [f32; 4],
     pub light_dir: Vec3,
     pub ground_color: [f32; 4],
+    pub has_walkway: bool,
+    pub has_backdrop: bool,
+    pub is_sunset: bool,
+    pub preset_id: String,
+}
+
+fn default_stage_entry() -> &'static StageMetaEntry {
+    &CatalogMeta::load_embedded().stages[0]
+}
+
+/// Validates `StageSpec.preset` against `assets/catalog_meta.json` (fails loudly with `[PERIKSA]`).
+pub fn validate_stage_preset(spec: &StageSpec) -> Result<(), String> {
+    if let Some(ref raw) = spec.preset {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            CatalogMeta::load_embedded().find_stage(trimmed)?;
+        }
+    }
+    Ok(())
 }
 
 pub fn resolve_stage_environment(spec: &StageSpec) -> StageEnvironment {
-    let preset = spec.preset.as_deref().unwrap_or("taman_ghibli_sore").to_ascii_lowercase();
-    let (mut clear, light, mut ground) = match preset.as_str() {
-        "kafe_hangat" => (
-            [0.95, 0.88, 0.78, 1.0],
-            Vec3::new(0.45, 0.82, 0.55),
-            [0.74, 0.59, 0.46, 1.0],
-        ),
-        "studio_putih" => (
-            [0.94, 0.96, 0.98, 1.0],
-            Vec3::new(0.55, 0.90, 0.65),
-            [0.90, 0.90, 0.88, 1.0],
-        ),
-        "jalan_senja" => (
-            [0.96, 0.76, 0.62, 1.0],
-            Vec3::new(-0.65, 0.55, 0.52),
-            [0.64, 0.61, 0.59, 1.0],
-        ),
-        _ => (
-            // `taman_ghibli_sore`: warm golden Ghibli afternoon sky + soft grassy-cream park path
-            [0.82, 0.91, 0.96, 1.0],
-            Vec3::new(0.58, 0.84, 0.60),
-            [0.72, 0.80, 0.61, 1.0],
-        ),
-    };
+    let meta = CatalogMeta::load_embedded();
+    let entry = spec
+        .preset
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .and_then(|id| meta.find_stage(id).ok())
+        .unwrap_or_else(default_stage_entry);
+
+    let mut clear = entry.clear_color;
+    let light = Vec3::from_array(entry.light_dir);
+    let mut ground = entry.ground_color;
     if let Some(ref c) = spec.sky_top {
         clear = parse_hex_rgba(c, clear);
     }
@@ -51,6 +59,10 @@ pub fn resolve_stage_environment(spec: &StageSpec) -> StageEnvironment {
         clear_color: clear,
         light_dir: light,
         ground_color: ground,
+        has_walkway: entry.has_walkway,
+        has_backdrop: entry.has_backdrop,
+        is_sunset: entry.is_sunset,
+        preset_id: entry.id.clone(),
     }
 }
 
@@ -63,9 +75,8 @@ fn tex_key_for_label(label: &str) -> u64 {
 
 /// Procedurally paints a painterly 2.5D Ghibli watercolor horizon card (soft sky gradient,
 /// warm clouds, distant rolling sage hills, and subtle foliage silhouettes) when no custom PNG is provided.
-fn generate_procedural_ghibli_backdrop(preset: &str, width: u32, height: u32) -> Vec<u8> {
+fn generate_procedural_ghibli_backdrop(is_sunset: bool, width: u32, height: u32) -> Vec<u8> {
     let mut rgba = vec![0u8; (width * height * 4) as usize];
-    let is_sunset = preset.contains("senja") || preset.contains("sore");
     for y in 0..height {
         let v = y as f32 / (height - 1).max(1) as f32;
         for x in 0..width {
@@ -222,13 +233,10 @@ pub fn build_stage_draw_items(
             }
         }
     }
-    if !drew_backdrop
-        && (mode.contains("2.5d") || spec.preset.as_deref() != Some("studio_putih"))
-    {
-        let preset_name = spec.preset.as_deref().unwrap_or("taman_ghibli_sore");
-        let k = tex_key_for_label(&format!("proc_ghibli_{}", preset_name));
+    if !drew_backdrop && (mode.contains("2.5d") || env.has_backdrop) {
+        let k = tex_key_for_label(&format!("proc_ghibli_{}", env.preset_id));
         if !renderer.has_texture(k) {
-            let rgba = generate_procedural_ghibli_backdrop(preset_name, 512, 288);
+            let rgba = generate_procedural_ghibli_backdrop(env.is_sunset, 512, 288);
             renderer.upload_rgba_texture(k, 512, 288, &rgba);
         }
         out.push(DrawItem {
@@ -268,7 +276,7 @@ pub fn build_stage_draw_items(
         kind: DrawKind::ToonNoOutline,
         ..Default::default()
     });
-    if spec.preset.as_deref().unwrap_or("taman_ghibli_sore") == "taman_ghibli_sore" {
+    if env.has_walkway {
         // Warm cream cobblestone park walkway along X axis
         out.push(DrawItem {
             mesh_key: MESH_GROUND_QUAD,

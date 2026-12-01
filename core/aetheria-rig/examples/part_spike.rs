@@ -366,6 +366,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             orient_to_path: None,
             bvh: None,
             clip_id: None,
+            motion_clip: None,
             target_prop: None,
             expr: Some("neutral".into()),
             speaking: None,
@@ -852,6 +853,7 @@ fn build_satchel_parts() -> Vec<PartSpec> {
             decal: None,
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         },
         PartSpec {
             id: "satchel_flap".into(),
@@ -878,6 +880,7 @@ fn build_satchel_parts() -> Vec<PartSpec> {
             }),
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         },
         PartSpec {
             id: "satchel_strap".into(),
@@ -901,6 +904,7 @@ fn build_satchel_parts() -> Vec<PartSpec> {
             decal: None,
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         },
     ]
 }
@@ -928,6 +932,7 @@ fn build_boots_parts() -> Vec<PartSpec> {
             decal: None,
             mirror_bone: Some("FootR".into()),
             modifiers: Vec::new(),
+            spring: None,
         },
         PartSpec {
             id: "boot_toe_l".into(),
@@ -951,6 +956,7 @@ fn build_boots_parts() -> Vec<PartSpec> {
             decal: None,
             mirror_bone: Some("FootR".into()),
             modifiers: Vec::new(),
+            spring: None,
         },
         PartSpec {
             id: "boot_cuff_l".into(),
@@ -971,6 +977,7 @@ fn build_boots_parts() -> Vec<PartSpec> {
             }),
             mirror_bone: Some("FootR".into()),
             modifiers: Vec::new(),
+            spring: None,
         },
     ]
 }
@@ -1002,6 +1009,7 @@ fn build_cloak_rigid_parts() -> Vec<PartSpec> {
             }),
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         },
         PartSpec {
             id: "cloak_clasp".into(),
@@ -1019,6 +1027,7 @@ fn build_cloak_rigid_parts() -> Vec<PartSpec> {
             decal: None,
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         },
     ]
 }

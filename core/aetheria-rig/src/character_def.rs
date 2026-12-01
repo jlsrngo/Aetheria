@@ -166,6 +166,32 @@ pub struct CharacterDef {
     pub primitives: Vec<ModulePrimitiveSpec>,
 }
 
+impl CharacterDef {
+    /// Validates a standalone `CharacterDef` (inline or loaded from workspace JSON) against a catalog.
+    pub fn validate_against(&self, catalog: &CharacterCatalog) -> Result<(), String> {
+        let id = self.id.trim();
+        if id.is_empty() || id.contains("..") || id.contains('/') || id.contains('\\') {
+            return Err(format!("[PERIKSA] CharacterDef.id '{}' tidak valid", self.id));
+        }
+        let _ = parse_glasses(self.glasses.as_deref())?;
+        if self.primitives.len() > MAX_MODULE_PRIMITIVES {
+            return Err(format!(
+                "[PERIKSA] character '{}'.primitives ({}) melebihi batas {}",
+                self.id,
+                self.primitives.len(),
+                MAX_MODULE_PRIMITIVES
+            ));
+        }
+        for (i, p) in self.primitives.iter().enumerate() {
+            validate_primitive(p, &format!("character '{}'.primitives[{i}]", self.id))?;
+        }
+        for mid in &self.include {
+            catalog.find_module(mid)?;
+        }
+        Ok(())
+    }
+}
+
 fn default_ver() -> u32 {
     1
 }

@@ -80,7 +80,14 @@ pub fn resolve_character_from_def(
     def: &CharacterDef,
     ov: Option<&StyleOverride>,
 ) -> Result<CharacterStyle, String> {
-    let cat = CharacterCatalog::load_embedded();
+    resolve_character_from_catalog(CharacterCatalog::load_embedded(), def, ov)
+}
+
+pub fn resolve_character_from_catalog(
+    cat: &CharacterCatalog,
+    def: &CharacterDef,
+    ov: Option<&StyleOverride>,
+) -> Result<CharacterStyle, String> {
     let mut palette = def.palette.clone();
     let mut glasses = parse_glasses_style(def.glasses.as_deref())?;
     let mut include_ids = def.include.clone();

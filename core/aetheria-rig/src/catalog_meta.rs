@@ -12,6 +12,31 @@ const EMBEDDED_META_JSON: &str = include_str!("../assets/catalog_meta.json");
 pub struct StageMetaEntry {
     pub id: String,
     pub label: String,
+    #[serde(default = "default_clear_color")]
+    pub clear_color: [f32; 4],
+    #[serde(default = "default_light_dir")]
+    pub light_dir: [f32; 3],
+    #[serde(default = "default_ground_color")]
+    pub ground_color: [f32; 4],
+    #[serde(default)]
+    pub has_walkway: bool,
+    #[serde(default = "default_true")]
+    pub has_backdrop: bool,
+    #[serde(default)]
+    pub is_sunset: bool,
+}
+
+fn default_clear_color() -> [f32; 4] {
+    [0.82, 0.91, 0.96, 1.0]
+}
+fn default_light_dir() -> [f32; 3] {
+    [0.58, 0.84, 0.60]
+}
+fn default_ground_color() -> [f32; 4] {
+    [0.72, 0.80, 0.61, 1.0]
+}
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -37,5 +62,19 @@ impl CatalogMeta {
 
     pub fn stage_ids(&self) -> Vec<String> {
         self.stages.iter().map(|s| s.id.clone()).collect()
+    }
+
+    pub fn find_stage(&self, id: &str) -> Result<&StageMetaEntry, String> {
+        let key = id.trim().to_ascii_lowercase();
+        self.stages
+            .iter()
+            .find(|s| s.id.eq_ignore_ascii_case(&key))
+            .ok_or_else(|| {
+                format!(
+                    "[PERIKSA] stage.preset '{}' tidak dikenal (nilai valid: [{}])",
+                    id,
+                    self.stage_ids().join(", ")
+                )
+            })
     }
 }

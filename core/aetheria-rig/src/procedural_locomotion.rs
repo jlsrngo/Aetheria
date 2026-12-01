@@ -297,6 +297,7 @@ mod tests {
             expr: "senang".to_string(),
             look_at: [0.0, 0.0],
             bvh_path: None,
+            motion_clip: None,
             speaking: false,
             hand_pose: None,
             hand_l_pose: None,

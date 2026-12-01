@@ -241,6 +241,7 @@ mod tests {
                 upper_action: None,
                 upper_weight: 0.0,
                 bvh_path: None,
+                motion_clip: None,
                 expr: "happy".into(),
                 speaking: false,
                 hand_pose: None,

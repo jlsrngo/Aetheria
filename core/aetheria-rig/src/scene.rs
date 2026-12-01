@@ -11,20 +11,21 @@ use crate::character::{
 use crate::control_rig::sample_control_rig_meta;
 use crate::cutout_rig::{append_cutout_actor_draw_items, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
-use crate::gltf_actor::emit_gltf_actor_with_hands;
-use crate::gltf_actor::GltfPoseSmoother;
+use crate::gltf_actor::{emit_gltf_actor_with_profile, GltfPoseSmoother};
 use crate::gltf_model::LoadedGltfModel;
+use crate::gltf_profile::ModelProfileSpec;
 use crate::hand_rig::resolve_hand_poses;
 use crate::lipsync::LipSyncTrack;
 use crate::mannequin::{
     append_actor_attachments, apply_manual_poses, project_actor_rig, ProjectedActorRig,
 };
 use crate::motion::{evaluate_actor_timeline, organic_blink_at};
+use crate::motion_clip_def::MotionClipDef;
 use crate::part_attach::PreparedPartSet;
 use crate::physics::{evaluate_verlet_chain, VerletChainParams};
 use crate::procedural::build_procedural_pose;
 use crate::renderer::{DrawItem, RigRenderer};
-use crate::scene_assets::preload_scene_assets;
+use crate::scene_assets::{preload_scene_assets, resolve_actor_styles};
 use crate::schema::{ActorSpec, PropSpec, RigFilmSpec};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::spring::{evaluate_stateless_spring, SpringParams};
@@ -42,8 +43,10 @@ pub struct RigScene {
     props_rig: RigProportions,
     actor_styles: HashMap<String, CharacterStyle>,
     bvh_cache: HashMap<String, BvhClip>,
+    motion_clips_cache: HashMap<String, MotionClipDef>,
     sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     gltf_models_cache: HashMap<String, LoadedGltfModel>,
+    model_profiles_cache: HashMap<String, ModelProfileSpec>,
     gltf_smoother_cache: HashMap<String, GltfPoseSmoother>,
     cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
@@ -54,12 +57,8 @@ pub struct RigScene {
 impl RigScene {
     pub fn new(spec: RigFilmSpec, project_root: Option<PathBuf>) -> Result<Self, String> {
         spec.validate()?;
-        let mut actor_styles = HashMap::new();
-        for a in &spec.actors {
-            let st = resolve_character_style(&a.preset, a.style_override.as_ref())?;
-            actor_styles.insert(a.id.clone(), st);
-        }
-        let caches = preload_scene_assets(&spec, project_root.as_deref())?;
+        let actor_styles = resolve_actor_styles(&spec, project_root.as_deref())?;
+        let caches = preload_scene_assets(&spec, project_root.as_deref(), &actor_styles)?;
 
         Ok(Self {
             spec,
@@ -67,8 +66,10 @@ impl RigScene {
             props_rig: RigProportions::default(),
             actor_styles,
             bvh_cache: caches.bvh_cache,
+            motion_clips_cache: caches.motion_clips_cache,
             sprite_clips_cache: caches.sprite_clips_cache,
             gltf_models_cache: caches.gltf_models_cache,
+            model_profiles_cache: caches.model_profiles_cache,
             gltf_smoother_cache: HashMap::new(),
             cutout_rigs_cache: caches.cutout_rigs_cache,
             marker_tracks_cache: caches.marker_tracks_cache,
@@ -113,6 +114,22 @@ impl RigScene {
         scale: f32,
         t: f32,
     ) -> crate::skeleton::SkeletonPose {
+        if let Some(ref mc_rel) = tl.motion_clip {
+            if let Some(clip) = self.motion_clips_cache.get(mc_rel) {
+                let mut pose = clip.sample_pose(
+                    tl.local_t,
+                    tl.pos,
+                    tl.yaw_deg.to_radians(),
+                    a_props,
+                    scale,
+                );
+                if tl.upper_action.is_some() && tl.upper_weight > 0.01 {
+                    let upper_pose = build_procedural_pose(tl, a_props, scale, t);
+                    pose.blend_upper(&upper_pose, tl.upper_weight);
+                }
+                return pose;
+            }
+        }
         if let Some(ref bvh_rel) = tl.bvh_path {
             if let Some(clip) = self.bvh_cache.get(bvh_rel) {
                 let mut pose = clip.sample_pose_grounded(
@@ -207,6 +224,7 @@ impl RigScene {
             if prev_tl.base_action != tl.base_action
                 || prev_tl.upper_action != tl.upper_action
                 || prev_tl.bvh_path != tl.bvh_path
+                || prev_tl.motion_clip != tl.motion_clip
             {
                 let mut prev_anchor_tl = prev_tl;
                 prev_anchor_tl.pos = tl.pos;
@@ -507,7 +525,18 @@ impl RigScene {
                 actor.scale,
             );
             if let Some(rel_model) = actor.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(loaded_model) = self.gltf_models_cache.get(rel_model) {
+                let model_key = if actor.variant.is_some() {
+                    format!("{}::actor::{}", rel_model, actor.id)
+                } else {
+                    rel_model.to_string()
+                };
+                if let Some(loaded_model) = self.gltf_models_cache.get(&model_key).or_else(|| self.gltf_models_cache.get(rel_model)) {
+                    let profile = actor
+                        .model_profile
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .and_then(|p| self.model_profiles_cache.get(p));
                     let vel_dt = 0.04f32;
                     let prev_t = (t - vel_dt).max(0.0);
                     let (prev_tl, prev_pose) = self.eval_actor_pose_at(actor, &prop_map, prev_t, None);
@@ -530,9 +559,10 @@ impl RigScene {
                         .gltf_smoother_cache
                         .entry(actor.id.clone())
                         .or_default();
-                    emit_gltf_actor_with_hands(
+                    let vrm_joints = emit_gltf_actor_with_profile(
                         &actor.id,
                         loaded_model,
+                        profile,
                         skel,
                         tl.pos,
                         actor_world_vel,
@@ -557,6 +587,18 @@ impl RigScene {
                         renderer,
                         &mut items,
                     );
+                    if let Some(rel_ps) = actor.part_set.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        let ps_key = format!("{}::{}", rel_ps, actor.id);
+                        if let Some(ps) = self.part_sets_cache.get(&ps_key) {
+                            ps.emit_draw_items_on_joints(&vrm_joints, actor.scale, renderer, &mut items);
+                        }
+                    }
+                    if actor.inline_part_set.is_some() {
+                        if let Some(ps) = self.part_sets_cache.get(&format!("inline:{}", actor.id)) {
+                            ps.emit_draw_items_on_joints(&vrm_joints, actor.scale, renderer, &mut items);
+                        }
+                    }
+                    extra_draw_hook(actor, skel, renderer, &mut items);
                     continue;
                 }
             }
@@ -607,13 +649,14 @@ impl RigScene {
                 &mut items,
             );
             if let Some(rel_ps) = actor.part_set.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(ps) = self.part_sets_cache.get(rel_ps) {
-                    ps.emit_draw_items(skel, renderer, &mut items);
+                let ps_key = format!("{}::{}", rel_ps, actor.id);
+                if let Some(ps) = self.part_sets_cache.get(&ps_key) {
+                    ps.emit_draw_items_with_springs(skel, *hair_off, *bt_off, renderer, &mut items);
                 }
             }
             if actor.inline_part_set.is_some() {
                 if let Some(ps) = self.part_sets_cache.get(&format!("inline:{}", actor.id)) {
-                    ps.emit_draw_items(skel, renderer, &mut items);
+                    ps.emit_draw_items_with_springs(skel, *hair_off, *bt_off, renderer, &mut items);
                 }
             }
             extra_draw_hook(actor, skel, renderer, &mut items);
@@ -699,6 +742,7 @@ mod tests {
                 decal: None,
                 mirror_bone: None,
                 modifiers: Vec::new(),
+                spring: None,
             }],
         });
 

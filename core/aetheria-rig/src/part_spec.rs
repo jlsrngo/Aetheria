@@ -19,7 +19,7 @@ pub struct PartSetSpec {
     pub parts: Vec<PartSpec>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PartSpec {
     pub id: String,
@@ -48,6 +48,9 @@ pub struct PartSpec {
     pub mirror_bone: Option<String>, // Creates separate CCW right/left mesh on mirror_bone (no negative scale!)
     #[serde(default)]
     pub modifiers: Vec<ModifierSpec>, // Optional Blender-Lite CPU modifiers (subsurf, solidify, cloth_folds)
+    /// Optional secondary spring channel (`"hair"`, `"bowtie"`, `"secondary"`) adding deterministic world bounce.
+    #[serde(default)]
+    pub spring: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -134,7 +137,22 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
                 return Err(format!("[PERIKSA] {}.mirrorBone tidak dikenal: '{}'", pfx, mb));
             }
         }
-        parse_hex_color(&p.color, &format!("{}.color", pfx))?;
+        if let Some(slot) = p.color.trim().strip_prefix("@palette.") {
+            if slot.trim().is_empty() {
+                return Err(format!("[PERIKSA] {}.color '@palette.' wajib menyebut nama slot", pfx));
+            }
+        } else {
+            parse_hex_color(&p.color, &format!("{}.color", pfx))?;
+        }
+        if let Some(ref sp) = p.spring {
+            let s = sp.trim().to_ascii_lowercase();
+            if !s.is_empty() && !matches!(s.as_str(), "hair" | "bowtie" | "secondary" | "none") {
+                return Err(format!(
+                    "[PERIKSA] {}.spring '{}' tidak dikenal (nilai valid: [hair, bowtie, secondary, none])",
+                    pfx, sp
+                ));
+            }
+        }
         check_finite_vec3(p.at, &format!("{}.at", pfx))?;
         check_finite_vec3(p.rot_deg, &format!("{}.rotDeg", pfx))?;
         for &c in &p.at {
@@ -263,6 +281,7 @@ mod tests {
             decal: None,
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         }
     }
 

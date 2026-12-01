@@ -98,12 +98,15 @@ impl RigFilmSpec {
         if self.actors.is_empty() {
             return Err("rig-film.json must define at least one actor".to_string());
         }
+        crate::stage::validate_stage_preset(&self.stage)?;
         for a in &self.actors {
             for (field, path_opt) in [
                 ("model_path", a.model_path.as_deref()),
+                ("model_profile", a.model_profile.as_deref()),
                 ("cutout_rig", a.cutout_rig.as_deref()),
                 ("marker_track_path", a.marker_track_path.as_deref()),
                 ("part_set", a.part_set.as_deref()),
+                ("character_def", a.character_def.as_deref()),
             ] {
                 if let Some(mp) = path_opt {
                     let trimmed = mp.trim();
@@ -118,10 +121,22 @@ impl RigFilmSpec {
             if let Some(ref ps) = a.inline_part_set {
                 crate::part_spec::validate_part_set(ps)?;
             }
+            if let Some(ref cdef) = a.inline_character_def {
+                cdef.validate_against(crate::character_def::CharacterCatalog::load_embedded())?;
+            }
         }
         for b in &self.timeline {
             if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[1] < b.t[0] {
                 return Err(format!("Invalid timeline beat range [{}, {}]", b.t[0], b.t[1]));
+            }
+            if let Some(ref mc) = b.motion_clip {
+                let trimmed = mc.trim();
+                if trimmed.contains("..") || std::path::Path::new(trimmed).is_absolute() {
+                    return Err(format!(
+                        "[PERIKSA] timeline beat motion_clip '{}' escapes isolated workspace",
+                        trimmed
+                    ));
+                }
             }
         }
         Ok(())
@@ -260,6 +275,18 @@ pub struct ActorSpec {
     /// Optional inline Blender-Lite 3D accessory `PartSetSpec` attached to this actor's bones.
     #[serde(default, alias = "inlinePartSet")]
     pub inline_part_set: Option<crate::part_spec::PartSetSpec>,
+    /// Optional workspace-relative path to a custom open-authoring `CharacterDef` JSON (`characters/*.json`).
+    #[serde(default, alias = "characterDef")]
+    pub character_def: Option<String>,
+    /// Optional inline open-authoring `CharacterDef` overriding `preset` lookup.
+    #[serde(default, alias = "inlineCharacterDef")]
+    pub inline_character_def: Option<crate::character_def::CharacterDef>,
+    /// Optional workspace-relative path to a `.vrm`/`.glb` `ModelProfileSpec` JSON (`profiles/*.profile.json`).
+    #[serde(default, alias = "modelProfile")]
+    pub model_profile: Option<String>,
+    /// Optional deterministic CPU recolor & UV-decal variant applied to `model_path` without mutating the base model.
+    #[serde(default)]
+    pub variant: Option<crate::gltf_variant::GltfVariantSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -423,6 +450,9 @@ pub struct TimelineBeat {
     /// Closed-vocabulary motion clip ID validated via `motion_library.json` (`[PERIKSA]`).
     #[serde(default, alias = "clipId")]
     pub clip_id: Option<String>,
+    /// Optional workspace-relative path to an open-authoring `*.motion.json` (`MotionClipDef`).
+    #[serde(default, alias = "motionClip")]
+    pub motion_clip: Option<String>,
     #[serde(default)]
     pub ease: Option<String>,
     #[serde(default)]

@@ -36,6 +36,7 @@ pub struct PreparedPart {
     pub base_color: [f32; 4],
     pub texture_key: Option<u64>,
     pub is_mirrored: bool,
+    pub spring: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,8 +84,27 @@ fn srgb_f32_to_linear_f32(s: f32) -> f32 {
     }
 }
 
-fn parse_linear_rgba(hex: &str, field: &str) -> Result<[f32; 4], String> {
-    let c = parse_hex_color(hex, field)?;
+fn parse_linear_rgba_with_palette(
+    color_spec: &str,
+    palette: &HashMap<String, String>,
+    field: &str,
+) -> Result<[f32; 4], String> {
+    let trimmed = color_spec.trim();
+    let resolved = if let Some(slot) = trimmed.strip_prefix("@palette.") {
+        palette.get(slot).map(String::as_str).ok_or_else(|| {
+            let mut keys: Vec<&str> = palette.keys().map(String::as_str).collect();
+            keys.sort();
+            format!(
+                "[PERIKSA] {}='{}' merujuk slot palet tak dikenal (tersedia: [{}])",
+                field,
+                trimmed,
+                keys.join(", ")
+            )
+        })?
+    } else {
+        trimmed
+    };
+    let c = parse_hex_color(resolved, field)?;
     Ok([
         srgb_f32_to_linear_f32(c.red()),
         srgb_f32_to_linear_f32(c.green()),
@@ -98,6 +118,17 @@ fn parse_linear_rgba(hex: &str, field: &str) -> Result<[f32; 4], String> {
 /// loaded from `decal_base_dir` if provided.
 pub fn prepare_part_set(
     spec: &PartSetSpec,
+    inline_decals: &HashMap<String, PaintSpec>,
+    decal_base_dir: Option<&Path>,
+) -> Result<PreparedPartSet, String> {
+    prepare_part_set_with_palette(spec, &HashMap::new(), inline_decals, decal_base_dir)
+}
+
+/// Same as `prepare_part_set`, additionally resolving `@palette.<slot>` color references
+/// against the actor's active palette.
+pub fn prepare_part_set_with_palette(
+    spec: &PartSetSpec,
+    palette: &HashMap<String, String>,
     inline_decals: &HashMap<String, PaintSpec>,
     decal_base_dir: Option<&Path>,
 ) -> Result<PreparedPartSet, String> {
@@ -211,7 +242,7 @@ pub fn prepare_part_set(
     for p in &spec.parts {
         let bone = BoneId::from_name(&p.bone)
             .ok_or_else(|| format!("[PERIKSA] bone '{}' tidak dikenal", p.bone))?;
-        let base_color = parse_linear_rgba(&p.color, &format!("{}.color", p.id))?;
+        let base_color = parse_linear_rgba_with_palette(&p.color, palette, &format!("{}.color", p.id))?;
         let texture_key = p.decal.as_ref().and_then(|d| tex_by_name.get(&d.paint).copied());
         let local_offset = resolved_offsets
             .get(&p.id)
@@ -243,6 +274,7 @@ pub fn prepare_part_set(
             base_color,
             texture_key,
             is_mirrored: false,
+            spring: p.spring.clone(),
         });
 
         // Separate CCW mesh on `mirror_bone` (no negative scale!)
@@ -274,6 +306,7 @@ pub fn prepare_part_set(
                 base_color,
                 texture_key,
                 is_mirrored: true,
+                spring: p.spring.clone(),
             });
         }
     }
@@ -314,6 +347,19 @@ impl PreparedPartSet {
         renderer: &mut RigRenderer,
         out: &mut Vec<DrawItem>,
     ) {
+        self.emit_draw_items_with_springs(skel, Vec3::ZERO, Vec3::ZERO, renderer, out);
+    }
+
+    /// Uploads meshes/textures once per key and appends `DrawItem`s with optional deterministic
+    /// secondary spring world offsets (`hair_offset` / `bowtie_offset`).
+    pub fn emit_draw_items_with_springs(
+        &self,
+        skel: &WorldSkeleton,
+        hair_offset: Vec3,
+        bowtie_offset: Vec3,
+        renderer: &mut RigRenderer,
+        out: &mut Vec<DrawItem>,
+    ) {
         for tex in &self.textures {
             if !renderer.has_texture(tex.key) {
                 renderer.upload_rgba_texture(tex.key, tex.width, tex.height, &tex.rgba);
@@ -323,7 +369,15 @@ impl PreparedPartSet {
             if !renderer.has_mesh(part.mesh_key) {
                 renderer.upload_mesh(part.mesh_key, &part.mesh);
             }
-            let model = Self::part_world_model(part, skel);
+            let spring_delta = match part.spring.as_deref().map(str::trim) {
+                Some("hair") | Some("secondary") => hair_offset,
+                Some("bowtie") => bowtie_offset,
+                _ => Vec3::ZERO,
+            };
+            let mut model = Self::part_world_model(part, skel);
+            if spring_delta.length_squared() > 1e-10 {
+                model = Mat4::from_translation(spring_delta) * model;
+            }
             let (kind, base_color, shadow_color) = if part.texture_key.is_some() {
                 (DrawKind::MToon, [1.0, 1.0, 1.0, 1.0], MTOON_MUL_SHADOW)
             } else {
@@ -497,6 +551,7 @@ mod tests {
                     decal: None,
                     mirror_bone: None,
                     modifiers: Vec::new(),
+                    spring: None,
                 },
                 PartSpec {
                     id: "satchel_flap".into(),
@@ -520,6 +575,7 @@ mod tests {
                     decal: None,
                     mirror_bone: None,
                     modifiers: Vec::new(),
+                    spring: None,
                 },
                 PartSpec {
                     id: "boot_l".into(),
@@ -537,6 +593,7 @@ mod tests {
                     decal: None,
                     mirror_bone: Some("FootR".into()),
                     modifiers: Vec::new(),
+                    spring: None,
                 },
             ],
         };

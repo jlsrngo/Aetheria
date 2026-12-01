@@ -303,7 +303,7 @@ pub fn emit_gltf_actor(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
-    emit_gltf_actor_with_profile(
+    let _ = emit_gltf_actor_with_profile(
         actor_id, model, None, skel, world_pos, actor_world_vel, yaw_deg, scale, local_t,
         global_t, action_name, explicit_anim, face, HandPose::Relaxed, HandPose::Relaxed,
         None, renderer, out,
@@ -328,7 +328,7 @@ pub fn emit_gltf_actor_smooth(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
-    emit_gltf_actor_with_profile(
+    let _ = emit_gltf_actor_with_profile(
         actor_id, model, None, skel, world_pos, actor_world_vel, yaw_deg, scale, local_t,
         global_t, action_name, explicit_anim, face, HandPose::Relaxed, HandPose::Relaxed,
         smoother, renderer, out,
@@ -355,7 +355,7 @@ pub fn emit_gltf_actor_with_hands(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
-    emit_gltf_actor_with_profile(
+    let _ = emit_gltf_actor_with_profile(
         actor_id, model, None, skel, world_pos, actor_world_vel, yaw_deg, scale, local_t,
         global_t, action_name, explicit_anim, face, hand_l, hand_r, smoother, renderer, out,
     );
@@ -381,7 +381,7 @@ pub fn emit_gltf_actor_with_profile(
     mut smoother: Option<&mut GltfPoseSmoother>,
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
-) {
+) -> std::collections::HashMap<BoneId, Mat4> {
     for (ti, tex) in model.textures.iter().enumerate() {
         let tk = gltf_tex_key(&model.cache_id, ti);
         if !renderer.has_texture(tk) {
@@ -614,6 +614,12 @@ pub fn emit_gltf_actor_with_profile(
             uv_transform: mat_ovr.and_then(|o| o.uv_transform).unwrap_or(prim.mtoon.uv_transform),
         });
     }
+
+    model
+        .humanoid_map
+        .iter()
+        .filter_map(|(&bone, &ni)| world_mats.get(ni).map(|&wm| (bone, root_model * wm)))
+        .collect()
 }
 
 #[allow(clippy::too_many_arguments)]

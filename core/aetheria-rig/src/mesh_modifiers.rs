@@ -392,6 +392,7 @@ mod tests {
             decal: None,
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         };
         build_part_mesh(&spec, false).expect("box mesh")
     }

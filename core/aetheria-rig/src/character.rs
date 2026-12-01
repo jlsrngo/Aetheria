@@ -13,8 +13,8 @@ use glam::{Mat4, Vec3};
 
 pub use crate::character_cloth::build_verlet_cloth_draw_items;
 pub use crate::character_presets::{
-    list_character_presets, resolve_character_from_def, resolve_character_style,
-    CharacterPresetInfo, CharacterStyle,
+    list_character_presets, resolve_character_from_catalog, resolve_character_from_def,
+    resolve_character_style, CharacterPresetInfo, CharacterStyle,
 };
 
 pub const MESH_SPHERE: u64 = 1001;

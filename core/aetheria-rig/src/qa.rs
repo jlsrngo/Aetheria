@@ -475,6 +475,7 @@ mod tests {
                 look_at: None,
                 bvh: None,
                 clip_id: None,
+                motion_clip: None,
                 ease: None,
                 speaking: None,
                 hand_pose: Some("open".into()),

@@ -1,10 +1,46 @@
 {
   "version": 1,
   "stages": [
-    { "id": "taman_ghibli_sore", "label": "Taman Ghibli Sore" },
-    { "id": "kafe_hangat", "label": "Kafe Hangat" },
-    { "id": "jalan_senja", "label": "Jalan Senja" },
-    { "id": "studio_putih", "label": "Studio Putih Bersih" }
+    {
+      "id": "taman_ghibli_sore",
+      "label": "Taman Ghibli Sore",
+      "clearColor": [0.82, 0.91, 0.96, 1.0],
+      "lightDir": [0.58, 0.84, 0.60],
+      "groundColor": [0.72, 0.80, 0.61, 1.0],
+      "hasWalkway": true,
+      "hasBackdrop": true,
+      "isSunset": true
+    },
+    {
+      "id": "kafe_hangat",
+      "label": "Kafe Hangat",
+      "clearColor": [0.95, 0.88, 0.78, 1.0],
+      "lightDir": [0.45, 0.82, 0.55],
+      "groundColor": [0.74, 0.59, 0.46, 1.0],
+      "hasWalkway": false,
+      "hasBackdrop": true,
+      "isSunset": false
+    },
+    {
+      "id": "jalan_senja",
+      "label": "Jalan Senja",
+      "clearColor": [0.96, 0.76, 0.62, 1.0],
+      "lightDir": [-0.65, 0.55, 0.52],
+      "groundColor": [0.64, 0.61, 0.59, 1.0],
+      "hasWalkway": false,
+      "hasBackdrop": true,
+      "isSunset": true
+    },
+    {
+      "id": "studio_putih",
+      "label": "Studio Putih Bersih",
+      "clearColor": [0.94, 0.96, 0.98, 1.0],
+      "lightDir": [0.55, 0.90, 0.65],
+      "groundColor": [0.90, 0.90, 0.88, 1.0],
+      "hasWalkway": false,
+      "hasBackdrop": false,
+      "isSunset": false
+    }
   ],
   "actionsBase": [
     "idle",

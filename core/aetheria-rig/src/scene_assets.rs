@@ -2,12 +2,17 @@
 //! packages, `.glb`/`.vrm` anime character models, and WAV lip-sync tracks).
 
 use crate::bvh::BvhClip;
+use crate::character::{resolve_character_from_def, resolve_character_style, CharacterStyle};
+use crate::character_def::{CharacterCatalog, CharacterDef};
 use crate::cutout_rig::LoadedCutoutRig;
 use crate::gltf_model::LoadedGltfModel;
+use crate::gltf_profile::ModelProfileSpec;
+use crate::gltf_variant::build_gltf_model_variant;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
 use crate::marker_solver::MarkerTrack;
+use crate::motion_clip_def::MotionClipDef;
 use crate::motion_library::MotionLibrary;
-use crate::part_attach::{prepare_part_set, PreparedPartSet};
+use crate::part_attach::{prepare_part_set_with_palette, PreparedPartSet};
 use crate::schema::RigFilmSpec;
 use crate::sprite_clip::LoadedSpriteClip;
 use std::collections::HashMap;
@@ -15,17 +20,77 @@ use std::path::{Path, PathBuf};
 
 pub(crate) struct SceneAssetCaches {
     pub bvh_cache: HashMap<String, BvhClip>,
+    pub motion_clips_cache: HashMap<String, MotionClipDef>,
     pub sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     pub gltf_models_cache: HashMap<String, LoadedGltfModel>,
+    pub model_profiles_cache: HashMap<String, ModelProfileSpec>,
     pub cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     pub marker_tracks_cache: HashMap<String, MarkerTrack>,
     pub part_sets_cache: HashMap<String, PreparedPartSet>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
 
+pub(crate) fn resolve_isolated_file(
+    project_root: Option<&Path>,
+    rel: &str,
+    owner: &str,
+    field: &str,
+) -> Result<PathBuf, String> {
+    let trimmed = rel.trim();
+    if trimmed.contains("..") || PathBuf::from(trimmed).is_absolute() {
+        return Err(format!("{} {} '{}' escapes isolated workspace", owner, field, trimmed));
+    }
+    let root = project_root.ok_or_else(|| {
+        format!("{} {} '{}' requires an isolated project root", owner, field, trimmed)
+    })?;
+    let full = root.join(trimmed);
+    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
+    let canon_file = full
+        .canonicalize()
+        .map_err(|e| format!("Failed locating {} '{}': {}", field, trimmed, e))?;
+    if !canon_file.starts_with(&canon_root) {
+        return Err(format!("{} {} '{}' escapes isolated workspace", owner, field, trimmed));
+    }
+    Ok(canon_file)
+}
+
+/// Resolves per-actor `CharacterStyle` from `inline_character_def`, workspace `character_def` JSON,
+/// or embedded `catalog.json` `preset` (failing loudly on unknown IDs).
+pub(crate) fn resolve_actor_styles(
+    spec: &RigFilmSpec,
+    project_root: Option<&Path>,
+) -> Result<HashMap<String, CharacterStyle>, String> {
+    let embedded = CharacterCatalog::load_embedded();
+    let mut actor_styles = HashMap::new();
+    for a in &spec.actors {
+        let st = if let Some(ref inline_def) = a.inline_character_def {
+            inline_def.validate_against(embedded)?;
+            resolve_character_from_def(inline_def, a.style_override.as_ref())?
+        } else if let Some(ref rel_def) = a.character_def.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let canon = resolve_isolated_file(
+                project_root,
+                rel_def,
+                &format!("Actor '{}'", a.id),
+                "character_def",
+            )?;
+            let raw = std::fs::read_to_string(&canon)
+                .map_err(|e| format!("[PERIKSA] Gagal baca character_def '{}': {}", rel_def, e))?;
+            let def: CharacterDef = serde_json::from_str(&raw)
+                .map_err(|e| format!("[PERIKSA] JSON character_def '{}' tidak valid: {}", rel_def, e))?;
+            def.validate_against(embedded)?;
+            resolve_character_from_def(&def, a.style_override.as_ref())?
+        } else {
+            resolve_character_style(&a.preset, a.style_override.as_ref())?
+        };
+        actor_styles.insert(a.id.clone(), st);
+    }
+    Ok(actor_styles)
+}
+
 pub(crate) fn preload_scene_assets(
     spec: &RigFilmSpec,
     project_root: Option<&Path>,
+    actor_styles: &HashMap<String, CharacterStyle>,
 ) -> Result<SceneAssetCaches, String> {
     let mut bvh_cache = HashMap::new();
     let mut sprite_clips_cache = HashMap::new();
@@ -89,31 +154,58 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
-    // Preload `.glb` / `.gltf` / `.vrm` models strictly inside project_root
+    // Preload open-authoring `*.motion.json` clips strictly inside project_root
+    let mut motion_clips_cache = HashMap::new();
+    for beat in &spec.timeline {
+        if let Some(ref raw_mc) = beat.motion_clip {
+            let rel = raw_mc.trim();
+            if rel.is_empty() || motion_clips_cache.contains_key(rel) {
+                continue;
+            }
+            let canon = resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
+            let clip = MotionClipDef::load_from_file(&canon)?;
+            motion_clips_cache.insert(rel.to_string(), clip);
+        }
+    }
+
+    // Preload `.glb` / `.gltf` / `.vrm` models + optional per-actor `variant` & `model_profile`
     let mut gltf_models_cache = HashMap::new();
+    let mut model_profiles_cache = HashMap::new();
     for a in &spec.actors {
+        if let Some(ref rel_prof) = a.model_profile {
+            let rel = rel_prof.trim();
+            if !rel.is_empty() && !model_profiles_cache.contains_key(rel) {
+                let canon = resolve_isolated_file(
+                    project_root,
+                    rel,
+                    &format!("Actor '{}'", a.id),
+                    "model_profile",
+                )?;
+                let prof = ModelProfileSpec::load_from_file(&canon)?;
+                model_profiles_cache.insert(rel.to_string(), prof);
+            }
+        }
         if let Some(ref rel_model) = a.model_path {
             let rel = rel_model.trim();
             if rel.is_empty() {
                 continue;
             }
-            if rel.contains("..") || PathBuf::from(rel).is_absolute() {
-                return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
-            }
-            let root = project_root.ok_or_else(|| {
-                format!("Actor '{}' model_path '{}' requires an isolated project root", a.id, rel)
-            })?;
             if !gltf_models_cache.contains_key(rel) {
-                let full = root.join(rel);
-                let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-                let canon_file = full
-                    .canonicalize()
-                    .map_err(|e| format!("Failed locating model_path '{}': {}", rel, e))?;
-                if !canon_file.starts_with(&canon_root) {
-                    return Err(format!("Actor '{}' model_path '{}' escapes isolated workspace", a.id, rel));
-                }
+                let canon_file = resolve_isolated_file(
+                    project_root,
+                    rel,
+                    &format!("Actor '{}'", a.id),
+                    "model_path",
+                )?;
                 let loaded = LoadedGltfModel::load_from_path(&canon_file)?;
                 gltf_models_cache.insert(rel.to_string(), loaded);
+            }
+            if let Some(ref var_spec) = a.variant {
+                let base = gltf_models_cache
+                    .get(rel)
+                    .ok_or_else(|| format!("[PERIKSA] model dasar '{}' tidak ditemukan", rel))?;
+                let (variant_model, _) = build_gltf_model_variant(base, &a.id, var_spec)?;
+                gltf_models_cache.insert(format!("{}::actor::{}", rel, a.id), variant_model);
             }
         }
     }
@@ -175,38 +267,36 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
+    let empty_palette = HashMap::new();
     let mut part_sets_cache = HashMap::new();
     for a in &spec.actors {
+        let palette = actor_styles
+            .get(&a.id)
+            .map(|st| &st.palette)
+            .unwrap_or(&empty_palette);
         if let Some(ref rel_ps) = a.part_set {
             let rel = rel_ps.trim();
             if !rel.is_empty() {
-                if rel.contains("..") || PathBuf::from(rel).is_absolute() {
-                    return Err(format!("Actor '{}' part_set '{}' escapes isolated workspace", a.id, rel));
-                }
-                let root = project_root.ok_or_else(|| {
-                    format!("Actor '{}' part_set '{}' requires an isolated project root", a.id, rel)
-                })?;
-                if !part_sets_cache.contains_key(rel) {
-                    let full = root.join(rel);
-                    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-                    let canon_file = full
-                        .canonicalize()
-                        .map_err(|e| format!("Failed locating part_set '{}': {}", rel, e))?;
-                    if !canon_file.starts_with(&canon_root) {
-                        return Err(format!("Actor '{}' part_set '{}' escapes isolated workspace", a.id, rel));
-                    }
-                    let raw = std::fs::read_to_string(&canon_file)
-                        .map_err(|e| format!("Failed reading part_set '{}': {}", rel, e))?;
-                    let ps_spec: crate::part_spec::PartSetSpec = serde_json::from_str(&raw)
-                        .map_err(|e| format!("[PERIKSA] Invalid part_set JSON '{}': {}", rel, e))?;
-                    let prepared = prepare_part_set(&ps_spec, &HashMap::new(), canon_file.parent())?;
-                    part_sets_cache.insert(rel.to_string(), prepared);
-                }
+                let key = format!("{}::{}", rel, a.id);
+                let canon_file = resolve_isolated_file(
+                    project_root,
+                    rel,
+                    &format!("Actor '{}'", a.id),
+                    "part_set",
+                )?;
+                let raw = std::fs::read_to_string(&canon_file)
+                    .map_err(|e| format!("Failed reading part_set '{}': {}", rel, e))?;
+                let ps_spec: crate::part_spec::PartSetSpec = serde_json::from_str(&raw)
+                    .map_err(|e| format!("[PERIKSA] Invalid part_set JSON '{}': {}", rel, e))?;
+                let prepared =
+                    prepare_part_set_with_palette(&ps_spec, palette, &HashMap::new(), canon_file.parent())?;
+                part_sets_cache.insert(key, prepared);
             }
         }
         if let Some(ref inline_ps) = a.inline_part_set {
             let key = format!("inline:{}", a.id);
-            let prepared = prepare_part_set(inline_ps, &HashMap::new(), project_root)?;
+            let prepared =
+                prepare_part_set_with_palette(inline_ps, palette, &HashMap::new(), project_root)?;
             part_sets_cache.insert(key, prepared);
         }
     }
@@ -223,8 +313,10 @@ pub(crate) fn preload_scene_assets(
 
     Ok(SceneAssetCaches {
         bvh_cache,
+        motion_clips_cache,
         sprite_clips_cache,
         gltf_models_cache,
+        model_profiles_cache,
         cutout_rigs_cache,
         marker_tracks_cache,
         part_sets_cache,

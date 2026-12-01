@@ -617,6 +617,7 @@ mod tests {
             decal: None,
             mirror_bone: None,
             modifiers: Vec::new(),
+            spring: None,
         }
     }
 
