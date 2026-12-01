@@ -52,6 +52,10 @@ pub struct AssetRecord {
     pub valid: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub warnings: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visual_hash_256: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub palette_top64: Vec<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -431,6 +435,12 @@ pub fn inspect_asset_file(
         .map(|[px, py]| [px.clamp(0.0, 1.0), py.clamp(0.0, 1.0)])
         .unwrap_or_else(default_pivot);
 
+    let vfp = if valid && (kind == "raster" || kind == "raster_cutout") {
+        crate::studio::visual_hash::compute_visual_fingerprint_bytes(&bytes)
+    } else {
+        None
+    };
+
     Ok(AssetRecord {
         id: derive_asset_id(&clean_rel),
         path: clean_rel.clone(),
@@ -451,6 +461,8 @@ pub fn inspect_asset_file(
         mean_sat: hints.mean_sat,
         valid,
         warnings,
+        visual_hash_256: vfp.as_ref().map(|f| f.hash_hex.clone()),
+        palette_top64: vfp.map(|f| f.palette_top64).unwrap_or_default(),
     })
 }
 
@@ -796,6 +808,8 @@ mod tests {
             mean_sat: None,
             valid: true,
             warnings: vec![],
+            visual_hash_256: None,
+            palette_top64: vec![],
         };
         let a = upsert_asset_record(&mut manifest, make_rec("img/logo.png"));
         let b = upsert_asset_record(&mut manifest, make_rec("img/logo.svg"));

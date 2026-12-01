@@ -45,6 +45,7 @@ pub mod todo;
 pub mod tool_alias;
 pub mod tool_input_repair;
 pub mod truncator;
+pub mod visual_search;
 pub mod voicebox;
 pub mod webfetch;
 pub mod websearch;
@@ -266,6 +267,9 @@ async fn execute_tool_call_inner(
         }
         "sample_ref_region" | "sample_ref_pixels" => {
             ref_probe::execute_sample_ref_region(workspace_dir, arguments).await
+        }
+        "visual_search" | "search_visual" | "find_visual_reference" => {
+            visual_search::execute_visual_search(workspace_dir, arguments)
         }
         "plugin_install" | "install_agent_skill" | "install_skill" | "install_plugin" => {
             skill_manager::execute_install_plugin(workspace_dir, arguments).await

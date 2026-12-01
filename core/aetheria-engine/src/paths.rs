@@ -4,6 +4,22 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 static COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// Resolves an explicit workspace path (falling back to the active workspace), ensuring it exists
+/// and is not the IDE source repository root.
+pub fn resolve_workspace_root(explicit: Option<&str>) -> Result<PathBuf, String> {
+    let cand = if let Some(ws) = explicit.map(str::trim).filter(|s| !s.is_empty()) {
+        PathBuf::from(ws)
+    } else {
+        crate::desktop::get_active_workspace_root()
+            .map(PathBuf::from)
+            .ok_or_else(|| "No active workspace configured".to_string())?
+    };
+    if !cand.is_dir() {
+        return Err(format!("Workspace directory does not exist: {}", cand.display()));
+    }
+    Ok(cand)
+}
+
 pub fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)

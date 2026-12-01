@@ -32,10 +32,25 @@ fn main() {
     let mut hostname = String::from("127.0.0.1");
     // Engine binary defaults to headless/server mode (never opens WebView2 GUI)
     let mut headless = is_engine;
+    let mut mcp_stdio = false;
+    let mut mcp_workspace: Option<String> = None;
+    let mut mcp_scope = aetheria_engine::mcp::McpScope::StudioAuthor;
 
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
+            "--mcp" => {
+                mcp_stdio = true;
+                i += 1;
+            }
+            "--workspace" if i + 1 < args.len() => {
+                mcp_workspace = Some(args[i + 1].clone());
+                i += 2;
+            }
+            "--scope" if i + 1 < args.len() => {
+                mcp_scope = aetheria_engine::mcp::McpScope::from_str_lossy(&args[i + 1]);
+                i += 2;
+            }
             "serve" | "--headless" | "--server" => {
                 headless = true;
                 i += 1;
@@ -62,6 +77,11 @@ fn main() {
                 i += 1;
             }
         }
+    }
+
+    if mcp_stdio {
+        aetheria_engine::mcp::run_mcp_stdio_bridge(mcp_workspace, mcp_scope);
+        return;
     }
 
     if headless || std::env::var("AETHERIA_HEADLESS").as_deref() == Ok("1") {

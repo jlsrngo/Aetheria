@@ -392,6 +392,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             roll_deg: None,
             shake: None,
             ease: None,
+            ..Default::default()
         }],
     };
     spec.validate()?;

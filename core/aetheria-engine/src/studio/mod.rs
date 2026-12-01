@@ -56,6 +56,7 @@ pub mod styles;
 pub mod subtitles;
 pub mod types;
 pub mod video_reference;
+pub mod visual_hash;
 
 use axum::{
     routing::{delete, get, post},

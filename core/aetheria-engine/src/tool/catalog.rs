@@ -9,7 +9,7 @@ use super::{
     apply_patch, bash, codemode, edit, fetch_web_image, film_audio, film_scaffold, glob, grep, lsp,
     preview_film, question, read, ref_extractor, ref_filmstrip, ref_probe, render, rig_studio, sfx, skill_manager, snapshot,
     generate_image,
-    storyboard, tasks, todo, voicebox, webfetch, websearch, write,
+    storyboard, tasks, todo, visual_search, voicebox, webfetch, websearch, write,
 };
 
 pub fn is_greeting_prompt(prompt_text: &str) -> bool {
@@ -75,6 +75,7 @@ pub fn build_tool_definitions() -> Vec<Value> {
         ref_filmstrip::read_filmstrip_tool_definition(),
         ref_probe::inspect_ref_frame_tool_definition(),
         ref_probe::sample_ref_region_tool_definition(),
+        visual_search::visual_search_tool_definition(),
         fetch_web_image::fetch_web_image_tool_definition(),
         read::read_tool_definition(),
         write::write_tool_definition(),

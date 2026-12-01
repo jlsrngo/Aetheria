@@ -50,8 +50,9 @@ pub async fn cors_and_auth_middleware(req: Request, next: Next) -> Response {
             )
             .header(
                 header::ACCESS_CONTROL_ALLOW_HEADERS,
-                "Content-Type, Authorization, x-aetheria-directory, x-opencode-directory, x-aetheria-workspace",
+                "Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, X-Aetheria-Mcp-Scope, x-aetheria-directory, x-opencode-directory, x-aetheria-workspace",
             )
+            .header(header::ACCESS_CONTROL_EXPOSE_HEADERS, "Mcp-Session-Id")
             .body(Body::empty())
             .unwrap_or_else(|_| StatusCode::NO_CONTENT.into_response());
     }
@@ -102,8 +103,12 @@ pub async fn cors_and_auth_middleware(req: Request, next: Next) -> Response {
     headers.insert(
         header::ACCESS_CONTROL_ALLOW_HEADERS,
         header::HeaderValue::from_static(
-            "Content-Type, Authorization, x-aetheria-directory, x-opencode-directory, x-aetheria-workspace",
+            "Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID, X-Aetheria-Mcp-Scope, x-aetheria-directory, x-opencode-directory, x-aetheria-workspace",
         ),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_EXPOSE_HEADERS,
+        header::HeaderValue::from_static("Mcp-Session-Id"),
     );
     resp
 }

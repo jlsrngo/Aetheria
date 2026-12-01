@@ -193,6 +193,16 @@ pub fn encode_rgba_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>
     Ok(png_bytes)
 }
 
+/// Decodes any supported raster image (PNG, JPEG, WebP, etc.) into `(width, height, rgba8)`.
+pub fn decode_rgba_image(bytes: &[u8]) -> Result<(u32, u32, Vec<u8>), String> {
+    let img = image::load_from_memory(bytes)
+        .map_err(|e| format!("Image decode failed: {}", e))?
+        .to_rgba8();
+    let w = img.width();
+    let h = img.height();
+    Ok((w, h, img.into_raw()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -486,6 +486,7 @@ fn render_motion_video(
                 roll_deg: None,
                 shake: None,
                 ease: None,
+                ..Default::default()
             }]
         } else if ref_match {
             vec![
@@ -504,6 +505,7 @@ fn render_motion_video(
                     roll_deg: None,
                     shake: None,
                     ease: Some("in_out_sine".into()),
+                    ..Default::default()
                 },
                 CameraBeat {
                     t: [3.75, 6.0],
@@ -520,6 +522,7 @@ fn render_motion_video(
                     roll_deg: None,
                     shake: None,
                     ease: Some("in_out_sine".into()),
+                    ..Default::default()
                 },
             ]
         } else {
@@ -539,6 +542,7 @@ fn render_motion_video(
                 roll_deg: None,
                 shake: None,
                 ease: Some("in_out_sine".into()),
+                ..Default::default()
             },
             CameraBeat {
                 t: [4.4, 6.0],
@@ -555,6 +559,7 @@ fn render_motion_video(
                 roll_deg: None,
                 shake: None,
                 ease: Some("in_out_sine".into()),
+                ..Default::default()
             },
         ]
         },

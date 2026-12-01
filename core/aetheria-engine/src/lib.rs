@@ -11,6 +11,7 @@ pub mod file_text_extract;
 pub mod files;
 pub mod http_guard;
 pub mod knowledge;
+pub mod mcp;
 pub mod messaging;
 pub mod network;
 pub mod paths;
@@ -186,6 +187,7 @@ pub fn build_router() -> Router {
         .merge(question::router())
         .merge(permission::router())
         .merge(studio::router())
+        .merge(mcp::router())
         .fallback(handle_fallback)
         .layer(middleware::from_fn(cors_and_auth_middleware))
 }
