@@ -52,62 +52,9 @@ pub fn is_valid_fcurve_ease_name(raw: &str) -> bool {
 }
 
 /// Solves a 1D normalized cubic Bézier easing curve `B(0)=(0,0), B(1)=(x1,y1), B(2)=(x2,y2), B(3)=(1,1)`
-/// for time `t in [0, 1]` using Newton-Raphson with guaranteed monotonic bisection fallback.
-/// Allows overshoot (`y > 1.0`) and anticipation (`y < 0.0`) just like Blender's Graph Editor.
+/// for time `t in [0, 1]` by delegating to the single source of truth in `aetheria_motion`.
 pub fn eval_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    let t = t.clamp(0.0, 1.0);
-    if t <= 0.0 {
-        return 0.0;
-    }
-    if t >= 1.0 {
-        return 1.0;
-    }
-    let cx1 = x1.clamp(0.0, 1.0);
-    let cx2 = x2.clamp(0.0, 1.0);
-
-    let sample_x = |u: f32| -> f32 {
-        let inv = 1.0 - u;
-        3.0 * inv * inv * u * cx1 + 3.0 * inv * u * u * cx2 + u * u * u
-    };
-    let sample_dx = |u: f32| -> f32 {
-        let inv = 1.0 - u;
-        3.0 * inv * inv * cx1 + 6.0 * inv * u * (cx2 - cx1) + 3.0 * u * u * (1.0 - cx2)
-    };
-    let sample_y = |u: f32| -> f32 {
-        let inv = 1.0 - u;
-        3.0 * inv * inv * u * y1 + 3.0 * inv * u * u * y2 + u * u * u
-    };
-
-    // Fast Newton-Raphson search
-    let mut u = t;
-    for _ in 0..6 {
-        let err = sample_x(u) - t;
-        if err.abs() < 1e-5 {
-            return sample_y(u);
-        }
-        let dx = sample_dx(u);
-        if dx.abs() < 1e-6 {
-            break;
-        }
-        u = (u - err / dx).clamp(0.0, 1.0);
-    }
-
-    // Guaranteed convergence bisection fallback for steep anime snap handles
-    let (mut lo, mut hi) = (0.0f32, 1.0f32);
-    u = t;
-    for _ in 0..14 {
-        let x = sample_x(u);
-        if (x - t).abs() < 1e-5 {
-            break;
-        }
-        if x < t {
-            lo = u;
-        } else {
-            hi = u;
-        }
-        u = 0.5 * (lo + hi);
-    }
-    sample_y(u)
+    aetheria_motion::eval_cubic_bezier(x1, y1, x2, y2, t)
 }
 
 /// Evaluates either explicit cubic Bézier handles `[x1, y1, x2, y2]` or a named anime/Blender F-Curve preset.
