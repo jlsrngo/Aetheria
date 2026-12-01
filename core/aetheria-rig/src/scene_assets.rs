@@ -2,7 +2,9 @@
 //! packages, `.glb`/`.vrm` anime character models, and WAV lip-sync tracks).
 
 use crate::bvh::BvhClip;
+use crate::channel_motion::{ChannelMotionDoc, CompiledChannelMotion};
 use crate::character::{resolve_character_from_def, resolve_character_style, CharacterStyle};
+use crate::control_channels::ControlChannels;
 use crate::character_def::{CharacterCatalog, CharacterDef};
 use crate::cutout_rig::LoadedCutoutRig;
 use crate::gltf_model::LoadedGltfModel;
@@ -26,6 +28,7 @@ pub(crate) struct SceneAssetCaches {
     pub model_profiles_cache: HashMap<String, ModelProfileSpec>,
     pub cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     pub marker_tracks_cache: HashMap<String, MarkerTrack>,
+    pub channel_motions_cache: HashMap<String, CompiledChannelMotion>,
     pub part_sets_cache: HashMap<String, PreparedPartSet>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
@@ -267,6 +270,30 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
+    // Preload stateless numerical channel motion documents (`channel_motion_path` & `inline_channel_motion`)
+    let mut channel_motions_cache = HashMap::new();
+    let channels_reg = ControlChannels::load_embedded();
+    for a in &spec.actors {
+        if let Some(ref inline_cm) = a.inline_channel_motion {
+            let compiled = inline_cm.compile(channels_reg)?;
+            channel_motions_cache.insert(format!("inline:{}", a.id), compiled);
+        }
+        if let Some(ref rel_cm) = a.channel_motion_path {
+            let rel = rel_cm.trim();
+            if !rel.is_empty() && !channel_motions_cache.contains_key(rel) {
+                let canon_file = resolve_isolated_file(
+                    project_root,
+                    rel,
+                    &format!("Actor '{}'", a.id),
+                    "channel_motion_path",
+                )?;
+                let doc = ChannelMotionDoc::load_from_file(&canon_file, channels_reg)?;
+                let compiled = doc.compile(channels_reg)?;
+                channel_motions_cache.insert(rel.to_string(), compiled);
+            }
+        }
+    }
+
     let empty_palette = HashMap::new();
     let mut part_sets_cache = HashMap::new();
     for a in &spec.actors {
@@ -319,6 +346,7 @@ pub(crate) fn preload_scene_assets(
         model_profiles_cache,
         cutout_rigs_cache,
         marker_tracks_cache,
+        channel_motions_cache,
         part_sets_cache,
         vo_lipsync,
     })

@@ -6,6 +6,8 @@ pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
 pub mod catalog_meta;
+pub mod channel_motion;
+mod channel_motion_parse;
 pub mod character;
 pub mod character_cloth;
 pub mod character_def;
@@ -65,6 +67,11 @@ pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
 pub use bvh::BvhClip;
 pub use camera::Camera3D;
 pub use catalog_meta::{CatalogMeta, StageMetaEntry};
+pub use channel_motion::{
+    sample_channel_motion, ChannelEvent, ChannelFollowSpec, ChannelKey, ChannelMotionDoc,
+    ChannelOscSpec, ChannelRateSpec, ChannelTrack, CompiledChannelMotion, EventValue,
+    TimeValueTuple,
+};
 pub use character::{
     build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
     list_character_presets, resolve_character_from_def, resolve_character_style,
@@ -73,8 +80,8 @@ pub use character::{
 pub use character_def::{CharacterCatalog, CharacterDef, CharacterModule};
 pub use control_channels::{ChannelAnchor, ChannelDef, ControlChannels};
 pub use control_rig::{
-    evaluate_control_rig_pose, sample_control_rig_meta, ArmControl, ControlRigKeyframe,
-    ControlRigPose, LegControl, CHANNEL_ACCESSOR_IDS,
+    evaluate_control_rig_pose, sample_control_rig_meta, solve_control_rig_pose, ArmControl,
+    ControlRigKeyframe, ControlRigPose, LegControl, CHANNEL_ACCESSOR_IDS,
 };
 pub use marker_solver::{MarkerFrameDoc, MarkerTrack, MarkerTrackDoc};
 pub use gltf_skinning::{

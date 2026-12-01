@@ -1,0 +1,91 @@
+#!/usr/bin/env node
+/**
+ * Live-Engine E2E test for Prompt 22 M2 (`channelMotionPath` & `inlineChannelMotion`).
+ */
+
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import path from "node:path";
+import { pathToFileURL } from "node:url";
+
+const REPO_ROOT = path.resolve(import.meta.dirname, "..");
+const { startLiveStack } = await import(pathToFileURL(path.join(REPO_ROOT, "e2e", "live-stack.mjs")).href);
+
+async function main() {
+  const stack = await startLiveStack({ startWeb: false });
+  try {
+    const { engineUrl, authHeader, workspaceDir } = stack;
+    const hr = await fetch(`${engineUrl}/api/health`, { headers: { Authorization: authHeader } });
+    assert.equal(hr.status, 200);
+    const hj = await hr.json();
+    assert.equal(hj?.healthy, true, "GET /api/health must return healthy: true");
+    console.log("HEALTH_OK:", JSON.stringify(hj));
+
+    fs.mkdirSync(path.join(workspaceDir, "motions"), { recursive: true });
+    const waveMotion = {
+      version: 1,
+      id: "m4_wave",
+      duration: 4.0,
+      loop: false,
+      tracks: [
+        { ch: "armR.raise", keys: [[0, 0.0], [0.45, 0.9, "anime_snap"], [3.3, 0.9], [4.0, 0.0, "in_out_cubic"]] },
+        { ch: "armR.out", keys: [[0, 0.3]], osc: [{ amp: 0.35, hz: 2.2, env: [[0.4, 0], [0.7, 1], [3.1, 1], [3.4, 0]] }] },
+        { ch: "armR.twist", follow: { of: "armR.out", lagSec: 0.1, gain: 0.5 } },
+      ],
+      events: [[0.5, "handRPose", "open"], [3.5, "handRPose", "relaxed"]],
+    };
+    fs.writeFileSync(path.join(workspaceDir, "motions", "wave.channel.json"), JSON.stringify(waveMotion));
+
+    const baseSpec = {
+      version: 1,
+      mode: "3d-stickman",
+      width: 540,
+      height: 960,
+      fps: 24,
+      stage: { preset: "studio_putih" },
+      actors: [{ id: "hero", preset: "aria", channelMotionPath: "motions/wave.channel.json" }],
+      timeline: [{ t: [0.0, 4.0], actor: "hero", base: "idle" }],
+      camera: [{ t: [0.0, 4.0], mode: "static", eyePos: [0, 0.9, 2.6], targetPos: [0, 0.85, 0], fov: 34 }],
+    };
+    fs.writeFileSync(path.join(workspaceDir, "rig-film.json"), JSON.stringify(baseSpec));
+
+    const qr = await fetch(`${engineUrl}/api/studio/rig/qa`, {
+      method: "POST",
+      headers: { Authorization: authHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceDir, spec: baseSpec, includeStrip: false }),
+    });
+    const qText = await qr.text();
+    assert.equal(qr.status, 200, `expected 200 QA, got ${qr.status}: ${qText}`);
+    console.log(`CHANNEL_MOTION_QA_OK: ${qText.length} bytes`);
+
+    // Failure path: unknown channel via inlineChannelMotion must return loud [PERIKSA] without crash
+    const badSpec = {
+      ...baseSpec,
+      actors: [{
+        id: "hero",
+        preset: "aria",
+        inlineChannelMotion: { version: 1, id: "bad", duration: 2.0, tracks: [{ ch: "wingFlap", keys: [[0, 0.5]] }] },
+      }],
+    };
+    const br = await fetch(`${engineUrl}/api/studio/rig/qa`, {
+      method: "POST",
+      headers: { Authorization: authHeader, "Content-Type": "application/json" },
+      body: JSON.stringify({ workspaceDir, spec: badSpec, includeStrip: false }),
+    });
+    assert.ok(br.status >= 400 && br.status < 500, `expected 4xx on unknown channel, got ${br.status}`);
+    const bText = await br.text();
+    assert.ok(bText.includes("[PERIKSA]"), `expected [PERIKSA] in error: ${bText}`);
+    console.log("UNKNOWN_CHANNEL_FAILURE_OK:", bText.slice(0, 140));
+
+    const hr2 = await fetch(`${engineUrl}/api/health`, { headers: { Authorization: authHeader } });
+    assert.equal(hr2.status, 200);
+    console.log("M2_CHANNEL_MOTION_E2E_PASSED");
+  } finally {
+    await stack.stop();
+  }
+}
+
+main().catch((err) => {
+  console.error("M2_E2E_FAILED:", err);
+  process.exit(1);
+});

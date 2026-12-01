@@ -428,6 +428,19 @@ pub fn evaluate_control_rig_pose(
         k0.pose.sanitized().lerp(k1.pose.sanitized(), w).sanitized()
     };
 
+    solve_control_rig_pose(p, anchor_pos, base_yaw_rad, props, scale)
+}
+
+/// Solves a single sanitized `ControlRigPose` directly into a grounded `SkeletonPose`
+/// without requiring keyframe interpolation (shared by `controlRigKeys` and `channel_motion`).
+pub fn solve_control_rig_pose(
+    pose_ctrl: ControlRigPose,
+    anchor_pos: Vec3,
+    base_yaw_rad: f32,
+    props: RigProportions,
+    scale: f32,
+) -> SkeletonPose {
+    let p = pose_ctrl.sanitized();
     let s = scale.max(0.2);
     let yaw_rad = base_yaw_rad + p.turn_yaw_deg.to_radians();
     let rot_y = Quat::from_rotation_y(yaw_rad);

@@ -105,6 +105,7 @@ impl RigFilmSpec {
                 ("model_profile", a.model_profile.as_deref()),
                 ("cutout_rig", a.cutout_rig.as_deref()),
                 ("marker_track_path", a.marker_track_path.as_deref()),
+                ("channel_motion_path", a.channel_motion_path.as_deref()),
                 ("part_set", a.part_set.as_deref()),
                 ("character_def", a.character_def.as_deref()),
             ] {
@@ -123,6 +124,9 @@ impl RigFilmSpec {
             }
             if let Some(ref cdef) = a.inline_character_def {
                 cdef.validate_against(crate::character_def::CharacterCatalog::load_embedded())?;
+            }
+            if let Some(ref cm) = a.inline_channel_motion {
+                cm.compile(crate::control_channels::ControlChannels::load_embedded())?;
             }
         }
         for b in &self.timeline {
@@ -269,6 +273,12 @@ pub struct ActorSpec {
     /// produced by `core/ref_extractor/marker_tracker.py` (LLM-anchored 13-point optical flow).
     #[serde(default, alias = "markerTrackPath")]
     pub marker_track_path: Option<String>,
+    /// Optional workspace-relative path to a stateless numerical channel motion JSON (`motions/*.channel.json`).
+    #[serde(default, alias = "channelMotionPath")]
+    pub channel_motion_path: Option<String>,
+    /// Optional inline stateless numerical channel motion document (`ChannelMotionDoc`).
+    #[serde(default, alias = "inlineChannelMotion")]
+    pub inline_channel_motion: Option<crate::channel_motion::ChannelMotionDoc>,
     /// Optional workspace-relative path to a Blender-Lite 3D accessory `PartSetSpec` JSON (`parts/*.json`).
     #[serde(default, alias = "partSet")]
     pub part_set: Option<String>,

@@ -50,6 +50,7 @@ pub struct RigScene {
     gltf_smoother_cache: HashMap<String, GltfPoseSmoother>,
     cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
+    channel_motions_cache: HashMap<String, crate::channel_motion::CompiledChannelMotion>,
     part_sets_cache: HashMap<String, PreparedPartSet>,
     vo_lipsync: Option<LipSyncTrack>,
 }
@@ -73,6 +74,7 @@ impl RigScene {
             gltf_smoother_cache: HashMap::new(),
             cutout_rigs_cache: caches.cutout_rigs_cache,
             marker_tracks_cache: caches.marker_tracks_cache,
+            channel_motions_cache: caches.channel_motions_cache,
             part_sets_cache: caches.part_sets_cache,
             vo_lipsync: caches.vo_lipsync,
         })
@@ -188,6 +190,42 @@ impl RigScene {
                 apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
                 return (tl, pose);
             }
+        }
+        let cm_compiled = self
+            .channel_motions_cache
+            .get(&format!("inline:{}", actor.id))
+            .or_else(|| {
+                actor
+                    .channel_motion_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .and_then(|rel| self.channel_motions_cache.get(rel))
+            });
+        if let Some(compiled) = cm_compiled {
+            let reg = crate::control_channels::ControlChannels::load_embedded();
+            let (rig_pose, (_, cm_hp, cm_hl, cm_hr)) = compiled.sample_with_meta(reg, t);
+            let mut pose = crate::control_rig::solve_control_rig_pose(
+                rig_pose,
+                tl.pos,
+                tl.yaw_deg.to_radians(),
+                a_props,
+                actor.scale,
+            );
+            if tl.hand_pose.is_none() {
+                tl.hand_pose = cm_hp;
+            }
+            if tl.hand_l_pose.is_none() {
+                tl.hand_l_pose = cm_hl;
+            }
+            if tl.hand_r_pose.is_none() {
+                tl.hand_r_pose = cm_hr;
+            }
+            tl.yaw_deg = pose.root_yaw_rad.to_degrees();
+            tl.pos = pose.root_pos;
+            Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true);
+            apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
+            return (tl, pose);
         }
         if !actor.control_rig_keys.is_empty() {
             let mut pose = crate::control_rig::evaluate_control_rig_pose(
