@@ -1,6 +1,7 @@
 [workspace]
 resolver = "2"
 members = [
+  "core/aetheria-motion",
   "core/aetheria-engine",
   "core/aetheria-rig",
   "src-tauri",
