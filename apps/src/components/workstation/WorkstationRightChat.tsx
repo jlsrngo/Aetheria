@@ -16,6 +16,7 @@ import type { QueuedPromptItem } from "./chat/queuedPrompts";
 import { ChatImageLightbox } from "./chat/ChatImageLightbox";
 import { SubagentActivityBar } from "./chat/SubagentActivityBar";
 import { WorkstationRightChatHeader, SleekRobotIcon } from "./chat/WorkstationRightChatHeader";
+import { useStudioMarkupFeedback } from "../../hooks/useStudioMarkupFeedback";
 
 const INITIAL_VISIBLE_CHAT_MESSAGES = 20;
 const LOAD_OLDER_STEP = 20;
@@ -107,6 +108,8 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
     if (saved !== null) return saved === "true";
     return true;
   });
+
+  useStudioMarkupFeedback(onSendMessage);
 
   // Reset visible window to 20 whenever user switches chat sessions
   useEffect(() => {

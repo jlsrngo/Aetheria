@@ -5,6 +5,7 @@ import {
   Film,
   Grid,
   Maximize2,
+  Pencil,
   Repeat,
   ShieldAlert,
   ZoomIn,
@@ -25,6 +26,8 @@ export interface StudioPreviewHeaderProps {
   onProxyStreamChange?: (streamUrl: string | null) => void;
   rigMode?: boolean;
   onToggleRigMode?: () => void;
+  markupMode?: boolean;
+  onToggleMarkupMode?: () => void;
   onOpenMannequinPopup?: () => void;
 }
 
@@ -38,6 +41,8 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
   onProxyStreamChange,
   rigMode = false,
   onToggleRigMode,
+  markupMode = false,
+  onToggleMarkupMode,
   onOpenMannequinPopup,
 }) => {
   const pillBtnBase =
@@ -178,6 +183,23 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
             <Grid className="w-3.5 h-3.5 shrink-0" />
             <span>Grid</span>
           </button>
+
+          {!rigMode && onToggleMarkupMode && (
+            <button
+              type="button"
+              data-testid="studio-markup-toggle"
+              onClick={onToggleMarkupMode}
+              aria-label="Toggle Visual Markup"
+              title="Coret Merah & Pin Komentar Frame untuk Agent"
+              className={cn(
+                pillBtnBase,
+                markupMode ? "bg-[#EF4444] text-white border-[#DC2626]" : pillBtnIdle,
+              )}
+            >
+              <Pencil className="w-3.5 h-3.5 shrink-0" />
+              <span>Markup</span>
+            </button>
+          )}
         </div>
 
         {/* Right: Loop & Fullscreen */}

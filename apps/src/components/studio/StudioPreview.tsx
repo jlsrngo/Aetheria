@@ -24,6 +24,7 @@ import {
   buildLayerVisibilityPatch,
 } from "./preview/layerPropMutations";
 import { SelectedLayerOverlay } from "./preview/SelectedLayerOverlay";
+import { StudioMarkupOverlay } from "./preview/StudioMarkupOverlay";
 import { StudioPreviewHeader } from "./preview/StudioPreviewHeader";
 import { WorkspaceFilmErrorBanner } from "./preview/WorkspaceFilmErrorBanner";
 import { Timeline } from "./Timeline";
@@ -41,6 +42,7 @@ export const StudioPreview: React.FC = () => {
   const [modalLayer, setModalLayer] = useState<VideoLayerSpec | null>(null);
   const [proxyStreamUrl, setProxyStreamUrl] = useState<string | null>(null);
   const [rigMode, setRigMode] = useState(false);
+  const [markupMode, setMarkupMode] = useState(false);
   const [mannequinOpen, setMannequinOpen] = useState(false);
 
   const {
@@ -72,8 +74,18 @@ export const StudioPreview: React.FC = () => {
   );
 
   const handleTogglePlay = useCallback(() => {
+    if (markupMode) return;
     playerRef.current?.toggle();
-  }, []);
+  }, [markupMode]);
+
+  const handleToggleMarkupMode = useCallback(() => {
+    const next = !markupMode;
+    if (next) {
+      playerRef.current?.pause();
+      actions.setIsPlaying(false);
+    }
+    setMarkupMode(next);
+  }, [markupMode, actions]);
 
   const handlePlayerFrameUpdate = useCallback(
     (frame: number) => {
@@ -182,7 +194,12 @@ export const StudioPreview: React.FC = () => {
           }}
           onProxyStreamChange={setProxyStreamUrl}
           rigMode={rigMode}
-          onToggleRigMode={() => setRigMode((v) => !v)}
+          onToggleRigMode={() => {
+            setMarkupMode(false);
+            setRigMode((v) => !v);
+          }}
+          markupMode={markupMode}
+          onToggleMarkupMode={handleToggleMarkupMode}
           onOpenMannequinPopup={() => setMannequinOpen(true)}
         />
 
@@ -200,9 +217,9 @@ export const StudioPreview: React.FC = () => {
       <div className="flex-1 min-h-0 flex flex-row overflow-hidden relative">
         <div
           ref={viewportRef}
-          onWheel={handleCanvasWheel}
-          onMouseDown={handleCanvasMouseDown}
-          onDoubleClick={handleCanvasDoubleClick}
+          onWheel={markupMode ? undefined : handleCanvasWheel}
+          onMouseDown={markupMode ? undefined : handleCanvasMouseDown}
+          onDoubleClick={markupMode ? undefined : handleCanvasDoubleClick}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
             setCursorPos({ x: e.clientX - rect.left, y: e.clientY - rect.top });
@@ -210,7 +227,7 @@ export const StudioPreview: React.FC = () => {
           onMouseLeave={() => setCursorPos(null)}
           className={cn(
             "flex-1 min-h-0 flex items-center justify-center p-3 relative overflow-hidden bg-[var(--bg-editor)]",
-            isPanning ? "cursor-grabbing" : isZoomed ? "cursor-grab" : "cursor-default"
+            markupMode ? "cursor-default" : isPanning ? "cursor-grabbing" : isZoomed ? "cursor-grab" : "cursor-default"
           )}
         >
           <CanvasGridOverlay
@@ -303,6 +320,20 @@ export const StudioPreview: React.FC = () => {
               );
             }}
             onDeselect={() => setSelectedLayerId(null)}
+          />
+
+          <StudioMarkupOverlay
+            visible={markupMode}
+            originX={canvasOriginX}
+            originY={canvasOriginY}
+            renderedW={renderedW}
+            renderedH={renderedH}
+            stageWidth={stageWidth}
+            stageHeight={stageHeight}
+            currentFrame={playerRef.current?.getCurrentFrame() ?? 0}
+            fps={workspaceDims?.fps ?? activeComposition.fps}
+            onCaptureFrame={async () => (await playerRef.current?.captureCurrentFrame?.()) ?? null}
+            onClose={() => setMarkupMode(false)}
           />
 
           {isZoomed && canvas.showMinimap !== false && (

@@ -13,6 +13,11 @@ import {
   type MotionPlayerHandle,
   useMotionPlayback,
 } from "../../hooks/useMotionPlayback";
+import {
+  STAGE_MSG_CAPTURE_FRAME,
+  STAGE_MSG_CAPTURE_FRAME_RESULT,
+  isTrustedStageMessageSource,
+} from "./htmlStageBridge";
 
 export type { MotionPlayerHandle };
 
@@ -143,6 +148,76 @@ export const HtmlMotionPlayer = forwardRef<
         if (el && el.requestFullscreen) {
           void el.requestFullscreen();
         }
+      },
+      captureCurrentFrame: async () => {
+        const container = containerRef.current;
+        if (!container) return null;
+
+        const iframe = container.querySelector("iframe");
+        if (iframe?.contentWindow) {
+          const targetWin = iframe.contentWindow;
+          const requestId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+          const timeSec = playback.getCurrentTimeSec();
+          return await new Promise<string | null>((resolve) => {
+            let settled = false;
+            const cleanup = () => {
+              window.removeEventListener("message", onMsg);
+              window.clearTimeout(timer);
+            };
+            const finish = (val: string | null) => {
+              if (settled) return;
+              settled = true;
+              cleanup();
+              resolve(val);
+            };
+            const onMsg = (ev: MessageEvent<unknown>) => {
+              if (!isTrustedStageMessageSource(ev.source, targetWin)) return;
+              if (!ev.data || typeof ev.data !== "object") return;
+              const d = ev.data as Record<string, unknown>;
+              if (d.type !== STAGE_MSG_CAPTURE_FRAME_RESULT || d.requestId !== requestId) return;
+              finish(d.ok === true && typeof d.dataUrl === "string" ? d.dataUrl : null);
+            };
+            const timer = window.setTimeout(() => finish(null), 3000);
+            window.addEventListener("message", onMsg);
+            targetWin.postMessage({ type: STAGE_MSG_CAPTURE_FRAME, requestId, timeSec }, "*");
+          });
+        }
+
+        const video = container.querySelector("video");
+        if (video && video.videoWidth > 0 && video.videoHeight > 0) {
+          try {
+            const maxSide = Math.max(video.videoWidth, video.videoHeight);
+            const scale = maxSide > 1280 ? 1280 / maxSide : 1;
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(video.videoWidth * scale));
+            c.height = Math.max(1, Math.round(video.videoHeight * scale));
+            const ctx = c.getContext("2d");
+            if (!ctx) return null;
+            ctx.drawImage(video, 0, 0, c.width, c.height);
+            return c.toDataURL("image/png");
+          } catch {
+            return null;
+          }
+        }
+
+        const directCanvas = container.querySelector("canvas");
+        if (directCanvas && directCanvas.width > 0 && directCanvas.height > 0) {
+          try {
+            const maxSide = Math.max(directCanvas.width, directCanvas.height);
+            const scale = maxSide > 1280 ? 1280 / maxSide : 1;
+            const c = document.createElement("canvas");
+            c.width = Math.max(1, Math.round(directCanvas.width * scale));
+            c.height = Math.max(1, Math.round(directCanvas.height * scale));
+            const ctx = c.getContext("2d");
+            if (!ctx) return null;
+            ctx.drawImage(directCanvas, 0, 0, c.width, c.height);
+            return c.toDataURL("image/png");
+          } catch {
+            return null;
+          }
+        }
+
+        return null;
       },
     }),
     [playback]

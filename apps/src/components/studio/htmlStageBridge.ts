@@ -11,6 +11,8 @@ export const STAGE_MSG_ERROR = "aetheria:error" as const;
 export const STAGE_MSG_ASSET_REQUEST = "aetheria:assetRequest" as const;
 export const STAGE_MSG_ASSET_RESPONSE = "aetheria:assetResponse" as const;
 export const STAGE_MSG_AUDIO_EVENTS = "aetheria:audioEvents" as const;
+export const STAGE_MSG_CAPTURE_FRAME = "aetheria:captureFrame" as const;
+export const STAGE_MSG_CAPTURE_FRAME_RESULT = "aetheria:captureFrameResult" as const;
 
 const WORKSPACE_ASSET_PREFIXES = [
   "audio/",
@@ -426,6 +428,118 @@ export function buildSandboxStageBridgeScript(): string {
           }
         }
       });
+      return;
+    }
+    if (ev.data.type === "${STAGE_MSG_CAPTURE_FRAME}") {
+      var reqId = ev.data.requestId;
+      try {
+        var capTime = typeof ev.data.timeSec === "number"
+          ? ev.data.timeSec
+          : (typeof window.__aetheriaHostTime === "number" ? window.__aetheriaHostTime : 0);
+        window.__aetheriaHostTime = capTime;
+        // CRITICAL for WebGL preserveDrawingBuffer:false: render synchronously in same microtask before reading pixels
+        if (typeof window.renderAt === "function") {
+          window.__aetheriaInHostCall = true;
+          try {
+            window.renderAt(capTime);
+          } finally {
+            window.__aetheriaInHostCall = false;
+          }
+        }
+        var rootW = Math.max(1, (window.__filmMeta && Number(window.__filmMeta.width)) || window.innerWidth || 1080);
+        var rootH = Math.max(1, (window.__filmMeta && Number(window.__filmMeta.height)) || window.innerHeight || 1920);
+        var maxSide = Math.max(rootW, rootH);
+        var scale = maxSide > 1280 ? (1280 / maxSide) : 1;
+        var outW = Math.max(1, Math.round(rootW * scale));
+        var outH = Math.max(1, Math.round(rootH * scale));
+        var outCanvas = document.createElement("canvas");
+        outCanvas.width = outW;
+        outCanvas.height = outH;
+        var octx = outCanvas.getContext("2d");
+        if (!octx) {
+          window.parent.postMessage({ type: "${STAGE_MSG_CAPTURE_FRAME_RESULT}", requestId: reqId, ok: false, error: "Canvas 2D unavailable" }, "*");
+          return;
+        }
+        octx.fillStyle = "#0A0A0C";
+        octx.fillRect(0, 0, outW, outH);
+        var canvases = document.querySelectorAll("canvas");
+        var rootRect = document.documentElement.getBoundingClientRect();
+        var refW = Math.max(1, rootRect.width || rootW);
+        var refH = Math.max(1, rootRect.height || rootH);
+        for (var ci = 0; ci < canvases.length; ci++) {
+          var c = canvases[ci];
+          if (!c || c === outCanvas || c.width === 0 || c.height === 0) continue;
+          var r = c.getBoundingClientRect();
+          if (r.width > 0 && r.height > 0) {
+            octx.drawImage(
+              c,
+              ((r.left - rootRect.left) / refW) * outW,
+              ((r.top - rootRect.top) / refH) * outH,
+              (r.width / refW) * outW,
+              (r.height / refH) * outH
+            );
+          } else {
+            octx.drawImage(c, 0, 0, outW, outH);
+          }
+        }
+        var svgs = document.querySelectorAll("svg");
+        if (svgs.length > 0 && typeof XMLSerializer !== "undefined") {
+          var ser = new XMLSerializer();
+          var pendingSvg = 0;
+          var svgDone = 0;
+          var finishCapture = function() {
+            try {
+              var url = outCanvas.toDataURL("image/png");
+              window.parent.postMessage({ type: "${STAGE_MSG_CAPTURE_FRAME_RESULT}", requestId: reqId, ok: true, dataUrl: url }, "*");
+            } catch (ce) {
+              window.parent.postMessage({ type: "${STAGE_MSG_CAPTURE_FRAME_RESULT}", requestId: reqId, ok: false, error: String(ce) }, "*");
+            }
+          };
+          for (var si = 0; si < svgs.length; si++) {
+            var sv = svgs[si];
+            if (!sv) continue;
+            pendingSvg++;
+            (function(svgEl) {
+              var svgRect = svgEl.getBoundingClientRect();
+              var svgStr = ser.serializeToString(svgEl);
+              var blob = new Blob([svgStr], { type: "image/svg+xml;charset=utf-8" });
+              var u = URL.createObjectURL(blob);
+              var im = new Image();
+              im.onload = function() {
+                try {
+                  if (svgRect.width > 0 && svgRect.height > 0) {
+                    octx.drawImage(
+                      im,
+                      ((svgRect.left - rootRect.left) / refW) * outW,
+                      ((svgRect.top - rootRect.top) / refH) * outH,
+                      (svgRect.width / refW) * outW,
+                      (svgRect.height / refH) * outH
+                    );
+                  } else {
+                    octx.drawImage(im, 0, 0, outW, outH);
+                  }
+                } catch (_) {}
+                URL.revokeObjectURL(u);
+                svgDone++;
+                if (svgDone >= pendingSvg) finishCapture();
+              };
+              im.onerror = function() {
+                URL.revokeObjectURL(u);
+                svgDone++;
+                if (svgDone >= pendingSvg) finishCapture();
+              };
+              im.src = u;
+            })(sv);
+          }
+          if (pendingSvg === 0) finishCapture();
+        } else {
+          var dataUrl = outCanvas.toDataURL("image/png");
+          window.parent.postMessage({ type: "${STAGE_MSG_CAPTURE_FRAME_RESULT}", requestId: reqId, ok: true, dataUrl: dataUrl }, "*");
+        }
+      } catch (capErr) {
+        var cmsg = capErr && capErr.message ? capErr.message : String(capErr);
+        window.parent.postMessage({ type: "${STAGE_MSG_CAPTURE_FRAME_RESULT}", requestId: reqId, ok: false, error: cmsg }, "*");
+      }
     }
   });
 

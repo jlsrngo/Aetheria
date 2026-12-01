@@ -24,6 +24,7 @@ export interface MotionPlayerHandle {
   mute: () => void;
   unmute: () => void;
   requestFullscreen: () => void;
+  captureCurrentFrame?: () => Promise<string | null>;
 }
 
 export function clampFrameRange(
