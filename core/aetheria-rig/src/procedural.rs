@@ -90,7 +90,7 @@ fn build_base_pose(
     match st.base_action.trim().to_ascii_lowercase().as_str() {
         "joy_dance" => {
             // 4-Beat Pixar-style Choreography with C1-continuous 0.32s cubic crossfades between beats
-            // (eliminates hard pose teleports at t = 0.95s, 2.15s, 3.75s so the body flows as smoothly as robo_*)!
+            // (eliminates hard pose teleports at t = 0.95s, 2.15s, 3.75s so the body flows smoothly)!
             #[derive(Clone, Copy)]
             struct JoyFrame {
                 pel: Vec3,

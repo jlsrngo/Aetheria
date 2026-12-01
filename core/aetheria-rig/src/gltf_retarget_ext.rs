@@ -1,7 +1,7 @@
 //! Modular VRM / glTF retarget extensions:
 //! - VRM `leftEye` / `rightEye` bone look conjugation
 //! - `HandPose` declarative finger curling reusing `hand_rig::finger_profile`
-//! - `robo_*` multi-segment articulated chain CCD IK via `ik::solve_ccd_ik_chain`
+//! - Profile-driven multi-segment articulated chain CCD IK via `ik::solve_ccd_ik_chain`
 //! - Post-smoothing 2-bone leg IK grounding preventing floor hover/penetration
 
 use crate::face_atlas::FaceState;
@@ -125,10 +125,11 @@ pub(crate) fn resolve_finger_curl_and_splay(
     ((target_curl * seg_mul).clamp(0.02, 1.42), splay)
 }
 
-/// Drives articulated `robo_upper_arm -> robo_forearm -> robo_hand` backpack chains with
+/// Drives profile-defined 3-bone articulated companion chains (`[upper, fore, end]`) with
 /// multi-bone CCD IK toward an expressive animated hover/gesture target.
-pub(crate) fn apply_robo_chain_ccd_ik<F>(
+pub(crate) fn apply_profile_chain_ccd_ik<F>(
     model: &LoadedGltfModel,
+    chain_names: [&str; 3],
     skel: &WorldSkeleton,
     global_t: f32,
     action_name: &str,
@@ -140,15 +141,16 @@ pub(crate) fn apply_robo_chain_ccd_ik<F>(
     F: Fn(&LoadedGltfModel, &[Vec3], &[Quat], &[Vec3]) -> Vec<Mat4>,
 {
     let find_node = |substr: &str| -> Option<usize> {
+        let needle = substr.to_ascii_lowercase();
         model
             .nodes
             .iter()
-            .position(|n| n.name.to_ascii_lowercase().contains(substr))
+            .position(|n| n.name.to_ascii_lowercase().contains(&needle))
     };
     let (Some(ui), Some(fi), Some(hi)) = (
-        find_node("robo_upper_arm"),
-        find_node("robo_forearm"),
-        find_node("robo_hand"),
+        find_node(chain_names[0]),
+        find_node(chain_names[1]),
+        find_node(chain_names[2]),
     ) else {
         return;
     };

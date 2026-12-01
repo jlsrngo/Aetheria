@@ -363,7 +363,9 @@ pub struct ManualPoseKeyframe {
 }
 
 fn default_preset() -> String {
-    "kribo".to_string()
+    crate::character_def::CharacterCatalog::load_embedded()
+        .default_character
+        .clone()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -378,6 +380,12 @@ pub struct StyleOverride {
     pub glasses: Option<bool>,
     #[serde(alias = "hairStyle")]
     pub hair_style: Option<String>,
+    /// Open palette slot overrides (`{ "hair": "#ff8844", "hat": "#224466" }`).
+    #[serde(default)]
+    pub palette: std::collections::HashMap<String, String>,
+    /// Open module swaps by category (`{ "hair": "ponytail", "neckwear": "bowtie" }`).
+    #[serde(default)]
+    pub modules: std::collections::HashMap<String, String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

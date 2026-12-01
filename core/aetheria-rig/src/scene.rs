@@ -56,7 +56,7 @@ impl RigScene {
         spec.validate()?;
         let mut actor_styles = HashMap::new();
         for a in &spec.actors {
-            let st = resolve_character_style(&a.preset, a.style_override.as_ref());
+            let st = resolve_character_style(&a.preset, a.style_override.as_ref())?;
             actor_styles.insert(a.id.clone(), st);
         }
         let caches = preload_scene_assets(&spec, project_root.as_deref())?;
@@ -349,17 +349,11 @@ impl RigScene {
             );
             let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
 
-            // Stateless deterministic spring-bone bounce for hair & bowtie
+            // Stateless deterministic spring-bone bounce for hair & bowtie (params from character data)
             let style_ref = self.actor_styles.get(&actor.id);
-            let hair_params = match style_ref
-                .map(|s| s.hair_style)
-                .unwrap_or(crate::character::HairStyle::Afro)
-            {
-                crate::character::HairStyle::Hijab | crate::character::HairStyle::Ponytail => {
-                    SpringParams::HIJAB_PONYTAIL
-                }
-                _ => SpringParams::AFRO_HAIR,
-            };
+            let hair_params = style_ref
+                .map(|s| s.hair_spring)
+                .unwrap_or(SpringParams::DEFAULT_SECONDARY);
             let hair_offset = evaluate_stateless_spring(t_pose, fps, hair_params, 10, |tau| {
                 let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
                 let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
@@ -371,8 +365,8 @@ impl RigScene {
                 w_tau.bone_pos(BoneId::Neck)
             });
 
-            // Stateless deterministic Verlet cloth chains (scarf & cape) for hero characters like `aria`
-            let (scarf_nodes, cape_nodes) = if style_ref.is_some_and(|s| s.has_hero_cloth) {
+            // Stateless deterministic Verlet cloth chains (scarf & cape) driven by `style.cloth`
+            let (scarf_nodes, cape_nodes) = if style_ref.is_some_and(|s| s.cloth.is_some()) {
                 let scarf = evaluate_verlet_chain(
                     t_pose,
                     fps,
@@ -411,11 +405,10 @@ impl RigScene {
             };
 
             // Face atlas lookup/rasterize (cached in GPU texture map)
-            let style = self
-                .actor_styles
-                .get(&actor.id)
-                .cloned()
-                .unwrap_or_else(|| resolve_character_style(&actor.preset, actor.style_override.as_ref()));
+            let style = match self.actor_styles.get(&actor.id) {
+                Some(st) => st.clone(),
+                None => resolve_character_style(&actor.preset, actor.style_override.as_ref())?,
+            };
 
             let (mouth_open, viseme) = if let Some((mo, v)) = auto_vo {
                 (mo, v)
@@ -600,7 +593,7 @@ impl RigScene {
                         hand_r,
                         &mut items,
                     );
-                    if style.has_hero_cloth {
+                    if style.cloth.is_some() {
                         build_verlet_cloth_draw_items(skel, style, scarf_nodes, cape_nodes, &mut items);
                     }
                 }

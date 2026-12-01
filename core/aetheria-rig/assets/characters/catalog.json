@@ -1,0 +1,177 @@
+{
+  "version": 1,
+  "defaultCharacter": "kribo",
+  "defaultHairSpring": { "stiffness": 150.0, "damping": 14.0, "mass": 1.0, "maxOffset": 0.055, "gravitySag": -0.004 },
+  "modules": [
+    {
+      "id": "none",
+      "aliases": ["bald"],
+      "category": "hair",
+      "primitives": []
+    },
+    {
+      "id": "afro",
+      "category": "hair",
+      "hairSpring": { "stiffness": 150.0, "damping": 14.0, "mass": 1.0, "maxOffset": 0.055, "gravitySag": -0.004 },
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.16, -0.05], "scale": [0.195, 0.195, 0.195], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [-0.15, 0.13, -0.02], "scale": [0.155, 0.155, 0.155], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.15, 0.13, -0.02], "scale": [0.155, 0.155, 0.155], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.24, -0.01], "scale": [0.165, 0.165, 0.165], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [-0.21, 0.02, -0.05], "scale": [0.135, 0.135, 0.135], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.21, 0.02, -0.05], "scale": [0.135, 0.135, 0.135], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [-0.12, 0.21, 0.06], "scale": [0.125, 0.125, 0.125], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.12, 0.21, 0.06], "scale": [0.125, 0.125, 0.125], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.06, -0.18], "scale": [0.175, 0.175, 0.175], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [-0.14, -0.02, -0.14], "scale": [0.140, 0.140, 0.140], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.14, -0.02, -0.14], "scale": [0.140, 0.140, 0.140], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 0.65 }
+      ]
+    },
+    {
+      "id": "hijab",
+      "category": "hair",
+      "hideEars": true,
+      "hairSpring": { "stiffness": 110.0, "damping": 12.0, "mass": 1.0, "maxOffset": 0.07, "gravitySag": -0.008 },
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.015, -0.068], "scale": [1.15, 1.14, 1.06], "scaleMode": "headRadius", "color": "@hair", "outlineScale": 1.0, "springChannel": "hair", "springWeight": 0.10 },
+        { "mesh": "sphere", "anchorBone": "Neck", "rotBone": "SpineUpper", "offset": [0.0, -0.03, -0.01], "scale": [0.20, 0.13, 0.16], "color": "@hair", "outlineScale": 1.0, "springChannel": "hair", "springWeight": 0.50 }
+      ]
+    },
+    {
+      "id": "ponytail",
+      "category": "hair",
+      "hairSpring": { "stiffness": 110.0, "damping": 12.0, "mass": 1.0, "maxOffset": 0.07, "gravitySag": -0.008 },
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.055, -0.03], "scale": [1.07, 0.92, 1.06], "scaleMode": "headRadius", "color": "@hair", "outlineScale": 1.0, "springChannel": "hair", "springWeight": 0.10 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.18, 0.02, -0.16], "scale": [0.095, 0.155, 0.095], "rotEuler": [0.0, 0.0, -0.35], "color": "@hair", "outlineScale": 0.9, "springChannel": "hair", "springWeight": 1.0 }
+      ]
+    },
+    {
+      "id": "jambul",
+      "category": "hair",
+      "hairSpring": { "stiffness": 150.0, "damping": 14.0, "mass": 1.0, "maxOffset": 0.055, "gravitySag": -0.004 },
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.055, -0.03], "scale": [1.05, 0.88, 1.05], "scaleMode": "headRadius", "color": "@hair", "outlineScale": 1.0, "springChannel": "hair", "springWeight": 0.10 },
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.02, 0.0, 0.08], "offsetHeadRadiusScale": [0.0, 1.04, 0.0], "scale": [0.075, 0.125, 0.09], "rotEuler": [0.0, 0.45, 0.0], "color": "@hair", "outlineScale": 0.85, "springChannel": "hair", "springWeight": 1.0 }
+      ]
+    },
+    {
+      "id": "neat_part",
+      "aliases": ["neat"],
+      "category": "hair",
+      "hairSpring": { "stiffness": 150.0, "damping": 14.0, "mass": 1.0, "maxOffset": 0.055, "gravitySag": -0.004 },
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.06, -0.025], "scale": [1.06, 0.88, 1.06], "scaleMode": "headRadius", "color": "@hair", "outlineScale": 1.0, "springChannel": "hair", "springWeight": 0.10 }
+      ]
+    },
+    {
+      "id": "swept_back",
+      "aliases": ["swept"],
+      "category": "hair",
+      "hairSpring": { "stiffness": 150.0, "damping": 14.0, "mass": 1.0, "maxOffset": 0.055, "gravitySag": -0.004 },
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Head", "offset": [0.0, 0.06, -0.05], "scale": [1.06, 0.88, 1.06], "scaleMode": "headRadius", "color": "@hair", "outlineScale": 1.0, "springChannel": "hair", "springWeight": 0.10 }
+      ]
+    },
+    {
+      "id": "bowtie",
+      "category": "neckwear",
+      "primitives": [
+        { "mesh": "sphere", "anchorBone": "Neck", "rotBone": "SpineUpper", "offset": [-0.048, -0.03, 0.115], "scale": [0.052, 0.034, 0.026], "rotEuler": [0.0, 0.0, -0.15], "color": "@bowtie", "outlineScale": 0.65, "springChannel": "bowtie", "springWeight": 1.0 },
+        { "mesh": "sphere", "anchorBone": "Neck", "rotBone": "SpineUpper", "offset": [0.048, -0.03, 0.115], "scale": [0.052, 0.034, 0.026], "rotEuler": [0.0, 0.0, 0.15], "color": "@bowtie", "outlineScale": 0.65, "springChannel": "bowtie", "springWeight": 1.0 },
+        { "mesh": "sphere", "anchorBone": "Neck", "rotBone": "SpineUpper", "offset": [0.0, -0.03, 0.115], "scale": [0.024, 0.024, 0.024], "color": "@bowtie", "outlineScale": 0.55, "springChannel": "bowtie", "springWeight": 1.0 }
+      ]
+    },
+    {
+      "id": "hero_cloth",
+      "category": "cloak",
+      "cloth": { "scarfColor": "@scarf", "capeColor": "@cape", "scarfNodes": 6, "capeNodes": 6 },
+      "primitives": []
+    },
+    {
+      "id": "hero_sword",
+      "category": "held",
+      "primitives": [
+        { "mesh": "limb", "anchorBone": "HandR", "color": "#3d2b21", "colorRgba": [0.24, 0.17, 0.13, 1.0], "outlineScale": 0.6, "segment": { "dirLocal": [0.0, -0.35, 0.94], "startDist": -0.12, "endDist": 0.06, "radius": 0.036 } },
+        { "mesh": "box", "anchorBone": "HandR", "color": "#bdc4d1", "colorRgba": [0.74, 0.77, 0.82, 1.0], "outlineScale": 0.6, "scale": [0.16, 0.032, 0.036], "segmentOffset": { "dirLocal": [0.0, -0.35, 0.94], "dist": 0.06 } },
+        { "mesh": "limb", "anchorBone": "HandR", "color": "#d6e3f2", "colorRgba": [0.84, 0.89, 0.95, 1.0], "outlineScale": 0.65, "segment": { "dirLocal": [0.0, -0.35, 0.94], "startDist": 0.06, "endDist": 0.74, "radius": 0.044 } }
+      ]
+    }
+  ],
+  "characters": [
+    {
+      "id": "aria",
+      "aliases": ["hero", "anime_hero"],
+      "label": "Aria (Anime Hero + Fisika Kain)",
+      "description": "Proporsi anime 6.5 kepala dengan syal merah & jubah teal berfisika gravitasi Verlet + pedang",
+      "include": ["neat_part", "hero_cloth", "hero_sword"],
+      "glasses": "none",
+      "isMannequin": false,
+      "palette": { "skin": "#f5d6be", "hair": "#4a2e22", "shirt": "#7c553b", "bowtie": "#b8292f", "pants": "#3a3f4a", "shoes": "#6e452a", "outline": "#241a16", "scarf": "#c92a2a", "cape": "#2d828a" }
+    },
+    {
+      "id": "mannequin",
+      "aliases": ["manekin", "dummy"],
+      "label": "Mannequin (Patokan Gerak)",
+      "description": "Manekin studio netral 22 sendi untuk patokan gerak manual & tempelan desain karakter LLM",
+      "include": ["none"],
+      "glasses": "none",
+      "isMannequin": true,
+      "palette": { "skin": "#dbd6ce", "hair": "#cf6613", "shirt": "#c9c4bc", "bowtie": "#cf6613", "pants": "#b5b0a8", "shoes": "#524d47", "outline": "#2f2a26", "scarf": "#c92a2a", "cape": "#2d828a" }
+    },
+    {
+      "id": "kribo",
+      "label": "Kribo",
+      "description": "Ikonik 3D-stickman berambut afro membal, baju abu gelap, dasi kupu-kupu teal",
+      "include": ["afro", "bowtie"],
+      "glasses": "none",
+      "isMannequin": false,
+      "palette": { "skin": "#f4d5ba", "hair": "#231c19", "shirt": "#2c2e34", "bowtie": "#448a90", "pants": "#a4a8ae", "shoes": "#35302e", "outline": "#2a201c", "scarf": "#c92a2a", "cape": "#2d828a" }
+    },
+    {
+      "id": "habibie",
+      "label": "Habibie",
+      "description": "Kacamata bulat, rambut rapi belah pinggir, jaket krem, dasi biru tua",
+      "include": ["neat_part", "bowtie"],
+      "glasses": "round",
+      "isMannequin": false,
+      "palette": { "skin": "#f5d4b8", "hair": "#2b2420", "shirt": "#ece6d8", "bowtie": "#2c4c7c", "pants": "#364559", "shoes": "#3a2b22", "outline": "#2a201c", "scarf": "#c92a2a", "cape": "#2d828a" }
+    },
+    {
+      "id": "bos",
+      "label": "Bos",
+      "description": "Kacamata kotak, rambut sisir belakang, blazer biru batu, dasi merah marun",
+      "include": ["swept_back", "bowtie"],
+      "glasses": "square",
+      "isMannequin": false,
+      "palette": { "skin": "#f1cdb1", "hair": "#3a3533", "shirt": "#374b63", "bowtie": "#8e2c34", "pants": "#2a2e36", "shoes": "#1f1c1b", "outline": "#241c18", "scarf": "#c92a2a", "cape": "#2d828a" }
+    },
+    {
+      "id": "nadia",
+      "label": "Nadia",
+      "description": "Hijab Ghibli lembut dengan pegas kain, kardigan hijau sage, celana krem hangat",
+      "include": ["hijab"],
+      "glasses": "none",
+      "isMannequin": false,
+      "palette": { "skin": "#f4d5be", "hair": "#c99b8c", "shirt": "#73947a", "bowtie": "#e5c4a8", "pants": "#ded5c4", "shoes": "#6e4e3d", "outline": "#2f231e", "scarf": "#c92a2a", "cape": "#2d828a" }
+    },
+    {
+      "id": "sari",
+      "label": "Sari",
+      "description": "Rambut kuncir samping membal, sweater koral cerah, celana denim",
+      "include": ["ponytail"],
+      "glasses": "none",
+      "isMannequin": false,
+      "palette": { "skin": "#f5d4bc", "hair": "#32221c", "shirt": "#d96c5b", "bowtie": "#f2d06b", "pants": "#466280", "shoes": "#ece7df", "outline": "#2a201c", "scarf": "#c92a2a", "cape": "#2d828a" }
+    },
+    {
+      "id": "raka",
+      "label": "Raka",
+      "description": "Rambut jambul dinamis, hoodie kuning oker, jogger arang",
+      "include": ["jambul"],
+      "glasses": "none",
+      "isMannequin": false,
+      "palette": { "skin": "#ecc6a4", "hair": "#241d19", "shirt": "#d49a38", "bowtie": "#2c2e34", "pants": "#383b42", "shoes": "#c94338", "outline": "#2a201c", "scarf": "#c92a2a", "cape": "#2d828a" }
+    }
+  ]
+}

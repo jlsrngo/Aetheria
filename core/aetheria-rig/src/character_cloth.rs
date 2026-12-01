@@ -1,59 +1,9 @@
-//! Verlet cloth ribbons (hero scarf + shoulder cloak) and optional hero sword mesh emitters.
+//! Verlet cloth ribbons (scarf + shoulder cloak) driven by `CharacterStyle.cloth` data.
 
-use crate::character::{toon_item, CharacterStyle, MESH_BOX_UNIT, MESH_LIMB_UNIT, MESH_SPHERE};
+use crate::character::{toon_item, CharacterStyle, MESH_BOX_UNIT, MESH_SPHERE};
 use crate::renderer::DrawItem;
 use crate::skeleton::{BoneId, WorldSkeleton};
 use glam::{Mat4, Vec3};
-
-/// Emits optional hero sword meshes anchored to `HandR` (used by `aria` anime hero preset).
-pub(crate) fn append_hero_sword_items(
-    skel: &WorldSkeleton,
-    style: &CharacterStyle,
-    root_fwd: Vec3,
-    out: &mut Vec<DrawItem>,
-) {
-    if !style.has_sword {
-        return;
-    }
-    let s = skel.scale;
-    let ow = 0.011 * s;
-    let ol = style.outline;
-    let hand_r = skel.bone_pos(BoneId::HandR);
-    let hand_rot = skel.bone_rot(BoneId::HandR);
-    let blade_dir = (hand_rot * Vec3::new(0.0, -0.35, 0.94)).normalize_or_zero();
-    let hilt_start = hand_r - blade_dir * (0.12 * s);
-    let guard_pos = hand_r + blade_dir * (0.06 * s);
-    let blade_tip = hand_r + blade_dir * (0.74 * s);
-
-    // Leather grip
-    out.push(toon_item(
-        MESH_LIMB_UNIT,
-        WorldSkeleton::segment_matrix(hilt_start, guard_pos, root_fwd, 0.036 * s),
-        [0.24, 0.17, 0.13, 1.0],
-        ol,
-        ow * 0.6,
-    ));
-    // Crossguard
-    out.push(toon_item(
-        MESH_BOX_UNIT,
-        Mat4::from_scale_rotation_translation(
-            Vec3::new(0.16 * s, 0.032 * s, 0.036 * s),
-            hand_rot,
-            guard_pos,
-        ),
-        [0.74, 0.77, 0.82, 1.0],
-        ol,
-        ow * 0.6,
-    ));
-    // Sleek tapered steel blade
-    out.push(toon_item(
-        MESH_LIMB_UNIT,
-        WorldSkeleton::segment_matrix(guard_pos, blade_tip, root_fwd, 0.044 * s),
-        [0.84, 0.89, 0.95, 1.0],
-        ol,
-        ow * 0.65,
-    ));
-}
 
 /// Renders Verlet-physics cloth ribbons (flowing hero red scarf + layered teal shoulder cloak)
 /// driven by real 9.81 m/s² gravity, inertia, and traveling wind gusts.

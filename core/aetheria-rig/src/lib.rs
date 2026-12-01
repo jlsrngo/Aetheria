@@ -7,6 +7,7 @@ pub mod bvh_retarget;
 pub mod camera;
 pub mod character;
 pub mod character_cloth;
+pub mod character_def;
 mod character_head;
 mod character_limbs;
 pub mod character_presets;
@@ -18,8 +19,12 @@ pub mod demo_spec;
 pub mod face_atlas;
 pub mod fcurve;
 pub mod gltf_actor;
+mod gltf_cloth;
 pub mod gltf_model;
+pub mod gltf_profile;
 mod gltf_retarget_ext;
+mod gltf_skinning;
+pub mod gltf_smoother;
 pub mod hand_rig;
 pub mod ik;
 pub mod lipsync;
@@ -56,8 +61,10 @@ pub use bvh::BvhClip;
 pub use camera::Camera3D;
 pub use character::{
     build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
-    list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
+    list_character_presets, resolve_character_from_def, resolve_character_style,
+    CharacterPresetInfo, CharacterStyle,
 };
+pub use character_def::{CharacterCatalog, CharacterDef, CharacterModule};
 pub use control_rig::{
     evaluate_control_rig_pose, sample_control_rig_meta, ArmControl, ControlRigKeyframe,
     ControlRigPose, LegControl,
@@ -323,7 +330,7 @@ mod tests {
                 }
             }
 
-            let style = resolve_character_style(preset_id, None);
+            let style = resolve_character_style(preset_id, None).expect("valid preset");
             let mut face_st = face_st;
             face_st.glasses = style.glasses;
             let fkey = face_st.cache_key();

@@ -14,7 +14,8 @@ pub struct SpringParams {
 }
 
 impl SpringParams {
-    pub const AFRO_HAIR: Self = Self {
+    /// Default damped spring constant for secondary attachments (N/m, N·s/m, kg, m, m).
+    pub const DEFAULT_SECONDARY: Self = Self {
         stiffness: 150.0,
         damping: 14.0,
         mass: 1.0,
@@ -22,14 +23,7 @@ impl SpringParams {
         gravity_sag: -0.004,
     };
 
-    pub const HIJAB_PONYTAIL: Self = Self {
-        stiffness: 110.0,
-        damping: 12.0,
-        mass: 1.0,
-        max_offset: 0.07,
-        gravity_sag: -0.008,
-    };
-
+    /// Stiffer secondary spring for lightweight chest/collar accessories (N/m, N·s/m, kg, m, m).
     pub const BOWTIE: Self = Self {
         stiffness: 220.0,
         damping: 16.0,
@@ -103,10 +97,10 @@ mod tests {
             };
             Vec3::new(tau * 0.6, y, 0.0)
         };
-        let a = evaluate_stateless_spring(0.65, 24.0, SpringParams::AFRO_HAIR, 12, anchor);
-        let b = evaluate_stateless_spring(0.65, 24.0, SpringParams::AFRO_HAIR, 12, anchor);
+        let a = evaluate_stateless_spring(0.65, 24.0, SpringParams::DEFAULT_SECONDARY, 12, anchor);
+        let b = evaluate_stateless_spring(0.65, 24.0, SpringParams::DEFAULT_SECONDARY, 12, anchor);
         assert_eq!(a.to_array(), b.to_array(), "stateless spring must be bit-for-bit identical");
         assert!(a.length() > 0.002, "expected non-zero spring lag during motion, got {:?}", a);
-        assert!(a.length() <= SpringParams::AFRO_HAIR.max_offset + 1e-5);
+        assert!(a.length() <= SpringParams::DEFAULT_SECONDARY.max_offset + 1e-5);
     }
 }

@@ -2,8 +2,7 @@
 //! Delegates body parts to focused modules: `character_limbs`, `character_head`,
 //! `hand_rig`, `character_cloth`, and `character_presets`.
 
-use crate::character_cloth::append_hero_sword_items;
-use crate::character_head::append_head_and_hair;
+use crate::character_head::{append_head_and_hair, append_held_module_items};
 use crate::character_limbs::{append_arms_and_legs, append_torso_and_shadow};
 use crate::hand_rig::HandPose;
 use crate::mesh;
@@ -14,7 +13,8 @@ use glam::{Mat4, Vec3};
 
 pub use crate::character_cloth::build_verlet_cloth_draw_items;
 pub use crate::character_presets::{
-    list_character_presets, resolve_character_style, CharacterPresetInfo, CharacterStyle, HairStyle,
+    list_character_presets, resolve_character_from_def, resolve_character_style,
+    CharacterPresetInfo, CharacterStyle,
 };
 
 pub const MESH_SPHERE: u64 = 1001;
@@ -130,5 +130,5 @@ pub fn build_character_draw_items_with_hands(
         hand_pose_r,
         out,
     );
-    append_hero_sword_items(skel, style, root_fwd, out);
+    append_held_module_items(skel, style, root_fwd, out);
 }
