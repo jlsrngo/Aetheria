@@ -4,7 +4,9 @@
 //! Universal Motion JSON drives Rig (3D/2.5D), Objects, Cameras, and 2D/HTML/SVG/Text/Shape/Effects.
 
 pub mod contract;
+pub mod interaction;
 pub mod interpolation;
+pub mod overlay;
 pub mod registry;
 
 pub use contract::{
@@ -13,10 +15,18 @@ pub use contract::{
     UniversalKeyframe, UniversalMotionDoc, UniversalObject, UniversalTarget,
     UniversalTimelineItem, CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
 };
+pub use interaction::{
+    resolve_local_anchor, AnchorKind, AttachmentEdge, AttachmentGraph, InteractionActionKind,
+    InteractionEvent, ResolvedWorldTransform,
+};
 pub use interpolation::{
     eval_cubic_bezier, eval_ease, eval_penner_ease, interpolate_catmull_rom_vec3,
     interpolate_keyframes_scalar, interpolate_transform3d, normalize_keyframes,
     sample_time_clamped, slerp_shortest_path, ScalarKeyframe, Transform3D,
+};
+pub use overlay::{
+    evaluate_character_layer_stack, BlendMode, EvaluatedCharacterPose, LayerStage, MotionLayer,
+    RootMotionState,
 };
 pub use registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,

@@ -1,0 +1,374 @@
+//! Fase 2E — Unified Object Interaction, Semantic Anchors & Attachment Dependency Graph.
+//!
+//! Computes a single `ResolvedWorldTransform` per entity (shared by renderer, camera,
+//! `focusTarget`, and `reachTarget`), resolves semantic anchors (`center`, `top`, `bottom`,
+//! `handle`, custom), supports `grab`/`release`/`attach`/`detach`/`push`/`place`, and rejects
+//! cyclic attachment graphs with `[PERIKSA]`.
+
+use crate::interpolation::Transform3D;
+use glam::{Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use std::collections::{HashMap, HashSet};
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorKind {
+    Center,
+    Top,
+    Bottom,
+    Handle,
+    Custom(String),
+}
+
+impl AnchorKind {
+    pub fn parse(raw: Option<&str>) -> Self {
+        match raw.map(str::trim).unwrap_or("center").to_ascii_lowercase().as_str() {
+            "" | "center" => Self::Center,
+            "top" => Self::Top,
+            "bottom" => Self::Bottom,
+            "handle" => Self::Handle,
+            other => Self::Custom(other.to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InteractionActionKind {
+    Grab,
+    Release,
+    Attach,
+    Detach,
+    Push,
+    Place,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InteractionEvent {
+    pub id: String,
+    pub actor_id: String,
+    pub object_id: String,
+    pub action: InteractionActionKind,
+    #[serde(default)]
+    pub anchor: Option<String>,
+    #[serde(default)]
+    pub hand_bone: Option<String>,
+    pub from_t: f32,
+    #[serde(default)]
+    pub to_t: Option<f32>,
+    #[serde(default)]
+    pub target_pos: Option<[f32; 3]>,
+    #[serde(default)]
+    pub push_delta: Option<[f32; 3]>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AttachmentEdge {
+    pub child_id: String,
+    pub parent_id: String,
+    #[serde(default)]
+    pub anchor: Option<String>,
+    #[serde(default)]
+    pub offset: Vec3,
+    #[serde(default)]
+    pub from_t: Option<f32>,
+    #[serde(default)]
+    pub to_t: Option<f32>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedWorldTransform {
+    pub entity_id: String,
+    pub world: Transform3D,
+    pub anchors_world: HashMap<String, Vec3>,
+    pub attached_to: Option<String>,
+}
+
+impl ResolvedWorldTransform {
+    pub fn anchor_world_pos(&self, name: Option<&str>) -> Vec3 {
+        let key = name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("center");
+        self.anchors_world
+            .get(key)
+            .copied()
+            .unwrap_or(self.world.pos)
+    }
+}
+
+pub fn resolve_local_anchor(
+    kind: &AnchorKind,
+    custom_anchors: &HashMap<String, [f32; 3]>,
+    half_extents: Vec3,
+) -> Vec3 {
+    match kind {
+        AnchorKind::Center => Vec3::ZERO,
+        AnchorKind::Top => Vec3::new(0.0, half_extents.y, 0.0),
+        AnchorKind::Bottom => Vec3::new(0.0, -half_extents.y, 0.0),
+        AnchorKind::Handle => custom_anchors
+            .get("handle")
+            .copied()
+            .map(Vec3::from_array)
+            .unwrap_or(Vec3::new(0.0, half_extents.y * 0.5, 0.0)),
+        AnchorKind::Custom(name) => custom_anchors
+            .get(name)
+            .copied()
+            .map(Vec3::from_array)
+            .unwrap_or(Vec3::ZERO),
+    }
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct AttachmentGraph {
+    pub edges: Vec<AttachmentEdge>,
+}
+
+impl AttachmentGraph {
+    pub fn add_edge(&mut self, edge: AttachmentEdge) {
+        self.edges.push(edge);
+    }
+
+    /// Validates that attachment links form a DAG (zero cycles) and returns topological evaluation order.
+    pub fn validate_acyclic(&self, all_entities: &[String]) -> Result<Vec<String>, String> {
+        let mut parent_of: HashMap<&str, &str> = HashMap::new();
+        for e in &self.edges {
+            if e.child_id == e.parent_id {
+                return Err(format!(
+                    "[PERIKSA] Siklus attachment mandiri pada '{}'",
+                    e.child_id
+                ));
+            }
+            parent_of.insert(e.child_id.as_str(), e.parent_id.as_str());
+        }
+
+        let mut visiting: HashSet<&str> = HashSet::new();
+        let mut visited: HashSet<&str> = HashSet::new();
+        let mut order: Vec<String> = Vec::with_capacity(all_entities.len());
+
+        fn visit<'a>(
+            node: &'a str,
+            parent_of: &HashMap<&'a str, &'a str>,
+            visiting: &mut HashSet<&'a str>,
+            visited: &mut HashSet<&'a str>,
+            order: &mut Vec<String>,
+        ) -> Result<(), String> {
+            if visited.contains(node) {
+                return Ok(());
+            }
+            if !visiting.insert(node) {
+                return Err(format!(
+                    "[PERIKSA] Siklus attachment terdeteksi melibatkan '{}'",
+                    node
+                ));
+            }
+            if let Some(&parent) = parent_of.get(node) {
+                visit(parent, parent_of, visiting, visited, order)?;
+            }
+            visiting.remove(node);
+            visited.insert(node);
+            order.push(node.to_string());
+            Ok(())
+        }
+
+        for id in all_entities {
+            visit(id.as_str(), &parent_of, &mut visiting, &mut visited, &mut order)?;
+        }
+        Ok(order)
+    }
+
+    /// Resolves unified world transforms + semantic anchors for all entities at time `t`,
+    /// applying active attachment edges and semantic interaction events (`grab/release/push/place`).
+    pub fn resolve_world_transforms(
+        &self,
+        local_transforms: &HashMap<String, Transform3D>,
+        custom_anchors: &HashMap<String, HashMap<String, [f32; 3]>>,
+        half_extents: &HashMap<String, Vec3>,
+        interactions: &[InteractionEvent],
+        t: f32,
+    ) -> Result<HashMap<String, ResolvedWorldTransform>, String> {
+        let mut entity_ids: Vec<String> = local_transforms.keys().cloned().collect();
+        entity_ids.sort();
+        // Include active Grab/Attach interaction links in topological ordering so actor always resolves before grabbed object
+        let mut eff_graph = self.clone();
+        for ev in interactions {
+            if matches!(ev.action, InteractionActionKind::Grab | InteractionActionKind::Attach)
+                && t >= ev.from_t
+                && ev.to_t.is_none_or(|to| t <= to)
+            {
+                eff_graph.add_edge(AttachmentEdge {
+                    child_id: ev.object_id.clone(),
+                    parent_id: ev.actor_id.clone(),
+                    anchor: ev.hand_bone.clone(),
+                    offset: Vec3::ZERO,
+                    from_t: Some(ev.from_t),
+                    to_t: ev.to_t,
+                });
+            }
+        }
+        let order = eff_graph.validate_acyclic(&entity_ids)?;
+
+        let mut resolved: HashMap<String, ResolvedWorldTransform> = HashMap::with_capacity(order.len());
+
+        for id in &order {
+            let mut tr = local_transforms.get(id).copied().unwrap_or_default();
+            let mut attached_to: Option<String> = None;
+
+            // 1. Apply active static attachment edge if within [from_t, to_t]
+            if let Some(edge) = self.edges.iter().find(|e| {
+                e.child_id == *id
+                    && e.from_t.is_none_or(|f| t >= f)
+                    && e.to_t.is_none_or(|to| t <= to)
+            }) {
+                if let Some(parent_res) = resolved.get(&edge.parent_id) {
+                    let parent_anchor = parent_res.anchor_world_pos(edge.anchor.as_deref());
+                    tr.pos = parent_anchor + parent_res.world.rot * edge.offset;
+                    tr.rot = (parent_res.world.rot * tr.rot).normalize();
+                    attached_to = Some(edge.parent_id.clone());
+                }
+            }
+
+            // 2. Apply semantic interaction events in chronological order
+            let mut evs: Vec<&InteractionEvent> = interactions
+                .iter()
+                .filter(|ev| ev.object_id == *id && t >= ev.from_t)
+                .collect();
+            evs.sort_by(|a, b| a.from_t.total_cmp(&b.from_t));
+
+            for ev in evs {
+                let in_window = ev.to_t.is_none_or(|to| t <= to);
+                match ev.action {
+                    InteractionActionKind::Grab | InteractionActionKind::Attach => {
+                        if in_window {
+                            if let Some(actor_res) = resolved.get(&ev.actor_id) {
+                                let anchor_pos = actor_res.anchor_world_pos(ev.hand_bone.as_deref().or(Some("top")));
+                                tr.pos = anchor_pos;
+                                tr.rot = actor_res.world.rot;
+                                attached_to = Some(ev.actor_id.clone());
+                            }
+                        }
+                    }
+                    InteractionActionKind::Release | InteractionActionKind::Detach => {
+                        attached_to = None;
+                        if let Some(tp) = ev.target_pos {
+                            tr.pos = Vec3::from_array(tp);
+                        }
+                    }
+                    InteractionActionKind::Place => {
+                        attached_to = None;
+                        if let Some(tp) = ev.target_pos {
+                            tr.pos = Vec3::from_array(tp);
+                            tr.rot = Quat::IDENTITY;
+                        }
+                    }
+                    InteractionActionKind::Push => {
+                        if let Some(delta) = ev.push_delta {
+                            let end_t = ev.to_t.unwrap_or(ev.from_t + 0.5).max(ev.from_t + 1e-4);
+                            let u = ((t - ev.from_t) / (end_t - ev.from_t)).clamp(0.0, 1.0);
+                            tr.pos += Vec3::from_array(delta) * u;
+                        }
+                    }
+                }
+            }
+
+            let empty_map = HashMap::new();
+            let c_anchors = custom_anchors.get(id).unwrap_or(&empty_map);
+            let ext = half_extents.get(id).copied().unwrap_or(Vec3::splat(0.1));
+            let mut anchors_world = HashMap::new();
+            for (k, kind) in [
+                ("center", AnchorKind::Center),
+                ("top", AnchorKind::Top),
+                ("bottom", AnchorKind::Bottom),
+                ("handle", AnchorKind::Handle),
+            ] {
+                let local_a = resolve_local_anchor(&kind, c_anchors, ext);
+                anchors_world.insert(k.to_string(), tr.pos + tr.rot * (local_a * tr.scale));
+            }
+            for (k, &v) in c_anchors {
+                let local_a = Vec3::from_array(v);
+                anchors_world.insert(k.clone(), tr.pos + tr.rot * (local_a * tr.scale));
+            }
+
+            resolved.insert(
+                id.clone(),
+                ResolvedWorldTransform {
+                    entity_id: id.clone(),
+                    world: tr,
+                    anchors_world,
+                    attached_to,
+                },
+            );
+        }
+
+        Ok(resolved)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resolves_grab_carry_place_release_anchors_and_rejects_cycles() {
+        let mut locals = HashMap::new();
+        locals.insert("hero".into(), Transform3D { pos: Vec3::new(1.0, 0.0, 0.5), ..Default::default() });
+        locals.insert("cup".into(), Transform3D { pos: Vec3::new(0.2, 0.8, 0.4), ..Default::default() });
+
+        let mut custom = HashMap::new();
+        let mut hero_anchors = HashMap::new();
+        hero_anchors.insert("HandR".into(), [0.25, 1.0, 0.2]);
+        custom.insert("hero".into(), hero_anchors);
+        let mut cup_anchors = HashMap::new();
+        cup_anchors.insert("handle".into(), [0.06, 0.05, 0.0]);
+        custom.insert("cup".into(), cup_anchors);
+
+        let interactions = vec![
+            InteractionEvent {
+                id: "ev1".into(),
+                actor_id: "hero".into(),
+                object_id: "cup".into(),
+                action: InteractionActionKind::Grab,
+                anchor: Some("handle".into()),
+                hand_bone: Some("HandR".into()),
+                from_t: 1.0,
+                to_t: Some(2.5),
+                target_pos: None,
+                push_delta: None,
+            },
+            InteractionEvent {
+                id: "ev2".into(),
+                actor_id: "hero".into(),
+                object_id: "cup".into(),
+                action: InteractionActionKind::Place,
+                anchor: None,
+                hand_bone: None,
+                from_t: 2.5,
+                to_t: None,
+                target_pos: Some([1.5, 0.85, 0.8]),
+                push_delta: None,
+            },
+        ];
+
+        let graph = AttachmentGraph::default();
+        // Before grab (t=0.5): cup stays at rest pos
+        let r0 = graph.resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 0.5).unwrap();
+        assert!((r0["cup"].world.pos - Vec3::new(0.2, 0.8, 0.4)).length() < 1e-5);
+        assert!(r0["cup"].attached_to.is_none());
+
+        // During grab (t=1.5): cup follows hero HandR world anchor exactly
+        let r1 = graph.resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 1.5).unwrap();
+        assert_eq!(r1["cup"].attached_to.as_deref(), Some("hero"));
+        assert!((r1["cup"].world.pos - Vec3::new(1.25, 1.0, 0.7)).length() < 1e-5);
+
+        // After place (t=3.0): cup sits at target_pos detached
+        let r2 = graph.resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 3.0).unwrap();
+        assert!(r2["cup"].attached_to.is_none());
+        assert!((r2["cup"].world.pos - Vec3::new(1.5, 0.85, 0.8)).length() < 1e-5);
+
+        // Cycle detection rejects A -> B -> A with [PERIKSA]
+        let mut cyclic = AttachmentGraph::default();
+        cyclic.add_edge(AttachmentEdge { child_id: "a".into(), parent_id: "b".into(), anchor: None, offset: Vec3::ZERO, from_t: None, to_t: None });
+        cyclic.add_edge(AttachmentEdge { child_id: "b".into(), parent_id: "a".into(), anchor: None, offset: Vec3::ZERO, from_t: None, to_t: None });
+        let err = cyclic.validate_acyclic(&["a".into(), "b".into()]).unwrap_err();
+        assert!(err.contains("[PERIKSA]") && err.contains("Siklus"));
+    }
+}
