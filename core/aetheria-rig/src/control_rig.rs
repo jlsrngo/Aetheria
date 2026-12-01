@@ -6,11 +6,49 @@
 //! while Rust strictly enforces human anatomical joint limits, 1-DOF elbow/knee hinges, torso-capsule
 //! anti-clipping, 2-bone grounded Foot IK, and smooth F-Curve interpolation.
 
+use crate::control_channels::ControlChannels;
 use crate::fcurve::eval_fcurve_ease;
 use crate::physics::volume_preserving_squash;
 use crate::skeleton::{BoneId, FootIkTarget, RigProportions, SkeletonPose};
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
+
+/// Fixed 1:1 channel index mapping matching `control_channels.json` (Class B Rust accessor table, Gerbang K4a).
+pub const CHANNEL_ACCESSOR_IDS: [&str; 33] = [
+    "turnYawDeg",
+    "crouch",
+    "leanForward",
+    "leanSide",
+    "chestTwist",
+    "hipSway",
+    "headYaw",
+    "headPitch",
+    "headRoll",
+    "armL.raise",
+    "armL.forward",
+    "armL.out",
+    "armL.bend",
+    "armL.twist",
+    "armR.raise",
+    "armR.forward",
+    "armR.out",
+    "armR.bend",
+    "armR.twist",
+    "legL.forward",
+    "legL.out",
+    "legL.lift",
+    "legL.turnDeg",
+    "legR.forward",
+    "legR.out",
+    "legR.lift",
+    "legR.turnDeg",
+    "jumpHeight",
+    "shoulderShrugL",
+    "shoulderShrugR",
+    "squash.x",
+    "squash.y",
+    "squash.z",
+];
 
 /// Semantic arm control (`-1..1` normalized ranges, clamped to human anatomy).
 #[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
@@ -154,40 +192,120 @@ pub struct ControlRigPose {
 }
 
 impl ControlRigPose {
-    pub fn sanitized(self) -> Self {
-        let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
-        let yaw = if self.turn_yaw_deg.is_finite() {
-            self.turn_yaw_deg.rem_euclid(360.0)
-        } else {
-            0.0
-        };
-        let ss = self.squash_stretch.map(|[sx, sy, sz]| {
-            [
-                if sx.is_finite() { sx.clamp(0.78, 1.28) } else { 1.0 },
-                if sy.is_finite() { sy.clamp(0.78, 1.28) } else { 1.0 },
-                if sz.is_finite() { sz.clamp(0.78, 1.28) } else { 1.0 },
-            ]
-        });
-        Self {
-            turn_yaw_deg: if yaw > 180.0 { yaw - 360.0 } else { yaw },
-            crouch: f(self.crouch, 0.0, 1.0),
-            lean_forward: f(self.lean_forward, -0.6, 1.0),
-            lean_side: f(self.lean_side, -1.0, 1.0),
-            chest_twist: f(self.chest_twist, -1.0, 1.0),
-            hip_sway: f(self.hip_sway, -1.0, 1.0),
-            head_yaw: f(self.head_yaw, -65.0, 65.0),
-            head_pitch: f(self.head_pitch, -38.0, 38.0),
-            head_roll: f(self.head_roll, -30.0, 30.0),
-            arm_l: self.arm_l.sanitized(),
-            arm_r: self.arm_r.sanitized(),
-            leg_l: self.leg_l.sanitized(),
-            leg_r: self.leg_r.sanitized(),
-            jump_height: f(self.jump_height, 0.0, 2.0),
-            shoulder_shrug_l: f(self.shoulder_shrug_l, -1.0, 1.0),
-            shoulder_shrug_r: f(self.shoulder_shrug_r, -1.0, 1.0),
-            squash_stretch: ss,
-            look_at_camera: self.look_at_camera,
+    pub fn get(&self, idx: usize) -> Option<f32> {
+        Some(match idx {
+            0 => self.turn_yaw_deg,
+            1 => self.crouch,
+            2 => self.lean_forward,
+            3 => self.lean_side,
+            4 => self.chest_twist,
+            5 => self.hip_sway,
+            6 => self.head_yaw,
+            7 => self.head_pitch,
+            8 => self.head_roll,
+            9 => self.arm_l.raise,
+            10 => self.arm_l.forward,
+            11 => self.arm_l.out,
+            12 => self.arm_l.bend,
+            13 => self.arm_l.twist,
+            14 => self.arm_r.raise,
+            15 => self.arm_r.forward,
+            16 => self.arm_r.out,
+            17 => self.arm_r.bend,
+            18 => self.arm_r.twist,
+            19 => self.leg_l.forward,
+            20 => self.leg_l.out,
+            21 => self.leg_l.lift,
+            22 => self.leg_l.turn_deg,
+            23 => self.leg_r.forward,
+            24 => self.leg_r.out,
+            25 => self.leg_r.lift,
+            26 => self.leg_r.turn_deg,
+            27 => self.jump_height,
+            28 => self.shoulder_shrug_l,
+            29 => self.shoulder_shrug_r,
+            30 => self.squash_stretch.map_or(1.0, |s| s[0]),
+            31 => self.squash_stretch.map_or(1.0, |s| s[1]),
+            32 => self.squash_stretch.map_or(1.0, |s| s[2]),
+            _ => return None,
+        })
+    }
+
+    pub fn set(&mut self, idx: usize, v: f32) -> bool {
+        match idx {
+            0 => self.turn_yaw_deg = v,
+            1 => self.crouch = v,
+            2 => self.lean_forward = v,
+            3 => self.lean_side = v,
+            4 => self.chest_twist = v,
+            5 => self.hip_sway = v,
+            6 => self.head_yaw = v,
+            7 => self.head_pitch = v,
+            8 => self.head_roll = v,
+            9 => self.arm_l.raise = v,
+            10 => self.arm_l.forward = v,
+            11 => self.arm_l.out = v,
+            12 => self.arm_l.bend = v,
+            13 => self.arm_l.twist = v,
+            14 => self.arm_r.raise = v,
+            15 => self.arm_r.forward = v,
+            16 => self.arm_r.out = v,
+            17 => self.arm_r.bend = v,
+            18 => self.arm_r.twist = v,
+            19 => self.leg_l.forward = v,
+            20 => self.leg_l.out = v,
+            21 => self.leg_l.lift = v,
+            22 => self.leg_l.turn_deg = v,
+            23 => self.leg_r.forward = v,
+            24 => self.leg_r.out = v,
+            25 => self.leg_r.lift = v,
+            26 => self.leg_r.turn_deg = v,
+            27 => self.jump_height = v,
+            28 => self.shoulder_shrug_l = v,
+            29 => self.shoulder_shrug_r = v,
+            30..=32 => {
+                let mut arr = self.squash_stretch.unwrap_or([1.0, 1.0, 1.0]);
+                arr[idx - 30] = v;
+                self.squash_stretch = Some(arr);
+            }
+            _ => return false,
         }
+        true
+    }
+
+    pub fn sanitize_with_registry(self, reg: &ControlChannels) -> Self {
+        let mut out = self;
+        for (slot, &id) in CHANNEL_ACCESSOR_IDS.iter().enumerate() {
+            if slot >= 30 && out.squash_stretch.is_none() {
+                continue;
+            }
+            let Ok(ri) = reg.index_of(id) else { continue };
+            let Some(ch) = reg.get(ri) else { continue };
+            let raw = out.get(slot).unwrap_or(ch.default);
+            let clean = if ch.wrap {
+                if !raw.is_finite() {
+                    ch.default
+                } else {
+                    let span = (ch.max - ch.min).max(1e-6);
+                    let shifted = (raw - ch.default).rem_euclid(span);
+                    if shifted > (ch.max - ch.default) {
+                        shifted - span + ch.default
+                    } else {
+                        shifted + ch.default
+                    }
+                }
+            } else if raw.is_finite() {
+                raw.clamp(ch.min, ch.max)
+            } else {
+                ch.default
+            };
+            let _ = out.set(slot, clean);
+        }
+        out
+    }
+
+    pub fn sanitized(self) -> Self {
+        self.sanitize_with_registry(ControlChannels::load_embedded())
     }
 
     pub fn lerp(self, other: Self, w: f32) -> Self {
@@ -550,5 +668,85 @@ mod tests {
         let (look_cam, hp, _, _) = sample_control_rig_meta(&keys, 0.0);
         assert!(look_cam);
         assert_eq!(hp.as_deref(), Some("peace"));
+    }
+
+    #[test]
+    fn k1_registry_sanitized_matches_legacy_over_10000_seeded_inputs() {
+        fn legacy_sanitized(p: ControlRigPose) -> ControlRigPose {
+            let f = |v: f32, lo: f32, hi: f32| if v.is_finite() { v.clamp(lo, hi) } else { 0.0 };
+            let yaw = if p.turn_yaw_deg.is_finite() {
+                p.turn_yaw_deg.rem_euclid(360.0)
+            } else {
+                0.0
+            };
+            let ss = p.squash_stretch.map(|[sx, sy, sz]| {
+                [
+                    if sx.is_finite() { sx.clamp(0.78, 1.28) } else { 1.0 },
+                    if sy.is_finite() { sy.clamp(0.78, 1.28) } else { 1.0 },
+                    if sz.is_finite() { sz.clamp(0.78, 1.28) } else { 1.0 },
+                ]
+            });
+            ControlRigPose {
+                turn_yaw_deg: if yaw > 180.0 { yaw - 360.0 } else { yaw },
+                crouch: f(p.crouch, 0.0, 1.0),
+                lean_forward: f(p.lean_forward, -0.6, 1.0),
+                lean_side: f(p.lean_side, -1.0, 1.0),
+                chest_twist: f(p.chest_twist, -1.0, 1.0),
+                hip_sway: f(p.hip_sway, -1.0, 1.0),
+                head_yaw: f(p.head_yaw, -65.0, 65.0),
+                head_pitch: f(p.head_pitch, -38.0, 38.0),
+                head_roll: f(p.head_roll, -30.0, 30.0),
+                arm_l: p.arm_l.sanitized(),
+                arm_r: p.arm_r.sanitized(),
+                leg_l: p.leg_l.sanitized(),
+                leg_r: p.leg_r.sanitized(),
+                jump_height: f(p.jump_height, 0.0, 2.0),
+                shoulder_shrug_l: f(p.shoulder_shrug_l, -1.0, 1.0),
+                shoulder_shrug_r: f(p.shoulder_shrug_r, -1.0, 1.0),
+                squash_stretch: ss,
+                look_at_camera: p.look_at_camera,
+            }
+        }
+
+        let mut seed = 0x5EED_2201_u64;
+        let mut next_val = || -> f32 {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+            let bucket = (seed >> 60) as u8;
+            match bucket {
+                0 => f32::NAN,
+                1 => f32::INFINITY,
+                2 => f32::NEG_INFINITY,
+                3 => 1e6,
+                4 => -1e6,
+                5 => 180.0,
+                6 => -180.0,
+                _ => (((seed >> 32) as i32) as f32 / (i32::MAX as f32)) * 220.0,
+            }
+        };
+
+        for iter in 0..10_000usize {
+            let mut raw = ControlRigPose::default();
+            for slot in 0..30 {
+                let _ = raw.set(slot, next_val());
+            }
+            if iter % 3 != 0 {
+                raw.squash_stretch = Some([next_val(), next_val(), next_val()]);
+            }
+            raw.look_at_camera = iter % 2 == 0;
+
+            let a = legacy_sanitized(raw);
+            let b = raw.sanitized();
+            assert_eq!(a.squash_stretch.is_some(), b.squash_stretch.is_some());
+            assert_eq!(a.look_at_camera, b.look_at_camera);
+            for slot in 0..33 {
+                let va = a.get(slot).unwrap();
+                let vb = b.get(slot).unwrap();
+                assert!(
+                    (va - vb).abs() <= 1e-6,
+                    "K1 mismatch at iter={iter} slot={slot} ({}): legacy={va} vs reg={vb}",
+                    CHANNEL_ACCESSOR_IDS[slot]
+                );
+            }
+        }
     }
 }

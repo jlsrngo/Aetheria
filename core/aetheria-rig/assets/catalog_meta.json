@@ -87,7 +87,7 @@
   "controlRigRanges": {
     "turnYawDeg": [-180.0, 180.0],
     "crouch": [0.0, 1.0],
-    "jumpHeight": [0.0, 1.0],
+    "jumpHeight": [0.0, 2.0],
     "leanForward": [-0.6, 1.0],
     "leanSide": [-1.0, 1.0],
     "chestTwist": [-1.0, 1.0],

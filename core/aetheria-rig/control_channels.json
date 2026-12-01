@@ -1,0 +1,508 @@
+{
+  "version": 1,
+  "channels": [
+    {
+      "id": "turnYawDeg",
+      "unit": "deg",
+      "min": -180.0,
+      "max": 180.0,
+      "default": 0.0,
+      "wrap": true,
+      "group": "root",
+      "doc": "Full body yaw rotation in degrees; wraps across +-180 deg",
+      "anchors": [
+        { "v": 0.0, "label": "facing beat yaw (+Z)" },
+        { "v": 90.0, "label": "turned 90 deg right" },
+        { "v": -90.0, "label": "turned 90 deg left" },
+        { "v": 180.0, "label": "facing away from beat yaw" }
+      ]
+    },
+    {
+      "id": "crouch",
+      "unit": "norm",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "torso",
+      "doc": "Squat depth lowering pelvis while keeping grounded feet planted",
+      "anchors": [
+        { "v": 0.0, "label": "standing tall" },
+        { "v": 0.5, "label": "ready athletic knee bend" },
+        { "v": 1.0, "label": "deep crouch" }
+      ]
+    },
+    {
+      "id": "leanForward",
+      "unit": "norm",
+      "min": -0.6,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "torso",
+      "doc": "Torso sagittal lean (-back .. +forward)",
+      "anchors": [
+        { "v": -0.6, "label": "deep lean back" },
+        { "v": 0.0, "label": "upright torso" },
+        { "v": 0.5, "label": "moderate forward lean" },
+        { "v": 1.0, "label": "full bow forward" }
+      ]
+    },
+    {
+      "id": "leanSide",
+      "unit": "norm",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "torso",
+      "doc": "Lateral torso tilt (-right .. +left)",
+      "anchors": [
+        { "v": -1.0, "label": "full tilt right" },
+        { "v": 0.0, "label": "centered" },
+        { "v": 1.0, "label": "full tilt left" }
+      ]
+    },
+    {
+      "id": "chestTwist",
+      "unit": "norm",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "torso",
+      "doc": "Ribcage/shoulder axial twist up to +-42 deg",
+      "anchors": [
+        { "v": -1.0, "label": "twisted right (-42 deg)" },
+        { "v": 0.0, "label": "square chest" },
+        { "v": 1.0, "label": "twisted left (+42 deg)" }
+      ]
+    },
+    {
+      "id": "hipSway",
+      "unit": "norm",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "root",
+      "doc": "Lateral hip shift over planted feet (-right .. +left)",
+      "anchors": [
+        { "v": -1.0, "label": "shifted right" },
+        { "v": 0.0, "label": "centered over stance" },
+        { "v": 1.0, "label": "shifted left" }
+      ]
+    },
+    {
+      "id": "headYaw",
+      "unit": "deg",
+      "min": -65.0,
+      "max": 65.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "head",
+      "doc": "Head turn left/right in degrees",
+      "anchors": [
+        { "v": -65.0, "label": "look right" },
+        { "v": 0.0, "label": "straight ahead" },
+        { "v": 65.0, "label": "look left" }
+      ]
+    },
+    {
+      "id": "headPitch",
+      "unit": "deg",
+      "min": -38.0,
+      "max": 38.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "head",
+      "doc": "Head tilt up/down in degrees (positive looks down)",
+      "anchors": [
+        { "v": -38.0, "label": "look upward" },
+        { "v": 0.0, "label": "level gaze" },
+        { "v": 38.0, "label": "look downward" }
+      ]
+    },
+    {
+      "id": "headRoll",
+      "unit": "deg",
+      "min": -30.0,
+      "max": 30.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "head",
+      "doc": "Head side tilt in degrees",
+      "anchors": [
+        { "v": -30.0, "label": "ear tilt right" },
+        { "v": 0.0, "label": "level head" },
+        { "v": 30.0, "label": "ear tilt left" }
+      ]
+    },
+    {
+      "id": "armL.raise",
+      "unit": "norm",
+      "min": -0.5,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armL",
+      "doc": "Left arm elevation",
+      "anchors": [
+        { "v": 0.0, "label": "natural hang at side" },
+        { "v": 0.5, "label": "raised to shoulder level" },
+        { "v": 1.0, "label": "overhead" }
+      ]
+    },
+    {
+      "id": "armL.forward",
+      "unit": "norm",
+      "min": -0.6,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armL",
+      "doc": "Left arm forward/backward swing",
+      "anchors": [
+        { "v": -0.6, "label": "behind back" },
+        { "v": 0.0, "label": "by torso side" },
+        { "v": 1.0, "label": "straight forward" }
+      ]
+    },
+    {
+      "id": "armL.out",
+      "unit": "norm",
+      "min": -0.55,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armL",
+      "doc": "Left arm lateral spread (-inward across chest .. +T-pose)",
+      "anchors": [
+        { "v": -0.5, "label": "across chest (anti-clipped)" },
+        { "v": 0.0, "label": "neutral side" },
+        { "v": 1.0, "label": "wide T-spread" }
+      ]
+    },
+    {
+      "id": "armL.bend",
+      "unit": "norm",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armL",
+      "doc": "Left elbow 1-DOF flexion (6 deg .. 132 deg)",
+      "anchors": [
+        { "v": 0.0, "label": "nearly straight (6 deg)" },
+        { "v": 0.5, "label": "half bent (~69 deg)" },
+        { "v": 1.0, "label": "tightly bent (132 deg)" }
+      ]
+    },
+    {
+      "id": "armL.twist",
+      "unit": "norm",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armL",
+      "doc": "Left upper-arm axial roll (-inward .. +outward)",
+      "anchors": [
+        { "v": -1.0, "label": "rolled inward" },
+        { "v": 0.0, "label": "neutral roll" },
+        { "v": 1.0, "label": "rolled outward" }
+      ]
+    },
+    {
+      "id": "armR.raise",
+      "unit": "norm",
+      "min": -0.5,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armR",
+      "doc": "Right arm elevation",
+      "anchors": [
+        { "v": 0.0, "label": "natural hang at side" },
+        { "v": 0.5, "label": "raised to shoulder level" },
+        { "v": 1.0, "label": "overhead" }
+      ]
+    },
+    {
+      "id": "armR.forward",
+      "unit": "norm",
+      "min": -0.6,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armR",
+      "doc": "Right arm forward/backward swing",
+      "anchors": [
+        { "v": -0.6, "label": "behind back" },
+        { "v": 0.0, "label": "by torso side" },
+        { "v": 1.0, "label": "straight forward" }
+      ]
+    },
+    {
+      "id": "armR.out",
+      "unit": "norm",
+      "min": -0.55,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armR",
+      "doc": "Right arm lateral spread (-inward across chest .. +T-pose)",
+      "anchors": [
+        { "v": -0.5, "label": "across chest (anti-clipped)" },
+        { "v": 0.0, "label": "neutral side" },
+        { "v": 1.0, "label": "wide T-spread" }
+      ]
+    },
+    {
+      "id": "armR.bend",
+      "unit": "norm",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armR",
+      "doc": "Right elbow 1-DOF flexion (6 deg .. 132 deg)",
+      "anchors": [
+        { "v": 0.0, "label": "nearly straight (6 deg)" },
+        { "v": 0.5, "label": "half bent (~69 deg)" },
+        { "v": 1.0, "label": "tightly bent (132 deg)" }
+      ]
+    },
+    {
+      "id": "armR.twist",
+      "unit": "norm",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "armR",
+      "doc": "Right upper-arm axial roll (-inward .. +outward)",
+      "anchors": [
+        { "v": -1.0, "label": "rolled inward" },
+        { "v": 0.0, "label": "neutral roll" },
+        { "v": 1.0, "label": "rolled outward" }
+      ]
+    },
+    {
+      "id": "legL.forward",
+      "unit": "norm",
+      "min": -0.8,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legL",
+      "doc": "Left foot forward/backward placement",
+      "anchors": [
+        { "v": -0.8, "label": "stepped back" },
+        { "v": 0.0, "label": "aligned in stance" },
+        { "v": 1.0, "label": "step/kick forward" }
+      ]
+    },
+    {
+      "id": "legL.out",
+      "unit": "norm",
+      "min": -0.35,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legL",
+      "doc": "Left foot lateral placement",
+      "anchors": [
+        { "v": -0.35, "label": "crossed slightly inward" },
+        { "v": 0.0, "label": "hip-width stance" },
+        { "v": 1.0, "label": "wide side stance/kick" }
+      ]
+    },
+    {
+      "id": "legL.lift",
+      "unit": "norm",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legL",
+      "doc": "Left foot vertical lift (>0.02 releases ground lock)",
+      "anchors": [
+        { "v": 0.0, "label": "firmly planted on floor" },
+        { "v": 0.5, "label": "mid-step lift" },
+        { "v": 1.0, "label": "high knee/kick" }
+      ]
+    },
+    {
+      "id": "legL.turnDeg",
+      "unit": "deg",
+      "min": -40.0,
+      "max": 55.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legL",
+      "doc": "Left foot vertical turnout in degrees",
+      "anchors": [
+        { "v": -40.0, "label": "pigeon-toed inward" },
+        { "v": 0.0, "label": "straight ahead" },
+        { "v": 55.0, "label": "turned out" }
+      ]
+    },
+    {
+      "id": "legR.forward",
+      "unit": "norm",
+      "min": -0.8,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legR",
+      "doc": "Right foot forward/backward placement",
+      "anchors": [
+        { "v": -0.8, "label": "stepped back" },
+        { "v": 0.0, "label": "aligned in stance" },
+        { "v": 1.0, "label": "step/kick forward" }
+      ]
+    },
+    {
+      "id": "legR.out",
+      "unit": "norm",
+      "min": -0.35,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legR",
+      "doc": "Right foot lateral placement",
+      "anchors": [
+        { "v": -0.35, "label": "crossed slightly inward" },
+        { "v": 0.0, "label": "hip-width stance" },
+        { "v": 1.0, "label": "wide side stance/kick" }
+      ]
+    },
+    {
+      "id": "legR.lift",
+      "unit": "norm",
+      "min": 0.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legR",
+      "doc": "Right foot vertical lift (>0.02 releases ground lock)",
+      "anchors": [
+        { "v": 0.0, "label": "firmly planted on floor" },
+        { "v": 0.5, "label": "mid-step lift" },
+        { "v": 1.0, "label": "high knee/kick" }
+      ]
+    },
+    {
+      "id": "legR.turnDeg",
+      "unit": "deg",
+      "min": -40.0,
+      "max": 55.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "legR",
+      "doc": "Right foot vertical turnout in degrees",
+      "anchors": [
+        { "v": -40.0, "label": "pigeon-toed inward" },
+        { "v": 0.0, "label": "straight ahead" },
+        { "v": 55.0, "label": "turned out" }
+      ]
+    },
+    {
+      "id": "jumpHeight",
+      "unit": "m",
+      "min": 0.0,
+      "max": 2.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "root",
+      "doc": "Airborne vertical jump height in meters",
+      "anchors": [
+        { "v": 0.0, "label": "on ground" },
+        { "v": 0.5, "label": "moderate jump (0.5 m)" },
+        { "v": 2.0, "label": "max leap (2.0 m)" }
+      ]
+    },
+    {
+      "id": "shoulderShrugL",
+      "unit": "norm",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "clavicle",
+      "doc": "Left clavicle shrug (-depressed .. +lifted)",
+      "anchors": [
+        { "v": -1.0, "label": "shoulders dropped" },
+        { "v": 0.0, "label": "neutral clavicle" },
+        { "v": 1.0, "label": "full shrug up" }
+      ]
+    },
+    {
+      "id": "shoulderShrugR",
+      "unit": "norm",
+      "min": -1.0,
+      "max": 1.0,
+      "default": 0.0,
+      "wrap": false,
+      "group": "clavicle",
+      "doc": "Right clavicle shrug (-depressed .. +lifted)",
+      "anchors": [
+        { "v": -1.0, "label": "shoulders dropped" },
+        { "v": 0.0, "label": "neutral clavicle" },
+        { "v": 1.0, "label": "full shrug up" }
+      ]
+    },
+    {
+      "id": "squash.x",
+      "unit": "scale",
+      "min": 0.78,
+      "max": 1.28,
+      "default": 1.0,
+      "wrap": false,
+      "group": "squash",
+      "doc": "Explicit X squash & stretch multiplier (absent track uses auto crouch/jump squash)",
+      "anchors": [
+        { "v": 0.78, "label": "narrowed (stretch)" },
+        { "v": 1.0, "label": "neutral width" },
+        { "v": 1.28, "label": "widened (squash)" }
+      ]
+    },
+    {
+      "id": "squash.y",
+      "unit": "scale",
+      "min": 0.78,
+      "max": 1.28,
+      "default": 1.0,
+      "wrap": false,
+      "group": "squash",
+      "doc": "Explicit Y squash & stretch multiplier",
+      "anchors": [
+        { "v": 0.78, "label": "compressed (impact squash)" },
+        { "v": 1.0, "label": "neutral height" },
+        { "v": 1.28, "label": "elongated (takeoff stretch)" }
+      ]
+    },
+    {
+      "id": "squash.z",
+      "unit": "scale",
+      "min": 0.78,
+      "max": 1.28,
+      "default": 1.0,
+      "wrap": false,
+      "group": "squash",
+      "doc": "Explicit Z squash & stretch multiplier",
+      "anchors": [
+        { "v": 0.78, "label": "thin front-to-back" },
+        { "v": 1.0, "label": "neutral depth" },
+        { "v": 1.28, "label": "thick front-to-back" }
+      ]
+    }
+  ],
+  "discreteChannels": [
+    "lookAtCamera",
+    "handPose",
+    "handLPose",
+    "handRPose"
+  ]
+}

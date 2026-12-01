@@ -12,6 +12,7 @@ pub mod character_def;
 mod character_head;
 mod character_limbs;
 pub mod character_presets;
+pub mod control_channels;
 pub mod control_rig;
 pub mod cutout_rig;
 pub mod cutout_slice;
@@ -70,9 +71,10 @@ pub use character::{
     CharacterPresetInfo, CharacterStyle,
 };
 pub use character_def::{CharacterCatalog, CharacterDef, CharacterModule};
+pub use control_channels::{ChannelAnchor, ChannelDef, ControlChannels};
 pub use control_rig::{
     evaluate_control_rig_pose, sample_control_rig_meta, ArmControl, ControlRigKeyframe,
-    ControlRigPose, LegControl,
+    ControlRigPose, LegControl, CHANNEL_ACCESSOR_IDS,
 };
 pub use marker_solver::{MarkerFrameDoc, MarkerTrack, MarkerTrackDoc};
 pub use gltf_skinning::{
