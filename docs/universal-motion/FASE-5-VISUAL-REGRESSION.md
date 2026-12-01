@@ -26,5 +26,10 @@ Setiap perubahan pada interpolator, overlay, interaksi objek, atau renderer dapa
    - Gagal lantang bila metrik turun di bawah ambang baseline atau determinisme G1/K8 pecah.
    - Menghasilkan ringkasan laporan regresi JSON yang dapat dijalankan ulang kapan saja.
 
-## 4. Kriteria Verifikasi 100%
-- Seluruh 8 benchmark memiliki baseline terverifikasi, uji determinisme 2× berturut-turut, dan tes regresi otomatis lulus di `cargo test` + E2E.
+## 4. Perintah Reproduksi & Hasil Verifikasi
+```bash
+node scripts/run-visual-regression.mjs
+```
+Suite ini menjalankan:
+- `cargo test -p aetheria-motion` (kontrak v1, migrasi v0→v1, registry + cycle check, interpolasi SLERP/Bézier lintas FPS, overlay stack, interaction DAG, dan runtime multi-domain).
+- `cargo test -p aetheria-rig --test m6_visual_regression -- --nocapture` (seluruh 8 benchmark standar di atas, termasuk render GPU headless multi-resolusi `256×256` & `180×320` dengan determinisme bit-exact & Silhouette IoU = `1.0`).
