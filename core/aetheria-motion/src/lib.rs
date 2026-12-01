@@ -8,6 +8,7 @@ pub mod interaction;
 pub mod interpolation;
 pub mod overlay;
 pub mod registry;
+pub mod runtime;
 
 pub use contract::{
     migrate_universal_motion_json, validate_universal_motion_doc, AttachmentSpec, TransformSpec,
@@ -30,4 +31,9 @@ pub use overlay::{
 };
 pub use registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
+};
+pub use runtime::{
+    CameraDomainEvaluator, DomainEvalContext, DomainEvaluator, DomainFrameOutput,
+    Motion2dDomainEvaluator, ObjectDomainEvaluator, RigDomainEvaluator, UniversalFrameSnapshot,
+    UniversalMotionRuntime,
 };

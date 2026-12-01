@@ -11,7 +11,7 @@ pub const MAX_DOC_ENTITIES: usize = 256;
 pub const MAX_TIMELINE_ITEMS: usize = 512;
 pub const MAX_PATH_POINTS: usize = 128;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UniversalDomain {
     Rig,

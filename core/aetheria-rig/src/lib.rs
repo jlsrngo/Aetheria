@@ -42,6 +42,7 @@ pub mod marker_solver;
 pub mod mesh;
 pub mod mesh_modifiers;
 pub mod motion;
+pub mod motion_adapter;
 pub mod motion_clip_def;
 pub mod motion_library;
 pub mod motion_path;
