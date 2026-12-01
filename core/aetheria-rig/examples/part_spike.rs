@@ -317,7 +317,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
         painterly_strength: None,
         audio: None,
         stage: StageSpec {
-            preset: Some("studio_clean".into()),
+            preset: Some("studio_putih".into()),
             backdrop_25d: None,
             backdrop_layers: Vec::new(),
             sky_top: Some("#ebf0f5".into()),

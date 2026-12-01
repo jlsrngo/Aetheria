@@ -137,7 +137,7 @@ fn build_film_spec(
         "height": RENDER_H,
         "fps": RENDER_FPS,
         "stage": {
-            "preset": "studio_clean",
+            "preset": "studio_putih",
             "sky_top": "#edf1f5",
             "sky_bottom": "#e4e9ee",
             "ground_color": "#d9dde2",

@@ -58,7 +58,27 @@ Supports `renderProfile` (`"npr_v2"` | `"legacy"`), `painterlyStrength` (`0.0..=
 
 ---
 
-## 2. Reusable Motion Clip (`*.motion.json` — `MotionClipDef`)
+## 2. Custom Character (`CharacterDef` / `inlineCharacterDef`, `<= 6 KiB`)
+
+Reuse valid catalog module IDs in `include` (`describe` lists modules) and add up to `16` primitive parts (`mesh`: `"sphere" | "box" | "limb"`; valid bones e.g. `Head`, `SpineUpper`, `HandR`, `Pelvis`, plus `"color": "@<slot>"`):
+
+```json
+{
+  "version": 1,
+  "id": "sora_chemist",
+  "label": "Sora Chemist",
+  "include": ["ponytail", "bowtie"],
+  "glasses": "round",
+  "palette": { "skin": "#fde2d4", "hair": "#2b4570", "shirt": "#f4f7fb", "pants": "#2c3545", "shoes": "#1f242d", "outline": "#1a1822", "accent": "#f5b700" },
+  "primitives": [
+    { "mesh": "box", "anchorBone": "SpineUpper", "offset": [0.08, 0.06, 0.11], "scale": [0.055, 0.035, 0.012], "color": "@accent" }
+  ]
+}
+```
+
+---
+
+## 3. Reusable Motion Clip (`*.motion.json` — `MotionClipDef`)
 
 Max `64 KiB`, `1..=256` monotonically increasing keyframes, `durationSec` in `(0.05..=120.0]`. Valid `ease`: `linear`, `in_out_cubic`, `in_out_sine`, `out_back`, `anime_snap`, `anime_anticipation`, `anime_overshoot`, `anime_hold`, `snappy_in_out`, `step`.
 
@@ -78,7 +98,7 @@ Max `64 KiB`, `1..=256` monotonically increasing keyframes, `durationSec` in `(0
 
 ---
 
-## 3. VRM Variant (`GltfVariantSpec`) — Recolor & UV Decals
+## 4. VRM Variant (`GltfVariantSpec`) — Recolor & UV Decals
 
 Deterministic CPU recolor + UV decal compositing on a copied RGBA texture (`<= 2048x2048`, `<= 16` decals per model). VRoid material conventions: `*_SKIN`, `*_CLOTH`, `*_HAIR`, `*_FACE`, `*_EYE`.
 
@@ -104,7 +124,7 @@ Deterministic CPU recolor + UV decal compositing on a copied RGBA texture (`<= 2
 
 ---
 
-## 4. Optional VRM Model Profile (`*.profile.json` — `ModelProfileSpec`)
+## 5. Optional VRM Model Profile (`*.profile.json` — `ModelProfileSpec`)
 
 Without a profile, VRM actors animate 100% generically from `humanoid_map` and `spring_chains` (zero node-name heuristics). Max `32 KiB`, `<= 32` secondary rules.
 

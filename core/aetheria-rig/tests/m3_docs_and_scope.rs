@@ -49,27 +49,32 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     );
 
     let blocks = extract_json_blocks(&raw);
-    assert_eq!(blocks.len(), 4, "expected 4 JSON examples in RIG_API.md");
+    assert_eq!(blocks.len(), 5, "expected 5 JSON examples in RIG_API.md");
 
     // 1. RigFilmSpec example
     let film: RigFilmSpec = serde_json::from_str(&blocks[0]).expect("parse RigFilmSpec example");
     film.validate().expect("RigFilmSpec::validate");
     RigScene::new(film, None).expect("RigScene::new on RIG_API.md example");
 
-    // 2. MotionClipDef example
-    let clip = MotionClipDef::from_json_str(&blocks[1]).expect("MotionClipDef example valid");
-    assert!(blocks[1].len() <= 4096);
+    // 2. CharacterDef example
+    let cdef: aetheria_rig::CharacterDef = serde_json::from_str(&blocks[1]).expect("parse CharacterDef example");
+    cdef.validate_against(aetheria_rig::CharacterCatalog::load_embedded())
+        .expect("CharacterDef::validate_against");
+
+    // 3. MotionClipDef example
+    let clip = MotionClipDef::from_json_str(&blocks[2]).expect("MotionClipDef example valid");
+    assert!(blocks[2].len() <= 4096);
     let qa = evaluate_motion_clip_qa(&clip, 30, RigProportions::anime_hero(), 1.0, None);
     assert!(qa.passed, "example motion clip QA failed: {:?}", qa);
 
-    // 3. GltfVariantSpec example
-    let var: GltfVariantSpec = serde_json::from_str(&blocks[2]).expect("parse GltfVariantSpec example");
+    // 4. GltfVariantSpec example
+    let var: GltfVariantSpec = serde_json::from_str(&blocks[3]).expect("parse GltfVariantSpec example");
     var.validate(&["Tops_01_CLOTH".to_string()]).expect("GltfVariantSpec::validate");
 
-    // 4. ModelProfileSpec example
-    let prof: ModelProfileSpec = serde_json::from_str(&blocks[3]).expect("parse ModelProfileSpec example");
+    // 5. ModelProfileSpec example
+    let prof: ModelProfileSpec = serde_json::from_str(&blocks[4]).expect("parse ModelProfileSpec example");
     prof.validate().expect("ModelProfileSpec::validate");
-    println!("M3_RIG_API_OK: {} bytes, 4/4 JSON examples validated", raw.len());
+    println!("M3_RIG_API_OK: {} bytes, 5/5 JSON examples validated", raw.len());
 }
 
 #[test]
