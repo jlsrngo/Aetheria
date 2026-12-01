@@ -175,9 +175,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             ndotl = ndotl + edge_n * 0.16 * p_str;
         }
         let use_mtoon = obj.mtoon_params.w > 0.5;
-        let shade_shift = select(0.0, obj.mtoon_params.x, use_mtoon);
+        let shade_shift = select(0.0, clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
         let shade_toony = select(0.90, obj.mtoon_params.y, use_mtoon);
-        let half_w = mix(0.28, 0.025, clamp(shade_toony, 0.0, 1.0));
+        let half_w = mix(0.28, 0.055, clamp(shade_toony, 0.0, 1.0));
         let band_lo = select(0.02, clamp(0.07 - shade_shift - half_w, -1.0, 0.98), use_mtoon);
         let band_hi = select(0.12, max(band_lo + 0.005, 0.07 - shade_shift + half_w), use_mtoon);
         var band = smoothstep(band_lo, band_hi, ndotl);

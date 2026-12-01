@@ -79,6 +79,7 @@ fn solve_arm_from_2d(
     elbow: Vec2,
     hand: Vec2,
     upper_ref: f32,
+    yaw_rad: f32,
     is_left: bool,
 ) -> ArmControl {
     // In front-facing camera view, actor's anatomical Left is image-RIGHT (+X), Right is image-LEFT (-X).
@@ -89,16 +90,23 @@ fn solve_arm_from_2d(
     let f_len = f_raw.length();
 
     let u_norm = if upper_ref > 1e-4 { u_raw / upper_ref } else { Vec2::new(0.0, -1.0) };
-    let out_2d = side_sign * u_norm.x;
     let up_2d = u_norm.y;
 
-    // 3D depth recovery from foreshortening: when upper arm points toward camera, 2D length shrinks.
+    // Project 2D horizontal reach into body-local (out, forward) using torso yaw so arms reaching
+    // forward during a +-90 deg profile turn stay cleanly in front of the torso instead of splaying sideways.
+    let cos_y = yaw_rad.cos().abs();
+    let sin_y = yaw_rad.sin();
+    let out_2d = cos_y * (side_sign * u_norm.x);
+    let profile_fwd = sin_y * u_norm.x;
+
+    // 3D depth recovery from foreshortening when facing front
     let proj_ratio = u_norm.length().clamp(0.0, 1.0);
     let fwd_depth = (1.0 - proj_ratio * proj_ratio).max(0.0).sqrt();
 
     let raise = ((up_2d + 0.92) / 1.85).clamp(-0.15, 1.0);
-    let out = (out_2d * 1.10 - 0.12).clamp(-0.55, 1.0);
-    let forward = (fwd_depth * 0.78 + (up_2d > 0.15) as i32 as f32 * 0.12).clamp(-0.35, 1.0);
+    let out = (out_2d * 1.08 - 0.10 * cos_y).clamp(-0.45, 1.0);
+    let forward = (cos_y * fwd_depth * 0.60 + profile_fwd * 1.15 + (up_2d > 0.25) as i32 as f32 * 0.10)
+        .clamp(-0.35, 1.0);
 
     // 2D elbow flexion angle between upper arm and forearm
     let bend = if u_len > 1e-4 && f_len > 1e-4 {
@@ -235,22 +243,25 @@ impl MarkerTrack {
 
             let sh_ratio = ((shoulder_l.x - shoulder_r.x) / max_shoulder_w).clamp(-1.0, 1.0);
             let abs_yaw_deg = sh_ratio.acos().to_degrees().clamp(0.0, 135.0);
-            let cue_x = (head.x - chest.x) * 1.4
-                + ((knee_l.x + knee_r.x) * 0.5 - pelvis.x) * 1.2
-                + ((hand_l.x + hand_r.x) * 0.5 - chest.x) * 0.5;
-            let raw_yaw = if abs_yaw_deg < 14.0 {
+            let cue_x = (head.x - chest.x) * 1.6
+                + ((hand_l.x + hand_r.x) * 0.5 - chest.x) * 0.9
+                + ((knee_l.x + knee_r.x) * 0.5 - pelvis.x) * 0.7;
+            // Suppress erratic left/right sign flips near frontal poses (< 26 deg shoulder narrowing)
+            let raw_yaw = if abs_yaw_deg < 26.0 {
                 0.0
-            } else if cue_x.abs() > torso_ref * 0.04 {
-                sign_mem = if cue_x >= 0.0 { 1.0 } else { -1.0 };
-                sign_mem * abs_yaw_deg
             } else {
-                sign_mem * abs_yaw_deg
+                if cue_x.abs() > torso_ref * 0.08 {
+                    sign_mem = if cue_x >= 0.0 { 1.0 } else { -1.0 };
+                }
+                let blend = ((abs_yaw_deg - 26.0) / 18.0).clamp(0.0, 1.0);
+                sign_mem * abs_yaw_deg * blend
             };
             raw_yaws.push(raw_yaw);
         }
 
-        let smoothed_yaws: Vec<f32> = if raw_yaws.len() >= 3 {
-            let weights = [0.12f32, 0.22, 0.32, 0.22, 0.12];
+        // Wider 9-tap symmetric Gaussian smoothing eliminates robotic yaw twitching while keeping zero phase lag
+        let smoothed_yaws: Vec<f32> = if raw_yaws.len() >= 5 {
+            let weights = [0.05f32, 0.09, 0.12, 0.15, 0.18, 0.15, 0.12, 0.09, 0.05];
             let last = raw_yaws.len() - 1;
             (0..raw_yaws.len())
                 .map(|i| {
@@ -258,7 +269,7 @@ impl MarkerTrack {
                         .iter()
                         .enumerate()
                         .map(|(k, &w)| {
-                            let idx = (i as isize + k as isize - 2).clamp(0, last as isize) as usize;
+                            let idx = (i as isize + k as isize - 4).clamp(0, last as isize) as usize;
                             raw_yaws[idx] * w
                         })
                         .sum()
@@ -270,7 +281,6 @@ impl MarkerTrack {
 
         // Pass 2: convert each tracked frame to ControlRigKeyframe with real 3D spine pitch, chest twist & head pitch
         let mut keys = Vec::with_capacity(doc.frames.len());
-        let hip_w_ref = (torso_ref * 0.36).max(1e-4);
 
         for (fi, f) in doc.frames.iter().enumerate() {
             let pelvis = aspect_pt(f, "pelvis", aspect).unwrap_or(Vec2::new(med_pelvis_x, floor_y + hip_h_ref));
@@ -306,23 +316,29 @@ impl MarkerTrack {
             };
             let lean_forward = (foreshorten_pitch + side_pitch + crouch * 0.12).clamp(-0.35, 0.85);
 
-            // Recover chest_twist from shoulder-line asymmetry & shoulder vs lower-body baseline delta
+            // Recover chest_twist gently so 2D optical flow noise never causes robotic torso jitter
             let sh_asym = ((shoulder_l.x - chest.x).abs() - (shoulder_r.x - chest.x).abs()) / max_shoulder_w;
             let sh_tilt = ((shoulder_l.y - shoulder_r.y) / max_shoulder_w).clamp(-0.5, 0.5);
-            let hip_span_ratio = ((knee_l.x - knee_r.x) / hip_w_ref).clamp(-1.0, 1.0);
-            let sh_span_ratio = ((shoulder_l.x - shoulder_r.x) / max_shoulder_w).clamp(-1.0, 1.0);
-            let chest_twist = (sh_asym * 2.1 + (sh_span_ratio - hip_span_ratio) * 0.35 + sh_tilt * 0.25).clamp(-0.72, 0.72);
+            let chest_twist = (sh_asym * 0.85 + sh_tilt * 0.22).clamp(-0.35, 0.35);
 
             // Recover head_pitch from head-above-chest vertical elevation ratio vs neutral clip reference
             let head_rise = (head.y - chest.y).max(0.0);
-            let head_pitch = ((head_rise_ref - head_rise) / (0.38 * head_rise_ref) * 28.0).clamp(-26.0, 32.0);
-            let head_roll = (-(head.x - chest.x) / torso_ref * 32.0).clamp(-26.0, 26.0);
-            let head_yaw = (-turn_yaw_deg * 0.30).clamp(-45.0, 45.0);
+            let head_pitch = ((head_rise_ref - head_rise) / (0.38 * head_rise_ref) * 24.0).clamp(-22.0, 28.0);
+            let head_roll = (-(head.x - chest.x) / torso_ref * 24.0).clamp(-22.0, 22.0);
+            let head_yaw = (-turn_yaw_deg * 0.28).clamp(-40.0, 40.0);
 
-            let arm_l = solve_arm_from_2d(shoulder_l, elbow_l, hand_l, upper_arm_ref, true);
-            let arm_r = solve_arm_from_2d(shoulder_r, elbow_r, hand_r, upper_arm_ref, false);
-            let leg_l = solve_leg_from_2d(pelvis, knee_l, foot_l, floor_y, hip_h_ref, torso_ref, yaw_rad, true);
-            let leg_r = solve_leg_from_2d(pelvis, knee_r, foot_r, floor_y, hip_h_ref, torso_ref, yaw_rad, false);
+            // Keep stance foot grounded when lowest foot is near floor level (prevents mid-air hovering during perspective shift)
+            let lowest_foot_y = foot_l.y.min(foot_r.y);
+            let local_floor_y = if (lowest_foot_y - floor_y) < 0.16 * hip_h_ref {
+                lowest_foot_y
+            } else {
+                floor_y
+            };
+
+            let arm_l = solve_arm_from_2d(shoulder_l, elbow_l, hand_l, upper_arm_ref, yaw_rad, true);
+            let arm_r = solve_arm_from_2d(shoulder_r, elbow_r, hand_r, upper_arm_ref, yaw_rad, false);
+            let leg_l = solve_leg_from_2d(pelvis, knee_l, foot_l, local_floor_y, hip_h_ref, torso_ref, yaw_rad, true);
+            let leg_r = solve_leg_from_2d(pelvis, knee_r, foot_r, local_floor_y, hip_h_ref, torso_ref, yaw_rad, false);
 
             keys.push(ControlRigKeyframe {
                 t: f.t,
@@ -438,10 +454,8 @@ impl MarkerTrack {
                     let prev_idx = selected[k - 1];
                     let delta = pose_dist(&self.keys[prev_idx].pose, &kf.pose);
                     kf.ease = Some(
-                        if delta > 1.2 {
+                        if delta > 2.2 {
                             "anime_snap"
-                        } else if delta > 0.55 {
-                            "anime_overshoot"
                         } else if delta < 0.08 {
                             "anime_hold"
                         } else {

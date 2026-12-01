@@ -1412,7 +1412,19 @@ pub fn emit_gltf_actor_with_hands(
             } else if let Some(ovr_sc) = mat_ovr.and_then(|o| o.shade_color) {
                 ovr_sc
             } else if let Some(mtoon_sc) = prim.mtoon.shade_color {
-                mtoon_sc
+                // Lift authored MToon shade color with an anime GI ambient floor so dark VRM0/1
+                // _ShadeColor values (authored for Unity GI) never crush white clothes to pitch black.
+                let floor = if is_face_skin {
+                    [0.88f32, 0.81, 0.80]
+                } else {
+                    [0.76f32, 0.75, 0.82]
+                };
+                [
+                    (floor[0] * 0.65 + mtoon_sc[0].clamp(0.0, 1.0) * 0.35).max(floor[0] * 0.85),
+                    (floor[1] * 0.65 + mtoon_sc[1].clamp(0.0, 1.0) * 0.35).max(floor[1] * 0.85),
+                    (floor[2] * 0.65 + mtoon_sc[2].clamp(0.0, 1.0) * 0.35).max(floor[2] * 0.85),
+                    1.0,
+                ]
             } else if tkey.is_some() {
                 if is_face_skin {
                     [0.91, 0.83, 0.81, 1.0]

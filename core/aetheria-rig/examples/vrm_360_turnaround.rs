@@ -234,7 +234,8 @@ fn render_motion_video(
             model_animation: None,
             cutout_rig: None,
             control_rig_keys: if let Some(mp_str) = markers_file {
-                aetheria_rig::MarkerTrack::load_from_file(std::path::Path::new(mp_str))?.keys
+                aetheria_rig::MarkerTrack::load_from_file(std::path::Path::new(mp_str))?
+                    .extract_control_rig_keys()
             } else if control_rig_demo {
                 use aetheria_rig::{ArmControl, ControlRigKeyframe, ControlRigPose, LegControl};
                 vec![
@@ -358,7 +359,7 @@ fn render_motion_video(
                 bvh: None,
                 clip_id: None,
                 target_prop: None,
-                expr: Some("happy".into()),
+                expr: Some("neutral".into()),
                 speaking: Some(false),
                 hand_pose: None,
                 hand_l_pose: None,
@@ -381,7 +382,7 @@ fn render_motion_video(
                 bvh: bvh_file.map(str::to_string),
                 clip_id: None,
                 target_prop: None,
-                expr: Some("happy".into()),
+                expr: Some("neutral".into()),
                 speaking: Some(true),
                 hand_pose: None,
                 hand_l_pose: None,
@@ -405,7 +406,7 @@ fn render_motion_video(
                 bvh: None,
                 clip_id: None,
                 target_prop: None,
-                expr: Some("happy".into()),
+                expr: Some("neutral".into()),
                 speaking: None,
                 hand_pose: None,
                 hand_l_pose: None,
@@ -449,7 +450,7 @@ fn render_motion_video(
                 bvh: None,
                 clip_id: None,
                 target_prop: None,
-                expr: Some("happy".into()),
+                expr: Some("neutral".into()),
                 speaking: Some(true),
                 hand_pose: None,
                 hand_l_pose: None,
