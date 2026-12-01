@@ -251,3 +251,29 @@ pub(crate) fn build_skinned_mesh(
     mesh.compute_welded_smooth_normals();
     (mesh, foot_min_y)
 }
+
+/// Computes world-space joint matrices (`BoneId -> Mat4`) for a normalized VRM/glTF model so 3D
+/// accessories (`PartSetSpec`) anchor directly to VRM humanoid joints within <= 1 cm (Prompt 20 M2 G4).
+pub fn compute_vrm_humanoid_joint_matrices(
+    model: &LoadedGltfModel,
+    node_t: &[Vec3],
+    node_r: &[Quat],
+    node_s: &[Vec3],
+    world_pos: Vec3,
+    yaw_deg: f32,
+    scale: f32,
+) -> std::collections::HashMap<crate::skeleton::BoneId, Mat4> {
+    let local_mats = compute_world_matrices(model, node_t, node_r, node_s);
+    let norm_s = (1.65 * scale) / model.rest_height_m.max(0.1);
+    let root_m = Mat4::from_translation(world_pos + Vec3::new(0.0, 0.003, 0.0))
+        * Mat4::from_rotation_y(yaw_deg.to_radians())
+        * Mat4::from_scale(Vec3::splat(norm_s))
+        * Mat4::from_translation(Vec3::new(0.0, -model.min_y, 0.0));
+    let mut out = std::collections::HashMap::with_capacity(model.humanoid_map.len());
+    for (&bid, &ni) in &model.humanoid_map {
+        if let Some(&m) = local_mats.get(ni) {
+            out.insert(bid, root_m * m);
+        }
+    }
+    out
+}

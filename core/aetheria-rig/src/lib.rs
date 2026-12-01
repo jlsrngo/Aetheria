@@ -25,6 +25,7 @@ pub mod gltf_profile;
 mod gltf_retarget_ext;
 mod gltf_skinning;
 pub mod gltf_smoother;
+pub mod gltf_variant;
 pub mod hand_rig;
 pub mod ik;
 pub mod lipsync;
@@ -33,8 +34,10 @@ pub mod marker_solver;
 pub mod mesh;
 pub mod mesh_modifiers;
 pub mod motion;
+pub mod motion_clip_def;
 pub mod motion_library;
 pub mod motion_path;
+pub mod motion_qa;
 pub mod part_attach;
 pub mod part_mesh;
 pub mod part_spec;
@@ -70,6 +73,14 @@ pub use control_rig::{
     ControlRigPose, LegControl,
 };
 pub use marker_solver::{MarkerFrameDoc, MarkerTrack, MarkerTrackDoc};
+pub use gltf_skinning::compute_vrm_humanoid_joint_matrices;
+pub use gltf_variant::{
+    build_gltf_model_variant, composite_decal_onto_rgba, measure_proportion_scale_experiment,
+    recolor_rgba_copy, GltfVariantSpec, MaterialDecalSpec, MaterialRecolorSpec,
+    ProportionExperimentReport,
+};
+pub use motion_clip_def::MotionClipDef;
+pub use motion_qa::{evaluate_motion_clip_qa, MotionKinematicsQa};
 pub use cutout_rig::{
     append_cutout_actor_draw_items, auto_fit_part_size, bind_cutout_rig, default_pivot_for_bone,
     default_z_order_for_bone, CutoutBindInput, CutoutPartSpec, CutoutRigSpec, CutoutViewsSpec,

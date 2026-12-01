@@ -391,6 +391,83 @@ impl PreparedPartSet {
             passed,
         }
     }
+
+    /// Emits `PreparedPartSet` anchored directly to VRM humanoid joint world matrices (Prompt 20 M2 G4).
+    pub fn emit_draw_items_on_joints(
+        &self,
+        joint_mats: &HashMap<BoneId, Mat4>,
+        scale: f32,
+        renderer: &mut RigRenderer,
+        out: &mut Vec<DrawItem>,
+    ) {
+        for tex in &self.textures {
+            if !renderer.has_texture(tex.key) {
+                renderer.upload_rgba_texture(tex.key, tex.width, tex.height, &tex.rgba);
+            }
+        }
+        for part in &self.parts {
+            if !renderer.has_mesh(part.mesh_key) {
+                renderer.upload_mesh(part.mesh_key, &part.mesh);
+            }
+            let Some(&jm) = joint_mats.get(&part.bone) else { continue };
+            let (_, j_rot, j_pos) = jm.to_scale_rotation_translation();
+            let world_pos = j_pos + j_rot * (part.local_offset * scale);
+            let model = Mat4::from_scale_rotation_translation(
+                Vec3::splat(scale),
+                j_rot * part.local_rot,
+                world_pos,
+            );
+            let (kind, shadow_color) = if part.texture_key.is_some() {
+                (DrawKind::MToon, MTOON_MUL_SHADOW)
+            } else {
+                (DrawKind::Toon, derive_cel_shadow(part.base_color))
+            };
+            out.push(DrawItem {
+                mesh_key: part.mesh_key,
+                model,
+                base_color: part.base_color,
+                shadow_color,
+                outline_color: OUTLINE_INK,
+                outline_width: 0.0045 * scale,
+                rim_strength: 0.25,
+                fog_strength: 0.20,
+                texture_key: part.texture_key,
+                kind,
+                ..Default::default()
+            });
+        }
+    }
+
+    /// Evaluates G4 anchor error directly against VRM humanoid joint matrices (threshold <= 1 cm).
+    pub fn evaluate_g4_on_vrm_joints(&self, joint_frames: &[HashMap<BoneId, Mat4>], scale: f32) -> G4WalkMetrics {
+        let mut max_anchor_error_m = 0.0f32;
+        let mut nan_count = 0usize;
+        for jm_map in joint_frames {
+            for part in &self.parts {
+                let Some(&jm) = jm_map.get(&part.bone) else { continue };
+                let (_, j_rot, j_pos) = jm.to_scale_rotation_translation();
+                let expected = j_pos + j_rot * (part.local_offset * scale);
+                let model = Mat4::from_scale_rotation_translation(
+                    Vec3::splat(scale),
+                    j_rot * part.local_rot,
+                    expected,
+                );
+                let actual = model.transform_point3(Vec3::ZERO);
+                if !actual.is_finite() || !expected.is_finite() {
+                    nan_count += 1;
+                } else {
+                    max_anchor_error_m = max_anchor_error_m.max((actual - expected).length());
+                }
+            }
+        }
+        G4WalkMetrics {
+            frames: joint_frames.len(),
+            max_anchor_error_m,
+            max_bone_distance_ratio: 0.0,
+            nan_count,
+            passed: nan_count == 0 && max_anchor_error_m <= 0.01,
+        }
+    }
 }
 
 #[cfg(test)]

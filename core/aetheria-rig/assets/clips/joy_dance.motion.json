@@ -1,0 +1,102 @@
+{
+  "version": 1,
+  "id": "joy_dance",
+  "durationSec": 6.0,
+  "looping": true,
+  "keys": [
+    {
+      "t": 0.0,
+      "ease": "in_out_cubic",
+      "crouch": 0.14,
+      "leanForward": 0.06,
+      "hipSway": -0.22,
+      "chestTwist": 0.14,
+      "headYaw": -6.0,
+      "armL": { "raise": 0.28, "forward": 0.22, "out": 0.18, "bend": 0.45 },
+      "armR": { "raise": 0.52, "forward": 0.35, "out": 0.22, "bend": 0.38 },
+      "legL": { "out": 0.14, "forward": 0.04, "lift": 0.0 },
+      "legR": { "out": 0.18, "forward": -0.04, "lift": 0.0 }
+    },
+    {
+      "t": 0.95,
+      "ease": "in_out_cubic",
+      "crouch": 0.32,
+      "leanForward": 0.14,
+      "hipSway": 0.32,
+      "chestTwist": -0.22,
+      "headYaw": 10.0,
+      "armL": { "raise": 0.65, "forward": 0.30, "out": 0.36, "bend": 0.32 },
+      "armR": { "raise": 0.25, "forward": 0.40, "out": -0.10, "bend": 0.62 },
+      "legL": { "out": 0.24, "forward": 0.08, "lift": 0.0 },
+      "legR": { "out": 0.12, "forward": 0.10, "lift": 0.22 }
+    },
+    {
+      "t": 1.65,
+      "ease": "in_out_cubic",
+      "crouch": 0.10,
+      "leanForward": 0.04,
+      "hipSway": -0.28,
+      "chestTwist": 0.24,
+      "headYaw": -12.0,
+      "armL": { "raise": 0.32, "forward": 0.35, "out": -0.08, "bend": 0.58 },
+      "armR": { "raise": 0.78, "forward": 0.28, "out": 0.42, "bend": 0.26 },
+      "legL": { "out": 0.16, "forward": 0.16, "lift": 0.30 },
+      "legR": { "out": 0.22, "forward": -0.02, "lift": 0.0 }
+    },
+    {
+      "t": 2.45,
+      "ease": "in_out_cubic",
+      "turnYawDeg": -35.0,
+      "crouch": 0.38,
+      "leanForward": 0.18,
+      "hipSway": 0.25,
+      "chestTwist": -0.26,
+      "headYaw": 16.0,
+      "armL": { "raise": 0.72, "forward": 0.42, "out": 0.28, "bend": 0.28 },
+      "armR": { "raise": 0.72, "forward": 0.42, "out": 0.28, "bend": 0.28 },
+      "legL": { "out": 0.28, "forward": 0.06, "lift": 0.0 },
+      "legR": { "out": 0.24, "forward": -0.06, "lift": 0.0 }
+    },
+    {
+      "t": 3.40,
+      "ease": "in_out_cubic",
+      "turnYawDeg": 30.0,
+      "crouch": 0.16,
+      "leanForward": 0.08,
+      "hipSway": -0.30,
+      "chestTwist": 0.22,
+      "headYaw": -14.0,
+      "armL": { "raise": 0.85, "forward": 0.22, "out": 0.52, "bend": 0.20 },
+      "armR": { "raise": 0.40, "forward": 0.45, "out": 0.12, "bend": 0.52 },
+      "legL": { "out": 0.14, "forward": -0.04, "lift": 0.0 },
+      "legR": { "out": 0.24, "forward": 0.22, "lift": 0.34 }
+    },
+    {
+      "t": 4.55,
+      "ease": "in_out_cubic",
+      "turnYawDeg": 0.0,
+      "crouch": 0.30,
+      "leanForward": 0.12,
+      "hipSway": 0.24,
+      "chestTwist": -0.18,
+      "headYaw": 8.0,
+      "armL": { "raise": 0.48, "forward": 0.38, "out": 0.24, "bend": 0.40 },
+      "armR": { "raise": 0.84, "forward": 0.24, "out": 0.48, "bend": 0.22 },
+      "legL": { "out": 0.26, "forward": 0.04, "lift": 0.0 },
+      "legR": { "out": 0.20, "forward": -0.04, "lift": 0.0 }
+    },
+    {
+      "t": 6.0,
+      "ease": "in_out_cubic",
+      "crouch": 0.14,
+      "leanForward": 0.06,
+      "hipSway": -0.22,
+      "chestTwist": 0.14,
+      "headYaw": -6.0,
+      "armL": { "raise": 0.28, "forward": 0.22, "out": 0.18, "bend": 0.45 },
+      "armR": { "raise": 0.52, "forward": 0.35, "out": 0.22, "bend": 0.38 },
+      "legL": { "out": 0.14, "forward": 0.04, "lift": 0.0 },
+      "legR": { "out": 0.18, "forward": -0.04, "lift": 0.0 }
+    }
+  ]
+}
