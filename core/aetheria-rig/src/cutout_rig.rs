@@ -5,6 +5,11 @@
 use crate::camera::Camera3D;
 use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
 use crate::cutout_slice::CutoutSliceManifest;
+use crate::part_tree::{
+    apply_palette_swap_rgba, eval_part_tree_world, palette_swap_cache_hash,
+    resolve_skin_preset_and_swap, validate_part_tree_and_skins, CutoutSkinSpec, PaletteSwapSpec,
+    PartTreeNodeSpec, SkinPresetSpec,
+};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::skin25d::{
@@ -27,7 +32,7 @@ fn default_proportions() -> String {
     "anime".to_string()
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutoutRigSpec {
     pub schema: String,
@@ -35,6 +40,12 @@ pub struct CutoutRigSpec {
     #[serde(default = "default_proportions")]
     pub proportions: String,
     pub views: CutoutViewsSpec,
+    #[serde(default, alias = "part_tree")]
+    pub part_tree: Vec<PartTreeNodeSpec>,
+    #[serde(default)]
+    pub skins: Vec<CutoutSkinSpec>,
+    #[serde(default, alias = "skin_presets")]
+    pub skin_presets: Vec<SkinPresetSpec>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -50,6 +61,8 @@ pub struct CutoutViewsSpec {
 #[serde(rename_all = "camelCase")]
 pub struct CutoutPartSpec {
     pub id: String,
+    #[serde(default)]
+    pub slot: Option<String>,
     /// Relative path from the `cutout-rig.json` directory (e.g. `parts/part_01.png`).
     pub image: String,
     /// Target skeleton bone (`Head`, `SpineUpper`, `UpperArmL`, `ForeArmL`, `ThighL`, `ShinL`, `FootL`, ...).
@@ -288,6 +301,7 @@ pub fn bind_cutout_rig(
 
         parts.push(CutoutPartSpec {
             id,
+            slot: None,
             image: image_rel,
             target: b.target.trim().to_string(),
             pivot: b.pivot,
@@ -316,6 +330,7 @@ pub fn bind_cutout_rig(
             name: name.to_string(),
             proportions: proportions.unwrap_or("anime").to_string(),
             views: CutoutViewsSpec::default(),
+            ..Default::default()
         })
     } else {
         CutoutRigSpec {
@@ -323,6 +338,7 @@ pub fn bind_cutout_rig(
             name: name.to_string(),
             proportions: proportions.unwrap_or("anime").to_string(),
             views: CutoutViewsSpec::default(),
+            ..Default::default()
         }
     };
 
@@ -367,9 +383,27 @@ impl LoadedCutoutRig {
             .canonicalize()
             .unwrap_or_else(|_| base_dir.clone());
 
+        let declared_slots: Vec<&str> = spec
+            .views
+            .front
+            .iter()
+            .chain(spec.views.side.iter())
+            .filter_map(|p| p.slot.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+            .collect();
+        validate_part_tree_and_skins(&spec.part_tree, &declared_slots, &spec.skins, &spec.skin_presets)?;
+
         let mut image_dims = HashMap::new();
-        for p in spec.views.front.iter().chain(spec.views.side.iter()) {
-            let rel = p.image.trim();
+        let all_part_imgs = spec
+            .views
+            .front
+            .iter()
+            .chain(spec.views.side.iter())
+            .map(|p| p.image.trim());
+        let all_skin_imgs = spec
+            .skins
+            .iter()
+            .flat_map(|s| s.overrides.iter().filter_map(|ov| ov.image.as_deref().map(str::trim)));
+        for rel in all_part_imgs.chain(all_skin_imgs) {
             if rel.is_empty() || rel.contains("..") || Path::new(rel).is_absolute() {
                 return Err(format!("Cut-out part '{}' escapes character directory", rel));
             }
@@ -394,10 +428,13 @@ impl LoadedCutoutRig {
     }
 }
 
-fn cutout_tex_key(path: &Path) -> u64 {
+fn cutout_tex_key(path: &Path, skin_hash: u64) -> u64 {
     let mut h = DefaultHasher::new();
     0xC070_25D1u64.hash(&mut h);
     path.to_string_lossy().hash(&mut h);
+    if skin_hash != 0 {
+        skin_hash.hash(&mut h);
+    }
     h.finish()
 }
 
@@ -415,6 +452,21 @@ pub fn append_cutout_actor_draw_items(
     loaded: &LoadedCutoutRig,
     skel: &WorldSkeleton,
     camera: &Camera3D,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) {
+    append_cutout_actor_draw_items_with_skin(actor_id, loaded, skel, camera, None, None, renderer, out);
+}
+
+/// Emits layered 2.5D Cut-Out Puppet parts with optional `part_tree`, `SkinPreset`, and OKLab `PaletteSwap`.
+#[allow(clippy::too_many_arguments)]
+pub fn append_cutout_actor_draw_items_with_skin(
+    actor_id: &str,
+    loaded: &LoadedCutoutRig,
+    skel: &WorldSkeleton,
+    camera: &Camera3D,
+    active_skin_preset: Option<&str>,
+    active_palette_swap: Option<&PaletteSwapSpec>,
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
@@ -448,25 +500,64 @@ pub fn append_cutout_actor_draw_items(
         &loaded.spec.views.front
     };
 
+    let part_tree_world = eval_part_tree_world(&loaded.spec.part_tree);
+    let (slot_overrides, merged_swap) = resolve_skin_preset_and_swap(
+        &loaded.spec.skins,
+        &loaded.spec.skin_presets,
+        active_skin_preset,
+        active_palette_swap,
+    );
+    let skin_hash = palette_swap_cache_hash((!merged_swap.entries.is_empty()).then_some(&merged_swap));
+
     let has_neck_part = parts
         .iter()
         .any(|p| BoneId::from_name(&p.target) == Some(BoneId::Neck));
 
     for part in parts {
-        let img_path = loaded.base_dir.join(&part.image);
-        let tex_key = cutout_tex_key(&img_path);
+        let slot_key = part.slot.as_deref().unwrap_or(&part.id);
+        let ov = slot_overrides.get(slot_key).copied();
+        let tree_node = part_tree_world
+            .get(&part.id)
+            .or_else(|| {
+                part_tree_world
+                    .values()
+                    .find(|n| n.slot.as_deref() == Some(slot_key))
+            });
+        let visible = ov.and_then(|o| o.visible).unwrap_or(true)
+            && tree_node.map_or(true, |n| n.visible);
+        if !visible {
+            continue;
+        }
+
+        let rel_img = ov
+            .and_then(|o| o.image.as_deref())
+            .unwrap_or(&part.image);
+        let img_path = loaded.base_dir.join(rel_img);
+        let tex_key = cutout_tex_key(&img_path, skin_hash);
         if !renderer.has_texture(tex_key) {
             if let Ok(img) = image::open(&img_path) {
-                let rgba = img.to_rgba8();
+                let mut rgba = img.to_rgba8();
+                if !merged_swap.entries.is_empty() {
+                    apply_palette_swap_rgba(rgba.as_mut(), &merged_swap);
+                }
                 renderer.upload_rgba_texture(tex_key, rgba.width(), rgba.height(), rgba.as_raw());
             } else {
                 continue;
             }
         }
 
-        let bone = BoneId::from_name(&part.target).unwrap_or(BoneId::SpineUpper);
+        let bone_name = tree_node
+            .and_then(|n| n.bone.as_deref())
+            .unwrap_or(&part.target);
+        let bone = BoneId::from_name(bone_name).unwrap_or(BoneId::SpineUpper);
         let pivot = part.pivot.unwrap_or_else(|| default_pivot_for_bone(bone));
-        let mut z_order = part.z_order.unwrap_or_else(|| default_z_order_for_bone(bone));
+        let mut z_order = ov
+            .and_then(|o| o.z_order)
+            .or(part.z_order)
+            .unwrap_or_else(|| default_z_order_for_bone(bone));
+        if let Some(tn) = tree_node {
+            z_order += tn.total_z_order;
+        }
         if let Some(ref mask_id) = part.mask_layer {
             if let Some(mask_part) = parts.iter().find(|p| p.id == *mask_id) {
                 let mb = BoneId::from_name(&mask_part.target).unwrap_or(BoneId::SpineUpper);
@@ -479,16 +570,20 @@ pub fn append_cutout_actor_draw_items(
             .iter()
             .filter_map(|name| BoneId::from_name(name))
             .collect();
-        let (tw, th) = loaded.image_dims.get(&part.image).copied().unwrap_or((128, 128));
+        let (tw, th) = loaded.image_dims.get(rel_img).copied().unwrap_or((128, 128));
         let world_size = part
             .size
             .unwrap_or_else(|| auto_fit_part_size(bone, tw, th, &skin_chain, &skel.props, part.scale));
+        let tint = ov.and_then(|o| o.tint).unwrap_or(part.tint);
         let base_color = [
-            part.tint[0].clamp(0.0, 2.0),
-            part.tint[1].clamp(0.0, 2.0),
-            part.tint[2].clamp(0.0, 2.0),
+            tint[0].clamp(0.0, 2.0),
+            tint[1].clamp(0.0, 2.0),
+            tint[2].clamp(0.0, 2.0),
             part.opacity.clamp(0.0, 1.0),
         ];
+        let eff_offset = Vec3::from_array(ov.and_then(|o| o.offset).unwrap_or(part.offset))
+            + tree_node.map_or(Vec3::ZERO, |n| n.total_offset);
+        let eff_rot_deg = ov.and_then(|o| o.rotation_deg).unwrap_or(part.rotation_deg);
 
         if skin_chain.len() >= 2 {
             let mesh = build_skinned_attachment_mesh_with_pivot(
@@ -496,7 +591,7 @@ pub fn append_cutout_actor_draw_items(
                 &skin_chain,
                 world_size,
                 pivot,
-                Vec3::from_array(part.offset),
+                eff_offset,
                 part.mirror_x,
                 6,
                 14,
@@ -522,11 +617,11 @@ pub fn append_cutout_actor_draw_items(
         } else {
             skel.bone_pos(bone)
         };
-        let anchor_pos = bone_pos + bone_rot * (Vec3::from_array(part.offset) * s);
+        let anchor_pos = bone_pos + bone_rot * (eff_offset * s);
         let rot = if part.billboard {
-            camera_facing_billboard_rot(camera.eye, anchor_pos, false, part.rotation_deg)
+            camera_facing_billboard_rot(camera.eye, anchor_pos, false, eff_rot_deg)
         } else {
-            bone_rot * Quat::from_rotation_z(part.rotation_deg.to_radians())
+            bone_rot * Quat::from_rotation_z(eff_rot_deg.to_radians())
         };
 
         let w = world_size[0].clamp(0.04, 4.0) * s;

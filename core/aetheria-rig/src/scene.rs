@@ -10,7 +10,7 @@ use crate::character::{
     resolve_character_style, CharacterStyle,
 };
 use crate::control_rig::sample_control_rig_meta;
-use crate::cutout_rig::{append_cutout_actor_draw_items, LoadedCutoutRig};
+use crate::cutout_rig::{append_cutout_actor_draw_items_with_skin, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::{emit_gltf_actor_with_profile_and_clip, GltfPoseSmoother};
 use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
@@ -91,8 +91,60 @@ impl RigScene {
             union_fit_cameras: HashMap::new(),
             vo_lipsync: caches.vo_lipsync,
         };
+        scene.validate_skin_presets()?;
         scene.precompute_union_fit_cameras();
         Ok(scene)
+    }
+
+    fn validate_skin_presets(&self) -> Result<(), String> {
+        for actor in &self.spec.actors {
+            let mut requested: Vec<&str> = Vec::new();
+            if let Some(sp) = actor.skin_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                requested.push(sp);
+            }
+            for b in &self.spec.timeline {
+                if b.actor == actor.id {
+                    if let Some(sp) = b.skin_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                        requested.push(sp);
+                    }
+                }
+            }
+            if requested.is_empty() {
+                continue;
+            }
+            let cutout_presets = actor
+                .cutout_rig
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|rel| self.cutout_rigs_cache.get(rel))
+                .map(|c| &c.spec.skin_presets);
+            let bp_presets = actor
+                .blueprint_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .and_then(|rel| self.blueprints_cache.get(rel))
+                .or_else(|| {
+                    actor
+                        .inline_blueprint
+                        .as_ref()
+                        .and_then(|_| self.blueprints_cache.get(&format!("inline:{}", actor.id)))
+                })
+                .map(|bp| &bp.skin_presets);
+
+            for req_id in requested {
+                let in_cutout = cutout_presets.is_some_and(|list| list.iter().any(|p| p.id == req_id));
+                let in_bp = bp_presets.is_some_and(|list| list.iter().any(|p| p.id == req_id));
+                if !in_cutout && !in_bp {
+                    return Err(format!(
+                        "[PERIKSA] Actor '{}' merujuk skin_preset '{}' yang tidak ditemukan pada cutoutRig/blueprint",
+                        actor.id, req_id
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Precomputes fixed Global Union-AABB cameras for any `CameraBeat { mode: "union_fit" }`.
@@ -849,13 +901,27 @@ impl RigScene {
                     continue;
                 }
             }
+            let actor_beat = self
+                .spec
+                .timeline
+                .iter()
+                .find(|b| b.actor == actor.id && t >= b.t[0] && t <= b.t[1]);
+            let active_skin_preset = actor_beat
+                .and_then(|b| b.skin_preset.as_deref())
+                .or(actor.skin_preset.as_deref());
+            let active_palette_swap = actor_beat
+                .and_then(|b| b.palette_swap.as_ref())
+                .or(actor.palette_swap.as_ref());
+
             if let Some(rel_cutout) = actor.cutout_rig.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(loaded_cutout) = self.cutout_rigs_cache.get(rel_cutout) {
-                    append_cutout_actor_draw_items(
+                    append_cutout_actor_draw_items_with_skin(
                         &actor.id,
                         loaded_cutout,
                         skel,
                         &camera,
+                        active_skin_preset,
+                        active_palette_swap,
                         renderer,
                         &mut items,
                     );
@@ -884,11 +950,13 @@ impl RigScene {
                 });
             let suppress_mannequin_by_bp = active_bp.is_some_and(|bp| bp.has_unified_base());
             if let Some(bp) = active_bp {
-                bp.emit_draw_items(
+                bp.emit_draw_items_with_skin(
                     &actor.id,
                     skel,
                     t,
                     self.actor_styles.get(&actor.id),
+                    active_skin_preset,
+                    active_palette_swap,
                     renderer,
                     &mut items,
                 );

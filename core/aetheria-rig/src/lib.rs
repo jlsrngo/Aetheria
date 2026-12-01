@@ -54,6 +54,7 @@ pub mod oklab;
 pub mod part_attach;
 pub mod part_mesh;
 pub mod part_spec;
+pub mod part_tree;
 pub mod physics;
 pub mod procedural;
 pub mod procedural_locomotion;
@@ -123,6 +124,10 @@ pub use cutout_slice::{
     slice_cutout_sheet, CutoutSliceManifest, CutoutSliceOptions, CutoutSlicePart,
 };
 pub use oklab::Oklab;
+pub use part_tree::{
+    apply_palette_swap_rgba, eval_part_tree_world, CutoutSkinSpec, PaletteSwapEntry,
+    PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
+};
 pub use raster_vectorize::{
     quantize_oklab_regions, vectorize_rgba_part, PaletteEdits, VectorizeOptions, VectorizeResult,
     VectorizedRegion,

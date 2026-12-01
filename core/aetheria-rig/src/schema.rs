@@ -145,6 +145,9 @@ impl RigFilmSpec {
             if let Some(ref bp) = a.inline_blueprint {
                 crate::character_blueprint::validate_character_blueprint(bp)?;
             }
+            if let Some(ref ps) = a.palette_swap {
+                crate::part_tree::validate_palette_swap(ps, &format!("Actor '{}'.palette_swap", a.id))?;
+            }
         }
         for b in &self.timeline {
             if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[1] < b.t[0] {
@@ -167,6 +170,9 @@ impl RigFilmSpec {
                         trimmed
                     ));
                 }
+            }
+            if let Some(ref ps) = b.palette_swap {
+                crate::part_tree::validate_palette_swap(ps, "TimelineBeat.palette_swap")?;
             }
         }
         for cb in &self.camera {
@@ -364,6 +370,12 @@ pub struct ActorSpec {
     /// Optional workspace-relative path to external `.gltf`/`.glb` skeletal animation clip retargeted via hip-height ratio.
     #[serde(default, alias = "retargetClipPath")]
     pub retarget_clip_path: Option<String>,
+    /// Optional active `SkinPreset` ID defined inside `cutoutRig` / `blueprint`.
+    #[serde(default, alias = "skinPreset")]
+    pub skin_preset: Option<String>,
+    /// Optional single-pass OKLab `PaletteSwap` applied to actor sprites/cutout parts/blueprint colors.
+    #[serde(default, alias = "paletteSwap")]
+    pub palette_swap: Option<crate::part_tree::PaletteSwapSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -556,6 +568,12 @@ pub struct TimelineBeat {
     /// Optional workspace-relative path to external `.gltf`/`.glb` skeletal animation clip retargeted to actor's model.
     #[serde(default, alias = "retargetClipPath")]
     pub retarget_clip_path: Option<String>,
+    /// Optional active `SkinPreset` ID overriding the actor's skin for this timeline beat.
+    #[serde(default, alias = "skinPreset")]
+    pub skin_preset: Option<String>,
+    /// Optional single-pass OKLab `PaletteSwap` overriding or augmenting skin swaps during this beat.
+    #[serde(default, alias = "paletteSwap")]
+    pub palette_swap: Option<crate::part_tree::PaletteSwapSpec>,
 }
 
 fn default_base_action() -> String {

@@ -10,6 +10,10 @@ use crate::custom_skeleton::{compile_custom_chains, CompiledCustomSkeleton, Cust
 use crate::decal_paint::{paint_to_rgba, validate_paint_spec, PaintSpec};
 use crate::mesh::MeshData;
 use crate::mesh_modifiers::{apply_modifiers, validate_modifiers, ModifierSpec};
+use crate::part_tree::{
+    apply_palette_swap_rgba, apply_palette_swap_rgba_f32, palette_swap_cache_hash,
+    resolve_skin_preset_and_swap, validate_part_tree_and_skins, PaletteSwapSpec, SkinPresetSpec,
+};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba};
 use crate::sculpt25d::{
@@ -102,6 +106,8 @@ pub struct CharacterBlueprintSpec {
     pub base: Option<BlueprintBaseSpec>,
     #[serde(default)]
     pub parts: Vec<BlueprintPartSpec>,
+    #[serde(default, alias = "skin_presets")]
+    pub skin_presets: Vec<SkinPresetSpec>,
 }
 
 fn fnv1a_u64(s: &str) -> u64 {
@@ -186,6 +192,7 @@ pub fn validate_character_blueprint(spec: &CharacterBlueprintSpec) -> Result<(),
             }
         }
     }
+    validate_part_tree_and_skins(&[], &[], &[], &spec.skin_presets)?;
     Ok(())
 }
 
@@ -209,6 +216,7 @@ pub struct CompiledBlueprint {
     rest_mats: Vec<Mat4>,
     unified_base: Option<UnifiedAnimeRig>,
     parts: Vec<CompiledPart>,
+    pub skin_presets: Vec<SkinPresetSpec>,
 }
 
 fn mirror_mesh_x(mesh: &MeshData) -> MeshData {
@@ -400,6 +408,7 @@ impl CompiledBlueprint {
             rest_mats,
             unified_base,
             parts,
+            skin_presets: spec.skin_presets.clone(),
         })
     }
 
@@ -412,9 +421,28 @@ impl CompiledBlueprint {
         renderer: &mut RigRenderer,
         out: &mut Vec<DrawItem>,
     ) {
+        self.emit_draw_items_with_skin(actor_id, skel, t_sec, style, None, None, renderer, out);
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn emit_draw_items_with_skin(
+        &self,
+        actor_id: &str,
+        skel: &WorldSkeleton,
+        t_sec: f32,
+        style: Option<&CharacterStyle>,
+        skin_preset: Option<&str>,
+        palette_swap: Option<&PaletteSwapSpec>,
+        renderer: &mut RigRenderer,
+        out: &mut Vec<DrawItem>,
+    ) {
         if let (Some(base), Some(st)) = (&self.unified_base, style) {
             base.emit_draw_items(actor_id, skel, st, renderer, out);
         }
+        let (_, merged_swap) =
+            resolve_skin_preset_and_swap(&[], &self.skin_presets, skin_preset, palette_swap);
+        let swap_active = !merged_swap.entries.is_empty();
+        let swap_hash = palette_swap_cache_hash(swap_active.then_some(&merged_swap));
         let (posed_mats, _) = self.custom_skeleton.evaluate_world_matrices(skel, t_sec);
 
         for part in &self.parts {
@@ -427,19 +455,31 @@ impl CompiledBlueprint {
             renderer.upload_mesh(mesh_key, &deformed);
 
             let tex_key = if let Some((k, w, h, rgba)) = &part.tex_opt {
-                if !renderer.has_texture(*k) {
-                    renderer.upload_rgba_texture(*k, *w, *h, rgba);
+                let effective_k = if swap_hash != 0 { *k ^ swap_hash } else { *k };
+                if !renderer.has_texture(effective_k) {
+                    if swap_active {
+                        let mut swapped = rgba.clone();
+                        apply_palette_swap_rgba(&mut swapped, &merged_swap);
+                        renderer.upload_rgba_texture(effective_k, *w, *h, &swapped);
+                    } else {
+                        renderer.upload_rgba_texture(effective_k, *w, *h, rgba);
+                    }
                 }
-                Some(*k)
+                Some(effective_k)
             } else {
                 None
+            };
+            let base_c = if swap_active {
+                apply_palette_swap_rgba_f32(part.color, &merged_swap)
+            } else {
+                part.color
             };
             let kind = if tex_key.is_some() { DrawKind::MToon } else { DrawKind::Toon };
             out.push(DrawItem {
                 mesh_key,
                 model: Mat4::IDENTITY,
-                base_color: part.color,
-                shadow_color: derive_cel_shadow(part.color),
+                base_color: base_c,
+                shadow_color: derive_cel_shadow(base_c),
                 outline_color: [0.12, 0.11, 0.14, 1.0],
                 outline_width: part.outline_width,
                 rim_strength: 0.48,

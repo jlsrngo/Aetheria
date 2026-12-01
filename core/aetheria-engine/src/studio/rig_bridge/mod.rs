@@ -380,7 +380,14 @@ pub async fn handle_rig_preview(Query(q): Query<RigPreviewQuery>) -> impl IntoRe
             png,
         )
             .into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+        Ok(Err(e)) => {
+            let status = if e.contains("[PERIKSA]") || e.contains("escapes isolated workspace") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(json!({ "error": e }))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("Preview worker join error: {}", e) })),
@@ -426,7 +433,14 @@ pub async fn handle_rig_preview_post(Json(req): Json<RigPreviewPostRequest>) -> 
             png,
         )
             .into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+        Ok(Err(e)) => {
+            let status = if e.contains("[PERIKSA]") || e.contains("escapes isolated workspace") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(json!({ "error": e }))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("Preview worker join error: {}", e) })),
@@ -476,7 +490,14 @@ pub async fn handle_rig_render(Json(req): Json<RigRenderRequest>) -> impl IntoRe
 
     match tokio::task::spawn_blocking(move || render_rig_film_mp4_sync(spec, Some(proj_root), &output_path)).await {
         Ok(Ok(res)) => (StatusCode::OK, Json(json!({ "data": res }))).into_response(),
-        Ok(Err(e)) => (StatusCode::INTERNAL_SERVER_ERROR, Json(json!({ "error": e }))).into_response(),
+        Ok(Err(e)) => {
+            let status = if e.contains("[PERIKSA]") || e.contains("escapes isolated workspace") {
+                StatusCode::BAD_REQUEST
+            } else {
+                StatusCode::INTERNAL_SERVER_ERROR
+            };
+            (status, Json(json!({ "error": e }))).into_response()
+        }
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("Render worker join error: {}", e) })),
