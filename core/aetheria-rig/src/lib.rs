@@ -26,6 +26,7 @@ mod decal_paint_brushes;
 pub mod demo_spec;
 pub mod face_atlas;
 pub mod fcurve;
+pub mod gbuffer_pass;
 pub mod gltf_actor;
 mod gltf_cloth;
 pub mod gltf_model;
@@ -124,6 +125,7 @@ pub use raster_vectorize::{
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
+pub use gbuffer_pass::compute_connected_component_ids;
 pub use gltf_actor::emit_gltf_actor;
 pub use gltf_model::LoadedGltfModel;
 pub use hand_rig::HandPose;
@@ -196,6 +198,9 @@ mod tests {
             ("shadow_25d.wgsl", renderer::SHADOW_25D_WGSL),
             ("shadow_depth.wgsl", renderer::SHADOW_DEPTH_WGSL),
             ("kuwahara.wgsl", renderer::KUWAHARA_WGSL),
+            ("toon_gbuffer.wgsl", gbuffer_pass::TOON_GBUFFER_WGSL),
+            ("gbuffer_outline.wgsl", gbuffer_pass::GBUFFER_OUTLINE_WGSL),
+            ("medoid_resolve.wgsl", gbuffer_pass::MEDOID_RESOLVE_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("WGSL parse failed for {}: {}", name, e.emit_to_string(src)));

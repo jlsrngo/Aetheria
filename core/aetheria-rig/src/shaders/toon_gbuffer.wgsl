@@ -1,0 +1,266 @@
+// Pilar 2 Pass 1: 4-Attachment G-Buffer pass (NprV3, downlevel-safe max_color_attachments = 4).
+// Outputs:
+//   @location(0) shaded:    Rgba8Unorm  (pre-tonemapped cel-shaded color)
+//   @location(1) normal_z:  Rgba16Float (view-space normal xyz + normalized linear view-Z w)
+//   @location(2) albedo:    Rgba8Unorm  (pre-lighting flat sRGB albedo + alpha)
+//   @location(3) object_id: R32Uint     (component/draw ID for Tier 3 boundary outlines)
+
+struct GbFrameUniform {
+    view_proj: mat4x4<f32>,
+    view: mat4x4<f32>,
+    camera_pos: vec4<f32>,
+    light_dir: vec4<f32>,
+    fog_color: vec4<f32>,
+    light_view_proj: mat4x4<f32>,
+    // x = scene_radius, y = tan_half_fov, z = ssaa_h, w = outline_darken
+    scene_params: vec4<f32>,
+};
+
+struct GbObjectUniform {
+    model: mat4x4<f32>,
+    base_color: vec4<f32>,
+    shadow_color: vec4<f32>,
+    outline_color: vec4<f32>,
+    // x = outline_width, y = rim_strength, z = use_texture (0/1/2/3), w = fog_strength
+    params: vec4<f32>,
+    rim_color: vec4<f32>,
+    mtoon_params: vec4<f32>,
+    uv_transform: vec4<f32>,
+    // x = object_id (u32), y..w reserved
+    id_info: vec4<u32>,
+};
+
+@group(0) @binding(0) var<uniform> frame: GbFrameUniform;
+@group(0) @binding(1) var shadow_map: texture_depth_2d;
+@group(0) @binding(2) var shadow_sampler: sampler_comparison;
+@group(1) @binding(0) var<uniform> obj: GbObjectUniform;
+@group(2) @binding(0) var face_tex: texture_2d<f32>;
+@group(2) @binding(1) var face_sampler: sampler;
+
+struct VsIn {
+    @location(0) pos: vec3<f32>,
+    @location(1) normal: vec3<f32>,
+    @location(2) smooth_normal: vec3<f32>,
+    @location(3) uv: vec2<f32>,
+};
+
+struct VsOut {
+    @builtin(position) clip_pos: vec4<f32>,
+    @location(0) world_pos: vec3<f32>,
+    @location(1) world_normal: vec3<f32>,
+    @location(2) view_pos: vec3<f32>,
+    @location(3) view_normal: vec3<f32>,
+    @location(4) uv: vec2<f32>,
+};
+
+struct GBufferOut {
+    @location(0) shaded: vec4<f32>,
+    @location(1) normal_z: vec4<f32>,
+    @location(2) albedo: vec4<f32>,
+    @location(3) object_id: u32,
+};
+
+@vertex
+fn vs_main(in: VsIn) -> VsOut {
+    var out: VsOut;
+    let wp = obj.model * vec4<f32>(in.pos, 1.0);
+    let n_mat = mat3x3<f32>(
+        obj.model[0].xyz,
+        obj.model[1].xyz,
+        obj.model[2].xyz
+    );
+    let wn = normalize(n_mat * in.normal);
+    let vp = frame.view * wp;
+    let v_mat = mat3x3<f32>(
+        frame.view[0].xyz,
+        frame.view[1].xyz,
+        frame.view[2].xyz
+    );
+    out.clip_pos = frame.view_proj * wp;
+    out.world_pos = wp.xyz;
+    out.world_normal = wn;
+    out.view_pos = vp.xyz;
+    out.view_normal = normalize(v_mat * wn);
+    out.uv = in.uv * obj.uv_transform.xy + obj.uv_transform.zw;
+    return out;
+}
+
+fn srgb_to_linear_vec3(c: vec3<f32>) -> vec3<f32> {
+    return pow(max(c, vec3<f32>(0.0)), vec3<f32>(2.2));
+}
+
+fn linear_to_srgb_vec3(c: vec3<f32>) -> vec3<f32> {
+    return pow(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+}
+
+fn anime_filmic_tonemap(x: vec3<f32>) -> vec3<f32> {
+    let e = x * 1.08;
+    let a = 2.15;
+    let b = 0.04;
+    let c = 2.05;
+    let d = 0.56;
+    let f = 0.14;
+    return clamp((e * (a * e + b)) / (e * (c * e + d) + f), vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn hash31(p: vec3<f32>) -> f32 {
+    let q = fract(p * 0.1031);
+    let d = dot(q, q.yzx + vec3<f32>(33.33));
+    return fract((q.x + q.y) * q.z + d);
+}
+
+fn brush_noise_3d(p: vec3<f32>) -> f32 {
+    let i = floor(p);
+    let f = fract(p);
+    let u = f * f * (vec3<f32>(3.0) - 2.0 * f);
+    let n000 = hash31(i + vec3<f32>(0.0, 0.0, 0.0));
+    let n100 = hash31(i + vec3<f32>(1.0, 0.0, 0.0));
+    let n010 = hash31(i + vec3<f32>(0.0, 1.0, 0.0));
+    let n110 = hash31(i + vec3<f32>(1.0, 1.0, 0.0));
+    let n001 = hash31(i + vec3<f32>(0.0, 0.0, 1.0));
+    let n101 = hash31(i + vec3<f32>(1.0, 0.0, 1.0));
+    let n011 = hash31(i + vec3<f32>(0.0, 1.0, 1.0));
+    let n111 = hash31(i + vec3<f32>(1.0, 1.0, 1.0));
+    return mix(
+        mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+        mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y),
+        u.z
+    );
+}
+
+fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
+    let bias_pos = world_pos + n * 0.008 + l * 0.006;
+    let lp = frame.light_view_proj * vec4<f32>(bias_pos, 1.0);
+    let ndc = lp.xyz / max(lp.w, 1e-5);
+    let uv = vec2<f32>(ndc.x * 0.5 + 0.5, 0.5 - ndc.y * 0.5);
+    let depth = ndc.z;
+    let texel = 1.0 / 2048.0;
+    var acc = 0.0;
+    for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
+        for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
+            let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.35;
+            acc = acc + textureSampleCompare(shadow_map, shadow_sampler, uv + off, depth - 0.0012);
+        }
+    }
+    if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || depth <= 0.0 || depth >= 1.0) {
+        return 1.0;
+    }
+    return acc / 9.0;
+}
+
+@fragment
+fn fs_main(in: VsOut) -> GBufferOut {
+    var out: GBufferOut;
+    let n = normalize(in.world_normal);
+    let l = normalize(frame.light_dir.xyz);
+    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    let p_str = frame.light_dir.w;
+    let scene_rad = max(frame.scene_params.x, 0.1);
+    let norm_z = clamp(-in.view_pos.z / scene_rad, 0.0, 1.0);
+    let vn = normalize(in.view_normal);
+
+    let tex = textureSample(face_tex, face_sampler, in.uv);
+    let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
+    let use_tex_kind = obj.params.z;
+
+    if (use_tex_kind > 2.5) {
+        let alpha = tex.a * obj.base_color.a;
+        if (alpha < 0.04) {
+            discard;
+        }
+        let lit = abs(dot(n, l));
+        let soft_shade = mix(0.95, 1.02, smoothstep(0.0, 0.85, lit));
+        let flat_col = clamp(tex.rgb * obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        out.shaded = vec4<f32>(clamp(flat_col * soft_shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        out.albedo = vec4<f32>(flat_col, 1.0);
+        out.normal_z = vec4<f32>(vn, norm_z);
+        out.object_id = obj.id_info.x;
+        return out;
+    }
+
+    if (use_tex_kind > 1.5) {
+        let alpha = tex.a * obj.base_color.a;
+        if (alpha < 0.45) {
+            discard;
+        }
+        let flat_albedo_srgb = clamp(tex.rgb * obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let albedo_lin = srgb_to_linear_vec3(tex.rgb) * srgb_to_linear_vec3(obj.base_color.rgb);
+        let shadow_mul = srgb_to_linear_vec3(obj.shadow_color.rgb);
+        let is_face_sdf = obj.mtoon_params.w > 1.5;
+        var ndotl = dot(n, l);
+        if (is_face_sdf) {
+            let f_len = max(length(obj.mtoon_params.xy), 0.001);
+            let head_fwd = vec3<f32>(obj.mtoon_params.x / f_len, 0.0, obj.mtoon_params.y / f_len);
+            let head_right = vec3<f32>(-head_fwd.z, 0.0, head_fwd.x);
+            let lx = dot(l, head_right);
+            let lz = dot(l, head_fwd);
+            let face_dir_x = clamp((in.uv.x - 0.5) * 2.0, -1.0, 1.0);
+            let face_sdf_ndotl = clamp(lz * 0.72 + face_dir_x * lx * 0.65 + (0.35 - abs(face_dir_x) * 0.28), -1.0, 1.0);
+            ndotl = mix(ndotl, face_sdf_ndotl, 0.80);
+        }
+        if (p_str > 0.001) {
+            ndotl = ndotl + (brush_noise_3d(in.world_pos * 16.0) - 0.5) * 0.16 * p_str;
+        }
+        let use_mtoon = (obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5);
+        let shade_shift = select(select(0.0, 0.04, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
+        let shade_toony = select(select(0.90, 0.92, is_face_sdf), obj.mtoon_params.y, use_mtoon);
+        let half_w = mix(0.28, 0.055, clamp(shade_toony, 0.0, 1.0));
+        let band_lo = clamp(0.07 - shade_shift - half_w, -1.0, 0.98);
+        let band_hi = max(band_lo + 0.005, 0.07 - shade_shift + half_w);
+        var band = smoothstep(band_lo, band_hi, ndotl) * mix(0.28, 1.0, shadow_vis);
+        var col = mix(albedo_lin * shadow_mul, albedo_lin, band);
+        let spec_band = smoothstep(0.76, 0.86, ndotl);
+        col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(1.0)), spec_band * 0.42);
+        let ndotv = max(dot(n, v), 0.0);
+        let rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.0) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
+        col = clamp(col + vec3<f32>(1.0, 0.96, 0.90) * rim * 0.36, vec3<f32>(0.0), vec3<f32>(1.0));
+        col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+        let dist = length(frame.camera_pos.xyz - in.world_pos);
+        let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
+        col = mix(col, frame.fog_color.rgb, fog_f);
+
+        out.shaded = vec4<f32>(col, 1.0);
+        out.albedo = vec4<f32>(flat_albedo_srgb, 1.0);
+        out.normal_z = vec4<f32>(vn, norm_z);
+        out.object_id = obj.id_info.x;
+        return out;
+    }
+
+    if (use_tex_kind > 0.5) {
+        if (tex.a < 0.04) {
+            discard;
+        }
+        let face_shade = mix(0.92, 1.02, smoothstep(-0.35, 0.35, dot(n, l)));
+        out.shaded = vec4<f32>(clamp(tex.rgb * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        out.albedo = vec4<f32>(clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        out.normal_z = vec4<f32>(vn, norm_z);
+        out.object_id = obj.id_info.x;
+        return out;
+    }
+
+    // Solid Toon G-Buffer shading (matches NprV2 cel + shadows + filmic tone curve)
+    var ndotl = dot(n, l);
+    if (p_str > 0.001) {
+        ndotl = ndotl + (brush_noise_3d(in.world_pos * 16.0) - 0.5) * 0.16 * p_str;
+    }
+    let band = smoothstep(0.06, 0.14, ndotl) * mix(0.28, 1.0, shadow_vis);
+    let b_col = srgb_to_linear_vec3(obj.base_color.rgb);
+    let s_col = srgb_to_linear_vec3(obj.shadow_color.rgb);
+    var col = mix(s_col, b_col, band);
+    let spec_band = smoothstep(0.76, 0.84, ndotl);
+    col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.025), vec3<f32>(1.0)), spec_band * 0.45);
+    let ndotv = max(dot(n, v), 0.0);
+    let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.1, 0.45, ndotl) * obj.params.y;
+    col = clamp(col + vec3<f32>(0.98, 0.94, 0.86) * rim * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
+    col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
+
+    let dist = length(frame.camera_pos.xyz - in.world_pos);
+    let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
+    col = mix(col, frame.fog_color.rgb, fog_f);
+
+    out.shaded = vec4<f32>(col, obj.base_color.a);
+    out.albedo = vec4<f32>(clamp(obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), obj.base_color.a);
+    out.normal_z = vec4<f32>(vn, norm_z);
+    out.object_id = obj.id_info.x;
+    return out;
+}

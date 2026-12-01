@@ -561,6 +561,7 @@ pub fn emit_gltf_actor_with_profile(
             rim_color: [rim_rgb[0], rim_rgb[1], rim_rgb[2], prim.mtoon.rim_power],
             mtoon_params: [prim.mtoon.shade_shift, prim.mtoon.shade_toony, prim.mtoon.rim_lift, 1.0],
             uv_transform: mat_ovr.and_then(|o| o.uv_transform).unwrap_or(prim.mtoon.uv_transform),
+            object_id: prim.material_idx.map(|mi| (mi as u32).saturating_add(1)).unwrap_or(1),
         });
     }
 

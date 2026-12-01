@@ -80,9 +80,9 @@ impl RigFilmSpec {
         }
         if let Some(ref prof) = self.render_profile {
             let low = prof.trim().to_ascii_lowercase();
-            if !low.is_empty() && !matches!(low.as_str(), "legacy" | "npr_v2" | "nprv2" | "v2") {
+            if !low.is_empty() && !matches!(low.as_str(), "legacy" | "npr_v2" | "nprv2" | "v2" | "npr_v3" | "nprv3" | "v3") {
                 return Err(format!(
-                    "[PERIKSA] render_profile '{}' tidak dikenal (gunakan 'npr_v2' atau 'legacy')",
+                    "[PERIKSA] render_profile '{}' tidak dikenal (gunakan 'npr_v3', 'npr_v2', atau 'legacy')",
                     prof
                 ));
             }

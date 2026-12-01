@@ -23,6 +23,7 @@ const SHADOW_MAP_SIZE: u32 = 2048;
 pub enum RenderProfile {
     Legacy,
     NprV2,
+    NprV3,
 }
 
 #[repr(C)]
@@ -86,6 +87,8 @@ pub struct DrawItem {
     pub mtoon_params: [f32; 4],
     /// `[scale_x, scale_y, offset_x, offset_y]` (`Default`: `[1.0, 1.0, 0.0, 0.0]`).
     pub uv_transform: [f32; 4],
+    /// Optional explicit G-Buffer component ID for `NprV3` Tier 3 boundary outlines (`0` = auto draw index).
+    pub object_id: u32,
 }
 
 impl Default for DrawItem {
@@ -104,14 +107,15 @@ impl Default for DrawItem {
             rim_color: [1.0, 0.96, 0.90, 3.0],
             mtoon_params: [0.0, 0.90, 0.0, 0.0],
             uv_transform: [1.0, 1.0, 0.0, 0.0],
+            object_id: 0,
         }
     }
 }
 
-struct GpuMesh {
-    vbuf: wgpu::Buffer,
-    ibuf: wgpu::Buffer,
-    index_count: u32,
+pub(crate) struct GpuMesh {
+    pub(crate) vbuf: wgpu::Buffer,
+    pub(crate) ibuf: wgpu::Buffer,
+    pub(crate) index_count: u32,
 }
 
 struct GpuTexture {
@@ -155,6 +159,7 @@ pub struct RigRenderer {
     meshes: HashMap<u64, GpuMesh>,
     textures: HashMap<u64, GpuTexture>,
     targets: Option<RenderTargets>,
+    gbuffer: crate::gbuffer_pass::GbufferPipeline,
     painterly_strength: f32,
     render_profile: RenderProfile,
 }
@@ -567,7 +572,7 @@ impl RigRenderer {
             vertex: wgpu::VertexState {
                 module: &shadow_mod,
                 entry_point: Some("vs_main"),
-                buffers: &[vertex_layout],
+                buffers: &[vertex_layout.clone()],
                 compilation_options: Default::default(),
             },
             fragment: Some(wgpu::FragmentState {
@@ -662,6 +667,8 @@ impl RigRenderer {
             &[255, 255, 255, 255],
         );
 
+        let gbuffer = crate::gbuffer_pass::GbufferPipeline::new(&device, &tex_bgl, &vertex_layout);
+
         Ok(Self {
             device,
             queue,
@@ -686,6 +693,7 @@ impl RigRenderer {
             meshes: HashMap::new(),
             textures: HashMap::new(),
             targets: None,
+            gbuffer,
             painterly_strength: 0.0,
             render_profile: RenderProfile::Legacy,
         })
@@ -723,12 +731,13 @@ impl RigRenderer {
             Some(s) => match s.to_ascii_lowercase().as_str() {
                 "legacy" => RenderProfile::Legacy,
                 "npr_v2" | "nprv2" | "v2" => RenderProfile::NprV2,
+                "npr_v3" | "nprv3" | "v3" => RenderProfile::NprV3,
                 _ => default_profile,
             },
             None => default_profile,
         };
         self.set_render_profile(profile);
-        let default_painterly = if profile == RenderProfile::NprV2 { 0.22 } else { 0.0 };
+        let default_painterly = if profile == RenderProfile::Legacy { 0.0 } else { 0.22 };
         self.set_painterly_strength(painterly_strength.unwrap_or(default_painterly));
     }
 
@@ -978,7 +987,6 @@ impl RigRenderer {
     ) -> Result<Vec<u8>, String> {
         let width = width.max(16);
         let height = height.max(16);
-        self.ensure_targets(width, height);
 
         let is_v2 = self.render_profile == RenderProfile::NprV2;
         let l_norm = light_dir.normalize_or_zero();
@@ -992,6 +1000,59 @@ impl RigRenderer {
         let light_view = Mat4::look_at_rh(shadow_eye, camera.target, shadow_up);
         let light_proj = Mat4::orthographic_rh(-2.6, 2.6, -2.6, 2.6, 0.2, 16.0);
         let light_vp = light_proj * light_view;
+
+        if self.render_profile == RenderProfile::NprV3 {
+            let aspect = width as f32 / height as f32;
+            let frame_u = FrameUniform {
+                view_proj: camera.view_proj(aspect).to_cols_array_2d(),
+                camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 2.0],
+                light_dir: [l_dir.x, l_dir.y, l_dir.z, self.painterly_strength],
+                fog_color: clear_color,
+                light_view_proj: light_vp.to_cols_array_2d(),
+            };
+            let frame_buf = self
+                .device
+                .create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("rig-shadow-frame-ubuf"),
+                    contents: bytemuck::bytes_of(&frame_u),
+                    usage: wgpu::BufferUsages::UNIFORM,
+                });
+            let shadow_frame_bg = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("rig-shadow-frame-bg"),
+                layout: &self.shadow_frame_bgl,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_buf.as_entire_binding(),
+                }],
+            });
+            let tex_lookup: Vec<(&u64, &wgpu::BindGroup)> = self
+                .textures
+                .iter()
+                .map(|(k, t)| (k, &t.bind_group_v2))
+                .collect();
+            return self.gbuffer.render_nprv3(
+                &self.device,
+                &self.queue,
+                &self.shadow_depth_pipeline,
+                &shadow_frame_bg,
+                &self.shadow_map_view,
+                &self.shadow_sampler,
+                &self.default_tex_bg_v2,
+                &self.meshes,
+                |_| None,
+                &tex_lookup,
+                width,
+                height,
+                clear_color,
+                l_dir,
+                self.painterly_strength,
+                camera,
+                light_vp,
+                items,
+            );
+        }
+
+        self.ensure_targets(width, height);
 
         let aspect = width as f32 / height as f32;
         let frame_u = FrameUniform {
