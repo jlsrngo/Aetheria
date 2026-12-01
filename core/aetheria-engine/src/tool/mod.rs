@@ -27,6 +27,7 @@ pub mod ref_filmstrip;
 pub mod ref_probe;
 pub mod render;
 pub mod render_command;
+pub mod generate_image;
 pub mod rig_blueprint_cmds;
 pub mod rig_studio;
 pub mod sfx;
@@ -249,6 +250,7 @@ async fn execute_tool_call_inner(
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
+        "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
             voicebox::execute_voicebox(workspace_dir, arguments).await
         }

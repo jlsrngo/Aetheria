@@ -87,6 +87,9 @@ pub struct CutoutPartSpec {
     /// Optional 2+ bone chain (`["UpperArmL", "ForeArmL"]`) bent smoothly with DQS (`skin25d.rs`).
     #[serde(default)]
     pub skin_bones: Vec<String>,
+    /// Optional GreasePencil-style clipping mask layer reference (`mask_layer`).
+    #[serde(default, alias = "mask_layer")]
+    pub mask_layer: Option<String>,
 }
 
 /// Optional rich binding entry passed to `bind_cutout_rig` (or derived from simple `"1": "Head"` pairs).
@@ -296,6 +299,7 @@ pub fn bind_cutout_rig(
             mirror_x: b.mirror_x.unwrap_or(false),
             billboard: b.billboard.unwrap_or(false),
             skin_bones: b.skin_bones.clone(),
+            mask_layer: None,
         });
     }
 

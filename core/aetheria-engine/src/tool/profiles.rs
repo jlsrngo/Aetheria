@@ -88,6 +88,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "film_audio"
                     | "capture_film_preview"
                     | "rig_studio"
+                    | "generate_image"
                     | "read"
                     | "write"
                     | "edit"
@@ -127,6 +128,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "fetch_web_image"
                 | "capture_film_preview"
                 | "rig_studio"
+                | "generate_image"
         ),
         "qa-verifier" => matches!(
             name,
@@ -572,6 +574,7 @@ mod tests {
                 "fetch_web_image",
                 "film_audio",
                 "film_scaffold",
+                "generate_image",
                 "glob",
                 "grep",
                 "inspect_ref_frame",
@@ -606,6 +609,7 @@ mod tests {
                 "fetch_web_image",
                 "film_audio",
                 "film_scaffold",
+                "generate_image",
                 "glob",
                 "grep",
                 "inspect_ref_frame",
@@ -637,6 +641,7 @@ mod tests {
                 "extract_video_reference",
                 "fetch_web_image",
                 "film_scaffold",
+                "generate_image",
                 "glob",
                 "grep",
                 "inspect_ref_frame",

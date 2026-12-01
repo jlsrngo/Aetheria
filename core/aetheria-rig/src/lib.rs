@@ -186,6 +186,7 @@ mod tests {
             ("toon.wgsl", renderer::TOON_WGSL),
             ("shadow_25d.wgsl", renderer::SHADOW_25D_WGSL),
             ("shadow_depth.wgsl", renderer::SHADOW_DEPTH_WGSL),
+            ("kuwahara.wgsl", renderer::KUWAHARA_WGSL),
         ] {
             let module = naga::front::wgsl::parse_str(src)
                 .unwrap_or_else(|e| panic!("WGSL parse failed for {}: {}", name, e.emit_to_string(src)));

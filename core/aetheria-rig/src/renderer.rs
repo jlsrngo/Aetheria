@@ -11,6 +11,7 @@ pub const OUTLINE_WGSL: &str = include_str!("shaders/outline.wgsl");
 pub const TOON_WGSL: &str = include_str!("shaders/toon.wgsl");
 pub const SHADOW_25D_WGSL: &str = include_str!("shaders/shadow_25d.wgsl");
 pub const SHADOW_DEPTH_WGSL: &str = include_str!("shaders/shadow_depth.wgsl");
+pub const KUWAHARA_WGSL: &str = include_str!("shaders/kuwahara.wgsl");
 
 const MSAA_SAMPLES: u32 = 4;
 const SHADOW_MAP_SIZE: u32 = 2048;

@@ -138,6 +138,49 @@ pub fn eval_fcurve_ease(ease_name: Option<&str>, bezier: Option<[f32; 4]>, t: f3
     }
 }
 
+/// Blender-style Stepped F-Modifier (`fmodifier.cc`): quantizes continuous time `t` onto
+/// discrete anime frame steps (`fps`, e.g. 12 fps on 2s) with optional per-beat/actor `step_offset`.
+pub fn eval_stepped_time(t: f32, fps: f32, step_offset: f32) -> f32 {
+    if !t.is_finite() || !fps.is_finite() || fps <= 0.0 {
+        return t.max(0.0);
+    }
+    let off = if step_offset.is_finite() { step_offset } else { 0.0 };
+    let step = 1.0 / fps.clamp(1.0, 120.0);
+    (((t - off) / step).floor() * step + off).max(0.0)
+}
+
+fn hash1d(n: i32) -> f32 {
+    let mut x = (n as u32).wrapping_mul(0x27d4eb2d);
+    x ^= x >> 15;
+    x = x.wrapping_mul(0x85ebca6b);
+    x ^= x >> 13;
+    (x as f32 / u32::MAX as f32) * 2.0 - 1.0
+}
+
+/// Deterministic 1D fBm Noise F-Modifier (`fmodifier.cc`) for organic hand-held camera / subtle alive jitter.
+pub fn eval_noise_fmodifier(t: f32, scale: f32, strength: f32, phase: f32, depth: u32) -> f32 {
+    if !t.is_finite() || !strength.is_finite() || strength.abs() < 1e-6 {
+        return 0.0;
+    }
+    let octaves = depth.clamp(1, 5);
+    let mut freq = 1.0 / scale.abs().max(0.05);
+    let mut amp = 1.0f32;
+    let mut amp_sum = 0.0f32;
+    let mut acc = 0.0f32;
+    for _ in 0..octaves {
+        let x = t * freq + phase;
+        let i0 = x.floor() as i32;
+        let f = x - i0 as f32;
+        let u = f * f * (3.0 - 2.0 * f);
+        let v = hash1d(i0) * (1.0 - u) + hash1d(i0.wrapping_add(1)) * u;
+        acc += v * amp;
+        amp_sum += amp;
+        freq *= 2.0;
+        amp *= 0.5;
+    }
+    (acc / amp_sum.max(1e-5)) * strength
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -161,5 +204,14 @@ mod tests {
         // Hold remains stationary during hold window then snaps rapidly
         assert_eq!(eval_fcurve_ease(Some("anime_hold"), None, 0.50), 0.0);
         assert!(eval_fcurve_ease(Some("anime_hold"), None, 0.88) > 0.80);
+
+        // Stepped F-modifier with per-beat offset & deterministic 1D fBm noise
+        let st1 = eval_stepped_time(0.29, 12.0, 0.02);
+        let st2 = eval_stepped_time(0.30, 12.0, 0.02);
+        assert!((st1 - st2).abs() < 1e-5);
+        let n1 = eval_noise_fmodifier(1.25, 0.4, 0.5, 0.0, 3);
+        let n2 = eval_noise_fmodifier(1.25, 0.4, 0.5, 0.0, 3);
+        assert_eq!(n1, n2);
+        assert!(n1.abs() <= 0.5001);
     }
 }

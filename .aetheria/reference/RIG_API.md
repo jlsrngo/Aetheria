@@ -185,6 +185,7 @@ Stateless (`<= 16 KiB`, `duration` `0.05..=60s`, `<= 40` tracks, `<= 64` keys, `
 
 Opt-in smooth continuous DQS anime base via `actors[].skinMode: "unified"` + `morphs` (`headRatio`, `cheekFullness`, `chinSharpness`, `jawWidth`, `faceLength`, `shoulderWidth`, `limbSlimness`, `eyeStyle`, `irisColor`, `mouthShape`), OR compose non-humanoid appendages/creatures with `actors[].blueprintPath` / `inlineBlueprint` (validated by `rig_studio` sub-actions `blueprint_validate`, `blueprint_build`, `compare_silhouette`):
 - `skeleton.customChains`: attach procedural chains (`tail`, `ear_L` + `mirrorX: "ear_R"`, `spring`: `"fluffy"|"bouncy"|"cloth"|"stiff"`) to any humanoid bone.
+- **Cut-out 2.5D Auto-Pipeline:** Untuk gambar karakter 2D yang di-paste user: jika karakter utuh -> `generate_image(preset: "cutout_front", referenceImagePath, outputPath: "characters/<slug>/sheet_front.png")`; jika sudah lembar cut-out -> langsung `rig_studio(action: "cutout_slice")` -> baca `parts_grid.png` bernomor -> `rig_studio(action: "cutout_bind")` -> cache `characters/<slug>/cutout-rig.json` untuk dipakai ulang gratis.
 - `parts[].geometry`: `"tube_lathe"` along custom chain, `"extrude"` 2D polygon, `"revolve"` 2D `[r, y]` lathe; OR `vector2d` (`ellipse|capsule|teardrop|star|freehand`); `modifiers`: `subsurf`, `solidify`, `cloth_folds`, `shrinkwrap`, `curve_ribbon`; `warpOverrides` MLS pins + painterly `paint` (`brush_stroke|wash|hatch|stitch|face_preset`).
 
 ```json
