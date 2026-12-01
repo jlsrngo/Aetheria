@@ -188,6 +188,10 @@ pub struct ScheduledPost {
     pub status: String,
     pub error: Option<String>,
     pub created_at: u64,
+    #[serde(default)]
+    pub retry_count: u32,
+    #[serde(default)]
+    pub next_retry_at: Option<u64>,
 }
 
 #[derive(Deserialize)]

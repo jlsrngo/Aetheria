@@ -99,6 +99,11 @@ impl SocialPublisher for HttpSocialAdapter {
                     status: "published".to_string(),
                     message: format!("Published via {} API.", provider),
                 })
+            } else if status == StatusCode::TOO_MANY_REQUESTS {
+                Err(format!(
+                    "[RATE_LIMIT] {} API returned HTTP 429 Too Many Requests. Coba lagi beberapa menit lagi.",
+                    provider
+                ))
             } else {
                 Err(format!(
                     "{} API returned HTTP {} (check OAuth scope/token validity).",
@@ -223,7 +228,9 @@ pub async fn handle_schedule_publish_now(Json(payload): Json<PublishNowPayload>)
                 }
             }
             save_scheduled_posts();
-            (StatusCode::BAD_GATEWAY, Json(json!({ "error": err_msg }))).into_response()
+            let is_rl = err_msg.contains("[RATE_LIMIT]") || err_msg.contains("429");
+            let code = if is_rl { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::BAD_GATEWAY };
+            (code, Json(json!({ "error": err_msg, "rateLimited": is_rl }))).into_response()
         }
     }
 }
@@ -362,6 +369,8 @@ mod tests {
                 status: "scheduled".into(),
                 error: None,
                 created_at: now,
+                retry_count: 0,
+                next_retry_at: None,
             });
         }
         // Far future (48h) must be excluded from H-24 window
@@ -376,6 +385,8 @@ mod tests {
             status: "scheduled".into(),
             error: None,
             created_at: now,
+            retry_count: 0,
+            next_retry_at: None,
         });
 
         let picked = compute_rolling_push_candidates(&posts, now, ROLLING_WINDOW_MS, MAX_ROLLING_SLOTS_PER_PLATFORM);

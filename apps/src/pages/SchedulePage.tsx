@@ -18,12 +18,22 @@ import { useVideoStock } from "../hooks/useVideoStock";
 import type { ScheduledPost, ScheduleStatus } from "../types/schedule";
 
 export const SchedulePage = memo(function SchedulePage() {
-  const { schedule, queuePost, updatePostTime, updatePostCopy, cancelPost, publishPostNow, autoScheduleStock } =
-    useScheduleStore();
+  const {
+    schedule,
+    engineSyncError,
+    isRateLimited,
+    queuePost,
+    updatePostTime,
+    updatePostCopy,
+    cancelPost,
+    publishPostNow,
+    autoScheduleStock,
+  } = useScheduleStore();
   const { stock, updateStockStatus } = useVideoStock();
 
   const [statusFilter, setStatusFilter] = useState<"all" | ScheduleStatus>("all");
   const [editingPost, setEditingPost] = useState<ScheduledPost | null>(null);
+  const [confirmAction, setConfirmAction] = useState<{ type: "publish" | "cancel"; post: ScheduledPost } | null>(null);
   const [isQueueModalOpen, setIsQueueModalOpen] = useState(false);
 
   // Edit time state
@@ -303,7 +313,7 @@ export const SchedulePage = memo(function SchedulePage() {
 
                       <button
                         type="button"
-                        onClick={() => handlePublishNow(post)}
+                        onClick={() => setConfirmAction({ type: "publish", post })}
                         className="h-7 px-3 rounded-lg bg-[#cf6613] hover:bg-[#b8580f] text-white text-xs font-semibold flex items-center gap-1 transition-transform hover:scale-105 active:scale-95 cursor-pointer shadow-sm"
                         title="Publish Immediately to TikTok"
                       >
@@ -313,7 +323,7 @@ export const SchedulePage = memo(function SchedulePage() {
 
                       <button
                         type="button"
-                        onClick={() => handleCancel(post)}
+                        onClick={() => setConfirmAction({ type: "cancel", post })}
                         className="h-7 px-2.5 rounded-lg bg-[var(--bg-input)] hover:bg-rose-950/40 border border-[var(--border-color)] hover:border-rose-500/50 text-[var(--text-muted)] hover:text-rose-400 text-xs transition-colors cursor-pointer"
                         title="Cancel Scheduled Post & Return to Stock"
                       >
@@ -545,6 +555,52 @@ export const SchedulePage = memo(function SchedulePage() {
                 </button>
               </div>
             </form>
+          </div>
+        </div>
+      )}
+      {(isRateLimited || engineSyncError) && (
+        <div className="mx-6 mt-3 px-3 py-2 rounded-[var(--radius-control)] border border-amber-500/40 bg-amber-500/10 text-xs text-amber-200">
+          {isRateLimited
+            ? "Provider rate-limit aktif (HTTP 429). Antrean tetap tersimpan di lokal dan akan dicoba ulang otomatis."
+            : `Engine sync notice: ${engineSyncError}`}
+        </div>
+      )}
+
+      {confirmAction && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-sm rounded-[var(--radius-panel)] border border-[var(--border-color)] bg-[var(--bg-panel)] p-4 space-y-3 shadow-xl">
+            <h3 className="text-sm font-semibold text-[var(--text-primary)]">
+              {confirmAction.type === "publish" ? "Konfirmasi Publish Sekarang" : "Konfirmasi Batalkan Jadwal"}
+            </h3>
+            <p className="text-xs text-[var(--text-secondary)]">
+              {confirmAction.type === "publish"
+                ? `Kirim "${confirmAction.post.videoTitle}" ke ${confirmAction.post.platform} sekarang?`
+                : `Batalkan jadwal "${confirmAction.post.videoTitle}" dan kembalikan ke Stock Vault?`}
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setConfirmAction(null)}
+                className="h-8 px-3 rounded-[var(--radius-control)] border border-[var(--border-color)] text-xs text-[var(--text-secondary)] hover:bg-[var(--bg-hover)] cursor-pointer"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const act = confirmAction;
+                  setConfirmAction(null);
+                  if (act.type === "publish") {
+                    void handlePublishNow(act.post);
+                  } else {
+                    handleCancel(act.post);
+                  }
+                }}
+                className="h-8 px-3 rounded-[var(--radius-control)] bg-[#cf6613] hover:bg-[#b8580f] text-white text-xs font-semibold cursor-pointer"
+              >
+                Lanjutkan
+              </button>
+            </div>
           </div>
         </div>
       )}

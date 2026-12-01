@@ -405,13 +405,26 @@ impl RigScene {
     {
         ensure_shared_meshes(renderer);
         let t = t_sec.max(0.0);
-        // Optional Japanese anime "on-2s" stepped actor timing (e.g. 12fps pose hold while camera glides at 24/30fps)
-        let t_pose = match self.spec.anime_stepped_fps {
+        // Optional Japanese anime "on-2s" stepped actor timing + per-beat stepOffset & noise F-modifier
+        let active_beat = self
+            .spec
+            .timeline
+            .iter()
+            .find(|b| t >= b.t[0] && t <= b.t[1]);
+        let step_off = active_beat.and_then(|b| b.step_offset).unwrap_or(0.0);
+        let noise_str = active_beat
+            .and_then(|b| b.noise_strength)
+            .map(|s| s.clamp(0.0, 0.25))
+            .unwrap_or(0.0);
+        let base_stepped = match self.spec.anime_stepped_fps {
             Some(sfps) if sfps >= 4 && sfps < self.spec.fps => {
-                (t * sfps as f32).floor() / sfps as f32
+                crate::fcurve::eval_stepped_time(t, sfps as f32, step_off)
             }
             _ => t,
         };
+        let t_pose = (base_stepped
+            + crate::fcurve::eval_noise_fmodifier(t, 0.35, noise_str, 0.0, 3))
+        .max(0.0);
         let fps = self.spec.fps.max(12) as f32;
 
         let prop_map: HashMap<String, &PropSpec> = self

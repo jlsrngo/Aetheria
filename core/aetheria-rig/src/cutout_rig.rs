@@ -123,6 +123,8 @@ pub struct CutoutBindInput {
     pub billboard: Option<bool>,
     #[serde(default)]
     pub skin_bones: Vec<String>,
+    #[serde(default, alias = "mask_layer")]
+    pub mask_layer: Option<String>,
 }
 
 /// Default anatomical UV pivot `[u, v]` in `[0..1]` (`0,0`=top-left) so limbs hinge at true joints.
@@ -299,7 +301,7 @@ pub fn bind_cutout_rig(
             mirror_x: b.mirror_x.unwrap_or(false),
             billboard: b.billboard.unwrap_or(false),
             skin_bones: b.skin_bones.clone(),
-            mask_layer: None,
+            mask_layer: b.mask_layer.clone(),
         });
     }
 
@@ -464,7 +466,14 @@ pub fn append_cutout_actor_draw_items(
 
         let bone = BoneId::from_name(&part.target).unwrap_or(BoneId::SpineUpper);
         let pivot = part.pivot.unwrap_or_else(|| default_pivot_for_bone(bone));
-        let z_order = part.z_order.unwrap_or_else(|| default_z_order_for_bone(bone));
+        let mut z_order = part.z_order.unwrap_or_else(|| default_z_order_for_bone(bone));
+        if let Some(ref mask_id) = part.mask_layer {
+            if let Some(mask_part) = parts.iter().find(|p| p.id == *mask_id) {
+                let mb = BoneId::from_name(&mask_part.target).unwrap_or(BoneId::SpineUpper);
+                let mask_z = mask_part.z_order.unwrap_or_else(|| default_z_order_for_bone(mb));
+                z_order = mask_z + 1;
+            }
+        }
         let skin_chain: Vec<BoneId> = part
             .skin_bones
             .iter()

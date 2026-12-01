@@ -1,8 +1,10 @@
 import { useState, useEffect, useCallback } from "react";
-import type { ScheduledPost } from "../types/schedule";
+import type { ScheduledPost, SchedulePlatform } from "../types/schedule";
 import type { StockVideoItem } from "../types/stock";
 import {
   cancelPostOnEngine,
+  fetchEngineScheduleList,
+  mapEngineStatusToUi,
   parseScheduleTimestampMs,
   publishPostNowOnEngine,
   schedulePostOnEngine,
@@ -74,6 +76,54 @@ export function useScheduleStore() {
     return DEFAULT_SCHEDULED_POSTS;
   });
 
+  const [engineSyncError, setEngineSyncError] = useState<string | null>(null);
+  const [isRateLimited, setIsRateLimited] = useState(false);
+
+  // Hydrate persisted schedule items from Rust engine on mount
+  useEffect(() => {
+    let cancelled = false;
+    fetchEngineScheduleList()
+      .then((remote) => {
+        if (cancelled) return;
+        setEngineSyncError(null);
+        if (remote.length === 0) return;
+        setSchedule((prev) => {
+          const existingIds = new Set(prev.map((p) => p.id));
+          const merged = remote
+            .filter((r) => !existingIds.has(r.id))
+            .map((r) => ({
+              id: r.id,
+              stockId: r.videoPath,
+              videoTitle: r.title,
+              hook: r.caption.slice(0, 80),
+              scheduledDate: new Date(r.scheduledTime).toISOString().slice(0, 10),
+              scheduledTime: new Date(r.scheduledTime).toTimeString().slice(0, 5),
+              platform: (r.platform.toLowerCase().includes("instagram") || r.platform.toLowerCase().includes("reel")
+                ? "Instagram Reels"
+                : r.platform.toLowerCase().includes("youtube") || r.platform.toLowerCase().includes("short")
+                ? "YouTube Shorts"
+                : "TikTok (P0)") as SchedulePlatform,
+              status: mapEngineStatusToUi(r.status),
+              caption: r.caption,
+              tags: r.tags,
+              privacy: "public" as const,
+              allowComments: true,
+              allowDuet: true,
+              allowStitch: true,
+            }));
+          return merged.length > 0 ? [...merged, ...prev] : prev;
+        });
+      })
+      .catch((err) => {
+        if (!cancelled) {
+          setEngineSyncError(err instanceof Error ? err.message : "Engine offline");
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(schedule));
@@ -137,8 +187,9 @@ export function useScheduleStore() {
   }, []);
 
   const publishPostNow = useCallback(
-    async (post: ScheduledPost): Promise<{ ok: boolean; message: string }> => {
+    async (post: ScheduledPost): Promise<{ ok: boolean; message: string; rateLimited?: boolean }> => {
       try {
+        setIsRateLimited(false);
         const res = await publishPostNowOnEngine({
           id: post.id,
           title: post.videoTitle,
@@ -153,11 +204,11 @@ export function useScheduleStore() {
         markPublished(post.id);
         return { ok: true, message: res.message };
       } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed contacting social publisher engine.";
+        const rateLimited = msg.includes("[RATE_LIMIT]") || msg.includes("429");
+        if (rateLimited) setIsRateLimited(true);
         markFailed(post.id);
-        return {
-          ok: false,
-          message: err instanceof Error ? err.message : "Failed contacting social publisher engine.",
-        };
+        return { ok: false, message: msg, rateLimited };
       }
     },
     [markFailed, markPublished]
@@ -195,6 +246,8 @@ export function useScheduleStore() {
 
   return {
     schedule,
+    engineSyncError,
+    isRateLimited,
     queuePost,
     updatePostTime,
     updatePostCopy,

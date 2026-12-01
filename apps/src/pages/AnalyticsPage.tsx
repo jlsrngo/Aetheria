@@ -22,6 +22,7 @@ import { toast } from "sonner";
 import { cn } from "../lib/utils";
 import {
   connectSocialAccount,
+  listSocialAccounts,
   revokeSocialAccount,
   syncSocialAnalytics,
 } from "../lib/socialApi";
@@ -151,6 +152,37 @@ export const AnalyticsPage = memo(function AnalyticsPage() {
     setDraftKey(currentAccount.clientKey);
     setDraftAutoSync(currentAccount.autoSync);
   }, [activePlatform, currentAccount]);
+
+  // Hydrate connected social accounts from Rust vault on mount
+  useEffect(() => {
+    let cancelled = false;
+    listSocialAccounts()
+      .then((remote) => {
+        if (cancelled || remote.length === 0) return;
+        setAccounts((prev) => {
+          const next = { ...prev };
+          const mapProv = (p: string): SocialPlatform | null =>
+            p === "tiktok" ? "tiktok" : p === "instagram" ? "reels" : p === "youtube" ? "shorts" : null;
+          for (const acc of remote) {
+            const key = mapProv(acc.provider);
+            if (!key) continue;
+            if (acc.connected) {
+              next[key] = {
+                ...next[key],
+                status: "connected",
+                handle: acc.handle || next[key].handle,
+                lastSync: "Synced from vault",
+              };
+            }
+          }
+          return next;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // Persist accounts state
   useEffect(() => {

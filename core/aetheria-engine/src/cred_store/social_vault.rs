@@ -179,6 +179,82 @@ pub async fn handle_social_account_revoke(AxumPath(provider): AxumPath<String>) 
         .into_response()
 }
 
+pub async fn handle_social_account_refresh(AxumPath(provider): AxumPath<String>) -> impl IntoResponse {
+    let prov = match normalize_social_provider(&provider) {
+        Ok(p) => p,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
+    let Some(mut entry) = get_social_credential(prov) else {
+        return (
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": format!("[PERIKSA] Provider '{}' belum terhubung di vault.", prov) })),
+        )
+            .into_response();
+    };
+    let Some(ref_tok) = entry.refresh_token.clone().filter(|s| !s.trim().is_empty()) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": format!("[PERIKSA] Provider '{}' memakai API key statis tanpa OAuth refreshToken.", prov) })),
+        )
+            .into_response();
+    };
+    let token_url = match prov {
+        "tiktok" => "https://open.tiktokapis.com/v2/oauth/token/",
+        "youtube" => "https://oauth2.googleapis.com/token",
+        "instagram" => "https://graph.instagram.com/refresh_access_token",
+        _ => {
+            return (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "error": format!("[PERIKSA] Provider '{}' tidak mendukung OAuth token refresh.", prov) })),
+            )
+                .into_response();
+        }
+    };
+    let client = reqwest::Client::new();
+    let form = [
+        ("grant_type", "refresh_token"),
+        ("refresh_token", ref_tok.as_str()),
+        ("client_id", entry.client_id.as_deref().unwrap_or("")),
+        ("client_secret", entry.client_secret.as_deref().unwrap_or("")),
+    ];
+    match client.post(token_url).form(&form).send().await {
+        Ok(resp) if resp.status().is_success() => {
+            let v: serde_json::Value = resp.json().await.unwrap_or_default();
+            if let Some(new_tok) = v.get("access_token").and_then(|x| x.as_str()) {
+                entry.access_token = new_tok.to_string();
+                entry.updated_at = now_iso();
+                set_credential(entry.clone());
+                return (
+                    StatusCode::OK,
+                    Json(json!({
+                        "data": {
+                            "provider": prov,
+                            "refreshed": true,
+                            "tokenPreview": mask_secret(new_tok)
+                        }
+                    })),
+                )
+                    .into_response();
+            }
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("OAuth refresh {} tidak mengembalikan access_token.", prov) })),
+            )
+                .into_response()
+        }
+        Ok(resp) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("OAuth refresh {} ditolak dengan HTTP {}.", prov, resp.status()) })),
+        )
+            .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("Gagal menghubungi endpoint OAuth refresh {}: {}", prov, e) })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

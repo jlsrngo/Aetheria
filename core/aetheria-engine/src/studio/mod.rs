@@ -202,6 +202,10 @@ pub fn router() -> Router {
             delete(crate::cred_store::social_vault::handle_social_account_revoke),
         )
         .route(
+            "/api/studio/social/accounts/:provider/refresh",
+            post(crate::cred_store::social_vault::handle_social_account_refresh),
+        )
+        .route(
             "/api/studio/social/analytics-sync",
             post(social_publisher::handle_social_analytics_sync),
         )

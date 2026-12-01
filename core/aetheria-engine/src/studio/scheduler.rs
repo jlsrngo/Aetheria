@@ -41,18 +41,24 @@ pub fn start_scheduler_daemon() {
                 let window_ids = super::social_publisher::compute_rolling_push_candidates(
                     &guard,
                     now,
-                    0,
+                    super::social_publisher::ROLLING_WINDOW_MS,
                     super::social_publisher::MAX_ROLLING_SLOTS_PER_PLATFORM,
                 );
                 guard
                     .iter()
-                    .filter(|p| window_ids.contains(&p.id))
+                    .filter(|p| {
+                        window_ids.contains(&p.id)
+                            && p.scheduled_time <= now
+                            && p.next_retry_at.is_none_or(|nr| now >= nr)
+                    })
                     .cloned()
                     .collect()
             };
             let mut updated = false;
             for post in due_posts {
                 let res = super::social_publisher::publish_post_via_adapter(&post).await;
+                let mut log_status = "published";
+                let mut log_err: Option<String> = None;
                 {
                     let mut guard = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
                     if let Some(item) = guard.iter_mut().find(|p| p.id == post.id) {
@@ -60,27 +66,39 @@ pub fn start_scheduler_daemon() {
                             Ok(_) => {
                                 item.status = "published".to_string();
                                 item.error = None;
+                                item.next_retry_at = None;
                             }
                             Err(e) => {
-                                item.status = "failed".to_string();
+                                item.retry_count = item.retry_count.saturating_add(1);
                                 item.error = Some(e.clone());
+                                log_err = Some(e.clone());
+                                if item.retry_count < 3 {
+                                    let backoff_ms = 60_000u64 * (1u64 << (item.retry_count - 1));
+                                    item.status = "scheduled".to_string();
+                                    item.next_retry_at = Some(now.saturating_add(backoff_ms));
+                                    log_status = "retrying";
+                                } else {
+                                    item.status = "failed".to_string();
+                                    item.next_retry_at = None;
+                                    log_status = "failed";
+                                }
                             }
                         }
                         updated = true;
                     }
                 }
-                if res.is_ok() {
-                    crate::session::message::emit_event(
-                        "global",
-                        "studio.post_published",
-                        json!({
-                            "id": post.id,
-                            "title": post.title,
-                            "platform": post.platform,
-                            "timestamp": now
-                        }),
-                    );
-                }
+                crate::session::message::emit_event(
+                    "global",
+                    if res.is_ok() { "studio.post_published" } else { "studio.post_log" },
+                    json!({
+                        "id": post.id,
+                        "title": post.title,
+                        "platform": post.platform,
+                        "status": log_status,
+                        "error": log_err,
+                        "timestamp": now
+                    }),
+                );
             }
             if updated {
                 save_scheduled_posts();
@@ -104,6 +122,8 @@ pub async fn handle_schedule_post(
         status: "scheduled".to_string(),
         error: None,
         created_at: now_ms(),
+        retry_count: 0,
+        next_retry_at: None,
     };
 
     {

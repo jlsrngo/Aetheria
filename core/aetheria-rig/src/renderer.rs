@@ -511,6 +511,11 @@ impl RigRenderer {
             cache: None,
         });
 
+        let _kuwahara_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("kuwahara-anisotropic-wgsl"),
+            source: wgpu::ShaderSource::Wgsl(KUWAHARA_WGSL.into()),
+        });
+
         let cutout_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("cutout-25d-pipeline"),
             layout: Some(&tex_pipeline_layout),

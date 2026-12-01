@@ -516,6 +516,12 @@ pub struct TimelineBeat {
     pub reach_prop: Option<String>,
     #[serde(default, alias = "reachHand")]
     pub reach_hand: Option<String>,
+    /// Optional per-beat stepped F-modifier phase offset in seconds (used with `anime_stepped_fps`).
+    #[serde(default, alias = "stepOffset")]
+    pub step_offset: Option<f32>,
+    /// Optional per-beat 1D fBm Noise F-modifier strength (`0..=0.25`) for subtle alive motion jitter.
+    #[serde(default, alias = "noiseStrength")]
+    pub noise_strength: Option<f32>,
 }
 
 fn default_base_action() -> String {
