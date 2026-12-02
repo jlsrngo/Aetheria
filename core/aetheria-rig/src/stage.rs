@@ -7,7 +7,7 @@ use crate::character::{MESH_BOX_UNIT, MESH_GROUND_QUAD, MESH_QUAD_25D, MESH_SPHE
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
 use crate::{gltf_model::LoadedGltfModel, mesh::{MeshData, Vertex}};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
@@ -352,17 +352,37 @@ fn append_prop(
             let path = crate::scene_assets::resolve_isolated_file(
                 Some(root), reference, "Stage prop", "sdf_mesh",
             ).ok()?;
-            let loaded = LoadedGltfModel::load_from_path(&path).ok()?;
-            let primitive = loaded.meshes.first()?.primitives.first()?;
-            let mut mesh = MeshData {
-                vertices: primitive.positions.iter().enumerate().map(|(i, pos)| {
-                    let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-                    let uv = primitive.uvs.get(i).copied().unwrap_or([0.0; 2]);
-                    Vertex { pos: *pos, normal, smooth_normal: normal, uv }
-                }).collect(),
-                indices: primitive.indices.clone(),
-            };
+            if path.extension().and_then(|e| e.to_str()).map(|e| !e.eq_ignore_ascii_case("glb")).unwrap_or(true) {
+                return None;
+            }
+            let bytes = std::fs::read(&path).ok()?;
+            if bytes.get(..4) != Some(&b"glTF"[..]) {
+                return None;
+            }
+            let loaded = LoadedGltfModel::load_from_bytes(&bytes, reference).ok()?;
+            let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
+            let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
+            for (node_index, node) in loaded.nodes.iter().enumerate() {
+                let Some(mesh_index) = node.mesh_idx else { continue };
+                let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
+                let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
+                let normal_transform = Mat3::from_mat4(transform).inverse().transpose();
+                for primitive in &gltf_mesh.primitives {
+                    let base = mesh.vertices.len() as u32;
+                    mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
+                        let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                        Vertex {
+                            pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
+                            normal: normal_transform.transform_vector3(Vec3::from_array(normal)).normalize_or_zero().to_array(),
+                            smooth_normal: normal_transform.transform_vector3(Vec3::from_array(normal)).normalize_or_zero().to_array(),
+                            uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                        }
+                    }));
+                    mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));
+                }
+            }
             if mesh.vertices.is_empty() || mesh.indices.is_empty()
+                || mesh.indices.len() % 3 != 0
                 || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len()) {
                 return None;
             }
