@@ -174,7 +174,6 @@ pub(crate) struct GbufferPipeline {
     gb_object_bgl: wgpu::BindGroupLayout,
     outline_bgl: wgpu::BindGroupLayout,
     resolve_bgl: wgpu::BindGroupLayout,
-    tex_bgl: wgpu::BindGroupLayout,
     solid_pipeline: wgpu::RenderPipeline,
     nocull_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
@@ -500,7 +499,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             gb_object_bgl,
             outline_bgl,
             resolve_bgl,
-            tex_bgl: tex_bgl.clone(),
             solid_pipeline,
             nocull_pipeline,
             outline_pipeline,
@@ -508,6 +506,25 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             contact_shadow_pipeline,
             max_tex_dim: device.limits().max_texture_dimension_2d,
             targets: None,
+        }
+    }
+
+    fn build_outline_uniform(
+        ssaa_w: u32,
+        ssaa_h: u32,
+        ssaa_scale: u32,
+        settings: crate::schema::NprV3Settings,
+        camera: &Camera3D,
+    ) -> OutlineUniform {
+        let scene_rad = camera.eye.distance(camera.target).max(16.0);
+        OutlineUniform {
+            dims: [ssaa_w as f32, ssaa_h as f32, camera.fov_deg.to_radians(), scene_rad],
+            params: [
+                settings.outline_darken,
+                settings.crease_deg.to_radians().cos(),
+                settings.albedo_edge_thresh.powi(2),
+                (settings.outline_width_px * ssaa_scale as f32).ceil().clamp(1.0, 3.0),
+            ],
         }
     }
 
@@ -519,10 +536,13 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         };
         if let Some(ref t) = self.targets {
             if t.out_w == out_w && t.out_h == out_h && t.ssaa_scale == ssaa_scale {
-                let outline_u = OutlineUniform {
-                    dims: [out_w as f32 * ssaa_scale as f32, out_h as f32 * ssaa_scale as f32, camera.fov_deg.to_radians(), camera.eye.distance(camera.target).max(0.1)],
-                    params: [settings.outline_darken, settings.crease_deg.to_radians().cos(), settings.albedo_edge_thresh.powi(2), (settings.outline_width_px * ssaa_scale as f32).ceil().clamp(1.0, 3.0)],
-                };
+                let outline_u = Self::build_outline_uniform(
+                    out_w * ssaa_scale,
+                    out_h * ssaa_scale,
+                    ssaa_scale,
+                    settings,
+                    camera,
+                );
                 queue.write_buffer(&t.outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
                 return;
             }
@@ -600,10 +620,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let outline_u = OutlineUniform {
-            dims: [ssaa_w as f32, ssaa_h as f32, camera.fov_deg.to_radians(), camera.eye.distance(camera.target).max(0.1)],
-            params: [settings.outline_darken, settings.crease_deg.to_radians().cos(), settings.albedo_edge_thresh.powi(2), (settings.outline_width_px * ssaa_scale as f32).ceil().clamp(1.0, 3.0)],
-        };
+        let outline_u = Self::build_outline_uniform(ssaa_w, ssaa_h, ssaa_scale, settings, camera);
         queue.write_buffer(&outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
         let outline_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
             label: Some("nprv3-outline-bg"),
@@ -684,29 +701,39 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         painterly_strength: f32,
         camera: &Camera3D,
         light_vp: Mat4,
-        settings: crate::schema::NprV3Settings,
+        settings_opt: Option<crate::schema::NprV3Settings>,
         items: &[DrawItem],
     ) -> Result<Vec<u8>, String> {
         let _ = (textures_bg, tex_lookup);
+        let settings = settings_opt.unwrap_or_default();
         self.ensure_targets(device, queue, width, height, settings, camera);
         let t = self.targets.as_ref().ok_or("NprV3 targets missing")?;
-        let outline_u = OutlineUniform {
-            dims: [t.out_w as f32 * t.ssaa_scale as f32, t.out_h as f32 * t.ssaa_scale as f32, camera.fov_deg.to_radians(), camera.eye.distance(camera.target).max(0.1)],
-            params: [settings.outline_darken, settings.crease_deg.to_radians().cos(), settings.albedo_edge_thresh.powi(2), (settings.outline_width_px * t.ssaa_scale as f32).ceil().clamp(1.0, 3.0)],
-        };
+        let outline_u = Self::build_outline_uniform(
+            t.out_w * t.ssaa_scale,
+            t.out_h * t.ssaa_scale,
+            t.ssaa_scale,
+            settings,
+            camera,
+        );
         queue.write_buffer(&t.outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
         let aspect = width as f32 / height as f32;
         let view_mat = Mat4::look_at_rh(camera.eye, camera.target, camera.up);
         let tan_half_fov = (camera.fov_deg.to_radians() * 0.5).tan().max(0.05);
+        let scene_rad = camera.eye.distance(camera.target).max(16.0);
 
         let gb_frame_u = GbFrameUniform {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
             view: view_mat.to_cols_array_2d(),
-            camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, camera.eye.distance(camera.target).max(0.1)],
+            camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 2.0],
             light_dir: [light_dir.x, light_dir.y, light_dir.z, painterly_strength],
             fog_color: clear_color,
             light_view_proj: light_vp.to_cols_array_2d(),
-            scene_params: [camera.eye.distance(camera.target).max(0.1), tan_half_fov, t.ssaa_h as f32, settings.shade_steps as f32],
+            scene_params: [
+                scene_rad,
+                tan_half_fov,
+                t.ssaa_h as f32,
+                settings_opt.map(|s| s.shade_steps as f32).unwrap_or(0.50),
+            ],
         };
         let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("nprv3-frame-ubuf"),
@@ -1123,5 +1150,44 @@ mod tests {
             .validate(&module)
             .expect("gbuffer_outline.wgsl must pass Naga validation");
         assert!(GBUFFER_OUTLINE_WGSL.contains("clamp(u.params.w, 1.0, 3.0)"));
+    }
+
+    #[test]
+    fn nprv3_renders_contact_shadow_and_applies_settings() {
+        let mut renderer = RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        let floor = crate::mesh::ground_quad(2.0, 2.0);
+        renderer.upload_mesh(10, &floor);
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 2.5, 2.5),
+            target: Vec3::ZERO,
+            fov_deg: 40.0,
+            ..Default::default()
+        };
+        let floor_item = DrawItem {
+            mesh_key: 10,
+            model: Mat4::IDENTITY,
+            base_color: [0.9, 0.9, 0.9, 1.0],
+            shadow_color: [0.85, 0.85, 0.85, 1.0],
+            kind: DrawKind::ToonNoOutline,
+            ..Default::default()
+        };
+        let shadow_item = DrawItem {
+            mesh_key: 10,
+            model: Mat4::from_scale_rotation_translation(Vec3::new(0.6, 1.0, 0.6), glam::Quat::IDENTITY, Vec3::new(0.0, 0.01, 0.0)),
+            base_color: [0.05, 0.05, 0.1, 0.85],
+            shadow_color: [0.05, 0.05, 0.1, 0.85],
+            kind: DrawKind::ContactShadow,
+            ..Default::default()
+        };
+
+        let no_shadow = renderer
+            .render_frame_rgba(128, 128, [0.9, 0.9, 0.9, 1.0], Vec3::new(0.0, 1.0, 0.2), &cam, &[floor_item.clone()])
+            .expect("render without shadow");
+        let with_shadow = renderer
+            .render_frame_rgba(128, 128, [0.9, 0.9, 0.9, 1.0], Vec3::new(0.0, 1.0, 0.2), &cam, &[floor_item, shadow_item])
+            .expect("render with contact shadow");
+        let mid = ((64 * 128) + 64) * 4;
+        assert!(with_shadow[mid] < no_shadow[mid], "ContactShadow must darken center floor pixel in NprV3");
     }
 }

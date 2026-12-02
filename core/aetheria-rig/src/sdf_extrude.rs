@@ -61,14 +61,13 @@ pub fn extrude_sketch(
     min -= Vec2::splat(margin); max += Vec2::splat(margin);
     for g in guides { let r = Vec2::splat(g.width * 0.5 + margin); min = min.min(g.start.min(g.end) - r); max = max.max(g.start.max(g.end) + r); }
     let mut pitch = options.voxel_size;
-    let mut dims = [0usize; 3];
-    loop {
-        dims = [((max.x-min.x)/pitch).ceil() as usize + 1,
+    let dims = loop {
+        let dims = [((max.x-min.x)/pitch).ceil() as usize + 1,
             ((max.y-min.y)/pitch).ceil() as usize + 1,
             (options.depth/pitch).ceil() as usize + 2];
-        if dims.iter().product::<usize>() <= MAX_GRID_POINTS { break; }
+        if dims.iter().product::<usize>() <= MAX_GRID_POINTS { break dims; }
         pitch *= (dims.iter().product::<usize>() as f64 / MAX_GRID_POINTS as f64).cbrt() as f32 * 1.001;
-    }
+    };
     let origin = Vec3::new(min.x, min.y, -options.depth * 0.5 - pitch);
     let at = |x: usize, y: usize, z: usize| -> Vec3 { origin + Vec3::new(x as f32, y as f32, z as f32) * pitch };
     let index = |x: usize, y: usize, z: usize| (z*dims[1] + y)*dims[0] + x;

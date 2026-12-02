@@ -390,12 +390,17 @@ fn append_prop(
                     let Some(mesh_index) = node.mesh_idx else { continue };
                     let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
                     let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
-                    let normal_transform = Mat3::from_mat4(transform).inverse().transpose();
+                    let linear = Mat3::from_mat4(transform);
+                    let normal_transform = if linear.determinant().abs() > 1e-8 {
+                        linear.inverse().transpose()
+                    } else {
+                        Mat3::IDENTITY
+                    };
                     for primitive in &gltf_mesh.primitives {
                         let base = mesh.vertices.len() as u32;
                         mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
                             let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-                            let normal = normal_transform.transform_vector3(Vec3::from_array(normal)).normalize_or_zero().to_array();
+                            let normal = (normal_transform * Vec3::from_array(normal)).normalize_or_zero().to_array();
                             Vertex {
                                 pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
                                 normal,

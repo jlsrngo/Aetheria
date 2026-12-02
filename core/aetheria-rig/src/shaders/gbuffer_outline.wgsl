@@ -125,8 +125,8 @@ fn pair_has_edge(
     // Direction from far toward near
     let step_fn = select(-step_dir, step_dir, i_is_far);
 
-    // Normalized linear depth is d / far; restore world distance for pixel footprint.
-    let ps = (2.0 * tan(u.dims.z * 0.5) * max(d_far * scene_rad, 1e-4)) / max(u.dims.y, 1.0);
+    // Normalized linear depth is d / far; restore normalized pixel footprint in [0..1] depth units.
+    let ps = ((2.0 * tan(u.dims.z * 0.5) * max(d_far * scene_rad, 1e-4)) / max(u.dims.y, 1.0)) / scene_rad;
     let slope_num = n_far.x * step_fn.x - n_far.y * step_fn.y;
     let z_pred = d_far + (slope_num / max(n_far.z, 0.05)) * ps;
     let overlap = d_near < (z_pred - (0.05 / scene_rad + 1.5 * ps));

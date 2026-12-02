@@ -162,7 +162,7 @@ pub struct RigRenderer {
     gbuffer: crate::gbuffer_pass::GbufferPipeline,
     painterly_strength: f32,
     render_profile: RenderProfile,
-    npr_v3_settings: crate::schema::NprV3Settings,
+    npr_v3_settings: Option<crate::schema::NprV3Settings>,
 }
 
 impl RigRenderer {
@@ -697,7 +697,7 @@ impl RigRenderer {
             gbuffer,
             painterly_strength: 0.0,
             render_profile: RenderProfile::Legacy,
-            npr_v3_settings: crate::schema::NprV3Settings::default(),
+            npr_v3_settings: None,
         })
     }
 
@@ -717,7 +717,7 @@ impl RigRenderer {
         self.render_profile
     }
 
-    pub fn set_npr_v3_settings(&mut self, settings: crate::schema::NprV3Settings) {
+    pub fn set_npr_v3_settings(&mut self, settings: Option<crate::schema::NprV3Settings>) {
         self.npr_v3_settings = settings;
     }
 
