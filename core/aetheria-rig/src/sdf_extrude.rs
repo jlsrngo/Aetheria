@@ -12,9 +12,15 @@ const CORNERS: [[usize; 3]; 8] = [
     [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
 ];
 
-#[derive(Debug, Clone)]
+fn deserialize_vec2<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec2, D::Error> {
+    <[f32; 2] as serde::Deserialize>::deserialize(deserializer).map(Vec2::from_array).map_err(serde::de::Error::custom)
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
 pub struct GuideCurve {
+    #[serde(deserialize_with = "deserialize_vec2")]
     pub start: Vec2,
+    #[serde(deserialize_with = "deserialize_vec2")]
     pub end: Vec2,
     /// Full width in the same units as sketch coordinates.
     pub width: f32,
@@ -28,6 +34,12 @@ pub struct ExtrudeOptions {
 }
 impl Default for ExtrudeOptions {
     fn default() -> Self { Self { voxel_size: 0.04, depth: 0.4 } }
+}
+
+/// Builds mesh from array-based sketch coordinates.
+pub fn extrude_sketch_points(outline: &[[f32; 2]], guides: &[GuideCurve], options: &ExtrudeOptions) -> Result<MeshData, String> {
+    let points = outline.iter().copied().map(Vec2::from_array).collect::<Vec<_>>();
+    extrude_sketch(&points, guides, options)
 }
 
 /// Builds a watertight smooth mesh from a closed 2D outline and optional thick guide segments.

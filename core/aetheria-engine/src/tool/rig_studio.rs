@@ -31,7 +31,7 @@ pub fn rig_studio_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "blueprint_validate", "blueprint_build", "compare_silhouette"],
+                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude"],
                         "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`."
                     },
                     "specPath": {
@@ -134,6 +134,11 @@ pub fn rig_studio_tool_definition() -> Value {
                         "type": "string",
                         "description": "For `compare_silhouette`: workspace-relative reference image path."
                     },
+                    "outline": { "type": "array", "description": "For sdf_extrude: closed polygon [[x,y], ...]." },
+                    "guides": { "type": "array", "description": "For sdf_extrude: guide segments [{start:[x,y],end:[x,y],width:number}]." },
+                    "voxelSize": { "type": "number" }, "depth": { "type": "number" },
+                    "outputPath": { "type": "string", "description": "Workspace-relative output GLB path." },
+                    "propId": { "type": "string" }, "position": { "type": "array" }, "scale": { "type": "number" }, "color": { "type": "string" },
                     "renderImagePath": {
                         "type": "string",
                         "description": "For `compare_silhouette`: workspace-relative rendered frame path."
@@ -593,6 +598,21 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }),
                 Err(e) => json!({ "ok": false, "error": e }),
             }
+        }
+        "sdf_extrude" => {
+            let output_rel = args.get("outputPath").or_else(|| args.get("output_path")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("assets/props/sdf-prop.glb");
+            let output_path = match crate::tool::resolve_writable_isolated_path(workspace_dir, output_rel) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({"ok": false, "error": "outputPath escapes isolated workspace"}), Err(e) => return json!({"ok": false, "error": e}) };
+            let outline = match args.get("outline").cloned().and_then(|v| serde_json::from_value::<Vec<[f32; 2]>>(v).ok()) { Some(v) => v, None => return json!({"ok": false, "error": "sdf_extrude requires outline as [[x,y], ...]"}) };
+            let guides = match args.get("guides") { Some(v) => match serde_json::from_value::<Vec<aetheria_rig::sdf_extrude::GuideCurve>>(v.clone()) { Ok(v) => v, Err(e) => return json!({"ok": false, "error": format!("Invalid guides: {e}")}) }, None => Vec::new() };
+            let options = aetheria_rig::sdf_extrude::ExtrudeOptions { voxel_size: args.get("voxelSize").or_else(|| args.get("voxel_size")).and_then(Value::as_f64).unwrap_or(0.04) as f32, depth: args.get("depth").and_then(Value::as_f64).unwrap_or(0.4) as f32 };
+            let mesh = match aetheria_rig::sdf_extrude::extrude_sketch_points(&outline, &guides, &options) { Ok(m) => m, Err(e) => return json!({"ok": false, "error": e}) };
+            let glb = match aetheria_rig::sdf_extrude::mesh_to_glb(&mesh) { Ok(v) => v, Err(e) => return json!({"ok": false, "error": e}) };
+            if let Some(parent) = output_path.parent() { if let Err(e) = std::fs::create_dir_all(parent) { return json!({"ok": false, "error": format!("Failed creating output directory: {e}")}); } }
+            if let Err(e) = std::fs::write(&output_path, &glb) { return json!({"ok": false, "error": format!("Failed writing GLB: {e}")}); }
+            let key = output_rel.replace('\\', "/");
+            let mut prop = serde_json::to_value(aetheria_rig::sdf_extrude::stage_prop(0, args.get("propId").or_else(|| args.get("prop_id")).and_then(Value::as_str).unwrap_or("sdf-prop"), args.get("position").and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok()).unwrap_or([0.0; 3]), args.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32, args.get("color").and_then(Value::as_str).map(str::to_string))).unwrap_or(Value::Null);
+            prop["kind"] = json!(format!("sdf_mesh:{key}"));
+            json!({"ok": true, "outputPath": output_rel, "vertices": mesh.vertices.len(), "triangles": mesh.indices.len()/3, "prop": prop, "usage": "Add returned prop to StageSpec.props; GLB saved at outputPath."})
         }
         "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
         "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,
