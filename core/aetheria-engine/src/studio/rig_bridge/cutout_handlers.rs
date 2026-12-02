@@ -218,12 +218,22 @@ pub(crate) async fn run_cutout_bind_isolated(
 ) -> Result<CutoutRigSpec, String> {
     let char_full = resolve_checked(ws_root, char_rel, "characterDir")?;
     let existing = char_full.join("cutout-rig.json");
-    let existing_spec = if existing.is_file() {
-        let raw = std::fs::read_to_string(&existing)
-            .map_err(|e| format!("Failed reading existing cutout-rig.json: {}", e))?;
-        Some(serde_json::from_str::<CutoutRigSpec>(&raw)
-            .map_err(|e| format!("Invalid existing cutout-rig.json: {}", e))?)
-    } else { None };
+    if !contains_path(ws_root, &existing) {
+        return Err("cutout-rig.json escapes isolated workspace".to_string());
+    }
+    let existing_spec = tokio::task::spawn_blocking(move || {
+        if existing.is_file() {
+            let raw = std::fs::read_to_string(&existing)
+                .map_err(|e| format!("Failed reading existing cutout-rig.json: {}", e))?;
+            serde_json::from_str::<CutoutRigSpec>(&raw)
+                .map(Some)
+                .map_err(|e| format!("Invalid existing cutout-rig.json: {}", e))
+        } else {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|e| format!("Cutout bind worker failed: {}", e))??;
     let nodes = part_tree.as_deref().or_else(|| existing_spec.as_ref().map(|s| s.part_tree.as_slice())).unwrap_or(&[]);
     let skin_specs = skins.as_deref().or_else(|| existing_spec.as_ref().map(|s| s.skins.as_slice())).unwrap_or(&[]);
     let presets = skin_presets.as_deref().or_else(|| existing_spec.as_ref().map(|s| s.skin_presets.as_slice())).unwrap_or(&[]);
@@ -262,7 +272,13 @@ pub(crate) async fn run_cutout_bind_isolated(
         .filter_map(|p| p.slot.as_deref()).collect();
     aetheria_rig::validate_part_tree_and_skins(&spec.part_tree, &slots, &spec.skins, &spec.skin_presets)?;
     let rig_path = write_dir.join("cutout-rig.json");
-    std::fs::write(&rig_path, serde_json::to_string_pretty(&spec).map_err(|e| e.to_string())?)
+    if !contains_path(ws_root, &rig_path) {
+        return Err("cutout-rig.json escapes isolated workspace".to_string());
+    }
+    let serialized = serde_json::to_string_pretty(&spec).map_err(|e| e.to_string())?;
+    tokio::task::spawn_blocking(move || std::fs::write(&rig_path, serialized))
+        .await
+        .map_err(|e| format!("Cutout bind worker failed: {}", e))?
         .map_err(|e| format!("Failed writing cutout-rig.json: {}", e))?;
     Ok(spec)
 }
