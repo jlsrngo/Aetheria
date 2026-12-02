@@ -653,6 +653,7 @@ mod tests {
                 catalog.clone()
             )),
             vec![
+                "add_reference",
                 "apply_patch",
                 "bash",
                 "capture_film_preview",
@@ -664,6 +665,8 @@ mod tests {
                 "film_audio",
                 "film_scaffold",
                 "generate_image",
+                "get_reference",
+                "get_style_rules",
                 "glob",
                 "grep",
                 "inspect_ref_frame",
@@ -691,6 +694,7 @@ mod tests {
                 catalog.clone()
             )),
             vec![
+                "add_reference",
                 "apply_patch",
                 "bash",
                 "capture_film_preview",
@@ -702,6 +706,8 @@ mod tests {
                 "film_audio",
                 "film_scaffold",
                 "generate_image",
+                "get_reference",
+                "get_style_rules",
                 "glob",
                 "grep",
                 "inspect_ref_frame",

@@ -134,8 +134,8 @@ pub use cutout_slice::{
 };
 pub use oklab::Oklab;
 pub use part_tree::{
-    apply_palette_swap_rgba, eval_part_tree_world, CutoutSkinSpec, PaletteSwapEntry,
-    PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
+    apply_palette_swap_rgba, eval_part_tree_world, validate_part_tree_and_skins, CutoutSkinSpec,
+    PaletteSwapEntry, PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
 };
 pub use cloth_sim::{
     simulate_cloth_mesh, validate_cloth_spec, CapsuleCollider, ClothBakeResult, ClothFrameSnapshot,

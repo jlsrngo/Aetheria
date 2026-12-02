@@ -21,6 +21,60 @@ use crate::studio::rig_bridge::{
 use crate::tool::path_guard::resolve_isolated_path;
 
 pub fn rig_studio_tool_definition() -> Value {
+    let mut props = match json!({
+        "action": {
+            "type": "string",
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude"],
+            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`."
+        },
+        "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
+        "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
+        "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/` (e.g. `anime-short.mp4`)." },
+        "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip (default: `output/rig-qa-strip.png`)." },
+        "inputVideoPath": { "type": "string", "description": "For `sprite_ingest`: workspace-relative video/GIF path (e.g. `raw/aria-walk.mp4`)." },
+        "outputDir": { "type": "string", "description": "For `sprite_ingest`: workspace-relative output directory (e.g. `sprites/aria-walk`)." },
+        "mode": { "type": "string", "enum": ["loop", "one_shot"], "description": "For `sprite_ingest`: `loop` (auto-loop seam picker) or `one_shot`." },
+        "fps": { "type": "integer", "description": "For `sprite_ingest`: sample FPS (6..30, default 12 for anime)." },
+        "keyColor": { "type": "string", "description": "For `sprite_ingest` or `cutout_slice`: `auto` or `#RRGGBB` chroma key color." },
+        "inputImagePath": { "type": "string", "description": "For `cutout_slice`: workspace-relative 2.5D cut-out sheet path (e.g. `characters/girl/sheet.jpg`)." },
+        "vectorize": { "type": "boolean", "description": "For `cutout_slice`: run OKLab quantization + smooth SVG Bezier + crisp tiny-skia PNG reconstruction per sliced part." },
+        "maxColors": { "type": "integer", "description": "For `cutout_slice` with `vectorize=true`: max palette colors (`0` = auto elbow/tail 2..32)." },
+        "atlasMaxSize": { "type": "integer", "description": "Optional max square atlas size (128..4096) for `cutout_slice` packed cutout-atlas.png output." },
+        "gridSnap": { "type": "boolean", "description": "For `cutout_slice` with `vectorize=true`: detect pixel/mixel grid scale and snap cleanly before vectorizing." },
+        "outlineWidthPx": { "type": "number", "description": "For `cutout_slice` with `vectorize=true`: stroke outline width in pixels (default `1.5`)." },
+        "pinnedColors": { "type": "array", "items": { "type": "string" }, "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to pin non-destructively (PaletteEdits, OKLab match <= 0.03)." },
+        "excludedColors": { "type": "array", "items": { "type": "string" }, "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to exclude and remap without re-clustering." }
+    }) {
+        Value::Object(map) => map,
+        _ => serde_json::Map::new(),
+    };
+    if let Value::Object(extra) = json!({
+        "characterDir": { "type": "string", "description": "For `cutout_bind`: workspace-relative character folder (e.g. `characters/girl`) containing `cutout-slices.json`." },
+        "name": { "type": "string", "description": "For `cutout_bind`: actor rig display name." },
+        "proportions": { "type": "string", "enum": ["anime", "chibi"], "description": "For `cutout_bind`: skeleton proportions (default `anime`)." },
+        "view": { "type": "string", "enum": ["front", "side"], "description": "For `cutout_bind`: camera view slot (`front` default or `side`)." },
+        "bindings": { "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`." },
+        "partTree": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` PartTreeNodeSpec list; replaces only partTree in cutout-rig.json." },
+        "skins": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` CutoutSkinSpec list; replaces only skins in cutout-rig.json." },
+        "skinPresets": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` SkinPresetSpec list; replaces only skinPresets in cutout-rig.json." },
+        "presetId": { "type": "string", "description": "For `set_skin_preset`: skin preset ID; writes non-destructively to rig-film.json actor or timeline." },
+        "actorId": { "type": "string", "description": "For `set_skin_preset`: actor ID in rig-film.json (defaults to sole matching cutout rig actor)." },
+        "blueprint": { "description": "For `blueprint_validate` / `blueprint_build`: inline `aetheria.character-blueprint/v1` JSON." },
+        "blueprintPath": { "type": "string", "description": "For `blueprint_validate` / `blueprint_build`: workspace-relative path to `*.blueprint.json`." },
+        "referenceImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative reference image path." },
+        "outline": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "For sdf_extrude: closed polygon [[x,y], ...]." },
+        "guides": { "type": "array", "items": { "type": "object" }, "description": "For sdf_extrude: guide segments [{start:[x,y],end:[x,y],width:number}]." },
+        "voxelSize": { "type": "number" },
+        "depth": { "type": "number" },
+        "outputPath": { "type": "string", "description": "Workspace-relative output GLB path." },
+        "propId": { "type": "string" },
+        "position": { "type": "array", "items": { "type": "number" } },
+        "scale": { "type": "number" },
+        "color": { "type": "string" },
+        "renderImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative rendered frame path." }
+    }) {
+        props.extend(extra);
+    }
     json!({
         "type": "function",
         "function": {
@@ -28,132 +82,7 @@ pub fn rig_studio_tool_definition() -> Value {
             "description": "Drives Aetheria's headless GPU character rigging & anime animation engine from declarative `rig-film.json` (`.vrm`/`.glb` MToon + VRM SpringBone + pose-driven cloth folds, `.bvh` grounded mocap, LLM-directed Anatomical Control Rig `controlRigKeys` with 360-deg turns/crouch/arms/legs/anti-clipping, Prompted Motion Capture Markers `markerTrackPath`, 2D SpriteClip, Blender Bezier F-Curves, 9:16 TikTok framing). Use `preview` or `qa` to visually inspect rendered PNG frames and foot-lock metrics before `render`.",
             "parameters": {
                 "type": "object",
-                "properties": {
-                    "action": {
-                        "type": "string",
-<<<<<<< HEAD
-                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude"],
-                        "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`."
-=======
-                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette"],
-                        "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`."
->>>>>>> fd33269 (Harden rig studio skin actions)
-                    },
-                    "specPath": {
-                        "type": "string",
-                        "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)."
-                    },
-                    "timestamps": {
-                        "type": "array",
-                        "items": { "type": "number" },
-                        "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)."
-                    },
-                    "outputName": {
-                        "type": "string",
-                        "description": "For `render`: output MP4 filename saved inside workspace `output/` (e.g. `anime-short.mp4`)."
-                    },
-                    "writeStripPath": {
-                        "type": "string",
-                        "description": "For `qa`: workspace-relative PNG path for contact-travel review strip (default: `output/rig-qa-strip.png`)."
-                    },
-                    "inputVideoPath": {
-                        "type": "string",
-                        "description": "For `sprite_ingest`: workspace-relative video/GIF path (e.g. `raw/aria-walk.mp4`)."
-                    },
-                    "outputDir": {
-                        "type": "string",
-                        "description": "For `sprite_ingest`: workspace-relative output directory (e.g. `sprites/aria-walk`)."
-                    },
-                    "mode": {
-                        "type": "string",
-                        "enum": ["loop", "one_shot"],
-                        "description": "For `sprite_ingest`: `loop` (auto-loop seam picker) or `one_shot`."
-                    },
-                    "fps": {
-                        "type": "integer",
-                        "description": "For `sprite_ingest`: sample FPS (6..30, default 12 for anime)."
-                    },
-                    "keyColor": {
-                        "type": "string",
-                        "description": "For `sprite_ingest` or `cutout_slice`: `auto` or `#RRGGBB` chroma key color."
-                    },
-                    "inputImagePath": {
-                        "type": "string",
-                        "description": "For `cutout_slice`: workspace-relative 2.5D cut-out sheet path (e.g. `characters/girl/sheet.jpg`)."
-                    },
-                    "vectorize": {
-                        "type": "boolean",
-                        "description": "For `cutout_slice`: run OKLab quantization + smooth SVG Bezier + crisp tiny-skia PNG reconstruction per sliced part."
-                    },
-                    "maxColors": {
-                        "type": "integer",
-                        "description": "For `cutout_slice` with `vectorize=true`: max palette colors (`0` = auto elbow/tail 2..32)."
-                    },
-                    "gridSnap": {
-                        "type": "boolean",
-                        "description": "For `cutout_slice` with `vectorize=true`: detect pixel/mixel grid scale and snap cleanly before vectorizing."
-                    },
-                    "outlineWidthPx": {
-                        "type": "number",
-                        "description": "For `cutout_slice` with `vectorize=true`: stroke outline width in pixels (default `1.5`)."
-                    },
-                    "pinnedColors": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to pin non-destructively (PaletteEdits, OKLab match <= 0.03)."
-                    },
-                    "excludedColors": {
-                        "type": "array",
-                        "items": { "type": "string" },
-                        "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to exclude and remap without re-clustering."
-                    },
-                    "characterDir": {
-                        "type": "string",
-                        "description": "For `cutout_bind`: workspace-relative character folder (e.g. `characters/girl`) containing `cutout-slices.json`."
-                    },
-                    "name": {
-                        "type": "string",
-                        "description": "For `cutout_bind`: actor rig display name."
-                    },
-                    "proportions": {
-                        "type": "string",
-                        "enum": ["anime", "chibi"],
-                        "description": "For `cutout_bind`: skeleton proportions (default `anime`)."
-                    },
-                    "view": {
-                        "type": "string",
-                        "enum": ["front", "side"],
-                        "description": "For `cutout_bind`: camera view slot (`front` default or `side`)."
-                    },
-                    "bindings": {
-                        "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`."
-                    },
-                    "partTree": { "type": "array", "description": "Optional `cutout_bind` PartTreeNodeSpec list; replaces only partTree in cutout-rig.json." },
-                    "skins": { "type": "array", "description": "Optional `cutout_bind` CutoutSkinSpec list; replaces only skins in cutout-rig.json." },
-                    "skinPresets": { "type": "array", "description": "Optional `cutout_bind` SkinPresetSpec list; replaces only skinPresets in cutout-rig.json." },
-                    "presetId": { "type": "string", "description": "For `set_skin_preset`: skin preset ID; writes non-destructively to rig-film.json actor or timeline." },
-                    "actorId": { "type": "string", "description": "For `set_skin_preset`: actor ID in rig-film.json (defaults to sole matching cutout rig actor)." },
-                    "blueprint": {
-                        "description": "For `blueprint_validate` / `blueprint_build`: inline `aetheria.character-blueprint/v1` JSON."
-                    },
-                    "blueprintPath": {
-                        "type": "string",
-                        "description": "For `blueprint_validate` / `blueprint_build`: workspace-relative path to `*.blueprint.json`."
-                    },
-                    "referenceImagePath": {
-                        "type": "string",
-                        "description": "For `compare_silhouette`: workspace-relative reference image path."
-                    },
-                    "outline": { "type": "array", "description": "For sdf_extrude: closed polygon [[x,y], ...]." },
-                    "guides": { "type": "array", "description": "For sdf_extrude: guide segments [{start:[x,y],end:[x,y],width:number}]." },
-                    "voxelSize": { "type": "number" }, "depth": { "type": "number" },
-                    "outputPath": { "type": "string", "description": "Workspace-relative output GLB path." },
-                    "propId": { "type": "string" }, "position": { "type": "array" }, "scale": { "type": "number" }, "color": { "type": "string" },
-                    "renderImagePath": {
-                        "type": "string",
-                        "description": "For `compare_silhouette`: workspace-relative rendered frame path."
-                    }
-                },
+                "properties": Value::Object(props),
                 "required": ["action"]
             }
         }
@@ -599,7 +528,12 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "set_skin_preset" => {
             let preset_id = args.get("presetId").or_else(|| args.get("preset_id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
             let Some(preset_id) = preset_id else { return json!({ "ok": false, "error": "set_skin_preset requires `presetId`" }); };
-            let (spec, spec_path) = match load_workspace_rig_spec(workspace_dir, &spec_rel) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": e }) };
+            let (_spec, _) = match load_workspace_rig_spec(workspace_dir, &spec_rel) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": e }) };
+            let spec_path = match resolve_isolated_path(workspace_dir, &spec_rel) {
+                Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+                Ok(_) => return json!({ "ok": false, "error": format!("specPath '{}' escapes isolated workspace", spec_rel) }),
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
             let char_rel = args.get("characterDir").or_else(|| args.get("character_dir")).and_then(Value::as_str).unwrap_or("");
             let rig_path = match resolve_isolated_path(workspace_dir, &format!("{}/cutout-rig.json", char_rel.trim().trim_end_matches('/'))) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }), Err(e) => return json!({ "ok": false, "error": e }) };
             let rig_raw = match tokio::fs::read_to_string(&rig_path).await { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
@@ -615,13 +549,20 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 if let Some(id) = actor_id {
                     a.get("id").and_then(Value::as_str) == Some(id)
                 } else {
-                    a.get("cutoutRig").and_then(Value::as_str).is_some_and(|r| r.trim_start_matches("./").ends_with(&char_rig_suffix))
+                    a.get("cutoutRig")
+                        .or_else(|| a.get("cutout_rig"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|r| r.trim_start_matches("./").ends_with(&char_rig_suffix))
                 }
             }).map(|(i, _)| i).collect();
             if matching.len() != 1 { return json!({ "ok": false, "error": "set_skin_preset must identify exactly one actor using actorId or characterDir" }); }
-            actors[matching[0]]["skinPreset"] = json!(preset_id);
+            if let Some(actor_obj) = actors[matching[0]].as_object_mut() {
+                actor_obj.remove("skin_preset");
+                actor_obj.insert("skinPreset".to_string(), json!(preset_id));
+            }
+            let matched_actor_id = actors[matching[0]]["id"].clone();
             let output = match serde_json::to_string_pretty(&film) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed serializing rig-film: {}", e) }) };
-            match tokio::fs::write(&spec_path, output).await { Ok(()) => json!({ "ok": true, "actorId": actors[matching[0]]["id"], "skinPreset": preset_id, "specPath": spec_rel }), Err(e) => json!({ "ok": false, "error": format!("Failed writing rig-film: {}", e) }) }
+            match tokio::fs::write(&spec_path, output).await { Ok(()) => json!({ "ok": true, "actorId": matched_actor_id, "skinPreset": preset_id, "specPath": spec_rel }), Err(e) => json!({ "ok": false, "error": format!("Failed writing rig-film: {}", e) }) }
         }
         "cutout_bind" => {
             let char_rel = args
