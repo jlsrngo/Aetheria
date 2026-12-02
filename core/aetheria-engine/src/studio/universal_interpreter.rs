@@ -199,19 +199,20 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
       const factor = span[1] === Infinity ? 1 : Math.max(0, Math.min(1, (t - span[0]) / Math.max(1e-5, span[1] - span[0])));
       const amount = Math.max(0, Math.min(1, factor * (e.intensity ?? 1)));
       const radius = Math.max(1, e.radius || 1), phase = t * (e.params?.speed ?? 1) * Math.PI * 2;
-      const color = `rgba(${{(e.color || [255,220,90,255]).slice(0,3).join(",")}},${{((e.color || [255,220,90,255])[3] / 255) * amount}})`;
-      switch (String(e.kind).toLowerCase()) {{
-        case "shake": state.dx += Math.sin(phase) * Math.max(Math.abs(e.delta?.[0] || 0), radius) * amount; state.dy += Math.cos(phase * 1.37) * Math.max(Math.abs(e.delta?.[1] || 0), radius) * amount; break;
-        case "bob": state.dy += Math.sin(phase) * Math.max(Math.abs(e.delta?.[1] || 0), radius) * amount; break;
-        case "melt": state.dy += amount * radius; break;
-        case "squash": {{ const squeeze = (Math.sin(phase) * 0.5 + 0.5) * amount * 0.2; state.sx *= 1 + squeeze; state.sy *= 1 - squeeze; break; }}
-        case "explode": state.sx *= 1 + amount * radius * 0.1; state.sy *= 1 + amount * radius * 0.1; break;
-        case "appear": state.opacity *= amount; break;
-        case "fade": state.opacity *= 1 - amount; break;
-        case "hitflash": state.filters.push(`brightness(${{1 + amount}}) sepia(${{amount}})`); break;
-        case "rimlight": state.shadows.push(`0 0 ${{radius}}px ${{color}}`); break;
-        case "innerglow": state.shadows.push(`inset 0 0 ${{radius}}px ${{color}}`); break;
-        case "shockwave": state.shadows.push(`0 0 ${{radius * factor}}px ${{color}}`); break;
+        const rgba = e.color || [255, 220, 90, 255];
+        const color = `rgba(${{rgba.slice(0, 3).join(",")}},${{(rgba[3] / 255) * amount}})`;
+        switch (String(e.kind).toLowerCase()) {{
+          case "shake": state.dx += Math.sin(phase) * Math.max(Math.abs(e.delta?.[0] || 0), radius) * amount; state.dy += Math.cos(phase * 1.37) * Math.max(Math.abs(e.delta?.[1] || 0), radius) * amount; break;
+          case "bob": state.dy += Math.sin(phase) * Math.max(Math.abs(e.delta?.[1] || 0), radius) * amount; break;
+          case "melt": state.dy += amount * radius; state.sy *= 1 + amount * 0.2; break;
+          case "squash": {{ const squeeze = (Math.sin(phase) * 0.5 + 0.5) * amount * 0.2; state.sx *= 1 + squeeze; state.sy *= 1 - squeeze; break; }}
+          case "explode": state.sx *= 1 + amount * radius * 0.1; state.sy *= 1 + amount * radius * 0.1; break;
+          case "appear": state.opacity *= amount; break;
+          case "fade": state.opacity *= 1 - amount; break;
+          case "hitflash": state.filters.push(`brightness(${{1 + amount}}) sepia(${{amount}})`); break;
+          case "rimlight": state.filters.push(`drop-shadow(0 0 ${{radius}}px ${{color}})`); break;
+          case "innerglow": state.filters.push(`drop-shadow(0 0 ${{radius}}px ${{color}}) brightness(${{1 + amount * 0.5}})`); break;
+          case "shockwave": state.filters.push(`drop-shadow(0 0 ${{radius * factor}}px ${{color}})`); break;
         case "hologram": state.filters.push(`saturate(${{1 + amount}}) opacity(${{1 - amount * 0.18}})`); break;
         case "shine": state.filters.push(`brightness(${{1 + amount * 0.6}})`); break;
       }}
@@ -231,7 +232,7 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
           const tr = list.find((c) => c.channel === name);
           return tr ? sampleKeys(tr.keys, t, defV) : defV;
         }};
-        let mut pathX = 0, pathY = 0;
+        let pathX = 0, pathY = 0;
         for (const tl of DOC.timeline || []) {{
           if (tl.targetId !== o.id || !Array.isArray(tl.pathPoints) || tl.pathPoints.length < 2) continue;
           const t0 = Array.isArray(tl.t) ? Number(tl.t[0]) || 0 : 0;
@@ -271,12 +272,13 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
             }}
           }}
           domEl.style.filter = filters.filter(Boolean).join(" ");
-          if (fx.shadows.length) domEl.style.boxShadow = fx.shadows.join(",");
         }}
         const svgEl = root.querySelector("#svg_" + o.id);
         if (svgEl) {{
           const rot = get("rotationDeg", 0), sc = get("scale", 1), dp = get("svg.drawProgress", 1);
           svgEl.setAttribute("transform", `translate(${{fx.dx}} ${{fx.dy}}) rotate(${{rot}}) scale(${{sc * fx.sx}} ${{sc * fx.sy}})`);
+          svgEl.style.filter = fx.filters.join(" ");
+          svgEl.style.opacity = String(fx.opacity);
           const c = svgEl.querySelector("circle");
           if (c) c.setAttribute("stroke-dashoffset", String(226 * (1 - dp)));
         }}
