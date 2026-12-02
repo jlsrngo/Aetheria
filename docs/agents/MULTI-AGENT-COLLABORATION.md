@@ -34,7 +34,7 @@ Sebelum mulai, tetapkan batas kepemilikan file/direktori agar tidak ada overlap 
 Aturan kontrak lintas-crate:
 1. **`Cargo.toml` beku** selama sesi paralel kecuali disepakati untuk dikerjakan oleh 1 agent sebelum branching.
 2. Jika Agent UI membutuhkan field baru di schema Rust (`schema.rs` / HTTP DTO), selesaikan atau kunci kontrak JSON-nya terlebih dulu sebelum paralel penuh, atau serahkan file tersebut mutlak ke satu pemilik saja.
-3. Simpan daftar pembagian batch (mis. referensi item di [`docs/AETHERIA-GAP-AND-ACTION-PLAN.md`](../AETHERIA-GAP-AND-ACTION-PLAN.md)) di instruksi awal masing-masing agent.
+3. Simpan daftar pembagian batch (mis. referensi fase di [`docs/architecture/chickxel-extension/README.md`](../architecture/chickxel-extension/README.md)) di instruksi awal masing-masing agent.
 
 ---
 

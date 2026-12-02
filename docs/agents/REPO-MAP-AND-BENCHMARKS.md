@@ -17,7 +17,7 @@
   * `benchmarks/` — ground-truth remake (`labs-showreel-ground-truth/`) & suite regresi visual permanen (`universal-motion-suite/`)
   * `.aetheria/skills/` & `.aetheria/reference/` — skill motion (`mg-*`) & kontrak `AM_API.md` / `RIG_API.md`
   * `e2e/` — suite Playwright E2E + `live-stack.mjs`
-  * `docs/architecture/` & `docs/universal-motion/` — audit kesiapan arsitektur & spesifikasi cross-domain
+  * `docs/architecture/chickxel-extension/` & `docs/universal-motion/` — panduan fase implementasi Pilar 9–16 & spesifikasi cross-domain
 * **Rujukan UI:** [`apps/design.md`](../../apps/design.md) & [`apps/src/index.css`](../../apps/src/index.css) untuk token CSS visual UI (React 19 + Dark/Light/Neobrutalism). `bash` dan `codemode` tetap aktif di agent harness dengan guard anti-eksfiltrasi kredensial/SSRF dan isolasi scratch per sesi.
 
 ## 2. Acuan Kebenaran Motion (Ground-Truth & Visual Suite)
