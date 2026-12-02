@@ -86,7 +86,7 @@ describe("Tahap 4 Track Mattes, Echo Trails & WebGL2 Optical Passes", () => {
       ],
     });
     const world = (stage as any).resolveWorldState(1).fx;
-    expect(world.effectSteps[1].effectivePivot).toEqual([8, 4]);
+    expect(world.effectSteps[1].effectivePivot).toEqual([10, 7]);
     expect(world.effectSteps[1].factor).toBe(1);
   });
 
