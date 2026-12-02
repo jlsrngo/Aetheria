@@ -11,6 +11,15 @@ import { TimelineHeaderToolbar } from "./timeline/TimelineHeaderToolbar";
 import { TimelineTrackSidebar } from "./timeline/TimelineTrackSidebar";
 import { TimelineClipLanes } from "./timeline/TimelineClipLanes";
 import { buildDynamicHtmlSceneLayers } from "./timeline/timelineLayerUtils";
+import { MotionEditorSuite } from "./timeline/MotionEditorSuite";
+import {
+  buildDefaultFcurveChannels,
+  evaluateFcurveAt,
+  type FcurveChannel,
+  type NlaStrip,
+  type PropertyDriver,
+  type StudioTimelineEditorMode,
+} from "./timeline/motionCurveMath";
 
 interface TimelineProps {
   compositionId: string;
@@ -45,6 +54,7 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [timelineZoom, setTimelineZoom] = useState<number>(0);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [modalLayer, setModalLayer] = useState<VideoLayerSpec | null>(null);
+  const [editorMode, setEditorMode] = useState<StudioTimelineEditorMode>("tracks");
   const isMountedRef = useRef(true);
 
   useEffect(() => {
@@ -95,6 +105,22 @@ export const Timeline: React.FC<TimelineProps> = ({
     onSplitClip: timelineActions.handleSplitClip,
     onDeleteSelectedLayer: timelineActions.handleDeleteSelectedLayer,
   });
+
+  const activeChannels = useMemo<FcurveChannel[]>(() => {
+    const saved = activeComposition.props.fcurveChannels as FcurveChannel[] | undefined;
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+    return buildDefaultFcurveChannels(baseLayers, durationInFrames);
+  }, [activeComposition.props.fcurveChannels, baseLayers, durationInFrames]);
+
+  const activeNlaStrips = useMemo<NlaStrip[]>(() => {
+    const saved = activeComposition.props.nlaStrips as NlaStrip[] | undefined;
+    return Array.isArray(saved) ? saved : [];
+  }, [activeComposition.props.nlaStrips]);
+
+  const activeDrivers = useMemo<PropertyDriver[]>(() => {
+    const saved = activeComposition.props.propertyDrivers as PropertyDriver[] | undefined;
+    return Array.isArray(saved) ? saved : [];
+  }, [activeComposition.props.propertyDrivers]);
 
   // Merge local 60fps drag override so dragging never re-renders the player on every pixel
   const layers = useMemo(() => {
@@ -173,6 +199,8 @@ export const Timeline: React.FC<TimelineProps> = ({
           }
         }}
         isMicrostockActive={microstock.manifest.enabled}
+        editorMode={editorMode}
+        onEditorModeChange={setEditorMode}
         onMotionClick={() => {
           const next = !microstock.manifest.enabled;
           void microstock.actions.toggleMode(next).then(() => {
@@ -208,7 +236,7 @@ export const Timeline: React.FC<TimelineProps> = ({
         onZoomChange={setTimelineZoom}
       />
 
-      {!isTimelineCollapsed && (
+      {!isTimelineCollapsed && editorMode === "tracks" && (
         <div className="flex-1 flex min-h-0 overflow-hidden rounded-b-[var(--radius-panel)]">
           <TimelineTrackSidebar
             layers={layers}
@@ -255,6 +283,36 @@ export const Timeline: React.FC<TimelineProps> = ({
             }}
           />
         </div>
+      )}
+
+      {!isTimelineCollapsed && editorMode !== "tracks" && (
+        <MotionEditorSuite
+          mode={editorMode}
+          onModeChange={setEditorMode}
+          layers={layers}
+          durationInFrames={durationInFrames}
+          fps={fps}
+          currentFrame={currentFrame}
+          channels={activeChannels}
+          nlaStrips={activeNlaStrips}
+          drivers={activeDrivers}
+          onSeek={onSeek}
+          onChangeChannels={(nextChannels) => {
+            const offsetYCh = nextChannels.find((c) => c.property === "offsetY");
+            const nextOffsets = { ...(activeComposition.props.layerOffsets ?? {}) };
+            if (offsetYCh) {
+              const yVal = Math.round(evaluateFcurveAt(offsetYCh, currentFrame));
+              const prevOff = nextOffsets[offsetYCh.layerId] ?? { x: 0, y: 0 };
+              nextOffsets[offsetYCh.layerId] = { x: prevOff.x, y: yVal };
+            }
+            actions.updateActiveProps({
+              fcurveChannels: nextChannels,
+              layerOffsets: nextOffsets,
+            });
+          }}
+          onChangeNlaStrips={(nextNla) => actions.updateActiveProps({ nlaStrips: nextNla })}
+          onChangeDrivers={(nextDrv) => actions.updateActiveProps({ propertyDrivers: nextDrv })}
+        />
       )}
 
       {modalLayer && (

@@ -37,6 +37,48 @@ export interface LayerOffset {
   y: number;
 }
 
+export interface SerializedFcurveChannel {
+  id: string;
+  layerId: string;
+  label: string;
+  property: string;
+  extrapolation: "constant" | "linear" | "cyclic";
+  keyframes: Array<{
+    id: string;
+    frame: number;
+    value: number;
+    interpolation: "bezier" | "linear" | "constant";
+    handleType: "auto" | "aligned" | "free";
+    handleLeft: [number, number];
+    handleRight: [number, number];
+  }>;
+}
+
+export interface SerializedNlaStrip {
+  id: string;
+  trackName: string;
+  layerId: string;
+  actionName: string;
+  startFrame: number;
+  endFrame: number;
+  repeat: number;
+  scale: number;
+  blendMode: "replace" | "add";
+  weight: number;
+}
+
+export interface SerializedPropertyDriver {
+  id: string;
+  targetLayerId: string;
+  targetProp: string;
+  sourceKind: "frame" | "time" | "sin" | "cos";
+  frequency: number;
+  multiplier: number;
+  offset: number;
+  clampMin?: number;
+  clampMax?: number;
+}
+
 export const COLOR_HEX_MAP: Record<string, string> = {
   amber: "#F59E0B",
   orange: "#F97316",
@@ -98,6 +140,12 @@ export interface NexusVideoProps extends Record<string, unknown> {
   bgStyle?: "radial" | "linear" | "vignette" | "solid" | "cyberpunk" | "blueprint";
   /** Per-layer manual position offsets { x: number, y: number } in composition pixels */
   layerOffsets?: Record<string, LayerOffset>;
+  /** F-Curve keyframe animation channels authored in Graph Editor / Dope Sheet */
+  fcurveChannels?: SerializedFcurveChannel[];
+  /** Non-Linear Animation (NLA) action strips */
+  nlaStrips?: SerializedNlaStrip[];
+  /** Declarative property drivers (frame/time/sin/cos) */
+  propertyDrivers?: SerializedPropertyDriver[];
   /** Visual effect controls for background & ambient pattern layers */
   orbSize?: number;
   orbBlur?: number;

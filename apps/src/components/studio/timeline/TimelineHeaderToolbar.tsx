@@ -18,8 +18,10 @@ import {
   Smartphone,
   Square,
   Monitor,
+  Activity,
 } from "lucide-react";
 import { cn } from "../../../lib/utils";
+import type { StudioTimelineEditorMode } from "./motionCurveMath";
 
 export interface TimelineHeaderToolbarProps {
   currentFrame: number;
@@ -43,6 +45,8 @@ export interface TimelineHeaderToolbarProps {
   onZoomChange: (zoom: number) => void;
   onMotionClick?: () => void;
   isMicrostockActive?: boolean;
+  editorMode?: StudioTimelineEditorMode;
+  onEditorModeChange?: (mode: StudioTimelineEditorMode) => void;
   isCollapsed?: boolean;
   onToggleCollapse?: () => void;
 }
@@ -69,6 +73,8 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
   onZoomChange,
   onMotionClick,
   isMicrostockActive = false,
+  editorMode = "tracks",
+  onEditorModeChange,
   isCollapsed = false,
   onToggleCollapse,
 }) => {
@@ -444,6 +450,24 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
             <path d="M4 19V5l8 9 8-9v14" />
           </svg>
         </button>
+
+        {/* Curve / Dope Sheet / NLA / Drivers Toggle Circle */}
+        {onEditorModeChange && (
+          <button
+            type="button"
+            data-testid="timeline-editor-mode-btn"
+            aria-pressed={editorMode !== "tracks"}
+            onClick={() => onEditorModeChange(editorMode === "tracks" ? "graph" : "tracks")}
+            title="Graph Editor / Dope Sheet / NLA / Drivers"
+            aria-label="Motion Curve Editor"
+            className={cn(
+              circleBtnBase,
+              editorMode !== "tracks" ? circleBtnActive : circleBtnIdle
+            )}
+          >
+            <Activity className="w-4 h-4 shrink-0" />
+          </button>
+        )}
       </div>
 
       {/* RIGHT: Volume, Timeline Zoom, Export MP4, Collapse */}
