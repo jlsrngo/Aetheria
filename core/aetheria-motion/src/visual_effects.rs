@@ -9,15 +9,36 @@ fn color(effect: &EffectSpec) -> [u8; 4] {
 pub fn evaluate_visual_effects(effects: &[EffectSpec], t: f32) -> Vec<serde_json::Value> {
     effects.iter().filter_map(|effect| {
         let kind = effect.kind.trim().to_ascii_lowercase();
-        if !matches!(kind.as_str(), "shockwave" | "hitflash" | "rimlight" | "innerglow" | "hologram" | "shine") {
+        if !matches!(kind.as_str(), "shockwave" | "hitflash" | "rimlight" | "innerglow" | "hologram" | "shine" | "squash" | "shake" | "bob" | "explode" | "melt" | "appear" | "fade") {
             return None;
         }
         let sample = eval_effect_at_time(effect, t, effect.linked_content == Some(false));
-        (sample.active && sample.factor > 1e-4).then(|| serde_json::json!({
-            "id": effect.id, "kind": kind, "factor": sample.factor,
-            "intensity": effect.intensity, "radius": effect.radius, "color": color(effect),
-            "params": effect.params,
-        }))
+        (sample.active && sample.factor > 1e-4).then(|| {
+            let amount = (sample.factor * effect.intensity).clamp(0.0, 1.0);
+            let phase = t * effect.params.get("speed").copied().unwrap_or(1.0) * std::f32::consts::TAU;
+            let mut descriptor = serde_json::json!({
+                "id": effect.id, "kind": kind, "factor": sample.factor,
+                "intensity": effect.intensity, "radius": effect.radius, "color": color(effect),
+                "params": effect.params,
+            });
+            match kind.as_str() {
+                "shake" => descriptor["offset"] = serde_json::json!([
+                    phase.sin() * effect.delta[0].abs().max(effect.radius) * amount,
+                    (phase * 1.37).cos() * effect.delta[1].abs().max(effect.radius) * amount,
+                ]),
+                "bob" => descriptor["offset"] = serde_json::json!([0.0, phase.sin() * effect.delta[1].abs().max(effect.radius) * amount]),
+                "squash" => {
+                    let squeeze = (phase.sin() * 0.5 + 0.5) * amount * 0.2;
+                    descriptor["scale"] = serde_json::json!([1.0 + squeeze, 1.0 - squeeze]);
+                }
+                "explode" => descriptor["scale"] = serde_json::json!(1.0 + amount * effect.radius.max(1.0) * 0.1),
+                "melt" => descriptor["offset"] = serde_json::json!([0.0, amount * effect.radius.max(1.0)]),
+                "appear" => descriptor["opacity"] = serde_json::json!(amount),
+                "fade" => descriptor["opacity"] = serde_json::json!(1.0 - amount),
+                _ => {}
+            }
+            descriptor
+        })
     }).collect()
 }
 
