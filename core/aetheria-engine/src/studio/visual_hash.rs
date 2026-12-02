@@ -10,6 +10,66 @@ use crate::studio::asset_registry::load_asset_manifest;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::UNIX_EPOCH;
+
+#[derive(Serialize, Deserialize)]
+struct CachedVisualFingerprint {
+    modified_ns: u128,
+    fingerprint: VisualFingerprint,
+}
+
+static VISUAL_HASH_CACHE: OnceLock<Mutex<HashMap<String, CachedVisualFingerprint>>> = OnceLock::new();
+
+fn visual_fingerprint_for_path(path: &Path, workspace_root: &Path) -> Option<VisualFingerprint> {
+    if has_benchmarks_component(path) {
+        return None;
+    }
+    let canonical = path.canonicalize().ok()?;
+    let canonical_workspace = workspace_root.canonicalize().ok()?;
+    let canonical_skills = project_root().join(".aetheria").canonicalize().ok()?;
+    if !contains_path(&canonical_workspace, &canonical)
+        && !contains_path(&canonical_skills, &canonical)
+    {
+        return None;
+    }
+    let metadata = std::fs::metadata(&canonical).ok()?;
+    let modified_ns = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    let key = canonical.to_string_lossy().to_lowercase();
+    let cache_path = workspace_root.join(".aetheria/visual-hash-cache.json");
+    if !contains_path(&canonical_workspace, &cache_path) {
+        return None;
+    }
+    let cache = VISUAL_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut entries = cache.lock().ok()?;
+    if let Some(entry) = entries.get(&key).filter(|entry| entry.modified_ns == modified_ns) {
+        return Some(entry.fingerprint.clone());
+    }
+    if let Some(entry) = std::fs::read(&cache_path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<HashMap<String, CachedVisualFingerprint>>(&bytes).ok())
+        .and_then(|entries| entries.into_iter().find(|(cached_key, entry)| cached_key == &key && entry.modified_ns == modified_ns).map(|(_, entry)| entry))
+    {
+        let fingerprint = entry.fingerprint.clone();
+        entries.insert(key, entry);
+        return Some(fingerprint);
+    }
+    let bytes = std::fs::read(&canonical).ok()?;
+    let fingerprint = compute_visual_fingerprint_bytes(&bytes)?;
+    entries.insert(key, CachedVisualFingerprint { modified_ns, fingerprint: fingerprint.clone() });
+    let workspace_entries: HashMap<_, _> = entries
+        .iter()
+        .filter(|(cached_path, _)| contains_path(&canonical_workspace, Path::new(cached_path)))
+        .collect();
+    if let Ok(serialized) = serde_json::to_vec(&workspace_entries) {
+        if let Some(parent) = cache_path.parent() {
+            if std::fs::create_dir_all(parent).is_ok() && contains_path(&canonical_workspace, &cache_path) {
+                let _ = std::fs::write(&cache_path, serialized);
+            }
+        }
+    }
+    Some(fingerprint)
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -268,10 +328,8 @@ pub fn search_visual_references(
         if !contains_path(&canon_ws, &canon) && !contains_path(&project_root().join(".aetheria"), &canon) {
             return Err("Query image path escapes isolated workspace/skills directories".to_string());
         }
-        let bytes = std::fs::read(&canon)
-            .map_err(|e| format!("Failed reading query image '{}': {}", qp.display(), e))?;
-        Some(compute_visual_fingerprint_bytes(&bytes).ok_or_else(|| {
-            "Query image has no opaque pixels or unsupported image format".to_string()
+        Some(visual_fingerprint_for_path(&canon, workspace_root).ok_or_else(|| {
+            "Query image has no opaque pixels, unsupported format, or unreadable metadata".to_string()
         })?)
     } else {
         None
@@ -337,16 +395,14 @@ pub fn search_visual_references(
             if source_tag.starts_with("workspace") && !contains_path(workspace_root, &f) {
                 continue;
             }
-            if let Ok(bytes) = std::fs::read(&f) {
-                if let Some(fp) = compute_visual_fingerprint_bytes(&bytes) {
-                    let display_rel = if source_tag.starts_with("workspace") {
-                        f.strip_prefix(workspace_root).unwrap_or(&f).to_string_lossy().replace('\\', "/")
-                    } else {
-                        f.strip_prefix(&project_root()).unwrap_or(&f).to_string_lossy().replace('\\', "/")
-                    };
-                    seen_paths.insert(f);
-                    candidates.push((display_rel.clone(), source_tag.to_string(), fp, display_rel));
-                }
+            if let Some(fp) = visual_fingerprint_for_path(&f, workspace_root) {
+                let display_rel = if source_tag.starts_with("workspace") {
+                    f.strip_prefix(workspace_root).unwrap_or(&f).to_string_lossy().replace('\\', "/")
+                } else {
+                    f.strip_prefix(&project_root()).unwrap_or(&f).to_string_lossy().replace('\\', "/")
+                };
+                seen_paths.insert(f);
+                candidates.push((display_rel.clone(), source_tag.to_string(), fp, display_rel));
             }
         }
     }
