@@ -86,6 +86,19 @@ const KNOWN_EFFECT_KINDS: &[&str] = &[
     "tint",
     "afterimage",
     "motion_blur",
+    "shockwave",
+    "hitflash",
+    "rimlight",
+    "innerglow",
+    "hologram",
+    "shine",
+    "squash",
+    "shake",
+    "bob",
+    "explode",
+    "melt",
+    "appear",
+    "fade",
 ];
 
 pub fn validate_effects(effects: &[EffectSpec], owner: &str) -> Result<(), String> {
@@ -817,6 +830,21 @@ mod tests {
         composite_effects_rgba(&mut blur_pixels, 5, 1, &[blur], None, 1.0);
         assert!(blur_pixels[8..12].iter().all(|channel| *channel < 200));
         assert!(blur_pixels[16..20].iter().any(|channel| *channel > 0));
+    }
+
+    #[test]
+    fn composable_effect_catalog_accepts_requested_kinds() {
+        let kinds = [
+            "shockwave", "hitflash", "rimlight", "innerglow", "hologram", "shine", "squash",
+            "shake", "bob", "explode", "melt", "appear", "fade",
+        ];
+        let effects: Vec<_> = kinds
+            .iter()
+            .enumerate()
+            .map(|(i, kind)| mk_eff(&format!("effect-{i}"), kind))
+            .collect();
+
+        assert!(validate_effects(&effects, "layer").is_ok());
     }
 
     #[test]
