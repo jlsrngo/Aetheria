@@ -17,6 +17,7 @@
     "typecheck": "tsc -b apps/tsconfig.json",
     "test:unit": "cargo test --workspace",
     "test:fast": "node scripts/fast-gate.mjs",
+    "test:changed": "node scripts/fast-gate.mjs --changed",
     "test:engine": "cargo test -p aetheria-engine --lib",
     "test:e2e": "playwright test",
     "test:smoke": "npx tsx scripts/smoke-local-cli.ts",
