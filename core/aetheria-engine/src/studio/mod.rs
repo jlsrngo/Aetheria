@@ -58,6 +58,7 @@ pub mod subtitles;
 pub mod types;
 pub mod universal_interpreter;
 pub mod video_reference;
+pub mod visual_eval;
 pub mod visual_hash;
 
 use axum::{

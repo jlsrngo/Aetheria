@@ -608,6 +608,16 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                     }
                 }
             }
+            let eval = crate::studio::visual_eval::evaluate_preview_payload(
+                "preview",
+                "capture_film_preview",
+                1,
+                &result,
+                &[crate::session::agent_turn::plan::IntentDomain::MotionGraphics],
+                &crate::studio::visual_eval::CorrectionPolicy::default(),
+                true,
+            );
+            result["evaluation"] = serde_json::to_value(&eval).unwrap_or(Value::Null);
             result
         }
         Err(err) => json!({
