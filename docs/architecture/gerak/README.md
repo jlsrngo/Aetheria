@@ -4,6 +4,13 @@ Dokumen ini memecah rencana pematangan Character Motion Engine menjadi fase kerj
 
 > **Aturan:** audit dulu; pertahankan runtime yang berfungsi; extend kontrak Universal Motion; browser-first; tanpa Remotion; jangan menambah pipeline/solver duplikat; kompatibilitas proyek wajib.
 
+## Dokumen Universal Motion terkait
+
+- [Kontrak Universal Motion (`aetheria.universal-motion/v1`)](UNIVERSAL-MOTION-SPEC.md)
+- [Panduan menambah domain](UNIVERSAL-MOTION-ADDING-A-DOMAIN.md)
+
+Dokumen ini menjadi rujukan kontrak dan prosedur untuk roadmap gerak; tetap sinkronkan dengan source of truth di `core/aetheria-motion/`.
+
 ## Status awal
 
 Dokumen fase ini adalah rencana kerja, bukan bukti fitur sudah ada atau sudah selesai. Persentase kematangan hanya boleh diisi setelah audit kode, call site, demonstrasi runtime, benchmark, dan render nyata. Laporkan kesiapan teknis terpisah dari kualitas artistik.
