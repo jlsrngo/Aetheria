@@ -2,6 +2,9 @@
 //! schema versioning, v0->v1 migration, and strict `[PERIKSA]` validation.
 
 use crate::effects::{validate_effects, EffectSpec};
+use crate::interaction::{AttachmentEdge, AttachmentGraph};
+use crate::interpolation::is_supported_ease;
+use crate::registry::{ChannelRegistry, CustomBoneBinding};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{HashMap, HashSet};
@@ -10,6 +13,7 @@ pub const UNIVERSAL_MOTION_SCHEMA: &str = "aetheria.universal-motion/v1";
 pub const CURRENT_SCHEMA_VERSION: u32 = 1;
 pub const MAX_DOC_ENTITIES: usize = 256;
 pub const MAX_TIMELINE_ITEMS: usize = 512;
+pub const MAX_CHANNELS: usize = 2048;
 pub const MAX_PATH_POINTS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
@@ -199,6 +203,8 @@ pub struct UniversalMotionDoc {
     #[serde(default)]
     pub cameras: Vec<UniversalCamera>,
     #[serde(default)]
+    pub custom_channels: Vec<CustomBoneBinding>,
+    #[serde(default)]
     pub timeline: Vec<UniversalTimelineItem>,
     #[serde(default)]
     pub channels: Vec<UniversalChannelTrack>,
@@ -208,19 +214,25 @@ fn default_fps() -> u32 {
     30
 }
 
-/// Migrates legacy/v0 JSON (e.g. `version: 0` or `RigFilmSpec`-shaped `stage.props`/`camera`)
-/// cleanly into `aetheria.universal-motion/v1` and validates the resulting document.
+/// Migrates legacy/v0 JSON (e.g. `version: 0` or `RigFilmSpec`-shaped `actors`/`stage.props`/`camera`/`timeline`)
+/// cleanly into `aetheria.universal-motion/v1` without dropping timeline, props, or camera data, and validates it.
 pub fn migrate_universal_motion_json(mut raw: Value) -> Result<UniversalMotionDoc, String> {
     let obj = raw
         .as_object_mut()
         .ok_or_else(|| "[PERIKSA] Universal Motion JSON harus berupa object".to_string())?;
 
-    let ver = obj
+    let ver_val = obj
         .get("schemaVersion")
         .or_else(|| obj.get("schema_version"))
-        .or_else(|| obj.get("version"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0) as u32;
+        .or_else(|| obj.get("version"));
+    let ver = if let Some(v) = ver_val {
+        let u = v.as_u64().ok_or_else(|| {
+            format!("[PERIKSA] schemaVersion/version harus integer non-negatif (dapat {})", v)
+        })?;
+        u32::try_from(u).map_err(|_| format!("[PERIKSA] schemaVersion={} melampaui batas u32", u))?
+    } else {
+        0
+    };
 
     if ver > CURRENT_SCHEMA_VERSION {
         return Err(format!(
@@ -245,43 +257,129 @@ pub fn migrate_universal_motion_json(mut raw: Value) -> Result<UniversalMotionDo
                 .unwrap_or(1.0);
             obj.insert("duration".into(), Value::from(max_t));
         }
-        // Migrate legacy `stage.props` -> `objects`
+
+        // Preserve legacy `actors[]` `pos`/`yawDeg` into `transform` when absent
+        if let Some(actors) = obj.get_mut("actors").and_then(Value::as_array_mut) {
+            for a in actors {
+                if let Some(am) = a.as_object_mut() {
+                    if !am.contains_key("transform") {
+                        let pos = am.get("pos").cloned();
+                        let yaw = am.get("yawDeg").and_then(Value::as_f64);
+                        if pos.is_some() || yaw.is_some() {
+                            let mut tr = serde_json::Map::new();
+                            if let Some(p) = pos {
+                                tr.insert("pos".into(), p);
+                            }
+                            if let Some(y) = yaw {
+                                tr.insert("rotEulerDeg".into(), serde_json::json!([0.0, y, 0.0]));
+                            }
+                            am.insert("transform".into(), Value::Object(tr));
+                        }
+                    }
+                }
+            }
+        }
+
+        // Migrate legacy `stage.props` -> `objects` preserving transform, anchors, and attachTo
         if !obj.contains_key("objects") {
             if let Some(props) = obj.get("stage").and_then(|s| s.get("props")).and_then(Value::as_array).cloned() {
                 let migrated: Vec<Value> = props
                     .into_iter()
                     .enumerate()
                     .map(|(i, p)| {
-                        let id = p.get("id").and_then(Value::as_str).unwrap_or("prop").to_string();
+                        let id = p.get("id").and_then(Value::as_str).unwrap_or("").to_string();
                         let kind = p.get("kind").and_then(Value::as_str).unwrap_or("box").to_string();
-                        let pos = p.get("pos").cloned().unwrap_or(serde_json::json!([0.0, 0.0, 0.0]));
-                        serde_json::json!({
-                            "id": if id.is_empty() { format!("prop_{i}") } else { id },
+                        let pos = p.get("pos").cloned().unwrap_or_else(|| serde_json::json!([0.0, 0.0, 0.0]));
+                        let yaw = p.get("yawDeg").and_then(Value::as_f64).unwrap_or(0.0);
+                        let scale_opt = p.get("scale").cloned();
+                        let mut tr = serde_json::json!({
+                            "pos": pos,
+                            "rotEulerDeg": [0.0, yaw, 0.0]
+                        });
+                        if let Some(sc) = scale_opt {
+                            tr.as_object_mut().expect("obj").insert("scale".into(), sc);
+                        }
+                        let mut obj_val = serde_json::json!({
+                            "id": if id.trim().is_empty() { format!("prop_{i}") } else { id },
                             "domain": "object",
                             "kind": kind,
-                            "transform": { "pos": pos }
-                        })
+                            "transform": tr
+                        });
+                        if let Some(att) = p.get("attachTo") {
+                            if let (Some(parent), Some(att_obj)) = (att.get("actor").and_then(Value::as_str), obj_val.as_object_mut()) {
+                                att_obj.insert("attach".into(), serde_json::json!({
+                                    "parentId": parent,
+                                    "anchor": att.get("bone").cloned().unwrap_or(Value::Null),
+                                    "offset": att.get("offset").cloned().unwrap_or_else(|| serde_json::json!([0.0, 0.0, 0.0])),
+                                    "fromT": att.get("fromT").cloned().unwrap_or(Value::Null),
+                                    "toT": att.get("toT").cloned().unwrap_or(Value::Null),
+                                }));
+                            }
+                        }
+                        obj_val
                     })
                     .collect();
                 obj.insert("objects".into(), Value::Array(migrated));
             }
         }
-        // Migrate legacy `camera` -> `cameras`
+
+        // Migrate legacy `camera` -> `cameras` preserving eyePos/transform/target/fov
         if !obj.contains_key("cameras") {
             if let Some(cams) = obj.get("camera").and_then(Value::as_array).cloned() {
                 let migrated: Vec<Value> = cams
                     .into_iter()
                     .enumerate()
                     .map(|(i, c)| {
-                        serde_json::json!({
+                        let mut cam_val = serde_json::json!({
                             "id": format!("cam_{i}"),
                             "mode": c.get("mode").and_then(Value::as_str).unwrap_or("track"),
                             "target": c.get("target").cloned().unwrap_or(Value::Null),
                             "fov": c.get("fov").and_then(Value::as_f64).unwrap_or(36.0)
-                        })
+                        });
+                        if let Some(eye) = c.get("eyePos").cloned() {
+                            cam_val.as_object_mut().expect("obj").insert(
+                                "transform".into(),
+                                serde_json::json!({ "pos": eye }),
+                            );
+                        }
+                        cam_val
                     })
                     .collect();
                 obj.insert("cameras".into(), Value::Array(migrated));
+            }
+        }
+
+        // Migrate legacy Rig `timeline[]` entries (`actor`, `base`, `ease`) -> `UniversalTimelineItem`
+        if let Some(tl) = obj.get_mut("timeline").and_then(Value::as_array_mut) {
+            for (i, item) in tl.iter_mut().enumerate() {
+                if let Some(im) = item.as_object_mut() {
+                    if !im.contains_key("id") {
+                        im.insert("id".into(), Value::String(format!("tl_{i}")));
+                    }
+                    if !im.contains_key("targetId") {
+                        if let Some(actor) = im.get("actor").and_then(Value::as_str) {
+                            im.insert("targetId".into(), Value::String(actor.to_string()));
+                        }
+                    }
+                    if !im.contains_key("domain") {
+                        im.insert("domain".into(), Value::String("rig".into()));
+                    }
+                    if !im.contains_key("action") {
+                        if let Some(base) = im.get("base").and_then(Value::as_str) {
+                            let mut target = None;
+                            if let Some(rp) = im.get("reachProp").and_then(Value::as_str) {
+                                target = Some(serde_json::json!({ "id": rp }));
+                            } else if let Some(ft) = im.get("focusTarget").and_then(Value::as_str) {
+                                target = Some(serde_json::json!({ "id": ft }));
+                            }
+                            let mut act = serde_json::json!({ "name": base });
+                            if let Some(t) = target {
+                                act.as_object_mut().expect("obj").insert("target".into(), t);
+                            }
+                            im.insert("action".into(), act);
+                        }
+                    }
+                }
             }
         }
     }
@@ -307,8 +405,9 @@ fn validate_transform(t: &TransformSpec, ctx: &str) -> Result<(), String> {
         check_vec3(r, &format!("{ctx}.rotEulerDeg"), 36000.0)?;
     }
     if let Some(q) = t.rot_quat {
-        if q.iter().any(|x| !x.is_finite()) || q.iter().map(|x| x * x).sum::<f32>() < 1e-6 {
-            return Err(format!("[PERIKSA] {ctx}.rotQuat tidak valid (nol atau NaN)"));
+        let norm_sq: f32 = q.iter().map(|x| x * x).sum();
+        if q.iter().any(|x| !x.is_finite()) || norm_sq < 1e-6 || norm_sq > 1e4 {
+            return Err(format!("[PERIKSA] {ctx}.rotQuat tidak valid (nol, ekstrem, atau NaN)"));
         }
     }
     if let Some(s) = t.scale {
@@ -319,7 +418,23 @@ fn validate_transform(t: &TransformSpec, ctx: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn domain_compatible_with_channel(entity_dom: UniversalDomain, channel_dom: UniversalDomain) -> bool {
+    if entity_dom == channel_dom {
+        return true;
+    }
+    let is_2d = |d| matches!(d, UniversalDomain::Html2d | UniversalDomain::Svg | UniversalDomain::Text | UniversalDomain::Shape | UniversalDomain::Effects);
+    is_2d(entity_dom) && (is_2d(channel_dom))
+}
+
 pub fn validate_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<(), String> {
+    let reg = ChannelRegistry::with_builtin_domains();
+    validate_universal_motion_doc_with_registry(doc, &reg)
+}
+
+pub fn validate_universal_motion_doc_with_registry(
+    doc: &UniversalMotionDoc,
+    base_registry: &ChannelRegistry,
+) -> Result<(), String> {
     if doc.schema.trim() != UNIVERSAL_MOTION_SCHEMA {
         return Err(format!(
             "[PERIKSA] schema harus '{}' (dapat '{}')",
@@ -344,27 +459,67 @@ pub fn validate_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<(), Str
     if doc.timeline.len() > MAX_TIMELINE_ITEMS {
         return Err(format!("[PERIKSA] timeline melebihi batas {}", MAX_TIMELINE_ITEMS));
     }
+    if doc.channels.len() > MAX_CHANNELS {
+        return Err(format!("[PERIKSA] channels melebihi batas {}", MAX_CHANNELS));
+    }
 
+    let mut effective_reg = ChannelRegistry::with_builtin_domains();
+    for cid in base_registry.all_ids() {
+        if effective_reg.get(cid).is_none() {
+            if let Some(meta) = base_registry.get(cid) {
+                let _ = effective_reg.register_channel(meta.clone());
+            }
+        }
+    }
+    for (ci, cb) in doc.custom_channels.iter().enumerate() {
+        effective_reg.register_custom_bone_channel(cb.clone()).map_err(|e| {
+            format!("[PERIKSA] customChannels[{ci}]: {}", e.trim_start_matches("[PERIKSA] "))
+        })?;
+    }
+    effective_reg.validate_dependencies()?;
+
+    let mut entity_domains: HashMap<String, UniversalDomain> = HashMap::new();
     let mut ids = HashSet::new();
+    let mut all_ids_vec = Vec::new();
     for (i, a) in doc.actors.iter().enumerate() {
         if a.id.trim().is_empty() || !ids.insert(a.id.clone()) {
             return Err(format!("[PERIKSA] actors[{i}].id '{}' kosong atau duplikat", a.id));
         }
+        if a.domain != UniversalDomain::Rig {
+            return Err(format!("[PERIKSA] actors[{i}].domain harus 'rig'"));
+        }
+        entity_domains.insert(a.id.clone(), a.domain);
+        all_ids_vec.push(a.id.clone());
         validate_transform(&a.transform, &format!("actors[{i}]"))?;
     }
     for (i, o) in doc.objects.iter().enumerate() {
         if o.id.trim().is_empty() || !ids.insert(o.id.clone()) {
             return Err(format!("[PERIKSA] objects[{i}].id '{}' kosong atau duplikat", o.id));
         }
+        if matches!(o.domain, UniversalDomain::Rig | UniversalDomain::Camera) {
+            return Err(format!("[PERIKSA] objects[{i}].domain tidak boleh 'rig' atau 'camera'"));
+        }
+        entity_domains.insert(o.id.clone(), o.domain);
+        all_ids_vec.push(o.id.clone());
         validate_transform(&o.transform, &format!("objects[{i}]"))?;
         for (aname, &apos) in &o.anchors {
             check_vec3(apos, &format!("objects[{i}].anchors.{aname}"), 100.0)?;
         }
         if let Some(att) = &o.attach {
             check_vec3(att.offset, &format!("objects[{i}].attach.offset"), 50.0)?;
+            if let Some(f) = att.from_t {
+                if !f.is_finite() || f < 0.0 || f > doc.duration + 1e-4 {
+                    return Err(format!("[PERIKSA] objects[{i}].attach.fromT={f} tidak valid (harus 0..=duration)"));
+                }
+            }
+            if let Some(to) = att.to_t {
+                if !to.is_finite() || to < 0.0 || to > doc.duration + 1e-4 {
+                    return Err(format!("[PERIKSA] objects[{i}].attach.toT={to} tidak valid (harus 0..=duration)"));
+                }
+            }
             if let (Some(f), Some(to)) = (att.from_t, att.to_t) {
-                if !f.is_finite() || !to.is_finite() || to < f {
-                    return Err(format!("[PERIKSA] objects[{i}].attach rentang waktu tidak valid"));
+                if to <= f {
+                    return Err(format!("[PERIKSA] objects[{i}].attach durasi nol/negatif [{f}, {to}]"));
                 }
             }
         }
@@ -379,10 +534,18 @@ pub fn validate_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<(), Str
         if !c.fov.is_finite() || c.fov < 5.0 || c.fov > 140.0 {
             return Err(format!("[PERIKSA] cameras[{i}].fov harus [5..=140]"));
         }
+        if let Some(tid) = c.target.as_deref() {
+            if tid.trim().is_empty() || !ids.contains(tid) {
+                return Err(format!("[PERIKSA] cameras[{i}].target='{}' tidak ditemukan di actors/objects", tid));
+            }
+        }
+        entity_domains.insert(c.id.clone(), UniversalDomain::Camera);
+        all_ids_vec.push(c.id.clone());
         validate_transform(&c.transform, &format!("cameras[{i}]"))?;
     }
 
-    // Validate attachment parent references
+    // Validate attachment parent references and cycle-free DAG at schema validation time
+    let mut graph = AttachmentGraph::default();
     for (i, o) in doc.objects.iter().enumerate() {
         if let Some(att) = &o.attach {
             if !ids.contains(&att.parent_id) {
@@ -391,15 +554,58 @@ pub fn validate_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<(), Str
                     att.parent_id
                 ));
             }
+            graph.add_edge(AttachmentEdge {
+                child_id: o.id.clone(),
+                parent_id: att.parent_id.clone(),
+                anchor: att.anchor.clone(),
+                offset: glam::Vec3::from_array(att.offset),
+                from_t: att.from_t,
+                to_t: att.to_t,
+            });
         }
     }
+    graph.validate_acyclic(&all_ids_vec)?;
 
+    let mut tl_ids = HashSet::new();
     for (i, item) in doc.timeline.iter().enumerate() {
-        if !item.t[0].is_finite() || !item.t[1].is_finite() || item.t[0] < 0.0 || item.t[1] < item.t[0] {
-            return Err(format!("[PERIKSA] timeline[{i}].t tidak valid [{}, {}]", item.t[0], item.t[1]));
+        if item.id.trim().is_empty() || !tl_ids.insert(item.id.clone()) {
+            return Err(format!("[PERIKSA] timeline[{i}].id '{}' kosong atau duplikat", item.id));
         }
-        if !ids.contains(&item.target_id) {
+        if !item.t[0].is_finite()
+            || !item.t[1].is_finite()
+            || item.t[0] < 0.0
+            || item.t[1] <= item.t[0]
+            || item.t[1] > doc.duration + 1e-4
+        {
+            return Err(format!(
+                "[PERIKSA] timeline[{i}].t tidak valid [{}, {}] (harus 0 <= t0 < t1 <= {})",
+                item.t[0], item.t[1], doc.duration
+            ));
+        }
+        let Some(&target_dom) = entity_domains.get(&item.target_id) else {
             return Err(format!("[PERIKSA] timeline[{i}].targetId='{}' tidak ditemukan", item.target_id));
+        };
+        if item.domain != target_dom && item.domain != UniversalDomain::Effects {
+            return Err(format!(
+                "[PERIKSA] timeline[{i}].domain ({:?}) tidak cocok dengan entitas '{}' ({:?})",
+                item.domain, item.target_id, target_dom
+            ));
+        }
+        if let Some(ease) = item.ease.as_deref() {
+            if !is_supported_ease(ease) {
+                return Err(format!("[PERIKSA] timeline[{i}].ease='{}' tidak didukung", ease));
+            }
+        }
+        if let Some(act) = &item.action {
+            if let Some(tgt) = &act.target {
+                if !ids.contains(&tgt.id) {
+                    return Err(format!(
+                        "[PERIKSA] timeline[{i}].action.target.id='{}' tidak ditemukan",
+                        tgt.id
+                    ));
+                }
+                check_vec3(tgt.offset, &format!("timeline[{i}].action.target.offset"), 500.0)?;
+            }
         }
         if item.path_points.len() > MAX_PATH_POINTS {
             return Err(format!("[PERIKSA] timeline[{i}].pathPoints melebihi batas {}", MAX_PATH_POINTS));
@@ -419,18 +625,52 @@ pub fn validate_universal_motion_doc(doc: &UniversalMotionDoc) -> Result<(), Str
     }
 
     for (i, tr) in doc.channels.iter().enumerate() {
-        if !ids.contains(&tr.target_id) {
+        let Some(&target_dom) = entity_domains.get(&tr.target_id) else {
             return Err(format!("[PERIKSA] channels[{i}].targetId='{}' tidak ditemukan", tr.target_id));
-        }
+        };
         if tr.channel.trim().is_empty() {
             return Err(format!("[PERIKSA] channels[{i}].channel kosong"));
+        }
+        let meta = effective_reg.get(&tr.channel).ok_or_else(|| {
+            format!("[PERIKSA] channels[{i}].channel='{}' tidak terdaftar di ChannelRegistry", tr.channel)
+        })?;
+        if !domain_compatible_with_channel(target_dom, meta.domain) {
+            return Err(format!(
+                "[PERIKSA] channels[{i}].channel='{}' domain {:?} tidak kompatibel dengan target '{}' ({:?})",
+                tr.channel, meta.domain, tr.target_id, target_dom
+            ));
         }
         if !tr.weight.is_finite() || tr.weight < 0.0 || tr.weight > 1.0 {
             return Err(format!("[PERIKSA] channels[{i}].weight harus [0..=1]"));
         }
+        if let Some(bm) = tr.blend_mode.as_deref() {
+            if !matches!(bm.trim().to_ascii_lowercase().as_str(), "override" | "additive") {
+                return Err(format!(
+                    "[PERIKSA] channels[{i}].blendMode='{}' harus 'override' atau 'additive'",
+                    bm
+                ));
+            }
+        }
+        if tr.keys.is_empty() {
+            return Err(format!("[PERIKSA] channels[{i}].keys tidak boleh kosong"));
+        }
         for (ki, k) in tr.keys.iter().enumerate() {
-            if !k.t.is_finite() || k.t < 0.0 || !k.value.is_finite() {
-                return Err(format!("[PERIKSA] channels[{i}].keys[{ki}] mengandung waktu/nilai tidak valid"));
+            if !k.t.is_finite() || k.t < 0.0 || k.t > doc.duration + 1e-4 {
+                return Err(format!(
+                    "[PERIKSA] channels[{i}].keys[{ki}].t={} tidak valid (harus 0..=duration)",
+                    k.t
+                ));
+            }
+            if !k.value.is_finite() || k.value < meta.min || k.value > meta.max {
+                return Err(format!(
+                    "[PERIKSA] channels[{i}].keys[{ki}].value={} di luar rentang [{}, {}] untuk '{}'",
+                    k.value, meta.min, meta.max, tr.channel
+                ));
+            }
+            if let Some(ease) = k.ease.as_deref() {
+                if !is_supported_ease(ease) {
+                    return Err(format!("[PERIKSA] channels[{i}].keys[{ki}].ease='{}' tidak didukung", ease));
+                }
             }
             if let Some(b) = k.bezier {
                 if b.iter().any(|x| !x.is_finite()) {
@@ -450,16 +690,18 @@ mod tests {
     fn migrates_legacy_v0_and_validates_cross_domain_v1_doc() {
         let legacy = serde_json::json!({
             "version": 0,
-            "actors": [{ "id": "hero", "preset": "aria" }],
+            "actors": [{ "id": "hero", "preset": "aria", "pos": [0.1, 0.0, 0.2] }],
             "stage": { "props": [{ "id": "cup", "kind": "crate", "pos": [0.2, 0.9, 0.5] }] },
             "camera": [{ "mode": "orbit", "target": "hero", "fov": 38.0 }],
-            "timeline": []
+            "timeline": [{ "t": [0.0, 1.5], "actor": "hero", "base": "walk" }]
         });
         let migrated = migrate_universal_motion_json(legacy).expect("v0 migration");
         assert_eq!(migrated.schema, UNIVERSAL_MOTION_SCHEMA);
         assert_eq!(migrated.schema_version, 1);
         assert_eq!(migrated.objects.len(), 1);
         assert_eq!(migrated.cameras.len(), 1);
+        assert_eq!(migrated.timeline.len(), 1);
+        assert_eq!(migrated.timeline[0].target_id, "hero");
 
         let v1 = serde_json::json!({
             "schema": UNIVERSAL_MOTION_SCHEMA,
@@ -472,19 +714,46 @@ mod tests {
                 { "id": "title_card", "domain": "text", "kind": "headline" }
             ],
             "cameras": [{ "id": "main_cam", "mode": "track", "target": "hero" }],
+            "customChannels": [
+                { "id": "halo_spin", "bone": "Head", "axis": "roll", "min": -45.0, "max": 45.0, "default": 0.0 }
+            ],
             "timeline": [
                 { "id": "b1", "t": [0.0, 2.0], "targetId": "hero", "domain": "rig", "action": { "name": "walk" } },
                 { "id": "b2", "t": [0.5, 3.0], "targetId": "title_card", "domain": "text", "action": { "name": "enter" } }
             ],
             "channels": [
-                { "targetId": "title_card", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 0.5, "value": 1.0 }] }
+                { "targetId": "title_card", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 0.5, "value": 1.0 }] },
+                { "targetId": "hero", "channel": "halo_spin", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.0, "value": 25.0 }] }
             ]
         });
         let doc = migrate_universal_motion_json(v1).expect("valid v1");
         assert_eq!(doc.timeline.len(), 2);
 
-        // Reject future version & unknown targetId
-        let bad_ver = serde_json::json!({ "schemaVersion": 99 });
-        assert!(migrate_universal_motion_json(bad_ver).unwrap_err().contains("[PERIKSA]"));
+        // Reject future version, NaN offset, zero duration, broken target refs, cycles, unknown channel
+        assert!(migrate_universal_motion_json(serde_json::json!({ "schemaVersion": 99 })).unwrap_err().contains("[PERIKSA]"));
+        assert!(migrate_universal_motion_json(serde_json::json!({
+            "schema": UNIVERSAL_MOTION_SCHEMA, "schemaVersion": 1, "duration": 2.0,
+            "actors": [{ "id": "hero" }],
+            "objects": [{ "id": "cup" }],
+            "timeline": [{ "id": "t0", "t": [1.0, 1.0], "targetId": "hero", "domain": "rig" }]
+        }))
+        .unwrap_err()
+        .contains("timeline[0].t"));
+        assert!(migrate_universal_motion_json(serde_json::json!({
+            "schema": UNIVERSAL_MOTION_SCHEMA, "schemaVersion": 1, "duration": 2.0,
+            "objects": [
+                { "id": "a", "attach": { "parentId": "b" } },
+                { "id": "b", "attach": { "parentId": "a" } }
+            ]
+        }))
+        .unwrap_err()
+        .contains("Siklus"));
+        assert!(migrate_universal_motion_json(serde_json::json!({
+            "schema": UNIVERSAL_MOTION_SCHEMA, "schemaVersion": 1, "duration": 2.0,
+            "actors": [{ "id": "hero" }],
+            "channels": [{ "targetId": "hero", "channel": "nonexistent_ch", "keys": [{ "t": 0.0, "value": 1.0 }] }]
+        }))
+        .unwrap_err()
+        .contains("channels[0].channel"));
     }
 }

@@ -142,6 +142,7 @@ pub use ik::{solve_ccd_ik_chain, JointLimits};
 pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f32, LipSyncTrack};
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};
 pub use mesh::{MeshData, Vertex};
+pub use motion_adapter::{rig_film_to_universal_motion, universal_motion_to_rig_film};
 pub use motion_library::{LlmClipView, MotionClipEntry, MotionLibrary};
 pub use motion_path::{eval_penner_ease, sample_arc_length_path, PathSample};
 pub use physics::{

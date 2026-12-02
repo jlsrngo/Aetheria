@@ -109,9 +109,9 @@ pub fn validate_effects(effects: &[EffectSpec], owner: &str) -> Result<(), Strin
             ));
         }
         if let Some(span) = eff.t {
-            if !span[0].is_finite() || !span[1].is_finite() || span[1] < span[0] {
+            if !span[0].is_finite() || !span[1].is_finite() || span[0] < 0.0 || span[1] <= span[0] {
                 return Err(format!(
-                    "[PERIKSA] {}.effects[{}].t=[{}, {}] tidak valid",
+                    "[PERIKSA] {}.effects[{}].t=[{}, {}] tidak valid (harus 0 <= t0 < t1)",
                     owner, idx, span[0], span[1]
                 ));
             }

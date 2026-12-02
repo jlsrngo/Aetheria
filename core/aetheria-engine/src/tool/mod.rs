@@ -45,6 +45,7 @@ pub mod todo;
 pub mod tool_alias;
 pub mod tool_input_repair;
 pub mod truncator;
+pub mod universal_motion_tool;
 pub mod visual_search;
 pub mod voicebox;
 pub mod webfetch;
@@ -251,6 +252,7 @@ async fn execute_tool_call_inner(
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
+        "universal_motion" => universal_motion_tool::execute_universal_motion(workspace_dir, arguments),
         "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
             voicebox::execute_voicebox(workspace_dir, arguments).await

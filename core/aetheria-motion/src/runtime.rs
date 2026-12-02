@@ -5,18 +5,19 @@
 //! so one Universal Motion JSON controls every animation domain in one synchronized timeline.
 
 use crate::contract::{
-    validate_universal_motion_doc, TransformSpec, UniversalDomain, UniversalMotionDoc,
+    validate_universal_motion_doc_with_registry, TransformSpec, UniversalDomain, UniversalMotionDoc,
 };
 use crate::effects::{
     evaluate_effect_stack, hash_effects_prefix, DeferredPassSpec, EffectPrefixCache, EffectSpec,
-    PrefixCacheKey,
+    EffectStackEvaluation, PrefixCacheKey,
 };
 use crate::interaction::{
     AttachmentEdge, AttachmentGraph, InteractionActionKind, InteractionEvent,
     ResolvedWorldTransform,
 };
 use crate::interpolation::{
-    eval_ease, interpolate_keyframes_scalar, normalize_keyframes, sample_time_clamped,
+    eval_ease, interpolate_keyframes_scalar, interpolate_keyframes_wrapped_scalar,
+    normalize_keyframes, sample_arc_length_path, sample_time_clamped, tangent_to_yaw_deg,
     ScalarKeyframe, Transform3D,
 };
 use crate::overlay::{evaluate_character_layer_stack, BlendMode, LayerStage, MotionLayer, RootMotionState};
@@ -157,30 +158,79 @@ impl DomainEvaluator for RigDomainEvaluator {
                 }),
                 ..Default::default()
             }];
+
             let mut active_actions = Vec::new();
-            for item in &ctx.doc.timeline {
-                if item.target_id == a.id && item.domain == UniversalDomain::Rig && ctx.t >= item.t[0] && ctx.t <= item.t[1] {
+            for (bi, item) in ctx.doc.timeline.iter().enumerate() {
+                if item.target_id == a.id
+                    && item.domain == UniversalDomain::Rig
+                    && ctx.t >= item.t[0]
+                    && ctx.t <= item.t[1]
+                {
                     if let Some(act) = &item.action {
                         active_actions.push(act.name.clone());
+                        let is_loco = matches!(
+                            act.name.trim().to_ascii_lowercase().as_str(),
+                            "walk" | "run" | "sneak" | "jump" | "idle"
+                        );
+                        let mut root_motion = None;
+                        if let Some(tr) = &item.transform {
+                            if tr.pos.is_some() {
+                                root_motion = Some(RootMotionState {
+                                    pos: base_tr.pos,
+                                    yaw_rad: base_tr.rot.to_euler(EulerRot::YXZ).0,
+                                    velocity: Vec3::ZERO,
+                                });
+                            }
+                        }
+                        layers.push(MotionLayer {
+                            id: format!("{}_{}", a.id, item.id),
+                            stage: if is_loco { LayerStage::Locomotion } else { LayerStage::Action },
+                            priority: bi as i32,
+                            weight: item.weight,
+                            blend_mode: BlendMode::Override,
+                            root_motion,
+                            ..Default::default()
+                        });
                     }
                 }
             }
-            let mut ch_map = HashMap::new();
-            for ((tid, ch), &v) in ctx.sampled_channels {
-                if tid == &a.id {
-                    ch_map.insert(ch.clone(), v);
+
+            // Build prioritized, weighted channel layers honoring Override vs Additive & custom bone bindings
+            for (ci, tr) in ctx.doc.channels.iter().enumerate() {
+                if tr.target_id != a.id {
+                    continue;
                 }
-            }
-            if !ch_map.is_empty() {
+                let Some(&val) = ctx.sampled_channels.get(&(a.id.clone(), tr.channel.clone())) else {
+                    continue;
+                };
+                let bm = match tr.blend_mode.as_deref().map(str::trim) {
+                    Some(s) if s.eq_ignore_ascii_case("additive") => BlendMode::Additive,
+                    _ => BlendMode::Override,
+                };
+                let mut ch_map = HashMap::new();
+                ch_map.insert(tr.channel.clone(), val);
+                let mut bone_rot_offsets = HashMap::new();
+                if let Some(binding) = ctx.registry.custom_bone_binding(&tr.channel) {
+                    let rad = val.to_radians();
+                    let q = match binding.axis.trim().to_ascii_lowercase().as_str() {
+                        "pitch" | "x" => Quat::from_rotation_x(rad),
+                        "roll" | "z" => Quat::from_rotation_z(rad),
+                        _ => Quat::from_rotation_y(rad),
+                    };
+                    bone_rot_offsets.insert(binding.bone.clone(), q);
+                }
                 layers.push(MotionLayer {
-                    id: format!("{}_channels", a.id),
+                    id: format!("{}_ch_{ci}", a.id),
                     stage: LayerStage::Overlay,
-                    weight: 1.0,
-                    blend_mode: BlendMode::Override,
+                    priority: ci as i32,
+                    weight: tr.weight,
+                    blend_mode: bm,
                     channels: ch_map,
+                    bone_rot_offsets,
                     ..Default::default()
                 });
             }
+
             let eval_pose = evaluate_character_layer_stack(&layers);
             entities.insert(
                 a.id.clone(),
@@ -189,6 +239,8 @@ impl DomainEvaluator for RigDomainEvaluator {
                     "rootPos": eval_pose.root.pos.to_array(),
                     "rootYawRad": eval_pose.root.yaw_rad,
                     "channels": eval_pose.channels,
+                    "boneRotOffsets": eval_pose.bone_rot_offsets.iter().map(|(k, q)| (k.clone(), q.to_array())).collect::<HashMap<String, [f32; 4]>>(),
+                    "activeLayers": eval_pose.active_layers,
                     "activeActions": active_actions,
                 }),
             );
@@ -227,25 +279,58 @@ impl DomainEvaluator for Motion2dDomainEvaluator {
             };
             let mut progress = 0.0f32;
             let mut active_action: Option<String> = None;
+            let mut active_weight = -1.0f32;
+            let mut active_items: Vec<String> = Vec::new();
             for item in &ctx.doc.timeline {
-                if item.target_id == o.id && item.domain == self.dom && ctx.t >= item.t[0] && ctx.t <= item.t[1] {
+                if item.target_id == o.id
+                    && (item.domain == self.dom || item.domain == UniversalDomain::Effects)
+                    && ctx.t >= item.t[0]
+                    && ctx.t <= item.t[1]
+                {
                     let span = (item.t[1] - item.t[0]).max(1e-5);
-                    progress = eval_ease(item.ease.as_deref(), None, ((ctx.t - item.t[0]) / span).clamp(0.0, 1.0));
-                    active_action = item.action.as_ref().map(|a| a.name.clone());
+                    let u = ((ctx.t - item.t[0]) / span).clamp(0.0, 1.0);
+                    let p = eval_ease(item.ease.as_deref(), None, u);
+                    active_items.push(item.id.clone());
+                    // Explicit deterministic conflict resolution: higher weight wins, ties break to later timeline order
+                    if item.weight >= active_weight {
+                        active_weight = item.weight;
+                        progress = p;
+                        active_action = item.action.as_ref().map(|a| a.name.clone());
+                    }
                 }
+            }
+            let mut resolved_tr = ctx.resolved_transforms.get(&o.id).map(|r| r.world).unwrap_or_default();
+            let mut x = get_ch("x", resolved_tr.pos.x);
+            let mut y = get_ch("y", resolved_tr.pos.y);
+            if o.domain == UniversalDomain::Html2d || o.domain == UniversalDomain::Text || o.domain == UniversalDomain::Svg || o.domain == UniversalDomain::Shape {
+                // Allow AttachmentGraph world offsets to drive 2D entities when not overridden by x/y channels
+                if !ctx.sampled_channels.contains_key(&(o.id.clone(), "x".to_string())) {
+                    x = resolved_tr.pos.x;
+                }
+                if !ctx.sampled_channels.contains_key(&(o.id.clone(), "y".to_string())) {
+                    y = resolved_tr.pos.y;
+                }
+                resolved_tr.pos.x = x;
+                resolved_tr.pos.y = y;
             }
             entities.insert(
                 o.id.clone(),
                 json!({
                     "kind": o.kind,
-                    "x": get_ch("x", 0.0),
-                    "y": get_ch("y", 0.0),
+                    "x": x,
+                    "y": y,
+                    "pos": resolved_tr.pos.to_array(),
                     "scale": get_ch("scale", 1.0),
                     "rotationDeg": get_ch("rotationDeg", 0.0),
                     "opacity": get_ch("opacity", 1.0),
                     "blurPx": get_ch("blurPx", 0.0),
+                    "glowIntensity": get_ch("glowIntensity", 0.0),
+                    "drawProgress": get_ch("svg.drawProgress", 1.0),
+                    "trackingPx": get_ch("text.trackingPx", 0.0),
+                    "cornerRadius": get_ch("shape.cornerRadius", 0.0),
                     "progress": progress,
                     "activeAction": active_action,
+                    "activeTimelineItems": active_items,
                 }),
             );
         }
@@ -307,7 +392,21 @@ impl UniversalMotionRuntime {
         t_sec: f32,
         cache: &mut EffectPrefixCache,
     ) -> Result<UniversalFrameSnapshot, String> {
-        validate_universal_motion_doc(doc)?;
+        validate_universal_motion_doc_with_registry(doc, &self.registry)?;
+        let mut active_reg = ChannelRegistry::with_builtin_domains();
+        for cid in self.registry.all_ids() {
+            if active_reg.get(cid).is_none() {
+                if let Some(meta) = self.registry.get(cid) {
+                    let _ = active_reg.register_channel(meta.clone());
+                }
+            }
+        }
+        for cb in &doc.custom_channels {
+            active_reg.register_custom_bone_channel(cb.clone())?;
+        }
+        let active_ch_ids: Vec<String> = doc.channels.iter().map(|c| c.channel.clone()).collect();
+        let _ = active_reg.topological_order_for(&active_ch_ids)?;
+
         let t = sample_time_clamped(t_sec, doc.duration);
 
         // 1. Sample all channels deterministically through unified registry & interpolator
@@ -324,30 +423,65 @@ impl UniversalMotionRuntime {
                 })
                 .collect();
             let norm_keys = normalize_keyframes(keys)?;
-            let def_v = self.registry.get(&tr.channel).map(|m| m.default).unwrap_or(0.0);
-            let raw = interpolate_keyframes_scalar(&norm_keys, t, def_v);
-            let clamped = self
-                .registry
-                .evaluate(&tr.channel, raw)
-                .unwrap_or(raw);
+            let meta_opt = active_reg.get(&tr.channel);
+            let def_v = meta_opt.map(|m| m.default).unwrap_or(0.0);
+            let raw = if let Some(m) = meta_opt {
+                if m.wrap {
+                    interpolate_keyframes_wrapped_scalar(&norm_keys, t, def_v, m.min, m.max)
+                } else {
+                    interpolate_keyframes_scalar(&norm_keys, t, def_v)
+                }
+            } else {
+                interpolate_keyframes_scalar(&norm_keys, t, def_v)
+            };
+            let clamped = active_reg.evaluate(&tr.channel, raw).unwrap_or(raw);
             sampled_channels.insert((tr.target_id.clone(), tr.channel.clone()), clamped);
         }
 
-        // 2. Build unified local transforms, attachment DAG, and semantic interaction events
-        let mut local_transforms = HashMap::new();
+        // 2. Build unified time-varying local transforms, attachment DAG, and semantic interaction events
+        let mut entity_ids: Vec<String> = Vec::with_capacity(doc.actors.len() + doc.objects.len() + doc.cameras.len());
         let mut custom_anchors = HashMap::new();
+        let mut half_extents = HashMap::new();
         let mut graph = AttachmentGraph::default();
         for a in &doc.actors {
-            local_transforms.insert(a.id.clone(), transform_from_spec(&a.transform));
+            entity_ids.push(a.id.clone());
+            if let Some(bones_val) = a.metadata.get("anchors").and_then(Value::as_object) {
+                let mut a_map = HashMap::new();
+                for (k, v) in bones_val {
+                    if let Some(arr) = v.as_array() {
+                        if arr.len() == 3 {
+                            a_map.insert(
+                                k.clone(),
+                                [
+                                    arr[0].as_f64().unwrap_or(0.0) as f32,
+                                    arr[1].as_f64().unwrap_or(0.0) as f32,
+                                    arr[2].as_f64().unwrap_or(0.0) as f32,
+                                ],
+                            );
+                        }
+                    }
+                }
+                if !a_map.is_empty() {
+                    custom_anchors.insert(a.id.clone(), a_map);
+                }
+            }
         }
         for o in &doc.objects {
-            let mut tr = transform_from_spec(&o.transform);
-            if let Some(&px) = sampled_channels.get(&(o.id.clone(), "object.posX".into())) { tr.pos.x = px; }
-            if let Some(&py) = sampled_channels.get(&(o.id.clone(), "object.posY".into())) { tr.pos.y = py; }
-            if let Some(&pz) = sampled_channels.get(&(o.id.clone(), "object.posZ".into())) { tr.pos.z = pz; }
-            local_transforms.insert(o.id.clone(), tr);
+            entity_ids.push(o.id.clone());
             if !o.anchors.is_empty() {
                 custom_anchors.insert(o.id.clone(), o.anchors.clone());
+            }
+            if let Some(arr) = o.metadata.get("halfExtents").and_then(Value::as_array) {
+                if arr.len() == 3 {
+                    half_extents.insert(
+                        o.id.clone(),
+                        Vec3::new(
+                            arr[0].as_f64().unwrap_or(0.1) as f32,
+                            arr[1].as_f64().unwrap_or(0.1) as f32,
+                            arr[2].as_f64().unwrap_or(0.1) as f32,
+                        ),
+                    );
+                }
             }
             if let Some(att) = &o.attach {
                 graph.add_edge(AttachmentEdge {
@@ -361,8 +495,64 @@ impl UniversalMotionRuntime {
             }
         }
         for c in &doc.cameras {
-            local_transforms.insert(c.id.clone(), transform_from_spec(&c.transform));
+            entity_ids.push(c.id.clone());
         }
+
+        let sample_entity_local = |id: &str, tau: f32| -> Transform3D {
+            let mut tr = if let Some(a) = doc.actors.iter().find(|x| x.id == id) {
+                transform_from_spec(&a.transform)
+            } else if let Some(o) = doc.objects.iter().find(|x| x.id == id) {
+                let mut t3 = transform_from_spec(&o.transform);
+                if (tau - t).abs() <= 1e-4 {
+                    if let Some(&px) = sampled_channels.get(&(o.id.clone(), "object.posX".into())) { t3.pos.x = px; }
+                    if let Some(&py) = sampled_channels.get(&(o.id.clone(), "object.posY".into())) { t3.pos.y = py; }
+                    if let Some(&pz) = sampled_channels.get(&(o.id.clone(), "object.posZ".into())) { t3.pos.z = pz; }
+                }
+                t3
+            } else if let Some(c) = doc.cameras.iter().find(|x| x.id == id) {
+                transform_from_spec(&c.transform)
+            } else {
+                Transform3D::default()
+            };
+
+            // Evaluate chronological timeline transform / pathPoints up to `tau`
+            let mut items: Vec<_> = doc.timeline.iter().filter(|it| it.target_id == id).collect();
+            items.sort_by(|a, b| a.t[0].total_cmp(&b.t[0]));
+            for it in items {
+                let is_move_item = it.transform.is_some()
+                    || !it.path_points.is_empty();
+                let is_place_or_push = it.action.as_ref().is_some_and(|a| {
+                    matches!(a.name.trim().to_ascii_lowercase().as_str(), "place" | "push" | "grab" | "release" | "attach" | "detach")
+                });
+                if !is_move_item || is_place_or_push {
+                    continue;
+                }
+                if tau < it.t[0] {
+                    break;
+                }
+                let end_pos = it
+                    .transform
+                    .as_ref()
+                    .and_then(|x| x.pos)
+                    .or_else(|| it.path_points.last().copied())
+                    .map(Vec3::from_array)
+                    .unwrap_or(tr.pos);
+                let span = (it.t[1] - it.t[0]).max(1e-5);
+                let u = ((tau - it.t[0]) / span).clamp(0.0, 1.0);
+                let w = eval_ease(it.ease.as_deref(), None, u);
+                if !it.path_points.is_empty() {
+                    let s = sample_arc_length_path(tr.pos, &it.path_points, end_pos, w);
+                    tr.pos = s.pos;
+                    let yaw_deg = tangent_to_yaw_deg(s.tangent, tr.rot.to_euler(EulerRot::YXZ).0.to_degrees());
+                    tr.rot = Quat::from_rotation_y(yaw_deg.to_radians());
+                } else if let Some(tf) = &it.transform {
+                    if tf.pos.is_some() {
+                        tr.pos = tr.pos.lerp(end_pos, w);
+                    }
+                }
+            }
+            tr
+        };
 
         let mut interactions = Vec::new();
         for item in &doc.timeline {
@@ -377,35 +567,69 @@ impl UniversalMotionRuntime {
                     _ => None,
                 };
                 if let (Some(kind), Some(tgt)) = (kind_opt, &act.target) {
+                    let hand_bone = act
+                        .params
+                        .get("handBone")
+                        .or_else(|| act.params.get("hand_bone"))
+                        .and_then(Value::as_str)
+                        .map(str::to_string);
+                    let push_delta = act
+                        .params
+                        .get("pushDelta")
+                        .or_else(|| act.params.get("push_delta"))
+                        .and_then(Value::as_array)
+                        .and_then(|arr| {
+                            if arr.len() == 3 {
+                                Some([
+                                    arr[0].as_f64()? as f32,
+                                    arr[1].as_f64()? as f32,
+                                    arr[2].as_f64()? as f32,
+                                ])
+                            } else {
+                                None
+                            }
+                        })
+                        .or_else(|| {
+                            if kind == InteractionActionKind::Push {
+                                item.transform.as_ref().and_then(|tr| tr.pos)
+                            } else {
+                                None
+                            }
+                        });
                     interactions.push(InteractionEvent {
                         id: item.id.clone(),
                         actor_id: item.target_id.clone(),
                         object_id: tgt.id.clone(),
                         action: kind,
                         anchor: tgt.anchor.clone(),
-                        hand_bone: None,
+                        hand_bone,
                         from_t: item.t[0],
                         to_t: Some(item.t[1]),
-                        target_pos: item.transform.as_ref().and_then(|tr| tr.pos),
-                        push_delta: None,
+                        target_pos: if kind == InteractionActionKind::Push {
+                            None
+                        } else {
+                            item.transform.as_ref().and_then(|tr| tr.pos)
+                        },
+                        push_delta,
                     });
                 }
             }
         }
 
-        let resolved_transforms = graph.resolve_world_transforms(
-            &local_transforms,
+        let resolved_transforms = graph.resolve_world_transforms_with_sampler(
+            &entity_ids,
+            &sample_entity_local,
             &custom_anchors,
-            &HashMap::new(),
+            &half_extents,
             &interactions,
             t,
         )?;
 
-        // 3. Evaluate domains in deterministic dependency schedule order
+        // 3. Evaluate domains in deterministic dependency schedule order (Rig -> Object -> Camera -> 2D/Effects)
         let schedule_order = [
+            UniversalDomain::Rig,
             UniversalDomain::Object,
             UniversalDomain::Camera,
-            UniversalDomain::Rig,
             UniversalDomain::Html2d,
             UniversalDomain::Svg,
             UniversalDomain::Text,
@@ -415,7 +639,7 @@ impl UniversalMotionRuntime {
         let ctx = DomainEvalContext {
             t,
             doc,
-            registry: &self.registry,
+            registry: &active_reg,
             resolved_transforms: &resolved_transforms,
             sampled_channels: &sampled_channels,
         };
@@ -426,7 +650,7 @@ impl UniversalMotionRuntime {
             }
         }
 
-        // 4. Evaluate composable effect stacks on objects + timeline items and record prefix checkpoints
+        // 4. Evaluate composable effect stacks on objects + timeline items with real prefix-cache lookup & store
         let mut deferred_passes = Vec::new();
         let gen_id = cache.generation();
         for o in &doc.objects {
@@ -439,10 +663,27 @@ impl UniversalMotionRuntime {
             if combined.is_empty() {
                 continue;
             }
-            let eval = evaluate_effect_stack(&o.id, &combined, t);
+            let mut hashes = hash_effects_prefix(&combined);
+            let t_salt = ((t * 1000.0).round() as i64 as u64).wrapping_mul(0x9e3779b97f4a7c15);
+            for h in &mut hashes {
+                *h ^= t_salt;
+            }
+            let eval = if !combined.is_empty() && EffectPrefixCache::is_checkpoint_eligible(&combined) {
+                if let Some((_ci, cached_bytes)) = cache.resume_from(&o.id, combined.len(), &hashes, &combined) {
+                    if let Ok(prev) = serde_json::from_slice::<EffectStackEvaluation>(&cached_bytes) {
+                        prev
+                    } else {
+                        evaluate_effect_stack(&o.id, &combined, t)
+                    }
+                } else {
+                    evaluate_effect_stack(&o.id, &combined, t)
+                }
+            } else {
+                evaluate_effect_stack(&o.id, &combined, t)
+            };
+
             deferred_passes.extend(eval.deferred_passes.clone());
             if eval.checkpoint_eligible {
-                let hashes = hash_effects_prefix(&combined);
                 for ci in 0..combined.len().saturating_sub(1) {
                     if EffectPrefixCache::is_safe_checkpoint(&combined, ci) {
                         let key = PrefixCacheKey {

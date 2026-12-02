@@ -55,6 +55,7 @@ mod story_characterization_tests;
 pub mod styles;
 pub mod subtitles;
 pub mod types;
+pub mod universal_interpreter;
 pub mod video_reference;
 pub mod visual_hash;
 
@@ -294,6 +295,18 @@ pub fn router() -> Router {
         )
         .route("/api/studio/film-lint", post(motion::handle_film_lint))
         .route("/api/studio/film-html", get(motion::handle_film_html))
+        .route(
+            "/api/studio/universal-motion/validate",
+            post(universal_interpreter::handle_validate_universal_motion),
+        )
+        .route(
+            "/api/studio/universal-motion/evaluate",
+            post(universal_interpreter::handle_evaluate_universal_motion),
+        )
+        .route(
+            "/api/studio/universal-motion/compile",
+            post(universal_interpreter::handle_compile_universal_motion),
+        )
         .route(
             "/api/studio/ws-asset/*relpath",
             get(assets::handle_ws_asset),

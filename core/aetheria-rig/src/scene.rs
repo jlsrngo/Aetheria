@@ -33,10 +33,9 @@ use crate::spring::{evaluate_stateless_spring, SpringParams};
 use crate::sprite_clip::{emit_sprite_clip_actor, LoadedSpriteClip};
 use crate::stage::{build_stage_draw_items_at, resolve_stage_environment};
 use crate::universal_motion::{
-    apply_beat_semantic_targets, apply_channel_motion_overlay, evaluate_prop_transform,
-    resolve_scene_props_at,
+    apply_beat_semantic_targets, apply_channel_motion_overlay, resolve_scene_props_with_history,
 };
-use glam::Vec3;
+use glam::{Quat, Vec3};
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -199,8 +198,8 @@ impl RigScene {
                     accumulate_skeleton_aabb(&skel, actor.scale, actor_h, &mut aabb);
                 }
                 if let Some(ref tid) = beat.target {
-                    if let Some(prop) = prop_map.get(tid) {
-                        let p = evaluate_prop_transform(prop, ts).0;
+                    let resolved_ts = self.resolve_prop_transforms_at(ts);
+                    if let Some(&(p, _, _)) = resolved_ts.get(tid) {
                         aabb.include_sphere(p, 0.35);
                     }
                 }
@@ -314,19 +313,87 @@ impl RigScene {
         t: f32,
         auto_vo: Option<(f32, Viseme)>,
         arms_locked: bool,
+        preserve_arms: bool,
+        head_locked: bool,
     ) {
         if tl.upper_action.is_none() && auto_vo.is_some_and(|(open, _)| open > 0.14) {
+            let preserve_l = preserve_arms || pose.hand_ik_l.is_some();
+            let preserve_r = preserve_arms || pose.hand_ik_r.is_some();
+            let saved_l = if preserve_l {
+                Some([
+                    pose.local_rot[BoneId::UpperArmL.idx()],
+                    pose.local_rot[BoneId::ForeArmL.idx()],
+                    pose.local_rot[BoneId::HandL.idx()],
+                ])
+            } else {
+                None
+            };
+            let saved_r = if preserve_r {
+                Some([
+                    pose.local_rot[BoneId::UpperArmR.idx()],
+                    pose.local_rot[BoneId::ForeArmR.idx()],
+                    pose.local_rot[BoneId::HandR.idx()],
+                ])
+            } else {
+                None
+            };
+            let saved_head = if head_locked || tl.focus_target.is_some() {
+                Some([pose.local_rot[BoneId::Neck.idx()], pose.local_rot[BoneId::Head.idx()]])
+            } else {
+                None
+            };
             let mut talk_tl = tl.clone();
             talk_tl.upper_action = Some("talk_gesture".into());
             let w = if arms_locked { 0.22 } else { 0.45 };
             talk_tl.upper_weight = w;
             let talk_pose = build_procedural_pose(&talk_tl, a_props, scale, t);
             pose.blend_upper(&talk_pose, w);
+            if let Some(sa) = saved_l {
+                for (b, q) in [BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL].into_iter().zip(sa) {
+                    pose.local_rot[b.idx()] = q;
+                }
+            }
+            if let Some(sa) = saved_r {
+                for (b, q) in [BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR].into_iter().zip(sa) {
+                    pose.local_rot[b.idx()] = q;
+                }
+            }
+            if let Some([neck_q, head_q]) = saved_head {
+                pose.local_rot[BoneId::Neck.idx()] = neck_q;
+                pose.local_rot[BoneId::Head.idx()] = head_q;
+            }
         }
     }
 
-    /// Evaluates an actor's smoothly crossfaded pose (0.28s full-body C1 blend across beat transitions)
-    /// plus BVH grounded retargeting, ControlRig keyframes, auto talk micro-gestures, and manual F-Curve IK.
+    /// Resolves unified world `(pos, rot, scale)` for every prop at time `t`
+    /// including active `attachTo` carry constraints and post-release pose persistence.
+    pub fn resolve_prop_transforms_at(&self, t_sec: f32) -> HashMap<String, (Vec3, Quat, f32)> {
+        let t = t_sec.max(0.0);
+        let prop_map: HashMap<String, &PropSpec> = self
+            .spec
+            .stage
+            .props
+            .iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+        let mut skels = HashMap::with_capacity(self.spec.actors.len());
+        for actor in &self.spec.actors {
+            let a_props = self.actor_props(actor);
+            let (_, pose, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, t, None);
+            skels.insert(actor.id.clone(), WorldSkeleton::solve(&pose, a_props, actor.scale));
+        }
+        let sample_actor = |aid: &str, tau: f32| -> Option<WorldSkeleton> {
+            self.spec.actors.iter().find(|a| a.id == aid).map(|a| {
+                let a_props = self.actor_props(a);
+                let (_, p, _, _) = self.eval_actor_pose_inner(a, &prop_map, None, false, tau, None);
+                WorldSkeleton::solve(&p, a_props, a.scale)
+            })
+        };
+        resolve_scene_props_with_history(&self.spec.stage.props, &skels, Some(&sample_actor), t)
+    }
+
+    /// Evaluates an actor's smoothly crossfaded pose plus BVH/clip retargeting, ControlRig keyframes,
+    /// overlays, semantic targets, VO talk, and manual F-Curve IK.
     fn eval_actor_pose_at(
         &self,
         actor: &ActorSpec,
@@ -334,6 +401,20 @@ impl RigScene {
         t: f32,
         auto_vo: Option<(f32, Viseme)>,
     ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
+        let props = self.resolve_prop_transforms_at(t);
+        let (tl, pose, _, _) = self.eval_actor_pose_inner(actor, prop_map, Some(&props), true, t, auto_vo);
+        (tl, pose)
+    }
+
+    fn eval_actor_pose_inner(
+        &self,
+        actor: &ActorSpec,
+        prop_map: &HashMap<String, &PropSpec>,
+        resolved_props: Option<&HashMap<String, (Vec3, Quat, f32)>>,
+        apply_semantics: bool,
+        t: f32,
+        auto_vo: Option<(f32, Viseme)>,
+    ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose, bool, bool) {
         let a_props = self.actor_props(actor);
         let mut tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
         if let Some(rel_mk) = actor.marker_track_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -341,22 +422,12 @@ impl RigScene {
                 let mut pose = track.sample_pose(t, tl.pos, tl.yaw_deg.to_radians(), a_props, actor.scale);
                 tl.yaw_deg = pose.root_yaw_rad.to_degrees();
                 tl.pos = pose.root_pos;
-                Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true);
+                Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true, false, false);
                 apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
-                return (tl, pose);
+                return (tl, pose, true, false);
             }
         }
-        let cm_compiled = self
-            .channel_motions_cache
-            .get(&format!("inline:{}", actor.id))
-            .or_else(|| {
-                actor
-                    .channel_motion_path
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .and_then(|rel| self.channel_motions_cache.get(rel))
-            });
+        let cm_compiled = self.actor_channel_motion(actor);
         if let Some(compiled) = cm_compiled {
             if !compiled.is_overlay() {
                 let reg = crate::control_channels::ControlChannels::load_embedded();
@@ -372,31 +443,21 @@ impl RigScene {
                     &mut pose,
                     &compiled.sample_custom_bone_values(t),
                 );
-                if tl.hand_pose.is_none() {
-                    tl.hand_pose = cm_hp;
-                }
-                if tl.hand_l_pose.is_none() {
-                    tl.hand_l_pose = cm_hl;
-                }
-                if tl.hand_r_pose.is_none() {
-                    tl.hand_r_pose = cm_hr;
-                }
+                if tl.hand_pose.is_none() { tl.hand_pose = cm_hp; }
+                if tl.hand_l_pose.is_none() { tl.hand_l_pose = cm_hl; }
+                if tl.hand_r_pose.is_none() { tl.hand_r_pose = cm_hr; }
                 tl.yaw_deg = pose.root_yaw_rad.to_degrees();
                 tl.pos = pose.root_pos;
-                apply_beat_semantic_targets(
-                    &mut pose,
-                    &tl,
-                    &actor.id,
-                    &self.spec.actors,
-                    &self.spec.timeline,
-                    prop_map,
-                    a_props,
-                    actor.scale,
-                    t,
-                );
-                Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true);
+                let mut head_locked = compiled.doc.tracks.iter().any(|tr| tr.ch.starts_with("head"));
+                if apply_semantics {
+                    head_locked |= apply_beat_semantic_targets(
+                        &mut pose, &tl, &actor.id, &self.spec.actors, &self.spec.timeline,
+                        prop_map, resolved_props, a_props, actor.scale, t,
+                    );
+                }
+                Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true, false, head_locked);
                 apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
-                return (tl, pose);
+                return (tl, pose, true, head_locked);
             }
         }
         let cr_is_overlay = actor
@@ -413,31 +474,21 @@ impl RigScene {
                 actor.scale,
             );
             let (_, ck_hp, ck_hl, ck_hr) = sample_control_rig_meta(&actor.control_rig_keys, t);
-            if tl.hand_pose.is_none() {
-                tl.hand_pose = ck_hp;
-            }
-            if tl.hand_l_pose.is_none() {
-                tl.hand_l_pose = ck_hl;
-            }
-            if tl.hand_r_pose.is_none() {
-                tl.hand_r_pose = ck_hr;
-            }
+            if tl.hand_pose.is_none() { tl.hand_pose = ck_hp; }
+            if tl.hand_l_pose.is_none() { tl.hand_l_pose = ck_hl; }
+            if tl.hand_r_pose.is_none() { tl.hand_r_pose = ck_hr; }
             tl.yaw_deg = pose.root_yaw_rad.to_degrees();
             tl.pos = pose.root_pos;
-            apply_beat_semantic_targets(
-                &mut pose,
-                &tl,
-                &actor.id,
-                &self.spec.actors,
-                &self.spec.timeline,
-                prop_map,
-                a_props,
-                actor.scale,
-                t,
-            );
-            Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true);
+            let mut head_locked = false;
+            if apply_semantics {
+                head_locked |= apply_beat_semantic_targets(
+                    &mut pose, &tl, &actor.id, &self.spec.actors, &self.spec.timeline,
+                    prop_map, resolved_props, a_props, actor.scale, t,
+                );
+            }
+            Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true, false, head_locked);
             apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
-            return (tl, pose);
+            return (tl, pose, true, head_locked);
         }
         let mut pose = self.eval_raw_pose(&tl, a_props, actor.scale, t);
 
@@ -463,9 +514,11 @@ impl RigScene {
             }
         }
 
+        let mut arms_locked = tl.upper_action.is_some();
+        let mut head_locked = false;
         if cr_is_overlay && !actor.control_rig_keys.is_empty() {
             let reg = crate::control_channels::ControlChannels::load_embedded();
-            crate::universal_motion::apply_control_rig_keys_overlay(
+            let (al, hl) = crate::universal_motion::apply_control_rig_keys_overlay(
                 &mut pose,
                 &actor.control_rig_keys,
                 reg,
@@ -474,28 +527,35 @@ impl RigScene {
                 actor.scale,
                 t,
             );
+            arms_locked |= al;
+            head_locked |= hl;
         }
 
         if let Some(compiled) = cm_compiled {
             if compiled.is_overlay() {
                 let reg = crate::control_channels::ControlChannels::load_embedded();
-                apply_channel_motion_overlay(&mut pose, compiled, reg, &mut tl, a_props, actor.scale, t);
+                let (al, hl) = apply_channel_motion_overlay(&mut pose, compiled, reg, &mut tl, a_props, actor.scale, t);
+                arms_locked |= al;
+                head_locked |= hl;
             }
         }
-        apply_beat_semantic_targets(
-            &mut pose,
-            &tl,
-            &actor.id,
-            &self.spec.actors,
-            &self.spec.timeline,
-            prop_map,
-            a_props,
-            actor.scale,
-            t,
-        );
-        Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, false);
+        if apply_semantics {
+            head_locked |= apply_beat_semantic_targets(
+                &mut pose,
+                &tl,
+                &actor.id,
+                &self.spec.actors,
+                &self.spec.timeline,
+                prop_map,
+                resolved_props,
+                a_props,
+                actor.scale,
+                t,
+            );
+        }
+        Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, arms_locked, arms_locked, head_locked);
         apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
-        (tl, pose)
+        (tl, pose, arms_locked, head_locked)
     }
 
     /// Renders a single frame at `t_sec` into a tightly packed `width * height * 4` RGBA8 buffer.
@@ -566,34 +626,40 @@ impl RigScene {
             .map(|p| (p.id.clone(), p))
             .collect();
 
-        // 1a. Evaluate base poses & collect actor root positions so Camera3D resolves cleanly
+        // 1a. Evaluate base poses (with unified resolved props) & collect actor root positions
+        let resolved_props_at_t = self.resolve_prop_transforms_at(t);
         let mut actor_positions: HashMap<String, Vec3> = HashMap::new();
         let mut base_evals: Vec<(
             &ActorSpec,
             crate::motion::ActorTimelineState,
             crate::skeleton::SkeletonPose,
             Option<(f32, Viseme)>,
+            bool,
         )> = Vec::with_capacity(self.spec.actors.len());
 
         for actor in &self.spec.actors {
             let auto_vo = vo_mouth.or_else(|| self.vo_lipsync.as_ref().map(|tr| tr.sample(t_pose)));
-            let (tl, pose) = self.eval_actor_pose_at(actor, &prop_map, t_pose, auto_vo);
+            let (tl, pose, _, head_locked) = self.eval_actor_pose_inner(
+                actor,
+                &prop_map,
+                Some(&resolved_props_at_t),
+                true,
+                t_pose,
+                auto_vo,
+            );
             actor_positions.insert(actor.id.clone(), pose.root_pos);
-            base_evals.push((actor, tl, pose, auto_vo));
+            base_evals.push((actor, tl, pose, auto_vo, head_locked));
         }
 
-        // 1b. Evaluate active camera so `lookAtCamera` actors keep head & eyes trained on the lens
-        let prop_pos_map: HashMap<String, Vec3> = self
-            .spec
-            .stage
-            .props
+        // 1b. Evaluate active camera using the SAME unified prop transforms (zero divergence with renderer!)
+        let pre_prop_pos_map: HashMap<String, Vec3> = resolved_props_at_t
             .iter()
-            .map(|p| (p.id.clone(), evaluate_prop_transform(p, t).0))
+            .map(|(k, &(p, _, _))| (k.clone(), p))
             .collect();
-        let camera = evaluate_camera_with_overrides(
+        let pre_camera = evaluate_camera_with_overrides(
             &self.spec.camera,
             &actor_positions,
-            Some(&prop_pos_map),
+            Some(&pre_prop_pos_map),
             Some(&self.union_fit_cameras),
             t,
         );
@@ -611,15 +677,17 @@ impl RigScene {
             u64,
         )> = Vec::with_capacity(base_evals.len());
 
-        for (actor, mut tl, mut pose, auto_vo) in base_evals {
+        for (actor, mut tl, mut pose, auto_vo, head_locked) in base_evals {
             let a_props = self.actor_props(actor);
-            let look_cam = (!actor.control_rig_keys.is_empty()
-                && sample_control_rig_meta(&actor.control_rig_keys, t_pose).0)
-                || self.actor_channel_motion(actor).is_some_and(|cm| cm.sample_events_at(t_pose).0);
+            let look_cam = tl.focus_target.is_none()
+                && !head_locked
+                && ((!actor.control_rig_keys.is_empty()
+                    && sample_control_rig_meta(&actor.control_rig_keys, t_pose).0)
+                    || self.actor_channel_motion(actor).is_some_and(|cm| cm.sample_events_at(t_pose).0));
             if look_cam {
                 let pre_skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
                 let head_pos = pre_skel.bone_pos(BoneId::Head);
-                let to_cam = camera.eye - head_pos;
+                let to_cam = pre_camera.eye - head_pos;
                 let horiz = (to_cam.x * to_cam.x + to_cam.z * to_cam.z).sqrt().max(1e-4);
                 let cam_yaw = to_cam.x.atan2(to_cam.z);
                 let rel_yaw = (cam_yaw - pose.root_yaw_rad + std::f32::consts::PI)
@@ -636,8 +704,13 @@ impl RigScene {
                 ];
             }
 
-            // Chained stateless angular pendulum follow-through (Head, ForeArms, or custom spring_bones)
-            let spring_cfgs = AngularSpringConfig::from_specs(&actor.spring_bones);
+            // Chained stateless angular pendulum follow-through (preserving Hand IK & focusTarget locks!)
+            let mut spring_cfgs = AngularSpringConfig::from_specs(&actor.spring_bones);
+            spring_cfgs.retain(|cfg| {
+                !((pose.hand_ik_l.is_some() && cfg.bone == BoneId::ForeArmL)
+                    || (pose.hand_ik_r.is_some() && cfg.bone == BoneId::ForeArmR)
+                    || ((head_locked || tl.focus_target.is_some() || look_cam) && cfg.bone == BoneId::Head))
+            });
             apply_angular_springs(
                 &mut pose,
                 t_pose,
@@ -645,7 +718,7 @@ impl RigScene {
                 a_props,
                 actor.scale,
                 &spring_cfgs,
-                |tau| self.eval_actor_pose_at(actor, &prop_map, tau, None).1,
+                |tau| self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None).1,
             );
             let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
 
@@ -655,12 +728,12 @@ impl RigScene {
                 .map(|s| s.hair_spring)
                 .unwrap_or(SpringParams::DEFAULT_SECONDARY);
             let hair_offset = evaluate_stateless_spring(t_pose, fps, hair_params, 10, |tau| {
-                let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
+                let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
                 let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                 w_tau.bone_pos(BoneId::Head)
             });
             let bowtie_offset = evaluate_stateless_spring(t_pose, fps, SpringParams::BOWTIE, 8, |tau| {
-                let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
+                let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
                 let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                 w_tau.bone_pos(BoneId::Neck)
             });
@@ -672,7 +745,7 @@ impl RigScene {
                     fps,
                     VerletChainParams::hero_scarf(actor.scale),
                     |tau| {
-                        let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
+                        let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
                         let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                         let neck_p = w_tau.bone_pos(BoneId::Neck);
                         let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
@@ -686,7 +759,7 @@ impl RigScene {
                     fps,
                     VerletChainParams::hero_cape(actor.scale),
                     |tau| {
-                        let (_, p_tau) = self.eval_actor_pose_at(actor, &prop_map, tau, None);
+                        let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
                         let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                         let neck_p = w_tau.bone_pos(BoneId::Neck);
                         let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
@@ -760,12 +833,35 @@ impl RigScene {
             ));
         }
 
-        // 2. Build 3D stage environment using resolved Camera3D, animated props, & attachTo constraints
+        // 2. Compute SINGLE final resolved prop transforms shared verbatim by Camera3D and Stage Renderer
         let actor_skel_map: HashMap<String, WorldSkeleton> = solved_actors
             .iter()
             .map(|(a, _, sk, ..)| (a.id.clone(), sk.clone()))
             .collect();
-        let prop_overrides = resolve_scene_props_at(&self.spec.stage.props, &actor_skel_map, t);
+        let sample_actor_hist = |aid: &str, tau: f32| -> Option<WorldSkeleton> {
+            self.spec.actors.iter().find(|a| a.id == aid).map(|a| {
+                let a_props = self.actor_props(a);
+                let (_, p, _, _) = self.eval_actor_pose_inner(a, &prop_map, None, false, tau, None);
+                WorldSkeleton::solve(&p, a_props, a.scale)
+            })
+        };
+        let prop_overrides = resolve_scene_props_with_history(
+            &self.spec.stage.props,
+            &actor_skel_map,
+            Some(&sample_actor_hist),
+            t,
+        );
+        let final_prop_pos_map: HashMap<String, Vec3> = prop_overrides
+            .iter()
+            .map(|(k, &(p, _, _))| (k.clone(), p))
+            .collect();
+        let camera = evaluate_camera_with_overrides(
+            &self.spec.camera,
+            &actor_positions,
+            Some(&final_prop_pos_map),
+            Some(&self.union_fit_cameras),
+            t,
+        );
         let mut items: Vec<DrawItem> = Vec::with_capacity(96);
         build_stage_draw_items_at(
             &self.spec.stage,
@@ -1034,10 +1130,15 @@ impl RigScene {
             solved.push((actor, skel));
         }
 
+        let resolved_props = self.resolve_prop_transforms_at(t);
+        let prop_pos_map: HashMap<String, Vec3> = resolved_props
+            .iter()
+            .map(|(k, &(p, _, _))| (k.clone(), p))
+            .collect();
         let camera = evaluate_camera_with_overrides(
             &self.spec.camera,
             &actor_positions,
-            None,
+            Some(&prop_pos_map),
             Some(&self.union_fit_cameras),
             t,
         );

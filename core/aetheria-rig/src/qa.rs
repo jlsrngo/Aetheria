@@ -205,10 +205,21 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
                 clamp_frames += 1;
             }
 
-            // Contra-lateral arm-leg check during steady locomotion (projected onto actor forward axis)
+            // Contra-lateral arm-leg check during steady locomotion (skip when upper gesture, arm overlay, or hand IK owns arms)
+            let arms_overridden = pose.hand_ik_l.is_some()
+                || pose.hand_ik_r.is_some()
+                || scene.actor_channel_motion(actor).is_some_and(|cm| {
+                    cm.is_overlay()
+                        && cm
+                            .doc
+                            .tracks
+                            .iter()
+                            .any(|tr| tr.ch.starts_with("armL.") || tr.ch.starts_with("armR."))
+                });
             if (tl.base_action.eq_ignore_ascii_case("walk")
                 || tl.base_action.eq_ignore_ascii_case("run"))
                 && tl.upper_action.is_none()
+                && !arms_overridden
                 && tl.local_t > 0.30
             {
                 let fwd = (skel.bone_rot(BoneId::Root) * Vec3::Z).normalize();

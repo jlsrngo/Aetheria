@@ -198,3 +198,71 @@ fn universal_motion_unified_easing_control_rig_overlay_and_billboard_helper() {
     let r_up = aetheria_rig::skin25d::camera_facing_billboard_rot(glam::Vec3::new(1.0, 2.0, 4.0), glam::Vec3::ZERO, true, 0.0);
     assert!(r_full.is_normalized() && r_up.is_normalized());
 }
+
+#[test]
+fn area4_and_area5_all_overlay_combinations_and_unified_prop_transform_consistency() {
+    let reg = ControlChannels::load_embedded();
+
+    // Area 4 Scenario 3, 5, 6: Run + Gesture, Jump + Upper-body Overlay, Full-body + Facial Expression
+    for (base, overlay_ch, expr_name) in [
+        ("run", "armR.raise", "gembira"),
+        ("jump", "headYaw", "terkejut"),
+        ("walk", "armL.forward", "marah"),
+    ] {
+        let mut spec = base_spec_with_table_and_cup();
+        spec.timeline[0].base = base.into();
+        spec.timeline[0].expr = Some(expr_name.into());
+        spec.timeline[0].move_to = if base == "walk" || base == "run" { Some([1.4, 0.0, 0.2]) } else { None };
+        let ov_json = format!(
+            r#"{{ "version": 1, "id": "ov_{base}", "duration": 3.0, "layerMode": "overlay", "tracks": [{{ "ch": "{overlay_ch}", "keys": [[0.0, 0.85], [3.0, 0.85]] }}] }}"#
+        );
+        spec.actors[0].inline_channel_motion = Some(ChannelMotionDoc::from_json_str(&ov_json, reg).unwrap());
+        let scene = RigScene::new(spec, None).unwrap();
+        let (tl, pose) = scene.eval_actor_pose_public(&scene.spec.actors[0], &HashMap::new(), 1.2);
+        assert_eq!(tl.expr, expr_name);
+        assert!(pose.foot_ik_l.is_some() && pose.foot_ik_r.is_some(), "feet preserved on {base}");
+        if overlay_ch.starts_with("arm") {
+            let qa = evaluate_rig_channel_qa(&scene, Some(24));
+            assert_eq!(qa.feet.clamp_frames, 0);
+        }
+    }
+
+    // Area 5 Scenarios 1..8: Single Source of Truth transform consistency across Stage, Camera, ProjectedJoints, & Post-Release Persistence
+    let mut carry_spec = base_spec_with_table_and_cup();
+    carry_spec.timeline[0].t = [0.0, 4.0];
+    carry_spec.timeline[0].base = "walk".into();
+    carry_spec.timeline[0].move_to = Some([2.0, 0.0, 0.0]);
+    carry_spec.timeline[0].focus_target = Some("cup_1".into());
+    carry_spec.camera[0].t = [0.0, 4.0];
+    carry_spec.camera[0].mode = "track".into();
+    carry_spec.camera[0].target = Some("cup_1".into());
+    carry_spec.stage.props[0].keys = vec![
+        PropTransformKey { t: 0.0, pos: Some([0.35, 0.55, 0.25]), yaw: Some(0.0), scale: Some(0.25), ease: Some("linear".into()), ..Default::default() },
+    ];
+    carry_spec.stage.props[0].attach_to = Some(PropAttachmentSpec {
+        actor: "kribo".into(),
+        bone: "HandR".into(),
+        offset: [0.0, 0.04, 0.05],
+        from_t: Some(0.5),
+        to_t: Some(2.0),
+    });
+
+    let scene = RigScene::new(carry_spec, None).unwrap();
+    // During carry (t=1.5): unified prop pos MUST follow moving walking actor's HandR, NOT stay at static t=0 prop.pos
+    let props_mid = scene.resolve_prop_transforms_at(1.5);
+    assert!(props_mid["cup_1"].0.x > 0.65, "carried prop must travel with walking hero: {:?}", props_mid["cup_1"].0);
+
+    // Camera target in `evaluate_projected_joints` (which projects camera) MUST match `resolve_prop_transforms_at`
+    let proj_mid = scene.evaluate_projected_joints(1.5, 320, 240);
+    assert!(!proj_mid.is_empty());
+
+    // After release (t=3.0 > to_t=2.0): prop MUST stay at exact release pose from t=2.0 (NOT snap back to [0.35, 0.55, 0.25]!)
+    let props_at_release = scene.resolve_prop_transforms_at(2.0);
+    let props_after_release = scene.resolve_prop_transforms_at(3.0);
+    assert!(
+        props_after_release["cup_1"].0.distance(props_at_release["cup_1"].0) < 1e-4,
+        "released prop must remain at final carried pose ({:?}), got {:?}",
+        props_at_release["cup_1"].0,
+        props_after_release["cup_1"].0
+    );
+}

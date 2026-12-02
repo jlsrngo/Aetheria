@@ -54,6 +54,7 @@ pub fn evaluate_actor_timeline(
     let mut cur_expr = "senang".to_string();
     let mut cur_look = [0.0f32, 0.0f32];
     let mut cur_seat = 0.28f32;
+    let mut last_t1 = 0.0f32;
 
     for beat in &beats {
         let t0 = beat.t[0];
@@ -61,20 +62,17 @@ pub fn evaluate_actor_timeline(
         let dur = t1 - t0;
 
         let start_pos = cur_pos;
-        let end_pos = beat.move_to.map(Vec3::from_array).unwrap_or(start_pos);
+        let end_pos = beat
+            .move_to
+            .map(Vec3::from_array)
+            .or_else(|| {
+                beat.path_points
+                    .as_ref()
+                    .and_then(|wps| wps.last().copied().map(Vec3::from_array))
+            })
+            .unwrap_or(start_pos);
         let start_yaw = beat.yaw.unwrap_or(cur_yaw);
         let end_yaw = beat.yaw_to.unwrap_or(start_yaw);
-        if let Some(ref pid) = beat.target_prop {
-            if let Some(prop) = props.get(pid) {
-                cur_seat = prop.seat_height.unwrap_or(0.28);
-            }
-        }
-        if let Some(ref e) = beat.expr {
-            cur_expr = e.clone();
-        }
-        if let Some(lk) = beat.look_at {
-            cur_look = lk;
-        }
 
         if t < t0 {
             return ActorTimelineState {
@@ -100,6 +98,18 @@ pub fn evaluate_actor_timeline(
                 reach_prop: None,
                 reach_hand: None,
             };
+        }
+
+        if let Some(ref pid) = beat.target_prop {
+            if let Some(prop) = props.get(pid) {
+                cur_seat = prop.seat_height.unwrap_or(0.28);
+            }
+        }
+        if let Some(ref e) = beat.expr {
+            cur_expr = e.clone();
+        }
+        if let Some(lk) = beat.look_at {
+            cur_look = lk;
         }
 
         if t <= t1 {
@@ -198,6 +208,7 @@ pub fn evaluate_actor_timeline(
         } else {
             end_yaw
         };
+        last_t1 = t1;
     }
 
     ActorTimelineState {
@@ -206,7 +217,7 @@ pub fn evaluate_actor_timeline(
         base_action: "idle".to_string(),
         upper_action: None,
         upper_weight: 0.0,
-        local_t: t.max(0.0),
+        local_t: (t - last_t1).max(0.0),
         beat_dur: 1.0,
         beat_progress: 1.0,
         move_speed: 0.0,

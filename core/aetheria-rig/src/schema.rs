@@ -95,8 +95,8 @@ impl RigFilmSpec {
                 ));
             }
         }
-        if self.actors.is_empty() {
-            return Err("rig-film.json must define at least one actor".to_string());
+        if self.actors.is_empty() && self.stage.props.is_empty() {
+            return Err("rig-film.json must define at least one actor or stage prop".to_string());
         }
         crate::stage::validate_stage_preset(&self.stage)?;
         for a in &self.actors {

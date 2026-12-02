@@ -12,10 +12,11 @@ pub mod registry;
 pub mod runtime;
 
 pub use contract::{
-    migrate_universal_motion_json, validate_universal_motion_doc, AttachmentSpec, TransformSpec,
-    UniversalAction, UniversalActor, UniversalCamera, UniversalChannelTrack, UniversalDomain,
-    UniversalKeyframe, UniversalMotionDoc, UniversalObject, UniversalTarget,
-    UniversalTimelineItem, CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
+    migrate_universal_motion_json, validate_universal_motion_doc,
+    validate_universal_motion_doc_with_registry, AttachmentSpec, TransformSpec, UniversalAction,
+    UniversalActor, UniversalCamera, UniversalChannelTrack, UniversalDomain, UniversalKeyframe,
+    UniversalMotionDoc, UniversalObject, UniversalTarget, UniversalTimelineItem,
+    CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
 };
 pub use effects::{
     composite_effects_rgba, eval_effect_at_time, evaluate_effect_stack, hash_effects_prefix,
@@ -28,8 +29,9 @@ pub use interaction::{
 };
 pub use interpolation::{
     eval_cubic_bezier, eval_ease, eval_penner_ease, interpolate_catmull_rom_vec3,
-    interpolate_keyframes_scalar, interpolate_transform3d, normalize_keyframes,
-    sample_time_clamped, slerp_shortest_path, ScalarKeyframe, Transform3D,
+    interpolate_keyframes_scalar, interpolate_keyframes_wrapped_scalar, interpolate_transform3d,
+    is_supported_ease, normalize_keyframes, sample_arc_length_path, sample_time_clamped,
+    slerp_shortest_path, tangent_to_yaw_deg, PathSample, ScalarKeyframe, Transform3D,
 };
 pub use overlay::{
     evaluate_character_layer_stack, BlendMode, EvaluatedCharacterPose, LayerStage, MotionLayer,
@@ -37,6 +39,7 @@ pub use overlay::{
 };
 pub use registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
+    CustomBoneBinding,
 };
 pub use runtime::{
     CameraDomainEvaluator, DomainEvalContext, DomainEvaluator, DomainFrameOutput,

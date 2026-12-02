@@ -241,23 +241,53 @@ pub fn evaluate_prop_transform(prop: &PropSpec, t: f32) -> (Vec3, f32, f32) {
     (pos, y0 + (y1 - y0) * w, s0 + (s1 - s0) * w)
 }
 
-/// Resolves world `(pos, rot, scale)` for every stage prop including optional active `attachTo` carry constraints.
+/// Resolves world `(pos, rot, scale)` for every stage prop including optional active `attachTo` carry constraints
+/// and release pose persistence after `attachTo.toT`.
 pub fn resolve_scene_props_at(
     props: &[PropSpec],
     actor_skels: &HashMap<String, WorldSkeleton>,
     t: f32,
 ) -> HashMap<String, (Vec3, Quat, f32)> {
+    resolve_scene_props_with_history(props, actor_skels, None::<&fn(&str, f32) -> Option<WorldSkeleton>>, t)
+}
+
+/// Unified single-source-of-truth resolver for all stage props (used identically by Stage renderer,
+/// Camera3D tracker, `union_fit`, `ProjectedJoints`, `focusTarget`, and `reachProp`).
+pub fn resolve_scene_props_with_history<F>(
+    props: &[PropSpec],
+    actor_skels: &HashMap<String, WorldSkeleton>,
+    sample_actor_skel: Option<&F>,
+    t: f32,
+) -> HashMap<String, (Vec3, Quat, f32)>
+where
+    F: Fn(&str, f32) -> Option<WorldSkeleton>,
+{
     let mut out = HashMap::with_capacity(props.len());
     for prop in props {
         let (mut pos, yaw, scale) = evaluate_prop_transform(prop, t);
         let mut rot = Quat::from_rotation_y(yaw.to_radians());
         if let Some(ref att) = prop.attach_to {
-            let in_window = att.from_t.is_none_or(|f| t >= f) && att.to_t.is_none_or(|e| t <= e);
-            if in_window {
+            let after_start = att.from_t.is_none_or(|f| t >= f);
+            let before_end = att.to_t.is_none_or(|e| t <= e);
+            if after_start && before_end {
                 if let (Some(skel), Some(bone)) = (actor_skels.get(att.actor.trim()), BoneId::from_name(&att.bone)) {
                     let b_rot = skel.bone_rot(bone);
-                    pos = skel.bone_pos(bone) + b_rot * Vec3::from_array(att.offset);
+                    pos = skel.bone_pos(bone) + b_rot * (Vec3::from_array(att.offset) * skel.scale.max(0.2));
                     rot = b_rot;
+                }
+            } else if after_start && !before_end {
+                // Persist released carried pose after `to_t` unless an explicit keyframe animates the prop after `to_t`
+                if let Some(end_t) = att.to_t {
+                    let has_post_key = prop.keys.iter().any(|k| k.t > end_t + 1e-4);
+                    if !has_post_key {
+                        if let Some(sampler) = sample_actor_skel {
+                            if let (Some(end_skel), Some(bone)) = (sampler(att.actor.trim(), end_t), BoneId::from_name(&att.bone)) {
+                                let b_rot = end_skel.bone_rot(bone);
+                                pos = end_skel.bone_pos(bone) + b_rot * (Vec3::from_array(att.offset) * end_skel.scale.max(0.2));
+                                rot = b_rot;
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -269,35 +299,52 @@ pub fn resolve_scene_props_at(
 fn apply_rig_pose_group_mask(
     pose: &mut SkeletonPose,
     overlay: &SkeletonPose,
+    base_defaults: Option<&SkeletonPose>,
     groups: &HashSet<&str>,
     meta: (Option<String>, Option<String>, Option<String>),
     tl: &mut ActorTimelineState,
-) {
+) -> (bool, bool) {
     let copy = |dst: &mut SkeletonPose, bones: &[BoneId]| {
         for &b in bones {
             dst.local_rot[b.idx()] = overlay.local_rot[b.idx()];
         }
     };
-    if groups.contains("head") {
+    if groups.contains("root") {
+        let base_yaw = base_defaults.map(|b| b.root_yaw_rad).unwrap_or(tl.yaw_deg.to_radians());
+        pose.root_yaw_rad += overlay.root_yaw_rad - base_yaw;
+        let base_pelvis_y = base_defaults.map(|b| b.pelvis_offset.y).unwrap_or(0.0);
+        let base_pelvis_x = base_defaults.map(|b| b.pelvis_offset.x).unwrap_or(0.0);
+        pose.pelvis_offset.x += overlay.pelvis_offset.x - base_pelvis_x;
+        pose.pelvis_offset.y += overlay.pelvis_offset.y - base_pelvis_y;
+    }
+    let head_locked = groups.contains("head");
+    if head_locked {
         copy(pose, &[BoneId::Neck, BoneId::Head]);
     }
     if groups.contains("torso") {
-        copy(pose, &[BoneId::SpineLower, BoneId::SpineUpper]);
+        copy(pose, &[BoneId::Pelvis, BoneId::SpineLower, BoneId::SpineUpper]);
+        pose.pelvis_offset.y += overlay.pelvis_offset.y;
     }
     if groups.contains("clavicle") {
         copy(pose, &[BoneId::ClavicleL, BoneId::ClavicleR]);
     }
+    let mut arms_locked = false;
     if groups.contains("armL") {
-        copy(pose, &[BoneId::UpperArmL, BoneId::ForeArmL]);
+        copy(pose, &[BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL]);
+        arms_locked = true;
     }
     if groups.contains("armR") {
-        copy(pose, &[BoneId::UpperArmR, BoneId::ForeArmR]);
+        copy(pose, &[BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR]);
+        arms_locked = true;
     }
     if groups.contains("legL") {
         pose.foot_ik_l = overlay.foot_ik_l;
     }
     if groups.contains("legR") {
         pose.foot_ik_r = overlay.foot_ik_r;
+    }
+    if groups.contains("squash") {
+        pose.squash_stretch = overlay.squash_stretch;
     }
     if tl.hand_pose.is_none() {
         tl.hand_pose = meta.0;
@@ -308,10 +355,11 @@ fn apply_rig_pose_group_mask(
     if tl.hand_r_pose.is_none() {
         tl.hand_r_pose = meta.2;
     }
+    (arms_locked, head_locked)
 }
 
 /// Applies `layerMode: "overlay"` channel motion onto an existing base locomotion/clip pose without
-/// overwriting unrelated legs or root travel.
+/// overwriting unrelated legs or root travel. Returns `(arms_locked, head_locked)`.
 pub fn apply_channel_motion_overlay(
     pose: &mut SkeletonPose,
     cm: &CompiledChannelMotion,
@@ -320,7 +368,7 @@ pub fn apply_channel_motion_overlay(
     a_props: RigProportions,
     scale: f32,
     t: f32,
-) {
+) -> (bool, bool) {
     let (rig_pose, (_, cm_hp, cm_hl, cm_hr)) = cm.sample_with_meta(reg, t);
     let overlay = solve_control_rig_pose(rig_pose, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
 
@@ -332,14 +380,13 @@ pub fn apply_channel_motion_overlay(
             }
         }
     }
-    apply_rig_pose_group_mask(pose, &overlay, &groups, (cm_hp, cm_hl, cm_hr), tl);
-    crate::custom_bone_channels::apply_bone_channel_euler_deltas(
-        pose,
-        &cm.sample_custom_bone_values(t),
-    );
+    let locks = apply_rig_pose_group_mask(pose, &overlay, None, &groups, (cm_hp, cm_hl, cm_hr), tl);
+    let custom_vals = cm.sample_custom_bone_values(t);
+    crate::custom_bone_channels::apply_bone_channel_euler_deltas(pose, &custom_vals);
+    locks
 }
 
-/// Applies `controlRigLayerMode: "overlay"` onto an existing beat pose using only active non-default bone groups.
+/// Applies `controlRigLayerMode: "overlay"` onto an existing beat pose using all 33 active non-default bone groups.
 pub fn apply_control_rig_keys_overlay(
     pose: &mut SkeletonPose,
     keys: &[ControlRigKeyframe],
@@ -348,14 +395,14 @@ pub fn apply_control_rig_keys_overlay(
     a_props: RigProportions,
     scale: f32,
     t: f32,
-) {
+) -> (bool, bool) {
     if keys.is_empty() {
-        return;
+        return (false, false);
     }
     let overlay = evaluate_control_rig_pose(keys, t, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
     let (_, hp, hl, hr) = sample_control_rig_meta(keys, t);
     let mut groups: HashSet<&str> = HashSet::new();
-    for slot in 0..30 {
+    for slot in 0..33 {
         let def_val = reg.get(slot).map_or(0.0, |c| c.default);
         if keys.iter().any(|k| k.pose.get(slot).is_some_and(|v| (v - def_val).abs() > 1e-4)) {
             if let Some(ch_def) = reg.get(slot) {
@@ -363,10 +410,12 @@ pub fn apply_control_rig_keys_overlay(
             }
         }
     }
-    apply_rig_pose_group_mask(pose, &overlay, &groups, (hp, hl, hr), tl);
+    apply_rig_pose_group_mask(pose, &overlay, None, &groups, (hp, hl, hr), tl)
 }
 
-/// Applies beat-level `focusTarget` (look-at) and `reachProp` (2-bone hand IK) semantic actions.
+/// Applies beat-level `focusTarget` (look-at) and `reachProp` (2-bone hand IK) semantic actions
+/// using the unified `resolved_props` world positions (single source of truth shared with renderer & camera).
+/// Returns `true` when `focusTarget` controlled the head/neck orientation.
 pub fn apply_beat_semantic_targets(
     pose: &mut SkeletonPose,
     tl: &ActorTimelineState,
@@ -374,13 +423,26 @@ pub fn apply_beat_semantic_targets(
     actors: &[ActorSpec],
     timeline: &[TimelineBeat],
     prop_map: &HashMap<String, &PropSpec>,
+    resolved_props: Option<&HashMap<String, (Vec3, Quat, f32)>>,
     a_props: RigProportions,
     scale: f32,
     t: f32,
-) {
+) -> bool {
+    let resolve_prop_entry = |id: &str| -> Option<(Vec3, f32)> {
+        if let Some(rmap) = resolved_props {
+            if let Some(&(wp, _, ws)) = rmap.get(id) {
+                return Some((wp, ws));
+            }
+        }
+        prop_map.get(id).map(|p| {
+            let (wp, _, ws) = evaluate_prop_transform(p, t);
+            (wp, ws)
+        })
+    };
+
     let resolve_target_pos = |id: &str, height_hint: f32| -> Option<Vec3> {
-        if let Some(p) = prop_map.get(id) {
-            return Some(evaluate_prop_transform(p, t).0 + Vec3::new(0.0, height_hint, 0.0));
+        if let Some((wp, _)) = resolve_prop_entry(id) {
+            return Some(wp + Vec3::new(0.0, height_hint, 0.0));
         }
         actors.iter().find(|a| a.id == id && a.id != actor_id).map(|other| {
             let otl = evaluate_actor_timeline(other, timeline, prop_map, t);
@@ -388,6 +450,7 @@ pub fn apply_beat_semantic_targets(
         })
     };
 
+    let mut did_focus = false;
     if let Some(ref fid) = tl.focus_target {
         if let Some(target_pos) = resolve_target_pos(fid.trim(), 0.25) {
             let head_origin = pose.root_pos + Vec3::new(0.0, (a_props.pelvis_height + a_props.spine_lower_len + a_props.spine_upper_len + a_props.neck_len) * scale.max(0.2), 0.0);
@@ -402,13 +465,14 @@ pub fn apply_beat_semantic_targets(
                 let pitch = (-to.y).atan2(horiz.length()).clamp(-38.0f32.to_radians(), 38.0f32.to_radians());
                 pose.set_rot(BoneId::Neck, Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.38, pitch * 0.38, 0.0));
                 pose.set_rot(BoneId::Head, Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.62, pitch * 0.62, 0.0));
+                did_focus = true;
             }
         }
     }
 
     if let Some(ref rp) = tl.reach_prop {
-        if let Some(prop) = prop_map.get(rp.trim()) {
-            let (p_pos, _, p_scale) = evaluate_prop_transform(prop, t);
+        let key = rp.trim();
+        if let (Some(prop), Some((p_pos, p_scale))) = (prop_map.get(key), resolve_prop_entry(key)) {
             let top_y = prop.seat_height.unwrap_or(0.0) * p_scale;
             let goal = p_pos + Vec3::new(0.0, top_y, 0.0);
             let rot_y = Quat::from_rotation_y(pose.root_yaw_rad);
@@ -429,4 +493,5 @@ pub fn apply_beat_semantic_targets(
             }
         }
     }
+    did_focus
 }

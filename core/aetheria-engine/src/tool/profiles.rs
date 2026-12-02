@@ -120,6 +120,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "film_audio"
                     | "capture_film_preview"
                     | "rig_studio"
+                    | "universal_motion"
                     | "generate_image"
                     | "read"
                     | "write"
@@ -162,6 +163,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "fetch_web_image"
                 | "capture_film_preview"
                 | "rig_studio"
+                | "universal_motion"
                 | "generate_image"
         ),
         "qa-verifier" => matches!(
@@ -173,6 +175,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "codemode"
                 | "capture_film_preview"
                 | "rig_studio"
+                | "universal_motion"
                 | "read_filmstrip"
                 | "inspect_ref_frame"
                 | "sample_ref_region"
@@ -244,6 +247,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "film_audio"
                     | "capture_film_preview"
                     | "rig_studio"
+                    | "universal_motion"
                     | "generate_image"
                     | "extract_video_reference"
                     | "read_filmstrip"
@@ -660,6 +664,7 @@ mod tests {
                 "rig_studio",
                 "sample_ref_region",
                 "task",
+                "universal_motion",
                 "visual_search",
                 "webfetch",
                 "websearch",
@@ -697,6 +702,7 @@ mod tests {
                 "rig_studio",
                 "sample_ref_region",
                 "task",
+                "universal_motion",
                 "visual_search",
                 "webfetch",
                 "websearch",
@@ -726,6 +732,7 @@ mod tests {
                 "read_filmstrip",
                 "rig_studio",
                 "sample_ref_region",
+                "universal_motion",
                 "visual_search",
                 "write",
             ]
@@ -750,6 +757,7 @@ mod tests {
                 "read_filmstrip",
                 "rig_studio",
                 "sample_ref_region",
+                "universal_motion",
                 "write",
             ]
         );
