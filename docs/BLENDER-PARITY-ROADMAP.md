@@ -129,10 +129,10 @@ Legenda: ✅ setara konsep · 🟡 sebagian · ❌ belum ada · ⚪ non-goal
 | 16 | 2-bone + CCD IK + pole + ground lock | ✅ | `ik.rs` |
 | 17 | Constraint stack generik | 🟡 | Attachment DAG, ground lock, joint limit |
 | 18 | Drivers / expressions | ❌ | Tidak ada |
-| 19 | **Rigid body** | ❌ | **Gap utama physics-first** |
-| 20 | **Collision antar-mesh** | ❌ | Hanya floor collision Verlet |
-| 21 | **Constraint solver (hinge/slider/dll.)** | ❌ | Gap utama |
-| 22 | **Deterministic bake/cache** | ❌ | Desain stateless; belum bake |
+| 19 | **Rigid body** | ✅ | `rapier3d 0.36` (`enhanced-determinism`) via `core/aetheria-rig/src/rigid_body.rs` + `physics_gate.rs` |
+| 20 | **Collision antar-mesh** | ✅ | Broadphase + narrowphase, layer/mask (`InteractionGroups`), contact event queue (`physics_gate.rs`) |
+| 21 | **Constraint solver (hinge/slider/dll.)** | ✅ | Revolute/hinge, prismatic/slider, fixed, distance/rope, spring di `rigid_body.rs` |
+| 22 | **Deterministic bake/cache** | ✅ | `core/aetheria-rig/src/bake.rs` (`PhysicsBake`, `PhysicsBakeCache` param-hash + LRU budget) |
 | 23 | Cloth mesh (pin, self-collision) | 🟡 | Verlet ribbon saja |
 | 24 | Soft body mesh | ❌ | Belum ada |
 | 25 | Fluid / smoke | ⚪ | Non-goal |
@@ -226,14 +226,14 @@ Perkiraan kasar 1 developer; bukan komitmen.
 
 | Fase | Langkah | Verifikasi | Estimasi |
 |---|---|---|---|
-| **1** | Rigid body `rapier` + fixed timestep + collider dasar | Drop/bounce analitik + determinisme | 5–8 hari |
-| **2** | Collision antar-mesh + event kontak | Bola/meja tidak tembus + event | 2–4 hari |
-| **3** | Constraint fisika (hinge/slider/fixed/distance) | Pendulum/slider/rantai | 3–5 hari |
-| **4** | Bake/cache deterministik | Bake = playback identik | 2–4 hari |
-| **5** | Kontrak `physics_intent` + tool LLM | Intent → gerak; tolak frame manual | 3–5 hari |
-| **6** | Cloth mesh / soft body ringan | Visual regression + determinisme | 5–8 hari |
-| **7** | Constraint rigging generik | Unit test + E2E | 3–5 hari |
-| **8** | Graph editor/NLA/drivers (manusia) | Playwright | 7–11 hari |
+| **1** | Rigid body `rapier` + fixed timestep + collider dasar | Drop/bounce analitik + determinisme (`physics_gate.rs`) | ✅ **Selesai** |
+| **2** | Collision antar-mesh + event kontak | Bola/meja tidak tembus + event (`physics_gate.rs`) | ✅ **Selesai** |
+| **3** | Constraint fisika (hinge/slider/fixed/distance/spring) | Pendulum/slider/rantai (`physics_gate.rs`) | ✅ **Selesai** |
+| **4** | Bake/cache deterministik | Bake = playback identik (`bake.rs` + E2E) | ✅ **Selesai** |
+| **5** | Kontrak `physics_intent` + tool LLM & HTTP routes | Intent → gerak; tolak frame manual `[PERIKSA]` | ✅ **Selesai** |
+| **6** | Cloth mesh / soft body ringan | Visual regression + determinisme | Belum (fase lanjutan sesuai cakupan P1/P2) |
+| **7** | Constraint rigging generik | Unit test + E2E | Belum (fase lanjutan sesuai cakupan P2) |
+| **8** | Graph editor/NLA/drivers (manusia) | Playwright | Belum (fase lanjutan sesuai cakupan P2) |
 
 **Total kasar: 30–50 hari kerja.** Fase 1–5 adalah inti “LLM tidak perlu mikirin gerak”.
 
@@ -461,13 +461,17 @@ console.log("[PHYSICS_INTENT_E2E_PASS]");
 ## 12. Laporan penutup (format `AGENTS.md`)
 
 ```text
-Status: Selesai sebagian
-Berubah: menulis ulang docs/BLENDER-PARITY-ROADMAP.md dengan prioritas physics-first; tidak mengubah kode runtime.
-Diverifikasi: audit statis core/aetheria-motion, core/aetheria-rig, apps/src/components/studio,
-  docs/universal-motion/SPEC.md, .aetheria/reference/AM_API.md, AETHERIA-RIG-3D-2.5D-ROADMAP.md.
-E2E: tidak berlaku untuk audit ini — tidak ada perubahan runtime. Rencana E2E per fase ada di §10.
-Tidak diverifikasi: tidak menjalankan E2E/build/uji UI baru; solver rigid body belum ada sehingga belum bisa diuji;
-  ukuran biner rapier belum diukur.
-Temuan di luar scope: literal 100% Blender parity (modeling/sculpt/UV/fluid/Cycles) bertentangan dengan
-  non-goal AETHERIA-RIG-3D-2.5D-ROADMAP.md §1 dan tidak diusulkan.
+Status: Selesai sebagian (Fase 1–5 P0 + Intent LLM selesai sesuai cakupan disetujui; Fase 6–8 opsional lanjutan)
+Berubah: menambah rapier3d 0.36 (enhanced-determinism) + rigid_body.rs + physics_gate.rs (G-01..G-03),
+  bake.rs (G-04), physics_intent.rs + /api/studio/physics/{intent,bake} + tool physics_intent (G-06),
+  serta scripts/test-physics-intent-e2e.mjs & scripts/test-physics-determinism-e2e.mjs.
+Diverifikasi:
+  - cargo test -p aetheria-rig --test physics_gate -> 6/6 passed (free-fall, bounce ±5%, collision/mask, resting drift, hinge/slider/distance, determinisme & NaN [PERIKSA]).
+  - cargo test -p aetheria-rig --lib bake (3/3) & physics_intent (2/2) -> passed.
+  - npm run test:fast -- --allow-dirty -> GATE LULUS (vite-build OK, cargo-workspace OK [desktop 5/5, engine 399+1 ignored, motion 9+2, rig 100 lib + integrasi termasuk m1_golden_lock & physics_gate 6/6], build-engine OK, typecheck OK, vitest 40/40 [151 tests], visual-regression OK [8 Rust + 6 Chromium], social-e2e-1 & -2 OK).
+E2E:
+  - node scripts/test-physics-intent-e2e.mjs -> [PHYSICS_INTENT_E2E_PASS] (intent valid, tolakan massKg=-1 [PERIKSA], tolakan frames/channels/manualPoses [PERIKSA]).
+  - node scripts/test-physics-determinism-e2e.mjs -> [PHYSICS_DETERMINISM_PASS] (SHA-256 identik + cacheHit + scrub acak identik).
+Tidak diverifikasi: Fase 6 (cloth_sim.rs), Fase 7 (constraints.rs), dan Fase 8 (Graph Editor / NLA UI) belum dikerjakan sesuai pilihan cakupan bertahap Fase 1–5.
+Temuan di luar scope: tidak ada.
 ```
