@@ -26,6 +26,7 @@ pub mod physics_intent_tool;
 pub mod ref_extractor;
 pub mod ref_filmstrip;
 pub mod ref_probe;
+pub mod reference_management;
 pub mod render;
 pub mod render_command;
 pub mod generate_image;
@@ -274,6 +275,9 @@ async fn execute_tool_call_inner(
         }
         "visual_search" | "search_visual" | "find_visual_reference" => {
             visual_search::execute_visual_search(workspace_dir, arguments)
+        }
+        "add_reference" | "get_reference" | "get_style_rules" => {
+            reference_management::execute(workspace_dir, name, arguments)
         }
         "plugin_install" | "install_agent_skill" | "install_skill" | "install_plugin" => {
             skill_manager::execute_install_plugin(workspace_dir, arguments).await

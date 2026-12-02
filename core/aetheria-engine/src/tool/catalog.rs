@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use super::{
     apply_patch, bash, codemode, edit, fetch_web_image, film_audio, film_scaffold, glob, grep, lsp,
     preview_film, question, read, ref_extractor, ref_filmstrip, ref_probe, render, rig_studio, sfx, skill_manager, snapshot,
-    generate_image, physics_intent_tool, storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch, write,
+    generate_image, physics_intent_tool, reference_management, storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch, write,
 };
 
 pub fn is_greeting_prompt(prompt_text: &str) -> bool {
@@ -77,6 +77,9 @@ pub fn build_tool_definitions() -> Vec<Value> {
         ref_probe::inspect_ref_frame_tool_definition(),
         ref_probe::sample_ref_region_tool_definition(),
         visual_search::visual_search_tool_definition(),
+        reference_management::tool_definitions()[0].clone(),
+        reference_management::tool_definitions()[1].clone(),
+        reference_management::tool_definitions()[2].clone(),
         fetch_web_image::fetch_web_image_tool_definition(),
         read::read_tool_definition(),
         write::write_tool_definition(),
