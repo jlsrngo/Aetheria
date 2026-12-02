@@ -139,6 +139,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "inspect_ref_frame"
                     | "sample_ref_region"
                     | "visual_search"
+                    | "search_references"
                     | "add_reference"
                     | "get_reference"
                     | "get_style_rules"
@@ -166,6 +167,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "inspect_ref_frame"
                 | "sample_ref_region"
                 | "visual_search"
+                | "search_references"
                 | "fetch_web_image"
                 | "capture_film_preview"
                 | "rig_studio"
@@ -188,6 +190,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "read_filmstrip"
                 | "inspect_ref_frame"
                 | "sample_ref_region"
+                | "search_references"
                 | "edit"
                 | "write"
                 | "apply_patch"
@@ -241,6 +244,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "inspect_ref_frame"
                 | "sample_ref_region"
                 | "visual_search"
+                | "search_references"
         ),
         "mcp-studio" | "mcp-render" => {
             if matches!(name, "bash" | "codemode" | "task" | "webfetch") {
@@ -267,6 +271,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "inspect_ref_frame"
                     | "sample_ref_region"
                     | "visual_search"
+                    | "search_references"
                     | "add_reference"
                     | "get_reference"
                     | "get_style_rules"
@@ -684,6 +689,7 @@ mod tests {
                 "register_motion_style",
                 "rig_studio",
                 "sample_ref_region",
+                "search_references",
                 "task",
                 "universal_motion",
                 "visual_search",
@@ -727,6 +733,7 @@ mod tests {
                 "render_video",
                 "rig_studio",
                 "sample_ref_region",
+                "search_references",
                 "task",
                 "universal_motion",
                 "visual_search",
@@ -760,6 +767,7 @@ mod tests {
                 "read_filmstrip",
                 "rig_studio",
                 "sample_ref_region",
+                "search_references",
                 "universal_motion",
                 "visual_search",
                 "write",
@@ -787,6 +795,7 @@ mod tests {
                 "read_filmstrip",
                 "rig_studio",
                 "sample_ref_region",
+                "search_references",
                 "universal_motion",
                 "write",
             ]

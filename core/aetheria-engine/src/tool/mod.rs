@@ -29,6 +29,7 @@ pub mod ref_extractor;
 pub mod ref_filmstrip;
 pub mod ref_probe;
 pub mod reference_management;
+pub mod reference_search;
 pub mod render;
 pub mod render_command;
 pub mod generate_image;
@@ -303,6 +304,7 @@ async fn execute_tool_call_inner(
         "add_reference" | "get_reference" | "get_style_rules" => {
             reference_management::execute(workspace_dir, name, arguments)
         }
+        "search_references" => reference_search::execute_search_references(workspace_dir, arguments),
         "plugin_install" | "install_agent_skill" | "install_skill" | "install_plugin" => {
             skill_manager::execute_install_plugin(workspace_dir, arguments).await
         }

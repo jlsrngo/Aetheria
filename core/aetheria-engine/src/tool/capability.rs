@@ -185,7 +185,7 @@ pub struct ToolAudit {
 fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondition>, Vec<SideEffect>, bool, bool) {
     match name {
         "get_project_context" | "get_reference" | "get_style_rules" | "visual_search"
-        | "read_filmstrip" | "inspect_ref_frame" | "sample_ref_region" => (
+        | "search_references" | "read_filmstrip" | "inspect_ref_frame" | "sample_ref_region" => (
             ToolDomain::Context,
             vec![Permission::ReadProjectAsset],
             vec![],
