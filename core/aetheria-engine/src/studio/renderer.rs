@@ -176,7 +176,12 @@ pub async fn handle_render_media(
         "success": true,
         "renderId": render_id,
         "status": "rendering",
-        "outputPath": output_file_str
+        "outputPath": output_file_str,
+        "data": {
+            "renderId": render_id,
+            "status": "rendering",
+            "outputPath": output_file_str
+        }
     }))
     .into_response()
 }
@@ -189,6 +194,8 @@ pub async fn handle_render_progress(Query(query): Query<ProgressQuery>) -> impl 
     let Some(rid) = query.render_id.as_deref() else {
         let all: Vec<_> = jobs.values().cloned().collect();
         return Json(json!({
+            "success": true,
+            "data": all,
             "jobs": all
         }));
     };
