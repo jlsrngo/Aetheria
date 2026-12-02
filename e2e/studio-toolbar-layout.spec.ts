@@ -126,14 +126,19 @@ test.describe("Studio Timeline & Preview Toolbar Layout E2E (Real Engine + Brows
     await playToggle.click();
     await expect(playToggle).toHaveAttribute("data-state", "playing");
 
-    const playingMetrics = await playShape.evaluate((el) => {
-      const r = el.getBoundingClientRect();
-      const br = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
-      return { width: r.width, height: r.height, br };
-    });
-    expect(playingMetrics.width).toBeGreaterThanOrEqual(10);
-    expect(Math.abs(playingMetrics.width - playingMetrics.height)).toBeLessThanOrEqual(1);
-    expect(playingMetrics.br).toBeGreaterThanOrEqual(playingMetrics.width / 2);
+    await expect
+      .poll(
+        async () => {
+          const m = await playShape.evaluate((el) => {
+            const r = el.getBoundingClientRect();
+            const br = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
+            return { width: r.width, height: r.height, br };
+          });
+          return m.width >= 10 && Math.abs(m.width - m.height) <= 1 && m.br >= m.width / 2;
+        },
+        { timeout: 2_000 },
+      )
+      .toBe(true);
 
     await playToggle.click();
     await expect(playToggle).toHaveAttribute("data-state", "paused");
