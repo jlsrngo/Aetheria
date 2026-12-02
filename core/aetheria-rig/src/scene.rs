@@ -903,7 +903,7 @@ impl RigScene {
             Some(&prop_overrides),
             renderer,
             &mut items,
-        );
+        )?;
 
         // 3. Emit 2.5D SpriteClip OR .glb/.vrm MToon Anime model OR 3D toon character meshes + attachments
         for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_state, face_key) in &solved_actors {

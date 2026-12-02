@@ -178,8 +178,8 @@ pub fn build_stage_draw_items(
     project_root: Option<&Path>,
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
-) {
-    build_stage_draw_items_at(spec, mode, env, camera, project_root, None, renderer, out);
+) -> Result<(), String> {
+    build_stage_draw_items_at(spec, mode, env, camera, project_root, None, renderer, out)
 }
 
 /// Time-aware stage builder supporting resolved `PropSpec` animated transforms and `attachTo` overrides.
@@ -193,7 +193,7 @@ pub fn build_stage_draw_items_at(
     prop_overrides: Option<&std::collections::HashMap<String, (Vec3, Quat, f32)>>,
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
-) {
+) -> Result<(), String> {
     let ol = [0.18, 0.14, 0.12, 1.0];
 
     // 1. 2.5D Ghibli Parallax Backdrop Cards (custom PNGs if present, or procedural Ghibli card)
@@ -319,8 +319,10 @@ pub fn build_stage_draw_items_at(
     // 3. Declarative 3D Diorama Props
     for prop in &spec.props {
         let override_tf = prop_overrides.and_then(|m| m.get(&prop.id).copied());
-        append_prop(prop, override_tf, ol, project_root, renderer, out);
+        append_prop(prop, override_tf, ol, project_root, renderer, out)
+            .map_err(|e| format!("Stage prop '{}': {}", prop.id, e))?;
     }
+    Ok(())
 }
 
 fn append_prop(
@@ -330,7 +332,7 @@ fn append_prop(
     project_root: Option<&Path>,
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
-) {
+) -> Result<(), String> {
     let (base, rot, raw_scale) = override_tf.unwrap_or_else(|| {
         (
             Vec3::from_array(prop.pos),
@@ -344,82 +346,84 @@ fn append_prop(
     };
 
     if let Some(reference) = prop.kind.strip_prefix("sdf_mesh:") {
-        let mut path_hasher = DefaultHasher::new();
-        reference.hash(&mut path_hasher);
-        let path_key = path_hasher.finish();
-        let mesh_key = reference.parse::<u64>().ok().or_else(|| {
-            if renderer.has_mesh(path_key) {
-                return Some(path_key);
-            }
-            let root = project_root?;
-            let path = crate::scene_assets::resolve_isolated_file(
-                Some(root), reference, "Stage prop", "sdf_mesh",
-            ).ok()?;
-            if path.extension().and_then(|e| e.to_str()).map(|e| !e.eq_ignore_ascii_case("glb")).unwrap_or(true) {
-                return None;
-            }
-            let bytes = std::fs::read(&path).ok()?;
-            if bytes.get(..4) != Some(&b"glTF"[..]) {
-                return None;
-            }
-            let gltf = gltf::Gltf::from_slice(&bytes).ok()?;
-            let scene = gltf.document.default_scene().or_else(|| gltf.document.scenes().next())?;
-            let mut scene_nodes = vec![false; gltf.document.nodes().len()];
-            let mut pending: Vec<_> = scene.nodes().collect();
-            while let Some(node) = pending.pop() {
-                let index = node.index();
-                let Some(included) = scene_nodes.get_mut(index) else { continue };
-                if *included {
-                    continue;
+        let key = if let Ok(id) = reference.parse::<u64>() {
+            id
+        } else {
+            let mut path_hasher = DefaultHasher::new();
+            reference.hash(&mut path_hasher);
+            let key = path_hasher.finish();
+            if !renderer.has_mesh(key) {
+                let path = crate::scene_assets::resolve_isolated_file(
+                    project_root, reference, "Stage prop", "sdf_mesh",
+                )?;
+                if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
+                    return Err(format!("Stage prop sdf_mesh '{}' must reference a .glb file", reference));
                 }
-                *included = true;
-                pending.extend(node.children());
-            }
-            let loaded = LoadedGltfModel::load_from_bytes(&bytes, reference).ok()?;
-            let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
-            let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
-            for (node_index, node) in loaded.nodes.iter().enumerate() {
-                if !scene_nodes.get(node_index).copied().unwrap_or(false) {
-                    continue;
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("Failed reading Stage prop sdf_mesh '{}': {}", reference, e))?;
+                if bytes.get(..4) != Some(&b"glTF"[..]) {
+                    return Err(format!("Stage prop sdf_mesh '{}' is not a binary GLB file", reference));
                 }
-                let Some(mesh_index) = node.mesh_idx else { continue };
-                let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
-                let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
-                let normal_transform = Mat3::from_mat4(transform).inverse().transpose();
-                for primitive in &gltf_mesh.primitives {
-                    let base = mesh.vertices.len() as u32;
-                    mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
-                        let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-                        Vertex {
-                            pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
-                            normal: normal_transform.transform_vector3(Vec3::from_array(normal)).normalize_or_zero().to_array(),
-                            smooth_normal: normal_transform.transform_vector3(Vec3::from_array(normal)).normalize_or_zero().to_array(),
-                            uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                let gltf = gltf::Gltf::from_slice(&bytes)
+                    .map_err(|e| format!("Failed parsing Stage prop sdf_mesh '{}': {}", reference, e))?;
+                let scene = gltf.document.default_scene().or_else(|| gltf.document.scenes().next())
+                    .ok_or_else(|| format!("Stage prop sdf_mesh '{}' has no active scene", reference))?;
+                let mut scene_nodes = vec![false; gltf.document.nodes().len()];
+                let mut pending: Vec<_> = scene.nodes().collect();
+                while let Some(node) = pending.pop() {
+                    let index = node.index();
+                    let Some(included) = scene_nodes.get_mut(index) else { continue };
+                    if *included {
+                        continue;
+                    }
+                    *included = true;
+                    pending.extend(node.children());
+                }
+                let loaded = LoadedGltfModel::load_from_bytes(&bytes, reference)
+                    .map_err(|e| format!("Failed loading Stage prop sdf_mesh '{}': {}", reference, e))?;
+                let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
+                let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
+                for (node_index, node) in loaded.nodes.iter().enumerate() {
+                    if !scene_nodes.get(node_index).copied().unwrap_or(false) {
+                        continue;
+                    }
+                    let Some(mesh_index) = node.mesh_idx else { continue };
+                    let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
+                    let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
+                    let normal_transform = Mat3::from_mat4(transform).inverse().transpose();
+                    for primitive in &gltf_mesh.primitives {
+                        let base = mesh.vertices.len() as u32;
+                        mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
+                            let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                            let normal = normal_transform.transform_vector3(Vec3::from_array(normal)).normalize_or_zero().to_array();
+                            Vertex {
+                                pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
+                                normal,
+                                smooth_normal: normal,
+                                uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                            }
+                        }));
+                        mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));
+                        if mesh.indices.len() / 3 > MAX_SDF_STAGE_TRIANGLES {
+                            return Err(format!(
+                                "Stage prop sdf_mesh '{}' exceeds {} triangle limit",
+                                reference, MAX_SDF_STAGE_TRIANGLES
+                            ));
                         }
-                    }));
-                    mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));
-                    if mesh.indices.len() / 3 > MAX_SDF_STAGE_TRIANGLES {
-                        return None;
                     }
                 }
+                if mesh.vertices.is_empty() || mesh.indices.is_empty() || mesh.indices.len() % 3 != 0
+                    || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len()) {
+                    return Err(format!("Stage prop sdf_mesh '{}' contains no valid triangle mesh", reference));
+                }
+                mesh.compute_welded_smooth_normals();
+                renderer.upload_mesh(key, &mesh);
             }
-            if mesh.vertices.is_empty() || mesh.indices.is_empty()
-                || mesh.indices.len() % 3 != 0
-                || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len()) {
-                return None;
-            }
-            mesh.compute_welded_smooth_normals();
-            let mut hasher = DefaultHasher::new();
-            reference.hash(&mut hasher);
-            let key = hasher.finish();
-            renderer.upload_mesh(key, &mesh);
-            Some(key)
-        });
-        if let Some(key) = mesh_key {
-            let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, [0.72, 0.72, 0.76, 1.0])).unwrap_or([0.72, 0.72, 0.76, 1.0]);
-            out.push(DrawItem { mesh_key: key, model: tf(Vec3::ZERO, Vec3::ONE), base_color: color, shadow_color: color, outline_color: ol, ..Default::default() });
-        }
-        return;
+            key
+        };
+        let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, [0.72, 0.72, 0.76, 1.0])).unwrap_or([0.72, 0.72, 0.76, 1.0]);
+        out.push(DrawItem { mesh_key: key, model: tf(Vec3::ZERO, Vec3::ONE), base_color: color, shadow_color: color, outline_color: ol, ..Default::default() });
+        return Ok(());
     }
     match prop.kind.trim().to_ascii_lowercase().as_str() {
         "park_bench" | "bench" => {
@@ -511,4 +515,5 @@ fn append_prop(
             out.push(prop_box(tf(Vec3::new(0.0, h * 0.5, 0.0), Vec3::new(0.48, h, 0.48)), col, ol));
         }
     }
+    Ok(())
 }
