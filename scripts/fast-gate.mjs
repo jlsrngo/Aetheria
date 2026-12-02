@@ -198,40 +198,45 @@ async function runPlan(plan) {
   const needsRustUnit = plan.cargoWorkspace || plan.crates.length > 0 || plan.checkCrates.length > 0;
   let rustUnitOk = true;
 
-  // Fase 1: Rust unit tests || Vite production bundle (atau langsung frontend bila Rust tidak perlu)
-  if (needsRustUnit || plan.viteBuild) {
-    console.log("\n=== Fase 1: Rust test/check || Vite build ===");
-    const fase1 = [];
-    if (needsRustUnit) {
+  // Fase 1: Rust test/check berjalan tanpa berebut CPU dengan Vite bundle (mencegah timeout budget tes seperti decal_paint)
+  if (needsRustUnit) {
+    console.log("\n=== Fase 1: Rust test/check ===");
+    const fase1 = [
+      runRustUnitLane().then((ok) => {
+        rustUnitOk = ok;
+      }),
+    ];
+    for (const testRel of plan.nodeTestSpecs) {
       fase1.push(
-        runRustUnitLane().then((ok) => {
-          rustUnitOk = ok;
-        }),
-      );
-    }
-    if (plan.viteBuild) {
-      fase1.push(
-        run(process.execPath, [VITE_BIN, "build"], {
-          cwd: APPS_DIR,
-          label: "vite-build",
+        run(process.execPath, ["--test", testRel], {
+          label: `node-test-${path.basename(testRel)}`,
         }).then(record),
       );
     }
     await Promise.all(fase1);
   }
 
-  // Fase 2: Typecheck || Vitest || Script checks || (build:engine -> Social E2E || Visual Regression)
+  // Fase 2: Vite build || Typecheck || Vitest || Script checks || (build:engine -> Social E2E || Visual Regression)
   const hasFase2 =
+    plan.viteBuild ||
     plan.typecheck ||
     plan.vitest ||
-    plan.nodeTestSpecs.length > 0 ||
+    (!needsRustUnit && plan.nodeTestSpecs.length > 0) ||
     plan.scriptSyntaxChecks.length > 0 ||
     (rustUnitOk && (plan.buildEngine || plan.socialE2e || plan.visualRegression));
 
   if (hasFase2) {
-    console.log("\n=== Fase 2: Static/Unit JS || Engine build + Runtime E2E ===");
+    console.log("\n=== Fase 2: Frontend & Runtime E2E ===");
     const fase2 = [];
 
+    if (plan.viteBuild) {
+      fase2.push(
+        run(process.execPath, [VITE_BIN, "build"], {
+          cwd: APPS_DIR,
+          label: "vite-build",
+        }).then(record),
+      );
+    }
     if (plan.typecheck) {
       fase2.push(
         run(process.execPath, [TSC_BIN, "-b", "apps/tsconfig.json"], {
@@ -247,12 +252,14 @@ async function runPlan(plan) {
         }).then(record),
       );
     }
-    for (const testRel of plan.nodeTestSpecs) {
-      fase2.push(
-        run(process.execPath, ["--test", testRel], {
-          label: `node-test-${path.basename(testRel)}`,
-        }).then(record),
-      );
+    if (!needsRustUnit) {
+      for (const testRel of plan.nodeTestSpecs) {
+        fase2.push(
+          run(process.execPath, ["--test", testRel], {
+            label: `node-test-${path.basename(testRel)}`,
+          }).then(record),
+        );
+      }
     }
     for (const scriptRel of plan.scriptSyntaxChecks) {
       fase2.push(
