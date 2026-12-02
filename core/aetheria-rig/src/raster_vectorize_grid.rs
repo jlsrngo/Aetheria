@@ -88,6 +88,19 @@ fn adaptive_edge_threshold(samples: &[f32]) -> f32 {
     ((median_bin as f32 + 5.0 * 1.4826 * mad) / 1000.0).max(0.04)
 }
 
+fn outline_thickness_score(hist: &[f32], scale: f32) -> f32 {
+    let total: f32 = hist.iter().sum();
+    if total == 0.0 {
+        return 0.0;
+    }
+    hist.iter().enumerate().skip(1).map(|(thickness, &count)| {
+        let repeats = (thickness as f32 / scale).round().max(1.0);
+        let sigma = (0.14 * scale * repeats.sqrt()).max(1.0);
+        let diff = (thickness as f32 - repeats * scale) / sigma;
+        count * (-0.5 * diff * diff).exp()
+    }).sum::<f32>() / total
+}
+
 fn estimate_axis_scale(w: usize, h: usize, labs: &[Option<Oklab>], horizontal: bool) -> (f32, Vec<f32>) {
     let len = if horizontal { w } else { h };
     let ortho = if horizontal { h } else { w };
@@ -235,13 +248,8 @@ fn estimate_axis_scale(w: usize, h: usize, labs: &[Option<Oklab>], horizontal: b
         }
         let color_edge_score = if run_sum > 0.0 { run_score / run_sum } else { 0.0 };
 
-        let outline_sum: f32 = outline_hist.iter().sum();
-        let outline_score = outline_hist.iter().enumerate().skip(1).map(|(thickness, count)| {
-            let repeats = (thickness as f32 / cand).round().max(1.0);
-            let diff = (thickness as f32 - repeats * cand).abs() / (0.14 * cand * repeats.sqrt()).max(1.0);
-            count * (-0.5 * diff * diff).exp()
-        }).sum::<f32>() / outline_sum.max(1.0);
-        let combined = if outline_sum > 0.0 {
+        let outline_score = outline_thickness_score(&outline_hist, cand);
+        let combined = if outline_hist.iter().any(|&count| count > 0.0) {
             0.50 * block_score + 0.35 * color_edge_score + 0.15 * outline_score
         } else {
             0.60 * block_score + 0.40 * color_edge_score
@@ -270,6 +278,20 @@ fn estimate_axis_scale(w: usize, h: usize, labs: &[Option<Oklab>], horizontal: b
     }
 
     (best_scale, profile)
+}
+
+#[cfg(test)]
+mod outline_thickness_tests {
+    use super::outline_thickness_score;
+
+    #[test]
+    fn outline_thickness_estimator_prefers_matching_grid_scale() {
+        let mut hist = vec![0.0; 65];
+        hist[8] = 12.0;
+        hist[16] = 4.0;
+        assert!(outline_thickness_score(&hist, 8.0) > outline_thickness_score(&hist, 6.0));
+        assert_eq!(outline_thickness_score(&[], 8.0), 0.0);
+    }
 }
 
 /// DP `FitCuts(e, lo, hi, scale, jitter = 0.15)` finding optimal grid cuts along one axis.
