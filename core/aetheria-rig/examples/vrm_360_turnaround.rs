@@ -194,6 +194,7 @@ fn render_motion_video(
         anime_stepped_fps: None,
         render_profile: None,
         painterly_strength: None,
+        npr_v3_settings: None,
         audio: None,
         stage: if bvh_file.is_some() || control_rig_demo || markers_file.is_some() {
             StageSpec {

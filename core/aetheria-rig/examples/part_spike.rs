@@ -315,6 +315,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
         anime_stepped_fps: None,
         render_profile: None,
         painterly_strength: None,
+        npr_v3_settings: None,
         audio: None,
         stage: StageSpec {
             preset: Some("studio_putih".into()),

@@ -17,6 +17,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
         anime_stepped_fps: None,
         render_profile: None,
         painterly_strength: None,
+        npr_v3_settings: None,
         audio: None,
         stage: StageSpec {
             preset: Some("taman_ghibli_sore".into()),
