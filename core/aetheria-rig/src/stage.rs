@@ -12,6 +12,8 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
+const MAX_SDF_STAGE_TRIANGLES: usize = 100_000;
+
 pub struct StageEnvironment {
     pub clear_color: [f32; 4],
     pub light_dir: Vec3,
@@ -359,10 +361,26 @@ fn append_prop(
             if bytes.get(..4) != Some(&b"glTF"[..]) {
                 return None;
             }
+            let gltf = gltf::Gltf::from_slice(&bytes).ok()?;
+            let scene = gltf.document.default_scene().or_else(|| gltf.document.scenes().next())?;
+            let mut scene_nodes = vec![false; gltf.document.nodes().len()];
+            let mut pending: Vec<_> = scene.nodes().collect();
+            while let Some(node) = pending.pop() {
+                let index = node.index();
+                let Some(included) = scene_nodes.get_mut(index) else { continue };
+                if *included {
+                    continue;
+                }
+                *included = true;
+                pending.extend(node.children());
+            }
             let loaded = LoadedGltfModel::load_from_bytes(&bytes, reference).ok()?;
             let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
             let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
             for (node_index, node) in loaded.nodes.iter().enumerate() {
+                if !scene_nodes.get(node_index).copied().unwrap_or(false) {
+                    continue;
+                }
                 let Some(mesh_index) = node.mesh_idx else { continue };
                 let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
                 let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
