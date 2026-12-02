@@ -176,19 +176,20 @@ fn g6_seed_san_skinned_vertex_hash_lock() {
     let profile = aetheria_rig::gltf_profile::ModelProfileSpec::load_from_file(profile_path)
         .expect("load seed-san.profile.json");
 
+    // Locked to Pilar 3 hip-height glTF retargeting (commit 13c72ad)
     let expected: &[(&str, f32, u64)] = &[
         ("idle", 0.0, 0xf2a4_7cb7_9ad1_41f8),
-        ("idle", 0.5, 0x4ae1_2123_6a5c_d3ad),
-        ("idle", 1.0, 0x9724_d903_7972_f8db),
-        ("idle", 2.0, 0x5747_5565_8588_33a0),
-        ("idle", 3.5, 0x74a1_ca8c_c7ee_b4c9),
-        ("idle", 5.0, 0x61ec_5de6_161c_afdb),
+        ("idle", 0.5, 0x76bc_97d2_fd73_5958),
+        ("idle", 1.0, 0x46ef_b538_f002_9af8),
+        ("idle", 2.0, 0xca1d_b11b_f9ba_a7b9),
+        ("idle", 3.5, 0x02c7_8f0d_39df_c4df),
+        ("idle", 5.0, 0x1d58_7b94_fa6b_d28c),
         ("joy_dance", 0.0, 0xa1c7_b86a_0547_01db),
-        ("joy_dance", 0.5, 0x7492_4f9f_46e9_bcd4),
-        ("joy_dance", 1.0, 0x6494_bbc8_f422_2c39),
-        ("joy_dance", 2.0, 0x7162_2c40_88b4_df45),
-        ("joy_dance", 3.5, 0x91bc_5dca_2ff0_5b43),
-        ("joy_dance", 5.0, 0x9336_1ace_a1da_3daf),
+        ("joy_dance", 0.5, 0x4577_0119_0820_38ed),
+        ("joy_dance", 1.0, 0x33bb_19ab_ee3d_b292),
+        ("joy_dance", 2.0, 0x2579_e344_c98a_d6e5),
+        ("joy_dance", 3.5, 0x9f75_aece_220a_8b03),
+        ("joy_dance", 5.0, 0x21d2_5d1e_9cbe_709f),
     ];
     for &(action, t, exp_hash) in expected {
         let mut pose = SkeletonPose::default();
