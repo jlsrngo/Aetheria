@@ -601,7 +601,6 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let Some(preset_id) = preset_id else { return json!({ "ok": false, "error": "set_skin_preset requires `presetId`" }); };
             let (spec, spec_path) = match load_workspace_rig_spec(workspace_dir, &spec_rel) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": e }) };
             let char_rel = args.get("characterDir").or_else(|| args.get("character_dir")).and_then(Value::as_str).unwrap_or("");
-            let char_full = match resolve_isolated_path(workspace_dir, char_rel) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }), Err(e) => return json!({ "ok": false, "error": e }) };
             let rig_path = match resolve_isolated_path(workspace_dir, &format!("{}/cutout-rig.json", char_rel.trim().trim_end_matches('/'))) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }), Err(e) => return json!({ "ok": false, "error": e }) };
             let rig_raw = match tokio::fs::read_to_string(&rig_path).await { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
             let rig: aetheria_rig::CutoutRigSpec = match serde_json::from_str(&rig_raw) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Invalid cutout-rig.json: {}", e) }) };
