@@ -11,6 +11,8 @@ pub mod context;
 pub mod dynamic_context;
 pub mod history;
 pub mod kiro_standby;
+pub mod plan;
+pub mod plan_executor;
 pub mod project_context;
 pub mod resilience;
 pub mod retry;
