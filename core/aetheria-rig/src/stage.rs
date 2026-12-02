@@ -407,6 +407,24 @@ fn append_prop(
             out.push(prop_box(tf(Vec3::new(0.0, 1.1, 0.0), Vec3::new(0.07, 2.2, 0.07)), iron, ol));
             out.push(prop_sphere(tf(Vec3::new(0.0, 2.26, 0.0), Vec3::splat(0.16)), glow, ol));
         }
+        "sphere" | "ball" => {
+            let r = prop.seat_height.unwrap_or(0.35).max(0.05);
+            let col = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, [0.92, 0.42, 0.24, 1.0]))
+                .unwrap_or([0.92, 0.42, 0.24, 1.0]);
+            out.push(prop_sphere(tf(Vec3::ZERO, Vec3::splat(r)), col, ol));
+        }
+        "box" | "cube" => {
+            let size = prop.seat_height.unwrap_or(0.45).max(0.05);
+            let col = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, [0.55, 0.65, 0.80, 1.0]))
+                .unwrap_or([0.55, 0.65, 0.80, 1.0]);
+            out.push(prop_box(tf(Vec3::ZERO, Vec3::splat(size)), col, ol));
+        }
         _ => {
             // Generic crate / podium / stool
             let h = prop.seat_height.unwrap_or(0.32);

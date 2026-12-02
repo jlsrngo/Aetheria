@@ -204,6 +204,7 @@ fn render_motion_video(
                 sky_bottom: Some("#556A73".into()),
                 ground_color: Some("#4C5D66".into()),
                 props: Vec::new(),
+                ..Default::default()
             }
         } else {
             StageSpec {
@@ -214,6 +215,7 @@ fn render_motion_video(
                 sky_bottom: None,
                 ground_color: None,
                 props: Vec::new(),
+                ..Default::default()
             }
         },
         actors: vec![ActorSpec {
@@ -563,6 +565,7 @@ fn render_motion_video(
             },
         ]
         },
+        ..Default::default()
     };
 
     let mut scene = RigScene::new(spec, Some(parent))?;

@@ -13,6 +13,7 @@ export const STAGE_MSG_ASSET_RESPONSE = "aetheria:assetResponse" as const;
 export const STAGE_MSG_AUDIO_EVENTS = "aetheria:audioEvents" as const;
 export const STAGE_MSG_CAPTURE_FRAME = "aetheria:captureFrame" as const;
 export const STAGE_MSG_CAPTURE_FRAME_RESULT = "aetheria:captureFrameResult" as const;
+export const STAGE_MSG_SYNC_PROPS = "aetheria:syncProps" as const;
 
 const WORKSPACE_ASSET_PREFIXES = [
   "audio/",
@@ -353,8 +354,31 @@ export function buildSandboxStageBridgeScript(): string {
     window.parent.postMessage({ type: "${STAGE_MSG_ERROR}", message: String(msg) }, "*");
   });
 
+  function syncNexusMotionOverrides(nextProps) {
+    if (nextProps && typeof nextProps === "object") {
+      window.__nexusProps = nextProps;
+      if (nextProps.evaluatedOverrides && typeof nextProps.evaluatedOverrides === "object") {
+        window.__nexusMotionOverrides = nextProps.evaluatedOverrides;
+      }
+    }
+  }
+
   window.addEventListener("message", function(ev) {
     if (ev.source !== window.parent || !ev.data || typeof ev.data !== "object") return;
+    if (ev.data.type === "${STAGE_MSG_SYNC_PROPS}") {
+      syncNexusMotionOverrides(ev.data.props);
+      if (typeof window.renderAt === "function") {
+        var syncTime = typeof window.__aetheriaHostTime === "number" ? window.__aetheriaHostTime : 0;
+        window.__aetheriaInHostCall = true;
+        try {
+          window.renderAt(syncTime);
+        } catch (_) {
+        } finally {
+          window.__aetheriaInHostCall = false;
+        }
+      }
+      return;
+    }
     if (ev.data.type === "${STAGE_MSG_ASSET_RESPONSE}") {
       var cb = pendingAssets[ev.data.id];
       if (cb) {

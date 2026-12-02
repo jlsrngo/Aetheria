@@ -57,6 +57,7 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                     ..Default::default()
                 },
             ],
+            ..Default::default()
         },
         actors: vec![ActorSpec {
             id: "kribo".into(),
@@ -299,5 +300,6 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 margin: None,
             },
         ],
+        ..Default::default()
     }
 }

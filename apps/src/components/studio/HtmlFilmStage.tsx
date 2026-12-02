@@ -16,10 +16,12 @@ import {
   STAGE_MSG_HOT_SWAP_SCRIPT,
   STAGE_MSG_READY,
   STAGE_MSG_RENDER_AT,
+  STAGE_MSG_SYNC_PROPS,
   captureStageIframeFrame,
   isTrustedStageMessageSource,
   normalizeSandboxedAssetPath,
 } from "./htmlStageBridge";
+import { evaluateNexusMotionOverridesAt } from "./timeline/motionCurveMath";
 import {
   normalizeRuntimeAudioEvents,
   type RuntimeAudioEvent,
@@ -36,6 +38,7 @@ export {
 
 export interface HtmlFilmStageProps {
   film: HtmlFilmDescriptor;
+  stageProps?: Record<string, unknown>;
   onRuntimeError?: (err: string | null) => void;
 }
 
@@ -47,7 +50,7 @@ export interface HtmlFilmStageHandle {
  * Sandboxed HTML5+JS Motion Engine iframe stage synchronized via `window.renderAt(t)`.
  */
 export const HtmlFilmStage = forwardRef<HtmlFilmStageHandle, HtmlFilmStageProps>(function HtmlFilmStage(
-  { film, onRuntimeError },
+  { film, stageProps, onRuntimeError },
   ref,
 ) {
   const stageErrorRef = useRef<string | null>(null);
@@ -218,7 +221,38 @@ export const HtmlFilmStage = forwardRef<HtmlFilmStageHandle, HtmlFilmStageProps>
   useEffect(() => {
     if (!iframeReady) return;
     const safeFps = Math.max(1, fps);
+    const frame = typeof getCurrentFrame === "function" ? getCurrentFrame() : 0;
+    const evaluatedOverrides = evaluateNexusMotionOverridesAt(stageProps, frame, safeFps);
+    iframeRef.current?.contentWindow?.postMessage(
+      {
+        type: STAGE_MSG_SYNC_PROPS,
+        props: {
+          ...(stageProps ?? {}),
+          evaluatedOverrides,
+        },
+      },
+      "*",
+    );
+  }, [iframeReady, stageProps, fps, getCurrentFrame]);
+
+  useEffect(() => {
+    if (!iframeReady) return;
+    const safeFps = Math.max(1, fps);
     const dispatchTime = (timeSec: number) => {
+      if (stageProps) {
+        const frame = Math.round(timeSec * safeFps);
+        const evaluatedOverrides = evaluateNexusMotionOverridesAt(stageProps, frame, safeFps);
+        iframeRef.current?.contentWindow?.postMessage(
+          {
+            type: STAGE_MSG_SYNC_PROPS,
+            props: {
+              ...stageProps,
+              evaluatedOverrides,
+            },
+          },
+          "*",
+        );
+      }
       iframeRef.current?.contentWindow?.postMessage(
         {
           type: STAGE_MSG_RENDER_AT,
@@ -236,7 +270,7 @@ export const HtmlFilmStage = forwardRef<HtmlFilmStageHandle, HtmlFilmStageProps>
       return subscribeTime(dispatchTime);
     }
     return subscribeFrame((nextFrame: number) => dispatchTime(nextFrame / safeFps));
-  }, [fps, iframeReady, subscribeFrame, subscribeTime, getCurrentFrame, getCurrentTimeSec]);
+  }, [fps, iframeReady, stageProps, subscribeFrame, subscribeTime, getCurrentFrame, getCurrentTimeSec]);
 
   useEffect(() => {
     const pushHotSwap = (rawFile: unknown, code: unknown) => {
@@ -282,7 +316,7 @@ export const HtmlFilmStage = forwardRef<HtmlFilmStageHandle, HtmlFilmStageProps>
   return (
     <div
       ref={stageBoxRef}
-      className="relative w-full h-full bg-[#0A0A0C] overflow-hidden select-none flex items-center justify-center"
+      className="relative w-full h-full bg-[var(--bg-editor)] overflow-hidden select-none flex items-center justify-center"
     >
       <SceneAudioSync
         scenes={film.scenes}
@@ -311,7 +345,7 @@ export const HtmlFilmStage = forwardRef<HtmlFilmStageHandle, HtmlFilmStageProps>
             border: "none",
             display: "block",
             pointerEvents: "none",
-            background: "#0A0A0C",
+            background: "var(--bg-editor)",
           }}
         />
       </div>
@@ -352,8 +386,8 @@ export function createHtmlFilmComponent(
   film: HtmlFilmDescriptor,
   onRuntimeError?: (err: string | null) => void
 ): React.FC<Record<string, unknown>> {
-  const BoundHtmlFilmStage: React.FC<Record<string, unknown>> = () => (
-    <HtmlFilmStage film={film} onRuntimeError={onRuntimeError} />
+  const BoundHtmlFilmStage: React.FC<Record<string, unknown>> = (stageProps) => (
+    <HtmlFilmStage film={film} stageProps={stageProps} onRuntimeError={onRuntimeError} />
   );
   BoundHtmlFilmStage.displayName = "BoundHtmlFilmStage";
   return BoundHtmlFilmStage;

@@ -324,6 +324,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             sky_bottom: Some("#ebf0f5".into()),
             ground_color: Some("#dfe6ed".into()),
             props: Vec::new(),
+            ..Default::default()
         },
         actors: vec![ActorSpec {
             id: "hero".into(),
@@ -394,6 +395,7 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             ease: None,
             ..Default::default()
         }],
+        ..Default::default()
     };
     spec.validate()?;
     Ok(spec)

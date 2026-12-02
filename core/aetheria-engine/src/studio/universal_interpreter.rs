@@ -146,6 +146,14 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
                     id = o.id
                 ));
             }
+            UniversalDomain::Effects => {
+                let eff_names: Vec<&str> = o.effects.iter().map(|e| e.kind.as_str()).collect();
+                html_nodes.push(format!(
+                    r###"<div id="dom_{id}" data-domain="effects" data-effects="{eff}" style="position:absolute;inset:0;pointer-events:none;will-change:filter,opacity,transform;"></div>"###,
+                    id = o.id,
+                    eff = eff_names.join(",")
+                ));
+            }
             _ => {}
         }
     }
@@ -195,13 +203,48 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
           const tr = list.find((c) => c.channel === name);
           return tr ? sampleKeys(tr.keys, t, defV) : defV;
         }};
+        let pathX = 0, pathY = 0;
+        for (const tl of DOC.timeline || []) {{
+          if (tl.targetId !== o.id || !Array.isArray(tl.pathPoints) || tl.pathPoints.length < 2) continue;
+          const t0 = Array.isArray(tl.t) ? Number(tl.t[0]) || 0 : 0;
+          const t1 = Array.isArray(tl.t) ? Number(tl.t[1]) || t0 : t0;
+          if (t < t0 || t > t1 || t1 <= t0) continue;
+          const u = evalEase(tl.ease || "in_out_cubic", Math.max(0, Math.min(1, (t - t0) / (t1 - t0))));
+          const seg = u * (tl.pathPoints.length - 1);
+          const idx = Math.min(tl.pathPoints.length - 2, Math.floor(seg));
+          const frac = seg - idx;
+          const a = tl.pathPoints[idx], b = tl.pathPoints[idx + 1];
+          if (Array.isArray(a) && Array.isArray(b)) {{
+            pathX += (Number(a[0]) || 0) + ((Number(b[0]) || 0) - (Number(a[0]) || 0)) * frac;
+            pathY += (Number(a[1]) || 0) + ((Number(b[1]) || 0) - (Number(a[1]) || 0)) * frac;
+          }}
+        }}
         const domEl = root.querySelector("#dom_" + o.id);
         if (domEl) {{
-          const x = get("x", 0), y = get("y", 0), sc = get("scale", 1), rot = get("rotationDeg", 0), op = get("opacity", 1);
+          const x = get("x", 0) + pathX, y = get("y", 0) + pathY, sc = get("scale", 1), rot = get("rotationDeg", 0), op = get("opacity", 1);
           const blur = get("blurPx", 0);
           domEl.style.opacity = String(op);
           domEl.style.transform = `translate(calc(-50% + ${{x}}px), calc(-50% + ${{y}}px)) scale(${{sc}}) rotate(${{rot}}deg)`;
-          if (blur > 0) domEl.style.filter = `blur(${{blur}}px)`;
+          if (o.domain === "effects") {{
+            const effEval = window.AM && typeof window.AM.composeEffects === "function"
+              ? window.AM.composeEffects(o.effects || [], t, {{ opacity: op, blurPx: blur }})
+              : null;
+            const filters = [];
+            if (blur > 0) filters.push(`blur(${{blur}}px)`);
+            for (const ef of (o.effects || [])) {{
+              const k = String(ef.kind || "").toLowerCase();
+              const active = !Array.isArray(ef.t) || (t >= ef.t[0] && t <= ef.t[1]);
+              if (!active) continue;
+              if (k === "glow" || k === "drop_shadow") filters.push(`drop-shadow(0 0 ${{Math.max(2, Number(ef.radius) || 6)}}px rgba(255,220,90,0.65))`);
+              if (k === "tint") filters.push("saturate(1.25)");
+            }}
+            domEl.style.filter = filters.join(" ");
+            if (effEval && effEval.moves && effEval.moves.sum) {{
+              domEl.style.transform = `translate(${{effEval.moves.sum[0]}}px, ${{effEval.moves.sum[1]}}px)`;
+            }}
+          }} else if (blur > 0) {{
+            domEl.style.filter = `blur(${{blur}}px)`;
+          }}
         }}
         const svgEl = root.querySelector("#svg_" + o.id);
         if (svgEl) {{
@@ -289,6 +332,14 @@ pub fn compile_universal_motion_to_workspace(
     .map_err(|e| format!("Gagal menulis film.json: {e}"))?;
 
     let index_html_path = proj_dir.join("index.html");
+    let meta_json = serde_json::json!({
+        "title": "Universal Motion Scene",
+        "width": w,
+        "height": h,
+        "fps": doc.fps,
+        "duration": doc.duration,
+        "domains": domains,
+    });
     let html = format!(
         r#"<!doctype html>
 <html>
@@ -299,12 +350,15 @@ pub fn compile_universal_motion_to_workspace(
 </head>
 <body>
 <div id="stage"></div>
+<script src="/script/aetheria-motion.js"></script>
 <script src="script/scene1.js"></script>
 <script>
+window.__filmMeta = {meta_json};
 const root = document.getElementById("stage");
 const renderScene = window.mountUniversalScene(root);
 window.renderAt = function(t) {{ renderScene(Number(t) || 0); }};
 window.renderAt(0);
+window.__ready = true;
 </script>
 </body>
 </html>
@@ -427,6 +481,12 @@ mod tests {
         assert!(PathBuf::from(&res.film_json_path).exists());
         assert!(PathBuf::from(&res.index_html_path).exists());
         assert!(PathBuf::from(&res.script_path).exists());
+        let html_txt = std::fs::read_to_string(&res.index_html_path).unwrap();
+        assert!(html_txt.contains("/script/aetheria-motion.js"));
+        assert!(html_txt.contains("window.__filmMeta"));
+        assert!(html_txt.contains("window.__ready = true;"));
+        let js_txt = std::fs::read_to_string(&res.script_path).unwrap();
+        assert!(js_txt.contains("data-domain=\"effects\"") || !res.active_domains.contains(&"effects".to_string()));
         assert!(res.active_domains.contains(&"rig".to_string()));
         assert!(res.active_domains.contains(&"html2d".to_string()));
         assert!(res.active_domains.contains(&"svg".to_string()));

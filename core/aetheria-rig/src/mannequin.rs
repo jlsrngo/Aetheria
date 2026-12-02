@@ -459,6 +459,7 @@ mod tests {
             }],
             timeline: vec![],
             camera: vec![],
+            ..Default::default()
         };
 
         let mut scene = RigScene::new(spec, Some(tmp.clone())).expect("scene init");

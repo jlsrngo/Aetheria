@@ -49,6 +49,12 @@ pub struct RigFilmSpec {
     pub timeline: Vec<TimelineBeat>,
     #[serde(default)]
     pub camera: Vec<CameraBeat>,
+    /// Optional deterministic `rapier3d` rigid-body scene baked on load to drive matching `stage.props`.
+    #[serde(default)]
+    pub physics: Option<crate::rigid_body::PhysicsSceneSpec>,
+    /// Optional pre-baked physics timeline driving matching `stage.props` at O(1) cost per frame.
+    #[serde(default, alias = "physicsBake")]
+    pub physics_bake: Option<crate::bake::PhysicsBake>,
 }
 
 impl RigFilmSpec {
@@ -193,9 +199,47 @@ impl RigFilmSpec {
                 }
             }
         }
+        if let Some(ref phys) = self.physics {
+            crate::rigid_body::validate_physics_scene(phys)?;
+        }
+        for cm in &self.stage.cloth_meshes {
+            if cm.id.trim().is_empty() {
+                return Err("[PERIKSA] stage.clothMeshes entry id cannot be empty".to_string());
+            }
+            crate::cloth_sim::validate_cloth_spec(&cm.spec, &cm.capsules)?;
+        }
+        for actor in &self.actors {
+            if !actor.constraints.is_empty() {
+                crate::constraints::validate_rig_constraint_stack(&actor.constraints)?;
+            }
+            for cm in &actor.cloth_meshes {
+                if cm.id.trim().is_empty() {
+                    return Err(format!(
+                        "[PERIKSA] actor '{}' clothMeshes entry id cannot be empty",
+                        actor.id
+                    ));
+                }
+                crate::cloth_sim::validate_cloth_spec(&cm.spec, &cm.capsules)?;
+            }
+        }
         crate::universal_motion::validate_universal_spec(self)?;
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClothMeshSceneSpec {
+    pub id: String,
+    pub spec: crate::cloth_sim::ClothMeshSpec,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub floor_y: Option<f32>,
+    #[serde(default)]
+    pub capsules: Vec<crate::cloth_sim::CapsuleCollider>,
+    #[serde(default)]
+    pub sample_fps: Option<f32>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -222,6 +266,8 @@ pub struct StageSpec {
     pub ground_color: Option<String>,
     #[serde(default)]
     pub props: Vec<PropSpec>,
+    #[serde(default, alias = "clothMeshes")]
+    pub cloth_meshes: Vec<ClothMeshSceneSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -376,6 +422,13 @@ pub struct ActorSpec {
     /// Optional single-pass OKLab `PaletteSwap` applied to actor sprites/cutout parts/blueprint colors.
     #[serde(default, alias = "paletteSwap")]
     pub palette_swap: Option<crate::part_tree::PaletteSwapSpec>,
+    /// Optional generic rig constraint stack evaluated after FK/IK solve (`CopyLocation`,
+    /// `CopyRotation`, `LimitLocation`, `LimitRotation`, `TrackTo`, `Floor`, `FollowPath`).
+    #[serde(default)]
+    pub constraints: Vec<crate::constraints::RigConstraintSpec>,
+    /// Optional deterministic cloth mesh simulations attached to this actor.
+    #[serde(default, alias = "clothMeshes")]
+    pub cloth_meshes: Vec<ClothMeshSceneSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

@@ -164,5 +164,33 @@ describe("HtmlFilmStage utilities", () => {
     expect(STAGE_MSG_CAPTURE_FRAME).toBe("aetheria:captureFrame");
     expect(STAGE_MSG_CAPTURE_FRAME_RESULT).toBe("aetheria:captureFrameResult");
   });
+
+  it("injects STAGE_MSG_SYNC_PROPS and forwards stageProps through createHtmlFilmComponent", async () => {
+    const {
+      STAGE_MSG_SYNC_PROPS,
+      buildSandboxStageBridgeScript,
+    } = await import("./htmlStageBridge");
+    const { createHtmlFilmComponent } = await import("./HtmlFilmStage");
+    const bridge = buildSandboxStageBridgeScript();
+    expect(bridge).toContain(STAGE_MSG_SYNC_PROPS);
+    expect(bridge).toContain("__nexusMotionOverrides");
+
+    const Bound = createHtmlFilmComponent({
+      exists: true,
+      activeDir: "D:/Projects/Props",
+      filmRoot: "D:/Projects/Props",
+      title: "Props Test",
+      width: 1280,
+      height: 720,
+      fps: 24,
+      duration: 5,
+      totalFrames: 120,
+      scenes: [],
+      rawHtml: "<html><body></body></html>",
+      scripts: [],
+    });
+    const el = Bound({ fcurveChannels: [] }) as { props?: { stageProps?: Record<string, unknown> } };
+    expect(el?.props?.stageProps).toEqual({ fcurveChannels: [] });
+  });
 });
 

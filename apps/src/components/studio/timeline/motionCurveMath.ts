@@ -331,3 +331,76 @@ export function buildDefaultFcurveChannels(
     },
   ];
 }
+
+export interface EvaluatedNexusMotionOverrides {
+  byLayer: Record<string, Record<string, number>>;
+  activeNlaActions: Record<string, string[]>;
+}
+
+/**
+ * Evaluates persisted `NexusVideoProps` (`layerOffsets`, `fcurveChannels`, `nlaStrips`, `propertyDrivers`)
+ * at `frame` / `fps` so preview stages and exporters read one unified motion state.
+ */
+export function evaluateNexusMotionOverridesAt(
+  props: Record<string, unknown> | undefined,
+  frame: number,
+  fps: number,
+): EvaluatedNexusMotionOverrides {
+  const byLayer: Record<string, Record<string, number>> = {};
+  const activeNlaActions: Record<string, string[]> = {};
+  if (!props) {
+    return { byLayer, activeNlaActions };
+  }
+
+  const ensureLayer = (id: string) => {
+    if (!byLayer[id]) byLayer[id] = {};
+    return byLayer[id];
+  };
+
+  const layerOffsets = props.layerOffsets as
+    | Record<string, { x?: number; y?: number }>
+    | undefined;
+  if (layerOffsets && typeof layerOffsets === "object") {
+    for (const [layerId, off] of Object.entries(layerOffsets)) {
+      if (!off) continue;
+      const bucket = ensureLayer(layerId);
+      if (typeof off.x === "number" && Number.isFinite(off.x)) bucket.offsetX = off.x;
+      if (typeof off.y === "number" && Number.isFinite(off.y)) bucket.offsetY = off.y;
+    }
+  }
+
+  const channels = props.fcurveChannels as FcurveChannel[] | undefined;
+  if (Array.isArray(channels)) {
+    for (const ch of channels) {
+      if (!ch?.layerId || !ch?.property) continue;
+      const val = evaluateFcurveAt(ch, frame);
+      if (Number.isFinite(val)) {
+        ensureLayer(ch.layerId)[ch.property] = val;
+      }
+    }
+  }
+
+  const drivers = props.propertyDrivers as PropertyDriver[] | undefined;
+  if (Array.isArray(drivers)) {
+    for (const drv of drivers) {
+      if (!drv?.targetLayerId || !drv?.targetProp) continue;
+      const val = evaluateDriverAt(drv, frame, fps);
+      if (Number.isFinite(val)) {
+        ensureLayer(drv.targetLayerId)[drv.targetProp] = val;
+      }
+    }
+  }
+
+  const strips = props.nlaStrips as NlaStrip[] | undefined;
+  if (Array.isArray(strips)) {
+    for (const st of strips) {
+      if (!st?.layerId || !st?.actionName) continue;
+      if (frame >= st.startFrame && frame <= st.endFrame && st.weight > 0) {
+        if (!activeNlaActions[st.layerId]) activeNlaActions[st.layerId] = [];
+        activeNlaActions[st.layerId].push(st.actionName);
+      }
+    }
+  }
+
+  return { byLayer, activeNlaActions };
+}
