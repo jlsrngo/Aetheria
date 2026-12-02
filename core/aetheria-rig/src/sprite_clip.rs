@@ -341,6 +341,136 @@ pub fn estimate_contact_foot_stride(frames: &[RgbaFrame], world_height_m: f32) -
     ((stride_px * meters_per_px * 2.0) * 100.0).round() / 100.0
 }
 
+/// Centroid of opaque pixels, used only to estimate a comparison-buffer translation.
+fn temporal_opaque_centroid(fr: &RgbaFrame) -> (f32, f32) {
+    let mut sx = 0.0f64;
+    let mut sy = 0.0f64;
+    let mut count = 0.0f64;
+    for y in 0..fr.height {
+        for x in 0..fr.width {
+            let p = ((y * fr.width + x) * 4) as usize;
+            if fr.rgba[p + 3] > 128 {
+                sx += x as f64;
+                sy += y as f64;
+                count += 1.0;
+            }
+        }
+    }
+    if count == 0.0 {
+        return (fr.width.saturating_sub(1) as f32 * 0.5, fr.height.saturating_sub(1) as f32 * 0.5);
+    }
+    ((sx / count) as f32, (sy / count) as f32)
+}
+
+/// Offsets map original coordinates into an aligned comparison buffer:
+/// `aligned[x + dx, y + dy] = raw[x, y]`. Clamped so a sparse/empty frame cannot drag
+/// the comparison far outside the source bounds.
+fn temporal_alignment_offsets(frames: &[RgbaFrame]) -> Vec<(i32, i32)> {
+    if frames.is_empty() {
+        return Vec::new();
+    }
+    let centroids: Vec<_> = frames.iter().map(temporal_opaque_centroid).collect();
+    let mut xs: Vec<f32> = centroids.iter().map(|c| c.0).collect();
+    let mut ys: Vec<f32> = centroids.iter().map(|c| c.1).collect();
+    xs.sort_by(|a, b| a.total_cmp(b));
+    ys.sort_by(|a, b| a.total_cmp(b));
+    let (rx, ry) = (xs[xs.len() / 2], ys[ys.len() / 2]);
+    let max_dx = (frames[0].width as i32 / 4).max(2);
+    let max_dy = (frames[0].height as i32 / 4).max(2);
+    centroids
+        .iter()
+        .map(|&(cx, cy)| {
+            (
+                ((rx - cx).round() as i32).clamp(-max_dx, max_dx),
+                ((ry - cy).round() as i32).clamp(-max_dy, max_dy),
+            )
+        })
+        .collect()
+}
+
+fn shift_frame_for_temporal(fr: &RgbaFrame, (dx, dy): (i32, i32)) -> RgbaFrame {
+    let mut out = vec![0u8; fr.rgba.len()];
+    for y in 0..fr.height {
+        let ay = y as i32 + dy;
+        if ay < 0 || ay >= fr.height as i32 {
+            continue;
+        }
+        for x in 0..fr.width {
+            let ax = x as i32 + dx;
+            if ax < 0 || ax >= fr.width as i32 {
+                continue;
+            }
+            let p = ((y * fr.width + x) * 4) as usize;
+            let q = ((ay as u32 * fr.width + ax as u32) * 4) as usize;
+            out[q..q + 4].copy_from_slice(&fr.rgba[p..p + 4]);
+        }
+    }
+    RgbaFrame { width: fr.width, height: fr.height, rgba: out }
+}
+
+/// Runs `apply_temporal_majority` on a translation-aligned comparison buffer, then maps
+/// only corrected RGB back to each original frame. Alpha, silhouettes, and intentional
+/// frame-to-frame motion are never changed.
+pub fn apply_temporal_majority_aligned(
+    frames: &[RgbaFrame],
+    tol: f32,
+) -> Result<Vec<Vec<u8>>, String> {
+    if frames.len() < 3 {
+        return Ok(frames.iter().map(|fr| fr.rgba.clone()).collect());
+    }
+    for (idx, fr) in frames.iter().enumerate() {
+        let expected = fr.width as usize * fr.height as usize * 4;
+        if fr.rgba.len() != expected {
+            return Err(format!(
+                "[PERIKSA] TemporalMajority frame[{}] byte len {} != {} ({}x{} RGBA)",
+                idx, fr.rgba.len(), expected, fr.width, fr.height
+            ));
+        }
+    }
+    let offsets = temporal_alignment_offsets(frames);
+    let aligned: Vec<_> = frames
+        .iter()
+        .zip(offsets.iter())
+        .map(|(fr, &off)| shift_frame_for_temporal(fr, off))
+        .collect();
+    let inputs: Vec<_> = aligned
+        .iter()
+        .map(|fr| (fr.width, fr.height, fr.rgba.as_slice()))
+        .collect();
+    let cleaned = crate::raster_vectorize::apply_temporal_majority(&inputs, tol)?;
+    Ok(frames
+        .iter()
+        .zip(aligned.iter().zip(cleaned))
+        .enumerate()
+        .map(|(idx, (fr, (al, cl)))| {
+            let mut out = fr.rgba.clone();
+            let (dx, dy) = offsets[idx];
+            for y in 0..fr.height {
+                let ay = y as i32 + dy;
+                if ay < 0 || ay >= al.height as i32 {
+                    continue;
+                }
+                for x in 0..fr.width {
+                    let p = ((y * fr.width + x) * 4) as usize;
+                    if fr.rgba[p + 3] <= 128 {
+                        continue;
+                    }
+                    let ax = x as i32 + dx;
+                    if ax < 0 || ax >= al.width as i32 {
+                        continue;
+                    }
+                    let ap = ((ay as u32 * al.width + ax as u32) * 4) as usize;
+                    if cl[ap + 3] <= 128 {
+                        continue;
+                    }
+                    out[p..p + 3].copy_from_slice(&cl[ap..ap + 3]);
+                }
+            }
+            out
+        })
+        .collect())
+}
+
 /// Runs the complete `video2dsprite` pipeline on raw RGBA frames and writes:
 /// - `<out_dir>/frames/f000.png` .. `fNNN.png` (clean transparent RGBA PNGs)
 /// - `<out_dir>/review-sheet.png` (up to 12 frames tiled for instant visual review)
@@ -357,12 +487,8 @@ pub fn write_sprite_clip_package(
     for fr in &mut raw_frames {
         soft_matte_key_frame(fr, key_rgb, opts.tolerance);
     }
-    let temporal_inputs: Vec<_> = raw_frames
-        .iter()
-        .map(|fr| (fr.width, fr.height, fr.rgba.as_slice()))
-        .collect();
-    let cleaned_frames = crate::raster_vectorize::apply_temporal_majority(
-        &temporal_inputs,
+    let cleaned_frames = apply_temporal_majority_aligned(
+        &raw_frames,
         crate::raster_vectorize::TEMPORAL_MAJORITY_OKLAB_TOL,
     )?;
     for (frame, rgba) in raw_frames.iter_mut().zip(cleaned_frames) {
@@ -531,5 +657,39 @@ mod tests {
         assert_eq!(f0.get_pixel(0, 0)[3], 0, "background corner must be transparent");
 
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn temporal_majority_alignment_corrects_shifted_outlier_without_moving_frames() {
+        let (w, h) = (12u32, 4u32);
+        let base = [220u8, 60, 40, 255];
+        let outlier = [10u8, 200, 240, 255];
+        let mut frames = Vec::new();
+        for (idx, x0) in [2i32, 4i32, 6i32].into_iter().enumerate() {
+            let mut fr = RgbaFrame { width: w, height: h, rgba: vec![0u8; (w * h * 4) as usize] };
+            for y in 1..3 {
+                for x in x0..x0 + 4 {
+                    let p = ((y as u32 * w + x as u32) * 4) as usize;
+                    let col = if idx == 1 && x == 5 { outlier } else { base };
+                    fr.rgba[p..p + 4].copy_from_slice(&col);
+                }
+            }
+            frames.push(fr);
+        }
+
+        let cleaned = apply_temporal_majority_aligned(
+            &frames,
+            crate::raster_vectorize::TEMPORAL_MAJORITY_OKLAB_TOL,
+        )
+        .expect("aligned temporal majority");
+
+        let p1 = ((1u32 * w + 5) * 4) as usize;
+        assert_eq!(&cleaned[1][p1..p1 + 3], &base[..3]);
+        assert_eq!(cleaned[1][p1 + 3], 255);
+        // Original silhouette positions are untouched.
+        let p0 = ((1u32 * w + 2) * 4) as usize;
+        let p2 = ((1u32 * w + 6) * 4) as usize;
+        assert_eq!(&cleaned[0][p0..p0 + 3], &base[..3]);
+        assert_eq!(&cleaned[2][p2..p2 + 3], &base[..3]);
     }
 }
