@@ -40,7 +40,7 @@ pub fn execute(workspace_dir: &str, name: &str, args: &Value) -> Value {
     };
     match name {
         "add_reference" => add_reference(workspace_dir, &root, args),
-        "get_reference" => get_reference(&root, args),
+        "get_reference" => get_reference(workspace_dir, &root, args),
         "get_style_rules" => get_style_rules(workspace_dir),
         _ => json!({"ok":false,"error":"Unknown reference action"}),
     }
@@ -138,7 +138,7 @@ fn add_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     json!({"ok":true,"reference":record})
 }
 
-fn get_reference(root: &Path, args: &Value) -> Value {
+fn get_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     let key = args
         .get("id")
         .or_else(|| args.get("name"))
@@ -149,13 +149,23 @@ fn get_reference(root: &Path, args: &Value) -> Value {
         return json!({"ok":false,"error":"id or name is required"});
     };
     let records = read_records(&root.join(INDEX_PATH));
-    match records
+    let Some(reference) = records
         .into_iter()
         .find(|r| r.id == key || r.name.eq_ignore_ascii_case(key))
-    {
-        Some(reference) => json!({"ok":true,"reference":reference}),
-        None => json!({"ok":false,"error":"Reference not found"}),
+    else {
+        return json!({"ok":false,"error":"Reference not found"});
+    };
+    let path = match resolve_isolated_path(workspace_dir, &reference.path) {
+        Ok(path) => path,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
+    let Ok(canonical) = path.canonicalize() else {
+        return json!({"ok":false,"error":"Stored reference file does not exist"});
+    };
+    if !crate::paths::contains_path(root, &canonical) || !canonical.is_file() {
+        return json!({"ok":false,"error":"Stored reference must be a file inside the active workspace"});
     }
+    json!({"ok":true,"reference":reference})
 }
 
 fn get_style_rules(workspace_dir: &str) -> Value {
