@@ -10,6 +10,7 @@ pub mod interpolation;
 pub mod overlay;
 pub mod registry;
 pub mod runtime;
+pub mod visual_effects;
 
 pub use contract::{
     migrate_universal_motion_json, validate_universal_motion_doc,
@@ -23,6 +24,7 @@ pub use effects::{
     validate_effects, DeferredPassSpec, EffectExecutionStep, EffectMoves, EffectPrefixCache,
     EffectSpec, EffectStackEvaluation, EvaluatedEffectSample, PrefixCacheKey,
 };
+pub use visual_effects::{composite_runtime_effects_rgba, composite_visual_effects_rgba};
 pub use interaction::{
     resolve_local_anchor, AnchorKind, AttachmentEdge, AttachmentGraph, InteractionActionKind,
     InteractionEvent, ResolvedWorldTransform,

@@ -702,6 +702,7 @@ impl UniversalMotionRuntime {
                     if let Some(map) = obj_val.as_object_mut() {
                         map.insert("effectMoves".into(), json!(eval.moves));
                         map.insert("effectSteps".into(), json!(eval.steps));
+                        map.insert("visualEffects".into(), json!(crate::visual_effects::evaluate_visual_effects(&combined, t)));
                     }
                 }
             }
