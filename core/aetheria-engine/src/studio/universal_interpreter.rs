@@ -191,7 +191,35 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
     }}
     return keys[keys.length - 1].value;
   }}
+  function effectState(effects, t) {{
+    const state = {{ dx: 0, dy: 0, sx: 1, sy: 1, opacity: 1, filters: [], shadows: [] }};
+    for (const e of effects || []) {{
+      const span = e.t || [0, Infinity];
+      if (t < span[0] || t > span[1]) continue;
+      const factor = span[1] === Infinity ? 1 : Math.max(0, Math.min(1, (t - span[0]) / Math.max(1e-5, span[1] - span[0])));
+      const amount = Math.max(0, Math.min(1, factor * (e.intensity ?? 1)));
+      const radius = Math.max(1, e.radius || 1), phase = t * (e.params?.speed ?? 1) * Math.PI * 2;
+      const color = `rgba(${{(e.color || [255,220,90,255]).slice(0,3).join(",")}},${{((e.color || [255,220,90,255])[3] / 255) * amount}})`;
+      switch (String(e.kind).toLowerCase()) {{
+        case "shake": state.dx += Math.sin(phase) * Math.max(Math.abs(e.delta?.[0] || 0), radius) * amount; state.dy += Math.cos(phase * 1.37) * Math.max(Math.abs(e.delta?.[1] || 0), radius) * amount; break;
+        case "bob": state.dy += Math.sin(phase) * Math.max(Math.abs(e.delta?.[1] || 0), radius) * amount; break;
+        case "melt": state.dy += amount * radius; break;
+        case "squash": {{ const squeeze = (Math.sin(phase) * 0.5 + 0.5) * amount * 0.2; state.sx *= 1 + squeeze; state.sy *= 1 - squeeze; break; }}
+        case "explode": state.sx *= 1 + amount * radius * 0.1; state.sy *= 1 + amount * radius * 0.1; break;
+        case "appear": state.opacity *= amount; break;
+        case "fade": state.opacity *= 1 - amount; break;
+        case "hitflash": state.filters.push(`brightness(${{1 + amount}}) sepia(${{amount}})`); break;
+        case "rimlight": state.shadows.push(`0 0 ${{radius}}px ${{color}}`); break;
+        case "innerglow": state.shadows.push(`inset 0 0 ${{radius}}px ${{color}}`); break;
+        case "shockwave": state.shadows.push(`0 0 ${{radius * factor}}px ${{color}}`); break;
+        case "hologram": state.filters.push(`saturate(${{1 + amount}}) opacity(${{1 - amount * 0.18}})`); break;
+        case "shine": state.filters.push(`brightness(${{1 + amount * 0.6}})`); break;
+      }}
+    }}
+    return state;
+  }}
   window.mountUniversalScene = function (root) {{
+
     root.innerHTML = `<div style="position:relative;width:100%;height:100%;overflow:hidden;background:#0b1120;">
       <svg viewBox="-200 -200 400 400" style="position:absolute;inset:0;width:100%;height:100%;pointer-events:none;">{svg}</svg>
       {dom}
@@ -203,7 +231,7 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
           const tr = list.find((c) => c.channel === name);
           return tr ? sampleKeys(tr.keys, t, defV) : defV;
         }};
-        let pathX = 0, pathY = 0;
+        let mut pathX = 0, pathY = 0;
         for (const tl of DOC.timeline || []) {{
           if (tl.targetId !== o.id || !Array.isArray(tl.pathPoints) || tl.pathPoints.length < 2) continue;
           const t0 = Array.isArray(tl.t) ? Number(tl.t[0]) || 0 : 0;
@@ -219,18 +247,18 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
             pathY += (Number(a[1]) || 0) + ((Number(b[1]) || 0) - (Number(a[1]) || 0)) * frac;
           }}
         }}
+        const fx = effectState(o.effects, t);
         const domEl = root.querySelector("#dom_" + o.id);
         if (domEl) {{
           const x = get("x", 0) + pathX, y = get("y", 0) + pathY, sc = get("scale", 1), rot = get("rotationDeg", 0), op = get("opacity", 1);
           const blur = get("blurPx", 0);
-          domEl.style.opacity = String(op);
-          domEl.style.transform = `translate(calc(-50% + ${{x}}px), calc(-50% + ${{y}}px)) scale(${{sc}}) rotate(${{rot}}deg)`;
+          domEl.style.opacity = String(op * fx.opacity);
+          domEl.style.transform = `translate(calc(-50% + ${{x + fx.dx}}px), calc(-50% + ${{y + fx.dy}}px)) scale(${{sc * fx.sx}},${{sc * fx.sy}}) rotate(${{rot}}deg)`;
+          const filters = [...(blur > 0 ? [`blur(${{blur}}px)`] : []), ...fx.filters];
           if (o.domain === "effects") {{
             const effEval = window.AM && typeof window.AM.composeEffects === "function"
               ? window.AM.composeEffects(o.effects || [], t, {{ opacity: op, blurPx: blur }})
               : null;
-            const filters = [];
-            if (blur > 0) filters.push(`blur(${{blur}}px)`);
             for (const ef of (o.effects || [])) {{
               const k = String(ef.kind || "").toLowerCase();
               const active = !Array.isArray(ef.t) || (t >= ef.t[0] && t <= ef.t[1]);
@@ -238,18 +266,17 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
               if (k === "glow" || k === "drop_shadow") filters.push(`drop-shadow(0 0 ${{Math.max(2, Number(ef.radius) || 6)}}px rgba(255,220,90,0.65))`);
               if (k === "tint") filters.push("saturate(1.25)");
             }}
-            domEl.style.filter = filters.join(" ");
             if (effEval && effEval.moves && effEval.moves.sum) {{
-              domEl.style.transform = `translate(${{effEval.moves.sum[0]}}px, ${{effEval.moves.sum[1]}}px)`;
+              domEl.style.transform = `translate(${{effEval.moves.sum[0] + fx.dx}}px, ${{effEval.moves.sum[1] + fx.dy}}px) scale(${{sc * fx.sx}},${{sc * fx.sy}}) rotate(${{rot}}deg)`;
             }}
-          }} else if (blur > 0) {{
-            domEl.style.filter = `blur(${{blur}}px)`;
           }}
+          domEl.style.filter = filters.filter(Boolean).join(" ");
+          if (fx.shadows.length) domEl.style.boxShadow = fx.shadows.join(",");
         }}
         const svgEl = root.querySelector("#svg_" + o.id);
         if (svgEl) {{
           const rot = get("rotationDeg", 0), sc = get("scale", 1), dp = get("svg.drawProgress", 1);
-          svgEl.setAttribute("transform", `rotate(${{rot}}) scale(${{sc}})`);
+          svgEl.setAttribute("transform", `translate(${{fx.dx}} ${{fx.dy}}) rotate(${{rot}}) scale(${{sc * fx.sx}} ${{sc * fx.sy}})`);
           const c = svgEl.querySelector("circle");
           if (c) c.setAttribute("stroke-dashoffset", String(226 * (1 - dp)));
         }}
