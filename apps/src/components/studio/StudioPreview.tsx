@@ -211,7 +211,7 @@ export const StudioPreview: React.FC = () => {
             </div>
           }
         >
-          <RigStudioPanel />
+          <RigStudioPanel markupMode={markupMode} onCloseMarkup={() => setMarkupMode(false)} />
         </Suspense>
       ) : (
       <div className="flex-1 min-h-0 flex flex-row overflow-hidden relative">

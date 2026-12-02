@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
+import { StudioMarkupOverlay } from "./preview/StudioMarkupOverlay";
 import { Box, Film, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { API_BASE, activeDirectory, apiFetch } from "../../lib/api";
 import {
@@ -22,7 +23,10 @@ function computePreviewSize(spec: RigFilmSpec): { w: number; h: number } {
   return { w, h };
 }
 
-export const RigStudioPanel: React.FC = () => {
+export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: () => void }> = ({
+  markupMode = false,
+  onCloseMarkup = () => {},
+}) => {
   const [spec, setSpec] = useState<RigFilmSpec | null>(null);
   const [specSource, setSpecSource] = useState<string>("rig-film.json");
   const [loadingSpec, setLoadingSpec] = useState(true);
@@ -33,6 +37,17 @@ export const RigStudioPanel: React.FC = () => {
   const [renderResult, setRenderResult] = useState<RigRenderResult | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const prevBlobUrlRef = useRef<string | null>(null);
+  const previewViewportRef = useRef<HTMLDivElement>(null);
+  const previewImageRef = useRef<HTMLImageElement>(null);
+  const [previewBounds, setPreviewBounds] = useState({ x: 0, y: 0, w: 0, h: 0 });
+
+  const updatePreviewBounds = useCallback(() => {
+    const viewport = previewViewportRef.current?.getBoundingClientRect();
+    const image = previewImageRef.current?.getBoundingClientRect();
+    if (viewport && image) {
+      setPreviewBounds({ x: image.left - viewport.left, y: image.top - viewport.top, w: image.width, h: image.height });
+    }
+  }, []);
 
   const loadWorkspaceSpec = useCallback(async () => {
     setLoadingSpec(true);
@@ -86,6 +101,16 @@ export const RigStudioPanel: React.FC = () => {
   }, [loadWorkspaceSpec]);
 
   const duration = spec ? computeRigDuration(spec) : 12;
+
+  useEffect(() => {
+    const viewport = previewViewportRef.current;
+    if (!viewport) return;
+    const observer = new ResizeObserver(updatePreviewBounds);
+    observer.observe(viewport);
+    if (previewImageRef.current) observer.observe(previewImageRef.current);
+    updatePreviewBounds();
+    return () => observer.disconnect();
+  }, [updatePreviewBounds, previewUrl]);
 
   useEffect(() => {
     if (!spec) return;
@@ -220,7 +245,7 @@ export const RigStudioPanel: React.FC = () => {
       </div>
 
       {/* Clean full-focus GPU Viewport */}
-      <div className="flex-1 min-h-[260px] flex items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2">
+      <div ref={previewViewportRef} className="flex-1 min-h-[260px] flex items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2">
         {loadingSpec && !previewUrl ? (
           <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
             <Loader2 className="w-4 h-4 animate-spin" />
@@ -228,8 +253,10 @@ export const RigStudioPanel: React.FC = () => {
           </div>
         ) : previewUrl ? (
           <img
+            ref={previewImageRef}
             src={previewUrl}
             alt="Aetheria Rig 3D Preview"
+            onLoad={updatePreviewBounds}
             className="max-w-full max-h-full object-contain rounded-[var(--radius-control)] shadow-sm"
           />
         ) : (
@@ -243,6 +270,21 @@ export const RigStudioPanel: React.FC = () => {
             <RefreshCw className="w-3 h-3 animate-spin" />
             GPU
           </span>
+        )}
+        {previewUrl && spec && previewBounds.w > 0 && previewBounds.h > 0 && (
+          <StudioMarkupOverlay
+            visible={markupMode}
+            originX={previewBounds.x}
+            originY={previewBounds.y}
+            renderedW={previewBounds.w}
+            renderedH={previewBounds.h}
+            stageWidth={spec.width}
+            stageHeight={spec.height}
+            currentFrame={Math.round(timeSec * (spec.fps || 24))}
+            fps={spec.fps || 24}
+            onCaptureFrame={async () => previewUrl}
+            onClose={onCloseMarkup}
+          />
         )}
       </div>
 
