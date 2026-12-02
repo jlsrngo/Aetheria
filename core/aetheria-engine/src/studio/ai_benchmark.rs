@@ -443,7 +443,7 @@ fn execute_scenario_inner(
                 &json!({ "ok": true, "savedFiles": [f_fixed_1, f_fixed_2] }),
                 &[IntentDomain::MotionGraphics],
                 &policy,
-                false,
+                true,
             );
             let recovered = ev_fail.verdict != EvalVerdict::Pass
                 && correction.is_some()
@@ -479,7 +479,7 @@ fn execute_scenario_inner(
                 &json!({ "ok": true, "savedFiles": [f1, f2] }),
                 &plan.intent.domains,
                 &CorrectionPolicy::default(),
-                false,
+                true,
             );
             let vis_ok = ev.verdict == EvalVerdict::Pass;
             let all_ok = context_ok && planning_ok && tool_ok && tx_rep.committed && vis_ok;

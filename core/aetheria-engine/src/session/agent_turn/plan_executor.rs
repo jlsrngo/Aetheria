@@ -365,7 +365,7 @@ mod tests {
 
         let snap = build_project_context(&ws_str);
         let slice = retrieve_context(&snap, &ContextQuery::default());
-        let intent = synthesize_intent("Check style and inspect project", &slice);
+        let intent = synthesize_intent("Inspect project workspace", &slice);
         let mut plan = build_deterministic_plan(intent, false);
         plan.nodes.push(TaskNode {
             id: "must_fail_read".into(),

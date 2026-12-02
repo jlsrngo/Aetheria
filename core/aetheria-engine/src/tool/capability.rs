@@ -563,7 +563,7 @@ pub fn builtin_skill_manifests() -> Vec<SkillManifest> {
             description: "Union-fit framing, camera easing, pan/zoom/orbit shots, and safe zones.".to_string(),
             domain: SkillDomain::Camera,
             requires_context: vec!["camera".to_string(), "scenes".to_string()],
-            tools: vec!["get_project_context".to_string(), "capture_film_preview".to_string()],
+            tools: vec!["get_project_context".to_string(), "inspect_ref_frame".to_string()],
             constraints: vec!["Keep subjects inside aspect safe zones.".to_string()],
             planning_guidelines: vec!["Inspect preview captures after changing focal framing.".to_string()],
             output_contract: "Smooth camera curves aligned to composition aspect ratio".to_string(),
@@ -621,7 +621,10 @@ fn domain_keywords(domain: SkillDomain) -> &'static [&'static str] {
         SkillDomain::Character => &["character", "karakter", "rig", "walk", "run", "pose", "locomotion", "ik"],
         SkillDomain::Object => &["object", "objek", "prop", "grab", "attach", "carry", "release"],
         SkillDomain::Camera => &["camera", "kamera", "frame", "zoom", "pan", "shot", "orbit", "closeup"],
-        SkillDomain::MotionGraphics => &["html", "scene", "motion", "title", "typography", "svg", "video", "intro"],
+        SkillDomain::MotionGraphics => &[
+            "html", "scene", "motion", "title", "typography", "svg", "video", "intro", "timeline",
+            "beat", "sync", "audio", "sfx", "voice", "voiceover",
+        ],
         SkillDomain::Vfx => &["vfx", "effect", "efek", "glow", "outline", "npr", "blur", "pivot", "shader"],
         SkillDomain::Composition => &["reference", "referensi", "style", "layout", "komposisi", "lighting", "color"],
     }

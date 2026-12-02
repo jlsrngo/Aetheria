@@ -245,8 +245,18 @@ fn hash_file_metadata(hasher: &mut Sha256, root: &Path, path: &Path) {
             .map(|d| d.as_nanos())
             .unwrap_or(0);
         hasher.update(modified_nanos.to_le_bytes());
-        // Include SHA of small project manifests/scripts so same-second writes always advance revision.
-        if meta.len() <= 262_144 {
+        // Include SHA of small project manifests/scripts (text) so same-second writes always advance revision,
+        // without hashing large binary files or images repeatedly on every turn.
+        let lower_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_ascii_lowercase())
+            .unwrap_or_default();
+        let is_text_manifest = lower_name.ends_with(".json")
+            || lower_name.ends_with(".js")
+            || lower_name.ends_with(".html")
+            || lower_name.ends_with(".css");
+        if is_text_manifest && meta.len() <= 262_144 {
             if let Ok(bytes) = std::fs::read(path) {
                 hasher.update(&bytes);
             }
@@ -265,7 +275,10 @@ fn collect_revision_targets(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().to_string();
-        if name == "node_modules" || name == ".git" || name == "target" || name == "output" {
+        if matches!(
+            name.as_str(),
+            "node_modules" | ".git" | "target" | "output" | "tx" | "baseline" | "snapshots" | "sessions" | "cache"
+        ) {
             continue;
         }
         let path = entry.path();
@@ -279,6 +292,9 @@ fn collect_revision_targets(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
             }
         } else if path.is_file() {
             let lower = name.to_ascii_lowercase();
+            if lower == "tx-history.json" {
+                continue;
+            }
             if matches!(
                 lower.as_str(),
                 "film.json" | "index.html" | "reference-library.json" | "style.json"
@@ -549,12 +565,12 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     let mut evidence = Vec::new();
 
     let film_json_path = active_film_dir.join("film.json");
-    if film_json_path.is_file() {
+    let film_json_val: Option<Value> = if film_json_path.is_file() {
         match std::fs::read_to_string(&film_json_path)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         {
-            Some(_) => {}
+            Some(v) => Some(v),
             None => {
                 diagnostics.push(ContextDiagnostic {
                     code: "corruptFilmJson".to_string(),
@@ -562,9 +578,12 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
                     message: "film.json exists but could not be parsed as valid JSON.".to_string(),
                     source: Some("film.json".to_string()),
                 });
+                None
             }
         }
-    }
+    } else {
+        None
+    };
 
     let progress = collect_film_scene_progress(&active_film_dir);
     let html_path = resolve_active_html_film_path(active_film_dir.to_str());
@@ -656,6 +675,48 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
                 start_frame: 0,
                 duration_frames: 0,
                 has_audio: false,
+            });
+        }
+    } else if let Some(arr) = film_json_val
+        .as_ref()
+        .and_then(|v| v.get("scenes"))
+        .and_then(Value::as_array)
+    {
+        for (idx, item) in arr.iter().enumerate() {
+            let sid = item
+                .get("id")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+                .unwrap_or_else(|| format!("scene{}", idx + 1));
+            let script = item
+                .get("script")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim_start_matches("./")
+                .replace('\\', "/");
+            let script_path = active_film_dir.join(&script);
+            let status = if !script.is_empty()
+                && contains_path(ws_root, &script_path)
+                && script_path.is_file()
+            {
+                "drafted".to_string()
+            } else {
+                "missing".to_string()
+            };
+            scenes.push(SceneContext {
+                id: sid,
+                title: item
+                    .get("title")
+                    .and_then(Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                script,
+                status,
+                start_sec: item.get("start").and_then(Value::as_f64).unwrap_or(0.0),
+                duration_sec: item.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
+                start_frame: 0,
+                duration_frames: 0,
+                has_audio: item.get("audio").is_some(),
             });
         }
     }
