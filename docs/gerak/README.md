@@ -1,0 +1,51 @@
+# Character Motion Engine — Peta Tahapan
+
+Dokumen ini memecah rencana pematangan Character Motion Engine menjadi fase kerja yang dapat diaudit dan diimplementasikan bertahap. Sumber kebutuhan: brief **AETHERIA — COMPLETE CHARACTER MOTION ENGINE MATURITY**.
+
+> **Aturan:** audit dulu; pertahankan runtime yang berfungsi; extend kontrak Universal Motion; browser-first; tanpa Remotion; jangan menambah pipeline/solver duplikat; kompatibilitas proyek wajib.
+
+## Status awal
+
+Dokumen fase ini adalah rencana kerja, bukan bukti fitur sudah ada atau sudah selesai. Persentase kematangan hanya boleh diisi setelah audit kode, call site, demonstrasi runtime, benchmark, dan render nyata. Laporkan kesiapan teknis terpisah dari kualitas artistik.
+
+## Urutan dan dependensi
+
+| Fase | Dokumen | Lingkup | Dependensi |
+|---|---|---|---|
+| 0 | [Audit sumber](FASE-0-AUDIT.md) | inventaris, bukti, gap, baseline maturity | — |
+| 1 | [Locomotion, blending, motion matching](FASE-1-LOCOMOTION-BLENDING.md) | fondasi aksi, transisi, pencarian pose bila layak | 0 |
+| 2 | [Rigging dan full-body IK](FASE-2-RIG-IK-KONTAK.md) | solver, grounding, kontak, keseimbangan | 0–1 |
+| 3 | [Secondary motion](FASE-3-SECONDARY-MOTION.md) | inertia, spring, follow-through, baking deterministik | 0–2 |
+| 4 | [Wajah, emosi, lip sync](FASE-4-FACIAL-EMOSI-LIPSYNC.md) | ekspresi, dialog, integrasi audio | 0, 2, audio yang ada |
+| 5 | [Interaksi karakter](FASE-5-INTERAKSI.md) | grasp, manipulasi objek, dua karakter | 1–2 |
+| 6 | [Integrasi fisika](FASE-6-FISIKA-ANIMASI.md) | sinkronisasi, impact, bake, deterministic playback | 0–3, 5 |
+| 7 | [Kamera sinematik](FASE-7-KAMERA-SINEMATIK.md) | tracking, shot continuity, framing | runtime kamera yang ada |
+| 8 | [Motion graphics](FASE-8-MOTION-GRAPHICS.md) | animasi non-karakter dalam runtime yang sama | Universal Motion/render yang ada |
+| 9 | [Motion intelligence](FASE-9-MOTION-PLANNER.md) | intent semantic → kontrak tervalidasi → runtime | 1–8 sesuai capability |
+| 10 | [Evaluasi kualitas](FASE-10-EVALUASI-KUALITAS.md) | deteksi teknis, visual review, koreksi terarah | 1–9 |
+| 11 | [Benchmark dan validasi](FASE-11-BENCHMARK-VALIDASI.md) | 20 skenario, kualitas, determinisme, performa browser | 0–10 |
+
+## Aturan fase
+
+1. Selesaikan Fase 0 sebelum memilih fitur atau mengubah kode.
+2. Pilih satu gap berdampak tinggi dari bukti audit; bangun satu vertical slice kecil.
+3. Sebelum implementasi, tulis kontrak, integrasi, kompatibilitas, dan failure behavior.
+4. Tiap perubahan punya test relevan dan benchmark/render jika sifatnya visual.
+5. Jangan tandai selesai hanya karena tipe/file/test ada. Periksa call site dan perilaku runtime.
+6. Jangan klaim natural, cinematic, atau animator-grade tanpa render yang ditinjau manusia.
+7. Perubahan docs pada batch ini tidak mengimplementasikan engine.
+
+## Definition of done per fase
+
+- Kode berjalan melalui jalur runtime/editor yang benar, bukan modul yatim.
+- Kontrak typed/versioned/validated; data proyek lama tetap terbaca.
+- Test unit + integration/failure yang relevan dijalankan dan hasil dicatat.
+- Visual behavior punya fixture dan render/frame inspection.
+- Browser performance diukur pada workload yang disebutkan.
+- Limitasi dan hasil terukur dicatat di implementation report.
+
+## Laporan akhir
+
+Audit awal: `docs/audit/CHARACTER-MOTION-ENGINE-AUDIT.md`.
+Laporan implementasi akhir: `docs/audit/CHARACTER-MOTION-ENGINE-IMPLEMENTATION-REPORT.md`.
+Buat kedua dokumen tersebut setelah bukti tersedia; jangan isi hasil masa depan sebagai fakta.
