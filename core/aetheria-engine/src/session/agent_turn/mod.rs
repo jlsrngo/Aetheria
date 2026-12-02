@@ -29,6 +29,7 @@ pub mod subagent_tool_batch;
 #[cfg(test)]
 mod subagent_e2e_tests;
 pub mod tool_batch;
+pub mod transaction;
 pub mod turn_finalize;
 pub mod vision;
 pub mod vision_caption;

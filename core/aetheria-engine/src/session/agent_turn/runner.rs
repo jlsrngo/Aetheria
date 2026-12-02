@@ -49,6 +49,19 @@ impl<'a> Drop for ActiveRunGuard<'a> {
     }
 }
 
+struct TurnTxGuard(Option<super::transaction::AiTurnTransaction>);
+impl Drop for TurnTxGuard {
+    fn drop(&mut self) {
+        if let Some(ref mut tx) = self.0 {
+            if tx.state == super::transaction::TxState::Open {
+                tx.commit();
+            } else {
+                tx.release_lock();
+            }
+        }
+    }
+}
+
 struct TurnConnection {
     is_local_bridge: bool,
     base_url: String,
@@ -101,6 +114,18 @@ pub async fn run_agent_turn(
     let started_ms = now_ms();
     crate::session::session::set_active_run(session_id, true);
     let _run_guard = ActiveRunGuard(session_id);
+    let _tx_guard = TurnTxGuard(
+        if !workspace_dir.trim().is_empty() && should_attach_document_tools(prompt_text, history) {
+            super::transaction::AiTurnTransaction::begin(
+                workspace_dir,
+                &assistant_msg_id,
+                prompt_text.chars().take(60).collect::<String>().as_str(),
+            )
+            .ok()
+        } else {
+            None
+        },
+    );
 
     crate::session::coordinator::begin_session_turn(session_id);
     crate::session::job_registry::start_job(

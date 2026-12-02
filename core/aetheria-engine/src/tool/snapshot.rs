@@ -16,8 +16,8 @@ pub fn snapshot_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["status", "restore"],
-                        "description": "'status' lists modified files with baseline backups; 'restore' reverts a specific file to its pre-edit snapshot."
+                        "enum": ["status", "restore", "tx_history", "tx_undo", "tx_redo"],
+                        "description": "'status' lists modified files with baseline backups; 'restore' reverts a specific file to its pre-edit snapshot; 'tx_history'/'tx_undo'/'tx_redo' inspect or undo/redo committed AI turn groups."
                     },
                     "filePath": {
                         "type": "string",
@@ -36,6 +36,38 @@ pub fn execute_snapshot(workspace_dir: &str, arguments: &Value) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("status");
     let baseline_root = Path::new(workspace_dir).join(".aetheria").join("baseline");
+
+    match action {
+        "tx_history" => {
+            let entries = crate::session::agent_turn::transaction::list_tx_history(workspace_dir);
+            return json!({
+                "ok": true,
+                "transactions": entries,
+                "output": format!("{} transaction history record(s)", entries.len())
+            });
+        }
+        "tx_undo" => {
+            return match crate::session::agent_turn::transaction::undo_last_turn(workspace_dir) {
+                Ok(entry) => json!({
+                    "ok": true,
+                    "undone": entry,
+                    "output": format!("Undid turn '{}' ({})", entry.label, entry.tx_id)
+                }),
+                Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            };
+        }
+        "tx_redo" => {
+            return match crate::session::agent_turn::transaction::redo_last_turn(workspace_dir) {
+                Ok(entry) => json!({
+                    "ok": true,
+                    "redone": entry,
+                    "output": format!("Redid turn '{}' ({})", entry.label, entry.tx_id)
+                }),
+                Err(err) => json!({ "ok": false, "error": err.to_string() }),
+            };
+        }
+        _ => {}
+    }
 
     if action == "restore" {
         let rel = arguments
