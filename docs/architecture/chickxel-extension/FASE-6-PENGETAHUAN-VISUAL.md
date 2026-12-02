@@ -1,7 +1,7 @@
 # FASE 6 — Pengetahuan Visual dan Pustaka Referensi
 
 > **Pilar:** 15 — Visual Knowledge & Reference Library
-> **Blueprint:** [`§9 Pilar 15`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#9-pilar-15--pengetahuan-visual--pustaka-referensi) · [`§13 Fase 6`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-6--pengetahuan-visual)
+> **Blueprint:** [`§9 Pilar 15`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#9-pilar-15--pengetahuan-visual--pustaka-referensi) · [`§13 Fase 6`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-6--pengetahuan-visual)
 > **Referensi Chickxel:** commit `7e6afe5`
 > **Dependensi:** Fase 1 (konteks), Fase 2 (tool catalog); dipakai Fase 3/4
 > **Status awal:** ~55%; `visual_search` + `reference_management` ada, metadata/retrieval masih minim

@@ -1,7 +1,7 @@
 # FASE 5 — Transaksi AI dan Riwayat
 
 > **Pilar:** 14 — AI Transaction & History
-> **Blueprint:** [`§8 Pilar 14`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#8-pilar-14--transaksi-ai--riwayat-history) · [`§13 Fase 5`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-5--transaksi-dan-riwayat)
+> **Blueprint:** [`§8 Pilar 14`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#8-pilar-14--transaksi-ai--riwayat-history) · [`§13 Fase 5`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-5--transaksi-dan-riwayat)
 > **Referensi Chickxel:** commit `7e6afe5`
 > **Dependensi:** Fase 2 (tool result), Fase 3 (plan); dibutuhkan Fase 4
 > **Status awal:** ~35%; snapshot per file ada, transaksi per turn belum atomik

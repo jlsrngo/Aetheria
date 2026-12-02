@@ -1,6 +1,6 @@
 # FASE 2 — Pre-Produksi & Orkestrasi AI Chat (+ Dua Pool Model)
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §2, §3A (Pre-Production), & §4 (AI Production Orchestration)](../../AETHERIA-FINAL-PROJECT-VISION.md#4-ai-production-orchestration)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §2, §3A (Pre-Production), & §4 (AI Production Orchestration)](AETHERIA-FINAL-PROJECT-VISION.md#4-ai-production-orchestration)
 > **Ketergantungan:** Fase 1 (kontrak data `FilmProject`/`StoryScreenplay`/`Scene`/`Shot`); terhubung dengan `chickxel-extension/FASE-1` (konteks), `FASE-2` (skill/tool), & `FASE-3` (planner/DAG).
 > **Status awal:** ~35% — AI Chat, manajemen model pool (`provider/cloud_manager.rs`), role profiles (`tool/profiles.rs`), dan `storyboard_planner.rs` sudah aktif, namun belum terhubung ke alur *Idea → Story → Screenplay → Scene Breakdown → Shot Breakdown → Storyboard* serta belum memisahkan orkestrasi kreatif (*direct-response pool*) vs eksekusi terstruktur (*tool-calling pool*) pada level produksi film.
 

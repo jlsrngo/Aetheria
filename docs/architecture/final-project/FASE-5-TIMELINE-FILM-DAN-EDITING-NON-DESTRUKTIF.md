@@ -1,6 +1,6 @@
 # FASE 5 — Timeline Film Multi-Track & Editing Non-Destruktif
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §3F (Film Editing & Timeline) & §8 (Editable & Non-Destructive Workflow)](../../AETHERIA-FINAL-PROJECT-VISION.md#f-film-editing-and-timeline)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §3F (Film Editing & Timeline) & §8 (Editable & Non-Destructive Workflow)](AETHERIA-FINAL-PROJECT-VISION.md#f-film-editing-and-timeline)
 > **Ketergantungan:** Fase 1 (`FilmTimelineSchema`), Fase 4 (animasi & track audio per shot); memanfaatkan `chickxel-extension/FASE-5` (Transaksi AI & Riwayat/Checkpoint).
 > **Status awal:** ~30% — Studio saat ini memiliki [`Timeline.tsx`](../../../apps/src/components/studio/Timeline.tsx), [`MotionEditorSuite.tsx`](../../../apps/src/components/studio/timeline/MotionEditorSuite.tsx) (F-Curve/NLA/Drivers), dan [`useStudioStore.ts`](../../../apps/src/hooks/useStudioStore.ts), tetapi masih berorientasi pada **1 komposisi tunggal (`activeComposition`)**, belum menjadi **Multi-Scene, Multi-Shot, Multi-Track Film Timeline** dengan trimming shot, transisi, version history, serta checkpoint/rollback menyeluruh.
 

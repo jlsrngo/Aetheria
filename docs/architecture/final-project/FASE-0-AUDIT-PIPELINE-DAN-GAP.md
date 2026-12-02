@@ -1,6 +1,6 @@
 # FASE 0 — Audit Pipeline Produksi Film & Audio Engine
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §9 (Implementation Requirements)](../../AETHERIA-FINAL-PROJECT-VISION.md#9-implementation-requirements)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §9 (Implementation Requirements)](AETHERIA-FINAL-PROJECT-VISION.md#9-implementation-requirements)
 > **Ketergantungan:** Tidak ada (fase pembuka wajib; disarankan sinkron dengan hasil audit `chickxel-extension/FASE-0` bila sudah tersedia).
 > **Status awal:** ~20% — subsistem individual aktif (`voicebox`, `film_audio`, `renderer`, `aetheria-motion`, `aetheria-rig`), belum ada peta audit terpadu khusus target produksi film utuh.
 

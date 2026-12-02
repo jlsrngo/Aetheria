@@ -37,9 +37,9 @@ Rincian teknis dipisahkan agar file ini tetap ringkas — buka dokumen yang sesu
 * **Definisi Selesai (Gate Statis, E2E Checklist, Kebersihan Diff):** [`docs/agents/DEFINITION-OF-DONE.md`](docs/agents/DEFINITION-OF-DONE.md)
 * **Standar Kode Modular, React/TS, & Rust Engine:** [`docs/agents/CODING-STANDARDS.md`](docs/agents/CODING-STANDARDS.md)
 * **Sistem Desain UI & Paket Skill `.aetheria/skills/mg-*`:** [`docs/agents/UI-AND-SKILLS.md`](docs/agents/UI-AND-SKILLS.md)
-* **Visi Proyek Final & Pipeline Produksi Film:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md`](docs/AETHERIA-FINAL-PROJECT-VISION.md)
+* **Visi Proyek Final & Pipeline Produksi Film:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md`](docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md)
 * **Dokumen implementasi per fase Final Project (Pipeline Film Utuh, Fase 0–7):** [`docs/architecture/final-project/README.md`](docs/architecture/final-project/README.md)
-* **Ekstensi Blueprint Chickxel (Pilar 9-16, Bahasa Indonesia):** [`docs/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](docs/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
+* **Ekstensi Blueprint Chickxel (Pilar 9-16, Bahasa Indonesia):** [`docs/architecture/chickxel-extension/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](docs/architecture/chickxel-extension/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
 * **Dokumen implementasi per fase Fase 0–8 (Pilar 9–16, contoh kode referensi Chickxel):** [`docs/architecture/chickxel-extension/README.md`](docs/architecture/chickxel-extension/README.md)
 * **Roadmap Character Motion Engine (audit + Fase 0–11):** [`docs/architecture/gerak/README.md`](docs/architecture/gerak/README.md)
 

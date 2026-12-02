@@ -1,6 +1,6 @@
 # FASE 7 — QC Film Otomatis Multi-Level & Uji End-to-End (§7, §10)
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §7 (Automatic Quality Control) & §10 (Final Definition of Done)](../../AETHERIA-FINAL-PROJECT-VISION.md#7-automatic-quality-control)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §7 (Automatic Quality Control) & §10 (Final Definition of Done)](AETHERIA-FINAL-PROJECT-VISION.md#7-automatic-quality-control)
 > **Ketergantungan:** Fase 0–6 selesai; terhubung langsung dengan `chickxel-extension/FASE-4` (Evaluasi Visual & Loop Koreksi) & `chickxel-extension/FASE-7` (Benchmark AI End-to-End).
 > **Status awal:** ~35% — sudah ada `motion_linter.rs`, `fidelity_guard.rs`, `reference_compare.rs`, `story_checks.rs`, `tool/preview_film.rs`, QA kinematic di `aetheria-rig`, serta `benchmarks/universal-motion-suite/`, namun evaluasi lintas-level (animasi + visual + audio/lip-sync + koherensi narasi film) belum terpadu ke satu loop perbaikan terarah.
 

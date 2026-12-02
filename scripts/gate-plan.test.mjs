@@ -23,7 +23,7 @@ test("parsePorcelainPaths handles modified, untracked, quoted, and renamed files
 });
 
 test("docs-only edits require zero builds or tests", () => {
-  const plan = computeChangedPlan(["README.md", "apps/design.md", "docs/AETHERIA-FINAL-PROJECT-VISION.md"]);
+  const plan = computeChangedPlan(["README.md", "apps/design.md", "docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md"]);
   assert.equal(plan.reason, "docs-only");
   assert.deepEqual(describePlanSteps(plan), []);
 });

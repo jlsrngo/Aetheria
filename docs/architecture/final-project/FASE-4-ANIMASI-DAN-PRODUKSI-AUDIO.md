@@ -1,6 +1,6 @@
 # FASE 4 — Produksi Animasi & Integrasi Penuh Audio Engine
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §3D (Animation & Motion) & §3E (Audio Production & Integration)](../../AETHERIA-FINAL-PROJECT-VISION.md#3d-animation-and-motion-production)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §3D (Animation & Motion) & §3E (Audio Production & Integration)](AETHERIA-FINAL-PROJECT-VISION.md#3d-animation-and-motion-production)
 > **Ketergantungan:** Fase 1 (kontrak `Shot` & `AudioArrangement`), Fase 3 (aset karakter & scene).
 > **Status awal:** ~55% — `Universal Motion JSON` (`core/aetheria-motion`), `aetheria-rig` (IK/FK/locomotion/physics/constraints), HTML5/JS `window.AM` (`apps/public/script/`), serta audio engine (`core/voicebox/`, `film_audio.rs`, `sfx.rs`, `SceneAudioSync.tsx`, `ffmpeg_pipeline.rs`) sudah aktif, tetapi masih berjalan per `film.json` / 1 scene komposisi dan belum menyatukan multi-track audio film + lip-sync lintas-shot secara terpadu.
 

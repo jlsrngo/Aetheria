@@ -1,7 +1,7 @@
 # FASE 8 — Integrasi dan Dokumentasi
 
 > **Pilar:** Integrasi semua Pilar 9–16  
-> **Blueprint:** [`§13 Fase 8`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-8--integrasi-dan-dokumentasi) · [`§14 Hasil Akhir yang Diharapkan`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#14-hasil-akhir-yang-diharapkan)  
+> **Blueprint:** [`§13 Fase 8`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-8--integrasi-dan-dokumentasi) · [`§14 Hasil Akhir yang Diharapkan`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#14-hasil-akhir-yang-diharapkan)  
 > **Referensi Chickxel:** commit `7e6afe5`  
 > **Dependensi:** Fase 0–7  
 > **Status awal:** belum dimulai; menunggu implementasi fase sebelumnya

@@ -1,7 +1,7 @@
 # FASE 3 — Perencanaan dan Orkestrasi
 
 > **Pilar:** 11 — Agent Planner & Orchestrator
-> **Blueprint:** [`§5 Pilar 11`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#5-pilar-11--agent-planner--orchestrator) · [`§13 Fase 3`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-3--perencanaan-dan-orkestrasi)
+> **Blueprint:** [`§5 Pilar 11`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#5-pilar-11--agent-planner--orchestrator) · [`§13 Fase 3`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-3--perencanaan-dan-orkestrasi)
 > **Referensi Chickxel:** commit `7e6afe5`
 > **Dependensi:** Fase 1 (konteks), Fase 2 (skill + katalog tool)
 > **Status awal:** ~15%; belum ada task plan/DAG/state machine eksplisit

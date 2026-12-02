@@ -1,6 +1,6 @@
 # FASE 1 — Kontrak Data Proyek Film Terpisah & Terversi
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §5 (Structured Production Data) & §8](../../AETHERIA-FINAL-PROJECT-VISION.md#5-structured-production-data)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §5 (Structured Production Data) & §8](AETHERIA-FINAL-PROJECT-VISION.md#5-structured-production-data)
 > **Ketergantungan:** Fase 0 (hasil audit kontrak); selaras dengan `chickxel-extension/FASE-1` (Project Context Engine) & `chickxel-extension/FASE-5` (Transaksi & Checkpoint).
 > **Status awal:** ~30% — sudah ada `film.json` (`FilmManifestJson`), `UniversalMotionDoc` (`aetheria.universal-motion/v1`), `RigFilmSpec`, `CompositionPreset`, dan `project_registry.rs`, namun belum ada pemisahan terversi untuk `Story/Screenplay`, `Scene`, `Shot`, `Asset/Character`, `AudioArrangement`, `FilmTimeline`, dan `RenderConfig`.
 

@@ -1,7 +1,7 @@
 # FASE 0 — Audit dan Gap Analysis
 
 > **Pilar:** audit semua (9–16)
-> **Blueprint:** [`§2 Langkah Pertama Wajib — Audit Repository`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#2-langkah-pertama-wajib---audit-repository) dan [`§13 Fase 0`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-0--audit-dan-gap-analysis)
+> **Blueprint:** [`§2 Langkah Pertama Wajib — Audit Repository`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#2-langkah-pertama-wajib---audit-repository) dan [`§13 Fase 0`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-0--audit-dan-gap-analysis)
 > **Referensi Chickxel:** commit `7e6afe5`
 > **Baseline Aetheria:** `main` setelah `be65d71`
 > **Status awal:** belum ada `docs/architecture/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`

@@ -2,7 +2,7 @@
 ## Rencana Implementasi & Penyelesaian Arsitektur
 
 **Repository:** `jlsrngo/Aetheria`  
-**Dokumen utama:** `docs/CHICKXEL-CLEANROOM-BLUEPRINT.md`  
+**Dokumen utama:** `docs/architecture/chickxel-extension/CHICKXEL-CLEANROOM-BLUEPRINT.md`  
 **Tujuan:** Memperluas Chickxel Clean-Room Blueprint yang sudah ada dengan kemampuan orkestrasi AI, pemahaman proyek, evaluasi visual, dan alur kerja yang masih kurang.
 
 ---
@@ -40,7 +40,7 @@ Gunakan Chickxel sebagai referensi arsitektur dan perilaku, bukan sebagai templa
 **Dokumen kerja per fase:** rincian cara implementasi Fase 0–8 (pemetaan file Aetheria,
 kutipan terbatas dari sumber Chickxel untuk dipelajari/diterjemahkan, deliverable,
 acceptance criteria, dan checklist) ada di
-[`docs/architecture/chickxel-extension/README.md`](architecture/chickxel-extension/README.md).
+[`docs/architecture/chickxel-extension/README.md`](README.md).
 Kutipan di dokumen fase bukan izin menyalin kode ke runtime Aetheria.
 
 ---
@@ -954,7 +954,7 @@ Pertahankan dan integrasikan:
 
 Tambahkan Pilar 9–16 sebagaimana dijelaskan dalam dokumen ini.
 
-Perbarui `docs/CHICKXEL-CLEANROOM-BLUEPRINT.md` sehingga menjadi rencana arsitektur yang koheren dan terintegrasi.
+Perbarui `docs/architecture/chickxel-extension/CHICKXEL-CLEANROOM-BLUEPRINT.md` sehingga menjadi rencana arsitektur yang koheren dan terintegrasi.
 
 Bedakan secara jelas antara:
 

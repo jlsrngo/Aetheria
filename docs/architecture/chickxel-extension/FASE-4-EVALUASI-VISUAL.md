@@ -1,7 +1,7 @@
 # FASE 4 — Evaluasi Visual dan Koreksi Otomatis
 
 > **Pilar:** 13 — Visual Evaluation & Automatic Correction
-> **Blueprint:** [`§7 Pilar 13`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#7-pilar-13--evaluasi-visual--koreksi-otomatis) · [`§13 Fase 4`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-4--evaluasi-visual)
+> **Blueprint:** [`§7 Pilar 13`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#7-pilar-13--evaluasi-visual--koreksi-otomatis) · [`§13 Fase 4`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-4--evaluasi-visual)
 > **Referensi Chickxel:** commit `7e6afe5`
 > **Dependensi:** Fase 1 (konteks), Fase 2 (tool), Fase 3 (plan); Fase 5 untuk rollback aman
 > **Status awal:** ~30%; capture/compare ada, loop koreksi terbatas belum terpadu

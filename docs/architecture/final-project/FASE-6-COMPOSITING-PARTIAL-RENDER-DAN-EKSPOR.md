@@ -1,6 +1,6 @@
 # FASE 6 — Compositing, Partial Render Cache & Ekspor Final
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §3G (Compositing & Post-Production) & §3H (Rendering & Export)](../../AETHERIA-FINAL-PROJECT-VISION.md#g-compositing-and-post-production)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §3G (Compositing & Post-Production) & §3H (Rendering & Export)](AETHERIA-FINAL-PROJECT-VISION.md#g-compositing-and-post-production)
 > **Ketergantungan:** Fase 4 (motion & 4-track audio), Fase 5 (timeline film & checkpoint non-destruktif).
 > **Status awal:** ~40% — sudah tersedia [`renderer.rs`](../../../core/aetheria-engine/src/studio/renderer.rs), [`html_renderer.rs`](../../../core/aetheria-engine/src/studio/html_renderer.rs), [`ffmpeg_pipeline.rs`](../../../core/aetheria-engine/src/studio/ffmpeg_pipeline.rs), [`motion_blur.rs`](../../../core/aetheria-engine/src/studio/motion_blur.rs), [`subtitles.rs`](../../../core/aetheria-engine/src/studio/subtitles.rs), efek `aetheria-motion/src/effects.rs`, dan `aetheria-post.js`, namun rendering masih merender penuh `film.json` sekaligus tanpa **Shot-Level Partial Render Cache**, compositing lintas-layer film, color grading/lighting pass konsisten, maupun ekspor final berdasar `FilmTimelineSchema`.
 

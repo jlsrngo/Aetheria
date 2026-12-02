@@ -66,8 +66,8 @@ Digunakan oleh **Pilar 1, 2, 4, dan 7A**. Menggunakan rumus standar Björn Ottos
 ### 3.1 Kontrak & Titik Sambung di Aetheria
 * **Modul baru:** `core/aetheria-rig/src/raster_vectorize.rs`
 * **Hook eksisting:**
-  * [cutout_slice.rs](../core/aetheria-rig/src/cutout_slice.rs#L15-L59): tambah `pub vectorize: Option<VectorizeOptions>` di `CutoutSliceOptions`, serta `pub svg_file: Option<String>` + `pub palette_hex: Vec<String>` di `CutoutSlicePart`.
-  * [cutout_handlers.rs](../core/aetheria-engine/src/studio/rig_bridge/cutout_handlers.rs#L21-L83) & [rig_studio.rs](../core/aetheria-engine/src/tool/rig_studio.rs#L33-L540): tambah opsi `vectorize: Option<bool>`, `max_colors: Option<usize>`, `grid_snap: Option<bool>`, `outline_width_px: Option<f32>` pada `POST /api/studio/rig/cutout-slice` dan aksi `"cutout_slice"`.
+  * [cutout_slice.rs](../../../core/aetheria-rig/src/cutout_slice.rs#L15-L59): tambah `pub vectorize: Option<VectorizeOptions>` di `CutoutSliceOptions`, serta `pub svg_file: Option<String>` + `pub palette_hex: Vec<String>` di `CutoutSlicePart`.
+  * [cutout_handlers.rs](../../../core/aetheria-engine/src/studio/rig_bridge/cutout_handlers.rs#L21-L83) & [rig_studio.rs](../../../core/aetheria-engine/src/tool/rig_studio.rs#L33-L540): tambah opsi `vectorize: Option<bool>`, `max_colors: Option<usize>`, `grid_snap: Option<bool>`, `outline_width_px: Option<f32>` pada `POST /api/studio/rig/cutout-slice` dan aksi `"cutout_slice"`.
   * Semua I/O tetap wajib melalui `resolve_isolated_path` / `contains_path` (AGENTS.md §4).
 
 ### 3.2 Algoritma Langkah-demi-Langkah & Konstanta Eksak
@@ -150,14 +150,14 @@ pub struct VectorizedRegion {
 **Tujuan:** Membuat garis luar & lipatan 3D anime di `aetheria-rig` tajam di segala sudut rotasi 360° tanpa *self-outlining* pada wajah/torso lengkung dan tanpa halo abu-abu MSAA.
 
 ### 4.1 Titik Sambung di Aetheria
-* **Kode eksisting:** [renderer.rs](../core/aetheria-rig/src/renderer.rs#L23-L276) (`RenderProfile { Legacy, NprV2 }`, `DrawItem`, `ObjectUniform`, `MSAA_SAMPLES = 4`, `downlevel_defaults()` → **`max_color_attachments = 4`**!).
+* **Kode eksisting:** [renderer.rs](../../../core/aetheria-rig/src/renderer.rs#L23-L276) (`RenderProfile { Legacy, NprV2 }`, `DrawItem`, `ObjectUniform`, `MSAA_SAMPLES = 4`, `downlevel_defaults()` → **`max_color_attachments = 4`**!).
 * **Catatan penting:** `Legacy` dan `NprV2` **wajib tidak berubah** demi tes regresi G7/K7. Tambahkan `RenderProfile::NprV3` (`"npr_v3"` di `schema.rs`).
 * **Modul & shader baru:**
   * `core/aetheria-rig/src/gbuffer_pass.rs`
   * `core/aetheria-rig/src/shaders/toon_gbuffer.wgsl`
   * `core/aetheria-rig/src/shaders/gbuffer_outline.wgsl`
   * `core/aetheria-rig/src/shaders/medoid_resolve.wgsl`
-  * Daftarkan ketiga WGSL ke `wgsl_shaders_validate_with_naga` di [lib.rs](../core/aetheria-rig/src/lib.rs#L184).
+  * Daftarkan ketiga WGSL ke `wgsl_shaders_validate_with_naga` di [lib.rs](../../../core/aetheria-rig/src/lib.rs#L184).
 
 ### 4.2 Arsitektur 4-Pass MRT (`sample_count = 1`, resolusi `ssaa_w = W * S`, `ssaa_h = H * S`, `S ∈ {1, 2}`)
 * **Pass 0:** Shadow Depth (`shadow_depth_pipeline` eksisting).
@@ -195,7 +195,7 @@ pub struct VectorizedRegion {
 ## 5. Pilar 3: Global Union-AABB Camera Fit & Hip-Height Ratio Retargeting
 
 ### 5.1 Global Multi-Frame Union-AABB Camera Fit (`core/aetheria-rig/src/camera_fit.rs`)
-* **Titik sambung:** [camera.rs](../core/aetheria-rig/src/camera.rs#L9-L17), [schema.rs](../core/aetheria-rig/src/schema.rs#L531-L560) (`CameraBeat`), [scene.rs](../core/aetheria-rig/src/scene.rs#L439-L462).
+* **Titik sambung:** [camera.rs](../../../core/aetheria-rig/src/camera.rs#L9-L17), [schema.rs](../../../core/aetheria-rig/src/schema.rs#L531-L560) (`CameraBeat`), [scene.rs](../../../core/aetheria-rig/src/scene.rs#L439-L462).
 * **Algoritma:**
   1. Sampling pose aktor target (atau semua aktor) pada $K$ titik waktu merata di $[t_{\text{start}}, t_{\text{end}}]$ (`fit_samples`, default `24`).
   2. Akumulasikan `WorldAabb { min: Vec3, max: Vec3 }` dari seluruh posisi sendi + radius kapsul anggota badan / bounding box mesh ter-skin.
@@ -206,8 +206,8 @@ pub struct VectorizedRegion {
 
 ### 5.2 Hip-Height Ratio Skeletal Retargeting (`core/aetheria-rig/src/gltf_clip_retarget.rs`)
 * **Titik sambung:**
-  * [gltf_model.rs](../core/aetheria-rig/src/gltf_model.rs#L95-L110): simpan `pub rest_world_pos: Vec<Vec3>` (dari `compute_rest_world_transforms` yang saat ini dibuang di baris 338!) dan `pub rest_hip_height_m: f32` (`rest_world_pos[pelvis].y - min_y`, fallback `rest_height_m * 0.52`).
-  * [gltf_actor.rs](../core/aetheria-rig/src/gltf_actor.rs#L137-L144): perbaiki `apply_world_skeleton_retarget` agar memakai rasio `model.rest_hip_height_m / (skel.props.pelvis_height * skel.scale)` pada ketiga sumbu `(dx, dy, dz)` (bukan hanya `rest_height_m / 1.65` dengan `dz = 0`).
+  * [gltf_model.rs](../../../core/aetheria-rig/src/gltf_model.rs#L95-L110): simpan `pub rest_world_pos: Vec<Vec3>` (dari `compute_rest_world_transforms` yang saat ini dibuang di baris 338!) dan `pub rest_hip_height_m: f32` (`rest_world_pos[pelvis].y - min_y`, fallback `rest_height_m * 0.52`).
+  * [gltf_actor.rs](../../../core/aetheria-rig/src/gltf_actor.rs#L137-L144): perbaiki `apply_world_skeleton_retarget` agar memakai rasio `model.rest_hip_height_m / (skel.props.pelvis_height * skel.scale)` pada ketiga sumbu `(dx, dy, dz)` (bukan hanya `rest_height_m / 1.65` dengan `dz = 0`).
   * Tambah `retarget_clip_path: Option<String>` di `ActorSpec` / `TimelineBeat` (`schema.rs`).
 * **Rumus Retargeting Klip Eksternal (Mixamo / glTF → VRM / Rig Target):**
   1. **Normalisasi kunci tulang:** ambil substring setelah `:` atau `|` terakhir, lowercase; prioritaskan node yang masuk daftar `skins.joints`.
@@ -227,8 +227,8 @@ pub struct VectorizedRegion {
 ### 6.1 Titik Sambung di Aetheria
 * **Modul baru:** `core/aetheria-rig/src/part_tree.rs`
 * **Hook eksisting:**
-  * [cutout_rig.rs](../core/aetheria-rig/src/cutout_rig.rs#L32-L93): tambah field opsional `#[serde(default)]` `part_tree`, `skins`, `skin_presets` pada `CutoutRigSpec` (100% *backward-compatible* dengan `aetheria.cutout_rig.v1`). Kunci cache tekstur diperluas dengan `skin_hash` (`cutout_tex_key(&img_path, skin_hash)` di [cutout_rig.rs](../core/aetheria-rig/src/cutout_rig.rs#L413-L549)).
-  * [character_blueprint.rs](../core/aetheria-rig/src/character_blueprint.rs#L96-L105) & [schema.rs](../core/aetheria-rig/src/schema.rs#L242): tambah `skin_preset: Option<String>` dan `palette_swap: Option<PaletteSwapSpec>` pada `ActorSpec` dan `TimelineBeat`.
+  * [cutout_rig.rs](../../../core/aetheria-rig/src/cutout_rig.rs#L32-L93): tambah field opsional `#[serde(default)]` `part_tree`, `skins`, `skin_presets` pada `CutoutRigSpec` (100% *backward-compatible* dengan `aetheria.cutout_rig.v1`). Kunci cache tekstur diperluas dengan `skin_hash` (`cutout_tex_key(&img_path, skin_hash)` di [cutout_rig.rs](../../../core/aetheria-rig/src/cutout_rig.rs#L413-L549)).
+  * [character_blueprint.rs](../../../core/aetheria-rig/src/character_blueprint.rs#L96-L105) & [schema.rs](../../../core/aetheria-rig/src/schema.rs#L242): tambah `skin_preset: Option<String>` dan `palette_swap: Option<PaletteSwapSpec>` pada `ActorSpec` dan `TimelineBeat`.
 
 ### 6.2 Struktur Data & Algoritma Single-Pass `PaletteSwap`
 ```rust
@@ -267,11 +267,11 @@ pub struct PaletteSwapEntry {
 
 ### 7.1 Titik Sambung di Aetheria
 * **Rust (`core/aetheria-motion/`):**
-  * Modul baru: `core/aetheria-motion/src/effects.rs` (diekspor di [lib.rs](../core/aetheria-motion/src/lib.rs)).
-  * Hook: [contract.rs](../core/aetheria-motion/src/contract.rs) (`#[serde(default)] pub effects: Vec<EffectSpec>` pada `UniversalTimelineItem` / `UniversalObject`), [runtime.rs](../core/aetheria-motion/src/runtime.rs) (`UniversalFrameSnapshot.deferred_passes` + `evaluate_frame_with_cache`).
+  * Modul baru: `core/aetheria-motion/src/effects.rs` (diekspor di [lib.rs](../../../core/aetheria-motion/src/lib.rs)).
+  * Hook: [contract.rs](../../../core/aetheria-motion/src/contract.rs) (`#[serde(default)] pub effects: Vec<EffectSpec>` pada `UniversalTimelineItem` / `UniversalObject`), [runtime.rs](../../../core/aetheria-motion/src/runtime.rs) (`UniversalFrameSnapshot.deferred_passes` + `evaluate_frame_with_cache`).
 * **JavaScript (`window.AM` / `AetheriaStage`):**
-  * [aetheria-stage.js](../apps/public/script/aetheria-stage.js) (`addLayer`, `resolveWorldState`, `render`) + [aetheria-motion.js](../apps/public/script/aetheria-motion.js) (`const API = { ... }`) + [AM_API.md](../.aetheria/reference/AM_API.md) (wajib sinkron untuk [motionHarnessSpec.test.ts](../apps/src/lib/motionHarnessSpec.test.ts)).
-  * Bila ditambah file baru `aetheria-effects.js`, wajib daftarkan di [builtin_runtime.rs](../core/aetheria-engine/src/studio/builtin_runtime.rs), [film_static_server.rs](../core/aetheria-engine/src/studio/film_static_server.rs#L65-L82), dan [htmlStageBundle.ts](../apps/src/components/studio/htmlStageBundle.ts).
+  * [aetheria-stage.js](../../../apps/public/script/aetheria-stage.js) (`addLayer`, `resolveWorldState`, `render`) + [aetheria-motion.js](../../../apps/public/script/aetheria-motion.js) (`const API = { ... }`) + [AM_API.md](../../../.aetheria/reference/AM_API.md) (wajib sinkron untuk [motionHarnessSpec.test.ts](../../../apps/src/lib/motionHarnessSpec.test.ts)).
+  * Bila ditambah file baru `aetheria-effects.js`, wajib daftarkan di [builtin_runtime.rs](../../../core/aetheria-engine/src/studio/builtin_runtime.rs), [film_static_server.rs](../../../core/aetheria-engine/src/studio/film_static_server.rs#L65-L82), dan [htmlStageBundle.ts](../../../apps/src/components/studio/htmlStageBundle.ts).
 
 ### 7.2 State Machine & Aturan Eksak
 1. **Cumulative Pivot Propagation (`EffectMoves` + `movePivot: true`):**
@@ -304,11 +304,11 @@ pub struct PaletteSwapEntry {
 
 ### 8.1 Alur Data & Titik Sambung Nyata di Aetheria
 1. **Frame Capture menembus `<iframe sandbox="allow-scripts">`:**
-   * Di [htmlStageBridge.ts](../apps/src/components/studio/htmlStageBridge.ts): tambah pesan `STAGE_MSG_CAPTURE_FRAME` dan `STAGE_MSG_CAPTURE_FRAME_RESULT`.
+   * Di [htmlStageBridge.ts](../../../apps/src/components/studio/htmlStageBridge.ts): tambah pesan `STAGE_MSG_CAPTURE_FRAME` dan `STAGE_MSG_CAPTURE_FRAME_RESULT`.
    * **Krusial (WebGL `preserveDrawingBuffer: false`):** di dalam handler sandbox, **panggil `window.renderAt(window.__aetheriaHostTime ?? 0)` secara sinkron tepat sebelum `ctx.drawImage(canvas, 0, 0)` / `toDataURL("image/png")`** pada microtask yang sama! Gabungkan semua `<canvas>` (dan inline `<svg>` via `XMLSerializer`) ke offscreen canvas maks sisi `1280px`.
-   * Di [HtmlFilmStage.tsx](../apps/src/components/studio/HtmlFilmStage.tsx) & [HtmlMotionPlayer.tsx](../apps/src/components/studio/HtmlMotionPlayer.tsx): ekspos `captureCurrentFrame(): Promise<string | null>` (dengan fallback `<video>` untuk `ProxyVideoStage`).
+   * Di [HtmlFilmStage.tsx](../../../apps/src/components/studio/HtmlFilmStage.tsx) & [HtmlMotionPlayer.tsx](../../../apps/src/components/studio/HtmlMotionPlayer.tsx): ekspos `captureCurrentFrame(): Promise<string | null>` (dengan fallback `<video>` untuk `ProxyVideoStage`).
 2. **Overlay Anotasi Modular:**
-   * Baru: `apps/src/components/studio/preview/StudioMarkupOverlay.tsx` — diposisikan persis seperti `<SafeZoneGuideOverlay>` memakai `(canvasOriginX, canvasOriginY, renderedW, renderedH)` dari [StudioPreview.tsx](../apps/src/components/studio/StudioPreview.tsx#L201-L324).
+   * Baru: `apps/src/components/studio/preview/StudioMarkupOverlay.tsx` — diposisikan persis seperti `<SafeZoneGuideOverlay>` memakai `(canvasOriginX, canvasOriginY, renderedW, renderedH)` dari [StudioPreview.tsx](../../../apps/src/components/studio/StudioPreview.tsx#L201-L324).
    * Alat: `Draw` (kurva Bezier merah `#EF4444`), `Pin` (pin bernomor `#1..#N` + editor catatan inline), `Erase`, `Undo`. Semua koordinat disimpan ternormalisasi `[0.0 .. 1.0]` sehingga tahan resize/zoom.
    * Tombol toggle "Markup" di `StudioPreviewHeader.tsx` otomatis memanggil `playerRef.current?.pause()` dan menonaktifkan pan/drag kanvas selama `markupMode === true`.
 3. **Export Dual-Image & Sambungan ke Chat (`studioMarkupExport.ts` + `.test.ts`):**
@@ -334,7 +334,7 @@ pub struct PaletteSwapEntry {
 
 ### 9.1 Zero-ML 256-Bit Visual Reference Search
 * **Modul baru:** `core/aetheria-engine/src/studio/visual_hash.rs` & `core/aetheria-engine/src/tool/visual_search.rs`.
-* **Hook eksisting:** [asset_registry.rs](../core/aetheria-engine/src/studio/asset_registry.rs) (tambah `visual_hash_256: Option<String>` + `palette_top64`), [tool/mod.rs](../core/aetheria-engine/src/tool/mod.rs), [tool/catalog.rs](../core/aetheria-engine/src/tool/catalog.rs), [tool/profiles.rs](../core/aetheria-engine/src/tool/profiles.rs).
+* **Hook eksisting:** [asset_registry.rs](../../../core/aetheria-engine/src/studio/asset_registry.rs) (tambah `visual_hash_256: Option<String>` + `palette_top64`), [tool/mod.rs](../../../core/aetheria-engine/src/tool/mod.rs), [tool/catalog.rs](../../../core/aetheria-engine/src/tool/catalog.rs), [tool/profiles.rs](../../../core/aetheria-engine/src/tool/profiles.rs).
 * **Algoritma & Rumus Eksak (Zero ML, Zero API Cost):**
   1. **Palet Top-64:** hitung frekuensi piksel opak per ARGB, ambil maks 64 warna teratas.
   2. **Siluet 256-Bit (`[u64; 4]`):** hitung tight opaque bbox `(X, Y, W, H)`; bagi menjadi grid $16 \times 16$; bit $i = 16 c_y + c_x$ bernilai `1` iff $2 \cdot \text{opaque} \ge \text{total}$ ($\ge 50\%$). Simpan big-endian di 4 `u64` (serialisasi 64 hex) + simpan `aspect = W / H`.
@@ -350,10 +350,10 @@ pub struct PaletteSwapEntry {
 ### 9.2 Scoped `/mcp` Streamable HTTP Endpoint + `aetheria-engine --mcp` Stdio Bridge
 * **Modul baru:** `core/aetheria-engine/src/mcp/` (`mod.rs`, `protocol.rs`, `scope.rs`, `http.rs`, `stdio.rs`).
 * **Hook eksisting:**
-  * [lib.rs](../core/aetheria-engine/src/lib.rs): mount `.merge(mcp::router())` (`/mcp` `POST`/`GET`/`DELETE`) di bawah `cors_and_auth_middleware`.
-  * [http_guard.rs](../core/aetheria-engine/src/http_guard.rs): tambah `Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID` ke `ACCESS_CONTROL_ALLOW_HEADERS` dan `Mcp-Session-Id` ke `ACCESS_CONTROL_EXPOSE_HEADERS`.
-  * [tool/profiles.rs](../core/aetheria-engine/src/tool/profiles.rs): tambah `ToolProfile::McpScoped(McpScope)` dengan 3 tier (`ReadOnly`, `StudioAuthor`, `StudioRender`) — secara default **menolak** `bash`, `codemode`, `task`, `webfetch` di level server (baik di `tools/list` maupun `tools/call`).
-  * [main.rs](../core/aetheria-engine/src/main.rs): tambah flag `--mcp [--workspace <dir>] [--scope readonly|studio|render]`. **Aturan ketat stdio:** saat `--mcp` aktif, seluruh log wajib ke `stderr`, `stdout` murni JSON-RPC 2.0 per baris!
+  * [lib.rs](../../../core/aetheria-engine/src/lib.rs): mount `.merge(mcp::router())` (`/mcp` `POST`/`GET`/`DELETE`) di bawah `cors_and_auth_middleware`.
+  * [http_guard.rs](../../../core/aetheria-engine/src/http_guard.rs): tambah `Accept, Mcp-Session-Id, Mcp-Protocol-Version, Last-Event-ID` ke `ACCESS_CONTROL_ALLOW_HEADERS` dan `Mcp-Session-Id` ke `ACCESS_CONTROL_EXPOSE_HEADERS`.
+  * [tool/profiles.rs](../../../core/aetheria-engine/src/tool/profiles.rs): tambah `ToolProfile::McpScoped(McpScope)` dengan 3 tier (`ReadOnly`, `StudioAuthor`, `StudioRender`) — secara default **menolak** `bash`, `codemode`, `task`, `webfetch` di level server (baik di `tools/list` maupun `tools/call`).
+  * [main.rs](../../../core/aetheria-engine/src/main.rs): tambah flag `--mcp [--workspace <dir>] [--scope readonly|studio|render]`. **Aturan ketat stdio:** saat `--mcp` aktif, seluruh log wajib ke `stderr`, `stdout` murni JSON-RPC 2.0 per baris!
 * **Zero-Restart Bridge & SSE Progress:**
   * Pada setiap baris JSON-RPC dari `stdin`, `stdio.rs` membaca ulang `~/.aetheria/engine-info.json` + `~/.aetheria/dev-server-password` (validasi loopback `127.0.0.1`/`localhost`) dan mem-forward via HTTP POST ke `/mcp` (atau fallback in-process `handle_local_request` jika daemon mati). Restart engine **tidak memutus** sesi Claude Code / Codex / Cursor.
   * Untuk tool berat (`render`, `extract_video_reference`, dll.) saat klien mengirim `Accept: text/event-stream` + `_meta.progressToken`: `http.rs` berlangganan `session::get_event_sender().subscribe()`, memfilter event `session.next.tool.progress` berdasarkan `callID`, memancarkan `notifications/progress` + `: keepalive` setiap **15 detik**, dan membatalkan task bila koneksi terputus.

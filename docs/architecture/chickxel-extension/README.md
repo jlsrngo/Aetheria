@@ -1,7 +1,7 @@
 # Ekstensi Chickxel — Dokumen Implementasi per Fase
 
 Folder ini memecah **Pilar 9–16** dari
-[`docs/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
+[`docs/architecture/chickxel-extension/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
 menjadi dokumen kerja per fase yang bisa dieksekusi agen implementasi tanpa membuka
 seluruh blueprint setiap kali.
 

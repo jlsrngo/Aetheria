@@ -1,6 +1,6 @@
 # FASE 3 — Aset, Konstruksi Scene, & Kontinuitas Lintas-Shot
 
-> **Rujukan Visi:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md` §3B (Asset Production), §3C (Scene Construction), & §6 (Continuity and Cinematic Consistency)](../../AETHERIA-FINAL-PROJECT-VISION.md#3b-asset-production)
+> **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §3B (Asset Production), §3C (Scene Construction), & §6 (Continuity and Cinematic Consistency)](AETHERIA-FINAL-PROJECT-VISION.md#3b-asset-production)
 > **Ketergantungan:** Fase 1 (Asset Bible & Scene/Shot Schema), Fase 2 (Pre-Produksi); terhubung erat dengan `chickxel-extension/FASE-6` (Visual Knowledge & Reference Library).
 > **Status awal:** ~45% — modul aset & rig sudah kaya (`PartTree`, `SkinPreset`, `sdf_extrude.rs`, `AtlasPacker`, `generate_image.rs` dengan `style_reference`, `reference_management.rs`, `visual_search.rs`), namun belum terikat pada **Asset/Character Bible film** yang menjamin karakter, kostum, prop, environment, dan pencahayaan konsisten lintas-scene dan lintas-shot.
 

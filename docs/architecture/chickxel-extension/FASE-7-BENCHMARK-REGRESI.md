@@ -1,7 +1,7 @@
 # FASE 7 — Benchmark AI End-to-End
 
 > **Pilar:** 16 — Benchmark AI End-to-End  
-> **Blueprint:** [`§10 Pilar 16`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#10-pilar-16--benchmark-ai-end-to-end) · [`§13 Fase 7`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-7--benchmark-dan-regresi)  
+> **Blueprint:** [`§10 Pilar 16`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#10-pilar-16--benchmark-ai-end-to-end) · [`§13 Fase 7`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-7--benchmark-dan-regresi)  
 > **Referensi Chickxel:** commit `7e6afe5`  
 > **Dependensi:** Fase 1–6 (minimal 1–5 untuk jalur end-to-end pertama)  
 > **Status awal:** ~20%; ada benchmark/test terpisah, belum suite Pilar 16 yang reproducible

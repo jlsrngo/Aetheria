@@ -1,7 +1,7 @@
 # FASE 2 — Instruksi, Skill, dan Kapabilitas Tool
 
 > **Pilar:** 10 — AI Instruction & Skill System · 12 — Dynamic Tool Capability System
-> **Blueprint:** [`§4 Pilar 10`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#4-pilar-10--ai-instruction--skill-system) · [`§6 Pilar 12`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#6-pilar-12--dynamic-tool-capability-system) · [`§13 Fase 2`](../../AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-2--instruksi-dan-kapabilitas)
+> **Blueprint:** [`§4 Pilar 10`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#4-pilar-10--ai-instruction--skill-system) · [`§6 Pilar 12`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#6-pilar-12--dynamic-tool-capability-system) · [`§13 Fase 2`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-2--instruksi-dan-kapabilitas)
 > **Referensi Chickxel:** commit `7e6afe5`
 > **Dependensi:** Fase 0; Fase 1 untuk konteks yang dipakai skill
 > **Status awal:** ~30% (skill) dan ~35% (tool capability)
