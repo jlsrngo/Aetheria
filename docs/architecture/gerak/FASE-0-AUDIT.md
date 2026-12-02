@@ -37,6 +37,23 @@ Daftar ini adalah titik awal audit, bukan bukti kematangan. Ikuti setiap fungsi 
 
 **Initial audit hypotheses to verify, not final classifications:** listed IK source shows two-bone/CCD; no dedicated full-body IK/FABRIK path was identified in initial inventory. `UniversalDomain` lacks explicit Audio/Facial domains while lip sync and face rendering exist in rig integration. Existing motion benchmark evidence does not by itself prove animator-reviewed naturalness or broad multi-character browser performance.
 
+## Temuan awal untuk perluasan profesional (source inspection; readiness belum diverifikasi)
+
+Temuan berikut hanya inventaris awal; ikuti definitions ke runtime/editor callers, jalankan gates, render fixtures, dan ukur perf sebelum status final.
+
+| Area | Sudah ditemukan | Belum dibuktikan / gap audit |
+|---|---|---|
+| Mocap/import | BVH parse/retarget/grounding di `aetheria-rig/src/bvh.rs`, `bvh_retarget.rs`; glTF/GLB animation retarget `gltf_clip_retarget.rs`; scene asset loading/evaluation | FBX importer tak ditemukan; library/provenance/reimport, robust cross-proportion quality, editor mapping/cleanup belum dibuktikan |
+| Cleanup | stance mask, quaternion smoothing, grounding/foot pinning, BVH slicing | general cleanup pipeline/editor; gap filling, user-controlled preservation, compare/undo; threshold validation |
+| Style/personality | named actions, expression/gaze, ControlRig keys; visual character presets | parameterized motion personality profile and cross-scene consistency |
+| Deformation | CPU glTF skinning/morph, DQS auto weights/general skinning and 2.5D DQS | comparative shoulder/elbow/hip/knee render quality; weight painting and corrective workflow through editor/runtime |
+| Multi-character | actor entities/timeline evaluated per actor and rendered in scene | shared choreography planner, partner-aware IK, contact/ownership, collision avoidance, synchronization quality/perf |
+| Retiming | Studio composition NLA stores strip scale/repeats and `evaluateNlaStripsAt` computes phase; rig clips sample local time | `evaluateNexusMotionOverridesAt` does not consume NLA phase/repeat/scale for action evaluation; no verified rig-clip time map/contact-aware retiming; editor persistence to rig motion assets |
+| Authoring | Composition Graph Editor/Dope Sheet/NLA/Drivers author `NexusVideoProps`; Rig Studio mannequin writes limited `manual_poses`; `MotionClipDef` loads as separate rig asset; session props undo/redo exists | Composition editor curves are not verified as rig bone animation; Dope Sheet selects/seeks but does not drag keys; NLA does not apply strip phase/blend/weight to action output; no verified shared persistence to Universal Motion; Rig Studio manual pose undo/history limited/unverified |
+| Universal Motion | v1 actor/timeline/channel contract; runtime overlay Override/Additive | contract currently does not declare mocap frame storage, personality profile, or retime map; prefer asset references/metadata over parallel sample format; add schema only for evidenced integration gaps |
+
+Importer/exporter support claims must name implemented format subset. File extension mentions, fixtures and dependency capability are not proof of production import.
+
 ## Metode bukti
 
 Untuk setiap kapabilitas ikuti definisi, caller produksi, data flow, konfigurasi, test, visual/runtime demonstration, dan profil bila relevan. Gunakan `rg`, `git grep`, test discovery, serta source inspection. Bedakan test fixture/mock dari runtime behavior. Catat commit dan keadaan worktree.

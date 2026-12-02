@@ -17,7 +17,21 @@ Suite tersebut adalah reuse candidate; audit apakah mencakup acceptance scenario
 
 Mulai dengan subset yang kapabilitasnya sudah ada. Unsupported scenario berstatus `unsupported`/`blocked` dengan alasan; jangan hitung pass.
 
-## Penilaian per skenario
+## Benchmark tambahan dari perluasan profesional
+
+Semua ini adalah acceptance targets, bukan hasil pengujian yang sudah dijalankan. Fixture/asset lisensi-cleared, hardware/browser, thresholds dan rendered references harus ditetapkan sebelum menjalankan benchmark.
+
+| Skenario / kondisi awal | Hasil + kriteria sukses | Pemeriksaan / visual / perf | Batasan yang harus dicatat |
+|---|---|---|---|
+| Retarget satu BVH walk source ke dua rig dengan limb/torso proportions berbeda; rest pose + coordinate/root config diketahui | Required joints map valid; root path, foot contacts, pose continuity dalam fixture-specific tolerances | mapping/scale/unit/axis diagnostics, contact drift, rendered side-by-side; import+eval time/memory | supported BVH conventions, unmapped bones, no FBX unless importer exists |
+| Cleanup noisy BVH: jitter, bounded frame gap, root drift, planted foot, marked accent | noise turun; planted contact stabil; marked accent/trajectory tidak terhapus; original tetap reversible | per-joint jitter/velocity, gap report, contact drift; before/after frames; cleanup time | long gaps ambiguous; filter thresholds and motion-specific artifacts |
+| Same walk intent, two structured style profiles | profile changes measured cadence/stride/gesture/posture without broken locomotion; consistent across two scenes | profile/range validation, metrics and rendered blind review; per-actor eval cost | personality impression subjective; no diagnosis/guaranteed semantics |
+| Arm raise + elbow bend + squat on reference skinned rigs | no invalid weights/missing joints; deform/corrective output within reviewed reference | weight sums, mesh artifacts, rendered pose sequence; GPU/CPU frame cost | mesh topology, rig convention, renderer/backend differences |
+| Handshake and prop give/receive between two actors | shared phase/timebase, target/contact tolerance, ownership changes at defined event; no unreported collision | event skew, inter-actor/contact error, collision and rendered sequence; scene perf | contact/avoidance depends on verified physics/spatial query support |
+| Retiming walk interval with planted contacts and speed ramp; include transition + optional audio cue | duration matches map; no planted-foot drift/snap; transitions and audio cue stay in declared tolerance | landmarks, root/foot trajectory, rendered before/after; retime/eval time | interpolation/simplification has clip-specific limits; reverse not assumed |
+| Blend mocap + procedural layer + authored keys using same actor/rig | documented masks/precedence resolve; deterministic at same time; editable/reversible | layer/channel values, project save-reload, rendered blend; memory/eval budget | any source lacking common evaluator adapter is reported unsupported |
+| Edit composition property in Graph Editor, select/seek key in Dope Sheet, edit Rig Studio manual pose; save/reopen and scrub | each documented editor path persists to its owning project data and matches its runtime output; do not claim rig authoring until graph curves drive rig pose | serialization diff, reload/scrub checks, rendered frames; UI latency and scene cost; separately test Dope Sheet drag only if feature is added | Graph/Dope currently author composition properties; Dope Sheet is selection/seek; Rig Studio edits limited manual pose spec; shared rig/Universal Motion persistence unverified |
+
 
 Pose continuity, foot/hand contact, body balance, timing, weight, smoothness, rendered quality, deterministic reproducibility, browser runtime performance. Tentukan fixture, seeds, tolerances, ground truth, pass/fail criteria dan metode pengukuran sebelum run.
 

@@ -21,7 +21,12 @@ Nilai believable weight, naturalness, fluidity, timing/spacing, anticipation, fo
 
 Setiap correction record memuat input state/revision, interval, metric/evidence, subsystem, perubahan, hasil before/after dan rollback status. Jangan regenerate seluruh animasi untuk defect lokal.
 
-## Acceptance
+## Cross-system evaluation and regression
+
+Every evaluated motion should carry provenance/revision for source clip, skeleton map, retarget settings, cleanup parameters, style profile, retime map, interaction constraints, rig/deformation setup and render config. Evaluation compares same interval and timebase; keep source/derived renders and technical reports linked. Multi-character checks are scene-level: per-actor scores do not replace shared contact, relative spacing, timing skew and collision checks.
+
+For mocap refinement, compare before/after against protected landmarks (contacts, key poses, accents, trajectory); report drift and preserve original. For deformation, include fixed diagnostic poses and rendered animation, not only mesh/unit tests. For style, compare same action with profile variants and consistency across scenes. For retiming, inspect contact/transition/audio landmarks after time-map change. AI critique remains advisory and must cite frames/intervals; it cannot silently alter animation.
+
 
 - [ ] Defect teknis terdeteksi pada seeded fixtures positif dan negatif.
 - [ ] False positive/negative diukur; uncertainty dapat dilaporkan.
