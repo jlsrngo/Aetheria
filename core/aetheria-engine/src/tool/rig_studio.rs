@@ -31,7 +31,7 @@ pub fn rig_studio_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude"],
+                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude"],
                         "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`."
                     },
                     "specPath": {
@@ -123,6 +123,11 @@ pub fn rig_studio_tool_definition() -> Value {
                     "bindings": {
                         "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`."
                     },
+                    "partTree": { "type": "array", "description": "Optional `cutout_bind` PartTreeNodeSpec list; replaces only partTree in cutout-rig.json." },
+                    "skins": { "type": "array", "description": "Optional `cutout_bind` CutoutSkinSpec list; replaces only skins in cutout-rig.json." },
+                    "skinPresets": { "type": "array", "description": "Optional `cutout_bind` SkinPresetSpec list; replaces only skinPresets in cutout-rig.json." },
+                    "presetId": { "type": "string", "description": "For `set_skin_preset`: skin preset ID; writes non-destructively to rig-film.json actor or timeline." },
+                    "actorId": { "type": "string", "description": "For `set_skin_preset`: actor ID in rig-film.json (defaults to sole matching cutout rig actor)." },
                     "blueprint": {
                         "description": "For `blueprint_validate` / `blueprint_build`: inline `aetheria.character-blueprint/v1` JSON."
                     },
@@ -572,6 +577,37 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Err(e) => json!({ "ok": false, "error": e }),
             }
         }
+        "list_skins" => {
+            let char_rel = args.get("characterDir").or_else(|| args.get("character_dir")).and_then(Value::as_str).unwrap_or("");
+            let rig_rel = format!("{}/cutout-rig.json", char_rel.trim().trim_end_matches('/'));
+            let rig_path = match resolve_isolated_path(workspace_dir, &rig_rel) {
+                Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+                Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }),
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let raw = match std::fs::read_to_string(&rig_path) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
+            match serde_json::from_str::<aetheria_rig::CutoutRigSpec>(&raw) {
+                Ok(rig) => json!({ "ok": true, "skins": rig.skins, "skinPresets": rig.skin_presets }),
+                Err(e) => json!({ "ok": false, "error": format!("Invalid cutout-rig.json: {}", e) }),
+            }
+        }
+        "set_skin_preset" => {
+            let preset_id = args.get("presetId").or_else(|| args.get("preset_id")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let Some(preset_id) = preset_id else { return json!({ "ok": false, "error": "set_skin_preset requires `presetId`" }); };
+            let (spec, spec_path) = match load_workspace_rig_spec(workspace_dir, &spec_rel) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": e }) };
+            let char_rel = args.get("characterDir").or_else(|| args.get("character_dir")).and_then(Value::as_str).unwrap_or("");
+            let char_full = match resolve_isolated_path(workspace_dir, char_rel) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }), Err(e) => return json!({ "ok": false, "error": e }) };
+            let rig_raw = match std::fs::read_to_string(char_full.join("cutout-rig.json")) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
+            let rig: aetheria_rig::CutoutRigSpec = match serde_json::from_str(&rig_raw) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Invalid cutout-rig.json: {}", e) }) };
+            if !rig.skin_presets.iter().any(|p| p.id == preset_id) { return json!({ "ok": false, "error": format!("Unknown skin preset '{}'.", preset_id) }); }
+            let mut film = match std::fs::read_to_string(&spec_path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) { Some(v) => v, None => return json!({ "ok": false, "error": "Invalid rig-film JSON" }) };
+            let Some(actors) = film.get_mut("actors").and_then(Value::as_array_mut) else { return json!({ "ok": false, "error": "rig-film actors must be an array" }); };
+            let actor_id = args.get("actorId").or_else(|| args.get("actor_id")).and_then(Value::as_str);
+            let matching: Vec<usize> = actors.iter().enumerate().filter(|(_, a)| actor_id.is_some_and(|id| a.get("id").and_then(Value::as_str) == Some(id)) || (actor_id.is_none() && a.get("cutoutRig").and_then(Value::as_str).is_some_and(|r| r.ends_with(char_rel.trim_matches('/'))))).map(|(i, _)| i).collect();
+            if matching.len() != 1 { return json!({ "ok": false, "error": "set_skin_preset must identify exactly one actor using actorId or characterDir" }); }
+            actors[matching[0]]["skinPreset"] = json!(preset_id);
+            match std::fs::write(&spec_path, serde_json::to_string_pretty(&film).unwrap_or_default()) { Ok(()) => json!({ "ok": true, "actorId": actors[matching[0]]["id"], "skinPreset": preset_id, "specPath": spec_rel }), Err(e) => json!({ "ok": false, "error": format!("Failed writing rig-film: {}", e) }) }
+        }
         "cutout_bind" => {
             let char_rel = args
                 .get("characterDir")
@@ -589,6 +625,9 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 args.get("proportions").and_then(Value::as_str),
                 args.get("view").and_then(Value::as_str),
                 bindings,
+                match args.get("partTree").or_else(|| args.get("part_tree")) { Some(v) => match serde_json::from_value(v.clone()) { Ok(x) => Some(x), Err(e) => return json!({ "ok": false, "error": format!("Invalid partTree: {}", e) }) }, None => None },
+                match args.get("skins") { Some(v) => match serde_json::from_value(v.clone()) { Ok(x) => Some(x), Err(e) => return json!({ "ok": false, "error": format!("Invalid skins: {}", e) }) }, None => None },
+                match args.get("skinPresets").or_else(|| args.get("skin_presets")) { Some(v) => match serde_json::from_value(v.clone()) { Ok(x) => Some(x), Err(e) => return json!({ "ok": false, "error": format!("Invalid skinPresets: {}", e) }) }, None => None },
             )
             .await
             {
@@ -727,12 +766,25 @@ mod tests {
                 "action": "cutout_bind",
                 "characterDir": "characters/unit_girl",
                 "name": "unit_girl",
-                "bindings": { "1": "Head" }
+                "bindings": { "1": "Head" },
+                "partTree": [{ "id": "root", "slot": "body" }],
+                "skins": [{ "id": "winter", "overrides": [{ "slot": "body", "visible": true }] }],
+                "skinPresets": [{ "id": "winter-look", "skins": ["winter"] }]
             }),
         )
         .await;
         assert_eq!(cb["ok"], true, "cutout_bind failed: {:?}", cb);
         assert!(char_dir.join("cutout-rig.json").is_file());
+        let ls = execute_rig_studio(&ws, &json!({ "action": "list_skins", "characterDir": "characters/unit_girl" })).await;
+        assert_eq!(ls["ok"], true, "list_skins failed: {:?}", ls);
+        assert_eq!(ls["skinPresets"][0]["id"], "winter-look");
+        let mut set_skin_spec = aetheria_rig::demo_12s_film_spec();
+        set_skin_spec.actors[0].cutout_rig = Some("characters/unit_girl/cutout-rig.json".into());
+        std::fs::write(tmp.join("skin-film.json"), serde_json::to_string_pretty(&set_skin_spec).unwrap()).unwrap();
+        let set_skin = execute_rig_studio(&ws, &json!({ "action": "set_skin_preset", "specPath": "skin-film.json", "characterDir": "characters/unit_girl", "presetId": "winter-look" })).await;
+        assert_eq!(set_skin["ok"], true, "set_skin_preset failed: {:?}", set_skin);
+        let changed: Value = serde_json::from_slice(&std::fs::read(tmp.join("skin-film.json")).unwrap()).unwrap();
+        assert_eq!(changed["actors"][0]["skinPreset"], "winter-look");
 
         let cs_bad = execute_rig_studio(
             &ws,

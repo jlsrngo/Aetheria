@@ -53,6 +53,12 @@ pub struct RigCutoutBindRequest {
     pub view: Option<String>,
     /// Accepts either `{ "1": "Head", "2": "SpineUpper" }` map OR `[{ "part": "1", "target": "Head", ... }]` array.
     pub bindings: Value,
+    #[serde(default)]
+    pub part_tree: Option<Vec<aetheria_rig::PartTreeNodeSpec>>,
+    #[serde(default)]
+    pub skins: Option<Vec<aetheria_rig::CutoutSkinSpec>>,
+    #[serde(default)]
+    pub skin_presets: Option<Vec<aetheria_rig::SkinPresetSpec>>,
 }
 
 fn resolve_checked(ws_root: &Path, rel: &str, label: &str) -> Result<PathBuf, String> {
@@ -206,8 +212,14 @@ pub(crate) async fn run_cutout_bind_isolated(
     proportions: Option<&str>,
     view: Option<&str>,
     bindings_val: &Value,
+    part_tree: Option<Vec<aetheria_rig::PartTreeNodeSpec>>,
+    skins: Option<Vec<aetheria_rig::CutoutSkinSpec>>,
+    skin_presets: Option<Vec<aetheria_rig::SkinPresetSpec>>,
 ) -> Result<CutoutRigSpec, String> {
     let char_full = resolve_checked(ws_root, char_rel, "characterDir")?;
+    if let (Some(nodes), Some(skins), Some(presets)) = (&part_tree, &skins, &skin_presets) {
+        aetheria_rig::validate_part_tree_and_skins(nodes, &[], skins, presets)?;
+    }
     let inputs = parse_bindings_value(bindings_val)?;
     let fallback_name = char_rel
         .trim_end_matches('/')
@@ -223,7 +235,7 @@ pub(crate) async fn run_cutout_bind_isolated(
     let prop_owned = proportions.map(str::to_string);
     let view_owned = view.unwrap_or("front").to_string();
 
-    tokio::task::spawn_blocking(move || {
+    let mut spec = tokio::task::spawn_blocking(move || {
         bind_cutout_rig(
             &char_full,
             &char_name,
@@ -233,7 +245,17 @@ pub(crate) async fn run_cutout_bind_isolated(
         )
     })
     .await
-    .map_err(|e| format!("Cutout bind worker failed: {}", e))?
+    .map_err(|e| format!("Cutout bind worker failed: {}", e))??;
+    if let Some(part_tree) = part_tree { spec.part_tree = part_tree; }
+    if let Some(skins) = skins { spec.skins = skins; }
+    if let Some(skin_presets) = skin_presets { spec.skin_presets = skin_presets; }
+    let slots: Vec<&str> = spec.views.front.iter().chain(&spec.views.side)
+        .filter_map(|p| p.slot.as_deref()).collect();
+    aetheria_rig::validate_part_tree_and_skins(&spec.part_tree, &slots, &spec.skins, &spec.skin_presets)?;
+    let rig_path = char_full.join("cutout-rig.json");
+    std::fs::write(&rig_path, serde_json::to_string_pretty(&spec).map_err(|e| e.to_string())?)
+        .map_err(|e| format!("Failed writing cutout-rig.json: {}", e))?;
+    Ok(spec)
 }
 
 /// `POST /api/studio/rig/cutout-slice`
@@ -284,6 +306,9 @@ pub async fn handle_rig_cutout_bind(Json(req): Json<RigCutoutBindRequest>) -> im
         req.proportions.as_deref(),
         req.view.as_deref(),
         &req.bindings,
+        req.part_tree,
+        req.skins,
+        req.skin_presets,
     )
     .await
     {
