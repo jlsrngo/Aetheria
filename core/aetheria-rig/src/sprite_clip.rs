@@ -357,6 +357,17 @@ pub fn write_sprite_clip_package(
     for fr in &mut raw_frames {
         soft_matte_key_frame(fr, key_rgb, opts.tolerance);
     }
+    let temporal_inputs: Vec<_> = raw_frames
+        .iter()
+        .map(|fr| (fr.width, fr.height, fr.rgba.as_slice()))
+        .collect();
+    let cleaned_frames = crate::raster_vectorize::apply_temporal_majority(
+        &temporal_inputs,
+        crate::raster_vectorize::TEMPORAL_MAJORITY_OKLAB_TOL,
+    )?;
+    for (frame, rgba) in raw_frames.iter_mut().zip(cleaned_frames) {
+        frame.rgba = rgba;
+    }
 
     let registered = register_and_crop_frames(&raw_frames);
     let is_loop = opts.mode.eq_ignore_ascii_case("loop");

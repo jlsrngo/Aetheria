@@ -519,6 +519,7 @@ fn cleanup_regions(
     h: usize,
     idx_map: &mut [Option<usize>],
     palette_lab: &[Oklab],
+    protected_ink: &[bool],
     min_region_px: usize,
 ) -> (Vec<u32>, HashMap<u32, usize>) {
     // Pass 1: RemoveOrphans (1px islands surrounded by 4-neighbors, ONLY if contrast <= 0.18 OKLab)
@@ -589,7 +590,7 @@ fn cleanup_regions(
                 }
             }
             region_pal.insert(lbl, pal_idx);
-            if pixels.len() < min_region_px {
+            if pixels.len() < min_region_px && !pixels.iter().any(|&i| protected_ink[i]) {
                 small_regions.push((lbl, pal_idx, pixels));
             }
         }
@@ -767,8 +768,9 @@ pub fn quantize_oklab_regions(
         thin_and_prune_spurs(wu, hu, &mut dark_mask, 2);
     }
 
+    let ink_mask = dark_mask;
     let (region_labels, region_palette) =
-        cleanup_regions(wu, hu, &mut idx_map, &palette_lab, opts.min_region_px.max(1));
+        cleanup_regions(wu, hu, &mut idx_map, &palette_lab, &ink_mask, opts.min_region_px.max(1));
 
     QuantizedRaster {
         width: w,
@@ -1211,6 +1213,19 @@ mod tests {
         .expect("vectorize with palette_edits");
         assert!(via_opts.palette_hex.iter().any(|c| c.eq_ignore_ascii_case("#328cdc")));
         assert!(!via_opts.palette_hex.iter().any(|c| c.eq_ignore_ascii_case("#dc503c")));
+    }
+
+    #[test]
+    fn cleanup_regions_preserves_thinned_ink_pixels_in_tiny_dark_island() {
+        let dark = srgb_u8_to_oklab([20, 20, 20]);
+        let light = srgb_u8_to_oklab([220, 220, 220]);
+        let mut idx = vec![Some(0); 9];
+        idx[4] = Some(1);
+        let mut ink = vec![false; 9];
+        ink[4] = true;
+        let (labels, palette) = cleanup_regions(3, 3, &mut idx, &[light, dark], &ink, 8);
+        assert_ne!(labels[4], labels[0]);
+        assert_eq!(palette[&labels[4]], 1);
     }
 
     #[test]

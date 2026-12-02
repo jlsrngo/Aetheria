@@ -128,6 +128,18 @@ fn estimate_axis_scale(w: usize, h: usize, labs: &[Option<Oklab>], horizontal: b
     let tau = adaptive_edge_threshold(&even_samples);
     let mut pair_hist = vec![0.0f32; MAX_GRID_SPAN + 1];
     let mut run_hist = vec![0.0f32; MAX_GRID_SPAN * 2 + 2];
+    let mut outline_hist = vec![0.0f32; MAX_GRID_SPAN + 1];
+    for v in 0..ortho {
+        let mut run = 0usize;
+        for u in 0..=len {
+            if u < len && get_lab(u as isize, v).is_some_and(|lab| lab.l <= 0.24) {
+                run += 1;
+            } else if run > 0 {
+                if run <= MAX_GRID_SPAN { outline_hist[run] += 1.0; }
+                run = 0;
+            }
+        }
+    }
 
     for v in 0..ortho {
         let mut last_edge: Option<usize> = None;
@@ -223,7 +235,17 @@ fn estimate_axis_scale(w: usize, h: usize, labs: &[Option<Oklab>], horizontal: b
         }
         let color_edge_score = if run_sum > 0.0 { run_score / run_sum } else { 0.0 };
 
-        let combined = 0.60 * block_score + 0.40 * color_edge_score;
+        let outline_sum: f32 = outline_hist.iter().sum();
+        let outline_score = outline_hist.iter().enumerate().skip(1).map(|(thickness, count)| {
+            let repeats = (thickness as f32 / cand).round().max(1.0);
+            let diff = (thickness as f32 - repeats * cand).abs() / (0.14 * cand * repeats.sqrt()).max(1.0);
+            count * (-0.5 * diff * diff).exp()
+        }).sum::<f32>() / outline_sum.max(1.0);
+        let combined = if outline_sum > 0.0 {
+            0.50 * block_score + 0.35 * color_edge_score + 0.15 * outline_score
+        } else {
+            0.60 * block_score + 0.40 * color_edge_score
+        };
         scored.push((cand, combined));
         if combined > best_score {
             best_score = combined;
