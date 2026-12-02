@@ -23,6 +23,7 @@ pub mod control_channels;
 pub mod control_rig;
 pub mod custom_bone_channels;
 pub mod custom_skeleton;
+pub mod atlas_packer;
 pub mod cutout_rig;
 pub mod cutout_slice;
 pub mod decal_paint;
