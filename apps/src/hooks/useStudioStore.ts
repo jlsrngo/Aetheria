@@ -223,11 +223,9 @@ export const studioActions = {
       DEFAULT_WORKSPACE_COMPOSITION,
       (comp) => ({ ...comp, ...partial })
     );
-    const epoch = bumpMutationEpoch(mutatedId);
-    const updated = nextComps.find((c) => c.id === mutatedId) ?? active;
+    bumpMutationEpoch(mutatedId);
     state = { ...state, compositions: nextComps, activeCompositionId: mutatedId };
     emit();
-    scheduleBackendPropsSync(mutatedId, updated.props, epoch);
   },
 
   resetActiveProps() {

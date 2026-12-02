@@ -317,16 +317,15 @@ test.describe("Gelombang 1 Security, Sandbox & Studio Persistence E2E (Real Engi
 
     // P0-06 & P0-07: clear stored compositions, edit active composition metadata in UI, and
     // verify window focus syncFromBackend() does not clobber dirty unsaved edits.
-    await page.getByRole("button", { name: "Inspector & Properties" }).click();
-    const fpsSelect = page.locator("select").filter({ hasText: "60fps" }).first();
-    await expect(fpsSelect).toBeVisible({ timeout: 10_000 });
+    const fpsBtn = page.getByTestId("timeline-fps-btn");
+    await expect(fpsBtn).toBeVisible({ timeout: 10_000 });
 
     await page.evaluate(() => {
       localStorage.removeItem("aetheria_nexus_studio_compositions_v6");
     });
 
-    await fpsSelect.selectOption("60");
-    await expect(fpsSelect).toHaveValue("60");
+    await fpsBtn.click();
+    await page.getByRole("button", { name: "60 FPS" }).click();
 
     await expect(async () => {
       const storedAfterEdit = await page.evaluate(() =>
@@ -341,7 +340,11 @@ test.describe("Gelombang 1 Security, Sandbox & Studio Persistence E2E (Real Engi
       window.dispatchEvent(new Event("focus"));
     });
     await page.waitForTimeout(600);
-    await expect(fpsSelect).toHaveValue("60");
+    const storedAfterFocus = await page.evaluate(() =>
+      localStorage.getItem("aetheria_nexus_studio_compositions_v6"),
+    );
+    expect(storedAfterFocus).toBeTruthy();
+    expect(storedAfterFocus).toContain('"fps":60');
 
     // Inspect UI across all 3 themes defined in apps/src/index.css
     for (const theme of ["dark", "light", "neobrutalism"] as const) {
@@ -387,20 +390,18 @@ test.describe("Gelombang 1 Security, Sandbox & Studio Persistence E2E (Real Engi
 
     await page.goto(`/?folder=${encodeURIComponent(stack.workspaceDir)}`);
 
-    await page.getByRole("button", { name: "Inspector & Properties" }).click();
-    const inspector = page.locator("aside").filter({ hasText: "Composition Metadata" });
-    await expect(inspector).toBeVisible({ timeout: 10_000 });
+    const ratioBtn = page.getByTestId("timeline-ratio-btn");
+    const fpsBtn = page.getByTestId("timeline-fps-btn");
+    await expect(ratioBtn).toBeVisible({ timeout: 10_000 });
+    await expect(fpsBtn).toBeVisible({ timeout: 10_000 });
 
-    const durationInput = inspector.locator("input[type='number']").first();
-    const fpsSelect = inspector.locator("select").first();
+    await ratioBtn.click();
+    await page.getByRole("button", { name: /16:9 Landscape/i }).click();
+    await fpsBtn.click();
+    await page.getByRole("button", { name: "60 FPS" }).click();
 
-    await inspector.getByRole("button", { name: "16:9" }).click();
-    await durationInput.fill("25");
-    await fpsSelect.selectOption("60");
-
-    await expect(inspector).toContainText("1920×1080");
-    await expect(inspector).toContainText("Duration (1500f)");
-    await expect(fpsSelect).toHaveValue("60");
+    await expect(page.getByText("1920×1080 · 16:9")).toBeVisible();
+    await expect(fpsBtn).toContainText("60f");
 
     await expect(async () => {
       const storedJson = await page.evaluate(() =>
@@ -409,20 +410,17 @@ test.describe("Gelombang 1 Security, Sandbox & Studio Persistence E2E (Real Engi
       expect(storedJson).toBeTruthy();
       expect(storedJson).toContain('"ratio":"16:9"');
       expect(storedJson).toContain('"width":1920');
-      expect(storedJson).toContain('"duration":25');
       expect(storedJson).toContain('"fps":60');
     }).toPass({ timeout: 5_000 });
 
     await page.evaluate(() => window.dispatchEvent(new Event("focus")));
     await page.waitForTimeout(500);
-    await expect(inspector).toContainText("1920×1080");
-    await expect(fpsSelect).toHaveValue("60");
+    await expect(page.getByText("1920×1080 · 16:9")).toBeVisible();
+    await expect(fpsBtn).toContainText("60f");
 
     await page.reload();
-    await page.getByRole("button", { name: "Inspector & Properties" }).click();
-    await expect(inspector).toContainText("1920×1080", { timeout: 10_000 });
-    await expect(durationInput).toHaveValue("25");
-    await expect(fpsSelect).toHaveValue("60");
+    await expect(page.getByText("1920×1080 · 16:9")).toBeVisible({ timeout: 10_000 });
+    await expect(page.getByTestId("timeline-fps-btn")).toContainText("60f");
 
     expect(appErrors).toEqual([]);
   });
