@@ -86,7 +86,10 @@ fn add_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
 
     let index_path = root.join(INDEX_PATH);
     let refs_dir = root.join(".aetheria/references");
-    let mut records = read_records(&index_path);
+    let mut records = match read_records(&index_path) {
+        Ok(records) => records,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
     let id = crate::paths::gen_id("ref");
     let file_name = format!("{}.{}", id, ext);
     let dest = refs_dir.join(&file_name);
@@ -148,7 +151,10 @@ fn get_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     let Some(key) = key else {
         return json!({"ok":false,"error":"id or name is required"});
     };
-    let records = read_records(&root.join(INDEX_PATH));
+    let records = match read_records(&root.join(INDEX_PATH)) {
+        Ok(records) => records,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
     let Some(reference) = records
         .into_iter()
         .find(|r| r.id == key || r.name.eq_ignore_ascii_case(key))
@@ -191,11 +197,13 @@ fn get_style_rules(workspace_dir: &str) -> Value {
     }
 }
 
-fn read_records(path: &Path) -> Vec<ReferenceRecord> {
-    std::fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-        .unwrap_or_default()
+fn read_records(path: &Path) -> Result<Vec<ReferenceRecord>, String> {
+    let bytes = match std::fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(format!("Could not read reference index: {error}")),
+    };
+    serde_json::from_slice(&bytes).map_err(|error| format!("Reference index is invalid: {error}"))
 }
 
 fn write_records(path: &Path, records: &[ReferenceRecord]) -> Result<(), String> {
