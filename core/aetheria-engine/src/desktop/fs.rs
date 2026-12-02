@@ -321,10 +321,14 @@ pub async fn handle_read_binary(Json(body): Json<Value>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::desktop::workspace::set_active_workspace_root;
+    use crate::desktop::workspace::{
+        restore_active_workspace_root_for_test, set_active_workspace_root, test_workspace_lock,
+    };
 
     #[tokio::test]
     async fn desktop_fs_handlers_reject_outside_paths_without_mutating_active_workspace() {
+        let _ws_guard = test_workspace_lock().lock().await;
+        let prev_root = get_active_workspace_root();
         let base = std::env::temp_dir().join(format!("aetheria_fs_iso_{}", crate::paths::now_ms()));
         let ws = base.join("ws_active");
         let outside_dir = base.join("outside");
@@ -361,6 +365,7 @@ mod tests {
         assert_eq!(get_active_workspace_root(), before_root);
         assert_eq!(std::fs::read_to_string(&outside_file).unwrap(), "TOP_SECRET");
 
+        restore_active_workspace_root_for_test(prev_root);
         let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -124,6 +124,20 @@ pub async fn handle_folder_watch_ack(Json(payload): Json<Value>) -> impl IntoRes
 }
 
 #[cfg(test)]
+pub(crate) fn test_workspace_lock() -> &'static tokio::sync::Mutex<()> {
+    static TEST_WS_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();
+    TEST_WS_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
+
+#[cfg(test)]
+pub(crate) fn restore_active_workspace_root_for_test(prev: Option<String>) {
+    let lock = ACTIVE_WORKSPACE_ROOT.get_or_init(|| Mutex::new(None));
+    if let Ok(mut g) = lock.lock() {
+        *g = prev;
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -150,14 +164,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    #[test]
-    fn test_check_allowed_path_fails_closed_without_workspace_and_isolates_roots() {
-        let lock = ACTIVE_WORKSPACE_ROOT.get_or_init(|| Mutex::new(None));
-        let prev = lock.lock().ok().and_then(|g| g.clone());
+    #[tokio::test]
+    async fn test_check_allowed_path_fails_closed_without_workspace_and_isolates_roots() {
+        let _ws_guard = test_workspace_lock().lock().await;
+        let prev = get_active_workspace_root();
 
-        if let Ok(mut g) = lock.lock() {
-            *g = None;
-        }
+        restore_active_workspace_root_for_test(None);
         assert!(check_allowed_path(Path::new("C:\\Windows\\win.ini")).is_err());
 
         let tmp = std::env::temp_dir().join(format!(
@@ -170,9 +182,7 @@ mod tests {
         assert!(check_allowed_path(&tmp.join("inside.txt")).is_ok());
         assert!(check_allowed_path(&tmp.join("..").join("outside.txt")).is_err());
 
-        if let Ok(mut g) = lock.lock() {
-            *g = prev;
-        }
+        restore_active_workspace_root_for_test(prev);
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

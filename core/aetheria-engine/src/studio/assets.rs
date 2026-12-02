@@ -424,6 +424,8 @@ mod tests {
 
     #[tokio::test]
     async fn test_write_static_file_blocks_outside_source_path() {
+        let _ws_guard = crate::desktop::workspace::test_workspace_lock().lock().await;
+        let prev_root = crate::desktop::get_active_workspace_root();
         let root = std::env::temp_dir().join(format!("aetheria_assets_test_{}", crate::paths::now_ms()));
         let ws = root.join("ws");
         let outside_dir = root.join("outside");
@@ -456,6 +458,7 @@ mod tests {
         assert!(txt.contains("false"), "Expected outside sourcePath rejection, got: {}", txt);
         assert!(!ws.join("public").join("stolen.txt").exists());
 
+        crate::desktop::workspace::restore_active_workspace_root_for_test(prev_root);
         let _ = std::fs::remove_dir_all(&root);
     }
 }

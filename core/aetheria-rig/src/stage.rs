@@ -416,15 +416,6 @@ fn append_prop(
                 .unwrap_or([0.92, 0.42, 0.24, 1.0]);
             out.push(prop_sphere(tf(Vec3::ZERO, Vec3::splat(r)), col, ol));
         }
-        "box" | "cube" => {
-            let size = prop.seat_height.unwrap_or(0.45).max(0.05);
-            let col = prop
-                .color
-                .as_deref()
-                .map(|c| parse_hex_rgba(c, [0.55, 0.65, 0.80, 1.0]))
-                .unwrap_or([0.55, 0.65, 0.80, 1.0]);
-            out.push(prop_box(tf(Vec3::ZERO, Vec3::splat(size)), col, ol));
-        }
         _ => {
             // Generic crate / podium / stool
             let h = prop.seat_height.unwrap_or(0.32);
