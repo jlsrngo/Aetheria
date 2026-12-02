@@ -592,7 +592,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             };
             let raw = match tokio::fs::read_to_string(&rig_path).await { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
             match serde_json::from_str::<aetheria_rig::CutoutRigSpec>(&raw) {
-                Ok(rig) => json!({ "ok": true, "skins": rig.skins, "skinPresets": rig.skin_presets }),
+                Ok(rig) => json!({ "ok": true, "partTree": rig.part_tree, "skins": rig.skins, "skinPresets": rig.skin_presets }),
                 Err(e) => json!({ "ok": false, "error": format!("Invalid cutout-rig.json: {}", e) }),
             }
         }
