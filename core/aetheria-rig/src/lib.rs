@@ -1,6 +1,7 @@
 //! Aetheria Rig — Pure-Rust 3D & 2.5D rigging, IK, motion, and headless `wgpu` toon renderer.
 
 pub mod angular_spring;
+pub mod bake;
 pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
@@ -128,6 +129,10 @@ pub use oklab::Oklab;
 pub use part_tree::{
     apply_palette_swap_rgba, eval_part_tree_world, CutoutSkinSpec, PaletteSwapEntry,
     PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
+};
+pub use bake::{
+    compute_physics_bake_key, PhysicsBake, PhysicsBakeCache, DEFAULT_BAKE_CACHE_MAX_BYTES,
+    DEFAULT_BAKE_CACHE_MAX_ENTRIES,
 };
 pub use rigid_body::{
     simulate_physics_scene, validate_physics_scene, BodyPoseSnapshot, ContactEventRecord,
