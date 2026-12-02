@@ -8,6 +8,7 @@ description = "Pure-Rust 3D & 2.5D rigging, 2-bone IK, procedural/BVH motion, 2D
 [dependencies]
 aetheria-motion = { path = "../aetheria-motion" }
 glam = { version = "0.29", features = ["bytemuck"] }
+rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 wgpu = "24"
 bytemuck = { version = "1.25", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }

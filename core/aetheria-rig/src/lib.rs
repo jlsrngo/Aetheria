@@ -63,6 +63,7 @@ pub mod qa_channels;
 pub mod raster_vectorize;
 mod raster_vectorize_grid;
 pub mod renderer;
+pub mod rigid_body;
 pub mod scene;
 mod scene_assets;
 pub mod schema;
@@ -127,6 +128,12 @@ pub use oklab::Oklab;
 pub use part_tree::{
     apply_palette_swap_rgba, eval_part_tree_world, CutoutSkinSpec, PaletteSwapEntry,
     PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
+};
+pub use rigid_body::{
+    simulate_physics_scene, validate_physics_scene, BodyPoseSnapshot, ContactEventRecord,
+    PhysicsBodyKind, PhysicsBodySpec, PhysicsJointKind, PhysicsJointSpec, PhysicsSceneSpec,
+    PhysicsShapeSpec, PhysicsSimResult, PhysicsStepFrame, PhysicsWorld, RigidBody,
+    DEFAULT_FIXED_DT, DEFAULT_GRAVITY_M_S2, PHYSICS_SOLVER_VERSION,
 };
 pub use raster_vectorize::{
     apply_temporal_majority, quantize_oklab_regions, vectorize_rgba_part, PaletteEdits,
