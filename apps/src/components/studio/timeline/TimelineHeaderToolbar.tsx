@@ -409,20 +409,22 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
 
         {/* Curve / Dope Sheet / NLA / Drivers Toggle Circle */}
         {onEditorModeChange && (
-          <button
-            type="button"
-            data-testid="timeline-editor-mode-btn"
-            aria-pressed={editorMode !== "tracks"}
-            onClick={() => onEditorModeChange(editorMode === "tracks" ? "graph" : "tracks")}
-            title="Graph Editor / Dope Sheet / NLA / Drivers"
-            aria-label="Motion Curve Editor"
-            className={cn(
-              circleBtnBase,
-              editorMode !== "tracks" ? circleBtnActive : circleBtnIdle
-            )}
-          >
-            <Activity className="w-4 h-4 shrink-0" />
-          </button>
+          <div className="relative shrink-0 w-9 h-9">
+            <button
+              type="button"
+              data-testid="timeline-editor-mode-btn"
+              aria-pressed={editorMode !== "tracks"}
+              onClick={() => onEditorModeChange(editorMode === "tracks" ? "graph" : "tracks")}
+              title="Graph Editor / Dope Sheet / NLA / Drivers"
+              aria-label="Motion Curve Editor"
+              className={cn(
+                circleBtnBase,
+                editorMode !== "tracks" ? circleBtnActive : circleBtnIdle
+              )}
+            >
+              <Activity className="w-4 h-4 shrink-0" />
+            </button>
+          </div>
         )}
       </div>
 

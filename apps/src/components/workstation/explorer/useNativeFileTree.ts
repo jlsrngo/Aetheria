@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { toast } from "sonner";
 import { getErrorMessage } from "../../../lib/utils";
+import { syncWorkspaceScaffold } from "../../../lib/desktopBridge";
 import { NativeNode } from "../../workspace/tree-utils";
 import { Workspace, LoadState } from "./types";
 
@@ -45,6 +46,7 @@ export function useNativeFileTree({
     setLoadState("loading");
 
     try {
+      await syncWorkspaceScaffold(rootPath);
       const result = await desktop.getFolderTree(rootPath);
       if (result?.tree && Array.isArray(result.tree)) {
         setNativeTree(result.tree as NativeNode[]);

@@ -25,6 +25,9 @@ async function postDesktopJson<T = DesktopMutationResult>(
   }
 }
 
+let syncedWorkspacePath = "";
+let syncedWorkspacePromise: Promise<void> | null = null;
+
 /**
  * Ensures standard HTML5/JS project subfolders (`script`, `img`, `audio`, `ref`, `output`)
  * exist inside an opened project workspace and refreshes Explorer if any were created.
@@ -32,12 +35,28 @@ async function postDesktopJson<T = DesktopMutationResult>(
 export async function syncWorkspaceScaffold(folderPath: string): Promise<void> {
   const clean = (folderPath || "").trim();
   if (!clean) return;
-  const res = await postDesktopJson("/api/desktop/init-workspace", {
-    folderPath: clean,
-  });
-  if (res?.ok && typeof window !== "undefined") {
-    window.dispatchEvent(new Event("aetheria-refresh-explorer"));
+  if (clean === syncedWorkspacePath && syncedWorkspacePromise) {
+    return syncedWorkspacePromise;
   }
+  syncedWorkspacePath = clean;
+  const run = (async () => {
+    const res = await postDesktopJson<{ ok?: boolean; created?: string[] }>(
+      "/api/desktop/init-workspace",
+      { folderPath: clean },
+    );
+    if (res?.ok && typeof window !== "undefined") {
+      if (Array.isArray(res.created) && res.created.length > 0) {
+        window.dispatchEvent(new Event("aetheria-refresh-explorer"));
+      }
+      return;
+    }
+    if (syncedWorkspacePath === clean) {
+      syncedWorkspacePath = "";
+      syncedWorkspacePromise = null;
+    }
+  })();
+  syncedWorkspacePromise = run;
+  return run;
 }
 
 export function initDesktopBridge(): void {

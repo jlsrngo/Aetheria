@@ -212,7 +212,7 @@ test.describe("Studio Timeline & Preview Toolbar Layout E2E (Real Engine + Brows
     for (const theme of ["dark", "light", "neobrutalism"] as const) {
       await applyTheme(page, theme);
       await expect(ratioBtn).toBeVisible();
-      await expect(motionLogoBtn).toBeVisible();
+      await expect(editorModeBtn).toBeVisible();
       await expect(previewBar).toBeVisible();
       await assertNoGreenTokens(page);
       if (stack.screenshotDir) {
@@ -228,7 +228,7 @@ test.describe("Studio Timeline & Preview Toolbar Layout E2E (Real Engine + Brows
     try {
       await page.goto(`${stack.webUrl}/?folder=${encodeURIComponent(emptyWorkspace)}`);
       await expect(page.getByTestId("timeline-play-toggle")).toBeVisible({ timeout: 20_000 });
-      await expect(page.getByTestId("timeline-motion-logo-btn")).toBeVisible();
+      await expect(page.getByTestId("timeline-editor-mode-btn")).toBeVisible();
       await expect(page.getByTestId("studio-preview-controls-bar")).toBeVisible();
       await page.getByTestId("timeline-fps-btn").click();
       await page.getByRole("button", { name: /60 FPS/i }).click();
