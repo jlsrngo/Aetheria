@@ -6,6 +6,7 @@ use crate::catalog_meta::{CatalogMeta, StageMetaEntry};
 use crate::character::{MESH_BOX_UNIT, MESH_GROUND_QUAD, MESH_QUAD_25D, MESH_SPHERE};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
+use crate::{gltf_model::LoadedGltfModel, mesh::{MeshData, Vertex}};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -315,7 +316,7 @@ pub fn build_stage_draw_items_at(
     // 3. Declarative 3D Diorama Props
     for prop in &spec.props {
         let override_tf = prop_overrides.and_then(|m| m.get(&prop.id).copied());
-        append_prop(prop, override_tf, ol, out);
+        append_prop(prop, override_tf, ol, project_root, renderer, out);
     }
 }
 
@@ -323,6 +324,8 @@ fn append_prop(
     prop: &PropSpec,
     override_tf: Option<(Vec3, Quat, f32)>,
     ol: [f32; 4],
+    project_root: Option<&Path>,
+    renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
     let (base, rot, raw_scale) = override_tf.unwrap_or_else(|| {
@@ -337,9 +340,43 @@ fn append_prop(
         Mat4::from_scale_rotation_translation(size * s, rot, base + rot * (local_pos * s))
     };
 
-    if let Some(key) = prop.kind.strip_prefix("sdf_mesh:").and_then(|s| s.parse::<u64>().ok()) {
-        let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, [0.72, 0.72, 0.76, 1.0])).unwrap_or([0.72, 0.72, 0.76, 1.0]);
-        out.push(DrawItem { mesh_key: key, model: tf(Vec3::ZERO, Vec3::ONE), base_color: color, shadow_color: color, outline_color: ol, ..Default::default() });
+    if let Some(reference) = prop.kind.strip_prefix("sdf_mesh:") {
+        let mut path_hasher = DefaultHasher::new();
+        reference.hash(&mut path_hasher);
+        let path_key = path_hasher.finish();
+        let mesh_key = reference.parse::<u64>().ok().or_else(|| {
+            if renderer.has_mesh(path_key) {
+                return Some(path_key);
+            }
+            let root = project_root?;
+            let path = crate::scene_assets::resolve_isolated_file(
+                Some(root), reference, "Stage prop", "sdf_mesh",
+            ).ok()?;
+            let loaded = LoadedGltfModel::load_from_path(&path).ok()?;
+            let primitive = loaded.meshes.first()?.primitives.first()?;
+            let mut mesh = MeshData {
+                vertices: primitive.positions.iter().enumerate().map(|(i, pos)| {
+                    let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                    let uv = primitive.uvs.get(i).copied().unwrap_or([0.0; 2]);
+                    Vertex { pos: *pos, normal, smooth_normal: normal, uv }
+                }).collect(),
+                indices: primitive.indices.clone(),
+            };
+            if mesh.vertices.is_empty() || mesh.indices.is_empty()
+                || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len()) {
+                return None;
+            }
+            mesh.compute_welded_smooth_normals();
+            let mut hasher = DefaultHasher::new();
+            reference.hash(&mut hasher);
+            let key = hasher.finish();
+            renderer.upload_mesh(key, &mesh);
+            Some(key)
+        });
+        if let Some(key) = mesh_key {
+            let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, [0.72, 0.72, 0.76, 1.0])).unwrap_or([0.72, 0.72, 0.76, 1.0]);
+            out.push(DrawItem { mesh_key: key, model: tf(Vec3::ZERO, Vec3::ONE), base_color: color, shadow_color: color, outline_color: ol, ..Default::default() });
+        }
         return;
     }
     match prop.kind.trim().to_ascii_lowercase().as_str() {
