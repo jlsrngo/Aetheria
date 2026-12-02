@@ -37,6 +37,7 @@ Rincian teknis dipisahkan agar file ini tetap ringkas — buka dokumen yang sesu
 * **Definisi Selesai (Gate Statis, E2E Checklist, Kebersihan Diff):** [`docs/agents/DEFINITION-OF-DONE.md`](docs/agents/DEFINITION-OF-DONE.md)
 * **Standar Kode Modular, React/TS, & Rust Engine:** [`docs/agents/CODING-STANDARDS.md`](docs/agents/CODING-STANDARDS.md)
 * **Sistem Desain UI & Paket Skill `.aetheria/skills/mg-*`:** [`docs/agents/UI-AND-SKILLS.md`](docs/agents/UI-AND-SKILLS.md)
+* **Visi Proyek Final & Pipeline Produksi Film:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md`](docs/AETHERIA-FINAL-PROJECT-VISION.md)
 
 ---
 
