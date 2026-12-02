@@ -3,8 +3,8 @@
 //! - `POST /api/studio/rig/cutout-bind`: binds sliced parts to 22-bone skeleton -> `cutout-rig.json`.
 
 use aetheria_rig::{
-    bind_cutout_rig, slice_cutout_sheet, CutoutBindInput, CutoutRigSpec, CutoutSliceManifest,
-    CutoutSliceOptions, PaletteEdits, VectorizeOptions,
+    bind_cutout_rig, slice_cutout_sheet_with_atlas, CutoutBindInput, CutoutRigSpec,
+    CutoutSliceManifest, CutoutSliceOptions, PaletteEdits, VectorizeOptions,
 };
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
@@ -39,6 +39,8 @@ pub struct RigCutoutSliceRequest {
     pub excluded_colors: Option<Vec<String>>,
     #[serde(default)]
     pub palette_edits: Option<PaletteEdits>,
+    #[serde(default)]
+    pub atlas_max_size: Option<u32>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -131,6 +133,7 @@ pub(crate) async fn run_cutout_slice_isolated(
     tolerance: Option<f32>,
     padding_px: Option<u32>,
     vectorize_opts: Option<VectorizeOptions>,
+    atlas_max_size: Option<u32>,
 ) -> Result<(CutoutSliceManifest, Option<Vec<u8>>), String> {
     let input_full = resolve_checked(ws_root, input_rel, "inputImagePath")?;
     if !input_full.is_file() {
@@ -146,7 +149,7 @@ pub(crate) async fn run_cutout_slice_isolated(
     };
 
     tokio::task::spawn_blocking(move || {
-        let manifest = slice_cutout_sheet(&input_full, &out_full, &opts)?;
+        let manifest = slice_cutout_sheet_with_atlas(&input_full, &out_full, &opts, atlas_max_size)?;
         let grid_bytes = std::fs::read(out_full.join(&manifest.grid_preview)).ok();
         Ok((manifest, grid_bytes))
     })
@@ -259,6 +262,7 @@ pub async fn handle_rig_cutout_slice(Json(req): Json<RigCutoutSliceRequest>) -> 
         req.tolerance,
         req.padding_px,
         vopts,
+        req.atlas_max_size,
     )
     .await
     {

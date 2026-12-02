@@ -551,7 +551,9 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Ok(opts) => opts,
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
-            match run_cutout_slice_isolated(ws_root, input_rel, out_rel, key_col, tol, pad, vopts).await {
+            let atlas_max_size = args.get("atlasMaxSize").or_else(|| args.get("atlas_max_size"))
+                .and_then(Value::as_u64).and_then(|size| u32::try_from(size).ok());
+            match run_cutout_slice_isolated(ws_root, input_rel, out_rel, key_col, tol, pad, vopts, atlas_max_size).await {
                 Ok((manifest, grid_bytes)) => {
                     let count = manifest.parts.len();
                     let grid_rel = format!("{}/{}", out_rel.trim().trim_end_matches('/'), manifest.grid_preview);

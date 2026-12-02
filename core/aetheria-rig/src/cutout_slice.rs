@@ -52,6 +52,8 @@ pub struct CutoutSlicePart {
     pub height: u32,
     pub area_px: usize,
     pub aspect: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atlas_uv: Option<crate::atlas_packer::UvRect>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -62,6 +64,8 @@ pub struct CutoutSliceManifest {
     pub source_height: u32,
     pub key_color_hex: String,
     pub grid_preview: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atlas_file: Option<String>,
     pub parts: Vec<CutoutSlicePart>,
 }
 
@@ -465,6 +469,7 @@ pub fn slice_cutout_sheet(
             height: out_h,
             area_px: comp.area,
             aspect: out_w as f32 / out_h.max(1) as f32,
+            atlas_uv: None,
         });
     }
 
@@ -479,6 +484,7 @@ pub fn slice_cutout_sheet(
         source_height: h,
         key_color_hex: format!("#{:02x}{:02x}{:02x}", key_rgb[0], key_rgb[1], key_rgb[2]),
         grid_preview: "parts_grid.png".to_string(),
+        atlas_file: None,
         parts: parts_meta,
     };
     let manifest_txt = serde_json::to_string_pretty(&manifest)
@@ -486,6 +492,36 @@ pub fn slice_cutout_sheet(
     std::fs::write(out_dir.join("cutout-slices.json"), manifest_txt)
         .map_err(|e| format!("Failed writing cutout-slices.json: {}", e))?;
 
+    Ok(manifest)
+}
+
+/// Slices parts and optionally writes a packed atlas with per-part UV metadata.
+pub fn slice_cutout_sheet_with_atlas(
+    input_path: &Path,
+    out_dir: &Path,
+    opts: &CutoutSliceOptions,
+    max_size: Option<u32>,
+) -> Result<CutoutSliceManifest, String> {
+    let mut manifest = slice_cutout_sheet(input_path, out_dir, opts)?;
+    let Some(max_size) = max_size else { return Ok(manifest) };
+    let images = manifest.parts.iter().map(|part| {
+        let image = image::open(out_dir.join(&part.file))
+            .map_err(|e| format!("Failed opening '{}': {}", part.file, e))?.to_rgba8();
+        Ok((image.width(), image.height(), image.into_raw()))
+    }).collect::<Result<Vec<_>, String>>()?;
+    let atlas = crate::atlas_packer::AtlasPacker { max_size, padding: 1 }.pack(&images)?;
+    let file = "cutout-atlas.png".to_string();
+    let png = crate::encode_rgba_png(atlas.width, atlas.height, atlas.rgba)?;
+    std::fs::write(out_dir.join(&file), png)
+        .map_err(|e| format!("Failed writing {}: {}", file, e))?;
+    manifest.atlas_file = Some(file);
+    for (part, uv) in manifest.parts.iter_mut().zip(atlas.rects) {
+        part.atlas_uv = Some(uv);
+    }
+    let text = serde_json::to_string_pretty(&manifest)
+        .map_err(|e| format!("Failed serializing cutout-slices.json: {}", e))?;
+    std::fs::write(out_dir.join("cutout-slices.json"), text)
+        .map_err(|e| format!("Failed writing cutout-slices.json: {}", e))?;
     Ok(manifest)
 }
 
@@ -538,6 +574,17 @@ mod tests {
         let ring_img = image::open(tmp.join(&ring.file)).expect("open ring").to_rgba8();
         let center_px = ring_img.get_pixel(ring_img.width() / 2, ring_img.height() / 3);
         assert_eq!(center_px[3], 0, "enclosed flat cream loop hole must be transparent");
+
+        let atlased = slice_cutout_sheet_with_atlas(
+            &sheet_path,
+            &tmp,
+            &CutoutSliceOptions::default(),
+            Some(512),
+        )
+        .expect("slice with atlas");
+        assert_eq!(atlased.atlas_file.as_deref(), Some("cutout-atlas.png"));
+        assert!(tmp.join("cutout-atlas.png").is_file());
+        assert!(atlased.parts.iter().all(|part| part.atlas_uv.is_some()));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

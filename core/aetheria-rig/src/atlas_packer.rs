@@ -1,6 +1,7 @@
 //! Optional deterministic skyline atlas packing for RGBA images.
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UvRect {
     /// Normalized top-left origin.
     pub x: f32,
@@ -66,7 +67,7 @@ impl AtlasPacker {
             }
             let (idx, y, x) = best.ok_or("Atlas maximum size cannot fit all images")?;
             skyline.insert(idx, Skyline { x, y: y + ph, width: pw });
-            let mut i = idx + 1;
+            let i = idx + 1;
             while i < skyline.len() {
                 if skyline[i].x >= x + pw { break; }
                 let overlap = x + pw - skyline[i].x;

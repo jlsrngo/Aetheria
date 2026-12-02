@@ -129,7 +129,8 @@ pub use cutout_rig::{
     LoadedCutoutRig,
 };
 pub use cutout_slice::{
-    slice_cutout_sheet, CutoutSliceManifest, CutoutSliceOptions, CutoutSlicePart,
+    slice_cutout_sheet, slice_cutout_sheet_with_atlas, CutoutSliceManifest, CutoutSliceOptions,
+    CutoutSlicePart,
 };
 pub use oklab::Oklab;
 pub use part_tree::{
