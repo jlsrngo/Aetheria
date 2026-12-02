@@ -28,7 +28,7 @@ pub fn pick_ephemeral_port() -> Result<u16, String> {
     Ok(listener.local_addr().map_err(|e| e.to_string())?.port())
 }
 
-async fn serve_static_film_file(film_root: &Path, _ws_root: &Path, rel_raw: &str) -> Response {
+async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str) -> Response {
     let clean = rel_raw.trim().trim_start_matches('/').replace('\\', "/");
     let target_rel = if clean.is_empty() { "index.html" } else { clean.as_str() };
     if target_rel.contains("..") || target_rel.contains('\0') {
@@ -90,7 +90,13 @@ async fn serve_static_film_file(film_root: &Path, _ws_root: &Path, rel_raw: &str
         return ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response();
     }
 
-    let search_roots = [film_root.to_path_buf(), film_root.join("public")];
+    let mut search_roots = vec![film_root.to_path_buf(), film_root.join("public")];
+    let allow_ws_asset = ["img/", "assets/", "attachments/", ".aetheria/attachments/"]
+        .iter()
+        .any(|prefix| target_rel.starts_with(prefix));
+    if allow_ws_asset && ws_root != film_root {
+        search_roots.push(ws_root.to_path_buf());
+    }
 
     for root in search_roots {
         let candidate = root.join(target_rel);
@@ -296,6 +302,35 @@ mod tests {
         assert!(cam_body.contains("StoryCamera"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn workspace_img_fallback_serves_img_across_nested_project_and_blocks_ref() {
+        let ws = std::env::temp_dir().join(format!("aetheria_static_ws_img_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&ws);
+        let proj = ws.join("projects").join("demo");
+        std::fs::create_dir_all(&proj).unwrap();
+        std::fs::create_dir_all(ws.join("img")).unwrap();
+        std::fs::create_dir_all(ws.join("ref")).unwrap();
+        std::fs::write(proj.join("index.html"), "<html><body>Demo</body></html>").unwrap();
+        std::fs::write(ws.join("img").join("girl.png"), b"PNGDATA").unwrap();
+        std::fs::write(ws.join("ref").join("secret_ref.png"), b"REFDATA").unwrap();
+
+        let (port, _guard) = start_ephemeral_film_server(proj.clone(), ws.clone())
+            .await
+            .unwrap();
+        let img_resp = reqwest::get(format!("http://127.0.0.1:{}/img/girl.png", port))
+            .await
+            .unwrap();
+        assert_eq!(img_resp.status(), reqwest::StatusCode::OK);
+        assert_eq!(img_resp.bytes().await.unwrap().as_ref(), b"PNGDATA");
+
+        let ref_resp = reqwest::get(format!("http://127.0.0.1:{}/ref/secret_ref.png", port))
+            .await
+            .unwrap();
+        assert_eq!(ref_resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+        let _ = std::fs::remove_dir_all(&ws);
     }
 }
 

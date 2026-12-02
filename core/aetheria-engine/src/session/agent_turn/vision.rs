@@ -20,6 +20,14 @@ fn resolve_workspace_ref_dir(workspace_dir: &str) -> PathBuf {
     dir
 }
 
+/// Resolves the isolated `img/` directory inside the currently open project folder.
+fn resolve_workspace_img_dir(workspace_dir: &str) -> PathBuf {
+    let dir = crate::tool::path_guard::resolve_isolated_path(workspace_dir, "img")
+        .unwrap_or_else(|_| crate::paths::aetheria_dot_dir().join("scratch").join("img"));
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 /// Returns true when an attached file item is a text/code document (`.html`, `.svg`, `.js`, `.css`, `.json`, `.txt`, `.md`).
 pub fn is_text_or_code_attachment(file_name: &str, uri: &str, mime: &str) -> bool {
     let lower_name = file_name.trim().to_ascii_lowercase();
@@ -133,13 +141,16 @@ fn process_attached_files_inner(
                 let b64_data = &uri[comma_pos + 1..];
                 if let Ok(bytes) = BASE64_STANDARD.decode(b64_data.trim()) {
                     let ref_dir = resolve_workspace_ref_dir(workspace_dir);
+                    let img_dir = resolve_workspace_img_dir(workspace_dir);
                     let clean_name = file_name
                         .replace(|c: char| !c.is_alphanumeric() && c != '.' && c != '_', "_");
-                    let img_path = ref_dir.join(format!("ref_{}", clean_name));
-                    if std::fs::write(&img_path, &bytes).is_ok() {
+                    let ref_path = ref_dir.join(format!("ref_{}", clean_name));
+                    let source_img_path = img_dir.join(&clean_name);
+                    let _ = std::fs::write(&source_img_path, &bytes);
+                    if std::fs::write(&ref_path, &bytes).is_ok() || source_img_path.is_file() {
                         ocr_transcriptions.push(format!(
-                            "[Reference Image Style Asset: '{}' saved at ref/ref_{} — translate its palette, composition, lighting, and typography into procedural HTML/CSS/SVG/Canvas/WebGL code; NEVER load or draw 'ref/ref_{}' directly as a canvas backdrop/image]",
-                            file_name, clean_name, clean_name
+                            "[Attached Image Asset: '{}' saved at img/{} (and ref/ref_{}). If the user asks for style/video cloning, translate its palette and composition into procedural Canvas/SVG/WebGL code without drawing 'ref/ref_{}'. If the user asks for Image-to-Motion or Pixel Conversion ('animasikan gambar ini', wind motion, cutout, pixelate), load '/img/{}' via `AM.loadImage('/img/{}')` and animate foreground/hair/clothes/props deterministically via `AM.extractSubjectMatte` + `AM.drawWindPuppet` / `AM.pixelateCanvas` (ensure `capture_film_preview` captures distinct moving frames).]",
+                            file_name, clean_name, clean_name, clean_name, clean_name, clean_name
                         ));
                     }
                 }

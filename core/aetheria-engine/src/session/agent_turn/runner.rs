@@ -28,8 +28,9 @@ use crate::session::usage::{
 use serde_json::{json, Value};
 
 use super::context::{
-    assemble_system_prompt_for_turn, resolve_mentioned_files, resolve_motioncraft_style_command,
-    resolve_reference_report_for_prompt, resolve_voice_preset_command,
+    assemble_static_system_prompt_for_turn, render_turn_context_and_skills_blocks,
+    resolve_mentioned_files, resolve_motioncraft_style_command, resolve_reference_report_for_prompt,
+    resolve_voice_preset_command,
 };
 use super::step_http::{execute_step_and_stream, StepHttpContext, StepStreamOutcome};
 use super::tool_batch::execute_tool_batch;
@@ -49,16 +50,51 @@ impl<'a> Drop for ActiveRunGuard<'a> {
     }
 }
 
-struct TurnTxGuard(Option<super::transaction::AiTurnTransaction>);
-impl Drop for TurnTxGuard {
-    fn drop(&mut self) {
-        if let Some(ref mut tx) = self.0 {
+struct TurnTxGuard {
+    tx: Option<super::transaction::AiTurnTransaction>,
+    succeeded: bool,
+}
+
+impl TurnTxGuard {
+    fn new(mut tx: Option<super::transaction::AiTurnTransaction>) -> Self {
+        if let Some(ref mut t) = tx {
+            // Mid-turn recoverable tool retries are handled by the agent loop;
+            // turn-level failures or interrupts trigger `cancel()` on Drop.
+            t.policy.rollback_on_failure = false;
+        }
+        Self { tx, succeeded: false }
+    }
+
+    fn mark_succeeded(&mut self) {
+        self.succeeded = true;
+    }
+
+    fn mark_latest_checkpoint_safe(&mut self) {
+        if let Some(ref mut t) = self.tx {
+            if let Some(cp) = t.checkpoints.last_mut() {
+                cp.safe_to_keep = true;
+            }
+        }
+    }
+
+    fn finish(&mut self) {
+        if let Some(ref mut tx) = self.tx {
             if tx.state == super::transaction::TxState::Open {
-                tx.commit();
+                if self.succeeded {
+                    tx.commit();
+                } else {
+                    tx.cancel();
+                }
             } else {
                 tx.release_lock();
             }
         }
+    }
+}
+
+impl Drop for TurnTxGuard {
+    fn drop(&mut self) {
+        self.finish();
     }
 }
 
@@ -101,6 +137,123 @@ enum NoToolCallAction {
     AlreadyFinalized,
 }
 
+fn build_turn_plan_executor(
+    workspace_dir: &str,
+    prompt_text: &str,
+    is_greeting: bool,
+    has_document_tools: bool,
+) -> Option<super::plan_executor::PlanExecutor> {
+    if is_greeting || !has_document_tools || workspace_dir.trim().is_empty() {
+        return None;
+    }
+    let snap = super::project_context::build_project_context(workspace_dir);
+    let slice = super::project_context::retrieve_context(
+        &snap,
+        &super::project_context::ContextQuery {
+            domains: Vec::new(),
+            entity_ids: Vec::new(),
+            prompt_keywords: prompt_text.split_whitespace().map(str::to_string).collect(),
+            max_tokens: Some(800),
+        },
+    );
+    let intent = super::plan::synthesize_intent(prompt_text, &slice);
+    let plan = super::plan::build_deterministic_plan(intent, true);
+    let mut exec = super::plan_executor::PlanExecutor::new(plan);
+    let _ = exec.prepare();
+    Some(exec)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_preview_visual_eval_and_correction(
+    assistant_msg_id: &str,
+    started_ms: u64,
+    step_vision_enabled: bool,
+    content_parts: &[Value],
+    plan_exec: &mut Option<super::plan_executor::PlanExecutor>,
+    tx_guard: &mut TurnTxGuard,
+    prev_eval_scores: &mut Vec<f64>,
+    correction_attempt: &mut u32,
+    correction_policy: &crate::studio::visual_eval::CorrectionPolicy,
+    chat_messages: &mut Vec<Value>,
+) {
+    let Some(preview_out) = content_parts.iter().rev().find_map(|part| {
+        if part.get("type").and_then(Value::as_str) == Some("tool")
+            && part.get("name").and_then(Value::as_str) == Some("capture_film_preview")
+        {
+            part.pointer("/state/structured")
+        } else {
+            None
+        }
+    }) else {
+        return;
+    };
+
+    let domains = plan_exec
+        .as_ref()
+        .map(|pe| pe.plan.intent.domains.clone())
+        .unwrap_or_else(|| vec![crate::session::agent_turn::plan::IntentDomain::MotionGraphics]);
+
+    if let Some(ref mut pe) = plan_exec {
+        if pe.state == super::plan_executor::PlanState::Executing
+            || pe.state == super::plan_executor::PlanState::Correcting
+        {
+            let _ = pe.transition(super::plan_executor::PlanState::Evaluating);
+        }
+    }
+
+    let attempt = correction_attempt.saturating_add(1);
+    let eval = crate::studio::visual_eval::evaluate_preview_payload(
+        assistant_msg_id,
+        "capture_preview",
+        attempt,
+        preview_out,
+        &domains,
+        correction_policy,
+        step_vision_enabled,
+    );
+
+    if eval.verdict == crate::studio::visual_eval::EvalVerdict::Pass {
+        prev_eval_scores.push(eval.overall);
+        tx_guard.mark_latest_checkpoint_safe();
+        if let Some(ref mut pe) = plan_exec {
+            let _ = pe.transition(super::plan_executor::PlanState::Committing);
+        }
+        return;
+    }
+
+    let correction = plan_exec.as_ref().and_then(|pe| {
+        crate::studio::visual_eval::plan_correction(
+            &eval,
+            prev_eval_scores,
+            &pe.plan,
+            correction_policy,
+            now_ms().saturating_sub(started_ms),
+        )
+    });
+    prev_eval_scores.push(eval.overall);
+
+    if let Some(action) = correction {
+        *correction_attempt = attempt;
+        if let Some(ref mut pe) = plan_exec {
+            pe.corrections_used = pe.corrections_used.saturating_add(1);
+            let _ = pe.transition(super::plan_executor::PlanState::Correcting);
+        }
+        chat_messages.push(json!({
+            "role": "user",
+            "content": format!(
+                "[Visual Evaluation Correction Pass {}/{}]: target={}, failed_criteria=[{}], suggested_tool={}, reason={}. Hint: {}. Fix the reported defects and re-capture; stop and report honestly if no further improvement is possible.",
+                attempt,
+                correction_policy.max_attempts,
+                action.target_node_id,
+                action.failed_criteria.join(", "),
+                action.suggested_tool,
+                action.reason,
+                action.patch_hint,
+            )
+        }));
+    }
+}
+
 pub async fn run_agent_turn(
     session_id: &str,
     workspace_dir: &str,
@@ -114,8 +267,9 @@ pub async fn run_agent_turn(
     let started_ms = now_ms();
     crate::session::session::set_active_run(session_id, true);
     let _run_guard = ActiveRunGuard(session_id);
-    let _tx_guard = TurnTxGuard(
-        if !workspace_dir.trim().is_empty() && should_attach_document_tools(prompt_text, history) {
+    let has_document_tools = should_attach_document_tools(prompt_text, history);
+    let mut tx_guard = TurnTxGuard::new(
+        if !workspace_dir.trim().is_empty() && has_document_tools {
             super::transaction::AiTurnTransaction::begin(
                 workspace_dir,
                 &assistant_msg_id,
@@ -244,6 +398,11 @@ pub async fn run_agent_turn(
 
     let (configured_steps, max_loop_steps) =
         mark_active_turn_and_resolve_steps(session_id, workspace_dir, started_ms, &cfg);
+    let mut plan_exec =
+        build_turn_plan_executor(workspace_dir, prompt_text, is_greeting, has_document_tools);
+    let mut prev_eval_scores: Vec<f64> = Vec::new();
+    let mut correction_attempt: u32 = 0;
+    let correction_policy = crate::studio::visual_eval::CorrectionPolicy::default();
     const MAX_TURN_WALL_CLOCK_MS: u64 = 30 * 60 * 1000;
     let mut step = 0usize;
     let mut overflow_compacted_this_step = false;
@@ -614,8 +773,23 @@ pub async fn run_agent_turn(
             &mut doom_loop_detector,
             &mut content_parts,
             &mut chat_messages,
+            tx_guard.tx.as_mut(),
         )
         .await;
+        if batch_had_preview && !batch.all_blocked {
+            apply_preview_visual_eval_and_correction(
+                &assistant_msg_id,
+                started_ms,
+                step_vision_enabled,
+                &content_parts,
+                &mut plan_exec,
+                &mut tx_guard,
+                &mut prev_eval_scores,
+                &mut correction_attempt,
+                &correction_policy,
+                &mut chat_messages,
+            );
+        }
         let strict_budget =
             std::env::var("AETHERIA_STRICT_BUDGET_NUDGE").ok().as_deref() == Some("1");
         if strict_budget && batch_had_ref_probe && !batch.all_blocked {
@@ -725,6 +899,24 @@ pub async fn run_agent_turn(
         step += 1;
     }
 
+    if !reached_max_steps {
+        if let Some(ref mut pe) = plan_exec {
+            if matches!(
+                pe.state,
+                super::plan_executor::PlanState::Executing
+                    | super::plan_executor::PlanState::Evaluating
+                    | super::plan_executor::PlanState::Correcting
+            ) {
+                let _ = pe.transition(super::plan_executor::PlanState::Committing);
+            }
+            if pe.state == super::plan_executor::PlanState::Committing {
+                let _ = pe.transition(super::plan_executor::PlanState::Completed);
+            }
+        }
+        tx_guard.mark_succeeded();
+    }
+    tx_guard.finish();
+
     finalize_agent_turn(
         &client,
         &base_url,
@@ -745,6 +937,57 @@ pub async fn run_agent_turn(
         last_finish,
     )
     .await;
+}
+
+fn resolve_session_system_prompt(
+    session_id: &str,
+    workspace_dir: &str,
+    prompt_text: &str,
+    model_id: &str,
+    is_greeting: bool,
+) -> String {
+    let frozen_hit = if !is_greeting && !workspace_dir.trim().is_empty() {
+        crate::session::session::with_store(|store| {
+            let sess = store.sessions.get(session_id)?;
+            let matches_ws = sess.get("frozenSystemWorkspace").and_then(Value::as_str)
+                == Some(workspace_dir);
+            let matches_model =
+                sess.get("frozenSystemModel").and_then(Value::as_str) == Some(model_id);
+            if matches_ws && matches_model {
+                sess.get("frozenSystemPrompt")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            } else {
+                None
+            }
+        })
+    } else {
+        None
+    };
+    let mut base_prompt = if let Some(cached) = frozen_hit {
+        cached
+    } else {
+        let computed = super::context::optimize_system_prompt_for_model(
+            assemble_static_system_prompt_for_turn(workspace_dir, prompt_text),
+            model_id,
+        );
+        if !is_greeting && !workspace_dir.trim().is_empty() {
+            crate::session::session::with_store(|store| {
+                if let Some(sess) = store.sessions.get_mut(session_id) {
+                    sess["frozenSystemPrompt"] = json!(computed);
+                    sess["frozenSystemWorkspace"] = json!(workspace_dir);
+                    sess["frozenSystemModel"] = json!(model_id);
+                }
+            });
+        }
+        computed
+    };
+    let fresh_blocks = render_turn_context_and_skills_blocks(workspace_dir, prompt_text);
+    if !fresh_blocks.is_empty() {
+        base_prompt.push_str("\n\n");
+        base_prompt.push_str(&fresh_blocks);
+    }
+    base_prompt
 }
 
 fn first_html_or_svg_attachment_name(files: Option<&Value>) -> Option<String> {
@@ -803,42 +1046,13 @@ async fn prepare_initial_chat_messages(
         }
     }
     let is_greeting = is_greeting_prompt(prompt_text);
-    let frozen_hit = if !is_greeting && !workspace_dir.trim().is_empty() {
-        crate::session::session::with_store(|store| {
-            let sess = store.sessions.get(session_id)?;
-            let matches_ws = sess.get("frozenSystemWorkspace").and_then(Value::as_str)
-                == Some(workspace_dir);
-            let matches_model =
-                sess.get("frozenSystemModel").and_then(Value::as_str) == Some(model_id);
-            if matches_ws && matches_model {
-                sess.get("frozenSystemPrompt")
-                    .and_then(Value::as_str)
-                    .map(str::to_string)
-            } else {
-                None
-            }
-        })
-    } else {
-        None
-    };
-    let sys_prompt = if let Some(cached) = frozen_hit {
-        cached
-    } else {
-        let computed = super::context::optimize_system_prompt_for_model(
-            assemble_system_prompt_for_turn(workspace_dir, prompt_text),
-            model_id,
-        );
-        if !is_greeting && !workspace_dir.trim().is_empty() {
-            crate::session::session::with_store(|store| {
-                if let Some(sess) = store.sessions.get_mut(session_id) {
-                    sess["frozenSystemPrompt"] = json!(computed);
-                    sess["frozenSystemWorkspace"] = json!(workspace_dir);
-                    sess["frozenSystemModel"] = json!(model_id);
-                }
-            });
-        }
-        computed
-    };
+    let sys_prompt = resolve_session_system_prompt(
+        session_id,
+        workspace_dir,
+        prompt_text,
+        model_id,
+        is_greeting,
+    );
     let initial_limit = resolve_model_context_limit(cfg, provider_id, model_id);
     let (effective_history, was_compacted) =
         crate::session::compaction::compact_session_history(history, initial_limit.context);
@@ -2176,5 +2390,152 @@ mod tests {
         .await;
         assert!(ok);
         assert_eq!(chat_messages.len(), orig_len);
+    }
+
+    #[test]
+    fn resolve_session_system_prompt_refreshes_context_revision_and_skills_across_turns() {
+        let dir = std::env::temp_dir().join(format!("aetheria_runner_fresh_{}", gen_id("p9")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("script")).unwrap();
+        std::fs::write(
+            dir.join("film.json"),
+            r#"{"title":"Demo","scenes":[{"id":"intro","script":"script/intro.js"}]}"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("script/intro.js"), "/* v1 */").unwrap();
+        let ws = dir.to_string_lossy().to_string();
+        let sid = format!("ses_fresh_prompt_{}", gen_id("s"));
+        crate::session::session::with_store(|store| {
+            store.sessions.insert(sid.clone(), json!({ "id": sid }));
+        });
+
+        let p1 = resolve_session_system_prompt(&sid, &ws, "animate hero motion scene", "gemini-2.5-flash", false);
+        assert!(p1.contains("<project_context"));
+        assert!(p1.contains("motion-graphics/composition"));
+
+        // Mutate workspace + change prompt domain on turn 2 inside same session
+        std::fs::write(dir.join("script/intro.js"), "/* v2 updated motion script */").unwrap();
+        let p2 = resolve_session_system_prompt(&sid, &ws, "adjust camera framing closeup", "gemini-2.5-flash", false);
+        assert!(p2.contains("camera-cinematography/framing"));
+        assert_ne!(p1, p2);
+
+        crate::session::session::with_store(|store| {
+            store.sessions.remove(&sid);
+        });
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn turn_tx_guard_cancels_unmarked_drop_and_commits_on_success() {
+        let dir = std::env::temp_dir().join(format!("aetheria_tx_guard_{}", gen_id("tg")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        let target = dir.join("src/Scene.html");
+        std::fs::write(&target, "baseline").unwrap();
+        let ws = dir.to_string_lossy().to_string();
+
+        // Aborted/failed turn drops guard without `mark_succeeded()` -> rolls back unsafe checkpoint
+        {
+            let mut tx = super::super::transaction::AiTurnTransaction::begin(&ws, "t_fail", "Fail").unwrap();
+            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false).unwrap();
+            std::fs::write(&target, "broken edit").unwrap();
+            let _guard = TurnTxGuard::new(Some(tx));
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "baseline");
+
+        // Completed turn calls `mark_succeeded()` -> commits & supports tx_undo
+        {
+            let mut tx = super::super::transaction::AiTurnTransaction::begin(&ws, "t_ok", "OK").unwrap();
+            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false).unwrap();
+            std::fs::write(&target, "good edit").unwrap();
+            let mut guard = TurnTxGuard::new(Some(tx));
+            guard.mark_succeeded();
+        }
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "good edit");
+        assert!(super::super::transaction::undo_last_turn(&ws).is_ok());
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "baseline");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn preview_visual_eval_and_correction_triggers_bounded_pass_then_commits_on_good_frames() {
+        let dir = std::env::temp_dir().join(format!("aetheria_runner_eval_{}", gen_id("ev")));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("preview")).unwrap();
+        let ws = dir.to_string_lossy().to_string();
+
+        let write_png = |path: &std::path::Path, rgba: [u8; 4]| {
+            let mut buf = Vec::with_capacity(8 * 8 * 4);
+            for _ in 0..(8 * 8) {
+                buf.extend_from_slice(&rgba);
+            }
+            let encoded = aetheria_rig::encode_rgba_png(8, 8, buf).unwrap();
+            std::fs::write(path, encoded).unwrap();
+        };
+
+        let s1 = dir.join("preview/s1.png");
+        let s2 = dir.join("preview/s2.png");
+        write_png(&s1, [40, 40, 40, 255]);
+        write_png(&s2, [40, 40, 40, 255]);
+
+        let mut plan_exec = build_turn_plan_executor(&ws, "animate hero motion", false, true);
+        let mut tx_guard = TurnTxGuard::new(None);
+        let mut scores = Vec::new();
+        let mut attempt = 0u32;
+        let policy = crate::studio::visual_eval::CorrectionPolicy::default();
+        let mut msgs = Vec::new();
+
+        let bad_parts = vec![json!({
+            "type": "tool",
+            "name": "capture_film_preview",
+            "state": { "structured": { "ok": true, "savedFiles": [s1, s2] } }
+        })];
+        apply_preview_visual_eval_and_correction(
+            "msg_eval_1",
+            now_ms(),
+            false,
+            &bad_parts,
+            &mut plan_exec,
+            &mut tx_guard,
+            &mut scores,
+            &mut attempt,
+            &policy,
+            &mut msgs,
+        );
+        assert_eq!(attempt, 1);
+        assert_eq!(msgs.len(), 1);
+        assert_eq!(
+            plan_exec.as_ref().unwrap().state,
+            super::super::plan_executor::PlanState::Correcting
+        );
+
+        let f1 = dir.join("preview/f1.png");
+        let f2 = dir.join("preview/f2.png");
+        write_png(&f1, [20, 180, 90, 255]);
+        write_png(&f2, [240, 60, 40, 255]);
+        let good_parts = vec![json!({
+            "type": "tool",
+            "name": "capture_film_preview",
+            "state": { "structured": { "ok": true, "savedFiles": [f1, f2] } }
+        })];
+        apply_preview_visual_eval_and_correction(
+            "msg_eval_1",
+            now_ms(),
+            true,
+            &good_parts,
+            &mut plan_exec,
+            &mut tx_guard,
+            &mut scores,
+            &mut attempt,
+            &policy,
+            &mut msgs,
+        );
+        assert_eq!(
+            plan_exec.as_ref().unwrap().state,
+            super::super::plan_executor::PlanState::Committing
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

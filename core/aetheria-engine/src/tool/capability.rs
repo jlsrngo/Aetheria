@@ -241,7 +241,7 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             false,
             true,
         ),
-        "generate_image" | "fetch_web_image" | "add_reference" | "extract_video_reference" => (
+        "generate_image" | "fetch_web_image" | "add_reference" | "set_reference_info" | "extract_video_reference" => (
             ToolDomain::Reference,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],
@@ -356,38 +356,18 @@ fn check_type_matches(expected: &str, val: &Value) -> bool {
 
 fn alias_keys_for(key: &str) -> &'static [&'static str] {
     match key {
-        "filePath" => &["filePath", "path"],
-        "path" => &["path", "source"],
+        "filePath" => &["filePath", "path", "file", "target"],
+        "path" => &["path", "source", "filePath"],
+        "patchText" => &["patchText", "patch"],
         _ => &[],
     }
 }
 
-/// Validates a tool invocation against permissions, required params, JSON primitive types
-/// (without silent auto-coercion of wrong types), and project context preconditions.
-pub fn validate_tool_call(
+fn validate_tool_args_and_preconditions(
     capability: &ToolCapability,
     args: &Value,
     context: &ProjectContextSnapshot,
-    scope: McpScope,
 ) -> Result<(), ToolValidationError> {
-    if !is_tool_allowed_in_role(scope.as_str(), &capability.name, scope == McpScope::StudioRender) {
-        return Err(ToolValidationError::PermissionDenied(format!(
-            "Tool '{}' is blocked under MCP scope '{}'",
-            capability.name,
-            scope.as_str()
-        )));
-    }
-    for perm in &capability.required_permissions {
-        if !permission_allowed_in_scope(*perm, scope) {
-            return Err(ToolValidationError::PermissionDenied(format!(
-                "Permission '{:?}' required by '{}' is denied in scope '{}'",
-                perm,
-                capability.name,
-                scope.as_str()
-            )));
-        }
-    }
-
     if capability.preconditions.contains(&Precondition::ActiveProjectOpen) && !context.project.open {
         return Err(ToolValidationError::PreconditionFailed(format!(
             "Tool '{}' requires an active open workspace project",
@@ -454,6 +434,49 @@ pub fn validate_tool_call(
     }
 
     Ok(())
+}
+
+/// Validates a tool invocation against MCP scope permissions, required params, JSON primitive types,
+/// and project context preconditions.
+pub fn validate_tool_call(
+    capability: &ToolCapability,
+    args: &Value,
+    context: &ProjectContextSnapshot,
+    scope: McpScope,
+) -> Result<(), ToolValidationError> {
+    if !is_tool_allowed_in_role(scope.as_str(), &capability.name, scope == McpScope::StudioRender) {
+        return Err(ToolValidationError::PermissionDenied(format!(
+            "Tool '{}' is blocked under MCP scope '{}'",
+            capability.name,
+            scope.as_str()
+        )));
+    }
+    for perm in &capability.required_permissions {
+        if !permission_allowed_in_scope(*perm, scope) {
+            return Err(ToolValidationError::PermissionDenied(format!(
+                "Permission '{:?}' required by '{}' is denied in scope '{}'",
+                perm,
+                capability.name,
+                scope.as_str()
+            )));
+        }
+    }
+
+    validate_tool_args_and_preconditions(capability, args, context)
+}
+
+/// Validates an internal agent-turn tool call against its `ToolProfile` role, required params,
+/// primitive JSON types, and project context preconditions.
+pub fn validate_tool_call_for_profile(
+    capability: &ToolCapability,
+    args: &Value,
+    context: &ProjectContextSnapshot,
+    profile: crate::tool::profiles::ToolProfile,
+) -> Result<(), ToolValidationError> {
+    if let Err(reason) = crate::tool::profiles::check_tool_allowed_runtime(profile, &capability.name) {
+        return Err(ToolValidationError::PermissionDenied(reason));
+    }
+    validate_tool_args_and_preconditions(capability, args, context)
 }
 
 /// Normalizes any tool JSON return value into the strict `ToolResult` contract without lying about errors.
@@ -587,16 +610,22 @@ pub fn builtin_skill_manifests() -> Vec<SkillManifest> {
         },
         SkillManifest {
             id: "vfx-compositing/effects".to_string(),
-            name: "Composable VFX & Stylization".to_string(),
-            description: "Pivot-aware effects, hold/clip masks, palette swaps, and NPR outlines.".to_string(),
+            name: "Composable VFX, Image-to-Motion & Pixel Stylization".to_string(),
+            description: "Pivot-aware effects, image-to-motion soft matte + wind puppet deformation, pixelation, palette swaps, and NPR outlines.".to_string(),
             domain: SkillDomain::Vfx,
             requires_context: vec!["scenes".to_string(), "assets".to_string()],
             tools: vec!["universal_motion".to_string(), "capture_film_preview".to_string()],
-            constraints: vec!["Avoid overlapping opaque post overlays hiding dialogue text.".to_string()],
-            planning_guidelines: vec!["Verify effect timing within active scene interval.".to_string()],
-            output_contract: "Composable effect timeline validated via `universal_motion`".to_string(),
-            validation_rules: vec!["Zero NaN or negative durations.".to_string()],
-            failure_conditions: vec!["Invalid effect descriptor".to_string()],
+            constraints: vec![
+                "Avoid overlapping opaque post overlays hiding dialogue text.".to_string(),
+                "For Image-to-Motion, keep the actual uploaded source image from /img/... instead of redrawing a generic silhouette; anchor feet at bottom and keep moving regions separated on a clean backdrop plate.".to_string(),
+            ],
+            planning_guidelines: vec![
+                "Verify effect timing within active scene interval.".to_string(),
+                "For uploaded/workspace images (`img/*`), inspect visually with `read` first, load via `AM.loadImage('/img/...')` + `AM.whenImagesReady()`, separate subject/backdrop via `AM.extractSubjectMatte(img)`, animate hair/cloth/props with `AM.drawWindPuppet(ctx, matte, t, rect, opts)` + `AM.drawWindParticles(...)` (or quantize via `AM.pixelateCanvas` for pixel-art conversion), and match project aspect ratio cleanly.".to_string(),
+            ],
+            output_contract: "Composable effect timeline or deterministic animated Image-to-Motion scene verified via `capture_film_preview`".to_string(),
+            validation_rules: vec!["Zero NaN/negative durations and distinct animated frames across timestamps.".to_string()],
+            failure_conditions: vec!["Invalid effect descriptor or static identical frames".to_string()],
             version: 1,
         },
         SkillManifest {
@@ -625,7 +654,10 @@ fn domain_keywords(domain: SkillDomain) -> &'static [&'static str] {
             "html", "scene", "motion", "title", "typography", "svg", "video", "intro", "timeline",
             "beat", "sync", "audio", "sfx", "voice", "voiceover",
         ],
-        SkillDomain::Vfx => &["vfx", "effect", "efek", "glow", "outline", "npr", "blur", "pivot", "shader"],
+        SkillDomain::Vfx => &[
+            "vfx", "effect", "efek", "glow", "outline", "npr", "blur", "pivot", "shader",
+            "gambar", "image", "foto", "wind", "angin", "tertiup", "pixel", "pixelate", "sprite", "cutout",
+        ],
         SkillDomain::Composition => &["reference", "referensi", "style", "layout", "komposisi", "lighting", "color"],
     }
 }

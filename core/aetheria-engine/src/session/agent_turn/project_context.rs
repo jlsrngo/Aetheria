@@ -427,47 +427,79 @@ fn inspect_rig_files(ws_root: &Path, film_dir: &Path, revision: u64, diagnostics
 
 fn collect_assets_summary(ws_root: &Path, film_dir: &Path) -> Vec<AssetContext> {
     let mut out = Vec::new();
-    for folder_name in ["assets", "audio", "ref"] {
-        let dir = film_dir.join(folder_name);
-        if !dir.is_dir() || !contains_path(ws_root, &dir) {
-            continue;
-        }
-        let Ok(rd) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
-        entries.sort_by_key(|e| e.file_name());
-        for entry in entries.into_iter().take(32) {
-            let path = entry.path();
-            if !path.is_file() {
+    let mut seen = BTreeSet::new();
+    let roots: Vec<&Path> = if film_dir != ws_root {
+        vec![film_dir, ws_root]
+    } else {
+        vec![ws_root]
+    };
+    for base in roots {
+        for folder_name in ["assets", "img", "audio", "ref"] {
+            let dir = base.join(folder_name);
+            if !dir.is_dir() || !contains_path(ws_root, &dir) {
                 continue;
             }
-            let ext = path
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let kind = match ext.as_str() {
-                "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" => "image",
-                "wav" | "mp3" | "ogg" | "m4a" => "audio",
-                "glb" | "gltf" | "vrm" => "model3d",
-                "mp4" | "webm" | "mov" => "video",
-                _ => "data",
+            let Ok(rd) = std::fs::read_dir(&dir) else {
+                continue;
             };
-            let rel = path
-                .strip_prefix(ws_root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-            out.push(AssetContext {
-                path: rel,
-                kind: kind.to_string(),
-                bytes,
-            });
+            let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+            entries.sort_by_key(|e| e.file_name());
+            for entry in entries.into_iter().take(32) {
+                let path = entry.path();
+                if !path.is_file() {
+                    continue;
+                }
+                let ext = path
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                let kind = match ext.as_str() {
+                    "png" | "jpg" | "jpeg" | "webp" | "svg" | "gif" => "image",
+                    "wav" | "mp3" | "ogg" | "m4a" => "audio",
+                    "glb" | "gltf" | "vrm" => "model3d",
+                    "mp4" | "webm" | "mov" => "video",
+                    _ => "data",
+                };
+                let rel = path
+                    .strip_prefix(ws_root)
+                    .unwrap_or(&path)
+                    .to_string_lossy()
+                    .replace('\\', "/");
+                if !seen.insert(rel.clone()) {
+                    continue;
+                }
+                let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                out.push(AssetContext {
+                    path: rel,
+                    kind: kind.to_string(),
+                    bytes,
+                });
+                if out.len() >= 32 {
+                    return out;
+                }
+            }
         }
     }
     out
+}
+
+fn extract_reference_index_items(raw: &str) -> Vec<Value> {
+    let Ok(parsed) = serde_json::from_str::<Value>(raw) else {
+        return Vec::new();
+    };
+    match parsed {
+        Value::Array(items) => items,
+        Value::Object(mut obj) => obj
+            .remove("records")
+            .or_else(|| obj.remove("items"))
+            .and_then(|v| match v {
+                Value::Array(items) => Some(items),
+                _ => None,
+            })
+            .unwrap_or_default(),
+        _ => Vec::new(),
+    }
 }
 
 fn read_references_summary(ws_root: &Path) -> ReferenceContextSummary {
@@ -475,12 +507,12 @@ fn read_references_summary(ws_root: &Path) -> ReferenceContextSummary {
     let names = if index_path.is_file() {
         std::fs::read_to_string(&index_path)
             .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<Value>>(&raw).ok())
-            .map(|items| {
-                items
+            .map(|raw| {
+                extract_reference_index_items(&raw)
                     .iter()
                     .filter_map(|v| {
                         v.get("name")
+                            .or_else(|| v.get("title"))
                             .and_then(Value::as_str)
                             .or_else(|| v.get("id").and_then(Value::as_str))
                             .map(str::to_string)
@@ -830,7 +862,18 @@ pub fn infer_domains_for_query(query: &ContextQuery) -> BTreeSet<ContextDomain> 
             set.insert(ContextDomain::Scene);
             set.insert(ContextDomain::Timeline);
         }
-        if joined.contains("objek") || joined.contains("object") || joined.contains("prop") || joined.contains("asset") {
+        if joined.contains("objek")
+            || joined.contains("object")
+            || joined.contains("prop")
+            || joined.contains("asset")
+            || joined.contains("gambar")
+            || joined.contains("image")
+            || joined.contains("foto")
+            || joined.contains("sprite")
+            || joined.contains("pixel")
+            || joined.contains("angin")
+            || joined.contains("wind")
+        {
             set.insert(ContextDomain::Scene);
             set.insert(ContextDomain::Assets);
             set.insert(ContextDomain::Rig);
@@ -1147,6 +1190,32 @@ mod tests {
         assert_eq!(snap.rigs.len(), 1);
         assert!(!snap.rigs[0].available);
         assert!(snap.rigs[0].capabilities.is_empty());
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn read_references_summary_supports_v2_and_legacy_v1_index() {
+        let ws = temp_ws("ref_summary_v2");
+        std::fs::create_dir_all(ws.join(".aetheria")).unwrap();
+
+        std::fs::write(
+            ws.join(".aetheria/reference-library.json"),
+            r#"{"schema_version":2,"records":[{"id":"r1","name":"Hero Walk"},{"id":"r2","title":"Boss Idle"}]}"#,
+        )
+        .unwrap();
+        let snap_v2 = build_project_context(&ws.to_string_lossy());
+        assert_eq!(snap_v2.references.count, 2);
+        assert_eq!(snap_v2.references.names, vec!["Hero Walk", "Boss Idle"]);
+
+        std::fs::write(
+            ws.join(".aetheria/reference-library.json"),
+            r#"[{"id":"r0","name":"Legacy Ref"}]"#,
+        )
+        .unwrap();
+        let snap_v1 = build_project_context(&ws.to_string_lossy());
+        assert_eq!(snap_v1.references.count, 1);
+        assert_eq!(snap_v1.references.names, vec!["Legacy Ref"]);
+
         let _ = std::fs::remove_dir_all(&ws);
     }
 }

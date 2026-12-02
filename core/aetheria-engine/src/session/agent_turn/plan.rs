@@ -159,7 +159,7 @@ pub fn synthesize_intent(goal: &str, context: &ProjectContextSlice) -> Intent {
     {
         domains.push(IntentDomain::Vfx);
     }
-    if ["style", "referensi", "reference", "komposisi", "composition"]
+    if ["style", "referensi", "reference", "komposisi", "composition", "lighting", "contrast"]
         .iter()
         .any(|k| lower.contains(k))
     {

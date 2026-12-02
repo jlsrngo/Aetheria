@@ -78,9 +78,6 @@ pub fn build_tool_definitions() -> Vec<Value> {
         ref_probe::inspect_ref_frame_tool_definition(),
         ref_probe::sample_ref_region_tool_definition(),
         visual_search::visual_search_tool_definition(),
-        reference_management::tool_definitions()[0].clone(),
-        reference_management::tool_definitions()[1].clone(),
-        reference_management::tool_definitions()[2].clone(),
         reference_search::search_references_tool_definition(),
         fetch_web_image::fetch_web_image_tool_definition(),
         read::read_tool_definition(),
@@ -102,6 +99,7 @@ pub fn build_tool_definitions() -> Vec<Value> {
         delete_style_tool_definition(),
         crate::session::agent_turn::subagent::spawn_subagent_tool_definition(),
     ];
+    tools.extend(reference_management::tool_definitions());
     tools.extend(skill_manager::skill_tool_definitions());
     tools
 }

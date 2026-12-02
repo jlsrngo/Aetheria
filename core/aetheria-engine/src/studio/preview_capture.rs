@@ -142,6 +142,30 @@ pub(crate) fn is_hybrid_or_standalone_html_film(film_root: &Path) -> bool {
     false
 }
 
+/// Returns `true` when `film_root` references a local `img/` asset (`AM.loadImage('/img/...')`),
+/// indicating an Image-to-Motion / raster cutout project rather than pure MotionClone video replication.
+pub(crate) fn film_uses_workspace_img_asset(film_root: &Path) -> bool {
+    let scan_file = |p: &Path| -> bool {
+        let Ok(raw) = std::fs::read_to_string(p) else {
+            return false;
+        };
+        let lower = raw.to_ascii_lowercase();
+        lower.contains("/img/") || lower.contains("\"img/") || lower.contains("'img/")
+    };
+    if film_root.join("index.html").is_file() && scan_file(&film_root.join("index.html")) {
+        return true;
+    }
+    if let Ok(entries) = std::fs::read_dir(film_root.join("script")) {
+        for entry in entries.flatten() {
+            let p = entry.path();
+            if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("js") && scan_file(&p) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Resolves whether visual inspection mode applies: honors explicit override first, otherwise
 /// defaults to `true` for standalone/hybrid HTML films when `compareToReference` is omitted.
 pub(crate) fn resolve_effective_visual_inspect_only(
@@ -846,10 +870,14 @@ pub async fn capture_film_preview_with_full_options(
         acquire_warm_preview_browser(&browser_exe, initial_meta.width, initial_meta.height).await?;
 
     let is_hybrid_or_standalone = is_hybrid_or_standalone_html_film(&film_root);
+    let is_image_to_motion_without_video_ref = options.compare_to_reference.is_none()
+        && !ws_root.join("ref").join("extracted").join("style.json").is_file()
+        && !film_root.join("ref").join("extracted").join("style.json").is_file()
+        && film_uses_workspace_img_asset(&film_root);
     let effective_visual_inspect_only = resolve_effective_visual_inspect_only(
         options.visual_inspect_only,
         options.compare_to_reference,
-        is_hybrid_or_standalone,
+        is_hybrid_or_standalone || is_image_to_motion_without_video_ref,
     );
 
     let cdp_args = CdpCaptureArgs {

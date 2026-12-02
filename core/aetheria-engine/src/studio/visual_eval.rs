@@ -133,6 +133,69 @@ fn sha256_short(input: &str) -> String {
     d[..8].iter().map(|b| format!("{:02x}", b)).collect()
 }
 
+fn extract_captured_frames(raw: &Value) -> (Vec<CapturedFrameMeta>, std::collections::HashSet<String>) {
+    let raw_frames = raw
+        .get("savedFiles")
+        .and_then(Value::as_array)
+        .filter(|arr| !arr.is_empty())
+        .or_else(|| raw.get("captured").and_then(Value::as_array))
+        .cloned()
+        .unwrap_or_default();
+    let workspace_dir = raw.get("workspaceDir").and_then(Value::as_str).unwrap_or("");
+
+    let mut frames = Vec::new();
+    let mut unique_digests = std::collections::HashSet::new();
+    for (idx, item) in raw_frames.iter().enumerate() {
+        let path = item
+            .as_str()
+            .or_else(|| item.get("path").and_then(Value::as_str))
+            .unwrap_or("")
+            .to_string();
+        let timestamp = item
+            .get("timestamp")
+            .and_then(Value::as_f64)
+            .unwrap_or(idx as f64 * 0.5);
+        let explicit_digest = item
+            .get("digest")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let digest = if let Some(d) = explicit_digest {
+            d
+        } else {
+            let direct = std::path::Path::new(&path);
+            let resolved = if !path.is_empty() && direct.is_file() {
+                Some(direct.to_path_buf())
+            } else if !path.is_empty() && !workspace_dir.is_empty() {
+                let candidate = std::path::Path::new(workspace_dir).join(&path);
+                candidate.is_file().then_some(candidate)
+            } else {
+                None
+            };
+            if let Some(file_path) = resolved {
+                std::fs::read(&file_path)
+                    .map(|b| {
+                        let mut h = Sha256::new();
+                        h.update(&b);
+                        h.finalize()[..8].iter().map(|x| format!("{:02x}", x)).collect()
+                    })
+                    .unwrap_or_else(|_| sha256_short(&path))
+            } else {
+                sha256_short(&path)
+            }
+        };
+        unique_digests.insert(digest.clone());
+        frames.push(CapturedFrameMeta {
+            timestamp,
+            path,
+            digest,
+        });
+    }
+    (frames, unique_digests)
+}
+
 /// Evaluates an existing `capture_film_preview` output JSON honestly with method + evidence per criterion.
 /// Never returns `Pass` when capture failed, frames are empty, or frames are all identical.
 pub fn evaluate_preview_payload(
@@ -145,34 +208,7 @@ pub fn evaluate_preview_payload(
     vision_available: bool,
 ) -> VisualEvaluation {
     let raw_ok = raw.get("ok").and_then(Value::as_bool).unwrap_or(false);
-    let saved_frames = raw
-        .get("savedFiles")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-
-    let mut frames = Vec::new();
-    let mut unique_digests = std::collections::HashSet::new();
-    for (idx, item) in saved_frames.iter().enumerate() {
-        let path = item.as_str().unwrap_or("").to_string();
-        let digest = if !path.is_empty() && std::path::Path::new(&path).is_file() {
-            std::fs::read(&path)
-                .map(|b| {
-                    let mut h = Sha256::new();
-                    h.update(&b);
-                    h.finalize()[..8].iter().map(|x| format!("{:02x}", x)).collect()
-                })
-                .unwrap_or_else(|_| sha256_short(&path))
-        } else {
-            sha256_short(&format!("{}:{}", idx, path))
-        };
-        unique_digests.insert(digest.clone());
-        frames.push(CapturedFrameMeta {
-            timestamp: idx as f64 * 0.5,
-            path,
-            digest,
-        });
-    }
+    let (frames, unique_digests) = extract_captured_frames(raw);
 
     if !raw_ok || frames.is_empty() {
         return VisualEvaluation {
@@ -200,14 +236,25 @@ pub fn evaluate_preview_payload(
     let runtime_err_count = raw
         .get("runtimeErrorsCount")
         .and_then(Value::as_u64)
-        .unwrap_or(0);
+        .unwrap_or_else(|| {
+            raw.get("runtimeErrors")
+                .and_then(Value::as_array)
+                .map(|a| a.len() as u64)
+                .unwrap_or(0)
+        });
     let ref_score = raw
         .pointer("/referenceComparison/overallScore")
         .or_else(|| raw.pointer("/referenceComparison/overall"))
+        .or_else(|| raw.pointer("/referenceComparison/overallFidelity"))
         .and_then(Value::as_f64);
     let frozen_flag = raw
         .get("allFramesIdentical")
         .and_then(Value::as_bool)
+        .or_else(|| {
+            raw.get("identicalFramesWarning")
+                .and_then(Value::as_str)
+                .map(|s| !s.is_empty())
+        })
         .unwrap_or(frames.len() >= 2 && unique_digests.len() <= 1);
 
     for (cid, method) in selected {
@@ -490,5 +537,46 @@ mod tests {
         let mut at_limit = fail_eval;
         at_limit.attempt = 3;
         assert!(plan_correction(&at_limit, &[], &plan, &pol, 100).is_none());
+    }
+
+    #[test]
+    fn evaluates_live_capture_film_preview_schema_with_captured_objects() {
+        let pol = CorrectionPolicy::default();
+        let live_pass = evaluate_preview_payload(
+            "msg_1",
+            "capture_film_preview",
+            1,
+            &json!({
+                "ok": true,
+                "captured": [
+                    { "timestamp": 0.0, "relativeRatio": 0.0, "path": ".aetheria/preview/preview_0.jpg", "digest": "aaa111" },
+                    { "timestamp": 1.5, "relativeRatio": 0.5, "path": ".aetheria/preview/preview_1.jpg", "digest": "bbb222" }
+                ],
+                "runtimeErrors": []
+            }),
+            &[IntentDomain::MotionGraphics],
+            &pol,
+            true,
+        );
+        assert_eq!(live_pass.frames.len(), 2);
+        assert_eq!(live_pass.verdict, EvalVerdict::Pass);
+
+        let live_frozen = evaluate_preview_payload(
+            "msg_1",
+            "capture_film_preview",
+            1,
+            &json!({
+                "ok": true,
+                "captured": [
+                    { "timestamp": 0.0, "path": ".aetheria/preview/preview_0.jpg", "digest": "same000" },
+                    { "timestamp": 1.5, "path": ".aetheria/preview/preview_1.jpg", "digest": "same000" }
+                ],
+                "runtimeErrors": []
+            }),
+            &[IntentDomain::MotionGraphics],
+            &pol,
+            true,
+        );
+        assert_eq!(live_frozen.verdict, EvalVerdict::Fail);
     }
 }

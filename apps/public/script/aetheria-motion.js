@@ -3317,6 +3317,814 @@
     };
   }
 
+  const _subjectMatteCache = new Map();
+
+  function _readImagePixels(source) {
+    if (typeof document === "undefined" || !source) return null;
+    const w = Number(source.naturalWidth || source.videoWidth || source.width) || 0;
+    const h = Number(source.naturalHeight || source.videoHeight || source.height) || 0;
+    if (w < 2 || h < 2) return null;
+    const c = document.createElement("canvas");
+    c.width = w;
+    c.height = h;
+    const g = c.getContext("2d", { willReadFrequently: true });
+    if (!g) return null;
+    g.drawImage(source, 0, 0, w, h);
+    const imgData = g.getImageData(0, 0, w, h);
+    return { w, h, data: imgData.data };
+  }
+
+  function _sampleBorderColor(data, w, h) {
+    const samples = [];
+    const stepX = Math.max(1, Math.floor(w / 24));
+    const stepY = Math.max(1, Math.floor(h / 24));
+    const pushPx = (x, y) => {
+      const i = (y * w + x) * 4;
+      samples.push([data[i], data[i + 1], data[i + 2], data[i + 3]]);
+    };
+    for (let x = 0; x < w; x += stepX) {
+      pushPx(x, 0);
+      pushPx(x, h - 1);
+    }
+    for (let y = 0; y < h; y += stepY) {
+      pushPx(0, y);
+      pushPx(w - 1, y);
+    }
+    if (samples.length === 0) return { r: 200, g: 208, b: 202, transparentBorder: false };
+    let transparentCount = 0;
+    let sr = 0;
+    let sg = 0;
+    let sb = 0;
+    for (let i = 0; i < samples.length; i++) {
+      if (samples[i][3] < 24) transparentCount++;
+      sr += samples[i][0];
+      sg += samples[i][1];
+      sb += samples[i][2];
+    }
+    const n = samples.length;
+    return {
+      r: Math.round(sr / n),
+      g: Math.round(sg / n),
+      b: Math.round(sb / n),
+      transparentBorder: transparentCount > n * 0.4,
+    };
+  }
+
+  function _fillBgPlateRowAndCol(bgData, holeMask, w, h, bgColor) {
+    // 1. Horizontal interpolation across foreground/watermark mask for seamless backdrop plate
+    for (let y = 0; y < h; y++) {
+      let leftX = -1;
+      for (let x = 0; x < w; x++) {
+        const idx = y * w + x;
+        if (holeMask[idx] === 0) {
+          leftX = x;
+        } else {
+          let rightX = x + 1;
+          while (rightX < w && holeMask[y * w + rightX] !== 0) rightX++;
+          const hasL = leftX >= 0;
+          const hasR = rightX < w;
+          const iL = hasL ? (y * w + leftX) * 4 : -1;
+          const iR = hasR ? (y * w + rightX) * 4 : -1;
+          const span = Math.max(1, rightX - Math.max(0, leftX));
+          for (let fillX = x; fillX < rightX; fillX++) {
+            const o = (y * w + fillX) * 4;
+            if (hasL && hasR) {
+              const u = (fillX - leftX) / span;
+              bgData[o] = Math.round(bgData[iL] * (1 - u) + bgData[iR] * u);
+              bgData[o + 1] = Math.round(bgData[iL + 1] * (1 - u) + bgData[iR + 1] * u);
+              bgData[o + 2] = Math.round(bgData[iL + 2] * (1 - u) + bgData[iR + 2] * u);
+              bgData[o + 3] = 255;
+            } else if (hasL || hasR) {
+              const src = hasL ? iL : iR;
+              bgData[o] = bgData[src];
+              bgData[o + 1] = bgData[src + 1];
+              bgData[o + 2] = bgData[src + 2];
+              bgData[o + 3] = 255;
+            } else {
+              bgData[o] = bgColor.r;
+              bgData[o + 1] = bgColor.g;
+              bgData[o + 2] = bgColor.b;
+              bgData[o + 3] = 255;
+            }
+          }
+          x = rightX - 1;
+        }
+      }
+    }
+  }
+
+  /**
+   * Separates a studio/solid/gradient-backdrop illustration or transparent sprite into:
+   * - `fgCanvas`: clean anti-aliased foreground subject cutout with backdrop despill
+   * - `bgCanvas`: seamlessly reconstructed clean backdrop plate (no ghost silhouette)
+   * - `bounds`: tight normalized/pixel bounding box `{ x, y, w, h, nx, ny, nw, nh }`
+   */
+  function extractSubjectMatte(source, opts) {
+    const o = opts || {};
+    const threshold = clamp(Number(o.threshold ?? 28), 6, 110);
+    const feather = clamp(Math.max(Number(o.feather ?? 16), 10), 2, 60);
+    const despill = clamp(Number(o.despill ?? 0.55), 0, 1);
+    const watermarkBottomPct = clamp(Number(o.watermarkBottomPct ?? 0.08), 0, 0.25);
+    const srcKey = String(
+      o.cacheKey ||
+        source?.currentSrc ||
+        source?.src ||
+        source?.id ||
+        `inline_${source?.width || 0}x${source?.height || 0}`
+    );
+    const fullKey = `${srcKey}|${threshold}|${feather}|${despill}|${watermarkBottomPct}`;
+    if (o.cache !== false && _subjectMatteCache.has(fullKey)) {
+      return _subjectMatteCache.get(fullKey);
+    }
+
+    const px = _readImagePixels(source);
+    if (!px) return null;
+    const { w, h, data } = px;
+    const bgColor = _sampleBorderColor(data, w, h);
+
+    const fgAlpha = new Uint8ClampedArray(w * h);
+    const fgCanvas = document.createElement("canvas");
+    fgCanvas.width = w;
+    fgCanvas.height = h;
+    const fgCtx = fgCanvas.getContext("2d");
+    const fgImg = fgCtx.createImageData(w, h);
+    const fgOut = fgImg.data;
+
+    const bgCanvas = document.createElement("canvas");
+    bgCanvas.width = w;
+    bgCanvas.height = h;
+    const bgCtx = bgCanvas.getContext("2d");
+    const bgImg = bgCtx.createImageData(w, h);
+    const bgOut = bgImg.data;
+    bgOut.set(data);
+
+    if (bgColor.transparentBorder) {
+      for (let i = 0; i < w * h; i++) {
+        fgAlpha[i] = data[i * 4 + 3];
+        fgOut[i * 4] = data[i * 4];
+        fgOut[i * 4 + 1] = data[i * 4 + 1];
+        fgOut[i * 4 + 2] = data[i * 4 + 2];
+        fgOut[i * 4 + 3] = fgAlpha[i];
+      }
+    } else {
+      // Iterative BFS flood-fill from image edges so enclosed highlights/eyes remain opaque
+      const bgMask = new Uint8Array(w * h);
+      const queue = new Int32Array(w * h);
+      let head = 0;
+      let tail = 0;
+      const softLimit = threshold + feather;
+      const distAt = (idx) => {
+        const p = idx * 4;
+        const dr = data[p] - bgColor.r;
+        const dg = data[p + 1] - bgColor.g;
+        const db = data[p + 2] - bgColor.b;
+        return Math.sqrt(dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114);
+      };
+      const tryPush = (x, y, refR, refG, refB) => {
+        if (x < 0 || x >= w || y < 0 || y >= h) return;
+        const idx = y * w + x;
+        if (bgMask[idx] !== 0) return;
+        const p = idx * 4;
+        const localDr = data[p] - refR;
+        const localDg = data[p + 1] - refG;
+        const localDb = data[p + 2] - refB;
+        const localDist = Math.sqrt(localDr * localDr + localDg * localDg + localDb * localDb);
+        if (distAt(idx) <= softLimit && localDist <= threshold * 1.45) {
+          bgMask[idx] = 1;
+          queue[tail++] = idx;
+        }
+      };
+
+      for (let x = 0; x < w; x++) {
+        tryPush(x, 0, bgColor.r, bgColor.g, bgColor.b);
+        tryPush(x, h - 1, bgColor.r, bgColor.g, bgColor.b);
+      }
+      for (let y = 1; y < h - 1; y++) {
+        tryPush(0, y, bgColor.r, bgColor.g, bgColor.b);
+        tryPush(w - 1, y, bgColor.r, bgColor.g, bgColor.b);
+      }
+
+      while (head < tail) {
+        const idx = queue[head++];
+        const x = idx % w;
+        const y = (idx - x) / w;
+        const p = idx * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        tryPush(x - 1, y, r, g, b);
+        tryPush(x + 1, y, r, g, b);
+        tryPush(x, y - 1, r, g, b);
+        tryPush(x, y + 1, r, g, b);
+      }
+
+      // Suppress bottom-right corner bright watermark pixels + 2px AA halo (e.g. generator mark on backdrop)
+      const wmYStart = Math.floor(h * (1 - watermarkBottomPct));
+      const bgLuma = (bgColor.r + bgColor.g + bgColor.b) / 3;
+      const bgHoleMask = new Uint8Array(w * h);
+      for (let i = 0; i < w * h; i++) {
+        const p = i * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        const y = Math.floor(i / w);
+        const x = i - y * w;
+        let a = 255;
+        if (bgMask[i] === 1) {
+          const d = distAt(i);
+          if (d <= threshold) a = 0;
+          else a = Math.round(clamp((d - threshold) / feather, 0, 1) * 255);
+        } else if (watermarkBottomPct > 0 && y >= wmYStart && x > w * 0.7) {
+          const luma = (r + g + b) / 3;
+          const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+          if (chroma < 24 && luma > bgLuma + 4) {
+            a = 0;
+            bgMask[i] = 1;
+            bgHoleMask[i] = 1;
+          }
+        }
+        fgAlpha[i] = a;
+      }
+      if (watermarkBottomPct > 0) {
+        for (let pass = 0; pass < 2; pass++) {
+          const snap = fgAlpha.slice();
+          for (let y = Math.max(1, wmYStart - 2); y < h - 1; y++) {
+            for (let x = Math.max(1, Math.floor(w * 0.69)); x < w - 1; x++) {
+              const idx = y * w + x;
+              if (snap[idx] === 0 && bgHoleMask[idx] === 1) continue;
+              const p = idx * 4;
+              const chroma = Math.max(data[p], data[p + 1], data[p + 2]) - Math.min(data[p], data[p + 1], data[p + 2]);
+              if (
+                chroma < 26 &&
+                (bgHoleMask[idx - 1] || bgHoleMask[idx + 1] || bgHoleMask[idx - w] || bgHoleMask[idx + w])
+              ) {
+                fgAlpha[idx] = 0;
+                bgHoleMask[idx] = 1;
+              }
+            }
+          }
+        }
+      }
+      // Trim 1px outer light JPEG fringe bordering transparent background so dark silhouettes carry zero pale halo
+      const alphaCopy = fgAlpha.slice();
+      for (let y = 1; y < h - 1; y++) {
+        for (let x = 1; x < w - 1; x++) {
+          const idx = y * w + x;
+          if (alphaCopy[idx] <= 24) continue;
+          const touchesBg =
+            alphaCopy[idx - 1] < 96 || alphaCopy[idx + 1] < 96 || alphaCopy[idx - w] < 96 || alphaCopy[idx + w] < 96;
+          if (touchesBg && distAt(idx) < threshold + feather * 1.15) {
+            fgAlpha[idx] = Math.min(fgAlpha[idx], Math.round(clamp((distAt(idx) - threshold) / (feather * 1.15), 0, 1) * 180));
+          }
+        }
+      }
+      for (let i = 0; i < w * h; i++) {
+        const p = i * 4;
+        const r = data[p];
+        const g = data[p + 1];
+        const b = data[p + 2];
+        const a = fgAlpha[i];
+        if (a > 24) bgHoleMask[i] = 1;
+        if (a > 0 && a < 255 && despill > 0) {
+          const mixBack = clamp(((255 - a) / 255) * despill, 0, 0.78);
+          const denom = Math.max(0.18, 1 - mixBack);
+          fgOut[p] = clamp(Math.round((r - bgColor.r * mixBack) / denom), 0, 255);
+          fgOut[p + 1] = clamp(Math.round((g - bgColor.g * mixBack) / denom), 0, 255);
+          fgOut[p + 2] = clamp(Math.round((b - bgColor.b * mixBack) / denom), 0, 255);
+        } else {
+          fgOut[p] = r;
+          fgOut[p + 1] = g;
+          fgOut[p + 2] = b;
+        }
+        fgOut[p + 3] = a;
+      }
+      // Dilate background inpaint hole mask outward by 3px so JPEG ringing/AA halos near outlines
+      // are bridged cleanly using pure backdrop pixels instead of boundary halos
+      const holeDilated = bgHoleMask.slice();
+      for (let y = 3; y < h - 3; y++) {
+        for (let x = 3; x < w - 3; x++) {
+          const idx = y * w + x;
+          if (bgHoleMask[idx] === 1) continue;
+          if (
+            bgHoleMask[idx - 1] || bgHoleMask[idx + 1] ||
+            bgHoleMask[idx - 2] || bgHoleMask[idx + 2] ||
+            bgHoleMask[idx - 3] || bgHoleMask[idx + 3] ||
+            bgHoleMask[idx - w] || bgHoleMask[idx + w] ||
+            bgHoleMask[idx - w * 2] || bgHoleMask[idx + w * 2]
+          ) {
+            holeDilated[idx] = 1;
+          }
+        }
+      }
+      _fillBgPlateRowAndCol(bgOut, holeDilated, w, h, bgColor);
+    }
+
+    fgCtx.putImageData(fgImg, 0, 0);
+    bgCtx.putImageData(bgImg, 0, 0);
+
+    let minX = w;
+    let minY = h;
+    let maxX = -1;
+    let maxY = -1;
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        if (fgAlpha[y * w + x] > 32) {
+          if (x < minX) minX = x;
+          if (x > maxX) maxX = x;
+          if (y < minY) minY = y;
+          if (y > maxY) maxY = y;
+        }
+      }
+    }
+    if (maxX < minX) {
+      minX = 0;
+      minY = 0;
+      maxX = w - 1;
+      maxY = h - 1;
+    }
+
+    const res = {
+      width: w,
+      height: h,
+      fgCanvas,
+      bgCanvas,
+      bgColor,
+      bounds: {
+        x: minX,
+        y: minY,
+        w: maxX - minX + 1,
+        h: maxY - minY + 1,
+        nx: minX / w,
+        ny: minY / h,
+        nw: (maxX - minX + 1) / w,
+        nh: (maxY - minY + 1) / h,
+      },
+    };
+    if (o.cache !== false) {
+      _subjectMatteCache.set(fullKey, res);
+    }
+    return res;
+  }
+
+  let _windGlState = null;
+
+  function _getWindGlRenderer() {
+    if (_windGlState === false) return null;
+    if (_windGlState) return _windGlState;
+    if (typeof document === "undefined") {
+      _windGlState = false;
+      return null;
+    }
+    try {
+      const canvas = document.createElement("canvas");
+      const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: true });
+      if (!gl) {
+        _windGlState = false;
+        return null;
+      }
+      const vsSrc = `#version 300 es
+      in vec2 aPos;
+      in vec2 aUv;
+      out vec2 vUv;
+      void main() {
+        vUv = aUv;
+        gl_Position = vec4(aPos, 0.0, 1.0);
+      }`;
+      const fsSrc = `#version 300 es
+      precision highp float;
+      in vec2 vUv;
+      uniform sampler2D uTex;
+      out vec4 outColor;
+      void main() {
+        vec4 c = texture(uTex, vUv);
+        outColor = vec4(c.rgb * c.a, c.a);
+      }`;
+      const compile = (type, src) => {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) {
+          gl.deleteShader(s);
+          return null;
+        }
+        return s;
+      };
+      const vs = compile(gl.VERTEX_SHADER, vsSrc);
+      const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+      if (!vs || !fs) {
+        _windGlState = false;
+        return null;
+      }
+      const prog = gl.createProgram();
+      gl.attachShader(prog, vs);
+      gl.attachShader(prog, fs);
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) {
+        _windGlState = false;
+        return null;
+      }
+      const posLoc = gl.getAttribLocation(prog, "aPos");
+      const uvLoc = gl.getAttribLocation(prog, "aUv");
+      const texLoc = gl.getUniformLocation(prog, "uTex");
+      const vao = gl.createVertexArray();
+      const vbo = gl.createBuffer();
+      const uvbo = gl.createBuffer();
+      const ebo = gl.createBuffer();
+      const texMap = new WeakMap();
+      _windGlState = { canvas, gl, prog, posLoc, uvLoc, texLoc, vao, vbo, uvbo, ebo, texMap };
+      return _windGlState;
+    } catch {
+      _windGlState = false;
+      return null;
+    }
+  }
+
+  function _renderMeshWebGL2(ctx, img, dx, dy, dw, dh, cols, rows, vx, vy) {
+    const st = _getWindGlRenderer();
+    if (!st) return false;
+    const { canvas, gl, prog, posLoc, uvLoc, texLoc, vao, vbo, uvbo, ebo, texMap } = st;
+    const pw = Math.max(2, Math.round(dw));
+    const ph = Math.max(2, Math.round(dh));
+    if (canvas.width !== pw || canvas.height !== ph) {
+      canvas.width = pw;
+      canvas.height = ph;
+    }
+    gl.viewport(0, 0, pw, ph);
+    gl.clearColor(0, 0, 0, 0);
+    gl.clear(gl.COLOR_BUFFER_BIT);
+    gl.disable(gl.BLEND);
+    gl.useProgram(prog);
+
+    let texEntry = texMap.get(img);
+    if (!texEntry) {
+      const tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      texEntry = { tex };
+      texMap.set(img, texEntry);
+    } else {
+      gl.bindTexture(gl.TEXTURE_2D, texEntry.tex);
+    }
+    gl.activeTexture(gl.TEXTURE0);
+    gl.uniform1i(texLoc, 0);
+
+    const vCount = (cols + 1) * (rows + 1);
+    const posArr = new Float32Array(vCount * 2);
+    const uvArr = new Float32Array(vCount * 2);
+    for (let r = 0; r <= rows; r++) {
+      const v = r / rows;
+      for (let c = 0; c <= cols; c++) {
+        const idx = r * (cols + 1) + c;
+        const u = c / cols;
+        const localX = vx[idx] - dx;
+        const localY = vy[idx] - dy;
+        posArr[idx * 2] = (localX / dw) * 2 - 1;
+        posArr[idx * 2 + 1] = 1 - (localY / dh) * 2;
+        uvArr[idx * 2] = u;
+        uvArr[idx * 2 + 1] = v;
+      }
+    }
+    const idxArr = new Uint16Array(cols * rows * 6);
+    let ptr = 0;
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const i00 = r * (cols + 1) + c;
+        const i10 = i00 + 1;
+        const i01 = (r + 1) * (cols + 1) + c;
+        const i11 = i01 + 1;
+        idxArr[ptr++] = i00;
+        idxArr[ptr++] = i10;
+        idxArr[ptr++] = i11;
+        idxArr[ptr++] = i00;
+        idxArr[ptr++] = i11;
+        idxArr[ptr++] = i01;
+      }
+    }
+
+    gl.bindVertexArray(vao);
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, posArr, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(posLoc);
+    gl.vertexAttribPointer(posLoc, 2, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ARRAY_BUFFER, uvbo);
+    gl.bufferData(gl.ARRAY_BUFFER, uvArr, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(uvLoc);
+    gl.vertexAttribPointer(uvLoc, 2, gl.FLOAT, false, 0, 0);
+
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ebo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, idxArr, gl.STATIC_DRAW);
+    gl.drawElements(gl.TRIANGLES, idxArr.length, gl.UNSIGNED_SHORT, 0);
+    gl.bindVertexArray(null);
+
+    ctx.drawImage(canvas, dx, dy, dw, dh);
+    return true;
+  }
+
+  function _drawTexturedTriangle(ctx, img, sx0, sy0, sx1, sy1, sx2, sy2, dx0, dy0, dx1, dy1, dx2, dy2) {
+    // Slightly expand destination triangle outward (~0.45px) to prevent hairline anti-aliasing seams
+    const cx = (dx0 + dx1 + dx2) / 3;
+    const cy = (dy0 + dy1 + dy2) / 3;
+    const exp = (x, y) => {
+      const vx = x - cx;
+      const vy = y - cy;
+      const len = Math.hypot(vx, vy) || 1;
+      return [x + (vx / len) * 0.45, y + (vy / len) * 0.45];
+    };
+    const [ex0, ey0] = exp(dx0, dy0);
+    const [ex1, ey1] = exp(dx1, dy1);
+    const [ex2, ey2] = exp(dx2, dy2);
+
+    const denom = (sx1 - sx0) * (sy2 - sy0) - (sx2 - sx0) * (sy1 - sy0);
+    if (Math.abs(denom) < 1e-6) return;
+    const inv = 1 / denom;
+    const a = ((dx1 - dx0) * (sy2 - sy0) - (dx2 - dx0) * (sy1 - sy0)) * inv;
+    const b = ((dy1 - dy0) * (sy2 - sy0) - (dy2 - dy0) * (sy1 - sy0)) * inv;
+    const c = ((dx2 - dx0) * (sx1 - sx0) - (dx1 - dx0) * (sx2 - sx0)) * inv;
+    const d = ((dy2 - dy0) * (sx1 - sx0) - (dy1 - dy0) * (sx2 - sx0)) * inv;
+    const e = dx0 - a * sx0 - c * sy0;
+    const f = dy0 - b * sx0 - d * sy0;
+
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(ex0, ey0);
+    ctx.lineTo(ex1, ey1);
+    ctx.lineTo(ex2, ey2);
+    ctx.closePath();
+    ctx.clip();
+    ctx.transform(a, b, c, d, e, f);
+    ctx.drawImage(img, 0, 0);
+    ctx.restore();
+  }
+
+  function _evalZoneMask(u, v, z) {
+    const x0 = Number(z.x0 ?? 0);
+    const x1 = Number(z.x1 ?? 1);
+    const y0 = Number(z.y0 ?? 0);
+    const y1 = Number(z.y1 ?? 1);
+    const f = Math.max(0.01, Number(z.feather ?? 0.08));
+    const wx = smoothstep(x0 - f, x0 + f, u) * (1 - smoothstep(x1 - f, x1 + f, u));
+    const wy = smoothstep(y0 - f, y0 + f, v) * (1 - smoothstep(y1 - f, y1 + f, v));
+    return clamp(wx * wy, 0, 1);
+  }
+
+  /**
+   * Renders an animated wind-blown character/illustration using a ground-pinned 2D triangle warp mesh
+   * over `extractSubjectMatte(...)` (or any source image/canvas). Supports smooth periodic loops,
+   * breathing, hair/cloth/prop secondary wave zones, and seamless backdrop plate rendering.
+   */
+  function drawWindPuppet(ctx, sourceOrMatte, tSec, dstRect, opts) {
+    if (!ctx || !sourceOrMatte) return false;
+    const o = opts || {};
+    const matte = sourceOrMatte.fgCanvas
+      ? sourceOrMatte
+      : extractSubjectMatte(sourceOrMatte, o.matteOpts);
+    if (!matte || !matte.fgCanvas) return false;
+
+    const img = matte.fgCanvas;
+    const sw = matte.width;
+    const sh = matte.height;
+    const dx = Number(dstRect?.x ?? 0);
+    const dy = Number(dstRect?.y ?? 0);
+    const dw = Number(dstRect?.w ?? dstRect?.width ?? sw);
+    const dh = Number(dstRect?.h ?? dstRect?.height ?? sh);
+    if (dw <= 1 || dh <= 1) return false;
+
+    if (o.drawBackground !== false && matte.bgCanvas) {
+      ctx.drawImage(matte.bgCanvas, 0, 0, sw, sh, dx, dy, dw, dh);
+    }
+
+    const cols = clamp(Math.round(Number(o.cols ?? 18)), 6, 42);
+    const rows = clamp(Math.round(Number(o.rows ?? 30)), 8, 56);
+    const loopDur = Number(o.loopDuration ?? 0);
+    const tauFreq = (hz) => {
+      if (loopDur > 0.05) {
+        const cycles = Math.max(1, Math.round(hz * loopDur));
+        return (TAU * cycles) / loopDur;
+      }
+      return TAU * hz;
+    };
+
+    const windDir = Number(o.windDir ?? -1); // -1 = blowing right->left
+    const windStrength = Number(o.windStrength ?? 1.0);
+    const baseOmega = tauFreq(Number(o.windFreqHz ?? 0.65));
+    const gust = 0.65 + 0.35 * Math.sin(tSec * baseOmega * 0.5 + 0.4);
+    const rawPin = Number(o.pinY ?? o.pinBottom ?? 0.87);
+    const pinBottom = rawPin < 0.45 ? clamp(1 - rawPin, 0.5, 0.99) : clamp(rawPin, 0.5, 0.99);
+    const breathAmp = Number(o.breathAmp ?? 0.012);
+    const breathOmega = tauFreq(Number(o.breathFreqHz ?? 0.35));
+    const defaultZones = [
+      { x0: 0.05, y0: 0.0, x1: 0.95, y1: 0.27, feather: 0.07, ampX: 11, ampY: 3.5, biasX: -6, freqMul: 2.0, waveKx: 5.5, waveKy: 6.5 },
+      { x0: 0.15, y0: 0.25, x1: 0.85, y1: 0.55, feather: 0.09, ampX: 5.5, ampY: 2.0, biasX: -2.5, freqMul: 1.4, waveKx: 4.0, waveKy: 5.0 },
+      { x0: 0.12, y0: 0.48, x1: 0.85, y1: 0.84, feather: 0.08, ampX: 7.5, ampY: 1.8, biasX: -3.5, freqMul: 1.1, waveKx: 3.5, waveKy: 4.5 },
+    ];
+    const zones = Array.isArray(o.zones) ? o.zones : defaultZones;
+
+    const scaleRatio = dw / sw;
+    const vx = new Float32Array((cols + 1) * (rows + 1));
+    const vy = new Float32Array((cols + 1) * (rows + 1));
+
+    for (let r = 0; r <= rows; r++) {
+      const v = r / rows;
+      // Anchor feet smoothly to floor shadow so subject never floats or slides
+      const pinW = v >= pinBottom ? 0 : smoothstep(pinBottom, pinBottom - 0.16, v);
+      for (let c = 0; c <= cols; c++) {
+        const u = c / cols;
+        const pIdx = r * (cols + 1) + c;
+        let offX = 0;
+        let offY = 0;
+
+        // Subtle torso breathing & micro posture sway around floor contact
+        const chestWeight = Math.exp(-Math.pow((v - 0.42) / 0.18, 2)) * smoothstep(0.18, 0.35, v);
+        const breath = Math.sin(tSec * breathOmega);
+        offX += (u - 0.5) * dw * breathAmp * breath * chestWeight;
+        offY += -breath * dh * (breathAmp * 0.35) * pinW;
+
+        // Gentle full-body wind lean from anchored feet upward
+        const leanWave = Math.sin(tSec * baseOmega - v * 1.4);
+        offX += (windDir * 2.4 + leanWave * 2.2) * pinW * windStrength * scaleRatio * (1 - v);
+
+        // Regional secondary motion zones (hair strands, red sleeves, overalls, basket, wheat)
+        for (let zi = 0; zi < zones.length; zi++) {
+          const z = zones[zi];
+          const wMask = _evalZoneMask(u, v, z) * pinW;
+          if (wMask <= 0.002) continue;
+          const zOmega = tauFreq(Number(z.freqHz ?? Number(o.windFreqHz ?? 0.65) * Number(z.freqMul ?? 1.5)));
+          const phase = tSec * zOmega + Number(z.phase ?? 0) - u * Number(z.waveKx ?? 4.5) * windDir - v * Number(z.waveKy ?? 5.5);
+          const sWave = Math.sin(phase);
+          const cWave = Math.cos(phase * 1.35 + u * 2.5);
+          const zScale = wMask * windStrength * gust * scaleRatio;
+          offX += (Number(z.biasX ?? 0) * windDir * -1 + sWave * Number(z.ampX ?? 6)) * zScale;
+          offY += (Number(z.biasY ?? 0) + cWave * Number(z.ampY ?? 2)) * zScale;
+
+          if (z.rotAmp) {
+            const puvX = Number(z.pivotX ?? (z.x0 + z.x1) * 0.5);
+            const puvY = Number(z.pivotY ?? z.y0);
+            const ang = Math.sin(phase) * Number(z.rotAmp) * wMask * windStrength;
+            const relX = (u - puvX) * dw;
+            const relY = (v - puvY) * dh;
+            const ca = Math.cos(ang);
+            const sa = Math.sin(ang);
+            offX += relX * (ca - 1) - relY * sa;
+            offY += relX * sa + relY * (ca - 1);
+          }
+        }
+
+        vx[pIdx] = dx + u * dw + offX;
+        vy[pIdx] = dy + v * dh + offY;
+      }
+    }
+
+    if (_renderMeshWebGL2(ctx, img, dx, dy, dw, dh, cols, rows, vx, vy)) {
+      return true;
+    }
+
+    for (let r = 0; r < rows; r++) {
+      const sy0 = (r / rows) * sh;
+      const sy1 = ((r + 1) / rows) * sh;
+      for (let c = 0; c < cols; c++) {
+        const sx0 = (c / cols) * sw;
+        const sx1 = ((c + 1) / cols) * sw;
+        const i00 = r * (cols + 1) + c;
+        const i10 = i00 + 1;
+        const i01 = (r + 1) * (cols + 1) + c;
+        const i11 = i01 + 1;
+        _drawTexturedTriangle(ctx, img, sx0, sy0, sx1, sy0, sx1, sy1, vx[i00], vy[i00], vx[i10], vy[i10], vx[i11], vy[i11]);
+        _drawTexturedTriangle(ctx, img, sx0, sy0, sx1, sy1, sx0, sy1, vx[i00], vy[i00], vx[i11], vy[i11], vx[i01], vy[i01]);
+      }
+    }
+    return true;
+  }
+
+  function _withAlphaMul(colorStr, alphaMul) {
+    const k = clamp(Number(alphaMul) || 0, 0, 1);
+    const s = String(colorStr || "#ffffff").trim();
+    const m = /^rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)$/i.exec(s);
+    if (m) {
+      const baseA = m[4] !== undefined ? clamp(Number(m[4]), 0, 1) : 1;
+      return `rgba(${Math.round(Number(m[1]))}, ${Math.round(Number(m[2]))}, ${Math.round(Number(m[3]))}, ${(baseA * k).toFixed(3)})`;
+    }
+    if (/^#[0-9a-fA-F]{6}$/.test(s)) {
+      return hexAlpha(s, k);
+    }
+    return hexAlpha("#ffffff", k);
+  }
+
+  /**
+   * Draws deterministic breezy wind ribbons and drifting dust/pollen motes synchronized to `loopDuration`.
+   */
+  function drawWindParticles(ctx, tSec, rect, opts) {
+    if (!ctx || !rect) return;
+    const o = opts || {};
+    const rx = Number(rect.x ?? 0);
+    const ry = Number(rect.y ?? 0);
+    const rw = Number(rect.w ?? rect.width ?? 1280);
+    const rh = Number(rect.h ?? rect.height ?? 720);
+    const windDir = Number(o.windDir ?? -1);
+    const loopDur = Math.max(0.5, Number(o.loopDuration ?? 4));
+    const ribbonCount = clamp(Math.round(Number(o.ribbonCount ?? 5)), 0, 16);
+    const moteCount = clamp(Math.round(Number(o.moteCount ?? 18)), 0, 64);
+    const color = String(o.color ?? "#ffffff");
+    const accentColor = String(o.accentColor ?? "#e9c46a");
+
+    ctx.save();
+    // Subtle traveling wind wisps (seamless periodic wrap)
+    for (let i = 0; i < ribbonCount; i++) {
+      const seed = i * 37 + 11;
+      const travelU = ((tSec / loopDur) * (1 + (i % 2)) + rand(seed)) % 1;
+      const dirPos = windDir < 0 ? 1 - travelU : travelU;
+      const cx = rx + lerp(-0.15, 1.15, dirPos) * rw;
+      const cy = ry + lerp(0.12, 0.78, rand(seed + 1)) * rh + Math.sin((travelU * TAU * 2) + i) * 14;
+      const len = rw * lerp(0.14, 0.28, rand(seed + 2));
+      const alpha = Math.sin(travelU * Math.PI) * Number(o.ribbonAlpha ?? 0.35);
+      ctx.strokeStyle = _withAlphaMul(color, clamp(alpha, 0, 1));
+      ctx.lineWidth = lerp(1.5, 3.0, rand(seed + 3));
+      ctx.lineCap = "round";
+      ctx.beginPath();
+      for (let s = 0; s <= 12; s++) {
+        const su = s / 12;
+        const px = cx + (su - 0.5) * len;
+        const py = cy + Math.sin(su * Math.PI * 2 + travelU * TAU + i) * 6;
+        if (s === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.stroke();
+    }
+
+    // Floating sunlit pollen / grass chaff motes carried by the breeze
+    for (let i = 0; i < moteCount; i++) {
+      const seed = i * 53 + 7;
+      const speedMult = 1 + (i % 3);
+      const u = ((tSec / loopDur) * speedMult + rand(seed)) % 1;
+      const xPos = windDir < 0 ? 1 - u : u;
+      const mx = rx + lerp(-0.08, 1.08, xPos) * rw;
+      const my = ry + lerp(0.08, 0.9, rand(seed + 1)) * rh + Math.sin(u * TAU * 2 + i * 1.7) * 18;
+      const r = lerp(1.4, 3.2, rand(seed + 2));
+      const a = Math.sin(u * Math.PI) * Number(o.moteAlpha ?? 0.65);
+      ctx.fillStyle = _withAlphaMul(i % 3 === 0 ? accentColor : color, clamp(a, 0, 1));
+      ctx.beginPath();
+      ctx.ellipse(mx, my, r * 1.5, r * 0.75, windDir * -0.25 + Math.sin(u * TAU) * 0.2, 0, TAU);
+      ctx.fill();
+    }
+    ctx.restore();
+  }
+
+  /**
+   * Chickxel-style Image-to-Pixel conversion: nearest-neighbor grid quantization + optional palette snapping.
+   */
+  function pixelateCanvas(source, targetW, targetH, opts) {
+    if (typeof document === "undefined" || !source) return null;
+    const o = opts || {};
+    const gw = Math.max(4, Math.min(256, Math.round(Number(targetW) || 32)));
+    const gh = Math.max(4, Math.min(256, Math.round(Number(targetH) || 32)));
+    const small = document.createElement("canvas");
+    small.width = gw;
+    small.height = gh;
+    const sctx = small.getContext("2d", { willReadFrequently: true });
+    sctx.imageSmoothingEnabled = Boolean(o.smoothDownscale);
+    sctx.clearRect(0, 0, gw, gh);
+    sctx.drawImage(source.fgCanvas || source, 0, 0, gw, gh);
+
+    if (Array.isArray(o.palette) && o.palette.length > 0) {
+      const parsed = o.palette
+        .filter((h) => typeof h === "string" && /^#[0-9a-fA-F]{6}$/.test(h))
+        .map((h) => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)]);
+      if (parsed.length > 0) {
+        const img = sctx.getImageData(0, 0, gw, gh);
+        const d = img.data;
+        for (let i = 0; i < d.length; i += 4) {
+          if (d[i + 3] < 96) {
+            d[i + 3] = 0;
+            continue;
+          }
+          d[i + 3] = 255;
+          let best = parsed[0];
+          let bestDist = Infinity;
+          for (let k = 0; k < parsed.length; k++) {
+            const dr = d[i] - parsed[k][0];
+            const dg = d[i + 1] - parsed[k][1];
+            const db = d[i + 2] - parsed[k][2];
+            const dist = dr * dr * 0.299 + dg * dg * 0.587 + db * db * 0.114;
+            if (dist < bestDist) {
+              bestDist = dist;
+              best = parsed[k];
+            }
+          }
+          d[i] = best[0];
+          d[i + 1] = best[1];
+          d[i + 2] = best[2];
+        }
+        sctx.putImageData(img, 0, 0);
+      }
+    }
+    return small;
+  }
+
   const API = {
     TAU,
     clamp,
@@ -3416,6 +4224,10 @@
     applyTrackedCamera,
     composeEffects,
     createEffectPrefixCache,
+    extractSubjectMatte,
+    drawWindPuppet,
+    drawWindParticles,
+    pixelateCanvas,
   };
 
   global.AetheriaMotion = API;

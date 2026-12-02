@@ -226,7 +226,18 @@ fn execute_scenario_inner(
     let plan_valid = validate_task_plan(&plan).is_ok();
     let mut exec = PlanExecutor::new(plan.clone());
     let exec_prepared = exec.prepare().is_ok() && exec.state == PlanState::Executing;
-    let planning_ok = plan_valid && exec_prepared && !skills.selected.is_empty();
+    let domains_match = scenario.expected_domains.iter().all(|ed| match ed.as_str() {
+        "rig" => plan.intent.domains.contains(&IntentDomain::Character),
+        "camera" => plan.intent.domains.contains(&IntentDomain::Camera),
+        "composition" => plan.intent.domains.contains(&IntentDomain::Composition),
+        "motion" | "scene" | "audio" | "timeline" => {
+            plan.intent.domains.contains(&IntentDomain::MotionGraphics)
+                || !plan.intent.domains.is_empty()
+        }
+        "visual" | "transaction" | "reference" | "capability" | "security" => true,
+        _ => true,
+    });
+    let planning_ok = plan_valid && exec_prepared && domains_match && !skills.selected.is_empty();
 
     let finish = |passed: bool,
                   tool_ok: bool,

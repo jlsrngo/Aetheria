@@ -309,10 +309,18 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                 .frames
                 .iter()
                 .map(|f| {
+                    use sha2::{Digest, Sha256};
+                    let mut h = Sha256::new();
+                    h.update(f.data_url.as_bytes());
+                    let digest: String = h.finalize()[..8]
+                        .iter()
+                        .map(|b| format!("{:02x}", b))
+                        .collect();
                     json!({
                         "timestamp": f.timestamp,
                         "relativeRatio": f.relative_ratio,
-                        "path": f.saved_rel_path
+                        "path": f.saved_rel_path,
+                        "digest": digest
                     })
                 })
                 .collect();
@@ -546,9 +554,12 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                 "compareToReferenceOverridden": res.compare_to_reference_overridden,
                 "unchangedWarning": unchanged_warning,
                 "identicalFramesWarning": res.identical_frames_warning,
+                "allFramesIdentical": res.identical_frames_warning.is_some(),
                 "compareToReferenceNote": ref_override_note,
                 "captured": captured,
                 "runtimeErrors": res.runtime_errors,
+                "runtimeErrorsCount": res.runtime_errors.len(),
+                "workspaceDir": workspace_dir,
                 "referenceComparison": res.reference_comparison,
                 "storyQa": res.story_qa,
                 "output": format!(
@@ -608,14 +619,28 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                     }
                 }
             }
+            let eval_turn_id = arguments
+                .get("_evalTurnId")
+                .and_then(Value::as_str)
+                .unwrap_or("preview");
+            let eval_attempt = arguments
+                .get("_evalAttempt")
+                .and_then(Value::as_u64)
+                .map(|n| n as u32)
+                .unwrap_or(1);
+            let vision_available = arguments
+                .get("_visionAvailable")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let domains = resolve_preview_eval_domains(workspace_dir, arguments);
             let eval = crate::studio::visual_eval::evaluate_preview_payload(
-                "preview",
+                eval_turn_id,
                 "capture_film_preview",
-                1,
+                eval_attempt,
                 &result,
-                &[crate::session::agent_turn::plan::IntentDomain::MotionGraphics],
+                &domains,
                 &crate::studio::visual_eval::CorrectionPolicy::default(),
-                true,
+                vision_available,
             );
             result["evaluation"] = serde_json::to_value(&eval).unwrap_or(Value::Null);
             result
@@ -624,6 +649,38 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
             "ok": false,
             "error": err
         }),
+    }
+}
+
+fn resolve_preview_eval_domains(
+    workspace_dir: &str,
+    arguments: &Value,
+) -> Vec<crate::session::agent_turn::plan::IntentDomain> {
+    use crate::session::agent_turn::plan::IntentDomain;
+    if let Some(arr) = arguments.get("_evalDomains").and_then(Value::as_array) {
+        let parsed: Vec<IntentDomain> = arr
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|s| match s {
+                "character" => Some(IntentDomain::Character),
+                "object" => Some(IntentDomain::Object),
+                "camera" => Some(IntentDomain::Camera),
+                "vfx" => Some(IntentDomain::Vfx),
+                "composition" => Some(IntentDomain::Composition),
+                "motionGraphics" | "motion_graphics" => Some(IntentDomain::MotionGraphics),
+                _ => None,
+            })
+            .collect();
+        if !parsed.is_empty() {
+            return parsed;
+        }
+    }
+    let ws = std::path::Path::new(workspace_dir);
+    let has_rig = ws.join("rig-film.json").is_file() || ws.join("rig.json").is_file();
+    if has_rig {
+        vec![IntentDomain::Character, IntentDomain::Camera]
+    } else {
+        vec![IntentDomain::MotionGraphics]
     }
 }
 

@@ -142,6 +142,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "search_references"
                     | "add_reference"
                     | "get_reference"
+                    | "set_reference_info"
                     | "get_style_rules"
                     | "fetch_web_image"
                     | "websearch"
@@ -274,6 +275,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "search_references"
                     | "add_reference"
                     | "get_reference"
+                    | "set_reference_info"
                     | "get_style_rules"
                     | "fetch_web_image"
                     | "register_motion_style"
@@ -690,6 +692,7 @@ mod tests {
                 "rig_studio",
                 "sample_ref_region",
                 "search_references",
+                "set_reference_info",
                 "task",
                 "universal_motion",
                 "visual_search",
@@ -734,6 +737,7 @@ mod tests {
                 "rig_studio",
                 "sample_ref_region",
                 "search_references",
+                "set_reference_info",
                 "task",
                 "universal_motion",
                 "visual_search",

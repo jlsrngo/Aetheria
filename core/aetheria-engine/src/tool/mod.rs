@@ -301,7 +301,7 @@ async fn execute_tool_call_inner(
         "visual_search" | "search_visual" | "find_visual_reference" => {
             visual_search::execute_visual_search(workspace_dir, arguments)
         }
-        "add_reference" | "get_reference" | "get_style_rules" => {
+        "add_reference" | "get_reference" | "set_reference_info" | "get_style_rules" => {
             reference_management::execute(workspace_dir, name, arguments)
         }
         "search_references" => reference_search::execute_search_references(workspace_dir, arguments),

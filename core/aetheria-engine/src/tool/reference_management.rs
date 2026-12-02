@@ -3,6 +3,7 @@
 use crate::paths::resolve_workspace_root;
 use crate::studio::visual_hash::compute_visual_fingerprint_bytes;
 use crate::tool::path_guard::resolve_isolated_path;
+use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -135,15 +136,16 @@ pub(crate) fn analyze_reference_bytes(bytes: &[u8], record: &mut ReferenceRecord
     }
 }
 
-fn definitions() -> [Value; 3] {
+fn definitions() -> [Value; 4] {
     [
         json!({"type":"function","function":{"name":"add_reference","description":"Copy a workspace image into the workspace-local reference library, compute SHA-256 + visual palette/silhouette metadata, and record optional notes/tags/kind.","parameters":{"type":"object","properties":{"path":{"type":"string","description":"Workspace-relative image path"},"name":{"type":"string"},"notes":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"kind":{"type":"string"}},"required":["path"]}}}),
-        json!({"type":"function","function":{"name":"get_reference","description":"Get one reference-library record by ID or name.","parameters":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"}}}}}),
+        json!({"type":"function","function":{"name":"get_reference","description":"Get one reference-library record by ID or name, attaching its image to multimodal vision context when available.","parameters":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"includeImage":{"type":"boolean"}}}}}),
+        json!({"type":"function","function":{"name":"set_reference_info","description":"Update title/name, notes, tags, kind, or style of an existing workspace reference record without touching scene files.","parameters":{"type":"object","properties":{"id":{"type":"string"},"name":{"type":"string"},"newName":{"type":"string"},"notes":{"type":"string"},"tags":{"type":"array","items":{"type":"string"}},"kind":{"type":"string"},"style":{"type":"string"}}}}}),
         json!({"type":"function","function":{"name":"get_style_rules","description":"Read extracted project reference style rules from ref/extracted/style.json.","parameters":{"type":"object","properties":{}}}}),
     ]
 }
 
-pub fn tool_definitions() -> [Value; 3] {
+pub fn tool_definitions() -> [Value; 4] {
     definitions()
 }
 
@@ -155,6 +157,7 @@ pub fn execute(workspace_dir: &str, name: &str, args: &Value) -> Value {
     match name {
         "add_reference" => add_reference(workspace_dir, &root, args),
         "get_reference" => get_reference(workspace_dir, &root, args),
+        "set_reference_info" => set_reference_info(workspace_dir, &root, args),
         "get_style_rules" => get_style_rules(workspace_dir, &root),
         _ => json!({"ok":false,"error":"Unknown reference action"}),
     }
@@ -329,13 +332,192 @@ fn get_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     if !crate::paths::contains_path(root, &canonical) || !canonical.is_file() {
         return json!({"ok":false,"error":"Stored reference must be a file inside the active workspace"});
     }
+    let include_image = args
+        .get("includeImage")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut vision_images: Vec<String> = Vec::new();
+    let mut vision_labels: Vec<String> = Vec::new();
     if let Ok(bytes) = std::fs::read(&canonical) {
         let live_hash = compute_sha256_hex(&bytes);
         if live_hash != reference.hash {
             analyze_reference_bytes(&bytes, &mut reference);
         }
+        if include_image && bytes.len() <= 4 * 1024 * 1024 {
+            let ext = canonical
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let mime = match ext.as_str() {
+                "png" => Some("image/png"),
+                "jpg" | "jpeg" => Some("image/jpeg"),
+                "webp" => Some("image/webp"),
+                "gif" => Some("image/gif"),
+                _ => None,
+            };
+            if let Some(m) = mime {
+                vision_images.push(format!("data:{};base64,{}", m, BASE64_STANDARD.encode(&bytes)));
+                vision_labels.push(reference.name.clone());
+            }
+        }
     }
-    json!({"ok":true,"reference":reference})
+    let mut out = json!({"ok":true,"reference":reference});
+    if !vision_images.is_empty() {
+        out["_vision_images"] = json!(vision_images);
+        out["_vision_image_labels"] = json!(vision_labels);
+    }
+    out
+}
+
+fn set_reference_info(workspace_dir: &str, root: &Path, args: &Value) -> Value {
+    let key = args
+        .get("id")
+        .or_else(|| args.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let Some(key) = key else {
+        return json!({"ok":false,"error":"id or name is required"});
+    };
+    let index_path = match isolated_storage_path(workspace_dir, root, REFERENCE_INDEX_PATH) {
+        Ok(path) => path,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
+    let mut records = match read_records(&index_path) {
+        Ok(records) => records,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
+    let Some(pos) = records
+        .iter()
+        .position(|r| r.id == key || r.name.eq_ignore_ascii_case(key))
+    else {
+        return json!({"ok":false,"error":"Reference not found"});
+    };
+    if let Some(new_name) = args
+        .get("newName")
+        .or_else(|| args.get("title"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        records[pos].name = new_name.to_string();
+    }
+    if let Some(notes) = args
+        .get("notes")
+        .or_else(|| args.get("description"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        records[pos].notes = (!notes.is_empty()).then(|| notes.to_string());
+    }
+    if let Some(tags) = args.get("tags").and_then(Value::as_array) {
+        records[pos].tags = tags
+            .iter()
+            .filter_map(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string)
+            .collect();
+    }
+    if let Some(kind) = args
+        .get("kind")
+        .and_then(Value::as_str)
+        .and_then(|k| serde_json::from_value::<ReferenceKind>(json!(k)).ok())
+    {
+        records[pos].kind = kind;
+    }
+    if let Some(style) = args
+        .get("style")
+        .and_then(Value::as_str)
+        .map(str::trim)
+    {
+        records[pos].style = (!style.is_empty()).then(|| style.to_string());
+    }
+    let updated = records[pos].clone();
+    if let Err(error) = write_records(&index_path, &records) {
+        return json!({"ok":false,"error":error});
+    }
+    json!({"ok":true,"reference":updated})
+}
+
+/// Automatically scans `.aetheria/references/` for newly dropped images not yet recorded in the index.
+pub(crate) fn rescan_workspace_references(workspace_dir: &str, ws_root: &Path) -> Result<Vec<ReferenceRecord>, String> {
+    let index_path = isolated_storage_path(workspace_dir, ws_root, REFERENCE_INDEX_PATH)?;
+    let refs_dir = isolated_storage_path(workspace_dir, ws_root, ".aetheria/references")?;
+    let mut records = read_records(&index_path)?;
+    if !refs_dir.is_dir() {
+        return Ok(records);
+    }
+    let Ok(rd) = std::fs::read_dir(&refs_dir) else {
+        return Ok(records);
+    };
+    let mut entries: Vec<_> = rd.filter_map(Result::ok).collect();
+    entries.sort_by_key(|e| e.file_name());
+    let mut changed = false;
+    for entry in entries {
+        let p = entry.path();
+        if !p.is_file() || !crate::paths::contains_path(ws_root, &p) {
+            continue;
+        }
+        let ext = p
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg") {
+            continue;
+        }
+        let rel = format!(
+            ".aetheria/references/{}",
+            p.file_name().and_then(|s| s.to_str()).unwrap_or("")
+        );
+        if records.iter().any(|r| r.path == rel) {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&p) else {
+            continue;
+        };
+        if bytes.is_empty() {
+            continue;
+        }
+        let content_hash = compute_sha256_hex(&bytes);
+        if records.iter().any(|r| !r.hash.is_empty() && r.hash == content_hash) {
+            continue;
+        }
+        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Reference");
+        let name = stem.replace(['_', '-'], " ");
+        let kind = infer_reference_kind(&name, &rel, &[]);
+        let mut rec = ReferenceRecord {
+            id: crate::paths::gen_id("ref"),
+            name,
+            path: rel,
+            notes: None,
+            tags: Vec::new(),
+            kind,
+            hash: String::new(),
+            width: 0,
+            height: 0,
+            frames: 0,
+            colors: 0,
+            palette: Vec::new(),
+            silhouette: String::new(),
+            aspect: 1.0,
+            style: None,
+            annotations: Vec::new(),
+            related_assets: Vec::new(),
+        };
+        analyze_reference_bytes(&bytes, &mut rec);
+        records.push(rec);
+        changed = true;
+    }
+    if changed {
+        if let Some(parent) = index_path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        write_records(&index_path, &records)?;
+    }
+    Ok(records)
 }
 
 pub(crate) fn isolated_storage_path(workspace_dir: &str, root: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
@@ -422,6 +604,17 @@ mod tests {
         let fetched = execute(&ws, "get_reference", &json!({"id":id}));
         assert_eq!(fetched["reference"]["name"], "Sample");
         assert_eq!(fetched["reference"]["kind"], "character");
+        assert!(fetched["_vision_images"].as_array().is_some_and(|a| !a.is_empty()));
+
+        let updated = execute(
+            &ws,
+            "set_reference_info",
+            &json!({"id": id, "newName": "Renamed Hero", "notes": "Updated silhouette rule", "tags": ["hero", "idle"]}),
+        );
+        assert_eq!(updated["ok"], true);
+        assert_eq!(updated["reference"]["name"], "Renamed Hero");
+        assert_eq!(updated["reference"]["notes"], "Updated silhouette rule");
+
         assert_eq!(
             execute(&ws, "add_reference", &json!({"path":"../outside.png"}))["ok"],
             false

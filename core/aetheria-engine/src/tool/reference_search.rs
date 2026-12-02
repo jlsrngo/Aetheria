@@ -6,7 +6,7 @@ use crate::studio::visual_hash::{
 };
 use crate::tool::path_guard::resolve_isolated_path;
 use crate::tool::reference_management::{
-    isolated_storage_path, read_records, ReferenceKind, ReferenceRecord, REFERENCE_INDEX_PATH,
+    rescan_workspace_references, ReferenceKind, ReferenceRecord,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -61,32 +61,120 @@ pub fn search_references_tool_definition() -> Value {
     })
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ReferenceNoteHit {
+    pub path: String,
+    pub title: String,
+    pub snippet: String,
+    pub score: f64,
+}
+
+fn tokenize_bm25(raw: &str) -> Vec<String> {
+    raw.split(|c: char| !c.is_alphanumeric())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| s.len() >= 2)
+        .collect()
+}
+
 fn score_text(record: &ReferenceRecord, needle: &str) -> f64 {
-    let terms: Vec<&str> = needle
-        .split(|c: char| !c.is_alphanumeric())
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .collect();
+    let terms = tokenize_bm25(needle);
     if terms.is_empty() {
         return 0.0;
     }
     let title = record.name.to_ascii_lowercase();
     let tags = record.tags.join(" ").to_ascii_lowercase();
     let notes = record.notes.as_deref().unwrap_or("").to_ascii_lowercase();
-    let mut hits = 0.0f64;
-    for t in &terms {
-        let tl = t.to_ascii_lowercase();
-        if title.contains(&tl) {
-            hits += 2.0;
-        }
-        if tags.contains(&tl) {
-            hits += 1.5;
-        }
-        if notes.contains(&tl) {
-            hits += 1.0;
+    let path_words = record.path.replace(['/', '_', '-', '.'], " ").to_ascii_lowercase();
+    let k1 = 1.2f64;
+    let mut score_sum = 0.0f64;
+    for tl in &terms {
+        let tf = (title.matches(tl.as_str()).count() as f64) * 3.0
+            + (tags.matches(tl.as_str()).count() as f64) * 2.5
+            + (notes.matches(tl.as_str()).count() as f64) * 1.2
+            + (path_words.matches(tl.as_str()).count() as f64) * 0.8;
+        if tf > 0.0 {
+            score_sum += (tf * (k1 + 1.0)) / (tf + k1);
         }
     }
-    (hits / (terms.len() as f64 * 3.0)).min(1.0)
+    (score_sum / ((terms.len() as f64) * (k1 + 1.0))).min(1.0)
+}
+
+pub fn search_reference_notes(
+    workspace_dir: &str,
+    needle: &str,
+    limit: usize,
+) -> Vec<ReferenceNoteHit> {
+    let terms = tokenize_bm25(needle);
+    if terms.is_empty() {
+        return Vec::new();
+    }
+    let Ok(ws_root) = resolve_workspace_root(Some(workspace_dir)) else {
+        return Vec::new();
+    };
+    let mut files = Vec::new();
+    for rel_dir in ["ref", ".aetheria/references", ".aetheria/skills"] {
+        let dir = ws_root.join(rel_dir);
+        if dir.is_dir() && contains_path(&ws_root, &dir) {
+            crate::files::collect_files_recursive(&dir, &dir, &mut files, 120);
+        }
+    }
+    let mut hits = Vec::new();
+    for path in files {
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        if !matches!(ext.as_str(), "md" | "txt") {
+            continue;
+        }
+        let Ok(canon) = path.canonicalize() else {
+            continue;
+        };
+        if !contains_path(&ws_root, &canon) || !canon.is_file() {
+            continue;
+        }
+        let Ok(body) = std::fs::read_to_string(&canon) else {
+            continue;
+        };
+        let lower = body.to_ascii_lowercase();
+        let mut matched = 0usize;
+        for t in &terms {
+            if lower.contains(t.as_str()) {
+                matched += 1;
+            }
+        }
+        if matched == 0 {
+            continue;
+        }
+        let score = (matched as f64 / terms.len() as f64).min(1.0);
+        let rel = path
+            .strip_prefix(&ws_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let title = path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("note")
+            .to_string();
+        let snippet: String = body.lines().take(4).collect::<Vec<_>>().join(" ").chars().take(240).collect();
+        hits.push(ReferenceNoteHit {
+            path: rel,
+            title,
+            snippet,
+            score,
+        });
+    }
+    hits.sort_by(|a, b| {
+        b.score
+            .partial_cmp(&a.score)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then_with(|| a.path.cmp(&b.path))
+    });
+    hits.truncate(limit.clamp(1, 20));
+    hits
 }
 
 fn resolve_query_fingerprint(ws_root: &Path, ws_str: &str, sim: &str, records: &[ReferenceRecord]) -> Option<VisualFingerprint> {
@@ -107,8 +195,7 @@ fn resolve_query_fingerprint(ws_root: &Path, ws_str: &str, sim: &str, records: &
 /// Executes deterministic weighted reference retrieval (`0.65 * text + 0.35 * visual`).
 pub fn search_references(workspace_dir: &str, query: &ReferenceQuery) -> Result<Vec<ReferenceHit>, String> {
     let ws_root = resolve_workspace_root(Some(workspace_dir))?;
-    let index_path = isolated_storage_path(workspace_dir, &ws_root, REFERENCE_INDEX_PATH)?;
-    let records = read_records(&index_path)?;
+    let records = rescan_workspace_references(workspace_dir, &ws_root)?;
 
     let query_fp = query
         .similar_to_path
@@ -228,12 +315,26 @@ pub fn execute_search_references(workspace_dir: &str, args: &Value) -> Value {
             .map(str::to_string),
         limit: args.get("limit").and_then(Value::as_u64).unwrap_or(5) as usize,
     };
+    let has_image_filters = !q.kinds.is_empty()
+        || q.min_width.is_some()
+        || q.max_width.is_some()
+        || q.max_colors.is_some()
+        || q.similar_to_path.is_some();
+    let notes = if !has_image_filters {
+        q.text
+            .as_deref()
+            .map(|t| search_reference_notes(workspace_dir, t, q.limit))
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
     match search_references(workspace_dir, &q) {
         Ok(hits) => json!({
             "ok": true,
             "count": hits.len(),
             "references": hits,
-            "reason": if hits.is_empty() { Some("No reference matched filters.") } else { None::<&str> }
+            "notes": notes,
+            "reason": if hits.is_empty() && notes.is_empty() { Some("No reference matched filters.") } else { None::<&str> }
         }),
         Err(err) => json!({ "ok": false, "error": err }),
     }
@@ -316,6 +417,28 @@ mod tests {
         let add2 = exec_ref_mgmt(&ws_str, "add_reference", &json!({"path":"dup_b.png","name":"B"}));
         assert_eq!(add1["ok"], true);
         assert_eq!(add2["deduplicated"], true);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn rescan_discovers_dropped_image_and_notes_search_finds_markdown_guides() {
+        let ws = std::env::temp_dir().join(crate::paths::gen_id("ref_rescan_notes"));
+        std::fs::create_dir_all(ws.join(".aetheria/references")).unwrap();
+        std::fs::create_dir_all(ws.join("ref")).unwrap();
+        let ws_str = ws.to_string_lossy().to_string();
+
+        write_test_png(&ws.join(".aetheria/references/slime_jump.png"), 12, 12, 30, 210, 80);
+        std::fs::write(
+            ws.join("ref/shading_guide.md"),
+            "# Shading Rules\nAlways use crisp top-left rim highlight for slime poses.",
+        )
+        .unwrap();
+
+        let res = execute_search_references(&ws_str, &json!({ "query": "slime" }));
+        assert_eq!(res["ok"], true);
+        assert_eq!(res["count"], 1);
+        assert!(res["notes"].as_array().is_some_and(|a| !a.is_empty()));
 
         let _ = std::fs::remove_dir_all(&ws);
     }

@@ -163,9 +163,8 @@ fn load_base_prompt_template() -> std::borrow::Cow<'static, str> {
     std::borrow::Cow::Borrowed(include_str!("../prompt/default.txt"))
 }
 
-/// Assembles base system prompt plus turn-filtered & budget-capped dynamic context blocks (`F6`).
-/// Uses date-only (`YYYY-MM-DD (Day)`) without clock minutes so provider prompt caches stay hot.
-pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -> String {
+/// Assembles the cache-stable base system prompt (without per-turn `<project_context>` / `<domain_skills>`).
+pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -> String {
     let base_prompt_template = load_base_prompt_template();
     let now = chrono::Local::now();
     let today_date_str = now.format("%Y-%m-%d").to_string();
@@ -331,14 +330,20 @@ pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -
         sys_prompt.push_str(&ms_block);
     }
 
+    sys_prompt
+}
+
+/// Renders fresh per-turn `<project_context>` and `<domain_skills>` blocks without freezing
+/// them into session-level cached prompt prefixes.
+pub fn render_turn_context_and_skills_blocks(workspace_dir: &str, prompt_text: &str) -> String {
+    let mut out = String::new();
     if !workspace_dir.trim().is_empty()
         && (prompt_text.trim().is_empty() || !crate::tool::is_greeting_prompt(prompt_text))
     {
         let proj_snap = super::project_context::build_project_context(workspace_dir);
         let proj_block = super::project_context::render_prompt_summary(&proj_snap);
         if !proj_block.is_empty() {
-            sys_prompt.push_str("\n\n");
-            sys_prompt.push_str(&proj_block);
+            out.push_str(&proj_block);
         }
         if !prompt_text.trim().is_empty() {
             let slice = super::project_context::retrieve_context(
@@ -358,12 +363,25 @@ pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -
                 crate::tool::capability::select_skills(prompt_text, &slice, &avail_caps);
             let skill_block = crate::tool::capability::render_selected_skills_block(&skill_sel);
             if !skill_block.is_empty() {
-                sys_prompt.push_str("\n\n");
-                sys_prompt.push_str(&skill_block);
+                if !out.is_empty() {
+                    out.push_str("\n\n");
+                }
+                out.push_str(&skill_block);
             }
         }
     }
+    out
+}
 
+/// Assembles base system prompt plus turn-filtered, budget-capped dynamic context and fresh
+/// `<project_context>` / `<domain_skills>` blocks (`F6`, Pilar 9 & 10).
+pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -> String {
+    let mut sys_prompt = assemble_static_system_prompt_for_turn(workspace_dir, prompt_text);
+    let turn_blocks = render_turn_context_and_skills_blocks(workspace_dir, prompt_text);
+    if !turn_blocks.is_empty() {
+        sys_prompt.push_str("\n\n");
+        sys_prompt.push_str(&turn_blocks);
+    }
     sys_prompt
 }
 
