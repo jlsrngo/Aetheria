@@ -95,14 +95,14 @@ export function useAppCommands({
   }, []);
 
   const resetZoom = useCallback(() => {
-    const desktop = typeof window !== "undefined" ? (window as any).aetheriaDesktop : null;
+    const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : null;
     if (desktop?.resetZoom) {
       void desktop.resetZoom();
     }
   }, []);
 
   const backupWorkspace = useCallback(async () => {
-    const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+    const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
     if (desktop?.backupFolder) {
       try {
         const res = await desktop.backupFolder();
@@ -111,8 +111,8 @@ export function useAppCommands({
         } else {
           toast.error(res?.error || "Failed to create backup");
         }
-      } catch (err: any) {
-        toast.error(err?.message || "Backup failed");
+      } catch (err: unknown) {
+        toast.error(err instanceof Error ? err.message : "Backup failed");
       }
     } else {
       toast.info("Workspace backup is active in Desktop mode.");
@@ -120,7 +120,7 @@ export function useAppCommands({
   }, []);
 
   const exitApp = useCallback(() => {
-    const desktop = typeof window !== "undefined" ? (window as any).aetheriaDesktop : undefined;
+    const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
     if (desktop?.quit) {
       desktop.quit().catch(() => window.close());
       return;

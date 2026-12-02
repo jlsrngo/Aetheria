@@ -85,8 +85,8 @@ export function useChatCompaction({
       } else {
         toast.error("Failed to compact context", { id: toastId });
       }
-    } catch (err: any) {
-      toast.error(`Compaction error: ${err?.message || err}`, { id: toastId });
+    } catch (err: unknown) {
+      toast.error(`Compaction error: ${err instanceof Error ? err.message : String(err)}`, { id: toastId });
     } finally {
       setIsCompacting(false);
       isCompactingRef.current = false;

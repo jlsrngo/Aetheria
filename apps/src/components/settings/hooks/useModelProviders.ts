@@ -496,8 +496,8 @@ export function useModelProviders({
       } else {
         toast.success(`Discovered ${fetchedModels.length} live models (${freeCount} free) from endpoint!`);
       }
-    } catch (err: any) {
-      toast.error(`Sync models failed: ${err.message}`);
+    } catch (err: unknown) {
+      toast.error(`Sync models failed: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsFetchingFormModels(false);
     }
@@ -557,13 +557,14 @@ export function useModelProviders({
           description: formatToastError(data.data?.error),
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
       setTestResults((prev) => ({
         ...prev,
-        [id]: { success: false, error: err.message },
+        [id]: { success: false, error: msg },
       }));
       toast.error("Connection Test Failed", {
-        description: formatToastError(err.message),
+        description: formatToastError(msg),
       });
     } finally {
       setTestingId(null);
@@ -609,10 +610,11 @@ export function useModelProviders({
           description: formatToastError(data.data?.error),
         });
       }
-    } catch (err: any) {
-      setFormTestResult({ success: false, error: err.message });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : String(err);
+      setFormTestResult({ success: false, error: msg });
       toast.error("Ping Error", {
-        description: formatToastError(err.message),
+        description: formatToastError(msg),
       });
     } finally {
       setIsTestingForm(false);

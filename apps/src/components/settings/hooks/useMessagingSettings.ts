@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from "react";
 import { toast } from "sonner";
 import { API_BASE, apiFetch } from "../../../lib/api";
+import { getDesktopBridge, getErrorMessage } from "../../../lib/utils";
 
 export interface TelegramStatus {
   connected: boolean;
@@ -78,10 +79,24 @@ export function useMessagingSettings() {
         statusRes = await apiFetch("/messaging/status");
       }
 
+      interface TelegramConfigPayload {
+        enabled?: boolean;
+        botToken?: string;
+        allowedUserId?: string;
+        targetFolder?: string;
+      }
+      interface TelegramStatusPayload {
+        connected?: boolean;
+        botUsername?: string;
+        botFirstName?: string;
+        lastActive?: number | null;
+        lastError?: string;
+      }
+
       if (configRes.ok) {
-        let configJson: any = null;
+        let configJson: { data?: { telegram?: TelegramConfigPayload }; telegram?: TelegramConfigPayload } | null = null;
         try {
-          configJson = await configRes.json();
+          configJson = (await configRes.json()) as { data?: { telegram?: TelegramConfigPayload }; telegram?: TelegramConfigPayload };
         } catch {}
         const tg = configJson?.data?.telegram || configJson?.telegram;
         if (tg) {
@@ -100,9 +115,9 @@ export function useMessagingSettings() {
       }
 
       if (statusRes.ok) {
-        let statusJson: any = null;
+        let statusJson: { data?: { telegram?: TelegramStatusPayload }; telegram?: TelegramStatusPayload } | null = null;
         try {
-          statusJson = await statusRes.json();
+          statusJson = (await statusRes.json()) as { data?: { telegram?: TelegramStatusPayload }; telegram?: TelegramStatusPayload };
         } catch {}
         const st = statusJson?.data?.telegram || statusJson?.telegram;
         if (st) {
@@ -148,14 +163,18 @@ export function useMessagingSettings() {
         });
       }
 
-      let result: any = null;
+      let result: { success?: boolean; botUsername?: string; error?: string } | null = null;
       try {
         const json = await res.json();
-        result = json?.data || json;
+        result = (json?.data || json) as { success?: boolean; botUsername?: string; error?: string };
       } catch {}
 
       if (res.ok && result?.success) {
-        setTestResult(result);
+        setTestResult({
+          success: true,
+          botUsername: result.botUsername,
+          error: result.error,
+        });
         toast.success(
           `Token verified! Connected to @${result.botUsername || "Telegram Bot"}`
         );
@@ -171,8 +190,8 @@ export function useMessagingSettings() {
         });
         toast.error(errorMsg);
       }
-    } catch (err: any) {
-      const errorMsg = err?.message || "Failed to connect to verification service.";
+    } catch (err: unknown) {
+      const errorMsg = getErrorMessage(err, "Failed to connect to verification service.");
       setTestResult({ success: false, error: errorMsg });
       toast.error(errorMsg);
     } finally {
@@ -224,8 +243,8 @@ export function useMessagingSettings() {
       );
 
       setTimeout(fetchConfigAndStatus, 1000);
-    } catch (err: any) {
-      toast.error(err?.message || "Failed to save configuration.");
+    } catch (err: unknown) {
+      toast.error(getErrorMessage(err, "Failed to save configuration."));
     } finally {
       setSaving(false);
     }
@@ -243,12 +262,12 @@ export function useMessagingSettings() {
 
   const handleBrowseFolder = async () => {
     try {
-      const desktop = (globalThis as any).aetheriaDesktop;
+      const desktop = getDesktopBridge();
       if (desktop?.pickFolder) {
         const picked = await desktop.pickFolder();
-        if (picked) {
-          setTargetFolder(picked);
-          toast.info(`Target folder set to: ${picked}`);
+        if (picked?.path) {
+          setTargetFolder(picked.path);
+          toast.info(`Target folder set to: ${picked.path}`);
           return;
         }
       }

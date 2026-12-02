@@ -324,7 +324,7 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
           fileEncoding = "base64";
           fileMimeType = inferMimeType(ext);
         } else {
-          const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+          const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
           if (!fileContent && desktop?.readFile) {
             const fullPath =
               filePath.includes(":") || filePath.startsWith("/") || filePath.startsWith("\\")
@@ -434,7 +434,7 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
         });
         if (fileTabs.length === 0) return currentTabs;
 
-        const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+        const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
 
         Promise.all(
           fileTabs.map(async (tab) => {
@@ -531,7 +531,7 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
       } else if (targetTab.fileType === "gridcraft-app" && !filePath.includes(".")) {
         filePath = `${filePath}.xlsx`;
       }
-      const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+      const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
       if (desktop?.writeFile) {
         const fullPath = (filePath.includes(":") || filePath.startsWith("/") || filePath.startsWith("\\"))
           ? filePath
@@ -556,8 +556,8 @@ export function useTabs({ activeFolder, activeChatId, refetchFiles }: UseTabsOpt
             toast.error(`Save failed: ${res.error}`);
             return;
           }
-        } catch (err: any) {
-          toast.error(`Failed to save: ${err?.message || err}`);
+        } catch (err: unknown) {
+          toast.error(`Failed to save: ${err instanceof Error ? err.message : String(err)}`);
           return;
         }
       } else {

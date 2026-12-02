@@ -46,9 +46,15 @@ export function useChatModels() {
       const res = await apiFetch(
         `${API_BASE}/model${folder ? `?directory=${encodeURIComponent(folder)}` : ""}`
       );
-      if (!res.ok) return [] as any[];
-      const json = await res.json().catch(() => ({}));
-      return (json.data ?? []) as any[];
+      interface EngineCatalogModelEntry {
+        id?: string;
+        name?: string;
+        providerID?: string;
+        variants?: Array<{ id?: string }>;
+      }
+      if (!res.ok) return [] as EngineCatalogModelEntry[];
+      const json = (await res.json().catch(() => ({}))) as { data?: EngineCatalogModelEntry[] };
+      return json.data ?? [];
     },
     staleTime: 60_000,
   });
@@ -56,10 +62,10 @@ export function useChatModels() {
   const tiersFor = useCallback(
     (providerID: string, modelID: string) => {
       const match = modelsQuery.data?.find(
-        (m: any) => m?.providerID === providerID && m?.id === modelID
+        (m) => m?.providerID === providerID && m?.id === modelID
       );
       const ids: string[] = Array.isArray(match?.variants)
-        ? match.variants.map((v: any) => String(v?.id ?? "")).filter(Boolean)
+        ? match.variants.map((v) => String(v?.id ?? "")).filter(Boolean)
         : [];
       return ids;
     },
@@ -73,7 +79,7 @@ export function useChatModels() {
     const list = modelsQuery.data;
     if (!list?.length) return active;
     const known = (id: string) =>
-      list.some((m: any) => m?.providerID === active.providerID && m?.id === id);
+      list.some((m) => m?.providerID === active.providerID && m?.id === id);
     if (known(active.id)) return active;
     const family = active.id.replace(/-(?:low|medium|high|tiered)$/i, "");
     if (family !== active.id && known(family)) {

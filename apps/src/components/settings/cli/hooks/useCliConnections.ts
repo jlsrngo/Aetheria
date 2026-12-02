@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { API_BASE, apiFetch, directoryQuery, tauriCliLogin } from "../../../../lib/api";
+import { getErrorMessage } from "../../../../lib/utils";
 import { useI18n } from "../../../../lib/i18n";
 import { toast } from "sonner";
 import type {
@@ -10,11 +11,19 @@ import type {
 } from "../types";
 import { FALLBACK_CLI_REGISTRY } from "../registry";
 
+interface CliCardState {
+  installed?: boolean;
+  signedIn?: boolean;
+  email?: string;
+  active?: boolean;
+  version?: string;
+}
+
 export function useCliConnections({ providers, onRefresh }: SettingsCliConnectionsTabProps) {
   const { language } = useI18n();
   const isEn = language === "en";
 
-  const [data, setData] = useState<LocalCliData & { cardStates?: Record<string, any> }>(() => {
+  const [data, setData] = useState<LocalCliData & { cardStates?: Record<string, CliCardState> }>(() => {
     try {
       const saved = localStorage.getItem("aetheria_cached_local_cli_status");
       if (saved) {
@@ -212,7 +221,7 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
         if (!res.ok) return;
         const json = await res.json().catch(() => ({}));
         const grouped: Record<string, string[]> = {};
-        for (const entry of (json?.data ?? []) as any[]) {
+        for (const entry of (json?.data ?? []) as Array<{ providerID?: unknown; id?: unknown }>) {
           const providerID = String(entry?.providerID ?? "");
           const id = String(entry?.id ?? "");
           if (!providerID || !id) continue;
@@ -282,10 +291,11 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
           description: msg,
         });
       }
-    } catch (err: any) {
-      setRefreshErrors((prev) => ({ ...prev, [target]: err.message }));
+    } catch (err: unknown) {
+      const msg = getErrorMessage(err);
+      setRefreshErrors((prev) => ({ ...prev, [target]: msg }));
       toast.error(isEn ? "Refresh Error" : "Kesalahan Refresh", {
-        description: err.message,
+        description: msg,
       });
     } finally {
       setRefreshingTarget(null);
@@ -304,8 +314,8 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
       } else {
         toast.error(isEn ? "Sign out failed" : "Gagal keluar", { description: res.message ?? "" });
       }
-    } catch (err: any) {
-      toast.error(isEn ? "Sign out error" : "Kesalahan keluar", { description: err.message });
+    } catch (err: unknown) {
+      toast.error(isEn ? "Sign out error" : "Kesalahan keluar", { description: getErrorMessage(err) });
     } finally {
       setSigningOutTarget(null);
     }
@@ -328,8 +338,8 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
         });
       }
       await fetchStatus();
-    } catch (err: any) {
-      toast.error(isEn ? "Sign out error" : "Kesalahan keluar", { description: err.message });
+    } catch (err: unknown) {
+      toast.error(isEn ? "Sign out error" : "Kesalahan keluar", { description: getErrorMessage(err) });
     } finally {
       setSigningOutTarget(null);
     }
@@ -357,8 +367,8 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
           description: json.data?.message || (isEn ? "Failed to update CLI configuration" : "Gagal memperbarui konfigurasi CLI"),
         });
       }
-    } catch (err: any) {
-      toast.error(isEn ? "Injector Error" : "Kesalahan Injector", { description: err.message });
+    } catch (err: unknown) {
+      toast.error(isEn ? "Injector Error" : "Kesalahan Injector", { description: getErrorMessage(err) });
     } finally {
       setInjectingTarget(null);
     }
@@ -382,9 +392,9 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
           description: res.message,
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(isEn ? `Failed to open ${label} terminal` : `Gagal membuka terminal ${label}`, {
-        description: err.message,
+        description: getErrorMessage(err),
       });
     } finally {
       setIsSigningInCli(false);
@@ -418,8 +428,8 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
             : "Silakan jalankan '9router start' secara manual di terminal.",
         });
       }
-    } catch (err: any) {
-      toast.error(isEn ? "Failed to start 9Router" : "Gagal menjalankan 9Router", { description: err.message });
+    } catch (err: unknown) {
+      toast.error(isEn ? "Failed to start 9Router" : "Gagal menjalankan 9Router", { description: getErrorMessage(err) });
     } finally {
       setIsSigningInCli(false);
     }
@@ -521,9 +531,9 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
           ? "The browser tab was closed before sign-in finished."
           : "Tab browser ditutup sebelum login selesai.",
       });
-    } catch (err: any) {
+    } catch (err: unknown) {
       toast.error(isEn ? "Could not start sign-in" : "Gagal memulai login", {
-        description: err?.message,
+        description: getErrorMessage(err),
       });
     } finally {
       setOauthPendingTarget(null);
@@ -557,8 +567,8 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
           description: json.data?.message || json.error || `HTTP ${res.status}`,
         });
       }
-    } catch (err: any) {
-      toast.error("Failed to logout", { description: err.message });
+    } catch (err: unknown) {
+      toast.error("Failed to logout", { description: getErrorMessage(err) });
     } finally {
       setIsLoggingOutAntigravity(false);
     }
@@ -647,8 +657,8 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
       });
       onRefresh();
       fetchStatus();
-    } catch (err: any) {
-      toast.error("Connection Error", { description: err.message });
+    } catch (err: unknown) {
+      toast.error("Connection Error", { description: getErrorMessage(err) });
     } finally {
       setConnectingTarget(null);
     }
@@ -674,8 +684,8 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
       });
       onRefresh();
       fetchStatus();
-    } catch (err: any) {
-      toast.error("Failed to disconnect", { description: err.message });
+    } catch (err: unknown) {
+      toast.error("Failed to disconnect", { description: getErrorMessage(err) });
     }
   };
 
@@ -733,17 +743,18 @@ export function useCliConnections({ providers, onRefresh }: SettingsCliConnectio
       } else {
         toast.error(`${friendlyName} Ping Offline`, { description: detail });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       const elapsed = Math.max(Date.now() - startMs, 15);
+      const msg = getErrorMessage(err);
       setPingResults((prev) => ({
         ...prev,
         [target]: {
           success: false,
           timeMs: elapsed,
-          message: err.message,
+          message: msg,
         },
       }));
-      toast.error(`${friendlyName} Ping Error`, { description: err.message });
+      toast.error(`${friendlyName} Ping Error`, { description: msg });
     } finally {
       setTestingPingTarget(null);
     }

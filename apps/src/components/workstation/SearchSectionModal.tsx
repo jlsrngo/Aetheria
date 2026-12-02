@@ -49,7 +49,12 @@ export function SearchSectionModal({
       try {
         const cleanDir = activeFolder ? activeFolder.replace(/\\/g, "/").replace(/\/+/g, "/") : undefined;
         const data = await listSessions({ directory: cleanDir, limit: 50 });
-        return (data || []).map((s: any) => ({
+        interface ListedSessionRow {
+          id: string;
+          title?: string;
+          time?: { created?: string; updated?: string };
+        }
+        return ((data || []) as ListedSessionRow[]).map((s) => ({
           id: s.id,
           title: s.title || "",
           createdAt: s.time?.created || "",

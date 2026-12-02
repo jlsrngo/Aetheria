@@ -29,8 +29,8 @@ export function ConnectFolderModal({
         toast.success(`Folder aktif: ${selected}`);
         return;
       }
-    } catch (err: any) {
-      toast.error(`Gagal membuka dialog folder: ${err?.message || err}`);
+    } catch (err: unknown) {
+      toast.error(`Gagal membuka dialog folder: ${err instanceof Error ? err.message : String(err)}`);
     }
   };
 

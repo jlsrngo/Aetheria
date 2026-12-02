@@ -54,7 +54,32 @@ export interface StepItem {
  */
 export function formatToolStepLabel(
   toolName: string,
-  argsOrTarget?: any,
+  argsOrTarget?: string | {
+    TargetFile?: string;
+    targetFile?: string;
+    path?: string;
+    filePath?: string;
+    outputPath?: string;
+    output_path?: string;
+    composition_id?: string;
+    file?: string;
+    query?: string;
+    pattern?: string;
+    SearchPath?: string;
+    DirectoryPath?: string;
+    command?: string;
+    CommandLine?: string;
+    commandLine?: string;
+    app?: string;
+    name?: string;
+    count?: number;
+    invoiceNumber?: string;
+    invoice_number?: string;
+    invoiceNo?: string;
+    itemCode?: string;
+    item_code?: string;
+    [key: string]: unknown;
+  },
   isFinished = false
 ): string {
   const t = (toolName || "").toLowerCase();

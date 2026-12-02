@@ -132,7 +132,7 @@ export interface Message {
   notice?: SubagentNoticeMeta;
   thoughtSec?: number;
   thoughtMs?: number;
-  metadata?: string | Record<string, any>;
+  metadata?: string | Record<string, unknown>;
   reasoning?: string;
   parts?: MessagePart[];
   question?: QuestionData;

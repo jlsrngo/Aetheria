@@ -2,7 +2,7 @@ import { resolveActiveSingleModel, getProviderDefaultModels } from "./chatModelR
 import { useState, useEffect, useRef, useCallback } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
-import { Message, MessagePart, QuestionData, SubagentTrackState } from "./types";
+import { Message, MessagePart, QuestionData, QuestionInfo, SubagentTrackState } from "./types";
 import { applySubagentEventToTracks, resolveSubagentDisplayTitle } from "./studioTrackUtils";
 import { mapEngineMessages } from "./mapper";
 import { LiveStatusData, StepItem, formatToolStepLabel } from "../LiveExecutionBadge";
@@ -22,6 +22,8 @@ import {
   isSessionActive,
   interruptSession,
 } from "../../../lib/engine";
+import { EngineEventData } from "../../../types/desktop";
+import { getErrorMessage } from "../../../lib/utils";
 import { useChatCompaction } from "./useChatCompaction";
 import { useChatModels } from "./useChatModels";
 import { useExternalChatEvents } from "./useExternalChatEvents";
@@ -608,15 +610,18 @@ export function useWorkstationChat({
             if (currentTurnIdRef.current !== continuationAssistantId) return;
             const event = mapEngineEvent(rawEvent, targetChatId);
             if (!event) return;
+            const evData =
+              typeof event.data === "object" && event.data !== null ? event.data : undefined;
+            const strData = typeof event.data === "string" ? event.data : "";
 
-            if (event.type === "reasoning_delta" && event.data) {
+            if (event.type === "reasoning_delta" && strData) {
               resetWatchdogRef.current?.(120000);
-              accumulatedReasoningText += event.data;
+              accumulatedReasoningText += strData;
               scheduleAnswerUi();
             } else if (event.type === "thinking") {
               flushAnswerUi();
               resetWatchdogRef.current?.(120000);
-              setLiveStatus({ type: "thinking", preview: event.data || "Thinking..." });
+              setLiveStatus({ type: "thinking", preview: strData || "Thinking..." });
             } else if (
               event.type === "tool_start" ||
               event.type === "tool_preparing" ||
@@ -624,11 +629,11 @@ export function useWorkstationChat({
             ) {
               flushAnswerUi();
               resetWatchdogRef.current?.(120000);
-              const toolName = event.data?.toolName || "action";
+              const toolName = evData?.toolName || "action";
               const label = formatToolStepLabel(
                 toolName,
-                event.data?.args || event.data?.input,
-                event.data?.status === "completed"
+                evData?.args || evData?.input,
+                evData?.status === "completed"
               );
               setLiveStatus({
                 type: "tool_start",
@@ -637,16 +642,16 @@ export function useWorkstationChat({
               });
               refetchFiles();
               reloadOpenTabsContent();
-            } else if (event.type === "text_delta" && event.data) {
+            } else if (event.type === "text_delta" && strData) {
               resetWatchdogRef.current?.(120000);
-              accumulatedResponseText += event.data;
+              accumulatedResponseText += strData;
               scheduleAnswerUi();
-            } else if (event.type === "question_asked" && event.data) {
+            } else if (event.type === "question_asked" && evData) {
               flushAnswerUi();
               const qData: QuestionData = {
-                id: event.data?.id || `que_${Date.now()}`,
+                id: evData.id || `que_${Date.now()}`,
                 sessionID: targetChatId,
-                questions: event.data?.questions || [],
+                questions: (evData.questions as QuestionInfo[] | undefined) || [],
                 answered: false,
               };
               updatePendingQuestion(qData);
@@ -712,9 +717,9 @@ export function useWorkstationChat({
             }
           }
         }, 1000);
-      } catch (err: any) {
+      } catch (err: unknown) {
         console.error("[useWorkstationChat] replySessionQuestion error:", err);
-        toast.error(`Failed to submit answer: ${err?.message || err}`);
+        toast.error(`Failed to submit answer: ${getErrorMessage(err)}`);
         finalizeContinuation();
       }
     },
@@ -762,8 +767,8 @@ export function useWorkstationChat({
       });
       toast.info("Injected into active turn");
       queryClient.invalidateQueries({ queryKey: ["chat-messages", targetChatId] });
-    } catch (err: any) {
-      toast.error(`Failed to inject message: ${err?.message || err}`);
+    } catch (err: unknown) {
+      toast.error(`Failed to inject message: ${getErrorMessage(err)}`);
     }
   };
 
@@ -881,8 +886,11 @@ export function useWorkstationChat({
     // Strict Folder-Session Isolation Guard: verify that existing session matches activeFolder
     if (chatIdToUse && activeFolder) {
       try {
-        const sess = await getSession(chatIdToUse);
-        const sessDir = (sess?.directory || (sess as any)?.location?.directory || "").toLowerCase().replace(/\\/g, "/");
+        const sess = (await getSession(chatIdToUse)) as {
+          directory?: string;
+          location?: { directory?: string };
+        } | null;
+        const sessDir = (sess?.directory || sess?.location?.directory || "").toLowerCase().replace(/\\/g, "/");
         const curDir = activeFolder.toLowerCase().replace(/\\/g, "/");
         if (sessDir && curDir && sessDir !== curDir) {
           console.warn(`[useWorkstationChat] Session ${chatIdToUse} (${sessDir}) does not match active folder (${curDir}). Creating fresh session for folder.`);
@@ -1042,7 +1050,7 @@ export function useWorkstationChat({
     resetWatchdogRef.current = resetWatchdog;
     resetWatchdog(90000);
 
-    let textEndFinalizeTimeout: any = null;
+    let textEndFinalizeTimeout: ReturnType<typeof setTimeout> | null = null;
     let postAcceptPollTimeout: ReturnType<typeof setTimeout> | null = null;
     let hasReceivedStreamEvent = false;
     let rafUpdateId: number | null = null;
@@ -1146,7 +1154,7 @@ export function useWorkstationChat({
       }
     };
 
-    const finalizeDone = (doneData?: any) => {
+    const finalizeDone = (doneData?: EngineEventData | string) => {
       if (currentTurnIdRef.current !== assistantMessageId) return;
       if (!isStreamingRef.current) return;
       if (rafUpdateId !== null) {
@@ -1205,7 +1213,8 @@ export function useWorkstationChat({
       );
 
       // Desktop OS Notification
-      const completedToolsCount = doneData?.toolOutputs?.length || accumulatedSteps.filter((s) => s.iconType === "tool").length;
+      const doneObj = typeof doneData === "object" && doneData !== null ? doneData : undefined;
+      const completedToolsCount = doneObj?.toolOutputs?.length || accumulatedSteps.filter((s) => s.iconType === "tool").length;
       notifyOnce(completedToolsCount);
 
       // Auto-backup + auto-open produced documents
@@ -1213,13 +1222,13 @@ export function useWorkstationChat({
         localStorage.getItem("aetheria_pref_auto_open_office") === "true" ||
         localStorage.getItem("aetheria_pref_auto_open_excel") === "true";
       const autoBackup = localStorage.getItem("aetheria_pref_auto_backup") !== "false";
-      const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
-      const toolsCount = doneData?.toolOutputs?.length || 0;
+      const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
+      const toolsCount = doneObj?.toolOutputs?.length || 0;
       const produced = producedFilesRef.current.filter(isDocumentPath);
 
       if (autoBackup && toolsCount > 0) {
         if (desktop?.backupFolder) {
-          desktop.backupFolder().then((r: any) => {
+          desktop.backupFolder().then((r) => {
             if (r?.success) toast.success("Workspace backed up automatically");
             else if (r?.error) toast.error(`Auto-backup failed: ${r.error}`);
           }).catch(() => {});
@@ -1229,18 +1238,12 @@ export function useWorkstationChat({
       if (autoOpenOffice && produced.length > 0 && desktop?.openPath) {
         for (const doc of produced) {
           try {
-            if ((/\.(xlsx|xls|xlsm|csv)$/i).test(doc) && desktop.openExcelNative) {
-              desktop.openExcelNative(doc);
-            } else if ((/\.(docx|doc|rtf)$/i).test(doc) && desktop.openWordNative) {
-              desktop.openWordNative(doc);
-            } else {
-              desktop.openPath(doc);
-            }
+            desktop.openPath(doc);
           } catch {}
         }
       }
 
-      const canvasText = extractCanvasContent(accumulatedResponseText || doneData?.content || "");
+      const canvasText = extractCanvasContent(accumulatedResponseText || doneObj?.content || "");
       if (canvasText) {
         upsertCanvasTab(canvasText, true);
       }
@@ -1285,8 +1288,11 @@ export function useWorkstationChat({
         const event = mapEngineEvent(rawEvent, chatIdToUse);
         if (!event) return;
         hasReceivedStreamEvent = true;
+        const evData =
+          typeof event.data === "object" && event.data !== null ? event.data : undefined;
+        const strData = typeof event.data === "string" ? event.data : "";
 
-        if (event.type === "reasoning_delta" && event.data) {
+        if (event.type === "reasoning_delta" && strData) {
           resetWatchdog(90000);
           if (textEndFinalizeTimeout) {
             clearTimeout(textEndFinalizeTimeout);
@@ -1296,16 +1302,16 @@ export function useWorkstationChat({
             accumulatedReasoningText += "\n\n";
             needsReasoningSeparator = false;
           }
-          accumulatedReasoningText += event.data;
+          accumulatedReasoningText += strData;
 
           const lastPart = accumulatedParts[accumulatedParts.length - 1];
           if (!isCurrentStepNewThought && lastPart && lastPart.type === "thought") {
-            lastPart.text += event.data;
+            lastPart.text += strData;
           } else {
             isCurrentStepNewThought = false;
             accumulatedParts.push({
               type: "thought",
-              text: event.data,
+              text: strData,
               durationSec: 1,
             });
           }
@@ -1314,12 +1320,12 @@ export function useWorkstationChat({
         } else if (event.type === "reasoning_end") {
           flushThrottledUpdate();
           resetWatchdog(90000);
-          if (event.data && typeof event.data === "string") {
+          if (strData) {
             if (needsReasoningSeparator && accumulatedReasoningText.trim().length > 0) {
-              accumulatedReasoningText += "\n\n" + event.data;
+              accumulatedReasoningText += "\n\n" + strData;
               needsReasoningSeparator = false;
             } else if (!accumulatedReasoningText) {
-              accumulatedReasoningText = event.data;
+              accumulatedReasoningText = strData;
             }
           }
           const stepElapsedMs = Date.now() - currentStepReasoningStart;
@@ -1361,7 +1367,7 @@ export function useWorkstationChat({
         } else if (event.type === "thinking") {
           flushThrottledUpdate();
           resetWatchdog(90000);
-          const label = event.data || "Analyzing request & context";
+          const label = strData || "Analyzing request & context";
           setLiveStatus({ type: "thinking", preview: label });
           if (!accumulatedSteps.some((s) => s.label === label)) {
             accumulatedSteps.push({
@@ -1379,11 +1385,11 @@ export function useWorkstationChat({
         ) {
           flushThrottledUpdate();
           resetWatchdog(120000);
+          const d = (evData ?? {}) as Record<string, unknown>;
           accumulatedSubagentTracks = applySubagentEventToTracks(
             accumulatedSubagentTracks,
-            { type: event.type, data: (event.data ?? {}) as Record<string, unknown> },
+            { type: event.type, data: d },
           );
-          const d = (event.data ?? {}) as Record<string, unknown>;
           const subRole = resolveSubagentDisplayTitle(
             typeof d.subagentType === "string" ? d.subagentType : undefined,
           );
@@ -1415,12 +1421,12 @@ export function useWorkstationChat({
             textEndFinalizeTimeout = null;
           }
           resetWatchdog(120000);
-          const toolName = event.data?.toolName || "action";
+          const toolName = evData?.toolName || "action";
           if (toolName.toLowerCase() === "question") {
             return;
           }
-          const callId = event.data?.callID;
-          const label = formatToolStepLabel(toolName, event.data?.args || event.data?.input, false);
+          const callId = evData?.callID;
+          const label = formatToolStepLabel(toolName, evData?.args || evData?.input, false);
           setLiveStatus({ type: "tool_preparing", toolName, preview: label });
 
           const existingStep = accumulatedSteps.find(
@@ -1478,7 +1484,7 @@ export function useWorkstationChat({
             clearTimeout(textEndFinalizeTimeout);
             textEndFinalizeTimeout = null;
           }
-          const toolName = event.data?.toolName || "action";
+          const toolName = evData?.toolName || "action";
           if (toolName.toLowerCase() === "question") {
             return;
           }
@@ -1486,26 +1492,26 @@ export function useWorkstationChat({
             toolName.toLowerCase().includes("render") ||
             toolName.toLowerCase().includes("voicebox");
           resetWatchdog(isRenderOrVoice ? 300000 : 120000);
-          const callId = event.data?.callID;
-          const isFinished = event.data?.status === "completed" || event.data?.status === "failed";
-          const rawArgs = event.data?.args || event.data?.input;
+          const callId = evData?.callID;
+          const isFinished = evData?.status === "completed" || evData?.status === "failed";
+          const rawArgs = evData?.args || evData?.input;
           const progressPreview =
-            event.type === "tool_progress" && typeof event.data?.preview === "string"
-              ? event.data.preview
+            event.type === "tool_progress" && typeof evData?.preview === "string"
+              ? evData.preview
               : undefined;
           const label =
             progressPreview ||
             (rawArgs ? formatToolStepLabel(toolName, rawArgs, isFinished) : undefined);
           setLiveStatus({
+            ...(evData || {}),
             type:
               event.type === "tool_live_status"
                 ? "tool_live_status"
                 : event.type === "tool_progress"
                 ? "tool_progress"
                 : "tool_start",
-            ...event.data,
             toolName,
-            preview: label || event.data?.preview || `${isFinished ? "Completed" : "Running"} ${toolName}`,
+            preview: label || evData?.preview || `${isFinished ? "Completed" : "Running"} ${toolName}`,
           });
 
           const finalStatus: "completed" | "running" = isFinished ? "completed" : "running";
@@ -1582,11 +1588,11 @@ export function useWorkstationChat({
 
           // Auto-open file tab in center panel ONLY if AI is actively editing/writing a document!
           const isEditingTool = EDIT_FILE_TOOLS.has(toolName.toLowerCase());
-          const toolData = event.data || {};
+          const toolData: EngineEventData = evData || {};
           const targetPath =
-            toolData.args?.TargetFile ||
-            toolData.args?.path ||
-            toolData.args?.targetFile ||
+            (toolData.args?.TargetFile as string | undefined) ||
+            (toolData.args?.path as string | undefined) ||
+            (toolData.args?.targetFile as string | undefined) ||
             toolData.targetFile ||
             toolData.path;
 
@@ -1619,11 +1625,11 @@ export function useWorkstationChat({
               );
             }
           }
-        } else if (event.type === "open_document_app" && event.data) {
-          const app = event.data?.app;
-          const title = event.data?.title;
-          const path = event.data?.path || event.data?.filePath || event.data?.file;
-          const content = event.data?.content;
+        } else if (event.type === "open_document_app" && evData) {
+          const app = evData.app;
+          const title = evData.title;
+          const path = evData.path || evData.filePath || evData.file;
+          const content = evData.content;
           if (app) {
             window.dispatchEvent(
               new CustomEvent("aetheria:open-app", {
@@ -1632,8 +1638,8 @@ export function useWorkstationChat({
             );
           }
         } else if (event.type === "session_updated" || event.type === "session.updated") {
-          const sTitle = event.data?.title;
-          const sId = event.data?.sessionID || event.data?.sessionId || chatIdToUse;
+          const sTitle = evData?.title;
+          const sId = evData?.sessionID || evData?.sessionId || chatIdToUse;
           if (sTitle && sId) {
             localStorage.setItem(`aetheria_chat_name_${sId}`, sTitle);
             window.dispatchEvent(
@@ -1642,7 +1648,7 @@ export function useWorkstationChat({
               })
             );
           }
-        } else if (event.type === "question_asked" && event.data) {
+        } else if (event.type === "question_asked" && evData) {
           flushThrottledUpdate();
           if (textEndFinalizeTimeout) {
             clearTimeout(textEndFinalizeTimeout);
@@ -1650,9 +1656,9 @@ export function useWorkstationChat({
           }
           resetWatchdog(120000);
           const qData: QuestionData = {
-            id: event.data?.id || `que_${Date.now()}`,
+            id: evData.id || `que_${Date.now()}`,
             sessionID: chatIdToUse,
-            questions: event.data?.questions || [],
+            questions: (evData.questions as QuestionInfo[] | undefined) || [],
             answered: false,
           };
           updatePendingQuestion(qData);
@@ -1707,8 +1713,8 @@ export function useWorkstationChat({
           flushThrottledUpdate();
           resetWatchdog(90000);
           updatePendingQuestion(null);
-          const reqId = event.data?.id;
-          const answer = event.data?.answers?.[0]?.[0];
+          const reqId = evData?.id;
+          const answer = evData?.answers?.[0]?.[0];
           for (const p of accumulatedParts) {
             if (p.type === "question" && (!reqId || p.data.id === reqId)) {
               p.data.answered = true;
@@ -1732,7 +1738,7 @@ export function useWorkstationChat({
                 : m
             )
           );
-        } else if (event.type === "text_delta" && event.data) {
+        } else if (event.type === "text_delta" && strData) {
           resetWatchdog(90000);
           if (textEndFinalizeTimeout) {
             clearTimeout(textEndFinalizeTimeout);
@@ -1742,14 +1748,14 @@ export function useWorkstationChat({
             accumulatedResponseText += "\n\n";
             needsTextSeparator = false;
           }
-          accumulatedResponseText += event.data;
+          accumulatedResponseText += strData;
 
           let lastTextPart = accumulatedParts[accumulatedParts.length - 1];
           if (!lastTextPart || lastTextPart.type !== "text") {
             lastTextPart = { type: "text", text: "" };
             accumulatedParts.push(lastTextPart);
           }
-          lastTextPart.text += event.data;
+          lastTextPart.text += strData;
 
           const canvasText = extractCanvasContent(accumulatedResponseText);
           if (canvasText) {
@@ -1759,12 +1765,12 @@ export function useWorkstationChat({
           scheduleThrottledUpdate();
         } else if (event.type === "text_end") {
           flushThrottledUpdate();
-          if (event.data && typeof event.data === "string") {
+          if (strData) {
             if (needsTextSeparator && accumulatedResponseText.trim().length > 0) {
-              accumulatedResponseText += "\n\n" + event.data;
+              accumulatedResponseText += "\n\n" + strData;
               needsTextSeparator = false;
             } else if (!accumulatedResponseText) {
-              accumulatedResponseText = event.data;
+              accumulatedResponseText = strData;
             }
             flushThrottledUpdate();
           }
@@ -1815,7 +1821,7 @@ export function useWorkstationChat({
           try {
             abortCtrl.abort();
           } catch {}
-          const errorMsg = event.data?.message || "An error occurred.";
+          const errorMsg = evData?.message || strData || "An error occurred.";
           // Rely strictly on the server-side retirement detection from publish-llm-event.ts,
           // which attaches this explicit sentinel. No loose client regexes.
           if (errorMsg.includes("This model is no longer served by the provider.")) {
@@ -1871,7 +1877,7 @@ export function useWorkstationChat({
       schedulePostAcceptSettlementCheck(600);
       // Prompt was accepted by the engine. Streaming is now in progress over SSE.
       // Finalization is handled by the SSE listener (done / error events) or watchdog.
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (rafUpdateId !== null) {
         cancelAnimationFrame(rafUpdateId);
         rafUpdateId = null;
@@ -1880,7 +1886,7 @@ export function useWorkstationChat({
       clearWatchdog();
       clearPostAcceptPoll();
       console.error("[useWorkstationChat] sendPrompt error:", err);
-      toast.error(`Error sending message: ${err?.message || err}`);
+      toast.error(`Error sending message: ${getErrorMessage(err)}`);
       isLocalSendingRef.current = false;
       setStreamingState(false);
       setLiveStatus(null);

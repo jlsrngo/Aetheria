@@ -65,7 +65,13 @@ export const WorkstationRightChatHeader = memo(function WorkstationRightChatHead
   const [isEditingTitle, setIsEditingTitle] = useState(false);
   const [chatTitle, setChatTitle] = useState("Chat");
   const [showSessionMenu, setShowSessionMenu] = useState(false);
-  const [sessionList, setSessionList] = useState<any[]>([]);
+  const [sessionList, setSessionList] = useState<Array<{
+    id: string;
+    title?: string;
+    messageCount?: number;
+    directory?: string;
+    time?: { created?: number | string };
+  }>>([]);
   const [loadingSessions, setLoadingSessions] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -121,12 +127,13 @@ export const WorkstationRightChatHeader = memo(function WorkstationRightChatHead
 
     fetchTitle();
 
-    const handleSessionUpdated = (e: any) => {
-      const targetId = e.detail?.sessionId || e.detail?.sessionID;
-      if (targetId === activeChatId && e.detail?.title) {
-        const nextTitle = isDefaultSessionTitle(e.detail.title)
+    const handleSessionUpdated = (e: Event) => {
+      const detail = (e as CustomEvent<{ sessionId?: string; sessionID?: string; title?: string }>).detail;
+      const targetId = detail?.sessionId || detail?.sessionID;
+      if (targetId === activeChatId && detail?.title) {
+        const nextTitle = isDefaultSessionTitle(detail.title)
           ? "New Chat"
-          : e.detail.title;
+          : detail.title;
         setChatTitle(nextTitle);
         localStorage.setItem(`aetheria_chat_name_${activeChatId}`, nextTitle);
       }

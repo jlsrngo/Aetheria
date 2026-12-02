@@ -38,9 +38,9 @@ export function applyTheme(theme: ThemeMode): void {
   localStorage.setItem(THEME_STORAGE_KEY, theme);
   window.dispatchEvent(new CustomEvent("aetheria-theme-change", { detail: theme }));
 
-  if (typeof (window as any).aetheriaDesktop?.setTheme === "function") {
+  if (typeof window.aetheriaDesktop?.setTheme === "function") {
     const nativeTheme = effectiveTheme === "dark" ? "dark" : "light";
-    (window as any).aetheriaDesktop.setTheme(nativeTheme).catch(() => {});
+    window.aetheriaDesktop.setTheme(nativeTheme).catch(() => {});
   }
 }
 

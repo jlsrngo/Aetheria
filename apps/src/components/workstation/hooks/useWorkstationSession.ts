@@ -88,9 +88,10 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
     getSession(activeChatId)
       .then((sess) => {
         if (isCancelled) return;
+        const sessObj = sess as { directory?: string; location?: { directory?: string } } | null;
         const sessDir = (
-          sess?.directory ||
-          (sess as any)?.location?.directory ||
+          sessObj?.directory ||
+          sessObj?.location?.directory ||
           ""
         )
           .toLowerCase()

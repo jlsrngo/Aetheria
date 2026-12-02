@@ -12,7 +12,7 @@ interface TreeNodeItemProps {
   onDeletePath?: (path: string, name: string) => void;
   onRenamePath?: (oldPath: string, oldName: string, newName: string) => void;
   onAnalyzeFile?: (name: string, path?: string) => void;
-  activeAgentAction?: { toolName: string; args?: any } | null;
+  activeAgentAction?: { toolName: string; args?: Record<string, unknown> } | null;
 }
 
 export const TreeNodeItem = memo(function TreeNodeItem({
@@ -69,10 +69,13 @@ export const TreeNodeItem = memo(function TreeNodeItem({
     onAnalyzeFile?.(node.name, node.nativePath);
   }, [node.name, node.nativePath, onAnalyzeFile]);
 
+  const targetFilename =
+    typeof activeAgentAction?.args?.filename === "string"
+      ? activeAgentAction.args.filename
+      : "";
   const isAgentTarget = Boolean(
-    activeAgentAction?.args?.filename &&
-      (activeAgentAction.args.filename.endsWith(node.name) ||
-        node.name.endsWith(activeAgentAction.args.filename))
+    targetFilename &&
+      (targetFilename.endsWith(node.name) || node.name.endsWith(targetFilename))
   );
 
   if (node.isDir) {

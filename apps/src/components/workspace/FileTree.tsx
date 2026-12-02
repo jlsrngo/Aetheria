@@ -29,7 +29,7 @@ export interface FileTreeProps {
   onDeletePath?: (path: string, name: string) => void;
   onRenamePath?: (oldPath: string, oldName: string, newName: string) => void;
   onAnalyzeFile?: (name: string, path?: string) => void;
-  activeAgentAction?: { toolName: string; args?: any } | null;
+  activeAgentAction?: { toolName: string; args?: Record<string, unknown> } | null;
 }
 
 export default function FileTree({
@@ -65,7 +65,7 @@ export default function FileTree({
       // catch, and produced an empty document indistinguishable from an empty file. The fallback
       // guarded a path with a different rule than the IPC one (resolveInsideWorkspace), so leaving
       // both in place meant two sources of truth about what may be read.
-      const desktop = (window as any).aetheriaDesktop;
+      const desktop = window.aetheriaDesktop;
       if (!desktop?.readFile) {
         console.error("No desktop bridge available; cannot read", filePath);
         onFileClick?.(filePath, fileName, "");
@@ -79,7 +79,7 @@ export default function FileTree({
         return;
       }
       onFileClick?.(filePath, fileName, res?.content ?? "");
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("Error opening file:", err);
     }
   }, [onFileClick]);

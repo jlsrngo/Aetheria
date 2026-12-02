@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { toast } from "sonner";
+import { getErrorMessage } from "../../../lib/utils";
 import { NativeNode } from "../../workspace/tree-utils";
 import { Workspace, LoadState } from "./types";
 
@@ -32,7 +33,7 @@ export function useNativeFileTree({
   const lastLoadedPath = useRef<string | null>(null);
 
   const loadNativeTree = useCallback(async (rootPath: string, force = false) => {
-    const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+    const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
 
     if (!desktop?.getFolderTree) {
       setLoadState("done");
@@ -53,7 +54,7 @@ export function useNativeFileTree({
         setNativeTree([]);
         setLoadState("error");
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       console.error("[Explorer] getFolderTree error:", err);
       setNativeTree([]);
       setLoadState("error");
@@ -94,7 +95,7 @@ export function useNativeFileTree({
   const handleRenamePath = useCallback(
     async (oldPath: string, oldName: string, newName: string) => {
       if (!newName || newName.trim() === oldName) return;
-      const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+      const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
       if (desktop?.renamePath) {
         const lastSlash = Math.max(oldPath.lastIndexOf("\\"), oldPath.lastIndexOf("/"));
         const parentDir = lastSlash !== -1 ? oldPath.substring(0, lastSlash) : "";
@@ -108,8 +109,8 @@ export function useNativeFileTree({
           } else {
             toast.error(res?.error || "Failed to rename");
           }
-        } catch (err: any) {
-          toast.error(`Rename failed: ${err.message}`);
+        } catch (err: unknown) {
+          toast.error(`Rename failed: ${getErrorMessage(err)}`);
         }
       }
     },
@@ -126,7 +127,7 @@ export function useNativeFileTree({
     if (!deleteTarget) return;
     const { path: targetPath, name: targetName } = deleteTarget;
     setDeleteTarget(null);
-    const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+    const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
     if (desktop?.deletePath) {
       try {
         const res = await desktop.deletePath(targetPath);
@@ -136,8 +137,8 @@ export function useNativeFileTree({
         } else {
           toast.error(res?.error || "Failed to delete");
         }
-      } catch (err: any) {
-        toast.error(`Delete failed: ${err.message}`);
+      } catch (err: unknown) {
+        toast.error(`Delete failed: ${getErrorMessage(err)}`);
       }
     }
   }, [deleteTarget, handleRefresh]);
@@ -146,7 +147,7 @@ export function useNativeFileTree({
     async (fileName: string) => {
       if (!fileName || !fileName.trim() || !activeWorkspace?.rootPath) return;
       const cleanName = fileName.trim();
-      const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+      const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
       const separator = activeWorkspace.rootPath.includes("\\") ? "\\" : "/";
       const fullPath = `${activeWorkspace.rootPath}${separator}${cleanName}`;
 
@@ -160,8 +161,8 @@ export function useNativeFileTree({
           } else {
             toast.error(res?.error || "Failed to create file");
           }
-        } catch (err: any) {
-          toast.error(`Create file failed: ${err.message}`);
+        } catch (err: unknown) {
+          toast.error(`Create file failed: ${getErrorMessage(err)}`);
         }
       } else {
         toast.info("File creation requires the desktop app");
@@ -174,7 +175,7 @@ export function useNativeFileTree({
     async (folderName: string) => {
       if (!folderName || !folderName.trim() || !activeWorkspace?.rootPath) return;
       const cleanName = folderName.trim();
-      const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+      const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
       const separator = activeWorkspace.rootPath.includes("\\") ? "\\" : "/";
       const fullPath = `${activeWorkspace.rootPath}${separator}${cleanName}`;
 
@@ -187,8 +188,8 @@ export function useNativeFileTree({
           } else {
             toast.error(res?.error || "Failed to create folder");
           }
-        } catch (err: any) {
-          toast.error(`Create folder failed: ${err.message}`);
+        } catch (err: unknown) {
+          toast.error(`Create folder failed: ${getErrorMessage(err)}`);
         }
       }
     },

@@ -1,6 +1,16 @@
 import { apiFetch } from "./api";
+import { getTauriInternals } from "./utils";
+import type {
+  DesktopEngineInfo,
+  DesktopFileReadResult,
+  DesktopFolderTreeResult,
+  DesktopMutationResult,
+} from "../types/desktop";
 
-async function postDesktopJson(endpoint: string, body?: any): Promise<any> {
+async function postDesktopJson<T = DesktopMutationResult>(
+  endpoint: string,
+  body?: Record<string, unknown>,
+): Promise<T | null> {
   try {
     const res = await apiFetch(endpoint, {
       method: "POST",
@@ -8,7 +18,7 @@ async function postDesktopJson(endpoint: string, body?: any): Promise<any> {
       body: JSON.stringify(body || {}),
     });
     if (!res.ok) return null;
-    return await res.json();
+    return (await res.json()) as T;
   } catch (err) {
     console.warn(`[desktopBridge] Call to ${endpoint} failed:`, err);
     return null;
@@ -33,14 +43,14 @@ export async function syncWorkspaceScaffold(folderPath: string): Promise<void> {
 export function initDesktopBridge(): void {
   if (typeof window === "undefined") return;
 
-  const existing = (window as any).aetheriaDesktop;
-  if (existing?.getFolderTree && existing?.pickFolder) {
+  const existing = window.aetheriaDesktop;
+  if (typeof existing?.getFolderTree === "function" && typeof existing?.pickFolder === "function") {
     return; // Already initialized by Electron or prior script
   }
 
-  const tauri = (window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__;
+  const tauri = getTauriInternals();
 
-  (window as any).aetheriaDesktop = {
+  window.aetheriaDesktop = {
     isDesktop: true,
     platform: "win32",
     runtime: "rust-tauri-axum",
@@ -93,7 +103,7 @@ export function initDesktopBridge(): void {
     },
 
     getFolderTree: async (folderPath: string) => {
-      return postDesktopJson("/api/desktop/folder-tree", { folderPath });
+      return postDesktopJson<DesktopFolderTreeResult>("/api/desktop/folder-tree", { folderPath });
     },
 
     initWorkspace: async (folderPath: string) => {
@@ -101,7 +111,7 @@ export function initDesktopBridge(): void {
     },
 
     readFile: async (filePath: string) => {
-      return postDesktopJson("/api/desktop/read-file", { filePath });
+      return postDesktopJson<DesktopFileReadResult>("/api/desktop/read-file", { filePath });
     },
 
     writeFile: async (filePath: string, content: string) => {
@@ -132,60 +142,41 @@ export function initDesktopBridge(): void {
       return postDesktopJson("/api/desktop/open-path", { filePath });
     },
 
+    // Legacy compatibility aliases routed to open_path / /api/desktop/open-path
     openExcelNative: async (filePath: string) => {
       if (tauri?.invoke) {
-        try { await tauri.invoke("open_excel_native", { path: filePath }); return; } catch {}
+        try { await tauri.invoke("open_path", { path: filePath }); return; } catch {}
       }
-      return postDesktopJson("/api/desktop/open-excel", { filePath });
+      return postDesktopJson("/api/desktop/open-path", { filePath });
     },
 
     openWordNative: async (filePath: string) => {
       if (tauri?.invoke) {
-        try { await tauri.invoke("open_word_native", { path: filePath }); return; } catch {}
+        try { await tauri.invoke("open_path", { path: filePath }); return; } catch {}
       }
-      return postDesktopJson("/api/desktop/open-word", { filePath });
+      return postDesktopJson("/api/desktop/open-path", { filePath });
     },
 
     openPptNative: async (filePath: string) => {
       if (tauri?.invoke) {
-        try { await tauri.invoke("open_ppt_native", { path: filePath }); return; } catch {}
+        try { await tauri.invoke("open_path", { path: filePath }); return; } catch {}
       }
-      return postDesktopJson("/api/desktop/open-ppt", { filePath });
-    },
-
-    parseExcel: async (filePath: string) => {
-      return postDesktopJson("/api/desktop/parse-excel", { filePath });
-    },
-
-    parseWord: async (filePath: string) => {
-      return postDesktopJson("/api/desktop/parse-word", { filePath });
-    },
-
-    parsePpt: async (filePath: string) => {
-      return postDesktopJson("/api/desktop/parse-ppt", { filePath });
-    },
-
-    parsePdf: async (filePath: string, maxPages?: number) => {
-      return postDesktopJson("/api/desktop/parse-pdf", { filePath, maxPages });
-    },
-
-    writeExcel: async (filePath: string, rows: any[], sheetName?: string) => {
-      return postDesktopJson("/api/desktop/write-excel", { filePath, rows, sheetName });
+      return postDesktopJson("/api/desktop/open-path", { filePath });
     },
 
     readBinaryFile: async (filePath: string) => {
-      return postDesktopJson("/api/desktop/read-binary", { filePath });
+      return postDesktopJson<DesktopFileReadResult>("/api/desktop/read-binary", { filePath });
     },
 
     readClipboardImage: async () => {
-      const res = await postDesktopJson("/api/desktop/read-clipboard-image", {});
+      const res = await postDesktopJson<DesktopFileReadResult>("/api/desktop/read-clipboard-image", {});
       return res?.dataUrl || null;
     },
 
     getEngineInfo: async () => {
       try {
         const res = await apiFetch("/api/desktop/engine-info");
-        return await res.json();
+        return (await res.json()) as DesktopEngineInfo;
       } catch {
         return null;
       }

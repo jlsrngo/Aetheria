@@ -118,8 +118,12 @@ export function parseContentBlocks(rawContent: string): ContentBlock[] {
   return blocks.length > 0 ? blocks : [{ type: "text", content }];
 }
 
+interface MarkdownSlotProps {
+  children?: React.ReactNode;
+}
+
 const MARKDOWN_COMPONENTS = {
-  p: ({ children }: any) => {
+  p: ({ children }: MarkdownSlotProps) => {
     const first = Array.isArray(children) ? children[0] : children;
     const str = typeof first === "string" ? first : "";
     if (str.trimStart().startsWith("⚠️")) {
@@ -141,28 +145,28 @@ const MARKDOWN_COMPONENTS = {
     );
   },
   hr: () => <hr className="my-2.5 border-t border-[var(--border-color)] w-full" />,
-  strong: ({ children }: any) => (
+  strong: ({ children }: MarkdownSlotProps) => (
     <strong className="font-semibold text-[var(--text-primary)]">{children}</strong>
   ),
-  ul: ({ children }: any) => (
+  ul: ({ children }: MarkdownSlotProps) => (
     <ul className="list-disc ml-4 my-1 space-y-1 break-words [word-break:break-word]">
       {children}
     </ul>
   ),
-  ol: ({ children }: any) => (
+  ol: ({ children }: MarkdownSlotProps) => (
     <ol className="list-decimal ml-4 my-1 space-y-1 break-words [word-break:break-word]">
       {children}
     </ol>
   ),
-  li: ({ children }: any) => (
+  li: ({ children }: MarkdownSlotProps) => (
     <li className="leading-snug break-words [word-break:break-word]">{children}</li>
   ),
-  code: ({ children }: any) => (
+  code: ({ children }: MarkdownSlotProps) => (
     <code className="bg-[var(--bg-panel-sub)] text-[var(--text-primary)] px-1.5 py-0.5 rounded font-mono text-[11px] border border-[var(--border-color)] break-words [word-break:break-word]">
       {children}
     </code>
   ),
-  pre: ({ children }: any) => (
+  pre: ({ children }: MarkdownSlotProps) => (
     <pre className="bg-[var(--bg-panel-sub)] p-2.5 rounded-lg overflow-x-auto max-w-full my-2 font-mono text-[11px] border border-[var(--border-color)] text-[var(--text-primary)] [&_code]:bg-transparent [&_code]:p-0 [&_code]:border-0">
       {children}
     </pre>
@@ -189,13 +193,13 @@ const MARKDOWN_COMPONENTS = {
 };
 
 const CELL_MARKDOWN_COMPONENTS = {
-  p: ({ children }: any) => <>{children}</>,
-  strong: ({ children }: any) => (
+  p: ({ children }: MarkdownSlotProps) => <>{children}</>,
+  strong: ({ children }: MarkdownSlotProps) => (
     <strong className="font-semibold text-[var(--text-primary)]">
       {children}
     </strong>
   ),
-  code: ({ children }: any) => (
+  code: ({ children }: MarkdownSlotProps) => (
     <code className="bg-[var(--bg-panel)] text-[var(--text-primary)] px-1.5 py-0.5 rounded font-mono text-[11px] border border-[var(--border-color)] break-words [word-break:break-word]">
       {children}
     </code>

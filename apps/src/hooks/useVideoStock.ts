@@ -96,11 +96,12 @@ export function useVideoStock() {
     try {
       const saved = localStorage.getItem(STORAGE_KEY);
       if (saved) {
-        const parsed = JSON.parse(saved);
+        const parsed: unknown = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          const ids = new Set(parsed.map((p: any) => p.id));
+          const validParsed = parsed as StockVideoItem[];
+          const ids = new Set(validParsed.map((p) => p.id));
           const missing = DEFAULT_STOCK_ITEMS.filter((item) => !ids.has(item.id));
-          return [...missing, ...parsed];
+          return [...missing, ...validParsed];
         }
       }
     } catch {}

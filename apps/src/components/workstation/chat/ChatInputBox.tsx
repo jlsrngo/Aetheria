@@ -139,9 +139,13 @@ export const ChatInputBox = memo(function ChatInputBox({
       const res = await apiFetch(`${API_BASE}/studio/voice-presets`);
       const data = await res.json();
       if (data.success && data.presets?.aetheria?.styles) {
-        const styles = data.presets.aetheria.styles;
+        interface VoicePresetStyle {
+          label?: string;
+          controlInstruction?: string;
+        }
+        const styles = data.presets.aetheria.styles as Record<string, VoicePresetStyle>;
         const mapped: Array<{ id: string; name: string; command: string; description: string }> = [];
-        for (const [key, val] of Object.entries<any>(styles)) {
+        for (const [key, val] of Object.entries(styles)) {
           const cmdName = `/audio:${key}`;
           mapped.push({
             id: key,

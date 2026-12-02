@@ -132,8 +132,8 @@ export function VideoPresetPanel({
       }
       setExtractedReport(data.reportMarkdown || "Blueprint berhasil diekstrak.");
       toast.success("Blueprint visual, palet warna & keyframe berhasil diekstrak!");
-    } catch (err: any) {
-      toast.error(`Error ekstraksi: ${err?.message || String(err)}`);
+    } catch (err: unknown) {
+      toast.error(`Error ekstraksi: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsExtracting(false);
     }
@@ -316,7 +316,7 @@ ${customNote}`;
             <label className="text-[10px] text-[var(--text-muted)]">Rasio Kanvas</label>
             <select
               value={aspectRatio}
-              onChange={(e) => setAspectRatio(e.target.value as any)}
+              onChange={(e) => setAspectRatio(e.target.value as "9:16" | "16:9" | "1:1")}
               className="w-full px-2 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
             >
               <option value="9:16">9:16 (TikTok / Reels)</option>
@@ -329,7 +329,7 @@ ${customNote}`;
             <label className="text-[10px] text-[var(--text-muted)]">Tempo Transisi</label>
             <select
               value={pacing}
-              onChange={(e) => setPacing(e.target.value as any)}
+              onChange={(e) => setPacing(e.target.value as "fast" | "balanced" | "cinematic")}
               className="w-full px-2 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-color)] text-xs text-[var(--text-primary)]"
             >
               <option value="fast">Fast Hook (TikTok Dynamic)</option>

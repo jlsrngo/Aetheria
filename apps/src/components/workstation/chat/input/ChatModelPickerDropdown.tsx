@@ -81,7 +81,7 @@ export const ChatModelPickerDropdown = memo(function ChatModelPickerDropdown({
                       {desc.badge}
                     </span>
                   )}
-                  {(m as any).isRetired && (
+                  {"isRetired" in m && Boolean((m as { isRetired?: boolean }).isRetired) && (
                     <span
                       className="text-[9px] px-1 py-0.2 rounded bg-[#cf6613] text-white font-normal"
                       title="Reported unavailable by provider. Click to select and retry."

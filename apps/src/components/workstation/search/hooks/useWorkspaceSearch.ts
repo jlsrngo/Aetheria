@@ -59,11 +59,18 @@ export function useWorkspaceSearch({
         const res = await engineFetch(url);
         if (res.ok) {
           const data = await res.json();
-          const rawList: any[] = Array.isArray(data) ? data : data?.data || [];
+          interface FindMatchEntry {
+            path?: { text?: string } | string;
+            lines?: { text?: string };
+            line?: string;
+            line_number?: number;
+          }
+          const rawList: FindMatchEntry[] = Array.isArray(data) ? data : data?.data || [];
           const map = new Map<string, GroupedContentMatch>();
 
           for (const item of rawList) {
-            const relPath = String(item?.path?.text || item?.path || "").replace(/\\/g, "/");
+            const rawPath = typeof item?.path === "object" ? item?.path?.text : item?.path;
+            const relPath = String(rawPath || "").replace(/\\/g, "/");
             if (!relPath) continue;
             const fileName = relPath.split("/").pop() || relPath;
             const lineText = String(item?.lines?.text || item?.line || "").trim();

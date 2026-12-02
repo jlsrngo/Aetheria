@@ -209,8 +209,8 @@ export function AudioPresetPanel({
       setIsCreatingNew(false);
       setSelectedId(data.preset?.id || targetId);
       toast.success(`Preset "${data.preset?.id || targetId}" berhasil disimpan!`);
-    } catch (err: any) {
-      toast.error(`Error: ${err?.message || String(err)}`);
+    } catch (err: unknown) {
+      toast.error(`Error: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsSaving(false);
     }
@@ -254,8 +254,8 @@ export function AudioPresetPanel({
           audioRef.current.play().catch(() => {});
         }
       }, 80);
-    } catch (err: any) {
-      toast.error(`Gagal mengetes suara: ${err?.message || String(err)}`);
+    } catch (err: unknown) {
+      toast.error(`Gagal mengetes suara: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsTesting(false);
     }

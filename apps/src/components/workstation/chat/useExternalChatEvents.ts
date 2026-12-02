@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import { Message } from "./types";
 import { LiveStatusData, StepItem, formatToolStepLabel } from "../LiveExecutionBadge";
 import { subscribeEvents, mapEngineEvent, isSessionActive } from "../../../lib/engine";
+import { EngineEventData } from "../../../types/desktop";
 import { dispatchCompletionNotification } from "./chatDiagnostics";
 
 interface UseExternalChatEventsOptions {
@@ -51,11 +52,14 @@ export function useExternalChatEvents({
       (rawEvent) => {
         const event = mapEngineEvent(rawEvent, activeChatId);
         if (!event) return;
+        const evData =
+          typeof event.data === "object" && event.data !== null ? event.data : undefined;
+        const strData = typeof event.data === "string" ? event.data : "";
 
         // Session title/metadata updates must ALWAYS be processed, even during local streaming!
         if (event.type === "session_updated" || event.type === "session.updated") {
-          const sTitle = event.data?.title;
-          const sId = event.data?.sessionID || event.data?.sessionId || activeChatId;
+          const sTitle = evData?.title;
+          const sId = evData?.sessionID || evData?.sessionId || activeChatId;
           if (sTitle) {
             window.dispatchEvent(
               new CustomEvent("aetheria:session-updated", {
@@ -69,14 +73,15 @@ export function useExternalChatEvents({
         if (isLocalSendingRef.current || isCompactingRef.current) return;
 
         if (event.type === "open_document_app" || event.type === "open_app") {
-          const app = event.data?.app || (event as any)?.properties?.app;
-          const title = event.data?.title || (event as any)?.properties?.title;
+          const evProps = (event as { properties?: EngineEventData }).properties;
+          const app = evData?.app || evProps?.app;
+          const title = evData?.title || evProps?.title;
           const path =
-            event.data?.path ||
-            event.data?.filePath ||
-            (event as any)?.properties?.path ||
-            (event as any)?.properties?.filePath;
-          const content = event.data?.content || (event as any)?.properties?.content;
+            evData?.path ||
+            evData?.filePath ||
+            evProps?.path ||
+            evProps?.filePath;
+          const content = evData?.content || evProps?.content;
           if (app) {
             window.dispatchEvent(
               new CustomEvent("aetheria:open-app", {
@@ -98,18 +103,15 @@ export function useExternalChatEvents({
           }
           setLiveStatus({
             type: "thinking",
-            preview:
-              typeof event.data === "string"
-                ? event.data
-                : "Analyzing request & documents...",
+            preview: strData || "Analyzing request & documents...",
           });
-        } else if (event.type === "reasoning_delta" && event.data) {
+        } else if (event.type === "reasoning_delta" && strData) {
           if (!isStreamingRef.current) {
             setStreamingState(true);
             if (!extStartTime) extStartTime = Date.now();
             queryClient.invalidateQueries({ queryKey: ["chat-messages", activeChatId] });
           }
-          extReasoning += event.data;
+          extReasoning += strData;
           const elapsed = extStartTime
             ? Math.max(1, Math.round((Date.now() - extStartTime) / 1000))
             : 1;
@@ -130,10 +132,10 @@ export function useExternalChatEvents({
             if (!extStartTime) extStartTime = Date.now();
             queryClient.invalidateQueries({ queryKey: ["chat-messages", activeChatId] });
           }
-          const toolName = event.data?.toolName || "action";
+          const toolName = evData?.toolName || "action";
           const label = formatToolStepLabel(
             toolName,
-            event.data?.args || event.data?.input,
+            evData?.args || evData?.input,
             false
           );
           setLiveStatus({
@@ -142,7 +144,7 @@ export function useExternalChatEvents({
             preview: label,
           });
 
-          const stepId = event.data?.callID || `ext-tool-${extSteps.length}`;
+          const stepId = evData?.callID || `ext-tool-${extSteps.length}`;
           const existingStep = extSteps.find((s) => s.id === stepId);
           if (!existingStep) {
             extSteps.push({
@@ -169,15 +171,15 @@ export function useExternalChatEvents({
             },
           ]);
         } else if (event.type === "tool_live_status") {
-          const stepId = event.data?.callID;
+          const stepId = evData?.callID;
           if (stepId) {
             const st = extSteps.find((s) => s.id === stepId);
             if (st) {
               st.status = "completed";
-              const rawInput = event.data?.args || event.data?.input;
+              const rawInput = evData?.args || evData?.input;
               if (rawInput) {
                 st.label = formatToolStepLabel(
-                  st.toolName || event.data?.toolName || "action",
+                  st.toolName || evData?.toolName || "action",
                   rawInput,
                   true
                 );
@@ -190,11 +192,11 @@ export function useExternalChatEvents({
               }
             }
           }
-          const toolName = event.data?.toolName || "action";
+          const toolName = evData?.toolName || "action";
           setLiveStatus({
             type: "tool_live_status",
             toolName,
-            preview: event.data?.preview || `Completed ${toolName}`,
+            preview: evData?.preview || `Completed ${toolName}`,
           });
 
           const elapsed = extStartTime
@@ -213,12 +215,12 @@ export function useExternalChatEvents({
           ]);
           refetchFiles();
           reloadOpenTabsContent();
-        } else if (event.type === "text_delta" && event.data) {
+        } else if (event.type === "text_delta" && strData) {
           if (!isStreamingRef.current) {
             setStreamingState(true);
             if (!extStartTime) extStartTime = Date.now();
           }
-          extText += event.data;
+          extText += strData;
           const elapsed = extStartTime
             ? Math.max(1, Math.round((Date.now() - extStartTime) / 1000))
             : 1;

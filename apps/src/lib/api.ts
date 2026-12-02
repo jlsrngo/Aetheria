@@ -9,13 +9,16 @@
 // Dev browser (no desktop shell): the Vite proxy forwards /api to the engine on :4096,
 // so a relative path is correct and requests go over HTTP as before.
 
+import type { AetheriaDesktopBridge, IpcHttpResponse } from "../types/desktop";
+import { getDesktopBridge, getErrorMessage, getTauriInternals } from "./utils";
+
 const ENGINE_URL = "http://127.0.0.1:4196";
 
 /** The bridge is a separate process on its own port with its own auth; it is not the engine. */
 export const BRIDGE_URL = "http://127.0.0.1:20288";
 
-function desktop(): any {
-  return typeof globalThis !== "undefined" ? (globalThis as any).aetheriaDesktop : undefined;
+function desktop(): AetheriaDesktopBridge | undefined {
+  return getDesktopBridge();
 }
 
 function desktopCredentials() {
@@ -252,7 +255,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
 
     const rawPath = resolveApiPath(input);
     const resolved = withDirectory(rawPath);
-    const serializableInit: Record<string, any> = {};
+    const serializableInit: Record<string, unknown> = {};
     if (init?.method) serializableInit.method = init.method;
     if (init?.body && typeof init.body === "string") serializableInit.body = init.body;
     const h: Record<string, string> = {};
@@ -289,7 +292,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
   }
 
   // ── Native Tauri v2 IPC path (Zero Network / Direct Memory IPC) ──────
-  const tauri = typeof window !== "undefined" ? ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) : undefined;
+  const tauri = getTauriInternals();
   if (tauri?.invoke) {
     if (init?.signal?.aborted) {
       throw new DOMException("The user aborted a request.", "AbortError");
@@ -319,7 +322,7 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
         h["x-aetheria-directory"] = folder;
       }
 
-      const ipcRes = await tauri.invoke("tauri_engine_fetch", {
+      const ipcRes = await tauri.invoke<IpcHttpResponse>("tauri_engine_fetch", {
         req: {
           path: resolved,
           method: init?.method || "GET",
@@ -328,13 +331,13 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
         },
       });
 
-      if (ipcRes && typeof (ipcRes as any).status === "number") {
-        const wrapped = wrapIpcResponse(ipcRes as any);
+      if (ipcRes && typeof ipcRes.status === "number") {
+        const wrapped = wrapIpcResponse(ipcRes);
         if (wrapped.status === 401 && isTauriEnvironment()) {
           const freshToken = await refreshEngineMediaAuth();
           if (freshToken) {
             h["Authorization"] = `Basic ${freshToken}`;
-            const retryIpc = await tauri.invoke("tauri_engine_fetch", {
+            const retryIpc = await tauri.invoke<IpcHttpResponse>("tauri_engine_fetch", {
               req: {
                 path: resolved,
                 method: init?.method || "GET",
@@ -342,8 +345,8 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
                 body: typeof init?.body === "string" ? init.body : undefined,
               },
             });
-            if (retryIpc && typeof (retryIpc as any).status === "number") {
-              return wrapIpcResponse(retryIpc as any);
+            if (retryIpc && typeof retryIpc.status === "number") {
+              return wrapIpcResponse(retryIpc);
             }
           }
         }
@@ -384,14 +387,19 @@ export async function apiFetch(input: RequestInfo | URL, init?: RequestInit): Pr
 /**
  * Direct Tauri native command for Local-CLI operations.
  */
-export async function tauriCliLogin(target: string): Promise<{ success: boolean; message: string }> {
-  const tauri = typeof window !== "undefined" ? ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) : undefined;
+interface CliLoginResult {
+  success: boolean;
+  message: string;
+}
+
+export async function tauriCliLogin(target: string): Promise<CliLoginResult> {
+  const tauri = getTauriInternals();
   if (tauri?.invoke) {
     try {
-      const res: any = await tauri.invoke("tauri_cli_login", { target });
+      const res = await tauri.invoke<{ data?: CliLoginResult } & CliLoginResult>("tauri_cli_login", { target });
       return res?.data || res;
-    } catch (e: any) {
-      return { success: false, message: e?.message || String(e) };
+    } catch (e: unknown) {
+      return { success: false, message: getErrorMessage(e, String(e)) };
     }
   }
   const res = await apiFetch(`${API_BASE}/providers/local-cli/login${directoryQuery()}`, {
@@ -406,11 +414,11 @@ export async function tauriCliLogin(target: string): Promise<{ success: boolean;
 /**
  * Direct Tauri native command for Local-CLI status.
  */
-export async function tauriCliStatus(): Promise<any> {
-  const tauri = typeof window !== "undefined" ? ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) : undefined;
+export async function tauriCliStatus(): Promise<Record<string, unknown>> {
+  const tauri = getTauriInternals();
   if (tauri?.invoke) {
     try {
-      const res: any = await tauri.invoke("tauri_cli_status");
+      const res = await tauri.invoke<{ data?: Record<string, unknown> } & Record<string, unknown>>("tauri_cli_status");
       return res?.data || res;
     } catch {}
   }
@@ -432,11 +440,11 @@ export async function tauriPickFolder(): Promise<string | null> {
       console.warn("[tauriPickFolder] @tauri-apps/api/core invoke failed, trying fallback:", e);
     }
   }
-  const tauri = typeof window !== "undefined" ? ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) : undefined;
+  const tauri = getTauriInternals();
   if (tauri?.invoke) {
     try {
-      const res = await tauri.invoke("pick_folder", {});
-      return (res as string) || null;
+      const res = await tauri.invoke<string | null>("pick_folder", {});
+      return res || null;
     } catch (e) {
       console.error("[tauriPickFolder] Error:", e);
     }
@@ -462,11 +470,11 @@ export async function tauriPickFile(filter?: string): Promise<string | null> {
       console.warn("[tauriPickFile] @tauri-apps/api/core invoke failed, trying fallback:", e);
     }
   }
-  const tauri = typeof window !== "undefined" ? ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) : undefined;
+  const tauri = getTauriInternals();
   if (tauri?.invoke) {
     try {
-      const res = await tauri.invoke("pick_file", { filter });
-      return (res as string) || null;
+      const res = await tauri.invoke<string | null>("pick_file", { filter });
+      return res || null;
     } catch (e) {
       console.error("[tauriPickFile] Error:", e);
     }
@@ -487,7 +495,7 @@ export async function tauriShowInExplorer(path: string): Promise<void> {
       console.warn("[tauriShowInExplorer] @tauri-apps/api/core invoke failed, trying fallback:", e);
     }
   }
-  const tauri = typeof window !== "undefined" ? ((window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__) : undefined;
+  const tauri = getTauriInternals();
   if (tauri?.invoke) {
     try {
       await tauri.invoke("show_in_explorer", { path });
@@ -512,7 +520,7 @@ export async function bridgeFetch(input: string, init?: RequestInit): Promise<Re
     if (input.startsWith("http://")) {
       try { path = new URL(input).pathname + new URL(input).search; } catch {}
     }
-    const serializableInit: Record<string, any> = {};
+    const serializableInit: Record<string, unknown> = {};
     if (init?.method) serializableInit.method = init.method;
     if (init?.body && typeof init.body === "string") serializableInit.body = init.body;
     if (init?.headers) {

@@ -1,6 +1,93 @@
-import { Message, MessagePart, SubagentNoticeItem } from "./types";
+import { Message, MessagePart, QuestionData, QuestionInfo, SubagentNoticeItem } from "./types";
 import { resolveSubagentDisplayTitle } from "./studioTrackUtils";
-import { formatToolStepLabel } from "../LiveExecutionBadge";
+import { StepItem, formatToolStepLabel } from "../LiveExecutionBadge";
+
+interface RawEngineTime {
+  created?: number;
+  updated?: number;
+  completed?: number;
+  start?: number;
+  end?: number;
+}
+
+interface RawToolState {
+  status?: string;
+  input?: Record<string, unknown>;
+  error?: unknown;
+  metadata?: { blocked?: boolean };
+  structured?: { answers?: string[][] };
+  content?: Array<{ text?: string }>;
+}
+
+interface RawEnginePart {
+  id?: string;
+  type?: string;
+  text?: string;
+  name?: string;
+  tool?: string;
+  input?: Record<string, unknown>;
+  args?: Record<string, unknown>;
+  error?: unknown;
+  time?: RawEngineTime;
+  time_created?: number;
+  time_updated?: number;
+  state?: RawToolState;
+  toolInvocation?: {
+    toolName?: string;
+    args?: Record<string, unknown>;
+  };
+}
+
+interface RawQuestionOption {
+  label?: string;
+  text?: string;
+  name?: string;
+  value?: string;
+  description?: string;
+}
+
+interface RawQuestionInput {
+  header?: string;
+  question?: string;
+  multiple?: boolean;
+  custom?: boolean;
+  options?: Array<string | RawQuestionOption>;
+}
+
+interface RawFileAttachment {
+  name?: string;
+  filename?: string;
+  uri?: string;
+  url?: string;
+  mime?: string;
+  mediaType?: string;
+  description?: string;
+}
+
+export interface RawEngineMessage {
+  id?: string;
+  isRustMapped?: boolean;
+  type?: string;
+  role?: string;
+  agent?: string;
+  mode?: string;
+  summary?: boolean;
+  info?: { summary?: boolean };
+  text?: string;
+  content?: string | RawEnginePart[];
+  parts?: RawEnginePart[];
+  time?: RawEngineTime;
+  time_created?: number;
+  time_updated?: number;
+  createdAt?: string;
+  metadata?: { notices?: SubagentNoticeItem[] };
+  error?: { message?: string };
+  sessionID?: string;
+  delivery?: string;
+  files?: RawFileAttachment[];
+  data?: { files?: RawFileAttachment[] };
+  attachments?: RawFileAttachment[];
+}
 
 function parseSubagentNotificationXml(raw: string): SubagentNoticeItem[] {
   const notices: SubagentNoticeItem[] = [];
@@ -26,7 +113,7 @@ function parseSubagentNotificationXml(raw: string): SubagentNoticeItem[] {
   return notices;
 }
 
-function isInternalToolPart(p: any): boolean {
+function isInternalToolPart(p: RawEnginePart | null | undefined): boolean {
   if (!p) return false;
   const input = p.state?.input || p.input || p.args || p.toolInvocation?.args || {};
   const target =
@@ -77,10 +164,10 @@ function cleanReasoningTags(text: string): { cleanText: string; extractedThought
   return { cleanText: clean, extractedThoughts: thoughts };
 }
 
-export function mapEngineMessages(raw: any[]): Message[] {
+export function mapEngineMessages(raw: RawEngineMessage[]): Message[] {
   if (!Array.isArray(raw)) return [];
   if (raw.length > 0 && raw.every((m) => m?.isRustMapped)) {
-    return raw as Message[];
+    return raw as unknown as Message[];
   }
 
   const sortedRaw = [...raw]
@@ -138,7 +225,7 @@ export function mapEngineMessages(raw: any[]): Message[] {
     const role: "user" | "assistant" = msg.type === "user" || msg.role === "user" ? "user" : "assistant";
     let content = "";
     let reasoning = "";
-    let executionSteps: any[] | undefined = undefined;
+    let executionSteps: StepItem[] | undefined = undefined;
     let thoughtSec: number | undefined = undefined;
     let thoughtMs: number | undefined = undefined;
     const parts: MessagePart[] = [];
@@ -149,14 +236,14 @@ export function mapEngineMessages(raw: any[]): Message[] {
     } else if (typeof msg.text === "string") {
       content = msg.text;
     } else if (Array.isArray(msg.content)) {
-      const reasoningParts = msg.content.filter((p: any) => p && p.type === "reasoning");
+      const reasoningParts = msg.content.filter((p) => p && p.type === "reasoning");
       if (reasoningParts.length > 0) {
         reasoning = reasoningParts
-          .map((p: any) => (p && typeof p.text === "string" ? p.text : ""))
+          .map((p) => (p && typeof p.text === "string" ? p.text : ""))
           .filter(Boolean)
           .join("\n\n");
         let totalReasoningTime = 0;
-        reasoningParts.forEach((p: any) => {
+        reasoningParts.forEach((p) => {
           if (p.time?.start && p.time?.end && p.time.end > p.time.start) {
             totalReasoningTime += (p.time.end - p.time.start);
           } else if (p.time?.created && p.time?.completed && p.time.completed > p.time.created) {
@@ -171,23 +258,23 @@ export function mapEngineMessages(raw: any[]): Message[] {
         thoughtSec = totalReasoningTime > 0 ? Math.max(1, Math.round(totalReasoningTime / 1000)) : 1;
       }
 
-      const textParts = msg.content.filter((p: any) => p && p.type === "text" && typeof p.text === "string");
+      const textParts = msg.content.filter((p) => p && p.type === "text" && typeof p.text === "string");
       content = textParts
-        .map((p: any) => p.text)
+        .map((p) => p.text ?? "")
         .join("")
         .replace(/\[Tool call:\s*[a-zA-Z0-9_-]+(?:\([\s\S]*?\))?\]/gi, "")
         .replace(/\[Tool call:[^\]]*\]/gi, "")
         .trim();
 
       const toolParts = msg.content.filter(
-        (p: any) =>
+        (p) =>
           p &&
           (p.type === "tool" || p.type === "tool-invocation") &&
           !isInternalToolPart(p) &&
           (p.name || p.tool || p.toolInvocation?.toolName || "").toLowerCase() !== "question"
       );
       if (toolParts.length > 0) {
-        executionSteps = toolParts.map((t: any, i: number) => {
+        executionSteps = toolParts.map((t, i) => {
           const toolName = t.name || t.tool || t.toolInvocation?.toolName || "action";
           const input = t.state?.input || t.input || t.args || t.toolInvocation?.args || {};
           const isError = t.state?.status === "error" || t.state?.status === "failed" || Boolean(t.error) || Boolean(t.state?.error) || Boolean(t.state?.metadata?.blocked);
@@ -206,14 +293,14 @@ export function mapEngineMessages(raw: any[]): Message[] {
 
     // 2. Text & reasoning from msg.parts
     if (Array.isArray(msg.parts)) {
-      const reasoningParts = msg.parts.filter((p: any) => p && p.type === "reasoning");
+      const reasoningParts = msg.parts.filter((p) => p && p.type === "reasoning");
       if (reasoningParts.length > 0) {
         reasoning = reasoningParts
-          .map((p: any) => (p && typeof p.text === "string" ? p.text : ""))
+          .map((p) => (p && typeof p.text === "string" ? p.text : ""))
           .filter(Boolean)
           .join("\n\n");
         let totalReasoningTime = 0;
-        reasoningParts.forEach((p: any) => {
+        reasoningParts.forEach((p) => {
           if (p.time?.start && p.time?.end && p.time.end > p.time.start) {
             totalReasoningTime += (p.time.end - p.time.start);
           } else if (p.time?.created && p.time?.completed && p.time.completed > p.time.created) {
@@ -229,14 +316,14 @@ export function mapEngineMessages(raw: any[]): Message[] {
       }
 
       const toolInvocations = msg.parts.filter(
-        (p: any) =>
+        (p) =>
           p &&
           (p.type === "tool" || p.type === "tool-invocation") &&
           !isInternalToolPart(p) &&
           (p.name || p.tool || p.toolInvocation?.toolName || "").toLowerCase() !== "question"
       );
       if (toolInvocations.length > 0) {
-        executionSteps = toolInvocations.map((t: any, i: number) => {
+        executionSteps = toolInvocations.map((t, i) => {
           const toolName = t.name || t.tool || t.toolInvocation?.toolName || "action";
           const input = t.state?.input || t.input || t.args || t.toolInvocation?.args || {};
           const isError = t.state?.status === "error" || t.state?.status === "failed" || Boolean(t.error) || Boolean(t.state?.error) || Boolean(t.state?.metadata?.blocked);
@@ -252,8 +339,8 @@ export function mapEngineMessages(raw: any[]): Message[] {
         });
       }
 
-      const textParts = msg.parts.filter((p: any) => p && p.type === "text" && typeof p.text === "string");
-      content = textParts.map((p: any) => p.text).join("");
+      const textParts = msg.parts.filter((p) => p && p.type === "text" && typeof p.text === "string");
+      content = textParts.map((p) => p.text ?? "").join("");
     }
 
     if (msg.error?.message) {
@@ -285,8 +372,12 @@ export function mapEngineMessages(raw: any[]): Message[] {
     content = cleanedContent;
 
     // 3. Build chronological parts
-    const sourceArray = Array.isArray(msg.parts) ? msg.parts : Array.isArray(msg.content) ? msg.content : [];
-    sourceArray.forEach((p: any, pIdx: number) => {
+    const sourceArray: RawEnginePart[] = Array.isArray(msg.parts)
+      ? msg.parts
+      : Array.isArray(msg.content)
+      ? msg.content
+      : [];
+    sourceArray.forEach((p, pIdx) => {
       if (!p) return;
       if (p.type === "reasoning" && typeof p.text === "string" && p.text.trim()) {
         let durSec: number | undefined = undefined;
@@ -317,24 +408,27 @@ export function mapEngineMessages(raw: any[]): Message[] {
         const input = p.state?.input || p.input || p.args || p.toolInvocation?.args || {};
 
         if (toolName.toLowerCase() === "question") {
-          const rawQuestions = Array.isArray(input.questions)
-            ? input.questions
-            : input.question
-            ? [input]
+          const rawQuestions: RawQuestionInput[] = Array.isArray(input.questions)
+            ? (input.questions as RawQuestionInput[])
+            : typeof input.question === "string"
+            ? [input as unknown as RawQuestionInput]
             : [];
           if (rawQuestions.length > 0) {
             const isAnswered =
               p.state?.status === "completed" ||
               Boolean(p.state?.structured?.answers?.length) ||
-              Boolean(p.state?.content?.some((c: any) => c.text?.includes("User has answered")));
+              Boolean(p.state?.content?.some((c) => c.text?.includes("User has answered")));
             const selectedAnswer =
               p.state?.structured?.answers?.[0]?.[0] ||
               p.state?.content?.[0]?.text?.match(/="([^"]+)"/)?.[1] ||
               undefined;
-            const normalizedQuestions = rawQuestions.map((q: any) => ({
-              ...q,
+            const normalizedQuestions: QuestionInfo[] = rawQuestions.map((q) => ({
+              header: q.header,
+              question: q.question || "",
+              multiple: q.multiple,
+              custom: q.custom,
               options: Array.isArray(q.options)
-                ? q.options.map((opt: any, optIdx: number) =>
+                ? q.options.map((opt, optIdx) =>
                     typeof opt === "string"
                       ? { label: opt }
                       : {
@@ -411,13 +505,17 @@ export function mapEngineMessages(raw: any[]): Message[] {
 
     const rawFiles = msg.files || msg.data?.files || msg.attachments;
     const mappedFiles = Array.isArray(rawFiles) && rawFiles.length > 0
-      ? rawFiles.map((f: any) => ({
+      ? rawFiles.map((f) => ({
           name: f.name || f.filename,
-          uri: f.uri || f.url,
+          uri: f.uri || f.url || "",
           mime: f.mime || f.mediaType,
           description: f.description,
         }))
       : undefined;
+
+    const questionPart = parts.find(
+      (p): p is { type: "question"; data: QuestionData } => p.type === "question"
+    );
 
     return {
       id: msg.id || `${role}-${idx}-${Date.now()}`,
@@ -429,9 +527,9 @@ export function mapEngineMessages(raw: any[]): Message[] {
       thoughtSec: thoughtSec,
       thoughtMs: thoughtMs,
       parts: parts.length > 0 ? parts : undefined,
-      question: (parts.find((p) => p.type === "question") as any)?.data,
+      question: questionPart?.data,
       files: mappedFiles,
-      createdAt: msg.createdAt || msg.time?.created || (msg.time?.start ? msg.time.start : undefined),
+      createdAt: msg.createdAt || (typeof msg.time?.created === "number" ? new Date(msg.time.created).toISOString() : undefined) || (typeof msg.time?.start === "number" ? new Date(msg.time.start).toISOString() : undefined),
       summary: Boolean(msg.summary || msg.info?.summary),
     };
   });

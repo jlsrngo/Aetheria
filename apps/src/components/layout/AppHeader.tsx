@@ -5,6 +5,7 @@ import { AetheriaLogo } from "../common/AetheriaLogo";
 import { useTheme } from "../../lib/theme";
 import { useI18n } from "../../lib/i18n";
 import { TopMenuBar } from "./TopMenuBar";
+import { getTauriInternals } from "../../lib/utils";
 
 interface AppHeaderProps {
   activeFolder: string;
@@ -13,7 +14,7 @@ interface AppHeaderProps {
 }
 
 const invokeTauri = async (cmd: string, pluginCmd?: string): Promise<boolean> => {
-  const tauri = (window as any).__TAURI_INTERNALS__ || (window as any).__TAURI__;
+  const tauri = getTauriInternals();
   if (tauri?.invoke) {
     try {
       await tauri.invoke(cmd);
@@ -62,24 +63,24 @@ export const AppHeader = memo(function AppHeader({
   }, [theme, setTheme]);
 
   const handleMinimize = useCallback(async () => {
-    if ((window as any).aetheriaDesktop?.minimize) {
-      (window as any).aetheriaDesktop.minimize();
+    if (window.aetheriaDesktop?.minimize) {
+      window.aetheriaDesktop.minimize();
       return;
     }
     await invokeTauri("window_minimize", "plugin:window|minimize");
   }, []);
 
   const handleMaximize = useCallback(async () => {
-    if ((window as any).aetheriaDesktop?.maximize) {
-      (window as any).aetheriaDesktop.maximize();
+    if (window.aetheriaDesktop?.maximize) {
+      window.aetheriaDesktop.maximize();
       return;
     }
     await invokeTauri("window_toggle_maximize", "plugin:window|toggle_maximize");
   }, []);
 
   const handleClose = useCallback(async () => {
-    if ((window as any).aetheriaDesktop?.close) {
-      (window as any).aetheriaDesktop.close();
+    if (window.aetheriaDesktop?.close) {
+      window.aetheriaDesktop.close();
       return;
     }
     await invokeTauri("window_close", "plugin:window|close");
@@ -88,7 +89,7 @@ export const AppHeader = memo(function AppHeader({
   const handleHeaderMouseDown = useCallback((e: React.MouseEvent) => {
     if ((e.target as HTMLElement).closest('[style*="no-drag"], [data-tauri-drag-region="false"], button, nav, a, input')) return;
     invokeTauri("plugin:window|start_dragging");
-    (window as any).aetheriaDesktop?.startDrag?.();
+    window.aetheriaDesktop?.startDrag?.();
   }, []);
 
   const handleHeaderDoubleClick = useCallback((e: React.MouseEvent) => {

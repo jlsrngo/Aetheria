@@ -57,10 +57,10 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
         },
       ]);
 
-      const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+      const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
       if (desktop?.writeFile) {
         const internalAttachmentPath = `.aetheria/attachments/${resolvedName}`;
-        desktop.writeFile(internalAttachmentPath, dataUrl).catch((e: any) => {
+        desktop.writeFile(internalAttachmentPath, dataUrl).catch((e: unknown) => {
           console.warn("[useChatInputClipboard] Could not cache attachment internally:", e);
         });
       }
@@ -102,10 +102,10 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
             },
           ]);
 
-          const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+          const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
           if (desktop?.writeFile) {
             const internalAttachmentPath = `.aetheria/attachments/${resolvedName}`;
-            desktop.writeFile(internalAttachmentPath, dataUrl).catch((e: any) => {
+            desktop.writeFile(internalAttachmentPath, dataUrl).catch((e: unknown) => {
               console.warn("[useChatInputClipboard] Could not cache attachment internally:", e);
             });
           }
@@ -164,7 +164,7 @@ export function useChatInputClipboard({ textareaRef }: UseChatInputClipboardOpti
 
       // 2. Fallback: Desktop native Win32 clipboard image when WebView2 omits image items
       if (shouldProbeDesktopClipboardImage(clipboardData, fileList.length)) {
-        const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+        const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
         if (typeof desktop?.readClipboardImage === "function") {
           try {
             const nativeDataUrl = await desktop.readClipboardImage();

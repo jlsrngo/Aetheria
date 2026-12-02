@@ -522,7 +522,7 @@ export function setStoredLanguage(_lang: Language): void {
 }
 
 export function t(key: TranslationKey, fallback?: string): string {
-  return (enDict as any)[key] || fallback || key;
+  return enDict[key] || fallback || key;
 }
 
 export function useI18n() {
@@ -546,7 +546,7 @@ export function useI18n() {
 
   const translate = useCallback(
     (key: TranslationKey, fallback?: string) => {
-      return (enDict as any)[key] || fallback || key;
+      return enDict[key] || fallback || key;
     },
     []
   );

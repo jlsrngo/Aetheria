@@ -38,8 +38,24 @@ export function SettingsPage() {
         }
       }
 
-      const mJson = modelRes.ok ? await modelRes.json() : { data: [] };
-      const rawModels: any[] = mJson.data || [];
+      interface RawModelEntry {
+        id: string;
+        providerID?: string;
+      }
+      interface RawProviderEntry {
+        id: string;
+        name?: string;
+        type?: string;
+        model?: string;
+        baseUrl?: string;
+        apiKey?: string;
+        active?: boolean;
+        priority?: number;
+        isCli?: boolean;
+      }
+
+      const mJson = modelRes.ok ? ((await modelRes.json()) as { data?: RawModelEntry[] }) : { data: [] };
+      const rawModels: RawModelEntry[] = mJson.data || [];
 
       const catalogMap: Record<string, string[]> = {};
       for (const m of rawModels) {
@@ -51,12 +67,12 @@ export function SettingsPage() {
       setAvailableCatalogModels(catalogMap);
 
       if (providersRes.ok) {
-        const pJson = await providersRes.json();
-        const rawProviders: any[] = pJson.data || [];
+        const pJson = (await providersRes.json()) as { data?: RawProviderEntry[] };
+        const rawProviders: RawProviderEntry[] = pJson.data || [];
 
         if (rawProviders.length > 0) {
           const savedActiveId = localStorage.getItem("aetheria_active_provider");
-          const activeRawP = rawProviders.find((p: any) => p.id === savedActiveId);
+          const activeRawP = rawProviders.find((p) => p.id === savedActiveId);
           const isCliActive = savedActiveId
             ? (typeof activeRawP?.isCli === "boolean"
                 ? activeRawP.isCli
@@ -65,20 +81,20 @@ export function SettingsPage() {
 
           const activeId = isCliActive
             ? null
-            : (savedActiveId && rawProviders.some((p: any) => p.id === savedActiveId)
+            : (savedActiveId && rawProviders.some((p) => p.id === savedActiveId)
                 ? savedActiveId
-                : (rawProviders.find((p: any) => p.active)?.id || null));
+                : (rawProviders.find((p) => p.active)?.id || null));
 
-          const mapped: Provider[] = rawProviders.map((p: any, idx: number) => {
+          const mapped: Provider[] = rawProviders.map((p, idx: number) => {
             const savedSelected = localStorage.getItem("aetheria_provider_models_" + p.id);
-            const associatedModels = rawModels.filter((m: any) => m.providerID === p.id);
+            const associatedModels = rawModels.filter((m) => m.providerID === p.id);
             let modelNames = "";
             if (savedSelected && savedSelected.trim()) {
               modelNames = savedSelected.trim();
             } else if (p.model && p.model.trim()) {
               modelNames = p.model.trim();
             } else {
-              const defaults = catalogMap[p.id] || associatedModels.map((m: any) => m.id);
+              const defaults = catalogMap[p.id] || associatedModels.map((m) => m.id);
               modelNames = defaults.slice(0, 3).join(", ") || "default";
             }
 

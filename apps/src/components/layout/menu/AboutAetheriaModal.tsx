@@ -79,7 +79,7 @@ export const AboutAetheriaModal = memo(function AboutAetheriaModal({
     let active = true;
     async function loadInfo() {
       try {
-        const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+        const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
         if (desktop?.getEngineInfo) {
           const info = await desktop.getEngineInfo();
           if (active && info) setEngineInfo(info);
@@ -120,11 +120,11 @@ export const AboutAetheriaModal = memo(function AboutAetheriaModal({
           message: "Unable to reach update server.",
         });
       }
-    } catch (err: any) {
+    } catch (err: unknown) {
       setUpdateResult({
         checked: true,
         hasUpdate: false,
-        message: err?.message || "Offline",
+        message: err instanceof Error ? err.message : "Offline",
       });
     } finally {
       setCheckingUpdate(false);
@@ -161,7 +161,7 @@ export const AboutAetheriaModal = memo(function AboutAetheriaModal({
   // Clean, modern Native Rust architecture specifications.
   // Outdated Electron/Node.js/V8 lines are completely eliminated.
   const specs = useMemo(() => {
-    const desktop = typeof window !== "undefined" && (window as any).aetheriaDesktop;
+    const desktop = typeof window !== "undefined" ? window.aetheriaDesktop : undefined;
     const sys = desktop?.getSystemInfo ? desktop.getSystemInfo() : null;
     const chromeMatch = typeof navigator !== "undefined" ? navigator.userAgent.match(/Chrome\/([0-9.]+)/) : null;
     const info = engineInfo || sys || {};

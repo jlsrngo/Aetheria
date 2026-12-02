@@ -4,6 +4,8 @@
 // this file used to carry its own copy of the first two, and the copy without credentials is how 19
 // call sites would have broken when the engine started requiring a password.
 import { authHeader, engineUrl, isDesktopBundle, apiFetch, normalizeDirectoryPath } from "./api";
+import { getDesktopBridge, getTauriInternals } from "./utils";
+import type { EngineEventData, EngineStreamEvent } from "../types/desktop";
 import type { SessionJobRecord } from "../components/workstation/chat/types";
 
 function base(): string {
@@ -206,7 +208,7 @@ export async function summarizeSession(
 }
 
 export async function getMessages(sessionID: string, opts?: { limit?: number; order?: "asc" | "desc"; format?: "ui" | "raw" }) {
-  const allMessages: any[] = [];
+  const allMessages: Array<Record<string, unknown>> = [];
   let nextCursor: string | undefined = undefined;
   const requestedLimit = opts?.limit;
   const pageLimit = Math.min(requestedLimit || 200, 200);
@@ -342,11 +344,11 @@ function broadcastFileEditedDomEvent(rawEvent: unknown): void {
 }
 
 export function subscribeEvents(
-  onEvent: (event: { type: string; data?: any }) => void,
+  onEvent: (event: EngineStreamEvent) => void,
   signal?: AbortSignal,
   directory?: string,
 ) {
-  const notifySubscriber = (ev: { type: string; data?: any }) => {
+  const notifySubscriber = (ev: EngineStreamEvent) => {
     broadcastFileEditedDomEvent(ev);
     onEvent(ev);
   };
@@ -370,17 +372,16 @@ export function subscribeEvents(
       })()
     : controller.signal;
 
-  const d = typeof globalThis !== "undefined" ? (globalThis as any).aetheriaDesktop : undefined;
+  const d = getDesktopBridge();
 
   // In Tauri the engine runs in-process, so events arrive as Tauri IPC events, not SSE.
-  const tauriInternals =
-    typeof window !== "undefined" ? (window as any).__TAURI_INTERNALS__ : undefined;
+  const tauriInternals = getTauriInternals();
   if (tauriInternals) {
     let unlisten: (() => void) | undefined;
     let disposed = false;
     import("@tauri-apps/api/event")
       .then(({ listen }) =>
-        listen("aetheria-event", (event: any) => {
+        listen<EngineStreamEvent>("aetheria-event", (event) => {
           if (!finalSignal.aborted) notifySubscriber(event.payload);
         }),
       )
@@ -411,15 +412,16 @@ export function subscribeEvents(
     const query = directory ? `?directory=${encodeURIComponent(directory)}` : "";
     const extraHeaders: Record<string, string> = directory ? { "x-aetheria-directory": directory } : {};
 
-    const unsubscribe = d.onEngineSSE(channel, (parsed: any) => {
+    const unsubscribe = d.onEngineSSE(channel, (parsed: EngineStreamEvent) => {
       if (finalSignal.aborted) return;
+      const evData = parsed.data as Record<string, unknown> | undefined;
       if (parsed.type !== "text_delta" && parsed.type !== "reasoning_delta") {
-        console.log("[SSE-IPC-RCVD]", parsed.type, parsed.data?.sessionID || parsed.sessionID);
+        console.log("[SSE-IPC-RCVD]", parsed.type, evData?.sessionID || parsed.sessionID);
       }
       notifySubscriber(parsed);
     });
 
-    d.startEngineSSE(channel, `/api/event${query}`, extraHeaders).catch((err: any) => {
+    d.startEngineSSE(channel, `/api/event${query}`, extraHeaders).catch((err: unknown) => {
       console.warn("[SSE-IPC] Failed to start SSE relay:", err);
     });
 
@@ -540,13 +542,13 @@ export function subscribeEvents(
 const toolCallNameMap = new Map<string, string>();
 
 export function mapEngineEvent(
-  event: { type?: string; data?: any; sessionID?: string; [key: string]: any },
+  event: Partial<EngineStreamEvent> & Record<string, unknown>,
   currentSessionID: string,
-): { type: string; data?: any } | null {
-  const innerPayload = (event as any)?.payload;
+): { type: string; data?: EngineEventData | string } | null {
+  const innerPayload = event.payload;
 
   // Fast-path: pre-normalized by Rust event_normalizer engine
-  const preNormalized = (event as any)?._ui || innerPayload?._ui;
+  const preNormalized = event._ui || innerPayload?._ui;
   if (preNormalized) {
     const sid =
       preNormalized.data?.parentSessionId ||
@@ -558,14 +560,13 @@ export function mapEngineEvent(
   }
 
   const rawType = event.type || innerPayload?.type || "";
-  const payload = innerPayload?.properties || innerPayload?.data || event.data || event.properties || innerPayload || event;
+  const payload = (innerPayload?.properties || innerPayload?.data || event.data || event.properties || innerPayload || event) as EngineEventData;
   const sessionID =
     payload?.parentSessionId ||
     innerPayload?.parentSessionId ||
     payload?.sessionID ||
     event.sessionID ||
-    innerPayload?.sessionID ||
-    (event as any)?.sessionID;
+    innerPayload?.sessionID;
   if (sessionID && sessionID !== currentSessionID) return null;
 
   // Filter out internal compaction events from leaking into chat streams
@@ -574,7 +575,7 @@ export function mapEngineEvent(
     payload?.agent === "compaction" ||
     payload?.summary === true ||
     payload?.mode === "compaction" ||
-    (event as any)?.summary === true
+    event.summary === true
   ) {
     return null;
   }
@@ -770,13 +771,16 @@ export function mapEngineEvent(
             event.error?.message ||
             "An error occurred while processing your request.",
           retryable: Boolean(payload.retryable),
-          status: payload.status ?? null,
+          status: payload.status ?? undefined,
         },
       };
     case "session.execution.failed":
       return null;
     case "session.status": {
-      const statusType = payload.status?.type;
+      const statusType =
+        typeof payload.status === "object" && payload.status !== null
+          ? payload.status.type
+          : undefined;
       if (statusType === "busy") {
         return { type: "session_busy", data: payload };
       } else if (statusType === "idle") {
@@ -863,11 +867,16 @@ export async function listModels() {
 
 // --- Question API ---
 
-export async function fetchSessionQuestions(sessionId: string) {
+interface PendingQuestionItem {
+  id?: string;
+  tool?: { callID?: string };
+}
+
+export async function fetchSessionQuestions(sessionId: string): Promise<PendingQuestionItem[]> {
   try {
     const res = await engineFetch(`/api/session/${sessionId}/question`);
     if (!res.ok) return [];
-    const json = await res.json();
+    const json = (await res.json()) as { data?: PendingQuestionItem[] };
     return json.data || [];
   } catch {
     return [];
@@ -886,7 +895,7 @@ export async function replySessionQuestion(
     if (!targetQueId) {
       const pending = await fetchSessionQuestions(sessionId);
       const match =
-        pending.find((p: any) => p.id === requestId || p.tool?.callID === requestId) ||
+        pending.find((p) => p.id === requestId || p.tool?.callID === requestId) ||
         pending[0];
       if (match?.id) {
         targetQueId = match.id;
@@ -908,7 +917,7 @@ export async function replySessionQuestion(
 
     // Fallback if targetQueId failed (e.g. stale): refetch pending and retry with first pending
     const retryPending = await fetchSessionQuestions(sessionId);
-    const retryMatch = retryPending.find((p: any) => p.id !== targetQueId) || retryPending[0];
+    const retryMatch = retryPending.find((p) => p.id !== targetQueId) || retryPending[0];
     if (retryMatch?.id) {
       const retryRes = await engineFetch(`/api/session/${sessionId}/question/${retryMatch.id}/reply`, {
         method: "POST",

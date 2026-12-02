@@ -31,7 +31,13 @@ export async function getActiveProviderDiagnostic(): Promise<ProviderDiagnostic>
     const res = await apiFetch(`${API_BASE}/providers`);
     if (res.ok) {
       const json = await res.json();
-      const providers: any[] = json.data || [];
+      interface DiagnosticProvider {
+        id?: string;
+        name?: string;
+        status?: string;
+        isActive?: boolean;
+      }
+      const providers: DiagnosticProvider[] = json.data || [];
       if (providers.length === 0) {
         return { hasConfiguredProvider: false, activeProviderName: "" };
       }

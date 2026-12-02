@@ -147,7 +147,7 @@ export const QuestionPromptCard = memo(function QuestionPromptCard({
 
       {/* Option Rows (Table Style, separated by hairline border) */}
       <div className="divide-y divide-[var(--border-color)]">
-        {firstQuestion.options?.map((rawOpt: any, idx: number) => {
+        {firstQuestion.options?.map((rawOpt: string | { label?: string; text?: string; name?: string; value?: string; description?: string }, idx: number) => {
           const optLabel = typeof rawOpt === "string"
             ? rawOpt
             : String(rawOpt?.label || rawOpt?.text || rawOpt?.name || rawOpt?.value || `Option ${idx + 1}`);
