@@ -184,7 +184,7 @@ export const StudioPreviewHeader: React.FC<StudioPreviewHeaderProps> = ({
             <span>Grid</span>
           </button>
 
-          {!rigMode && onToggleMarkupMode && (
+          {onToggleMarkupMode && (
             <button
               type="button"
               data-testid="studio-markup-toggle"

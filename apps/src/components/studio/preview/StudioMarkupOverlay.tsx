@@ -1,5 +1,5 @@
 import React, { useCallback, useMemo, useRef, useState } from "react";
-import { Eraser, MapPin, Pencil, Send, Trash2, Undo2, X } from "lucide-react";
+import { Clipboard, Download, Eraser, MapPin, Pencil, Send, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/utils";
 import {
@@ -84,6 +84,10 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
   const [selectedPinId, setSelectedPinId] = useState<string | null>(null);
   const [isSending, setIsSending] = useState(false);
   const [captureError, setCaptureError] = useState<string | null>(null);
+  const [strokeColor, setStrokeColor] = useState("#EF4444");
+  const [extraNote, setExtraNote] = useState("");
+  const [sketchRatio, setSketchRatio] = useState("16:9");
+  const [sketchPad, setSketchPad] = useState(false);
 
   const selectedPin = useMemo(
     () => pins.find((p) => p.id === selectedPinId) ?? null,
@@ -141,7 +145,7 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
 
     if (tool === "draw") {
       e.currentTarget.setPointerCapture(e.pointerId);
-      setActiveStroke({ id: `s-${Date.now()}-${Math.random()}`, points: [pt] });
+      setActiveStroke({ id: `s-${Date.now()}-${Math.random()}`, points: [pt], color: strokeColor });
     } else if (tool === "pin") {
       const id = `p-${Date.now()}-${Math.random()}`;
       setPins((prev) => [
@@ -153,7 +157,7 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
     } else if (tool === "erase") {
       eraseNearestAt(pt);
     }
-  }, [tool, getNormalizedPoint, eraseNearestAt]);
+  }, [tool, getNormalizedPoint, eraseNearestAt, strokeColor]);
 
   const handlePointerMove = useCallback((e: React.PointerEvent<HTMLDivElement>) => {
     if (!activeStroke || tool !== "draw") return;
@@ -203,12 +207,50 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
     setCaptureError(null);
   }, []);
 
+  const captureCleanFrame = useCallback(async () => {
+    if (sketchPad) {
+      const [w, h] = sketchRatio.split(":").map(Number);
+      const canvas = document.createElement("canvas");
+      canvas.width = w * 120;
+      canvas.height = h * 120;
+      const context = canvas.getContext("2d");
+      if (!context) return null;
+      context.fillStyle = "#fff";
+      context.fillRect(0, 0, canvas.width, canvas.height);
+      return canvas.toDataURL("image/png");
+    }
+    return onCaptureFrame();
+  }, [sketchPad, sketchRatio, onCaptureFrame]);
+
+  const handleSaveFrame = useCallback(async (copy = false) => {
+    try {
+      const cleanPng = await captureCleanFrame();
+      if (!cleanPng) throw new Error("Frame belum siap di-capture.");
+      if (copy) {
+        const response = await fetch(cleanPng);
+        const blob = await response.blob();
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        toast.success("Frame bersih disalin.");
+      } else {
+        const link = document.createElement("a");
+        link.href = cleanPng;
+        link.download = `studio-clean-f${currentFrame}.png`;
+        link.click();
+        toast.success("Frame bersih disimpan.");
+      }
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Gagal menyimpan frame";
+      setCaptureError(msg);
+      toast.error(msg);
+    }
+  }, [captureCleanFrame, currentFrame]);
+
   const handleSendToAgent = useCallback(async () => {
     if (isSending) return;
     setCaptureError(null);
     setIsSending(true);
     try {
-      const cleanPng = await onCaptureFrame();
+      const cleanPng = await captureCleanFrame();
       if (!cleanPng) {
         const msg = "Stage kosong atau frame belum siap di-capture — muat preview film terlebih dahulu.";
         setCaptureError(msg);
@@ -224,6 +266,7 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
         height: stageHeight,
         pins,
         hasStrokes: strokes.length > 0,
+        extraNote,
       });
       const detail: StudioMarkupFeedbackDetail = {
         text,
@@ -231,7 +274,7 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
           { name: `studio-clean-f${currentFrame}.png`, uri: cleanPng, mime: "image/png" },
           { name: `studio-markup-f${currentFrame}.png`, uri: markedPng, mime: "image/png" },
         ],
-        autoSend: true,
+        autoSend: false,
       };
       window.dispatchEvent(new CustomEvent(MARKUP_FEEDBACK_EVENT, { detail }));
       handleClear();
@@ -243,9 +286,16 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
     } finally {
       setIsSending(false);
     }
-  }, [isSending, onCaptureFrame, strokes, pins, currentFrame, fps, stageWidth, stageHeight, handleClear, onClose]);
+  }, [isSending, captureCleanFrame, strokes, pins, currentFrame, fps, stageWidth, stageHeight, extraNote, handleClear, onClose]);
 
   if (!visible || renderedW <= 0 || renderedH <= 0) return null;
+
+  const [ratioW, ratioH] = sketchRatio.split(":").map(Number);
+  const sketchScale = Math.min(renderedW / ratioW, renderedH / ratioH);
+  const surfaceW = sketchPad ? ratioW * sketchScale : renderedW;
+  const surfaceH = sketchPad ? ratioH * sketchScale : renderedH;
+  const surfaceLeft = originX + (renderedW - surfaceW) / 2;
+  const surfaceTop = originY + (renderedH - surfaceH) / 2;
 
   const toolBtn = (active: boolean) =>
     cn(
@@ -268,13 +318,14 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
         onMouseDown={(e) => e.stopPropagation()}
         onWheel={(e) => e.stopPropagation()}
         style={{
-          left: `${originX}px`,
-          top: `${originY}px`,
-          width: `${renderedW}px`,
-          height: `${renderedH}px`,
+          left: `${surfaceLeft}px`,
+          top: `${surfaceTop}px`,
+          width: `${surfaceW}px`,
+          height: `${surfaceH}px`,
         }}
         className={cn(
-          "absolute pointer-events-auto ring-2 ring-[#EF4444]/85 rounded-[2px]",
+          "absolute pointer-events-auto ring-2 rounded-[2px]",
+          sketchPad ? "bg-white ring-[var(--border-color)]" : "ring-[var(--accent-primary)]",
           tool === "draw" ? "cursor-crosshair" : tool === "pin" ? "cursor-copy" : "cursor-cell",
         )}
       >
@@ -288,7 +339,7 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
               key={st.id}
               d={buildSmoothSvgPathD(st.points)}
               fill="none"
-              stroke={st.color || "#EF4444"}
+              stroke={st.color || strokeColor}
               strokeWidth={6}
               strokeLinecap="round"
               strokeLinejoin="round"
@@ -377,6 +428,21 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
         onPointerDown={(e) => e.stopPropagation()}
         className="pointer-events-auto absolute top-2.5 left-1/2 -translate-x-1/2 z-50 flex items-center gap-1.5 px-2.5 py-1.5 rounded-[var(--radius-pill)] bg-[var(--bg-panel)]/95 border border-[var(--border-color)] shadow-lg backdrop-blur-sm max-w-[95%] overflow-x-auto no-scrollbar"
       >
+        <label className="h-7 px-2 rounded-[var(--radius-pill)] border border-[var(--border-color)] bg-[var(--bg-card)] flex items-center gap-1.5 text-[11px] text-[var(--text-secondary)]">
+          <span>Ink</span>
+          <input aria-label="Markup ink color" data-testid="markup-color-picker" type="color" value={strokeColor} onChange={(e) => setStrokeColor(e.target.value)} className="w-5 h-5 cursor-pointer bg-transparent border-0" />
+        </label>
+        <button type="button" data-testid="markup-sketch-toggle" aria-pressed={sketchPad} onClick={() => { setSketchPad((enabled) => !enabled); handleClear(); }} className={toolBtn(sketchPad)}>
+          Sketch Pad
+        </button>
+        {sketchPad && (
+          <select aria-label="Sketch Pad aspect ratio" data-testid="markup-sketch-ratio" value={sketchRatio} onChange={(e) => setSketchRatio(e.target.value)} className="h-7 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] px-1">
+            {["16:9", "9:16", "1:1", "4:3", "3:4"].map((ratio) => <option key={ratio}>{ratio}</option>)}
+          </select>
+        )}
+        <input aria-label="Catatan tambahan markup" data-testid="markup-extra-note" value={extraNote} onChange={(e) => setExtraNote(e.target.value)} placeholder="Catatan…" className="h-7 w-28 px-2 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)]" />
+        <button type="button" data-testid="markup-save-frame" onClick={() => void handleSaveFrame()} aria-label="Simpan frame bersih" title="Simpan frame bersih" className="h-7 w-7 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)] flex items-center justify-center"><Download className="w-3.5 h-3.5" /></button>
+        <button type="button" data-testid="markup-copy-frame" onClick={() => void handleSaveFrame(true)} aria-label="Salin frame bersih" title="Salin frame bersih" className="h-7 w-7 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)] flex items-center justify-center"><Clipboard className="w-3.5 h-3.5" /></button>
         <button type="button" data-testid="markup-tool-draw" onClick={() => setTool("draw")} className={toolBtn(tool === "draw")} aria-label="Alat Coret Merah">
           <Pencil className="w-3 h-3" />
           <span>Draw</span>

@@ -161,6 +161,13 @@ test.describe("Studio Preview Visual Markup Loop E2E (Real Engine + Browser)", (
     await page.getByTestId("studio-markup-toggle").click();
     await expect(playToggle).toHaveAttribute("data-state", "paused");
     await page.getByTestId("studio-markup-surface").waitFor({ state: "visible" });
+    await page.getByTestId("markup-sketch-toggle").click();
+    const sketchRatio = page.getByTestId("markup-sketch-ratio");
+    await expect(sketchRatio).toBeVisible();
+    await expect(sketchRatio.locator("option")).toHaveCount(5);
+    await sketchRatio.selectOption("1:1");
+    await expect(sketchRatio).toHaveValue("1:1");
+    await page.getByTestId("markup-sketch-toggle").click();
 
     for (const theme of ["dark", "light", "neobrutalism"] as const) {
       await applyTheme(page, theme);
