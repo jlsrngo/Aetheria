@@ -326,6 +326,7 @@ test.describe("Gelombang 1 Security, Sandbox & Studio Persistence E2E (Real Engi
 
     await fpsBtn.click();
     await page.getByRole("button", { name: "60 FPS" }).click();
+    await expect(fpsBtn).toContainText("60f");
 
     await expect(async () => {
       const storedAfterEdit = await page.evaluate(() =>
@@ -340,6 +341,7 @@ test.describe("Gelombang 1 Security, Sandbox & Studio Persistence E2E (Real Engi
       window.dispatchEvent(new Event("focus"));
     });
     await page.waitForTimeout(600);
+    await expect(fpsBtn).toContainText("60f");
     const storedAfterFocus = await page.evaluate(() =>
       localStorage.getItem("aetheria_nexus_studio_compositions_v6"),
     );

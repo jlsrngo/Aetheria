@@ -125,6 +125,7 @@ export const StudioPreview: React.FC<{ importedSketchImage?: { name: string; url
 
   const stageWidth = workspaceDims?.width ?? activeComposition.width;
   const stageHeight = workspaceDims?.height ?? activeComposition.height;
+  const effectiveFps = activeComposition.fps || workspaceDims?.fps || 30;
 
   const {
     viewportRef,
@@ -253,7 +254,7 @@ export const StudioPreview: React.FC<{ importedSketchImage?: { name: string; url
           >
             <div className="w-full h-full flex items-center justify-center relative select-none">
               <HtmlMotionPlayer
-                key={`${activeComposition.id}-${workspaceDims?.width ?? activeComposition.width}x${workspaceDims?.height ?? activeComposition.height}-${workspaceDims?.fps ?? activeComposition.fps}`}
+                key={`${activeComposition.id}-${stageWidth}x${stageHeight}-${effectiveFps}`}
                 ref={playerRef}
                 component={
                   proxyStreamUrl && workspaceComponent
@@ -268,9 +269,9 @@ export const StudioPreview: React.FC<{ importedSketchImage?: { name: string; url
                       : { activeFolder: activeDirectory() ?? null }
                 }
                 durationInFrames={workspaceDuration ?? durationInFrames}
-                fps={workspaceDims?.fps ?? activeComposition.fps}
-                compositionWidth={workspaceDims?.width ?? activeComposition.width}
-                compositionHeight={workspaceDims?.height ?? activeComposition.height}
+                fps={effectiveFps}
+                compositionWidth={stageWidth}
+                compositionHeight={stageHeight}
                 playbackRate={canvas.playbackRate}
                 volume={canvas.volume ?? 1}
                 isMuted={Boolean(canvas.isMuted || activeComposition.props.isMuted)}
@@ -335,7 +336,7 @@ export const StudioPreview: React.FC<{ importedSketchImage?: { name: string; url
             stageWidth={stageWidth}
             stageHeight={stageHeight}
             currentFrame={playerRef.current?.getCurrentFrame() ?? 0}
-            fps={workspaceDims?.fps ?? activeComposition.fps}
+            fps={effectiveFps}
             onCaptureFrame={async () => (await playerRef.current?.captureCurrentFrame?.()) ?? null}
             importedImage={importedSketchImage}
              onClose={() => setMarkupMode(false)}
@@ -366,7 +367,7 @@ export const StudioPreview: React.FC<{ importedSketchImage?: { name: string; url
         <Timeline
           compositionId={activeComposition.id}
           durationInFrames={workspaceDuration ?? durationInFrames}
-          fps={workspaceDims?.fps ?? activeComposition.fps}
+          fps={effectiveFps}
           isPlaying={isPlaying}
           onSeek={handleSeek}
           onTogglePlay={handleTogglePlay}
