@@ -699,10 +699,12 @@ impl UniversalMotionRuntime {
             }
             if let Some(dom_out) = domains.get_mut(&o.domain) {
                 if let Some(obj_val) = dom_out.entities.get_mut(&o.id) {
+                    let visual_effects = crate::visual_effects::evaluate_visual_effects(&combined, t);
+                    crate::visual_effects::apply_transform_effects(obj_val, &visual_effects);
                     if let Some(map) = obj_val.as_object_mut() {
                         map.insert("effectMoves".into(), json!(eval.moves));
                         map.insert("effectSteps".into(), json!(eval.steps));
-                        map.insert("visualEffects".into(), json!(crate::visual_effects::evaluate_visual_effects(&combined, t)));
+                        map.insert("visualEffects".into(), json!(visual_effects));
                     }
                 }
             }

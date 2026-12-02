@@ -42,6 +42,57 @@ pub fn evaluate_visual_effects(effects: &[EffectSpec], t: f32) -> Vec<serde_json
     }).collect()
 }
 
+/// Applies evaluated transform-effect descriptors to standard snapshot fields consumed by renderers.
+pub fn apply_transform_effects(entity: &mut serde_json::Value, descriptors: &[serde_json::Value]) {
+    let Some(map) = entity.as_object_mut() else { return };
+    for effect in descriptors {
+        match effect.get("kind").and_then(serde_json::Value::as_str) {
+            Some("shake" | "bob" | "melt") => {
+                if let Some(offset) = effect.get("offset").and_then(serde_json::Value::as_array) {
+                    let dx = offset.first().and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                    let dy = offset.get(1).and_then(serde_json::Value::as_f64).unwrap_or(0.0);
+                    for (key, delta) in [("x", dx), ("y", dy)] {
+                        if let Some(value) = map.get_mut(key) {
+                            *value = serde_json::json!(value.as_f64().unwrap_or(0.0) + delta);
+                        }
+                    }
+                    if let Some(pos) = map.get_mut("pos").and_then(serde_json::Value::as_array_mut) {
+                        if let Some(x) = pos.get_mut(0).and_then(serde_json::Value::as_f64) { *x = serde_json::json!(x + dx); }
+                        if let Some(y) = pos.get_mut(1).and_then(serde_json::Value::as_f64) { *y = serde_json::json!(y + dy); }
+                    }
+                }
+            }
+            Some("squash" | "explode") => {
+                if let Some(scale) = map.get_mut("scale") {
+                    let multiplier = effect.get("scale").cloned().unwrap_or(serde_json::json!(1.0));
+                    if let Some(value) = scale.as_f64() {
+                        let factor = multiplier.as_f64().unwrap_or(1.0);
+                        *scale = serde_json::json!(value * factor);
+                    } else if let Some(values) = scale.as_array_mut() {
+                        if let Some(factors) = multiplier.as_array() {
+                            for (value, factor) in values.iter_mut().zip(factors) {
+                                *value = serde_json::json!(value.as_f64().unwrap_or(1.0) * factor.as_f64().unwrap_or(1.0));
+                            }
+                        } else {
+                            let factor = multiplier.as_f64().unwrap_or(1.0);
+                            for value in values {
+                                *value = serde_json::json!(value.as_f64().unwrap_or(1.0) * factor);
+                            }
+                        }
+                    }
+                }
+            }
+            Some("appear" | "fade") => {
+                if let (Some(opacity), Some(multiplier)) = (map.get_mut("opacity"), effect.get("opacity").and_then(serde_json::Value::as_f64)) {
+                    let value = opacity.as_f64().unwrap_or(1.0);
+                    *opacity = serde_json::json!(value * multiplier);
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Applies supported visual effect kinds in stack order to an RGBA8 image.
 /// Unknown/non-visual kinds remain no-ops here; transform and scheduling semantics stay in `effects`.
 pub fn composite_visual_effects_rgba(
