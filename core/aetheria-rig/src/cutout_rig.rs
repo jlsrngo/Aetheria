@@ -65,6 +65,12 @@ pub struct CutoutPartSpec {
     pub slot: Option<String>,
     /// Relative path from the `cutout-rig.json` directory (e.g. `parts/part_01.png`).
     pub image: String,
+    /// Optional normalized atlas rectangle `[x, y, width, height]` with top-left origin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub atlas_uv: Option<[f32; 4]>,
+    /// Original part dimensions, used for auto-fit when `image` points at an atlas.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_size: Option<[u32; 2]>,
     /// Target skeleton bone (`Head`, `SpineUpper`, `UpperArmL`, `ForeArmL`, `ThighL`, `ShinL`, `FootL`, ...).
     pub target: String,
     /// Normalized image UV pivot `[u, v]` (`[0,0]`=top-left, `[1,1]`=bottom-right) pinned to bone origin.
@@ -280,7 +286,16 @@ pub fn bind_cutout_rig(
                 b.target, b.part
             ));
         }
-        let (default_id, image_rel) = resolve_part_entry(&b.part, slices.as_ref());
+        let (default_id, part_rel) = resolve_part_entry(&b.part, slices.as_ref());
+        let slice_part = slices.as_ref().and_then(|manifest| {
+            manifest.parts.iter().find(|part| part.id == default_id || part.file == part_rel)
+        });
+        let atlas_uv = slice_part.and_then(|part| part.atlas_uv.map(|uv| [uv.x, uv.y, uv.width, uv.height]));
+        let image_rel = if atlas_uv.is_some() {
+            slices.as_ref().and_then(|manifest| manifest.atlas_file.clone()).unwrap_or(part_rel)
+        } else {
+            part_rel
+        };
         if image_rel.contains("..") || Path::new(&image_rel).is_absolute() {
             return Err(format!("Cut-out part image '{}' escapes character dir", image_rel));
         }
@@ -303,6 +318,8 @@ pub fn bind_cutout_rig(
             id,
             slot: None,
             image: image_rel,
+            atlas_uv,
+            source_size: slice_part.map(|part| [part.width, part.height]),
             target: b.target.trim().to_string(),
             pivot: b.pivot,
             scale: b.scale.unwrap_or(1.0),
@@ -570,7 +587,8 @@ pub fn append_cutout_actor_draw_items_with_skin(
             .iter()
             .filter_map(|name| BoneId::from_name(name))
             .collect();
-        let (tw, th) = loaded.image_dims.get(rel_img).copied().unwrap_or((128, 128));
+        let (tw, th) = part.source_size.map(|[w, h]| (w, h))
+            .or_else(|| loaded.image_dims.get(rel_img).copied()).unwrap_or((128, 128));
         let world_size = part
             .size
             .unwrap_or_else(|| auto_fit_part_size(bone, tw, th, &skin_chain, &skel.props, part.scale));
@@ -598,13 +616,19 @@ pub fn append_cutout_actor_draw_items_with_skin(
             );
             let mkey = cutout_dqs_mesh_key(actor_id, &part.id);
             renderer.upload_mesh(mkey, &mesh);
-            out.push(make_25d_card_draw_item(
+            let mut item = make_25d_card_draw_item(
                 mkey,
                 Mat4::IDENTITY,
                 tex_key,
                 base_color,
                 DrawKind::CutoutPart(z_order),
-            ));
+            );
+            if rel_img == part.image {
+                if let Some([u, v, uw, vh]) = part.atlas_uv {
+                    item.uv_transform = [uw, vh, u, v];
+                }
+            }
+            out.push(item);
             continue;
         }
 
@@ -633,13 +657,19 @@ pub fn append_cutout_actor_draw_items_with_skin(
             * Mat4::from_scale(Vec3::new(sx, h, 1.0));
         let model = Mat4::from_rotation_translation(rot, anchor_pos) * pivot_local;
 
-        out.push(make_25d_card_draw_item(
+        let mut item = make_25d_card_draw_item(
             MESH_QUAD_25D,
             model,
             tex_key,
             base_color,
             DrawKind::CutoutPart(z_order),
-        ));
+        );
+        if rel_img == part.image {
+            if let Some([u, v, uw, vh]) = part.atlas_uv {
+                item.uv_transform = [uw, vh, u, v];
+            }
+        }
+        out.push(item);
     }
 }
 
