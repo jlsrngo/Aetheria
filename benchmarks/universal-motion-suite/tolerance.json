@@ -1,0 +1,32 @@
+{
+  "schema": "aetheria.visual-regression-tolerance/v1",
+  "description": "Explicit pixel, silhouette, kinematics, smoothness, timing, and performance tolerances for Visual Quality Regression (Area 8). Intentional visual upgrades must be verified visually and baselines refreshed via AETHERIA_UPDATE_BASELINES=1.",
+  "pixelDiff": {
+    "maxMeanAbsErrorRatio": 0.015,
+    "maxChangedPixelRatio": 0.04,
+    "perChannelDeltaIgnore": 2
+  },
+  "silhouette": {
+    "minIou": 0.985,
+    "minForegroundPixels": 150
+  },
+  "kinematics": {
+    "maxFootDriftM": 0.045,
+    "maxGroundPenetrationM": 0.008,
+    "maxSeamJumpRatio": 4.5,
+    "maxContactDistanceM": 0.14
+  },
+  "smoothness": {
+    "maxFrameToFrameL1Ratio": 0.25,
+    "maxObjectStepJumpM": 0.35
+  },
+  "performance": {
+    "maxRigRenderMsPerFrame": 450.0,
+    "maxWebRenderMsPerFrame": 800.0
+  },
+  "intentionalChangePolicy": {
+    "updateCommand": "AETHERIA_UPDATE_BASELINES=1 node scripts/run-visual-regression.mjs",
+    "rustOnlyCommand": "AETHERIA_UPDATE_BASELINES=1 cargo test -p aetheria-rig --test m6_visual_regression -- --nocapture",
+    "requireReasonInCommit": true
+  }
+}

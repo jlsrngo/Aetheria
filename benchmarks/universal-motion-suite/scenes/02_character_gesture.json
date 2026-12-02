@@ -1,0 +1,22 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 2.0,
+  "fps": 30,
+  "actors": [
+    { "id": "hero", "domain": "rig", "preset": "aria", "transform": { "pos": [0.0, 0.0, 0.0] } }
+  ],
+  "objects": [],
+  "cameras": [
+    { "id": "cam_gesture", "mode": "track", "target": "hero", "fov": 34.0 }
+  ],
+  "timeline": [
+    { "id": "idle_base", "t": [0.0, 2.0], "targetId": "hero", "domain": "rig", "action": { "name": "idle" } },
+    { "id": "wave_overlay", "t": [0.2, 1.8], "targetId": "hero", "domain": "rig", "blendMode": "override", "action": { "name": "gesture" } }
+  ],
+  "channels": [
+    { "targetId": "hero", "channel": "armR.raise", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 0.8, "value": 0.88, "ease": "in_out_cubic" }, { "t": 1.6, "value": 0.88 }, { "t": 2.0, "value": 0.0 }] },
+    { "targetId": "hero", "channel": "armR.bend", "keys": [{ "t": 0.0, "value": 0.12 }, { "t": 0.8, "value": 0.68, "ease": "in_out_cubic" }, { "t": 2.0, "value": 0.12, "ease": "in_out_cubic" }] },
+    { "targetId": "hero", "channel": "headYaw", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.0, "value": 18.0, "ease": "in_out_sine" }, { "t": 2.0, "value": 0.0 }] }
+  ]
+}

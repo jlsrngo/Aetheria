@@ -1,0 +1,17 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 2.4,
+  "fps": 24,
+  "actors": [
+    { "id": "hero", "domain": "rig", "preset": "aria", "transform": { "pos": [0.0, 0.0, 0.0] } }
+  ],
+  "objects": [],
+  "cameras": [
+    { "id": "cam_walk", "mode": "track", "target": "hero", "fov": 36.0 }
+  ],
+  "timeline": [
+    { "id": "walk_main", "t": [0.0, 2.4], "targetId": "hero", "domain": "rig", "action": { "name": "walk", "target": { "id": "hero" } }, "pathPoints": [[0.0, 0.0, 0.0], [0.0, 0.0, 1.44]] }
+  ],
+  "channels": []
+}

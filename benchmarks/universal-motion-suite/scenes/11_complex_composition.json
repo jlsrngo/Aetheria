@@ -1,0 +1,53 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 3.0,
+  "fps": 30,
+  "actors": [
+    { "id": "hero", "domain": "rig", "preset": "aria", "transform": { "pos": [0.0, 0.0, 0.0] } }
+  ],
+  "objects": [
+    {
+      "id": "orb",
+      "domain": "object",
+      "kind": "box",
+      "transform": { "pos": [0.24, 0.88, 0.36], "scale": [0.22, 0.22, 0.22] },
+      "anchors": { "handle": [0.04, 0.04, 0.0] }
+    },
+    { "id": "headline", "domain": "text", "kind": "headline", "metadata": { "text": "COMPLEX COMPOSITION" } },
+    { "id": "badge_svg", "domain": "svg", "kind": "vector_badge" },
+    { "id": "ribbon_shape", "domain": "shape", "kind": "rounded_rect" },
+    { "id": "hud_card", "domain": "html2d", "kind": "card", "metadata": { "text": "ALL SYSTEMS LIVE" } },
+    {
+      "id": "fx_chain",
+      "domain": "effects",
+      "kind": "post_stack",
+      "effects": [
+        { "id": "s1", "kind": "translate", "t": [0.3, 2.0], "delta": [8.0, -4.0], "movePivot": true, "holdEnd": true, "linkedContent": true },
+        { "id": "g1", "kind": "glow", "t": [0.3, 2.5], "radius": 2.0, "clipToPrevious": true }
+      ]
+    }
+  ],
+  "cameras": [
+    { "id": "cam_main", "mode": "track", "target": "orb", "fov": 36.0 }
+  ],
+  "customChannels": [
+    { "id": "head_tilt_accent", "bone": "Head", "axis": "roll", "min": -30.0, "max": 30.0, "default": 0.0 }
+  ],
+  "timeline": [
+    { "id": "walk_main", "t": [0.0, 2.2], "targetId": "hero", "domain": "rig", "action": { "name": "walk" }, "pathPoints": [[0.0, 0.0, 0.0], [0.6, 0.0, 1.0]] },
+    { "id": "gesture_overlay", "t": [0.5, 2.4], "targetId": "hero", "domain": "rig", "blendMode": "override", "action": { "name": "gesture" } },
+    { "id": "grab_orb", "t": [0.5, 2.2], "targetId": "hero", "domain": "rig", "handBone": "HandR", "action": { "name": "grab", "target": { "id": "orb", "anchor": "handle" } } },
+    { "id": "release_orb", "t": [2.2, 3.0], "targetId": "hero", "domain": "rig", "action": { "name": "release", "target": { "id": "orb" } } }
+  ],
+  "channels": [
+    { "targetId": "hero", "channel": "head_tilt_accent", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.5, "value": 12.0, "ease": "in_out_sine" }, { "t": 3.0, "value": 0.0 }] },
+    { "targetId": "hero", "channel": "armL.raise", "keys": [{ "t": 0.0, "value": 0.05 }, { "t": 1.2, "value": 0.72, "ease": "in_out_cubic" }, { "t": 2.6, "value": 0.1, "ease": "in_out_cubic" }] },
+    { "targetId": "cam_main", "channel": "camera.fov", "keys": [{ "t": 0.0, "value": 36.0 }, { "t": 1.5, "value": 42.0, "ease": "in_out_cubic" }, { "t": 3.0, "value": 35.0 }] },
+    { "targetId": "headline", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.15 }, { "t": 1.2, "value": 1.0 }] },
+    { "targetId": "badge_svg", "channel": "svg.drawProgress", "keys": [{ "t": 0.0, "value": 0.05 }, { "t": 2.4, "value": 1.0 }] },
+    { "targetId": "ribbon_shape", "channel": "scale", "keys": [{ "t": 0.0, "value": 0.7 }, { "t": 1.5, "value": 1.25 }] },
+    { "targetId": "hud_card", "channel": "x", "keys": [{ "t": 0.0, "value": -100.0 }, { "t": 2.0, "value": 50.0 }] },
+    { "targetId": "fx_chain", "channel": "glowIntensity", "keys": [{ "t": 0.0, "value": 0.2 }, { "t": 1.5, "value": 1.8 }] }
+  ]
+}

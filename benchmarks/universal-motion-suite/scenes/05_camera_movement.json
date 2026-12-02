@@ -1,0 +1,21 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 2.0,
+  "fps": 30,
+  "actors": [
+    { "id": "hero", "domain": "rig", "preset": "aria", "transform": { "pos": [0.0, 0.0, 0.0] } }
+  ],
+  "objects": [],
+  "cameras": [
+    { "id": "cam_orbit", "mode": "orbit", "target": "hero", "fov": 34.0 }
+  ],
+  "timeline": [
+    { "id": "walk_cam", "t": [0.0, 2.0], "targetId": "hero", "domain": "rig", "action": { "name": "walk" }, "pathPoints": [[0.0, 0.0, 0.0], [0.6, 0.0, 0.9]] }
+  ],
+  "channels": [
+    { "targetId": "cam_orbit", "channel": "camera.fov", "keys": [{ "t": 0.0, "value": 34.0 }, { "t": 1.0, "value": 48.0, "ease": "in_out_cubic" }, { "t": 2.0, "value": 36.0, "ease": "out_quad" }] },
+    { "targetId": "cam_orbit", "channel": "camera.yawDeg", "keys": [{ "t": 0.0, "value": -20.0 }, { "t": 2.0, "value": 35.0, "ease": "in_out_sine" }] },
+    { "targetId": "cam_orbit", "channel": "camera.dist", "keys": [{ "t": 0.0, "value": 3.0 }, { "t": 2.0, "value": 2.2, "ease": "in_out_cubic" }] }
+  ]
+}

@@ -49,6 +49,17 @@ jobs:
       - run: cargo test --workspace
       - run: npm run build:engine
       - run: npx playwright test e2e/studio-projects.spec.ts e2e/chat-scroll-and-clipboard.spec.ts
+      - name: Visual Quality Regression (11 benchmark scenes)
+        env:
+          AETHERIA_VISUAL_SKIP_MOTION: "1"
+        run: node scripts/run-visual-regression.mjs
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: visual-regression-report
+          path: scratch/visual-regression-report.*
+          retention-days: 7
 
       - uses: actions/upload-artifact@v4
         if: failure()

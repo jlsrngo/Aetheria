@@ -1,0 +1,27 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 3.0,
+  "fps": 30,
+  "actors": [
+    { "id": "hero", "domain": "rig", "preset": "aria", "transform": { "pos": [0.0, 0.0, 0.0] } }
+  ],
+  "objects": [
+    {
+      "id": "parcel",
+      "domain": "object",
+      "kind": "box",
+      "transform": { "pos": [0.22, 0.86, 0.34] },
+      "anchors": { "grip": [0.0, 0.05, 0.0] }
+    }
+  ],
+  "cameras": [
+    { "id": "cam_inter", "mode": "track", "target": "parcel", "fov": 38.0 }
+  ],
+  "timeline": [
+    { "id": "walk_carry", "t": [0.0, 2.2], "targetId": "hero", "domain": "rig", "action": { "name": "walk" }, "pathPoints": [[0.0, 0.0, 0.0], [0.55, 0.0, 0.8]] },
+    { "id": "grab_parcel", "t": [0.4, 2.0], "targetId": "hero", "domain": "rig", "handBone": "HandR", "action": { "name": "grab", "target": { "id": "parcel", "anchor": "grip" } } },
+    { "id": "release_parcel", "t": [2.0, 3.0], "targetId": "hero", "domain": "rig", "action": { "name": "release", "target": { "id": "parcel" } } }
+  ],
+  "channels": []
+}

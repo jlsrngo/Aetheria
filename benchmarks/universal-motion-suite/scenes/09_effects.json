@@ -1,0 +1,38 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 2.0,
+  "fps": 30,
+  "actors": [
+    { "id": "hero", "domain": "rig", "preset": "aria", "transform": { "pos": [0.0, 0.0, 0.0] } }
+  ],
+  "objects": [
+    {
+      "id": "fx_panel",
+      "domain": "html2d",
+      "kind": "card",
+      "metadata": { "text": "COMPOSABLE FX" }
+    },
+    {
+      "id": "shader_fx",
+      "domain": "effects",
+      "kind": "post_stack",
+      "effects": [
+        { "id": "tx", "kind": "translate", "t": [0.2, 1.5], "delta": [10.0, -4.0], "movePivot": true, "holdEnd": true, "linkedContent": true },
+        { "id": "gl", "kind": "glow", "t": [0.4, 1.8], "radius": 2.0, "clipToPrevious": true },
+        { "id": "aft", "kind": "afterimage", "t": [0.5, 1.9], "opacity": 0.45, "count": 2 }
+      ]
+    }
+  ],
+  "cameras": [
+    { "id": "cam_fx", "mode": "track", "target": "hero", "fov": 35.0 }
+  ],
+  "timeline": [
+    { "id": "idle_fx", "t": [0.0, 2.0], "targetId": "hero", "domain": "rig", "action": { "name": "idle" } }
+  ],
+  "channels": [
+    { "targetId": "shader_fx", "channel": "blurPx", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.0, "value": 4.0, "ease": "in_out_sine" }, { "t": 2.0, "value": 0.0 }] },
+    { "targetId": "shader_fx", "channel": "glowIntensity", "keys": [{ "t": 0.0, "value": 0.2 }, { "t": 1.5, "value": 1.6, "ease": "out_quad" }] },
+    { "targetId": "fx_panel", "channel": "blurPx", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.0, "value": 3.5 }, { "t": 2.0, "value": 0.0 }] }
+  ]
+}

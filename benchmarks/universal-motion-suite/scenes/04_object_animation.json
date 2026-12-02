@@ -1,0 +1,25 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 2.0,
+  "fps": 30,
+  "actors": [],
+  "objects": [
+    {
+      "id": "cube_orb",
+      "domain": "object",
+      "kind": "cube",
+      "transform": { "pos": [-0.5, 0.6, 0.0], "scale": [1.0, 1.0, 1.0] }
+    }
+  ],
+  "cameras": [
+    { "id": "cam_obj", "mode": "track", "target": "cube_orb", "fov": 36.0 }
+  ],
+  "timeline": [
+    { "id": "move_cube", "t": [0.0, 2.0], "targetId": "cube_orb", "domain": "object", "ease": "in_out_cubic", "action": { "name": "move" }, "pathPoints": [[-0.5, 0.6, 0.0], [0.1, 1.05, 0.3], [0.6, 0.75, 0.1]] }
+  ],
+  "channels": [
+    { "targetId": "cube_orb", "channel": "object.yawDeg", "keys": [{ "t": 0.0, "value": -150.0 }, { "t": 2.0, "value": 150.0, "ease": "in_out_cubic" }] },
+    { "targetId": "cube_orb", "channel": "object.scale", "keys": [{ "t": 0.0, "value": 0.85 }, { "t": 1.0, "value": 1.35, "ease": "out_elastic" }, { "t": 2.0, "value": 1.0 }] }
+  ]
+}

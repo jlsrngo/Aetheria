@@ -1,0 +1,20 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 2.0,
+  "fps": 30,
+  "actors": [],
+  "objects": [
+    { "id": "card_dom", "domain": "html2d", "kind": "card", "metadata": { "text": "UNIVERSAL DOM CARD" } }
+  ],
+  "cameras": [],
+  "timeline": [
+    { "id": "dom_slide", "t": [0.0, 2.0], "targetId": "card_dom", "domain": "html2d", "ease": "out_back", "action": { "name": "slide_in" } }
+  ],
+  "channels": [
+    { "targetId": "card_dom", "channel": "x", "keys": [{ "t": 0.0, "value": -140.0 }, { "t": 1.5, "value": 40.0, "ease": "out_back" }] },
+    { "targetId": "card_dom", "channel": "y", "keys": [{ "t": 0.0, "value": 40.0 }, { "t": 1.5, "value": -20.0, "ease": "in_out_cubic" }] },
+    { "targetId": "card_dom", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.15 }, { "t": 1.2, "value": 1.0, "ease": "out_cubic" }] },
+    { "targetId": "card_dom", "channel": "scale", "keys": [{ "t": 0.0, "value": 0.75 }, { "t": 1.5, "value": 1.15, "ease": "in_out_cubic" }] }
+  ]
+}

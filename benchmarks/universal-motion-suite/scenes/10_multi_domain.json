@@ -1,0 +1,39 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 3.0,
+  "fps": 30,
+  "actors": [
+    { "id": "hero", "domain": "rig", "preset": "aria", "transform": { "pos": [0.0, 0.0, 0.0] } }
+  ],
+  "objects": [
+    {
+      "id": "cup",
+      "domain": "object",
+      "kind": "cup",
+      "transform": { "pos": [0.22, 0.85, 0.34] },
+      "anchors": { "handle": [0.04, 0.03, 0.0] }
+    },
+    { "id": "title", "domain": "text", "kind": "headline", "metadata": { "text": "MULTI-DOMAIN SYNC" } },
+    { "id": "emblem", "domain": "svg", "kind": "badge" },
+    { "id": "card", "domain": "html2d", "kind": "card", "metadata": { "text": "TIMELINE 0.0..3.0s" } },
+    { "id": "fx", "domain": "effects", "kind": "blur" }
+  ],
+  "cameras": [
+    { "id": "cam", "mode": "track", "target": "cup", "fov": 38.0 }
+  ],
+  "timeline": [
+    { "id": "walk1", "t": [0.0, 2.0], "targetId": "hero", "domain": "rig", "action": { "name": "walk" }, "pathPoints": [[0.0, 0.0, 0.0], [0.5, 0.0, 0.8]] },
+    { "id": "grab1", "t": [0.5, 2.2], "targetId": "hero", "domain": "rig", "action": { "name": "grab", "target": { "id": "cup", "anchor": "handle" } } },
+    { "id": "rel1", "t": [2.2, 3.0], "targetId": "hero", "domain": "rig", "action": { "name": "release", "target": { "id": "cup" } } },
+    { "id": "txt1", "t": [0.0, 1.5], "targetId": "title", "domain": "text", "ease": "in_out_cubic", "action": { "name": "enter" } }
+  ],
+  "channels": [
+    { "targetId": "hero", "channel": "headYaw", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.5, "value": 20.0, "ease": "in_out_cubic" }] },
+    { "targetId": "cam", "channel": "camera.fov", "keys": [{ "t": 0.0, "value": 36.0 }, { "t": 2.0, "value": 44.0, "ease": "in_out_sine" }] },
+    { "targetId": "title", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.2 }, { "t": 1.0, "value": 1.0 }] },
+    { "targetId": "emblem", "channel": "svg.drawProgress", "keys": [{ "t": 0.0, "value": 0.1 }, { "t": 2.0, "value": 1.0 }] },
+    { "targetId": "card", "channel": "x", "keys": [{ "t": 0.0, "value": -80.0 }, { "t": 2.0, "value": 60.0 }] },
+    { "targetId": "fx", "channel": "blurPx", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.5, "value": 3.0 }] }
+  ]
+}

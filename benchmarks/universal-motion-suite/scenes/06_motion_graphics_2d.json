@@ -1,0 +1,22 @@
+{
+  "schema": "aetheria.universal-motion/v1",
+  "schemaVersion": 1,
+  "duration": 2.0,
+  "fps": 30,
+  "actors": [],
+  "objects": [
+    { "id": "headline_txt", "domain": "text", "kind": "headline", "metadata": { "text": "AETHERIA MOTION" } },
+    { "id": "pill_shape", "domain": "shape", "kind": "rounded_rect" }
+  ],
+  "cameras": [],
+  "timeline": [
+    { "id": "text_in", "t": [0.0, 1.4], "targetId": "headline_txt", "domain": "text", "ease": "out_back", "action": { "name": "enter" } },
+    { "id": "pill_pop", "t": [0.2, 1.8], "targetId": "pill_shape", "domain": "shape", "ease": "in_out_cubic", "action": { "name": "pop" } }
+  ],
+  "channels": [
+    { "targetId": "headline_txt", "channel": "x", "keys": [{ "t": 0.0, "value": -120.0 }, { "t": 1.4, "value": 0.0, "ease": "out_back" }] },
+    { "targetId": "headline_txt", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.1 }, { "t": 1.0, "value": 1.0, "ease": "out_cubic" }] },
+    { "targetId": "pill_shape", "channel": "scale", "keys": [{ "t": 0.0, "value": 0.4 }, { "t": 1.4, "value": 1.15, "ease": "out_elastic" }] },
+    { "targetId": "pill_shape", "channel": "rotationDeg", "keys": [{ "t": 0.0, "value": -12.0 }, { "t": 2.0, "value": 12.0, "ease": "in_out_sine" }] }
+  ]
+}
