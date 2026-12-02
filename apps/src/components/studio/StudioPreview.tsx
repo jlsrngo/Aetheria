@@ -36,13 +36,17 @@ const RigMannequinModal = lazy(() =>
   import("./RigMannequinModal").then((m) => ({ default: m.RigMannequinModal }))
 );
 
-export const StudioPreview: React.FC = () => {
+export const StudioPreview: React.FC<{ importedSketchImage?: { name: string; url: string } | null }> = ({ importedSketchImage }) => {
   const playerRef = useRef<MotionPlayerHandle>(null);
   const lastFrameSyncRef = useRef<number>(0);
   const [modalLayer, setModalLayer] = useState<VideoLayerSpec | null>(null);
   const [proxyStreamUrl, setProxyStreamUrl] = useState<string | null>(null);
   const [rigMode, setRigMode] = useState(false);
   const [markupMode, setMarkupMode] = useState(false);
+
+  useEffect(() => {
+    if (importedSketchImage) setMarkupMode(true);
+  }, [importedSketchImage]);
   const [mannequinOpen, setMannequinOpen] = useState(false);
 
   const {
@@ -333,7 +337,8 @@ export const StudioPreview: React.FC = () => {
             currentFrame={playerRef.current?.getCurrentFrame() ?? 0}
             fps={workspaceDims?.fps ?? activeComposition.fps}
             onCaptureFrame={async () => (await playerRef.current?.captureCurrentFrame?.()) ?? null}
-            onClose={() => setMarkupMode(false)}
+            importedImage={importedSketchImage}
+             onClose={() => setMarkupMode(false)}
           />
 
           {isZoomed && canvas.showMinimap !== false && (

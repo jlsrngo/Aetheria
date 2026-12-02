@@ -1,5 +1,5 @@
 import { memo, useState, useEffect, useMemo, type MouseEvent } from "react";
-import { AlertCircle, Check, Copy, RotateCcw, FileText, Send } from "lucide-react";
+import { AlertCircle, Check, Copy, RotateCcw, FileText, Send, Pencil } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/utils";
 import { useTheme } from "../../../lib/theme";
@@ -34,6 +34,7 @@ interface ChatMessageBubbleProps {
   isStreaming?: boolean;
   showThinking?: boolean;
   onPreviewImage?: (url: string) => void;
+  onImportImageToSketch?: (image: { name: string; url: string }) => void;
   onResend?: (content: string) => void;
   onAnswerQuestion?: (requestId: string, selectedAnswer: string) => void;
 }
@@ -44,6 +45,7 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
   isStreaming = false,
   showThinking = true,
   onPreviewImage,
+  onImportImageToSketch,
   onResend,
   onAnswerQuestion,
 }: ChatMessageBubbleProps) {
@@ -568,6 +570,28 @@ export const ChatMessageBubble = memo(function ChatMessageBubble({
                           {img.name}
                         </span>
                       </div>
+                      {isUser && onImportImageToSketch && img.url && (
+                        <button
+                          type="button"
+                          aria-label={`Import ${img.name} to Sketch Pad`}
+                          title={`Import ${img.name} to Sketch Pad`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            const isEmbeddedImage = /^data:image\/(?:png|jpe?g|webp|gif);base64,/i.test(img.url);
+                            let isHttpImage = false;
+                            try {
+                              const parsedUrl = new URL(img.url, window.location.href);
+                              isHttpImage = parsedUrl.protocol === "http:" || parsedUrl.protocol === "https:";
+                            } catch {}
+                            if (isEmbeddedImage || isHttpImage) {
+                              onImportImageToSketch({ name: img.name, url: img.url });
+                            }
+                          }}
+                          className="absolute right-1 top-1 z-10 p-1 rounded-md bg-black/75 text-white hover:bg-black cursor-pointer"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                      )}
                     </div>
                   ))}
                 </div>

@@ -64,6 +64,7 @@ export interface WorkstationRightChatProps {
   isCompacted?: boolean;
   activeChatId?: string;
   onSelectSession?: (chatId: string) => void;
+  onImportImageToSketch?: (image: { name: string; url: string }) => void;
 }
 
 export const WorkstationRightChat = memo(function WorkstationRightChat({
@@ -97,6 +98,7 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
   isCompacted,
   activeChatId,
   onSelectSession,
+  onImportImageToSketch,
 }: WorkstationRightChatProps) {
   // CRITICAL: React Rules of Hooks - all hooks declared unconditionally at top
   const [lightboxUrl, setLightboxUrl] = useState<string | null>(null);
@@ -293,6 +295,7 @@ export const WorkstationRightChat = memo(function WorkstationRightChat({
                   isStreaming={isMsgStreaming}
                   showThinking={showThinking}
                   onPreviewImage={handlePreviewImage}
+                  onImportImageToSketch={onImportImageToSketch}
                   onResend={handleResend}
                   onAnswerQuestion={onAnswerQuestion}
                 />

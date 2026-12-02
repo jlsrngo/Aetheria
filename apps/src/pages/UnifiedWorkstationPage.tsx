@@ -100,6 +100,7 @@ export function UnifiedWorkstationPage() {
   });
 
   const [showQuickOpenModal, setShowQuickOpenModal] = useState(false);
+  const [importedSketchImage, setImportedSketchImage] = useState<{ name: string; url: string } | null>(null);
   const [activeSidebarView, setActiveSidebarView] = useState<SidebarView>("explorer");
   const [floatingPanels, setFloatingPanels] = useState<
     Partial<Record<SidebarView, FloatingPanelGeometry>>
@@ -344,6 +345,7 @@ export function UnifiedWorkstationPage() {
           onCloseTab={tabs.handleCloseTab}
           onUpdateTabContent={tabs.handleUpdateTabContent}
           onSaveTabContent={tabs.handleSaveFileTab}
+          importedSketchImage={importedSketchImage}
         />
 
         {!rightCollapsed && (
@@ -368,6 +370,7 @@ export function UnifiedWorkstationPage() {
             activeWorkspace={activeWorkspace}
             isStreaming={chat.isStreaming}
             onSendMessage={chat.handleSendMessage}
+            onImportImageToSketch={setImportedSketchImage}
             width="var(--right-panel-width, 320px)"
             files={mentionFiles}
             queuedPrompts={chat.queuedPrompts}

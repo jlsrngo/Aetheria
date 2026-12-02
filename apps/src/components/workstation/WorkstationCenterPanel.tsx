@@ -19,6 +19,7 @@ export interface WorkstationCenterPanelProps {
   onSaveTabContent?: (tabId: string, content: string) => Promise<void> | void;
   onOpenFolder?: () => void;
   onOpenFileTab?: (filePath: string) => void;
+  importedSketchImage?: { name: string; url: string } | null;
 }
 
 function WorkstationCenterPanelComponent({
@@ -30,6 +31,7 @@ function WorkstationCenterPanelComponent({
   onUpdateTabContent,
   onSaveTabContent,
   onOpenFileTab,
+  importedSketchImage,
 }: WorkstationCenterPanelProps) {
   const [activeView, setActiveView] = useState<"studio" | "script">("studio");
   const [_unsavedTabs, setUnsavedTabs] = useState<Record<string, boolean>>({});
@@ -135,7 +137,7 @@ function WorkstationCenterPanelComponent({
       {/* 2. MAIN CENTER CONTENT VIEW (in-house preview stage — engine is driven from Rust) */}
       <div className="flex-1 flex flex-col min-h-0 min-w-0 relative overflow-hidden bg-[var(--bg-app)]">
         {activeView === "studio" ? (
-          <StudioPreview />
+          <StudioPreview importedSketchImage={importedSketchImage} />
         ) : activeTab ? (
           <div className="w-full h-full flex flex-col flex-1 min-h-0">
             <CenterTabRenderer
@@ -163,7 +165,7 @@ function WorkstationCenterPanelComponent({
             />
           </div>
         ) : (
-          <StudioPreview />
+          <StudioPreview importedSketchImage={importedSketchImage} />
         )}
       </div>
     </main>

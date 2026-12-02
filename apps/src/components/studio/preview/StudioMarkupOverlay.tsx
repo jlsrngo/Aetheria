@@ -1,4 +1,4 @@
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Clipboard, Download, Eraser, MapPin, Pencil, Send, Trash2, Undo2, X } from "lucide-react";
 import { toast } from "sonner";
 import { cn } from "../../../lib/utils";
@@ -26,6 +26,7 @@ export interface StudioMarkupOverlayProps {
   currentFrame: number;
   fps: number;
   onCaptureFrame: () => Promise<string | null>;
+  importedImage?: { name: string; url: string } | null;
   onClose: () => void;
 }
 
@@ -73,6 +74,7 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
   currentFrame,
   fps,
   onCaptureFrame,
+  importedImage,
   onClose,
 }) => {
   const surfaceRef = useRef<HTMLDivElement>(null);
@@ -88,6 +90,10 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
   const [extraNote, setExtraNote] = useState("");
   const [sketchRatio, setSketchRatio] = useState("16:9");
   const [sketchPad, setSketchPad] = useState(false);
+
+  useEffect(() => {
+    if (importedImage) setSketchPad(true);
+  }, [importedImage]);
 
   const selectedPin = useMemo(
     () => pins.find((p) => p.id === selectedPinId) ?? null,
@@ -324,11 +330,14 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
           height: `${surfaceH}px`,
         }}
         className={cn(
-          "absolute pointer-events-auto ring-2 rounded-[2px]",
+          "absolute pointer-events-auto ring-2 rounded-[2px] overflow-hidden",
           sketchPad ? "bg-white ring-[var(--border-color)]" : "ring-[var(--accent-primary)]",
           tool === "draw" ? "cursor-crosshair" : tool === "pin" ? "cursor-copy" : "cursor-cell",
         )}
       >
+        {sketchPad && importedImage?.url && (
+          <img src={importedImage.url} alt={importedImage.name} className="absolute inset-0 w-full h-full object-contain pointer-events-none" />
+        )}
         <svg
           viewBox="0 0 1000 1000"
           preserveAspectRatio="none"
