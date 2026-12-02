@@ -70,10 +70,10 @@ export function SettingsMcpTab() {
 
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-[var(--border-color)] bg-[var(--bg-app)] p-3">
         <div>
-          <p className="text-sm font-semibold text-[var(--text-primary)]">Endpoint status</p>
+          <p className="text-sm font-semibold text-[var(--text-primary)]">Engine status</p>
           <p role="status" className="text-xs text-[var(--text-secondary)]">
             <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${available ? "bg-emerald-500" : "bg-[var(--text-muted)]"}`} />
-            {available ? "Engine available" : "Engine unavailable"}
+            {available ? "Engine info available (MCP not probed)" : "Engine info unavailable (MCP not probed)"}
           </p>
         </div>
         <code className="break-all text-xs text-[var(--text-secondary)]">{endpoint || "http://127.0.0.1:4196/mcp"}</code>

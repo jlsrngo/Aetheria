@@ -5,7 +5,8 @@ test("Settings exposes MCP endpoint, scopes, and client JSON copy actions", asyn
   await page.getByRole("button", { name: /^MCP$/ }).click();
 
   await expect(page.getByRole("heading", { name: "MCP connections" })).toBeVisible();
-  await expect(page.getByRole("status")).toContainText(/Engine (available|unavailable)/);
+  await expect(page.getByRole("heading", { name: "Engine status" })).toBeVisible();
+  await expect(page.getByRole("status")).toContainText(/Engine info (available|unavailable) \(MCP not probed\)/);
   await expect(page.locator("code").filter({ hasText: "/mcp" }).first()).toBeVisible();
 
   const scope = page.getByRole("combobox", { name: "Tool access scope" });
