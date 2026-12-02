@@ -132,26 +132,73 @@ fn capsule_sdf(p:Vec2,g:&GuideCurve)->f32 {
     p.distance(g.start+ab*t)-g.width*0.5
 }
 
-/// Encodes indexed positions and normals as a binary glTF 2.0 GLB (no filesystem access).
-pub fn mesh_to_glb(mesh:&MeshData)->Result<Vec<u8>,String> {
-    if mesh.vertices.is_empty() || mesh.indices.is_empty() || mesh.indices.iter().any(|i|*i as usize>=mesh.vertices.len()) {return Err("mesh must contain valid indexed triangles".into());}
-    let mut bin=Vec::new();
-    let mut positions=Vec::with_capacity(mesh.vertices.len()*12); let mut normals=Vec::with_capacity(mesh.vertices.len()*12);
-    for v in &mesh.vertices { for f in v.pos {positions.extend_from_slice(&f.to_le_bytes());} for f in v.normal {normals.extend_from_slice(&f.to_le_bytes());} }
-    let pos_len=positions.len(); bin.extend(positions); while bin.len()%4!=0 {bin.push(0);}
-    let norm_offset=bin.len(); bin.extend(normals); while bin.len()%4!=0 {bin.push(0);}
-    let idx_offset=bin.len(); let use_u16=mesh.vertices.len()<=u16::MAX as usize;
-    if use_u16 { for i in &mesh.indices {bin.extend_from_slice(&(*i as u16).to_le_bytes());} } else { for i in &mesh.indices {bin.extend_from_slice(&i.to_le_bytes());} }
-    while bin.len()%4!=0 {bin.push(0);}
-    let min=mesh.vertices.iter().fold([f32::INFINITY;3],|mut a,v|{for i in 0..3{a[i]=a[i].min(v.pos[i]);}a});
-    let max=mesh.vertices.iter().fold([f32::NEG_INFINITY;3],|mut a,v|{for i in 0..3{a[i]=a[i].max(v.pos[i]);}a});
-    let component=if use_u16 {5123}else{5125}; let index_bytes=if use_u16 {2}else{4};
-    let doc=json!({"asset":{"version":"2.0","generator":"Aetheria clean-room sdf_extrude"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2}]}],"buffers":[{"byteLength":bin.len()}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":pos_len,"target":34962},{"buffer":0,"byteOffset":norm_offset,"byteLength":pos_len,"target":34962},{"buffer":0,"byteOffset":idx_offset,"byteLength":mesh.indices.len()*index_bytes,"target":34963}],"accessors":[{"bufferView":0,"componentType":5126,"count":mesh.vertices.len(),"type":"VEC3","min":min,"max":max},{"bufferView":1,"componentType":5126,"count":mesh.vertices.len(),"type":"VEC3"},{"bufferView":2,"componentType":component,"count":mesh.indices.len(),"type":"SCALAR"}]});
-    let mut js=serde_json::to_vec(&doc).map_err(|e|e.to_string())?; while js.len()%4!=0 {js.push(b' ');}
-    let total=12+8+js.len()+8+bin.len(); let mut out=Vec::with_capacity(total);
-    out.extend_from_slice(b"glTF"); out.extend_from_slice(&2u32.to_le_bytes()); out.extend_from_slice(&(total as u32).to_le_bytes());
-    out.extend_from_slice(&(js.len() as u32).to_le_bytes()); out.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); out.extend(js);
-    out.extend_from_slice(&(bin.len() as u32).to_le_bytes()); out.extend_from_slice(&0x004E4942u32.to_le_bytes()); out.extend(bin); Ok(out)
+/// Encodes indexed positions, normals, and triangle indices as a binary glTF 2.0 GLB.
+pub fn mesh_to_glb(mesh: &MeshData) -> Result<Vec<u8>, String> {
+    if mesh.vertices.is_empty() || mesh.indices.is_empty() || mesh.indices.len() % 3 != 0
+        || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len()) {
+        return Err("mesh must contain valid indexed triangles".into());
+    }
+    if mesh.vertices.iter().any(|v| v.pos.iter().chain(v.normal.iter()).any(|x| !x.is_finite())) {
+        return Err("mesh positions and normals must be finite".into());
+    }
+    let vertex_count = mesh.vertices.len();
+    let index_count = mesh.indices.len();
+    let use_u16 = vertex_count <= u16::MAX as usize;
+    let index_bytes = if use_u16 { 2usize } else { 4usize };
+    let pos_len = vertex_count.checked_mul(12).ok_or("GLB too large")?;
+    let index_len = index_count.checked_mul(index_bytes).ok_or("GLB too large")?;
+    let bin_capacity = pos_len.checked_mul(2).and_then(|n| n.checked_add(index_len)).and_then(|n| n.checked_add(8)).ok_or("GLB too large")?;
+    let mut bin = Vec::with_capacity(bin_capacity);
+    for v in &mesh.vertices { for f in v.pos { bin.extend_from_slice(&f.to_le_bytes()); } }
+    let norm_offset = bin.len();
+    for v in &mesh.vertices {
+        let normal = Vec3::from_array(v.normal).normalize_or_zero();
+        for f in normal.to_array() { bin.extend_from_slice(&f.to_le_bytes()); }
+    }
+    let idx_offset = bin.len();
+    if use_u16 { for i in &mesh.indices { bin.extend_from_slice(&(*i as u16).to_le_bytes()); } }
+    else { for i in &mesh.indices { bin.extend_from_slice(&i.to_le_bytes()); } }
+    while bin.len() % 4 != 0 { bin.push(0); }
+    let min = mesh.vertices.iter().fold([f32::INFINITY; 3], |mut a, v| { for i in 0..3 { a[i] = a[i].min(v.pos[i]); } a });
+    let max = mesh.vertices.iter().fold([f32::NEG_INFINITY; 3], |mut a, v| { for i in 0..3 { a[i] = a[i].max(v.pos[i]); } a });
+    let component = if use_u16 { 5123 } else { 5125 };
+    let doc = json!({"asset":{"version":"2.0","generator":"Aetheria clean-room sdf_extrude"},"scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],"meshes":[{"primitives":[{"attributes":{"POSITION":0,"NORMAL":1},"indices":2}]}],"buffers":[{"byteLength":bin.len()}],"bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":pos_len,"target":34962},{"buffer":0,"byteOffset":norm_offset,"byteLength":pos_len,"target":34962},{"buffer":0,"byteOffset":idx_offset,"byteLength":index_len,"target":34963}],"accessors":[{"bufferView":0,"componentType":5126,"count":vertex_count,"type":"VEC3","min":min,"max":max},{"bufferView":1,"componentType":5126,"count":vertex_count,"type":"VEC3"},{"bufferView":2,"componentType":component,"count":index_count,"type":"SCALAR"}]});
+    let mut js = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
+    while js.len() % 4 != 0 { js.push(b' '); }
+    let total = 12usize.checked_add(8 + js.len()).and_then(|n| n.checked_add(8 + bin.len())).ok_or("GLB too large")?;
+    let total_u32 = u32::try_from(total).map_err(|_| "GLB exceeds 4 GiB")?;
+    let json_len = u32::try_from(js.len()).map_err(|_| "GLB exceeds 4 GiB")?;
+    let bin_len = u32::try_from(bin.len()).map_err(|_| "GLB exceeds 4 GiB")?;
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF"); out.extend_from_slice(&2u32.to_le_bytes()); out.extend_from_slice(&total_u32.to_le_bytes());
+    out.extend_from_slice(&json_len.to_le_bytes()); out.extend_from_slice(&0x4E4F534Au32.to_le_bytes()); out.extend(js);
+    out.extend_from_slice(&bin_len.to_le_bytes()); out.extend_from_slice(&0x004E4942u32.to_le_bytes()); out.extend(bin);
+    Ok(out)
+}
+
+/// Exports GLB and StageSpec-compatible prop; caller persists GLB through isolated asset API,
+/// uploads mesh under `mesh_key`, then includes returned prop in `StageSpec.props`.
+pub fn export_stage_prop(
+    mesh_key: u64,
+    mesh: &MeshData,
+    id: impl Into<String>,
+    pos: [f32; 3],
+    scale: f32,
+    color: Option<String>,
+) -> Result<(Vec<u8>, crate::schema::PropSpec), String> {
+    Ok((mesh_to_glb(mesh)?, stage_prop(mesh_key, id, pos, scale, color)))
+}
+
+/// Creates StageSpec-compatible prop referencing mesh uploaded with `RigRenderer::upload_mesh`.
+pub fn stage_prop(mesh_key: u64, id: impl Into<String>, pos: [f32; 3], scale: f32, color: Option<String>) -> crate::schema::PropSpec {
+    crate::schema::PropSpec {
+        id: id.into(),
+        kind: format!("sdf_mesh:{mesh_key}"),
+        pos,
+        scale,
+        color,
+        ..Default::default()
+    }
 }
 
 #[cfg(test)]
@@ -165,7 +212,13 @@ mod tests {
         assert!(mesh.vertices.iter().all(|v|v.normal.iter().all(|x|x.is_finite())));
         let glb=mesh_to_glb(&mesh).unwrap(); assert_eq!(&glb[..4],b"glTF"); assert_eq!(u32::from_le_bytes(glb[8..12].try_into().unwrap()) as usize,glb.len());
         let json_len=u32::from_le_bytes(glb[12..16].try_into().unwrap()) as usize;
-        assert_eq!(serde_json::from_slice::<serde_json::Value>(&glb[20..20+json_len]).unwrap()["asset"]["version"],"2.0");
+        let doc = serde_json::from_slice::<serde_json::Value>(&glb[20..20+json_len]).unwrap();
+        assert_eq!(doc["asset"]["version"], "2.0");
+        assert_eq!(doc["accessors"][0]["count"], mesh.vertices.len());
+        assert_eq!(doc["accessors"][2]["count"], mesh.indices.len());
+        assert_eq!(doc["bufferViews"][1]["byteLength"], mesh.vertices.len() * 12);
+        assert_eq!(doc["bufferViews"][2]["byteLength"], mesh.indices.len() * 2);
+        assert_eq!(glb.len() % 4, 0);
     }
     #[test]
     fn invalid_outline_rejected() { assert!(extrude_sketch(&[],&[],&ExtrudeOptions::default()).is_err()); }

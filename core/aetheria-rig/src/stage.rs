@@ -337,6 +337,11 @@ fn append_prop(
         Mat4::from_scale_rotation_translation(size * s, rot, base + rot * (local_pos * s))
     };
 
+    if let Some(key) = prop.kind.strip_prefix("sdf_mesh:").and_then(|s| s.parse::<u64>().ok()) {
+        let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, [0.72, 0.72, 0.76, 1.0])).unwrap_or([0.72, 0.72, 0.76, 1.0]);
+        out.push(DrawItem { mesh_key: key, model: tf(Vec3::ZERO, Vec3::ONE), base_color: color, shadow_color: color, outline_color: ol, ..Default::default() });
+        return;
+    }
     match prop.kind.trim().to_ascii_lowercase().as_str() {
         "park_bench" | "bench" => {
             let seat_h = prop.seat_height.unwrap_or(0.28);
