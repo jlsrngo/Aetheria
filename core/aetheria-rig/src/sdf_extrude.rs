@@ -103,7 +103,7 @@ pub fn extrude_sketch(
             let ids=[cell_map[ci(a[0],a[1],a[2])],cell_map[ci(b[0],b[1],b[2])],cell_map[ci(c[0],c[1],c[2])],cell_map[ci(d[0],d[1],d[2])]];
             if ids.contains(&u32::MAX) {continue;}
             let pa=Vec3::from_array(mesh.vertices[ids[0] as usize].pos); let pb=Vec3::from_array(mesh.vertices[ids[1] as usize].pos); let pc=Vec3::from_array(mesh.vertices[ids[2] as usize].pos);
-            let edge=Vec3::ZERO.with_axis(axis,1.0) * (sample(q[0],q[1],q[2])-sample(x,y,z));
+            let edge=match axis { 0 => Vec3::X, 1 => Vec3::Y, _ => Vec3::Z } * (sample(q[0],q[1],q[2])-sample(x,y,z));
             let order=if (pb-pa).cross(pc-pa).dot(edge)>=0.0 {ids} else {[ids[3],ids[2],ids[1],ids[0]]};
             mesh.indices.extend_from_slice(&[order[0],order[1],order[2],order[0],order[2],order[3]]);
         }}}
