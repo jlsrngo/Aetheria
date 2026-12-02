@@ -4,7 +4,7 @@
 > **Blueprint:** [`§2 Langkah Pertama Wajib — Audit Repository`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#2-langkah-pertama-wajib---audit-repository) dan [`§13 Fase 0`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md#fase-0--audit-dan-gap-analysis)
 > **Referensi Chickxel:** commit `7e6afe5`
 > **Baseline Aetheria:** `main` setelah `be65d71`
-> **Status awal:** belum ada `docs/architecture/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`
+> **Status dokumen:** audit snapshot ada di [`CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`](CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md); Pilar 9 berubah pada commit `426ed3c`. Refresh audit baseline sebelum menggunakannya sebagai kondisi terkini.
 
 ## 1. Tujuan
 
@@ -16,7 +16,7 @@ Aetheria sebelum satu baris kode fitur ditulis. Audit harus memisahkan:
 - duplikasi/legacy yang harus dihapus,
 - fitur yang benar-benar belum ada.
 
-Definisi selesai: `docs/architecture/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md` berisi
+Definisi selesai: `CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md` berisi
 matriks Pilar 9–16 dengan status, bukti file/baris, risiko, dan urutan implementasi.
 
 ## 2. Ruang lingkup
@@ -144,7 +144,7 @@ Pelajaran: acceptance criteria harus ditulis sebagai perilaku yang bisa diuji
 
 ## 6. Format deliverable
 
-`docs/architecture/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md` minimal memuat:
+`CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md` minimal memuat:
 
 ### 6.1 Ringkasan eksekutif
 

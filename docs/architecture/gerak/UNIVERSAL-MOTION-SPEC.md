@@ -25,5 +25,5 @@ Dokumen ini mendefinisikan kontrak authoring resmi **Universal Motion JSON** di 
 
 ## 3. Contoh Dokumen
 
-- Dasar (single object + camera): [basic_object.json](../../core/aetheria-motion/examples/basic_object.json)
-- Lintas domain lengkap (Rig walk + custom bone channel + Grab/Release object + Camera track + Text/SVG/HTML2D/Shape/Effects): [complex_multidomain.json](../../core/aetheria-motion/examples/complex_multidomain.json)
+- Dasar (single object + camera): [basic_object.json](../../../core/aetheria-motion/examples/basic_object.json)
+- Lintas domain lengkap (Rig walk + custom bone channel + Grab/Release object + Camera track + Text/SVG/HTML2D/Shape/Effects): [complex_multidomain.json](../../../core/aetheria-motion/examples/complex_multidomain.json)

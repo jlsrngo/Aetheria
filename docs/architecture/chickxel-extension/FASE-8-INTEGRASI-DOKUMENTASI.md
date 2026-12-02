@@ -104,8 +104,8 @@ dan sudah ada pengganti yang teruji.
 - Semua Pilar 9–16 terhubung di runtime.
 - Duplikasi kritis dikonsolidasi.
 - Dokumen arsitektur diperbarui:
-  - `docs/architecture/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`
-  - `docs/architecture/CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md`
+  - `docs/architecture/chickxel-extension/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`
+  - `docs/architecture/chickxel-extension/CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md`
   - `AGENTS.md` / `docs/agents/*` (status arsitektur terbaru bila ada perubahan)
   - index fase ini tetap valid.
 - AGENTS/blueprint reference diperbarui.

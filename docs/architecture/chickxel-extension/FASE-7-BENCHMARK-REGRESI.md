@@ -45,7 +45,7 @@ direproduksi.
 | `docs/architecture/` | laporan | simpan format laporan + hasil baseline |
 | `tool/snapshot.rs`, `studio/preview_capture.rs`, `studio/reference_compare.rs` | sumber artefak | pastikan output bisa dipakai benchmark |
 | **BARU** `benchmarks/ai-e2e/` | — | skenario, fixtures, runner, schema laporan |
-| **BARU** `docs/architecture/CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md` | — | hasil implementasi Fase 0–8 |
+| **BARU** `docs/architecture/chickxel-extension/CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md` | — | hasil implementasi Fase 0–8 |
 
 ## 4. Referensi Chickxel
 

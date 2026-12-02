@@ -64,9 +64,9 @@ Aturan praktis paralelisme:
 
 ---
 
-## 4. Perkiraan Status Awal Berbasis Kode Repo
+## 4. Baseline Perkiraan (Bukan Status Terkini)
 
-Angka ini harus diverifikasi ulang di **Fase 0** sebelum implementasi dimulai:
+Angka berikut adalah perkiraan awal saat roadmap disusun, bukan hasil audit `HEAD` saat ini dan bukan bukti implementasi. Verifikasi ulang di **Fase 0**; hapus atau perbarui angka hanya dengan audit baru yang mencantumkan commit, bukti call site, tes yang dijalankan, serta keterbatasannya:
 
 | Fase | Area (`AETHERIA-FINAL-PROJECT-VISION.md`) | Perkiraan Status Awal | Bukti Utama yang Sudah Ada di Repo |
 |---|---|---:|---|
@@ -111,7 +111,7 @@ Setiap dokumen `FASE-*.md` memuat bagian seragam:
 
 | Fase | Dokumen | Bagian Visi | Deliverable Utama |
 |---|---|---|---|
-| 0 | [FASE-0-AUDIT-PIPELINE-DAN-GAP.md](FASE-0-AUDIT-PIPELINE-DAN-GAP.md) | `§9` | Laporan `docs/architecture/FINAL-PROJECT-AUDIT-GAP.md` (audio, chat pools, kontrak, render) |
+| 0 | [FASE-0-AUDIT-PIPELINE-DAN-GAP.md](FASE-0-AUDIT-PIPELINE-DAN-GAP.md) | `§9` | Laporan `docs/architecture/final-project/FINAL-PROJECT-AUDIT-GAP.md` — belum dibuat; deliverable Fase 0 wajib mencantumkan baseline commit (audio, chat pools, kontrak, render) |
 | 1 | [FASE-1-KONTRAK-DATA-PROYEK-FILM.md](FASE-1-KONTRAK-DATA-PROYEK-FILM.md) | `§5`, `§8` | Schema terpisah `project/story/scene/shot/asset/audio/timeline/render` + migrasi kompatibel |
 | 2 | [FASE-2-PRA-PRODUKSI-DAN-ORKESTRASI-CHAT.md](FASE-2-PRA-PRODUKSI-DAN-ORKESTRASI-CHAT.md) | `§3A`, `§4` | Alur Chat → Project Context → Pre-Production Planner + pemisahan 2 pool model |
 | 3 | [FASE-3-ASET-KONSTRUKSI-SCENE-DAN-KONTINUITAS.md](FASE-3-ASET-KONSTRUKSI-SCENE-DAN-KONTINUITAS.md) | `§3B`, `§3C`, `§6` | Character/Asset Bible, konstruksi scene/shot editable, penjaga kontinuitas lintas-shot |

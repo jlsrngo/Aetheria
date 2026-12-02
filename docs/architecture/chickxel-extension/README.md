@@ -1,5 +1,9 @@
 # Ekstensi Chickxel — Dokumen Implementasi per Fase
 
+**Status:** rencana implementasi, bukan laporan kondisi terkini. Untuk status terbukti,
+baca [Gap Analysis](CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md) dan cocokkan baseline commit
+dengan `main` sebelum memakai temuannya.
+
 Folder ini memecah **Pilar 9–16** dari
 [`docs/architecture/chickxel-extension/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
 menjadi dokumen kerja per fase yang bisa dieksekusi agen implementasi tanpa membuka
@@ -99,7 +103,6 @@ Semua kutipan C# di dokumen fase diambil dari:
 - Repositori: <https://github.com/1000Pro-1997/Chickxel>
 - Commit baseline: `7e6afe5b449876223a17902c55ec4ea047604cc5`
   (`feat(animation): preview dragged files on the stage and drop them there`)
-- Klon lokal yang dipakai saat menulis: `C:\Users\AMD\AppData\Local\Temp\opencode\chickxel-ref`
 
 Permalink memakai bentuk:
 
@@ -160,7 +163,7 @@ Sebuah fase baru boleh ditandai selesai jika:
 
 | Fase | Dokumen | Pilar | Deliverable utama |
 |---|---|---|---|
-| 0 | [FASE-0-AUDIT-GAP-ANALYSIS.md](FASE-0-AUDIT-GAP-ANALYSIS.md) | audit | `docs/architecture/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md` |
+| 0 | [FASE-0-AUDIT-GAP-ANALYSIS.md](FASE-0-AUDIT-GAP-ANALYSIS.md) | audit | [`CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`](CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md) (historical snapshot; refresh before using as current status) |
 | 1 | [FASE-1-PROJECT-CONTEXT.md](FASE-1-PROJECT-CONTEXT.md) | 9 | kontrak context snapshot + retrieval + freshness |
 | 2 | [FASE-2-INSTRUKSI-KAPABILITAS.md](FASE-2-INSTRUKSI-KAPABILITAS.md) | 10, 12 | skill registry, instruksi domain, katalog & validasi tool |
 | 3 | [FASE-3-PERENCANAAN-ORKESTRASI.md](FASE-3-PERENCANAAN-ORKESTRASI.md) | 11 | intent, task plan, dependency graph, state machine |

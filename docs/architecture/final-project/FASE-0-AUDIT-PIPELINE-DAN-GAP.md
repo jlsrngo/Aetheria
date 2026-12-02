@@ -2,7 +2,7 @@
 
 > **Rujukan Visi:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md` §9 (Implementation Requirements)](AETHERIA-FINAL-PROJECT-VISION.md#9-implementation-requirements)
 > **Ketergantungan:** Tidak ada (fase pembuka wajib; disarankan sinkron dengan hasil audit `chickxel-extension/FASE-0` bila sudah tersedia).
-> **Status awal:** ~20% — subsistem individual aktif (`voicebox`, `film_audio`, `renderer`, `aetheria-motion`, `aetheria-rig`), belum ada peta audit terpadu khusus target produksi film utuh.
+> **Catatan status:** `~20%` adalah perkiraan historis saat roadmap ditulis, bukan status `main` saat ini. Gunakan hanya setelah audit pada commit target; jangan laporkan sebagai maturity terkini.
 
 ---
 
@@ -15,7 +15,7 @@ Menghasilkan audit faktual berbasis bukti sumber (file, baris, endpoint, dan tes
 3. Di mana batas kemampuan kontrak data & UI saat ini (`film.json`, `StudioComposition`, `project_registry.rs`, `UniversalMotionDoc`, `RigFilmSpec`) dibandingkan kebutuhan `Project → Story → Scene → Shot → Multi-track Timeline`?
 4. Modul mana yang duplikat, usang, atau masih terputus antara AI Chat, Studio UI, Audio Engine, dan Renderer?
 
-**Definisi selesai:** Tersedia dokumen `docs/architecture/FINAL-PROJECT-AUDIT-GAP.md` yang memetakan seluruh 8 domain `§3A–H` dan `§4–§8` ke bukti kode nyata + daftar modul *reuse / extend / retire*.
+**Definisi selesai:** Tersedia dokumen `docs/architecture/final-project/FINAL-PROJECT-AUDIT-GAP.md` yang memetakan seluruh 8 domain `§3A–H` dan `§4–§8` ke bukti kode nyata + daftar modul *reuse / extend / retire*.
 
 ---
 
@@ -74,7 +74,7 @@ Select-String -Path "core/aetheria-engine/src/provider/*.rs" -Pattern "pool|cate
 
 ## 5. Deliverable
 
-1. `docs/architecture/FINAL-PROJECT-AUDIT-GAP.md` berisi:
+1. `docs/architecture/final-project/FINAL-PROJECT-AUDIT-GAP.md` berisi:
    - Matriks kapabilitas `§3A–H` (`Sudah Jalan`, `Parsial`, `Belum Ada`, `Duplikat/Legacy`).
    - Lampiran khusus **Audit Audio Engine** (kemampuan VO/SFX/mixer/FFmpeg/WebSync saat ini & gap multi-track film).
    - Lampiran **Audit Dual Pool LLM** (tanggung jawab pool tool-calling vs direct-response saat ini & rekomendasi routing per fase produksi).
@@ -103,4 +103,4 @@ Select-String -Path "core/aetheria-engine/src/provider/*.rs" -Pattern "pool|cate
 - [ ] Audit `provider/` & `session/agent_turn/` terkait dua pool model dan handoff ke tool.
 - [ ] Audit `project_registry.rs`, `film_scaffold.rs`, `studio/renderer.rs`, dan `apps/src/components/studio/`.
 - [ ] Petakan overlap dengan `docs/architecture/chickxel-extension/FASE-1..7`.
-- [ ] Tulis `docs/architecture/FINAL-PROJECT-AUDIT-GAP.md` berbasis bukti.
+- [ ] Tulis `docs/architecture/final-project/FINAL-PROJECT-AUDIT-GAP.md` berbasis bukti.

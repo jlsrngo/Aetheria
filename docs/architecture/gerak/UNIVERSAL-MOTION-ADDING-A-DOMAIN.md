@@ -5,7 +5,7 @@ Arsitektur Universal Motion Aetheria memisahkan kontrak JSON (`aetheria.universa
 ## Langkah Menambahkan Domain Baru
 
 1. **Tambahkan varian pada `UniversalDomain` (`core/aetheria-motion/src/contract.rs`):**
-   - Tambahkan enum variant baru (misalnya `Audio` atau `Particle`) dengan `#[serde(rename_all = "snake_case")]`.
+   - Tambahkan enum variant baru hanya jika domain memang diperlukan dan migration/versioning backward-compatible sudah dirancang. `Audio` atau `Particle` hanyalah contoh; jangan anggap domain tersebut sudah ada atau wajib ditambahkan.
    - Perbarui `domain_compatible_with_channel` dan aturan validasi `timeline[].domain` bila perlu.
 
 2. **Daftarkan Channel & Evaluator Spesifik (`core/aetheria-motion/src/registry.rs`):**

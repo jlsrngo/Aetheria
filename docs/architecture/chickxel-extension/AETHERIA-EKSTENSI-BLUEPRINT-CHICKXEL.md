@@ -2,8 +2,8 @@
 ## Rencana Implementasi & Penyelesaian Arsitektur
 
 **Repository:** `jlsrngo/Aetheria`  
-**Dokumen utama:** `docs/architecture/chickxel-extension/CHICKXEL-CLEANROOM-BLUEPRINT.md`  
-**Tujuan:** Memperluas Chickxel Clean-Room Blueprint yang sudah ada dengan kemampuan orkestrasi AI, pemahaman proyek, evaluasi visual, dan alur kerja yang masih kurang.
+**Dokumen terkait:** [`CHICKXEL-CLEANROOM-BLUEPRINT.md`](CHICKXEL-CLEANROOM-BLUEPRINT.md) (fondasi Pilar 0–8); dokumen ini mencakup ekstensi Pilar 9–16.
+**Tujuan:** Memperluas blueprint clean-room dengan orkestrasi AI, pemahaman proyek, evaluasi visual, dan alur kerja yang masih kurang.
 
 ---
 
@@ -1073,7 +1073,7 @@ Jangan mengimplementasikan semua pilar dalam satu perubahan besar.
 - Tentukan urutan implementasi.
 
 **Deliverable:**  
-`docs/architecture/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`
+`docs/architecture/chickxel-extension/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`
 
 ## Fase 1 — Project Context
 
@@ -1228,7 +1228,7 @@ Keseluruhan ekstensi selesai ketika Aetheria dapat secara andal:
 # 16. LAPORAN AKHIR
 
 Buat file:  
-`docs/architecture/CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md`
+`docs/architecture/chickxel-extension/CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md`
 
 Sertakan:
 

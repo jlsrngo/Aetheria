@@ -29,6 +29,8 @@ Aturan umum untuk AI agent (dan manusia) pada repo ini (**Windows-first: Tauri v
 
 ## 3. Rujukan Terperinci (Baca Sesuai Area Tugas)
 
+* **Indeks seluruh dokumentasi:** [`docs/README.md`](docs/README.md)
+
 Rincian teknis dipisahkan agar file ini tetap ringkas — buka dokumen yang sesuai saja:
 
 * **Peta Repo, Ground-Truth Benchmarks, & Isolasi Path:** [`docs/agents/REPO-MAP-AND-BENCHMARKS.md`](docs/agents/REPO-MAP-AND-BENCHMARKS.md)

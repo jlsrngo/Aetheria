@@ -11,7 +11,9 @@ Dokumen ini memecah rencana pematangan Character Motion Engine menjadi fase kerj
 
 Dokumen ini menjadi rujukan kontrak dan prosedur untuk roadmap gerak; tetap sinkronkan dengan source of truth di `core/aetheria-motion/`.
 
-## Status awal
+**Batas ruang lingkup:** roadmap ini owns character-motion dan Universal Motion runtime/cross-domain behavior. Pipeline produksi film/audio/timeline/QC tingkat film ada di [`final-project/README.md`](../final-project/README.md); gunakan kontrak/domain motion di sini, jangan implementasikan ulang fitur lintas-pipeline.
+
+## Status dokumen
 
 Dokumen fase ini adalah rencana kerja, bukan bukti fitur sudah ada atau sudah selesai. Persentase kematangan hanya boleh diisi setelah audit kode, call site, demonstrasi runtime, benchmark, dan render nyata. Laporkan kesiapan teknis terpisah dari kualitas artistik.
 

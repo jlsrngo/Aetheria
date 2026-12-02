@@ -6,19 +6,19 @@
 
 ## 1. Isolasi Working Tree (`git worktree` + Branch Terpisah)
 
-**Dilarang keras** menjalankan dua agent writer di working directory yang sama (`e:\JS\ArunakiNexus`) secara bersamaan. Edit paralel pada tree yang sama akan membatalkan build incremental (`EFFICIENT-WORKFLOW.md`), merusak hasil `cargo test`, dan menimbulkan konflik Git.
+**Dilarang keras** menjalankan dua agent writer di working directory yang sama (`E:\JS\Aetheria`) secara bersamaan. Edit paralel pada tree yang sama akan membatalkan build incremental (`EFFICIENT-WORKFLOW.md`), merusak hasil `cargo test`, dan menimbulkan konflik Git.
 
 Siapkan worktree dan branch terpisah sebelum agent kedua mulai menulis:
 
 ```powershell
 # Contoh untuk 2 agent paralel dari root repo:
 git checkout -b feat/agent1-topic
-git worktree add ..\ArunakiNexus-agent2 -b feat/agent2-topic
+git worktree add ..\Aetheria-agent2 -b feat/agent2-topic
 ```
 
-- **Agent 1** bekerja hanya di root utama (`e:\JS\ArunakiNexus`, branch `feat/agent1-topic`).
-- **Agent 2** bekerja hanya di worktree kedua (`..\ArunakiNexus-agent2`, branch `feat/agent2-topic`).
-- Setelah merge ke `main` selesai dan lolos gate, hapus worktree sementara (`git worktree remove ..\ArunakiNexus-agent2`).
+- **Agent 1** bekerja hanya di root utama repo Aetheria, branch `feat/agent1-topic`.
+- **Agent 2** bekerja hanya di worktree kedua `..\Aetheria-agent2`, branch `feat/agent2-topic`.
+- Setelah merge ke `main` selesai dan lolos gate, hapus worktree sementara (`git worktree remove ..\Aetheria-agent2`).
 
 ---
 
@@ -28,8 +28,8 @@ Sebelum mulai, tetapkan batas kepemilikan file/direktori agar tidak ada overlap 
 
 | Peran | Kepemilikan Umum yang Aman | Larangan Sentuh |
 |---|---|---|
-| **Agent A (Backend & Rig Core)** | `core/aetheria-rig/src/*`, `core/aetheria-engine/src/{desktop,files.rs,studio,tool,mcp}/*` *(kecuali file kontrak bersama yang diserahkan ke Agent B)* | `apps/src/*`, `apps/public/script/*`, `e2e/*`, `docs/*`, `.aetheria/*`, `Cargo.toml` |
-| **Agent B (Frontend UI, Stage JS, Docs)** | `apps/src/*`, `apps/public/script/*`, `e2e/*`, `core/aetheria-motion/src/*`, `docs/*`, `.aetheria/*` | `core/aetheria-rig/*`, `core/aetheria-engine/src/{desktop,tool,mcp}/*`, `Cargo.toml` |
+| **Agent A (Backend & Rig Core)** | `core/aetheria-rig/src/*`, `core/aetheria-engine/src/{desktop,files.rs,studio,tool,mcp}/*` *(kecuali file kontrak bersama yang diserahkan ke Agent B)* | `apps/src/*`, `apps/public/script/*`, `e2e/*`, direktori docs milik Agent B, `.aetheria/*`, `Cargo.toml` |
+| **Agent B (Frontend UI, Stage JS, Motion, Docs)** | `apps/src/*`, `apps/public/script/*`, `e2e/*`, `core/aetheria-motion/src/*`, docs yang ditugaskan eksplisit, `.aetheria/*` | `core/aetheria-rig/*`, `core/aetheria-engine/src/{desktop,tool,mcp}/*`, `Cargo.toml`, dokumen milik Agent A |
 
 Aturan kontrak lintas-crate:
 1. **`Cargo.toml` beku** selama sesi paralel kecuali disepakati untuk dikerjakan oleh 1 agent sebelum branching.
