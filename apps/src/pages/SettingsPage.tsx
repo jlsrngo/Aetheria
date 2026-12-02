@@ -6,6 +6,7 @@ import { ModelProviderSettings, Provider, isCliProvider } from "../components/se
 import { SettingsCliConnectionsTab } from "../components/settings/SettingsCliConnectionsTab";
 import { SettingsAccountTab } from "../components/settings/SettingsAccountTab";
 import { SettingsMessagingTab } from "../components/settings/SettingsMessagingTab";
+import { SettingsMcpTab } from "../components/settings/SettingsMcpTab";
 
 export function SettingsPage() {
   const [activeTab, setActiveTab] = useState("models");
@@ -13,6 +14,7 @@ export function SettingsPage() {
   const tabs = [
     { id: "models", label: "Model Providers", icon: Cpu },
     { id: "cli", label: "CLI Bridges", icon: Terminal },
+    { id: "mcp", label: "MCP", icon: Terminal },
     { id: "messaging", label: "Messaging Bots", icon: MessageSquare },
     { id: "account", label: "Account & Telemetry", icon: User },
   ];
@@ -185,6 +187,10 @@ export function SettingsPage() {
               providers={providers}
               onRefresh={fetchProviders}
             />
+          </div>
+
+          <div className={cn("w-full", activeTab !== "mcp" && "hidden")}>
+            <SettingsMcpTab />
           </div>
 
           <div className={cn("w-full", activeTab !== "messaging" && "hidden")}>
