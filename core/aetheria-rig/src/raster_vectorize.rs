@@ -1000,8 +1000,9 @@ pub fn is_hue_weighted_close(a: [u8; 3], b: [u8; 3]) -> f32 {
     oklab_hue_weighted_dist(srgb_u8_to_oklab(a), srgb_u8_to_oklab(b))
 }
 
-/// Multi-frame OKLab majority voting cleanup (`TemporalMajority`): suppresses isolated single-frame
-/// pixel flicker/noise across `N >= 3` aligned RGBA frames within `oklab_tol` (default `0.12`).
+/// Multi-frame OKLab color cleanup (`TemporalMajority`): replaces isolated opaque color outliers
+/// across `N >= 3` aligned RGBA frames within `oklab_tol` (default `0.12`). Alpha is never changed,
+/// preserving silhouettes that move between frames.
 pub fn apply_temporal_majority(
     frames: &[(u32, u32, &[u8])],
     oklab_tol: f32,
@@ -1061,16 +1062,6 @@ pub fn apply_temporal_majority(
     let mut out: Vec<Vec<u8>> = frames.iter().map(|&(_, _, buf)| buf.to_vec()).collect();
     for i in 0..px_count {
         let p = i * 4;
-        let transparent_votes = (0..n).filter(|&k| labs[k][i].is_none()).count();
-        if transparent_votes * 2 > n {
-            for f in 0..n {
-                if labs[f][i].is_some() {
-                    out[f][p..p + 4].copy_from_slice(&[0, 0, 0, 0]);
-                }
-            }
-            continue;
-        }
-
         let mut best_k: Option<usize> = None;
         let mut best_votes = 0usize;
         for k in 0..n {
@@ -1091,9 +1082,9 @@ pub fn apply_temporal_majority(
         let win_lab = labs[win_k][i].expect("winning frame is opaque");
         let win_rgba = &frames[win_k].2[p..p + 4];
         for f in 0..n {
-            let keep_own = matches!(labs[f][i], Some(lf) if oklab_dist(lf, win_lab) <= tol);
-            if !keep_own {
-                out[f][p..p + 4].copy_from_slice(win_rgba);
+            let is_color_outlier = matches!(labs[f][i], Some(lf) if oklab_dist(lf, win_lab) > tol);
+            if is_color_outlier {
+                out[f][p..p + 3].copy_from_slice(&win_rgba[..3]);
             }
         }
     }
@@ -1256,5 +1247,26 @@ mod tests {
         assert_eq!(cleaned.len(), 3);
         assert_eq!(&cleaned[1][5 * 4..5 * 4 + 4], &base_col);
         assert_eq!(&cleaned[1][0..4], &near_col);
+    }
+
+    #[test]
+    fn temporal_majority_preserves_moving_silhouette() {
+        let (w, h) = (3u32, 1u32);
+        let mut frames = [vec![0u8; 12], vec![0u8; 12], vec![0u8; 12]];
+        for (frame, x) in frames.iter_mut().zip(0..3) {
+            frame[x * 4..x * 4 + 4].copy_from_slice(&[200, 120, 90, 255]);
+        }
+        let cleaned = apply_temporal_majority(
+            &[
+                (w, h, &frames[0]),
+                (w, h, &frames[1]),
+                (w, h, &frames[2]),
+            ],
+            TEMPORAL_MAJORITY_OKLAB_TOL,
+        )
+        .expect("temporal majority");
+        for (frame, output) in frames.iter().zip(cleaned) {
+            assert_eq!(output, *frame);
+        }
     }
 }
