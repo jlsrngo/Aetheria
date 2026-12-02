@@ -138,23 +138,27 @@ test.describe("Studio Timeline & Preview Toolbar Layout E2E (Real Engine + Brows
     await playToggle.click();
     await expect(playToggle).toHaveAttribute("data-state", "paused");
 
-    // 2. Timecode pill + circular Ratio, Speed, FPS + circular M logo beside FPS
+    // 2. Timecode pill + circular Ratio, Speed, FPS + Motion Curve Editor toggle
     const timecodeBadge = page.getByTestId("timeline-timecode-badge");
     const ratioBtn = page.getByTestId("timeline-ratio-btn");
     const speedBtn = page.getByTestId("timeline-speed-btn");
     const fpsBtn = page.getByTestId("timeline-fps-btn");
-    const motionLogoBtn = page.getByTestId("timeline-motion-logo-btn");
+    const editorModeBtn = page.getByTestId("timeline-editor-mode-btn");
 
-    for (const loc of [timecodeBadge, ratioBtn, speedBtn, fpsBtn, motionLogoBtn]) {
+    for (const loc of [timecodeBadge, ratioBtn, speedBtn, fpsBtn, editorModeBtn]) {
       await expect(loc).toBeVisible();
     }
+
+    // Legacy Microstock menu & M button have been retired from Studio UI
+    await expect(page.getByTestId("timeline-motion-logo-btn")).toHaveCount(0);
+    await expect(page.getByTestId("activity-bar-microstock-btn")).toHaveCount(0);
 
     const timecodeBr = await timecodeBadge.evaluate(
       (el) => parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0
     );
     expect(timecodeBr).toBeGreaterThanOrEqual(999);
 
-    for (const circleBtn of [ratioBtn, speedBtn, fpsBtn, motionLogoBtn]) {
+    for (const circleBtn of [ratioBtn, speedBtn, fpsBtn, editorModeBtn]) {
       const m = await circleBtn.evaluate((el) => {
         const r = el.getBoundingClientRect();
         const br = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 0;
@@ -164,43 +168,6 @@ test.describe("Studio Timeline & Preview Toolbar Layout E2E (Real Engine + Brows
       expect(Math.abs(m.width - m.height)).toBeLessThanOrEqual(1);
       expect(m.br).toBeGreaterThanOrEqual(m.width / 2);
     }
-
-    // Confirm M logo sits immediately to the right of FPS on the same toolbar row
-    const fpsBox = await fpsBtn.boundingBox();
-    const mBox = await motionLogoBtn.boundingBox();
-    expect(fpsBox).not.toBeNull();
-    expect(mBox).not.toBeNull();
-    expect(mBox!.x).toBeGreaterThan(fpsBox!.x + fpsBox!.width - 1);
-    expect(Math.abs(mBox!.y - fpsBox!.y)).toBeLessThanOrEqual(4);
-
-    // Interactive check: M logo toggles orange active state + adds +1 menu in left Activity Bar (no floating popover)
-    const activityMicrostockBtn = page.getByTestId("activity-bar-microstock-btn");
-    await expect(motionLogoBtn).toHaveAttribute("data-active", "false");
-    await expect(activityMicrostockBtn).toHaveCount(0);
-
-    await motionLogoBtn.click();
-    await expect(motionLogoBtn).toHaveAttribute("data-active", "true");
-    await expect(page.getByTestId("microstock-toolbar-popover")).toHaveCount(0);
-    await expect(ratioBtn).toContainText("16:9");
-    await expect(activityMicrostockBtn).toBeVisible();
-
-    // Verify M button has orange background when active
-    const mActiveBg = await motionLogoBtn.evaluate((el) => getComputedStyle(el).backgroundColor);
-    expect(mActiveBg).not.toBe("rgba(0, 0, 0, 0)");
-
-    // Clicking the +1 menu in the left Activity Bar opens the Microstock sidebar panel
-    await activityMicrostockBtn.click();
-    const microstockSidebar = page.getByTestId("microstock-sidebar-panel");
-    await expect(microstockSidebar).toBeVisible();
-    await expect(page.getByTestId("microstock-preset-select")).toBeVisible();
-    await expect(page.getByTestId("microstock-ai-no")).toBeVisible();
-
-    // Clicking M again turns Microstock mode OFF, restores 9:16, and removes the +1 Activity Bar menu
-    await motionLogoBtn.click();
-    await expect(motionLogoBtn).toHaveAttribute("data-active", "false");
-    await expect(ratioBtn).toContainText("9:16");
-    await expect(activityMicrostockBtn).toHaveCount(0);
-    await expect(microstockSidebar).toHaveCount(0);
 
     await ratioBtn.click();
     await page.getByRole("button", { name: /1:1 Square/i }).click();

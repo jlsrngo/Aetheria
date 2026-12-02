@@ -35,7 +35,7 @@ export async function syncWorkspaceScaffold(folderPath: string): Promise<void> {
   const res = await postDesktopJson("/api/desktop/init-workspace", {
     folderPath: clean,
   });
-  if (res?.ok && Array.isArray(res.created) && res.created.length > 0 && typeof window !== "undefined") {
+  if (res?.ok && typeof window !== "undefined") {
     window.dispatchEvent(new Event("aetheria-refresh-explorer"));
   }
 }
@@ -59,14 +59,12 @@ export function initDesktopBridge(): void {
       if (tauri?.invoke) {
         try { await tauri.invoke("window_minimize"); return; } catch {}
       }
-      postDesktopJson("/api/desktop/minimize").catch(() => {});
     },
 
     maximize: async () => {
       if (tauri?.invoke) {
         try { await tauri.invoke("window_toggle_maximize"); return; } catch {}
       }
-      postDesktopJson("/api/desktop/maximize").catch(() => {});
     },
 
     close: async () => {
@@ -82,7 +80,14 @@ export function initDesktopBridge(): void {
       }
     },
 
-    isMaximized: async () => false,
+    isMaximized: async () => {
+      if (tauri?.invoke) {
+        try {
+          return Boolean(await tauri.invoke("plugin:window|is_maximized"));
+        } catch {}
+      }
+      return false;
+    },
     onMaximizedChange: () => () => {},
 
     pickFolder: async () => {

@@ -329,18 +329,18 @@ export interface EmptyHtmlStageProps {
 export const EmptyHtmlStage: React.FC<EmptyHtmlStageProps> = ({
   activeFolder,
 }) => (
-  <div className="w-full h-full flex flex-col items-center justify-center bg-[#0A0A0C] text-[#FAFAFA] px-10 text-center select-none border border-[#26262C]">
-    <div className="w-16 h-16 rounded-2xl bg-[#121215] border border-[#26262C] flex items-center justify-center mb-5">
+  <div className="w-full h-full flex flex-col items-center justify-center bg-[var(--bg-editor)] text-[var(--text-primary)] px-10 text-center select-none border border-[var(--border-color)]">
+    <div className="w-16 h-16 rounded-2xl bg-[var(--bg-card)] border border-[var(--border-color)] flex items-center justify-center mb-5">
       {activeFolder ? (
-        <Film className="w-7 h-7 text-[#FAFAFA]" />
+        <Film className="w-7 h-7 text-[var(--text-primary)]" />
       ) : (
-        <FolderOpen className="w-7 h-7 text-[#8E8E98]" />
+        <FolderOpen className="w-7 h-7 text-[var(--text-muted)]" />
       )}
     </div>
-    <p className="text-xl font-semibold tracking-tight text-[#FAFAFA] mb-2">
+    <p className="text-xl font-semibold tracking-tight text-[var(--text-primary)] mb-2">
       {activeFolder ? "No HTML Motion Film in Active Folder" : "No Project Folder Open"}
     </p>
-    <p className="text-sm text-[#8E8E98] max-w-md leading-relaxed">
+    <p className="text-sm text-[var(--text-muted)] max-w-md leading-relaxed">
       {activeFolder
         ? `Create index.html + script/scene1.js inside "${activeFolder}", or ask the AI assistant in Chat to generate your HTML5 + JS video.`
         : "Open a project folder from the Explorer or File menu. Each project stays cleanly isolated from the Aetheria IDE."}

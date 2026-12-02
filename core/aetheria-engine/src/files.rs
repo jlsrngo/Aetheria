@@ -54,9 +54,21 @@ pub fn router() -> Router {
 }
 
 pub(crate) fn resolve_base_dir(q: &HashMap<String, String>, headers: &HeaderMap) -> PathBuf {
+    let pick_non_root = |raw: &str| -> Option<PathBuf> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let pb = PathBuf::from(normalize_workspace_path(trimmed));
+        if pb.parent().is_some() && pb.is_dir() {
+            Some(pb)
+        } else {
+            None
+        }
+    };
     if let Some(dir) = q.get("directory").or_else(|| q.get("workspacePath")) {
-        if !dir.trim().is_empty() {
-            return PathBuf::from(normalize_workspace_path(dir));
+        if let Some(pb) = pick_non_root(dir) {
+            return pb;
         }
     }
     if let Some(hdr) = headers
@@ -64,9 +76,9 @@ pub(crate) fn resolve_base_dir(q: &HashMap<String, String>, headers: &HeaderMap)
         .or_else(|| headers.get("x-opencode-directory"))
         .and_then(|v| v.to_str().ok())
     {
-        if !hdr.trim().is_empty() {
-            let decoded = urlencoding_decode(hdr);
-            return PathBuf::from(normalize_workspace_path(&decoded));
+        let decoded = urlencoding_decode(hdr);
+        if let Some(pb) = pick_non_root(&decoded) {
+            return pb;
         }
     }
     if let Some(root) = crate::desktop::get_active_workspace_root() {

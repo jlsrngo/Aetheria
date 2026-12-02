@@ -43,8 +43,6 @@ export interface TimelineHeaderToolbarProps {
   onToggleMute?: () => void;
   onExport: () => void;
   onZoomChange: (zoom: number) => void;
-  onMotionClick?: () => void;
-  isMicrostockActive?: boolean;
   editorMode?: StudioTimelineEditorMode;
   onEditorModeChange?: (mode: StudioTimelineEditorMode) => void;
   isCollapsed?: boolean;
@@ -71,8 +69,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
   onToggleMute,
   onExport,
   onZoomChange,
-  onMotionClick,
-  isMicrostockActive = false,
   editorMode = "tracks",
   onEditorModeChange,
   isCollapsed = false,
@@ -140,23 +136,23 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
   const timeFormatted = (currentFrame / fps).toFixed(2);
   const totalDurationFormatted = (durationInFrames / fps).toFixed(2);
 
-  const allRatioOptions = [
+  const ratioOptions = [
     {
       value: "9:16",
       label: "9:16 Vertical",
-      sub: isMicrostockActive ? "1080×1920 / 2160×3840 (Adobe Stock)" : "1080×1920 (TikTok, Shorts)",
+      sub: "1080×1920 (TikTok, Shorts)",
       icon: Smartphone,
     },
     {
       value: "1:1",
       label: "1:1 Square",
-      sub: isMicrostockActive ? "2160×2160 / 1080×1080 (Adobe Stock)" : "1080×1080 (Feed, Carousel)",
+      sub: "1080×1080 (Feed, Carousel)",
       icon: Square,
     },
     {
       value: "16:9",
       label: "16:9 Landscape",
-      sub: isMicrostockActive ? "1920×1080 / 3840×2160 (Adobe Stock)" : "1920×1080 (YouTube, Web)",
+      sub: "1920×1080 (YouTube, Web)",
       icon: Monitor,
     },
     {
@@ -166,9 +162,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
       icon: Smartphone,
     },
   ];
-  const ratioOptions = isMicrostockActive
-    ? allRatioOptions.filter((r) => r.value !== "4:5")
-    : allRatioOptions;
 
   const speedOptions: (0.5 | 1 | 1.5 | 2)[] = [0.5, 1, 1.5, 2];
   const fpsOptions: number[] = [24, 25, 30, 50, 60];
@@ -210,7 +203,7 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
             data-state={isPlaying ? "playing" : "paused"}
             aria-label={isPlaying ? "Pause" : "Play Video"}
             title={isPlaying ? "Pause (Space)" : "Play Video (Space)"}
-            className="w-7 h-7 rounded-[var(--radius-pill)] bg-[#cf6613] hover:bg-[#b8580f] text-white flex items-center justify-center transition-colors active:scale-95 cursor-pointer shrink-0"
+            className="w-7 h-7 rounded-[var(--radius-pill)] bg-[var(--btn-primary-bg)] hover:bg-[var(--btn-primary-hover)] text-[var(--btn-primary-text)] flex items-center justify-center transition-colors active:scale-95 cursor-pointer shrink-0"
           >
             <span
               data-testid="timeline-play-shape"
@@ -413,43 +406,6 @@ export const TimelineHeaderToolbar: React.FC<TimelineHeaderToolbarProps> = ({
             </div>
           )}
         </div>
-
-        {/* Microstock Mode Toggle Circle */}
-        <button
-          type="button"
-          data-testid="timeline-motion-logo-btn"
-          data-active={isMicrostockActive ? "true" : "false"}
-          aria-pressed={isMicrostockActive}
-          onClick={onMotionClick}
-          title={
-            isMicrostockActive
-              ? "Adobe Stock Microstock Mode: ACTIVE (16:9 Rec.709)"
-              : "Switch Engine to Adobe Stock Microstock Mode (M)"
-          }
-          aria-label="Motion Logo"
-          className={cn(
-            "w-9 h-9 rounded-[var(--radius-pill)] border flex items-center justify-center transition-colors cursor-pointer shrink-0 select-none",
-            isMicrostockActive
-              ? "bg-[#cf6613] hover:bg-[#b8580f] border-[#e07b27] text-white"
-              : "border-[var(--border-color)] bg-[var(--bg-card)] hover:bg-[var(--bg-hover)] text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-          )}
-        >
-          <svg
-            viewBox="0 0 24 24"
-            className={cn(
-              "w-4 h-4",
-              isMicrostockActive ? "text-current" : "text-[var(--text-primary)]"
-            )}
-            fill="none"
-            stroke="currentColor"
-            strokeWidth="2.4"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            aria-hidden="true"
-          >
-            <path d="M4 19V5l8 9 8-9v14" />
-          </svg>
-        </button>
 
         {/* Curve / Dope Sheet / NLA / Drivers Toggle Circle */}
         {onEditorModeChange && (

@@ -42,16 +42,16 @@ class StageErrorBoundary extends Component<
   render() {
     if (this.state.error) {
       return (
-        <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-[#121215] text-[#FAFAFA] text-center gap-3">
+        <div className="w-full h-full flex flex-col items-center justify-center p-8 bg-[var(--bg-panel)] text-[var(--text-primary)] text-center gap-3">
           <AlertTriangle className="w-8 h-8 text-amber-400" />
           <p className="text-sm font-semibold">Preview stage error isolated</p>
-          <p className="text-xs text-[#8E8E98] max-w-md break-words">
+          <p className="text-xs text-[var(--text-muted)] max-w-md break-words">
             {this.state.error.message}
           </p>
           <button
             type="button"
             onClick={() => this.setState({ error: null })}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#1A1A1F] border border-[#26262C] text-xs font-medium hover:bg-[#23232A]"
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[var(--bg-card)] border border-[var(--border-color)] text-xs font-medium hover:bg-[var(--bg-hover)]"
           >
             <RotateCcw className="w-3.5 h-3.5" />
             Remount Player

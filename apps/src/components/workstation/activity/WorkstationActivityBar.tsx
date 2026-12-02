@@ -12,15 +12,13 @@ export type SidebarView =
   | "explorer"
   | "script"
   | "renders"
-  | "search"
-  | "microstock";
+  | "search";
 
 interface WorkstationActivityBarProps {
   activeView: SidebarView;
   isCollapsed: boolean;
   onSelectView: (view: SidebarView) => void;
   renderJobCount?: number;
-  isMicrostockActive?: boolean;
 }
 
 const ITEMS: {
@@ -58,10 +56,8 @@ export const WorkstationActivityBar = memo(function WorkstationActivityBar({
   isCollapsed,
   onSelectView,
   renderJobCount = 0,
-  isMicrostockActive = false,
 }: WorkstationActivityBarProps) {
   const { isNeobrutalism } = useTheme();
-  const microstockSelected = !isCollapsed && activeView === "microstock";
 
   return (
     <aside
@@ -99,7 +95,7 @@ export const WorkstationActivityBar = memo(function WorkstationActivityBar({
                     "absolute -top-1 -right-1 min-w-[17px] h-[17px] px-0.5 rounded-[var(--radius-pill)] text-[10px] font-bold leading-none flex items-center justify-center text-center pointer-events-none select-none",
                     isNeobrutalism
                       ? "bg-[#FF9F43] text-[#141413] border border-[#141413]"
-                      : "bg-[#cf6613] text-white"
+                      : "bg-[var(--btn-primary-bg)] text-[var(--btn-primary-text)]"
                   )}
                 >
                   <span className="inline-block transform -translate-y-[0.5px]">
@@ -110,40 +106,6 @@ export const WorkstationActivityBar = memo(function WorkstationActivityBar({
             </button>
           );
         })}
-
-        {isMicrostockActive && (
-          <button
-            type="button"
-            data-testid="activity-bar-microstock-btn"
-            onClick={() => onSelectView("microstock")}
-            className={cn(
-              "w-9 h-9 rounded-[var(--radius-pill)] flex items-center justify-center transition-colors cursor-pointer relative",
-              isNeobrutalism
-                ? cn(
-                    "neo-icon-badge text-[#141413] border border-[#141413]",
-                    microstockSelected ? "bg-[#CCFF00]" : "bg-[#FFFDFB] hover:bg-[#CCFF00]"
-                  )
-                : microstockSelected
-                ? "text-[var(--text-primary)] bg-[var(--bg-hover)] border border-[var(--border-strong)]"
-                : "text-[var(--text-secondary)] hover:text-[var(--text-primary)] hover:bg-[var(--bg-hover)]/60 border border-transparent"
-            )}
-            title="Adobe Stock Microstock (M)"
-            aria-label="Adobe Stock Microstock (M)"
-          >
-            <svg
-              viewBox="0 0 24 24"
-              className="w-4 h-4"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.4"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-              aria-hidden="true"
-            >
-              <path d="M4 19V5l8 9 8-9v14" />
-            </svg>
-          </button>
-        )}
       </div>
     </aside>
   );

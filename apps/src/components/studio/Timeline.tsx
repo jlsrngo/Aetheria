@@ -1,7 +1,6 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useStudioCurrentFrame, useStudioStore } from "../../hooks/useStudioStore";
-import { useMicrostockStore } from "../../hooks/useMicrostockStore";
 import { useTimelineFilmMeta } from "../../hooks/useTimelineFilmMeta";
 import { useTimelineActions } from "../../hooks/useTimelineActions";
 import { useTimelineInteractions } from "../../hooks/useTimelineInteractions";
@@ -48,21 +47,12 @@ export const Timeline: React.FC<TimelineProps> = ({
     renderJobs,
     actions,
   } = useStudioStore();
-  const microstock = useMicrostockStore();
 
   const [isTimelineCollapsed, setIsTimelineCollapsed] = useState<boolean>(false);
   const [timelineZoom, setTimelineZoom] = useState<number>(0);
   const [selectedLayerId, setSelectedLayerId] = useState<string | null>(null);
   const [modalLayer, setModalLayer] = useState<VideoLayerSpec | null>(null);
   const [editorMode, setEditorMode] = useState<StudioTimelineEditorMode>("tracks");
-  const isMountedRef = useRef(true);
-
-  useEffect(() => {
-    isMountedRef.current = true;
-    return () => {
-      isMountedRef.current = false;
-    };
-  }, []);
 
   const activeFilmMeta = useTimelineFilmMeta(activeComposition.id);
   const lastFrame = Math.max(0, durationInFrames - 1);
@@ -198,40 +188,10 @@ export const Timeline: React.FC<TimelineProps> = ({
             actions.updateActiveProps({ isMuted: false }, { recordHistory: false });
           }
         }}
-        isMicrostockActive={microstock.manifest.enabled}
         editorMode={editorMode}
         onEditorModeChange={setEditorMode}
-        onMotionClick={() => {
-          const next = !microstock.manifest.enabled;
-          void microstock.actions.toggleMode(next).then(() => {
-            if (!isMountedRef.current) return;
-            if (next) {
-              toast.success(
-                "Adobe Stock Mode Active: 16:9 (1920×1080) Rec.709 • LLM Auto-Metadata"
-              );
-            } else {
-              toast.info("Adobe Stock Mode Off: Returned to 9:16 (1080×1920)");
-            }
-          });
-        }}
         onExport={() => {
-          if (microstock.manifest.enabled) {
-            void microstock.actions
-              .runRenderAndPreflight({
-                compositionId: activeComposition.id,
-                width: activeComposition.width,
-                height: activeComposition.height,
-                fps: activeComposition.fps,
-                durationSec: activeComposition.duration,
-              })
-              .then((res) => {
-                if (!isMountedRef.current) return;
-                if (res.ok) toast.success(res.message);
-                else toast.error(res.message);
-              });
-          } else {
-            void timelineActions.handleQuickExport();
-          }
+          void timelineActions.handleQuickExport();
         }}
         onZoomChange={setTimelineZoom}
       />

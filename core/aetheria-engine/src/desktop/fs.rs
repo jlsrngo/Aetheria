@@ -5,8 +5,9 @@ pub use super::fs_shell::{
     handle_read_clipboard_image,
 };
 
-use super::workspace::{check_allowed_path, get_active_workspace_root, set_active_workspace_root};
+use super::workspace::{check_allowed_path, get_active_workspace_root};
 use axum::{
+    http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
@@ -116,40 +117,42 @@ pub fn build_tree_recursive(dir: &Path, depth: usize) -> Vec<Value> {
         .collect()
 }
 
+fn forbidden_desktop_resp(err: String) -> Response {
+    (StatusCode::FORBIDDEN, Json(json!({ "error": err }))).into_response()
+}
+
 pub async fn handle_folder_tree(Json(body): Json<Value>) -> Response {
     let folder_path = body
         .get("folderPath")
         .or_else(|| body.get("path"))
         .and_then(|v| v.as_str())
-        .unwrap_or("");
-    if folder_path.trim().is_empty() {
-        return Json(json!({ "error": "folderPath is required" })).into_response();
+        .unwrap_or("")
+        .trim();
+    if folder_path.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "folderPath is required" })),
+        )
+            .into_response();
     }
-    set_active_workspace_root(folder_path);
-    let path = Path::new(folder_path);
-    let folder_name = path
+    let allowed = match check_allowed_path(Path::new(folder_path)) {
+        Ok(p) => p,
+        Err(e) => return forbidden_desktop_resp(e),
+    };
+    let folder_name = allowed
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or(folder_path);
-    let tree = build_tree_recursive(path, 0);
+    let tree = build_tree_recursive(&allowed, 0);
     Json(json!({
         "tree": tree,
         "folderName": folder_name,
-        "folderPath": folder_path
+        "folderPath": allowed.to_string_lossy()
     }))
     .into_response()
 }
 
 pub async fn handle_read_file(Json(body): Json<Value>) -> Response {
-    if let Some(dir) = body
-        .get("directory")
-        .or_else(|| body.get("workspacePath"))
-        .and_then(|v| v.as_str())
-    {
-        if !dir.trim().is_empty() {
-            set_active_workspace_root(dir);
-        }
-    }
     let fp = body
         .get("filePath")
         .or_else(|| body.get("path"))
@@ -157,7 +160,7 @@ pub async fn handle_read_file(Json(body): Json<Value>) -> Response {
         .unwrap_or("");
     let path = match check_allowed_path(Path::new(fp)) {
         Ok(p) => p,
-        Err(e) => return Json(json!({ "error": e })).into_response(),
+        Err(e) => return forbidden_desktop_resp(e),
     };
     if is_binary_ext(&path) {
         match std::fs::read(&path) {
@@ -176,15 +179,6 @@ pub async fn handle_read_file(Json(body): Json<Value>) -> Response {
 }
 
 pub async fn handle_write_file(Json(body): Json<Value>) -> Response {
-    if let Some(dir) = body
-        .get("directory")
-        .or_else(|| body.get("workspacePath"))
-        .and_then(|v| v.as_str())
-    {
-        if !dir.trim().is_empty() {
-            set_active_workspace_root(dir);
-        }
-    }
     let fp = body
         .get("filePath")
         .or_else(|| body.get("path"))
@@ -193,7 +187,7 @@ pub async fn handle_write_file(Json(body): Json<Value>) -> Response {
     let content = body.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let path = match check_allowed_path(Path::new(fp)) {
         Ok(p) => p,
-        Err(e) => return Json(json!({ "error": e })).into_response(),
+        Err(e) => return forbidden_desktop_resp(e),
     };
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -260,7 +254,7 @@ pub async fn handle_create_folder(Json(body): Json<Value>) -> Response {
         .unwrap_or("");
     let path = match check_allowed_path(Path::new(fp)) {
         Ok(p) => p,
-        Err(e) => return Json(json!({ "error": e })).into_response(),
+        Err(e) => return forbidden_desktop_resp(e),
     };
     match std::fs::create_dir_all(&path) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
@@ -276,7 +270,7 @@ pub async fn handle_delete_path(Json(body): Json<Value>) -> Response {
         .unwrap_or("");
     let path = match check_allowed_path(Path::new(tp)) {
         Ok(p) => p,
-        Err(e) => return Json(json!({ "error": e })).into_response(),
+        Err(e) => return forbidden_desktop_resp(e),
     };
     let res = if path.is_dir() {
         std::fs::remove_dir_all(&path)
@@ -299,11 +293,11 @@ pub async fn handle_rename_path(Json(body): Json<Value>) -> Response {
     let new_p = body.get("newPath").and_then(|v| v.as_str()).unwrap_or("");
     let old_path = match check_allowed_path(Path::new(old_p)) {
         Ok(p) => p,
-        Err(e) => return Json(json!({ "error": e })).into_response(),
+        Err(e) => return forbidden_desktop_resp(e),
     };
     let new_path = match check_allowed_path(Path::new(new_p)) {
         Ok(p) => p,
-        Err(e) => return Json(json!({ "error": e })).into_response(),
+        Err(e) => return forbidden_desktop_resp(e),
     };
     match std::fs::rename(&old_path, &new_path) {
         Ok(_) => Json(json!({ "success": true })).into_response(),
@@ -319,7 +313,7 @@ pub async fn handle_read_binary(Json(body): Json<Value>) -> Response {
         .unwrap_or("");
     let path = match check_allowed_path(Path::new(fp)) {
         Ok(p) => p,
-        Err(e) => return Json(json!({ "error": e })).into_response(),
+        Err(e) => return forbidden_desktop_resp(e),
     };
     match std::fs::read(&path) {
         Ok(bytes) => {
@@ -327,5 +321,52 @@ pub async fn handle_read_binary(Json(body): Json<Value>) -> Response {
             Json(json!({ "success": true, "base64": b64 })).into_response()
         }
         Err(e) => Json(json!({ "error": e.to_string() })).into_response(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::desktop::workspace::set_active_workspace_root;
+
+    #[tokio::test]
+    async fn desktop_fs_handlers_reject_outside_paths_without_mutating_active_workspace() {
+        let base = std::env::temp_dir().join(format!("aetheria_fs_iso_{}", crate::paths::now_ms()));
+        let ws = base.join("ws_active");
+        let outside_dir = base.join("outside");
+        let _ = std::fs::create_dir_all(&ws);
+        let _ = std::fs::create_dir_all(&outside_dir);
+        let outside_file = outside_dir.join("secret.txt");
+        let _ = std::fs::write(&outside_file, "TOP_SECRET");
+
+        set_active_workspace_root(&ws.to_string_lossy());
+        let before_root = get_active_workspace_root();
+
+        let tree_resp = handle_folder_tree(Json(json!({
+            "folderPath": outside_dir.to_string_lossy()
+        })))
+        .await;
+        assert_eq!(tree_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(get_active_workspace_root(), before_root);
+
+        let read_resp = handle_read_file(Json(json!({
+            "directory": outside_dir.to_string_lossy(),
+            "filePath": outside_file.to_string_lossy()
+        })))
+        .await;
+        assert_eq!(read_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(get_active_workspace_root(), before_root);
+
+        let write_resp = handle_write_file(Json(json!({
+            "workspacePath": outside_dir.to_string_lossy(),
+            "filePath": outside_file.to_string_lossy(),
+            "content": "OVERWRITTEN"
+        })))
+        .await;
+        assert_eq!(write_resp.status(), StatusCode::FORBIDDEN);
+        assert_eq!(get_active_workspace_root(), before_root);
+        assert_eq!(std::fs::read_to_string(&outside_file).unwrap(), "TOP_SECRET");
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

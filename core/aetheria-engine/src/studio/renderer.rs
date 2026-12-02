@@ -200,9 +200,24 @@ pub async fn handle_render_progress(Query(query): Query<ProgressQuery>) -> impl 
         }));
     };
     if let Some(job) = jobs.get(rid) {
-        Json(serde_json::to_value(job).unwrap_or_else(|_| json!({ "error": "Serialize error" })))
+        let mut val =
+            serde_json::to_value(job).unwrap_or_else(|_| json!({ "error": "Serialize error" }));
+        let data_clone = val.clone();
+        if let Some(obj) = val.as_object_mut() {
+            obj.insert("success".to_string(), json!(true));
+            obj.insert("data".to_string(), data_clone);
+        }
+        Json(val)
     } else {
+        let fallback = json!({
+            "renderId": rid,
+            "status": "not_found",
+            "percent": 0,
+            "error": "Render job not found"
+        });
         Json(json!({
+            "success": false,
+            "data": fallback,
             "renderId": rid,
             "status": "not_found",
             "percent": 0,

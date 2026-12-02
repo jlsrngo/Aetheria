@@ -276,7 +276,7 @@ export const RigStudioPanel: React.FC = () => {
       )}
 
       {renderResult && (
-        <div className="p-2.5 rounded-[var(--radius-card)] border border-emerald-500/40 bg-emerald-500/10 text-xs text-emerald-300 flex flex-wrap items-center justify-between gap-2">
+        <div className="p-2.5 rounded-[var(--radius-card)] border border-[var(--status-done-border)]/50 bg-[var(--status-done-bg)]/15 text-xs text-[var(--text-primary)] flex flex-wrap items-center justify-between gap-2">
           <span>
             Selesai: <code className="font-mono">{renderResult.outputPath}</code> ({renderResult.width}×{renderResult.height} · {renderResult.totalFrames} frame)
           </span>
