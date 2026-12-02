@@ -1,0 +1,16 @@
+{
+  "id": "03-rig-and-motion",
+  "title": "Rig & Character Motion Coherence",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Rig puppet character joints and drive a confident walk cycle animation",
+  "runnerMode": "positive_pipeline",
+  "expectedDomains": [
+    "rig",
+    "motion"
+  ],
+  "tags": [
+    "rig",
+    "positive"
+  ]
+}

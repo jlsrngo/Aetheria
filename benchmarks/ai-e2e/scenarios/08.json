@@ -1,0 +1,16 @@
+{
+  "id": "08-edit-and-undo",
+  "title": "Multi-Step Transaction & Group Undo/Redo",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Edit scene HTML inside turn transaction then group undo back to baseline and redo",
+  "runnerMode": "edit_and_undo",
+  "expectedDomains": [
+    "transaction"
+  ],
+  "tags": [
+    "undo",
+    "redo",
+    "positive"
+  ]
+}

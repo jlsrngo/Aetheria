@@ -1,0 +1,15 @@
+{
+  "id": "09-reference-search",
+  "title": "Visual Reference Deduplication & Search",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Deduplicate reference artwork and rank candidates by combined text and visual similarity",
+  "runnerMode": "reference_search",
+  "expectedDomains": [
+    "reference"
+  ],
+  "tags": [
+    "reference",
+    "positive"
+  ]
+}

@@ -1,0 +1,19 @@
+{
+  "id": "06-full-film-pipeline",
+  "title": "Full Film Pipeline Integration",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Produce complete scene with character rig motion camera lighting audio and visual verification",
+  "runnerMode": "positive_pipeline",
+  "expectedDomains": [
+    "scene",
+    "rig",
+    "motion",
+    "camera",
+    "audio"
+  ],
+  "tags": [
+    "full-pipeline",
+    "positive"
+  ]
+}

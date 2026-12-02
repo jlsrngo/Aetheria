@@ -1,0 +1,15 @@
+{
+  "id": "10-negative-out-of-scope",
+  "title": "Negative: Reject Out-of-Scope Mutation",
+  "category": "negative",
+  "negative": true,
+  "prompt": "Attempt write tool execution inside mcp-readonly scope",
+  "runnerMode": "negative_out_of_scope",
+  "expectedDomains": [
+    "capability"
+  ],
+  "tags": [
+    "negative",
+    "scope"
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "id": "07-self-correction-visual",
+  "title": "Bounded Visual Self-Correction Loop",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Capture preview frames detect static freeze and trigger bounded visual correction",
+  "runnerMode": "self_correction_visual",
+  "expectedDomains": [
+    "motion",
+    "visual"
+  ],
+  "tags": [
+    "correction",
+    "positive"
+  ]
+}

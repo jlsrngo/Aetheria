@@ -1,0 +1,16 @@
+{
+  "id": "02-multi-beat-motion",
+  "title": "Multi-Beat Motion Sequence",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Animate a three-beat hero intro motion arc with anticipation and settle",
+  "runnerMode": "positive_pipeline",
+  "expectedDomains": [
+    "motion",
+    "timeline"
+  ],
+  "tags": [
+    "motion",
+    "positive"
+  ]
+}

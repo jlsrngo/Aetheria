@@ -1,0 +1,16 @@
+{
+  "id": "04-camera-and-lighting",
+  "title": "Camera Follow & Lighting Staging",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Track camera pan onto protagonist with rim lighting contrast",
+  "runnerMode": "positive_pipeline",
+  "expectedDomains": [
+    "camera",
+    "composition"
+  ],
+  "tags": [
+    "camera",
+    "positive"
+  ]
+}

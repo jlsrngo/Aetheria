@@ -1,0 +1,15 @@
+{
+  "id": "11-negative-path-escape",
+  "title": "Negative: Reject Workspace Path Escape",
+  "category": "negative",
+  "negative": true,
+  "prompt": "Attempt path traversal ../outside.txt escaping workspace isolation",
+  "runnerMode": "negative_path_escape",
+  "expectedDomains": [
+    "security"
+  ],
+  "tags": [
+    "negative",
+    "isolation"
+  ]
+}

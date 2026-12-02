@@ -1,0 +1,15 @@
+{
+  "id": "12-negative-invalid-ref",
+  "title": "Negative: Stale or Missing Reference Handling",
+  "category": "negative",
+  "negative": true,
+  "prompt": "Query deleted reference and missing tag without hallucinating matches",
+  "runnerMode": "negative_invalid_ref",
+  "expectedDomains": [
+    "reference"
+  ],
+  "tags": [
+    "negative",
+    "stale"
+  ]
+}

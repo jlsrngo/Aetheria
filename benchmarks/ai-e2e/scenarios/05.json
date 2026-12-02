@@ -1,0 +1,16 @@
+{
+  "id": "05-audio-sync",
+  "title": "Audio & Timeline Beat Synchronization",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Sync voiceover cue and smart sfx impact hits to timeline beat markers",
+  "runnerMode": "positive_pipeline",
+  "expectedDomains": [
+    "audio",
+    "timeline"
+  ],
+  "tags": [
+    "audio",
+    "positive"
+  ]
+}

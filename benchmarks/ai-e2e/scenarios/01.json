@@ -1,0 +1,16 @@
+{
+  "id": "01-single-asset",
+  "title": "Single Asset Creation & Visual Eval",
+  "category": "positive",
+  "negative": false,
+  "prompt": "Create a clean neon title card asset for the opening scene",
+  "runnerMode": "positive_pipeline",
+  "expectedDomains": [
+    "scene",
+    "visual"
+  ],
+  "tags": [
+    "single-asset",
+    "positive"
+  ]
+}
