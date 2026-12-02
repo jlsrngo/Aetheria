@@ -73,7 +73,7 @@ export function SettingsMcpTab() {
         <div>
           <p className="text-sm font-semibold text-[var(--text-primary)]">Engine status</p>
           <p role="status" className="text-xs text-[var(--text-secondary)]">
-            <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${available ? "bg-emerald-500" : "bg-[var(--text-muted)]"}`} />
+            <span className={`mr-1.5 inline-block h-2 w-2 rounded-full ${available ? "bg-[var(--btn-primary-bg)]" : "bg-[var(--text-muted)]"}`} />
             {available ? "Engine info available (MCP not probed)" : "Engine info unavailable (MCP not probed)"}
           </p>
         </div>
