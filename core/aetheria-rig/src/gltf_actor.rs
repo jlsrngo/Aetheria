@@ -17,6 +17,7 @@ use crate::gltf_retarget_ext::{
     resolve_finger_curl_and_splay,
 };
 use crate::gltf_skinning::{build_skinned_mesh, compute_world_matrices};
+use crate::gbuffer_pass::compute_connected_component_ids;
 pub use crate::gltf_smoother::GltfPoseSmoother;
 use crate::hand_rig::HandPose;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
@@ -33,6 +34,24 @@ fn gltf_tex_key(cache_id: &str, tex_idx: usize) -> u64 {
     cache_id.hash(&mut h);
     tex_idx.hash(&mut h);
     h.finish()
+}
+
+fn mesh_component(mesh: &crate::mesh::MeshData, ids: &[u32], component_id: u32) -> Option<crate::mesh::MeshData> {
+    let mut out = crate::mesh::MeshData { vertices: Vec::new(), indices: Vec::new() };
+    let mut remap = std::collections::HashMap::<u32, u32>::new();
+    for tri in mesh.indices.chunks_exact(3) {
+        if tri.iter().all(|&index| ids.get(index as usize).copied().unwrap_or(0) == component_id) {
+            for &src in tri {
+                let next = out.vertices.len() as u32;
+                let dst = *remap.entry(src).or_insert_with(|| {
+                    out.vertices.push(mesh.vertices[src as usize]);
+                    next
+                });
+                out.indices.push(dst);
+            }
+        }
+    }
+    (!out.indices.is_empty()).then_some(out)
 }
 
 fn gltf_mesh_key(actor_id: &str, node_idx: usize, prim_idx: usize) -> u64 {
@@ -519,7 +538,7 @@ pub fn emit_gltf_actor_with_profile_and_clip(
     let cloth_state = ClothFoldState::from_skeleton(skel, local_vel, global_t);
     let hem_band = compute_model_hem_band(model, profile);
     let expr_eval = evaluate_vrm_expressions(&model.expressions, &model.nodes, face, global_t, action_name);
-    let mut skinned_prims: Vec<(&GltfPrimitive, u64)> = Vec::new();
+    let mut skinned_prims: Vec<(&GltfPrimitive, u64, u32)> = Vec::new();
     let mut min_foot_y = f32::INFINITY;
 
     for (ni, node) in model.nodes.iter().enumerate() {
@@ -553,8 +572,19 @@ pub fn emit_gltf_actor_with_profile_and_clip(
                 min_foot_y = f_min_y;
             }
             let mkey = gltf_mesh_key(actor_id, ni, pi);
-            renderer.upload_mesh(mkey, &skinned);
-            skinned_prims.push((prim, mkey));
+            if renderer.render_profile() == crate::renderer::RenderProfile::NprV3 {
+                let (ids, count) = compute_connected_component_ids(&skinned);
+                for component_id in 1..=count {
+                    let Some(component) = mesh_component(&skinned, &ids, component_id) else { continue };
+                    let component_key = mkey ^ (u64::from(component_id).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                    renderer.upload_mesh(component_key, &component);
+                    let object_id = ((mkey ^ u64::from(component_id)) as u32).max(1);
+                    skinned_prims.push((prim, component_key, object_id));
+                }
+            } else {
+                renderer.upload_mesh(mkey, &skinned);
+                skinned_prims.push((prim, mkey, 0));
+            }
         }
     }
 
@@ -589,7 +619,7 @@ pub fn emit_gltf_actor_with_profile_and_clip(
 
     emit_contact_shadows(world_pos, pin_xz, yaw_deg, scale, foot_l_ni, foot_r_ni, &world_mats, root_model, out);
 
-    for (prim, mkey) in skinned_prims {
+    for (prim, mkey, component_id) in skinned_prims {
         let tkey = prim.texture_idx.map(|ti| gltf_tex_key(&model.cache_id, ti));
         let mat_l = prim.material_name.to_ascii_lowercase();
         let is_eye_or_mouth = ["eye", "iris", "lash", "brow", "mouth", "teeth", "tongue", "highlight", "blush", "cheek", "tear", "sclera", "cornea", "lip"]
@@ -671,7 +701,7 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             rim_color: [rim_rgb[0], rim_rgb[1], rim_rgb[2], prim.mtoon.rim_power],
             mtoon_params: [prim.mtoon.shade_shift, prim.mtoon.shade_toony, prim.mtoon.rim_lift, 1.0],
             uv_transform: mat_ovr.and_then(|o| o.uv_transform).unwrap_or(prim.mtoon.uv_transform),
-            object_id: prim.material_idx.map(|mi| (mi as u32).saturating_add(1)).unwrap_or(1),
+            object_id: if component_id != 0 { component_id } else { prim.material_idx.map(|mi| (mi as u32).saturating_add(1)).unwrap_or(1) },
         });
     }
 

@@ -606,6 +606,16 @@ impl RigScene {
     where
         F: FnMut(&ActorSpec, &WorldSkeleton, &mut RigRenderer, &mut Vec<DrawItem>),
     {
+        if self.spec.render_profile.as_deref().is_some_and(|profile| !profile.trim().is_empty()) {
+            renderer.apply_spec_render_settings(
+                self.spec.render_profile.as_deref(),
+                self.spec.painterly_strength,
+                renderer.render_profile(),
+            );
+        }
+        if renderer.render_profile() == crate::renderer::RenderProfile::NprV3 {
+            renderer.set_npr_v3_settings(self.spec.npr_v3_settings.unwrap_or_default());
+        }
         ensure_shared_meshes(renderer);
         let t = t_sec.max(0.0);
         // Optional Japanese anime "on-2s" stepped actor timing + per-beat stepOffset & noise F-modifier

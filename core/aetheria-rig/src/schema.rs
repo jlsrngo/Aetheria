@@ -18,6 +18,41 @@ fn default_fps() -> u32 {
     24
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NprV3Settings {
+    #[serde(alias = "outlineWidthPx")]
+    pub outline_width_px: f32,
+    #[serde(alias = "creaseDeg")]
+    pub crease_deg: f32,
+    #[serde(alias = "albedoEdgeThresh")]
+    pub albedo_edge_thresh: f32,
+    #[serde(alias = "outlineDarken")]
+    pub outline_darken: f32,
+    #[serde(alias = "shadeSteps")]
+    pub shade_steps: u32,
+}
+
+impl Default for NprV3Settings {
+    fn default() -> Self {
+        Self { outline_width_px: 1.0, crease_deg: 50.0, albedo_edge_thresh: 0.14, outline_darken: 0.50, shade_steps: 2 }
+    }
+}
+
+impl NprV3Settings {
+    pub fn validate(&self) -> Result<(), String> {
+        if !self.outline_width_px.is_finite() || !(0.0..=3.0).contains(&self.outline_width_px)
+            || !self.crease_deg.is_finite() || !(0.0..=180.0).contains(&self.crease_deg)
+            || !self.albedo_edge_thresh.is_finite() || self.albedo_edge_thresh < 0.0
+            || !self.outline_darken.is_finite() || !(0.0..=1.0).contains(&self.outline_darken)
+            || !(2..=8).contains(&self.shade_steps)
+        {
+            return Err("[PERIKSA] npr_v3_settings values out of range".to_string());
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct RigFilmSpec {
     #[serde(default = "default_version")]
@@ -39,6 +74,9 @@ pub struct RigFilmSpec {
     /// Optional painterly shader & sketchy ink strength in `0.0..=1.0` (defaults to `0.22` in `npr_v2`).
     #[serde(default, alias = "painterlyStrength")]
     pub painterly_strength: Option<f32>,
+    /// Optional NprV3 outline and shading controls; ignored by Legacy and NprV2.
+    #[serde(default, alias = "nprV3Settings")]
+    pub npr_v3_settings: Option<NprV3Settings>,
     #[serde(default)]
     pub audio: Option<AudioSpec>,
     #[serde(default)]
@@ -92,6 +130,9 @@ impl RigFilmSpec {
                     prof
                 ));
             }
+        }
+        if let Some(settings) = self.npr_v3_settings {
+            settings.validate()?;
         }
         if let Some(ps) = self.painterly_strength {
             if !ps.is_finite() || !(0.0..=1.0).contains(&ps) {

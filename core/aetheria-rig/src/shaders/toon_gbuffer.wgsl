@@ -205,9 +205,11 @@ fn fs_main(in: VsOut) -> GBufferOut {
         let shade_shift = select(select(0.0, 0.04, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
         let shade_toony = select(select(0.90, 0.92, is_face_sdf), obj.mtoon_params.y, use_mtoon);
         let half_w = mix(0.28, 0.055, clamp(shade_toony, 0.0, 1.0));
+        let steps = clamp(frame.scene_params.w, 2.0, 8.0);
+        let stepped = floor(clamp((ndotl + 1.0) * 0.5, 0.0, 0.9999) * steps) / (steps - 1.0);
         let band_lo = clamp(0.07 - shade_shift - half_w, -1.0, 0.98);
         let band_hi = max(band_lo + 0.005, 0.07 - shade_shift + half_w);
-        var band = smoothstep(band_lo, band_hi, ndotl) * mix(0.28, 1.0, shadow_vis);
+        var band = mix(stepped, smoothstep(band_lo, band_hi, ndotl), 0.35) * mix(0.28, 1.0, shadow_vis);
         var col = mix(albedo_lin * shadow_mul, albedo_lin, band);
         let spec_band = smoothstep(0.76, 0.86, ndotl);
         col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(1.0)), spec_band * 0.42);

@@ -163,6 +163,7 @@ struct GbufferTargets {
     final_tex: wgpu::Texture,
     final_view: wgpu::TextureView,
     outline_bg: wgpu::BindGroup,
+    outline_ubuf: wgpu::Buffer,
     resolve_bg: wgpu::BindGroup,
     readback_buf: wgpu::Buffer,
     padded_bytes_per_row: u32,
@@ -173,10 +174,12 @@ pub(crate) struct GbufferPipeline {
     gb_object_bgl: wgpu::BindGroupLayout,
     outline_bgl: wgpu::BindGroupLayout,
     resolve_bgl: wgpu::BindGroupLayout,
+    tex_bgl: wgpu::BindGroupLayout,
     solid_pipeline: wgpu::RenderPipeline,
     nocull_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     resolve_pipeline: wgpu::RenderPipeline,
+    contact_shadow_pipeline: wgpu::RenderPipeline,
     max_tex_dim: u32,
     targets: Option<GbufferTargets>,
 }
@@ -434,6 +437,38 @@ impl GbufferPipeline {
             bind_group_layouts: &[&resolve_bgl],
             push_constant_ranges: &[],
         });
+        let contact_shadow_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("nprv3-contact-shadow-shader"),
+            source: wgpu::ShaderSource::Wgsl(r#"
+struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32> };
+struct Object { model: mat4x4<f32>, base_color: vec4<f32>, shadow_color: vec4<f32>, outline_color: vec4<f32>, params: vec4<f32>, rim_color: vec4<f32>, mtoon_params: vec4<f32>, uv_transform: vec4<f32>, id_info: vec4<u32> };
+@group(0) @binding(0) var<uniform> frame: Frame;
+@group(1) @binding(0) var<uniform> object: Object;
+struct In { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) smooth_normal: vec3<f32>, @location(3) uv: vec2<f32> };
+struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
+@vertex fn vs_main(v: In) -> Out { var o: Out; o.pos = frame.view_proj * object.model * vec4<f32>(v.pos, 1.0); o.uv = v.uv; return o; }
+@fragment fn fs_main(v: Out) -> @location(0) vec4<f32> {
+ let d = length((v.uv - vec2<f32>(0.5)) * 2.0);
+ let a = pow(clamp(1.0 - d, 0.0, 1.0), 1.85) * object.base_color.a;
+ if (a < 0.01) { discard; }
+ return vec4<f32>(object.base_color.rgb, a);
+}
+"#.into()),
+        });
+        let contact_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some("nprv3-contact-shadow-pipeline"),
+            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                label: Some("nprv3-contact-shadow-layout"),
+                bind_group_layouts: &[&gb_frame_bgl, &gb_object_bgl, tex_bgl],
+                push_constant_ranges: &[],
+            })),
+            vertex: wgpu::VertexState { module: &contact_shadow_shader, entry_point: Some("vs_main"), buffers: &[vertex_layout.clone()], compilation_options: Default::default() },
+            fragment: Some(wgpu::FragmentState { module: &contact_shadow_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
+            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
+            depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::LessEqual, stencil: Default::default(), bias: Default::default() }),
+            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false }, multiview: None, cache: None,
+        });
+
         let resolve_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("nprv3-medoid-resolve-pipeline"),
             layout: Some(&resolve_pl_layout),
@@ -465,16 +500,18 @@ impl GbufferPipeline {
             gb_object_bgl,
             outline_bgl,
             resolve_bgl,
+            tex_bgl: tex_bgl.clone(),
             solid_pipeline,
             nocull_pipeline,
             outline_pipeline,
             resolve_pipeline,
+            contact_shadow_pipeline,
             max_tex_dim: device.limits().max_texture_dimension_2d,
             targets: None,
         }
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, out_w: u32, out_h: u32) {
+    fn ensure_targets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, out_w: u32, out_h: u32, settings: crate::schema::NprV3Settings, camera: &Camera3D) {
         let ssaa_scale = if out_w * 2 <= self.max_tex_dim && out_h * 2 <= self.max_tex_dim {
             2
         } else {
@@ -482,6 +519,11 @@ impl GbufferPipeline {
         };
         if let Some(ref t) = self.targets {
             if t.out_w == out_w && t.out_h == out_h && t.ssaa_scale == ssaa_scale {
+                let outline_u = OutlineUniform {
+                    dims: [out_w as f32 * ssaa_scale as f32, out_h as f32 * ssaa_scale as f32, camera.fov_deg.to_radians(), camera.eye.distance(camera.target).max(0.1)],
+                    params: [settings.outline_darken, settings.crease_deg.to_radians().cos(), settings.albedo_edge_thresh.powi(2), (settings.outline_width_px * ssaa_scale as f32).ceil().clamp(1.0, 3.0)],
+                };
+                queue.write_buffer(&t.outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
                 return;
             }
         }
@@ -559,8 +601,8 @@ impl GbufferPipeline {
             mapped_at_creation: false,
         });
         let outline_u = OutlineUniform {
-            dims: [ssaa_w as f32, ssaa_h as f32, 0.34, 16.0],
-            params: [0.50, 50.0f32.to_radians().cos(), (14.0f32 / 100.0).powi(2), ssaa_scale as f32],
+            dims: [ssaa_w as f32, ssaa_h as f32, camera.fov_deg.to_radians(), camera.eye.distance(camera.target).max(0.1)],
+            params: [settings.outline_darken, settings.crease_deg.to_radians().cos(), settings.albedo_edge_thresh.powi(2), (settings.outline_width_px * ssaa_scale as f32).ceil().clamp(1.0, 3.0)],
         };
         queue.write_buffer(&outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
         let outline_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -615,6 +657,7 @@ impl GbufferPipeline {
             final_tex,
             final_view,
             outline_bg,
+            outline_ubuf,
             resolve_bg,
             readback_buf,
             padded_bytes_per_row,
@@ -641,11 +684,17 @@ impl GbufferPipeline {
         painterly_strength: f32,
         camera: &Camera3D,
         light_vp: Mat4,
+        settings: crate::schema::NprV3Settings,
         items: &[DrawItem],
     ) -> Result<Vec<u8>, String> {
         let _ = (textures_bg, tex_lookup);
-        self.ensure_targets(device, queue, width, height);
+        self.ensure_targets(device, queue, width, height, settings, camera);
         let t = self.targets.as_ref().ok_or("NprV3 targets missing")?;
+        let outline_u = OutlineUniform {
+            dims: [t.out_w as f32 * t.ssaa_scale as f32, t.out_h as f32 * t.ssaa_scale as f32, camera.fov_deg.to_radians(), camera.eye.distance(camera.target).max(0.1)],
+            params: [settings.outline_darken, settings.crease_deg.to_radians().cos(), settings.albedo_edge_thresh.powi(2), (settings.outline_width_px * t.ssaa_scale as f32).ceil().clamp(1.0, 3.0)],
+        };
+        queue.write_buffer(&t.outline_ubuf, 0, bytemuck::bytes_of(&outline_u));
         let aspect = width as f32 / height as f32;
         let view_mat = Mat4::look_at_rh(camera.eye, camera.target, camera.up);
         let tan_half_fov = (camera.fov_deg.to_radians() * 0.5).tan().max(0.05);
@@ -653,11 +702,11 @@ impl GbufferPipeline {
         let gb_frame_u = GbFrameUniform {
             view_proj: camera.view_proj(aspect).to_cols_array_2d(),
             view: view_mat.to_cols_array_2d(),
-            camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, 2.0],
+            camera_pos: [camera.eye.x, camera.eye.y, camera.eye.z, camera.eye.distance(camera.target).max(0.1)],
             light_dir: [light_dir.x, light_dir.y, light_dir.z, painterly_strength],
             fog_color: clear_color,
             light_view_proj: light_vp.to_cols_array_2d(),
-            scene_params: [16.0, tan_half_fov, t.ssaa_h as f32, 0.50],
+            scene_params: [camera.eye.distance(camera.target).max(0.1), tan_half_fov, t.ssaa_h as f32, settings.shade_steps as f32],
         };
         let frame_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("nprv3-frame-ubuf"),
@@ -866,6 +915,39 @@ impl GbufferPipeline {
                     gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     gpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                }
+            }
+        }
+
+        // Blended floor shadows are composited before outline and resolve.
+        {
+            let mut shadow_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("nprv3-contact-shadow-pass"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &t.shaded_view,
+                    resolve_target: None,
+                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                })],
+                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
+                    view: &t.depth_view,
+                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    stencil_ops: None,
+                }),
+                occlusion_query_set: None,
+                timestamp_writes: None,
+            });
+            shadow_pass.set_pipeline(&self.contact_shadow_pipeline);
+            shadow_pass.set_bind_group(0, &frame_bg, &[]);
+            for (i, item) in items.iter().enumerate() {
+                if item.kind != DrawKind::ContactShadow {
+                    continue;
+                }
+                if let Some(gm) = meshes.get(&item.mesh_key) {
+                    shadow_pass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                    shadow_pass.set_bind_group(2, find_tbg(item.texture_key), &[]);
+                    shadow_pass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                    shadow_pass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    shadow_pass.draw_indexed(0..gm.index_count, 0, 0..1);
                 }
             }
         }

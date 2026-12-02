@@ -162,6 +162,7 @@ pub struct RigRenderer {
     gbuffer: crate::gbuffer_pass::GbufferPipeline,
     painterly_strength: f32,
     render_profile: RenderProfile,
+    npr_v3_settings: crate::schema::NprV3Settings,
 }
 
 impl RigRenderer {
@@ -696,6 +697,7 @@ impl RigRenderer {
             gbuffer,
             painterly_strength: 0.0,
             render_profile: RenderProfile::Legacy,
+            npr_v3_settings: crate::schema::NprV3Settings::default(),
         })
     }
 
@@ -711,6 +713,14 @@ impl RigRenderer {
 
     /// Sets opt-in painterly NPR shader & variable-width sketchy ink strength in `[0.0, 1.0]`.
     /// Default `0.0` preserves bit-exact G7 cel-shading compatibility.
+    pub fn render_profile(&self) -> RenderProfile {
+        self.render_profile
+    }
+
+    pub fn set_npr_v3_settings(&mut self, settings: crate::schema::NprV3Settings) {
+        self.npr_v3_settings = settings;
+    }
+
     pub fn set_painterly_strength(&mut self, strength: f32) {
         self.painterly_strength = if strength.is_finite() {
             strength.clamp(0.0, 1.0)
@@ -1048,6 +1058,7 @@ impl RigRenderer {
                 self.painterly_strength,
                 camera,
                 light_vp,
+                self.npr_v3_settings,
                 items,
             );
         }

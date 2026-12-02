@@ -8,7 +8,7 @@
 // Edge tint uses perceptual OKLab lightness darkening (`shift_lightness`).
 
 struct OutlineUniform {
-    // x = ssaa_w, y = ssaa_h, z = tan_half_fov, w = scene_radius
+    // x = ssaa_w, y = ssaa_h, z = vertical_fov_radians, w = scene_distance
     dims: vec4<f32>,
     // x = outline_darken (0.50), y = normal_crease_cos (cos 50°), z = albedo_thresh_sq, w = dilate_radius (1..3)
     params: vec4<f32>,
@@ -120,13 +120,13 @@ fn pair_has_edge(
     let i_is_far = nz_i.w >= nz_j.w;
     let d_near = min(nz_i.w, nz_j.w);
     let d_far = max(nz_i.w, nz_j.w);
+    let scene_rad = max(u.dims.w, 0.1);
     let n_far = select(nz_j.xyz, nz_i.xyz, i_is_far);
     // Direction from far toward near
     let step_fn = select(-step_dir, step_dir, i_is_far);
 
-    let scene_rad = max(u.dims.w, 0.1);
-    let tan_fov = u.dims.z;
-    let ps = (tan_fov * 2.0 * (d_far * scene_rad) / max(u.dims.y, 1.0)) / scene_rad;
+    // Normalized linear depth is d / far; restore world distance for pixel footprint.
+    let ps = (2.0 * tan(u.dims.z * 0.5) * max(d_far * scene_rad, 1e-4)) / max(u.dims.y, 1.0);
     let slope_num = n_far.x * step_fn.x - n_far.y * step_fn.y;
     let z_pred = d_far + (slope_num / max(n_far.z, 0.05)) * ps;
     let overlap = d_near < (z_pred - (0.05 / scene_rad + 1.5 * ps));
