@@ -71,6 +71,7 @@ pub mod rigid_body;
 pub mod scene;
 mod scene_assets;
 mod scene_physics;
+pub mod sdf_extrude;
 pub mod schema;
 pub mod sculpt25d;
 pub mod silhouette_qa;
