@@ -160,7 +160,7 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
     let png_bytes: Result<Vec<u8>, String> = match provider {
         "gemini" => {
             let mut parts = vec![json!({ "text": full_prompt })];
-            if let Some(b64) = ref_b64 {
+            if let Some(b64) = ref_b64.as_deref() {
                 parts.push(json!({ "inlineData": { "mimeType": "image/png", "data": b64 } }));
             }
             let url = format!(
@@ -185,19 +185,32 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
             }
         }
         _ => {
-            let body = json!({
-                "model": "gpt-image-1",
-                "prompt": full_prompt,
-                "size": "1024x1024",
-                "response_format": "b64_json"
-            });
-            match client
-                .post("https://api.openai.com/v1/images/generations")
-                .bearer_auth(&api_key)
-                .json(&body)
-                .send()
-                .await
-            {
+            let request = if let Some(b64) = ref_b64 {
+                let image = match BASE64_STANDARD.decode(b64) {
+                    Ok(image) => image,
+                    Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+                };
+                let part = match reqwest::multipart::Part::bytes(image).file_name("reference.png").mime_str("image/png") {
+                    Ok(part) => part,
+                    Err(e) => return json!({ "ok": false, "error": e.to_string() }),
+                };
+                let form = reqwest::multipart::Form::new()
+                    .text("model", "gpt-image-1")
+                    .text("prompt", full_prompt)
+                    .text("size", "1024x1024")
+                    .text("response_format", "b64_json")
+                    .part("image", part);
+                client.post("https://api.openai.com/v1/images/edits").multipart(form)
+            } else {
+                let body = json!({
+                    "model": "gpt-image-1",
+                    "prompt": full_prompt,
+                    "size": "1024x1024",
+                    "response_format": "b64_json"
+                });
+                client.post("https://api.openai.com/v1/images/generations").json(&body)
+            };
+            match request.bearer_auth(&api_key).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let v: Value = resp.json().await.unwrap_or_default();
                     let b64 = v["data"][0]["b64_json"]
