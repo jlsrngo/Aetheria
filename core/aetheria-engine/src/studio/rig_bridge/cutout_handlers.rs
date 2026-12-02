@@ -217,9 +217,17 @@ pub(crate) async fn run_cutout_bind_isolated(
     skin_presets: Option<Vec<aetheria_rig::SkinPresetSpec>>,
 ) -> Result<CutoutRigSpec, String> {
     let char_full = resolve_checked(ws_root, char_rel, "characterDir")?;
-    if let (Some(nodes), Some(skins), Some(presets)) = (&part_tree, &skins, &skin_presets) {
-        aetheria_rig::validate_part_tree_and_skins(nodes, &[], skins, presets)?;
-    }
+    let existing = char_full.join("cutout-rig.json");
+    let existing_spec = if existing.is_file() {
+        let raw = std::fs::read_to_string(&existing)
+            .map_err(|e| format!("Failed reading existing cutout-rig.json: {}", e))?;
+        Some(serde_json::from_str::<CutoutRigSpec>(&raw)
+            .map_err(|e| format!("Invalid existing cutout-rig.json: {}", e))?)
+    } else { None };
+    let nodes = part_tree.as_deref().or_else(|| existing_spec.as_ref().map(|s| s.part_tree.as_slice())).unwrap_or(&[]);
+    let skin_specs = skins.as_deref().or_else(|| existing_spec.as_ref().map(|s| s.skins.as_slice())).unwrap_or(&[]);
+    let presets = skin_presets.as_deref().or_else(|| existing_spec.as_ref().map(|s| s.skin_presets.as_slice())).unwrap_or(&[]);
+    aetheria_rig::validate_part_tree_and_skins(nodes, &[], skin_specs, presets)?;
     let inputs = parse_bindings_value(bindings_val)?;
     let fallback_name = char_rel
         .trim_end_matches('/')
@@ -234,6 +242,7 @@ pub(crate) async fn run_cutout_bind_isolated(
         .to_string();
     let prop_owned = proportions.map(str::to_string);
     let view_owned = view.unwrap_or("front").to_string();
+    let write_dir = char_full.clone();
 
     let mut spec = tokio::task::spawn_blocking(move || {
         bind_cutout_rig(
@@ -252,7 +261,7 @@ pub(crate) async fn run_cutout_bind_isolated(
     let slots: Vec<&str> = spec.views.front.iter().chain(&spec.views.side)
         .filter_map(|p| p.slot.as_deref()).collect();
     aetheria_rig::validate_part_tree_and_skins(&spec.part_tree, &slots, &spec.skins, &spec.skin_presets)?;
-    let rig_path = char_full.join("cutout-rig.json");
+    let rig_path = write_dir.join("cutout-rig.json");
     std::fs::write(&rig_path, serde_json::to_string_pretty(&spec).map_err(|e| e.to_string())?)
         .map_err(|e| format!("Failed writing cutout-rig.json: {}", e))?;
     Ok(spec)

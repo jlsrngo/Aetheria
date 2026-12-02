@@ -31,8 +31,13 @@ pub fn rig_studio_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
+<<<<<<< HEAD
                         "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude"],
                         "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`."
+=======
+                        "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette"],
+                        "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`."
+>>>>>>> fd33269 (Harden rig studio skin actions)
                     },
                     "specPath": {
                         "type": "string",
@@ -603,7 +608,15 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let mut film = match std::fs::read_to_string(&spec_path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) { Some(v) => v, None => return json!({ "ok": false, "error": "Invalid rig-film JSON" }) };
             let Some(actors) = film.get_mut("actors").and_then(Value::as_array_mut) else { return json!({ "ok": false, "error": "rig-film actors must be an array" }); };
             let actor_id = args.get("actorId").or_else(|| args.get("actor_id")).and_then(Value::as_str);
-            let matching: Vec<usize> = actors.iter().enumerate().filter(|(_, a)| actor_id.is_some_and(|id| a.get("id").and_then(Value::as_str) == Some(id)) || (actor_id.is_none() && a.get("cutoutRig").and_then(Value::as_str).is_some_and(|r| r.ends_with(char_rel.trim_matches('/'))))).map(|(i, _)| i).collect();
+            if actor_id.is_none() && char_rel.trim().is_empty() { return json!({ "ok": false, "error": "set_skin_preset requires `actorId` or `characterDir`" }); }
+            let char_rig_suffix = format!("{}/cutout-rig.json", char_rel.trim_matches('/'));
+            let matching: Vec<usize> = actors.iter().enumerate().filter(|(_, a)| {
+                if let Some(id) = actor_id {
+                    a.get("id").and_then(Value::as_str) == Some(id)
+                } else {
+                    a.get("cutoutRig").and_then(Value::as_str).is_some_and(|r| r.trim_start_matches("./").ends_with(&char_rig_suffix))
+                }
+            }).map(|(i, _)| i).collect();
             if matching.len() != 1 { return json!({ "ok": false, "error": "set_skin_preset must identify exactly one actor using actorId or characterDir" }); }
             actors[matching[0]]["skinPreset"] = json!(preset_id);
             match std::fs::write(&spec_path, serde_json::to_string_pretty(&film).unwrap_or_default()) { Ok(()) => json!({ "ok": true, "actorId": actors[matching[0]]["id"], "skinPreset": preset_id, "specPath": spec_rel }), Err(e) => json!({ "ok": false, "error": format!("Failed writing rig-film: {}", e) }) }
