@@ -7,7 +7,7 @@ use glam::{Mat4, Quat, Vec3};
 pub const BONE_COUNT: usize = 22;
 
 #[repr(usize)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
 pub enum BoneId {
     Root = 0,
     Pelvis = 1,

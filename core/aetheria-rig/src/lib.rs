@@ -15,6 +15,8 @@ pub mod character_def;
 mod character_head;
 mod character_limbs;
 pub mod character_presets;
+pub mod cloth_sim;
+pub mod constraints;
 pub mod auto_weight;
 pub mod character_blueprint;
 pub mod control_channels;
@@ -130,6 +132,14 @@ pub use oklab::Oklab;
 pub use part_tree::{
     apply_palette_swap_rgba, eval_part_tree_world, CutoutSkinSpec, PaletteSwapEntry,
     PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
+};
+pub use cloth_sim::{
+    simulate_cloth_mesh, validate_cloth_spec, CapsuleCollider, ClothBakeResult, ClothFrameSnapshot,
+    ClothMeshSim, ClothMeshSpec, MAX_CLOTH_PARTICLES,
+};
+pub use constraints::{
+    apply_rig_constraints, validate_rig_constraint_stack, CopyRotationMix, RigBonePose,
+    RigConstraintKind, RigConstraintSpec, TrackAxis,
 };
 pub use physics_intent::{
     compile_physics_intent_json, evaluate_physics_intent_cached, validate_intent_json_raw,
