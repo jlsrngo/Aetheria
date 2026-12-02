@@ -57,8 +57,16 @@ pub fn apply_transform_effects(entity: &mut serde_json::Value, descriptors: &[se
                         }
                     }
                     if let Some(pos) = map.get_mut("pos").and_then(serde_json::Value::as_array_mut) {
-                        if let Some(x) = pos.get_mut(0).and_then(serde_json::Value::as_f64) { *x = serde_json::json!(x + dx); }
-                        if let Some(y) = pos.get_mut(1).and_then(serde_json::Value::as_f64) { *y = serde_json::json!(y + dy); }
+                        if let Some(slot) = pos.get_mut(0) {
+                            if let Some(x) = slot.as_f64() {
+                                *slot = serde_json::json!(x + dx);
+                            }
+                        }
+                        if let Some(slot) = pos.get_mut(1) {
+                            if let Some(y) = slot.as_f64() {
+                                *slot = serde_json::json!(y + dy);
+                            }
+                        }
                     }
                 }
             }
@@ -67,7 +75,7 @@ pub fn apply_transform_effects(entity: &mut serde_json::Value, descriptors: &[se
                 if let Some(values) = multiplier.as_array() {
                     for (key, index) in [("scaleX", 0), ("scaleY", 1)] {
                         if let (Some(value), Some(factor)) = (
-                            map.get_mut(key).and_then(serde_json::Value::as_f64),
+                            map.get(key).and_then(serde_json::Value::as_f64),
                             values.get(index).and_then(serde_json::Value::as_f64),
                         ) {
                             map.insert(key.into(), serde_json::json!(value * factor));
