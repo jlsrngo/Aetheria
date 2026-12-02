@@ -37,6 +37,12 @@ AI coding agent **WAJIB** memeriksa repository asli sebelum mengimplementasikan 
 
 Gunakan Chickxel sebagai referensi arsitektur dan perilaku, bukan sebagai template kode.
 
+**Dokumen kerja per fase:** rincian cara implementasi Fase 0–8 (pemetaan file Aetheria,
+kutipan terbatas dari sumber Chickxel untuk dipelajari/diterjemahkan, deliverable,
+acceptance criteria, dan checklist) ada di
+[`docs/architecture/chickxel-extension/README.md`](architecture/chickxel-extension/README.md).
+Kutipan di dokumen fase bukan izin menyalin kode ke runtime Aetheria.
+
 ---
 
 # 1. TUJUAN UTAMA

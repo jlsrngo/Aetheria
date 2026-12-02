@@ -39,6 +39,7 @@ Rincian teknis dipisahkan agar file ini tetap ringkas — buka dokumen yang sesu
 * **Sistem Desain UI & Paket Skill `.aetheria/skills/mg-*`:** [`docs/agents/UI-AND-SKILLS.md`](docs/agents/UI-AND-SKILLS.md)
 * **Visi Proyek Final & Pipeline Produksi Film:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md`](docs/AETHERIA-FINAL-PROJECT-VISION.md)
 * **Ekstensi Blueprint Chickxel (Pilar 9-16, Bahasa Indonesia):** [`docs/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](docs/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
+* **Dokumen implementasi per fase Fase 0–8 (Pilar 9–16, contoh kode referensi Chickxel):** [`docs/architecture/chickxel-extension/README.md`](docs/architecture/chickxel-extension/README.md)
 
 ---
 
