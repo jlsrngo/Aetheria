@@ -590,7 +590,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }),
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
-            let raw = match std::fs::read_to_string(&rig_path) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
+            let raw = match tokio::fs::read_to_string(&rig_path).await { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
             match serde_json::from_str::<aetheria_rig::CutoutRigSpec>(&raw) {
                 Ok(rig) => json!({ "ok": true, "skins": rig.skins, "skinPresets": rig.skin_presets }),
                 Err(e) => json!({ "ok": false, "error": format!("Invalid cutout-rig.json: {}", e) }),
@@ -602,10 +602,12 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let (spec, spec_path) = match load_workspace_rig_spec(workspace_dir, &spec_rel) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": e }) };
             let char_rel = args.get("characterDir").or_else(|| args.get("character_dir")).and_then(Value::as_str).unwrap_or("");
             let char_full = match resolve_isolated_path(workspace_dir, char_rel) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }), Err(e) => return json!({ "ok": false, "error": e }) };
-            let rig_raw = match std::fs::read_to_string(char_full.join("cutout-rig.json")) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
+            let rig_path = match resolve_isolated_path(workspace_dir, &format!("{}/cutout-rig.json", char_rel.trim().trim_end_matches('/'))) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({ "ok": false, "error": "characterDir escapes isolated workspace" }), Err(e) => return json!({ "ok": false, "error": e }) };
+            let rig_raw = match tokio::fs::read_to_string(&rig_path).await { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading cutout-rig.json: {}", e) }) };
             let rig: aetheria_rig::CutoutRigSpec = match serde_json::from_str(&rig_raw) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Invalid cutout-rig.json: {}", e) }) };
             if !rig.skin_presets.iter().any(|p| p.id == preset_id) { return json!({ "ok": false, "error": format!("Unknown skin preset '{}'.", preset_id) }); }
-            let mut film = match std::fs::read_to_string(&spec_path).ok().and_then(|s| serde_json::from_str::<Value>(&s).ok()) { Some(v) => v, None => return json!({ "ok": false, "error": "Invalid rig-film JSON" }) };
+            let film_raw = match tokio::fs::read_to_string(&spec_path).await { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed reading rig-film: {}", e) }) };
+            let mut film = match serde_json::from_str::<Value>(&film_raw) { Ok(v) => v, Err(_) => return json!({ "ok": false, "error": "Invalid rig-film JSON" }) };
             let Some(actors) = film.get_mut("actors").and_then(Value::as_array_mut) else { return json!({ "ok": false, "error": "rig-film actors must be an array" }); };
             let actor_id = args.get("actorId").or_else(|| args.get("actor_id")).and_then(Value::as_str);
             if actor_id.is_none() && char_rel.trim().is_empty() { return json!({ "ok": false, "error": "set_skin_preset requires `actorId` or `characterDir`" }); }
@@ -619,7 +621,8 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             }).map(|(i, _)| i).collect();
             if matching.len() != 1 { return json!({ "ok": false, "error": "set_skin_preset must identify exactly one actor using actorId or characterDir" }); }
             actors[matching[0]]["skinPreset"] = json!(preset_id);
-            match std::fs::write(&spec_path, serde_json::to_string_pretty(&film).unwrap_or_default()) { Ok(()) => json!({ "ok": true, "actorId": actors[matching[0]]["id"], "skinPreset": preset_id, "specPath": spec_rel }), Err(e) => json!({ "ok": false, "error": format!("Failed writing rig-film: {}", e) }) }
+            let output = match serde_json::to_string_pretty(&film) { Ok(v) => v, Err(e) => return json!({ "ok": false, "error": format!("Failed serializing rig-film: {}", e) }) };
+            match tokio::fs::write(&spec_path, output).await { Ok(()) => json!({ "ok": true, "actorId": actors[matching[0]]["id"], "skinPreset": preset_id, "specPath": spec_rel }), Err(e) => json!({ "ok": false, "error": format!("Failed writing rig-film: {}", e) }) }
         }
         "cutout_bind" => {
             let char_rel = args
