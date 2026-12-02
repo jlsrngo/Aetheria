@@ -13,15 +13,15 @@
 
 ---
 
-## Ringkasan Prioritas (**Total: 23 Tugas**)
+## Ringkasan Prioritas (**Total: 23 Tugas — `P0`, `P1`, & `P4` Selesai ✅; Tersisa `P2` & `P3`**)
 
-| Prioritas | Fokus Batch | Jumlah Item | Dampak Utama |
+| Prioritas | Fokus Batch | Status & Item | Dampak Utama |
 |---|---|---|---|
-| **P0** | Keamanan Path, Penghapusan Menu Microstock, & Aturan UI | 4 item (`P0-1..P0-4`) | Menutup bypass isolasi workspace desktop, menghapus menu/UI Microstock (dipindah ke skill nanti) sekaligus menuntaskan failure `studio-toolbar-layout`, menghapus CSS hijau/emerald & hardcode gelap |
-| **P1** | Penyambungan Kabel End-to-End (Blender Parity + Studio Runtime) | 4 item (`P1-1..P1-4`) | Mengaktifkan `cloth_sim`, `constraints`, `physics_bridge`, `MotionEditorSuite` F-curve/NLA/Drivers, & `universal_interpreter` di render/playback nyata |
-| **P2** | Penutupan Celah Adaptasi Chickxel (`Pilar 1–7B`) | 7 item (`P2-1..P2-7`) | Menyambungkan efek `aetheria-stage.js` + `effects.rs`, `NprV3` connected components & settings, `apply_temporal_majority`, `cutout_bind` PartTree/Skins, Markup 3D/Sketch, dan Reference/MCP tools |
-| **P3** | Fitur Bernilai Tinggi Baru dari Chickxel (`Pilar 8` & Ekspansi) | 4 item (`P3-1..P3-4`) | Menambah `sdf_extrude.rs` (2D→3D GLB prop), katalog efek VFX komposabel, `AtlasPacker` cutout, dan per-frame layer pivots |
-| **P4** | Kebersihan Dokumen, Async I/O, & Modularisasi | 4 item (`P4-1..P4-4`) | Menyelaraskan `apps/design.md`, `RIG_API.md`, `docs/agents/*`, mengganti `std::fs` di async handler, & memecah file >500 baris saat tersentuh |
+| **P0** | Keamanan Path, Penghapusan Menu Microstock, & Aturan UI | ✅ **Selesai** (`P0-1..P0-4`) | Menutup bypass isolasi workspace desktop, menghapus menu/UI Microstock (dipindah ke skill nanti) sekaligus menuntaskan failure `studio-toolbar-layout`, menghapus CSS hijau/emerald & hardcode gelap |
+| **P1** | Penyambungan Kabel End-to-End (Blender Parity + Studio Runtime) | ✅ **Selesai** (`P1-1..P1-4`) | Mengaktifkan `cloth_sim`, `constraints`, `physics_bridge`, `MotionEditorSuite` F-curve/NLA/Drivers, & `universal_interpreter` di render/playback nyata |
+| **P2** | Penutupan Celah Adaptasi Chickxel (`Pilar 1–7B`) | ⬜ **Tersisa** (`P2-1..P2-7`) | Menyambungkan efek `aetheria-stage.js` + `effects.rs`, `NprV3` connected components & settings, `apply_temporal_majority`, `cutout_bind` PartTree/Skins, Markup 3D/Sketch, dan Reference/MCP tools |
+| **P3** | Fitur Bernilai Tinggi Baru dari Chickxel (`Pilar 8` & Ekspansi) | ⬜ **Tersisa** (`P3-1..P3-4`) | Menambah `sdf_extrude.rs` (2D→3D GLB prop), katalog efek VFX komposabel, `AtlasPacker` cutout, dan per-frame layer pivots |
+| **P4** | Kebersihan Dokumen, Async I/O, & Modularisasi | ✅ **Selesai** (`P4-1..P4-4`) | Menyelaraskan `apps/design.md`, `RIG_API.md`, `docs/agents/*`, mengganti `std::fs` di async handler; modularisasi lanjutan mengikuti disentuhnya file P2/P3 |
 
 ---
 

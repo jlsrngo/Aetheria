@@ -13,7 +13,7 @@ Unknown IDs (preset, hair/module, bone, palette slot, material, ease) always fai
 
 ## 1. `rig-film.json` (`RigFilmSpec`) — Complete Example
 
-Supports `renderProfile` (`"npr_v2"` | `"legacy"`), `painterlyStrength` (`0.0..=1.0`), `.vrm`/`.glb` (`modelPath`, `modelProfile`, `variant`), procedural characters (`preset` + `styleOverride.palette`/`modules`, or custom `characterDef`/`inlineCharacterDef`), `controlRigKeys`, `timeline[].motionClip` (`*.motion.json`), `markerTrackPath`, `partSet`/`inlinePartSet` (`@palette.<slot>` & `spring`), `manualPoses`, `springBones`, and `audio.vo` WAV lip-sync.
+Supports `renderProfile` (`"npr_v3"` | `"npr_v2"` | `"legacy"`), `painterlyStrength` (`0.0..=1.0`), `.vrm`/`.glb` (`modelPath`, `modelProfile`, `variant`, `retargetClipPath`), procedural characters (`preset` + `styleOverride.palette`/`modules`, or custom `characterDef`/`inlineCharacterDef`), `controlRigKeys`, `constraints` (`CopyLocation|CopyRotation|LimitLocation|LimitRotation|TrackTo|Floor|FollowPath`), `clothMeshes` (`stage.clothMeshes` / `actors[].clothMeshes`), `physics` / `physicsBake` (Rapier3D rigid bodies & joints driving matching `stage.props`), `timeline[].motionClip` (`*.motion.json`), `stepOffset` & `noiseStrength` F-modifiers, `markerTrackPath`, `partSet`/`inlinePartSet` (`@palette.<slot>` & `spring`), `skinPreset`, `paletteSwap`, `manualPoses`, `springBones`, `camera[].mode: "union_fit"` (`fitSamples`, `margin`), and `audio.vo` WAV lip-sync. Also supports `rig_studio` actions `cutout_slice` (`vectorize`, `maxColors`, `gridSnap`, `outlineWidthPx`, `pinnedColors`, `excludedColors`, `paletteEdits`) and `physics_intent` tool (`intent` -> `PhysicsBake`).
 
 ```json
 {

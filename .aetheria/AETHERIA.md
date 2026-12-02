@@ -8,7 +8,6 @@ HTML5 + JavaScript Deterministic Motion Films (.html / .js) | Video & Audio Rend
 ## Workspace Catalog
 - e:\JS\ArunakiNexus\aetheria.json
 - e:\JS\ArunakiNexus\AGENTS.md
-- e:\JS\ArunakiNexus\APPLICATION_GOALS_AND_SYSTEM_ROLES.md
 - e:\JS\ArunakiNexus\apps\design.md
 - e:\JS\ArunakiNexus\apps\index.html
 - e:\JS\ArunakiNexus\apps\package-lock.json
@@ -24,7 +23,6 @@ HTML5 + JavaScript Deterministic Motion Films (.html / .js) | Video & Audio Rend
 - e:\JS\ArunakiNexus\apps\public\sfx\sfx_riser.wav
 - e:\JS\ArunakiNexus\apps\public\sfx\sfx_typewriter.wav
 - e:\JS\ArunakiNexus\apps\public\sfx\sfx_whoosh.wav
-- e:\JS\ArunakiNexus\apps\public\text-center.svg
 - e:\JS\ArunakiNexus\apps\README.md
 - e:\JS\ArunakiNexus\apps\src\App.css
 - e:\JS\ArunakiNexus\apps\src\App.tsx
@@ -33,7 +31,6 @@ HTML5 + JavaScript Deterministic Motion Films (.html / .js) | Video & Audio Rend
 - e:\JS\ArunakiNexus\apps\src\assets\vite.svg
 - e:\JS\ArunakiNexus\apps\src\components\common\AetheriaLogo.tsx
 - e:\JS\ArunakiNexus\apps\src\components\common\ErrorBoundary.tsx
-- e:\JS\ArunakiNexus\apps\src\components\common\WindowControls.tsx
 - e:\JS\ArunakiNexus\apps\src\components\layout\AppFooter.tsx
 - e:\JS\ArunakiNexus\apps\src\components\layout\AppHeader.tsx
 - e:\JS\ArunakiNexus\apps\src\components\layout\AppLayout.tsx

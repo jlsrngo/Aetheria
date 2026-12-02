@@ -20,7 +20,7 @@ Stack: React 19, Vite, Tailwind 4, TanStack Query, TypeScript strict (`apps/tsco
 2. Folder yang ada: `components/ui` (primitif), `components/layout`, `components/studio` (`HtmlMotionPlayer`, `HtmlFilmStage`, `SceneAudioSync`, `panels/`), `components/workstation`, `components/common`, `hooks/`, `lib/`, `pages/`, `types/`. Domain baru dibuat foldernya saat fiturnya dikerjakan.
 3. Komponen presentational hanya menerima props + callback dan tidak memegang state orkestrasi. Logika murni di modul `.ts` terpisah agar bisa dites tanpa render DOM.
 4. Tipe eksplisit untuk props, state, payload event, dan respons API. Tipe lintas fitur di `apps/src/types/`; tipe lokal boleh berdampingan dengan modulnya. Pakai `import type` untuk impor tipe saja. Impor memakai path relatif (tidak ada alias `@/`).
-5. `any`: jangan menambah yang baru. Repo punya ±177 pemakaian warisan; kurangi hanya pada file yang memang sedang kamu ubah karena tugasnya.
+5. `any`: dilarang (`0` pemakaian `any` di `apps/src/` telah tercapai); jangan menambah `any`, `@ts-ignore`, maupun `@ts-expect-error`.
 
 **Render, state, dan efek**
 6. Render itu murni: tanpa efek samping atau mutasi saat render. Turunkan nilai saat render; jangan menyalinnya ke state lewat `useEffect`.
@@ -28,7 +28,7 @@ Stack: React 19, Vite, Tailwind 4, TanStack Query, TypeScript strict (`apps/tsco
 8. State lokal dulu (`useState`); naikkan hanya seperlunya. State lintas-komponen memakai store berbasis `useSyncExternalStore` di `apps/src/hooks/` (pola `useStudioStore.ts`, `useScheduleStore.ts`). Jangan menambah Context atau library state baru tanpa persetujuan.
 9. Data dari engine yang perlu di-cache/di-refetch: pakai TanStack Query (`QueryClient` di `App.tsx`), jangan menulis cache manual di `useEffect`. Jangan memakai dua mekanisme untuk data yang sama.
 10. **Semua panggilan ke engine lewat `apiFetch` (`lib/api.ts`) atau adapter `lib/engine.ts`.** `fetch()` langsung kehilangan kredensial Basic auth dan base URL.
-11. Daftar dinamis memakai `key` stabil dari ID data, bukan index (ada 11 pemakaian index warisan; jangan menambah).
+11. Daftar dinamis memakai `key` stabil dari ID data, bukan index (tersisa 3 pemakaian index warisan di `LiveDocumentPreview.tsx`, `WorkstationLeftExplorer.tsx`, `CenterEditorView.tsx`; jangan menambah).
 
 **Performa**
 12. Jangan memakai `memo`/`useMemo`/`useCallback` secara refleks. Pakai bila ada alasan terukur (referensi stabil untuk dependency effect / props anak ber-`memo`, atau perhitungan mahal).

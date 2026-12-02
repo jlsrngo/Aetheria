@@ -152,14 +152,14 @@ async fn handle_list(
     }
 
     let mut nodes = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&target) {
-        for entry in entries.flatten() {
+    if let Ok(mut entries) = tokio::fs::read_dir(&target).await {
+        while let Ok(Some(entry)) = entries.next_entry().await {
             let name = entry.file_name().to_string_lossy().to_string();
             if name.starts_with('.') || name.starts_with("~$") || name == "node_modules" {
                 continue;
             }
             let full = entry.path();
-            let is_dir = entry.file_type().map(|t| t.is_dir()).unwrap_or(false);
+            let is_dir = entry.file_type().await.map(|t| t.is_dir()).unwrap_or(false);
             let rel = full
                 .strip_prefix(&base_dir)
                 .unwrap_or(&full)
@@ -220,7 +220,7 @@ async fn handle_content(
         return forbidden_path_resp();
     }
 
-    let Ok(bytes) = std::fs::read(&target) else {
+    let Ok(bytes) = tokio::fs::read(&target).await else {
         return (
             StatusCode::NOT_FOUND,
             Json(json!({ "error": "File not found" })),
@@ -344,12 +344,12 @@ async fn handle_write_content(
         .unwrap_or("");
 
     if let Some(parent) = target.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = tokio::fs::create_dir_all(parent).await;
     }
 
     capture_baseline(&base_dir.to_string_lossy(), req_path);
 
-    if let Err(e) = std::fs::write(&target, content) {
+    if let Err(e) = tokio::fs::write(&target, content).await {
         return (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": e.to_string() })),

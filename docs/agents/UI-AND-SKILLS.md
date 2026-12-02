@@ -16,6 +16,8 @@ Rujukan visual: aplikasi Aetheria Agent ([`apps/design.md`](../../apps/design.md
 
 ## 2. Standar Paket Skill Motion (`.aetheria/skills/mg-*`)
 
+Paket skill eksternal dikelola di repo terpisah dan ditarik ke `.aetheria/skills/mg-*` (di-ignore git) melalui `npm run skills:pull`, lalu diverifikasi lewat `npm run skills:test` — pastikan `skills:pull` telah dijalankan saat menguji skill agar guard `motionHarnessSpec.test.ts` & `story_camera_lint.rs` tidak mengembalikan set kosong.
+
 Setiap skill di `.aetheria/skills/mg-*` wajib mematuhi struktur paket standar berikut (diverifikasi oleh `motionHarnessSpec.test.ts` & `story_camera_lint.rs`):
 
 ```

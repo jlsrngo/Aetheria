@@ -7,7 +7,9 @@
 ```bash
 npm run typecheck             # tsc -b apps/tsconfig.json (strict)
 npm run build                 # tsc --noEmit + vite build
-(cd apps && npx vitest run)   # suite frontend (40 file / 150 tes termasuk skill-lint & paritas AM_API di apps/src/lib/motionHarnessSpec.test.ts)
+(cd apps && npx vitest run)   # suite frontend (40 file / 149 tes termasuk lint skill & paritas AM_API di apps/src/lib/motionHarnessSpec.test.ts)
+npm run skills:pull           # (opsional sebelum skills:test agar .aetheria/skills/mg-* tidak kosong & guard aktif)
+npm run skills:test           # verifikasi paket skill motion mg-* ketika skill eksternal ditarik
 ```
 
 `npm run verify` **bukan** bukti yang cukup: ia tidak menjalankan Vitest, dan `test:smoke` di dalamnya butuh engine yang sedang hidup.

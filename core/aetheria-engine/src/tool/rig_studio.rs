@@ -599,7 +599,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "compare_silhouette" => crate::tool::rig_blueprint_cmds::execute_compare_silhouette(workspace_dir, args).await,
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette.", other)
         }),
     }
 }

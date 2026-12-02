@@ -142,8 +142,12 @@ pub async fn handle_folder_tree(Json(body): Json<Value>) -> Response {
     let folder_name = allowed
         .file_name()
         .and_then(|n| n.to_str())
-        .unwrap_or(folder_path);
-    let tree = build_tree_recursive(&allowed, 0);
+        .unwrap_or(folder_path)
+        .to_string();
+    let allowed_clone = allowed.clone();
+    let tree = tokio::task::spawn_blocking(move || build_tree_recursive(&allowed_clone, 0))
+        .await
+        .unwrap_or_default();
     Json(json!({
         "tree": tree,
         "folderName": folder_name,
@@ -163,7 +167,7 @@ pub async fn handle_read_file(Json(body): Json<Value>) -> Response {
         Err(e) => return forbidden_desktop_resp(e),
     };
     if is_binary_ext(&path) {
-        match std::fs::read(&path) {
+        match tokio::fs::read(&path).await {
             Ok(bytes) => {
                 let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
                 Json(json!({ "content": b64, "encoding": "base64" })).into_response()
@@ -171,7 +175,7 @@ pub async fn handle_read_file(Json(body): Json<Value>) -> Response {
             Err(e) => Json(json!({ "error": e.to_string() })).into_response(),
         }
     } else {
-        match std::fs::read_to_string(&path) {
+        match tokio::fs::read_to_string(&path).await {
             Ok(txt) => Json(json!({ "content": txt, "encoding": "utf-8" })).into_response(),
             Err(e) => Json(json!({ "error": e.to_string() })).into_response(),
         }
@@ -191,7 +195,7 @@ pub async fn handle_write_file(Json(body): Json<Value>) -> Response {
     };
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = tokio::fs::create_dir_all(parent).await;
         }
     }
     let ws_root = get_active_workspace_root().unwrap_or_else(|| {
@@ -206,31 +210,20 @@ pub async fn handle_write_file(Json(body): Json<Value>) -> Response {
     });
     crate::files::capture_baseline_before_write(&ws_root, &path.to_string_lossy());
 
-    let write_res = if content.starts_with("data:") && content.contains(";base64,") {
-        if let Some((_, b64)) = content.split_once(";base64,") {
-            if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(b64.trim()) {
-                Some(std::fs::write(&path, bytes))
-            } else {
-                None
-            }
-        } else {
-            None
-        }
-    } else if is_binary_ext(&path) || content.starts_with("UEsDB") || content.starts_with("JVBER")
-    {
-        if let Ok(bytes) = base64::engine::general_purpose::STANDARD.decode(content.trim()) {
-            Some(std::fs::write(&path, bytes))
-        } else {
-            None
-        }
+    let write_bytes = if content.starts_with("data:") && content.contains(";base64,") {
+        content
+            .split_once(";base64,")
+            .and_then(|(_, b64)| base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok())
+    } else if is_binary_ext(&path) || content.starts_with("UEsDB") || content.starts_with("JVBER") {
+        base64::engine::general_purpose::STANDARD.decode(content.trim()).ok()
     } else {
         None
     };
 
-    let final_res = if let Some(res) = write_res {
-        res
+    let final_res = if let Some(bytes) = write_bytes {
+        tokio::fs::write(&path, bytes).await
     } else {
-        std::fs::write(&path, content)
+        tokio::fs::write(&path, content).await
     };
 
     match final_res {
@@ -256,7 +249,7 @@ pub async fn handle_create_folder(Json(body): Json<Value>) -> Response {
         Ok(p) => p,
         Err(e) => return forbidden_desktop_resp(e),
     };
-    match std::fs::create_dir_all(&path) {
+    match tokio::fs::create_dir_all(&path).await {
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => Json(json!({ "error": e.to_string() })).into_response(),
     }
@@ -272,10 +265,11 @@ pub async fn handle_delete_path(Json(body): Json<Value>) -> Response {
         Ok(p) => p,
         Err(e) => return forbidden_desktop_resp(e),
     };
-    let res = if path.is_dir() {
-        std::fs::remove_dir_all(&path)
+    let is_dir = tokio::fs::metadata(&path).await.map(|m| m.is_dir()).unwrap_or(false);
+    let res = if is_dir {
+        tokio::fs::remove_dir_all(&path).await
     } else {
-        std::fs::remove_file(&path)
+        tokio::fs::remove_file(&path).await
     };
     match res {
         Ok(_) => {
@@ -299,7 +293,7 @@ pub async fn handle_rename_path(Json(body): Json<Value>) -> Response {
         Ok(p) => p,
         Err(e) => return forbidden_desktop_resp(e),
     };
-    match std::fs::rename(&old_path, &new_path) {
+    match tokio::fs::rename(&old_path, &new_path).await {
         Ok(_) => Json(json!({ "success": true })).into_response(),
         Err(e) => Json(json!({ "error": e.to_string() })).into_response(),
     }
@@ -315,7 +309,7 @@ pub async fn handle_read_binary(Json(body): Json<Value>) -> Response {
         Ok(p) => p,
         Err(e) => return forbidden_desktop_resp(e),
     };
-    match std::fs::read(&path) {
+    match tokio::fs::read(&path).await {
         Ok(bytes) => {
             let b64 = base64::engine::general_purpose::STANDARD.encode(&bytes);
             Json(json!({ "success": true, "base64": b64 })).into_response()

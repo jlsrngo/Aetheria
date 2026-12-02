@@ -439,17 +439,23 @@ pub async fn handle_compile_universal_motion(
             Json(json!({ "ok": false, "error": "[PERIKSA] workspaceDir aktif diperlukan untuk compile universal motion" })),
         );
     }
-    match compile_universal_motion_to_workspace(
-        &ws,
-        req.project.as_deref(),
-        req.doc,
-        req.width.unwrap_or(1080),
-        req.height.unwrap_or(1920),
-    ) {
-        Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "compiled": res }))),
-        Err(err) => (
+    let proj = req.project.clone();
+    let doc = req.doc;
+    let w = req.width.unwrap_or(1080);
+    let h = req.height.unwrap_or(1920);
+    match tokio::task::spawn_blocking(move || {
+        compile_universal_motion_to_workspace(&ws, proj.as_deref(), doc, w, h)
+    })
+    .await
+    {
+        Ok(Ok(res)) => (StatusCode::OK, Json(json!({ "ok": true, "compiled": res }))),
+        Ok(Err(err)) => (
             StatusCode::BAD_REQUEST,
             Json(json!({ "ok": false, "error": err })),
+        ),
+        Err(join_err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": format!("Compile task panicked: {join_err}") })),
         ),
     }
 }

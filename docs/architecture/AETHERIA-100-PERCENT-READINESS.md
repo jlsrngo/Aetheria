@@ -172,7 +172,7 @@ UniversalMotionRuntime (`core/aetheria-motion/src/runtime.rs`)
 ## 10. Pekerjaan yang Masih Diperlukan
 
 1. Integrasi suite Python `core/ref_extractor` ke job terpisah `.github/workflows/ci.yml` jika runner CI sudah meng-cache dependency OpenCV/RapidOCR.
-2. Implementasi backlog fitur sosial/akun di [`docs/backlog-integrasi-sosial-dan-akun.md`](../backlog-integrasi-sosial-dan-akun.md).
+2. Pelacakan item tersisa (**P2** Chickxel parity gaps & **P3** 2D→3D SDF / VFX expansion) di [`docs/AETHERIA-GAP-AND-ACTION-PLAN.md`](../AETHERIA-GAP-AND-ACTION-PLAN.md).
 
 ---
 
