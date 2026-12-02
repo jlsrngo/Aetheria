@@ -75,6 +75,21 @@ describe("Tahap 4 Track Mattes, Echo Trails & WebGL2 Optical Passes", () => {
     );
   });
 
+  it("provides evaluated effect steps and effective pivots to the canvas renderer", () => {
+    const { AetheriaStage } = loadTahap4Sandbox();
+    const stage = AetheriaStage.createStage({ width: 4, height: 4 });
+    stage.addLayer({
+      id: "fx",
+      effects: [
+        { id: "move", kind: "translate", delta: [8, 4], movePivot: true },
+        { id: "tint", kind: "tint", basePivot: [2, 3] },
+      ],
+    });
+    const world = (stage as any).resolveWorldState(1).fx;
+    expect(world.effectSteps[1].effectivePivot).toEqual([8, 4]);
+    expect(world.effectSteps[1].factor).toBe(1);
+  });
+
   it("evaluates MovePivot, HoldEnd, 3-phase Deferred effects and PrefixCache generation in AM & AetheriaStage", () => {
     const motionCode = fs.readFileSync(
       path.join(REPO_ROOT, "apps", "public", "script", "aetheria-motion.js"),

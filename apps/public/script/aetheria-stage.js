@@ -580,6 +580,7 @@
           target.y = (Number(target.y) || 0) + effEval.moves.sum[1];
           target._effectMoves = effEval.moves;
           target._effectDeferred = effEval.deferredPasses;
+          target._effectSteps = effEval.steps;
         } else {
           target._effectMoves = null;
           target._effectDeferred = null;
@@ -645,6 +646,7 @@
             activeGroup = gid;
             if (eff.deferred) {
               const dp = {
+                index: ei,
                 targetId: layerId,
                 effectId: String(eff.id || ei),
                 kind: String(eff.kind || "glow"),
@@ -674,6 +676,7 @@
               activeGroup = null;
               const gid = nextGroup++;
               const dp = {
+                index: ei,
                 targetId: layerId,
                 effectId: String(eff.id || ei),
                 kind: String(eff.kind || "afterimage"),
@@ -745,6 +748,7 @@
           opacity: worldOpacity,
           visible: worldVisible,
           effectMoves: st._effectMoves || null,
+          effectSteps: st._effectSteps || [],
           deferredPasses: st._effectDeferred || [],
           localToWorld: function (lx, ly) {
             return applyMatrixToPoint(worldMat, Number(lx) || 0, Number(ly) || 0);
@@ -788,6 +792,10 @@
     }
 
     const scratchPool = Object.create(null);
+    const effectPrefixCache = global.AM && typeof global.AM.createEffectPrefixCache === "function"
+      ? global.AM.createEffectPrefixCache()
+      : null;
+    const previousFrames = Object.create(null);
     function getScratch(key) {
       if (typeof document === "undefined" || typeof document.createElement !== "function") return null;
       let c = scratchPool[key];
@@ -821,6 +829,60 @@
       } else if (layer.draw) {
         layer.draw(targetCtx, sec, world, layer, cam);
       }
+    }
+
+    function applyPixelEffect(ctx, layer, effect, factor, previous) {
+      if (!effect || factor <= 1e-4 || !ctx.getImageData || !ctx.putImageData) return;
+      const canvas = ctx.canvas;
+      const image = ctx.getImageData(0, 0, canvas.width, canvas.height);
+      const data = image.data;
+      const color = Array.isArray(effect.color) ? effect.color : [255, 220, 90, 255];
+      const radius = Math.max(1, Math.min(8, Math.round((Number(effect.radius) || 1) * factor)));
+      const intensity = clamp((Number(effect.intensity) || 1) * factor, 0, 1);
+      if (effect.kind === "tint") {
+        for (let i = 0; i < data.length; i += 4) if (data[i + 3]) {
+          for (let c = 0; c < 3; c++) data[i + c] = Math.round(data[i + c] * (1 - intensity) + (Number(color[c]) || 0) * intensity);
+        }
+      } else if (effect.kind === "afterimage" && previous && previous.length === data.length) {
+        const alpha = Math.min(0.8, intensity * 0.35);
+        for (let i = 0; i < data.length; i += 4) if (!data[i + 3] && previous[i + 3]) {
+          data[i] = previous[i]; data[i + 1] = previous[i + 1]; data[i + 2] = previous[i + 2];
+          data[i + 3] = Math.round(previous[i + 3] * alpha);
+        }
+      } else if (effect.kind === "motion_blur") {
+        const dx = Math.round((Number(effect.delta && effect.delta[0]) || 0) * factor);
+        const dy = Math.round((Number(effect.delta && effect.delta[1]) || 0) * factor);
+        const source = new Uint8ClampedArray(data);
+        const samples = Math.max(2, Math.min(16, Math.round(Number(effect.samples) || 4)));
+        for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+          const at = (y * canvas.width + x) * 4, sum = [0, 0, 0, 0]; let count = 0;
+          for (let n = 0; n < samples; n++) {
+            const u = n / (samples - 1), sx = x - Math.round(dx * u), sy = y - Math.round(dy * u);
+            if (sx >= 0 && sx < canvas.width && sy >= 0 && sy < canvas.height) {
+              const si = (sy * canvas.width + sx) * 4;
+              for (let c = 0; c < 4; c++) sum[c] += source[si + c];
+              count++;
+            }
+          }
+          if (count) for (let c = 0; c < 4; c++) data[at + c] = sum[c] / count;
+        }
+      } else if (effect.kind === "glow" || effect.kind === "outline" || effect.kind === "drop_shadow") {
+        const source = new Uint8ClampedArray(data);
+        const dx = effect.kind === "drop_shadow" ? Math.round((Number(effect.delta && effect.delta[0]) || 0) * factor) : 0;
+        const dy = effect.kind === "drop_shadow" ? Math.round((Number(effect.delta && effect.delta[1]) || 0) * factor) : 0;
+        for (let y = 0; y < canvas.height; y++) for (let x = 0; x < canvas.width; x++) {
+          const at = (y * canvas.width + x) * 4;
+          if (effect.kind !== "drop_shadow" && source[at + 3]) continue;
+          let near = false;
+          for (let oy = -radius; oy <= radius && !near; oy++) for (let ox = -radius; ox <= radius; ox++) {
+            if (ox * ox + oy * oy > radius * radius) continue;
+            const sx = x - dx + ox, sy = y - dy + oy;
+            if (sx >= 0 && sx < canvas.width && sy >= 0 && sy < canvas.height && source[(sy * canvas.width + sx) * 4 + 3]) { near = true; break; }
+          }
+          if (near) { data[at] = color[0]; data[at + 1] = color[1]; data[at + 2] = color[2]; data[at + 3] = Math.round((color[3] || 255) * intensity); }
+        }
+      }
+      ctx.putImageData(image, 0, 0);
     }
 
     function compositeWithTrackMatte(mainCtx, layer, sec, world, finalMat, cam, worldMap) {
@@ -996,13 +1058,58 @@
           continue;
         }
 
-        ctx.save();
-        ctx.setTransform(finalMat[0], finalMat[1], finalMat[2], finalMat[3], finalMat[4], finalMat[5]);
-        ctx.globalAlpha = world.opacity;
-        ctx.globalCompositeOperation = layer.blendMode || "source-over";
-        if (layer.mask) applyLayerMask(ctx, layer.mask);
-        drawCanvasLayerContent(ctx, layer, sec, world, cam);
-        ctx.restore();
+        const effectSteps = world.effectSteps || [];
+        const immediate = Array.isArray(layer.effects) ? layer.effects.map(function (effect, index) {
+          const step = effectSteps.find(function (item) { return item.index === index; });
+          return effect && !effect.deferred && step ? Object.assign({}, effect, { factor: step.factor, effectivePivot: step.effectivePivot, clipGroup: step.clipGroup }) : null;
+        }).filter(Boolean) : [];
+        const effectCanvas = immediate.length ? getScratch("effects:" + layer.id) : null;
+        const effectCtx = effectCanvas && effectCanvas.getContext("2d");
+        const targetCtx = effectCtx || ctx;
+        if (effectCtx) {
+          effectCtx.setTransform(1, 0, 0, 1, 0, 0);
+          effectCtx.clearRect(0, 0, width, height);
+        }
+        targetCtx.save();
+        targetCtx.setTransform(finalMat[0], finalMat[1], finalMat[2], finalMat[3], finalMat[4], finalMat[5]);
+        targetCtx.globalAlpha = world.opacity;
+        targetCtx.globalCompositeOperation = layer.blendMode || "source-over";
+        if (layer.mask) applyLayerMask(targetCtx, layer.mask);
+        drawCanvasLayerContent(targetCtx, layer, sec, world, cam);
+        targetCtx.restore();
+        if (effectCtx) {
+          const prefixKey = layer.id + ":" + sec + ":" + JSON.stringify(immediate);
+          const cached = effectPrefixCache && effectPrefixCache.get(prefixKey);
+          const baseline = new Uint8ClampedArray(effectCtx.getImageData(0, 0, width, height).data);
+          if (cached && cached.length === baseline.length) effectCtx.putImageData(new ImageData(cached, width, height), 0, 0);
+          else {
+            for (let ei = 0; ei < immediate.length; ei++) {
+              const effect = immediate[ei];
+              if (effect.clipToPrevious && ei > 0) {
+                const before = new Uint8ClampedArray(effectCtx.getImageData(0, 0, width, height).data);
+                const mask = new Uint8Array(width * height);
+                for (let p = 0; p < mask.length; p++) { const q = p * 4; mask[p] = before[q] !== baseline[q] || before[q + 1] !== baseline[q + 1] || before[q + 2] !== baseline[q + 2] || before[q + 3] !== baseline[q + 3] ? 1 : 0; }
+                applyPixelEffect(effectCtx, layer, effect, (Number(effect.factor) || 1), null);
+                const after = effectCtx.getImageData(0, 0, width, height);
+                for (let p = 0; p < mask.length; p++) if (!mask[p]) after.data.set(before.subarray(p * 4, p * 4 + 4), p * 4);
+                effectCtx.putImageData(after, 0, 0);
+              } else applyPixelEffect(effectCtx, layer, effect, (Number(effect.factor) || 1), null);
+            }
+            if (effectPrefixCache) effectPrefixCache.put(effectPrefixCache.getGeneration(), prefixKey, baseline.length, Array.from(effectCtx.getImageData(0, 0, width, height).data));
+          }
+          ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = "source-over"; ctx.drawImage(effectCanvas, 0, 0); ctx.restore();
+        }
+        if (layer.effects && layer.effects.some(function (effect) { return effect && effect.deferred; })) {
+          const prev = previousFrames[layer.id];
+          const deferred = effectSteps.filter(function (step) { return step.phase === 2 || step.phase === 3; });
+          for (let di = 0; di < deferred.length; di++) {
+            const pass = deferred[di];
+            const effect = layer.effects[pass.index];
+            if (effect && effect.kind === "afterimage" && prev) applyPixelEffect(ctx, layer, effect, pass.factor, prev);
+            else if (effect) applyPixelEffect(ctx, layer, effect, pass.factor, null);
+          }
+          previousFrames[layer.id] = new Uint8ClampedArray(ctx.getImageData(0, 0, width, height).data);
+        }
         renderedLayers.push(layer.id);
       }
 

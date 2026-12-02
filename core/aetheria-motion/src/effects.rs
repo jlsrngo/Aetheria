@@ -418,6 +418,69 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
                 }
             }
         }
+        "drop_shadow" => {
+            let dx = eff.delta[0].mul_add(factor, 0.0).round() as i32;
+            let dy = eff.delta[1].mul_add(factor, 0.0).round() as i32;
+            let radius = (eff.radius * factor).round().clamp(0.0, 8.0) as i32;
+            let color = eff.color.unwrap_or([0, 0, 0, 160]);
+            let src = buf.to_vec();
+            let mut shadow = vec![0u8; buf.len()];
+            for y in 0..ih {
+                for x in 0..iw {
+                    let sx = x - dx;
+                    let sy = y - dy;
+                    if sx < 0 || sx >= iw || sy < 0 || sy >= ih { continue; }
+                    let si = ((sy * iw + sx) * 4) as usize;
+                    let alpha = src[si + 3] as f32 / 255.0;
+                    if alpha == 0.0 { continue; }
+                    for oy in -radius..=radius {
+                        for ox in -radius..=radius {
+                            if ox * ox + oy * oy > radius * radius.max(1) { continue; }
+                            let tx = x + ox;
+                            let ty = y + oy;
+                            if tx < 0 || tx >= iw || ty < 0 || ty >= ih { continue; }
+                            let di = ((ty * iw + tx) * 4) as usize;
+                            shadow[di..di + 3].copy_from_slice(&color[..3]);
+                            let a = (color[3] as f32 * alpha * eff.intensity.clamp(0.0, 1.0)).round() as u8;
+                            shadow[di + 3] = shadow[di + 3].max(a);
+                        }
+                    }
+                }
+            }
+            for (dst, sh) in buf.chunks_exact_mut(4).zip(shadow.chunks_exact(4)) {
+                let sa = sh[3] as f32 / 255.0;
+                let da = dst[3] as f32 / 255.0;
+                let out_a = da + sa * (1.0 - da);
+                if out_a > 0.0 {
+                    for c in 0..3 { dst[c] = ((dst[c] as f32 * da + sh[c] as f32 * sa * (1.0 - da)) / out_a).round() as u8; }
+                    dst[3] = (out_a * 255.0).round() as u8;
+                }
+            }
+        }
+        "motion_blur" => {
+            let dx = (eff.delta[0] * factor).round() as i32;
+            let dy = (eff.delta[1] * factor).round() as i32;
+            let samples = eff.params.get("samples").copied().unwrap_or(4.0).round().clamp(2.0, 16.0) as i32;
+            let src = buf.to_vec();
+            for y in 0..ih {
+                for x in 0..iw {
+                    let di = ((y * iw + x) * 4) as usize;
+                    let mut sum = [0u32; 4];
+                    let mut count = 0u32;
+                    for n in 0..samples {
+                        let u = n as f32 / (samples - 1) as f32;
+                        let sx = x - (dx as f32 * u).round() as i32;
+                        let sy = y - (dy as f32 * u).round() as i32;
+                        if sx >= 0 && sx < iw && sy >= 0 && sy < ih {
+                            let si = ((sy * iw + sx) * 4) as usize;
+                            for c in 0..4 { sum[c] += src[si + c] as u32; }
+                            count += 1;
+                        }
+                    }
+                    if count > 0 { for c in 0..4 { buf[di + c] = (sum[c] / count) as u8; } }
+                }
+            }
+        }
         "glow" | "outline" => {
             let col = eff.color.unwrap_or([255, 220, 90, 255]);
             let r = (eff.radius.max(1.0) * factor).round().clamp(1.0, 8.0) as i32;
@@ -734,6 +797,26 @@ mod tests {
             color: None,
             params: HashMap::new(),
         }
+    }
+
+    #[test]
+    fn drop_shadow_and_motion_blur_change_rgba_pixels() {
+        let mut rgba = vec![0u8; 5 * 1 * 4];
+        rgba[4..8].copy_from_slice(&[240, 20, 10, 255]);
+        let mut shadow = mk_eff("shadow", "drop_shadow");
+        shadow.delta = [1.0, 0.0];
+        shadow.color = Some([0, 0, 0, 255]);
+        composite_effects_rgba(&mut rgba, 5, 1, &[shadow], None, 1.0);
+        assert_eq!(&rgba[4..8], &[240, 20, 10, 255]);
+        assert_eq!(&rgba[8..12], &[0, 0, 0, 255]);
+
+        let mut blur_pixels = vec![0u8; 5 * 1 * 4];
+        blur_pixels[8..12].copy_from_slice(&[200, 100, 50, 255]);
+        let mut blur = mk_eff("blur", "motion_blur");
+        blur.delta = [2.0, 0.0];
+        composite_effects_rgba(&mut blur_pixels, 5, 1, &[blur], None, 1.0);
+        assert!(blur_pixels[8..12].iter().all(|channel| *channel < 200));
+        assert!(blur_pixels[16..20].iter().any(|channel| *channel > 0));
     }
 
     #[test]
