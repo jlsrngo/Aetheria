@@ -54,6 +54,15 @@ function buildSmoothSvgPathD(points: MarkupPoint[]): string {
   return cmds.join(" ");
 }
 
+function loadMarkupImage(src: string): Promise<HTMLImageElement> {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error("Gagal memuat gambar sketch"));
+    img.src = src;
+  });
+}
+
 function distToStroke(pt: MarkupPoint, stroke: MarkupStroke): number {
   let minD = Infinity;
   for (const p of stroke.points) {
@@ -223,10 +232,23 @@ export const StudioMarkupOverlay: React.FC<StudioMarkupOverlayProps> = ({
       if (!context) return null;
       context.fillStyle = "#fff";
       context.fillRect(0, 0, canvas.width, canvas.height);
+      if (importedImage?.url) {
+        try {
+          const img = await loadMarkupImage(importedImage.url);
+          const iw = img.naturalWidth || img.width || 1;
+          const ih = img.naturalHeight || img.height || 1;
+          const scale = Math.min(canvas.width / iw, canvas.height / ih);
+          const dw = iw * scale;
+          const dh = ih * scale;
+          context.drawImage(img, (canvas.width - dw) / 2, (canvas.height - dh) / 2, dw, dh);
+        } catch {
+          // Keep the blank sketch pad when the imported image cannot be decoded.
+        }
+      }
       return canvas.toDataURL("image/png");
     }
     return onCaptureFrame();
-  }, [sketchPad, sketchRatio, onCaptureFrame]);
+  }, [sketchPad, sketchRatio, importedImage, onCaptureFrame]);
 
   const handleSaveFrame = useCallback(async (copy = false) => {
     try {
