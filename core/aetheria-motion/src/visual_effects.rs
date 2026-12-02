@@ -63,10 +63,23 @@ pub fn apply_transform_effects(entity: &mut serde_json::Value, descriptors: &[se
                 }
             }
             Some("squash" | "explode") => {
+                let multiplier = effect.get("scale").cloned().unwrap_or(serde_json::json!(1.0));
+                if let Some(values) = multiplier.as_array() {
+                    for (key, index) in [("scaleX", 0), ("scaleY", 1)] {
+                        if let (Some(value), Some(factor)) = (
+                            map.get_mut(key).and_then(serde_json::Value::as_f64),
+                            values.get(index).and_then(serde_json::Value::as_f64),
+                        ) {
+                            map.insert(key.into(), serde_json::json!(value * factor));
+                        }
+                    }
+                }
                 if let Some(scale) = map.get_mut("scale") {
-                    let multiplier = effect.get("scale").cloned().unwrap_or(serde_json::json!(1.0));
                     if let Some(value) = scale.as_f64() {
-                        let factor = multiplier.as_f64().unwrap_or(1.0);
+                        let factor = multiplier.as_f64().or_else(|| {
+                            let values = multiplier.as_array()?;
+                            Some((values.first()?.as_f64()? * values.get(1)?.as_f64()?).sqrt())
+                        }).unwrap_or(1.0);
                         *scale = serde_json::json!(value * factor);
                     } else if let Some(values) = scale.as_array_mut() {
                         if let Some(factors) = multiplier.as_array() {
@@ -80,6 +93,8 @@ pub fn apply_transform_effects(entity: &mut serde_json::Value, descriptors: &[se
                             }
                         }
                     }
+                } else if let Some(factor) = multiplier.as_f64() {
+                    map.insert("scale".into(), serde_json::json!(factor));
                 }
             }
             Some("appear" | "fade") => {
