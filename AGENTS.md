@@ -23,6 +23,7 @@ Aturan umum untuk AI agent (dan manusia) pada repo ini (**Windows-first: Tauri v
    - **Jangan sentuh `Cargo.toml`** tanpa alasan tugas (menginvalidasi seluruh cache dependensi Rust).
    - **Hindari cold `git worktree` rebuild** hanya untuk investigasi; periksa riwayat commit (`git show`/`git log`) lebih dulu.
    - Jalankan `npm run test:fast` (atau `-- --allow-dirty`) cukup **1× di akhir** pada tree beku (plus `node scripts/run-visual-regression.mjs` atau spec Playwright yang relevan).
+4. **Kolaborasi paralel multi-agent (wajib terisolasi):** Jika 2+ agent berjalan bersamaan, tiap agent wajib memakai `git worktree` + branch terpisah dengan kepemilikan file *disjoint* (tanpa overlap, `Cargo.toml` beku), cache Cargo terpisah atau non-bentrok (`target/.cargo-lock`), dan giliran E2E port live (`4196`/`5173`) tidak bersamaan — gabung ke `main` lalu jalankan `npm run test:fast` 1× di akhir (lihat [`MULTI-AGENT-COLLABORATION.md`](docs/agents/MULTI-AGENT-COLLABORATION.md)).
 
 ---
 
@@ -32,6 +33,7 @@ Rincian teknis dipisahkan agar file ini tetap ringkas — buka dokumen yang sesu
 
 * **Peta Repo, Ground-Truth Benchmarks, & Isolasi Path:** [`docs/agents/REPO-MAP-AND-BENCHMARKS.md`](docs/agents/REPO-MAP-AND-BENCHMARKS.md)
 * **Workflow Efisien, Cache Cargo, & Mode Build:** [`docs/agents/EFFICIENT-WORKFLOW.md`](docs/agents/EFFICIENT-WORKFLOW.md)
+* **Kolaborasi Multi-Agent Paralel (Worktree, Ownership, Lock & Port):** [`docs/agents/MULTI-AGENT-COLLABORATION.md`](docs/agents/MULTI-AGENT-COLLABORATION.md)
 * **Definisi Selesai (Gate Statis, E2E Checklist, Kebersihan Diff):** [`docs/agents/DEFINITION-OF-DONE.md`](docs/agents/DEFINITION-OF-DONE.md)
 * **Standar Kode Modular, React/TS, & Rust Engine:** [`docs/agents/CODING-STANDARDS.md`](docs/agents/CODING-STANDARDS.md)
 * **Sistem Desain UI & Paket Skill `.aetheria/skills/mg-*`:** [`docs/agents/UI-AND-SKILLS.md`](docs/agents/UI-AND-SKILLS.md)
