@@ -13,11 +13,7 @@ import {
   type MotionPlayerHandle,
   useMotionPlayback,
 } from "../../hooks/useMotionPlayback";
-import {
-  STAGE_MSG_CAPTURE_FRAME,
-  STAGE_MSG_CAPTURE_FRAME_RESULT,
-  isTrustedStageMessageSource,
-} from "./htmlStageBridge";
+import { captureStageIframeFrame } from "./htmlStageBridge";
 
 export type { MotionPlayerHandle };
 
@@ -155,32 +151,7 @@ export const HtmlMotionPlayer = forwardRef<
 
         const iframe = container.querySelector("iframe");
         if (iframe?.contentWindow) {
-          const targetWin = iframe.contentWindow;
-          const requestId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-          const timeSec = playback.getCurrentTimeSec();
-          return await new Promise<string | null>((resolve) => {
-            let settled = false;
-            const cleanup = () => {
-              window.removeEventListener("message", onMsg);
-              window.clearTimeout(timer);
-            };
-            const finish = (val: string | null) => {
-              if (settled) return;
-              settled = true;
-              cleanup();
-              resolve(val);
-            };
-            const onMsg = (ev: MessageEvent<unknown>) => {
-              if (!isTrustedStageMessageSource(ev.source, targetWin)) return;
-              if (!ev.data || typeof ev.data !== "object") return;
-              const d = ev.data as Record<string, unknown>;
-              if (d.type !== STAGE_MSG_CAPTURE_FRAME_RESULT || d.requestId !== requestId) return;
-              finish(d.ok === true && typeof d.dataUrl === "string" ? d.dataUrl : null);
-            };
-            const timer = window.setTimeout(() => finish(null), 3000);
-            window.addEventListener("message", onMsg);
-            targetWin.postMessage({ type: STAGE_MSG_CAPTURE_FRAME, requestId, timeSec }, "*");
-          });
+          return await captureStageIframeFrame(iframe, playback.getCurrentTimeSec());
         }
 
         const video = container.querySelector("video");

@@ -18,6 +18,8 @@ const DARKNESS_L: f32 = 0.24;
 const EDGE_WEIGHT: f32 = 0.25;
 const MODE_RADIUS_OKLAB: f32 = 0.04;
 const ORPHAN_MAX_CONTRAST: f32 = 0.18;
+/// Default OKLab perceptual distance tolerance for multi-frame `TemporalMajority` cleanup.
+pub const TEMPORAL_MAJORITY_OKLAB_TOL: f32 = 0.12;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -40,6 +42,9 @@ pub struct VectorizeOptions {
     pub render_scale: f32,
     /// Enable Stage A grid detection & DP `FitCuts` snapping for pixel/mixel AI art.
     pub grid_snap: bool,
+    /// Optional non-destructive `PaletteEdits` (pinned/excluded RGB colors).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette_edits: Option<PaletteEdits>,
 }
 
 impl Default for VectorizeOptions {
@@ -54,6 +59,7 @@ impl Default for VectorizeOptions {
             outline_darken_l: 0.50,
             render_scale: 2.0,
             grid_snap: false,
+            palette_edits: None,
         }
     }
 }
@@ -903,7 +909,13 @@ pub fn vectorize_rgba_part(
         (w, h, rgba.to_vec(), 1.0, 1.0, 0.0)
     };
 
-    let quant = quantize_oklab_regions(work_w, work_h, &work_rgba, opts, None);
+    let quant = quantize_oklab_regions(
+        work_w,
+        work_h,
+        &work_rgba,
+        opts,
+        opts.palette_edits.as_ref(),
+    );
     let mut sorted_labels: Vec<(u32, usize)> = quant
         .region_palette
         .iter()
@@ -984,6 +996,107 @@ pub fn vectorize_rgba_part(
 /// Evaluates closeness in OKLab without allocations (used for tests / helpers).
 pub fn is_hue_weighted_close(a: [u8; 3], b: [u8; 3]) -> f32 {
     oklab_hue_weighted_dist(srgb_u8_to_oklab(a), srgb_u8_to_oklab(b))
+}
+
+/// Multi-frame OKLab majority voting cleanup (`TemporalMajority`): suppresses isolated single-frame
+/// pixel flicker/noise across `N >= 3` aligned RGBA frames within `oklab_tol` (default `0.12`).
+pub fn apply_temporal_majority(
+    frames: &[(u32, u32, &[u8])],
+    oklab_tol: f32,
+) -> Result<Vec<Vec<u8>>, String> {
+    if frames.is_empty() {
+        return Ok(Vec::new());
+    }
+    let (w, h, first) = frames[0];
+    let expected_len = (w as usize) * (h as usize) * 4;
+    if first.len() != expected_len {
+        return Err(format!(
+            "[PERIKSA] TemporalMajority frame[0] byte len {} != {} ({}x{} RGBA)",
+            first.len(),
+            expected_len,
+            w,
+            h
+        ));
+    }
+    for (idx, &(fw, fh, buf)) in frames.iter().enumerate().skip(1) {
+        if fw != w || fh != h || buf.len() != expected_len {
+            return Err(format!(
+                "[PERIKSA] TemporalMajority frame[{}] dimension/len mismatch ({}x{}, {} bytes vs {}x{}, {})",
+                idx,
+                fw,
+                fh,
+                buf.len(),
+                w,
+                h,
+                expected_len
+            ));
+        }
+    }
+
+    let n = frames.len();
+    let tol = oklab_tol.max(0.0);
+    if n < 3 {
+        return Ok(frames.iter().map(|&(_, _, buf)| buf.to_vec()).collect());
+    }
+
+    let px_count = (w as usize) * (h as usize);
+    let labs: Vec<Vec<Option<Oklab>>> = frames
+        .iter()
+        .map(|&(_, _, buf)| {
+            (0..px_count)
+                .map(|i| {
+                    let p = i * 4;
+                    if buf[p + 3] > 128 {
+                        Some(srgb_u8_to_oklab([buf[p], buf[p + 1], buf[p + 2]]))
+                    } else {
+                        None
+                    }
+                })
+                .collect()
+        })
+        .collect();
+
+    let mut out: Vec<Vec<u8>> = frames.iter().map(|&(_, _, buf)| buf.to_vec()).collect();
+    for i in 0..px_count {
+        let p = i * 4;
+        let transparent_votes = (0..n).filter(|&k| labs[k][i].is_none()).count();
+        if transparent_votes * 2 > n {
+            for f in 0..n {
+                if labs[f][i].is_some() {
+                    out[f][p..p + 4].copy_from_slice(&[0, 0, 0, 0]);
+                }
+            }
+            continue;
+        }
+
+        let mut best_k: Option<usize> = None;
+        let mut best_votes = 0usize;
+        for k in 0..n {
+            let Some(lk) = labs[k][i] else { continue };
+            let votes = (0..n)
+                .filter(|&m| matches!(labs[m][i], Some(lm) if oklab_dist(lk, lm) <= tol))
+                .count();
+            if votes > best_votes {
+                best_votes = votes;
+                best_k = Some(k);
+            }
+        }
+
+        let Some(win_k) = best_k else { continue };
+        if best_votes * 2 <= n {
+            continue;
+        }
+        let win_lab = labs[win_k][i].expect("winning frame is opaque");
+        let win_rgba = &frames[win_k].2[p..p + 4];
+        for f in 0..n {
+            let keep_own = matches!(labs[f][i], Some(lf) if oklab_dist(lf, win_lab) <= tol);
+            if !keep_own {
+                out[f][p..p + 4].copy_from_slice(win_rgba);
+            }
+        }
+    }
+
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1085,5 +1198,48 @@ mod tests {
         let edited = quantize_oklab_regions(w, h, &rgba, &VectorizeOptions::default(), Some(&edits));
         assert!(edited.palette_rgb.contains(&[50, 140, 220]));
         assert!(!edited.palette_rgb.contains(&[220, 80, 60]));
+
+        let via_opts = vectorize_rgba_part(
+            w,
+            h,
+            &rgba,
+            &VectorizeOptions {
+                palette_edits: Some(edits),
+                ..Default::default()
+            },
+        )
+        .expect("vectorize with palette_edits");
+        assert!(via_opts.palette_hex.iter().any(|c| c.eq_ignore_ascii_case("#328cdc")));
+        assert!(!via_opts.palette_hex.iter().any(|c| c.eq_ignore_ascii_case("#dc503c")));
+    }
+
+    #[test]
+    fn temporal_majority_removes_single_frame_noise_within_oklab_tol() {
+        let w = 4u32;
+        let h = 4u32;
+        let base_col = [200u8, 120, 90, 255];
+        let near_col = [204u8, 122, 92, 255]; // within 0.12 OKLab of base_col
+        let outlier_col = [20u8, 220, 210, 255]; // distant single-frame speckle
+
+        let mut f0 = vec![0u8; (w * h * 4) as usize];
+        let mut f1 = vec![0u8; (w * h * 4) as usize];
+        let mut f2 = vec![0u8; (w * h * 4) as usize];
+        for i in 0..16 {
+            let p = i * 4;
+            f0[p..p + 4].copy_from_slice(&base_col);
+            f1[p..p + 4].copy_from_slice(&near_col);
+            f2[p..p + 4].copy_from_slice(&base_col);
+        }
+        // Single-frame speckle on frame 1 pixel 5
+        f1[5 * 4..5 * 4 + 4].copy_from_slice(&outlier_col);
+
+        let cleaned = apply_temporal_majority(
+            &[(w, h, &f0), (w, h, &f1), (w, h, &f2)],
+            TEMPORAL_MAJORITY_OKLAB_TOL,
+        )
+        .expect("temporal majority");
+        assert_eq!(cleaned.len(), 3);
+        assert_eq!(&cleaned[1][5 * 4..5 * 4 + 4], &base_col);
+        assert_eq!(&cleaned[1][0..4], &near_col);
     }
 }

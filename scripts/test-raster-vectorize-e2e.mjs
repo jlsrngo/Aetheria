@@ -182,7 +182,49 @@ async function main() {
     assert.equal(prevRes.status, 200, `cutout preview failed: ${prevRes.buf.toString("utf8")}`);
     assert.deepEqual([...prevRes.buf.subarray(0, 4)], [0x89, 0x50, 0x4e, 0x47]);
 
-    // 3. Failure path: path traversal outside workspace rejected HTTP 400
+    // 3. Verify PaletteEdits (`pinnedColors` + `excludedColors`) alters SVG output + rejects malformed hex
+    const editedRes = await req(stack.engineUrl, "/api/studio/rig/cutout-slice", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: {
+        workspaceDir: wsDir,
+        inputImagePath: "characters/vec_hero/sheet.png",
+        outputDir: "characters/vec_hero_edits",
+        vectorize: true,
+        maxColors: 8,
+        pinnedColors: ["#e03868"],
+        excludedColors: ["#18bce8"],
+      },
+    });
+    assert.equal(editedRes.status, 200, `PaletteEdits slice failed: ${editedRes.buf.toString("utf8")}`);
+    const editedPart1 = editedRes.json?.data?.manifest?.parts?.[0];
+    assert.ok(editedPart1, "missing edited part 1");
+    assert.ok(
+      editedPart1.paletteHex.includes("#e03868"),
+      `pinned color #e03868 missing from paletteHex: ${JSON.stringify(editedPart1.paletteHex)}`,
+    );
+    assert.ok(
+      !editedPart1.paletteHex.includes("#18bce8"),
+      `excluded color #18bce8 still in paletteHex: ${JSON.stringify(editedPart1.paletteHex)}`,
+    );
+    const editedSvg = fs.readFileSync(path.join(wsDir, "characters", "vec_hero_edits", editedPart1.svgFile), "utf8");
+    assert.ok(!editedSvg.includes("#18bce8"), "excluded color #18bce8 leaked into SVG");
+
+    const badHexRes = await req(stack.engineUrl, "/api/studio/rig/cutout-slice", {
+      method: "POST",
+      authHeader: stack.authHeader,
+      body: {
+        workspaceDir: wsDir,
+        inputImagePath: "characters/vec_hero/sheet.png",
+        outputDir: "characters/vec_hero_edits",
+        vectorize: true,
+        pinnedColors: ["bad-hex"],
+      },
+    });
+    assert.equal(badHexRes.status, 400);
+    assert.match(badHexRes.buf.toString("utf8"), /\[PERIKSA\]/);
+
+    // 4. Failure path: path traversal outside workspace rejected HTTP 400
     const badRes = await req(stack.engineUrl, "/api/studio/rig/cutout-slice", {
       method: "POST",
       authHeader: stack.authHeader,

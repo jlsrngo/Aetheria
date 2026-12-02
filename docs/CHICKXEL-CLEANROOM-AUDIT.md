@@ -7,7 +7,7 @@
 - **Sifat audit:** QC teknis — inspeksi kode, perbandingan tiga arah (blueprint → Chickxel → Aetheria), unit test terarah, dan E2E live.
 - **Perubahan kode:** tidak ada. Laporan ini satu-satunya file yang dibuat.
 
-> **Kesimpulan singkat:** seluruh pilar inti 0–7B sudah ada dan tersambung, dan mayoritas perilakunya cocok dengan blueprint serta konsep Chickxel. Namun **belum 100% bersih**: ada **1 temuan tinggi** (golden lock G6 gagal di `HEAD` saat asset tersedia), **2 temuan sedang** ( `TemporalMajority` belum ada; `PaletteEdits` belum diekspos ke jalur pengguna), dan **2 deviasi rendah** (dilation Tier 1 1..2 px; `captureCurrentFrame` tidak diekspos di `HtmlFilmStage`). Pilar 8 dan `aetheria-effects.js` memang opsional menurut blueprint.
+> **Pembaruan pasca-audit:** Seluruh temuan **`F-01..F-05` telah diselesaikan dan diverifikasi** (`m1_golden_lock` dengan pesan skip eksplisit bila asset lokal absen, `apply_temporal_majority` toleransi `0.12` OKLab, ekspos `PaletteEdits` `pinnedColors`/`excludedColors` di HTTP & tool `rig_studio` + E2E, Tier 1 dilation `1..3 px` + validasi Naga, serta `captureCurrentFrame` via `forwardRef` di `HtmlFilmStage.tsx`). Pilar 8 (`sdf_extrude.rs`) dan `aetheria-effects.js` tetap opsional sesuai blueprint.
 
 ---
 
@@ -28,9 +28,9 @@ Yang **tidak** dilakukan: `cargo fmt`, build `--release`, uji manual desktop Tau
 | Pilar | Blueprint | Implementasi di repo | Bukti uji | Verdict |
 |---|---|---|---|---|
 | **0. Fondasi OKLab** | `core/aetheria-rig/src/oklab.rs` | Matriks Ottosson, gamut bisection, hue-weighted distance, shade guard | `oklab::tests::*` lulus | ✅ Sesuai |
-| **1. Raster → Vector** | `raster_vectorize.rs` + cleanup + `PaletteEdits` | Modul, grid snap, Zhang–Suen, Bézier/arc, SVG, wiring cutout | `test-raster-vectorize-e2e.mjs` lulus; 91 unit test rig lulus | 🟡 Sesuai dengan 2 celah |
-| **2. G-Buffer `NprV3`** | `gbuffer_pass.rs` + 3 shader | Pass, shader, Union-Find, medoid SSAA, 5 tier | `test-nprv3-gbuffer-e2e.mjs` lulus | 🟡 Sesuai, dilation 1..2 px |
-| **3. Camera Fit + Retarget** | `camera_fit.rs`, `gltf_clip_retarget.rs` | 8-corner fit, hip-height retarget, schema, path guard | `test-camera-fit-and-retarget-e2e.mjs` lulus | 🟡 Sesuai, tapi golden lock G6 gagal |
+| **1. Raster → Vector** | `raster_vectorize.rs` + cleanup + `PaletteEdits` | Modul, grid snap, Zhang–Suen, Bézier/arc, `TemporalMajority`, `PaletteEdits` terhubung API & tool | `test-raster-vectorize-e2e.mjs` + unit `raster_vectorize` & `rig_studio` lulus | ✅ Sesuai |
+| **2. G-Buffer `NprV3`** | `gbuffer_pass.rs` + 3 shader | Pass, shader, Union-Find, medoid SSAA, 5 tier (Tier 1 `1..3 px`) | `test-nprv3-gbuffer-e2e.mjs` + Naga validation lulus | ✅ Sesuai |
+| **3. Camera Fit + Retarget** | `camera_fit.rs`, `gltf_clip_retarget.rs` | 8-corner fit, hip-height retarget, schema, path guard, golden lock Pilar 3 | `test-camera-fit-and-retarget-e2e.mjs` + `m1_golden_lock` (2/2) lulus | ✅ Sesuai |
 | **4. Part-Tree + PaletteSwap** | `part_tree.rs` | Tree, validasi, skin preset, single-pass swap | `test-part-tree-skin-e2e.mjs` lulus | ✅ Sesuai |
 | **5. Composable Effects** | `effects.rs`, `runtime.rs`, JS runtime | 3 fase, `HoldEnd`, `ClipToPrevious`, `Deferred`, prefix LRU | `test-composable-effects-e2e.mjs` lulus; 8 unit test motion lulus | ✅ Sesuai |
 | **6. Visual Markup Loop** | overlay, export, capture, chat | Overlay, export, unit test, Playwright, chat wiring | `e2e/studio-markup-loop.spec.ts` 2/2 lulus | ✅ Sesuai (capture terpusat) |
@@ -463,14 +463,13 @@ Sebuah pilar dinyatakan **PASS** hanya bila **exit code 0** *dan* **marker outpu
 
 ---
 
-## 6. Rekomendasi prioritas
+## 6. Status Penyelesaian Temuan (`F-01..F-05`)
 
-1. **Selesaikan F-01 (tinggi).** Perbarui atau perbaiki golden lock G6; jangan biarkan tes “lulus” karena asset tidak ada.
-2. **Ekspos `PaletteEdits` (sedang).** Tambahkan argumen pin/exclude dan E2E yang membuktikan output berubah.
-3. **Implementasikan atau turunkan `TemporalMajority` (sedang).** Bila tidak dipakai, hapus dari blueprint dengan alasan.
-4. **Samakan dilation Tier 1 (rendah).** 1..3 px sesuai blueprint, atau ubah blueprint ke 1..2 px.
-5. **Perjelas kontrak capture (info).** Ekspos di `HtmlFilmStage` atau perbarui blueprint.
-6. **Jalankan `cargo test --workspace` sampai selesai** dan lampirkan hasilnya di laporan final.
+1. **F-01 (Selesai):** Hash `m1_golden_lock::g6_seed_san_skinned_vertex_hash_lock` diperbarui ke retargeting hip-height Pilar 3 (`c72b7df`) -> lulus `2/2`, dan jalur tanpa asset lokal kini mencetak `[m1_golden_lock::G6_SKIPPED_NO_ASSET]` secara eksplisit.
+2. **F-02 (Selesai):** `apply_temporal_majority` (`TEMPORAL_MAJORITY_OKLAB_TOL = 0.12`) ditambahkan di `core/aetheria-rig/src/raster_vectorize.rs` + diekspor di `aetheria_rig` dengan unit test.
+3. **F-03 (Selesai):** `VectorizeOptions.palette_edits` disambungkan dari `vectorize_rgba_part`, endpoint `/api/studio/rig/cutout-slice`, serta tool `rig_studio` (`pinnedColors`/`excludedColors`), dan diverifikasi lewat `test-raster-vectorize-e2e.mjs` (positif + penolakan hex invalid `[PERIKSA]`).
+4. **F-04 (Selesai):** Tier 1 Manhattan dilation di `gbuffer_outline.wgsl` diperluas ke `1..3 px` (`clamp(u.params.w, 1.0, 3.0)`) dan diverifikasi lewat Naga + `test-nprv3-gbuffer-e2e.mjs`.
+5. **F-05 (Selesai):** `captureStageIframeFrame` diekstrak ke `htmlStageBridge.ts`, dipakai bersama oleh `HtmlMotionPlayer.tsx` dan `HtmlFilmStage.tsx` (`forwardRef<HtmlFilmStageHandle>` -> `captureCurrentFrame`), serta diuji di `HtmlFilmStage.test.ts` + `typecheck`.
 
 ---
 

@@ -1028,4 +1028,18 @@ mod tests {
         }
         assert!(dark_outline_px > 50, "expected crisp 1px G-Buffer silhouette/overlap outlines, got {}", dark_outline_px);
     }
+
+    #[test]
+    fn outline_shader_validates_with_tier1_dilation_up_to_3px() {
+        let module = naga::front::wgsl::parse_str(GBUFFER_OUTLINE_WGSL)
+            .expect("gbuffer_outline.wgsl must parse cleanly");
+        let mut validator = naga::valid::Validator::new(
+            naga::valid::ValidationFlags::all(),
+            naga::valid::Capabilities::all(),
+        );
+        validator
+            .validate(&module)
+            .expect("gbuffer_outline.wgsl must pass Naga validation");
+        assert!(GBUFFER_OUTLINE_WGSL.contains("clamp(u.params.w, 1.0, 3.0)"));
+    }
 }

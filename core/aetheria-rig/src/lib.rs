@@ -129,8 +129,8 @@ pub use part_tree::{
     PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
 };
 pub use raster_vectorize::{
-    quantize_oklab_regions, vectorize_rgba_part, PaletteEdits, VectorizeOptions, VectorizeResult,
-    VectorizedRegion,
+    apply_temporal_majority, quantize_oklab_regions, vectorize_rgba_part, PaletteEdits,
+    VectorizeOptions, VectorizeResult, VectorizedRegion, TEMPORAL_MAJORITY_OKLAB_TOL,
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};

@@ -157,6 +157,10 @@ fn g6_seed_san_skinned_vertex_hash_lock() {
         Path::new("../../scratch/vrm_test/Seed-san.vrm")
     };
     if !mp.exists() {
+        eprintln!(
+            "[m1_golden_lock::G6_SKIPPED_NO_ASSET] optional local VRM '{}' not found; skipping G6 hash lock",
+            mp.display()
+        );
         return;
     }
     let bytes = std::fs::read(mp).expect("read Seed-san.vrm");

@@ -4,7 +4,7 @@
 
 use aetheria_rig::{
     bind_cutout_rig, slice_cutout_sheet, CutoutBindInput, CutoutRigSpec, CutoutSliceManifest,
-    CutoutSliceOptions, VectorizeOptions,
+    CutoutSliceOptions, PaletteEdits, VectorizeOptions,
 };
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
@@ -33,6 +33,12 @@ pub struct RigCutoutSliceRequest {
     pub grid_snap: Option<bool>,
     #[serde(default)]
     pub outline_width_px: Option<f32>,
+    #[serde(default)]
+    pub pinned_colors: Option<Vec<String>>,
+    #[serde(default)]
+    pub excluded_colors: Option<Vec<String>>,
+    #[serde(default)]
+    pub palette_edits: Option<PaletteEdits>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -60,21 +66,60 @@ fn resolve_checked(ws_root: &Path, rel: &str, label: &str) -> Result<PathBuf, St
     Ok(full)
 }
 
+fn parse_hex_rgb(raw: &str) -> Result<[u8; 3], String> {
+    let hex = raw.trim().trim_start_matches('#');
+    if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "[PERIKSA] Invalid palette hex color '{}'; expected `#RRGGBB`",
+            raw
+        ));
+    }
+    let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| format!("[PERIKSA] Bad hex '{}'", raw))?;
+    let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| format!("[PERIKSA] Bad hex '{}'", raw))?;
+    let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| format!("[PERIKSA] Bad hex '{}'", raw))?;
+    Ok([r, g, b])
+}
+
 pub(crate) fn build_vectorize_options(
     vectorize: Option<bool>,
     max_colors: Option<usize>,
     grid_snap: Option<bool>,
     outline_width_px: Option<f32>,
-) -> Option<VectorizeOptions> {
-    if !vectorize.unwrap_or(false) {
-        return None;
+    pinned_colors: Option<&[String]>,
+    excluded_colors: Option<&[String]>,
+    base_edits: Option<PaletteEdits>,
+) -> Result<Option<VectorizeOptions>, String> {
+    let has_palette_inputs = pinned_colors.is_some_and(|v| !v.is_empty())
+        || excluded_colors.is_some_and(|v| !v.is_empty())
+        || base_edits.is_some();
+    if !vectorize.unwrap_or(has_palette_inputs) {
+        return Ok(None);
     }
-    Some(VectorizeOptions {
+
+    let palette_edits = if has_palette_inputs {
+        let mut edits = base_edits.unwrap_or_default();
+        if let Some(pins) = pinned_colors {
+            for s in pins {
+                edits.pinned_rgb.push(parse_hex_rgb(s)?);
+            }
+        }
+        if let Some(ex) = excluded_colors {
+            for s in ex {
+                edits.excluded_rgb.push(parse_hex_rgb(s)?);
+            }
+        }
+        Some(edits)
+    } else {
+        None
+    };
+
+    Ok(Some(VectorizeOptions {
         max_colors: max_colors.unwrap_or(0).min(32),
         grid_snap: grid_snap.unwrap_or(false),
         outline_width_px: outline_width_px.unwrap_or(1.5).clamp(0.0, 8.0),
+        palette_edits,
         ..Default::default()
-    })
+    }))
 }
 
 /// Shared workspace-isolated runner reused by both `/api/studio/rig/cutout-slice` and `rig_studio`.
@@ -194,12 +239,18 @@ pub async fn handle_rig_cutout_slice(Json(req): Json<RigCutoutSliceRequest>) -> 
         Ok(p) => p,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
-    let vopts = build_vectorize_options(
+    let vopts = match build_vectorize_options(
         req.vectorize,
         req.max_colors,
         req.grid_snap,
         req.outline_width_px,
-    );
+        req.pinned_colors.as_deref(),
+        req.excluded_colors.as_deref(),
+        req.palette_edits,
+    ) {
+        Ok(opts) => opts,
+        Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+    };
     match run_cutout_slice_isolated(
         &ws_root,
         &req.input_image_path,

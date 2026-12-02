@@ -1,5 +1,5 @@
 // Pilar 2 Pass 2: 5-Tier Priority Cascade G-Buffer Stylized Outline (`NprV3`).
-//   Tier 1: Outer Silhouette (4-connected Manhattan dilation 1..2 px)
+//   Tier 1: Outer Silhouette (4-connected Manhattan dilation 1..3 px)
 //   Tier 2: Inner Overlap (slope-predicted DepthEdge: prevents self-outlining on curved skin/torso)
 //   Tier 3: Object Boundary (connected-component object_id difference at joint/bangs/collar seams)
 //   (Barrier: suppresses Tier 4/5 across depth overlaps)
@@ -10,7 +10,7 @@
 struct OutlineUniform {
     // x = ssaa_w, y = ssaa_h, z = tan_half_fov, w = scene_radius
     dims: vec4<f32>,
-    // x = outline_darken (0.50), y = normal_crease_cos (cos 50°), z = albedo_thresh_sq, w = dilate_radius (1 or 2)
+    // x = outline_darken (0.50), y = normal_crease_cos (cos 50°), z = albedo_thresh_sq, w = dilate_radius (1..3)
     params: vec4<f32>,
 };
 
@@ -167,13 +167,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let id_i = textureLoad(object_id_tex, clamp_coord(ci), 0).r;
     let darken = u.params.x;
 
-    // Tier 1: Outer Silhouette (1..2 px Manhattan dilation around foreground object_id > 0u)
+    // Tier 1: Outer Silhouette (1..3 px Manhattan dilation around foreground object_id > 0u)
     if (id_i == 0u) {
-        let r = i32(clamp(u.params.w, 1.0, 2.0));
+        let r = i32(clamp(u.params.w, 1.0, 3.0));
         var hit = false;
         var hit_col = shaded.rgb;
-        for (var dy: i32 = -2; dy <= 2; dy = dy + 1) {
-            for (var dx: i32 = -2; dx <= 2; dx = dx + 1) {
+        for (var dy: i32 = -3; dy <= 3; dy = dy + 1) {
+            for (var dx: i32 = -3; dx <= 3; dx = dx + 1) {
                 if (abs(dx) + abs(dy) <= r && (dx != 0 || dy != 0)) {
                     let nb = clamp_coord(ci + vec2<i32>(dx, dy));
                     if (textureLoad(object_id_tex, nb, 0).r > 0u) {

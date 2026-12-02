@@ -592,3 +592,41 @@ export function buildSandboxStageBridgeScript(): string {
 })();
 </script>`;
 }
+
+/**
+ * Captures the active frame from a sandboxed stage iframe over the trusted postMessage bridge.
+ */
+export function captureStageIframeFrame(
+  iframe: HTMLIFrameElement | null | undefined,
+  timeSec: number,
+  timeoutMs = 3000,
+): Promise<string | null> {
+  const targetWin = iframe?.contentWindow;
+  if (!targetWin) {
+    return Promise.resolve(null);
+  }
+  const requestId = `cap-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  return new Promise<string | null>((resolve) => {
+    let settled = false;
+    const cleanup = () => {
+      window.removeEventListener("message", onMsg);
+      window.clearTimeout(timer);
+    };
+    const finish = (val: string | null) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve(val);
+    };
+    const onMsg = (ev: MessageEvent<unknown>) => {
+      if (!isTrustedStageMessageSource(ev.source, targetWin)) return;
+      if (!ev.data || typeof ev.data !== "object") return;
+      const d = ev.data as Record<string, unknown>;
+      if (d.type !== STAGE_MSG_CAPTURE_FRAME_RESULT || d.requestId !== requestId) return;
+      finish(d.ok === true && typeof d.dataUrl === "string" ? d.dataUrl : null);
+    };
+    const timer = window.setTimeout(() => finish(null), timeoutMs);
+    window.addEventListener("message", onMsg);
+    targetWin.postMessage({ type: STAGE_MSG_CAPTURE_FRAME, requestId, timeSec }, "*");
+  });
+}

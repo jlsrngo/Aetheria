@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Film, FolderOpen } from "lucide-react";
 import { useMotionConfig, useMotionFrameSubscription } from "./MotionContext";
 import { SceneAudioSync } from "./SceneAudioSync";
@@ -16,6 +16,7 @@ import {
   STAGE_MSG_HOT_SWAP_SCRIPT,
   STAGE_MSG_READY,
   STAGE_MSG_RENDER_AT,
+  captureStageIframeFrame,
   isTrustedStageMessageSource,
   normalizeSandboxedAssetPath,
 } from "./htmlStageBridge";
@@ -38,13 +39,17 @@ export interface HtmlFilmStageProps {
   onRuntimeError?: (err: string | null) => void;
 }
 
+export interface HtmlFilmStageHandle {
+  captureCurrentFrame: () => Promise<string | null>;
+}
+
 /**
  * Sandboxed HTML5+JS Motion Engine iframe stage synchronized via `window.renderAt(t)`.
  */
-export const HtmlFilmStage: React.FC<HtmlFilmStageProps> = ({
-  film,
-  onRuntimeError,
-}) => {
+export const HtmlFilmStage = forwardRef<HtmlFilmStageHandle, HtmlFilmStageProps>(function HtmlFilmStage(
+  { film, onRuntimeError },
+  ref,
+) {
   const stageErrorRef = useRef<string | null>(null);
   const audioErrorRef = useRef<string | null>(null);
 
@@ -69,6 +74,23 @@ export const HtmlFilmStage: React.FC<HtmlFilmStageProps> = ({
   const stageBoxRef = useRef<HTMLDivElement>(null);
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const [iframeReady, setIframeReady] = useState(false);
+
+  const captureCurrentFrame = useCallback(async () => {
+    const safeFps = Math.max(1, fps);
+    const timeSec =
+      typeof getCurrentTimeSec === "function"
+        ? getCurrentTimeSec()
+        : getCurrentFrame() / safeFps;
+    return captureStageIframeFrame(iframeRef.current, timeSec);
+  }, [fps, getCurrentFrame, getCurrentTimeSec]);
+
+  useImperativeHandle(
+    ref,
+    () => ({
+      captureCurrentFrame,
+    }),
+    [captureCurrentFrame],
+  );
   const [runtimeAudioEvents, setRuntimeAudioEvents] = useState<RuntimeAudioEvent[]>([]);
   const [boxSize, setBoxSize] = useState<{ w: number; h: number }>({
     w: width,
@@ -295,7 +317,7 @@ export const HtmlFilmStage: React.FC<HtmlFilmStageProps> = ({
       </div>
     </div>
   );
-};
+});
 
 export interface EmptyHtmlStageProps {
   activeFolder?: string | null;

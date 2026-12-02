@@ -1,10 +1,16 @@
 import { describe, it, expect, vi, afterEach } from "vitest";
 import {
+  HtmlFilmStage,
   loadWorkspaceHtmlFilm,
   prepareInjectedHtml,
   resolveWorkspaceAssetUrl,
   type HtmlFilmDescriptor,
 } from "./HtmlFilmStage";
+import {
+  STAGE_MSG_CAPTURE_FRAME,
+  STAGE_MSG_CAPTURE_FRAME_RESULT,
+  captureStageIframeFrame,
+} from "./htmlStageBridge";
 import { isFilmSourceFile } from "../../hooks/useStudioFilmLoader";
 
 afterEach(() => {
@@ -150,6 +156,13 @@ describe("HtmlFilmStage utilities", () => {
     expect(isFilmSourceFile("audio/scene1.words.json")).toBe(true);
     expect(isFilmSourceFile("audio/sfx_wind.wav")).toBe(false);
     expect(isFilmSourceFile("ref/ref_screenshot.png")).toBe(false);
+  });
+
+  it("exposes HtmlFilmStage as forwardRef and returns null safely when iframe is absent", async () => {
+    expect(HtmlFilmStage).toBeDefined();
+    await expect(captureStageIframeFrame(null, 0)).resolves.toBeNull();
+    expect(STAGE_MSG_CAPTURE_FRAME).toBe("aetheria:captureFrame");
+    expect(STAGE_MSG_CAPTURE_FRAME_RESULT).toBe("aetheria:captureFrameResult");
   });
 });
 

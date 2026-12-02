@@ -92,6 +92,16 @@ pub fn rig_studio_tool_definition() -> Value {
                         "type": "number",
                         "description": "For `cutout_slice` with `vectorize=true`: stroke outline width in pixels (default `1.5`)."
                     },
+                    "pinnedColors": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to pin non-destructively (PaletteEdits, OKLab match <= 0.03)."
+                    },
+                    "excludedColors": {
+                        "type": "array",
+                        "items": { "type": "string" },
+                        "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to exclude and remap without re-clustering."
+                    },
                     "characterDir": {
                         "type": "string",
                         "description": "For `cutout_bind`: workspace-relative character folder (e.g. `characters/girl`) containing `cutout-slices.json`."
@@ -514,12 +524,28 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let max_colors = args.get("maxColors").or_else(|| args.get("max_colors")).and_then(Value::as_u64).map(|v| v as usize);
             let grid_snap = args.get("gridSnap").or_else(|| args.get("grid_snap")).and_then(Value::as_bool);
             let outline_width_px = args.get("outlineWidthPx").or_else(|| args.get("outline_width_px")).and_then(Value::as_f64).map(|v| v as f32);
-            let vopts = build_vectorize_options(
+            let pinned_colors: Option<Vec<String>> = args
+                .get("pinnedColors")
+                .or_else(|| args.get("pinned_colors"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect());
+            let excluded_colors: Option<Vec<String>> = args
+                .get("excludedColors")
+                .or_else(|| args.get("excluded_colors"))
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).map(str::to_string).collect());
+            let vopts = match build_vectorize_options(
                 vectorize,
                 max_colors,
                 grid_snap,
                 outline_width_px,
-            );
+                pinned_colors.as_deref(),
+                excluded_colors.as_deref(),
+                None,
+            ) {
+                Ok(opts) => opts,
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
             match run_cutout_slice_isolated(ws_root, input_rel, out_rel, key_col, tol, pad, vopts).await {
                 Ok((manifest, grid_bytes)) => {
                     let count = manifest.parts.len();
@@ -696,6 +722,39 @@ mod tests {
         )
         .await;
         assert_eq!(cs_bad["ok"], false);
+
+        let cs_edits = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "cutout_slice",
+                "inputImagePath": "characters/unit_girl/sheet.png",
+                "outputDir": "characters/unit_girl_edits",
+                "vectorize": true,
+                "pinnedColors": ["#e04868"],
+                "excludedColors": ["#d79b78"]
+            }),
+        )
+        .await;
+        assert_eq!(cs_edits["ok"], true, "cutout_slice PaletteEdits failed: {:?}", cs_edits);
+        let pal = cs_edits["manifest"]["parts"][0]["paletteHex"]
+            .as_array()
+            .expect("paletteHex array");
+        assert!(pal.iter().any(|v| v.as_str() == Some("#e04868")), "pinned color missing: {:?}", pal);
+        assert!(!pal.iter().any(|v| v.as_str() == Some("#d79b78")), "excluded color present: {:?}", pal);
+
+        let cs_bad_hex = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "cutout_slice",
+                "inputImagePath": "characters/unit_girl/sheet.png",
+                "outputDir": "characters/unit_girl_edits",
+                "vectorize": true,
+                "pinnedColors": ["not-a-color"]
+            }),
+        )
+        .await;
+        assert_eq!(cs_bad_hex["ok"], false);
+        assert!(cs_bad_hex["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
