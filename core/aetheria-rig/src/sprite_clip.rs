@@ -192,6 +192,9 @@ pub fn register_and_crop_frames(frames: &[RgbaFrame]) -> Vec<RgbaFrame> {
     }
     let w = frames[0].width;
     let h = frames[0].height;
+    if w == 0 || h == 0 {
+        return frames.to_vec();
+    }
     let mut min_x = w;
     let mut min_y = h;
     let mut max_x = 0u32;
@@ -227,6 +230,9 @@ pub fn register_and_crop_frames(frames: &[RgbaFrame]) -> Vec<RgbaFrame> {
         .iter()
         .map(|fr| {
             let mut out = vec![0u8; (cw * ch * 4) as usize];
+            if fr.width <= x0 || fr.height == 0 {
+                return RgbaFrame { width: cw, height: ch, rgba: out };
+            }
             for y in 0..ch {
                 let sy = (y0 + y).min(fr.height - 1);
                 let src_row = ((sy * fr.width + x0) * 4) as usize;
@@ -691,5 +697,21 @@ mod tests {
         let p2 = ((1u32 * w + 6) * 4) as usize;
         assert_eq!(&cleaned[0][p0..p0 + 3], &base[..3]);
         assert_eq!(&cleaned[2][p2..p2 + 3], &base[..3]);
+    }
+
+    #[test]
+    fn register_and_crop_frames_tolerates_narrower_transparent_frames() {
+        let mut wide = RgbaFrame { width: 12, height: 4, rgba: vec![0u8; 12 * 4 * 4] };
+        let p = ((1u32 * 12 + 8) * 4) as usize;
+        wide.rgba[p..p + 4].copy_from_slice(&[255, 0, 0, 255]);
+        // Narrower frame whose width is below the shared crop origin (x0 = 8 - 4 = 4).
+        let narrow = RgbaFrame { width: 3, height: 4, rgba: vec![0u8; 3 * 4 * 4] };
+
+        let out = register_and_crop_frames(&[wide, narrow]);
+
+        assert_eq!(out.len(), 2);
+        assert_eq!((out[0].width, out[0].height), (out[1].width, out[1].height));
+        assert_eq!(out[1].rgba.len(), (out[1].width * out[1].height * 4) as usize);
+        assert!(out[1].rgba.iter().all(|&b| b == 0));
     }
 }
