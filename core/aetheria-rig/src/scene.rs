@@ -10,7 +10,7 @@ use crate::character::{
     resolve_character_style, CharacterStyle,
 };
 use crate::control_rig::sample_control_rig_meta;
-use crate::cutout_rig::{append_cutout_actor_draw_items_with_skin, LoadedCutoutRig};
+use crate::cutout_rig::{append_cutout_actor_draw_items_with_pivots, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::{emit_gltf_actor_with_profile_and_clip, GltfPoseSmoother};
 use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
@@ -1042,13 +1042,14 @@ impl RigScene {
 
             if let Some(rel_cutout) = actor.cutout_rig.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(loaded_cutout) = self.cutout_rigs_cache.get(rel_cutout) {
-                    append_cutout_actor_draw_items_with_skin(
+                    append_cutout_actor_draw_items_with_pivots(
                         &actor.id,
                         loaded_cutout,
                         skel,
                         &camera,
                         active_skin_preset,
                         active_palette_swap,
+                        actor_beat.map(|beat| &beat.part_pivots),
                         renderer,
                         &mut items,
                     );

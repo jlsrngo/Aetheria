@@ -25,7 +25,12 @@ pub fn generate_image_tool_definition() -> Value {
                     },
                     "referenceImagePath": {
                         "type": "string",
-                        "description": "Optional workspace-relative path to a reference character image to preserve style/identity."
+                        "description": "Optional workspace-relative path to a reference character image to preserve style/identity. Required when style_reference_mode is `specific`."
+                    },
+                    "style_reference_mode": {
+                        "type": "string",
+                        "enum": ["auto", "none", "specific"],
+                        "description": "Use supplied reference automatically, disable style reference, or require the supplied specific reference. Defaults to `auto`."
                     },
                     "preset": {
                         "type": "string",
@@ -101,6 +106,14 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
         return json!({ "ok": false, "error": "[PERIKSA] generate_image memerlukan `outputPath` relatif di dalam workspace." });
     }
     let preset = args.get("preset").and_then(Value::as_str).unwrap_or("custom");
+    let style_reference_mode = args
+        .get("style_reference_mode")
+        .or_else(|| args.get("styleReferenceMode"))
+        .and_then(Value::as_str)
+        .unwrap_or("auto");
+    if !matches!(style_reference_mode, "auto" | "none" | "specific") {
+        return json!({ "ok": false, "error": "style_reference_mode must be one of: auto, none, specific" });
+    }
     let ws_root = Path::new(workspace_dir);
     let out_full = match resolve_isolated_path(workspace_dir, out_rel) {
         Ok(p) if contains_path(ws_root, &p) => p,
@@ -108,21 +121,28 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
         Err(e) => return json!({ "ok": false, "error": e }),
     };
 
-    let ref_b64 = if let Some(ref_rel) = args
+    let reference_path = args
         .get("referenceImagePath")
         .or_else(|| args.get("reference_image_path"))
         .and_then(Value::as_str)
         .map(str::trim)
-        .filter(|s| !s.is_empty())
-    {
+        .filter(|s| !s.is_empty());
+    if style_reference_mode == "specific" && reference_path.is_none() {
+        return json!({ "ok": false, "error": "style_reference_mode 'specific' requires referenceImagePath" });
+    }
+    let ref_b64 = if style_reference_mode != "none" {
+        if let Some(ref_rel) = reference_path {
         let ref_full = match resolve_isolated_path(workspace_dir, ref_rel) {
             Ok(p) if contains_path(ws_root, &p) => p,
             Ok(_) => return json!({ "ok": false, "error": format!("referenceImagePath '{}' escapes isolated workspace", ref_rel) }),
             Err(e) => return json!({ "ok": false, "error": e }),
         };
-        match tokio::fs::read(&ref_full).await {
-            Ok(bytes) => Some(BASE64_STANDARD.encode(bytes)),
-            Err(e) => return json!({ "ok": false, "error": format!("Gagal membaca referenceImagePath '{}': {}", ref_rel, e) }),
+            match tokio::fs::read(&ref_full).await {
+                Ok(bytes) => Some(BASE64_STANDARD.encode(bytes)),
+                Err(e) => return json!({ "ok": false, "error": format!("Gagal membaca referenceImagePath '{}': {}", ref_rel, e) }),
+            }
+        } else {
+            None
         }
     } else {
         None
@@ -246,6 +266,18 @@ mod tests {
         })).await;
         assert_eq!(empty["ok"], false);
         assert!(empty["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
+
+        let bad_mode = execute_generate_image(&ws, &json!({
+            "prompt": "hero", "outputPath": "hero.png", "style_reference_mode": "guess"
+        })).await;
+        assert_eq!(bad_mode["ok"], false);
+        assert!(bad_mode["error"].as_str().unwrap_or("").contains("auto, none, specific"));
+
+        let missing_specific_ref = execute_generate_image(&ws, &json!({
+            "prompt": "hero", "outputPath": "hero.png", "style_reference_mode": "specific"
+        })).await;
+        assert_eq!(missing_specific_ref["ok"], false);
+        assert!(missing_specific_ref["error"].as_str().unwrap_or("").contains("requires referenceImagePath"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

@@ -487,6 +487,23 @@ pub fn append_cutout_actor_draw_items_with_skin(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
+    append_cutout_actor_draw_items_with_pivots(
+        actor_id, loaded, skel, camera, active_skin_preset, active_palette_swap, None, renderer, out,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn append_cutout_actor_draw_items_with_pivots(
+    actor_id: &str,
+    loaded: &LoadedCutoutRig,
+    skel: &WorldSkeleton,
+    camera: &Camera3D,
+    active_skin_preset: Option<&str>,
+    active_palette_swap: Option<&PaletteSwapSpec>,
+    part_pivots: Option<&HashMap<String, [f32; 2]>>,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) {
     let s = skel.scale;
     let pelvis = skel.bone_pos(BoneId::Pelvis);
     out.push(DrawItem {
@@ -567,7 +584,11 @@ pub fn append_cutout_actor_draw_items_with_skin(
             .and_then(|n| n.bone.as_deref())
             .unwrap_or(&part.target);
         let bone = BoneId::from_name(bone_name).unwrap_or(BoneId::SpineUpper);
-        let pivot = part.pivot.unwrap_or_else(|| default_pivot_for_bone(bone));
+        let pivot = part_pivots
+            .and_then(|pivots| pivots.get(&part.id).or_else(|| pivots.get(slot_key)))
+            .copied()
+            .or(part.pivot)
+            .unwrap_or_else(|| default_pivot_for_bone(bone));
         let mut z_order = ov
             .and_then(|o| o.z_order)
             .or(part.z_order)

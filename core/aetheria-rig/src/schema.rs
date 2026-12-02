@@ -221,6 +221,16 @@ impl RigFilmSpec {
             if let Some(ref ps) = b.palette_swap {
                 crate::part_tree::validate_palette_swap(ps, "TimelineBeat.palette_swap")?;
             }
+            for (part, pivot) in &b.part_pivots {
+                if part.trim().is_empty()
+                    || pivot.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                {
+                    return Err(format!(
+                        "Invalid TimelineBeat.part_pivots entry '{}' (pivot components must be finite and in 0.0..=1.0)",
+                        part
+                    ));
+                }
+            }
         }
         for cb in &self.camera {
             if let Some(m) = cb.margin {
@@ -668,6 +678,9 @@ pub struct TimelineBeat {
     /// Optional single-pass OKLab `PaletteSwap` overriding or augmenting skin swaps during this beat.
     #[serde(default, alias = "paletteSwap")]
     pub palette_swap: Option<crate::part_tree::PaletteSwapSpec>,
+    /// Optional per-beat normalized UV pivots keyed by cutout part ID or slot.
+    #[serde(default, alias = "partPivots")]
+    pub part_pivots: std::collections::HashMap<String, [f32; 2]>,
 }
 
 fn default_base_action() -> String {
@@ -794,7 +807,7 @@ mod tests {
                 }
             ],
             "timeline": [
-                { "t": [0.0, 1.5], "actor": "aria", "base": "idle", "handLPose": "wave", "targetProp": "b1" }
+                { "t": [0.0, 1.5], "actor": "aria", "base": "idle", "handLPose": "wave", "targetProp": "b1", "partPivots": { "head": [0.5, 0.86] } }
             ],
             "camera": [
                 { "t": [0.0, 1.5], "mode": "track", "angleDeg": 12.0, "distTo": 2.5 }
@@ -810,6 +823,7 @@ mod tests {
         assert!((film.actors[0].control_rig_keys[0].pose.jump_height - 0.42).abs() < 1e-5);
         assert_eq!(film.timeline[0].hand_l_pose.as_deref(), Some("wave"));
         assert_eq!(film.timeline[0].target_prop.as_deref(), Some("b1"));
+        assert_eq!(film.timeline[0].part_pivots["head"], [0.5, 0.86]);
         assert_eq!(film.camera[0].angle_deg, Some(12.0));
         assert_eq!(film.camera[0].dist_to, Some(2.5));
     }

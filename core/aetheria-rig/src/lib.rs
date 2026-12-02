@@ -124,7 +124,7 @@ pub use gltf_variant::{
 pub use motion_clip_def::MotionClipDef;
 pub use motion_qa::{evaluate_motion_clip_qa, MotionKinematicsQa};
 pub use cutout_rig::{
-    append_cutout_actor_draw_items, auto_fit_part_size, bind_cutout_rig, default_pivot_for_bone,
+    append_cutout_actor_draw_items, append_cutout_actor_draw_items_with_pivots, auto_fit_part_size, bind_cutout_rig, default_pivot_for_bone,
     default_z_order_for_bone, CutoutBindInput, CutoutPartSpec, CutoutRigSpec, CutoutViewsSpec,
     LoadedCutoutRig,
 };
