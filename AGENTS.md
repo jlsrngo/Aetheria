@@ -40,7 +40,7 @@ Rincian teknis dipisahkan agar file ini tetap ringkas — buka dokumen yang sesu
 * **Visi Proyek Final & Pipeline Produksi Film:** [`docs/AETHERIA-FINAL-PROJECT-VISION.md`](docs/AETHERIA-FINAL-PROJECT-VISION.md)
 * **Ekstensi Blueprint Chickxel (Pilar 9-16, Bahasa Indonesia):** [`docs/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](docs/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
 * **Dokumen implementasi per fase Fase 0–8 (Pilar 9–16, contoh kode referensi Chickxel):** [`docs/architecture/chickxel-extension/README.md`](docs/architecture/chickxel-extension/README.md)
-* **Roadmap Character Motion Engine (audit + Fase 0–11):** [`docs/gerak/README.md`](docs/gerak/README.md)
+* **Roadmap Character Motion Engine (audit + Fase 0–11):** [`docs/architecture/gerak/README.md`](docs/architecture/gerak/README.md)
 
 ---
 
