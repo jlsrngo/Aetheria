@@ -14,7 +14,7 @@ pub fn universal_motion_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["validate", "evaluate", "compile"],
+                        "enum": ["validate", "evaluate", "compile", "edit_effects"],
                         "description": "Operation to perform on the Universal Motion JSON."
                     },
                     "doc": {
@@ -30,12 +30,73 @@ pub fn universal_motion_tool_definition() -> Value {
                         "description": "Optional workspace project slug for `compile`."
                     },
                     "width": { "type": "integer", "description": "Optional stage width (default 1080)." },
-                    "height": { "type": "integer", "description": "Optional stage height (default 1920)." }
+                    "height": { "type": "integer", "description": "Optional stage height (default 1920)." },
+                    "target": { "type": "string", "enum": ["object", "timeline"], "description": "Effect stack owner for edit_effects." },
+                    "target_id": { "type": "string", "description": "Owner ID for edit_effects." },
+                    "operation": { "type": "string", "enum": ["set", "add", "update", "remove"], "description": "Effect stack operation." },
+                    "effect": { "type": "object", "description": "EffectSpec for add/update." },
+                    "effects": { "type": "array", "items": { "type": "object" }, "description": "Replacement stack for set, or EffectSpecs for add." },
+                    "effect_id": { "type": "string", "description": "Effect ID for update/remove." }
                 },
                 "required": ["action", "doc"]
             }
         }
     })
+}
+
+fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
+    let target = arguments.get("target").and_then(Value::as_str).unwrap_or("");
+    let target_id = arguments.get("target_id").and_then(Value::as_str).unwrap_or("");
+    let operation = arguments.get("operation").and_then(Value::as_str).unwrap_or("");
+    if target_id.trim().is_empty() {
+        return json!({ "success": false, "error": "[PERIKSA] target_id wajib disediakan" });
+    }
+    let Some(owners) = (match target {
+        "object" => doc.get_mut("objects"),
+        "timeline" => doc.get_mut("timeline"),
+        _ => return json!({ "success": false, "error": "[PERIKSA] target harus object atau timeline" }),
+    }).and_then(Value::as_array_mut) else {
+        return json!({ "success": false, "error": "[PERIKSA] target array tidak ditemukan" });
+    };
+    let Some(owner) = owners.iter_mut().find(|owner| owner.get("id").and_then(Value::as_str) == Some(target_id)) else {
+        return json!({ "success": false, "error": format!("[PERIKSA] target '{}' tidak ditemukan", target_id) });
+    };
+    let Some(owner) = owner.as_object_mut() else {
+        return json!({ "success": false, "error": "[PERIKSA] target object tidak valid" });
+    };
+    let Some(stack) = owner.entry("effects").or_insert_with(|| json!([])).as_array_mut() else {
+        return json!({ "success": false, "error": "[PERIKSA] effect stack tidak valid" });
+    };
+    match operation {
+        "set" => match arguments.get("effects").and_then(Value::as_array) {
+            Some(effects) => *stack = effects.clone(),
+            None => return json!({ "success": false, "error": "[PERIKSA] effects array wajib disediakan untuk set" }),
+        },
+        "add" => {
+            let Some(effects) = arguments.get("effects").and_then(Value::as_array) else {
+                return json!({ "success": false, "error": "[PERIKSA] effects array wajib disediakan untuk add" });
+            };
+            stack.extend(effects.iter().cloned());
+        }
+        "update" | "remove" => {
+            let id = arguments.get("effect_id").and_then(Value::as_str).unwrap_or("");
+            let Some(index) = stack.iter().position(|effect| effect.get("id").and_then(Value::as_str) == Some(id)) else {
+                return json!({ "success": false, "error": format!("[PERIKSA] effect '{}' tidak ditemukan", id) });
+            };
+            if operation == "remove" {
+                stack.remove(index);
+            } else if let Some(effect) = arguments.get("effect") {
+                stack[index] = effect.clone();
+            } else {
+                return json!({ "success": false, "error": "[PERIKSA] effect object wajib disediakan untuk update" });
+            }
+        }
+        _ => return json!({ "success": false, "error": "[PERIKSA] operation harus set, add, update, remove" }),
+    }
+    match aetheria_motion::migrate_universal_motion_json(doc) {
+        Ok(doc) => json!({ "success": true, "doc": serde_json::to_value(doc).unwrap_or(Value::Null) }),
+        Err(error) => json!({ "success": false, "error": error }),
+    }
 }
 
 pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value {
@@ -50,6 +111,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
     };
 
     match action.as_str() {
+        "edit_effects" => edit_effect_stack(doc_val, arguments),
         "validate" => match aetheria_motion::migrate_universal_motion_json(doc_val) {
             Ok(doc) => json!({
                 "success": true,
