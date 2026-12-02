@@ -3,6 +3,7 @@
 
 pub mod apply_patch;
 pub mod bash;
+pub mod capability;
 pub mod catalog;
 pub mod codemode;
 pub mod edit;
@@ -163,6 +164,10 @@ pub async fn execute_tool_call(
         _ => 180,
     };
 
+    let started_ms = crate::paths::now_ms();
+    let rev_before = crate::session::agent_turn::project_context::compute_workspace_revision(workspace_dir);
+    let scope_label = if session_id == "mcp" { "mcp" } else { "session" };
+
     let fut = execute_tool_call_inner(
         session_id,
         assistant_msg_id,
@@ -175,7 +180,11 @@ pub async fn execute_tool_call(
     let unwind_safe_fut =
         futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fut));
 
-    match tokio::time::timeout(std::time::Duration::from_secs(timeout_secs), unwind_safe_fut).await
+    let result = match tokio::time::timeout(
+        std::time::Duration::from_secs(timeout_secs),
+        unwind_safe_fut,
+    )
+    .await
     {
         Ok(Ok(val)) => val,
         Ok(Err(panic_payload)) => {
@@ -213,7 +222,18 @@ pub async fn execute_tool_call(
                 "type": "tool.timeout"
             })
         }
-    }
+    };
+
+    capability::record_tool_execution_audit(
+        workspace_dir,
+        assistant_msg_id,
+        canonical,
+        scope_label,
+        started_ms,
+        rev_before,
+        &result,
+    );
+    result
 }
 
 async fn execute_tool_call_inner(

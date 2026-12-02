@@ -112,6 +112,23 @@ pub async fn dispatch_mcp_rpc(
             };
             let ws_str = ws_path.to_string_lossy().to_string();
 
+            let caps = crate::tool::capability::capability_catalog();
+            if let Some(cap) = caps.iter().find(|c| c.name == canonical) {
+                let ctx_snap =
+                    crate::session::agent_turn::project_context::build_project_context(&ws_str);
+                if let Err(err) =
+                    crate::tool::capability::validate_tool_call(cap, &args, &ctx_snap, scope)
+                {
+                    return Some(rpc_result(
+                        id,
+                        json!({
+                            "content": [{ "type": "text", "text": err.to_string() }],
+                            "isError": true
+                        }),
+                    ));
+                }
+            }
+
             let out = execute_tool_call("mcp", "mcp", call_id, canonical, &args, &ws_str).await;
             let is_error = out.get("ok").and_then(|v| v.as_bool()) == Some(false)
                 || out.get("error").and_then(|v| v.as_str()).is_some();

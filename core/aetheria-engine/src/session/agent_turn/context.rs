@@ -340,6 +340,28 @@ pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -
             sys_prompt.push_str("\n\n");
             sys_prompt.push_str(&proj_block);
         }
+        if !prompt_text.trim().is_empty() {
+            let slice = super::project_context::retrieve_context(
+                &proj_snap,
+                &super::project_context::ContextQuery {
+                    domains: Vec::new(),
+                    entity_ids: Vec::new(),
+                    prompt_keywords: prompt_text
+                        .split_whitespace()
+                        .map(str::to_string)
+                        .collect(),
+                    max_tokens: Some(400),
+                },
+            );
+            let avail_caps = crate::tool::capability::capability_catalog();
+            let skill_sel =
+                crate::tool::capability::select_skills(prompt_text, &slice, &avail_caps);
+            let skill_block = crate::tool::capability::render_selected_skills_block(&skill_sel);
+            if !skill_block.is_empty() {
+                sys_prompt.push_str("\n\n");
+                sys_prompt.push_str(&skill_block);
+            }
+        }
     }
 
     sys_prompt
