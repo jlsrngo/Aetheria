@@ -12,6 +12,7 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::path::Path;
 
+// Stage SDF props support embedded-binary GLB only, capped at 100k triangles.
 const MAX_SDF_STAGE_TRIANGLES: usize = 100_000;
 
 pub struct StageEnvironment {
@@ -397,6 +398,9 @@ fn append_prop(
                         }
                     }));
                     mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));
+                    if mesh.indices.len() / 3 > MAX_SDF_STAGE_TRIANGLES {
+                        return None;
+                    }
                 }
             }
             if mesh.vertices.is_empty() || mesh.indices.is_empty()
