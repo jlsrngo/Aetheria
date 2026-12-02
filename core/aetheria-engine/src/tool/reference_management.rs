@@ -41,7 +41,7 @@ pub fn execute(workspace_dir: &str, name: &str, args: &Value) -> Value {
     match name {
         "add_reference" => add_reference(workspace_dir, &root, args),
         "get_reference" => get_reference(workspace_dir, &root, args),
-        "get_style_rules" => get_style_rules(workspace_dir),
+        "get_style_rules" => get_style_rules(workspace_dir, &root),
         _ => json!({"ok":false,"error":"Unknown reference action"}),
     }
 }
@@ -84,8 +84,14 @@ fn add_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
         return json!({"ok":false,"error":"Reference source is empty"});
     }
 
-    let index_path = root.join(INDEX_PATH);
-    let refs_dir = root.join(".aetheria/references");
+    let index_path = match isolated_storage_path(workspace_dir, root, INDEX_PATH) {
+        Ok(path) => path,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
+    let refs_dir = match isolated_storage_path(workspace_dir, root, ".aetheria/references") {
+        Ok(path) => path,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
     let mut records = match read_records(&index_path) {
         Ok(records) => records,
         Err(error) => return json!({"ok":false,"error":error}),
@@ -151,7 +157,11 @@ fn get_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     let Some(key) = key else {
         return json!({"ok":false,"error":"id or name is required"});
     };
-    let records = match read_records(&root.join(INDEX_PATH)) {
+    let index_path = match isolated_storage_path(workspace_dir, root, INDEX_PATH) {
+        Ok(path) => path,
+        Err(error) => return json!({"ok":false,"error":error}),
+    };
+    let records = match read_records(&index_path) {
         Ok(records) => records,
         Err(error) => return json!({"ok":false,"error":error}),
     };
@@ -174,8 +184,16 @@ fn get_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     json!({"ok":true,"reference":reference})
 }
 
-fn get_style_rules(workspace_dir: &str) -> Value {
-    let path = match resolve_isolated_path(workspace_dir, "ref/extracted/style.json") {
+fn isolated_storage_path(workspace_dir: &str, root: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
+    let path = resolve_isolated_path(workspace_dir, relative)?;
+    if !crate::paths::contains_path(root, &path) {
+        return Err("Reference storage must remain inside the active workspace".to_string());
+    }
+    Ok(path)
+}
+
+fn get_style_rules(workspace_dir: &str, root: &Path) -> Value {
+    let path = match isolated_storage_path(workspace_dir, root, "ref/extracted/style.json") {
         Ok(path) => path,
         Err(error) => return json!({"ok":false,"error":error}),
     };
