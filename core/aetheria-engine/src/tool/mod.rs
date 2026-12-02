@@ -20,6 +20,7 @@ pub mod lsp;
 pub mod path_guard;
 pub mod preview_film;
 pub mod profiles;
+pub mod project_context;
 pub mod question;
 pub mod read;
 pub mod physics_intent_tool;
@@ -225,6 +226,9 @@ async fn execute_tool_call_inner(
 ) -> Value {
     match name {
         "film_audio" => film_audio::execute_film_audio(session_id, workspace_dir, arguments).await,
+        "get_project_context" | "project_context" | "get_document" => {
+            project_context::execute_get_project_context(workspace_dir, arguments)
+        }
         "film_scaffold" | "scaffold_film" | "init_film" => {
             film_scaffold::execute_film_scaffold(session_id, workspace_dir, arguments)
         }

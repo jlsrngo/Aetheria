@@ -118,6 +118,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 name,
                 "film_scaffold"
                     | "film_audio"
+                    | "get_project_context"
                     | "capture_film_preview"
                     | "rig_studio"
                     | "universal_motion"
@@ -151,6 +152,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
         "motion-designer" => matches!(
             name,
             "film_scaffold"
+                | "get_project_context"
                 | "read"
                 | "write"
                 | "edit"
@@ -174,6 +176,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
         "qa-verifier" => matches!(
             name,
             "read"
+                | "get_project_context"
                 | "glob"
                 | "grep"
                 | "bash"
@@ -192,7 +195,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
         ),
         "audio-director" => matches!(
             name,
-            "voicebox_speak" | "generate_smart_sfx" | "read" | "write" | "glob" | "bash"
+            "voicebox_speak" | "generate_smart_sfx" | "get_project_context" | "read" | "write" | "glob" | "bash"
         ),
         "explore" => matches!(name, "read" | "glob" | "grep" | "websearch" | "webfetch"),
         "general-chat" => matches!(
@@ -218,6 +221,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "codemode"
                 | "lsp"
                 | "snapshot"
+                | "get_project_context"
                 | "question"
                 | "todowrite"
                 | "manage_operational_tasks"
@@ -232,6 +236,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
             "read"
                 | "glob"
                 | "grep"
+                | "get_project_context"
                 | "read_filmstrip"
                 | "inspect_ref_frame"
                 | "sample_ref_region"
@@ -251,6 +256,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "grep"
                     | "film_scaffold"
                     | "film_audio"
+                    | "get_project_context"
                     | "capture_film_preview"
                     | "rig_studio"
                     | "universal_motion"
@@ -665,6 +671,7 @@ mod tests {
                 "film_audio",
                 "film_scaffold",
                 "generate_image",
+                "get_project_context",
                 "get_reference",
                 "get_style_rules",
                 "glob",
@@ -706,6 +713,7 @@ mod tests {
                 "film_audio",
                 "film_scaffold",
                 "generate_image",
+                "get_project_context",
                 "get_reference",
                 "get_style_rules",
                 "glob",
@@ -743,6 +751,7 @@ mod tests {
                 "fetch_web_image",
                 "film_scaffold",
                 "generate_image",
+                "get_project_context",
                 "glob",
                 "grep",
                 "inspect_ref_frame",
@@ -769,6 +778,7 @@ mod tests {
                 "codemode",
                 "edit",
                 "film_scaffold",
+                "get_project_context",
                 "glob",
                 "grep",
                 "inspect_ref_frame",
@@ -790,6 +800,7 @@ mod tests {
             vec![
                 "bash",
                 "generate_smart_sfx",
+                "get_project_context",
                 "glob",
                 "read",
                 "voicebox_speak",

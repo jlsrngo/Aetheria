@@ -331,6 +331,17 @@ pub fn assemble_system_prompt_for_turn(workspace_dir: &str, prompt_text: &str) -
         sys_prompt.push_str(&ms_block);
     }
 
+    if !workspace_dir.trim().is_empty()
+        && (prompt_text.trim().is_empty() || !crate::tool::is_greeting_prompt(prompt_text))
+    {
+        let proj_snap = super::project_context::build_project_context(workspace_dir);
+        let proj_block = super::project_context::render_prompt_summary(&proj_snap);
+        if !proj_block.is_empty() {
+            sys_prompt.push_str("\n\n");
+            sys_prompt.push_str(&proj_block);
+        }
+    }
+
     sys_prompt
 }
 

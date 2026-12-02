@@ -23,6 +23,7 @@ pub fn canonicalize_tool_name(raw_name: &str) -> &str {
         "todowrite" | "todo" | "todo_write" | "update_todo" => "todowrite",
         "spawn_subagent" | "delegate_task" | "delegate_subagent" | "run_subagent"
         | "subagent" => "task",
+        "get_project_context" | "project_context" | "get_document" => "get_project_context",
         other => match other.to_ascii_lowercase().as_str() {
             "bash" | "shell" | "terminal" | "sh" | "cmd" | "powershell" | "run_command"
             | "execute_command" | "exec" => "bash",

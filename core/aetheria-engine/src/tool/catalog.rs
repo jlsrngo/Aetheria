@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::{
     apply_patch, bash, codemode, edit, fetch_web_image, film_audio, film_scaffold, glob, grep, lsp,
-    preview_film, question, read, ref_extractor, ref_filmstrip, ref_probe, render, rig_studio, sfx, skill_manager, snapshot,
+    preview_film, project_context, question, read, ref_extractor, ref_filmstrip, ref_probe, render, rig_studio, sfx, skill_manager, snapshot,
     generate_image, physics_intent_tool, reference_management, storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch, write,
 };
 
@@ -63,6 +63,7 @@ pub fn build_tool_definitions() -> Vec<Value> {
     let mut tools = vec![
         film_audio::film_audio_tool_definition(),
         film_scaffold::film_scaffold_tool_definition(),
+        project_context::get_project_context_tool_definition(),
         storyboard::produce_video_tool_definition(),
         render::render_video_tool_definition(),
         preview_film::capture_film_preview_tool_definition(),
