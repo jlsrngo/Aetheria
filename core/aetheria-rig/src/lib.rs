@@ -57,6 +57,7 @@ pub mod part_mesh;
 pub mod part_spec;
 pub mod part_tree;
 pub mod physics;
+pub mod physics_intent;
 pub mod procedural;
 pub mod procedural_locomotion;
 pub mod qa;
@@ -129,6 +130,10 @@ pub use oklab::Oklab;
 pub use part_tree::{
     apply_palette_swap_rgba, eval_part_tree_world, CutoutSkinSpec, PaletteSwapEntry,
     PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
+};
+pub use physics_intent::{
+    compile_physics_intent_json, evaluate_physics_intent_cached, validate_intent_json_raw,
+    PhysicsIntentDoc, PhysicsIntentResult, PhysicsObjectParams,
 };
 pub use bake::{
     compute_physics_bake_key, PhysicsBake, PhysicsBakeCache, DEFAULT_BAKE_CACHE_MAX_BYTES,

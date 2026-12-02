@@ -22,6 +22,7 @@ pub mod preview_film;
 pub mod profiles;
 pub mod question;
 pub mod read;
+pub mod physics_intent_tool;
 pub mod ref_extractor;
 pub mod ref_filmstrip;
 pub mod ref_probe;
@@ -253,6 +254,7 @@ async fn execute_tool_call_inner(
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
         "universal_motion" => universal_motion_tool::execute_universal_motion(workspace_dir, arguments),
+        "physics_intent" => physics_intent_tool::execute_physics_intent(workspace_dir, arguments),
         "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
             voicebox::execute_voicebox(workspace_dir, arguments).await

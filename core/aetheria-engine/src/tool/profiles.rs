@@ -121,6 +121,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "capture_film_preview"
                     | "rig_studio"
                     | "universal_motion"
+                    | "physics_intent"
                     | "generate_image"
                     | "read"
                     | "write"
@@ -164,6 +165,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "capture_film_preview"
                 | "rig_studio"
                 | "universal_motion"
+                | "physics_intent"
                 | "generate_image"
         ),
         "qa-verifier" => matches!(
@@ -176,6 +178,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "capture_film_preview"
                 | "rig_studio"
                 | "universal_motion"
+                | "physics_intent"
                 | "read_filmstrip"
                 | "inspect_ref_frame"
                 | "sample_ref_region"
@@ -248,6 +251,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "capture_film_preview"
                     | "rig_studio"
                     | "universal_motion"
+                    | "physics_intent"
                     | "generate_image"
                     | "extract_video_reference"
                     | "read_filmstrip"
@@ -657,6 +661,7 @@ mod tests {
                 "glob",
                 "grep",
                 "inspect_ref_frame",
+                "physics_intent",
                 "question",
                 "read",
                 "read_filmstrip",
@@ -694,6 +699,7 @@ mod tests {
                 "glob",
                 "grep",
                 "inspect_ref_frame",
+                "physics_intent",
                 "question",
                 "read",
                 "read_filmstrip",
@@ -728,6 +734,7 @@ mod tests {
                 "glob",
                 "grep",
                 "inspect_ref_frame",
+                "physics_intent",
                 "read",
                 "read_filmstrip",
                 "rig_studio",
@@ -753,6 +760,7 @@ mod tests {
                 "glob",
                 "grep",
                 "inspect_ref_frame",
+                "physics_intent",
                 "read",
                 "read_filmstrip",
                 "rig_studio",

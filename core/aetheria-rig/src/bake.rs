@@ -128,14 +128,14 @@ impl PhysicsBake {
         }
         let f0 = &self.frames[idx - 1];
         let f1 = &self.frames[idx];
-        let span = (f1.time_sec - f0.time_sec).max(1e-6);
-        let u = ((t - f0.time_sec) / span).clamp(0.0, 1.0);
-        if u <= 1e-6 {
+        if (t - f0.time_sec).abs() <= 1e-5 {
             return f0.clone();
         }
-        if (1.0 - u) <= 1e-6 {
+        if (f1.time_sec - t).abs() <= 1e-5 {
             return f1.clone();
         }
+        let span = (f1.time_sec - f0.time_sec).max(1e-6);
+        let u = ((t - f0.time_sec) / span).clamp(0.0, 1.0);
 
         let mut bodies = BTreeMap::new();
         for (id, p0) in &f0.bodies {
@@ -294,11 +294,12 @@ mod tests {
         assert_eq!(cache.bake_runs, 1);
         assert_eq!(bake1.key, bake2.key);
 
-        let order = [0.0f32, 0.25, 0.75, 0.125, 0.75, 0.0];
+        let order = [0.0f32, 0.25, 17.0 / 60.0, 0.75, 0.125, 0.75, 0.0];
         let scrubbed: Vec<_> = order.iter().map(|&t| bake2.sample_at(t)).collect();
-        assert_eq!(scrubbed[2], scrubbed[4]);
-        assert_eq!(scrubbed[0], scrubbed[5]);
+        assert_eq!(scrubbed[3], scrubbed[5]);
+        assert_eq!(scrubbed[0], scrubbed[6]);
         assert_eq!(scrubbed[0], bake2.frames[0]);
+        assert_eq!(scrubbed[2], bake2.frames[17]);
     }
 
     #[test]

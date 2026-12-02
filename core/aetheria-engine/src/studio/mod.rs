@@ -31,6 +31,7 @@ pub mod microstock;
 pub mod motion;
 pub(crate) mod motion_blur;
 pub mod motion_linter;
+pub mod physics_bridge;
 pub mod presets;
 pub(crate) mod preview_browser;
 pub mod preview_capture;
@@ -306,6 +307,14 @@ pub fn router() -> Router {
         .route(
             "/api/studio/universal-motion/compile",
             post(universal_interpreter::handle_compile_universal_motion),
+        )
+        .route(
+            "/api/studio/physics/intent",
+            post(physics_bridge::handle_physics_intent),
+        )
+        .route(
+            "/api/studio/physics/bake",
+            post(physics_bridge::handle_physics_bake),
         )
         .route(
             "/api/studio/ws-asset/*relpath",
