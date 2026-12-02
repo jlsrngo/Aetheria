@@ -43,6 +43,7 @@ export function SettingsMcpTab() {
       },
     },
   }, null, 2), [scope]);
+  const codexConfig = `[mcp_servers.aetheria]\ncommand = "aetheria-engine"\nargs = ["--mcp", "--scope", "${scope}"]`;
 
   async function copy(target: string, text: string) {
     try {
@@ -100,11 +101,11 @@ export function SettingsMcpTab() {
             <button
               key={client}
               type="button"
-              onClick={() => void copy(client, config)}
+              onClick={() => void copy(client, client === "Codex" ? codexConfig : config)}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-color)] px-3 text-xs font-semibold text-[var(--text-primary)] hover:bg-[var(--bg-hover)] focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent-color)]"
             >
               {copied === client ? <Check aria-hidden="true" className="h-3.5 w-3.5" /> : <Copy aria-hidden="true" className="h-3.5 w-3.5" />}
-              {copied === client ? `Copied ${client}` : `Copy ${client} JSON`}
+              {copied === client ? `Copied ${client}` : `Copy ${client} config`}
             </button>
           ))}
         </div>
