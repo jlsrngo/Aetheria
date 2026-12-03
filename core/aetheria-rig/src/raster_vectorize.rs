@@ -596,6 +596,17 @@ fn cleanup_regions(
         }
     }
 
+    let resolve_lbl = |mut l: u32, redir: &HashMap<u32, u32>| -> u32 {
+        while let Some(&next) = redir.get(&l) {
+            if next == l {
+                break;
+            }
+            l = next;
+        }
+        l
+    };
+
+    let mut redirect = HashMap::<u32, u32>::new();
     for (lbl, pal_idx, pixels) in small_regions {
         let mut best_nbr_lbl: Option<u32> = None;
         let mut best_dist = f32::INFINITY;
@@ -606,25 +617,41 @@ fn cleanup_regions(
                 let nx = x as i32 + dx;
                 let ny = y as i32 + dy;
                 if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
-                    let nl = labels[ny as usize * w + nx as usize];
+                    let raw_nl = labels[ny as usize * w + nx as usize];
+                    if raw_nl == 0 {
+                        continue;
+                    }
+                    let nl = resolve_lbl(raw_nl, &redirect);
                     if nl != 0 && nl != lbl {
-                        let n_pal = region_pal[&nl];
-                        let d = oklab_dist(palette_lab[pal_idx], palette_lab[n_pal]);
-                        if d < best_dist {
-                            best_dist = d;
-                            best_nbr_lbl = Some(nl);
+                        if let Some(&n_pal) = region_pal.get(&nl) {
+                            let d = oklab_dist(palette_lab[pal_idx], palette_lab[n_pal]);
+                            if d < best_dist {
+                                best_dist = d;
+                                best_nbr_lbl = Some(nl);
+                            }
                         }
                     }
                 }
             }
         }
         if let Some(target_lbl) = best_nbr_lbl {
-            let target_pal = region_pal[&target_lbl];
-            for pi in pixels {
-                labels[pi] = target_lbl;
-                idx_map[pi] = Some(target_pal);
+            let target_lbl = resolve_lbl(target_lbl, &redirect);
+            if target_lbl != lbl && region_pal.contains_key(&target_lbl) {
+                redirect.insert(lbl, target_lbl);
+                region_pal.remove(&lbl);
             }
-            region_pal.remove(&lbl);
+        }
+    }
+
+    if !redirect.is_empty() {
+        for (i, l) in labels.iter_mut().enumerate() {
+            if *l != 0 {
+                let resolved = resolve_lbl(*l, &redirect);
+                *l = resolved;
+                if let Some(&p_idx) = region_pal.get(&resolved) {
+                    idx_map[i] = Some(p_idx);
+                }
+            }
         }
     }
 
@@ -1217,6 +1244,29 @@ mod tests {
         let (labels, palette) = cleanup_regions(3, 3, &mut idx, &[light, dark], &ink, 8);
         assert_ne!(labels[4], labels[0]);
         assert_eq!(palette[&labels[4]], 1);
+    }
+
+    #[test]
+    fn cleanup_regions_cascading_small_merges_never_panics() {
+        let p0 = srgb_u8_to_oklab([240, 240, 240]);
+        let p1 = srgb_u8_to_oklab([200, 120, 120]);
+        let p2 = srgb_u8_to_oklab([180, 110, 110]);
+        let p3 = srgb_u8_to_oklab([150, 90, 90]);
+        // Row of distinct 1px small regions followed by a large 4x4 region + tail 1px region touching merged pixels
+        let mut idx = vec![Some(0); 20];
+        idx[0] = Some(1);
+        idx[1] = Some(2);
+        idx[2] = Some(3);
+        idx[19] = Some(1);
+        // Adjacent 1px chain [1, 2, 3, 2, 1] across indices 0..5 where later merges touch stale labels
+        idx[3] = Some(2);
+        let ink = vec![false; 20];
+        let (labels, palette) = cleanup_regions(5, 4, &mut idx, &[p0, p1, p2, p3], &ink, 8);
+        for &l in &labels {
+            if l != 0 {
+                assert!(palette.contains_key(&l), "stale label {l} missing from palette map");
+            }
+        }
     }
 
     #[test]
