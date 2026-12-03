@@ -6,7 +6,7 @@ Indeks dokumentasi repository. **Kode dan perilaku runtime menjadi sumber kebena
 
 | Direktori | Fungsi | Titik masuk |
 |---|---|---|
-| [`agents/`](agents/) | Aturan agent, workflow, coding standards, kolaborasi, dan verifikasi | [`AGENTS.md`](../AGENTS.md) · [Repo map](agents/REPO-MAP-AND-BENCHMARKS.md) · [Definition of done](agents/DEFINITION-OF-DONE.md) · [Prompt autonomous loop](agents/AUTONOMOUS-MAIN-AGENT-PROMPT.md) |
+| [`agents/`](agents/) | Aturan agent, workflow, coding standards, kolaborasi, dan verifikasi | [`AGENTS.md`](../AGENTS.md) · [Repo map](agents/REPO-MAP-AND-BENCHMARKS.md) · [Definition of done](agents/DEFINITION-OF-DONE.md) · [Prompt autonomous loop](agents/AUTONOMOUS-MAIN-AGENT-PROMPT.md) · [Backlog](agents/AUTONOMOUS-BACKLOG.md) |
 | [`architecture/chickxel-extension/`](architecture/chickxel-extension/) | Clean-room blueprint Pilar 0–8, ekstensi AI tooling Pilar 9–16, fase dan gap audit | [Indeks ekstensi](architecture/chickxel-extension/README.md) |
 | [`architecture/modly-adaptation/`](architecture/modly-adaptation/) | Audit source Modly, audit arsitektur Aetheria, pemetaan clean-room, target architecture, roadmap bertahap | [Indeks riset](architecture/modly-adaptation/README.md) |
 | [`architecture/final-project/`](architecture/final-project/) | Visi film studio dan roadmap pipeline produksi | [Visi](architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md) · [Indeks fase](architecture/final-project/README.md) |

@@ -1,7 +1,7 @@
 # Chickxel Extension Blueprint (Pilar 9–16) — Audit & Gap Analysis (Fase 0)
 
 > **Baseline commit:** `6a1d09e407a1478ca043650fc36c2d938198fc1b` (`main`)
-> **Status:** snapshot historis; bukan audit `HEAD` saat ini. Commit `426ed3c` kemudian menambahkan Project Context Engine dan `get_project_context`; temuan Pilar 9 pada matriks di bawah sudah superseded. Temuan pilar lain tetap belum diverifikasi ulang terhadap `HEAD`; jangan perlakukan sebagai status terkini.
+> **Status:** snapshot historis (**superseded** oleh [`CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md`](CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md) pada commit `3278461` dan [`CHICKXEL-BLUEPRINT-VERIFICATION-AUDIT.md`](CHICKXEL-BLUEPRINT-VERIFICATION-AUDIT.md)). Jangan gunakan temuan pilar "Belum" / "Parsial" di bawah sebagai status `HEAD` saat ini.
 > **Worktree status saat audit:** bersih (`0` file rig kotor)
 > **Dokumen rujukan:** [`docs/architecture/chickxel-extension/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md) · [`docs/architecture/chickxel-extension/FASE-0-AUDIT-GAP-ANALYSIS.md`](FASE-0-AUDIT-GAP-ANALYSIS.md)
 

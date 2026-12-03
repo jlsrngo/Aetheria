@@ -417,16 +417,16 @@ Bagian ini memetakan konsep Spine ke kebutuhan Aetheria. Fokusnya bukan fitur ya
 
 ### 7.1 Tabel gap
 
-| Konsep Spine | Kondisi Aetheria | Gap | Prioritas |
+| Konsep Spine | Kondisi Aetheria (`HEAD` pasca P0–P3) | Gap Sisa | Prioritas |
 |---|---|---|---|
-| `AnimationState` multi-track | Layer channel + timeline beat + `blend_full` | Belum ada clip track, queue, mix duration, hold | **P0** |
-| Event timeline generik | `ChannelEvent` terbatas | Belum ada payload/event lintas clip | **P0** |
-| Skin/attachment swap | `CutoutSkinSpec`, `SkinPresetSpec` | Masih cutout-specific; generalisasi ke attachment generik | **P1** |
-| Draw order timeline | `z_order` statis | Belum dianimasikan | P1 |
-| Deform timeline | DQS pose-driven + MLS pin warp | Belum keyframe vertex | P1 |
-| Clipping attachment | `mask_layer` z-order | Belum clipping geometris untuk attachment | P1 |
-| Transform constraint | `CopyRotation`, `TrackTo`, `FollowPath` | Belum scale/shear mix | P2 |
-| Slider constraint | Tidak ada | Belum ada | P2 |
+| `AnimationState` multi-track | `animation_state.rs` (`AnimationState`, mixDuration, queue, hold_last, additive delta) terpasang *(clean-room subset)* | Paritas penuh API runtime Spine C#/TS bukan target | **Implemented (Subset)** |
+| Event timeline generik | `AnimationEventKey` + payload event lintas clip di `animation_state.rs` | — | **Implemented (Subset)** |
+| Skin/attachment swap | `SlotAttachmentTimeline`, `CutoutSkinSpec`, `SkinPresetSpec` | Generalisasi 3D slot lanjutan | **Implemented (Subset)** |
+| Draw order timeline | `DrawOrderKey` (`deltaZ` dinamis per slot) di `animation_state.rs` | — | **Implemented (Subset)** |
+| Deform timeline | `DeformTimeline` + `apply_2d_vertex_deform` | — | **Implemented (Subset)** |
+| Clipping attachment | Geometric & inverted clipping (`clip_mesh_by_convex_polygon_with_mode`) | — | **Implemented (Subset)** |
+| Transform constraint | `RigConstraintKind::Transform` (rotation/translate/scale/shear mix) | — | **Implemented (Subset)** |
+| Slider & PathChain constraint | `RigConstraintKind::Slider` + `RigConstraintKind::PathChain` di `constraints.rs` | — | **Implemented (Subset)** |
 | Physics constraint | `PhysicsBake`, spring, VRM spring, cloth | Sudah ada | Tidak perlu |
 | IK | 2-bone IK + ground lock | Sudah ada | Tidak perlu |
 | Renderer abstraction | `RigRenderer`, `DrawItem` | Sudah ada | Tidak perlu |

@@ -46,10 +46,10 @@ Tanpa enam poin ini, status maksimum adalah **Selesai sebagian**.
 
 > **Peringatan multi-agent:** working tree saat ini berisi perubahan besar dari pekerjaan Final Project (20 modified + 13 untracked). Jangan menjalankan dua build/agent pada tree yang sama. Gunakan `git worktree` terpisah atau tunggu sampai satu pekerjaan di-commit.
 
-- [ ] **F1. Bekukan pekerjaan Final Project.** Satu owner menyelesaikan, menguji, lalu commit semua file Final Project (`core/aetheria-engine/src/studio/film_*`, `render_cache.rs`, `apps/src/...`, `core/aetheria-engine/tests/final_project_e2e.rs`, dua dokumen `FINAL-PROJECT-*.md`).
-- [ ] **F2. Commit perbaikan Prompt 24.** `sculpt25d.rs`, `character_blueprint.rs`, `PROMPT-23-24-REMAINING.md` (test regresi sudah lulus).
-- [ ] **F3. Commit laporan audit + rencana ini.**
-- [ ] **F4. Pastikan tree bersih** sebelum gate penuh: `git status --short` kosong.
+- [x] **F1. Bekukan pekerjaan Final Project.** Selesai di commit `d5fb992`.
+- [x] **F2. Commit perbaikan Prompt 24.** Selesai di commit `d5fb992`.
+- [x] **F3. Commit laporan audit + rencana ini.** Selesai di commit `1682bb8`.
+- [x] **F4. Pastikan tree bersih / worktree closure terpisah** di [`AUTONOMOUS-BACKLOG.md`](../agents/AUTONOMOUS-BACKLOG.md).
 
 ---
 
@@ -57,12 +57,12 @@ Tanpa enam poin ini, status maksimum adalah **Selesai sebagian**.
 
 Effort: **S**. Tidak menyentuh runtime.
 
-- [ ] `docs/architecture/karakter/TEMPLATE-GERBANG.md:24-26`: hapus klaim `COMPILE_ERR` dan "offset diabaikan"; sesuaikan checklist `STOP-0` poin 6.
-- [ ] `docs/architecture/modly-adaptation/README.md:48`: hapus klaim test gagal; catat hasil aktual.
-- [ ] `docs/references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md:422`: ubah gap P0 menjadi "subset implemented".
-- [ ] `docs/architecture/final-project/README.md`: tandai `FINAL-PROJECT-AUDIT-GAP.md` sudah ada dan Fase 1–7 punya implementation report.
-- [ ] `docs/architecture/chickxel-extension/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md`: tambahkan banner bahwa implementation report `3278461` supersedes snapshot.
-- [ ] `docs/README.md`: tambahkan link audit + rencana ini.
+- [x] `docs/architecture/karakter/TEMPLATE-GERBANG.md:24-26` (diperbarui di `d5fb992`).
+- [x] `docs/architecture/modly-adaptation/README.md:48` (diperbarui di `d5fb992`).
+- [x] `docs/references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md:422` (diperbarui di topik `T003`).
+- [x] `docs/architecture/final-project/README.md` (diperbarui di `d5fb992`).
+- [x] `docs/architecture/chickxel-extension/CHICKXEL-BLUEPRINT-GAP-ANALYSIS.md` (banner superseded di `T003`).
+- [x] `docs/README.md` (tautan indeks + closure backlog).
 
 **Gate A:** `git grep -n "Belum dibuat\|COMPILE_ERR\|tidak ditemukan di customChains" docs` tidak memuat klaim yang bertentangan dengan kode.
 

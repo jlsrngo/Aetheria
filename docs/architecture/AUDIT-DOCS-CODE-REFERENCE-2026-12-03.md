@@ -1,8 +1,8 @@
 # Audit Dokumentasi vs Kode vs Referensi Upstream (2026-12-03)
 
-- **Status:** audit bukti; bukan persetujuan rilis.
-- **Baseline repo:** `607e2af` + working tree dirty (perubahan Prompt 24 + implementasi Final Project: 20 modified, 13 untracked). Dua dokumen Final Project (`FINAL-PROJECT-AUDIT-GAP.md`, `FINAL-PROJECT-IMPLEMENTATION-REPORT.md`) masih **untracked**.
-- **Rencana penutupan:** [`COMPLETION-PLAN-100.md`](COMPLETION-PLAN-100.md).
+- **Status:** audit bukti historis (`607e2af` mid-flight); **diperbarui sebagian oleh commit [`d5fb992`](../../core/aetheria-engine/tests/final_project_e2e.rs) dan [`1682bb8`](COMPLETION-PLAN-100.md)** serta dilacak aktif di [`AUTONOMOUS-BACKLOG.md`](../agents/AUTONOMOUS-BACKLOG.md).
+- **Baseline saat ditulis:** `607e2af` + working tree dirty; perubahan Final Project + Prompt 24 K1-K2 telah di-commit ke `main` pada `d5fb992` beserta verifikasi `vitest` (154), `typecheck`, `vite build`, dan Playwright Studio (7 passed).
+- **Rencana penutupan:** [`COMPLETION-PLAN-100.md`](COMPLETION-PLAN-100.md) & [`AUTONOMOUS-BACKLOG.md`](../agents/AUTONOMOUS-BACKLOG.md).
 - **Metode:** baca dokumen, baca kode lokal, ambil source upstream pada commit terpin, jalankan test terarah.
 - **Definisi status:**
   - **LULUS** = referensi upstream diperiksa, perilaku lokal setara 100% untuk klaim yang diuji, dan test lulus.
