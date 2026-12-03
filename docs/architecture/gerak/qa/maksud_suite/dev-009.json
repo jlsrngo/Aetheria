@@ -1,0 +1,50 @@
+{
+  "id": "dev-009",
+  "split": "dev",
+  "category": "reach_prop",
+  "brief": "Hero meraih kotak di depannya memakai kedua tangan terpisah selebar kotak.",
+  "scene": {
+    "stage": {
+      "props": [
+        {
+          "id": "box",
+          "kind": "box",
+          "seatHeight": 0.75,
+          "pos": [
+            0.0,
+            0.0,
+            0.45
+          ]
+        }
+      ]
+    },
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "reaches",
+      {
+        "target": "box",
+        "side": "left",
+        "tolM": 0.22,
+        "atSec": 1.5
+      }
+    ],
+    [
+      "reaches",
+      {
+        "target": "box",
+        "side": "right",
+        "tolM": 0.22,
+        "atSec": 1.5,
+        "minHandSepM": 0.08
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-009.counter.json"
+}

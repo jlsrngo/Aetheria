@@ -1,0 +1,43 @@
+{
+  "id": "dev-007",
+  "split": "dev",
+  "category": "look_target",
+  "brief": "Hero menoleh memandang karakter partner selama dua detik dengan kaki tetap diam.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      },
+      {
+        "id": "partner",
+        "preset": "aria",
+        "startPos": [
+          0.8,
+          0.0,
+          0.5
+        ]
+      }
+    ]
+  },
+  "assert": [
+    [
+      "faces",
+      {
+        "target": "partner",
+        "tolDeg": 20.0,
+        "window": [
+          0.8,
+          2.4
+        ]
+      }
+    ],
+    [
+      "feetPlanted",
+      {
+        "maxDriftM": 0.003
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-007.counter.json"
+}

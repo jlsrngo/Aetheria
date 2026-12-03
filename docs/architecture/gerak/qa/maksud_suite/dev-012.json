@@ -1,0 +1,31 @@
+{
+  "id": "dev-012",
+  "split": "dev",
+  "category": "turn_spin",
+  "brief": "Hero berjalan maju lebih dulu lalu berbelok 90 derajat ke kanan.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "travels",
+      {
+        "minM": 0.8,
+        "maxM": 2.5
+      }
+    ],
+    [
+      "yawChange",
+      {
+        "minDeg": 80.0,
+        "maxDeg": 100.0
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-012.counter.json"
+}

@@ -1,0 +1,24 @@
+{
+  "id": "held-008",
+  "split": "held-out",
+  "ownerAuthoredRequired": true,
+  "status": "AWAITING_OWNER_STOP_0",
+  "brief": "DIISI_OWNER_DI_STOP_0",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "peakAngVel",
+      {
+        "maxRadS": 14.0
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/held-008.counter.json"
+}

@@ -1,0 +1,56 @@
+{
+  "id": "dev-006",
+  "split": "dev",
+  "category": "look_target",
+  "brief": "Hero menoleh menatap kotak di sebelah kanan selama satu setengah detik lalu melihat ke depan lagi.",
+  "scene": {
+    "stage": {
+      "props": [
+        {
+          "id": "box",
+          "kind": "box",
+          "seatHeight": 0.6,
+          "pos": [
+            0.55,
+            0.0,
+            0.45
+          ]
+        }
+      ]
+    },
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "faces",
+      {
+        "target": "box",
+        "tolDeg": 18.0,
+        "window": [
+          1.45,
+          2.05
+        ]
+      }
+    ],
+    [
+      "activeWindow",
+      {
+        "startMin": 0.8,
+        "endMax": 2.9
+      }
+    ],
+    [
+      "returnsToRest",
+      {
+        "tolDeg": 10.0,
+        "by": "beatEnd+0.6"
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-006.counter.json"
+}

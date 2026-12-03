@@ -1,0 +1,36 @@
+{
+  "id": "dev-002",
+  "split": "dev",
+  "category": "arm_gesture",
+  "brief": "Hero melambaikan tangan kiri lebar ke arah kamera selama dua setengah detik.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "wristAbove",
+      {
+        "side": "left",
+        "ref": "head",
+        "marginM": 0.0,
+        "forSec": 1.0
+      }
+    ],
+    [
+      "oscillates",
+      {
+        "bone": "HandL",
+        "axis": "x",
+        "hzMin": 1.2,
+        "hzMax": 3.0,
+        "minAmpM": 0.05
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-002.counter.json"
+}

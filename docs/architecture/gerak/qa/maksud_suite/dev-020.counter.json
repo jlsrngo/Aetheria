@@ -1,0 +1,18 @@
+{
+  "actors": [
+    {
+      "id": "hero",
+      "preset": "aria"
+    }
+  ],
+  "timeline": [
+    {
+      "t": [
+        0.0,
+        3.8
+      ],
+      "actor": "hero",
+      "base": "idle"
+    }
+  ]
+}

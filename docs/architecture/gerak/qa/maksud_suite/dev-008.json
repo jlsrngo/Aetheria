@@ -1,0 +1,47 @@
+{
+  "id": "dev-008",
+  "split": "dev",
+  "category": "reach_prop",
+  "brief": "Hero menjangkau kotak di depan kanan dengan tangan kanan lalu menarik tangan kembali.",
+  "scene": {
+    "stage": {
+      "props": [
+        {
+          "id": "box",
+          "kind": "box",
+          "seatHeight": 0.92,
+          "pos": [
+            0.16,
+            0.0,
+            0.36
+          ]
+        }
+      ]
+    },
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "reaches",
+      {
+        "target": "box",
+        "side": "right",
+        "tolM": 0.12,
+        "atSec": 1.6
+      }
+    ],
+    [
+      "returnsToRest",
+      {
+        "tolDeg": 10.0,
+        "by": "beatEnd+0.6"
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-008.counter.json"
+}

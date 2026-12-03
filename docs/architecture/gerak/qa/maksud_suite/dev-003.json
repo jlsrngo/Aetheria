@@ -1,0 +1,42 @@
+{
+  "id": "dev-003",
+  "split": "dev",
+  "category": "arm_gesture",
+  "brief": "Hero mengangkat kedua tangan tinggi bersorak selama satu setengah detik lalu kembali turun.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "wristAbove",
+      {
+        "side": "left",
+        "ref": "head",
+        "marginM": 0.04,
+        "forSec": 0.6
+      }
+    ],
+    [
+      "wristAbove",
+      {
+        "side": "right",
+        "ref": "head",
+        "marginM": 0.04,
+        "forSec": 0.6
+      }
+    ],
+    [
+      "returnsToRest",
+      {
+        "tolDeg": 10.0,
+        "by": "beatEnd+0.6"
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-003.counter.json"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "dev-013",
+  "split": "dev",
+  "category": "turn_spin",
+  "brief": "Hero berputar penuh 360 derajat mulus tanpa kecepatan sendi melebihi batas.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "yawChange",
+      {
+        "minDeg": 345.0,
+        "maxDeg": 375.0
+      }
+    ],
+    [
+      "peakAngVel",
+      {
+        "maxRadS": 14.0
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-013.counter.json"
+}

@@ -1,0 +1,30 @@
+{
+  "id": "dev-011",
+  "split": "dev",
+  "category": "turn_spin",
+  "brief": "Hero berputar di tempat 180 derajat menghadap belakang dalam satu setengah detik.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "yawChange",
+      {
+        "minDeg": 165.0,
+        "maxDeg": 195.0
+      }
+    ],
+    [
+      "feetPlanted",
+      {
+        "maxDriftM": 0.003
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-011.counter.json"
+}

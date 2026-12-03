@@ -1,0 +1,40 @@
+{
+  "id": "dev-004",
+  "split": "dev",
+  "category": "head_nod_shake",
+  "brief": "Hero mengangguk setuju dua kali pelan sambil berdiri diam.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "oscillates",
+      {
+        "bone": "Head",
+        "axis": "y",
+        "hzMin": 0.8,
+        "hzMax": 2.5,
+        "minAmpM": 0.015
+      }
+    ],
+    [
+      "feetPlanted",
+      {
+        "maxDriftM": 0.003
+      }
+    ],
+    [
+      "returnsToRest",
+      {
+        "tolDeg": 6.0,
+        "by": "beatEnd+0.5"
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/dev-004.counter.json"
+}

@@ -1,0 +1,24 @@
+{
+  "id": "held-015",
+  "split": "held-out",
+  "ownerAuthoredRequired": false,
+  "status": "AWAITING_OWNER_STOP_0",
+  "brief": "Draft netral #15: tunggu peninjauan & pembekuan owner pada STOP-0.",
+  "scene": {
+    "actors": [
+      {
+        "id": "hero",
+        "preset": "aria"
+      }
+    ]
+  },
+  "assert": [
+    [
+      "peakAngVel",
+      {
+        "maxRadS": 14.0
+      }
+    ]
+  ],
+  "counterexample": "maksud_suite/held-015.counter.json"
+}

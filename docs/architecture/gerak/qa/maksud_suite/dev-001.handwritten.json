@@ -1,0 +1,101 @@
+{
+  "actors": [
+    {
+      "id": "hero",
+      "preset": "aria",
+      "controlRigKeys": [
+        {
+          "t": 0.0,
+          "armR": {
+            "raise": 0.0,
+            "out": 0.0,
+            "twist": 0.0
+          }
+        },
+        {
+          "t": 0.5,
+          "ease": "in_out_cubic",
+          "armR": {
+            "raise": 0.92,
+            "bend": 0.65,
+            "out": 0.2,
+            "twist": 0.0
+          }
+        },
+        {
+          "t": 0.82,
+          "armR": {
+            "raise": 0.92,
+            "bend": 0.65,
+            "out": 0.58,
+            "twist": 0.45
+          }
+        },
+        {
+          "t": 1.14,
+          "armR": {
+            "raise": 0.92,
+            "bend": 0.65,
+            "out": -0.02,
+            "twist": -0.45
+          }
+        },
+        {
+          "t": 1.46,
+          "armR": {
+            "raise": 0.92,
+            "bend": 0.65,
+            "out": 0.58,
+            "twist": 0.45
+          }
+        },
+        {
+          "t": 1.78,
+          "armR": {
+            "raise": 0.92,
+            "bend": 0.65,
+            "out": -0.02,
+            "twist": -0.45
+          }
+        },
+        {
+          "t": 2.1,
+          "armR": {
+            "raise": 0.92,
+            "bend": 0.65,
+            "out": 0.58,
+            "twist": 0.45
+          }
+        },
+        {
+          "t": 2.45,
+          "armR": {
+            "raise": 0.92,
+            "bend": 0.65,
+            "out": 0.2,
+            "twist": 0.0
+          }
+        },
+        {
+          "t": 3.0,
+          "ease": "in_out_cubic",
+          "armR": {
+            "raise": 0.0,
+            "out": 0.0,
+            "twist": 0.0
+          }
+        }
+      ]
+    }
+  ],
+  "timeline": [
+    {
+      "t": [
+        0.0,
+        3.2
+      ],
+      "actor": "hero",
+      "base": "idle"
+    }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "stage": {
+    "props": [
+      {
+        "id": "box",
+        "kind": "box",
+        "seatHeight": 0.75,
+        "pos": [
+          0.0,
+          0.0,
+          0.45
+        ]
+      }
+    ]
+  },
+  "actors": [
+    {
+      "id": "hero",
+      "preset": "aria"
+    }
+  ],
+  "timeline": [
+    {
+      "t": [
+        0.0,
+        2.5
+      ],
+      "actor": "hero",
+      "base": "idle"
+    }
+  ]
+}
