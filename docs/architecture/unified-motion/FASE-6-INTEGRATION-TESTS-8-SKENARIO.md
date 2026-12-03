@@ -1,5 +1,6 @@
 # FASE 6 — Uji Integrasi 8 Skenario Wajib & Laporan Implementasi
 
+> **Status:** Implemented (`core/aetheria-engine/tests/unified_motion_orchestration_e2e.rs` — **8 passed; 0 failed** + [`UNIFIED-MOTION-IMPLEMENTATION-REPORT.md`](../../audit/UNIFIED-MOTION-IMPLEMENTATION-REPORT.md))  
 > **Ketergantungan:** Fase 1–5 terimplementasi & terhubung ke preview/timeline/render  
 > **Target:** `core/aetheria-engine/tests/unified_motion_orchestration_e2e.rs` (+ Playwright / visual check) & [`UNIFIED-MOTION-IMPLEMENTATION-REPORT.md`](../../audit/UNIFIED-MOTION-IMPLEMENTATION-REPORT.md)
 

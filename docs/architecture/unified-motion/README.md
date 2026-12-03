@@ -33,12 +33,12 @@ FASE 0  Audit Seluruh Jalur, Engine, Tool & Konflik (Selesai di Docs)
 | Fase | Judul | File | Status |
 |---|---|---|---|
 | **0** | Audit Jalur, Fitur & Konflik | [`FASE-0-AUDIT-JALUR-DAN-GAP.md`](FASE-0-AUDIT-JALUR-DAN-GAP.md) | Selesai (Audit Baseline) |
-| **1** | Specialized Engine Registry | [`FASE-1-SPECIALIZED-ENGINE-REGISTRY.md`](FASE-1-SPECIALIZED-ENGINE-REGISTRY.md) | Siap Dikerjakan |
-| **2** | Unified Contract Extensions & Coordinator | [`FASE-2-CONTRACT-EXTENSIONS-DAN-COORDINATOR.md`](FASE-2-CONTRACT-EXTENSIONS-DAN-COORDINATOR.md) | Siap Dikerjakan |
-| **3** | Intelligent Feature Selector | [`FASE-3-INTELLIGENT-FEATURE-SELECTOR.md`](FASE-3-INTELLIGENT-FEATURE-SELECTOR.md) | Menunggu F1 |
-| **4** | Unified Orchestrator & Workflow Adapters | [`FASE-4-ORCHESTRATOR-WORKFLOW-ADAPTERS.md`](FASE-4-ORCHESTRATOR-WORKFLOW-ADAPTERS.md) | Menunggu F1–F3 |
-| **5** | Integrasi Preview, Timeline, QC & Export | [`FASE-5-INTEGRASI-PREVIEW-TIMELINE-RENDER.md`](FASE-5-INTEGRASI-PREVIEW-TIMELINE-RENDER.md) | Menunggu F4 |
-| **6** | Uji Integrasi 8 Skenario & Laporan | [`FASE-6-INTEGRATION-TESTS-8-SKENARIO.md`](FASE-6-INTEGRATION-TESTS-8-SKENARIO.md) | Menunggu F5 |
+| **1** | Specialized Engine Registry | [`FASE-1-SPECIALIZED-ENGINE-REGISTRY.md`](FASE-1-SPECIALIZED-ENGINE-REGISTRY.md) | Selesai (`motion_registry.rs`, `3 passed`) |
+| **2** | Unified Contract Extensions & Coordinator | [`FASE-2-CONTRACT-EXTENSIONS-DAN-COORDINATOR.md`](FASE-2-CONTRACT-EXTENSIONS-DAN-COORDINATOR.md) | Selesai (`contract.rs` + `coordinator.rs`, `17 passed`) |
+| **3** | Intelligent Feature Selector | [`FASE-3-INTELLIGENT-FEATURE-SELECTOR.md`](FASE-3-INTELLIGENT-FEATURE-SELECTOR.md) | Selesai (`feature_selector.rs`, `4 passed`) |
+| **4** | Unified Orchestrator & Workflow Adapters | [`FASE-4-ORCHESTRATOR-WORKFLOW-ADAPTERS.md`](FASE-4-ORCHESTRATOR-WORKFLOW-ADAPTERS.md) | Selesai (`motion_orchestrator.rs` + `universal_motion_tool.rs`) |
+| **5** | Integrasi Preview, Timeline, QC & Export | [`FASE-5-INTEGRASI-PREVIEW-TIMELINE-RENDER.md`](FASE-5-INTEGRASI-PREVIEW-TIMELINE-RENDER.md) | Selesai (`film_project` + `render_cache.rs` + `film_qc.rs`) |
+| **6** | Uji Integrasi 8 Skenario & Laporan | [`FASE-6-INTEGRATION-TESTS-8-SKENARIO.md`](FASE-6-INTEGRATION-TESTS-8-SKENARIO.md) | Selesai (`unified_motion_orchestration_e2e.rs`, `8 passed`) |
 
 ---
 
