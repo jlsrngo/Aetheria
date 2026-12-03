@@ -4,7 +4,7 @@
 >
 > **Baseline repo:** `GenielabsOpenSource/spine-animation-ai`, commit `702b71689cac826efee942ee4564fef9560d6ef8` (2026-08-26).
 >
-> **Baseline Aetheria:** commit `9efed97` (`feat(rig): complete Spine adoption P1-P3 (inverse clipping, PathChain constraint, feature-flagged JSON importer)`, 2026-12-03).
+> **Baseline Aetheria:** commit `834d0ed` (`feat(rig): implement P0-P2 clean-room agent asset pipeline contracts`, 2026-12-03).
 >
 > **Catatan lisensi:** repo menggunakan PolyForm Noncommercial 1.0.0. **Jangan vendoring, redistribusi, atau penggunaan komersial** berdasarkan lisensi ini; dapatkan izin komersial tertulis dari pemilik. Spine Editor/Runtime/format juga memiliki ketentuan lisensi Esoteric Software tersendiri.
 
@@ -140,25 +140,21 @@ Repo berguna jika Aetheria ingin **mengevaluasi impor/export Spine JSON**. Tetap
 | Fitur repo | Kemampuan Aetheria sekarang | Keputusan |
 |---|---|---|
 | Split satu gambar menjadi part | `cutout_slice` connected-component; `sheet_split` untuk view | Jangan adopsi split generatif; pertimbangkan semantic segmentation dengan preview mask |
-| Position parts di assembled reference | Belum ada solver SIFT/RANSAC khusus cutout | Spike kecil opsional setelah input part terpisah tersedia |
-| Draw-order inference | `z_order`/part tree tersedia, tetapi perlu authoring | Adopsi sebagai saran + confidence, bukan auto-commit |
+| Position parts di assembled reference | `cutout_propose` sekarang mengusulkan posisi/scale via template RGBA/siluet CPU deterministik pada assembled image | Sudah ada clean-room baseline; evaluasi confidence, false matches, dan multi-view sebelum dipromosikan |
+| Draw-order inference | `cutout_propose` membuat overlap depth graph dan Z-order topologis; proposal non-destruktif | Pertahankan review; siklus dipatahkan deterministik dan bukan bukti urutan benar |
 | Generate Spine JSON | Aetheria punya rig, clips, renderer sendiri | Jangan menjadikan Spine JSON runtime default |
 | Spine Web Player preview | Aetheria punya preview/rig studio | Tidak perlu dependency CDN; bisa jadi referensi UI/debug |
-| Reversible offsets | Belum ada format umum untuk koreksi part | Berguna sebagai manifest edit kecil, jika workflow authoring memerlukan audit |
-| Auto-rig 2D | `cutout_bind` mengikat part ke bone yang dipilih | Repo memberi co-pilot dan estimasi, bukan semantic rigging penuh |
+| Reversible offsets | `cutout_adjust` menyediakan `aetheria.cutout_adjustments.v1`, apply/revert, dan verdict/evidence | Sudah ada; cek concurrency, replay/idempotensi, serta round-trip JSON di workflow editor |
+| Auto-rig 2D | `cutout_bind` mengikat part ke bone; `cutout_propose` membantu posisi dan Z-order, bukan pemilihan semantik bone | Repo memberi ide co-pilot; kebutuhan binding semantik tetap terbuka |
 | Auto-rig 3D | Aetheria `auto_rig_hull` membangun 19 joint humanoid | Repo ini tidak memberi nilai untuk mesh 3D |
 
-### 5.1 Spike yang paling kecil
+### 5.1 Status setelah implementasi Aetheria
 
-Jika ingin menguji satu ide tanpa membawa dependency:
+Implementasi clean-room P1.1 kini menyediakan `cutout_propose` dan `cutout_adjust` melalui `rig_studio`; laporan implementasi ada di [`AGENT-ASSET-PIPELINES-IMPLEMENTATION-REPORT.md`](AGENT-ASSET-PIPELINES-IMPLEMENTATION-REPORT.md). Matching memakai template RGBA/siluet dengan pencarian posisi dan skala, lalu menyusun overlap depth graph, confidence, cycle flag, serta overlay. Adjustment ledger menyimpan state sebelum/perubahan dan mendukung revert serta review verdict/evidence.
 
-- input: satu assembled view + PNG part transparan;
-- output: JSON kandidat transform dan draw order + overlay PNG;
-- gunakan OpenCV feature match hanya sebagai kandidat; fallback manual bila confidence rendah;
-- artis/agent harus meng-accept tiap transform;
-- tes: fixture synthetic dengan transform diketahui, assert error posisi/skala/rotasi dan urutan occlusion.
+**Batas:** ini bukan SIFT/RANSAC, tidak mencari rotasi, tidak memecah sheet menjadi part, tidak menemukan bagian tersembunyi, dan tidak memvalidasi hasil terhadap seluruh multi-view. Z-order dari overlap hanyalah proposal. Kode laporan menyebut unit/integration tests lulus, tetapi belum ada bukti benchmark visual pada sheet karakter beragam atau uji E2E editor manual.
 
-Jangan mulai dari Gemini split atau animasi Spine JSON. Keduanya memperbesar scope dan menambah dependency/lisensi sebelum masalah posisi part terbukti.
+Jangan tambah dependency OpenCV atau Gemini hanya demi meniru implementasi repo. Langkah berikut: uji fixture nyata/sintetik dengan part simetris, warna serupa, occlusion parsial, false match dan threshold confidence; pastikan proposal ambigu tidak otomatis diterima. Pertahankan review manusia dan overlay.
 
 ---
 
@@ -209,15 +205,15 @@ Repo menyatakan `PolyForm Noncommercial 1.0.0`:
 - `reskin-app` sebagai produk/fitur komersial tanpa lisensi terpisah.
 - Kode repository apa pun sebelum lisensi penggunaan diselesaikan.
 
-### Prioritas
+### Prioritas berikutnya
 
-| P | Tindakan | Hasil |
+| P | Tindakan | Status/hasil |
 |---|---|---|
-| P0 | Catat repo dan lisensi di index riset | Tidak hilang konteks legal |
-| P1 | Prototype part-position suggestion pada input cutout terpisah | Mengurangi binding manual jika match cukup kuat |
-| P1 | Preview overlay + confidence + correction history | Reviewable dan reversible |
-| P2 | Pertimbangkan Spine JSON import hanya jika ada permintaan interoperabilitas konkret | Hindari format kedua tanpa kebutuhan |
-| P3 | Reskin AI | Perlu terms, budget, provenance, dan atlas QA |
+| P0 | Catat repo dan lisensi di index riset | Selesai; audit ini mematok commit dan lisensi |
+| P1 | Proposal posisi/Z-order + overlay + reversible adjustment | Sudah ada clean-room sebagai `cutout_propose`/`cutout_adjust`; lanjutkan benchmark visual dan validasi confidence |
+| P1 | Binding semantik parts ke bone dan validasi multi-view | Belum diselesaikan proposal posisi; perlu uji workflow authoring konkret |
+| P2 | Spine JSON interoperability | Aetheria punya importer eksperimental feature-flagged per `9efed97`; bukan dukungan production atau dasar mengambil kode repo ini |
+| P3 | Reskin AI | Belum ada; perlu terms, budget, provenance, dan atlas QA |
 
 ---
 
@@ -232,6 +228,7 @@ Repo menyatakan `PolyForm Noncommercial 1.0.0`:
 
 ### Aetheria
 
+- [`AGENT-ASSET-PIPELINES-IMPLEMENTATION-REPORT.md`](AGENT-ASSET-PIPELINES-IMPLEMENTATION-REPORT.md) — clean-room P0–P2 update after original audit.
 - [`CHARACTER-SHEET-TO-ANIMATABLE-3D.md`](../../architecture/raster-360/CHARACTER-SHEET-TO-ANIMATABLE-3D.md)
 - [`CHARACTER-SHEET-IMPLEMENTATION-REPORT.md`](../../architecture/raster-360/CHARACTER-SHEET-IMPLEMENTATION-REPORT.md)
 - [`sheet_split.rs`](../../../core/aetheria-rig/src/sheet_split.rs)
