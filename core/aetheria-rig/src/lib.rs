@@ -80,6 +80,7 @@ pub mod skeleton;
 pub mod skin25d;
 pub mod unified_anime_base;
 pub mod vector2d;
+pub mod visual_hull;
 pub mod warp25d;
 pub mod spring;
 pub mod sprite_actor;

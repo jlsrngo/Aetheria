@@ -24,8 +24,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "bake_turnaround"],
-            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `bake_turnaround` (orthographic N-angle sprite sheet + QA metrics)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "visual_hull", "bake_turnaround"],
+            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `visual_hull` (non-AI multi-view silhouette carving + view-normal texture atlas GLB), `bake_turnaround` (orthographic N-angle sprite sheet + QA metrics)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
@@ -52,7 +52,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "characterDir": { "type": "string", "description": "For `cutout_bind`: workspace-relative character folder (e.g. `characters/girl`) containing `cutout-slices.json`." },
         "name": { "type": "string", "description": "For `cutout_bind`: actor rig display name." },
         "proportions": { "type": "string", "enum": ["anime", "chibi"], "description": "For `cutout_bind`: skeleton proportions (default `anime`)." },
-        "view": { "type": "string", "enum": ["front", "side"], "description": "For `cutout_bind`: camera view slot (`front` default or `side`)." },
+        "view": { "type": "string", "enum": ["front", "three_quarter", "side", "back"], "description": "For `cutout_bind`: camera view slot (`front` default, `three_quarter`, `side`, or `back`)." },
         "bindings": { "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`." },
         "partTree": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` PartTreeNodeSpec list; replaces only partTree in cutout-rig.json." },
         "skins": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` CutoutSkinSpec list; replaces only skins in cutout-rig.json." },
@@ -78,6 +78,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "pixelQuantize": { "type": "object", "description": "Optional `{ targetW, targetH, maxColors }` pixel-art grid & OKLab quantization pass per frame." },
         "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir` (default `turnaround`)." },
         "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files (default true when frameCount <= 8)." },
+        "views": { "type": "array", "items": { "type": "object" }, "description": "For `visual_hull`: array of `{ angleDeg, pitchDeg?, imagePath }` calibrated view images (2..12 views, e.g. front 0, right 90, back 180, left 270)." },
         "propId": { "type": "string" },
         "position": { "type": "array", "items": { "type": "number" } },
         "scale": { "type": "number" },
@@ -753,13 +754,14 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 "usage": "Add returned prop to StageSpec.props; GLB saved at outputPath."
             })
         }
+        "visual_hull" => execute_visual_hull(workspace_dir, args).await,
         "bake_turnaround" => execute_bake_turnaround(workspace_dir, args).await,
         "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
         "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,
         "compare_silhouette" => crate::tool::rig_blueprint_cmds::execute_compare_silhouette(workspace_dir, args).await,
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | bake_turnaround.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | visual_hull | bake_turnaround.", other)
         }),
     }
 }
@@ -887,6 +889,181 @@ fn persist_turnaround_outputs(
         "_vision_images": imgs,
         "_vision_image_labels": labels,
     }))
+}
+
+async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
+    let raw_views = match args.get("views").and_then(Value::as_array) {
+        Some(v) if v.len() >= 2 => v,
+        _ => {
+            return json!({
+                "ok": false,
+                "error": "[PERIKSA] visual_hull memerlukan array `views` minimal 2 entri `{ angleDeg, pitchDeg?, imagePath }`."
+            });
+        }
+    };
+    let output_rel = args
+        .get("outputPath")
+        .or_else(|| args.get("output_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("assets/props/visual-hull.glb")
+        .to_string();
+    let output_path = match resolve_isolated_path(workspace_dir, &output_rel) {
+        Ok(p) => p,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    let mut views = Vec::with_capacity(raw_views.len());
+    for (idx, item) in raw_views.iter().enumerate() {
+        let img_rel = match item
+            .get("imagePath")
+            .or_else(|| item.get("image_path"))
+            .or_else(|| item.get("path"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(s) => s,
+            None => {
+                return json!({
+                    "ok": false,
+                    "error": format!("[PERIKSA] visual_hull views[{idx}] wajib menyertakan `imagePath`.")
+                });
+            }
+        };
+        let img_full = match resolve_isolated_path(workspace_dir, img_rel) {
+            Ok(p) => p,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        let dyn_img = match image::open(&img_full) {
+            Ok(im) => im.to_rgba8(),
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("Gagal membaca views[{idx}] '{}': {e}", img_rel)
+                });
+            }
+        };
+        let yaw_deg = item
+            .get("angleDeg")
+            .or_else(|| item.get("angle_deg"))
+            .or_else(|| item.get("yawDeg"))
+            .and_then(Value::as_f64)
+            .unwrap_or((idx as f64) * (360.0 / raw_views.len() as f64)) as f32;
+        let pitch_deg = item
+            .get("pitchDeg")
+            .or_else(|| item.get("pitch_deg"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32;
+        views.push(aetheria_rig::visual_hull::VisualHullView {
+            yaw_deg,
+            pitch_deg,
+            width: dyn_img.width(),
+            height: dyn_img.height(),
+            rgba: dyn_img.into_raw(),
+        });
+    }
+
+    let opts = aetheria_rig::visual_hull::VisualHullOptions {
+        voxel_size: args
+            .get("voxelSize")
+            .or_else(|| args.get("voxel_size"))
+            .and_then(Value::as_f64)
+            .unwrap_or(0.026) as f32,
+        ..Default::default()
+    };
+
+    let (mesh, glb) = match aetheria_rig::visual_hull::reconstruct_visual_hull_glb(&views, &opts) {
+        Ok(r) => r,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    if let Some(parent) = output_path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            return json!({ "ok": false, "error": format!("Failed creating output dir: {e}") });
+        }
+    }
+    if let Err(e) = std::fs::write(&output_path, &glb) {
+        return json!({ "ok": false, "error": format!("Failed writing GLB: {e}") });
+    }
+
+    let key = output_rel.replace('\\', "/");
+    let mut prop_spec = aetheria_rig::sdf_extrude::stage_prop(
+        0,
+        args.get("propId").or_else(|| args.get("prop_id")).and_then(Value::as_str).unwrap_or("hull-prop"),
+        args.get("position").and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok()).unwrap_or([0.0; 3]),
+        args.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+        args.get("color").and_then(Value::as_str).map(str::to_string),
+    );
+    prop_spec.kind = format!("sdf_mesh:{key}");
+    let prop_val = serde_json::to_value(&prop_spec).unwrap_or(Value::Null);
+
+    let want_turnaround = args
+        .get("renderTurnaround")
+        .or_else(|| args.get("render_turnaround"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    if want_turnaround {
+        let cfg = parse_turnaround_config(args, "visual_hull", views.len().max(8), 256, 384);
+        let out_dir_rel = ".aetheria/rig-preview".to_string();
+        let out_dir = match resolve_isolated_path(workspace_dir, &out_dir_rel) {
+            Ok(p) => p,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        let save_frames = args
+            .get("saveFrames")
+            .and_then(Value::as_bool)
+            .unwrap_or(cfg.frame_count <= 8);
+        let glb_bytes = glb.clone();
+        let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+            let (loaded_mesh, tex_opt) =
+                aetheria_rig::stage::load_static_glb_prop_mesh(&glb_bytes, "visual_hull")?;
+            let mut renderer = RigRenderer::new()?;
+            renderer.upload_mesh(9905, &loaded_mesh);
+            let tex_key = tex_opt.map(|(tw, th, rgba)| {
+                renderer.upload_rgba_texture(9906, tw, th, &rgba);
+                9906u64
+            });
+            let baked = aetheria_rig::turnaround_bake::bake_mesh_turnaround(
+                &mut renderer,
+                9905,
+                tex_key,
+                &loaded_mesh,
+                [1.0, 1.0, 1.0, 1.0],
+                &cfg,
+            )?;
+            persist_turnaround_outputs(&out_dir, &out_dir_rel, "hull_turnaround", &baked, save_frames)
+        })
+        .await;
+
+        return match res {
+            Ok(Ok(mut payload)) => {
+                if let Some(obj) = payload.as_object_mut() {
+                    obj.insert("outputPath".into(), json!(output_rel));
+                    obj.insert("viewCount".into(), json!(views.len()));
+                    obj.insert("vertices".into(), json!(mesh.vertices.len()));
+                    obj.insert("triangles".into(), json!(mesh.indices.len() / 3));
+                    obj.insert("prop".into(), prop_val);
+                }
+                payload
+            }
+            Ok(Err(e)) => json!({ "ok": false, "error": e }),
+            Err(e) => json!({ "ok": false, "error": format!("Visual hull turnaround render failed: {e}") }),
+        };
+    }
+
+    json!({
+        "ok": true,
+        "outputPath": output_rel,
+        "viewCount": views.len(),
+        "vertices": mesh.vertices.len(),
+        "triangles": mesh.indices.len() / 3,
+        "honestTier": "tier2_multiview_visual_hull",
+        "prop": prop_val,
+        "usage": "Multi-view Visual Hull 3D GLB created; add returned prop to StageSpec.props or bake_turnaround."
+    })
 }
 
 async fn execute_bake_turnaround(workspace_dir: &str, args: &Value) -> Value {

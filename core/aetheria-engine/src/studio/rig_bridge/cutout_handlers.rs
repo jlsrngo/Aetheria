@@ -268,7 +268,7 @@ pub(crate) async fn run_cutout_bind_isolated(
     if let Some(part_tree) = part_tree { spec.part_tree = part_tree; }
     if let Some(skins) = skins { spec.skins = skins; }
     if let Some(skin_presets) = skin_presets { spec.skin_presets = skin_presets; }
-    let slots: Vec<&str> = spec.views.front.iter().chain(&spec.views.side)
+    let slots: Vec<&str> = spec.views.all_parts()
         .filter_map(|p| p.slot.as_deref()).collect();
     aetheria_rig::validate_part_tree_and_skins(&spec.part_tree, &slots, &spec.skins, &spec.skin_presets)?;
     let rig_path = write_dir.join("cutout-rig.json");

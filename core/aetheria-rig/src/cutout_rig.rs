@@ -53,8 +53,22 @@ pub struct CutoutRigSpec {
 pub struct CutoutViewsSpec {
     #[serde(default)]
     pub front: Vec<CutoutPartSpec>,
+    #[serde(default, alias = "threeQuarter")]
+    pub three_quarter: Vec<CutoutPartSpec>,
     #[serde(default)]
     pub side: Vec<CutoutPartSpec>,
+    #[serde(default)]
+    pub back: Vec<CutoutPartSpec>,
+}
+
+impl CutoutViewsSpec {
+    pub fn all_parts(&self) -> impl Iterator<Item = &CutoutPartSpec> {
+        self.front
+            .iter()
+            .chain(self.three_quarter.iter())
+            .chain(self.side.iter())
+            .chain(self.back.iter())
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -363,10 +377,12 @@ pub fn bind_cutout_rig(
     if let Some(prop) = proportions.map(str::trim).filter(|s| !s.is_empty()) {
         spec.proportions = prop.to_string();
     }
-    if view.trim().eq_ignore_ascii_case("side") {
-        spec.views.side = parts;
-    } else {
-        spec.views.front = parts;
+    let norm_view = view.trim().to_ascii_lowercase();
+    match norm_view.as_str() {
+        "side" => spec.views.side = parts,
+        "back" | "rear" => spec.views.back = parts,
+        "three_quarter" | "threequarter" | "3/4" | "34" => spec.views.three_quarter = parts,
+        _ => spec.views.front = parts,
     }
 
     std::fs::create_dir_all(char_dir)
@@ -402,20 +418,13 @@ impl LoadedCutoutRig {
 
         let declared_slots: Vec<&str> = spec
             .views
-            .front
-            .iter()
-            .chain(spec.views.side.iter())
+            .all_parts()
             .filter_map(|p| p.slot.as_deref().map(str::trim).filter(|s| !s.is_empty()))
             .collect();
         validate_part_tree_and_skins(&spec.part_tree, &declared_slots, &spec.skins, &spec.skin_presets)?;
 
         let mut image_dims = HashMap::new();
-        let all_part_imgs = spec
-            .views
-            .front
-            .iter()
-            .chain(spec.views.side.iter())
-            .map(|p| p.image.trim());
+        let all_part_imgs = spec.views.all_parts().map(|p| p.image.trim());
         let all_skin_imgs = spec
             .skins
             .iter()
@@ -524,11 +533,17 @@ pub fn append_cutout_actor_draw_items_with_pivots(
         ..Default::default()
     });
 
-    // Multi-angle view swap when optional `side` view is provided and camera sees >55° side profile
+    // Discrete multi-angle view swap across optional `front`, `threeQuarter`, `side`, `back`.
     let root_fwd = (skel.bone_rot(BoneId::Root) * Vec3::Z).normalize_or_zero();
     let to_cam = Vec3::new(camera.eye.x - pelvis.x, 0.0, camera.eye.z - pelvis.z).normalize_or_zero();
     let cos_facing = root_fwd.dot(to_cam).clamp(-1.0, 1.0);
-    let parts: &[CutoutPartSpec] = if !loaded.spec.views.side.is_empty() && cos_facing.abs() < 0.57 {
+    let parts: &[CutoutPartSpec] = if cos_facing < -0.57 && !loaded.spec.views.back.is_empty() {
+        &loaded.spec.views.back
+    } else if cos_facing.abs() < 0.38 && !loaded.spec.views.side.is_empty() {
+        &loaded.spec.views.side
+    } else if cos_facing.abs() < 0.80 && !loaded.spec.views.three_quarter.is_empty() {
+        &loaded.spec.views.three_quarter
+    } else if cos_facing.abs() < 0.57 && !loaded.spec.views.side.is_empty() {
         &loaded.spec.views.side
     } else {
         &loaded.spec.views.front

@@ -34,8 +34,8 @@ pub fn generate_image_tool_definition() -> Value {
                     },
                     "preset": {
                         "type": "string",
-                        "enum": ["cutout_front", "cutout_side", "backdrop", "custom"],
-                        "description": "Layout preset: `cutout_front` or `cutout_side` injects separated-limbs sheet layout rules on solid #F8F5E8 background."
+                        "enum": ["cutout_front", "cutout_side", "cutout_back", "turnaround_sheet", "backdrop", "custom"],
+                        "description": "Layout preset: `cutout_front`/`cutout_side`/`cutout_back` injects separated-limbs sheet layout rules on solid #F8F5E8; `turnaround_sheet` generates a locked 4-view T/A-pose orthographic sheet (front, side, back, 3/4) for visual hull reconstruction."
                     },
                     "outputPath": {
                         "type": "string",
@@ -61,6 +61,16 @@ pub fn build_effective_prompt(prompt: &str, preset: &str) -> String {
             "{base}. Side-profile 2.5D puppet cut-out sprite sheet facing right on a solid flat cream background (#F8F5E8), \
              wide empty spacing between every limb, crisp dark ink outlines, strictly separated parts \
              (head, torso, upper arms, forearms with hands, thighs, shins, boots), zero overlapping parts, no text, no labels."
+        ),
+        "cutout_back" => format!(
+            "{base}. Rear back-view 2.5D puppet cut-out sprite sheet (back of hair, back of outfit, no face) on a solid flat cream background (#F8F5E8), \
+             wide empty spacing between every limb, crisp dark ink outlines, strictly separated parts \
+             (head back, back torso, upper arms, forearms, thighs, shins, boots), zero overlapping parts, no text, no labels, no drop shadows."
+        ),
+        "turnaround_sheet" => format!(
+            "{base}. Locked orthographic 4-view character turnaround sheet in consistent standing A-pose on a solid flat cream background (#F8F5E8), \
+             arranged left-to-right at identical head-top and foot-bottom height: front view, right side profile, back view (rear hair and clothes), left 3/4 view. \
+             Consistent colors, clean dark ink outlines, no text, no labels, no perspective distortion."
         ),
         "backdrop" => format!("{base}. Clean stylized 2D animation background illustration, no characters, no text."),
         _ => base.to_string(),

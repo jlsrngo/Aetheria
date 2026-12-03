@@ -5,11 +5,11 @@ use crate::sprite_clip::{detect_corner_key_rgb, soft_matte_key_frame, RgbaFrame}
 use glam::{Vec2, Vec3};
 use serde_json::json;
 
-const MAX_GRID_POINTS: usize = 3_000_000;
-const EDGES: [(usize, usize); 12] = [
+pub(crate) const MAX_GRID_POINTS: usize = 3_000_000;
+pub(crate) const EDGES: [(usize, usize); 12] = [
     (0, 1), (2, 3), (4, 5), (6, 7), (0, 2), (1, 3), (4, 6), (5, 7), (0, 4), (1, 5), (2, 6), (3, 7),
 ];
-const CORNERS: [[usize; 3]; 8] = [
+pub(crate) const CORNERS: [[usize; 3]; 8] = [
     [0, 0, 0], [1, 0, 0], [0, 1, 0], [1, 1, 0],
     [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
 ];
@@ -212,7 +212,7 @@ pub(crate) fn dilate_opaque_rgb_solid(w: usize, h: usize, rgba: &mut [u8], passe
     }
 }
 
-fn field_gradient(sample: &impl Fn(usize,usize,usize)->f32,x:usize,y:usize,z:usize,axis:usize,dims:[usize;3])->f32 {
+pub(crate) fn field_gradient(sample: &impl Fn(usize,usize,usize)->f32,x:usize,y:usize,z:usize,axis:usize,dims:[usize;3])->f32 {
     let p=[x,y,z]; if p[axis]==0 || p[axis]+1 >= dims[axis] { return 0.0; }
     let mut a=p; let mut b=p; a[axis]-=1; b[axis]+=1;
     // Boundary-safe caller grid uses at least one exterior sample; edge gradients are zeroed.
@@ -302,7 +302,7 @@ pub fn stage_prop(mesh_key: u64, id: impl Into<String>, pos: [f32; 3], scale: f3
 }
 
 /// Computes fast two-pass Chamfer/Euclidean 2D signed distance in pixel units over foreground alpha (`> 128`).
-fn compute_2d_alpha_sdf(w: usize, h: usize, rgba: &[u8]) -> (Vec<f32>, f32) {
+pub(crate) fn compute_2d_alpha_sdf(w: usize, h: usize, rgba: &[u8]) -> (Vec<f32>, f32) {
     let n = w * h;
     let inf = 1e6f32;
     let mut dist_in = vec![inf; n];
@@ -374,7 +374,7 @@ fn compute_2d_alpha_sdf(w: usize, h: usize, rgba: &[u8]) -> (Vec<f32>, f32) {
     (sdf, max_interior.max(1.0))
 }
 
-fn bilinear_sample_sdf(sdf: &[f32], w: usize, h: usize, u: f32, v_top_down: f32) -> f32 {
+pub(crate) fn bilinear_sample_sdf(sdf: &[f32], w: usize, h: usize, u: f32, v_top_down: f32) -> f32 {
     if u < 0.0 || u > 1.0 || v_top_down < 0.0 || v_top_down > 1.0 {
         let dx = if u < 0.0 { -u * w as f32 } else if u > 1.0 { (u - 1.0) * w as f32 } else { 0.0 };
         let dy = if v_top_down < 0.0 {
@@ -403,22 +403,15 @@ fn bilinear_sample_sdf(sdf: &[f32], w: usize, h: usize, u: f32, v_top_down: f32)
     sx0 + (sx1 - sx0) * ty
 }
 
-/// Chickxel-inspired 2D-to-3D `PixelModel.Round` reconstruction from a raster image:
-/// keys opaque solid borders cleanly (if non-transparent), computes smoothed 2D alpha SDF + rounded depth bulge,
-/// surfaces via Naive Surface Nets with planar UV coordinates, and returns `(MeshData, cropped_w, cropped_h, cropped_rgba)`.
-pub fn extrude_rgba_image(
+/// Keys solid opaque corner backgrounds cleanly when missing alpha and crops tightly around the foreground.
+pub(crate) fn prepare_keyed_cropped_rgba(
     w: u32,
     h: u32,
     rgba: &[u8],
-    options: &ExtrudeOptions,
-) -> Result<(MeshData, u32, u32, Vec<u8>), String> {
+) -> Result<(u32, u32, Vec<u8>), String> {
     if w < 4 || h < 4 || rgba.len() != (w as usize) * (h as usize) * 4 {
-        return Err("Invalid source RGBA dimensions for sdf_extrude".into());
+        return Err("Invalid source RGBA dimensions for foreground extraction".into());
     }
-    if !options.depth.is_finite() || options.depth <= 0.0 || !options.voxel_size.is_finite() || options.voxel_size <= 0.0 {
-        return Err("depth and voxel_size must be finite positive numbers".into());
-    }
-
     let mut frame = RgbaFrame {
         width: w,
         height: h,
@@ -470,6 +463,22 @@ pub fn extrude_rgba_image(
         crop_rgba[dst_start..dst_start + (cw as usize) * 4]
             .copy_from_slice(&frame.rgba[src_start..src_start + (cw as usize) * 4]);
     }
+    Ok((cw, ch, crop_rgba))
+}
+
+/// Chickxel-inspired 2D-to-3D `PixelModel.Round` reconstruction from a raster image:
+/// keys opaque solid borders cleanly (if non-transparent), computes smoothed 2D alpha SDF + rounded depth bulge,
+/// surfaces via Naive Surface Nets with planar UV coordinates, and returns `(MeshData, cropped_w, cropped_h, cropped_rgba)`.
+pub fn extrude_rgba_image(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    options: &ExtrudeOptions,
+) -> Result<(MeshData, u32, u32, Vec<u8>), String> {
+    if !options.depth.is_finite() || options.depth <= 0.0 || !options.voxel_size.is_finite() || options.voxel_size <= 0.0 {
+        return Err("depth and voxel_size must be finite positive numbers".into());
+    }
+    let (cw, ch, mut crop_rgba) = prepare_keyed_cropped_rgba(w, h, rgba)?;
 
     let (sdf_px, max_in_px) = compute_2d_alpha_sdf(cw as usize, ch as usize, &crop_rgba);
     let world_h = 1.60f32;
