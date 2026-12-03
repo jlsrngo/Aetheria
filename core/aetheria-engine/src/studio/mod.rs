@@ -22,6 +22,7 @@ pub(crate) mod cdp_pool;
 pub mod cdp_ws;
 pub mod composition_scanner;
 pub mod compositions;
+pub mod feature_selector;
 pub mod ffmpeg_pipeline;
 pub mod fidelity_guard;
 pub mod film_continuity;
