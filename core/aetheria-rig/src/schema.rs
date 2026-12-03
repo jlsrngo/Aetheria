@@ -504,9 +504,9 @@ pub struct AnimationTrackItemSpec {
     pub end_sec: Option<f32>,
     #[serde(default = "default_mix_duration")]
     pub mix_duration: f32,
-    #[serde(default = "default_one_f32")]
+    #[serde(default = "default_one")]
     pub alpha: f32,
-    #[serde(default = "default_one_f32")]
+    #[serde(default = "default_one")]
     pub time_scale: f32,
     #[serde(default)]
     pub looped: bool,
