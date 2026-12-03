@@ -24,8 +24,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "visual_hull", "bake_turnaround"],
-            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `visual_hull` (non-AI multi-view silhouette carving + view-normal texture atlas GLB), `bake_turnaround` (orthographic N-angle sprite sheet + QA metrics)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "sheet_split", "visual_hull", "auto_rig_hull", "bake_turnaround"],
+            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `sheet_split` (split multi-view character sheet into height/baseline/torso-aligned `views/*.png` + `views.json`), `visual_hull` (non-AI multi-view silhouette carving + view-normal texture atlas GLB), `auto_rig_hull` (fit 19-bone humanoid skeleton + skin weights onto static GLB -> animatable `.glb`), `bake_turnaround` (orthographic N-angle sprite sheet + QA metrics)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
@@ -52,7 +52,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "characterDir": { "type": "string", "description": "For `cutout_bind`: workspace-relative character folder (e.g. `characters/girl`) containing `cutout-slices.json`." },
         "name": { "type": "string", "description": "For `cutout_bind`: actor rig display name." },
         "proportions": { "type": "string", "enum": ["anime", "chibi"], "description": "For `cutout_bind`: skeleton proportions (default `anime`)." },
-        "view": { "type": "string", "enum": ["front", "three_quarter", "side", "back"], "description": "For `cutout_bind`: camera view slot (`front` default, `three_quarter`, `side`, or `back`)." },
+        "view": { "type": "string", "enum": ["front", "three_quarter", "side", "three_quarter_back", "back"], "description": "For `cutout_bind`: camera view slot (`front` default, `three_quarter`, `side`, `three_quarter_back`, or `back`)." },
         "bindings": { "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`." },
         "partTree": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` PartTreeNodeSpec list; replaces only partTree in cutout-rig.json." },
         "skins": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` CutoutSkinSpec list; replaces only skins in cutout-rig.json." },
@@ -68,7 +68,11 @@ pub fn rig_studio_tool_definition() -> Value {
         "depth": { "type": "number" },
         "outputPath": { "type": "string", "description": "Workspace-relative output GLB path." },
         "renderTurnaround": { "type": "boolean", "description": "For `sdf_extrude`: render N-angle orthographic turnaround atlas & preview frames into `.aetheria/rig-preview/` and attach to vision context." },
-        "propPath": { "type": "string", "description": "For `bake_turnaround`: workspace-relative `.glb` prop/mesh path to orbit in orthographic view." },
+        "propPath": { "type": "string", "description": "For `bake_turnaround`: workspace-relative `.glb` prop/mesh path to orbit in orthographic view." }
+    }) {
+        props.extend(extra);
+    }
+    if let Value::Object(extra2) = json!({
         "frameCount": { "type": "integer", "description": "For `bake_turnaround` or `renderTurnaround`: number of angles (4..64, default 8 or 16)." },
         "frameWidth": { "type": "integer", "description": "Turnaround tile width in px (32..1024, default 256)." },
         "frameHeight": { "type": "integer", "description": "Turnaround tile height in px (32..1024, default 256)." },
@@ -78,14 +82,21 @@ pub fn rig_studio_tool_definition() -> Value {
         "pixelQuantize": { "type": "object", "description": "Optional `{ targetW, targetH, maxColors }` pixel-art grid & OKLab quantization pass per frame." },
         "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir` (default `turnaround`)." },
         "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files (default true when frameCount <= 8)." },
-        "views": { "type": "array", "items": { "type": "object" }, "description": "For `visual_hull`: array of `{ angleDeg, pitchDeg?, imagePath }` calibrated view images (2..12 views, e.g. front 0, right 90, back 180, left 270)." },
+        "views": { "type": "array", "items": { "type": "object" }, "description": "For `visual_hull`: array of `{ angleDeg, pitchDeg?, centerlineXNorm?, imagePath }` calibrated view images (2..12 views, e.g. front 0, right 90, back 180, left 270), or `manifestPath` to `views.json`." },
+        "manifestPath": { "type": "string", "description": "For `visual_hull`: workspace-relative path to `sheet_split` `views.json`." },
+        "autoMirror": { "type": "boolean", "description": "For `visual_hull` (default false): mirror asymmetric 1..179 deg views cleanly to 181..359 deg (e.g. fill 225/270/315 from 135/90/45 on 5-view 0..180 sheets)." },
+        "inputGlbPath": { "type": "string", "description": "For `auto_rig_hull`: workspace-relative static `.glb` path (e.g. from `visual_hull`)." },
+        "armAngleDeg": { "type": "number", "description": "For `auto_rig_hull`: optional outward A-pose arm angle in degrees (omit for auto estimate)." },
+        "renderPreview": { "type": "boolean", "description": "For `auto_rig_hull`: render multi-angle posed skeletal deformation strip into `.aetheria/rig-preview/`." },
+        "expectedViews": { "type": "integer", "description": "For `sheet_split`: expected horizontal character view columns (e.g. 5 for front/3/4/side/3/4-back/back)." },
+        "separateProps": { "type": "boolean", "description": "For `sheet_split`: save secondary disconnected props into `props/` and omit from views." },
         "propId": { "type": "string" },
         "position": { "type": "array", "items": { "type": "number" } },
         "scale": { "type": "number" },
         "color": { "type": "string" },
         "renderImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative rendered frame path." }
     }) {
-        props.extend(extra);
+        props.extend(extra2);
     }
     json!({
         "type": "function",
@@ -754,14 +765,16 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 "usage": "Add returned prop to StageSpec.props; GLB saved at outputPath."
             })
         }
+        "sheet_split" => execute_sheet_split(workspace_dir, args).await,
         "visual_hull" => execute_visual_hull(workspace_dir, args).await,
+        "auto_rig_hull" => execute_auto_rig_hull(workspace_dir, args).await,
         "bake_turnaround" => execute_bake_turnaround(workspace_dir, args).await,
         "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
         "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,
         "compare_silhouette" => crate::tool::rig_blueprint_cmds::execute_compare_silhouette(workspace_dir, args).await,
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | visual_hull | bake_turnaround.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | sheet_split | visual_hull | auto_rig_hull | bake_turnaround.", other)
         }),
     }
 }
@@ -891,16 +904,136 @@ fn persist_turnaround_outputs(
     }))
 }
 
-async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
-    let raw_views = match args.get("views").and_then(Value::as_array) {
-        Some(v) if v.len() >= 2 => v,
-        _ => {
+async fn execute_sheet_split(workspace_dir: &str, args: &Value) -> Value {
+    let input_rel = match args
+        .get("inputImagePath")
+        .or_else(|| args.get("input_image_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(v) => v.to_string(),
+        None => {
             return json!({
                 "ok": false,
-                "error": "[PERIKSA] visual_hull memerlukan array `views` minimal 2 entri `{ angleDeg, pitchDeg?, imagePath }`."
+                "error": "[PERIKSA] sheet_split memerlukan `inputImagePath` ke gambar character turnaround sheet."
             });
         }
     };
+    let output_rel = args
+        .get("outputDir")
+        .or_else(|| args.get("output_dir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("characters/sheet_views")
+        .trim_end_matches('/')
+        .to_string();
+
+    let input_path = match resolve_isolated_path(workspace_dir, &input_rel) {
+        Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+        Ok(_) => return json!({ "ok": false, "error": "inputImagePath escapes isolated workspace" }),
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let output_dir = match crate::tool::resolve_writable_isolated_path(workspace_dir, &output_rel) {
+        Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+        Ok(_) => return json!({ "ok": false, "error": "outputDir escapes isolated workspace" }),
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    let labels: Vec<aetheria_rig::sheet_split::SheetViewLabel> = args
+        .get("labels")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    let key_rgb = args
+        .get("keyColor")
+        .or_else(|| args.get("key_color"))
+        .and_then(Value::as_str)
+        .and_then(|raw| {
+            let hex = raw.trim().trim_start_matches('#');
+            if hex.len() != 6 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return None;
+            }
+            Some([
+                u8::from_str_radix(&hex[0..2], 16).ok()?,
+                u8::from_str_radix(&hex[2..4], 16).ok()?,
+                u8::from_str_radix(&hex[4..6], 16).ok()?,
+            ])
+        });
+
+    let opts = aetheria_rig::sheet_split::SheetSplitOptions {
+        expected_views: args
+            .get("expectedViews")
+            .or_else(|| args.get("expected_views"))
+            .and_then(Value::as_u64)
+            .map(|n| (n as usize).clamp(2, 12)),
+        labels,
+        key_rgb,
+        tolerance: args
+            .get("tolerance")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.14) as f32,
+        target_width: args
+            .get("targetWidth")
+            .or_else(|| args.get("frameWidth"))
+            .and_then(Value::as_u64)
+            .unwrap_or(384) as u32,
+        target_height: args
+            .get("targetHeight")
+            .or_else(|| args.get("frameHeight"))
+            .and_then(Value::as_u64)
+            .unwrap_or(512) as u32,
+        body_height_frac: args
+            .get("bodyHeightFrac")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.86) as f32,
+        separate_props: args
+            .get("separateProps")
+            .or_else(|| args.get("separate_props"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    };
+
+    let out_dir_clone = output_dir.clone();
+    let res = tokio::task::spawn_blocking(move || {
+        aetheria_rig::sheet_split::split_character_sheet(&input_path, &out_dir_clone, &opts)
+    })
+    .await;
+
+    match res {
+        Ok(Ok(manifest)) => {
+            let mut imgs = Vec::new();
+            let mut img_labels = Vec::new();
+            if let Ok(prev_bytes) = std::fs::read(output_dir.join(&manifest.preview_image)) {
+                imgs.push(Value::String(format!(
+                    "data:image/png;base64,{}",
+                    BASE64_STANDARD.encode(&prev_bytes)
+                )));
+                img_labels.push(json!(format!(
+                    "sheet_views_preview ({} views, height var {:.2}%, baseline drift {:.2} px)",
+                    manifest.views.len(),
+                    manifest.max_body_height_variance_pct,
+                    manifest.max_baseline_drift_px
+                )));
+            }
+            let norm_out = output_rel.replace('\\', "/");
+            json!({
+                "ok": true,
+                "outputDir": norm_out,
+                "manifestPath": format!("{norm_out}/views.json"),
+                "previewPath": format!("{norm_out}/{}", manifest.preview_image),
+                "manifest": manifest,
+                "_vision_images": imgs,
+                "_vision_image_labels": img_labels,
+            })
+        }
+        Ok(Err(e)) => json!({ "ok": false, "error": e }),
+        Err(e) => json!({ "ok": false, "error": format!("sheet_split worker failed: {e}") }),
+    }
+}
+
+async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
     let output_rel = args
         .get("outputPath")
         .or_else(|| args.get("output_path"))
@@ -909,69 +1042,132 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
         .filter(|s| !s.is_empty())
         .unwrap_or("assets/props/visual-hull.glb")
         .to_string();
-    let output_path = match resolve_isolated_path(workspace_dir, &output_rel) {
-        Ok(p) => p,
+    let output_path = match crate::tool::resolve_writable_isolated_path(workspace_dir, &output_rel) {
+        Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+        Ok(_) => return json!({ "ok": false, "error": "outputPath escapes isolated workspace" }),
         Err(e) => return json!({ "ok": false, "error": e }),
     };
 
-    let mut views = Vec::with_capacity(raw_views.len());
-    for (idx, item) in raw_views.iter().enumerate() {
-        let img_rel = match item
-            .get("imagePath")
-            .or_else(|| item.get("image_path"))
-            .or_else(|| item.get("path"))
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            Some(s) => s,
-            None => {
-                return json!({
-                    "ok": false,
-                    "error": format!("[PERIKSA] visual_hull views[{idx}] wajib menyertakan `imagePath`.")
-                });
-            }
-        };
-        let img_full = match resolve_isolated_path(workspace_dir, img_rel) {
-            Ok(p) => p,
+    let mut views = Vec::new();
+    if let Some(man_rel) = args
+        .get("manifestPath")
+        .or_else(|| args.get("manifest_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        let man_full = match resolve_isolated_path(workspace_dir, man_rel) {
+            Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+            Ok(_) => return json!({ "ok": false, "error": "manifestPath escapes isolated workspace" }),
             Err(e) => return json!({ "ok": false, "error": e }),
         };
-        let bytes = match std::fs::read(&img_full) {
-            Ok(b) => b,
-            Err(e) => {
+        let raw_man = match std::fs::read_to_string(&man_full) {
+            Ok(s) => s,
+            Err(e) => return json!({ "ok": false, "error": format!("Failed reading manifestPath '{}': {e}", man_rel) }),
+        };
+        let manifest: aetheria_rig::sheet_split::SheetSplitManifest = match serde_json::from_str(&raw_man) {
+            Ok(m) => m,
+            Err(e) => return json!({ "ok": false, "error": format!("Invalid views.json '{}': {e}", man_rel) }),
+        };
+        let man_dir = man_full.parent().unwrap_or_else(|| Path::new(workspace_dir));
+        for entry in manifest.views {
+            let img_full = man_dir.join(&entry.file);
+            if !contains_path(Path::new(workspace_dir), &img_full) {
+                return json!({ "ok": false, "error": format!("Manifest view '{}' escapes workspace", entry.file) });
+            }
+            let bytes = match std::fs::read(&img_full) {
+                Ok(b) => b,
+                Err(e) => return json!({ "ok": false, "error": format!("Gagal membaca view '{}': {e}", entry.file) }),
+            };
+            let (vw, vh, rgba) = match aetheria_rig::decode_rgba_image(&bytes) {
+                Ok(v) => v,
+                Err(e) => return json!({ "ok": false, "error": format!("Gagal decode view '{}': {e}", entry.file) }),
+            };
+            views.push(aetheria_rig::visual_hull::VisualHullView {
+                yaw_deg: entry.angle_deg,
+                pitch_deg: entry.pitch_deg,
+                width: vw,
+                height: vh,
+                rgba,
+                centerline_x_norm: Some(entry.centerline_x_norm),
+            });
+        }
+    } else {
+        let raw_views = match args.get("views").and_then(Value::as_array) {
+            Some(v) if v.len() >= 2 => v,
+            _ => {
                 return json!({
                     "ok": false,
-                    "error": format!("Gagal membaca views[{idx}] '{}': {e}", img_rel)
+                    "error": "[PERIKSA] visual_hull memerlukan `manifestPath` ke `views.json` atau array `views` minimal 2 entri `{ angleDeg, pitchDeg?, imagePath }`."
                 });
             }
         };
-        let (vw, vh, rgba) = match aetheria_rig::decode_rgba_image(&bytes) {
-            Ok(v) => v,
-            Err(e) => {
-                return json!({
-                    "ok": false,
-                    "error": format!("Gagal decode views[{idx}] '{}': {e}", img_rel)
-                });
-            }
-        };
-        let yaw_deg = item
-            .get("angleDeg")
-            .or_else(|| item.get("angle_deg"))
-            .or_else(|| item.get("yawDeg"))
-            .and_then(Value::as_f64)
-            .unwrap_or((idx as f64) * (360.0 / raw_views.len() as f64)) as f32;
-        let pitch_deg = item
-            .get("pitchDeg")
-            .or_else(|| item.get("pitch_deg"))
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0) as f32;
-        views.push(aetheria_rig::visual_hull::VisualHullView {
-            yaw_deg,
-            pitch_deg,
-            width: vw,
-            height: vh,
-            rgba,
-        });
+
+        for (idx, item) in raw_views.iter().enumerate() {
+            let img_rel = match item
+                .get("imagePath")
+                .or_else(|| item.get("image_path"))
+                .or_else(|| item.get("path"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(s) => s,
+                None => {
+                    return json!({
+                        "ok": false,
+                        "error": format!("[PERIKSA] visual_hull views[{idx}] wajib menyertakan `imagePath`.")
+                    });
+                }
+            };
+            let img_full = match resolve_isolated_path(workspace_dir, img_rel) {
+                Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+                Ok(_) => return json!({ "ok": false, "error": "view imagePath escapes isolated workspace" }),
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
+            let bytes = match std::fs::read(&img_full) {
+                Ok(b) => b,
+                Err(e) => {
+                    return json!({
+                        "ok": false,
+                        "error": format!("Gagal membaca views[{idx}] '{}': {e}", img_rel)
+                    });
+                }
+            };
+            let (vw, vh, rgba) = match aetheria_rig::decode_rgba_image(&bytes) {
+                Ok(v) => v,
+                Err(e) => {
+                    return json!({
+                        "ok": false,
+                        "error": format!("Gagal decode views[{idx}] '{}': {e}", img_rel)
+                    });
+                }
+            };
+            let yaw_deg = item
+                .get("angleDeg")
+                .or_else(|| item.get("angle_deg"))
+                .or_else(|| item.get("yawDeg"))
+                .and_then(Value::as_f64)
+                .unwrap_or((idx as f64) * (360.0 / raw_views.len() as f64)) as f32;
+            let pitch_deg = item
+                .get("pitchDeg")
+                .or_else(|| item.get("pitch_deg"))
+                .and_then(Value::as_f64)
+                .unwrap_or(0.0) as f32;
+            let centerline_x_norm = item
+                .get("centerlineXNorm")
+                .or_else(|| item.get("centerline_x_norm"))
+                .and_then(Value::as_f64)
+                .map(|v| v as f32);
+            views.push(aetheria_rig::visual_hull::VisualHullView {
+                yaw_deg,
+                pitch_deg,
+                width: vw,
+                height: vh,
+                rgba,
+                centerline_x_norm,
+            });
+        }
     }
 
     let opts = aetheria_rig::visual_hull::VisualHullOptions {
@@ -980,6 +1176,11 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
             .or_else(|| args.get("voxel_size"))
             .and_then(Value::as_f64)
             .unwrap_or(0.026) as f32,
+        auto_mirror: args
+            .get("autoMirror")
+            .or_else(|| args.get("auto_mirror"))
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
         ..Default::default()
     };
 
@@ -987,6 +1188,7 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
         Ok(r) => r,
         Err(e) => return json!({ "ok": false, "error": e }),
     };
+    let hull_qa = aetheria_rig::visual_hull::evaluate_visual_hull_view_iou(&mesh, &views, &opts).ok();
 
     if let Some(parent) = output_path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
@@ -1055,6 +1257,9 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
                     obj.insert("vertices".into(), json!(mesh.vertices.len()));
                     obj.insert("triangles".into(), json!(mesh.indices.len() / 3));
                     obj.insert("prop".into(), prop_val);
+                    if let Some(ref qa) = hull_qa {
+                        obj.insert("silhouetteQa".into(), json!(qa));
+                    }
                 }
                 payload
             }
@@ -1071,8 +1276,136 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
         "triangles": mesh.indices.len() / 3,
         "honestTier": "tier2_multiview_visual_hull",
         "prop": prop_val,
-        "usage": "Multi-view Visual Hull 3D GLB created; add returned prop to StageSpec.props or bake_turnaround."
+        "silhouetteQa": hull_qa,
+        "usage": "Multi-view Visual Hull 3D GLB created; add returned prop to StageSpec.props, bake_turnaround, or upgrade to articulated rig via action=`auto_rig_hull`."
     })
+}
+
+async fn execute_auto_rig_hull(workspace_dir: &str, args: &Value) -> Value {
+    let input_rel = match args
+        .get("inputGlbPath")
+        .or_else(|| args.get("input_glb_path"))
+        .or_else(|| args.get("meshPath"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        Some(v) => v.to_string(),
+        None => {
+            return json!({
+                "ok": false,
+                "error": "[PERIKSA] auto_rig_hull memerlukan `inputGlbPath` menuju `.glb` statis (misal hasil `visual_hull` atau `sdf_extrude`)."
+            });
+        }
+    };
+    let output_rel = args
+        .get("outputPath")
+        .or_else(|| args.get("output_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("assets/characters/hull-rigged.glb")
+        .to_string();
+
+    let input_path = match resolve_isolated_path(workspace_dir, &input_rel) {
+        Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+        Ok(_) => return json!({ "ok": false, "error": "inputGlbPath escapes isolated workspace" }),
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let output_path = match crate::tool::resolve_writable_isolated_path(workspace_dir, &output_rel) {
+        Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+        Ok(_) => return json!({ "ok": false, "error": "outputPath escapes isolated workspace" }),
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    let glb_in = match std::fs::read(&input_path) {
+        Ok(b) => b,
+        Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", input_rel) }),
+    };
+    let opts = aetheria_rig::auto_rig_hull::AutoRigHullOptions {
+        proportions: args
+            .get("proportions")
+            .and_then(Value::as_str)
+            .unwrap_or("anime")
+            .to_string(),
+        arm_angle_deg: args
+            .get("armAngleDeg")
+            .or_else(|| args.get("arm_angle_deg"))
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        heat_weight_smoothing: args
+            .get("heatSmoothing")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    };
+    let render_preview = args
+        .get("renderPreview")
+        .or_else(|| args.get("render_preview"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let out_prev_dir = match resolve_isolated_path(workspace_dir, ".aetheria/rig-preview") {
+        Ok(p) => p,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    let res = tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, aetheria_rig::auto_rig_hull::AutoRigHullReport, Option<Vec<u8>>), String> {
+        let (mesh, tex_opt) = aetheria_rig::stage::load_static_glb_prop_mesh(&glb_in, "hull_in")?;
+        let tex_slice = tex_opt.as_ref().map(|(w, h, rgba)| (*w, *h, rgba.as_slice()));
+        let (rigged_glb, report) =
+            aetheria_rig::auto_rig_hull::auto_rig_mesh_to_glb(&mesh, tex_slice, &opts)?;
+
+        let preview_png = if render_preview {
+            Some(aetheria_rig::auto_rig_hull::render_auto_rig_preview_strip(
+                &rigged_glb,
+                &opts.proportions,
+            )?)
+        } else {
+            None
+        };
+        Ok((rigged_glb, report, preview_png))
+    })
+    .await;
+
+    match res {
+        Ok(Ok((glb_bytes, report, prev_png))) => {
+            if let Some(parent) = output_path.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    return json!({ "ok": false, "error": format!("Failed creating output dir: {e}") });
+                }
+            }
+            if let Err(e) = std::fs::write(&output_path, &glb_bytes) {
+                return json!({ "ok": false, "error": format!("Failed writing GLB: {e}") });
+            }
+            let mut imgs = Vec::new();
+            let mut labels = Vec::new();
+            let mut preview_rel = None;
+            if let Some(png) = prev_png {
+                let _ = std::fs::create_dir_all(&out_prev_dir);
+                let _ = std::fs::write(out_prev_dir.join("hull_rigged_preview.png"), &png);
+                preview_rel = Some(".aetheria/rig-preview/hull_rigged_preview.png".to_string());
+                imgs.push(Value::String(format!(
+                    "data:image/png;base64,{}",
+                    BASE64_STANDARD.encode(&png)
+                )));
+                labels.push(json!(format!(
+                    "auto_rig_hull posed preview ({} joints, weight err {:.5})",
+                    report.joint_count, report.max_weight_sum_err
+                )));
+            }
+            json!({
+                "ok": true,
+                "outputPath": output_rel.replace('\\', "/"),
+                "previewPath": preview_rel,
+                "report": report,
+                "honestTier": "tier3_rigged_skinned_glb",
+                "usage": "Skinned 19-bone humanoid GLB ready for `actors[].modelPath` in rig-film.json.",
+                "_vision_images": imgs,
+                "_vision_image_labels": labels,
+            })
+        }
+        Ok(Err(e)) => json!({ "ok": false, "error": e }),
+        Err(e) => json!({ "ok": false, "error": format!("auto_rig_hull failed: {e}") }),
+    }
 }
 
 async fn execute_bake_turnaround(workspace_dir: &str, args: &Value) -> Value {
@@ -1391,6 +1724,24 @@ mod tests {
         assert_eq!(vh["ok"], true, "visual_hull failed: {:?}", vh);
         assert_eq!(vh["honestTier"], "tier2_multiview_visual_hull");
         assert!(tmp.join("assets/props/unit_hull.glb").is_file());
+
+        // Auto-rig static hull GLB into articulated 19-bone humanoid GLB
+        let ar = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "auto_rig_hull",
+                "inputGlbPath": "assets/props/unit_hull.glb",
+                "outputPath": "assets/characters/unit_hull_rigged.glb",
+                "proportions": "anime",
+                "renderPreview": true
+            }),
+        )
+        .await;
+        assert_eq!(ar["ok"], true, "auto_rig_hull failed: {:?}", ar);
+        assert_eq!(ar["honestTier"], "tier3_rigged_skinned_glb");
+        assert_eq!(ar["report"]["jointCount"], 19);
+        assert!(tmp.join("assets/characters/unit_hull_rigged.glb").is_file());
+        assert!(tmp.join(".aetheria/rig-preview/hull_rigged_preview.png").is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

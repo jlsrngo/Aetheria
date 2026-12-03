@@ -2,6 +2,7 @@
 
 pub mod angular_spring;
 pub mod animation_state;
+pub mod auto_rig_hull;
 pub mod bake;
 pub mod bvh;
 pub mod bvh_retarget;
@@ -76,6 +77,7 @@ mod scene_physics;
 pub mod sdf_extrude;
 pub mod schema;
 pub mod sculpt25d;
+pub mod sheet_split;
 pub mod silhouette_qa;
 pub mod skeleton;
 pub mod skin25d;

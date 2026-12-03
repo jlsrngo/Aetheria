@@ -403,12 +403,13 @@ pub(crate) fn bilinear_sample_sdf(sdf: &[f32], w: usize, h: usize, u: f32, v_top
     sx0 + (sx1 - sx0) * ty
 }
 
-/// Keys solid opaque corner backgrounds cleanly when missing alpha and crops tightly around the foreground.
-pub(crate) fn prepare_keyed_cropped_rgba(
+/// Keys solid opaque corner backgrounds cleanly when missing alpha and crops tightly around the foreground,
+/// also returning horizontal crop origin `x0` for centerline projection alignment.
+pub(crate) fn prepare_keyed_cropped_rgba_with_offset(
     w: u32,
     h: u32,
     rgba: &[u8],
-) -> Result<(u32, u32, Vec<u8>), String> {
+) -> Result<(u32, u32, u32, Vec<u8>), String> {
     if w < 4 || h < 4 || rgba.len() != (w as usize) * (h as usize) * 4 {
         return Err("Invalid source RGBA dimensions for foreground extraction".into());
     }
@@ -463,7 +464,17 @@ pub(crate) fn prepare_keyed_cropped_rgba(
         crop_rgba[dst_start..dst_start + (cw as usize) * 4]
             .copy_from_slice(&frame.rgba[src_start..src_start + (cw as usize) * 4]);
     }
-    Ok((cw, ch, crop_rgba))
+    Ok((cw, ch, x0 as u32, crop_rgba))
+}
+
+/// Keys solid opaque corner backgrounds cleanly when missing alpha and crops tightly around the foreground.
+pub(crate) fn prepare_keyed_cropped_rgba(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+) -> Result<(u32, u32, Vec<u8>), String> {
+    let (cw, ch, _x0, crop) = prepare_keyed_cropped_rgba_with_offset(w, h, rgba)?;
+    Ok((cw, ch, crop))
 }
 
 /// Chickxel-inspired 2D-to-3D `PixelModel.Round` reconstruction from a raster image:

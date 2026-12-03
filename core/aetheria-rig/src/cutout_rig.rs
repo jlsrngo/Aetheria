@@ -60,6 +60,8 @@ pub struct CutoutViewsSpec {
     pub three_quarter: Vec<CutoutPartSpec>,
     #[serde(default)]
     pub side: Vec<CutoutPartSpec>,
+    #[serde(default, alias = "threeQuarterBack")]
+    pub three_quarter_back: Vec<CutoutPartSpec>,
     #[serde(default)]
     pub back: Vec<CutoutPartSpec>,
 }
@@ -70,6 +72,7 @@ impl CutoutViewsSpec {
             .iter()
             .chain(self.three_quarter.iter())
             .chain(self.side.iter())
+            .chain(self.three_quarter_back.iter())
             .chain(self.back.iter())
     }
 }
@@ -388,6 +391,9 @@ pub fn bind_cutout_rig(
     match norm_view.as_str() {
         "side" => spec.views.side = parts,
         "back" | "rear" => spec.views.back = parts,
+        "three_quarter_back" | "threequarterback" | "3/4_back" | "34_back" => {
+            spec.views.three_quarter_back = parts
+        }
         "three_quarter" | "threequarter" | "3/4" | "34" => spec.views.three_quarter = parts,
         _ => spec.views.front = parts,
     }
@@ -586,13 +592,18 @@ pub fn append_cutout_actor_draw_items_full(
         ..Default::default()
     });
 
-    // Discrete multi-angle view swap across optional `front`, `threeQuarter`, `side`, `back`.
+    // Discrete 5-sector multi-angle view swap across optional
+    // `front`, `threeQuarter`, `side`, `threeQuarterBack`, `back`.
     let root_fwd = (skel.bone_rot(BoneId::Root) * Vec3::Z).normalize_or_zero();
     let to_cam = Vec3::new(camera.eye.x - pelvis.x, 0.0, camera.eye.z - pelvis.z).normalize_or_zero();
     let cos_facing = root_fwd.dot(to_cam).clamp(-1.0, 1.0);
-    let parts: &[CutoutPartSpec] = if cos_facing < -0.57 && !loaded.spec.views.back.is_empty() {
+    let parts: &[CutoutPartSpec] = if cos_facing < -0.82 && !loaded.spec.views.back.is_empty() {
         &loaded.spec.views.back
-    } else if cos_facing.abs() < 0.38 && !loaded.spec.views.side.is_empty() {
+    } else if cos_facing < -0.32 && !loaded.spec.views.three_quarter_back.is_empty() {
+        &loaded.spec.views.three_quarter_back
+    } else if cos_facing < -0.57 && !loaded.spec.views.back.is_empty() {
+        &loaded.spec.views.back
+    } else if cos_facing.abs() < 0.30 && !loaded.spec.views.side.is_empty() {
         &loaded.spec.views.side
     } else if cos_facing.abs() < 0.80 && !loaded.spec.views.three_quarter.is_empty() {
         &loaded.spec.views.three_quarter
@@ -935,6 +946,111 @@ mod tests {
             .expect("render clipped frame");
         let opaque_clipped = clip_frame.chunks_exact(4).filter(|p| p[3] > 200).count();
         assert!(opaque_clipped > 20);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn five_view_cutout_swaps_to_three_quarter_back_at_135_deg() {
+        let tmp = std::env::temp_dir().join(format!("aetheria_cutout_5v_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let parts_dir = tmp.join("parts");
+        std::fs::create_dir_all(&parts_dir).unwrap();
+
+        let mk_img = |name: &str, rgba: [u8; 4]| {
+            let mut buf = Vec::with_capacity(32 * 32 * 4);
+            for _ in 0..(32 * 32) {
+                buf.extend_from_slice(&rgba);
+            }
+            let png = crate::encode_rgba_png(32, 32, buf).unwrap();
+            std::fs::write(parts_dir.join(name), png).unwrap();
+        };
+        mk_img("v_front.png", [220, 40, 40, 255]);
+        mk_img("v_3q.png", [40, 200, 60, 255]);
+        mk_img("v_side.png", [40, 80, 220, 255]);
+        mk_img("v_3qb.png", [230, 190, 30, 255]);
+        mk_img("v_back.png", [180, 40, 200, 255]);
+
+        let mk_part = |index: usize, id: &str, file: &str, x: u32| {
+            crate::cutout_slice::CutoutSlicePart {
+                index,
+                id: id.into(),
+                file: file.into(),
+                svg_file: None,
+                palette_hex: vec![],
+                bbox: [x, 0, 32, 32],
+                width: 32,
+                height: 32,
+                area_px: 1024,
+                aspect: 1.0,
+                atlas_uv: None,
+            }
+        };
+        let manifest = CutoutSliceManifest {
+            schema: "aetheria.cutout_slices.v1".to_string(),
+            source_width: 160,
+            source_height: 32,
+            key_color_hex: "#FFFFFF".to_string(),
+            grid_preview: "cutout-grid.png".into(),
+            atlas_file: None,
+            parts: vec![
+                mk_part(1, "vf", "parts/v_front.png", 0),
+                mk_part(2, "vq", "parts/v_3q.png", 32),
+                mk_part(3, "vs", "parts/v_side.png", 64),
+                mk_part(4, "vqb", "parts/v_3qb.png", 96),
+                mk_part(5, "vb", "parts/v_back.png", 128),
+            ],
+        };
+        std::fs::write(tmp.join("cutout-slices.json"), serde_json::to_string_pretty(&manifest).unwrap()).unwrap();
+
+        for (view, part_id) in [
+            ("front", "vf"),
+            ("three_quarter", "vq"),
+            ("side", "vs"),
+            ("three_quarter_back", "vqb"),
+            ("back", "vb"),
+        ] {
+            bind_cutout_rig(
+                &tmp,
+                "five_view",
+                Some("anime"),
+                view,
+                &[CutoutBindInput {
+                    part: part_id.to_string(),
+                    target: "SpineUpper".to_string(),
+                    ..Default::default()
+                }],
+            )
+            .expect("bind view");
+        }
+
+        let loaded = LoadedCutoutRig::load_from_path(&tmp.join("cutout-rig.json")).expect("load");
+        assert_eq!(loaded.spec.views.three_quarter_back.len(), 1);
+        assert_eq!(loaded.spec.views.all_parts().count(), 5);
+
+        let skel = WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::anime_hero(), 1.0);
+        let mut renderer = RigRenderer::new().expect("wgpu");
+        crate::character::ensure_shared_meshes(&mut renderer);
+
+        let mut prev_keys = Vec::new();
+        for yaw_deg in [0.0f32, 45.0, 90.0, 135.0, 180.0] {
+            let r = yaw_deg.to_radians();
+            let mut cam = Camera3D::default();
+            cam.target = Vec3::new(0.0, 0.9, 0.0);
+            cam.eye = Vec3::new(3.0 * r.sin(), 0.9, 3.0 * r.cos());
+            let mut items = Vec::new();
+            append_cutout_actor_draw_items("hero5v", &loaded, &skel, &cam, &mut renderer, &mut items);
+            let tkey = items
+                .iter()
+                .find_map(|it| match it.kind {
+                    DrawKind::CutoutPart(_) => it.texture_key,
+                    _ => None,
+                })
+                .expect("cutout texture key");
+            prev_keys.push(tkey);
+        }
+        let unique: std::collections::HashSet<u64> = prev_keys.iter().copied().collect();
+        assert_eq!(unique.len(), 5, "each 45 deg sector must pick its distinct view texture: {:?}", prev_keys);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

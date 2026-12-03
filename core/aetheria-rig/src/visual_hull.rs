@@ -9,19 +9,21 @@ use crate::camera_fit::camera_basis_from_yaw_pitch;
 use crate::mesh::{MeshData, Vertex};
 use crate::sdf_extrude::{
     bilinear_sample_sdf, compute_2d_alpha_sdf, dilate_opaque_rgb_solid, emit_surface_nets_quad,
-    field_gradient, mesh_to_textured_glb, prepare_keyed_cropped_rgba, CORNERS, EDGES,
+    field_gradient, mesh_to_textured_glb, prepare_keyed_cropped_rgba_with_offset, CORNERS, EDGES,
     MAX_GRID_POINTS,
 };
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct VisualHullView {
     pub yaw_deg: f32,
     pub pitch_deg: f32,
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    pub centerline_x_norm: Option<f32>,
 }
 
 #[derive(Debug, Clone)]
@@ -29,6 +31,7 @@ pub struct VisualHullOptions {
     pub voxel_size: f32,
     pub world_height_m: f32,
     pub atlas_tile_height: u32,
+    pub auto_mirror: bool,
 }
 
 impl Default for VisualHullOptions {
@@ -37,8 +40,27 @@ impl Default for VisualHullOptions {
             voxel_size: 0.026,
             world_height_m: 1.60,
             atlas_tile_height: 384,
+            auto_mirror: false,
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualHullViewIoU {
+    pub angle_deg: f32,
+    pub mirrored: bool,
+    pub iou: f32,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VisualHullQaReport {
+    pub view_count: usize,
+    pub auto_mirrored_angles: Vec<f32>,
+    pub mean_silhouette_iou: f32,
+    pub min_silhouette_iou: f32,
+    pub per_view: Vec<VisualHullViewIoU>,
 }
 
 struct PreparedView {
@@ -51,6 +73,64 @@ struct PreparedView {
     view_dir: Vec3,
     world_w: f32,
     px_to_m: f32,
+    center_u_norm: f32,
+    yaw_deg: f32,
+}
+
+fn mirror_rgba_horizontal(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut out = vec![0u8; wu * hu * 4];
+    for y in 0..hu {
+        for x in 0..wu {
+            let s = (y * wu + (wu - 1 - x)) * 4;
+            let d = (y * wu + x) * 4;
+            out[d..d + 4].copy_from_slice(&rgba[s..s + 4]);
+        }
+    }
+    out
+}
+
+fn angle_diff_deg(a: f32, b: f32) -> f32 {
+    let d = (a - b).rem_euclid(360.0);
+    d.min(360.0 - d)
+}
+
+/// Fills missing opposite-side angles (`225/270/315` etc.) by horizontally mirroring
+/// views in `5..175` deg when no explicit views exist in `185..355` deg.
+pub fn expand_views_with_auto_mirror(views: &[VisualHullView]) -> (Vec<VisualHullView>, Vec<f32>) {
+    let mut out = views.to_vec();
+    let has_back_half = views.iter().any(|v| {
+        let y = v.yaw_deg.rem_euclid(360.0);
+        y > 185.0 && y < 355.0
+    });
+    if has_back_half {
+        return (out, Vec::new());
+    }
+    let mut mirrored_angles = Vec::new();
+    for v in views {
+        if out.len() >= 12 {
+            break;
+        }
+        let y = v.yaw_deg.rem_euclid(360.0);
+        if y <= 5.0 || y >= 175.0 {
+            continue;
+        }
+        let target_yaw = (360.0 - y).rem_euclid(360.0);
+        if out.iter().any(|e| angle_diff_deg(e.yaw_deg, target_yaw) < 8.0) {
+            continue;
+        }
+        out.push(VisualHullView {
+            yaw_deg: target_yaw,
+            pitch_deg: v.pitch_deg,
+            width: v.width,
+            height: v.height,
+            rgba: mirror_rgba_horizontal(v.width, v.height, &v.rgba),
+            centerline_x_norm: v.centerline_x_norm.map(|c| (1.0 - c).clamp(0.1, 0.9)),
+        });
+        mirrored_angles.push(target_yaw);
+    }
+    (out, mirrored_angles)
 }
 
 fn bilinear_resize_rgba(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) -> Vec<u8> {
@@ -82,30 +162,28 @@ fn bilinear_resize_rgba(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u
     out
 }
 
-/// Reconstructs a watertight textured `MeshData` + packed multi-view texture atlas (`atlas_w, atlas_h, atlas_rgba`)
-/// from 2..=12 calibrated directional raster views via pure-Rust Visual Hull SDF intersection.
-pub fn reconstruct_visual_hull(
-    views: &[VisualHullView],
-    options: &VisualHullOptions,
-) -> Result<(MeshData, u32, u32, Vec<u8>), String> {
-    if views.len() < 2 {
-        return Err("[PERIKSA] visual_hull memerlukan minimal 2 gambar view arah berbeda (mis. front + side atau front + side + back).".into());
-    }
-    if views.len() > 12 {
-        return Err("[PERIKSA] visual_hull mendukung maksimal 12 views.".into());
-    }
-    let world_h = options.world_height_m.clamp(0.4, 4.0);
+fn prepare_hull_views(views: &[VisualHullView], world_h: f32) -> Result<(Vec<PreparedView>, f32), String> {
     let mut prep = Vec::with_capacity(views.len());
     let mut max_half_r = 0.25f32;
 
     for (vi, v) in views.iter().enumerate() {
-        let (cw, ch, mut crop_rgba) = prepare_keyed_cropped_rgba(v.width, v.height, &v.rgba)
-            .map_err(|e| format!("View #{vi} (yaw {}): {e}", v.yaw_deg))?;
+        let (cw, ch, crop_x0, mut crop_rgba) =
+            prepare_keyed_cropped_rgba_with_offset(v.width, v.height, &v.rgba)
+                .map_err(|e| format!("View #{vi} (yaw {}): {e}", v.yaw_deg))?;
         let (sdf_px, _) = compute_2d_alpha_sdf(cw as usize, ch as usize, &crop_rgba);
         dilate_opaque_rgb_solid(cw as usize, ch as usize, &mut crop_rgba, 16);
         let px_to_m = world_h / (ch as f32).max(1.0);
         let world_w = (cw as f32) * px_to_m;
-        max_half_r = max_half_r.max(world_w * 0.5);
+        let center_u_norm = match v.centerline_x_norm {
+            Some(c_norm) => {
+                let c_src_px = c_norm * (v.width as f32);
+                ((c_src_px - crop_x0 as f32) / (cw as f32).max(1.0)).clamp(0.15, 0.85)
+            }
+            None => 0.5,
+        };
+        max_half_r = max_half_r
+            .max(world_w * center_u_norm)
+            .max(world_w * (1.0 - center_u_norm));
         let (right, up, fwd) = camera_basis_from_yaw_pitch(v.yaw_deg, v.pitch_deg);
         let view_dir = (-fwd).normalize_or_zero();
         prep.push(PreparedView {
@@ -118,8 +196,32 @@ pub fn reconstruct_visual_hull(
             view_dir,
             world_w,
             px_to_m,
+            center_u_norm,
+            yaw_deg: v.yaw_deg,
         });
     }
+    Ok((prep, max_half_r))
+}
+
+/// Reconstructs a watertight textured `MeshData` + packed multi-view texture atlas (`atlas_w, atlas_h, atlas_rgba`)
+/// from 2..=12 calibrated directional raster views via pure-Rust Visual Hull SDF intersection.
+pub fn reconstruct_visual_hull(
+    views: &[VisualHullView],
+    options: &VisualHullOptions,
+) -> Result<(MeshData, u32, u32, Vec<u8>), String> {
+    let (expanded_views, _) = if options.auto_mirror {
+        expand_views_with_auto_mirror(views)
+    } else {
+        (views.to_vec(), Vec::new())
+    };
+    if expanded_views.len() < 2 {
+        return Err("[PERIKSA] visual_hull memerlukan minimal 2 gambar view arah berbeda (mis. front + side atau front + side + back).".into());
+    }
+    if expanded_views.len() > 12 {
+        return Err("[PERIKSA] visual_hull mendukung maksimal 12 views.".into());
+    }
+    let world_h = options.world_height_m.clamp(0.4, 4.0);
+    let (prep, max_half_r) = prepare_hull_views(&expanded_views, world_h)?;
 
     let bound_r = (max_half_r * 1.35).max(world_h * 0.48);
     let margin = 0.08f32;
@@ -153,7 +255,7 @@ pub fn reconstruct_visual_hull(
                 let rel = p - center;
                 let mut d_hull = (-p.y).max(p.y - world_h);
                 for vw in &prep {
-                    let u = (rel.dot(vw.right) / vw.world_w.max(1e-5)) + 0.5;
+                    let u = (rel.dot(vw.right) / vw.world_w.max(1e-5)) + vw.center_u_norm;
                     let v_top = 0.5 - (rel.dot(vw.up) / world_h);
                     let d_view =
                         bilinear_sample_sdf(&vw.sdf_px, vw.cw as usize, vw.ch as usize, u, v_top)
@@ -371,7 +473,7 @@ pub fn reconstruct_visual_hull(
             } else {
                 let mut v = raw_mesh.vertices[orig_idx as usize];
                 let rel = Vec3::from_array(v.pos) - center;
-                let u_loc = ((rel.dot(vw.right) / vw.world_w.max(1e-5)) + 0.5).clamp(0.01, 0.99);
+                let u_loc = ((rel.dot(vw.right) / vw.world_w.max(1e-5)) + vw.center_u_norm).clamp(0.01, 0.99);
                 let v_loc = (0.5 - (rel.dot(vw.up) / world_h)).clamp(0.01, 0.99);
                 v.uv = [u0 + u_loc * uw, v_loc];
                 let ni = out_mesh.vertices.len() as u32;
@@ -394,6 +496,104 @@ pub fn reconstruct_visual_hull_glb(
     let (mesh, aw, ah, atlas_rgba) = reconstruct_visual_hull(views, options)?;
     let glb = mesh_to_textured_glb(&mesh, aw, ah, &atlas_rgba)?;
     Ok((mesh, glb))
+}
+
+fn rasterize_mesh_silhouette_view(mesh: &MeshData, vw: &PreparedView, world_h: f32) -> Vec<bool> {
+    let cw = vw.cw as usize;
+    let ch = vw.ch as usize;
+    let mut mask = vec![false; cw * ch];
+    let center = Vec3::new(0.0, world_h * 0.5, 0.0);
+
+    let proj = |pos: [f32; 3]| -> [f32; 2] {
+        let rel = Vec3::from_array(pos) - center;
+        let u = (rel.dot(vw.right) / vw.world_w.max(1e-5)) + vw.center_u_norm;
+        let v = 0.5 - (rel.dot(vw.up) / world_h);
+        [u * cw as f32, v * ch as f32]
+    };
+
+    for tri in mesh.indices.chunks_exact(3) {
+        let a = proj(mesh.vertices[tri[0] as usize].pos);
+        let b = proj(mesh.vertices[tri[1] as usize].pos);
+        let c = proj(mesh.vertices[tri[2] as usize].pos);
+        let area = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+        if area.abs() < 1e-4 {
+            continue;
+        }
+        let sign = area.signum();
+        let x0 = a[0].min(b[0]).min(c[0]).floor().max(0.0) as usize;
+        let x1 = a[0].max(b[0]).max(c[0]).ceil().min((cw - 1) as f32) as usize;
+        let y0 = a[1].min(b[1]).min(c[1]).floor().max(0.0) as usize;
+        let y1 = a[1].max(b[1]).max(c[1]).ceil().min((ch - 1) as f32) as usize;
+        for y in y0..=y1 {
+            let py = y as f32 + 0.5;
+            for x in x0..=x1 {
+                let px = x as f32 + 0.5;
+                let e0 = ((b[0] - a[0]) * (py - a[1]) - (b[1] - a[1]) * (px - a[0])) * sign;
+                let e1 = ((c[0] - b[0]) * (py - b[1]) - (c[1] - b[1]) * (px - b[0])) * sign;
+                let e2 = ((a[0] - c[0]) * (py - c[1]) - (a[1] - c[1]) * (px - c[0])) * sign;
+                if e0 >= -0.25 && e1 >= -0.25 && e2 >= -0.25 {
+                    mask[y * cw + x] = true;
+                }
+            }
+        }
+    }
+    mask
+}
+
+/// Evaluates orthographic silhouette IoU of a reconstructed mesh against each calibration view.
+pub fn evaluate_visual_hull_view_iou(
+    mesh: &MeshData,
+    views: &[VisualHullView],
+    options: &VisualHullOptions,
+) -> Result<VisualHullQaReport, String> {
+    let (expanded_views, mirrored_angles) = if options.auto_mirror {
+        expand_views_with_auto_mirror(views)
+    } else {
+        (views.to_vec(), Vec::new())
+    };
+    let world_h = options.world_height_m.clamp(0.4, 4.0);
+    let (prep, _) = prepare_hull_views(&expanded_views, world_h)?;
+
+    let mut per_view = Vec::with_capacity(prep.len());
+    let mut sum_iou = 0.0f32;
+    let mut min_iou = 1.0f32;
+
+    for (vi, vw) in prep.iter().enumerate() {
+        let rendered = rasterize_mesh_silhouette_view(mesh, vw, world_h);
+        let mut inter = 0usize;
+        let mut uni = 0usize;
+        for i in 0..rendered.len() {
+            let gt = vw.sdf_px[i] <= 0.0;
+            let pr = rendered[i];
+            if gt && pr {
+                inter += 1;
+            }
+            if gt || pr {
+                uni += 1;
+            }
+        }
+        let iou = if uni > 0 { inter as f32 / uni as f32 } else { 0.0 };
+        sum_iou += iou;
+        min_iou = min_iou.min(iou);
+        per_view.push(VisualHullViewIoU {
+            angle_deg: vw.yaw_deg,
+            mirrored: vi >= views.len(),
+            iou: (iou * 1000.0).round() / 1000.0,
+        });
+    }
+
+    let mean_iou = if per_view.is_empty() {
+        0.0
+    } else {
+        sum_iou / per_view.len() as f32
+    };
+    Ok(VisualHullQaReport {
+        view_count: per_view.len(),
+        auto_mirrored_angles: mirrored_angles,
+        mean_silhouette_iou: (mean_iou * 1000.0).round() / 1000.0,
+        min_silhouette_iou: (min_iou * 1000.0).round() / 1000.0,
+        per_view,
+    })
 }
 
 #[cfg(test)]
@@ -421,6 +621,7 @@ mod tests {
             width: w,
             height: h,
             rgba,
+            centerline_x_norm: None,
         }
     }
 
@@ -498,5 +699,75 @@ mod tests {
         assert!(right[1] > right[0] + 50.0, "right should be GREEN, got {:?}", right);
         assert!(back[2] > back[0] + 60.0, "back should be BLUE (not front RED), got {:?}", back);
         assert!(left[0] > 140.0 && left[1] > 120.0 && left[2] < 100.0, "left should be YELLOW, got {:?}", left);
+    }
+
+    #[test]
+    fn auto_mirror_synthesizes_back_half_angles_and_achieves_high_silhouette_iou() {
+        // Only 0..180 deg provided (5-view character sheet style)
+        let views = vec![
+            solid_silhouette_view(0.0, [220, 60, 60]),
+            solid_silhouette_view(45.0, [200, 120, 50]),
+            solid_silhouette_view(90.0, [60, 200, 70]),
+            solid_silhouette_view(135.0, [50, 140, 210]),
+            solid_silhouette_view(180.0, [70, 70, 220]),
+        ];
+        let opts = VisualHullOptions {
+            voxel_size: 0.032,
+            auto_mirror: true,
+            ..Default::default()
+        };
+        let (mesh, _, _, _) = reconstruct_visual_hull(&views, &opts).expect("hull auto mirror");
+        let qa = evaluate_visual_hull_view_iou(&mesh, &views, &opts).expect("iou qa");
+        assert_eq!(qa.view_count, 8, "should auto-mirror 45/90/135 -> 315/270/225 for 8 total views");
+        assert_eq!(qa.auto_mirrored_angles, vec![315.0, 270.0, 225.0]);
+        assert!(
+            qa.mean_silhouette_iou >= 0.85,
+            "mean silhouette IoU should be >= 0.85, got {} ({:?})",
+            qa.mean_silhouette_iou,
+            qa.per_view
+        );
+    }
+
+    #[test]
+    fn centerline_x_norm_preserves_axis_alignment_with_asymmetric_side_extension() {
+        // Front view centered around x=48 in 96x128
+        let front = solid_silhouette_view(0.0, [220, 80, 80]);
+        // Side view has main body at x=36..60 (center=48 -> 0.5), PLUS a prop protruding left x=8..24
+        // so naive crop center shifts left, while centerline_x_norm=Some(0.5) keeps torso centered!
+        let w = 96u32;
+        let h = 128u32;
+        let mut s_rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 16..112 {
+            for x in 28..68 {
+                let i = ((y * w + x) * 4) as usize;
+                s_rgba[i..i + 4].copy_from_slice(&[60, 200, 90, 255]);
+            }
+        }
+        // Asymmetric extended arm/basket on one side only
+        for y in 54..90 {
+            for x in 4..28 {
+                let i = ((y * w + x) * 4) as usize;
+                s_rgba[i..i + 4].copy_from_slice(&[180, 140, 60, 255]);
+            }
+        }
+        let side = VisualHullView {
+            yaw_deg: 90.0,
+            pitch_deg: 0.0,
+            width: w,
+            height: h,
+            rgba: s_rgba,
+            centerline_x_norm: Some(0.5),
+        };
+        let opts = VisualHullOptions {
+            voxel_size: 0.032,
+            ..Default::default()
+        };
+        let (mesh, _, _, _) = reconstruct_visual_hull(&[front.clone(), side.clone()], &opts).expect("prop centerline hull");
+        let qa = evaluate_visual_hull_view_iou(&mesh, &[front, side], &opts).expect("iou");
+        assert!(
+            qa.min_silhouette_iou >= 0.85,
+            "aligned centerline should preserve silhouette alignment >= 0.85: {:?}",
+            qa
+        );
     }
 }
