@@ -18,6 +18,7 @@ pub mod grep;
 pub mod json_repair;
 pub mod json_syntax_helpers;
 pub mod lsp;
+pub mod mesh_process;
 pub mod path_guard;
 pub mod preview_film;
 pub mod profiles;
@@ -281,6 +282,7 @@ async fn execute_tool_call_inner(
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
+        "mesh_process" => mesh_process::execute_mesh_process(workspace_dir, arguments).await,
         "universal_motion" => universal_motion_tool::execute_universal_motion(workspace_dir, arguments),
         "physics_intent" => physics_intent_tool::execute_physics_intent(workspace_dir, arguments),
         "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,

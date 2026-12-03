@@ -459,7 +459,7 @@ pub struct PartPlacementState {
     pub scale: f32,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AdjustmentDelta {
     #[serde(default)]
@@ -478,6 +478,19 @@ pub struct AdjustmentDelta {
 
 fn default_one() -> f32 {
     1.0
+}
+
+impl Default for AdjustmentDelta {
+    fn default() -> Self {
+        Self {
+            dx_px: 0.0,
+            dy_px: 0.0,
+            pivot_dx: 0.0,
+            pivot_dy: 0.0,
+            z_order_delta: 0,
+            scale_mul: 1.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -546,22 +559,45 @@ impl AdjustmentLedger {
         delta: AdjustmentDelta,
         evidence: &str,
     ) -> Result<&AdjustmentRecord, String> {
+        if !delta.dx_px.is_finite()
+            || !delta.dy_px.is_finite()
+            || !delta.pivot_dx.is_finite()
+            || !delta.pivot_dy.is_finite()
+            || !delta.scale_mul.is_finite()
+            || delta.dx_px.abs() > 1e5
+            || delta.dy_px.abs() > 1e5
+            || delta.scale_mul <= 0.0
+            || delta.scale_mul < 1e-3
+            || delta.scale_mul > 1e3
+        {
+            return Err("[PERIKSA] Adjustment delta harus finite dan berada di rentang [-100000, 100000] px, scaleMul [0.001, 1000].".into());
+        }
         let Some(state) = self.states.iter_mut().find(|s| s.part_id == part_id) else {
             return Err(format!("[PERIKSA] partId '{}' tidak ditemukan di adjustment ledger.", part_id));
         };
+        if !state.offset_px.iter().all(|v| v.is_finite())
+            || !state.scale.is_finite()
+            || state.scale <= 0.0
+        {
+            return Err(format!("[PERIKSA] State part '{}' tidak valid (offset/scale harus finite, scale > 0).", part_id));
+        }
         let before = state.clone();
-        state.offset_px[0] += delta.dx_px;
-        state.offset_px[1] += delta.dy_px;
-        state.pivot_norm[0] = (state.pivot_norm[0] + delta.pivot_dx).clamp(0.0, 1.0);
-        state.pivot_norm[1] = (state.pivot_norm[1] + delta.pivot_dy).clamp(0.0, 1.0);
-        state.z_order += delta.z_order_delta;
-        let smul = if delta.scale_mul.is_finite() && delta.scale_mul > 0.0 {
-            delta.scale_mul
-        } else {
-            1.0
-        };
-        state.scale *= smul;
-        let after = state.clone();
+        let mut after = before.clone();
+        after.offset_px[0] += delta.dx_px;
+        after.offset_px[1] += delta.dy_px;
+        after.pivot_norm[0] = (after.pivot_norm[0] + delta.pivot_dx).clamp(0.0, 1.0);
+        after.pivot_norm[1] = (after.pivot_norm[1] + delta.pivot_dy).clamp(0.0, 1.0);
+        after.z_order = after.z_order.checked_add(delta.z_order_delta)
+            .ok_or_else(|| "[PERIKSA] zOrder overflow pada adjustment.".to_string())?;
+        after.scale *= delta.scale_mul;
+        if !after.offset_px.iter().all(|v| v.is_finite() && v.abs() <= 1e6)
+            || !after.pivot_norm.iter().all(|v| v.is_finite())
+            || !after.scale.is_finite()
+            || !(1e-6..=1e6).contains(&after.scale)
+        {
+            return Err("[PERIKSA] Hasil adjustment di luar rentang aman (offset ±1000000 px, scale [0.000001, 1000000]).".into());
+        }
+        *state = after.clone();
 
         let id = self.records.len() + 1;
         self.records.push(AdjustmentRecord {
@@ -632,6 +668,31 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn adjustment_rejects_non_finite_and_overflow_without_mutating_state() {
+        let proposal = CutoutPlacementProposal {
+            schema: "aetheria.cutout_proposal.v1".into(),
+            binding: false,
+            note: String::new(),
+            assembled_size: [16, 16],
+            overlap_cycles_detected: 0,
+            placements: vec![ProposedPartPlacement {
+                part_id: "part".into(), offset_px: [1, 2], size_px: [4, 4], scale: 1.0,
+                center_norm: [0.5, 0.5], pivot_norm: [0.5, 0.5], suggested_z_order: 0,
+                confidence: 1.0, cycle_broken: false,
+            }],
+            overlay_path: None,
+        };
+        let mut ledger = AdjustmentLedger::from_proposal(&proposal);
+        let before = ledger.states[0].clone();
+        assert!(ledger.apply_adjustment("part", "test", AdjustmentDelta { dx_px: f32::INFINITY, ..Default::default() }, "").is_err());
+        assert!(ledger.apply_adjustment("part", "test", AdjustmentDelta { scale_mul: 1e30, ..Default::default() }, "").is_err());
+        ledger.states[0].z_order = 1;
+        assert!(ledger.apply_adjustment("part", "test", AdjustmentDelta { z_order_delta: i32::MAX, ..Default::default() }, "").is_err());
+        assert_eq!(ledger.states[0].offset_px, before.offset_px);
+        assert_eq!(ledger.states[0].scale, before.scale);
     }
 
     #[test]

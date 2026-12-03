@@ -283,12 +283,19 @@ pub async fn execute_cutout_adjust(workspace_dir: &str, args: &Value) -> Value {
             };
             let source = args.get("source").and_then(Value::as_str).unwrap_or("agent");
             let evidence = args.get("evidence").and_then(Value::as_str).unwrap_or("manual adjustment");
+            let z_order_delta = match args.get("zOrderDelta").and_then(Value::as_i64) {
+                Some(value) => match i32::try_from(value) {
+                    Ok(value) => value,
+                    Err(_) => return json!({ "ok": false, "error": "[PERIKSA] zOrderDelta di luar rentang i32." }),
+                },
+                None => 0,
+            };
             let delta = AdjustmentDelta {
                 dx_px: args.get("dxPx").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 dy_px: args.get("dyPx").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 pivot_dx: args.get("pivotDx").and_then(Value::as_f64).unwrap_or(0.0) as f32,
                 pivot_dy: args.get("pivotDy").and_then(Value::as_f64).unwrap_or(0.0) as f32,
-                z_order_delta: args.get("zOrderDelta").and_then(Value::as_i64).unwrap_or(0) as i32,
+                z_order_delta,
                 scale_mul: args.get("scaleMul").and_then(Value::as_f64).unwrap_or(1.0) as f32,
             };
             match ledger.apply_adjustment(part_id, source, delta, evidence) {
@@ -402,8 +409,22 @@ pub async fn execute_job_ledger(workspace_dir: &str, args: &Value) -> Value {
                 "failed" => JobStatus::Failed,
                 other => return json!({ "ok": false, "error": format!("[PERIKSA] Invalid nextStatus '{}'. Use queued|running|completed|failed.", other) }),
             };
-            let out_path = args.get("outputPath").and_then(Value::as_str).map(str::to_string);
-            let cost = args.get("costUsd").and_then(Value::as_f64).map(|v| v as f32);
+            let out_path = match args.get("outputPath").and_then(Value::as_str) {
+                Some(value) if !value.trim().is_empty() => {
+                    match resolve_isolated_path(workspace_dir, value.trim()) {
+                        Ok(path) if contains_path(ws_root, &path) => Some(value.trim().to_string()),
+                        Ok(_) => return json!({ "ok": false, "error": "outputPath escapes isolated workspace" }),
+                        Err(e) => return json!({ "ok": false, "error": e }),
+                    }
+                }
+                Some(_) => return json!({ "ok": false, "error": "[PERIKSA] outputPath tidak boleh kosong." }),
+                None => None,
+            };
+            let cost = match args.get("costUsd").and_then(Value::as_f64) {
+                Some(value) if value.is_finite() && value >= 0.0 && value <= f32::MAX as f64 => Some(value as f32),
+                Some(_) => return json!({ "ok": false, "error": "[PERIKSA] costUsd harus finite dan berada di rentang [0, f32::MAX]." }),
+                None => None,
+            };
             let err_msg = args.get("jobError").and_then(Value::as_str).map(str::to_string);
             match ledger.transition(job_id, next, out_path, cost, err_msg) {
                 Ok(job) => {

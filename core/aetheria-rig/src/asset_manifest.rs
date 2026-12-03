@@ -245,7 +245,35 @@ fn resolve_safe_rel_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, St
             return Err(format!("Path '{rel}' keluar dari batas workspace."));
         }
     }
-    Ok(workspace_root.join(p))
+
+    let root = workspace_root
+        .canonicalize()
+        .map_err(|e| format!("Workspace '{}' tidak dapat di-resolve: {e}", workspace_root.display()))?;
+    let candidate = root.join(p);
+    let resolved = match candidate.canonicalize() {
+        Ok(path) => path,
+        Err(_) => {
+            // Preserve missing-file reporting while resolving existing parent symlinks.
+            let mut existing = candidate.as_path();
+            let mut tail = Vec::new();
+            while !existing.exists() {
+                let name = existing.file_name().ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
+                tail.push(name.to_os_string());
+                existing = existing.parent().ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
+            }
+            let mut resolved = existing
+                .canonicalize()
+                .map_err(|e| format!("Path '{rel}' tidak dapat di-resolve: {e}"))?;
+            for name in tail.into_iter().rev() {
+                resolved.push(name);
+            }
+            resolved
+        }
+    };
+    if !resolved.starts_with(&root) {
+        return Err(format!("Path '{rel}' keluar dari batas workspace melalui symlink."));
+    }
+    Ok(resolved)
 }
 
 /// Validates `assets.json` against `review.json` and live workspace files/SHA-256 hashes.
@@ -259,6 +287,21 @@ pub fn validate_asset_manifest_and_review(
     let mut seen_reviews = HashSet::new();
     let mut accepted_assets = 0usize;
     let mut stale_hashes = 0usize;
+
+    if manifest.schema != "aetheria.assets.v1" {
+        issues.push(AssetValidationIssue {
+            asset_id: String::new(),
+            code: "INVALID_MANIFEST_SCHEMA".into(),
+            message: format!("[PERIKSA] Schema manifest '{}' tidak didukung.", manifest.schema),
+        });
+    }
+    if review.schema != "aetheria.review.v1" {
+        issues.push(AssetValidationIssue {
+            asset_id: String::new(),
+            code: "INVALID_REVIEW_SCHEMA".into(),
+            message: format!("[PERIKSA] Schema review '{}' tidak didukung.", review.schema),
+        });
+    }
 
     for r in &review.reviews {
         if !seen_reviews.insert(r.asset_id.as_str()) {
@@ -333,6 +376,14 @@ pub fn validate_asset_manifest_and_review(
             });
         }
 
+        let Some(src_rel) = asset.source_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+            issues.push(AssetValidationIssue {
+                asset_id: asset.id.clone(),
+                code: "MISSING_SOURCE_PATH".into(),
+                message: format!("[PERIKSA] Asset '{}' berstatus accepted wajib memiliki sourcePath agar freshness hash bisa diverifikasi.", asset.id),
+            });
+            continue;
+        };
         let declared_hash = asset.source_hash.as_deref().unwrap_or("").trim();
         let reviewed_hash = rev.reviewed_source_hash.trim();
         if declared_hash.is_empty() || reviewed_hash.is_empty() || declared_hash != reviewed_hash {
@@ -348,35 +399,33 @@ pub fn validate_asset_manifest_and_review(
             continue;
         }
 
-        if let Some(src_rel) = asset.source_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            match resolve_safe_rel_path(workspace_root, src_rel) {
+        match resolve_safe_rel_path(workspace_root, src_rel) {
+            Err(e) => issues.push(AssetValidationIssue {
+                asset_id: asset.id.clone(),
+                code: "INVALID_SOURCE_PATH".into(),
+                message: format!("[PERIKSA] {e}"),
+            }),
+            Ok(src_full) => match std::fs::read(&src_full) {
                 Err(e) => issues.push(AssetValidationIssue {
                     asset_id: asset.id.clone(),
-                    code: "INVALID_SOURCE_PATH".into(),
-                    message: format!("[PERIKSA] {e}"),
+                    code: "MISSING_SOURCE_FILE".into(),
+                    message: format!("[PERIKSA] Gagal membaca sourcePath '{}' untuk asset '{}': {e}", src_rel, asset.id),
                 }),
-                Ok(src_full) => match std::fs::read(&src_full) {
-                    Err(e) => issues.push(AssetValidationIssue {
-                        asset_id: asset.id.clone(),
-                        code: "MISSING_SOURCE_FILE".into(),
-                        message: format!("[PERIKSA] Gagal membaca sourcePath '{}' untuk asset '{}': {e}", src_rel, asset.id),
-                    }),
-                    Ok(bytes) => {
-                        let actual_hash = compute_sha256_hex(&bytes);
-                        if actual_hash != reviewed_hash {
-                            stale_hashes += 1;
-                            issues.push(AssetValidationIssue {
-                                asset_id: asset.id.clone(),
-                                code: "STALE_SOURCE_HASH".into(),
-                                message: format!(
-                                    "[PERIKSA] File sumber '{}' berubah (hash aktual {}, review {}); review ulang diperlukan.",
-                                    src_rel, actual_hash, reviewed_hash
-                                ),
-                            });
-                        }
+                Ok(bytes) => {
+                    let actual_hash = compute_sha256_hex(&bytes);
+                    if actual_hash != reviewed_hash {
+                        stale_hashes += 1;
+                        issues.push(AssetValidationIssue {
+                            asset_id: asset.id.clone(),
+                            code: "STALE_SOURCE_HASH".into(),
+                            message: format!(
+                                "[PERIKSA] File sumber '{}' berubah (hash aktual {}, review {}); review ulang diperlukan.",
+                                src_rel, actual_hash, reviewed_hash
+                            ),
+                        });
                     }
-                },
-            }
+                }
+            },
         }
     }
 
@@ -392,6 +441,60 @@ pub fn validate_asset_manifest_and_review(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlink_escape_and_resolves_internal_symlink() {
+        use std::os::unix::fs::symlink;
+        let tmp = std::env::temp_dir().join(format!("aetheria_asset_symlink_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ws = tmp.join("workspace");
+        let outside = tmp.join("outside");
+        std::fs::create_dir_all(ws.join("assets/internal-dir")).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.bin"), b"outside").unwrap();
+        std::fs::write(ws.join("assets/internal-dir/inside.bin"), b"inside").unwrap();
+        symlink(&outside, ws.join("assets/escape")).unwrap();
+        symlink(ws.join("assets/internal-dir"), ws.join("assets/internal-link")).unwrap();
+
+        assert!(resolve_safe_rel_path(&ws, "assets/escape/secret.bin").is_err());
+        assert_eq!(
+            std::fs::read(resolve_safe_rel_path(&ws, "assets/internal-link/inside.bin").unwrap()).unwrap(),
+            b"inside"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn rejects_junction_escape_and_resolves_internal_junction() {
+        use std::process::Command;
+        let tmp = std::env::temp_dir().join(format!("aetheria_asset_junction_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        let ws = tmp.join("workspace");
+        let outside = tmp.join("outside");
+        let internal = ws.join("assets/internal-dir");
+        std::fs::create_dir_all(&internal).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::write(outside.join("secret.bin"), b"outside").unwrap();
+        std::fs::write(internal.join("inside.bin"), b"inside").unwrap();
+        for (link, target) in [(ws.join("assets/escape"), &outside), (ws.join("assets/internal-link"), &internal)] {
+            let link_arg = link.to_string_lossy().replace('\'', "''");
+            let target_arg = target.to_string_lossy().replace('\'', "''");
+            let command = format!("New-Item -ItemType Junction -Path '{link_arg}' -Target '{target_arg}' | Out-Null");
+            let output = Command::new("powershell")
+                .args(["-NoProfile", "-NonInteractive", "-Command", &command])
+                .output()
+                .expect("powershell New-Item Junction");
+            assert!(output.status.success(), "junction creation failed: {}", String::from_utf8_lossy(&output.stderr));
+        }
+        assert!(resolve_safe_rel_path(&ws, "assets/escape/secret.bin").is_err());
+        assert_eq!(
+            std::fs::read(resolve_safe_rel_path(&ws, "assets/internal-link/inside.bin").unwrap()).unwrap(),
+            b"inside"
+        );
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 
     #[test]
     fn sha256_matches_nist_standard_vectors() {

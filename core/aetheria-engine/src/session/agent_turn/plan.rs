@@ -318,6 +318,7 @@ pub fn is_node_write_tool(tool: Option<&str>) -> bool {
                 | "film_audio"
                 | "universal_motion"
                 | "rig_studio"
+                | "mesh_process"
                 | "generate_image"
                 | "add_reference"
         )

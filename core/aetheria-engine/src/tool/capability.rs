@@ -225,6 +225,14 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             true,
             true,
         ),
+        "mesh_process" => (
+            ToolDomain::Scene,
+            vec![Permission::ModifySceneAnimationCamera],
+            vec![Precondition::ActiveProjectOpen],
+            vec![SideEffect::WritesWorkspaceFiles, SideEffect::GeneratesAssets],
+            false,
+            false,
+        ),
         "rig_studio" => (
             ToolDomain::Rig,
             vec![Permission::ModifySceneAnimationCamera],
@@ -835,6 +843,7 @@ mod tests {
             "film_scaffold",
             "film_audio",
             "rig_studio",
+            "mesh_process",
             "capture_film_preview",
             "render_video",
             "snapshot",

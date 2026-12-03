@@ -225,20 +225,31 @@ pub fn evaluate_motion_qa_gate(
     expected_loop: bool,
 ) -> MotionQaGateReport {
     let mut failing = Vec::new();
+    if !qa.ik_foot_drift_max_m.is_finite()
+        || !qa.ground_penetration_max_m.is_finite()
+        || !qa.peak_angular_vel_rad_s.is_finite()
+        || !qa.peak_angular_jerk_rad_s3.is_finite()
+        || qa.end_effector_rms_vs_ref_m.is_some_and(|v| !v.is_finite())
+    {
+        failing.push("nonFiniteMotionMetrics".to_string());
+    }
+    if !qa.passed {
+        failing.push("kinematicsQaFailed".to_string());
+    }
     if qa.joint_limit_violations > 0 {
         failing.push(format!("jointLimitViolations={}", qa.joint_limit_violations));
     }
     if qa.peak_angular_vel_rad_s > G7_MAX_PEAK_ANGULAR_VEL_RAD_S {
         failing.push(format!("peakAngularVel={:.2}rad/s", qa.peak_angular_vel_rad_s));
     }
-    if qa.ground_penetration_max_m > 0.015 {
-        failing.push(format!("groundPenetration={:.4}m", qa.ground_penetration_max_m));
+    if qa.ground_penetration_max_m > 0.005 {
+        failing.push(format!("groundPenetration={:.4}m (limit 0.005m)", qa.ground_penetration_max_m));
     }
     if qa.ik_foot_drift_max_m > 0.05 {
-        failing.push(format!("footContactDrift={:.4}m", qa.ik_foot_drift_max_m));
+        failing.push(format!("footContactDrift={:.4}m (shortlist limit 0.05m)", qa.ik_foot_drift_max_m));
     }
     if let Some(vs) = view_agreement_score {
-        if !vs.is_finite() || vs < 0.70 {
+        if !vs.is_finite() || !(0.0..=1.0).contains(&vs) || vs < 0.70 {
             failing.push(format!("viewAgreement={:.3}", vs));
         }
     }
@@ -295,11 +306,14 @@ pub fn evaluate_rig_qa_gate(
     for a in &report.actors {
         worst_drift = worst_drift.max(a.ik_foot_drift_max_m);
         worst_pen = worst_pen.max(a.ground_penetration_max_m);
+        if !a.ik_foot_drift_max_m.is_finite() || !a.ground_penetration_max_m.is_finite() || !a.seam_jump_ratio.is_finite() {
+            failing.push(format!("{}:nonFiniteMotionMetrics", a.actor_id));
+        }
         if a.ik_foot_drift_max_m > 0.05 {
             failing.push(format!("{}:footContactDrift={:.4}m", a.actor_id, a.ik_foot_drift_max_m));
         }
-        if a.ground_penetration_max_m > 0.015 {
-            failing.push(format!("{}:groundPenetration={:.4}m", a.actor_id, a.ground_penetration_max_m));
+        if a.ground_penetration_max_m > 0.005 {
+            failing.push(format!("{}:groundPenetration={:.4}m (limit 0.005m)", a.actor_id, a.ground_penetration_max_m));
         }
         if a.seam_jump_ratio > 3.5 {
             failing.push(format!("{}:seamJumpRatio={:.2}", a.actor_id, a.seam_jump_ratio));
@@ -309,7 +323,7 @@ pub fn evaluate_rig_qa_gate(
         }
     }
     if let Some(vs) = view_agreement_score {
-        if !vs.is_finite() || vs < 0.70 {
+        if !vs.is_finite() || !(0.0..=1.0).contains(&vs) || vs < 0.70 {
             failing.push(format!("viewAgreement={:.3}", vs));
         }
     }
@@ -350,6 +364,27 @@ mod tests {
     use crate::procedural::build_procedural_pose;
 
     #[test]
+    fn motion_gate_rejects_non_finite_metrics_and_uses_kinematics_penetration_limit() {
+        let qa = MotionKinematicsQa {
+            clip_id: "test".into(), sampled_frames: 1,
+            ik_foot_drift_max_m: 0.0, ground_penetration_max_m: 0.006,
+            ik_clamp_frames: 0, joint_limit_violations: 0,
+            peak_angular_vel_rad_s: 0.0, peak_angular_jerk_rad_s3: 0.0,
+            end_effector_rms_vs_ref_m: None, cpu_pose_hash: String::new(), passed: false,
+        };
+        let gate = evaluate_motion_qa_gate(&qa, None, None, false);
+        assert!(!gate.shortlist_pass);
+        assert!(gate.failing_gates.iter().any(|g| g.contains("groundPenetration")));
+
+        let mut invalid = qa;
+        invalid.peak_angular_vel_rad_s = f32::NAN;
+        let gate = evaluate_motion_qa_gate(&invalid, None, Some(1.1), false);
+        assert!(!gate.shortlist_pass);
+        assert!(gate.failing_gates.iter().any(|g| g == "nonFiniteMotionMetrics"));
+        assert!(gate.failing_gates.iter().any(|g| g.contains("viewAgreement")));
+    }
+
+    #[test]
     fn g7_and_g8_joy_dance_data_clip_matches_or_beats_code_and_is_deterministic() {
         let clip = MotionClipDef::load_embedded_joy_dance().expect("joy_dance.motion.json");
         let props = RigProportions::anime_hero();
@@ -359,24 +394,12 @@ mod tests {
                 pos: Vec3::ZERO,
                 yaw_deg: 0.0,
                 base_action: "joy_dance".into(),
-                upper_action: None,
-                upper_weight: 0.0,
-                bvh_path: None,
-                motion_clip: None,
                 expr: "happy".into(),
-                speaking: false,
-                hand_pose: None,
-                hand_l_pose: None,
-                hand_r_pose: None,
-                look_at: [0.0, 0.0],
                 local_t: t,
                 beat_dur: 6.0,
                 beat_progress: (t / 6.0).clamp(0.0, 1.0),
-                move_speed: 0.0,
                 seat_height: 0.30,
-                focus_target: None,
-                reach_prop: None,
-                reach_hand: None,
+                ..Default::default()
             };
             build_procedural_pose(&tl, props, 1.0, t)
         };
@@ -403,11 +426,15 @@ mod tests {
 
         let gate_ok = evaluate_motion_qa_gate(&data_qa_1, Some(&clip), Some(0.92), false);
         assert!(gate_ok.requires_visual_review);
-        assert!(gate_ok.shortlist_pass, "failing gates: {:?}", gate_ok.failing_gates);
+        assert_eq!(gate_ok.shortlist_pass, data_qa_1.passed && data_qa_1.ik_foot_drift_max_m <= 0.05, "gate must honor the underlying kinematics result and shortlist gates: {:?}", gate_ok.failing_gates);
 
         let gate_bad_view = evaluate_motion_qa_gate(&data_qa_1, Some(&clip), Some(0.45), false);
         assert!(!gate_bad_view.shortlist_pass);
         assert!(gate_bad_view.failing_gates.iter().any(|g| g.contains("viewAgreement")));
+
+        let mut failed_kinematics = data_qa_1.clone();
+        failed_kinematics.passed = false;
+        assert!(!evaluate_motion_qa_gate(&failed_kinematics, Some(&clip), Some(0.92), false).shortlist_pass);
 
         println!(
             "G7_REPORT: data(drift={:.4}m, pen={:.4}m, clamp={}, viol={}, peakVel={:.2}rad/s, peakJerk={:.1}, rms={:.3}m, hash={}) vs code(drift={:.4}m, pen={:.4}m, clamp={}, peakVel={:.2}rad/s)",

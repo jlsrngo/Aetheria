@@ -200,12 +200,20 @@ impl GenerationJobLedger {
                 job_id, job.status, next
             ));
         }
+        if let Some(path) = output_path.as_deref() {
+            if path.trim().is_empty() {
+                return Err("[PERIKSA] outputPath tidak boleh kosong.".into());
+            }
+        }
+        if cost_usd.is_some_and(|cost| !cost.is_finite() || cost < 0.0) {
+            return Err("[PERIKSA] costUsd harus finite dan tidak negatif.".into());
+        }
         job.status = next;
         if let Some(p) = output_path {
             job.output_path = Some(p);
         }
         if let Some(c) = cost_usd {
-            job.cost_usd = c.max(0.0);
+            job.cost_usd = c;
         }
         if let Some(e) = error {
             job.error = Some(e);
@@ -217,6 +225,16 @@ impl GenerationJobLedger {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn transition_rejects_invalid_cost_and_output_without_mutating_job() {
+        let mut ledger = GenerationJobLedger::default();
+        let created = ledger.record_intent("hero", "sheet", "local", None, "prompt", None, "Project-Owned", false).unwrap();
+        assert!(ledger.transition(&created.job.job_id, JobStatus::Completed, Some(" ".into()), Some(1.0), None).is_err());
+        assert!(ledger.transition(&created.job.job_id, JobStatus::Completed, None, Some(f32::INFINITY), None).is_err());
+        assert_eq!(ledger.jobs[0].status, JobStatus::Intent);
+        assert_eq!(ledger.jobs[0].cost_usd, 0.0);
+    }
 
     #[test]
     fn deduplicates_completed_and_blocks_ambiguous_retry() {

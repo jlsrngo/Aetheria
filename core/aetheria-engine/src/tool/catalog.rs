@@ -7,7 +7,7 @@ use serde_json::{json, Value};
 
 use super::{
     apply_patch, bash, codemode, edit, fetch_web_image, film_audio, film_scaffold, glob, grep, lsp,
-    preview_film, project_context, question, read, ref_extractor, ref_filmstrip, ref_probe, render, rig_studio, sfx, skill_manager, snapshot,
+    preview_film, project_context, question, read, ref_extractor, ref_filmstrip, ref_probe, render, rig_studio, sfx, skill_manager, snapshot, mesh_process,
     generate_image, image_to_3d, physics_intent_tool, reference_management, reference_search, storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch, write,
 };
 
@@ -68,6 +68,7 @@ pub fn build_tool_definitions() -> Vec<Value> {
         render::render_video_tool_definition(),
         preview_film::capture_film_preview_tool_definition(),
         rig_studio::rig_studio_tool_definition(),
+        mesh_process::mesh_process_tool_definition(),
         universal_motion_tool::universal_motion_tool_definition(),
         physics_intent_tool::physics_intent_tool_definition(),
         generate_image::generate_image_tool_definition(),
