@@ -329,3 +329,133 @@ fn final_project_vision_end_to_end_mini_film_workflow() {
 
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[tokio::test]
+async fn http_film_project_and_timeline_op_roundtrip_and_isolation_checks() {
+    use axum::body::Body;
+    use axum::http::{Request, StatusCode};
+    use tower::ServiceExt;
+
+    let ws = std::env::temp_dir().join("aetheria_fp_http_e2e_ws");
+    let proj = ws.join("projects").join("http_demo");
+    let legacy = ws.join("projects").join("legacy_demo");
+    let _ = std::fs::remove_dir_all(&ws);
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::create_dir_all(&legacy).unwrap();
+
+    let scenes_in = vec![ScaffoldSceneInput {
+        id: "scene_01".into(),
+        title: "Opening".into(),
+        location_id: "loc_1".into(),
+        location_name: "Harbor".into(),
+        lighting_mood: "day".into(),
+        time_of_day: "morning".into(),
+        ambient_preset: "wind".into(),
+        camera_180_axis_deg: 10.0,
+        shots: vec![
+            ScaffoldShotInput {
+                id: "shot_01".into(),
+                title: "S1".into(),
+                duration_sec: 2.0,
+                character_ids: vec![],
+                prop_ids: vec![],
+                framing: "WS".into(),
+                movement: "static".into(),
+                camera_axis_deg: 15.0,
+            },
+            ScaffoldShotInput {
+                id: "shot_02".into(),
+                title: "S2".into(),
+                duration_sec: 2.0,
+                character_ids: vec![],
+                prop_ids: vec![],
+                framing: "CU".into(),
+                movement: "static".into(),
+                camera_axis_deg: 20.0,
+            },
+        ],
+    }];
+    scaffold_film_project_from_story(
+        &ws,
+        &proj,
+        "http_demo",
+        "HTTP Demo",
+        "Premis singkat",
+        "Drama",
+        "Warm",
+        "anime",
+        vec![],
+        vec![],
+        scenes_in,
+    )
+    .unwrap();
+
+    std::fs::write(
+        legacy.join("film.json"),
+        r#"{ "title": "Legacy", "fps": 30, "scenes": [{ "id": "s1", "durationSec": 2.0 }] }"#,
+    )
+    .unwrap();
+
+    let app = aetheria_engine::studio::router();
+    let dir_str = proj.to_string_lossy().replace('\\', "/");
+
+    let get_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri(format!("/api/studio/film-project?directory={dir_str}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let get_bytes = axum::body::to_bytes(get_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let get_json: serde_json::Value = serde_json::from_slice(&get_bytes).unwrap();
+    assert_eq!(get_json["success"], true);
+    assert_eq!(get_json["bundle"]["shots"].as_array().unwrap().len(), 2);
+
+    let op_body = serde_json::json!({
+        "op": "reorder_shot",
+        "clipId": "vc_1_2",
+        "targetIndex": 0
+    });
+    let post_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/studio/film-project/timeline/op?directory={dir_str}"))
+                .header("content-type", "application/json")
+                .body(Body::from(op_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(post_resp.status(), StatusCode::OK);
+    let post_bytes = axum::body::to_bytes(post_resp.into_body(), usize::MAX)
+        .await
+        .unwrap();
+    let post_json: serde_json::Value = serde_json::from_slice(&post_bytes).unwrap();
+    assert_eq!(post_json["timeline"]["videoClips"][0]["shotId"], "shot_02");
+
+    // Legacy folder returns 409 Conflict when trying structured timeline mutation without scaffolding
+    let legacy_str = legacy.to_string_lossy().replace('\\', "/");
+    let conflict_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(format!("/api/studio/film-project/timeline/op?directory={legacy_str}"))
+                .header("content-type", "application/json")
+                .body(Body::from(op_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(conflict_resp.status(), StatusCode::CONFLICT);
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
