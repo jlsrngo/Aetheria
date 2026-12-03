@@ -1,6 +1,6 @@
 # Universal Asset Engine & AI Creative Control
 
-**Status:** rencana audit + implementasi. Dokumen sumber dipecah dari prompt root `aetheria-universal-asset-engine-improvement-prompt.md`; tidak ada kode yang diubah.
+**Status:** Fase 0–1 Implemented (`docs/audit/AETHERIA_ASSET_ENGINE_AUDIT.md`, `core/aetheria-engine/src/studio/asset_ops.rs`). Dokumen sumber dipecah dari prompt root `aetheria-universal-asset-engine-improvement-prompt.md`.
 
 ## Peran
 

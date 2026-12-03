@@ -14,6 +14,7 @@
 //! - `film_static_server`, `ffmpeg_pipeline`, `cdp_ws` & `html_renderer`: Pure-Rust headless browser CDP + FFmpeg renderer.
 
 pub mod ai_benchmark;
+pub mod asset_ops;
 pub mod asset_registry;
 pub mod assets;
 pub mod builtin_runtime;
