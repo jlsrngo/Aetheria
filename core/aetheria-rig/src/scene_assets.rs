@@ -177,6 +177,34 @@ pub(crate) fn preload_scene_assets(
             motion_clips_cache.insert(rel.to_string(), clip);
         }
     }
+    for a in &spec.actors {
+        for (ti, item) in a.animation_tracks.iter().enumerate() {
+            if let Some(ref ic) = item.inline_clip {
+                ic.validate()?;
+            }
+            if let Some(ref raw_cp) = item.clip_path {
+                let rel = raw_cp.trim();
+                if rel.is_empty() || motion_clips_cache.contains_key(rel) {
+                    continue;
+                }
+                if rel == "embedded:joy_dance" {
+                    motion_clips_cache.insert(
+                        rel.to_string(),
+                        MotionClipDef::load_embedded_joy_dance()?,
+                    );
+                } else {
+                    let canon = resolve_isolated_file(
+                        project_root,
+                        rel,
+                        &format!("Actor '{}' animationTracks[{ti}]", a.id),
+                        "clipPath",
+                    )?;
+                    let clip = MotionClipDef::load_from_file(&canon)?;
+                    motion_clips_cache.insert(rel.to_string(), clip);
+                }
+            }
+        }
+    }
 
     // Preload `.glb` / `.gltf` / `.vrm` models + optional per-actor `variant` & `model_profile`
     let mut gltf_models_cache = HashMap::new();

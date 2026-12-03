@@ -1,6 +1,7 @@
 //! High-level `RigScene` orchestrator combining stage, actors, multi-layer motion,
 //! stateless deterministic spring physics, cached 2D curved faces, and 3D camera.
 
+use crate::animation_state::{AnimationState, EvaluatedClipExtras, TrackPlayOptions};
 use crate::angular_spring::{apply_angular_springs, AngularSpringConfig};
 use crate::bvh::BvhClip;
 use crate::camera::{evaluate_camera_with_overrides, Camera3D};
@@ -10,7 +11,7 @@ use crate::character::{
     resolve_character_style, CharacterStyle,
 };
 use crate::control_rig::sample_control_rig_meta;
-use crate::cutout_rig::{append_cutout_actor_draw_items_with_pivots, LoadedCutoutRig};
+use crate::cutout_rig::{append_cutout_actor_draw_items_full, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::{emit_gltf_actor_with_profile_and_clip, GltfPoseSmoother};
 use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
@@ -565,9 +566,96 @@ impl RigScene {
                 t,
             );
         }
+        if !actor.animation_tracks.is_empty() {
+            let (anim_pose, _) = self.eval_actor_animation_state(
+                actor,
+                &pose,
+                tl.pos,
+                tl.yaw_deg.to_radians(),
+                a_props,
+                t,
+            );
+            pose = anim_pose;
+        }
         Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, arms_locked, arms_locked, head_locked);
         apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
         (tl, pose, arms_locked, head_locked)
+    }
+
+    fn resolve_track_clip(&self, item: &crate::schema::AnimationTrackItemSpec) -> Option<MotionClipDef> {
+        if let Some(ref ic) = item.inline_clip {
+            return Some(ic.clone());
+        }
+        item.clip_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .and_then(|rel| self.motion_clips_cache.get(rel).cloned())
+    }
+
+    /// Evaluates declarative `actor.animation_tracks` deterministically via `AnimationState`.
+    pub fn eval_actor_animation_state(
+        &self,
+        actor: &ActorSpec,
+        base_pose: &crate::skeleton::SkeletonPose,
+        anchor_pos: Vec3,
+        base_yaw_rad: f32,
+        a_props: RigProportions,
+        t: f32,
+    ) -> (crate::skeleton::SkeletonPose, EvaluatedClipExtras) {
+        if actor.animation_tracks.is_empty() {
+            return (base_pose.clone(), EvaluatedClipExtras::default());
+        }
+        let mut by_track: std::collections::BTreeMap<usize, Vec<&crate::schema::AnimationTrackItemSpec>> =
+            std::collections::BTreeMap::new();
+        for item in &actor.animation_tracks {
+            by_track.entry(item.track).or_default().push(item);
+        }
+        let mut st = AnimationState::new();
+        for (track_idx, mut list) in by_track {
+            list.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
+            let active_list: Vec<_> = list
+                .into_iter()
+                .filter(|item| item.start_sec <= t + 1e-5 && item.end_sec.map_or(true, |e| t <= e + item.mix_duration.max(0.05)))
+                .collect();
+            let Some(cur_item) = active_list.last().copied() else {
+                continue;
+            };
+            let Some(cur_clip) = self.resolve_track_clip(cur_item) else {
+                continue;
+            };
+            let cur_opts = TrackPlayOptions {
+                looped: cur_item.looped,
+                mix_duration: cur_item.mix_duration.max(0.0),
+                alpha: cur_item.alpha.clamp(0.0, 1.0),
+                time_scale: cur_item.time_scale.max(0.0),
+                additive: cur_item.additive,
+                hold_last: cur_item.hold_last,
+            };
+            if active_list.len() >= 2 && cur_item.mix_duration > 1e-5 {
+                let prev_item = active_list[active_list.len() - 2];
+                if let Some(prev_clip) = self.resolve_track_clip(prev_item) {
+                    let _ = st.set_animation(
+                        track_idx,
+                        prev_clip,
+                        TrackPlayOptions {
+                            looped: prev_item.looped,
+                            mix_duration: 0.0,
+                            alpha: prev_item.alpha.clamp(0.0, 1.0),
+                            time_scale: prev_item.time_scale.max(0.0),
+                            additive: prev_item.additive,
+                            hold_last: prev_item.hold_last,
+                        },
+                    );
+                    let _ = st.scrub((cur_item.start_sec - prev_item.start_sec).max(0.0));
+                }
+            }
+            if st.set_animation(track_idx, cur_clip, cur_opts).is_ok() {
+                let local_t = (t - cur_item.start_sec).max(0.0);
+                let _ = st.update(local_t);
+            }
+        }
+        st.apply_pose_and_slots(base_pose, anchor_pos, base_yaw_rad, a_props, actor.scale)
     }
 
     /// Renders a single frame at `t_sec` into a tightly packed `width * height * 4` RGBA8 buffer.
@@ -1128,7 +1216,20 @@ impl RigScene {
 
             if let Some(rel_cutout) = actor.cutout_rig.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
                 if let Some(loaded_cutout) = self.cutout_rigs_cache.get(rel_cutout) {
-                    append_cutout_actor_draw_items_with_pivots(
+                    let clip_extras = if actor.animation_tracks.is_empty() {
+                        None
+                    } else {
+                        let (_, ex) = self.eval_actor_animation_state(
+                            actor,
+                            &crate::skeleton::SkeletonPose::default(),
+                            tl.pos,
+                            tl.yaw_deg.to_radians(),
+                            self.actor_props(actor),
+                            t,
+                        );
+                        Some(ex)
+                    };
+                    append_cutout_actor_draw_items_full(
                         &actor.id,
                         loaded_cutout,
                         skel,
@@ -1136,6 +1237,7 @@ impl RigScene {
                         active_skin_preset,
                         active_palette_swap,
                         actor_beat.map(|beat| &beat.part_pivots),
+                        clip_extras.as_ref(),
                         renderer,
                         &mut items,
                     );
@@ -1370,5 +1472,65 @@ mod tests {
         let mut bad = demo_12s_film_spec();
         bad.actors[0].part_set = Some("../../secret-parts.json".into());
         assert!(bad.validate().is_err());
+    }
+
+    #[test]
+    fn scene_drives_declarative_multi_track_animation_tracks_and_renders() {
+        let mut spec = demo_12s_film_spec();
+        spec.actors.truncate(1);
+        spec.timeline.clear();
+        spec.actors[0].preset = "aria".into();
+        spec.actors[0].animation_tracks = vec![
+            crate::schema::AnimationTrackItemSpec {
+                track: 0,
+                clip_path: Some("embedded:joy_dance".into()),
+                inline_clip: None,
+                start_sec: 0.0,
+                end_sec: None,
+                mix_duration: 0.0,
+                alpha: 1.0,
+                time_scale: 1.0,
+                looped: true,
+                additive: false,
+                hold_last: true,
+            },
+            crate::schema::AnimationTrackItemSpec {
+                track: 1,
+                clip_path: None,
+                inline_clip: Some(
+                    MotionClipDef::from_json_str(
+                        &serde_json::json!({
+                            "version": 1,
+                            "id": "wave_add",
+                            "durationSec": 1.0,
+                            "keys": [
+                                { "t": 0.0, "armR": { "raise": 0.0 } },
+                                { "t": 1.0, "armR": { "raise": 0.9 } }
+                            ]
+                        })
+                        .to_string(),
+                    )
+                    .unwrap(),
+                ),
+                start_sec: 0.1,
+                end_sec: None,
+                mix_duration: 0.2,
+                alpha: 0.85,
+                time_scale: 1.0,
+                looped: false,
+                additive: true,
+                hold_last: true,
+            },
+        ];
+
+        let mut scene = RigScene::new(spec, None).expect("scene init");
+        let prop_map = HashMap::new();
+        let (_, pose_a) = scene.eval_actor_pose_at(&scene.spec.actors[0], &prop_map, 0.8, None);
+        let (_, pose_b) = scene.eval_actor_pose_at(&scene.spec.actors[0], &prop_map, 0.8, None);
+        assert_eq!(pose_a.local_rot, pose_b.local_rot, "scene scrub must be deterministic");
+
+        let mut renderer = RigRenderer::new().expect("wgpu init");
+        let rgba = scene.render_frame_rgba(&mut renderer, 0.8, 160, 120).expect("render");
+        assert_eq!(rgba.len(), 160 * 120 * 4);
     }
 }

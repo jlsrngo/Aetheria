@@ -480,6 +480,40 @@ pub struct ActorSpec {
     /// Optional deterministic cloth mesh simulations attached to this actor.
     #[serde(default, alias = "clothMeshes")]
     pub cloth_meshes: Vec<ClothMeshSceneSpec>,
+    /// Optional Spine-style multi-track playback items referencing `MotionClipDef` assets.
+    #[serde(default, alias = "animationTracks")]
+    pub animation_tracks: Vec<AnimationTrackItemSpec>,
+}
+
+fn default_mix_duration() -> f32 {
+    0.25
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationTrackItemSpec {
+    #[serde(default)]
+    pub track: usize,
+    #[serde(default, alias = "clip_path")]
+    pub clip_path: Option<String>,
+    #[serde(default, alias = "inline_clip")]
+    pub inline_clip: Option<crate::motion_clip_def::MotionClipDef>,
+    #[serde(default)]
+    pub start_sec: f32,
+    #[serde(default)]
+    pub end_sec: Option<f32>,
+    #[serde(default = "default_mix_duration")]
+    pub mix_duration: f32,
+    #[serde(default = "default_one_f32")]
+    pub alpha: f32,
+    #[serde(default = "default_one_f32")]
+    pub time_scale: f32,
+    #[serde(default)]
+    pub looped: bool,
+    #[serde(default)]
+    pub additive: bool,
+    #[serde(default = "default_true")]
+    pub hold_last: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

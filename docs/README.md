@@ -11,7 +11,7 @@ Indeks dokumentasi repository. **Kode dan perilaku runtime menjadi sumber kebena
 | [`architecture/final-project/`](architecture/final-project/) | Visi film studio dan roadmap pipeline produksi | [Visi](architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md) · [Indeks fase](architecture/final-project/README.md) |
 | [`architecture/gerak/`](architecture/gerak/) | Character Motion Engine dan Universal Motion | [Indeks gerak](architecture/gerak/README.md) · [Contract spec](architecture/gerak/UNIVERSAL-MOTION-SPEC.md) |
 | [`architecture/raster-360/`](architecture/raster-360/) | Riset raster → rotasi 360°: batas informasi, opsi non-AI, model image-to-3D, dan rekomendasi pipeline | [Laporan riset](architecture/raster-360/RASTER-TO-360-RESEARCH.md) · [Laporan implementasi](architecture/raster-360/RASTER-TO-360-IMPLEMENTATION-REPORT.md) · [Sheet karakter → 3D bergerak](architecture/raster-360/CHARACTER-SHEET-TO-ANIMATABLE-3D.md) |
-| [`references/spine-runtimes/`](references/spine-runtimes/) | Riset adopsi Spine Runtimes: arsitektur playback, lisensi, gap Aetheria, dan usulan `AnimationState` | [Laporan adopsi](references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md) |
+| [`references/spine-runtimes/`](references/spine-runtimes/) | Riset adopsi Spine Runtimes: arsitektur playback, lisensi, gap Aetheria, dan usulan `AnimationState` | [Laporan adopsi](references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md) · [Laporan implementasi](references/spine-runtimes/SPINE-ADOPTION-IMPLEMENTATION-REPORT.md) |
 | [`legal/`](legal/) | Lisensi data gerak/model dan atribusi | [Kredit gerak](legal/CREDITS-GERAK.md) · [Lisensi data](legal/LISENSI-DATA-GERAK.md) · [Lisensi model](legal/LISENSI-MODEL-KARAKTER.md) |
 
 ## Baca berdasarkan tugas
