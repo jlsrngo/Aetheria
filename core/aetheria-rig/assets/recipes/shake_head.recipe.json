@@ -1,0 +1,46 @@
+{
+  "version": 1,
+  "id": "shake_head",
+  "doc": "Side-to-side disagreement head shake with planted feet.",
+  "params": [
+    { "name": "intensity", "type": "number", "min": 0.2, "max": 1.0, "default": 0.7, "doc": "Head yaw amplitude" },
+    { "name": "durationSec", "type": "number", "min": 0.6, "max": 5.0, "default": 1.5, "doc": "Total duration in seconds" }
+  ],
+  "duration": { "p": "durationSec" },
+  "tracks": [
+    {
+      "ch": "headYaw",
+      "keys": [[0.0, 0.0], [{ "p": "durationSec" }, 0.0]],
+      "osc": [
+        {
+          "amp": { "p": "intensity", "lin": [24.0, 50.0] },
+          "hz": 2.0,
+          "phase": 0.0,
+          "env": [
+            [0.0, 0.0],
+            [{ "p": "durationSec", "mul": 0.15 }, 1.0],
+            [{ "p": "durationSec", "mul": 0.82 }, 1.0],
+            [{ "p": "durationSec" }, 0.0]
+          ]
+        }
+      ]
+    },
+    {
+      "ch": "leanSide",
+      "keys": [[0.0, 0.0], [{ "p": "durationSec" }, 0.0]],
+      "osc": [
+        {
+          "amp": { "p": "intensity", "lin": [0.10, 0.18] },
+          "hz": 2.0,
+          "phase": 0.0,
+          "env": [
+            [0.0, 0.0],
+            [{ "p": "durationSec", "mul": 0.15 }, 1.0],
+            [{ "p": "durationSec", "mul": 0.82 }, 1.0],
+            [{ "p": "durationSec" }, 0.0]
+          ]
+        }
+      ]
+    }
+  ]
+}

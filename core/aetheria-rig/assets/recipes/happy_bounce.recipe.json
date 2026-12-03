@@ -1,0 +1,72 @@
+{
+  "version": 1,
+  "id": "happy_bounce",
+  "doc": "Energetic bouncing pulse while raising one or both hands.",
+  "params": [
+    { "name": "side", "type": "choice", "options": ["left", "right", "both"], "default": "left", "doc": "Arm side raised while bouncing" },
+    { "name": "intensity", "type": "number", "min": 0.2, "max": 1.0, "default": 0.7, "doc": "Bounce energy" },
+    { "name": "durationSec", "type": "number", "min": 0.8, "max": 6.0, "default": 2.0, "doc": "Total duration in seconds" }
+  ],
+  "duration": { "p": "durationSec" },
+  "loop": true,
+  "tracks": [
+    {
+      "ch": "crouch",
+      "keys": [
+        [0.0, 0.0],
+        [{ "p": "durationSec", "mul": 0.10 }, 0.16, "in_out_cubic"],
+        [{ "p": "durationSec", "mul": 0.88 }, 0.16],
+        [{ "p": "durationSec" }, 0.0, "in_out_cubic"]
+      ],
+      "osc": [
+        {
+          "amp": { "p": "intensity", "lin": [0.09, 0.15] },
+          "hz": 2.0,
+          "phase": 0.0,
+          "env": [
+            [0.0, 0.0],
+            [{ "p": "durationSec", "mul": 0.10 }, 1.0],
+            [{ "p": "durationSec", "mul": 0.88 }, 1.0],
+            [{ "p": "durationSec" }, 0.0]
+          ]
+        }
+      ]
+    },
+    {
+      "ch": "armL.raise",
+      "keys": [
+        [0.0, 0.0],
+        [{ "p": "durationSec", "mul": 0.16 }, { "by": "side", "map": { "left": 0.92, "right": 0.15, "both": 0.92 } }, "in_out_cubic"],
+        [{ "p": "durationSec", "mul": 0.82 }, { "by": "side", "map": { "left": 0.92, "right": 0.15, "both": 0.92 } }],
+        [{ "p": "durationSec" }, 0.0, "in_out_cubic"]
+      ]
+    },
+    {
+      "ch": "armR.raise",
+      "keys": [
+        [0.0, 0.0],
+        [{ "p": "durationSec", "mul": 0.16 }, { "by": "side", "map": { "left": 0.15, "right": 0.92, "both": 0.92 } }, "in_out_cubic"],
+        [{ "p": "durationSec", "mul": 0.82 }, { "by": "side", "map": { "left": 0.15, "right": 0.92, "both": 0.92 } }],
+        [{ "p": "durationSec" }, 0.0, "in_out_cubic"]
+      ]
+    },
+    {
+      "ch": "armL.out",
+      "keys": [
+        [0.0, 0.0],
+        [{ "p": "durationSec", "mul": 0.16 }, { "by": "side", "map": { "left": 0.55, "right": 0.10, "both": 0.55 } }, "in_out_cubic"],
+        [{ "p": "durationSec", "mul": 0.82 }, { "by": "side", "map": { "left": 0.55, "right": 0.10, "both": 0.55 } }],
+        [{ "p": "durationSec" }, 0.0, "in_out_cubic"]
+      ]
+    },
+    {
+      "ch": "armR.out",
+      "keys": [
+        [0.0, 0.0],
+        [{ "p": "durationSec", "mul": 0.16 }, { "by": "side", "map": { "left": 0.10, "right": 0.55, "both": 0.55 } }, "in_out_cubic"],
+        [{ "p": "durationSec", "mul": 0.82 }, { "by": "side", "map": { "left": 0.10, "right": 0.55, "both": 0.55 } }],
+        [{ "p": "durationSec" }, 0.0, "in_out_cubic"]
+      ]
+    }
+  ]
+}

@@ -33,6 +33,8 @@ pub(crate) struct SceneAssetCaches {
     pub cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     pub marker_tracks_cache: HashMap<String, MarkerTrack>,
     pub channel_motions_cache: HashMap<String, CompiledChannelMotion>,
+    pub beat_intents_cache: HashMap<usize, Vec<(f32, CompiledChannelMotion)>>,
+    pub beat_intent_warnings: Vec<String>,
     pub part_sets_cache: HashMap<String, PreparedPartSet>,
     pub blueprints_cache: HashMap<String, CompiledBlueprint>,
     pub unified_rigs_cache: HashMap<String, UnifiedAnimeRig>,
@@ -164,17 +166,27 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
-    // Preload open-authoring `*.motion.json` clips strictly inside project_root
+    // Preload open-authoring `*.motion.json` and `*.channel.json` clips strictly inside project_root
     let mut motion_clips_cache = HashMap::new();
+    let mut channel_motions_cache = HashMap::new();
+    let channels_reg = ControlChannels::load_embedded();
     for beat in &spec.timeline {
         if let Some(ref raw_mc) = beat.motion_clip {
             let rel = raw_mc.trim();
-            if rel.is_empty() || motion_clips_cache.contains_key(rel) {
+            if rel.is_empty() {
                 continue;
             }
-            let canon = resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
-            let clip = MotionClipDef::load_from_file(&canon)?;
-            motion_clips_cache.insert(rel.to_string(), clip);
+            if rel.to_ascii_lowercase().ends_with(".channel.json") {
+                if !channel_motions_cache.contains_key(rel) {
+                    let canon = resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
+                    let doc = ChannelMotionDoc::load_from_file(&canon, channels_reg)?;
+                    channel_motions_cache.insert(rel.to_string(), doc.compile(channels_reg)?);
+                }
+            } else if !motion_clips_cache.contains_key(rel) {
+                let canon = resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
+                let clip = MotionClipDef::load_from_file(&canon)?;
+                motion_clips_cache.insert(rel.to_string(), clip);
+            }
         }
     }
     for a in &spec.actors {
@@ -366,8 +378,6 @@ pub(crate) fn preload_scene_assets(
     }
 
     // Preload stateless numerical channel motion documents (`channel_motion_path` & `inline_channel_motion`)
-    let mut channel_motions_cache = HashMap::new();
-    let channels_reg = ControlChannels::load_embedded();
     for a in &spec.actors {
         if let Some(ref inline_cm) = a.inline_channel_motion {
             let compiled = inline_cm.compile(channels_reg)?;
@@ -387,6 +397,36 @@ pub(crate) fn preload_scene_assets(
                 channel_motions_cache.insert(rel.to_string(), compiled);
             }
         }
+    }
+
+    // Compile beat-level declarative `intent` recipes into beat-local `ChannelMotionDoc` overlays
+    let mut beat_intents_cache: HashMap<usize, Vec<(f32, CompiledChannelMotion)>> = HashMap::new();
+    let mut beat_intent_warnings: Vec<String> = Vec::new();
+    let recipe_cat = crate::recipe::RecipeCatalog::load_embedded();
+    for (bi, beat) in spec.timeline.iter().enumerate() {
+        if beat.intent.is_empty() {
+            continue;
+        }
+        if let Some(actor) = spec.actors.iter().find(|a| a.id == beat.actor) {
+            if let Some(rel_cm) = actor.channel_motion_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if channel_motions_cache.get(rel_cm).is_some_and(|c| !c.is_overlay()) {
+                    return Err(format!(
+                        "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama channelMotionPath mode replace pada aktor '{}' (ubah layerMode menjadi 'overlay')",
+                        actor.id
+                    ));
+                }
+            }
+        }
+        let beat_dur = (beat.t[1] - beat.t[0]).max(0.0);
+        let mut compiled_list = Vec::with_capacity(beat.intent.len());
+        for item in &beat.intent {
+            let start_sec = item.start_sec.unwrap_or(0.0);
+            let rdef = recipe_cat.require(item.recipe.trim())?;
+            let outcome = rdef.compile(item.params.as_ref(), beat_dur, start_sec, channels_reg)?;
+            beat_intent_warnings.extend(outcome.warnings);
+            compiled_list.push((start_sec, outcome.compiled));
+        }
+        beat_intents_cache.insert(bi, compiled_list);
     }
 
     let empty_palette = HashMap::new();
@@ -471,6 +511,8 @@ pub(crate) fn preload_scene_assets(
         cutout_rigs_cache,
         marker_tracks_cache,
         channel_motions_cache,
+        beat_intents_cache,
+        beat_intent_warnings,
         part_sets_cache,
         blueprints_cache,
         unified_rigs_cache,

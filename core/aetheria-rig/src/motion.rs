@@ -13,10 +13,12 @@ pub fn eval_ease(name: Option<&str>, x: f32) -> f32 {
     eval_fcurve_ease(name, None, x)
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ActorTimelineState {
     pub pos: Vec3,
     pub yaw_deg: f32,
+    pub turn_start_yaw_deg: f32,
+    pub turn_delta_deg: f32,
     pub base_action: String,
     pub upper_action: Option<String>,
     pub upper_weight: f32,
@@ -29,6 +31,7 @@ pub struct ActorTimelineState {
     pub look_at: [f32; 2],
     pub bvh_path: Option<String>,
     pub motion_clip: Option<String>,
+    pub beat_idx: Option<usize>,
     pub speaking: bool,
     pub hand_pose: Option<String>,
     pub hand_l_pose: Option<String>,
@@ -46,8 +49,12 @@ pub fn evaluate_actor_timeline(
     props: &HashMap<String, &PropSpec>,
     t: f32,
 ) -> ActorTimelineState {
-    let mut beats: Vec<&TimelineBeat> = timeline.iter().filter(|b| b.actor == actor.id).collect();
-    beats.sort_by(|a, b| a.t[0].total_cmp(&b.t[0]));
+    let mut beats: Vec<(usize, &TimelineBeat)> = timeline
+        .iter()
+        .enumerate()
+        .filter(|(_, b)| b.actor == actor.id)
+        .collect();
+    beats.sort_by(|a, b| a.1.t[0].total_cmp(&b.1.t[0]));
 
     let mut cur_pos = Vec3::from_array(actor.start_pos);
     let mut cur_yaw = actor.start_yaw;
@@ -56,7 +63,7 @@ pub fn evaluate_actor_timeline(
     let mut cur_seat = 0.28f32;
     let mut last_t1 = 0.0f32;
 
-    for beat in &beats {
+    for (orig_idx, beat) in &beats {
         let t0 = beat.t[0];
         let t1 = beat.t[1].max(t0 + 1e-4);
         let dur = t1 - t0;
@@ -78,6 +85,8 @@ pub fn evaluate_actor_timeline(
             return ActorTimelineState {
                 pos: cur_pos,
                 yaw_deg: cur_yaw,
+                turn_start_yaw_deg: cur_yaw,
+                turn_delta_deg: 0.0,
                 base_action: "idle".to_string(),
                 upper_action: None,
                 upper_weight: 0.0,
@@ -90,6 +99,7 @@ pub fn evaluate_actor_timeline(
                 look_at: cur_look,
                 bvh_path: None,
                 motion_clip: None,
+                beat_idx: None,
                 speaking: false,
                 hand_pose: None,
                 hand_l_pose: None,
@@ -164,6 +174,8 @@ pub fn evaluate_actor_timeline(
             return ActorTimelineState {
                 pos,
                 yaw_deg,
+                turn_start_yaw_deg: start_yaw,
+                turn_delta_deg: end_yaw - start_yaw,
                 base_action: beat.base.clone(),
                 upper_action: beat.upper.clone(),
                 upper_weight: upper_w,
@@ -187,6 +199,7 @@ pub fn evaluate_actor_timeline(
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
                     .map(String::from),
+                beat_idx: Some(*orig_idx),
                 speaking: beat.speaking.unwrap_or(false),
                 hand_pose: beat.hand_pose.clone(),
                 hand_l_pose: beat.hand_l_pose.clone(),
@@ -214,6 +227,8 @@ pub fn evaluate_actor_timeline(
     ActorTimelineState {
         pos: cur_pos,
         yaw_deg: cur_yaw,
+        turn_start_yaw_deg: cur_yaw,
+        turn_delta_deg: 0.0,
         base_action: "idle".to_string(),
         upper_action: None,
         upper_weight: 0.0,
@@ -226,6 +241,7 @@ pub fn evaluate_actor_timeline(
         look_at: cur_look,
         bvh_path: None,
         motion_clip: None,
+        beat_idx: None,
         speaking: false,
         hand_pose: None,
         hand_l_pose: None,

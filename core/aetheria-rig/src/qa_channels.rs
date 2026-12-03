@@ -6,10 +6,12 @@
 
 use crate::channel_motion::CompiledChannelMotion;
 use crate::custom_bone_channels::ChannelBounds;
+use crate::intent_feedback::{FeedbackSuggestion, Rfc6902Op};
 use crate::scene::RigScene;
 use crate::skeleton::{BoneId, WorldSkeleton};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -57,6 +59,8 @@ pub struct ChannelQaReport {
     pub seam: SeamSummary,
     pub alias_risk: Vec<String>,
     pub issues: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suggestions: Vec<FeedbackSuggestion>,
 }
 
 fn r3(v: f32) -> f32 {
@@ -90,6 +94,7 @@ const JOINT_GROUPS: &[(&str, &[BoneId])] = &[
 ];
 
 struct TrackAcc {
+    ti: usize,
     id: String,
     bounds: ChannelBounds,
     is_rate: bool,
@@ -114,14 +119,16 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
     let mut ranked_issues: Vec<(u8, String)> = Vec::new();
     let mut all_channels: Vec<ChannelQaMetric> = Vec::new();
     let mut alias_risk: Vec<String> = Vec::new();
+    let mut suggestions: Vec<FeedbackSuggestion> = Vec::new();
     let mut joint_peaks: [f32; 7] = [0.0; 7];
     let mut max_drift = 0.0f32;
     let mut max_ground_pen = 0.0f32;
     let mut total_clamp_frames = 0usize;
     let mut worst_seam = 1.0f32;
 
-    for actor in &scene.spec.actors {
+    for (ai, actor) in scene.spec.actors.iter().enumerate() {
         let cm_opt: Option<&CompiledChannelMotion> = scene.actor_channel_motion(actor);
+        let cm_inline = actor.inline_channel_motion.is_some();
         let scale = actor.scale.max(0.2);
         let props = scene.actor_props(actor);
         let max_leg_reach = (props.thigh_len + props.shin_len) * scale;
@@ -134,6 +141,7 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
                 for ti in 0..cm.track_count() {
                     let (id, bounds, is_rate, is_animated) = cm.track_meta(ti);
                     v.push(TrackAcc {
+                        ti,
                         id: id.to_string(),
                         bounds,
                         is_rate,
@@ -151,10 +159,45 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
             .unwrap_or_default();
 
         if let Some(cm) = cm_opt {
+            let doc_pfx = if cm_inline { format!("/actors/{ai}/inlineChannelMotion") } else { String::new() };
             for risk in cm.aliasing_risks(fps) {
                 ranked_issues.push((1, risk.clone()));
                 alias_risk.push(risk);
                 status = worst(status, "warn");
+            }
+            let nyquist = (fps as f32) * 0.5;
+            for (ti, tr) in cm.doc.tracks.iter().enumerate() {
+                for (oi, osc) in tr.osc.iter().enumerate() {
+                    if osc.hz > nyquist {
+                        let safe_hz = r3((nyquist * 0.85).max(0.1));
+                        let path = format!("{doc_pfx}/tracks/{ti}/osc/{oi}/hz");
+                        suggestions.push(FeedbackSuggestion {
+                            code: "ALIAS_HZ".into(),
+                            path: path.clone(),
+                            message: format!("Set {} osc[{oi}].hz={safe_hz} (<= Nyquist {nyquist:.1} Hz)", tr.ch),
+                            candidates: vec![format!("{safe_hz}")],
+                            patch: Some(vec![Rfc6902Op { op: "replace".into(), path, value: Some(json!(safe_hz)) }]),
+                        });
+                    }
+                }
+                if cm.doc.looping {
+                    if let Some(ref ks) = tr.keys {
+                        if ks.len() >= 2 && (ks[0].v - ks[ks.len() - 1].v).abs() > 1e-3 {
+                            let last = ks.len() - 1;
+                            let path = format!("{doc_pfx}/tracks/{ti}/keys/{last}/1");
+                            let target_v = r3(ks[0].v);
+                            suggestions.push(FeedbackSuggestion {
+                                code: "LOOP_SEAM".into(),
+                                path: path.clone(),
+                                message: format!("Loop mismatch on {} end={:.3} != start={:.3}; set end={target_v}", tr.ch, ks[last].v, ks[0].v),
+                                candidates: vec![format!("{target_v}")],
+                                patch: Some(vec![Rfc6902Op { op: "replace".into(), path, value: Some(json!(target_v)) }]),
+                            });
+                            status = worst(status, "warn");
+                            ranked_issues.push((1, format!("loop_seam: {} start={:.3} != end={:.3}; set keys[{last}]={target_v}", tr.ch, ks[0].v, ks[last].v)));
+                        }
+                    }
+                }
             }
         }
 
@@ -230,17 +273,9 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
                     frame_clamped = true;
                 }
                 if let Some(horiz) = slide_opt {
-                    // Measured on EVERY ground_locked foot regardless of base_action (M3 step 1).
-                    // During pure in-place pivot spins (turnYawDeg with stationary root_pos),
-                    // subtract the rigid pivot arc around root_pos so smooth spins do not false-positive.
-                    let eff_drift = match (in_place_yaw_delta, prev_before, *prev_slot) {
-                        (Some(dyaw), Some(p0), Some(p1)) => {
-                            let expected = pose.root_pos + glam::Quat::from_rotation_y(dyaw) * (p0 - pose.root_pos);
-                            Vec3::new(p1.x - expected.x, 0.0, p1.z - expected.z).length()
-                        }
-                        _ => horiz,
-                    };
-                    max_drift = max_drift.max(eff_drift);
+                    // Honest world-space drift measurement on every ground_locked foot (Prompt 23 M1).
+                    let _ = (in_place_yaw_delta, prev_before);
+                    max_drift = max_drift.max(horiz);
                 }
             }
             prev_root_pos = Some(pose.root_pos);
@@ -331,20 +366,82 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
                 prev_v_rate = Some(rate);
             }
 
-            if sat_pct >= 40.0 {
-                status = worst(status, "fail");
+            if sat_pct >= 10.0 {
+                let lvl = if sat_pct >= 40.0 { 2 } else { 1 };
+                status = worst(status, if lvl == 2 { "fail" } else { "warn" });
                 let (t0, t1) = (acc.sat_t_min.unwrap_or(0.0), acc.sat_t_max.unwrap_or(dur));
-                ranked_issues.push((2, format!("{} saturated {:.1}% ({}) at t={:.2}..{:.2}s: reduce amplitude, gain, or rate", acc.id, sat_pct, acc.sat_side, t0, t1)));
-            } else if sat_pct >= 10.0 {
-                status = worst(status, "warn");
-                let (t0, t1) = (acc.sat_t_min.unwrap_or(0.0), acc.sat_t_max.unwrap_or(dur));
-                ranked_issues.push((1, format!("{} saturated {:.1}% ({}) at t={:.2}..{:.2}s: reduce amplitude, gain, or rate", acc.id, sat_pct, acc.sat_side, t0, t1)));
+                let width = (acc.bounds.max - acc.bounds.min).max(1e-3);
+                let excess = acc.max_windup_excess.max(0.02 * width);
+                let doc_pfx = if cm_inline { format!("/actors/{ai}/inlineChannelMotion") } else { String::new() };
+                let tr_raw = cm_opt.and_then(|cm| cm.doc.tracks.get(acc.ti));
+                let mut advice = String::new();
+                if let Some(tr) = tr_raw {
+                    if let Some((oi, osc)) = tr.osc.iter().enumerate().max_by(|a, b| a.1.amp.total_cmp(&b.1.amp)) {
+                        let new_amp = r3((osc.amp - excess - 0.01).clamp(0.01, osc.amp * 0.85));
+                        let path = format!("{doc_pfx}/tracks/{}/osc/{oi}/amp", acc.ti);
+                        advice = format!("set osc[{oi}].amp={new_amp} (was {:.3})", osc.amp);
+                        suggestions.push(FeedbackSuggestion {
+                            code: "SATURATION_AMP".into(), path: path.clone(),
+                            message: format!("{} saturated {:.1}% ({}): {advice}", acc.id, sat_pct, acc.sat_side),
+                            candidates: vec![format!("{new_amp}")],
+                            patch: Some(vec![Rfc6902Op { op: "replace".into(), path, value: Some(json!(new_amp)) }]),
+                        });
+                    } else if let Some(ref fl) = tr.follow {
+                        let new_gain = r3(fl.gain * (width / (width + excess * 2.0)).clamp(0.1, 0.85));
+                        let path = format!("{doc_pfx}/tracks/{}/follow/gain", acc.ti);
+                        advice = format!("set follow.gain={new_gain} (was {:.3})", fl.gain);
+                        suggestions.push(FeedbackSuggestion {
+                            code: "SATURATION_GAIN".into(), path: path.clone(),
+                            message: format!("{} saturated {:.1}% ({}): {advice}", acc.id, sat_pct, acc.sat_side),
+                            candidates: vec![format!("{new_gain}")],
+                            patch: Some(vec![Rfc6902Op { op: "replace".into(), path, value: Some(json!(new_gain)) }]),
+                        });
+                    } else if let Some(ref ks) = tr.keys {
+                        let mut ops = Vec::new();
+                        for (ki, k) in ks.iter().enumerate() {
+                            if k.v > acc.bounds.max || k.v < acc.bounds.min {
+                                let clamped = r3(k.v.clamp(acc.bounds.min, acc.bounds.max));
+                                ops.push(Rfc6902Op { op: "replace".into(), path: format!("{doc_pfx}/tracks/{}/keys/{ki}/1", acc.ti), value: Some(json!(clamped)) });
+                            }
+                        }
+                        if !ops.is_empty() {
+                            advice = format!("clamp {} out-of-range key(s) to [{:.2}..={:.2}]", ops.len(), acc.bounds.min, acc.bounds.max);
+                            suggestions.push(FeedbackSuggestion {
+                                code: "SATURATION_KEY".into(), path: ops[0].path.clone(),
+                                message: format!("{} saturated {:.1}% ({}): {advice}", acc.id, sat_pct, acc.sat_side),
+                                candidates: vec![], patch: Some(ops),
+                            });
+                        }
+                    }
+                }
+                if advice.is_empty() {
+                    let safe_amp = r3((width * 0.45).max(0.01));
+                    advice = format!("limit peak excursion within [{:.2}..={:.2}] (max amp ~{safe_amp})", acc.bounds.min, acc.bounds.max);
+                }
+                ranked_issues.push((lvl, format!("{} saturated {:.1}% ({}) at t={:.2}..{:.2}s: {advice}", acc.id, sat_pct, acc.sat_side, t0, t1)));
             }
 
             if acc.is_rate && acc.max_windup_excess > 0.05 {
                 let lvl = if sat_pct >= 40.0 { 2 } else { 1 };
                 status = worst(status, if lvl == 2 { "fail" } else { "warn" });
-                ranked_issues.push((lvl, format!("rate_windup: {} exceeded bounds by {:.3} ({}): reduce rate integral", acc.id, acc.max_windup_excess, acc.sat_side)));
+                let width = (acc.bounds.max - acc.bounds.min).max(1e-3);
+                let fac = ((width * 0.45) / (width * 0.5 + acc.max_windup_excess)).clamp(0.1, 0.85);
+                let doc_pfx = if cm_inline { format!("/actors/{ai}/inlineChannelMotion") } else { String::new() };
+                if let Some(tr) = cm_opt.and_then(|cm| cm.doc.tracks.get(acc.ti)) {
+                    if let Some(ref rspec) = tr.rate {
+                        let ops: Vec<Rfc6902Op> = rspec.keys.iter().enumerate().filter(|(_, k)| k.v.abs() > 1e-4).map(|(ki, k)| {
+                            Rfc6902Op { op: "replace".into(), path: format!("{doc_pfx}/tracks/{}/rate/keys/{ki}/1", acc.ti), value: Some(json!(r3(k.v * fac))) }
+                        }).collect();
+                        if !ops.is_empty() {
+                            suggestions.push(FeedbackSuggestion {
+                                code: "RATE_WINDUP".into(), path: ops[0].path.clone(),
+                                message: format!("rate_windup {}: scale rate keys by {fac:.2}x", acc.id),
+                                candidates: vec![], patch: Some(ops),
+                            });
+                        }
+                    }
+                }
+                ranked_issues.push((lvl, format!("rate_windup: {} exceeded bounds by {:.3} ({}): scale rate by {fac:.2}x", acc.id, acc.max_windup_excess, acc.sat_side)));
             }
 
             if acc.is_animated && variance <= 1e-6 {
@@ -415,6 +512,7 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
 
     ranked_issues.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
     let issues: Vec<String> = ranked_issues.into_iter().take(12).map(|(_, s)| s).collect();
+    suggestions.truncate(6);
 
     ChannelQaReport {
         schema: "aetheria.channel_qa.v1".to_string(),
@@ -431,5 +529,6 @@ pub fn evaluate_channel_qa(scene: &RigScene, sample_fps: Option<u32>) -> Channel
         seam: SeamSummary { jump_ratio: (worst_seam * 100.0).round() / 100.0 },
         alias_risk,
         issues,
+        suggestions,
     }
 }

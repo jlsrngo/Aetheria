@@ -56,6 +56,8 @@ pub struct RigScene {
     cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
     channel_motions_cache: HashMap<String, crate::channel_motion::CompiledChannelMotion>,
+    beat_intents_cache: HashMap<usize, Vec<(f32, crate::channel_motion::CompiledChannelMotion)>>,
+    pub(crate) beat_intent_warnings: Vec<String>,
     part_sets_cache: HashMap<String, PreparedPartSet>,
     blueprints_cache: HashMap<String, crate::character_blueprint::CompiledBlueprint>,
     unified_rigs_cache: HashMap<String, crate::unified_anime_base::UnifiedAnimeRig>,
@@ -88,6 +90,8 @@ impl RigScene {
             cutout_rigs_cache: caches.cutout_rigs_cache,
             marker_tracks_cache: caches.marker_tracks_cache,
             channel_motions_cache: caches.channel_motions_cache,
+            beat_intents_cache: caches.beat_intents_cache,
+            beat_intent_warnings: caches.beat_intent_warnings,
             part_sets_cache: caches.part_sets_cache,
             blueprints_cache: caches.blueprints_cache,
             unified_rigs_cache: caches.unified_rigs_cache,
@@ -286,6 +290,26 @@ impl RigScene {
                     tl.yaw_deg.to_radians(),
                     a_props,
                     scale,
+                );
+                if tl.upper_action.is_some() && tl.upper_weight > 0.01 {
+                    let upper_pose = build_procedural_pose(tl, a_props, scale, t);
+                    pose.blend_upper(&upper_pose, tl.upper_weight);
+                }
+                return pose;
+            }
+            if let Some(cm) = self.channel_motions_cache.get(mc_rel) {
+                let reg = crate::control_channels::ControlChannels::load_embedded();
+                let (rig_pose, _) = cm.sample_with_meta(reg, tl.local_t);
+                let mut pose = crate::control_rig::solve_control_rig_pose(
+                    rig_pose,
+                    tl.pos,
+                    tl.yaw_deg.to_radians(),
+                    a_props,
+                    scale,
+                );
+                crate::custom_bone_channels::apply_bone_channel_euler_deltas(
+                    &mut pose,
+                    &cm.sample_custom_bone_values(tl.local_t),
                 );
                 if tl.upper_action.is_some() && tl.upper_weight > 0.01 {
                     let upper_pose = build_procedural_pose(tl, a_props, scale, t);
@@ -550,6 +574,29 @@ impl RigScene {
                 let (al, hl) = apply_channel_motion_overlay(&mut pose, compiled, reg, &mut tl, a_props, actor.scale, t);
                 arms_locked |= al;
                 head_locked |= hl;
+            }
+        }
+        // Beat-level `intent` overlays run in beat-local `(tl.local_t - start_sec)` AFTER actor-level
+        // overlays and crossfade, and BEFORE beat semantic targets (`focusTarget` / `reachProp`).
+        if let Some(bi) = tl.beat_idx {
+            if let Some(intents) = self.beat_intents_cache.get(&bi) {
+                let reg = crate::control_channels::ControlChannels::load_embedded();
+                for (start_sec, compiled) in intents {
+                    let intent_t = tl.local_t - *start_sec;
+                    if intent_t >= -1e-4 {
+                        let (al, hl) = apply_channel_motion_overlay(
+                            &mut pose,
+                            compiled,
+                            reg,
+                            &mut tl,
+                            a_props,
+                            actor.scale,
+                            intent_t.max(0.0),
+                        );
+                        arms_locked |= al;
+                        head_locked |= hl;
+                    }
+                }
             }
         }
         if apply_semantics {

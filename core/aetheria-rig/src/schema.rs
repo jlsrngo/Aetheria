@@ -196,9 +196,63 @@ impl RigFilmSpec {
                 crate::part_tree::validate_palette_swap(ps, &format!("Actor '{}'.palette_swap", a.id))?;
             }
         }
-        for b in &self.timeline {
+        for (bi, b) in self.timeline.iter().enumerate() {
             if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[1] < b.t[0] {
                 return Err(format!("Invalid timeline beat range [{}, {}]", b.t[0], b.t[1]));
+            }
+            if b.intent.len() > crate::recipe::MAX_INTENTS_PER_BEAT {
+                return Err(format!(
+                    "[PERIKSA] timeline[{bi}].intent memiliki {} entri (batas {})",
+                    b.intent.len(),
+                    crate::recipe::MAX_INTENTS_PER_BEAT
+                ));
+            }
+            if !b.intent.is_empty() {
+                if let Some(actor) = self.actors.iter().find(|a| a.id == b.actor) {
+                    if actor.marker_track_path.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+                        return Err(format!(
+                            "[PERIKSA] timeline[{bi}].intent tidak dapat digabung dengan markerTrackPath (jalur return dini) pada aktor '{}'",
+                            actor.id
+                        ));
+                    }
+                    if let Some(ref icm) = actor.inline_channel_motion {
+                        let is_ov = icm.layer_mode.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"));
+                        if !is_ov {
+                            return Err(format!(
+                                "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama inlineChannelMotion mode replace pada aktor '{}' (ubah layerMode menjadi 'overlay')",
+                                actor.id
+                            ));
+                        }
+                    }
+                    if !actor.control_rig_keys.is_empty()
+                        && !actor.control_rig_layer_mode.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"))
+                    {
+                        return Err(format!(
+                            "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama controlRigKeys mode replace pada aktor '{}' (atur controlRigLayerMode: 'overlay')",
+                            actor.id
+                        ));
+                    }
+                }
+                let cat = crate::recipe::RecipeCatalog::load_embedded();
+                let reg = crate::control_channels::ControlChannels::load_embedded();
+                let beat_dur = (b.t[1] - b.t[0]).max(0.0);
+                let mut used_groups: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+                for (ii, item) in b.intent.iter().enumerate() {
+                    let s_sec = item.start_sec.unwrap_or(0.0);
+                    if !s_sec.is_finite() || s_sec < 0.0 {
+                        return Err(format!("[PERIKSA] timeline[{bi}].intent[{ii}].startSec={s_sec} harus >= 0"));
+                    }
+                    let recipe_def = cat.require(item.recipe.trim())?;
+                    let outcome = recipe_def.compile(item.params.as_ref(), beat_dur, s_sec, reg)?;
+                    for grp in crate::recipe::touched_channel_groups(&outcome.compiled, reg) {
+                        if let Some(prev_recipe) = used_groups.insert(grp.clone(), recipe_def.id.clone()) {
+                            return Err(format!(
+                                "[PERIKSA] timeline[{bi}].intent: resep '{prev_recipe}' dan '{}' keduanya menyentuh grup '{grp}' dalam beat yang sama",
+                                recipe_def.id
+                            ));
+                        }
+                    }
+                }
             }
             if let Some(ref mc) = b.motion_clip {
                 let trimmed = mc.trim();
@@ -642,6 +696,16 @@ pub struct StyleOverride {
     pub modules: std::collections::HashMap<String, String>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BeatIntentSpec {
+    pub recipe: String,
+    #[serde(default)]
+    pub params: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, alias = "start_sec")]
+    pub start_sec: Option<f32>,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct TimelineBeat {
     pub t: [f32; 2],
@@ -715,6 +779,9 @@ pub struct TimelineBeat {
     /// Optional per-beat normalized UV pivots keyed by cutout part ID or slot.
     #[serde(default, alias = "partPivots")]
     pub part_pivots: std::collections::HashMap<String, [f32; 2]>,
+    /// Declarative high-level motion recipe overlays compiled into beat-local `ChannelMotionDoc`.
+    #[serde(default)]
+    pub intent: Vec<BeatIntentSpec>,
 }
 
 fn default_base_action() -> String {
