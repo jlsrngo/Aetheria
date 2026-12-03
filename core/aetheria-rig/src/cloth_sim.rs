@@ -53,6 +53,10 @@ pub struct ClothMeshSpec {
     pub enable_self_collision: bool,
     #[serde(default = "default_self_radius")]
     pub self_collision_radius: f32,
+    /// Optional Macklin XPBD constraint compliance (`m / N`). When `Some`, solves
+    /// time-step invariant XPBD Lagrange multipliers instead of raw position relaxation.
+    #[serde(default)]
+    pub xpbd_compliance: Option<f32>,
 }
 
 fn default_gravity_y() -> f32 {
@@ -103,6 +107,7 @@ impl Default for ClothMeshSpec {
             thickness_m: 0.012,
             enable_self_collision: false,
             self_collision_radius: 0.02,
+            xpbd_compliance: None,
         }
     }
 }
@@ -171,6 +176,14 @@ pub fn validate_cloth_spec(spec: &ClothMeshSpec, capsules: &[CapsuleCollider]) -
     if spec.substeps == 0 || spec.substeps > 32 || spec.iterations == 0 || spec.iterations > 64 {
         return Err("[PERIKSA] cloth substeps/iterations out of valid bounds".to_string());
     }
+    if let Some(alpha) = spec.xpbd_compliance {
+        if !alpha.is_finite() || alpha < 0.0 || alpha > 10.0 {
+            return Err(format!(
+                "[PERIKSA] cloth xpbd_compliance {} must be finite within [0.0, 10.0]",
+                alpha
+            ));
+        }
+    }
     check_vec3(spec.origin, "origin")?;
     check_vec3(spec.wind_accel, "wind_accel")?;
     check_vec3(spec.wind_gust_amp, "wind_gust_amp")?;
@@ -202,6 +215,7 @@ pub struct ClothMeshSim {
     prev_pos: Vec<Vec3>,
     pinned: Vec<bool>,
     constraints: Vec<ClothConstraint>,
+    lambdas: Vec<f32>,
     capsules: Vec<CapsuleCollider>,
     floor_y: Option<f32>,
     sim_time_sec: f32,
@@ -293,16 +307,49 @@ impl ClothMeshSim {
             }
         }
 
+        let constraint_count = constraints.len();
         Ok(Self {
             spec,
             pos,
             prev_pos,
             pinned,
             constraints,
+            lambdas: vec![0.0; constraint_count],
             capsules,
             floor_y,
             sim_time_sec: 0.0,
         })
+    }
+
+    /// Constrains free cloth particles within a `max_radius_m` spherical backstop
+    /// centered at skinned reference positions (`particle_idx, anchor_xyz, max_radius_m`).
+    pub fn apply_skin_backstop_tether(
+        &mut self,
+        tethers: &[(usize, [f32; 3], f32)],
+    ) -> Result<(), String> {
+        for &(idx, anchor, max_radius_m) in tethers {
+            if idx >= self.pos.len() {
+                return Err(format!(
+                    "[PERIKSA] cloth tether index {} >= particle count {}",
+                    idx,
+                    self.pos.len()
+                ));
+            }
+            if !max_radius_m.is_finite() || max_radius_m < 0.0 || anchor.iter().any(|v| !v.is_finite())
+            {
+                return Err("[PERIKSA] invalid finite parameter in cloth backstop tether".to_string());
+            }
+            if self.pinned[idx] {
+                continue;
+            }
+            let a = Vec3::from_array(anchor);
+            let delta = self.pos[idx] - a;
+            let dist = delta.length();
+            if dist > max_radius_m && dist > 1e-6 {
+                self.pos[idx] = a + (delta / dist) * max_radius_m;
+            }
+        }
+        Ok(())
     }
 
     pub fn vertices(&self) -> Vec<[f32; 3]> {
@@ -312,7 +359,11 @@ impl ClothMeshSim {
     pub fn step(&mut self, dt_sec: f32) {
         let sub_dt = dt_sec / self.spec.substeps as f32;
         let sub_dt2 = sub_dt * sub_dt;
-        let damp = 1.0 - self.spec.damping;
+        let damp = if self.spec.xpbd_compliance.is_some() {
+            (1.0 - self.spec.damping).powf(1.0 / self.spec.substeps as f32)
+        } else {
+            1.0 - self.spec.damping
+        };
         let grav = Vec3::new(0.0, self.spec.gravity_y, 0.0);
         let wind_base = Vec3::from_array(self.spec.wind_accel);
         let gust_amp = Vec3::from_array(self.spec.wind_gust_amp);
@@ -367,9 +418,12 @@ impl ClothMeshSim {
                 self.pos[k] = cur + vel + total_acc * sub_dt2;
             }
 
-            // Gauss-Seidel distance constraint solver + inline collider projection
+            // Gauss-Seidel PBD / time-step invariant XPBD constraint solver + collider projection
+            if self.spec.xpbd_compliance.is_some() {
+                self.lambdas.fill(0.0);
+            }
             for _ in 0..self.spec.iterations {
-                for c in &self.constraints {
+                for (c_idx, c) in self.constraints.iter().enumerate() {
                     let p0 = self.pos[c.i];
                     let p1 = self.pos[c.j];
                     let pin0 = self.pinned[c.i];
@@ -382,20 +436,40 @@ impl ClothMeshSim {
                     if dist < 1e-6 {
                         continue;
                     }
-                    let w = (self.spec.stiffness * c.compliance_scale).clamp(0.01, 1.0);
-                    let corr = delta * (((dist - c.rest_len) / dist) * w);
-                    match (pin0, pin1) {
-                        (false, false) => {
-                            self.pos[c.i] = p0 + corr * 0.5;
-                            self.pos[c.j] = p1 - corr * 0.5;
+                    if let Some(base_alpha) = self.spec.xpbd_compliance {
+                        let w0 = if pin0 { 0.0 } else { 1.0 };
+                        let w1 = if pin1 { 0.0 } else { 1.0 };
+                        let alpha = base_alpha / c.compliance_scale.max(0.05);
+                        let alpha_tilde = alpha / sub_dt2.max(1e-8);
+                        let c_err = dist - c.rest_len;
+                        let denom = w0 + w1 + alpha_tilde;
+                        if denom > 1e-9 {
+                            let dlambda = (-c_err - alpha_tilde * self.lambdas[c_idx]) / denom;
+                            self.lambdas[c_idx] += dlambda;
+                            let dir = delta / dist;
+                            if !pin0 {
+                                self.pos[c.i] = p0 - dir * (w0 * dlambda);
+                            }
+                            if !pin1 {
+                                self.pos[c.j] = p1 + dir * (w1 * dlambda);
+                            }
                         }
-                        (true, false) => {
-                            self.pos[c.j] = p1 - corr;
+                    } else {
+                        let w = (self.spec.stiffness * c.compliance_scale).clamp(0.01, 1.0);
+                        let corr = delta * (((dist - c.rest_len) / dist) * w);
+                        match (pin0, pin1) {
+                            (false, false) => {
+                                self.pos[c.i] = p0 + corr * 0.5;
+                                self.pos[c.j] = p1 - corr * 0.5;
+                            }
+                            (true, false) => {
+                                self.pos[c.j] = p1 - corr;
+                            }
+                            (false, true) => {
+                                self.pos[c.i] = p0 + corr;
+                            }
+                            (true, true) => {}
                         }
-                        (false, true) => {
-                            self.pos[c.i] = p0 + corr;
-                        }
-                        (true, true) => {}
                     }
                 }
                 project_colliders(&mut self.pos, &self.pinned, &self.capsules, self.floor_y);
@@ -574,5 +648,32 @@ mod tests {
         bad.cols = 1;
         let err = validate_cloth_spec(&bad, &[]).expect_err("cols=1 must fail");
         assert!(err.contains("[PERIKSA]"));
+    }
+
+    #[test]
+    fn xpbd_compliance_mode_is_stable_across_substeps_and_supports_backstop_tether() {
+        let mut spec_a = ClothMeshSpec::default();
+        spec_a.xpbd_compliance = Some(1e-6);
+        spec_a.substeps = 2;
+        let mut spec_b = spec_a.clone();
+        spec_b.substeps = 8;
+
+        let res_a = simulate_cloth_mesh(&spec_a, &[], Some(0.0), 0.5, 30.0).expect("xpbd 2 substeps");
+        let res_b = simulate_cloth_mesh(&spec_b, &[], Some(0.0), 0.5, 30.0).expect("xpbd 8 substeps");
+        let ya = res_a.frames.last().unwrap().vertices.last().unwrap()[1];
+        let yb = res_b.frames.last().unwrap().vertices.last().unwrap()[1];
+        assert!(ya.is_finite() && yb.is_finite());
+        assert!((ya - yb).abs() < 0.08, "XPBD drape should stay close across substeps: {ya} vs {yb}");
+
+        let mut sim = ClothMeshSim::new(spec_a, vec![], Some(0.0)).unwrap();
+        for _ in 0..10 {
+            sim.step(1.0 / 60.0);
+        }
+        let target_idx = sim.vertices().len() - 1;
+        let anchor = [0.5, 1.4, 0.2];
+        sim.apply_skin_backstop_tether(&[(target_idx, anchor, 0.05)])
+            .expect("valid tether");
+        let clamped = Vec3::from_array(sim.vertices()[target_idx]);
+        assert!((clamped - Vec3::from_array(anchor)).length() <= 0.0501);
     }
 }
