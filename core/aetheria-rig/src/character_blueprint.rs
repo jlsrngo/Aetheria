@@ -424,6 +424,27 @@ impl CompiledBlueprint {
         self.emit_draw_items_with_skin(actor_id, skel, t_sec, style, None, None, renderer, out);
     }
 
+    /// Evaluates skinned part meshes in world space without GPU upload (for T7 color checks & T8 deformation QA).
+    pub fn evaluate_deformed_parts<'a>(
+        &'a self,
+        skel: &WorldSkeleton,
+        t_sec: f32,
+    ) -> Vec<(&'a str, &'a MeshData, MeshData, [f32; 4])> {
+        let (posed_mats, _) = self.custom_skeleton.evaluate_world_matrices(skel, t_sec);
+        self.parts
+            .iter()
+            .map(|part| {
+                let mut work_mesh = part.rest_mesh.clone();
+                for warp in &part.warp_overrides {
+                    apply_warp_override_to_mesh(&mut work_mesh, warp, t_sec);
+                }
+                let deformed =
+                    skin_mesh_dqs_general(&work_mesh, &part.weights, &self.rest_mats, &posed_mats);
+                (part.id.as_str(), &part.rest_mesh, deformed, part.color)
+            })
+            .collect()
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn emit_draw_items_with_skin(
         &self,

@@ -43,19 +43,30 @@ Setiap butir diuji lewat kompilasi `CompiledBlueprint::compile` nyata pada [`p24
 
 *(Angka bertanda `(*)` diisi sebelum M1; ambang akhir `T6` ditetapkan owner di `STOP-0` setelah melihat plafon konsistensi lembar nyata & baseline basis default.)*
 
-| ID | Gerbang | Ambang Pra-Registrasi | Status M0 (`5391fd2`) |
-|---|---|---|---|
-| **T1** | Tanpa regresi | `m5_*`, `rig_blueprint_cmds`, `vitest`, `typecheck`, `vite-build`, E2E §3 `2x` lulus | Baseline hijau pada `5391fd2` |
-| **T2** | Ingest panel | Tepat `5` tampak, `8` ekspresi, `5` pose, `4` detail, `3` prop (sesuai hitungan verifikasi owner); skala `50%/150%` kotak `±3%`; input buruk -> `[PERIKSA]` tanpa panic | Menunggu `scratch/refs/<id>-sheet.png` |
-| **T3** | Perbandingan multi-tampak | (a) Aspek tetap (`IoU >= 0.97` persegi vs potret); (b) invarian skala `0.5x/1.5x` (`ΔIoU <= 0.01`); (c) bayangan lantai tak terhitung (`IoU >= 0.97`); (d) kontra-contoh pita terdeteksi (`ΔIoU >= 0.03 (*)`); (e) JSON `<= 4 KiB (*)`, deterministik | Compare lama **gagal** (`0.6254` & `0.6897` terbukti!) |
-| **T4** | Palet OKLab | Centroid OKLab per slot aturan data; `ΔE_OK <= 0.03 (*)` antara blueprint & centroid | Belum diuji (M1) |
-| **T5** | Audit ekspresivitas | Semua fitur Lampiran B berstatus Ya/Sebagian/Tidak dengan bukti `CompiledBlueprint` + render GPU | Audit primitif selesai (§1B); 1 celah nyata ditemukan (`tube_lathe` & `offset` pada `attachBone`) |
-| **T6** | Kemiripan siluet | Tampak otoritatif rata-rata `IoU >= 0.80 (*)`, min `>= 0.72 (*)` (`<= 0.9 x plafon_lembar`), 3/4 `>= 0.70 (*)`, `<= 12` iterasi | Menunggu lembar + `STOP-0` |
-| **T7** | Tanpa hardcode identitas | `0` hex/nama/koordinat lembar di Rust non-tes (`rg`) | Patuh (0 edit engine di M0) |
-| **T8** | Deformasi aman | 5 pose aksi: stretch `<= 2.0x (*)`, `0` NaN, terbalik `<= 0.5% (*)`, prop menempel `±1 mm` | Belum diuji (M3) |
-| **T9** | Anggaran & determinisme | `<= 24.000` vertex, `<= 64` part, blueprint `<= 24 KiB (*)`, build/render byte-exact | Mini blueprint teruji (`<= 110` verts) |
-| **T10** | Kebersihan | `Cargo.lock` tetap, tanpa gambar/model aset di git (`scratch/` gitignored), berkas baru `<= ~500` baris | Patuh |
-| **T11** | Live LLM M4 | Protokol M4 hanya dengan `GO M4 <anggaran>` | Belum dijalankan |
+| ID | Gerbang | Ambang Pra-Registrasi | Status M0 (`5391fd2`) | Status M1–M3 Offline (Infrastruktur + Sintetis) |
+|---|---|---|---|---|
+| **T1** | Tanpa regresi | `m5_*`, `rig_blueprint_cmds`, `vitest`, `typecheck`, `vite-build`, E2E §3 `2x` lulus | Baseline hijau pada `5391fd2` | Lulus (`sheet_ingest` + multi-view opt-in tanpa ubah jalur lama; `2x` E2E sukses + 3 jalur gagal `[PERIKSA]`) |
+| **T2** | Ingest panel | Tepat panel sesuai verifikasi owner; skala `50%/150%` kotak `±3%`; sidecar sunting-an menang; input buruk -> `[PERIKSA]` tanpa panic | Menunggu `scratch/refs/<id>-sheet.png` | **Infrastruktur lulus pada fixture sintetis** (`sheet_ingest.rs`: 5 view + 4 panel tanpa gabung bayangan lantai, skala 50%/150% `<= ±3%`, sidecar menang, 4 input jahat `[PERIKSA]`); hitungan lembar nyata menunggu `scratch/refs/<id>-sheet.png` |
+| **T3** | Perbandingan multi-tampak | (a) Aspek tetap (`IoU >= 0.97` persegi vs potret); (b) invarian skala `0.5x/1.5x` (`ΔIoU <= 0.01`); (c) bayangan lantai tak terhitung (`IoU >= 0.97`); (d) kontra-contoh pita terdeteksi (`ΔIoU >= 0.03 (*)`); (e) JSON `<= 4 KiB (*)`, deterministik | Compare lama **gagal** (`0.6254` & `0.6897` terbukti!) | **Lulus penuh** (`view_compare.rs`: T3a–T3e teruji pada fixture sintetis + overlay Red/Blue/Gray + JSON `<= 4 KiB` bit-exact) |
+| **T4** | Palet OKLab | Centroid OKLab per slot aturan data; `ΔE_OK <= 0.03 (*)` antara blueprint & centroid | Belum diuji (M1) | **Lulus penuh** (`sheet_palette.rs` + `assets/palette_slot_rules.json`: deterministik 2 proses, `ΔE_OK <= 0.03`) |
+| **T5** | Audit ekspresivitas | Semua fitur Lampiran B berstatus Ya/Sebagian/Tidak dengan bukti `CompiledBlueprint` + render GPU | Audit primitif selesai (§1B); 1 celah nyata ditemukan (`tube_lathe` & `offset` pada `attachBone`) | Teruji ulang pada `p24_character_pipeline.rs` (`unifiedAnime` + `customChains` + `tubeLathe`/`revolve`/`extrude`/`vector2d` + `decal_paint` `hatch`, GPU render 5 yaw) |
+| **T6** | Kemiripan siluet | Tampak otoritatif rata-rata `IoU >= 0.80 (*)`, min `>= 0.72 (*)` (`<= 0.9 x plafon_lembar`), 3/4 `>= 0.70 (*)`, `<= 12` iterasi | Menunggu lembar + `STOP-0` | **Terblokir untuk lembar nyata** — menunggu `scratch/refs/<id>-sheet.png` + keputusan `STOP-0` (pipa multi-view + `build_blind_comparison_sheet` siap jalan) |
+| **T7** | Tanpa hardcode identitas | `0` hex/nama/koordinat lembar di Rust non-tes; edit 1 warna di blueprint JSON mengubah `color` terkompilasi tanpa edit Rust | Patuh (0 edit engine di M0) | **Lulus penuh** (`p24_t7_zero_hardcoded_sheet_identity_and_json_color_reactivity`: 0 hex lembar di Rust non-tes + reaktivitas warna JSON terbukti) |
+| **T8** | Deformasi aman | 5 pose aksi: stretch `<= 2.0x (*)`, `0` NaN, terbalik `<= 0.5% (*)`, prop menempel `±1 mm`, `qa` tidak fail | Belum diuji (M3) | **Infrastruktur & uji sintetis lulus** (`mesh_deform_qa.rs` + `p24_m3_expressions_attached_prop_5poses_deform_qa_and_360_turntable`: 5 pose `walk/run/wave/sit/crouch`, 8 ekspresi `face_atlas`, prop `±1 mm`, turntable 360° `2x` bit-exact); uji karakter final menunggu lembar nyata |
+| **T9** | Anggaran & determinisme | `<= 24.000` vertex, `<= 64` part, blueprint `<= 24 KiB (*)`, build/render byte-exact | Mini blueprint teruji (`<= 110` verts) | **Lulus** (blueprint sintetis `<= 24 KiB`, `<= 24.000` verts, `<= 64` parts, render 5 yaw & turntable 360° bit-exact `2x`) |
+| **T10** | Kebersihan | `Cargo.lock` tetap, tanpa gambar/model aset di git (`scratch/` gitignored), berkas baru `<= ~500` baris | Patuh | **Lulus** (`Cargo.toml`/`Cargo.lock` tidak disentuh; semua modul Rust baru `<= ~420` baris; nol aset gambar/model di git) |
+| **T11** | Live LLM M4 | Protokol M4 hanya dengan `GO M4 <anggaran>` | Belum dijalankan | **Belum dijalankan** (menunggu izin `GO M4 <anggaran maks token>`) |
+
+---
+
+## 3B. Daftar Modul Prompt 24 M1–M3 Offline (Siap Eksekusi Begitu Lembar Owner Tersedia)
+
+* [`core/aetheria-rig/assets/palette_slot_rules.json`](../../../core/aetheria-rig/assets/palette_slot_rules.json) — aturan pemetaan slot palet OKLab berbasis data (zero hex karakter di Rust).
+* [`core/aetheria-rig/src/sheet_ingest.rs`](../../../core/aetheria-rig/src/sheet_ingest.rs) + [`sheet_palette.rs`](../../../core/aetheria-rig/src/sheet_palette.rs) — deteksi panel tahan bayangan lantai, sidecar `aetheria.character-sheet/v1` (sunting-an owner menang), dan k-means OKLab deterministik.
+* [`core/aetheria-rig/src/view_compare.rs`](../../../core/aetheria-rig/src/view_compare.rs) — normalisasi aspek tetap (`256x256`, 2×2 supersampling), penyelarasan terdaftar (`feetBottom+bboxCenter` / `feetBottom+medianTorsoX`), IoU per pita (`head`/`body`/`legs`), `ceiling`, overlay Red/Blue/Gray, dan `build_blind_comparison_sheet` (lembar buta + berkas kunci terpisah).
+* [`core/aetheria-rig/src/mesh_deform_qa.rs`](../../../core/aetheria-rig/src/mesh_deform_qa.rs) — evaluator deformasi generik `T8` (edge stretch, NaN, segitiga terbalik, stabilitas jarak prop `±1 mm`).
+* [`core/aetheria-engine/src/tool/rig_blueprint_cmds.rs`](../../../core/aetheria-engine/src/tool/rig_blueprint_cmds.rs) + [`rig_studio.rs`](../../../core/aetheria-engine/src/tool/rig_studio.rs) — aksi baru tunggal `sheet_ingest` + jalur opt-in multi-view `compare_silhouette` (`views[]`), perilaku lama utuh.
+* [`core/aetheria-rig/tests/p24_character_pipeline.rs`](../../../core/aetheria-rig/tests/p24_character_pipeline.rs) — integrasi penuh M1–M3 pada fixture sintetis (termasuk GPU 5-yaw, blind sheet, 8 ekspresi `face_atlas`, 5 pose aksi + T8, turntable 360° `2x` deterministik).
 
 ---
 

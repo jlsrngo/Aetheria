@@ -1,0 +1,15 @@
+{
+  "version": 1,
+  "clusters": 8,
+  "rules": [
+    { "slot": "ink", "lMin": 0.0, "lMax": 0.26, "cMin": 0.0, "cMax": 0.08 },
+    { "slot": "cool_dark", "lMin": 0.22, "lMax": 0.50, "cMin": 0.02, "cMax": 0.22, "hMinDeg": 200.0, "hMaxDeg": 290.0 },
+    { "slot": "warm_red", "lMin": 0.30, "lMax": 0.72, "cMin": 0.08, "cMax": 0.35, "hMinDeg": 350.0, "hMaxDeg": 38.0 },
+    { "slot": "skin_warm", "lMin": 0.62, "lMax": 0.94, "cMin": 0.03, "cMax": 0.14, "hMinDeg": 35.0, "hMaxDeg": 85.0 },
+    { "slot": "warm_brown", "lMin": 0.25, "lMax": 0.62, "cMin": 0.03, "cMax": 0.16, "hMinDeg": 25.0, "hMaxDeg": 85.0 },
+    { "slot": "warm_gold", "lMin": 0.55, "lMax": 0.90, "cMin": 0.06, "cMax": 0.26, "hMinDeg": 65.0, "hMaxDeg": 115.0 },
+    { "slot": "cool_green", "lMin": 0.25, "lMax": 0.85, "cMin": 0.04, "cMax": 0.30, "hMinDeg": 115.0, "hMaxDeg": 200.0 },
+    { "slot": "neutral_light", "lMin": 0.70, "lMax": 1.0, "cMin": 0.0, "cMax": 0.05 },
+    { "slot": "neutral_mid", "lMin": 0.26, "lMax": 0.70, "cMin": 0.0, "cMax": 0.05 }
+  ]
+}

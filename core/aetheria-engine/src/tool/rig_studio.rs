@@ -24,8 +24,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "sheet_split", "visual_hull", "auto_rig_hull", "bake_turnaround", "asset_validate", "cutout_propose", "cutout_adjust", "job_ledger"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa` (+ shortlist `gateReport`), `render`, `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `sheet_split`, `visual_hull`, `auto_rig_hull`, `bake_turnaround`, `asset_validate` (validate assets.json + review.json + SHA-256 freshness), `cutout_propose` (non-destructive 2.5D part offset & topological z-order proposal + overlay), `cutout_adjust` (reversible adjustment ledger apply/revert_last/approve), `job_ledger` (idempotent job status/record_intent/transition)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sheet_ingest", "sdf_extrude", "sheet_split", "visual_hull", "auto_rig_hull", "bake_turnaround", "asset_validate", "cutout_propose", "cutout_adjust", "job_ledger"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa` (+ shortlist `gateReport`), `render`, `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset`, `blueprint_validate`, `blueprint_build`, `compare_silhouette` (legacy single-image or opt-in multi-view `views[]` with aspect-preserving bands & overlays), `sheet_ingest` (detect panels with shadow-safe matte + data-driven OKLab palette sidecar `sheet.json`), `sdf_extrude`, `sheet_split`, `visual_hull`, `auto_rig_hull`, `bake_turnaround`, `asset_validate` (validate assets.json + review.json + SHA-256 freshness), `cutout_propose` (non-destructive 2.5D part offset & topological z-order proposal + overlay), `cutout_adjust` (reversible adjustment ledger apply/revert_last/approve), `job_ledger` (idempotent job status/record_intent/transition)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors"], "description": "For `describe`: optional compact topic (`<= 2 KiB`, generated from data)." },
@@ -95,7 +95,12 @@ pub fn rig_studio_tool_definition() -> Value {
         "position": { "type": "array", "items": { "type": "number" } },
         "scale": { "type": "number" },
         "color": { "type": "string" },
-        "renderImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative rendered frame path." }
+        "renderImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative rendered frame path." },
+        "sheetPath": { "type": "string", "description": "For `sheet_ingest` or multi-view `compare_silhouette`: workspace-relative model sheet image path." },
+        "characterId": { "type": "string", "description": "For `sheet_ingest` or multi-view `compare_silhouette`: character folder id under `characters/<id>`." },
+        "sidecarPath": { "type": "string", "description": "For multi-view `compare_silhouette`: workspace-relative path to `sheet.json`." },
+        "paletteRulesPath": { "type": "string", "description": "For `sheet_ingest`: optional workspace-relative OKLab palette slot rules JSON override." },
+        "alignment": { "type": "string", "enum": ["feetBottom+bboxCenter", "feetBottom+medianTorsoX"], "description": "For multi-view `compare_silhouette`: silhouette alignment mode." }
     }) {
         props.extend(extra2);
     }
@@ -894,13 +899,14 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
         "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,
         "compare_silhouette" => crate::tool::rig_blueprint_cmds::execute_compare_silhouette(workspace_dir, args).await,
+        "sheet_ingest" => crate::tool::rig_blueprint_cmds::execute_sheet_ingest(workspace_dir, args).await,
         "asset_validate" => crate::tool::rig_pipeline_cmds::execute_asset_validate(workspace_dir, args).await,
         "cutout_propose" => crate::tool::rig_pipeline_cmds::execute_cutout_propose(workspace_dir, args).await,
         "cutout_adjust" => crate::tool::rig_pipeline_cmds::execute_cutout_adjust(workspace_dir, args).await,
         "job_ledger" => crate::tool::rig_pipeline_cmds::execute_job_ledger(workspace_dir, args).await,
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | sheet_split | visual_hull | auto_rig_hull | bake_turnaround | asset_validate | cutout_propose | cutout_adjust | job_ledger.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sheet_ingest | sdf_extrude | sheet_split | visual_hull | auto_rig_hull | bake_turnaround | asset_validate | cutout_propose | cutout_adjust | job_ledger.", other)
         }),
     }
 }
