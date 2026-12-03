@@ -1,10 +1,33 @@
 # Aetheria Rig Engine Contract (`RIG_API.md`)
 
 Pure-Rust GPU rigging, biomechanics, physics, and MToon toon renderer (`aetheria-rig`).
-**Lightweight Workflow (1 write + ≤ 2 verify calls per artifact):**
-1. Inspect data-generated catalog once: `rig_studio({ action: "describe" })` (returns characters, modules by category, bones, `controlRigRanges`, stages, actions, fcurves, clips).
-2. Write declarative JSON (`rig-film.json`, `*.motion.json`, or `*.profile.json`) in the active isolated workspace.
-3. Verify numerically first (≤ 4 KiB JSON, zero image payload): `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` — pass `includeImages: true` only when visual frames are needed, or call `rig_studio({ action: "qa", specPath: "rig-film.json" })`.
+
+## Mulai Cepat Maksud (`timeline[].intent` + Resep Data — Jalur Utama)
+
+Untuk permintaan gerak biasa, nyatakan **WHAT** via field beat (`yawTo`, `moveTo`, `focusTarget`, `reachProp`, `reachHand`, `handPose`) dan **`timeline[].intent`** (`<= 4` per beat); mesin menghitung durasi, kurva, IK kaki/tangan, dan anti-kliping:
+
+```json
+{
+  "stage": { "props": [{ "id": "box", "kind": "box", "pos": [0.4, 0.0, 0.4] }] },
+  "actors": [{ "id": "hero", "preset": "aria" }],
+  "timeline": [
+    {
+      "t": [0.0, 2.5],
+      "actor": "hero",
+      "focusTarget": "box",
+      "intent": [{ "recipe": "wave", "params": { "side": "right", "intensity": 0.7 } }]
+    }
+  ]
+}
+```
+
+- **Workflow:** (1) panggil `rig_studio({ action: "describe", topic: "recipes" })` (`topics`: `recipes | channels | semantics | errors`, masing-masing `<= 2 KiB`); (2) tulis `rig-film.json`; (3) verifikasi lewat `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` -> baca `digest`, `unknownKeys`, `normalized`, `suggestions[].patch` (RFC 6902), `qaV2`; (4) jalankan `render` setelah `status == "pass"`.
+- **Durasi otomatis:** bila `durationSec` pada `intent` dihilangkan, mesin memakai sisa panjang beat diklem ke rentang resep (dengan peringatan bernomor bila beat terlalu pendek).
+- **Aturan tumpukan (`overlay`):** `intent` beat berjalan dalam waktu lokal beat setelah `actor` overlay dan sebelum `focusTarget`/`reachProp`. Dua `intent` pada satu beat tidak boleh menyentuh `group` tulang yang sama (`[PERIKSA]`). Identitas tak dikenal selalu gagal eksplisit `[PERIKSA]` dengan kandidat terdekat (tanpa fallback diam-diam).
+
+---
+
+**Legacy & Low-Level Reference:**
 4. Export final MP4: `rig_studio({ action: "render", specPath: "rig-film.json", outputName: "<slug>.mp4" })`.
 
 Unknown IDs (preset, hair/module, bone, palette slot, material, ease) always fail loudly with `[PERIKSA]` + valid options (no silent fallback).

@@ -28,6 +28,7 @@ pub fn rig_studio_tool_definition() -> Value {
             "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa` (+ shortlist `gateReport`), `render`, `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `sheet_split`, `visual_hull`, `auto_rig_hull`, `bake_turnaround`, `asset_validate` (validate assets.json + review.json + SHA-256 freshness), `cutout_propose` (non-destructive 2.5D part offset & topological z-order proposal + overlay), `cutout_adjust` (reversible adjustment ledger apply/revert_last/approve), `job_ledger` (idempotent job status/record_intent/transition)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
+        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors"], "description": "For `describe`: optional compact topic (`<= 2 KiB`, generated from data)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
         "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/` (e.g. `anime-short.mp4`)." },
         "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip (default: `output/rig-qa-strip.png`)." },
@@ -145,6 +146,36 @@ pub fn rig_studio_tool_definition() -> Value {
     })
 }
 
+fn load_workspace_rig_spec_tolerant(
+    ws_dir: &str,
+    spec_rel: &str,
+) -> Result<(RigFilmSpec, PathBuf, aetheria_rig::intent_feedback::TolerantInspection), (String, Option<aetheria_rig::intent_feedback::TolerantInspection>)> {
+    let ws_root = Path::new(ws_dir);
+    let full = resolve_isolated_path(ws_dir, spec_rel).map_err(|e| (e, None))?;
+    if !contains_path(ws_root, &full) {
+        return Err((format!("specPath '{}' escapes isolated workspace", spec_rel), None));
+    }
+    let raw = std::fs::read_to_string(&full)
+        .map_err(|e| (format!("Failed reading '{}': {}", spec_rel, e), None))?;
+    let raw_val: Value = serde_json::from_str(&raw)
+        .map_err(|e| (format!("Invalid JSON in '{}': {}", spec_rel, e), None))?;
+    let tol = aetheria_rig::intent_feedback::inspect_rig_film_raw(&raw_val);
+    let spec: RigFilmSpec = serde_json::from_value(tol.normalized_doc.clone())
+        .map_err(|e| (format!("[PERIKSA] Skema '{}' tidak valid: {}", spec_rel, e), Some(tol.clone())))?;
+    spec.validate().map_err(|e| (e, Some(tol.clone())))?;
+    let proj_root = full.parent().unwrap_or(ws_root).to_path_buf();
+    Ok((spec, proj_root, tol))
+}
+
+fn attach_tolerant_feedback(resp: &mut Value, tol: &aetheria_rig::intent_feedback::TolerantInspection) {
+    if !tol.unknown_keys.is_empty() {
+        resp["unknownKeys"] = json!(tol.unknown_keys);
+    }
+    if !tol.normalized.is_empty() {
+        resp["normalized"] = json!(tol.normalized);
+    }
+}
+
 fn load_workspace_rig_spec(ws_dir: &str, spec_rel: &str) -> Result<(RigFilmSpec, PathBuf), String> {
     let ws_root = Path::new(ws_dir);
     let full = resolve_isolated_path(ws_dir, spec_rel)?;
@@ -190,6 +221,12 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
 
     match action.as_str() {
         "describe" => {
+            if let Some(topic) = args.get("topic").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                return match aetheria_rig::intent_feedback::describe_topic_compact(topic) {
+                    Ok(v) => v,
+                    Err(e) => json!({ "ok": false, "error": e }),
+                };
+            }
             let meta = CatalogMeta::load_embedded();
             let reg = ControlChannels::load_embedded();
             let cat = CharacterCatalog::load_embedded();
@@ -204,6 +241,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let clips = MotionLibrary::load_embedded()
                 .map(|l| l.to_llm_catalog())
                 .unwrap_or_default();
+            let recipe_ids = aetheria_rig::recipe::RecipeCatalog::load_embedded().ids();
             json!({
                 "ok": true,
                 "defaultCharacter": cat.default_character,
@@ -219,6 +257,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     "channels": &reg.channels,
                     "discreteChannels": &reg.discrete_channels
                 },
+                "recipes": recipe_ids,
                 "clips": clips,
                 "referenceDoc": ".aetheria/reference/RIG_API.md"
             })
@@ -237,28 +276,53 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             })
         }
         "design_preview" => {
-            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
+            let (spec, proj_root, tol) = match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
                 Ok(v) => v,
-                Err(e) => return json!({ "ok": false, "error": e }),
+                Err((e, tol_opt)) => {
+                    let mut err_resp = json!({ "ok": false, "error": e });
+                    if let Some(ref t) = tol_opt {
+                        attach_tolerant_feedback(&mut err_resp, t);
+                        if !t.suggestions.is_empty() {
+                            err_resp["suggestions"] = json!(t.suggestions);
+                        }
+                    }
+                    return err_resp;
+                }
             };
             let scene = match RigScene::new(spec.clone(), Some(proj_root.clone())) {
                 Ok(s) => s,
-                Err(e) => return json!({ "ok": false, "error": e }),
+                Err(e) => {
+                    let mut err_resp = json!({ "ok": false, "error": e });
+                    attach_tolerant_feedback(&mut err_resp, &tol);
+                    if !tol.suggestions.is_empty() {
+                        err_resp["suggestions"] = json!(tol.suggestions);
+                    }
+                    return err_resp;
+                }
             };
+            let digest = aetheria_rig::intent_feedback::build_scene_digest(&scene);
             let qa_report = evaluate_rig_motion_qa(&scene, Some(12));
             let qa_v2 = evaluate_rig_channel_qa(&scene, Some(12));
-            let include_images = args
-                .get("includeImages")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
+            let mut combined_sugg = tol.suggestions.clone();
+            combined_sugg.extend(qa_v2.suggestions.clone());
+            combined_sugg.truncate(6);
             let mut resp = json!({
                 "ok": true,
                 "specPath": spec_rel,
                 "durationSec": spec.duration_sec(),
                 "actorCount": spec.actors.len(),
+                "digest": digest,
                 "qa": qa_report,
                 "qaV2": qa_v2,
             });
+            attach_tolerant_feedback(&mut resp, &tol);
+            if !combined_sugg.is_empty() {
+                resp["suggestions"] = json!(combined_sugg);
+            }
+            let include_images = args
+                .get("includeImages")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             if include_images {
                 let dur = spec.duration_sec();
                 let ts = [0.0f32, (dur * 0.5).min(dur), (dur * 0.9).min(dur)];
@@ -347,9 +411,18 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             }
         }
         "qa" => {
-            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
+            let (spec, proj_root, tol) = match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
                 Ok(v) => v,
-                Err(e) => return json!({ "ok": false, "error": e }),
+                Err((e, tol_opt)) => {
+                    let mut err_resp = json!({ "ok": false, "error": e });
+                    if let Some(ref t) = tol_opt {
+                        attach_tolerant_feedback(&mut err_resp, t);
+                        if !t.suggestions.is_empty() {
+                            err_resp["suggestions"] = json!(t.suggestions);
+                        }
+                    }
+                    return err_resp;
+                }
             };
             let strip_rel = args
                 .get("writeStripPath")
@@ -366,8 +439,9 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
             let strip_rel_clone = strip_rel.clone();
-            let res = tokio::task::spawn_blocking(move || -> Result<(Value, Value, Value, String), String> {
+            let res = tokio::task::spawn_blocking(move || -> Result<(String, Value, Value, Value, String), String> {
                 let mut scene = RigScene::new(spec, Some(proj_root))?;
+                let digest = aetheria_rig::intent_feedback::build_scene_digest(&scene);
                 let report = evaluate_rig_motion_qa(&scene, None);
                 let gate_report = aetheria_rig::motion_qa::evaluate_rig_qa_gate(&report, None);
                 let qa_v2 = evaluate_rig_channel_qa(&scene, None);
@@ -389,22 +463,34 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 let report_val = serde_json::to_value(report).map_err(|e| e.to_string())?;
                 let gate_val = serde_json::to_value(gate_report).map_err(|e| e.to_string())?;
                 let qa_v2_val = serde_json::to_value(qa_v2).map_err(|e| e.to_string())?;
-                Ok((report_val, gate_val, qa_v2_val, data_url))
+                Ok((digest, report_val, gate_val, qa_v2_val, data_url))
             })
             .await;
 
             match res {
-                Ok(Ok((report, gate_report, qa_v2, data_url))) => json!({
-                    "ok": true,
-                    "report": report,
-                    "gateReport": gate_report,
-                    "qaV2": qa_v2,
-                    "stripPath": strip_rel,
-                    "output": format!("Rig motion QA completed and attached contact-travel strip ({}) to vision context.", strip_rel),
-                    "_vision_images": [data_url],
-                    "_vision_image_labels": [format!("{} (green=planted foot, amber=swing)", strip_rel)],
-                }),
-                Ok(Err(e)) => json!({ "ok": false, "error": e }),
+                Ok(Ok((digest, report, gate_report, qa_v2, data_url))) => {
+                    let mut out = json!({
+                        "ok": true,
+                        "digest": digest,
+                        "report": report,
+                        "gateReport": gate_report,
+                        "qaV2": qa_v2,
+                        "stripPath": strip_rel,
+                        "output": format!("Rig motion QA completed and attached contact-travel strip ({}) to vision context.", strip_rel),
+                        "_vision_images": [data_url],
+                        "_vision_image_labels": [format!("{} (green=planted foot, amber=swing)", strip_rel)],
+                    });
+                    attach_tolerant_feedback(&mut out, &tol);
+                    if !tol.suggestions.is_empty() {
+                        out["suggestions"] = json!(tol.suggestions);
+                    }
+                    out
+                }
+                Ok(Err(e)) => {
+                    let mut out = json!({ "ok": false, "error": e });
+                    attach_tolerant_feedback(&mut out, &tol);
+                    out
+                }
                 Err(e) => json!({ "ok": false, "error": format!("Rig QA worker failed: {}", e) }),
             }
         }
@@ -1785,6 +1871,69 @@ mod tests {
         assert_eq!(ar["report"]["jointCount"], 19);
         assert!(tmp.join("assets/characters/unit_hull_rigged.glb").is_file());
         assert!(tmp.join(".aetheria/rig-preview/hull_rigged_preview.png").is_file());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[tokio::test]
+    async fn m2_and_m3_describe_intent_and_tolerant_patch_e2e_twice() {
+        let tmp = std::env::temp_dir().join("aetheria_p23_rig_studio_e2e");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
+        let ws = tmp.to_string_lossy().to_string();
+
+        for topic in ["recipes", "channels", "semantics", "errors"] {
+            let td = execute_rig_studio(&ws, &json!({ "action": "describe", "topic": topic })).await;
+            assert_eq!(td["ok"], true, "topic {topic} failed: {td:?}");
+            assert!(td.to_string().len() <= 2048, "topic {topic} exceeded 2 KiB");
+        }
+        let bad_topic = execute_rig_studio(&ws, &json!({ "action": "describe", "topic": "nope" })).await;
+        assert_eq!(bad_topic["ok"], false);
+        assert!(bad_topic["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
+
+        for pass_idx in 0..2 {
+            // M2 pass + M2 fail
+            std::fs::write(
+                tmp.join("ok-wave.json"),
+                r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","intent":[{"recipe":"wave","params":{"side":"right","intensity":0.7}}]}]}"#,
+            ).unwrap();
+            let ok_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "ok-wave.json" })).await;
+            assert_eq!(ok_dp["ok"], true, "run {pass_idx}: {ok_dp:?}");
+            assert!(ok_dp["digest"].as_str().unwrap_or("").contains("wave("));
+
+            std::fs::write(
+                tmp.join("bad-param.json"),
+                r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","intent":[{"recipe":"wave","params":{"intensity":9.0}}]}]}"#,
+            ).unwrap();
+            let bad_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "bad-param.json" })).await;
+            assert_eq!(bad_dp["ok"], false);
+            assert!(bad_dp["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
+            assert!(!bad_dp["suggestions"].as_array().unwrap().is_empty());
+
+            // M3 fail -> apply RFC 6902 patch -> pass
+            let broken_raw = r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","yawTO":45.0,"intent":[{"recipe":"wve"}]}]}"#;
+            std::fs::write(tmp.join("typo.json"), broken_raw).unwrap();
+            let fail_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "typo.json" })).await;
+            assert_eq!(fail_dp["ok"], false);
+            assert!(!fail_dp["unknownKeys"].as_array().unwrap().is_empty());
+            let mut doc: Value = serde_json::from_str(broken_raw).unwrap();
+            let mut ops: Vec<aetheria_rig::intent_feedback::Rfc6902Op> = Vec::new();
+            for item in fail_dp["unknownKeys"].as_array().unwrap() {
+                if let Ok(p) = serde_json::from_value::<Vec<aetheria_rig::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
+                    ops.extend(p);
+                }
+            }
+            for item in fail_dp["suggestions"].as_array().unwrap() {
+                if let Ok(p) = serde_json::from_value::<Vec<aetheria_rig::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
+                    ops.extend(p);
+                }
+            }
+            aetheria_rig::intent_feedback::apply_rfc6902_patch(&mut doc, &ops).unwrap();
+            std::fs::write(tmp.join("fixed.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
+            let fixed_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "fixed.json" })).await;
+            assert_eq!(fixed_dp["ok"], true, "fixed run {pass_idx}: {fixed_dp:?}");
+            assert!(fixed_dp["digest"].as_str().unwrap_or("").contains("yawTo=45deg"));
+        }
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

@@ -51,41 +51,48 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     );
 
     let blocks = extract_json_blocks(&raw);
-    assert_eq!(blocks.len(), 7, "expected 7 JSON examples in RIG_API.md");
+    assert_eq!(blocks.len(), 8, "expected 8 JSON examples in RIG_API.md");
 
-    // 1. RigFilmSpec example
-    let film: RigFilmSpec = serde_json::from_str(&blocks[0]).expect("parse RigFilmSpec example");
+    // 0. Mulai Cepat Maksud (intent + recipe) example (<= 2 KiB intro section, H10)
+    let intro = raw.split("---").next().unwrap_or("");
+    assert!(intro.len() <= 2048, "H10: Mulai cepat maksud intro is {} bytes (limit 2048)", intro.len());
+    let intent_film: RigFilmSpec = serde_json::from_str(&blocks[0]).expect("parse Mulai Cepat Maksud example");
+    intent_film.validate().expect("Mulai Cepat Maksud::validate");
+    RigScene::new(intent_film, None).expect("RigScene::new on Mulai Cepat Maksud example");
+
+    // 1. Complete RigFilmSpec example
+    let film: RigFilmSpec = serde_json::from_str(&blocks[1]).expect("parse RigFilmSpec example");
     film.validate().expect("RigFilmSpec::validate");
     RigScene::new(film, None).expect("RigScene::new on RIG_API.md example");
 
     // 2. CharacterDef example
-    let cdef: aetheria_rig::CharacterDef = serde_json::from_str(&blocks[1]).expect("parse CharacterDef example");
+    let cdef: aetheria_rig::CharacterDef = serde_json::from_str(&blocks[2]).expect("parse CharacterDef example");
     cdef.validate_against(aetheria_rig::CharacterCatalog::load_embedded())
         .expect("CharacterDef::validate_against");
 
     // 3. MotionClipDef example
-    let clip = MotionClipDef::from_json_str(&blocks[2]).expect("MotionClipDef example valid");
-    assert!(blocks[2].len() <= 4096);
+    let clip = MotionClipDef::from_json_str(&blocks[3]).expect("MotionClipDef example valid");
+    assert!(blocks[3].len() <= 4096);
     let qa = evaluate_motion_clip_qa(&clip, 30, RigProportions::anime_hero(), 1.0, None);
     assert!(qa.passed, "example motion clip QA failed: {:?}", qa);
 
     // 4. GltfVariantSpec example
-    let var: GltfVariantSpec = serde_json::from_str(&blocks[3]).expect("parse GltfVariantSpec example");
+    let var: GltfVariantSpec = serde_json::from_str(&blocks[4]).expect("parse GltfVariantSpec example");
     var.validate(&["Tops_01_CLOTH".to_string()]).expect("GltfVariantSpec::validate");
 
     // 5. ModelProfileSpec example
-    let prof: ModelProfileSpec = serde_json::from_str(&blocks[4]).expect("parse ModelProfileSpec example");
+    let prof: ModelProfileSpec = serde_json::from_str(&blocks[5]).expect("parse ModelProfileSpec example");
     prof.validate().expect("ModelProfileSpec::validate");
 
     // 6. ChannelMotionDoc example (covers keys, rate, osc+env, follow, events & passes qaV2, K4b)
     let reg = ControlChannels::load_embedded();
-    let cm_doc = ChannelMotionDoc::from_json_str(&blocks[5], reg).expect("ChannelMotionDoc example valid");
+    let cm_doc = ChannelMotionDoc::from_json_str(&blocks[6], reg).expect("ChannelMotionDoc example valid");
     assert!(cm_doc.tracks.iter().any(|t| t.keys.is_some()));
     assert!(cm_doc.tracks.iter().any(|t| t.rate.is_some()));
     assert!(cm_doc.tracks.iter().any(|t| !t.osc.is_empty()));
     assert!(cm_doc.tracks.iter().any(|t| t.follow.is_some()));
     assert!(!cm_doc.events.is_empty());
-    let mut cm_film = serde_json::from_str::<RigFilmSpec>(&blocks[0]).unwrap();
+    let mut cm_film = serde_json::from_str::<RigFilmSpec>(&blocks[1]).unwrap();
     cm_film.timeline.truncate(1);
     cm_film.timeline[0].t = [0.0, cm_doc.duration];
     cm_film.camera.truncate(1);
@@ -97,10 +104,10 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     assert_eq!(qa_v2.status, "pass", "RIG_API.md ChannelMotion example QA failed: {:?}", qa_v2.issues);
 
     // 7. CharacterBlueprintSpec example
-    let bp: CharacterBlueprintSpec = serde_json::from_str(&blocks[6]).expect("parse CharacterBlueprintSpec example");
+    let bp: CharacterBlueprintSpec = serde_json::from_str(&blocks[7]).expect("parse CharacterBlueprintSpec example");
     CompiledBlueprint::compile(&bp, &bp.name).expect("CompiledBlueprint::compile on RIG_API.md example");
 
-    println!("M3_RIG_API_OK: {} bytes, 7/7 JSON examples validated", raw.len());
+    println!("M3_RIG_API_OK: {} bytes, 8/8 JSON examples validated", raw.len());
 }
 
 #[test]

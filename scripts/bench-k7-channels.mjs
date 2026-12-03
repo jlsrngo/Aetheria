@@ -106,7 +106,8 @@ async function runBench() {
   fs.mkdirSync(SCRATCH_DIR, { recursive: true });
   const regJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "core", "aetheria-rig", "control_channels.json"), "utf8"));
   const compactCatalog = regJson.channels.map((c) => ({ id: c.id, u: c.unit, r: [c.min, c.max], d: c.default, wrap: !!c.wrap }));
-  const rigApi = fs.readFileSync(path.join(REPO_ROOT, ".aetheria", "reference", "RIG_API.md"), "utf8").slice(0, 8000);
+  // Provide full RIG_API.md to both comparison arms without truncating at 8000 chars (Prompt 23 M3 H10).
+  const rigApi = fs.readFileSync(path.join(REPO_ROOT, ".aetheria", "reference", "RIG_API.md"), "utf8");
 
   const stack = await startLiveStack({ startWeb: false });
   const results = [];
@@ -115,7 +116,7 @@ async function runBench() {
       for (const task of TASKS) {
         const sysPrompt = mode === "channel"
           ? `Return ONLY valid raw JSON matching Aetheria ChannelMotionDoc (*.channel.json).\nSchema reference:\n${rigApi}\nChannel bounds:\n${JSON.stringify(compactCatalog)}`
-          : `Return ONLY valid raw JSON object { "controlRigKeys": [ ... ] } using ControlRigKeyframe fields (t, ease, turnYawDeg, crouch, hipSway, chestTwist, headYaw, shoulderShrugL, shoulderShrugR, armR:{raise,out,twist}, handRPose).\nChannel bounds:\n${JSON.stringify(compactCatalog)}`;
+          : `Return ONLY valid raw JSON object { "controlRigKeys": [ ... ] } using ControlRigKeyframe fields (t, ease, turnYawDeg, crouch, hipSway, chestTwist, headYaw, shoulderShrugL, shoulderShrugR, armR:{raise,out,twist}, handRPose).\nSchema reference:\n${rigApi}\nChannel bounds:\n${JSON.stringify(compactCatalog)}`;
 
         const messages = [
           { role: "system", content: sysPrompt },
