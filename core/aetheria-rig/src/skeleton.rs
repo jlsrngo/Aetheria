@@ -396,6 +396,32 @@ impl SkeletonPose {
             hand_ik_r: blend_hand(self.hand_ik_r, other.hand_ik_r),
         }
     }
+
+    /// Layers `additive_pose`'s delta relative to `setup_pose` on top of `self` by `weight`,
+    /// preserving base pose limbs untouched where the additive clip equals `setup_pose`.
+    pub fn add_additive_delta(
+        &self,
+        setup_pose: &SkeletonPose,
+        additive_pose: &SkeletonPose,
+        weight: f32,
+    ) -> SkeletonPose {
+        let w = weight.clamp(0.0, 1.0);
+        if w <= 1e-4 {
+            return self.clone();
+        }
+        let mut out = self.clone();
+        for i in 0..BONE_COUNT {
+            let mut dq = setup_pose.local_rot[i].conjugate() * additive_pose.local_rot[i];
+            if dq.w < 0.0 {
+                dq = -dq;
+            }
+            let weighted_dq = Quat::IDENTITY.slerp(dq, w);
+            out.local_rot[i] = (out.local_rot[i] * weighted_dq).normalize();
+        }
+        out.pelvis_offset += (additive_pose.pelvis_offset - setup_pose.pelvis_offset) * w;
+        out.squash_stretch += (additive_pose.squash_stretch - setup_pose.squash_stretch) * w;
+        out
+    }
 }
 
 #[derive(Debug, Clone)]

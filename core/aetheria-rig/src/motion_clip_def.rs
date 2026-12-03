@@ -16,6 +16,15 @@ pub const MAX_MOTION_CLIP_DURATION_SEC: f32 = 120.0;
 
 const EMBEDDED_JOY_DANCE_JSON: &str = include_str!("../assets/clips/joy_dance.motion.json");
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnimationEventKey {
+    pub t: f32,
+    pub name: String,
+    #[serde(default)]
+    pub payload: serde_json::Value,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionClipDef {
@@ -26,6 +35,8 @@ pub struct MotionClipDef {
     #[serde(default)]
     pub looping: bool,
     pub keys: Vec<ControlRigKeyframe>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub events: Vec<AnimationEventKey>,
 }
 
 fn default_ver() -> u32 {
@@ -170,6 +181,28 @@ impl MotionClipDef {
                     "[PERIKSA] motionClip.keys[{i}] turnYawDeg/crouch di luar rentang valid"
                 ));
             }
+        }
+
+        let mut prev_ev_t = -1.0f32;
+        for (ei, ev) in self.events.iter().enumerate() {
+            if !ev.t.is_finite() || ev.t < 0.0 || ev.t > self.duration_sec + 1e-3 {
+                return Err(format!(
+                    "[PERIKSA] motionClip.events[{ei}].t={} di luar rentang 0.0..={}",
+                    ev.t, self.duration_sec
+                ));
+            }
+            if ev.t < prev_ev_t {
+                return Err(format!(
+                    "[PERIKSA] motionClip.events[{ei}].t={} mundur sebelum {}",
+                    ev.t, prev_ev_t
+                ));
+            }
+            if ev.name.trim().is_empty() {
+                return Err(format!(
+                    "[PERIKSA] motionClip.events[{ei}].name tidak boleh kosong"
+                ));
+            }
+            prev_ev_t = ev.t;
         }
         Ok(())
     }

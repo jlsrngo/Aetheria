@@ -1,6 +1,7 @@
 //! Aetheria Rig — Pure-Rust 3D & 2.5D rigging, IK, motion, and headless `wgpu` toon renderer.
 
 pub mod angular_spring;
+pub mod animation_state;
 pub mod bake;
 pub mod bvh;
 pub mod bvh_retarget;
