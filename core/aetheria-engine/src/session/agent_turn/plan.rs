@@ -5,6 +5,7 @@ use crate::session::agent_turn::project_context::ProjectContextSlice;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+use std::path::{Component, Path};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -110,6 +111,7 @@ pub enum PlanValidationError {
     MissingDependency { node: String, missing: String },
     CyclicDependency(Vec<String>),
     VisualEvalMissingRenderDep(String),
+    InvalidArtifactPath { node: String, field: String, path: String },
 }
 
 impl std::fmt::Display for PlanValidationError {
@@ -127,6 +129,11 @@ impl std::fmt::Display for PlanValidationError {
                 f,
                 "Evaluation node '{}' must depend on a capture/render node",
                 node
+            ),
+            Self::InvalidArtifactPath { node, field, path } => write!(
+                f,
+                "Node '{}' has non-workspace-relative artifact path in '{}': '{}'",
+                node, field, path
             ),
         }
     }
@@ -216,6 +223,24 @@ pub fn synthesize_intent(goal: &str, context: &ProjectContextSlice) -> Intent {
     }
 }
 
+fn is_path_like_arg_key(key: &str) -> bool {
+    key == "path" || key == "filePath" || key.ends_with("Path") || key.ends_with("Dir")
+}
+
+fn is_workspace_relative_artifact_path(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let path = Path::new(trimmed);
+    if path.is_absolute() || path.has_root() {
+        return false;
+    }
+    !path
+        .components()
+        .any(|c| matches!(c, Component::ParentDir | Component::Prefix(_)))
+}
+
 /// Validates node uniqueness, dependency existence, acyclicity, and eval->render dependency,
 /// returning execution waves (nodes in same wave may run concurrently only when non-mutating).
 pub fn validate_task_plan(plan: &TaskPlan) -> Result<Vec<Vec<String>>, PlanValidationError> {
@@ -245,6 +270,22 @@ pub fn validate_task_plan(plan: &TaskPlan) -> Result<Vec<Vec<String>>, PlanValid
                 .entry(dep.clone())
                 .or_default()
                 .push(node.id.clone());
+        }
+        if let Some(obj) = node.args.as_object() {
+            for (key, value) in obj {
+                if !is_path_like_arg_key(key) {
+                    continue;
+                }
+                if let Some(raw) = value.as_str() {
+                    if !is_workspace_relative_artifact_path(raw) {
+                        return Err(PlanValidationError::InvalidArtifactPath {
+                            node: node.id.clone(),
+                            field: key.clone(),
+                            path: raw.to_string(),
+                        });
+                    }
+                }
+            }
         }
         let is_eval = node.tool.as_deref() == Some("evaluate_visual");
         if is_eval {
@@ -423,6 +464,30 @@ mod tests {
         assert!(matches!(
             validate_task_plan(&missing_plan),
             Err(PlanValidationError::MissingDependency { .. })
+        ));
+
+        let escape_plan = TaskPlan {
+            id: "p_escape".into(),
+            intent: intent.clone(),
+            nodes: vec![TaskNode {
+                id: "escape".into(),
+                title: "t".into(),
+                skill_id: None,
+                tool: Some("write".into()),
+                args: json!({"filePath": "../escape.js", "content": "x"}),
+                depends_on: vec![],
+                condition: None,
+                retryable: false,
+                max_attempts: 1,
+                reversible: false,
+            }],
+            acceptance: vec![],
+            budget: PlanBudget::default(),
+            revision: 1,
+        };
+        assert!(matches!(
+            validate_task_plan(&escape_plan),
+            Err(PlanValidationError::InvalidArtifactPath { field, .. }) if field == "filePath"
         ));
 
         let cyclic_plan = TaskPlan {

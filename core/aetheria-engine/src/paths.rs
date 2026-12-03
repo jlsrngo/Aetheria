@@ -182,10 +182,10 @@ pub fn normalize_workspace_path(raw: &str) -> String {
     }
 }
 
-fn resolve_lexical_or_canonical(path: &Path) -> PathBuf {
+fn resolve_lexical_or_canonical(path: &Path) -> Option<PathBuf> {
     let mut existing = path.to_path_buf();
     let mut tail = Vec::new();
-    while !existing.exists() {
+    while !existing.exists() && std::fs::symlink_metadata(&existing).is_err() {
         if let Some(name) = existing.file_name() {
             tail.push(name.to_os_string());
         }
@@ -198,11 +198,18 @@ fn resolve_lexical_or_canonical(path: &Path) -> PathBuf {
             break;
         }
     }
-    let mut base = existing.canonicalize().unwrap_or(existing);
+    let is_symlink = std::fs::symlink_metadata(&existing)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false);
+    let mut base = match existing.canonicalize() {
+        Ok(canon) => canon,
+        Err(_) if is_symlink => return None,
+        Err(_) => existing,
+    };
     for comp in tail.into_iter().rev() {
         base.push(comp);
     }
-    base
+    Some(base)
 }
 
 fn clean_win_path_str(p: &Path) -> String {
@@ -218,8 +225,12 @@ pub fn contains_path(parent: &Path, child: &Path) -> bool {
             return false;
         }
     }
-    let p_canon = resolve_lexical_or_canonical(parent);
-    let c_canon = resolve_lexical_or_canonical(child);
+    let Some(p_canon) = resolve_lexical_or_canonical(parent) else {
+        return false;
+    };
+    let Some(c_canon) = resolve_lexical_or_canonical(child) else {
+        return false;
+    };
 
     let p_str = clean_win_path_str(&p_canon);
     let c_str = clean_win_path_str(&c_canon);

@@ -20,7 +20,7 @@ pub fn mesh_process_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "mesh_process",
-            "description": "Apply Aetheria's deterministic geometry modifiers to a small, static GLB. Only untextured, white-material GLBs are supported. Writes a new geometry-only GLB; never overwrites input. Material, UV, skin, and animation data are not preserved.",
+            "description": "Apply Aetheria's deterministic geometry modifiers to small, static GLB. Supports untextured, white-material meshes only; preserves neither materials nor UVs. Rejects skin, animation, and modifier inputs unsupported by Aetheria. Writes new geometry-only GLB without overwriting input.",
             "parameters": {
                 "type": "object",
                 "properties": {
@@ -30,7 +30,58 @@ pub fn mesh_process_tool_definition() -> Value {
                         "type": "array",
                         "minItems": 1,
                         "maxItems": 4,
-                        "items": { "type": "object" },
+                        "items": {
+                            "oneOf": [
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "op": { "type": "string", "enum": ["subsurf"] },
+                                        "level": { "type": "integer", "minimum": 1, "maximum": 2 }
+                                    },
+                                    "required": ["op", "level"],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "op": { "type": "string", "enum": ["solidify"] },
+                                        "thickness": { "type": "number", "minimum": 0.002, "maximum": 0.05 }
+                                    },
+                                    "required": ["op", "thickness"],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "op": { "type": "string", "enum": ["cloth_folds"] },
+                                        "amp": { "type": "number", "minimum": 0.0, "maximum": 0.08 },
+                                        "freq": { "type": "number", "minimum": 1.0, "maximum": 16.0 }
+                                    },
+                                    "required": ["op", "amp", "freq"],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "op": { "type": "string", "enum": ["shrinkwrap"] },
+                                        "target_radius": { "type": "number", "exclusiveMinimum": 0.01, "maximum": 1.5 },
+                                        "offset": { "type": "number", "minimum": 0.0, "maximum": 0.25 }
+                                    },
+                                    "required": ["op", "target_radius", "offset"],
+                                    "additionalProperties": false
+                                },
+                                {
+                                    "type": "object",
+                                    "properties": {
+                                        "op": { "type": "string", "enum": ["curve_ribbon"] },
+                                        "width_taper": { "type": "number", "minimum": 0.0, "maximum": 0.95 },
+                                        "twist_deg": { "type": "number", "minimum": -180.0, "maximum": 180.0 }
+                                    },
+                                    "required": ["op", "width_taper", "twist_deg"],
+                                    "additionalProperties": false
+                                }
+                            ]
+                        },
                         "description": "Aetheria ModifierSpec list, e.g. [{\"op\":\"subsurf\",\"level\":1}] or [{\"op\":\"solidify\",\"thickness\":0.01}]."
                     }
                 },
@@ -74,6 +125,9 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
         return json!({ "ok": false, "error": "modifiers must contain 1..=4 operations" });
     }
     for raw in raw_modifiers {
+        let Some(modifier) = raw.as_object() else {
+            return json!({ "ok": false, "error": "each modifier must be an object" });
+        };
         let Some(op) = raw.get("op").and_then(Value::as_str) else {
             return json!({ "ok": false, "error": "each modifier requires an op" });
         };
@@ -82,15 +136,24 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
             "solidify" => &["op", "thickness"],
             "cloth_folds" => &["op", "amp", "freq"],
             "shrinkwrap" => &["op", "target_radius", "offset"],
+            "curve_ribbon" => &["op", "width_taper", "twist_deg"],
             _ => {
                 return json!({ "ok": false, "error": format!("unsupported mesh modifier '{op}'") })
             }
         };
-        if raw
-            .as_object()
-            .map_or(true, |m| m.keys().any(|k| !allowed.contains(&k.as_str())))
-        {
+        let required: &[&str] = match op {
+            "subsurf" => &["level"],
+            "solidify" => &["thickness"],
+            "cloth_folds" => &["amp", "freq"],
+            "shrinkwrap" => &["target_radius", "offset"],
+            "curve_ribbon" => &["width_taper", "twist_deg"],
+            _ => unreachable!("op already allowlisted"),
+        };
+        if modifier.keys().any(|k| !allowed.contains(&k.as_str())) {
             return json!({ "ok": false, "error": format!("modifier '{op}' has unknown fields") });
+        }
+        if required.iter().any(|key| !modifier.contains_key(*key)) {
+            return json!({ "ok": false, "error": format!("modifier '{op}' is missing required fields") });
         }
     }
     let modifiers: Vec<ModifierSpec> =
@@ -119,6 +182,9 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
     if input == output {
         return json!({ "ok": false, "error": "outputPath must differ from inputPath" });
     }
+    if output.starts_with(&input) {
+        return json!({ "ok": false, "error": "outputPath cannot be inside inputPath" });
+    }
     if !input
         .extension()
         .is_some_and(|ext| ext.eq_ignore_ascii_case("glb"))
@@ -130,10 +196,13 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
     }
 
     const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-    match tokio::fs::metadata(&input).await {
-        Ok(meta) if meta.len() <= MAX_INPUT_BYTES => {}
-        Ok(meta) => {
-            return json!({ "ok": false, "error": format!("input GLB is {} bytes; limit is {}", meta.len(), MAX_INPUT_BYTES) })
+    match tokio::fs::symlink_metadata(&input).await {
+        Ok(metadata) if !metadata.file_type().is_file() => {
+            return json!({ "ok": false, "error": "inputPath must be a regular file, not a symlink or directory" });
+        }
+        Ok(metadata) if metadata.len() <= MAX_INPUT_BYTES => {}
+        Ok(metadata) => {
+            return json!({ "ok": false, "error": format!("input GLB is {} bytes; limit is {}", metadata.len(), MAX_INPUT_BYTES) })
         }
         Err(error) => {
             return json!({ "ok": false, "error": format!("failed inspecting inputPath: {error}") })
@@ -148,14 +217,13 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
     let input_label = input_rel.to_string();
     let processed =
         tokio::task::spawn_blocking(move || -> Result<(Vec<u8>, usize, usize), String> {
-            let (mut mesh, texture) = load_static_glb_prop_mesh(&bytes, &input_label)?;
             let model = LoadedGltfModel::load_from_bytes(&bytes, &input_label)?;
             if !model.skins.is_empty() || !model.animations.is_empty() {
                 return Err(
                     "skinned or animated GLB is unsupported; input was not modified".into(),
                 );
             }
-            if texture.is_some()
+            if !model.textures.is_empty()
                 || model
                     .meshes
                     .iter()
@@ -167,6 +235,7 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
                         .into(),
                 );
             }
+            let (mut mesh, _) = load_static_glb_prop_mesh(&bytes, &input_label)?;
             if mesh.vertices.len() > MAX_VERTS_PER_PART {
                 return Err(format!(
                     "mesh has {} vertices; limit is {}",
@@ -191,6 +260,9 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
         if let Err(error) = tokio::fs::create_dir_all(parent).await {
             return json!({ "ok": false, "error": format!("failed creating output directory: {error}") });
         }
+        if !contains_path(ws, parent) {
+            return json!({ "ok": false, "error": "output parent escapes isolated workspace after creation" });
+        }
     }
     let mut file = match tokio::fs::OpenOptions::new()
         .write(true)
@@ -210,6 +282,13 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
             return json!({ "ok": false, "error": format!("failed writing output GLB: {error}; cleanup failed: {cleanup_error}") });
         }
         return json!({ "ok": false, "error": format!("failed writing output GLB: {error}") });
+    }
+    if let Err(error) = file.sync_all().await {
+        drop(file);
+        if let Err(cleanup_error) = tokio::fs::remove_file(&output).await {
+            return json!({ "ok": false, "error": format!("failed syncing output GLB: {error}; cleanup failed: {cleanup_error}") });
+        }
+        return json!({ "ok": false, "error": format!("failed syncing output GLB: {error}") });
     }
     json!({
         "ok": true,
@@ -258,6 +337,50 @@ mod tests {
             "inputPath":"source.glb", "outputPath":"../outside.glb", "modifiers":[{"op":"subsurf","level":1}]
         })).await;
         assert_eq!(traversal["ok"], false);
+        let malformed = execute_mesh_process(
+            &ws,
+            &json!({
+                "inputPath": "source.glb",
+                "outputPath": "malformed.glb",
+                "modifiers": [null]
+            }),
+        )
+        .await;
+        assert_eq!(malformed["ok"], false);
+        let unsupported_curve_like = execute_mesh_process(
+            &ws,
+            &json!({
+                "inputPath": "source.glb",
+                "outputPath": "curve.glb",
+                "modifiers": [{"op": "curve_ribbon", "width_taper": 0.1, "twist_deg": 10.0}]
+            }),
+        )
+        .await;
+        assert_eq!(
+            unsupported_curve_like["ok"], true,
+            "{unsupported_curve_like}"
+        );
+        assert!(root.join("curve.glb").is_file());
+        let unsupported_modifier = execute_mesh_process(
+            &ws,
+            &json!({
+                "inputPath": "source.glb",
+                "outputPath": "unsupported.glb",
+                "modifiers": [{"op": "unsupported_modifier"}]
+            }),
+        )
+        .await;
+        assert_eq!(unsupported_modifier["ok"], false);
+        let missing_fields = execute_mesh_process(
+            &ws,
+            &json!({
+                "inputPath": "source.glb",
+                "outputPath": "missing.glb",
+                "modifiers": [{"op": "subsurf"}]
+            }),
+        )
+        .await;
+        assert_eq!(missing_fields["ok"], false);
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

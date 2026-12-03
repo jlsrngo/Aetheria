@@ -1,6 +1,6 @@
 # Arsitektur Target Aetheria — Capability-Driven Creative Execution
 
-**Status:** proposal. Diagram dan JSON di bawah bukan implementasi current. Hindari membangun abstraction sebelum tahap roadmap mempunyai consumer/test nyata.
+**Status:** prinsip sudah diterapkan pada engine (Fase 1–5, 7); diagram dan JSON di bawah tetap ilustrasi target, bukan klaim seluruhnya current. Hindari membangun abstraction sebelum tahap roadmap mempunyai consumer/test nyata.
 
 ## 1. Prinsip desain
 

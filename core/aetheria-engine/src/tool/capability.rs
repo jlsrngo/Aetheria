@@ -86,12 +86,33 @@ pub struct ToolCapability {
 pub enum ToolValidationError {
     UnknownTool(String),
     MissingParam(String),
+    UnknownField(String),
     InvalidType { field: String, expected: String },
+    InvalidEnum { field: String, value: String },
     OutOfRange { field: String, min: f64, max: f64 },
+    LengthOutOfRange { field: String, min: usize, max: usize },
     UnknownEntity { kind: String, id: String },
     PreconditionFailed(String),
     PermissionDenied(String),
     DomainMismatch(String),
+}
+
+impl ToolValidationError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::UnknownTool(_) => "UNKNOWN_TOOL",
+            Self::MissingParam(_) => "MISSING_PARAM",
+            Self::UnknownField(_) => "UNKNOWN_FIELD",
+            Self::InvalidType { .. } => "INVALID_TYPE",
+            Self::InvalidEnum { .. } => "INVALID_ENUM",
+            Self::OutOfRange { .. } => "OUT_OF_RANGE",
+            Self::LengthOutOfRange { .. } => "LENGTH_OUT_OF_RANGE",
+            Self::UnknownEntity { .. } => "UNKNOWN_ENTITY",
+            Self::PreconditionFailed(_) => "PRECONDITION_FAILED",
+            Self::PermissionDenied(_) => "PERMISSION_DENIED",
+            Self::DomainMismatch(_) => "DOMAIN_MISMATCH",
+        }
+    }
 }
 
 impl std::fmt::Display for ToolValidationError {
@@ -99,11 +120,18 @@ impl std::fmt::Display for ToolValidationError {
         match self {
             Self::UnknownTool(name) => write!(f, "UnknownTool: '{}'", name),
             Self::MissingParam(p) => write!(f, "MissingParam: '{}'", p),
+            Self::UnknownField(field) => write!(f, "UnknownField: '{}'", field),
             Self::InvalidType { field, expected } => {
                 write!(f, "InvalidType: field '{}' must be {}", field, expected)
             }
+            Self::InvalidEnum { field, value } => {
+                write!(f, "InvalidEnum: field '{}' rejected value {}", field, value)
+            }
             Self::OutOfRange { field, min, max } => {
                 write!(f, "OutOfRange: '{}' must be within [{}, {}]", field, min, max)
+            }
+            Self::LengthOutOfRange { field, min, max } => {
+                write!(f, "LengthOutOfRange: '{}' length must be within [{}, {}]", field, min, max)
             }
             Self::UnknownEntity { kind, id } => {
                 write!(f, "UnknownEntity: {} '{}' not found in project context", kind, id)
@@ -281,6 +309,46 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             false,
             true,
         ),
+        "register_motion_style" | "manage_operational_tasks" | "plugin_toggle" => (
+            ToolDomain::System,
+            vec![Permission::ModifySceneAnimationCamera],
+            vec![Precondition::ActiveProjectOpen],
+            vec![SideEffect::WritesWorkspaceFiles],
+            true,
+            true,
+        ),
+        "delete_motion_style" | "plugin_uninstall" => (
+            ToolDomain::System,
+            vec![Permission::DestructiveDelete],
+            vec![Precondition::ActiveProjectOpen],
+            vec![SideEffect::WritesWorkspaceFiles],
+            false,
+            false,
+        ),
+        "plugin_install" | "plugin_update" => (
+            ToolDomain::System,
+            vec![Permission::ShellNetwork],
+            vec![],
+            vec![SideEffect::WritesWorkspaceFiles, SideEffect::SpawnsSubprocess],
+            false,
+            true,
+        ),
+        "plugin_list" | "todowrite" | "question" => (
+            ToolDomain::System,
+            vec![Permission::ReadProjectAsset],
+            vec![],
+            vec![SideEffect::None],
+            true,
+            true,
+        ),
+        "task" => (
+            ToolDomain::System,
+            vec![Permission::ShellNetwork],
+            vec![],
+            vec![SideEffect::SpawnsSubprocess],
+            false,
+            true,
+        ),
         _ => (
             ToolDomain::System,
             vec![Permission::ReadProjectAsset],
@@ -327,7 +395,11 @@ pub fn capability_catalog() -> Vec<ToolCapability> {
                 side_effects,
                 error_conditions: vec![
                     "MissingParam".to_string(),
+                    "UnknownField".to_string(),
                     "InvalidType".to_string(),
+                    "InvalidEnum".to_string(),
+                    "OutOfRange".to_string(),
+                    "LengthOutOfRange".to_string(),
                     "PermissionDenied".to_string(),
                     "PreconditionFailed".to_string(),
                 ],
@@ -371,6 +443,158 @@ fn alias_keys_for(key: &str) -> &'static [&'static str] {
     }
 }
 
+fn validate_schema_value(
+    field: &str,
+    schema: &Value,
+    val: &Value,
+) -> Result<(), ToolValidationError> {
+    if val.is_null() {
+        return Ok(());
+    }
+    for combiner in ["oneOf", "anyOf"] {
+        if let Some(options) = schema.get(combiner).and_then(Value::as_array) {
+            let mut fallback: Option<ToolValidationError> = None;
+            for option in options {
+                match validate_schema_value(field, option, val) {
+                    Ok(()) => return Ok(()),
+                    Err(err) => {
+                        // Surface the precise error from the branch whose single-value
+                        // `enum` discriminator matches the input (e.g. `op`).
+                        let discriminated = val.as_object().is_some_and(|obj| {
+                            obj.iter().any(|(key, value)| {
+                                option
+                                    .get("properties")
+                                    .and_then(|p| p.get(key))
+                                    .and_then(|s| s.get("enum"))
+                                    .and_then(Value::as_array)
+                                    .is_some_and(|allowed| {
+                                        allowed.len() == 1 && allowed[0] == *value
+                                    })
+                            })
+                        });
+                        if discriminated {
+                            return Err(err);
+                        }
+                        fallback.get_or_insert(err);
+                    }
+                }
+            }
+            return Err(fallback.unwrap_or(ToolValidationError::InvalidType {
+                field: field.to_string(),
+                expected: format!("a valid {combiner} branch"),
+            }));
+        }
+    }
+    if let Some(expected_type) = schema.get("type").and_then(Value::as_str) {
+        if !check_type_matches(expected_type, val) {
+            return Err(ToolValidationError::InvalidType {
+                field: field.to_string(),
+                expected: expected_type.to_string(),
+            });
+        }
+    }
+    if let Some(allowed) = schema.get("enum").and_then(Value::as_array) {
+        if !allowed.iter().any(|item| item == val) {
+            return Err(ToolValidationError::InvalidEnum {
+                field: field.to_string(),
+                value: val.to_string(),
+            });
+        }
+    }
+    if let Some(num) = val.as_f64() {
+        if !num.is_finite() {
+            return Err(ToolValidationError::InvalidType {
+                field: field.to_string(),
+                expected: "finite number".to_string(),
+            });
+        }
+        let min_opt = schema.get("minimum").and_then(Value::as_f64);
+        let max_opt = schema.get("maximum").and_then(Value::as_f64);
+        let exc_min = schema.get("exclusiveMinimum").and_then(Value::as_f64);
+        let exc_max = schema.get("exclusiveMaximum").and_then(Value::as_f64);
+        let below_min = min_opt.is_some_and(|m| num < m) || exc_min.is_some_and(|m| num <= m);
+        let above_max = max_opt.is_some_and(|m| num > m) || exc_max.is_some_and(|m| num >= m);
+        if below_min || above_max {
+            return Err(ToolValidationError::OutOfRange {
+                field: field.to_string(),
+                min: min_opt.or(exc_min).unwrap_or(f64::NEG_INFINITY),
+                max: max_opt.or(exc_max).unwrap_or(f64::INFINITY),
+            });
+        }
+    }
+    if let Some(s) = val.as_str() {
+        let len = s.chars().count();
+        let min_len = schema
+            .get("minLength")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let max_len = schema
+            .get("maxLength")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        if min_len.is_some_and(|m| len < m) || max_len.is_some_and(|m| len > m) {
+            return Err(ToolValidationError::LengthOutOfRange {
+                field: field.to_string(),
+                min: min_len.unwrap_or(0),
+                max: max_len.unwrap_or(usize::MAX),
+            });
+        }
+    }
+    if let Some(arr) = val.as_array() {
+        let min_items = schema
+            .get("minItems")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        let max_items = schema
+            .get("maxItems")
+            .and_then(Value::as_u64)
+            .map(|n| n as usize);
+        if min_items.is_some_and(|m| arr.len() < m)
+            || max_items.is_some_and(|m| arr.len() > m)
+        {
+            return Err(ToolValidationError::LengthOutOfRange {
+                field: field.to_string(),
+                min: min_items.unwrap_or(0),
+                max: max_items.unwrap_or(usize::MAX),
+            });
+        }
+        if let Some(item_schema) = schema.get("items") {
+            for (idx, item) in arr.iter().enumerate() {
+                validate_schema_value(&format!("{field}[{idx}]"), item_schema, item)?;
+            }
+        }
+    }
+    if let Some(obj) = val.as_object() {
+        let props = schema.get("properties").and_then(Value::as_object);
+        if let Some(required) = schema.get("required").and_then(Value::as_array) {
+            for req in required.iter().filter_map(Value::as_str) {
+                if !obj.contains_key(req) {
+                    return Err(ToolValidationError::MissingParam(format!("{field}.{req}")));
+                }
+            }
+        }
+        if let Some(props) = props {
+            for (key, sub_schema) in props {
+                if let Some(sub_val) = obj.get(key) {
+                    validate_schema_value(&format!("{field}.{key}"), sub_schema, sub_val)?;
+                }
+            }
+        }
+        if schema
+            .get("additionalProperties")
+            .and_then(Value::as_bool)
+            == Some(false)
+        {
+            for key in obj.keys() {
+                if !props.is_some_and(|p| p.contains_key(key)) {
+                    return Err(ToolValidationError::UnknownField(format!("{field}.{key}")));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn validate_tool_args_and_preconditions(
     capability: &ToolCapability,
     args: &Value,
@@ -404,20 +628,37 @@ fn validate_tool_args_and_preconditions(
         }
     }
 
+    if capability
+        .input_schema
+        .get("additionalProperties")
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
+        let props = capability
+            .input_schema
+            .get("properties")
+            .and_then(Value::as_object);
+        let required_keys: Vec<&str> = capability
+            .input_schema
+            .get("required")
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
+        for key in args_obj.keys() {
+            let declared = props.is_some_and(|p| p.contains_key(key));
+            let aliased = required_keys
+                .iter()
+                .any(|req| alias_keys_for(req).contains(&key.as_str()));
+            if !declared && !aliased {
+                return Err(ToolValidationError::UnknownField(key.clone()));
+            }
+        }
+    }
+
     if let Some(props) = capability.input_schema.get("properties").and_then(Value::as_object) {
         for (prop_name, prop_schema) in props {
             if let Some(arg_val) = args_obj.get(prop_name) {
-                if arg_val.is_null() {
-                    continue;
-                }
-                if let Some(expected_type) = prop_schema.get("type").and_then(Value::as_str) {
-                    if !check_type_matches(expected_type, arg_val) {
-                        return Err(ToolValidationError::InvalidType {
-                            field: prop_name.clone(),
-                            expected: expected_type.to_string(),
-                        });
-                    }
-                }
+                validate_schema_value(prop_name, prop_schema, arg_val)?;
             }
         }
     }
@@ -503,19 +744,37 @@ pub fn normalize_tool_result(
     };
 
     let mut changed = Vec::new();
-    if let Some(path) = raw.get("path").or_else(|| raw.get("filePath")).and_then(Value::as_str) {
-        changed.push(ChangeRecord {
-            path: path.to_string(),
-            kind: "file".to_string(),
-        });
-    }
-    if let Some(arr) = raw.get("files").and_then(Value::as_array) {
-        for item in arr {
-            if let Some(s) = item.as_str() {
+    for key in [
+        "path",
+        "filePath",
+        "outputPath",
+        "assetPath",
+        "blueprintPath",
+        "ledgerPath",
+        "resolvedPath",
+        "diffPath",
+        "previewPath",
+    ] {
+        if let Some(path) = raw.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            if !changed.iter().any(|c: &ChangeRecord| c.path == path) {
                 changed.push(ChangeRecord {
-                    path: s.to_string(),
+                    path: path.to_string(),
                     kind: "file".to_string(),
                 });
+            }
+        }
+    }
+    for key in ["files", "savedFiles"] {
+        if let Some(arr) = raw.get(key).and_then(Value::as_array) {
+            for item in arr {
+                if let Some(s) = item.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    if !changed.iter().any(|c: &ChangeRecord| c.path == s) {
+                        changed.push(ChangeRecord {
+                            path: s.to_string(),
+                            kind: "file".to_string(),
+                        });
+                    }
+                }
             }
         }
     }
@@ -529,10 +788,16 @@ pub fn normalize_tool_result(
                 .map(str::to_string)
                 .collect()
         })
-        .unwrap_or_default();
+        .unwrap_or_else(|| {
+            raw.get("warning")
+                .and_then(Value::as_str)
+                .map(|s| vec![s.to_string()])
+                .unwrap_or_default()
+        });
 
     let error_type = raw
-        .get("type")
+        .get("code")
+        .or_else(|| raw.get("type"))
         .and_then(Value::as_str)
         .unwrap_or(if ok { "" } else { "tool.error" });
     let retryable = error_type == "tool.timeout"
@@ -907,6 +1172,50 @@ mod tests {
             Err(ToolValidationError::UnknownEntity { kind, id }) if kind == "scene" && id == "missing_scene"
         ));
 
+        // Enum + additionalProperties + minItems validation
+        let rig_cap = caps.iter().find(|c| c.name == "rig_studio").unwrap();
+        assert!(matches!(
+            validate_tool_call(rig_cap, &json!({"action": "bogus_action"}), &open_ctx, McpScope::StudioAuthor),
+            Err(ToolValidationError::InvalidEnum { field, .. }) if field == "action"
+        ));
+        let mesh_cap = caps.iter().find(|c| c.name == "mesh_process").unwrap();
+        assert!(matches!(
+            validate_tool_call(
+                mesh_cap,
+                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": [], "extra": 1}),
+                &open_ctx,
+                McpScope::StudioAuthor
+            ),
+            Err(ToolValidationError::UnknownField(field)) if field == "extra"
+        ));
+        assert!(matches!(
+            validate_tool_call(
+                mesh_cap,
+                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": []}),
+                &open_ctx,
+                McpScope::StudioAuthor
+            ),
+            Err(ToolValidationError::LengthOutOfRange { field, min: 1, max: 4 }) if field == "modifiers"
+        ));
+        assert!(matches!(
+            validate_tool_call(
+                mesh_cap,
+                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": [{"op": "subsurf", "level": 99}]}),
+                &open_ctx,
+                McpScope::StudioAuthor
+            ),
+            Err(ToolValidationError::OutOfRange { field, .. }) if field == "modifiers[0].level"
+        ));
+        assert!(matches!(
+            validate_tool_call(
+                mesh_cap,
+                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": [{"op": "solidify", "thickness": 0.01, "extra": true}]}),
+                &open_ctx,
+                McpScope::StudioAuthor
+            ),
+            Err(ToolValidationError::UnknownField(field)) if field == "modifiers[0].extra"
+        ));
+
         let _ = std::fs::remove_dir_all(&ws);
     }
 
@@ -951,11 +1260,17 @@ mod tests {
     fn normalize_result_never_lies_and_audit_log_persists() {
         let ws = std::env::temp_dir().join(format!("cap_audit_{}", gen_id("a")));
         std::fs::create_dir_all(&ws).unwrap();
-        let partial_err = json!({ "ok": false, "error": "disk full", "path": "a.js" });
+        let partial_err = json!({ "ok": false, "code": "INVALID_INPUT", "error": "disk full", "path": "a.js" });
         let norm = normalize_tool_result("write", "op1", &partial_err, 5);
         assert!(!norm.ok);
         assert_eq!(norm.changed.len(), 1);
-        assert!(norm.error.is_some());
+        assert_eq!(norm.error.as_ref().unwrap().code, "INVALID_INPUT");
+        let mesh_ok = json!({ "ok": true, "outputPath": "out/mesh.glb", "warning": "geometry-only" });
+        let norm_mesh = normalize_tool_result("mesh_process", "op2", &mesh_ok, 6);
+        assert!(norm_mesh.ok);
+        assert_eq!(norm_mesh.changed.len(), 1);
+        assert_eq!(norm_mesh.changed[0].path, "out/mesh.glb");
+        assert_eq!(norm_mesh.warnings, vec!["geometry-only".to_string()]);
 
         record_tool_execution_audit(
             &ws.to_string_lossy(),

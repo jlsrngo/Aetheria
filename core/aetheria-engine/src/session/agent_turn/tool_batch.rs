@@ -84,6 +84,13 @@ fn collect_mutation_targets_for_batch(workspace_dir: &str, calls: &[PreparedCall
                     }
                 }
             }
+            "mesh_process" => {
+                if let Some(raw) = pc.args_val.get("outputPath").and_then(Value::as_str) {
+                    if let Some(rel) = normalize_rel_target(workspace_dir, raw) {
+                        targets.insert(rel);
+                    }
+                }
+            }
             "film_scaffold" | "film_audio" | "universal_motion" | "physics_intent" | "rig_studio" => {
                 for manifest in ["film.json", "index.html", "rig-film.json", "rig.json"] {
                     if std::path::Path::new(workspace_dir).join(manifest).is_file() {
@@ -264,6 +271,7 @@ pub(crate) async fn execute_tool_batch(
         .filter(|pc| match pc.fn_name.as_str() {
             "capture_film_preview"
             | "film_render"
+            | "mesh_process"
             | "edit"
             | "write"
             | "apply_patch"

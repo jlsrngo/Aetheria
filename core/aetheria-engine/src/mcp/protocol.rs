@@ -113,23 +113,41 @@ pub async fn dispatch_mcp_rpc(
             let ws_str = ws_path.to_string_lossy().to_string();
 
             let caps = crate::tool::capability::capability_catalog();
+            let mut dispatch_args = args;
             if let Some(cap) = caps.iter().find(|c| c.name == canonical) {
+                let declared_props = cap.input_schema.get("properties").and_then(Value::as_object);
+                if let Some(obj) = dispatch_args.as_object_mut() {
+                    for routing_key in ["workspaceDir", "workspace"] {
+                        if !declared_props.is_some_and(|p| p.contains_key(routing_key)) {
+                            obj.remove(routing_key);
+                        }
+                    }
+                }
                 let ctx_snap =
                     crate::session::agent_turn::project_context::build_project_context(&ws_str);
                 if let Err(err) =
-                    crate::tool::capability::validate_tool_call(cap, &args, &ctx_snap, scope)
+                    crate::tool::capability::validate_tool_call(cap, &dispatch_args, &ctx_snap, scope)
                 {
+                    let err_msg = err.to_string();
+                    let structured = json!({
+                        "ok": false,
+                        "code": err.code(),
+                        "error": err_msg,
+                        "retryable": false
+                    });
                     return Some(rpc_result(
                         id,
                         json!({
-                            "content": [{ "type": "text", "text": err.to_string() }],
-                            "isError": true
+                            "content": [{ "type": "text", "text": err_msg }],
+                            "isError": true,
+                            "structuredContent": structured
                         }),
                     ));
                 }
             }
 
-            let out = execute_tool_call("mcp", "mcp", call_id, canonical, &args, &ws_str).await;
+            let out =
+                execute_tool_call("mcp", "mcp", call_id, canonical, &dispatch_args, &ws_str).await;
             let is_error = out.get("ok").and_then(|v| v.as_bool()) == Some(false)
                 || out.get("error").and_then(|v| v.as_str()).is_some();
             let text = serde_json::to_string_pretty(&out).unwrap_or_else(|_| out.to_string());

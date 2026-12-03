@@ -91,6 +91,7 @@ pub struct PlanExecutor {
     pub failed: HashMap<String, FailureInfo>,
     pub attempts: HashMap<String, u32>,
     pub outputs: HashMap<String, Value>,
+    pub artifacts: HashMap<String, Vec<String>>,
     pub corrections_used: u32,
     pub started_at_ms: u64,
 }
@@ -104,6 +105,7 @@ impl PlanExecutor {
             failed: HashMap::new(),
             attempts: HashMap::new(),
             outputs: HashMap::new(),
+            artifacts: HashMap::new(),
             corrections_used: 0,
             started_at_ms: now_ms(),
         }
@@ -188,6 +190,7 @@ impl PlanExecutor {
                     "status": status,
                     "dependsOn": n.depends_on,
                     "planRevision": self.plan.revision,
+                    "artifacts": self.artifacts.get(&n.id).cloned().unwrap_or_default(),
                 })
             })
             .collect();
@@ -213,6 +216,17 @@ impl PlanExecutor {
             return Err(FailureInfo {
                 node_id: "budget".to_string(),
                 message: "Plan execution budget exhausted".to_string(),
+                retryable: false,
+            });
+        }
+
+        if matches!(
+            self.state,
+            PlanState::Completed | PlanState::Failed | PlanState::Cancelled
+        ) {
+            return Err(FailureInfo {
+                node_id: "state".to_string(),
+                message: format!("Plan is {:?}; refusing to execute further nodes", self.state),
                 retryable: false,
             });
         }
@@ -251,11 +265,12 @@ impl PlanExecutor {
                 &out,
                 rev,
             );
+            let changed_paths: Vec<String> =
+                norm.changed.iter().map(|c| c.path.clone()).collect();
             if let Some(ref mut t) = tx {
-                let paths = norm.changed.iter().map(|c| c.path.clone()).collect();
                 t.record_operation(
                     node.tool.as_deref().unwrap_or("noop"),
-                    paths,
+                    changed_paths.clone(),
                     norm.ok,
                     node.reversible,
                 );
@@ -264,6 +279,9 @@ impl PlanExecutor {
             if norm.ok {
                 self.failed.remove(&node_id);
                 self.completed.insert(node_id.clone());
+                if !changed_paths.is_empty() {
+                    self.artifacts.insert(node_id.clone(), changed_paths);
+                }
                 self.outputs.insert(node_id.clone(), out);
                 executed.push(node_id);
             } else {
@@ -311,8 +329,13 @@ impl PlanExecutor {
         }
     }
 
-    pub fn cancel(&mut self, tx: Option<&mut AiTurnTransaction>) -> CancelReport {
+    pub fn cancel(
+        &mut self,
+        workspace_dir: &str,
+        tx: Option<&mut AiTurnTransaction>,
+    ) -> CancelReport {
         let _ = self.transition(PlanState::Cancelled);
+        self.sync_tasks_view(workspace_dir);
         if let Some(t) = tx {
             t.cancel()
         } else {
@@ -417,6 +440,71 @@ mod tests {
         let budget_err = exec.step_wave("s", &ws_str, None).await.unwrap_err();
         assert_eq!(budget_err.node_id, "budget");
         assert_eq!(exec.state, PlanState::Failed);
+
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[tokio::test]
+    async fn executor_records_artifacts_and_cancel_syncs_tasks_view() {
+        let ws = std::env::temp_dir().join(format!("plan_artifacts_{}", gen_id("pa")));
+        std::fs::create_dir_all(&ws).unwrap();
+        std::fs::write(
+            ws.join("film.json"),
+            r#"{"title":"P","scenes":[{"id":"s1","script":"script/s1.js"}]}"#,
+        )
+        .unwrap();
+        let ws_str = ws.to_string_lossy().to_string();
+
+        let snap = build_project_context(&ws_str);
+        let slice = retrieve_context(&snap, &ContextQuery::default());
+        let intent = synthesize_intent("Write a project note", &slice);
+        let mut plan = build_deterministic_plan(intent, false);
+        plan.nodes.push(TaskNode {
+            id: "write_note".into(),
+            title: "Write note".into(),
+            skill_id: None,
+            tool: Some("write".into()),
+            args: json!({"filePath": "notes.txt", "content": "artifact"}),
+            depends_on: vec!["inspect_context".into()],
+            condition: None,
+            retryable: false,
+            max_attempts: 1,
+            reversible: true,
+        });
+
+        let mut exec = PlanExecutor::new(plan);
+        exec.prepare().unwrap();
+        assert_eq!(
+            exec.step_wave("s", &ws_str, None).await.unwrap(),
+            vec!["inspect_context".to_string()]
+        );
+        assert_eq!(
+            exec.step_wave("s", &ws_str, None).await.unwrap(),
+            vec!["write_note".to_string()]
+        );
+        assert_eq!(
+            exec.artifacts.get("write_note"),
+            Some(&vec!["notes.txt".to_string()])
+        );
+        let tasks: Value =
+            serde_json::from_str(&std::fs::read_to_string(ws.join(".aetheria/tasks.json")).unwrap())
+                .unwrap();
+        let note = tasks
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|task| task["id"] == "write_note")
+            .unwrap();
+        assert_eq!(note["artifacts"][0], "notes.txt");
+
+        exec.cancel(&ws_str, None);
+        assert_eq!(exec.state, PlanState::Cancelled);
+        let tasks: Value =
+            serde_json::from_str(&std::fs::read_to_string(ws.join(".aetheria/tasks.json")).unwrap())
+                .unwrap();
+        assert_eq!(tasks[0]["status"], "done");
+        let err = exec.step_wave("s", &ws_str, None).await.unwrap_err();
+        assert_eq!(err.node_id, "state");
 
         let _ = std::fs::remove_dir_all(&ws);
     }
