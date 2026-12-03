@@ -614,6 +614,7 @@ describe("Harness F1 spec guards (skill-lint & AM API parity)", () => {
         drawBlurRiseWords: (c: unknown, txt: string, x: number, y: number, t: number, t0: number, opts?: unknown) => void;
         drawTurntableObject: (c: unknown, cx: number, cy: number, t: number, fn: () => void, opts?: unknown) => void;
         drawMorphPolygon: (c: unknown, a: number[][], b: number[][], p: number, opts?: unknown) => Array<{ x: number; y: number }>;
+        pickTurnaroundFrame: (angleDeg: number, meta: unknown, state?: { lastIndex?: number }, opts?: unknown) => { index: number; angleDeg: number };
       };
       expect(typeof amExt.ease.inOutQuart).toBe("function");
       expect(amExt.ease.inOutQuart(0.5)).toBeCloseTo(0.5, 4);
@@ -680,6 +681,22 @@ describe("Harness F1 spec guards (skill-lint & AM API parity)", () => {
       );
       expect(morphed.length).toBe(4);
       expect(morphed[0].x).toBeCloseTo(-15, 2);
+      const tMeta = {
+        angleOffsetDeg: 0,
+        frames: Array.from({ length: 8 }, (_, idx) => ({
+          index: idx,
+          angleDeg: idx * 45,
+          u: (idx % 4) * 0.25,
+          v: Math.floor(idx / 4) * 0.5,
+          w: 0.25,
+          h: 0.5,
+        })),
+      };
+      const tState: { lastIndex?: number } = {};
+      expect(amExt.pickTurnaroundFrame(0, tMeta, tState).index).toBe(0);
+      // Inside 45/2 + 4 = 26.5 deg hysteresis deadband keeps frame 0 stable
+      expect(amExt.pickTurnaroundFrame(24, tMeta, tState).index).toBe(0);
+      expect(amExt.pickTurnaroundFrame(30, tMeta, tState).index).toBe(1);
     } finally {
       (globalThis as { document?: unknown }).document = prevDoc;
       (globalThis as { window?: unknown }).window = prevWin;

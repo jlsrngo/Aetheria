@@ -184,6 +184,56 @@ pub fn solve_union_fit_camera(
         roll_deg,
         near: 0.05,
         far: (dist * 4.0).max(120.0),
+        ortho_height: None,
+    }
+}
+
+/// Solves a locked orthographic turnaround camera around `aabb`'s vertical center axis across
+/// `frame_count` yaw angles, returning a uniform `ortho_height` and safe camera distance with
+/// zero perspective foot/height drift across the full 360-degree turntable.
+pub fn solve_ortho_turnaround_camera(
+    aabb: WorldAabb,
+    yaw_deg: f32,
+    pitch_deg: f32,
+    aspect: f32,
+    margin: f32,
+    frame_count: usize,
+) -> Camera3D {
+    let safe_aabb = if aabb.is_valid() {
+        aabb
+    } else {
+        WorldAabb::from_min_max(Vec3::new(-0.4, 0.0, -0.4), Vec3::new(0.4, 1.7, 0.4))
+    };
+    let center = safe_aabb.center();
+    let m = margin.clamp(0.0, 0.40);
+    let safe_aspect = aspect.max(0.1);
+    let avail = (1.0 - m).max(0.2);
+    let steps = frame_count.clamp(4, 64);
+
+    let mut max_half_v = 0.2f32;
+    let mut max_half_h = 0.2f32;
+    for k in 0..steps {
+        let ang = (k as f32) * (360.0 / steps as f32);
+        let (right_k, up_k, _fwd_k) = camera_basis_from_yaw_pitch(ang, pitch_deg);
+        for corner in safe_aabb.corners() {
+            let p = corner - center;
+            max_half_v = max_half_v.max(p.dot(up_k).abs());
+            max_half_h = max_half_h.max(p.dot(right_k).abs());
+        }
+    }
+    let ortho_height = ((max_half_v.max(max_half_h / safe_aspect)) * 2.0 / avail).max(0.25);
+    let (_right, _up, fwd) = camera_basis_from_yaw_pitch(yaw_deg, pitch_deg);
+    let radius = (safe_aabb.max - safe_aabb.min).length().max(1.0);
+    let dist = (radius * 3.0 + 2.0).clamp(2.0, 60.0);
+    Camera3D {
+        eye: center - fwd * dist,
+        target: center,
+        up: Vec3::Y,
+        fov_deg: 28.0,
+        roll_deg: 0.0,
+        near: 0.05,
+        far: (dist * 4.0).max(120.0),
+        ortho_height: Some(ortho_height),
     }
 }
 

@@ -31,7 +31,7 @@ use crate::schema::{ActorSpec, PropSpec, RigFilmSpec};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::spring::{evaluate_stateless_spring, SpringParams};
 use crate::sprite_clip::{emit_sprite_clip_actor, LoadedSpriteClip};
-use crate::stage::{build_stage_draw_items_at, resolve_stage_environment};
+use crate::stage::{build_stage_draw_items_at, build_stage_props_only, resolve_stage_environment};
 use crate::universal_motion::{
     apply_beat_semantic_targets, apply_channel_motion_overlay, resolve_scene_props_with_history,
 };
@@ -601,6 +601,87 @@ impl RigScene {
         width: u32,
         height: u32,
         vo_mouth: Option<(f32, Viseme)>,
+        extra_draw_hook: F,
+    ) -> Result<Vec<u8>, String>
+    where
+        F: FnMut(&ActorSpec, &WorldSkeleton, &mut RigRenderer, &mut Vec<DrawItem>),
+    {
+        self.render_frame_rgba_inner(
+            renderer,
+            t_sec,
+            width,
+            height,
+            vo_mouth,
+            None,
+            None,
+            true,
+            extra_draw_hook,
+        )
+    }
+
+    /// Renders a single frame from an explicit `Camera3D` (e.g. locked orthographic turnaround baking),
+    /// optionally overriding clear color (`[0,0,0,0]` for alpha sprites) and hiding sky/floor cards.
+    pub fn render_frame_rgba_with_camera(
+        &mut self,
+        renderer: &mut RigRenderer,
+        t_sec: f32,
+        width: u32,
+        height: u32,
+        camera: Camera3D,
+        clear_color_override: Option<[f32; 4]>,
+        include_backdrop: bool,
+    ) -> Result<Vec<u8>, String> {
+        self.render_frame_rgba_inner(
+            renderer,
+            t_sec,
+            width,
+            height,
+            None,
+            Some(camera),
+            clear_color_override,
+            include_backdrop,
+            |_, _, _, _| {},
+        )
+    }
+
+    /// Estimates the world AABB covering all solved actors at `t_sec` (or fallback prop stage volume).
+    pub fn estimate_subject_aabb_at(&self, t_sec: f32) -> WorldAabb {
+        let t = t_sec.max(0.0);
+        let prop_map: HashMap<String, &PropSpec> = self
+            .spec
+            .stage
+            .props
+            .iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
+        let mut aabb = WorldAabb::empty();
+        for actor in &self.spec.actors {
+            let props = RigProportions::for_preset(&actor.preset, actor.proportions.as_deref());
+            let (_, pose, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, t, None);
+            let skel = WorldSkeleton::solve(&pose, props, actor.scale);
+            accumulate_skeleton_aabb(&skel, actor.scale, None, &mut aabb);
+        }
+        if aabb.is_valid() {
+            // Pad head height & limb width slightly for hair/sleeves/silhouettes.
+            aabb.include_point(aabb.min - Vec3::new(0.18, 0.04, 0.18));
+            aabb.include_point(aabb.max + Vec3::new(0.18, 0.20, 0.18));
+            aabb
+        } else {
+            WorldAabb::from_min_max(Vec3::new(-0.55, 0.0, -0.55), Vec3::new(0.55, 1.75, 0.55))
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn render_frame_rgba_inner<F>(
+        &mut self,
+        renderer: &mut RigRenderer,
+        t_sec: f32,
+        width: u32,
+        height: u32,
+        vo_mouth: Option<(f32, Viseme)>,
+        camera_override: Option<Camera3D>,
+        clear_color_override: Option<[f32; 4]>,
+        include_backdrop: bool,
         mut extra_draw_hook: F,
     ) -> Result<Vec<u8>, String>
     where
@@ -879,24 +960,36 @@ impl RigScene {
             .iter()
             .map(|(k, &(p, _, _))| (k.clone(), p))
             .collect();
-        let camera = evaluate_camera_with_overrides(
-            &self.spec.camera,
-            &actor_positions,
-            Some(&final_prop_pos_map),
-            Some(&self.union_fit_cameras),
-            t,
-        );
+        let camera = camera_override.unwrap_or_else(|| {
+            evaluate_camera_with_overrides(
+                &self.spec.camera,
+                &actor_positions,
+                Some(&final_prop_pos_map),
+                Some(&self.union_fit_cameras),
+                t,
+            )
+        });
         let mut items: Vec<DrawItem> = Vec::with_capacity(96);
-        build_stage_draw_items_at(
-            &self.spec.stage,
-            &self.spec.mode,
-            &env,
-            &camera,
-            self.project_root.as_deref(),
-            Some(&prop_overrides),
-            renderer,
-            &mut items,
-        )?;
+        if include_backdrop {
+            build_stage_draw_items_at(
+                &self.spec.stage,
+                &self.spec.mode,
+                &env,
+                &camera,
+                self.project_root.as_deref(),
+                Some(&prop_overrides),
+                renderer,
+                &mut items,
+            )?;
+        } else {
+            build_stage_props_only(
+                &self.spec.stage,
+                self.project_root.as_deref(),
+                Some(&prop_overrides),
+                renderer,
+                &mut items,
+            )?;
+        }
 
         // 3. Emit 2.5D SpriteClip OR .glb/.vrm MToon Anime model OR 3D toon character meshes + attachments
         for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_state, face_key) in &solved_actors {
@@ -1132,7 +1225,8 @@ impl RigScene {
             );
         }
 
-        renderer.render_frame_rgba(width, height, env.clear_color, env.light_dir, &camera, &items)
+        let cc = clear_color_override.unwrap_or(env.clear_color);
+        renderer.render_frame_rgba(width, height, cc, env.light_dir, &camera, &items)
     }
 
     /// Evaluates screen-space 2D + 3D world/local coordinates of all key skeleton joints and custom

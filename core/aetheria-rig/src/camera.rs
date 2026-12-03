@@ -14,6 +14,8 @@ pub struct Camera3D {
     pub roll_deg: f32,
     pub near: f32,
     pub far: f32,
+    /// When `Some(h)` (> 0.0), renders using orthographic projection with world vertical span `h` meters.
+    pub ortho_height: Option<f32>,
 }
 
 impl Default for Camera3D {
@@ -26,18 +28,26 @@ impl Default for Camera3D {
             roll_deg: 0.0,
             near: 0.05,
             far: 120.0,
+            ortho_height: None,
         }
     }
 }
 
 impl Camera3D {
     pub fn view_proj(&self, aspect: f32) -> Mat4 {
-        let proj = Mat4::perspective_rh(
-            self.fov_deg.clamp(12.0, 110.0).to_radians(),
-            aspect.max(0.1),
-            self.near,
-            self.far,
-        );
+        let safe_aspect = aspect.max(0.1);
+        let proj = if let Some(oh) = self.ortho_height.filter(|v| v.is_finite() && *v > 0.0) {
+            let half_h = oh.max(0.05) * 0.5;
+            let half_w = half_h * safe_aspect;
+            Mat4::orthographic_rh(-half_w, half_w, -half_h, half_h, self.near, self.far)
+        } else {
+            Mat4::perspective_rh(
+                self.fov_deg.clamp(12.0, 110.0).to_radians(),
+                safe_aspect,
+                self.near,
+                self.far,
+            )
+        };
         let fwd = (self.target - self.eye).normalize_or_zero();
         let up = if self.roll_deg.abs() > 1e-4 && fwd.length_squared() > 1e-6 {
             let rot = glam::Quat::from_axis_angle(fwd, self.roll_deg.to_radians());
@@ -133,6 +143,12 @@ fn eval_single_camera_beat(
         }
     }
 
+    let ortho_height = match (beat.ortho.unwrap_or(false), beat.ortho_height) {
+        (_, Some(oh)) if oh.is_finite() && oh > 0.0 => Some(oh),
+        (true, _) => Some((dist * (fov.to_radians() * 0.5).tan() * 2.0).max(0.5)),
+        _ => None,
+    };
+
     Camera3D {
         eye,
         target,
@@ -141,6 +157,7 @@ fn eval_single_camera_beat(
         roll_deg: roll,
         near: 0.05,
         far: 120.0,
+        ortho_height,
     }
 }
 
@@ -225,6 +242,10 @@ pub fn evaluate_camera_with_overrides(
             roll_deg: prev.roll_deg + (cur.roll_deg - prev.roll_deg) * w,
             near: cur.near,
             far: cur.far,
+            ortho_height: match (prev.ortho_height, cur.ortho_height) {
+                (Some(a), Some(b)) => Some(a + (b - a) * w),
+                _ => cur.ortho_height,
+            },
         };
     }
     cur

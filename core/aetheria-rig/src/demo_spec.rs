@@ -261,6 +261,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 pitch_deg: None,
                 fit_samples: None,
                 margin: None,
+                ortho: None,
+                ortho_height: None,
             },
             CameraBeat {
                 t: [6.2, 9.3],
@@ -280,6 +282,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 pitch_deg: None,
                 fit_samples: None,
                 margin: None,
+                ortho: None,
+                ortho_height: None,
             },
             CameraBeat {
                 t: [9.3, 12.0],
@@ -299,6 +303,8 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
                 pitch_deg: None,
                 fit_samples: None,
                 margin: None,
+                ortho: None,
+                ortho_height: None,
             },
         ],
         ..Default::default()

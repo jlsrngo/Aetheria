@@ -4125,6 +4125,76 @@
     return small;
   }
 
+  function pickTurnaroundFrame(angleDeg, meta, state, opts) {
+    const frames = (meta && Array.isArray(meta.frames)) ? meta.frames : [];
+    const n = frames.length;
+    if (n === 0) return { index: 0, frame: null, angleDeg: 0 };
+    const offset = Number(meta.angleOffsetDeg || 0);
+    const wrap = (deg) => {
+      const m = deg % 360;
+      return m < 0 ? m + 360 : m;
+    };
+    const ang = wrap(Number(angleDeg || 0) - offset);
+    const step = 360 / n;
+    const angDist = (a, b) => {
+      const d = Math.abs(wrap(a - b));
+      return d > 180 ? 360 - d : d;
+    };
+    const hyst = clamp(Number((opts && opts.hysteresisDeg) != null ? opts.hysteresisDeg : 4), 0, step * 0.45);
+    let chosen = Math.round(ang / step) % n;
+    if (state && typeof state.lastIndex === "number" && state.lastIndex >= 0 && state.lastIndex < n) {
+      const prevF = frames[state.lastIndex];
+      const prevRel = prevF && typeof prevF.angleDeg === "number" ? wrap(prevF.angleDeg - offset) : (state.lastIndex * step);
+      if (angDist(ang, prevRel) <= step * 0.5 + hyst) {
+        chosen = state.lastIndex;
+      }
+    }
+    if (state && typeof state === "object") {
+      state.lastIndex = chosen;
+    }
+    const frame = frames[chosen];
+    return {
+      index: chosen,
+      frame,
+      angleDeg: frame && typeof frame.angleDeg === "number" ? frame.angleDeg : wrap(offset + chosen * step),
+    };
+  }
+
+  function drawTurnaroundAtlas(ctx, atlasImg, meta, angleDeg, dstRect, opts) {
+    if (!ctx || !atlasImg || !meta || !Array.isArray(meta.frames) || meta.frames.length === 0) return null;
+    const o = opts || {};
+    const picked = pickTurnaroundFrame(angleDeg, meta, o.state || null, o);
+    const f = picked.frame;
+    if (!f) return null;
+    const iw = atlasImg.naturalWidth || atlasImg.videoWidth || atlasImg.width || meta.atlasWidth || 0;
+    const ih = atlasImg.naturalHeight || atlasImg.videoHeight || atlasImg.height || meta.atlasHeight || 0;
+    if (!iw || !ih) return null;
+    const r = dstRect || {};
+    const dx = Number(r.x || 0);
+    const dy = Number(r.y || 0);
+    const dw = Number(r.width != null ? r.width : (r.w != null ? r.w : meta.frameWidth || 256));
+    const dh = Number(r.height != null ? r.height : (r.h != null ? r.h : meta.frameHeight || 256));
+    const pivot = Array.isArray(meta.pivot) ? meta.pivot : [0.5, 0.92];
+    const px = Number(pivot[0] != null ? pivot[0] : 0.5);
+    const py = Number(pivot[1] != null ? pivot[1] : 0.92);
+    const sx = f.u * iw;
+    const sy = f.v * ih;
+    const sw = f.w * iw;
+    const sh = f.h * ih;
+    const sc = Number(o.scale != null ? o.scale : 1);
+    const drawW = dw * sc;
+    const drawH = dh * sc;
+    const ax = dx + dw * px - drawW * px;
+    const ay = dy + dh * py - drawH * py;
+
+    ctx.save();
+    if (o.alpha != null) ctx.globalAlpha *= clamp(Number(o.alpha), 0, 1);
+    if (o.pixelated && typeof ctx.imageSmoothingEnabled === "boolean") ctx.imageSmoothingEnabled = false;
+    ctx.drawImage(atlasImg, sx, sy, sw, sh, ax, ay, drawW, drawH);
+    ctx.restore();
+    return picked;
+  }
+
   const API = {
     TAU,
     clamp,
@@ -4228,6 +4298,8 @@
     drawWindPuppet,
     drawWindParticles,
     pixelateCanvas,
+    pickTurnaroundFrame,
+    drawTurnaroundAtlas,
   };
 
   global.AetheriaMotion = API;

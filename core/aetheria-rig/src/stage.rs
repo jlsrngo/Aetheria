@@ -194,7 +194,7 @@ pub fn build_stage_draw_items_at(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) -> Result<(), String> {
-    let ol = [0.18, 0.14, 0.12, 1.0];
+    let _ol = [0.18, 0.14, 0.12, 1.0];
 
     // 1. 2.5D Ghibli Parallax Backdrop Cards (custom PNGs if present, or procedural Ghibli card)
     let mut drew_backdrop = false;
@@ -317,12 +317,103 @@ pub fn build_stage_draw_items_at(
     }
 
     // 3. Declarative 3D Diorama Props
+    build_stage_props_only(spec, project_root, prop_overrides, renderer, out)
+}
+
+/// Emits only `spec.props` without sky backdrop or ground planes (used by transparent turnaround baking).
+pub fn build_stage_props_only(
+    spec: &StageSpec,
+    project_root: Option<&Path>,
+    prop_overrides: Option<&std::collections::HashMap<String, (Vec3, Quat, f32)>>,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) -> Result<(), String> {
+    let _ol = [0.18, 0.14, 0.12, 1.0];
     for prop in &spec.props {
         let override_tf = prop_overrides.and_then(|m| m.get(&prop.id).copied());
-        append_prop(prop, override_tf, ol, project_root, renderer, out)
+        append_prop(prop, override_tf, _ol, project_root, renderer, out)
             .map_err(|e| format!("Stage prop '{}': {}", prop.id, e))?;
     }
     Ok(())
+}
+
+/// Parses a static binary glTF (`.glb`) file into a merged world-space `MeshData` + optional first base-color RGBA texture.
+pub fn load_static_glb_prop_mesh(
+    bytes: &[u8],
+    reference: &str,
+) -> Result<(MeshData, Option<(u32, u32, Vec<u8>)>), String> {
+    if bytes.get(..4) != Some(&b"glTF"[..]) {
+        return Err(format!("Stage prop sdf_mesh '{}' is not a binary GLB file", reference));
+    }
+    let gltf = gltf::Gltf::from_slice(bytes)
+        .map_err(|e| format!("Failed parsing Stage prop sdf_mesh '{}': {}", reference, e))?;
+    let scene = gltf
+        .document
+        .default_scene()
+        .or_else(|| gltf.document.scenes().next())
+        .ok_or_else(|| format!("Stage prop sdf_mesh '{}' has no active scene", reference))?;
+    let mut scene_nodes = vec![false; gltf.document.nodes().len()];
+    let mut pending: Vec<_> = scene.nodes().collect();
+    while let Some(node) = pending.pop() {
+        let index = node.index();
+        let Some(included) = scene_nodes.get_mut(index) else { continue };
+        if *included {
+            continue;
+        }
+        *included = true;
+        pending.extend(node.children());
+    }
+    let loaded = LoadedGltfModel::load_from_bytes(bytes, reference)
+        .map_err(|e| format!("Failed loading Stage prop sdf_mesh '{}': {}", reference, e))?;
+    let tex = loaded
+        .textures
+        .first()
+        .map(|t| (t.width, t.height, t.rgba.clone()));
+    let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
+    let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
+    for (node_index, node) in loaded.nodes.iter().enumerate() {
+        if !scene_nodes.get(node_index).copied().unwrap_or(false) {
+            continue;
+        }
+        let Some(mesh_index) = node.mesh_idx else { continue };
+        let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
+        let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
+        let linear = Mat3::from_mat4(transform);
+        let normal_transform = if linear.determinant().abs() > 1e-8 {
+            linear.inverse().transpose()
+        } else {
+            Mat3::IDENTITY
+        };
+        for primitive in &gltf_mesh.primitives {
+            let base = mesh.vertices.len() as u32;
+            mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
+                let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                let normal = (normal_transform * Vec3::from_array(normal)).normalize_or_zero().to_array();
+                Vertex {
+                    pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
+                    normal,
+                    smooth_normal: normal,
+                    uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                }
+            }));
+            mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));
+            if mesh.indices.len() / 3 > MAX_SDF_STAGE_TRIANGLES {
+                return Err(format!(
+                    "Stage prop sdf_mesh '{}' exceeds {} triangle limit",
+                    reference, MAX_SDF_STAGE_TRIANGLES
+                ));
+            }
+        }
+    }
+    if mesh.vertices.is_empty()
+        || mesh.indices.is_empty()
+        || mesh.indices.len() % 3 != 0
+        || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len())
+    {
+        return Err(format!("Stage prop sdf_mesh '{}' contains no valid triangle mesh", reference));
+    }
+    mesh.compute_welded_smooth_normals();
+    Ok((mesh, tex))
 }
 
 fn append_prop(
@@ -366,70 +457,10 @@ fn append_prop(
                 }
                 let bytes = std::fs::read(&path)
                     .map_err(|e| format!("Failed reading Stage prop sdf_mesh '{}': {}", reference, e))?;
-                if bytes.get(..4) != Some(&b"glTF"[..]) {
-                    return Err(format!("Stage prop sdf_mesh '{}' is not a binary GLB file", reference));
+                let (mesh, tex_opt) = load_static_glb_prop_mesh(&bytes, reference)?;
+                if let Some((tw, th, rgba)) = tex_opt {
+                    renderer.upload_rgba_texture(tex_key, tw, th, &rgba);
                 }
-                let gltf = gltf::Gltf::from_slice(&bytes)
-                    .map_err(|e| format!("Failed parsing Stage prop sdf_mesh '{}': {}", reference, e))?;
-                let scene = gltf.document.default_scene().or_else(|| gltf.document.scenes().next())
-                    .ok_or_else(|| format!("Stage prop sdf_mesh '{}' has no active scene", reference))?;
-                let mut scene_nodes = vec![false; gltf.document.nodes().len()];
-                let mut pending: Vec<_> = scene.nodes().collect();
-                while let Some(node) = pending.pop() {
-                    let index = node.index();
-                    let Some(included) = scene_nodes.get_mut(index) else { continue };
-                    if *included {
-                        continue;
-                    }
-                    *included = true;
-                    pending.extend(node.children());
-                }
-                let loaded = LoadedGltfModel::load_from_bytes(&bytes, reference)
-                    .map_err(|e| format!("Failed loading Stage prop sdf_mesh '{}': {}", reference, e))?;
-                if let Some(tex) = loaded.textures.first() {
-                    renderer.upload_rgba_texture(tex_key, tex.width, tex.height, &tex.rgba);
-                }
-                let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
-                let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
-                for (node_index, node) in loaded.nodes.iter().enumerate() {
-                    if !scene_nodes.get(node_index).copied().unwrap_or(false) {
-                        continue;
-                    }
-                    let Some(mesh_index) = node.mesh_idx else { continue };
-                    let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
-                    let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
-                    let linear = Mat3::from_mat4(transform);
-                    let normal_transform = if linear.determinant().abs() > 1e-8 {
-                        linear.inverse().transpose()
-                    } else {
-                        Mat3::IDENTITY
-                    };
-                    for primitive in &gltf_mesh.primitives {
-                        let base = mesh.vertices.len() as u32;
-                        mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
-                            let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-                            let normal = (normal_transform * Vec3::from_array(normal)).normalize_or_zero().to_array();
-                            Vertex {
-                                pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
-                                normal,
-                                smooth_normal: normal,
-                                uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
-                            }
-                        }));
-                        mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));
-                        if mesh.indices.len() / 3 > MAX_SDF_STAGE_TRIANGLES {
-                            return Err(format!(
-                                "Stage prop sdf_mesh '{}' exceeds {} triangle limit",
-                                reference, MAX_SDF_STAGE_TRIANGLES
-                            ));
-                        }
-                    }
-                }
-                if mesh.vertices.is_empty() || mesh.indices.is_empty() || mesh.indices.len() % 3 != 0
-                    || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len()) {
-                    return Err(format!("Stage prop sdf_mesh '{}' contains no valid triangle mesh", reference));
-                }
-                mesh.compute_welded_smooth_normals();
                 renderer.upload_mesh(key, &mesh);
             }
             key

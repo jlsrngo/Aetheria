@@ -85,6 +85,7 @@ pub mod spring;
 pub mod sprite_actor;
 pub mod sprite_clip;
 pub mod stage;
+pub mod turnaround_bake;
 pub mod universal_motion;
 pub mod vrm_extensions;
 pub mod vrm_spring;

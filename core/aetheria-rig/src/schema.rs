@@ -725,6 +725,12 @@ pub struct CameraBeat {
     /// Normalized viewport border margin in `0.0..=0.4` for `"union_fit"` mode (default `0.08`).
     #[serde(default)]
     pub margin: Option<f32>,
+    /// When true, uses orthographic projection instead of perspective foreshortening.
+    #[serde(default)]
+    pub ortho: Option<bool>,
+    /// Optional explicit orthographic world height in meters.
+    #[serde(default, alias = "orthoHeight")]
+    pub ortho_height: Option<f32>,
 }
 
 fn default_cam_mode() -> String {

@@ -24,8 +24,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude"],
-            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "bake_turnaround"],
+            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `bake_turnaround` (orthographic N-angle sprite sheet + QA metrics)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
@@ -67,7 +67,17 @@ pub fn rig_studio_tool_definition() -> Value {
         "voxelSize": { "type": "number" },
         "depth": { "type": "number" },
         "outputPath": { "type": "string", "description": "Workspace-relative output GLB path." },
-        "renderTurnaround": { "type": "boolean", "description": "For `sdf_extrude`: render 4-angle (0, 90, 180, 270 deg) 360 turntable PNG frames into `.aetheria/rig-preview/` and attach to vision context." },
+        "renderTurnaround": { "type": "boolean", "description": "For `sdf_extrude`: render N-angle orthographic turnaround atlas & preview frames into `.aetheria/rig-preview/` and attach to vision context." },
+        "propPath": { "type": "string", "description": "For `bake_turnaround`: workspace-relative `.glb` prop/mesh path to orbit in orthographic view." },
+        "frameCount": { "type": "integer", "description": "For `bake_turnaround` or `renderTurnaround`: number of angles (4..64, default 8 or 16)." },
+        "frameWidth": { "type": "integer", "description": "Turnaround tile width in px (32..1024, default 256)." },
+        "frameHeight": { "type": "integer", "description": "Turnaround tile height in px (32..1024, default 256)." },
+        "angleOffsetDeg": { "type": "number", "description": "Starting yaw angle offset in degrees (default 0)." },
+        "pitchDeg": { "type": "number", "description": "Elevation pitch angle in degrees (default 0)." },
+        "ortho": { "type": "boolean", "description": "Use locked orthographic projection (default true)." },
+        "pixelQuantize": { "type": "object", "description": "Optional `{ targetW, targetH, maxColors }` pixel-art grid & OKLab quantization pass per frame." },
+        "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir` (default `turnaround`)." },
+        "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files (default true when frameCount <= 8)." },
         "propId": { "type": "string" },
         "position": { "type": "array", "items": { "type": "number" } },
         "scale": { "type": "number" },
@@ -687,58 +697,48 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 .unwrap_or(false);
 
             if want_turnaround {
-                let ws_root = PathBuf::from(workspace_dir);
-                let out_dir = match resolve_isolated_path(workspace_dir, ".aetheria/rig-preview") {
+                let mut cfg = parse_turnaround_config(args, "sdf_relief", 4, 320, 480);
+                let out_dir_rel = ".aetheria/rig-preview".to_string();
+                let out_dir = match resolve_isolated_path(workspace_dir, &out_dir_rel) {
                     Ok(p) => p,
                     Err(e) => return json!({"ok": false, "error": e}),
                 };
-                let angles = [0.0f32, 90.0, 180.0, 270.0];
-                let res = tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, Vec<Value>, Vec<String>), String> {
-                    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
-                    let mut imgs = Vec::new();
-                    let mut labels = Vec::new();
-                    let mut files = Vec::new();
-                    for (idx, deg) in angles.iter().enumerate() {
-                        let mut spec = aetheria_rig::demo_12s_film_spec();
-                        spec.actors.clear();
-                        spec.timeline.clear();
-                        spec.width = 480;
-                        spec.height = 720;
-                        let mut turn_prop = prop_spec.clone();
-                        turn_prop.yaw = *deg;
-                        turn_prop.pos = [0.0, 0.0, 0.0];
-                        spec.stage.props.push(turn_prop);
-                        spec.camera = vec![aetheria_rig::schema::CameraBeat {
-                            t: [0.0, 1.0],
-                            mode: "track".to_string(),
-                            eye_pos: Some([0.0, 0.90, 2.55]),
-                            target_pos: Some([0.0, 0.80, 0.0]),
-                            fov: Some(38.0),
-                            ..Default::default()
-                        }];
-                        let png = render_rig_preview_png_sync(spec, Some(ws_root.clone()), 0.1, 480, 720)?;
-                        let fname = format!("sdf_turn_{}.png", idx);
-                        std::fs::write(out_dir.join(&fname), &png).map_err(|e| e.to_string())?;
-                        imgs.push(Value::String(format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png))));
-                        labels.push(json!(format!("{} ({} deg)", fname, *deg as i32)));
-                        files.push(format!(".aetheria/rig-preview/{}", fname));
+                let glb_bytes = glb.clone();
+                let save_frames = args.get("saveFrames").and_then(Value::as_bool).unwrap_or(cfg.frame_count <= 8);
+                let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+                    let (loaded_mesh, tex_opt) = aetheria_rig::stage::load_static_glb_prop_mesh(&glb_bytes, "sdf_extrude")?;
+                    let mut renderer = RigRenderer::new()?;
+                    renderer.upload_mesh(9901, &loaded_mesh);
+                    let tex_key = tex_opt.map(|(tw, th, rgba)| {
+                        renderer.upload_rgba_texture(9902, tw, th, &rgba);
+                        9902u64
+                    });
+                    if cfg.frame_count > 8 && cfg.columns.is_none() {
+                        cfg.columns = Some(4);
                     }
-                    Ok((imgs, labels, files))
+                    let baked = aetheria_rig::turnaround_bake::bake_mesh_turnaround(
+                        &mut renderer,
+                        9901,
+                        tex_key,
+                        &loaded_mesh,
+                        [1.0, 1.0, 1.0, 1.0],
+                        &cfg,
+                    )?;
+                    persist_turnaround_outputs(&out_dir, &out_dir_rel, "sdf_turnaround", &baked, save_frames)
                 })
                 .await;
 
                 return match res {
-                    Ok(Ok((imgs, labels, files))) => json!({
-                        "ok": true,
-                        "outputPath": output_rel,
-                        "vertices": mesh.vertices.len(),
-                        "triangles": mesh.indices.len() / 3,
-                        "prop": prop_val,
-                        "turnaroundFiles": files,
-                        "_vision_images": imgs,
-                        "_vision_image_labels": labels,
-                        "usage": "Textured 3D GLB created and rendered across 0/90/180/270 deg turnaround."
-                    }),
+                    Ok(Ok(mut payload)) => {
+                        if let Some(obj) = payload.as_object_mut() {
+                            obj.insert("outputPath".into(), json!(output_rel));
+                            obj.insert("vertices".into(), json!(mesh.vertices.len()));
+                            obj.insert("triangles".into(), json!(mesh.indices.len() / 3));
+                            obj.insert("prop".into(), prop_val);
+                            obj.insert("usage".into(), json!("2.5D textured relief GLB created and baked into N-angle orthographic turnaround atlas."));
+                        }
+                        payload
+                    }
                     Ok(Err(e)) => json!({"ok": false, "error": e}),
                     Err(e) => json!({"ok": false, "error": format!("Turnaround render failed: {e}")}),
                 };
@@ -753,13 +753,250 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 "usage": "Add returned prop to StageSpec.props; GLB saved at outputPath."
             })
         }
+        "bake_turnaround" => execute_bake_turnaround(workspace_dir, args).await,
         "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
         "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,
         "compare_silhouette" => crate::tool::rig_blueprint_cmds::execute_compare_silhouette(workspace_dir, args).await,
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | bake_turnaround.", other)
         }),
+    }
+}
+
+fn parse_turnaround_config(
+    args: &Value,
+    default_source_type: &str,
+    default_frames: usize,
+    default_w: u32,
+    default_h: u32,
+) -> aetheria_rig::turnaround_bake::TurnaroundBakeConfig {
+    let frame_count = args
+        .get("frameCount")
+        .or_else(|| args.get("turnaroundFrames"))
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(4, 64))
+        .unwrap_or(default_frames);
+    let fw = args
+        .get("frameWidth")
+        .and_then(Value::as_u64)
+        .map(|v| (v as u32).clamp(32, 1024))
+        .unwrap_or(default_w);
+    let fh = args
+        .get("frameHeight")
+        .and_then(Value::as_u64)
+        .map(|v| (v as u32).clamp(32, 1024))
+        .unwrap_or(default_h);
+    let ortho = args.get("ortho").and_then(Value::as_bool).unwrap_or(true);
+    let pitch_deg = args.get("pitchDeg").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let angle_offset_deg = args.get("angleOffsetDeg").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let columns = args
+        .get("columns")
+        .and_then(Value::as_u64)
+        .map(|v| (v as usize).clamp(1, frame_count));
+    let source_type = args
+        .get("sourceType")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(default_source_type)
+        .to_string();
+    let pixel_quantize: Option<aetheria_rig::turnaround_bake::TurnaroundPixelQuantize> = args
+        .get("pixelQuantize")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    aetheria_rig::turnaround_bake::TurnaroundBakeConfig {
+        frame_width: fw,
+        frame_height: fh,
+        frame_count,
+        angle_offset_deg,
+        pitch_deg,
+        ortho,
+        margin: args.get("margin").and_then(Value::as_f64).unwrap_or(0.08) as f32,
+        columns,
+        source_type,
+        pixel_quantize,
+    }
+}
+
+fn persist_turnaround_outputs(
+    out_dir: &Path,
+    out_dir_rel: &str,
+    prefix: &str,
+    baked: &aetheria_rig::turnaround_bake::TurnaroundBakeResult,
+    save_frames: bool,
+) -> Result<Value, String> {
+    std::fs::create_dir_all(out_dir).map_err(|e| e.to_string())?;
+    let atlas_name = format!("{prefix}.atlas.png");
+    let meta_name = format!("{prefix}.atlas.json");
+    let atlas_png = aetheria_rig::encode_rgba_png(
+        baked.metadata.atlas_width,
+        baked.metadata.atlas_height,
+        baked.atlas_rgba.clone(),
+    )?;
+    std::fs::write(out_dir.join(&atlas_name), &atlas_png).map_err(|e| e.to_string())?;
+    std::fs::write(
+        out_dir.join(&meta_name),
+        serde_json::to_string_pretty(&baked.metadata).unwrap_or_default(),
+    )
+    .map_err(|e| e.to_string())?;
+
+    let prefix_rel = out_dir_rel.trim_end_matches('/').replace('\\', "/");
+    let atlas_rel = format!("{prefix_rel}/{atlas_name}");
+    let meta_rel = format!("{prefix_rel}/{meta_name}");
+    let mut files = vec![atlas_rel.clone(), meta_rel.clone()];
+    let mut imgs = vec![Value::String(format!(
+        "data:image/png;base64,{}",
+        BASE64_STANDARD.encode(&atlas_png)
+    ))];
+    let mut labels = vec![json!(format!(
+        "{atlas_name} ({} angles, ortho={})",
+        baked.metadata.frame_count, baked.metadata.ortho
+    ))];
+
+    if save_frames {
+        for (idx, frame_rgba) in baked.frames_rgba.iter().enumerate() {
+            let fpng = aetheria_rig::encode_rgba_png(
+                baked.metadata.frame_width,
+                baked.metadata.frame_height,
+                frame_rgba.clone(),
+            )?;
+            let fname = format!("{prefix}_frame_{idx:02}.png");
+            std::fs::write(out_dir.join(&fname), &fpng).map_err(|e| e.to_string())?;
+            files.push(format!("{prefix_rel}/{fname}"));
+            if baked.frames_rgba.len() <= 8 {
+                imgs.push(Value::String(format!(
+                    "data:image/png;base64,{}",
+                    BASE64_STANDARD.encode(&fpng)
+                )));
+                labels.push(json!(format!(
+                    "{fname} ({} deg)",
+                    baked.metadata.frames[idx].angle_deg.round() as i32
+                )));
+            }
+        }
+    }
+
+    Ok(json!({
+        "ok": true,
+        "atlasPath": atlas_rel,
+        "metadataPath": meta_rel,
+        "turnaroundFiles": files,
+        "metadata": baked.metadata,
+        "qa": baked.metadata.qa,
+        "honestTier": baked.metadata.honest_tier,
+        "_vision_images": imgs,
+        "_vision_image_labels": labels,
+    }))
+}
+
+async fn execute_bake_turnaround(workspace_dir: &str, args: &Value) -> Value {
+    let out_dir_rel = args
+        .get("outputDir")
+        .or_else(|| args.get("output_dir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or(".aetheria/rig-preview")
+        .to_string();
+    let out_dir = match resolve_isolated_path(workspace_dir, &out_dir_rel) {
+        Ok(p) => p,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let prefix = args
+        .get("outputPrefix")
+        .or_else(|| args.get("output_prefix"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && !s.contains('/') && !s.contains('\\') && !s.contains(".."))
+        .unwrap_or("turnaround")
+        .to_string();
+
+    let prop_rel_opt = args
+        .get("propPath")
+        .or_else(|| args.get("glbPath"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    let save_frames = args.get("saveFrames").and_then(Value::as_bool);
+
+    if let Some(prop_rel) = prop_rel_opt {
+        let prop_full = match resolve_isolated_path(workspace_dir, &prop_rel) {
+            Ok(p) => p,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        let bytes = match std::fs::read(&prop_full) {
+            Ok(b) => b,
+            Err(e) => return json!({ "ok": false, "error": format!("Gagal membaca GLB '{}': {}", prop_rel, e) }),
+        };
+        let cfg = parse_turnaround_config(args, "glb", 8, 256, 256);
+        let save_each = save_frames.unwrap_or(cfg.frame_count <= 8);
+        let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+            let (loaded_mesh, tex_opt) =
+                aetheria_rig::stage::load_static_glb_prop_mesh(&bytes, &prop_rel)?;
+            let mut renderer = RigRenderer::new()?;
+            renderer.upload_mesh(9903, &loaded_mesh);
+            let tex_key = tex_opt.map(|(tw, th, rgba)| {
+                renderer.upload_rgba_texture(9904, tw, th, &rgba);
+                9904u64
+            });
+            let baked = aetheria_rig::turnaround_bake::bake_mesh_turnaround(
+                &mut renderer,
+                9903,
+                tex_key,
+                &loaded_mesh,
+                [1.0, 1.0, 1.0, 1.0],
+                &cfg,
+            )?;
+            persist_turnaround_outputs(&out_dir, &out_dir_rel, &prefix, &baked, save_each)
+        })
+        .await;
+        return match res {
+            Ok(Ok(v)) => v,
+            Ok(Err(e)) => json!({ "ok": false, "error": e }),
+            Err(e) => json!({ "ok": false, "error": format!("bake_turnaround task failed: {e}") }),
+        };
+    }
+
+    let spec_rel = args
+        .get("specPath")
+        .or_else(|| args.get("spec_path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("rig-film.json");
+    let (spec, _) = match load_workspace_rig_spec(workspace_dir, spec_rel) {
+        Ok(s) => s,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let default_src = if spec.actors.iter().any(|a| a.model_path.is_some()) {
+        "glb"
+    } else if spec.actors.iter().any(|a| a.cutout_rig.is_some()) {
+        "cutout_25d"
+    } else {
+        "procedural"
+    };
+    let cfg = parse_turnaround_config(args, default_src, 8, 256, 256);
+    let save_each = save_frames.unwrap_or(cfg.frame_count <= 8);
+    let t_sec = args.get("tSec").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+    let ws_root = PathBuf::from(workspace_dir);
+    let res = tokio::task::spawn_blocking(move || -> Result<Value, String> {
+        let mut renderer = RigRenderer::new()?;
+        let baked = aetheria_rig::turnaround_bake::bake_scene_turnaround(
+            &mut renderer,
+            &spec,
+            Some(ws_root.as_path()),
+            t_sec,
+            &cfg,
+            None,
+        )?;
+        persist_turnaround_outputs(&out_dir, &out_dir_rel, &prefix, &baked, save_each)
+    })
+    .await;
+    match res {
+        Ok(Ok(v)) => v,
+        Ok(Err(e)) => json!({ "ok": false, "error": e }),
+        Err(e) => json!({ "ok": false, "error": format!("bake_turnaround task failed: {e}") }),
     }
 }
 
