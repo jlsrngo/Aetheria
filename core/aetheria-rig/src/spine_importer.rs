@@ -99,6 +99,75 @@ fn map_spine_bone_name(raw: &str) -> Option<MappedChannel> {
     }
 }
 
+fn parse_spine_curve_name(k: &Value) -> &'static str {
+    match k.get("curve") {
+        Some(Value::String(s)) if s.eq_ignore_ascii_case("stepped") => "step",
+        Some(Value::Array(arr)) if arr.len() >= 4 => {
+            let cx1 = arr[0].as_f64().unwrap_or(0.5);
+            let cx2 = arr[2].as_f64().unwrap_or(0.5);
+            if cx1 > 0.35 && cx2 < 0.65 {
+                "in_out_cubic"
+            } else if cx1 > 0.35 {
+                "in_cubic"
+            } else {
+                "out_cubic"
+            }
+        }
+        _ => "linear",
+    }
+}
+
+/// Imports user-supplied Spine export bytes (validating binary `.skel` vs Spine 3.x/4.x JSON).
+pub fn import_spine_bytes(bytes: &[u8], default_loop: bool) -> Result<SpineImportBundle, String> {
+    if bytes.is_empty() {
+        return Err("[PERIKSA] Empty Spine export buffer".to_string());
+    }
+    let trimmed = bytes
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace())
+        .next();
+    let has_nul = bytes.iter().take(256).any(|&b| b == 0);
+    if has_nul || trimmed != Some(b'{') {
+        if let Ok(as_utf8) = std::str::from_utf8(bytes) {
+            if !as_utf8.trim_start().starts_with('{') && has_nul {
+                return Err(
+                    "[PERIKSA] Binary Spine `.skel` export detected; re-export as JSON from Spine Editor (clean-room P3 supports Spine 3.8/4.x JSON without binary runtime)"
+                        .to_string(),
+                );
+            }
+        } else {
+            return Err(
+                "[PERIKSA] Binary Spine `.skel` export detected; re-export as JSON from Spine Editor (clean-room P3 supports Spine 3.8/4.x JSON without binary runtime)"
+                    .to_string(),
+            );
+        }
+    }
+    let raw_json = std::str::from_utf8(bytes)
+        .map_err(|e| format!("[PERIKSA] Invalid UTF-8 in Spine export: {e}"))?;
+    import_spine_json(raw_json, default_loop)
+}
+
+/// Imports a user-supplied Spine JSON file from disk with explicit `.skel` extension/binary `[PERIKSA]` guard.
+pub fn import_spine_file(
+    path: &std::path::Path,
+    default_loop: bool,
+) -> Result<SpineImportBundle, String> {
+    if path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("skel"))
+    {
+        return Err(
+            "[PERIKSA] Binary Spine `.skel` file is not supported in clean-room build; export `.json` from Spine Editor"
+                .to_string(),
+        );
+    }
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("[PERIKSA] Failed reading Spine file '{}': {e}", path.display()))?;
+    import_spine_bytes(&bytes, default_loop)
+}
+
 /// Converts a user-supplied Spine JSON export string into validated `MotionClipDef` clips.
 pub fn import_spine_json(raw_json: &str, default_loop: bool) -> Result<SpineImportBundle, String> {
     let root: Value = serde_json::from_str(raw_json)
@@ -135,6 +204,9 @@ pub fn import_spine_json(raw_json: &str, default_loop: bool) -> Result<SpineImpo
         };
 
         let mut channel_tracks: Vec<(MappedChannel, Vec<(f32, f32)>)> = Vec::new();
+        let mut scale_tracks: Vec<(f32, f32)> = Vec::new();
+        let mut shear_tracks: Vec<(f32, f32)> = Vec::new();
+        let mut curve_by_ms: BTreeMap<i32, &'static str> = BTreeMap::new();
         if let Some(bones_obj) = anim_obj.get("bones").and_then(Value::as_object) {
             for (bname, btracks_val) in bones_obj {
                 let Some(btracks) = btracks_val.as_object() else {
@@ -151,6 +223,9 @@ pub fn import_spine_json(raw_json: &str, default_loop: bool) -> Result<SpineImpo
                         let t = check_time(anim_name, "bone.rotate", k)?;
                         let deg = read_rotate_deg(k);
                         push_time(&mut time_grid, t);
+                        curve_by_ms
+                            .entry((t * 1000.0).round() as i32)
+                            .or_insert_with(|| parse_spine_curve_name(k));
                         pts.push((t, deg));
                     }
                     if !pts.is_empty() {
@@ -164,10 +239,31 @@ pub fn import_spine_json(raw_json: &str, default_loop: bool) -> Result<SpineImpo
                             let t = check_time(anim_name, "bone.translate", k)?;
                             let y = k.get("y").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                             push_time(&mut time_grid, t);
+                            curve_by_ms
+                                .entry((t * 1000.0).round() as i32)
+                                .or_insert_with(|| parse_spine_curve_name(k));
                             pts.push((t, (-y / 80.0).clamp(0.0, 1.0)));
                         }
                         if !pts.is_empty() {
                             channel_tracks.push((MappedChannel::Crouch, pts));
+                        }
+                    }
+                }
+                if matches!(ch, MappedChannel::TorsoLean | MappedChannel::Crouch) {
+                    if let Some(sc_arr) = btracks.get("scale").and_then(Value::as_array) {
+                        for k in sc_arr {
+                            let t = check_time(anim_name, "bone.scale", k)?;
+                            let sy = k.get("y").and_then(Value::as_f64).unwrap_or(1.0) as f32;
+                            push_time(&mut time_grid, t);
+                            scale_tracks.push((t, sy.clamp(0.78, 1.28)));
+                        }
+                    }
+                    if let Some(sh_arr) = btracks.get("shear").and_then(Value::as_array) {
+                        for k in sh_arr {
+                            let t = check_time(anim_name, "bone.shear", k)?;
+                            let sx = k.get("x").and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                            push_time(&mut time_grid, t);
+                            shear_tracks.push((t, (sx / 45.0).clamp(-1.0, 1.0)));
                         }
                     }
                 }
@@ -332,9 +428,18 @@ pub fn import_spine_json(raw_json: &str, default_loop: bool) -> Result<SpineImpo
                     MappedChannel::Crouch => pose.crouch = pose.crouch.max(val).clamp(0.0, 1.0),
                 }
             }
+            if !scale_tracks.is_empty() {
+                let sy = sample_scalar_track(&scale_tracks, t).clamp(0.78, 1.28);
+                let sxz = (1.0 / sy.sqrt()).clamp(0.78, 1.28);
+                pose.squash_stretch = Some([sxz, sy, sxz]);
+            }
+            if !shear_tracks.is_empty() {
+                pose.lean_side = sample_scalar_track(&shear_tracks, t).clamp(-1.0, 1.0);
+            }
+            let ease = curve_by_ms.get(ms).copied().unwrap_or("linear").to_string();
             keys.push(ControlRigKeyframe {
                 t,
-                ease: Some("linear".to_string()),
+                ease: Some(ease),
                 pose,
                 ..Default::default()
             });
@@ -473,5 +578,47 @@ mod tests {
         )
         .unwrap_err();
         assert!(neg_time.contains("[PERIKSA]"));
+
+        // Binary .skel payload detection yields explicit [PERIKSA] error
+        let skel_err = import_spine_bytes(&[0x00, 0x05, b'3', b'.', b'8', 0x00, 0x01], false).unwrap_err();
+        assert!(skel_err.contains(".skel") && skel_err.contains("[PERIKSA]"));
+        let skel_path_err = import_spine_file(std::path::Path::new("hero.skel"), false).unwrap_err();
+        assert!(skel_path_err.contains(".skel") && skel_path_err.contains("[PERIKSA]"));
+    }
+
+    #[test]
+    fn imports_spine_38_angle_stepped_scale_and_shear_json() {
+        let spine38 = r#"{
+            "skeleton": { "spine": "3.8.99" },
+            "animations": {
+                "jump_step": {
+                    "bones": {
+                        "torso": {
+                            "rotate": [
+                                { "time": 0.0, "angle": 0.0, "curve": "stepped" },
+                                { "time": 0.3, "angle": 22.5, "curve": [0.42, 0.0, 0.58, 1.0] }
+                            ],
+                            "scale": [
+                                { "time": 0.0, "y": 1.0 },
+                                { "time": 0.3, "y": 1.15 }
+                            ],
+                            "shear": [
+                                { "time": 0.0, "x": 0.0 },
+                                { "time": 0.3, "x": 9.0 }
+                            ]
+                        }
+                    }
+                }
+            }
+        }"#;
+
+        let bundle = import_spine_bytes(spine38.as_bytes(), false).expect("import spine 3.8");
+        assert_eq!(bundle.skeleton_spine_version.as_deref(), Some("3.8.99"));
+        let clip = &bundle.clips[0];
+        assert_eq!(clip.keys[0].ease.as_deref(), Some("step"));
+        assert_eq!(clip.keys[1].ease.as_deref(), Some("in_out_cubic"));
+        assert!((clip.keys[1].pose.lean_forward - 0.5).abs() < 1e-4);
+        assert!(clip.keys[1].pose.squash_stretch.is_some());
+        assert!((clip.keys[1].pose.lean_side - 0.2).abs() < 1e-4);
     }
 }
