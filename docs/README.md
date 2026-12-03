@@ -12,6 +12,7 @@ Indeks dokumentasi repository. **Kode dan perilaku runtime menjadi sumber kebena
 | [`architecture/gerak/`](architecture/gerak/) | Character Motion Engine dan Universal Motion | [Indeks gerak](architecture/gerak/README.md) · [Contract spec](architecture/gerak/UNIVERSAL-MOTION-SPEC.md) |
 | [`architecture/raster-360/`](architecture/raster-360/) | Riset raster → rotasi 360°: batas informasi, opsi non-AI, model image-to-3D, dan rekomendasi pipeline | [Laporan riset](architecture/raster-360/RASTER-TO-360-RESEARCH.md) · [Laporan implementasi](architecture/raster-360/RASTER-TO-360-IMPLEMENTATION-REPORT.md) · [Sheet karakter → 3D bergerak](architecture/raster-360/CHARACTER-SHEET-TO-ANIMATABLE-3D.md) · [Laporan implementasi sheet](architecture/raster-360/CHARACTER-SHEET-IMPLEMENTATION-REPORT.md) |
 | [`references/spine-runtimes/`](references/spine-runtimes/) | Riset adopsi Spine Runtimes: arsitektur playback, lisensi, gap Aetheria, dan usulan `AnimationState` | [Laporan adopsi](references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md) · [Laporan implementasi](references/spine-runtimes/SPINE-ADOPTION-IMPLEMENTATION-REPORT.md) |
+| [`references/agent-asset-pipelines/`](references/agent-asset-pipelines/) | Audit pipeline aset/gerak agentik: kontrak bukti, authoring 2D, motion capture, dan lisensi | [Audit reference-to-game, klad, anymove](references/agent-asset-pipelines/REFERENCE-TO-GAME-KLAD-ANYMOVE-AUDIT.md) |
 | [`legal/`](legal/) | Lisensi data gerak/model dan atribusi | [Kredit gerak](legal/CREDITS-GERAK.md) · [Lisensi data](legal/LISENSI-DATA-GERAK.md) · [Lisensi model](legal/LISENSI-MODEL-KARAKTER.md) |
 
 ## Baca berdasarkan tugas
@@ -22,6 +23,7 @@ Indeks dokumentasi repository. **Kode dan perilaku runtime menjadi sumber kebena
 - **Rotasi 360° dari karakter raster / batas pipeline 2.5D:** baca [laporan riset raster → 360°](architecture/raster-360/RASTER-TO-360-RESEARCH.md).
 - **Sheet karakter multi-view → aset bergerak:** baca [analisis sheet karakter → 3D animatable](architecture/raster-360/CHARACTER-SHEET-TO-ANIMATABLE-3D.md). Mencakup tiga jalur (2.5D cutout, visual hull, image-to-3D), gap `sheet_split`/auto-rig, dan QA.
 - **Referensi runtime animasi eksternal / adopsi Spine:** baca [laporan adopsi Spine Runtimes](references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md). Fokusnya bukan menyalin kode Spine, melainkan konsep playback, lisensi, dan gap `AnimationState` di Aetheria.
+- **Pipeline aset/gerak agentik / audit repo eksternal:** baca [audit reference-to-game, klad, anymove](references/agent-asset-pipelines/REFERENCE-TO-GAME-KLAD-ANYMOVE-AUDIT.md). Mencakup kontrak bukti aset, rig 2D, motion capture dua-view, lisensi, dan rekomendasi adopsi.
 - **Runtime gerak / rig / kamera / motion graphics:** baca [roadmap gerak](architecture/gerak/README.md) dan [Universal Motion contract](architecture/gerak/UNIVERSAL-MOTION-SPEC.md). Source of truth implementation ada di `core/aetheria-motion/`.
 - **Lisensi dan atribusi:** gunakan dokumen di `legal/` dan root `LICENSE`.
 
