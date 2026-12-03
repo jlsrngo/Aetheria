@@ -10,7 +10,21 @@
 
 use crate::mesh::{MeshData, Vertex};
 use crate::skeleton::{BoneId, SkeletonPose, WorldSkeleton};
-use glam::{Mat3, Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+use serde::{Deserialize, Serialize};
+
+fn default_clip_space() -> String {
+    "uv".to_string()
+}
+
+/// Convex polygon clipping mask applied geometrically to a 2.5D part mesh (`Sutherland-Hodgman`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CutoutClipPolygonSpec {
+    pub vertices: Vec<[f32; 2]>,
+    #[serde(default = "default_clip_space")]
+    pub space: String,
+}
 
 pub const MAX_INFLUENCES: usize = 4;
 const NEAR_FLOOR: f32 = 0.015;
@@ -434,6 +448,109 @@ pub fn apply_2d_vertex_deform(
     }
 }
 
+fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
+    let l3 = |x: [f32; 3], y: [f32; 3]| -> [f32; 3] {
+        [
+            x[0] + (y[0] - x[0]) * t,
+            x[1] + (y[1] - x[1]) * t,
+            x[2] + (y[2] - x[2]) * t,
+        ]
+    };
+    Vertex {
+        pos: l3(a.pos, b.pos),
+        normal: Vec3::from_array(l3(a.normal, b.normal)).normalize_or_zero().to_array(),
+        smooth_normal: Vec3::from_array(l3(a.smooth_normal, b.smooth_normal))
+            .normalize_or_zero()
+            .to_array(),
+        uv: [a.uv[0] + (b.uv[0] - a.uv[0]) * t, a.uv[1] + (b.uv[1] - a.uv[1]) * t],
+    }
+}
+
+/// Geometrically clips `mesh` against a convex 2D polygon using Sutherland-Hodgman half-space clipping,
+/// slicing triangles smoothly along boundary edges while preserving UV & normal interpolation.
+pub fn clip_mesh_by_convex_polygon(
+    mesh: &MeshData,
+    poly_pts: &[Vec2],
+    use_uv_space: bool,
+) -> MeshData {
+    if poly_pts.len() < 3 || mesh.indices.len() < 3 {
+        return mesh.clone();
+    }
+    let mut poly = poly_pts.to_vec();
+    let mut area2 = 0.0f32;
+    for i in 0..poly.len() {
+        let a = poly[i];
+        let b = poly[(i + 1) % poly.len()];
+        area2 += a.x * b.y - b.x * a.y;
+    }
+    if area2.abs() < 1e-8 {
+        return mesh.clone();
+    }
+    if area2 < 0.0 {
+        poly.reverse();
+    }
+
+    let coord = |v: &Vertex| -> Vec2 {
+        if use_uv_space {
+            Vec2::new(v.uv[0], v.uv[1])
+        } else {
+            Vec2::new(v.pos[0], v.pos[1])
+        }
+    };
+
+    let mut out = MeshData {
+        vertices: Vec::with_capacity(mesh.vertices.len()),
+        indices: Vec::with_capacity(mesh.indices.len()),
+    };
+
+    for tri in mesh.indices.chunks_exact(3) {
+        let mut work = vec![
+            mesh.vertices[tri[0] as usize],
+            mesh.vertices[tri[1] as usize],
+            mesh.vertices[tri[2] as usize],
+        ];
+        for i in 0..poly.len() {
+            let a = poly[i];
+            let b = poly[(i + 1) % poly.len()];
+            let edge = b - a;
+            if work.is_empty() {
+                break;
+            }
+            let mut next = Vec::with_capacity(work.len() + 2);
+            let mut prev = work[work.len() - 1];
+            let mut prev_dist = edge.perp_dot(coord(&prev) - a);
+            for &cur in &work {
+                let cur_dist = edge.perp_dot(coord(&cur) - a);
+                let prev_in = prev_dist >= -1e-6;
+                let cur_in = cur_dist >= -1e-6;
+                if cur_in != prev_in {
+                    let denom = prev_dist - cur_dist;
+                    let t = if denom.abs() > 1e-8 {
+                        (prev_dist / denom).clamp(0.0, 1.0)
+                    } else {
+                        0.5
+                    };
+                    next.push(lerp_vertex(&prev, &cur, t));
+                }
+                if cur_in {
+                    next.push(cur);
+                }
+                prev = cur;
+                prev_dist = cur_dist;
+            }
+            work = next;
+        }
+        if work.len() >= 3 {
+            let base = out.vertices.len() as u32;
+            out.vertices.extend_from_slice(&work);
+            for k in 1..(work.len() - 1) {
+                out.indices.extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
+            }
+        }
+    }
+    out
+}
+
 /// Computes a camera-facing billboard quaternion at `world_pos` with optional upright Y-only axis
 /// and 2D roll angle in degrees (shared by `RigAttachmentSpec`, `CutoutPartSpec`, and `SpriteClip`).
 pub fn camera_facing_billboard_rot(
@@ -585,5 +702,24 @@ mod tests {
         let m_col3_x = m_mirror.vertices[row_pivot * 5 + 3].pos[0];
         assert!((n_col1_x - sh_x).abs() < 1e-4, "normal pivot x must equal shoulder: {}", n_col1_x);
         assert!((m_col3_x - sh_x).abs() < 1e-4, "mirrored pivot x must equal shoulder: {}", m_col3_x);
+    }
+
+    #[test]
+    fn convex_clip_trims_mesh_geometry_cleanly() {
+        let model = Mat4::from_scale(Vec3::new(2.0, 2.0, 1.0));
+        let quad = build_transformed_quad_grid_mesh(model, 4, 4, false);
+        // Clip strictly to upper-left quadrant [0..0.5, 0..0.5] in UV space
+        let clip_poly = vec![
+            Vec2::new(0.0, 0.0),
+            Vec2::new(0.5, 0.0),
+            Vec2::new(0.5, 0.5),
+            Vec2::new(0.0, 0.5),
+        ];
+        let clipped = clip_mesh_by_convex_polygon(&quad, &clip_poly, true);
+        assert!(!clipped.indices.is_empty());
+        for v in &clipped.vertices {
+            assert!(v.uv[0] <= 0.5001, "uv.x escaped clip right: {}", v.uv[0]);
+            assert!(v.uv[1] <= 0.5001, "uv.y escaped clip bottom: {}", v.uv[1]);
+        }
     }
 }

@@ -15,9 +15,10 @@ use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::skin25d::{
     apply_2d_vertex_deform, build_skinned_attachment_mesh_with_pivot,
-    build_transformed_quad_grid_mesh, camera_facing_billboard_rot, make_25d_card_draw_item,
+    build_transformed_quad_grid_mesh, camera_facing_billboard_rot, clip_mesh_by_convex_polygon,
+    make_25d_card_draw_item, CutoutClipPolygonSpec,
 };
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
@@ -125,6 +126,9 @@ pub struct CutoutPartSpec {
     /// Optional GreasePencil-style clipping mask layer reference (`mask_layer`).
     #[serde(default, alias = "mask_layer")]
     pub mask_layer: Option<String>,
+    /// Optional geometric convex polygon clip cutting triangles cleanly in `"uv"` or `"world_xy"` space.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub clip_polygon: Option<CutoutClipPolygonSpec>,
 }
 
 /// Optional rich binding entry passed to `bind_cutout_rig` (or derived from simple `"1": "Head"` pairs).
@@ -349,6 +353,7 @@ pub fn bind_cutout_rig(
             billboard: b.billboard.unwrap_or(false),
             skin_bones: b.skin_bones.clone(),
             mask_layer: b.mask_layer.clone(),
+            clip_polygon: None,
         });
     }
 
@@ -472,6 +477,24 @@ fn cutout_dqs_mesh_key(actor_id: &str, part_id: &str) -> u64 {
     actor_id.hash(&mut h);
     part_id.hash(&mut h);
     h.finish()
+}
+
+fn maybe_clip_mesh(
+    mesh: crate::mesh::MeshData,
+    clip_ov: Option<&CutoutClipPolygonSpec>,
+) -> Option<crate::mesh::MeshData> {
+    let out = if let Some(clip) = clip_ov {
+        let poly: Vec<Vec2> = clip.vertices.iter().map(|p| Vec2::new(p[0], p[1])).collect();
+        let uv_space = !clip.space.eq_ignore_ascii_case("world_xy");
+        clip_mesh_by_convex_polygon(&mesh, &poly, uv_space)
+    } else {
+        mesh
+    };
+    if out.indices.is_empty() {
+        None
+    } else {
+        Some(out)
+    }
 }
 
 /// Emits floor contact shadow + all layered 2.5D Cut-Out Puppet parts driven by `WorldSkeleton`.
@@ -692,6 +715,8 @@ pub fn append_cutout_actor_draw_items_full(
                 .filter(|d| !d.is_empty())
         });
 
+        let clip_ov = part.clip_polygon.as_ref().filter(|c| c.vertices.len() >= 3);
+
         if skin_chain.len() >= 2 {
             let mut mesh = build_skinned_attachment_mesh_with_pivot(
                 skel,
@@ -707,6 +732,9 @@ pub fn append_cutout_actor_draw_items_full(
                 let cam_right = camera_facing_billboard_rot(camera.eye, skel.bone_pos(bone), false, 0.0) * Vec3::X;
                 apply_2d_vertex_deform(&mut mesh, deltas, cam_right, Vec3::Y, s);
             }
+            let Some(mesh) = maybe_clip_mesh(mesh, clip_ov) else {
+                continue;
+            };
             let mkey = cutout_dqs_mesh_key(actor_id, &part.id);
             renderer.upload_mesh(mkey, &mesh);
             let mut item = make_25d_card_draw_item(
@@ -750,9 +778,14 @@ pub fn append_cutout_actor_draw_items_full(
             * Mat4::from_scale(Vec3::new(sx, h, 1.0));
         let model = Mat4::from_rotation_translation(rot, anchor_pos) * pivot_local;
 
-        let mut item = if let Some(deltas) = deform_ov {
+        let mut item = if deform_ov.is_some() || clip_ov.is_some() {
             let mut mesh = build_transformed_quad_grid_mesh(model, 4, 4, false);
-            apply_2d_vertex_deform(&mut mesh, deltas, rot * Vec3::X, rot * Vec3::Y, s);
+            if let Some(deltas) = deform_ov {
+                apply_2d_vertex_deform(&mut mesh, deltas, rot * Vec3::X, rot * Vec3::Y, s);
+            }
+            let Some(mesh) = maybe_clip_mesh(mesh, clip_ov) else {
+                continue;
+            };
             let mkey = cutout_dqs_mesh_key(actor_id, &part.id);
             renderer.upload_mesh(mkey, &mesh);
             make_25d_card_draw_item(
@@ -862,6 +895,46 @@ mod tests {
             .render_frame_rgba(256, 256, [0.95, 0.94, 0.90, 1.0], Vec3::new(0.4, 0.8, 0.5), &cam, &items)
             .expect("render frame");
         assert_eq!(frame.len(), 256 * 256 * 4);
+
+        // Verify geometric convex clipping + dynamic slot drawOrder + hide overrides cleanly
+        let mut clipped_loaded = loaded.clone();
+        clipped_loaded.spec.views.front[0].clip_polygon = Some(CutoutClipPolygonSpec {
+            vertices: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
+            space: "uv".into(),
+        });
+        let mut ex = EvaluatedClipExtras::default();
+        ex.slot_z_deltas.insert(clipped_loaded.spec.views.front[1].id.clone(), 50);
+        ex.slot_deforms.insert(
+            clipped_loaded.spec.views.front[0].id.clone(),
+            vec![[0.04, 0.0], [0.04, 0.0], [0.0, 0.0], [0.0, 0.0]],
+        );
+        let mut c_items = Vec::new();
+        append_cutout_actor_draw_items_full(
+            "hero_clip",
+            &clipped_loaded,
+            &skel,
+            &cam,
+            None,
+            None,
+            None,
+            Some(&ex),
+            &mut renderer,
+            &mut c_items,
+        );
+        let max_z = c_items
+            .iter()
+            .filter_map(|it| match it.kind {
+                DrawKind::CutoutPart(z) => Some(z),
+                _ => None,
+            })
+            .max()
+            .unwrap_or(0);
+        assert!(max_z >= 70, "slot_z_deltas should boost z_order dynamically: {max_z}");
+        let clip_frame = renderer
+            .render_frame_rgba(256, 256, [0.0, 0.0, 0.0, 0.0], Vec3::new(0.4, 0.8, 0.5), &cam, &c_items)
+            .expect("render clipped frame");
+        let opaque_clipped = clip_frame.chunks_exact(4).filter(|p| p[3] > 200).count();
+        assert!(opaque_clipped > 20);
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
