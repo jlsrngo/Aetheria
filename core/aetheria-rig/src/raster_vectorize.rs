@@ -780,22 +780,49 @@ pub fn quantize_oklab_regions(
         }
     }
 
-    // Ink BFS trace + Zhang-Suen skeletonization sanity mark on dark outlines (used to reinforce ink stability)
-    let mut dark_mask = vec![false; wu * hu];
+    // Ink protection: preserve quantized dark ink AND thin high-contrast facial/detail strokes from source rgba
+    let mut ink_mask = vec![false; wu * hu];
     let mut any_dark = false;
     for (i, &slot) in idx_map.iter().enumerate() {
         if let Some(pi) = slot {
             if palette_lab[pi].l <= DARKNESS_L {
-                dark_mask[i] = true;
+                ink_mask[i] = true;
                 any_dark = true;
             }
         }
     }
     if any_dark {
-        thin_and_prune_spurs(wu, hu, &mut dark_mask, 2);
+        thin_and_prune_spurs(wu, hu, &mut ink_mask, 2);
+    }
+    // Preserve thin dark-relative facial strokes (nose/mouth/brow/chin ridges) that exceed DARKNESS_L slightly
+    let src_labs: Vec<Option<Oklab>> = rgba
+        .chunks_exact(4)
+        .map(|px| (px[3] > 128).then(|| srgb_u8_to_oklab([px[0], px[1], px[2]])))
+        .collect();
+    for y in 1..hu.saturating_sub(1) {
+        for x in 1..wu.saturating_sub(1) {
+            let idx = y * wu + x;
+            let Some(cur) = src_labs[idx] else { continue };
+            if cur.l > 0.62 {
+                continue;
+            }
+            let mut sum_l = 0.0f32;
+            let mut cnt = 0usize;
+            for (dx, dy) in [(-1i32, 0), (1, 0), (0, -1), (0, 1)] {
+                if let Some(nb) = src_labs[(y as i32 + dy) as usize * wu + (x as i32 + dx) as usize] {
+                    sum_l += nb.l;
+                    cnt += 1;
+                }
+            }
+            if cnt >= 2 {
+                let mean_l = sum_l / cnt as f32;
+                if mean_l - cur.l >= 0.08 {
+                    ink_mask[idx] = true;
+                }
+            }
+        }
     }
 
-    let ink_mask = dark_mask;
     let (region_labels, region_palette) =
         cleanup_regions(wu, hu, &mut idx_map, &palette_lab, &ink_mask, opts.min_region_px.max(1));
 
@@ -841,16 +868,29 @@ pub fn emit_svg(w: u32, h: u32, regions: &[VectorizedRegion], opts: &VectorizeOp
             continue;
         }
         let rgb = palette_rgb.get(reg.palette_idx).copied().unwrap_or([128, 128, 128]);
-        let stroke_rgb = shift_lightness(rgb, -opts.outline_darken_l.clamp(0.0, 0.95));
-        let stroke_hex = rgb_to_hex(stroke_rgb);
-        xml.push_str(&format!(
-            "  <path data-palette-idx=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linejoin=\"round\" d=\"{}\"/>\n",
-            reg.palette_idx,
-            reg.color_hex,
-            stroke_hex,
-            sw,
-            d.trim_end()
-        ));
+        let is_ink_region = reg.color_oklab.l <= DARKNESS_L + 0.06;
+        if sw > 0.0 && is_ink_region {
+            let stroke_rgb = shift_lightness(rgb, -opts.outline_darken_l.clamp(0.0, 0.95));
+            let stroke_hex = rgb_to_hex(stroke_rgb);
+            xml.push_str(&format!(
+                "  <path data-palette-idx=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"{:.2}\" stroke-linejoin=\"round\" d=\"{}\"/>\n",
+                reg.palette_idx,
+                reg.color_hex,
+                stroke_hex,
+                sw,
+                d.trim_end()
+            ));
+        } else {
+            // Internal light/shading regions use zero darkened border to prevent blotchy patches;
+            // hairline same-color stroke prevents subpixel gaps between neighboring crack-edge fills.
+            xml.push_str(&format!(
+                "  <path data-palette-idx=\"{}\" fill=\"{}\" fill-rule=\"evenodd\" stroke=\"{}\" stroke-width=\"0.35\" stroke-linejoin=\"round\" d=\"{}\"/>\n",
+                reg.palette_idx,
+                reg.color_hex,
+                reg.color_hex,
+                d.trim_end()
+            ));
+        }
     }
     xml.push_str("</svg>\n");
     xml
@@ -898,19 +938,25 @@ pub fn rasterize_regions_tiny_skia(
         fill_paint.set_color(Color::from_rgba8(rgb[0], rgb[1], rgb[2], 255));
         pixmap.fill_path(&path, &fill_paint, FillRule::EvenOdd, xform, None);
 
-        if opts.outline_width_px > 0.0 {
-            let srgb = shift_lightness(rgb, -opts.outline_darken_l.clamp(0.0, 0.95));
-            let mut sp = Paint::default();
-            sp.anti_alias = true;
-            sp.set_color(Color::from_rgba8(srgb[0], srgb[1], srgb[2], 255));
-            let stroke = Stroke {
-                width: opts.outline_width_px,
-                line_cap: LineCap::Round,
-                line_join: LineJoin::Round,
-                ..Default::default()
-            };
-            pixmap.stroke_path(&path, &sp, &stroke, xform, None);
-        }
+        let is_ink_region = reg.color_oklab.l <= DARKNESS_L + 0.06;
+        let (stroke_rgb, stroke_w) = if opts.outline_width_px > 0.0 && is_ink_region {
+            (
+                shift_lightness(rgb, -opts.outline_darken_l.clamp(0.0, 0.95)),
+                opts.outline_width_px,
+            )
+        } else {
+            (rgb, 0.35)
+        };
+        let mut sp = Paint::default();
+        sp.anti_alias = true;
+        sp.set_color(Color::from_rgba8(stroke_rgb[0], stroke_rgb[1], stroke_rgb[2], 255));
+        let stroke = Stroke {
+            width: stroke_w,
+            line_cap: LineCap::Round,
+            line_join: LineJoin::Round,
+            ..Default::default()
+        };
+        pixmap.stroke_path(&path, &sp, &stroke, xform, None);
     }
 
     let mut rgba = Vec::with_capacity((out_w * out_h * 4) as usize);

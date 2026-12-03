@@ -346,6 +346,11 @@ fn append_prop(
     };
 
     if let Some(reference) = prop.kind.strip_prefix("sdf_mesh:") {
+        let mut tex_hasher = DefaultHasher::new();
+        0x5D5F_7E81u64.hash(&mut tex_hasher);
+        reference.hash(&mut tex_hasher);
+        let tex_key = tex_hasher.finish();
+
         let key = if let Ok(id) = reference.parse::<u64>() {
             id
         } else {
@@ -381,6 +386,9 @@ fn append_prop(
                 }
                 let loaded = LoadedGltfModel::load_from_bytes(&bytes, reference)
                     .map_err(|e| format!("Failed loading Stage prop sdf_mesh '{}': {}", reference, e))?;
+                if let Some(tex) = loaded.textures.first() {
+                    renderer.upload_rgba_texture(tex_key, tex.width, tex.height, &tex.rgba);
+                }
                 let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
                 let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
                 for (node_index, node) in loaded.nodes.iter().enumerate() {
@@ -426,8 +434,24 @@ fn append_prop(
             }
             key
         };
-        let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, [0.72, 0.72, 0.76, 1.0])).unwrap_or([0.72, 0.72, 0.76, 1.0]);
-        out.push(DrawItem { mesh_key: key, model: tf(Vec3::ZERO, Vec3::ONE), base_color: color, shadow_color: color, outline_color: ol, ..Default::default() });
+        let bound_tex = renderer.has_texture(tex_key).then_some(tex_key);
+        let default_tint = if bound_tex.is_some() { [1.0, 1.0, 1.0, 1.0] } else { [0.72, 0.72, 0.76, 1.0] };
+        let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, default_tint)).unwrap_or(default_tint);
+        let shadow_col = if bound_tex.is_some() && prop.color.is_none() {
+            [0.82, 0.80, 0.84, 1.0]
+        } else {
+            color
+        };
+        out.push(DrawItem {
+            mesh_key: key,
+            model: tf(Vec3::ZERO, Vec3::ONE),
+            base_color: color,
+            shadow_color: shadow_col,
+            outline_color: ol,
+            kind: if bound_tex.is_some() { DrawKind::MToon } else { DrawKind::Toon },
+            texture_key: bound_tex,
+            ..Default::default()
+        });
         return Ok(());
     }
     match prop.kind.trim().to_ascii_lowercase().as_str() {

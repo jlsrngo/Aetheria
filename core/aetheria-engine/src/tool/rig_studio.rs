@@ -36,7 +36,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "mode": { "type": "string", "enum": ["loop", "one_shot"], "description": "For `sprite_ingest`: `loop` (auto-loop seam picker) or `one_shot`." },
         "fps": { "type": "integer", "description": "For `sprite_ingest`: sample FPS (6..30, default 12 for anime)." },
         "keyColor": { "type": "string", "description": "For `sprite_ingest` or `cutout_slice`: `auto` or `#RRGGBB` chroma key color." },
-        "inputImagePath": { "type": "string", "description": "For `cutout_slice`: workspace-relative 2.5D cut-out sheet path (e.g. `characters/girl/sheet.jpg`)." },
+        "inputImagePath": { "type": "string", "description": "For `cutout_slice` or `sdf_extrude`: workspace-relative image path (e.g. `img/chihiro.jpg` or `characters/girl/sheet.png`)." },
         "vectorize": { "type": "boolean", "description": "For `cutout_slice`: run OKLab quantization + smooth SVG Bezier + crisp tiny-skia PNG reconstruction per sliced part." },
         "maxColors": { "type": "integer", "description": "For `cutout_slice` with `vectorize=true`: max palette colors (`0` = auto elbow/tail 2..32)." },
         "atlasMaxSize": { "type": "integer", "description": "Optional max square atlas size (128..4096) for `cutout_slice` packed cutout-atlas.png output." },
@@ -67,6 +67,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "voxelSize": { "type": "number" },
         "depth": { "type": "number" },
         "outputPath": { "type": "string", "description": "Workspace-relative output GLB path." },
+        "renderTurnaround": { "type": "boolean", "description": "For `sdf_extrude`: render 4-angle (0, 90, 180, 270 deg) 360 turntable PNG frames into `.aetheria/rig-preview/` and attach to vision context." },
         "propId": { "type": "string" },
         "position": { "type": "array", "items": { "type": "number" } },
         "scale": { "type": "number" },
@@ -598,18 +599,159 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         }
         "sdf_extrude" => {
             let output_rel = args.get("outputPath").or_else(|| args.get("output_path")).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("assets/props/sdf-prop.glb");
-            let output_path = match crate::tool::resolve_writable_isolated_path(workspace_dir, output_rel) { Ok(p) if contains_path(Path::new(workspace_dir), &p) => p, Ok(_) => return json!({"ok": false, "error": "outputPath escapes isolated workspace"}), Err(e) => return json!({"ok": false, "error": e}) };
-            let outline = match args.get("outline").cloned().and_then(|v| serde_json::from_value::<Vec<[f32; 2]>>(v).ok()) { Some(v) => v, None => return json!({"ok": false, "error": "sdf_extrude requires outline as [[x,y], ...]"}) };
-            let guides = match args.get("guides") { Some(v) => match serde_json::from_value::<Vec<aetheria_rig::sdf_extrude::GuideCurve>>(v.clone()) { Ok(v) => v, Err(e) => return json!({"ok": false, "error": format!("Invalid guides: {e}")}) }, None => Vec::new() };
-            let options = aetheria_rig::sdf_extrude::ExtrudeOptions { voxel_size: args.get("voxelSize").or_else(|| args.get("voxel_size")).and_then(Value::as_f64).unwrap_or(0.04) as f32, depth: args.get("depth").and_then(Value::as_f64).unwrap_or(0.4) as f32 };
-            let mesh = match aetheria_rig::sdf_extrude::extrude_sketch_points(&outline, &guides, &options) { Ok(m) => m, Err(e) => return json!({"ok": false, "error": e}) };
-            let glb = match aetheria_rig::sdf_extrude::mesh_to_glb(&mesh) { Ok(v) => v, Err(e) => return json!({"ok": false, "error": e}) };
-            if let Some(parent) = output_path.parent() { if let Err(e) = std::fs::create_dir_all(parent) { return json!({"ok": false, "error": format!("Failed creating output directory: {e}")}); } }
-            if let Err(e) = std::fs::write(&output_path, &glb) { return json!({"ok": false, "error": format!("Failed writing GLB: {e}")}); }
+            let output_path = match crate::tool::resolve_writable_isolated_path(workspace_dir, output_rel) {
+                Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+                Ok(_) => return json!({"ok": false, "error": "outputPath escapes isolated workspace"}),
+                Err(e) => return json!({"ok": false, "error": e}),
+            };
+            let options = aetheria_rig::sdf_extrude::ExtrudeOptions {
+                voxel_size: args.get("voxelSize").or_else(|| args.get("voxel_size")).and_then(Value::as_f64).unwrap_or(0.03) as f32,
+                depth: args.get("depth").and_then(Value::as_f64).unwrap_or(0.35) as f32,
+            };
+            let input_img_rel = args
+                .get("inputImagePath")
+                .or_else(|| args.get("input_image_path"))
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+
+            let (mesh, glb) = if let Some(img_rel) = input_img_rel {
+                let img_path = match resolve_isolated_path(workspace_dir, img_rel) {
+                    Ok(p) if contains_path(Path::new(workspace_dir), &p) => p,
+                    Ok(_) => return json!({"ok": false, "error": "inputImagePath escapes isolated workspace"}),
+                    Err(e) => return json!({"ok": false, "error": e}),
+                };
+                let bytes = match std::fs::read(&img_path) {
+                    Ok(b) => b,
+                    Err(e) => return json!({"ok": false, "error": format!("Failed reading inputImagePath '{}': {}", img_rel, e)}),
+                };
+                let (iw, ih, irgba) = match aetheria_rig::decode_rgba_image(&bytes) {
+                    Ok(v) => v,
+                    Err(e) => return json!({"ok": false, "error": e}),
+                };
+                let (mesh, cw, ch, crop_rgba) = match aetheria_rig::sdf_extrude::extrude_rgba_image(iw, ih, &irgba, &options) {
+                    Ok(v) => v,
+                    Err(e) => return json!({"ok": false, "error": e}),
+                };
+                let glb = match aetheria_rig::sdf_extrude::mesh_to_textured_glb(&mesh, cw, ch, &crop_rgba) {
+                    Ok(v) => v,
+                    Err(e) => return json!({"ok": false, "error": e}),
+                };
+                (mesh, glb)
+            } else {
+                let outline = match args.get("outline").cloned().and_then(|v| serde_json::from_value::<Vec<[f32; 2]>>(v).ok()) {
+                    Some(v) => v,
+                    None => return json!({"ok": false, "error": "sdf_extrude requires inputImagePath or outline as [[x,y], ...]"}),
+                };
+                let guides = match args.get("guides") {
+                    Some(v) => match serde_json::from_value::<Vec<aetheria_rig::sdf_extrude::GuideCurve>>(v.clone()) {
+                        Ok(v) => v,
+                        Err(e) => return json!({"ok": false, "error": format!("Invalid guides: {e}")}),
+                    },
+                    None => Vec::new(),
+                };
+                let mesh = match aetheria_rig::sdf_extrude::extrude_sketch_points(&outline, &guides, &options) {
+                    Ok(m) => m,
+                    Err(e) => return json!({"ok": false, "error": e}),
+                };
+                let glb = match aetheria_rig::sdf_extrude::mesh_to_glb(&mesh) {
+                    Ok(v) => v,
+                    Err(e) => return json!({"ok": false, "error": e}),
+                };
+                (mesh, glb)
+            };
+
+            if let Some(parent) = output_path.parent() {
+                if let Err(e) = std::fs::create_dir_all(parent) {
+                    return json!({"ok": false, "error": format!("Failed creating output directory: {e}")});
+                }
+            }
+            if let Err(e) = std::fs::write(&output_path, &glb) {
+                return json!({"ok": false, "error": format!("Failed writing GLB: {e}")});
+            }
             let key = output_rel.replace('\\', "/");
-            let mut prop = serde_json::to_value(aetheria_rig::sdf_extrude::stage_prop(0, args.get("propId").or_else(|| args.get("prop_id")).and_then(Value::as_str).unwrap_or("sdf-prop"), args.get("position").and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok()).unwrap_or([0.0; 3]), args.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32, args.get("color").and_then(Value::as_str).map(str::to_string))).unwrap_or(Value::Null);
-            prop["kind"] = json!(format!("sdf_mesh:{key}"));
-            json!({"ok": true, "outputPath": output_rel, "vertices": mesh.vertices.len(), "triangles": mesh.indices.len()/3, "prop": prop, "usage": "Add returned prop to StageSpec.props; GLB saved at outputPath."})
+            let mut prop_spec = aetheria_rig::sdf_extrude::stage_prop(
+                0,
+                args.get("propId").or_else(|| args.get("prop_id")).and_then(Value::as_str).unwrap_or("sdf-prop"),
+                args.get("position").and_then(|v| serde_json::from_value::<[f32; 3]>(v.clone()).ok()).unwrap_or([0.0; 3]),
+                args.get("scale").and_then(Value::as_f64).unwrap_or(1.0) as f32,
+                args.get("color").and_then(Value::as_str).map(str::to_string),
+            );
+            prop_spec.kind = format!("sdf_mesh:{key}");
+            let prop_val = serde_json::to_value(&prop_spec).unwrap_or(Value::Null);
+
+            let want_turnaround = args
+                .get("renderTurnaround")
+                .or_else(|| args.get("render_turnaround"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+
+            if want_turnaround {
+                let ws_root = PathBuf::from(workspace_dir);
+                let out_dir = match resolve_isolated_path(workspace_dir, ".aetheria/rig-preview") {
+                    Ok(p) => p,
+                    Err(e) => return json!({"ok": false, "error": e}),
+                };
+                let angles = [0.0f32, 90.0, 180.0, 270.0];
+                let res = tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, Vec<Value>, Vec<String>), String> {
+                    std::fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+                    let mut imgs = Vec::new();
+                    let mut labels = Vec::new();
+                    let mut files = Vec::new();
+                    for (idx, deg) in angles.iter().enumerate() {
+                        let mut spec = aetheria_rig::demo_12s_film_spec();
+                        spec.actors.clear();
+                        spec.timeline.clear();
+                        spec.width = 480;
+                        spec.height = 720;
+                        let mut turn_prop = prop_spec.clone();
+                        turn_prop.yaw = *deg;
+                        turn_prop.pos = [0.0, 0.0, 0.0];
+                        spec.stage.props.push(turn_prop);
+                        spec.camera = vec![aetheria_rig::schema::CameraBeat {
+                            t: [0.0, 1.0],
+                            mode: "track".to_string(),
+                            eye_pos: Some([0.0, 0.90, 2.55]),
+                            target_pos: Some([0.0, 0.80, 0.0]),
+                            fov: Some(38.0),
+                            ..Default::default()
+                        }];
+                        let png = render_rig_preview_png_sync(spec, Some(ws_root.clone()), 0.1, 480, 720)?;
+                        let fname = format!("sdf_turn_{}.png", idx);
+                        std::fs::write(out_dir.join(&fname), &png).map_err(|e| e.to_string())?;
+                        imgs.push(Value::String(format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png))));
+                        labels.push(json!(format!("{} ({} deg)", fname, *deg as i32)));
+                        files.push(format!(".aetheria/rig-preview/{}", fname));
+                    }
+                    Ok((imgs, labels, files))
+                })
+                .await;
+
+                return match res {
+                    Ok(Ok((imgs, labels, files))) => json!({
+                        "ok": true,
+                        "outputPath": output_rel,
+                        "vertices": mesh.vertices.len(),
+                        "triangles": mesh.indices.len() / 3,
+                        "prop": prop_val,
+                        "turnaroundFiles": files,
+                        "_vision_images": imgs,
+                        "_vision_image_labels": labels,
+                        "usage": "Textured 3D GLB created and rendered across 0/90/180/270 deg turnaround."
+                    }),
+                    Ok(Err(e)) => json!({"ok": false, "error": e}),
+                    Err(e) => json!({"ok": false, "error": format!("Turnaround render failed: {e}")}),
+                };
+            }
+
+            json!({
+                "ok": true,
+                "outputPath": output_rel,
+                "vertices": mesh.vertices.len(),
+                "triangles": mesh.indices.len() / 3,
+                "prop": prop_val,
+                "usage": "Add returned prop to StageSpec.props; GLB saved at outputPath."
+            })
         }
         "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
         "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,

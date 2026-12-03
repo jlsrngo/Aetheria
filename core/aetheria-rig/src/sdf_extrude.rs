@@ -1,5 +1,7 @@
 //! Clean-room signed-distance extrusion of a 2D polygon and guide segments.
+use crate::cutout_slice::clear_enclosed_flat_holes;
 use crate::mesh::{MeshData, Vertex};
+use crate::sprite_clip::{detect_corner_key_rgb, soft_matte_key_frame, RgbaFrame};
 use glam::{Vec2, Vec3};
 use serde_json::json;
 
@@ -115,12 +117,99 @@ pub fn extrude_sketch(
             if ids.contains(&u32::MAX) {continue;}
             let pa=Vec3::from_array(mesh.vertices[ids[0] as usize].pos); let pb=Vec3::from_array(mesh.vertices[ids[1] as usize].pos); let pc=Vec3::from_array(mesh.vertices[ids[2] as usize].pos);
             let edge=match axis { 0 => Vec3::X, 1 => Vec3::Y, _ => Vec3::Z } * (sample(q[0],q[1],q[2])-sample(x,y,z));
-            let order=if (pb-pa).cross(pc-pa).dot(edge)>=0.0 {ids} else {[ids[3],ids[2],ids[1],ids[0]]};
-            mesh.indices.extend_from_slice(&[order[0],order[1],order[2],order[0],order[2],order[3]]);
+            let _ = (pa, pb, pc);
+            emit_surface_nets_quad(&mut mesh, ids, edge);
         }}}
     }
     if mesh.indices.is_empty() { return Err("extrusion produced no surface".into()); }
     Ok(mesh)
+}
+
+/// Emits two triangles for a Naive Surface Nets quad `[a,b,c,d]`, orienting outward toward `edge`
+/// using the full quad diagonal cross product `(c - a) x (d - b)` and splitting on the shorter diagonal.
+pub(crate) fn emit_surface_nets_quad(mesh: &mut MeshData, ids: [u32; 4], edge: Vec3) {
+    let pa = Vec3::from_array(mesh.vertices[ids[0] as usize].pos);
+    let pb = Vec3::from_array(mesh.vertices[ids[1] as usize].pos);
+    let pc = Vec3::from_array(mesh.vertices[ids[2] as usize].pos);
+    let pd = Vec3::from_array(mesh.vertices[ids[3] as usize].pos);
+    let order = if (pc - pa).cross(pd - pb).dot(edge) >= 0.0 {
+        ids
+    } else {
+        [ids[3], ids[2], ids[1], ids[0]]
+    };
+    let o0 = Vec3::from_array(mesh.vertices[order[0] as usize].pos);
+    let o1 = Vec3::from_array(mesh.vertices[order[1] as usize].pos);
+    let o2 = Vec3::from_array(mesh.vertices[order[2] as usize].pos);
+    let o3 = Vec3::from_array(mesh.vertices[order[3] as usize].pos);
+    if o0.distance_squared(o2) <= o1.distance_squared(o3) {
+        mesh.indices.extend_from_slice(&[order[0], order[1], order[2], order[0], order[2], order[3]]);
+    } else {
+        mesh.indices.extend_from_slice(&[order[0], order[1], order[3], order[1], order[2], order[3]]);
+    }
+}
+
+/// Dilates opaque foreground RGB outward into transparent texels (`alpha <= 128`) and sets all texel
+/// alphas to `255`, preventing white/empty border bleed on side faces and SDF boundary vertices.
+pub(crate) fn dilate_opaque_rgb_solid(w: usize, h: usize, rgba: &mut [u8], passes: usize) {
+    if w == 0 || h == 0 || rgba.len() != w * h * 4 {
+        return;
+    }
+    let has_solid = rgba.chunks_exact(4).any(|px| px[3] >= 235);
+    let alpha_cut = if has_solid { 235u8 } else { 128u8 };
+    let mut filled = vec![false; w * h];
+    for i in 0..w * h {
+        filled[i] = rgba[i * 4 + 3] >= alpha_cut;
+    }
+    let mut next_rgb = rgba.to_vec();
+    let mut next_filled = filled.clone();
+    for _ in 0..passes {
+        let mut changed = false;
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if filled[idx] {
+                    continue;
+                }
+                let mut sum_r = 0u32;
+                let mut sum_g = 0u32;
+                let mut sum_b = 0u32;
+                let mut cnt = 0u32;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as isize + dx;
+                        let ny = y as isize + dy;
+                        if nx >= 0 && ny >= 0 && (nx as usize) < w && (ny as usize) < h {
+                            let nidx = (ny as usize) * w + (nx as usize);
+                            if filled[nidx] {
+                                sum_r += rgba[nidx * 4] as u32;
+                                sum_g += rgba[nidx * 4 + 1] as u32;
+                                sum_b += rgba[nidx * 4 + 2] as u32;
+                                cnt += 1;
+                            }
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    next_rgb[idx * 4] = (sum_r / cnt) as u8;
+                    next_rgb[idx * 4 + 1] = (sum_g / cnt) as u8;
+                    next_rgb[idx * 4 + 2] = (sum_b / cnt) as u8;
+                    next_filled[idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        rgba.copy_from_slice(&next_rgb);
+        filled.copy_from_slice(&next_filled);
+        if !changed {
+            break;
+        }
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        px[3] = 255;
+    }
 }
 
 fn field_gradient(sample: &impl Fn(usize,usize,usize)->f32,x:usize,y:usize,z:usize,axis:usize,dims:[usize;3])->f32 {
@@ -212,6 +301,453 @@ pub fn stage_prop(mesh_key: u64, id: impl Into<String>, pos: [f32; 3], scale: f3
     }
 }
 
+/// Computes fast two-pass Chamfer/Euclidean 2D signed distance in pixel units over foreground alpha (`> 128`).
+fn compute_2d_alpha_sdf(w: usize, h: usize, rgba: &[u8]) -> (Vec<f32>, f32) {
+    let n = w * h;
+    let inf = 1e6f32;
+    let mut dist_in = vec![inf; n];
+    let mut dist_out = vec![inf; n];
+    for i in 0..n {
+        if rgba[i * 4 + 3] > 128 {
+            dist_out[i] = 0.0;
+        } else {
+            dist_in[i] = 0.0;
+        }
+    }
+
+    let relax = |dist: &mut Vec<f32>| {
+        for y in 0..h {
+            for x in 0..w {
+                let i = y * w + x;
+                let mut d = dist[i];
+                if x > 0 {
+                    d = d.min(dist[i - 1] + 1.0);
+                    if y > 0 {
+                        d = d.min(dist[i - w - 1] + 1.4142135);
+                    }
+                }
+                if y > 0 {
+                    d = d.min(dist[i - w] + 1.0);
+                    if x + 1 < w {
+                        d = d.min(dist[i - w + 1] + 1.4142135);
+                    }
+                }
+                dist[i] = d;
+            }
+        }
+        for y in (0..h).rev() {
+            for x in (0..w).rev() {
+                let i = y * w + x;
+                let mut d = dist[i];
+                if x + 1 < w {
+                    d = d.min(dist[i + 1] + 1.0);
+                    if y + 1 < h {
+                        d = d.min(dist[i + w + 1] + 1.4142135);
+                    }
+                }
+                if y + 1 < h {
+                    d = d.min(dist[i + w] + 1.0);
+                    if x > 0 {
+                        d = d.min(dist[i + w - 1] + 1.4142135);
+                    }
+                }
+                dist[i] = d;
+            }
+        }
+    };
+
+    relax(&mut dist_in);
+    relax(&mut dist_out);
+
+    let mut sdf = vec![0.0f32; n];
+    let mut max_interior = 0.0f32;
+    for i in 0..n {
+        if rgba[i * 4 + 3] > 128 {
+            sdf[i] = -dist_in[i];
+            if dist_in[i] > max_interior {
+                max_interior = dist_in[i];
+            }
+        } else {
+            sdf[i] = dist_out[i];
+        }
+    }
+    (sdf, max_interior.max(1.0))
+}
+
+fn bilinear_sample_sdf(sdf: &[f32], w: usize, h: usize, u: f32, v_top_down: f32) -> f32 {
+    if u < 0.0 || u > 1.0 || v_top_down < 0.0 || v_top_down > 1.0 {
+        let dx = if u < 0.0 { -u * w as f32 } else if u > 1.0 { (u - 1.0) * w as f32 } else { 0.0 };
+        let dy = if v_top_down < 0.0 {
+            -v_top_down * h as f32
+        } else if v_top_down > 1.0 {
+            (v_top_down - 1.0) * h as f32
+        } else {
+            0.0
+        };
+        return (dx * dx + dy * dy).sqrt().max(1.0);
+    }
+    let fx = (u * (w - 1) as f32).clamp(0.0, (w - 1) as f32);
+    let fy = (v_top_down * (h - 1) as f32).clamp(0.0, (h - 1) as f32);
+    let x0 = fx.floor() as usize;
+    let y0 = fy.floor() as usize;
+    let x1 = (x0 + 1).min(w - 1);
+    let y1 = (y0 + 1).min(h - 1);
+    let tx = fx - x0 as f32;
+    let ty = fy - y0 as f32;
+    let s00 = sdf[y0 * w + x0];
+    let s10 = sdf[y0 * w + x1];
+    let s01 = sdf[y1 * w + x0];
+    let s11 = sdf[y1 * w + x1];
+    let sx0 = s00 + (s10 - s00) * tx;
+    let sx1 = s01 + (s11 - s01) * tx;
+    sx0 + (sx1 - sx0) * ty
+}
+
+/// Chickxel-inspired 2D-to-3D `PixelModel.Round` reconstruction from a raster image:
+/// keys opaque solid borders cleanly (if non-transparent), computes smoothed 2D alpha SDF + rounded depth bulge,
+/// surfaces via Naive Surface Nets with planar UV coordinates, and returns `(MeshData, cropped_w, cropped_h, cropped_rgba)`.
+pub fn extrude_rgba_image(
+    w: u32,
+    h: u32,
+    rgba: &[u8],
+    options: &ExtrudeOptions,
+) -> Result<(MeshData, u32, u32, Vec<u8>), String> {
+    if w < 4 || h < 4 || rgba.len() != (w as usize) * (h as usize) * 4 {
+        return Err("Invalid source RGBA dimensions for sdf_extrude".into());
+    }
+    if !options.depth.is_finite() || options.depth <= 0.0 || !options.voxel_size.is_finite() || options.voxel_size <= 0.0 {
+        return Err("depth and voxel_size must be finite positive numbers".into());
+    }
+
+    let mut frame = RgbaFrame {
+        width: w,
+        height: h,
+        rgba: rgba.to_vec(),
+    };
+    let wu = w as usize;
+    let hu = h as usize;
+    let corner_alphas = [
+        frame.rgba[3],
+        frame.rgba[(wu - 1) * 4 + 3],
+        frame.rgba[((hu - 1) * wu) * 4 + 3],
+        frame.rgba[((hu - 1) * wu + (wu - 1)) * 4 + 3],
+    ];
+    if corner_alphas.iter().all(|&a| a > 200) {
+        let key = detect_corner_key_rgb(&frame);
+        soft_matte_key_frame(&mut frame, key, 0.11);
+        clear_enclosed_flat_holes(&mut frame, key, 0.11);
+    }
+
+    let mut min_x = wu;
+    let mut min_y = hu;
+    let mut max_x = 0usize;
+    let mut max_y = 0usize;
+    for y in 0..hu {
+        for x in 0..wu {
+            if frame.rgba[(y * wu + x) * 4 + 3] > 64 {
+                min_x = min_x.min(x);
+                min_y = min_y.min(y);
+                max_x = max_x.max(x);
+                max_y = max_y.max(y);
+            }
+        }
+    }
+    if min_x > max_x || min_y > max_y {
+        return Err("No opaque foreground pixels found in source image".into());
+    }
+
+    let pad = 3usize;
+    let x0 = min_x.saturating_sub(pad);
+    let y0 = min_y.saturating_sub(pad);
+    let x1 = (max_x + pad).min(wu - 1);
+    let y1 = (max_y + pad).min(hu - 1);
+    let cw = (x1 - x0 + 1) as u32;
+    let ch = (y1 - y0 + 1) as u32;
+    let mut crop_rgba = vec![0u8; (cw * ch * 4) as usize];
+    for cy in 0..(ch as usize) {
+        let src_start = ((y0 + cy) * wu + x0) * 4;
+        let dst_start = cy * (cw as usize) * 4;
+        crop_rgba[dst_start..dst_start + (cw as usize) * 4]
+            .copy_from_slice(&frame.rgba[src_start..src_start + (cw as usize) * 4]);
+    }
+
+    let (sdf_px, max_in_px) = compute_2d_alpha_sdf(cw as usize, ch as usize, &crop_rgba);
+    let world_h = 1.60f32;
+    let px_to_m = world_h / (ch as f32).max(1.0);
+    let world_w = (cw as f32) * px_to_m;
+    let half_w = world_w * 0.5;
+    let half_depth = (options.depth * 0.5).clamp(0.05, 0.45);
+    let margin = half_depth.max(options.voxel_size) * 0.65;
+
+    let min_pt = Vec2::new(-half_w - margin, -margin);
+    let max_pt = Vec2::new(half_w + margin, world_h + margin);
+    let mut pitch = options.voxel_size.clamp(0.015, 0.08);
+    let dims = loop {
+        let d = [
+            ((max_pt.x - min_pt.x) / pitch).ceil() as usize + 1,
+            ((max_pt.y - min_pt.y) / pitch).ceil() as usize + 1,
+            ((half_depth * 2.0 + margin * 2.0) / pitch).ceil() as usize + 1,
+        ];
+        if d.iter().product::<usize>() <= MAX_GRID_POINTS {
+            break d;
+        }
+        pitch *= (d.iter().product::<usize>() as f64 / MAX_GRID_POINTS as f64).cbrt() as f32 * 1.005;
+    };
+
+    let origin = Vec3::new(min_pt.x, min_pt.y, -half_depth - margin);
+    let at = |x: usize, y: usize, z: usize| -> Vec3 {
+        origin + Vec3::new(x as f32, y as f32, z as f32) * pitch
+    };
+    let index = |x: usize, y: usize, z: usize| (z * dims[1] + y) * dims[0] + x;
+    let mut field = vec![0.0f32; dims.iter().product()];
+
+    let bulge_rad_m = (max_in_px * px_to_m).max(0.04);
+    for z in 0..dims[2] {
+        for y in 0..dims[1] {
+            for x in 0..dims[0] {
+                let p = at(x, y, z);
+                let u = (p.x + half_w) / world_w.max(1e-5);
+                let v_top = 1.0 - (p.y / world_h);
+                let d2d_m = bilinear_sample_sdf(&sdf_px, cw as usize, ch as usize, u, v_top) * px_to_m;
+                let t_in = ((-d2d_m) / bulge_rad_m).clamp(0.0, 1.0);
+                let local_half_z = half_depth * (0.28 + 0.72 * (2.0 * t_in - t_in * t_in).sqrt());
+                let dz = p.z.abs() - local_half_z;
+                let outside = Vec2::new(d2d_m.max(0.0), dz.max(0.0)).length();
+                field[index(x, y, z)] = outside + d2d_m.max(dz).min(0.0);
+            }
+        }
+    }
+
+    let sample = |x: usize, y: usize, z: usize| field[index(x, y, z)];
+    let mut cell_map = vec![u32::MAX; (dims[0] - 1) * (dims[1] - 1) * (dims[2] - 1)];
+    let ci = |x: usize, y: usize, z: usize| (z * (dims[1] - 1) + y) * (dims[0] - 1) + x;
+    let mut mesh = MeshData {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+
+    for z in 0..dims[2] - 1 {
+        for y in 0..dims[1] - 1 {
+            for x in 0..dims[0] - 1 {
+                let vals = CORNERS.map(|c| sample(x + c[0], y + c[1], z + c[2]));
+                if vals.iter().all(|v| *v >= 0.0) || vals.iter().all(|v| *v < 0.0) {
+                    continue;
+                }
+                let mut pos = Vec3::ZERO;
+                let mut count: f32 = 0.0;
+                for &(a, b) in &EDGES {
+                    let (va, vb) = (vals[a], vals[b]);
+                    if (va < 0.0) != (vb < 0.0) {
+                        let t = (va / (va - vb)).clamp(0.0, 1.0);
+                        let ca = CORNERS[a];
+                        let cb = CORNERS[b];
+                        pos += at(x + ca[0], y + ca[1], z + ca[2])
+                            .lerp(at(x + cb[0], y + cb[1], z + cb[2]), t);
+                        count += 1.0;
+                    }
+                }
+                pos /= count.max(1.0);
+                let grad = Vec3::new(
+                    field_gradient(&sample, x, y, z, 0, dims),
+                    field_gradient(&sample, x, y, z, 1, dims),
+                    field_gradient(&sample, x, y, z, 2, dims),
+                )
+                .normalize_or_zero();
+                let u = ((pos.x + half_w) / world_w.max(1e-5)).clamp(0.0, 1.0);
+                let v = (1.0 - pos.y / world_h).clamp(0.0, 1.0);
+                let idx = mesh.vertices.len() as u32;
+                mesh.vertices.push(Vertex {
+                    pos: pos.to_array(),
+                    normal: grad.to_array(),
+                    smooth_normal: grad.to_array(),
+                    uv: [u, v],
+                });
+                cell_map[ci(x, y, z)] = idx;
+            }
+        }
+    }
+
+    for axis in 0..3 {
+        let lim = [dims[0] - 1, dims[1] - 1, dims[2] - 1];
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    let p = [x, y, z];
+                    if p[axis] + 1 >= dims[axis] {
+                        continue;
+                    }
+                    let mut q = p;
+                    q[axis] += 1;
+                    if (sample(x, y, z) < 0.0) == (sample(q[0], q[1], q[2]) < 0.0) {
+                        continue;
+                    }
+                    let (a, b, c, d) = match axis {
+                        0 if y > 0 && z > 0 => ([x, y - 1, z - 1], [x, y, z - 1], [x, y, z], [x, y - 1, z]),
+                        1 if x > 0 && z > 0 => ([x - 1, y, z - 1], [x - 1, y, z], [x, y, z], [x, y, z - 1]),
+                        2 if x > 0 && y > 0 => ([x - 1, y - 1, z], [x, y - 1, z], [x, y, z], [x - 1, y, z]),
+                        _ => continue,
+                    };
+                    if [a, b, c, d]
+                        .iter()
+                        .any(|v| v[0] >= lim[0] || v[1] >= lim[1] || v[2] >= lim[2])
+                    {
+                        continue;
+                    }
+                    let ids = [
+                        cell_map[ci(a[0], a[1], a[2])],
+                        cell_map[ci(b[0], b[1], b[2])],
+                        cell_map[ci(c[0], c[1], c[2])],
+                        cell_map[ci(d[0], d[1], d[2])],
+                    ];
+                    if ids.contains(&u32::MAX) {
+                        continue;
+                    }
+                    let edge = match axis {
+                        0 => Vec3::X,
+                        1 => Vec3::Y,
+                        _ => Vec3::Z,
+                    } * (sample(q[0], q[1], q[2]) - sample(x, y, z));
+                    emit_surface_nets_quad(&mut mesh, ids, edge);
+                }
+            }
+        }
+    }
+
+    if mesh.indices.is_empty() {
+        return Err("Image SDF extrusion produced empty surface".into());
+    }
+    dilate_opaque_rgb_solid(cw as usize, ch as usize, &mut crop_rgba, 16);
+    mesh.compute_welded_smooth_normals();
+    Ok((mesh, cw, ch, crop_rgba))
+}
+
+/// Encodes a `MeshData` with planar UV coordinates and an embedded PNG RGBA texture as binary glTF 2.0 `.glb`.
+pub fn mesh_to_textured_glb(
+    mesh: &MeshData,
+    tex_w: u32,
+    tex_h: u32,
+    tex_rgba: &[u8],
+) -> Result<Vec<u8>, String> {
+    if mesh.vertices.is_empty() || mesh.indices.is_empty() || mesh.indices.len() % 3 != 0 {
+        return Err("mesh must contain valid indexed triangles".into());
+    }
+    let png_bytes = crate::encode_rgba_png(tex_w, tex_h, tex_rgba.to_vec())?;
+    let vertex_count = mesh.vertices.len();
+    let index_count = mesh.indices.len();
+    let use_u16 = vertex_count <= u16::MAX as usize;
+    let index_bytes = if use_u16 { 2usize } else { 4usize };
+    let pos_len = vertex_count * 12;
+    let uv_len = vertex_count * 8;
+    let index_len = index_count * index_bytes;
+
+    let mut bin = Vec::with_capacity(pos_len * 2 + uv_len + index_len + png_bytes.len() + 16);
+    for v in &mesh.vertices {
+        for f in v.pos {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+    let norm_offset = bin.len();
+    for v in &mesh.vertices {
+        let normal = Vec3::from_array(v.normal).normalize_or_zero();
+        for f in normal.to_array() {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+    let uv_offset = bin.len();
+    for v in &mesh.vertices {
+        for f in v.uv {
+            bin.extend_from_slice(&f.to_le_bytes());
+        }
+    }
+    let idx_offset = bin.len();
+    if use_u16 {
+        for i in &mesh.indices {
+            bin.extend_from_slice(&(*i as u16).to_le_bytes());
+        }
+    } else {
+        for i in &mesh.indices {
+            bin.extend_from_slice(&i.to_le_bytes());
+        }
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let img_offset = bin.len();
+    let img_len = png_bytes.len();
+    bin.extend_from_slice(&png_bytes);
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+
+    let min = mesh.vertices.iter().fold([f32::INFINITY; 3], |mut a, v| {
+        for i in 0..3 {
+            a[i] = a[i].min(v.pos[i]);
+        }
+        a
+    });
+    let max = mesh.vertices.iter().fold([f32::NEG_INFINITY; 3], |mut a, v| {
+        for i in 0..3 {
+            a[i] = a[i].max(v.pos[i]);
+        }
+        a
+    });
+    let component = if use_u16 { 5123 } else { 5125 };
+    let doc = json!({
+        "asset": { "version": "2.0", "generator": "Aetheria clean-room PixelModel SDF extrude" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "mesh": 0 }],
+        "materials": [{
+            "doubleSided": true,
+            "pbrMetallicRoughness": {
+                "baseColorTexture": { "index": 0 },
+                "metallicFactor": 0.0,
+                "roughnessFactor": 0.88
+            }
+        }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "bufferView": 4, "mimeType": "image/png" }],
+        "meshes": [{
+            "primitives": [{
+                "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2 },
+                "indices": 3,
+                "material": 0
+            }]
+        }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": 0, "byteLength": pos_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": norm_offset, "byteLength": pos_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": uv_offset, "byteLength": uv_len, "target": 34962 },
+            { "buffer": 0, "byteOffset": idx_offset, "byteLength": index_len, "target": 34963 },
+            { "buffer": 0, "byteOffset": img_offset, "byteLength": img_len }
+        ],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": vertex_count, "type": "VEC3", "min": min, "max": max },
+            { "bufferView": 1, "componentType": 5126, "count": vertex_count, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": vertex_count, "type": "VEC2" },
+            { "bufferView": 3, "componentType": component, "count": index_count, "type": "SCALAR" }
+        ]
+    });
+
+    let mut js = serde_json::to_vec(&doc).map_err(|e| e.to_string())?;
+    while js.len() % 4 != 0 {
+        js.push(b' ');
+    }
+    let total = 12usize + 8 + js.len() + 8 + bin.len();
+    let mut out = Vec::with_capacity(total);
+    out.extend_from_slice(b"glTF");
+    out.extend_from_slice(&2u32.to_le_bytes());
+    out.extend_from_slice(&(total as u32).to_le_bytes());
+    out.extend_from_slice(&(js.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    out.extend(js);
+    out.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    out.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    out.extend(bin);
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -233,4 +769,26 @@ mod tests {
     }
     #[test]
     fn invalid_outline_rejected() { assert!(extrude_sketch(&[],&[],&ExtrudeOptions::default()).is_err()); }
+
+    #[test]
+    fn image_extrudes_with_uv_and_embedded_png_texture() {
+        let w = 24u32;
+        let h = 32u32;
+        let mut rgba = vec![0u8; (w * h * 4) as usize];
+        for y in 0..h {
+            for x in 0..w {
+                let p = ((y * w + x) * 4) as usize;
+                let fg = x >= 6 && x < 18 && y >= 4 && y < 28;
+                rgba[p..p + 4].copy_from_slice(if fg { &[215, 95, 85, 255] } else { &[255, 255, 255, 255] });
+            }
+        }
+        let (mesh, cw, ch, crop) = extrude_rgba_image(w, h, &rgba, &ExtrudeOptions { voxel_size: 0.06, depth: 0.32 }).unwrap();
+        assert!(!mesh.vertices.is_empty() && !mesh.indices.is_empty());
+        assert!(mesh.vertices.iter().any(|v| v.uv[0] > 0.1 && v.uv[1] > 0.1));
+        let glb = mesh_to_textured_glb(&mesh, cw, ch, &crop).unwrap();
+        let loaded = crate::gltf_model::LoadedGltfModel::load_from_bytes(&glb, "test.glb").unwrap();
+        assert_eq!(loaded.textures.len(), 1);
+        assert_eq!(loaded.textures[0].width, cw);
+        assert_eq!(loaded.textures[0].height, ch);
+    }
 }

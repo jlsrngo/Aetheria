@@ -78,7 +78,7 @@ fn color_dist(r: u8, g: u8, b: u8, key: [u8; 3]) -> f32 {
 
 /// Removes flat enclosed background loops (such as the interior hole of a sling-bag strap)
 /// without disturbing shaded clothes or bright highlights whose pixels vary naturally.
-fn clear_enclosed_flat_holes(frame: &mut RgbaFrame, key_rgb: [u8; 3], tolerance: f32) {
+pub(crate) fn clear_enclosed_flat_holes(frame: &mut RgbaFrame, key_rgb: [u8; 3], tolerance: f32) {
     let w = frame.width as usize;
     let h = frame.height as usize;
     if w < 8 || h < 8 {
