@@ -100,6 +100,7 @@ fn find_scene_audio_file(film_root: &Path, ws_root: &Path, raw_audio: &str) -> O
 enum AudioBus {
     Vo,
     Bgm,
+    Ambient,
     Sfx,
 }
 
@@ -252,6 +253,42 @@ pub fn build_ffmpeg_command_with_events(
         }
     }
 
+    let arrangement_path = film_root.join("audio").join("arrangement.json");
+    if arrangement_path.is_file() {
+        if let Ok(raw) = std::fs::read_to_string(&arrangement_path) {
+            if let Ok(arr) = serde_json::from_str::<super::film_project::AudioArrangementSchema>(&raw)
+            {
+                for clip in &arr.clips {
+                    if clip.end_sec <= start_sec || clip.start_sec >= end_sec {
+                        continue;
+                    }
+                    if let Ok(asset_path) =
+                        super::film_project::resolve_project_doc_path(film_root, &clip.asset_path)
+                    {
+                        if asset_path.is_file() {
+                            let clip_start = clip.start_sec.max(start_sec);
+                            let clip_end = clip.end_sec.min(end_sec);
+                            let delay_ms = ((clip_start - start_sec) * 1000.0).round().max(0.0) as u64;
+                            let trim_start =
+                                (clip.in_offset_sec + (clip_start - clip.start_sec)).max(0.0);
+                            let max_dur = (clip_end - clip_start).max(0.05);
+                            let gain_lin = 10f64.powf(f64::from(clip.gain_db) / 20.0);
+                            let bus = match clip.track {
+                                super::film_project::AudioTrackKind::Dialogue => AudioBus::Vo,
+                                super::film_project::AudioTrackKind::Music => AudioBus::Bgm,
+                                super::film_project::AudioTrackKind::Ambient => AudioBus::Ambient,
+                                super::film_project::AudioTrackKind::Sfx => AudioBus::Sfx,
+                            };
+                            active_audios.push((
+                                asset_path, delay_ms, trim_start, max_dur, gain_lin, bus,
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     for (audio_path, _, _, _, _, _) in &active_audios {
         cmd.arg("-i").arg(audio_path);
     }
@@ -261,6 +298,7 @@ pub fn build_ffmpeg_command_with_events(
         let mut filter_parts = Vec::with_capacity(active_audios.len() + 4);
         let mut vo_labels = Vec::new();
         let mut bgm_labels = Vec::new();
+        let mut ambient_labels = Vec::new();
         let mut sfx_labels = Vec::new();
         let mut all_labels = Vec::with_capacity(active_audios.len());
 
@@ -279,6 +317,7 @@ pub fn build_ffmpeg_command_with_events(
             match bus {
                 AudioBus::Vo => vo_labels.push(label.clone()),
                 AudioBus::Bgm => bgm_labels.push(label.clone()),
+                AudioBus::Ambient => ambient_labels.push(label.clone()),
                 AudioBus::Sfx => sfx_labels.push(label.clone()),
             }
             all_labels.push(label);
@@ -289,7 +328,9 @@ pub fn build_ffmpeg_command_with_events(
         } else {
             ""
         };
-        let use_duck = mix_cfg.duck && !vo_labels.is_empty() && !bgm_labels.is_empty();
+        let mut duck_targets = bgm_labels;
+        duck_targets.extend(ambient_labels);
+        let use_duck = mix_cfg.duck && !vo_labels.is_empty() && !duck_targets.is_empty();
         if use_duck {
             let vo_bus = if vo_labels.len() == 1 {
                 vo_labels[0].clone()
@@ -301,13 +342,13 @@ pub fn build_ffmpeg_command_with_events(
                 ));
                 "[vo_sum]".to_string()
             };
-            let bgm_bus = if bgm_labels.len() == 1 {
-                bgm_labels[0].clone()
+            let bgm_bus = if duck_targets.len() == 1 {
+                duck_targets[0].clone()
             } else {
                 filter_parts.push(format!(
                     "{}amix=inputs={}:duration=longest:normalize=0[bgm_sum]",
-                    bgm_labels.join(""),
-                    bgm_labels.len()
+                    duck_targets.join(""),
+                    duck_targets.len()
                 ));
                 "[bgm_sum]".to_string()
             };
@@ -781,6 +822,65 @@ mod tests {
         let drained = drain_task.await.expect("drain join");
         assert!(!drained.is_empty());
         assert!(drained.len() <= 64 * 1024);
+    }
+
+    #[test]
+    fn arrangement_json_four_buses_schedule_dialogue_music_ambient_and_sfx() {
+        let tmp = std::env::temp_dir().join(format!("aetheria_arr4_{}", crate::paths::now_ms()));
+        let audio_dir = tmp.join("audio");
+        std::fs::create_dir_all(&audio_dir).unwrap();
+        for name in ["vo.wav", "bgm.wav", "amb.wav", "sfx.wav"] {
+            std::fs::write(audio_dir.join(name), b"RIFF0000WAVEfmt ").unwrap();
+        }
+        let arrangement = serde_json::json!({
+            "schemaVersion": 1,
+            "projectId": "demo",
+            "clips": [
+                { "id": "c1", "track": "dialogue", "assetPath": "audio/vo.wav", "startSec": 0.1, "endSec": 1.5, "inOffsetSec": 0.0, "gainDb": 0.0, "fadeInSec": 0.01, "fadeOutSec": 0.02, "allowDialogueOverlap": false, "volumeKeyframes": [] },
+                { "id": "c2", "track": "music", "assetPath": "audio/bgm.wav", "startSec": 0.0, "endSec": 2.0, "inOffsetSec": 0.0, "gainDb": -6.0, "fadeInSec": 0.1, "fadeOutSec": 0.1, "allowDialogueOverlap": false, "volumeKeyframes": [] },
+                { "id": "c3", "track": "ambient", "assetPath": "audio/amb.wav", "startSec": 0.0, "endSec": 2.0, "inOffsetSec": 0.0, "gainDb": -10.0, "fadeInSec": 0.1, "fadeOutSec": 0.1, "allowDialogueOverlap": false, "volumeKeyframes": [] },
+                { "id": "c4", "track": "sfx", "assetPath": "audio/sfx.wav", "startSec": 0.4, "endSec": 0.9, "inOffsetSec": 0.0, "gainDb": 0.0, "fadeInSec": 0.0, "fadeOutSec": 0.0, "allowDialogueOverlap": false, "volumeKeyframes": [] }
+            ],
+            "duckingRules": [],
+            "revision": 1,
+            "updatedAt": "2026-12-03T12:00:00Z"
+        });
+        std::fs::write(
+            audio_dir.join("arrangement.json"),
+            serde_json::to_string_pretty(&arrangement).unwrap(),
+        )
+        .unwrap();
+
+        let mut meta = sample_meta();
+        meta.fps = 30;
+        meta.total_frames = 60;
+        meta.duration = 2.0;
+        meta.scenes = vec![];
+        meta.width = 1280;
+        meta.height = 720;
+        let cmd = build_ffmpeg_command(
+            Path::new("ffmpeg"),
+            &meta,
+            &tmp,
+            &tmp,
+            0.0,
+            2.0,
+            "h264",
+            &tmp.join("out.mp4"),
+        );
+        let joined: String = cmd
+            .as_std()
+            .get_args()
+            .map(|a| a.to_string_lossy().to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let _ = std::fs::remove_dir_all(&tmp);
+
+        assert!(joined.contains("vo.wav"));
+        assert!(joined.contains("bgm.wav"));
+        assert!(joined.contains("amb.wav"));
+        assert!(joined.contains("sfx.wav"));
+        assert!(joined.contains("sidechaincompress="));
     }
 }
 

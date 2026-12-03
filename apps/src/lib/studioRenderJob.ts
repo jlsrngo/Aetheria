@@ -1,5 +1,6 @@
 import { toast } from "sonner";
 import { apiFetch, API_BASE } from "./api";
+import type { FilmRenderMode } from "../types/filmProject";
 import type {
   StudioCanvasSettings,
   StudioComposition,
@@ -11,6 +12,9 @@ export interface MediaRenderJobParams {
   canvas: StudioCanvasSettings;
   durationInFrames: number;
   codec: "h264" | "h265" | "vp9" | "gif";
+  renderMode?: FilmRenderMode;
+  shotId?: string;
+  sceneId?: string;
   outputName?: string;
   startMessage: string;
   failureToastPrefix: string;
@@ -37,6 +41,9 @@ export async function executeMediaRenderJob({
   canvas,
   durationInFrames,
   codec,
+  renderMode = "fullFilm",
+  shotId,
+  sceneId,
   outputName,
   startMessage,
   failureToastPrefix,
@@ -75,6 +82,9 @@ export async function executeMediaRenderJob({
         codec,
         inFrame: canvas.inFrame,
         outFrame: canvas.outFrame,
+        renderMode,
+        shotId,
+        sceneId,
       }),
     });
 

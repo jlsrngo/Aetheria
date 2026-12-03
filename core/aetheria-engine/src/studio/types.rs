@@ -96,6 +96,9 @@ pub struct RenderMediaPayload {
     pub codec: Option<String>,
     pub in_frame: Option<u32>,
     pub out_frame: Option<u32>,
+    pub render_mode: Option<String>,
+    pub shot_id: Option<String>,
+    pub scene_id: Option<String>,
 }
 
 #[derive(Deserialize)]

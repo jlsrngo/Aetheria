@@ -335,6 +335,7 @@ export function buildDefaultFcurveChannels(
 export interface EvaluatedNexusMotionOverrides {
   byLayer: Record<string, Record<string, number>>;
   activeNlaActions: Record<string, string[]>;
+  activeNlaStates: Record<string, EvaluatedNlaStrip[]>;
 }
 
 /**
@@ -348,8 +349,9 @@ export function evaluateNexusMotionOverridesAt(
 ): EvaluatedNexusMotionOverrides {
   const byLayer: Record<string, Record<string, number>> = {};
   const activeNlaActions: Record<string, string[]> = {};
+  const activeNlaStates: Record<string, EvaluatedNlaStrip[]> = {};
   if (!props) {
-    return { byLayer, activeNlaActions };
+    return { byLayer, activeNlaActions, activeNlaStates };
   }
 
   const ensureLayer = (id: string) => {
@@ -393,14 +395,22 @@ export function evaluateNexusMotionOverridesAt(
 
   const strips = props.nlaStrips as NlaStrip[] | undefined;
   if (Array.isArray(strips)) {
+    const layerIds = new Set<string>();
     for (const st of strips) {
-      if (!st?.layerId || !st?.actionName) continue;
-      if (frame >= st.startFrame && frame <= st.endFrame && st.weight > 0) {
-        if (!activeNlaActions[st.layerId]) activeNlaActions[st.layerId] = [];
-        activeNlaActions[st.layerId].push(st.actionName);
+      if (st?.layerId && st?.actionName) {
+        layerIds.add(st.layerId);
+      }
+    }
+    for (const layerId of layerIds) {
+      const evaluated = evaluateNlaStripsAt(strips, layerId, frame).filter(
+        (entry) => entry.weight > 0,
+      );
+      if (evaluated.length > 0) {
+        activeNlaStates[layerId] = evaluated;
+        activeNlaActions[layerId] = evaluated.map((entry) => entry.actionName);
       }
     }
   }
 
-  return { byLayer, activeNlaActions };
+  return { byLayer, activeNlaActions, activeNlaStates };
 }

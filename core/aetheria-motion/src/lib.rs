@@ -26,18 +26,20 @@ pub use effects::{
 };
 pub use visual_effects::{composite_runtime_effects_rgba, composite_visual_effects_rgba};
 pub use interaction::{
-    resolve_local_anchor, AnchorKind, AttachmentEdge, AttachmentGraph, InteractionActionKind,
-    InteractionEvent, ResolvedWorldTransform,
+    evaluate_partner_handoff, resolve_local_anchor, AnchorKind, AttachmentEdge, AttachmentGraph,
+    HandoffPhase, InteractionActionKind, InteractionEvent, PartnerHandoffSpec,
+    PartnerHandoffState, ResolvedWorldTransform,
 };
 pub use interpolation::{
     eval_cubic_bezier, eval_ease, eval_penner_ease, interpolate_catmull_rom_vec3,
     interpolate_keyframes_scalar, interpolate_keyframes_wrapped_scalar, interpolate_transform3d,
-    is_supported_ease, normalize_keyframes, sample_arc_length_path, sample_time_clamped,
-    slerp_shortest_path, tangent_to_yaw_deg, PathSample, ScalarKeyframe, Transform3D,
+    is_supported_ease, normalize_keyframes, retime_monotonic_time, sample_arc_length_path,
+    sample_time_clamped, slerp_shortest_path, tangent_to_yaw_deg, PathSample, ScalarKeyframe,
+    Transform3D,
 };
 pub use overlay::{
     evaluate_character_layer_stack, BlendMode, EvaluatedCharacterPose, LayerStage, MotionLayer,
-    RootMotionState,
+    MotionPersonalitySpec, RootMotionState,
 };
 pub use registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,

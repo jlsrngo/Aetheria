@@ -199,6 +199,66 @@ pub async fn handle_combine_model_pool(Json(req): Json<ModelPoolRequest>) -> Res
     .into_response()
 }
 
+/// High-level film production workflow phase used by dual model pool routing policy (`§4`).
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum FilmProductionPhase {
+    Ideation,
+    StoryAndDialogue,
+    PreProdCommit,
+    AssetGeneration,
+    SceneConstruction,
+    TimelineEdit,
+    QcEvaluation,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub enum ModelPoolMode {
+    DirectResponse,
+    ToolCalling,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct PoolRoutingPolicy {
+    pub phase: FilmProductionPhase,
+    pub preferred_mode: ModelPoolMode,
+    pub fallback_mode: ModelPoolMode,
+    pub allow_file_mutation: bool,
+    pub reason: String,
+}
+
+/// Selects between the creative `DirectResponse` pool (brainstorming, dialogue drafting)
+/// and deterministic `ToolCalling` pool (persisting contracts, editing assets/scenes/timeline).
+pub fn select_film_phase_pool_policy(
+    phase: FilmProductionPhase,
+    is_clarification_only: bool,
+) -> PoolRoutingPolicy {
+    if is_clarification_only
+        || matches!(
+            phase,
+            FilmProductionPhase::Ideation | FilmProductionPhase::StoryAndDialogue
+        )
+    {
+        PoolRoutingPolicy {
+            phase,
+            preferred_mode: ModelPoolMode::DirectResponse,
+            fallback_mode: ModelPoolMode::ToolCalling,
+            allow_file_mutation: false,
+            reason: "Creative discussion/drafting uses DirectResponse pool without unnecessary disk tool loops.".into(),
+        }
+    } else {
+        PoolRoutingPolicy {
+            phase,
+            preferred_mode: ModelPoolMode::ToolCalling,
+            fallback_mode: ModelPoolMode::DirectResponse,
+            allow_file_mutation: true,
+            reason: "Structured film mutation uses validated ToolCalling schemas with DirectResponse diagnostic fallback.".into(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -240,5 +300,21 @@ mod tests {
 
         let combined = combine_model_pool(&existing, &catalog, &custom, &defaults);
         assert_eq!(combined, vec!["m1", "m2", "m3", "m4"]);
+    }
+
+    #[test]
+    fn test_dual_pool_film_phase_routing() {
+        let idea = select_film_phase_pool_policy(FilmProductionPhase::Ideation, false);
+        assert_eq!(idea.preferred_mode, ModelPoolMode::DirectResponse);
+        assert!(!idea.allow_file_mutation);
+
+        let clarif = select_film_phase_pool_policy(FilmProductionPhase::SceneConstruction, true);
+        assert_eq!(clarif.preferred_mode, ModelPoolMode::DirectResponse);
+        assert!(!clarif.allow_file_mutation);
+
+        let commit = select_film_phase_pool_policy(FilmProductionPhase::PreProdCommit, false);
+        assert_eq!(commit.preferred_mode, ModelPoolMode::ToolCalling);
+        assert_eq!(commit.fallback_mode, ModelPoolMode::DirectResponse);
+        assert!(commit.allow_file_mutation);
     }
 }

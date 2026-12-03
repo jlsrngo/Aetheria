@@ -3,7 +3,7 @@ import { type HtmlFilmScene, resolveWorkspaceAssetUrl } from "./htmlStageBundle"
 export interface ResolvedAudioTrack {
   scene: HtmlFilmScene;
   src: string;
-  kind?: "voice" | "sfx";
+  kind?: "voice" | "music" | "ambient" | "sfx";
   volumeScale?: number;
   trackKey?: string;
 }
@@ -45,6 +45,30 @@ export function resolveSceneAudioTracks(
           kind: "sfx",
           volumeScale: 0.45,
           trackKey: `${scene.id}:sfx:${scene.startFrame}`,
+        });
+      }
+    }
+    if (scene.music) {
+      const musicSrc = resolveUrl(scene.music, activeDir);
+      if (musicSrc) {
+        tracks.push({
+          scene,
+          src: musicSrc,
+          kind: "music",
+          volumeScale: 0.25,
+          trackKey: `${scene.id}:music:${scene.startFrame}`,
+        });
+      }
+    }
+    if (scene.ambient) {
+      const ambientSrc = resolveUrl(scene.ambient, activeDir);
+      if (ambientSrc) {
+        tracks.push({
+          scene,
+          src: ambientSrc,
+          kind: "ambient",
+          volumeScale: 0.2,
+          trackKey: `${scene.id}:ambient:${scene.startFrame}`,
         });
       }
     }

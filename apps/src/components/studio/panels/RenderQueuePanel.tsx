@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import type { FilmRenderMode } from "../../../types/filmProject";
 import {
   Clapperboard,
   PanelLeftClose,
@@ -38,6 +39,7 @@ export function RenderQueuePanel({
     actions,
   } = useStudioStore();
   const [codec, setCodec] = useState<"h264" | "h265" | "vp9" | "gif">("h264");
+  const [renderMode, setRenderMode] = useState<FilmRenderMode>("fullFilm");
   const [outputName, setOutputName] = useState<string>("");
   const [telemetryError, setTelemetryError] = useState<string | null>(null);
 
@@ -125,6 +127,7 @@ export function RenderQueuePanel({
       canvas,
       durationInFrames,
       codec,
+      renderMode,
       outputName,
       startMessage: `Started rendering "${activeComposition.name}"`,
       failureToastPrefix: "Render failed",
@@ -232,6 +235,36 @@ export function RenderQueuePanel({
                   className={cn(
                     "h-6 rounded-md text-[10px] font-mono border transition-colors cursor-pointer",
                     codec === item.id
+                      ? "bg-[var(--btn-action-bg)] border-[var(--btn-action-border)] text-white font-semibold"
+                      : "bg-[var(--bg-input)] border-[var(--border-color)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div>
+            <label className="text-[10px] text-[var(--text-muted)] block mb-1">
+              Render Scope (Partial Cache)
+            </label>
+            <div className="grid grid-cols-4 gap-1">
+              {(
+                [
+                  { id: "fullFilm", label: "Full" },
+                  { id: "scene", label: "Scene" },
+                  { id: "shot", label: "Shot" },
+                  { id: "preview", label: "Preview" },
+                ] as const
+              ).map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setRenderMode(item.id)}
+                  className={cn(
+                    "h-6 rounded-md text-[10px] font-mono border transition-colors cursor-pointer",
+                    renderMode === item.id
                       ? "bg-[var(--btn-action-bg)] border-[var(--btn-action-border)] text-white font-semibold"
                       : "bg-[var(--bg-input)] border-[var(--border-color)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
                   )}

@@ -45,5 +45,5 @@ Modly berguna sebagai bukti pola **manifest + registry + typed execution boundar
 | 6 — External adapter | Ditunda (keputusan) | Belum ada capability gap eksternal terukur; `plugin_install` sudah menangani skill/plugin agent. Adapter model/proses eksternal butuh threat model + security review sebelum dibuat |
 | 7 — Benchmark & rollout | Selesai | `benchmarks/ai-e2e` 12 skenario deterministik (`cargo test -p aetheria-engine --lib ai_benchmark`, 2/2 lulus); `compare_with_baseline` mendeteksi regresi; CI menjalankan `cargo test --workspace` |
 
-**Batas verifikasi:** `cargo test -p aetheria-engine --lib` lulus kecuali satu test `rig_blueprint_cmds::sheet_ingest_and_multiview_compare_e2e_twice_and_failure_paths` milik perubahan working-tree yang tidak terkait (ambang IoU 0.96 vs hasil 0.927). Test crate `aetheria-rig` juga masih gagal dikompilasi pada file working-tree yang tidak terkait; keduanya tidak diubah di sini.
+**Pembaruan verifikasi (`HEAD` `607e2af`+):** Catatan batas historis di atas sudah terselesaikan: `cargo test -p aetheria-rig --features spine-importer` dan `cargo test -p aetheria-engine --lib tool::rig_blueprint_cmds::tests::sheet_ingest_and_multiview_compare_e2e_twice_and_failure_paths` kini **lulus `0 failed`**.
 

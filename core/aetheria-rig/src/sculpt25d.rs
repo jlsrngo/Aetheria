@@ -156,11 +156,10 @@ pub fn rest_chain_world_points(
     let mut cur_pos = anchor_world_pos;
     for (i, b) in chain_bones.iter().enumerate() {
         cur_pos += anchor_world_rot * (b.local_offset * scale);
-        if i == 0 {
-            pts.push(cur_pos);
-        }
-        cur_pos += anchor_world_rot * (b.tip_offset * scale);
         pts.push(cur_pos);
+        if i + 1 == chain_bones.len() {
+            pts.push(cur_pos + anchor_world_rot * (b.tip_offset * scale));
+        }
     }
     pts
 }
@@ -285,5 +284,32 @@ mod tests {
         assert!(rev.vertices.len() > 50 && rev.indices.len() > 120);
         assert!(build_revolve_mesh(&[[-0.1, 0.0], [0.1, 0.2]], 12).unwrap_err().contains("[PERIKSA]"));
         assert!(build_tube_lathe_along_chain(&[Vec3::ZERO], &[0.05], 8).unwrap_err().contains("[PERIKSA]"));
+    }
+
+    #[test]
+    fn rest_chain_world_points_matches_exact_chain_length_across_multiple_segments() {
+        use crate::custom_skeleton::{compile_custom_chains, CustomBoneChainSpec};
+        let compiled = compile_custom_chains(&[CustomBoneChainSpec {
+            name: "tail".into(),
+            attach: "Pelvis".into(),
+            offset: [0.0, 0.10, 0.0],
+            dir: [0.0, 0.0, -1.0],
+            segments: 3,
+            length: 0.60,
+            spring: None,
+            limits_deg: None,
+            mirror_x: None,
+        }])
+        .unwrap();
+        let chain_refs: Vec<_> = compiled.bones.iter().collect();
+        let pts = rest_chain_world_points(&chain_refs, Vec3::ZERO, glam::Quat::IDENTITY, 1.0);
+        assert_eq!(pts.len(), 4);
+        assert!((pts[0] - Vec3::new(0.0, 0.10, 0.0)).length() < 1e-5);
+        for seg in pts.windows(2) {
+            let d = (seg[1] - seg[0]).length();
+            assert!((d - 0.20).abs() < 1e-5, "expected 0.20m segment, got {d}");
+        }
+        let total = (pts[3] - pts[0]).length();
+        assert!((total - 0.60).abs() < 1e-5, "expected exact 0.60m chain, got {total}");
     }
 }

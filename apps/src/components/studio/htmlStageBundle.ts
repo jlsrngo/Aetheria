@@ -9,6 +9,8 @@ export interface HtmlFilmScene {
   startFrame: number;
   durationFrames: number;
   audio?: string | null;
+  music?: string | null;
+  ambient?: string | null;
   sfx?: string | null;
   words?: string | null;
 }

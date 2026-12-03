@@ -396,6 +396,93 @@ impl AttachmentGraph {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HandoffPhase {
+    Approach,
+    Exchange,
+    Settled,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartnerHandoffSpec {
+    pub id: String,
+    pub giver_actor_id: String,
+    pub receiver_actor_id: String,
+    pub object_id: String,
+    pub exchange_t: f32,
+    #[serde(default = "default_handoff_window")]
+    pub window_sec: f32,
+    #[serde(default = "default_max_contact_gap")]
+    pub max_contact_gap_m: f32,
+}
+
+fn default_handoff_window() -> f32 {
+    0.25
+}
+fn default_max_contact_gap() -> f32 {
+    0.18
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PartnerHandoffState {
+    pub phase: HandoffPhase,
+    pub owner_actor_id: String,
+    pub contact_gap_m: f32,
+    pub within_tolerance: bool,
+}
+
+/// Evaluates synchronized two-character prop transfer / handshake phase, hand contact gap,
+/// and atomic ownership transfer (`gerak/FASE-5`). Rejects self-transfer or missing actors.
+pub fn evaluate_partner_handoff(
+    spec: &PartnerHandoffSpec,
+    giver_hand_pos: Vec3,
+    receiver_hand_pos: Vec3,
+    t: f32,
+) -> Result<PartnerHandoffState, String> {
+    if spec.giver_actor_id.trim().is_empty()
+        || spec.receiver_actor_id.trim().is_empty()
+        || spec.giver_actor_id.trim() == spec.receiver_actor_id.trim()
+    {
+        return Err("[PERIKSA] PartnerHandoffSpec membutuhkan dua aktor berbeda".into());
+    }
+    if !t.is_finite()
+        || !spec.exchange_t.is_finite()
+        || !spec.window_sec.is_finite()
+        || spec.window_sec <= 0.0
+        || !spec.max_contact_gap_m.is_finite()
+        || spec.max_contact_gap_m <= 0.0
+    {
+        return Err("[PERIKSA] PartnerHandoffSpec memiliki parameter waktu/jarak tidak valid".into());
+    }
+    let gap = giver_hand_pos.distance(receiver_hand_pos);
+    let half_w = spec.window_sec * 0.5;
+    let phase = if t < spec.exchange_t - half_w {
+        HandoffPhase::Approach
+    } else if t <= spec.exchange_t + half_w {
+        HandoffPhase::Exchange
+    } else {
+        HandoffPhase::Settled
+    };
+    let owner_actor_id = if t < spec.exchange_t {
+        spec.giver_actor_id.clone()
+    } else {
+        spec.receiver_actor_id.clone()
+    };
+    let within_tolerance = match phase {
+        HandoffPhase::Exchange => gap <= spec.max_contact_gap_m,
+        _ => true,
+    };
+    Ok(PartnerHandoffState {
+        phase,
+        owner_actor_id,
+        contact_gap_m: gap,
+        within_tolerance,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -506,5 +593,27 @@ mod tests {
         cyclic.add_edge(AttachmentEdge { child_id: "b".into(), parent_id: "a".into(), anchor: None, offset: Vec3::ZERO, from_t: None, to_t: None });
         let err = cyclic.validate_acyclic(&["a".into(), "b".into()]).unwrap_err();
         assert!(err.contains("[PERIKSA]") && err.contains("Siklus"));
+
+        // Partner handoff synchronizes phase, contact distance, and atomic ownership transfer
+        let handoff = PartnerHandoffSpec {
+            id: "pass_cup".into(),
+            giver_actor_id: "aria".into(),
+            receiver_actor_id: "kai".into(),
+            object_id: "cup".into(),
+            exchange_t: 2.0,
+            window_sec: 0.4,
+            max_contact_gap_m: 0.15,
+        };
+        let s_before = evaluate_partner_handoff(&handoff, Vec3::ZERO, Vec3::new(0.4, 0.0, 0.0), 1.0).unwrap();
+        assert_eq!(s_before.phase, HandoffPhase::Approach);
+        assert_eq!(s_before.owner_actor_id, "aria");
+
+        let s_ex = evaluate_partner_handoff(&handoff, Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.58, 1.0, 0.0), 2.0).unwrap();
+        assert_eq!(s_ex.phase, HandoffPhase::Exchange);
+        assert_eq!(s_ex.owner_actor_id, "kai");
+        assert!(s_ex.within_tolerance);
+
+        let s_far = evaluate_partner_handoff(&handoff, Vec3::ZERO, Vec3::new(1.5, 0.0, 0.0), 2.0).unwrap();
+        assert!(!s_far.within_tolerance);
     }
 }

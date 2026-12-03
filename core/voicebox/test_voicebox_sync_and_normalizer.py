@@ -139,6 +139,56 @@ class TestVoiceboxSyncAndNormalizer(unittest.TestCase):
         self.assertIn("Halo semuanya!", clean)
         self.assertIn("Berhasil!", clean)
 
+    def test_four_bus_mixer_ducking_and_peak_ceiling(self):
+        import struct
+        import wave
+        import storyboard_mixer as mixer
+
+        def write_sine_wav(path, freq, amp, dur_sec):
+            sr = mixer.SAMPLE_RATE
+            n = int(sr * dur_sec)
+            samples = [
+                int(max(-32767, min(32767, amp * math.sin(2.0 * math.pi * freq * i / sr) * 32767)))
+                for i in range(n)
+            ]
+            with wave.open(str(path), "wb") as wf:
+                wf.setnchannels(1)
+                wf.setsampwidth(2)
+                wf.setframerate(sr)
+                wf.writeframes(struct.pack(f"<{n}h", *samples))
+
+        with tempfile.TemporaryDirectory(prefix="aetheria_4bus_") as tmp:
+            ws = pathlib.Path(tmp)
+            bgm_wav = ws / "bgm.wav"
+            vo_wav = ws / "vo.wav"
+            amb_wav = ws / "amb.wav"
+            sfx_wav = ws / "sfx.wav"
+            out_wav = ws / "master.wav"
+
+            write_sine_wav(bgm_wav, 220.0, 0.5, 2.0)
+            write_sine_wav(amb_wav, 110.0, 0.15, 2.0)
+            write_sine_wav(vo_wav, 440.0, 0.65, 0.7)
+            write_sine_wav(sfx_wav, 880.0, 0.4, 0.2)
+
+            arrangement = {
+                "totalDurationSec": 2.0,
+                "clips": [
+                    {"id": "m1", "track": "music", "assetPath": "bgm.wav", "startSec": 0.0, "endSec": 2.0, "gainDb": 0.0, "fadeInSec": 0.0, "fadeOutSec": 0.0},
+                    {"id": "a1", "track": "ambient", "assetPath": "amb.wav", "startSec": 0.0, "endSec": 2.0, "gainDb": 0.0, "fadeInSec": 0.0, "fadeOutSec": 0.0},
+                    {"id": "d1", "track": "dialogue", "assetPath": "vo.wav", "startSec": 0.8, "endSec": 1.5, "gainDb": 0.0, "fadeInSec": 0.01, "fadeOutSec": 0.01},
+                    {"id": "s1", "track": "sfx", "assetPath": "sfx.wav", "startSec": 0.1, "endSec": 0.3, "gainDb": 0.0, "fadeInSec": 0.0, "fadeOutSec": 0.0},
+                ],
+                "duckingRules": [
+                    {"triggerTrack": "dialogue", "targetTrack": "music", "duckDb": -10.0},
+                    {"triggerTrack": "dialogue", "targetTrack": "ambient", "duckDb": -6.0},
+                ],
+            }
+            res = mixer.mix_storyboard_to_wav(arrangement, str(ws), str(out_wav))
+            self.assertTrue(res["success"])
+            self.assertLessEqual(res["peakLinear"], mixer.PEAK_CEILING_LINEAR + 1e-4)
+            samples, _ = mixer.read_wav_mono_or_stereo(str(out_wav))
+            self.assertGreater(len(samples), mixer.SAMPLE_RATE)
+
 
 if __name__ == "__main__":
     unittest.main(verbosity=2)

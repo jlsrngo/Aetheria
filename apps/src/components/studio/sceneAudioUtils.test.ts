@@ -69,6 +69,22 @@ describe("sceneAudioUtils", () => {
     expect(resolved[1]?.volumeScale).toBe(0.45);
   });
 
+  it("resolves four-track audio (voice, sfx, music, ambient) cleanly", () => {
+    const scenes = [
+      makeScene({
+        id: "s4",
+        audio: "audio/vo.wav",
+        sfx: "audio/sfx.wav",
+        music: "audio/bgm.wav",
+        ambient: "audio/ambient.wav",
+      }),
+    ];
+    const resolved = resolveSceneAudioTracks(scenes, "E:/Work", true, (raw) =>
+      raw ? `/ws/${raw}` : null
+    );
+    expect(resolved.map((r) => r.kind)).toEqual(["voice", "sfx", "music", "ambient"]);
+  });
+
   it("computes clamped playback target seconds safely", () => {
     expect(computeAudioTargetSeconds(60, 0, 30)).toBe(2);
     expect(computeAudioTargetSeconds(10, 30, 30)).toBe(0);

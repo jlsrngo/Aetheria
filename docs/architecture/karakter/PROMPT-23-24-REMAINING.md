@@ -37,16 +37,14 @@ Status selesai: M0 audit primitif & bukti cacat compare lama, M1 (`sheet_ingest.
 
 ---
 
-## 3. Temuan Teknis & Opsi Primitif (Menunggu Keputusan Owner)
+## 3. Temuan Teknis & Opsi Primitif (Status Terkini)
 
-Ditemukan saat audit M0 dan pengujian `mesh_deform_qa.rs` (`T8`) — **tidak diubah diam-diam** sesuai aturan `AGENTS.md §1.2` & Prompt 24 §2:
+Ditemukan saat audit M0 dan pengujian `mesh_deform_qa.rs` (`T8`):
 
-1. **Bug pre-existing pada [`core/aetheria-rig/src/sculpt25d.rs:157-164`](../../../core/aetheria-rig/src/sculpt25d.rs#L157-L164) (`rest_chain_world_points`):**
-   - Pada rantai kustom multi-segmen (`i >= 1`), loop menambahkan **baik** `b.local_offset` maupun `b.tip_offset`, padahal `local_offset` untuk `s >= 1` sudah bernilai `dir_n * seg_len`. Akibatnya mesh `tube_lathe` menjadi ~2× lebih panjang dari tulang rantai aslinya dan cincin ujung meregang hingga `48.9×` saat spring aktif.
-   - *Rekomendasi:* perbaiki dalam PR/commit terpisah dengan verifikasi regresi `m5_creative_blueprint` + `mesh_deform_qa`.
-2. **Celah ekspresivitas blueprint yang terukur di M0 ([`TEMPLATE-GERBANG.md` §1B](TEMPLATE-GERBANG.md#L16-L30)):**
-   - `tube_lathe` hanya menerima `customChains` dan menolak tulang standar `humanoid22` (mis. `ThighL`/`ShinL`). Celana balon per kaki harus memakai `revolve`/`extrude` atau `customChains` terpasang ke tulang kaki.
-   - `BlueprintPartSpec` ([`character_blueprint.rs:69-93`](../../../core/aetheria-rig/src/character_blueprint.rs#L69-L93)) belum memiliki field `offset`/`rotDeg` pada `attachBone` (offset di JSON diabaikan diam-diam). Penempatan prop berjarak (mis. keranjang pinggul) saat ini harus memakai `PropSpec.attachTo` atau `customChains`, kecuali owner menyetujui `GO Primitif` untuk menambah field offset generik pada `BlueprintPartSpec`.
+1. **Bug pre-existing pada [`core/aetheria-rig/src/sculpt25d.rs:149-165`](../../../core/aetheria-rig/src/sculpt25d.rs#L149-L165) (`rest_chain_world_points`):**
+   - **SUDAH DIPERBAIKI:** Pada rantai kustom multi-segmen (`i >= 1`), loop kini hanya memajukan posisi sendi lewat `local_offset` dan menambahkan `tip_offset` sekali di ujung segmen terakhir (panjang rantai sesuai `N * seg_len`). Terverifikasi lewat unit test `rest_chain_world_points_matches_exact_chain_length_across_multiple_segments`, `m5_creative_blueprint` (2/2), dan `p24_character_pipeline` (3/3).
+2. **Ekspresivitas blueprint (`offset` / `rotDeg` & `tube_lathe` pada `humanoid22`):**
+   - **SUDAH DITAMBAHKAN:** [`character_blueprint.rs`](../../../core/aetheria-rig/src/character_blueprint.rs) kini mendukung `tube_lathe` pada tulang standar `humanoid22` (`ThighL`/`UpperArmL`/`SpineLower`/dst. maupun daftar eksplisit di `skin.bones`) serta field `offset` & `rotDeg` pada `BlueprintPartSpec` (+ validasi `[PERIKSA]` dan unit test `blueprint_supports_standard_bone_tube_lathe_and_attach_offset_rot_deg`).
 
 ---
 

@@ -25,7 +25,7 @@ use crate::skin25d::BoneInfluence;
 use crate::unified_anime_base::{AnimeMorphSpec, UnifiedAnimeRig};
 use crate::vector2d::{build_ribbon_2d_mesh, extrude_contour_plate, generate_shape_contour, Vector2dSpec};
 use crate::warp25d::{apply_warp_override_to_mesh, validate_warp_override, WarpOverrideSpec};
-use glam::Mat4;
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
@@ -90,6 +90,10 @@ pub struct BlueprintPartSpec {
     pub paint: Option<PaintSpec>,
     #[serde(default, alias = "attach_bone")]
     pub attach_bone: Option<String>,
+    #[serde(default)]
+    pub offset: Option<[f32; 3]>,
+    #[serde(default, alias = "rot_deg")]
+    pub rot_deg: Option<[f32; 3]>,
 }
 
 fn default_color() -> String { "#F2A65A".to_string() }
@@ -191,6 +195,16 @@ pub fn validate_character_blueprint(spec: &CharacterBlueprintSpec) -> Result<(),
                 return Err(format!("[PERIKSA] {}.attachBone '{}' bukan bone humanoid valid", pctx, ab));
             }
         }
+        if let Some(off) = part.offset {
+            if !off.iter().all(|v| v.is_finite() && v.abs() <= 5.0) {
+                return Err(format!("[PERIKSA] {}.offset harus finite dengan |v| <= 5.0", pctx));
+            }
+        }
+        if let Some(rot) = part.rot_deg {
+            if !rot.iter().all(|v| v.is_finite() && v.abs() <= 360.0) {
+                return Err(format!("[PERIKSA] {}.rotDeg harus finite dengan |deg| <= 360.0", pctx));
+            }
+        }
     }
     validate_part_tree_and_skins(&[], &[], &[], &spec.skin_presets)?;
     Ok(())
@@ -231,6 +245,51 @@ fn mirror_mesh_x(mesh: &MeshData) -> MeshData {
         indices.extend_from_slice(&[tri[0], tri[2], tri[1]]);
     }
     MeshData { vertices, indices }
+}
+
+fn resolve_standard_tube_chain(
+    start: BoneId,
+    skin_opt: Option<&BlueprintSkinSpec>,
+    pctx: &str,
+) -> Result<Vec<BoneId>, String> {
+    if let Some(skin) = skin_opt {
+        let explicit: Vec<BoneId> = skin
+            .bones
+            .iter()
+            .filter_map(|b| BoneId::from_name(b))
+            .collect();
+        if explicit.len() >= 2 {
+            return Ok(explicit);
+        }
+    }
+    let auto: Vec<BoneId> = match start {
+        BoneId::ThighL => vec![BoneId::ThighL, BoneId::ShinL, BoneId::FootL],
+        BoneId::ThighR => vec![BoneId::ThighR, BoneId::ShinR, BoneId::FootR],
+        BoneId::ShinL => vec![BoneId::ShinL, BoneId::FootL, BoneId::ToeL],
+        BoneId::ShinR => vec![BoneId::ShinR, BoneId::FootR, BoneId::ToeR],
+        BoneId::FootL => vec![BoneId::FootL, BoneId::ToeL],
+        BoneId::FootR => vec![BoneId::FootR, BoneId::ToeR],
+        BoneId::ClavicleL => vec![BoneId::ClavicleL, BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL],
+        BoneId::ClavicleR => vec![BoneId::ClavicleR, BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR],
+        BoneId::UpperArmL => vec![BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL],
+        BoneId::UpperArmR => vec![BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR],
+        BoneId::ForeArmL => vec![BoneId::ForeArmL, BoneId::HandL],
+        BoneId::ForeArmR => vec![BoneId::ForeArmR, BoneId::HandR],
+        BoneId::Pelvis => vec![BoneId::Pelvis, BoneId::SpineLower, BoneId::SpineUpper, BoneId::Neck, BoneId::Head],
+        BoneId::SpineLower => vec![BoneId::SpineLower, BoneId::SpineUpper, BoneId::Neck, BoneId::Head],
+        BoneId::SpineUpper => vec![BoneId::SpineUpper, BoneId::Neck, BoneId::Head],
+        BoneId::Neck => vec![BoneId::Neck, BoneId::Head],
+        _ => Vec::new(),
+    };
+    if auto.len() >= 2 {
+        Ok(auto)
+    } else {
+        Err(format!(
+            "[PERIKSA] {}.geometry.chain='{}' tidak ditemukan di customChains dan bone leaf standar perlu >= 2 tulang di skin.bones",
+            pctx,
+            start.name()
+        ))
+    }
 }
 
 fn resolve_bone_indices(
@@ -274,28 +333,32 @@ impl CompiledBlueprint {
         for (idx, part) in spec.parts.iter().enumerate() {
             let pctx = format!("blueprint.parts[{}]({})", idx, part.id);
             let color = validate_hex_color(&part.color, &pctx)?;
-            let bone_indices = part
-                .skin
-                .as_ref()
-                .map(|s| resolve_bone_indices(&s.bones, &custom_skeleton, part.attach_bone.as_deref()))
-                .unwrap_or_else(|| resolve_bone_indices(&[], &custom_skeleton, part.attach_bone.as_deref()));
-
+            let mut standard_tube_ids: Option<Vec<BoneId>> = None;
             let mut rest_mesh = if let Some(geom) = &part.geometry {
                 match geom.kind.trim().to_ascii_lowercase().as_str() {
                     "tube_lathe" | "tubelathe" => {
                         let chain_name = geom.chain.as_deref().unwrap_or("");
-                        let range = custom_skeleton.chain_ranges.get(chain_name).copied().ok_or_else(|| {
-                            format!("[PERIKSA] {}.geometry.chain='{}' tidak ditemukan di customChains", pctx, chain_name)
-                        })?;
-                        let chain_bones: Vec<_> = custom_skeleton.bones[range.0..range.0 + range.1].iter().collect();
-                        let attach_bone = chain_bones.first().and_then(|b| b.parent_base_bone).unwrap_or(BoneId::Head);
-                        let pts = rest_chain_world_points(
-                            &chain_bones,
-                            rest.bone_pos(attach_bone),
-                            rest.bone_rot(attach_bone),
-                            rest.scale,
-                        );
-                        build_tube_lathe_along_chain(&pts, &geom.profile_width, geom.radial_segments)?
+                        if let Some(range) = custom_skeleton.chain_ranges.get(chain_name).copied() {
+                            let chain_bones: Vec<_> = custom_skeleton.bones[range.0..range.0 + range.1].iter().collect();
+                            let attach_bone = chain_bones.first().and_then(|b| b.parent_base_bone).unwrap_or(BoneId::Head);
+                            let pts = rest_chain_world_points(
+                                &chain_bones,
+                                rest.bone_pos(attach_bone),
+                                rest.bone_rot(attach_bone),
+                                rest.scale,
+                            );
+                            build_tube_lathe_along_chain(&pts, &geom.profile_width, geom.radial_segments)?
+                        } else if let Some(start_bid) = BoneId::from_name(chain_name) {
+                            let chain_ids = resolve_standard_tube_chain(start_bid, part.skin.as_ref(), &pctx)?;
+                            let pts: Vec<Vec3> = chain_ids.iter().map(|&bid| rest.bone_pos(bid)).collect();
+                            standard_tube_ids = Some(chain_ids);
+                            build_tube_lathe_along_chain(&pts, &geom.profile_width, geom.radial_segments)?
+                        } else {
+                            return Err(format!(
+                                "[PERIKSA] {}.geometry.chain='{}' tidak ditemukan di customChains maupun tulang standar humanoid22",
+                                pctx, chain_name
+                            ));
+                        }
                     }
                     "revolve" => build_revolve_mesh(&geom.points, geom.radial_segments)?,
                     _ => build_extruded_polygon_mesh(&geom.points, geom.depth)?,
@@ -312,20 +375,50 @@ impl CompiledBlueprint {
                 unreachable!("validated above")
             };
 
+            let bone_indices = if part.skin.as_ref().is_some_and(|s| !s.bones.is_empty()) {
+                resolve_bone_indices(
+                    &part.skin.as_ref().expect("checked").bones,
+                    &custom_skeleton,
+                    part.attach_bone.as_deref(),
+                )
+            } else if let Some(ref std_ids) = standard_tube_ids {
+                std_ids.iter().map(|b| b.idx()).collect()
+            } else {
+                resolve_bone_indices(&[], &custom_skeleton, part.attach_bone.as_deref())
+            };
+
             if !part.modifiers.is_empty() {
                 apply_modifiers(&mut rest_mesh, &part.modifiers, &part.id)?;
             }
-            if let Some(ab) = part.attach_bone.as_deref().and_then(BoneId::from_name) {
-                let is_tube = part
-                    .geometry
-                    .as_ref()
-                    .is_some_and(|g| matches!(g.kind.trim().to_ascii_lowercase().as_str(), "tube_lathe" | "tubelathe"));
-                if !is_tube {
-                    let offset = rest.bone_pos(ab);
+            let is_tube = part
+                .geometry
+                .as_ref()
+                .is_some_and(|g| matches!(g.kind.trim().to_ascii_lowercase().as_str(), "tube_lathe" | "tubelathe"));
+            if !is_tube {
+                if let Some([rx, ry, rz]) = part.rot_deg {
+                    let q = Quat::from_euler(glam::EulerRot::YXZ, ry.to_radians(), rx.to_radians(), rz.to_radians());
                     for v in &mut rest_mesh.vertices {
-                        v.pos[0] += offset.x;
-                        v.pos[1] += offset.y;
-                        v.pos[2] += offset.z;
+                        let p = q * Vec3::from_array(v.pos);
+                        let n = q * Vec3::from_array(v.normal);
+                        let sn = q * Vec3::from_array(v.smooth_normal);
+                        v.pos = p.to_array();
+                        v.normal = n.to_array();
+                        v.smooth_normal = sn.to_array();
+                    }
+                }
+                let local_off = Vec3::from_array(part.offset.unwrap_or([0.0, 0.0, 0.0]));
+                if let Some(ab) = part.attach_bone.as_deref().and_then(BoneId::from_name) {
+                    let total_off = rest.bone_pos(ab) + rest.bone_rot(ab) * local_off;
+                    for v in &mut rest_mesh.vertices {
+                        v.pos[0] += total_off.x;
+                        v.pos[1] += total_off.y;
+                        v.pos[2] += total_off.z;
+                    }
+                } else if part.offset.is_some() {
+                    for v in &mut rest_mesh.vertices {
+                        v.pos[0] += local_off.x;
+                        v.pos[1] += local_off.y;
+                        v.pos[2] += local_off.z;
                     }
                 }
             }
@@ -562,5 +655,53 @@ mod tests {
         let mut bad = bp.clone();
         bad.parts[0].skin.as_mut().unwrap().bones = vec!["nonexistent_bone".into()];
         assert!(CompiledBlueprint::compile(&bad, "x").unwrap_err().contains("[PERIKSA]"));
+    }
+
+    #[test]
+    fn blueprint_supports_standard_bone_tube_lathe_and_attach_offset_rot_deg() {
+        let bp: CharacterBlueprintSpec = serde_json::from_value(serde_json::json!({
+            "schema": "aetheria.character-blueprint/v1",
+            "name": "leg_and_basket",
+            "base": { "unifiedAnime": false },
+            "parts": [
+                {
+                    "id": "balloon_pant_L",
+                    "geometry": { "kind": "tube_lathe", "chain": "ThighL", "profileWidth": [0.10, 0.16, 0.06], "radialSegments": 12 },
+                    "skin": { "bones": ["ThighL", "ShinL", "FootL"] },
+                    "color": "#3a475c"
+                },
+                {
+                    "id": "basket_hip",
+                    "geometry": { "kind": "revolve", "points": [[0.08, 0.0], [0.12, 0.14], [0.06, 0.22]], "radialSegments": 12 },
+                    "attachBone": "Pelvis",
+                    "offset": [0.22, -0.05, 0.04],
+                    "rotDeg": [0.0, 90.0, 0.0],
+                    "color": "#b07c56"
+                }
+            ]
+        })).expect("valid leg_and_basket json");
+        let compiled = CompiledBlueprint::compile(&bp, "test_leg").expect("compile");
+        assert_eq!(compiled.parts.len(), 2);
+
+        let rest = WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::for_preset("leg_and_basket", None), 1.0);
+        let pelvis = rest.bone_pos(BoneId::Pelvis);
+        let basket = &compiled.parts[1];
+        let avg_pos = basket.rest_mesh.vertices.iter().fold(Vec3::ZERO, |acc, v| acc + Vec3::from_array(v.pos))
+            / (basket.rest_mesh.vertices.len() as f32);
+        assert!(
+            (avg_pos.x - (pelvis.x + 0.22)).abs() < 0.05,
+            "expected basket X shifted to ~{}, got {}",
+            pelvis.x + 0.22,
+            avg_pos.x
+        );
+
+        let mut bad_offset = bp.clone();
+        bad_offset.parts[1].offset = Some([9.0, 0.0, 0.0]);
+        assert!(CompiledBlueprint::compile(&bad_offset, "x").unwrap_err().contains("[PERIKSA]"));
+
+        let mut bad_leaf = bp.clone();
+        bad_leaf.parts[0].geometry.as_mut().unwrap().chain = Some("ToeL".into());
+        bad_leaf.parts[0].skin = None;
+        assert!(CompiledBlueprint::compile(&bad_leaf, "x").unwrap_err().contains("[PERIKSA]"));
     }
 }

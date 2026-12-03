@@ -175,6 +175,93 @@ pub fn evaluate_character_layer_stack(layers: &[MotionLayer]) -> EvaluatedCharac
     out
 }
 
+/// Parameterized motion personality profile decoupled from visual appearance presets (`gerak/FASE-9`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionPersonalitySpec {
+    pub id: String,
+    #[serde(default = "default_one")]
+    pub cadence_scale: f32,
+    #[serde(default = "default_one")]
+    pub stride_scale: f32,
+    #[serde(default)]
+    pub posture_pitch_deg: f32,
+    #[serde(default = "default_one")]
+    pub gesture_amplitude: f32,
+    #[serde(default = "default_one")]
+    pub secondary_intensity: f32,
+}
+
+impl Default for MotionPersonalitySpec {
+    fn default() -> Self {
+        Self {
+            id: "neutral".to_string(),
+            cadence_scale: 1.0,
+            stride_scale: 1.0,
+            posture_pitch_deg: 0.0,
+            gesture_amplitude: 1.0,
+            secondary_intensity: 1.0,
+        }
+    }
+}
+
+impl MotionPersonalitySpec {
+    pub fn validate(&self) -> Result<(), String> {
+        if self.id.trim().is_empty() {
+            return Err("[PERIKSA] MotionPersonalitySpec.id wajib diisi".into());
+        }
+        let checks = [
+            ("cadenceScale", self.cadence_scale, 0.4, 2.2),
+            ("strideScale", self.stride_scale, 0.4, 1.8),
+            ("posturePitchDeg", self.posture_pitch_deg, -30.0, 30.0),
+            ("gestureAmplitude", self.gesture_amplitude, 0.1, 2.0),
+            ("secondaryIntensity", self.secondary_intensity, 0.0, 2.5),
+        ];
+        for (name, v, lo, hi) in checks {
+            if !v.is_finite() || v < lo || v > hi {
+                return Err(format!(
+                    "[PERIKSA] MotionPersonalitySpec.{}={} harus dalam [{lo}..={hi}]",
+                    name, v
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn blend(&self, other: &Self, w: f32) -> Result<Self, String> {
+        self.validate()?;
+        other.validate()?;
+        let t = w.clamp(0.0, 1.0);
+        let lerp = |a: f32, b: f32| a + (b - a) * t;
+        Ok(Self {
+            id: if t < 0.5 { self.id.clone() } else { other.id.clone() },
+            cadence_scale: lerp(self.cadence_scale, other.cadence_scale),
+            stride_scale: lerp(self.stride_scale, other.stride_scale),
+            posture_pitch_deg: lerp(self.posture_pitch_deg, other.posture_pitch_deg),
+            gesture_amplitude: lerp(self.gesture_amplitude, other.gesture_amplitude),
+            secondary_intensity: lerp(self.secondary_intensity, other.secondary_intensity),
+        })
+    }
+
+    pub fn to_motion_layer(&self, weight: f32) -> MotionLayer {
+        let mut channels = HashMap::new();
+        channels.insert("personality.cadenceScale".into(), self.cadence_scale);
+        channels.insert("personality.strideScale".into(), self.stride_scale);
+        channels.insert("personality.posturePitchDeg".into(), self.posture_pitch_deg);
+        channels.insert("personality.gestureAmplitude".into(), self.gesture_amplitude);
+        channels.insert("personality.secondaryIntensity".into(), self.secondary_intensity);
+        MotionLayer {
+            id: format!("personality:{}", self.id),
+            stage: LayerStage::Overlay,
+            priority: -5,
+            weight: weight.clamp(0.0, 1.0),
+            blend_mode: BlendMode::Override,
+            channels,
+            ..Default::default()
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,5 +348,28 @@ mod tests {
         assert!(pose.bone_rot_offsets["tail_0"].angle_between(Quat::from_rotation_y(0.20)) < 1e-3);
         assert_eq!(pose.active_layers[0], "walk_loco");
         assert_eq!(pose.active_layers.last().unwrap(), "tail_spring");
+
+        let confident = MotionPersonalitySpec {
+            id: "confident".into(),
+            cadence_scale: 1.08,
+            stride_scale: 1.15,
+            posture_pitch_deg: -4.0,
+            gesture_amplitude: 1.25,
+            secondary_intensity: 0.9,
+        };
+        let shy = MotionPersonalitySpec {
+            id: "shy".into(),
+            cadence_scale: 0.85,
+            stride_scale: 0.80,
+            posture_pitch_deg: 10.0,
+            gesture_amplitude: 0.55,
+            secondary_intensity: 1.1,
+        };
+        let blended = confident.blend(&shy, 0.5).unwrap();
+        assert!((blended.stride_scale - 0.975).abs() < 1e-4);
+        let layered = evaluate_character_layer_stack(&[blended.to_motion_layer(1.0)]);
+        assert!((layered.channels["personality.strideScale"] - 0.975).abs() < 1e-4);
+        let bad_p = MotionPersonalitySpec { cadence_scale: 9.0, ..confident };
+        assert!(bad_p.validate().unwrap_err().contains("[PERIKSA]"));
     }
 }

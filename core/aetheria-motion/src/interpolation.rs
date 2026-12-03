@@ -432,6 +432,54 @@ pub fn tangent_to_yaw_deg(tangent: Vec3, fallback_yaw_deg: f32) -> f32 {
     }
 }
 
+/// Monotonic piecewise-linear clip retiming map `source_time = f(output_time)` (`gerak/FASE-1`).
+///
+/// Each knot is `(output_t, source_t)`. Rejects non-finite, negative, duplicate-or-reversing knots
+/// with `[PERIKSA]` so planted foot contacts and temporal landmarks are never silently reversed.
+pub fn retime_monotonic_time(
+    output_t: f32,
+    knots: &[(f32, f32)],
+    duration_out: f32,
+) -> Result<f32, String> {
+    if !output_t.is_finite() || !duration_out.is_finite() || duration_out <= 0.0 {
+        return Err("[PERIKSA] retime_monotonic_time memerlukan output_t & duration_out finite > 0".into());
+    }
+    if knots.len() < 2 {
+        return Err("[PERIKSA] retime_monotonic_time memerlukan minimal 2 knot (output_t, source_t)".into());
+    }
+    for (i, &(ot, st)) in knots.iter().enumerate() {
+        if !ot.is_finite() || !st.is_finite() || ot < 0.0 || st < 0.0 {
+            return Err(format!("[PERIKSA] knot[{i}] mengandung waktu negatif atau non-finite"));
+        }
+        if i > 0 {
+            let (prev_o, prev_s) = knots[i - 1];
+            if ot <= prev_o {
+                return Err(format!(
+                    "[PERIKSA] retime output_t harus menaik ketat pada knot[{i}] ({ot} <= {prev_o})"
+                ));
+            }
+            if st < prev_s {
+                return Err(format!(
+                    "[PERIKSA] retime source_t tidak boleh mundur/reverse pada knot[{i}] ({st} < {prev_s})"
+                ));
+            }
+        }
+    }
+    let t = output_t.clamp(0.0, duration_out);
+    if t <= knots[0].0 {
+        return Ok(knots[0].1);
+    }
+    let last = knots[knots.len() - 1];
+    if t >= last.0 {
+        return Ok(last.1);
+    }
+    let idx = knots.partition_point(|&(ot, _)| ot <= t).saturating_sub(1);
+    let (o0, s0) = knots[idx];
+    let (o1, s1) = knots[(idx + 1).min(knots.len() - 1)];
+    let u = ((t - o0) / (o1 - o0).max(1e-6)).clamp(0.0, 1.0);
+    Ok(s0 + (s1 - s0) * u)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +552,12 @@ mod tests {
         let path_mid = sample_arc_length_path(s0, &[[1.0, 0.0, 1.0]], e0, 0.5);
         assert!(path_mid.total_length > 2.2);
         assert!(path_mid.pos.z > 0.5);
+
+        // Monotonic retiming preserves contact landmark and rejects reverse time
+        let retime_knots = [(0.0, 0.0), (1.0, 0.5), (2.0, 2.0)];
+        assert!((retime_monotonic_time(1.0, &retime_knots, 2.0).unwrap() - 0.5).abs() < 1e-5);
+        assert!((retime_monotonic_time(1.5, &retime_knots, 2.0).unwrap() - 1.25).abs() < 1e-5);
+        let reverse_err = retime_monotonic_time(0.5, &[(0.0, 1.0), (1.0, 0.5)], 1.0).unwrap_err();
+        assert!(reverse_err.contains("[PERIKSA]"));
     }
 }

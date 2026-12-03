@@ -23,8 +23,12 @@ pub mod composition_scanner;
 pub mod compositions;
 pub mod ffmpeg_pipeline;
 pub mod fidelity_guard;
+pub mod film_continuity;
 pub mod film_inspector;
+pub mod film_project;
+pub mod film_qc;
 pub mod film_static_server;
+pub mod film_timeline_ops;
 pub mod gpu;
 pub mod html_renderer;
 pub mod media_stream;
@@ -39,6 +43,7 @@ pub mod preview_capture;
 pub mod project_registry;
 pub mod proxy_preview;
 pub mod reference_compare;
+pub mod render_cache;
 pub mod renderer;
 pub mod rig_bridge;
 pub mod scheduler;
@@ -348,5 +353,13 @@ pub fn router() -> Router {
         .route(
             "/api/studio/microstock/package",
             post(microstock::handle_microstock_package),
+        )
+        .route(
+            "/api/studio/film-project",
+            get(film_timeline_ops::handle_get_film_project),
+        )
+        .route(
+            "/api/studio/film-project/timeline/op",
+            post(film_timeline_ops::handle_timeline_op),
         )
 }

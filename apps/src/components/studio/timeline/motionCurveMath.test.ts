@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import {
   evaluateDriverAt,
   evaluateFcurveAt,
+  evaluateNexusMotionOverridesAt,
   evaluateNlaStripsAt,
   recomputeKeyframeHandles,
   type FcurveChannel,
@@ -114,5 +115,12 @@ describe("motionCurveMath (Blender Fase 8 Graph/Dope/NLA/Drivers)", () => {
     };
     expect(evaluateDriverAt(sinDriver, 0, 30)).toBeCloseTo(5, 4);
     expect(evaluateDriverAt(sinDriver, 15, 60)).toBeCloseTo(25, 4); // t=0.25 -> sin(pi/2)=1 -> 25
+
+    // evaluateNexusMotionOverridesAt must consume evaluateNlaStripsAt (repeat + scale + weight + phase)
+    const overrides = evaluateNexusMotionOverridesAt({ nlaStrips: strips }, 40, 30);
+    expect(overrides.activeNlaActions.hero).toEqual(["walk"]);
+    expect(overrides.activeNlaStates.hero).toHaveLength(1);
+    expect(overrides.activeNlaStates.hero?.[0]?.phase).toBeCloseTo(0.5, 4);
+    expect(overrides.activeNlaStates.hero?.[0]?.weight).toBe(0.8);
   });
 });

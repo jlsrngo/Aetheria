@@ -2,6 +2,8 @@
 
 Folder ini memecah target penuh di [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md`](AETHERIA-FINAL-PROJECT-VISION.md) menjadi dokumen implementasi per fase agar bisa dieksekusi agen secara bertahap, terukur, dan aman tanpa merusak sistem produksi yang sudah berjalan.
 
+- **Laporan Audit & Implementasi Fase 0–7:** [`FINAL-PROJECT-AUDIT-GAP.md`](FINAL-PROJECT-AUDIT-GAP.md) & [`FINAL-PROJECT-IMPLEMENTATION-REPORT.md`](FINAL-PROJECT-IMPLEMENTATION-REPORT.md).
+
 Dokumen ini **bukan pengganti dokumen visi**. [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md`](AETHERIA-FINAL-PROJECT-VISION.md) tetap menjadi spesifikasi utama; folder ini menjelaskan **urutan teknis, kontrak data, integrasi modul eksisting, deliverable, serta acceptance criteria** di arsitektur Aetheria saat ini.
 
 ---
