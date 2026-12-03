@@ -1,8 +1,8 @@
 # Audit Kesesuaian & Hasil Perbaikan: Chickxel Blueprint (Pilar 9–16) & Paritas Fitur
 
-> **Objek Audit:** [`CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md`](CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md) (baseline `f0e1a8e`)  
+> **Objek Audit:** [`CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md`](CHICKXEL-BLUEPRINT-IMPLEMENTATION-REPORT.md) (baseline `f0e1a8e`, diaudit ulang pada branch `autonomy/docs-closure` basis `1682bb8`)  
 > **Referensi Eksternal:** <https://github.com/1000Pro-1997/Chickxel> (baseline blueprint `7e6afe5` & `main`)  
-> **Status Dokumen:** Audit awal menemukan 7 gap runtime/paritas; seluruh gap sudah diperbaiki di kode dan diverifikasi melalui test unit/integrasi workspace, frontend build/Vitest, serta uji E2E live ke `aetheria-engine` melalui `9router`.
+> **Status Dokumen:** Audit awal menemukan 7 gap runtime/paritas; seluruh gap sudah diperbaiki di kode dan **diverifikasi ulang pada topik `T005`** (`chickxel_pilar9_16_integration` 1/1, `aetheria-engine` Pilar 9–16 subset 24/24, `aetheria-rig` raster/oklab/part_tree/gbuffer 22/22, dan `test-raster-vectorize-e2e.mjs` PASS; uji live `9router` tetap tergantung kuota eksternal).
 
 ---
 
