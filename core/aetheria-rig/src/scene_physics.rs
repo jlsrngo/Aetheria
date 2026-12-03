@@ -48,6 +48,7 @@ pub fn apply_actor_constraints_to_skeleton(
             RigBonePose {
                 position: skel.world_pos[i],
                 rotation: skel.world_rot[i],
+                ..Default::default()
             },
         );
     }

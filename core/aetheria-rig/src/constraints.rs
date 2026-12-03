@@ -10,11 +10,30 @@ use glam::{EulerRot, Mat3, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
+fn default_one_vec3() -> Vec3 {
+    Vec3::ONE
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RigBonePose {
     pub position: Vec3,
     pub rotation: Quat,
+    #[serde(default = "default_one_vec3")]
+    pub scale: Vec3,
+    #[serde(default)]
+    pub shear_xy: f32,
+}
+
+impl Default for RigBonePose {
+    fn default() -> Self {
+        Self {
+            position: Vec3::ZERO,
+            rotation: Quat::IDENTITY,
+            scale: Vec3::ONE,
+            shear_xy: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -96,6 +115,44 @@ pub enum RigConstraintKind {
         progress: f32,
         #[serde(default = "default_true")]
         follow_curve_tangent: bool,
+    },
+    /// Multi-channel transform constraint mixing translation, rotation, scale, and XY shear from `source_bone`.
+    Transform {
+        source_bone: BoneId,
+        #[serde(default)]
+        mix_rotate: f32,
+        #[serde(default)]
+        mix_translate: f32,
+        #[serde(default)]
+        mix_scale: f32,
+        #[serde(default)]
+        mix_shear: f32,
+        #[serde(default)]
+        offset_pos: [f32; 3],
+        #[serde(default)]
+        offset_rot_deg: [f32; 3],
+        #[serde(default)]
+        offset_scale: [f32; 3],
+        #[serde(default)]
+        offset_shear_xy: f32,
+    },
+    /// Normalized 0..1 slider driver optionally driven by `source_bone`'s position axis into target transforms.
+    Slider {
+        value: f32,
+        #[serde(default)]
+        source_bone: Option<BoneId>,
+        #[serde(default = "default_true")]
+        source_axis_x: bool,
+        #[serde(default)]
+        min_input: f32,
+        #[serde(default = "default_influence")]
+        max_input: f32,
+        #[serde(default)]
+        offset_pos: [f32; 3],
+        #[serde(default)]
+        offset_rot_deg: [f32; 3],
+        #[serde(default)]
+        offset_scale: [f32; 3],
     },
 }
 
@@ -227,6 +284,54 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 for (i, p) in points.iter().enumerate() {
                     check_vec3(*p, &format!("{}.points[{}]", c.id, i))?;
                 }
+            }
+            RigConstraintKind::Transform {
+                source_bone,
+                mix_rotate,
+                mix_translate,
+                mix_scale,
+                mix_shear,
+                offset_pos,
+                offset_rot_deg,
+                offset_scale,
+                offset_shear_xy,
+            } => {
+                for &(name, val) in &[
+                    ("mix_rotate", *mix_rotate),
+                    ("mix_translate", *mix_translate),
+                    ("mix_scale", *mix_scale),
+                    ("mix_shear", *mix_shear),
+                    ("offset_shear_xy", *offset_shear_xy),
+                ] {
+                    if !val.is_finite() {
+                        return Err(format!("[PERIKSA] Transform '{}' non-finite {}", c.id, name));
+                    }
+                }
+                check_vec3(*offset_pos, &format!("{}.offset_pos", c.id))?;
+                check_vec3(*offset_rot_deg, &format!("{}.offset_rot_deg", c.id))?;
+                check_vec3(*offset_scale, &format!("{}.offset_scale", c.id))?;
+                dep_bone = Some(*source_bone);
+            }
+            RigConstraintKind::Slider {
+                value,
+                source_bone,
+                min_input,
+                max_input,
+                offset_pos,
+                offset_rot_deg,
+                offset_scale,
+                ..
+            } => {
+                if !value.is_finite() || !min_input.is_finite() || !max_input.is_finite() {
+                    return Err(format!("[PERIKSA] Slider '{}' non-finite range/value", c.id));
+                }
+                if max_input <= min_input {
+                    return Err(format!("[PERIKSA] Slider '{}' max_input ({}) must exceed min_input ({})", c.id, max_input, min_input));
+                }
+                check_vec3(*offset_pos, &format!("{}.offset_pos", c.id))?;
+                check_vec3(*offset_rot_deg, &format!("{}.offset_rot_deg", c.id))?;
+                check_vec3(*offset_scale, &format!("{}.offset_scale", c.id))?;
+                dep_bone = *source_bone;
             }
         }
 
@@ -467,12 +572,87 @@ pub fn apply_rig_constraints(
                     next.rotation = cur.rotation.slerp(qb, w);
                 }
             }
+            RigConstraintKind::Transform {
+                source_bone,
+                mix_rotate,
+                mix_translate,
+                mix_scale,
+                mix_shear,
+                offset_pos,
+                offset_rot_deg,
+                offset_scale,
+                offset_shear_xy,
+            } => {
+                let src = poses
+                    .get(source_bone)
+                    .copied()
+                    .ok_or_else(|| format!("[PERIKSA] source bone {:?} missing", source_bone))?;
+                let mt = (*mix_translate * w).clamp(-2.0, 2.0);
+                let mr = (*mix_rotate * w).clamp(0.0, 1.0);
+                let ms = (*mix_scale * w).clamp(-2.0, 2.0);
+                let msh = (*mix_shear * w).clamp(-2.0, 2.0);
+
+                next.position = cur.position + (src.position + Vec3::from_array(*offset_pos) - cur.position) * mt;
+                let off_q = Quat::from_euler(
+                    EulerRot::XYZ,
+                    offset_rot_deg[0].to_radians(),
+                    offset_rot_deg[1].to_radians(),
+                    offset_rot_deg[2].to_radians(),
+                );
+                let mut tgt_q = (src.rotation * off_q).normalize();
+                if cur.rotation.dot(tgt_q) < 0.0 {
+                    tgt_q = -tgt_q;
+                }
+                next.rotation = cur.rotation.slerp(tgt_q, mr);
+                next.scale = cur.scale + (src.scale + Vec3::from_array(*offset_scale) - cur.scale) * ms;
+                next.shear_xy = cur.shear_xy + (src.shear_xy + *offset_shear_xy - cur.shear_xy) * msh;
+            }
+            RigConstraintKind::Slider {
+                value,
+                source_bone,
+                source_axis_x,
+                min_input,
+                max_input,
+                offset_pos,
+                offset_rot_deg,
+                offset_scale,
+            } => {
+                let raw_t = if let Some(sb) = source_bone {
+                    let src = poses
+                        .get(sb)
+                        .copied()
+                        .ok_or_else(|| format!("[PERIKSA] source bone {:?} missing", sb))?;
+                    let coord = if *source_axis_x { src.position.x } else { src.position.y };
+                    ((coord - *min_input) / (*max_input - *min_input).max(1e-5)).clamp(0.0, 1.0)
+                } else {
+                    value.clamp(0.0, 1.0)
+                };
+                let t = raw_t * w;
+                next.position = cur.position + Vec3::from_array(*offset_pos) * t;
+                let delta_q = Quat::from_euler(
+                    EulerRot::XYZ,
+                    (offset_rot_deg[0] * t).to_radians(),
+                    (offset_rot_deg[1] * t).to_radians(),
+                    (offset_rot_deg[2] * t).to_radians(),
+                );
+                next.rotation = (cur.rotation * delta_q).normalize();
+                next.scale = cur.scale + Vec3::from_array(*offset_scale) * t;
+            }
         }
 
         poses.insert(c.target_bone, next);
     }
 
     Ok(())
+}
+
+/// Blends two reusable `SkeletonPose` snapshots smoothly via a normalized `slider_t in [0, 1]`.
+pub fn evaluate_slider_pose_mix(
+    base: &crate::skeleton::SkeletonPose,
+    target: &crate::skeleton::SkeletonPose,
+    slider_t: f32,
+) -> crate::skeleton::SkeletonPose {
+    base.blend_full(target, slider_t.clamp(0.0, 1.0))
 }
 
 #[cfg(test)]
@@ -486,6 +666,7 @@ mod tests {
             RigBonePose {
                 position: Vec3::new(0.0, 1.0, 0.0),
                 rotation: Quat::IDENTITY,
+                ..Default::default()
             },
         );
         m.insert(
@@ -493,6 +674,7 @@ mod tests {
             RigBonePose {
                 position: Vec3::new(0.0, 1.6, 0.0),
                 rotation: Quat::IDENTITY,
+                ..Default::default()
             },
         );
         m.insert(
@@ -500,6 +682,7 @@ mod tests {
             RigBonePose {
                 position: Vec3::new(0.3, 1.2, 0.0),
                 rotation: Quat::IDENTITY,
+                ..Default::default()
             },
         );
         m.insert(
@@ -507,6 +690,7 @@ mod tests {
             RigBonePose {
                 position: Vec3::new(0.1, -0.2, 0.0),
                 rotation: Quat::IDENTITY,
+                ..Default::default()
             },
         );
         m
@@ -617,5 +801,62 @@ mod tests {
 
         let err = validate_rig_constraint_stack(&stack).expect_err("cycle must fail");
         assert!(err.contains("[PERIKSA]"), "err={err}");
+    }
+
+    #[test]
+    fn transform_and_slider_constraints_mix_scale_shear_and_poses_accurately() {
+        let mut poses = base_poses();
+        poses.get_mut(&BoneId::Root).unwrap().scale = Vec3::new(1.5, 2.0, 1.0);
+        poses.get_mut(&BoneId::Root).unwrap().shear_xy = 0.4;
+        let stack = vec![
+            RigConstraintSpec {
+                id: "xf_hand".into(),
+                target_bone: BoneId::HandL,
+                influence: 1.0,
+                kind: RigConstraintKind::Transform {
+                    source_bone: BoneId::Root,
+                    mix_rotate: 1.0,
+                    mix_translate: 0.5,
+                    mix_scale: 0.5,
+                    mix_shear: 0.5,
+                    offset_pos: [0.0, 0.0, 0.0],
+                    offset_rot_deg: [0.0, 0.0, 40.0],
+                    offset_scale: [0.0, 0.0, 0.0],
+                    offset_shear_xy: 0.2,
+                },
+            },
+            RigConstraintSpec {
+                id: "slider_foot".into(),
+                target_bone: BoneId::FootL,
+                influence: 1.0,
+                kind: RigConstraintKind::Slider {
+                    value: 0.5,
+                    source_bone: None,
+                    source_axis_x: true,
+                    min_input: 0.0,
+                    max_input: 1.0,
+                    offset_pos: [0.4, 0.0, 0.0],
+                    offset_rot_deg: [0.0, 0.0, 90.0],
+                    offset_scale: [0.5, 0.0, 0.0],
+                },
+            },
+        ];
+
+        apply_rig_constraints(&mut poses, &stack, None).expect("transform & slider");
+        let hand = poses[&BoneId::HandL];
+        assert!((hand.position.x - 0.15).abs() < 1e-4);
+        assert!((hand.scale.x - 1.25).abs() < 1e-4);
+        assert!((hand.scale.y - 1.50).abs() < 1e-4);
+        assert!((hand.shear_xy - 0.30).abs() < 1e-4);
+
+        let foot = poses[&BoneId::FootL];
+        assert!((foot.position.x - 0.30).abs() < 1e-4);
+        assert!((foot.scale.x - 1.25).abs() < 1e-4);
+
+        // Pose-to-pose slider helper
+        let mut target = crate::skeleton::SkeletonPose::default();
+        target.set_euler(BoneId::Head, 0.0, 1.0, 0.0);
+        let mid = evaluate_slider_pose_mix(&crate::skeleton::SkeletonPose::default(), &target, 0.5);
+        assert!(mid.local_rot[BoneId::Head.idx()].to_euler(EulerRot::YXZ).0 > 0.45);
     }
 }
