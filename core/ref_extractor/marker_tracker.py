@@ -435,9 +435,111 @@ def track_markers_from_anchors(
             conf_out[t] = f_conf[t]
 
     anchor_indices = [idx for idx, _ in anchors]
+    pos_out, conf_out, _swaps = stabilize_lr_swaps(pos_out, conf_out, w)
     pos_out = enforce_bone_length_consistency(pos_out, conf_out, anchor_indices, w, h)
     pos_out = smooth_trajectories(pos_out, anchor_indices, sigma=1.1)
     return pos_out, conf_out, anchor_indices
+
+
+def stabilize_lr_swaps(
+    pos_arr: np.ndarray,
+    conf_arr: np.ndarray,
+    frame_width: int,
+    min_turn_frames: int = 4,
+) -> Tuple[np.ndarray, np.ndarray, int]:
+    """Removes brief left/right marker swap glitches caused by narrow side turns or occlusions.
+
+    Uses signed shoulder span (`shoulderL.x - shoulderR.x`) with narrow hysteresis,
+    denoising sign runs shorter than `min_turn_frames` and forcing narrow frames whose
+    neighbours agree. Also keeps knee/foot laterality consistent with shoulders on wide poses.
+    """
+    n = pos_arr.shape[0]
+    if n < 3:
+        return pos_arr, conf_arr, 0
+
+    name_to_idx = {name: i for i, name in enumerate(MARKER_NAMES)}
+    s_l, s_r = name_to_idx["shoulderL"], name_to_idx["shoulderR"]
+    e_l, e_r = name_to_idx["elbowL"], name_to_idx["elbowR"]
+    h_l, h_r = name_to_idx["handL"], name_to_idx["handR"]
+    k_l, k_r = name_to_idx["kneeL"], name_to_idx["kneeR"]
+    f_l, f_r = name_to_idx["footL"], name_to_idx["footR"]
+
+    widths = pos_arr[:, s_l, 0] - pos_arr[:, s_r, 0]
+    raw_sign = np.sign(widths)
+    med_abs = float(np.median(np.abs(widths))) if n > 0 else 0.0
+    narrow_px = float(np.clip(0.35 * med_abs, 0.03 * frame_width, 0.14 * frame_width))
+    wide = (np.abs(widths) >= narrow_px) & (raw_sign != 0)
+    target = raw_sign.copy()
+
+    def _runs(mask: np.ndarray) -> List[Tuple[int, int]]:
+        runs: List[Tuple[int, int]] = []
+        i = 0
+        while i < n:
+            if not mask[i]:
+                i += 1
+                continue
+            j = i
+            while j < n and mask[j]:
+                j += 1
+            runs.append((i, j - 1))
+            i = j
+        return runs
+
+    # 1. Denoise short sign runs inside each wide segment
+    for a, b in _runs(wide):
+        seg = target[a : b + 1].copy()
+        while True:
+            sr: List[Tuple[int, int, float]] = []
+            i = 0
+            while i < len(seg):
+                j = i
+                while j < len(seg) and seg[j] == seg[i]:
+                    j += 1
+                sr.append((i, j - 1, float(seg[i])))
+                i = j
+            if len(sr) < 2:
+                break
+            short = [r for r in sr if (r[1] - r[0] + 1) < min_turn_frames]
+            if not short:
+                break
+            ra, rb, rs = min(short, key=lambda r: (r[1] - r[0], r[0]))
+            seg[ra : rb + 1] = -rs
+        target[a : b + 1] = seg
+
+    # 2. Narrow frames follow agreed neighbouring segments
+    for a, b in _runs(~wide):
+        before = target[a - 1] if a > 0 and raw_sign[a - 1] != 0 else None
+        after = target[b + 1] if b + 1 < n and raw_sign[b + 1] != 0 else None
+        if before is not None and after is not None and before != after:
+            continue
+        force = before if before is not None else after
+        if force is None:
+            continue
+        for t in range(a, b + 1):
+            if raw_sign[t] != 0 and raw_sign[t] != force:
+                target[t] = force
+
+    out_p = pos_arr.copy()
+    out_c = conf_arr.copy()
+    swapped = (target != raw_sign) & (raw_sign != 0)
+    lr_pairs = [(s_l, s_r), (e_l, e_r), (h_l, h_r), (k_l, k_r), (f_l, f_r)]
+    swap_cnt = int(np.sum(swapped))
+    for t in np.flatnonzero(swapped):
+        for li, ri in lr_pairs:
+            out_p[t, [li, ri]] = out_p[t, [ri, li]]
+            out_c[t, [li, ri]] = out_c[t, [ri, li]]
+
+    # 3. Enforce leg laterality agrees with wide shoulders
+    for t in range(n):
+        sh_w = float(out_p[t, s_l, 0] - out_p[t, s_r, 0])
+        kn_w = float(out_p[t, k_l, 0] - out_p[t, k_r, 0])
+        if abs(sh_w) >= narrow_px and abs(kn_w) >= narrow_px and np.sign(sh_w) != np.sign(kn_w):
+            for li, ri in [(k_l, k_r), (f_l, f_r)]:
+                out_p[t, [li, ri]] = out_p[t, [ri, li]]
+                out_c[t, [li, ri]] = out_c[t, [ri, li]]
+            swap_cnt += 1
+
+    return out_p, out_c, swap_cnt
 
 
 def enforce_bone_length_consistency(

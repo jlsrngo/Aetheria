@@ -187,8 +187,22 @@ fn horiz_speeds(pts: &[Vec3], dt: f32) -> Vec<f32> {
 fn clean_stance_mask(mask: &mut [bool], dt: f32) {
     let n = mask.len();
     let max_gap = (0.06 / dt).round().max(1.0) as usize;
-    let min_run = (0.04 / dt).round().max(1.0) as usize;
+    let min_run = (0.08 / dt).round().max(2.0) as usize;
+    // 1. Drop short internal contact flickers FIRST so gap-fill never bridges onto a 1-frame noise glitch.
     let mut i = 0;
+    while i < n {
+        if mask[i] {
+            let s = i;
+            while i < n && mask[i] { i += 1; }
+            if (i - s) < min_run && s > 0 && i < n {
+                for m in mask.iter_mut().take(i).skip(s) { *m = false; }
+            }
+        } else {
+            i += 1;
+        }
+    }
+    // 2. Close tiny false air gaps inside an ongoing stance.
+    i = 0;
     while i < n {
         if !mask[i] {
             let s = i;
@@ -200,16 +214,123 @@ fn clean_stance_mask(mask: &mut [bool], dt: f32) {
             i += 1;
         }
     }
-    i = 0;
+}
+
+/// Schmitt-trigger contact hysteresis mask: enters on strict height/speed thresholds
+/// and stays planted until exit thresholds are exceeded.
+fn hysteresis_stance_mask(
+    pts: &[Vec3],
+    speeds: &[f32],
+    floor_y: f32,
+    h_enter: f32,
+    h_exit: f32,
+    v_enter: f32,
+    v_exit: f32,
+    dt: f32,
+) -> Vec<bool> {
+    let n = pts.len().min(speeds.len());
+    let mut mask = vec![false; n];
+    let mut planted = false;
+    for i in 0..n {
+        let h = pts[i].y - floor_y;
+        let v = speeds[i];
+        planted = if planted {
+            h <= h_exit && v <= v_exit
+        } else {
+            h <= h_enter && v <= v_enter
+        };
+        mask[i] = planted;
+    }
+    clean_stance_mask(&mut mask, dt);
+    mask
+}
+
+/// Binary stance-edge blend weights (`1.0` inside mask, smoothstep C2 ramp over boundary).
+fn contact_blend_weights(mask: &[bool], dt: f32) -> Vec<f32> {
+    let n = mask.len();
+    let mut weights: Vec<f32> = mask.iter().map(|&m| if m { 1.0 } else { 0.0 }).collect();
+    let ramp = (0.14 / dt).round().clamp(2.0, 20.0) as usize;
+    let mut prev_end: Option<usize> = None;
+    let mut i = 0;
     while i < n {
         if mask[i] {
-            let s = i;
-            while i < n && mask[i] { i += 1; }
-            if (i - s) < min_run && s > 0 && i < n {
-                for m in mask.iter_mut().take(i).skip(s) { *m = false; }
+            let start = i;
+            while i < n && mask[i] {
+                i += 1;
+            }
+            // Fade into contact `[start - ramp .. start)`
+            let lo = prev_end.map(|pe| pe).unwrap_or(0);
+            let fade_in = ramp.min(start.saturating_sub(lo));
+            for k in 0..fade_in {
+                let idx = start - 1 - k;
+                let u = 1.0 - (k + 1) as f32 / (fade_in + 1) as f32;
+                weights[idx] = weights[idx].max(smoothstep_c2(u));
+            }
+            prev_end = Some(i);
+            // Fade out from `[i .. i + ramp)`
+            let fade_out = ramp.min(n - i);
+            for k in 0..fade_out {
+                let idx = i + k;
+                if mask[idx] {
+                    break;
+                }
+                let u = 1.0 - (k + 1) as f32 / (fade_out + 1) as f32;
+                weights[idx] = weights[idx].max(smoothstep_c2(u));
             }
         } else {
             i += 1;
+        }
+    }
+    weights
+}
+
+fn project_ball(p: Vec3, center: Vec3, radius: f32) -> Vec3 {
+    let d = p - center;
+    let len = d.length();
+    if len <= radius || len < 1e-6 {
+        p
+    } else {
+        center + d * (radius / len)
+    }
+}
+
+/// Computes the minimal 3D hip translation keeping all planted leg targets within reach.
+/// Uses closed-form equal shortfall when disjoint and Dykstra 2-ball projection when intersecting.
+pub(crate) fn hip_reach_delta_two_balls(constraints: &[(Vec3, f32)]) -> Vec3 {
+    let balls: Vec<(Vec3, f32)> = constraints
+        .iter()
+        .copied()
+        .filter(|&(_, r)| r > 1e-5)
+        .collect();
+    match balls.len() {
+        0 => Vec3::ZERO,
+        1 => project_ball(Vec3::ZERO, balls[0].0, balls[0].1),
+        _ => {
+            let (ca, ra) = balls[0];
+            let (cb, rb) = balls[1];
+            let span = cb - ca;
+            let dist = span.length();
+            if dist > ra + rb + 1e-5 && dist > 1e-6 {
+                let along = ((dist + ra - rb) * 0.5).clamp(0.0, dist);
+                return ca + span * (along / dist);
+            }
+            if dist < (ra - rb).abs() - 1e-5 {
+                return if ra <= rb {
+                    project_ball(Vec3::ZERO, ca, ra)
+                } else {
+                    project_ball(Vec3::ZERO, cb, rb)
+                };
+            }
+            let mut pt = Vec3::ZERO;
+            let mut slack = [Vec3::ZERO, Vec3::ZERO];
+            for _ in 0..24 {
+                for (bi, &(c, r)) in balls.iter().take(2).enumerate() {
+                    let prev = pt;
+                    pt = project_ball(prev + slack[bi], c, r);
+                    slack[bi] = prev + slack[bi] - pt;
+                }
+            }
+            pt
         }
     }
 }
@@ -380,6 +501,10 @@ impl BvhGroundedPlan {
         let mut raw_hips = Vec::with_capacity(n);
         let mut raw_al = Vec::with_capacity(n);
         let mut raw_ar = Vec::with_capacity(n);
+        let toe_l_idx = find_bone_idx(&clip.joints, BoneId::ToeL);
+        let toe_r_idx = find_bone_idx(&clip.joints, BoneId::ToeR);
+        let mut raw_tl = if toe_l_idx.is_some() { Vec::with_capacity(n) } else { Vec::new() };
+        let mut raw_tr = if toe_r_idx.is_some() { Vec::with_capacity(n) } else { Vec::new() };
         let mut rots_per_frame = Vec::with_capacity(n);
 
         for fi in start_frame..clip.frames.len() {
@@ -387,6 +512,12 @@ impl BvhGroundedPlan {
             raw_hips.push(mirror_vec3(wp[pelvis_i], mirror_x) * leg_scale);
             raw_al.push(mirror_vec3(wp[foot_l], mirror_x) * leg_scale);
             raw_ar.push(mirror_vec3(wp[foot_r], mirror_x) * leg_scale);
+            if let Some(tli) = toe_l_idx {
+                raw_tl.push(mirror_vec3(wp[tli], mirror_x) * leg_scale);
+            }
+            if let Some(tri) = toe_r_idx {
+                raw_tr.push(mirror_vec3(wp[tri], mirror_x) * leg_scale);
+            }
 
             let mut local_rot = [Quat::IDENTITY; BONE_COUNT];
             for (ji, j) in clip.joints.iter().enumerate() {
@@ -398,6 +529,14 @@ impl BvhGroundedPlan {
             }
             local_rot[BoneId::UpperArmL.idx()] = (local_rot[BoneId::UpperArmL.idx()] * arm_rest_l).normalize();
             local_rot[BoneId::UpperArmR.idx()] = (local_rot[BoneId::UpperArmR.idx()] * arm_rest_r).normalize();
+            if let Some(prev) = rots_per_frame.last() {
+                let prev: &[Quat; BONE_COUNT] = prev;
+                for bi in 0..BONE_COUNT {
+                    if local_rot[bi].dot(prev[bi]) < 0.0 {
+                        local_rot[bi] = -local_rot[bi];
+                    }
+                }
+            }
             rots_per_frame.push(local_rot);
         }
 
@@ -406,6 +545,12 @@ impl BvhGroundedPlan {
             raw_hips[i] -= origin_xz;
             raw_al[i] -= origin_xz;
             raw_ar[i] -= origin_xz;
+            if !raw_tl.is_empty() {
+                raw_tl[i] -= origin_xz;
+            }
+            if !raw_tr.is_empty() {
+                raw_tr[i] -= origin_xz;
+            }
         }
 
         // Normalize net walking travel direction onto +Z (rigid Y isometry) so `yaw = 0`
@@ -418,6 +563,12 @@ impl BvhGroundedPlan {
                 raw_hips[i] = align_q * raw_hips[i];
                 raw_al[i] = align_q * raw_al[i];
                 raw_ar[i] = align_q * raw_ar[i];
+                if !raw_tl.is_empty() {
+                    raw_tl[i] = align_q * raw_tl[i];
+                }
+                if !raw_tr.is_empty() {
+                    raw_tr[i] = align_q * raw_tr[i];
+                }
                 rots_per_frame[i][BoneId::Pelvis.idx()] =
                     (align_q * rots_per_frame[i][BoneId::Pelvis.idx()]).normalize();
             }
@@ -437,17 +588,38 @@ impl BvhGroundedPlan {
 
         let vl = horiz_speeds(&raw_al, dt);
         let vr = horiz_speeds(&raw_ar, dt);
-        let h_thresh = 0.034 * scale;
-        let v_thresh = if v_body < 0.08 { 0.12 } else { (0.34 * v_body).clamp(0.14, 0.42) };
-        let mut stance_l: Vec<bool> = (0..n).map(|i| (raw_al[i].y - floor_y) <= h_thresh && vl[i] <= v_thresh).collect();
-        let mut stance_r: Vec<bool> = (0..n).map(|i| (raw_ar[i].y - floor_y) <= h_thresh && vr[i] <= v_thresh).collect();
+        let h_enter = 0.032 * scale;
+        let h_exit = 0.048 * scale;
+        let v_enter = if v_body < 0.08 { 0.12 } else { (0.34 * v_body).clamp(0.14, 0.42) };
+        let v_exit = (v_enter * 1.45).clamp(0.18, 0.58);
+        let mut stance_l = hysteresis_stance_mask(&raw_al, &vl, floor_y, h_enter, h_exit, v_enter, v_exit, dt);
+        let mut stance_r = hysteresis_stance_mask(&raw_ar, &vr, floor_y, h_enter, h_exit, v_enter, v_exit, dt);
+
+        // Dual-channel ball (toe) stance detection when ToeL/ToeR joints exist,
+        // allowing natural heel-raise pivots on the ball of the foot without heel-lock snap.
+        let ball_l_opt = if !raw_tl.is_empty() {
+            let vtl = horiz_speeds(&raw_tl, dt);
+            let ball_floor_l = percentile_f32(&raw_tl.iter().map(|p| p.y).collect::<Vec<_>>(), 0.05);
+            Some((ball_floor_l, hysteresis_stance_mask(&raw_tl, &vtl, ball_floor_l, h_enter, h_exit, v_enter, v_exit, dt)))
+        } else {
+            None
+        };
+        let ball_r_opt = if !raw_tr.is_empty() {
+            let vtr = horiz_speeds(&raw_tr, dt);
+            let ball_floor_r = percentile_f32(&raw_tr.iter().map(|p| p.y).collect::<Vec<_>>(), 0.05);
+            Some((ball_floor_r, hysteresis_stance_mask(&raw_tr, &vtr, ball_floor_r, h_enter, h_exit, v_enter, v_exit, dt)))
+        } else {
+            None
+        };
 
         // For grounded locomotion (non-airborne clips), ensure at least one foot maintains
         // support contact across heel-strike / toe-off crossovers.
         let p95_min_h = percentile_f32(&min_ys, 0.95) - floor_y;
         if p95_min_h < 0.095 * scale {
             for i in 0..n {
-                if !stance_l[i] && !stance_r[i] {
+                let any_ball = ball_l_opt.as_ref().is_some_and(|(_, m)| m[i])
+                    || ball_r_opt.as_ref().is_some_and(|(_, m)| m[i]);
+                if !stance_l[i] && !stance_r[i] && !any_ball {
                     let score_l = (raw_al[i].y - floor_y) + 0.05 * vl[i];
                     let score_r = (raw_ar[i].y - floor_y) + 0.05 * vr[i];
                     if score_l <= score_r { stance_l[i] = true; } else { stance_r[i] = true; }
@@ -458,14 +630,38 @@ impl BvhGroundedPlan {
         clean_stance_mask(&mut stance_r, dt);
         if p95_min_h < 0.095 * scale {
             for i in 0..n {
-                if !stance_l[i] && !stance_r[i] {
+                let any_ball = ball_l_opt.as_ref().is_some_and(|(_, m)| m[i])
+                    || ball_r_opt.as_ref().is_some_and(|(_, m)| m[i]);
+                if !stance_l[i] && !stance_r[i] && !any_ball {
                     if raw_al[i].y <= raw_ar[i].y { stance_l[i] = true; } else { stance_r[i] = true; }
                 }
             }
         }
 
-        let target_l = build_pinned_foot_track(&raw_al, &stance_l, floor_y, ankle_h, dt);
-        let target_r = build_pinned_foot_track(&raw_ar, &stance_r, floor_y, ankle_h, dt);
+        let mut target_l = build_pinned_foot_track(&raw_al, &stance_l, floor_y, ankle_h, dt);
+        let mut target_r = build_pinned_foot_track(&raw_ar, &stance_r, floor_y, ankle_h, dt);
+        if let Some((ball_floor_l, ref ball_mask_l)) = ball_l_opt {
+            let ball_pins = build_pinned_foot_track(&raw_tl, ball_mask_l, ball_floor_l, ankle_h * 0.25, dt);
+            let ball_w = contact_blend_weights(ball_mask_l, dt);
+            for i in 0..n {
+                if ball_w[i] > 0.0 {
+                    let ankle_from_ball = ball_pins[i] + (raw_al[i] - raw_tl[i]);
+                    let safe_ankle = Vec3::new(ankle_from_ball.x, ankle_from_ball.y.max(ankle_h), ankle_from_ball.z);
+                    target_l[i] = target_l[i].lerp(safe_ankle, ball_w[i]);
+                }
+            }
+        }
+        if let Some((ball_floor_r, ref ball_mask_r)) = ball_r_opt {
+            let ball_pins = build_pinned_foot_track(&raw_tr, ball_mask_r, ball_floor_r, ankle_h * 0.25, dt);
+            let ball_w = contact_blend_weights(ball_mask_r, dt);
+            for i in 0..n {
+                if ball_w[i] > 0.0 {
+                    let ankle_from_ball = ball_pins[i] + (raw_ar[i] - raw_tr[i]);
+                    let safe_ankle = Vec3::new(ankle_from_ball.x, ankle_from_ball.y.max(ankle_h), ankle_from_ball.z);
+                    target_r[i] = target_r[i].lerp(safe_ankle, ball_w[i]);
+                }
+            }
+        }
 
         let rot_sm_passes = if dt < 0.012 { 8 } else { 4 };
         smooth_quat_track(&mut rots_per_frame, BoneId::Pelvis, rot_sm_passes);
@@ -478,15 +674,27 @@ impl BvhGroundedPlan {
         let clamp_hips_reach = |hips_arr: &mut [Vec3], reach_lim: f32, soft_k: f32| {
             for i in 0..n {
                 let pr = rots_per_frame[i][BoneId::Pelvis.idx()];
+                let mut constraints = Vec::with_capacity(2);
                 let mut allowed_min = f32::INFINITY;
-                for (hoff, tgt) in [(hip_off_l, target_l[i]), (hip_off_r, target_r[i])] {
+                for (is_planted, hoff, tgt) in [
+                    (stance_l[i] || ball_l_opt.as_ref().is_some_and(|(_, m)| m[i]), hip_off_l, target_l[i]),
+                    (stance_r[i] || ball_r_opt.as_ref().is_some_and(|(_, m)| m[i]), hip_off_r, target_r[i]),
+                ] {
                     let off_w = pr * hoff;
+                    if is_planted {
+                        constraints.push((tgt - (hips_arr[i] + off_w), reach_lim));
+                    }
                     let dx = (hips_arr[i].x + off_w.x) - tgt.x;
                     let dz = (hips_arr[i].z + off_w.z) - tgt.z;
                     let max_dy = (reach_lim * reach_lim - (dx * dx + dz * dz)).max(0.01).sqrt();
                     allowed_min = allowed_min.min(tgt.y + max_dy - off_w.y);
                 }
-                hips_arr[i].y = soft_min(hips_arr[i].y, allowed_min, soft_k);
+                let reach_shift = hip_reach_delta_two_balls(&constraints);
+                if reach_shift.length_squared() > 1e-8 {
+                    hips_arr[i] += reach_shift;
+                } else {
+                    hips_arr[i].y = soft_min(hips_arr[i].y, allowed_min, soft_k);
+                }
             }
         };
 
@@ -693,5 +901,33 @@ Frame Time: 0.0166667
         let min_fy = skel.bone_pos(BoneId::FootL).y.min(skel.bone_pos(BoneId::FootR).y);
         assert!((min_fy - props.ankle_height).abs() < 0.005, "expected grounded ankle near {}, got {}", props.ankle_height, min_fy);
         assert!(pose.root_pos.z > 0.0, "root forward motion must be preserved");
+    }
+
+    #[test]
+    fn two_ball_hip_reach_delta_keeps_wide_stance_legs_within_reach() {
+        // Two planted feet 1.4m apart horizontally with 0.85m leg reach each:
+        // origin (hips at 0,0,0) exceeds both reach balls unless shifted horizontally/downward.
+        let reach = 0.85f32;
+        let t_l = Vec3::new(0.70, -0.60, 0.0);
+        let t_r = Vec3::new(-0.70, -0.60, 0.0);
+        let shift = hip_reach_delta_two_balls(&[(t_l, reach), (t_r, reach)]);
+        assert!((shift - t_l).length() <= reach + 1e-4, "left hip distance after shift: {}", (shift - t_l).length());
+        assert!((shift - t_r).length() <= reach + 1e-4, "right hip distance after shift: {}", (shift - t_r).length());
+        assert!(shift.y < 0.0, "minimal shift pulls hips down toward stance midpoint, got {:?}", shift);
+    }
+
+    #[test]
+    fn dual_channel_heel_ball_hysteresis_rejects_single_frame_glitch() {
+        let dt = 1.0 / 30.0;
+        let mut pts = vec![Vec3::new(0.0, 0.20, 0.0); 12];
+        let speeds = vec![0.05; 12];
+        // Frames 2..=6 planted on floor (5 frames >= min_run=2), frame 9 is a 1-frame spike flicker
+        for p in pts.iter_mut().take(7).skip(2) {
+            p.y = 0.01;
+        }
+        pts[9].y = 0.01;
+        let mask = hysteresis_stance_mask(&pts, &speeds, 0.0, 0.03, 0.05, 0.12, 0.20, dt);
+        assert!(mask[2] && mask[6], "valid 5-frame stance must stay active");
+        assert!(!mask[9], "1-frame flicker should be dropped by clean_stance_mask");
     }
 }
