@@ -27,6 +27,7 @@ Indeks dokumentasi repository. **Kode dan perilaku runtime menjadi sumber kebena
 - **Aturan kerja agent:** mulai [`AGENTS.md`](../AGENTS.md), lalu dokumen yang relevan di `agents/`.
 - **AI tooling / project context / evaluasi:** baca blueprint ekstensi Chickxel dan [indeks fasenya](architecture/chickxel-extension/README.md). Clean-room blueprint adalah fondasi teknis terpisah.
 - **Pipeline produksi film penuh:** baca [visi final](architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md), lalu [fase final-project](architecture/final-project/README.md).
+- **Keputusan paritas referensi upstream (ADR):** baca [ADR-001 Upstream Parity](architecture/ADR-UPSTREAM-PARITY.md).
 - **Rotasi 360° dari karakter raster / batas pipeline 2.5D:** baca [laporan riset raster → 360°](architecture/raster-360/RASTER-TO-360-RESEARCH.md).
 - **Sheet karakter multi-view → aset bergerak:** baca [analisis sheet karakter → 3D animatable](architecture/raster-360/CHARACTER-SHEET-TO-ANIMATABLE-3D.md). Mencakup tiga jalur (2.5D cutout, visual hull, image-to-3D), gap `sheet_split`/auto-rig, dan QA.
 - **Referensi runtime animasi eksternal / adopsi Spine:** baca [laporan adopsi Spine Runtimes](references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md). Fokusnya bukan menyalin kode Spine, melainkan konsep playback, lisensi, dan gap `AnimationState` di Aetheria.
