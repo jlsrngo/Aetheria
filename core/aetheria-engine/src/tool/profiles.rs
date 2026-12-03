@@ -124,6 +124,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "universal_motion"
                     | "physics_intent"
                     | "generate_image"
+                    | "image_to_3d"
                     | "read"
                     | "write"
                     | "edit"
@@ -175,6 +176,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "universal_motion"
                 | "physics_intent"
                 | "generate_image"
+                | "image_to_3d"
         ),
         "qa-verifier" => matches!(
             name,
@@ -267,6 +269,7 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "universal_motion"
                     | "physics_intent"
                     | "generate_image"
+                    | "image_to_3d"
                     | "extract_video_reference"
                     | "read_filmstrip"
                     | "inspect_ref_frame"
@@ -683,6 +686,7 @@ mod tests {
                 "get_style_rules",
                 "glob",
                 "grep",
+                "image_to_3d",
                 "inspect_ref_frame",
                 "physics_intent",
                 "question",
@@ -727,6 +731,7 @@ mod tests {
                 "get_style_rules",
                 "glob",
                 "grep",
+                "image_to_3d",
                 "inspect_ref_frame",
                 "physics_intent",
                 "question",
@@ -765,6 +770,7 @@ mod tests {
                 "get_project_context",
                 "glob",
                 "grep",
+                "image_to_3d",
                 "inspect_ref_frame",
                 "physics_intent",
                 "read",

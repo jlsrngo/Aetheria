@@ -33,6 +33,7 @@ pub mod reference_search;
 pub mod render;
 pub mod render_command;
 pub mod generate_image;
+pub mod image_to_3d;
 pub mod rig_blueprint_cmds;
 pub mod rig_studio;
 pub mod sfx;
@@ -282,6 +283,7 @@ async fn execute_tool_call_inner(
         "universal_motion" => universal_motion_tool::execute_universal_motion(workspace_dir, arguments),
         "physics_intent" => physics_intent_tool::execute_physics_intent(workspace_dir, arguments),
         "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,
+        "image_to_3d" => image_to_3d::execute_image_to_3d(workspace_dir, arguments).await,
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
             voicebox::execute_voicebox(workspace_dir, arguments).await
         }

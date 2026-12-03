@@ -241,7 +241,7 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             false,
             true,
         ),
-        "generate_image" | "fetch_web_image" | "add_reference" | "set_reference_info" | "extract_video_reference" => (
+        "generate_image" | "image_to_3d" | "fetch_web_image" | "add_reference" | "set_reference_info" | "extract_video_reference" => (
             ToolDomain::Reference,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],

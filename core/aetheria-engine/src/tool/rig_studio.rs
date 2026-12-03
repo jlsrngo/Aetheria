@@ -936,12 +936,21 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
             Ok(p) => p,
             Err(e) => return json!({ "ok": false, "error": e }),
         };
-        let dyn_img = match image::open(&img_full) {
-            Ok(im) => im.to_rgba8(),
+        let bytes = match std::fs::read(&img_full) {
+            Ok(b) => b,
             Err(e) => {
                 return json!({
                     "ok": false,
                     "error": format!("Gagal membaca views[{idx}] '{}': {e}", img_rel)
+                });
+            }
+        };
+        let (vw, vh, rgba) = match aetheria_rig::decode_rgba_image(&bytes) {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "error": format!("Gagal decode views[{idx}] '{}': {e}", img_rel)
                 });
             }
         };
@@ -959,9 +968,9 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
         views.push(aetheria_rig::visual_hull::VisualHullView {
             yaw_deg,
             pitch_deg,
-            width: dyn_img.width(),
-            height: dyn_img.height(),
-            rgba: dyn_img.into_raw(),
+            width: vw,
+            height: vh,
+            rgba,
         });
     }
 
