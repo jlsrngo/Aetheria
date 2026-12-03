@@ -1351,6 +1351,47 @@ mod tests {
         assert_eq!(cs_bad_hex["ok"], false);
         assert!(cs_bad_hex["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
 
+        // Bake orthographic turnaround atlas via rig_studio
+        let bt = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "bake_turnaround",
+                "specPath": "rig-film.json",
+                "frameCount": 8,
+                "frameWidth": 128,
+                "frameHeight": 128,
+                "ortho": true,
+                "outputPrefix": "unit_turnaround",
+                "saveFrames": true
+            }),
+        )
+        .await;
+        assert_eq!(bt["ok"], true, "bake_turnaround failed: {:?}", bt);
+        assert_eq!(bt["metadata"]["frameCount"], 8);
+        assert_eq!(bt["qa"]["missingFrames"], 0);
+        assert!(tmp.join(".aetheria/rig-preview/unit_turnaround.atlas.png").is_file());
+        assert!(tmp.join(".aetheria/rig-preview/unit_turnaround.atlas.json").is_file());
+
+        // Multi-view visual hull via rig_studio using generated front/side/back frames
+        let vh = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "visual_hull",
+                "views": [
+                    { "angleDeg": 0, "imagePath": ".aetheria/rig-preview/unit_turnaround_frame_00.png" },
+                    { "angleDeg": 90, "imagePath": ".aetheria/rig-preview/unit_turnaround_frame_02.png" },
+                    { "angleDeg": 180, "imagePath": ".aetheria/rig-preview/unit_turnaround_frame_04.png" },
+                    { "angleDeg": 270, "imagePath": ".aetheria/rig-preview/unit_turnaround_frame_06.png" }
+                ],
+                "voxelSize": 0.04,
+                "outputPath": "assets/props/unit_hull.glb"
+            }),
+        )
+        .await;
+        assert_eq!(vh["ok"], true, "visual_hull failed: {:?}", vh);
+        assert_eq!(vh["honestTier"], "tier2_multiview_visual_hull");
+        assert!(tmp.join("assets/props/unit_hull.glb").is_file());
+
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

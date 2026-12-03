@@ -53,19 +53,30 @@ struct PreparedView {
     px_to_m: f32,
 }
 
-fn nearest_resize_rgba(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) -> Vec<u8> {
+fn bilinear_resize_rgba(src_w: u32, src_h: u32, src: &[u8], dst_w: u32, dst_h: u32) -> Vec<u8> {
     let mut out = vec![0u8; (dst_w as usize) * (dst_h as usize) * 4];
+    let swu = src_w as usize;
+    let shu = src_h as usize;
     for y in 0..dst_h {
-        let sy = ((y as f32 + 0.5) * (src_h as f32 / dst_h as f32))
-            .floor()
-            .clamp(0.0, (src_h - 1) as f32) as usize;
+        let fy = ((y as f32 + 0.5) * (src_h as f32 / dst_h as f32) - 0.5).clamp(0.0, (shu - 1) as f32);
+        let y0 = fy.floor() as usize;
+        let y1 = (y0 + 1).min(shu - 1);
+        let ty = fy - y0 as f32;
         for x in 0..dst_w {
-            let sx = ((x as f32 + 0.5) * (src_w as f32 / dst_w as f32))
-                .floor()
-                .clamp(0.0, (src_w - 1) as f32) as usize;
-            let s = (sy * (src_w as usize) + sx) * 4;
+            let fx = ((x as f32 + 0.5) * (src_w as f32 / dst_w as f32) - 0.5).clamp(0.0, (swu - 1) as f32);
+            let x0 = fx.floor() as usize;
+            let x1 = (x0 + 1).min(swu - 1);
+            let tx = fx - x0 as f32;
+            let i00 = (y0 * swu + x0) * 4;
+            let i10 = (y0 * swu + x1) * 4;
+            let i01 = (y1 * swu + x0) * 4;
+            let i11 = (y1 * swu + x1) * 4;
             let d = ((y as usize) * (dst_w as usize) + (x as usize)) * 4;
-            out[d..d + 4].copy_from_slice(&src[s..s + 4]);
+            for c in 0..4 {
+                let top = src[i00 + c] as f32 + (src[i10 + c] as f32 - src[i00 + c] as f32) * tx;
+                let bot = src[i01 + c] as f32 + (src[i11 + c] as f32 - src[i01 + c] as f32) * tx;
+                out[d + c] = (top + (bot - top) * ty).round().clamp(0.0, 255.0) as u8;
+            }
         }
     }
     out
@@ -272,7 +283,7 @@ pub fn reconstruct_visual_hull(
     let mut atlas_rgba = vec![0u8; (atlas_w as usize) * (tile_h as usize) * 4];
     for (vi, vw) in prep.iter().enumerate() {
         let (x_off, tw) = tile_widths[vi];
-        let resized = nearest_resize_rgba(vw.cw, vw.ch, &vw.crop_rgba, tw, tile_h);
+        let resized = bilinear_resize_rgba(vw.cw, vw.ch, &vw.crop_rgba, tw, tile_h);
         for y in 0..tile_h {
             let s = (y as usize) * (tw as usize) * 4;
             let d = ((y as usize) * (atlas_w as usize) + (x_off as usize)) * 4;
@@ -280,13 +291,13 @@ pub fn reconstruct_visual_hull(
         }
     }
 
-    // Assign each triangle to the camera view whose outward direction aligns closest with its face normal.
-    let mut out_mesh = MeshData {
-        vertices: Vec::with_capacity(raw_mesh.vertices.len()),
-        indices: Vec::with_capacity(raw_mesh.indices.len()),
-    };
-    let mut vert_cache: HashMap<(u32, usize), u32> = HashMap::with_capacity(raw_mesh.vertices.len());
-    for tri in raw_mesh.indices.chunks_exact(3) {
+    // Step 1: initial per-triangle view assignment via normal alignment, then smooth view labels
+    // across shared edges to suppress noisy single-triangle tile oscillation along limb boundaries.
+    let tris: Vec<[u32; 3]> = raw_mesh.indices.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect();
+    let mut tri_view = Vec::with_capacity(tris.len());
+    let mut tri_normals = Vec::with_capacity(tris.len());
+    let mut vert_to_tris: Vec<Vec<usize>> = vec![Vec::new(); raw_mesh.vertices.len()];
+    for (ti, tri) in tris.iter().enumerate() {
         let p0 = Vec3::from_array(raw_mesh.vertices[tri[0] as usize].pos);
         let p1 = Vec3::from_array(raw_mesh.vertices[tri[1] as usize].pos);
         let p2 = Vec3::from_array(raw_mesh.vertices[tri[2] as usize].pos);
@@ -295,17 +306,59 @@ pub fn reconstruct_visual_hull(
         let n2 = Vec3::from_array(raw_mesh.vertices[tri[2] as usize].smooth_normal);
         let face_n = (p1 - p0).cross(p2 - p0).normalize_or_zero();
         let avg_n = (n0 + n1 + n2).normalize_or_zero();
-        let query_n = if avg_n.length_squared() > 0.1 { avg_n } else { face_n };
-
+        let qn = if avg_n.length_squared() > 0.1 { avg_n } else { face_n };
         let mut best_k = 0usize;
         let mut best_dot = f32::NEG_INFINITY;
         for (ki, vw) in prep.iter().enumerate() {
-            let d = query_n.dot(vw.view_dir);
+            let d = qn.dot(vw.view_dir);
             if d > best_dot {
                 best_dot = d;
                 best_k = ki;
             }
         }
+        tri_view.push(best_k);
+        tri_normals.push(qn);
+        for &vi in tri {
+            vert_to_tris[vi as usize].push(ti);
+        }
+    }
+    for _pass in 0..2 {
+        let prev = tri_view.clone();
+        for (ti, tri) in tris.iter().enumerate() {
+            let cur_k = prev[ti];
+            let cur_dot = tri_normals[ti].dot(prep[cur_k].view_dir);
+            let mut counts: Vec<(usize, usize)> = Vec::new();
+            for &vi in tri {
+                for &nb_t in &vert_to_tris[vi as usize] {
+                    if nb_t == ti {
+                        continue;
+                    }
+                    let nk = prev[nb_t];
+                    if let Some(entry) = counts.iter_mut().find(|(k, _)| *k == nk) {
+                        entry.1 += 1;
+                    } else {
+                        counts.push((nk, 1));
+                    }
+                }
+            }
+            if let Some(&(maj_k, maj_cnt)) = counts.iter().max_by_key(|(_, c)| *c) {
+                if maj_k != cur_k && maj_cnt >= 4 {
+                    let maj_dot = tri_normals[ti].dot(prep[maj_k].view_dir);
+                    if maj_dot >= cur_dot - 0.25 {
+                        tri_view[ti] = maj_k;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut out_mesh = MeshData {
+        vertices: Vec::with_capacity(raw_mesh.vertices.len()),
+        indices: Vec::with_capacity(raw_mesh.indices.len()),
+    };
+    let mut vert_cache: HashMap<(u32, usize), u32> = HashMap::with_capacity(raw_mesh.vertices.len());
+    for (ti, tri) in tris.iter().enumerate() {
+        let best_k = tri_view[ti];
         let vw = &prep[best_k];
         let (x_off, tw) = tile_widths[best_k];
         let u0 = x_off as f32 / atlas_w as f32;
