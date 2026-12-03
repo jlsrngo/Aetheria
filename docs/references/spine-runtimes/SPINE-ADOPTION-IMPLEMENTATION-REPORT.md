@@ -19,3 +19,8 @@ Dokumen ini mencatat implementasi clean-room di Aetheria berdasarkan [`SPINE-RUN
 - **Clean-room total:** fitur di atas terinspirasi oleh dokumentasi arsitektur publik runtime animasi 2D; **tidak ada source file, library, shader, ataupun asset milik Esoteric Software `spine-runtimes` yang disertakan**.
 - Input Spine JSON opsional (`--features spine-importer`) ditujukan hanya untuk file animasi milik pengguna yang telah memiliki hak ekspor Spine yang sah.
 - **IK, Physics, dan 360° Raster:** tetap ditangani oleh `skeleton.rs`, `bake.rs`/`spring.rs`/`cloth_sim.rs`, dan pipeline `sheet_split`/`visual_hull`/`auto_rig_hull` tanpa duplikasi solver.
+
+## Verifikasi Ulang (`autonomy/docs-closure`, Topik `T007`)
+
+- `cargo test -p aetheria-rig --features spine-importer --lib -- asset_manifest ... animation_state constraints skin25d spine_importer` -> **28 passed; 0 failed** (termasuk `imports_spine_38_angle_stepped_scale_and_shear_json` & `imports_spine_json_clip_into_validated_animation_state`).
+- **Catatan Paritas:** Implementasi bersifat *clean-room subset* (multi-track, mixDuration satu level, additive delta, slot attachment, draw order, deform, geometric clipping, Transform/Slider/PathChain); API penuh runtime Esoteric Spine C#/TS (listener lengkap, `HOLD_MIX`, rantai mix multi-level, biner `.skel`) berada di luar cakupan clean-room.

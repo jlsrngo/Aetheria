@@ -33,3 +33,8 @@ Laporan implementasi clean-room untuk rekomendasi dari audit:
 1. `cutout_propose` menggunakan matching template RGBA/siluet CPU deterministik + overlap error scoring pada gambar rakitan (`assembledImagePath`), dan **tidak** mengklaim inferensi bagian tersembunyi berbasis model AI eksternal.
 2. `MotionQaGateReport` hanya menghasilkan `shortlistPass` numerik; `requiresVisualReview` selalu bernilai `true` karena angka tidak menggantikan inspeksi visual frame.
 3. Tidak ada integrasi API eksternal berbayar atau CDN web player; pipeline tetap bekerja offline & lokal di dalam workspace terisolasi.
+
+## Verifikasi Ulang (`autonomy/docs-closure`, Topik `T007`)
+
+- `cargo test -p aetheria-rig --features spine-importer --lib -- asset_manifest sheet_split cutout_assist job_ledger motion_qa animation_state constraints skin25d spine_importer` -> **28 passed; 0 failed**.
+- `cargo test -p aetheria-engine --lib rig_pipeline_cmds` -> **1 passed; 0 failed**.
