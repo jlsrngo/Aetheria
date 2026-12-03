@@ -24,8 +24,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "sheet_split", "visual_hull", "auto_rig_hull", "bake_turnaround"],
-            "description": "Operation: `describe` (full data-generated catalog: characters, modules, bones, controlRig ranges, stages, actions, clips), `presets` (compact catalog), `list_clips` (closed motion clip vocabulary), `design_preview` (validate spec + numeric QA JSON <= 4 KiB; renders PNGs only if includeImages=true), `preview` (render PNG frames into vision context), `qa` (quantitative motion metrics + contact-travel strip), `render` (export H.264 MP4), `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset` (set actor skinPreset without changing cutout rig), `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `sheet_split` (split multi-view character sheet into height/baseline/torso-aligned `views/*.png` + `views.json`), `visual_hull` (non-AI multi-view silhouette carving + view-normal texture atlas GLB), `auto_rig_hull` (fit 19-bone humanoid skeleton + skin weights onto static GLB -> animatable `.glb`), `bake_turnaround` (orthographic N-angle sprite sheet + QA metrics)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sdf_extrude", "sheet_split", "visual_hull", "auto_rig_hull", "bake_turnaround", "asset_validate", "cutout_propose", "cutout_adjust", "job_ledger"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa` (+ shortlist `gateReport`), `render`, `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset`, `blueprint_validate`, `blueprint_build`, `compare_silhouette`, `sdf_extrude`, `sheet_split`, `visual_hull`, `auto_rig_hull`, `bake_turnaround`, `asset_validate` (validate assets.json + review.json + SHA-256 freshness), `cutout_propose` (non-destructive 2.5D part offset & topological z-order proposal + overlay), `cutout_adjust` (reversible adjustment ledger apply/revert_last/approve), `job_ledger` (idempotent job status/record_intent/transition)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
@@ -83,7 +83,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir` (default `turnaround`)." },
         "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files (default true when frameCount <= 8)." },
         "views": { "type": "array", "items": { "type": "object" }, "description": "For `visual_hull`: array of `{ angleDeg, pitchDeg?, centerlineXNorm?, imagePath }` calibrated view images (2..12 views, e.g. front 0, right 90, back 180, left 270), or `manifestPath` to `views.json`." },
-        "manifestPath": { "type": "string", "description": "For `visual_hull`: workspace-relative path to `sheet_split` `views.json`." },
+        "manifestPath": { "type": "string", "description": "For `visual_hull` (`views.json`) or `asset_validate` (`assets.json`)." },
         "autoMirror": { "type": "boolean", "description": "For `visual_hull` (default false): mirror asymmetric 1..179 deg views cleanly to 181..359 deg (e.g. fill 225/270/315 from 135/90/45 on 5-view 0..180 sheets)." },
         "inputGlbPath": { "type": "string", "description": "For `auto_rig_hull`: workspace-relative static `.glb` path (e.g. from `visual_hull`)." },
         "armAngleDeg": { "type": "number", "description": "For `auto_rig_hull`: optional outward A-pose arm angle in degrees (omit for auto estimate)." },
@@ -97,6 +97,39 @@ pub fn rig_studio_tool_definition() -> Value {
         "renderImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative rendered frame path." }
     }) {
         props.extend(extra2);
+    }
+    if let Value::Object(extra3) = json!({
+        "reviewPath": { "type": "string", "description": "For `asset_validate`: workspace-relative path to `review.json`." },
+        "assembledImagePath": { "type": "string", "description": "For `cutout_propose`: assembled reference view PNG path." },
+        "partsManifestPath": { "type": "string", "description": "For `cutout_propose`: workspace-relative path to `cutout-slices.json`." },
+        "scales": { "type": "array", "items": { "type": "number" }, "description": "Optional candidate scale multipliers for `cutout_propose`." },
+        "initLedger": { "type": "boolean", "description": "For `cutout_propose`: initialize `cutout-adjustments.json` if missing (default true)." },
+        "ledgerPath": { "type": "string", "description": "For `cutout_adjust` or `job_ledger`: path to ledger JSON." },
+        "subAction": { "type": "string", "description": "For `cutout_adjust` (`apply|revert_last|approve`) or `job_ledger` (`status|record_intent|transition`)." },
+        "partId": { "type": "string", "description": "For `cutout_adjust`: target part ID." },
+        "dxPx": { "type": "number" },
+        "dyPx": { "type": "number" },
+        "pivotDx": { "type": "number" },
+        "pivotDy": { "type": "number" },
+        "zOrderDelta": { "type": "integer" },
+        "scaleMul": { "type": "number" },
+        "evidence": { "type": "string" },
+        "recordId": { "type": "integer" },
+        "verdict": { "type": "string" },
+        "assetId": { "type": "string" },
+        "step": { "type": "string" },
+        "generator": { "type": "string" },
+        "model": { "type": "string" },
+        "promptSummary": { "type": "string" },
+        "seed": { "type": "integer" },
+        "license": { "type": "string" },
+        "allowRetryFailed": { "type": "boolean" },
+        "jobId": { "type": "string" },
+        "nextStatus": { "type": "string" },
+        "costUsd": { "type": "number" },
+        "jobError": { "type": "string" }
+    }) {
+        props.extend(extra3);
     }
     json!({
         "type": "function",
@@ -333,9 +366,10 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
             let strip_rel_clone = strip_rel.clone();
-            let res = tokio::task::spawn_blocking(move || -> Result<(Value, Value, String), String> {
+            let res = tokio::task::spawn_blocking(move || -> Result<(Value, Value, Value, String), String> {
                 let mut scene = RigScene::new(spec, Some(proj_root))?;
                 let report = evaluate_rig_motion_qa(&scene, None);
+                let gate_report = aetheria_rig::motion_qa::evaluate_rig_qa_gate(&report, None);
                 let qa_v2 = evaluate_rig_channel_qa(&scene, None);
                 if let Some(parent) = strip_full.parent() {
                     std::fs::create_dir_all(parent)
@@ -353,15 +387,17 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     .map_err(|e| format!("Failed writing QA strip '{}': {}", strip_rel_clone, e))?;
                 let data_url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
                 let report_val = serde_json::to_value(report).map_err(|e| e.to_string())?;
+                let gate_val = serde_json::to_value(gate_report).map_err(|e| e.to_string())?;
                 let qa_v2_val = serde_json::to_value(qa_v2).map_err(|e| e.to_string())?;
-                Ok((report_val, qa_v2_val, data_url))
+                Ok((report_val, gate_val, qa_v2_val, data_url))
             })
             .await;
 
             match res {
-                Ok(Ok((report, qa_v2, data_url))) => json!({
+                Ok(Ok((report, gate_report, qa_v2, data_url))) => json!({
                     "ok": true,
                     "report": report,
+                    "gateReport": gate_report,
                     "qaV2": qa_v2,
                     "stripPath": strip_rel,
                     "output": format!("Rig motion QA completed and attached contact-travel strip ({}) to vision context.", strip_rel),
@@ -772,9 +808,13 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "blueprint_validate" => crate::tool::rig_blueprint_cmds::execute_blueprint_validate(workspace_dir, args).await,
         "blueprint_build" => crate::tool::rig_blueprint_cmds::execute_blueprint_build(workspace_dir, args).await,
         "compare_silhouette" => crate::tool::rig_blueprint_cmds::execute_compare_silhouette(workspace_dir, args).await,
+        "asset_validate" => crate::tool::rig_pipeline_cmds::execute_asset_validate(workspace_dir, args).await,
+        "cutout_propose" => crate::tool::rig_pipeline_cmds::execute_cutout_propose(workspace_dir, args).await,
+        "cutout_adjust" => crate::tool::rig_pipeline_cmds::execute_cutout_adjust(workspace_dir, args).await,
+        "job_ledger" => crate::tool::rig_pipeline_cmds::execute_job_ledger(workspace_dir, args).await,
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | sheet_split | visual_hull | auto_rig_hull | bake_turnaround.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sdf_extrude | sheet_split | visual_hull | auto_rig_hull | bake_turnaround | asset_validate | cutout_propose | cutout_adjust | job_ledger.", other)
         }),
     }
 }
@@ -1069,6 +1109,9 @@ async fn execute_visual_hull(workspace_dir: &str, args: &Value) -> Value {
             Ok(m) => m,
             Err(e) => return json!({ "ok": false, "error": format!("Invalid views.json '{}': {e}", man_rel) }),
         };
+        if let Err(e) = aetheria_rig::sheet_split::validate_sheet_split_manifest(&manifest, 1.5, 1.5) {
+            return json!({ "ok": false, "error": e });
+        }
         let man_dir = man_full.parent().unwrap_or_else(|| Path::new(workspace_dir));
         for entry in manifest.views {
             let img_full = man_dir.join(&entry.file);

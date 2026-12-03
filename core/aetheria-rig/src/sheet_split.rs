@@ -57,6 +57,8 @@ pub struct SheetViewEntry {
     pub angle_deg: f32,
     pub pitch_deg: f32,
     pub file: String,
+    #[serde(default)]
+    pub mask_file: Option<String>,
     pub width: u32,
     pub height: u32,
     pub body_height_px: f32,
@@ -75,19 +77,84 @@ pub struct SheetExtractedProp {
     pub bbox: [u32; 4],
 }
 
+fn default_pixels_per_meter() -> f32 {
+    256.0
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_axis_convention() -> String {
+    "+Y_up_+Z_front_right_handed".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SheetSplitManifest {
     pub schema: String,
     pub source_width: u32,
     pub source_height: u32,
+    #[serde(default)]
+    pub source_hash: String,
     pub key_color_hex: String,
     pub target_size: [u32; 2],
+    #[serde(default = "default_pixels_per_meter")]
+    pub pixels_per_meter: f32,
+    #[serde(default = "default_true")]
+    pub ortho: bool,
+    #[serde(default = "default_axis_convention")]
+    pub axis_convention: String,
     pub max_body_height_variance_pct: f32,
     pub max_baseline_drift_px: f32,
     pub views: Vec<SheetViewEntry>,
     pub extracted_props: Vec<SheetExtractedProp>,
     pub preview_image: String,
+}
+
+/// Validates metric alignment tolerances on a `SheetSplitManifest` before SDF / visual-hull reconstruction.
+pub fn validate_sheet_split_manifest(
+    manifest: &SheetSplitManifest,
+    max_height_var_pct: f32,
+    max_baseline_drift_px: f32,
+) -> Result<(), String> {
+    if manifest.views.len() < 2 {
+        return Err("[PERIKSA] Manifest sheet_split wajib memuat minimal 2 view terkalibrasi.".into());
+    }
+    if !manifest.pixels_per_meter.is_finite() || manifest.pixels_per_meter <= 0.0 {
+        return Err(format!(
+            "[PERIKSA] pixelsPerMeter harus positif & finite, nilai saat ini: {}",
+            manifest.pixels_per_meter
+        ));
+    }
+    if !manifest.max_body_height_variance_pct.is_finite()
+        || manifest.max_body_height_variance_pct > max_height_var_pct
+    {
+        return Err(format!(
+            "[PERIKSA] Variansi tinggi tubuh antar-view {:.2}% melebihi batas {:.2}%. Rapikan alignment sheet terlebih dahulu.",
+            manifest.max_body_height_variance_pct, max_height_var_pct
+        ));
+    }
+    if !manifest.max_baseline_drift_px.is_finite()
+        || manifest.max_baseline_drift_px > max_baseline_drift_px
+    {
+        return Err(format!(
+            "[PERIKSA] Drift garis kaki (foot baseline) {:.2} px melebihi batas {:.2} px.",
+            manifest.max_baseline_drift_px, max_baseline_drift_px
+        ));
+    }
+    for v in &manifest.views {
+        if v.width == 0 || v.height == 0 {
+            return Err(format!("[PERIKSA] View '{}' berdimensi 0.", v.name));
+        }
+        if !v.centerline_x_norm.is_finite() || !(0.1..=0.9).contains(&v.centerline_x_norm) {
+            return Err(format!(
+                "[PERIKSA] Centerline view '{}' di luar rentang [0.1, 0.9]: {}",
+                v.name, v.centerline_x_norm
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -417,6 +484,7 @@ pub fn split_character_sheet(
 ) -> Result<SheetSplitManifest, String> {
     let raw_bytes = std::fs::read(input_image_path)
         .map_err(|e| format!("Failed reading sheet '{}': {e}", input_image_path.display()))?;
+    let source_hash = crate::asset_manifest::compute_sha256_hex(&raw_bytes);
     let (sw, sh, mut rgba) = decode_rgba_image(&raw_bytes)?;
     let has_alpha_bg = rgba.chunks_exact(4).any(|p| p[3] < 20);
     let mut frame = RgbaFrame {
@@ -458,6 +526,8 @@ pub fn split_character_sheet(
 
     let views_dir = output_dir.join("views");
     std::fs::create_dir_all(&views_dir).map_err(|e| e.to_string())?;
+    let masks_dir = output_dir.join("masks");
+    std::fs::create_dir_all(&masks_dir).map_err(|e| e.to_string())?;
     let props_dir = output_dir.join("props");
     if options.separate_props {
         std::fs::create_dir_all(&props_dir).map_err(|e| e.to_string())?;
@@ -576,11 +646,24 @@ pub fn split_character_sheet(
         let view_png = encode_rgba_png(tw, th, out_rgba.clone())?;
         std::fs::write(output_dir.join(&file_rel), view_png).map_err(|e| e.to_string())?;
 
+        let mask_rel = format!("masks/{}.png", lbl.name);
+        let mut mask_rgba = Vec::with_capacity(out_rgba.len());
+        for px in out_rgba.chunks_exact(4) {
+            if px[3] >= 48 {
+                mask_rgba.extend_from_slice(&[255, 255, 255, 255]);
+            } else {
+                mask_rgba.extend_from_slice(&[0, 0, 0, 255]);
+            }
+        }
+        let mask_png = encode_rgba_png(tw, th, mask_rgba)?;
+        std::fs::write(output_dir.join(&mask_rel), mask_png).map_err(|e| e.to_string())?;
+
         let entry = SheetViewEntry {
             name: lbl.name.clone(),
             angle_deg: lbl.angle_deg,
             pitch_deg: lbl.pitch_deg,
             file: file_rel,
+            mask_file: Some(mask_rel),
             width: tw,
             height: th,
             body_height_px: meas_h,
@@ -626,12 +709,17 @@ pub fn split_character_sheet(
     let preview_rel = "sheet_views_preview.png".to_string();
     std::fs::write(output_dir.join(&preview_rel), preview_png).map_err(|e| e.to_string())?;
 
+    let pixels_per_meter = ((body_h_target / 1.65) * 100.0).round() / 100.0;
     let manifest = SheetSplitManifest {
         schema: "aetheria.sheet_split.v1".to_string(),
         source_width: sw,
         source_height: sh,
+        source_hash,
         key_color_hex: format!("#{:02X}{:02X}{:02X}", key_rgb[0], key_rgb[1], key_rgb[2]),
         target_size: [tw, th],
+        pixels_per_meter,
+        ortho: true,
+        axis_convention: default_axis_convention(),
         max_body_height_variance_pct: (max_h_dev * 100.0).round() / 100.0,
         max_baseline_drift_px: ((max_f - min_f) * 100.0).round() / 100.0,
         views: entries,
@@ -724,6 +812,17 @@ mod tests {
         assert_eq!(man.extracted_props.len(), 1);
         assert!(tmp.join("views.json").is_file());
         assert!(tmp.join(&man.views[3].file).is_file());
+        let mask_rel = man.views[3].mask_file.as_ref().expect("maskFile");
+        assert!(tmp.join(mask_rel).is_file());
+        assert_eq!(man.source_hash.len(), 64);
+        assert!(man.pixels_per_meter > 100.0);
+        assert!(man.ortho);
+        assert!(validate_sheet_split_manifest(&man, 1.0, 1.0).is_ok());
+
+        let mut bad_man = man.clone();
+        bad_man.max_baseline_drift_px = 4.2;
+        assert!(validate_sheet_split_manifest(&bad_man, 1.5, 1.5).is_err());
+
         assert!(tmp.join(&man.preview_image).is_file());
 
         let _ = std::fs::remove_dir_all(&tmp);

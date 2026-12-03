@@ -2,6 +2,7 @@
 
 pub mod angular_spring;
 pub mod animation_state;
+pub mod asset_manifest;
 pub mod auto_rig_hull;
 pub mod bake;
 pub mod bvh;
@@ -26,6 +27,7 @@ pub mod control_rig;
 pub mod custom_bone_channels;
 pub mod custom_skeleton;
 pub mod atlas_packer;
+pub mod cutout_assist;
 pub mod cutout_rig;
 pub mod cutout_slice;
 pub mod decal_paint;
@@ -45,6 +47,7 @@ pub mod gltf_smoother;
 pub mod gltf_variant;
 pub mod hand_rig;
 pub mod ik;
+pub mod job_ledger;
 pub mod lipsync;
 pub mod mannequin;
 pub mod marker_solver;

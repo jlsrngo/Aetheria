@@ -198,6 +198,139 @@ where
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionQaGateReport {
+    pub schema: String,
+    pub clip_id: String,
+    pub shortlist_pass: bool,
+    pub requires_visual_review: bool,
+    pub disclaimer: String,
+    pub foot_contact_drift_max_m: f32,
+    pub ground_penetration_max_m: f32,
+    pub root_displacement_m: f32,
+    pub loop_seam_pos_err_m: f32,
+    pub loop_seam_rot_err_deg: f32,
+    pub joint_limit_violations: usize,
+    pub peak_angular_vel_rad_s: f32,
+    pub view_agreement_score: Option<f32>,
+    pub failing_gates: Vec<String>,
+}
+
+/// Evaluates an honest multi-metric motion shortlist gate (passing = candidate shortlist, visual review still required).
+pub fn evaluate_motion_qa_gate(
+    qa: &MotionKinematicsQa,
+    clip: Option<&MotionClipDef>,
+    view_agreement_score: Option<f32>,
+    expected_loop: bool,
+) -> MotionQaGateReport {
+    let mut failing = Vec::new();
+    if qa.joint_limit_violations > 0 {
+        failing.push(format!("jointLimitViolations={}", qa.joint_limit_violations));
+    }
+    if qa.peak_angular_vel_rad_s > G7_MAX_PEAK_ANGULAR_VEL_RAD_S {
+        failing.push(format!("peakAngularVel={:.2}rad/s", qa.peak_angular_vel_rad_s));
+    }
+    if qa.ground_penetration_max_m > 0.015 {
+        failing.push(format!("groundPenetration={:.4}m", qa.ground_penetration_max_m));
+    }
+    if qa.ik_foot_drift_max_m > 0.05 {
+        failing.push(format!("footContactDrift={:.4}m", qa.ik_foot_drift_max_m));
+    }
+    if let Some(vs) = view_agreement_score {
+        if !vs.is_finite() || vs < 0.70 {
+            failing.push(format!("viewAgreement={:.3}", vs));
+        }
+    }
+
+    let (root_displacement_m, loop_seam_pos_err_m, loop_seam_rot_err_deg) = if let Some(c) = clip {
+        let props = RigProportions::anime_hero();
+        let p0 = c.sample_pose(0.0, Vec3::ZERO, 0.0, props, 1.0);
+        let p_end = c.sample_pose(c.duration_sec, Vec3::ZERO, 0.0, props, 1.0);
+        let s0 = WorldSkeleton::solve(&p0, props, 1.0);
+        let s_end = WorldSkeleton::solve(&p_end, props, 1.0);
+        let root_disp = p_end.root_pos.distance(p0.root_pos);
+        let q0: Quat = s0.bone_rot(BoneId::Pelvis);
+        let q1: Quat = s_end.bone_rot(BoneId::Pelvis);
+        let rot_err_deg = (2.0 * q0.dot(q1).abs().clamp(0.0, 1.0).acos()).to_degrees();
+        if expected_loop {
+            if root_disp > 0.04 {
+                failing.push(format!("loopSeamPosErr={:.4}m", root_disp));
+            }
+            if rot_err_deg > 12.0 {
+                failing.push(format!("loopSeamRotErr={:.2}deg", rot_err_deg));
+            }
+        }
+        (root_disp, root_disp, rot_err_deg)
+    } else {
+        (0.0, 0.0, 0.0)
+    };
+
+    MotionQaGateReport {
+        schema: "aetheria.motion_qa_gate.v1".to_string(),
+        clip_id: qa.clip_id.clone(),
+        shortlist_pass: failing.is_empty(),
+        requires_visual_review: true,
+        disclaimer: "Numeric shortlist pass only — human/vision inspection of rendered frames is still required.".to_string(),
+        foot_contact_drift_max_m: qa.ik_foot_drift_max_m,
+        ground_penetration_max_m: qa.ground_penetration_max_m,
+        root_displacement_m,
+        loop_seam_pos_err_m,
+        loop_seam_rot_err_deg,
+        joint_limit_violations: qa.joint_limit_violations,
+        peak_angular_vel_rad_s: qa.peak_angular_vel_rad_s,
+        view_agreement_score,
+        failing_gates: failing,
+    }
+}
+
+/// Evaluates an honest multi-metric shortlist gate from a scene `RigQaReport`.
+pub fn evaluate_rig_qa_gate(
+    report: &crate::qa::RigQaReport,
+    view_agreement_score: Option<f32>,
+) -> MotionQaGateReport {
+    let mut worst_drift = 0.0f32;
+    let mut worst_pen = 0.0f32;
+    let mut failing = Vec::new();
+    for a in &report.actors {
+        worst_drift = worst_drift.max(a.ik_foot_drift_max_m);
+        worst_pen = worst_pen.max(a.ground_penetration_max_m);
+        if a.ik_foot_drift_max_m > 0.05 {
+            failing.push(format!("{}:footContactDrift={:.4}m", a.actor_id, a.ik_foot_drift_max_m));
+        }
+        if a.ground_penetration_max_m > 0.015 {
+            failing.push(format!("{}:groundPenetration={:.4}m", a.actor_id, a.ground_penetration_max_m));
+        }
+        if a.seam_jump_ratio > 3.5 {
+            failing.push(format!("{}:seamJumpRatio={:.2}", a.actor_id, a.seam_jump_ratio));
+        }
+        for issue in &a.issues {
+            failing.push(format!("{}:{}", a.actor_id, issue));
+        }
+    }
+    if let Some(vs) = view_agreement_score {
+        if !vs.is_finite() || vs < 0.70 {
+            failing.push(format!("viewAgreement={:.3}", vs));
+        }
+    }
+    MotionQaGateReport {
+        schema: "aetheria.motion_qa_gate.v1".to_string(),
+        clip_id: format!("scene:{}", report.actors.len()),
+        shortlist_pass: failing.is_empty(),
+        requires_visual_review: true,
+        disclaimer: "Numeric shortlist pass only — human/vision inspection of rendered frames is still required.".to_string(),
+        foot_contact_drift_max_m: worst_drift,
+        ground_penetration_max_m: worst_pen,
+        root_displacement_m: 0.0,
+        loop_seam_pos_err_m: 0.0,
+        loop_seam_rot_err_deg: 0.0,
+        joint_limit_violations: 0,
+        peak_angular_vel_rad_s: 0.0,
+        view_agreement_score,
+        failing_gates: failing,
+    }
+}
+
 pub fn evaluate_motion_clip_qa(
     clip: &MotionClipDef,
     fps: u32,
@@ -267,6 +400,15 @@ mod tests {
         );
         assert!(data_qa_1.ground_penetration_max_m <= code_qa.ground_penetration_max_m + 1e-4);
         assert!(data_qa_1.ik_clamp_frames <= code_qa.ik_clamp_frames);
+
+        let gate_ok = evaluate_motion_qa_gate(&data_qa_1, Some(&clip), Some(0.92), false);
+        assert!(gate_ok.requires_visual_review);
+        assert!(gate_ok.shortlist_pass, "failing gates: {:?}", gate_ok.failing_gates);
+
+        let gate_bad_view = evaluate_motion_qa_gate(&data_qa_1, Some(&clip), Some(0.45), false);
+        assert!(!gate_bad_view.shortlist_pass);
+        assert!(gate_bad_view.failing_gates.iter().any(|g| g.contains("viewAgreement")));
+
         println!(
             "G7_REPORT: data(drift={:.4}m, pen={:.4}m, clamp={}, viol={}, peakVel={:.2}rad/s, peakJerk={:.1}, rms={:.3}m, hash={}) vs code(drift={:.4}m, pen={:.4}m, clamp={}, peakVel={:.2}rad/s)",
             data_qa_1.ik_foot_drift_max_m,
