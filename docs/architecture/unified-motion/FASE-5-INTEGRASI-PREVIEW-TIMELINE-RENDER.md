@@ -1,5 +1,6 @@
 # FASE 5 — Integrasi Timeline, Browser Preview, QC & Export
 
+> **Status:** Implemented (`studio/film_project/schema.rs`, `studio/render_cache.rs`, `studio/film_qc.rs`, HTTP `/api/studio/motion/{capabilities,orchestrate}` — `render_cache` & `film_qc` tests passed)  
 > **Ketergantungan:** Fase 4 (`motion_orchestrator`)  
 > **Target:** `core/aetheria-engine/src/studio/`, `core/aetheria-engine/src/studio/film_qc.rs`, `apps/src/components/studio/`
 

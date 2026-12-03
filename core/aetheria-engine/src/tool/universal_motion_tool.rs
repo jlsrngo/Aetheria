@@ -14,8 +14,12 @@ pub fn universal_motion_tool_definition() -> Value {
                 "properties": {
                     "action": {
                         "type": "string",
-                        "enum": ["validate", "evaluate", "compile", "edit_effects"],
-                        "description": "Operation to perform on the Universal Motion JSON."
+                        "enum": ["validate", "evaluate", "compile", "edit_effects", "discover_capabilities", "orchestrate"],
+                        "description": "Operation to perform (`orchestrate` and `discover_capabilities` route through UnifiedMotionOrchestrator)."
+                    },
+                    "intent": {
+                        "type": "object",
+                        "description": "SceneMotionIntent object for `orchestrate` action."
                     },
                     "doc": {
                         "type": "object",
@@ -38,7 +42,7 @@ pub fn universal_motion_tool_definition() -> Value {
                     "effects": { "type": "array", "items": { "type": "object" }, "description": "Replacement stack for set, or EffectSpecs for add." },
                     "effect_id": { "type": "string", "description": "Effect ID for update/remove." }
                 },
-                "required": ["action", "doc"]
+                "required": ["action"]
             }
         }
     })
@@ -106,6 +110,56 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
         .unwrap_or("")
         .trim()
         .to_ascii_lowercase();
+
+    if action == "discover_capabilities" {
+        return json!({
+            "success": true,
+            "catalog": crate::studio::motion_registry::discover_motion_engines().describe_capabilities_json(),
+        });
+    }
+
+    if action == "orchestrate" {
+        let Some(intent_val) = arguments.get("intent").cloned() else {
+            return json!({ "success": false, "error": "[PERIKSA] Parameter 'intent' (SceneMotionIntent) wajib untuk action='orchestrate'" });
+        };
+        let intent: crate::studio::feature_selector::SceneMotionIntent = match serde_json::from_value(intent_val) {
+            Ok(i) => i,
+            Err(e) => return json!({ "success": false, "error": format!("[PERIKSA] Invalid intent: {e}") }),
+        };
+        let req = crate::studio::motion_orchestrator::OrchestrateMotionRequest {
+            intent,
+            duration_sec: arguments.get("durationSec").and_then(Value::as_f64).map(|v| v as f32),
+            fps: arguments.get("fps").and_then(Value::as_u64).map(|v| v as u32),
+            sample_t: arguments.get("t").and_then(Value::as_f64).map(|v| v as f32),
+            override_doc: arguments.get("doc").cloned(),
+        };
+        let should_compile = arguments.get("compile").and_then(Value::as_bool).unwrap_or(false);
+        return if should_compile {
+            let project = arguments.get("project").and_then(Value::as_str);
+            let width = arguments.get("width").and_then(Value::as_u64).unwrap_or(1080) as u32;
+            let height = arguments.get("height").and_then(Value::as_u64).unwrap_or(1920) as u32;
+            match crate::studio::motion_orchestrator::orchestrate_and_compile_to_workspace(
+                workspace_dir,
+                project,
+                req,
+                width,
+                height,
+            ) {
+                Ok((orchestrated, compiled)) => json!({
+                    "success": true,
+                    "orchestrated": orchestrated,
+                    "compiled": compiled,
+                }),
+                Err(e) => json!({ "success": false, "error": e }),
+            }
+        } else {
+            match crate::studio::motion_orchestrator::orchestrate_motion(req) {
+                Ok(orchestrated) => json!({ "success": true, "orchestrated": orchestrated }),
+                Err(e) => json!({ "success": false, "error": e }),
+            }
+        };
+    }
+
     let Some(doc_val) = arguments.get("doc").cloned() else {
         return json!({ "success": false, "error": "[PERIKSA] Parameter 'doc' (Universal Motion JSON) wajib disediakan" });
     };
@@ -151,7 +205,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
         }
         other => json!({
             "success": false,
-            "error": format!("[PERIKSA] universal_motion action '{}' tidak valid (gunakan validate|evaluate|compile)", other)
+            "error": format!("[PERIKSA] universal_motion action '{}' tidak valid (gunakan validate|evaluate|compile|edit_effects|discover_capabilities|orchestrate)", other)
         }),
     }
 }

@@ -217,6 +217,7 @@ pub fn scaffold_film_project_from_story(
                 character_states: char_states,
                 motion_ref: None,
                 universal_motion: None,
+                selected_engines: Vec::new(),
                 html_scene_script: None,
                 dialogue_cues: Vec::new(),
                 sfx_cues: Vec::new(),

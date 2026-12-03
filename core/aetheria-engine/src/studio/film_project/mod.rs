@@ -175,6 +175,7 @@ pub mod tests {
             }],
             motion_ref: None,
             universal_motion: None,
+            selected_engines: Vec::new(),
             html_scene_script: None,
             dialogue_cues: cue.map(|c| vec![c.to_string()]).unwrap_or_default(),
             sfx_cues: vec!["sfx_breeze".into()],

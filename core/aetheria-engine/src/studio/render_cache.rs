@@ -56,6 +56,18 @@ pub fn compute_shot_render_hash(
     if let Ok(shot_bytes) = serde_json::to_vec(&normalized_shot) {
         hasher.update(&shot_bytes);
     }
+    for eng_id in &normalized_shot.selected_engines {
+        hasher.update(eng_id.as_bytes());
+    }
+    if let Some(ref ext) = normalized_shot
+        .universal_motion
+        .as_ref()
+        .and_then(|u| u.extensions.as_ref())
+    {
+        if let Ok(ext_bytes) = serde_json::to_vec(ext) {
+            hasher.update(&ext_bytes);
+        }
+    }
     if let Some(ref mref) = shot.motion_ref {
         hash_optional_asset_file(&mut hasher, project_dir, mref);
     }
@@ -214,6 +226,11 @@ mod tests {
         let keep: Vec<String> = second_plan.items.iter().map(|i| i.cache_rel_path.clone()).collect();
         let pruned = prune_stale_shot_cache(&dir, &keep).unwrap();
         assert_eq!(pruned, 1);
+
+        let base_hash = compute_shot_render_hash(&dir, &bundle.shots[0], &bundle.render_config);
+        bundle.shots[0].selected_engines.push("engine.physics_rapier".to_string());
+        let after_engine_hash = compute_shot_render_hash(&dir, &bundle.shots[0], &bundle.render_config);
+        assert_ne!(base_hash, after_engine_hash, "selected_engines must invalidate shot hash");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

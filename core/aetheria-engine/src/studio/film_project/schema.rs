@@ -299,6 +299,8 @@ pub struct ShotSchema {
     pub motion_ref: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub universal_motion: Option<UniversalMotionDoc>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_engines: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub html_scene_script: Option<String>,
     #[serde(default)]

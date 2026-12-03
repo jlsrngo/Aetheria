@@ -252,6 +252,7 @@ fn bridge_legacy_film_json(project_dir: &Path) -> Result<LoadedFilmBundle, Strin
             character_states: Vec::new(),
             motion_ref: None,
             universal_motion: None,
+            selected_engines: Vec::new(),
             html_scene_script: item
                 .get("src")
                 .and_then(Value::as_str)

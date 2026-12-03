@@ -38,6 +38,7 @@ pub mod microstock;
 pub mod motion;
 pub(crate) mod motion_blur;
 pub mod motion_linter;
+pub mod motion_orchestrator;
 pub mod motion_registry;
 pub mod physics_bridge;
 pub mod presets;
@@ -299,6 +300,14 @@ pub fn router() -> Router {
         .route(
             "/api/studio/film-meta",
             get(motion::handle_film_meta).post(motion::handle_film_meta),
+        )
+        .route(
+            "/api/studio/motion/capabilities",
+            get(motion_orchestrator::handle_motion_capabilities),
+        )
+        .route(
+            "/api/studio/motion/orchestrate",
+            post(motion_orchestrator::handle_motion_orchestrate),
         )
         .route(
             "/api/studio/film-bundle",

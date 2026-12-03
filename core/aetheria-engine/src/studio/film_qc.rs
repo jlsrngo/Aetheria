@@ -170,6 +170,24 @@ pub fn evaluate_film_qc(
         }
     }
 
+    // Level 1b: Validate shot-level UniversalMotionDoc through Unified Motion Coordinator
+    for shot in &bundle.shots {
+        if let Some(ref um_doc) = shot.universal_motion {
+            if let Err(err) = super::motion_orchestrator::validate_orchestrated_doc(um_doc) {
+                defects.push(FilmQcDefect {
+                    level: FilmQcLevel::Animation,
+                    severity: "error".into(),
+                    defect_code: "MOTION_COORDINATOR_CONFLICT".into(),
+                    scene_id: Some(shot.scene_id.clone()),
+                    shot_id: Some(shot.id.clone()),
+                    audio_clip_id: None,
+                    message: err,
+                    suggested_fix: "Gunakan BlendMode::Additive atau pisahkan window kinematika agar tidak saling Override.".into(),
+                });
+            }
+        }
+    }
+
     // Level 2 & 4: Continuity + Visual frame sample inspection
     let continuity = check_film_continuity(bundle);
     for v in continuity.violations {
