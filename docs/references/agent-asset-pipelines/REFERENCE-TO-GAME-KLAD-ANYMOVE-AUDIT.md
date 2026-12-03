@@ -216,13 +216,11 @@ Tabel representasi di dokumen itu juga relevan:
 
 ### 4.6 Yang layak diadopsi
 
-**Ya, secara konsep:**
+**Yang layak diadopsi, dengan tautan ke sumber kode/dokumen:**
 
-- Manifest aset dengan field: identitas, referensi, representasi, view/state yang dibutuhkan, collision role, pivot/socket, batasan kualitas, status, runtime path, provenance, izin pakai.
-- Pemisahan “observed / inferred / authored”.
-- Fingerprint sumber + bukti ber-hash + kesegaran review.
-- Aturan “satu aset, satu rencana”; jangan mengirim seluruh sheet ke model single-object.
-- Job ledger untuk generasi berbayar: catat intent sebelum request, deduplikasi, jangan retry buta saat status ambigu, reservasi budget.
+- **Manifest aset + provenance:** kontrak [`assets.json` dan berkas case](https://github.com/gokayfem/reference-to-game/blob/6a00e491f578bbfcbdba45f0c7bddf4693016e61/skills/reference-to-game/references/cli.md#files), kebijakan representasi aset [`asset-production.md`](https://github.com/gokayfem/reference-to-game/blob/6a00e491f578bbfcbdba45f0c7bddf4693016e61/skills/reference-to-game/references/asset-production.md).
+- **Validasi/fingerprint/review:** implementasi [`core.py`](https://github.com/gokayfem/reference-to-game/blob/6a00e491f578bbfcbdba45f0c7bddf4693016e61/skills/reference-to-game/scripts/r2g/core.py) dan [`r2g.py`](https://github.com/gokayfem/reference-to-game/blob/6a00e491f578bbfcbdba45f0c7bddf4693016e61/skills/reference-to-game/scripts/r2g.py).
+- **Job ledger generation:** adapter [`fal.py`](https://github.com/gokayfem/reference-to-game/blob/6a00e491f578bbfcbdba45f0c7bddf4693016e61/skills/reference-to-game/scripts/r2g/fal.py) dan panduan [`references/fal.md`](https://github.com/gokayfem/reference-to-game/blob/6a00e491f578bbfcbdba45f0c7bddf4693016e61/skills/reference-to-game/references/fal.md).
 
 **Tidak:**
 
@@ -339,11 +337,17 @@ Yang **tidak** disarankan:
 - Menganggap klad bisa memecah sheet otomatis (tidak).
 - Menganggap rig 2D klad setara rig 3D (tidak).
 
-Yang **layak dipertimbangkan**:
+**Yang layak dipertimbangkan, dengan tautan:**
 
-- Membaca `.klad` sebagai format impor 2D (karena `docs/format.md` MIT), jika ada kebutuhan nyata.
-- Meniru gagasan “part + bone + weight + pose + clip” dalam schema cutout Aetheria.
-- Menjaga determinisme dan diffability: setiap edit hanya mengubah bagian yang diedit.
+- Membaca `.klad` sebagai format impor 2D: spesifikasi [`docs/format.md`](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/docs/format.md) (MIT); parser/format runtime ada di [`crates/core/src/bundle.rs`](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/crates/core/src/bundle.rs) dan integrasi impor di [`crates/cli/src/formats.rs`](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/crates/cli/src/formats.rs).
+- Mengadaptasi konsep rig 2D: implementasi [`crates/core/src/rig.rs`](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/crates/core/src/rig.rs), editor [`crates/app/src/editor/bones.rs`](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/crates/app/src/editor/bones.rs), panduan [bones](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/docs/guide/bones.md), [animating](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/docs/guide/animating.md), dan [CLI commands](https://github.com/klad-app/klad/blob/240f627ca11ff5022a3c0b6bf5281350567182ab/docs/cli.md).
+- Menjaga determinisme dan diffability: format memisahkan document, strokes, brushes, dan weights menjadi file terpisah.
+
+**Tidak disarankan:**
+
+- Memasukkan aplikasi klad ke Aetheria (lisensi).
+- Menganggap klad bisa memecah sheet otomatis (tidak).
+- Menganggap rig 2D klad setara rig 3D (tidak).
 
 ---
 
@@ -475,13 +479,15 @@ Tanpa GPU, hanya sebagian pipeline yang bisa dicoba (misalnya fit contoh dragon 
 
 ### 6.9 Relevansi untuk Aetheria
 
-**Yang bisa diadopsi:**
+**Yang bisa diadopsi, dengan tautan ke kode:**
 
-1. **Kontrak dua-view metrik** untuk `sheet_split` dan `visual_hull`: baseline, skala, centerline, sudut kamera, dan resolusi yang eksplisit.
-2. **Gate reprojeksi + view agreement** untuk QA gerak: jangan hanya melihat render; ukur apakah rig jatuh di bacaan.
-3. **Pemisahan reader dan solver**: reader membaca 2D; solver memfit rig. Ini modular dan bisa diuji terpisah.
-4. **Pola “pass adalah shortlist, bukan yes”**: angka tidak menggantikan review visual.
-5. **Pola job ledger** untuk generasi video berbayar.
+1. **Kontrak dua-view metrik** — definisi layout [`mocap/layout.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/mocap/layout.py), deteksi joint [`mocap/detect.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/mocap/detect.py), solver triangulasi/fit [`mocap/solve.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/mocap/solve.py). Relevan untuk `sheet_split`/`visual_hull`: baseline, skala, dan sumbu eksplisit.
+2. **Reader dan dataset terpisah** — model [`mocap/model.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/mocap/model.py), trainer [`mocap/train.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/mocap/train.py), generator dataset/render Blender [`blender/render_dataset.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/blender/render_dataset.py) — arsitektur modular, bukan dependency yang disalin.
+3. **Gate kualitas dan pack** — scorer [`tools/score_takes.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/tools/score_takes.py), capture [`tools/capture.sh`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/tools/capture.sh), pack [`tools/pack.sh`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/tools/pack.sh) dan [`blender/pack_glb.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/blender/pack_glb.py).
+4. **Rig prep/apply motion** — [`blender/build_rig.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/blender/build_rig.py) dan [`blender/apply_motion.py`](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/blender/apply_motion.py) berguna untuk mempelajari struktur bridge Blender, tapi bukan auto-rig Aetheria.
+5. **Pola “pass adalah shortlist, bukan yes”** — metrik dari scorer harus disertai showcase visual.
+
+**Yang tidak cocok sebagai fitur inti Aetheria sekarang:**
 
 **Yang tidak cocok sebagai fitur inti Aetheria sekarang:**
 
@@ -573,10 +579,12 @@ Aetheria sudah menutup sebagian gap sebelumnya: `sheet_split`, centerline alignm
 
 **Adopsi dari anymove:**
 
-- Tambahkan field metrik di atas ke schema `views.json` (versi baru, tetap membaca versi lama).
+- Tambahkan metrik `pixelsPerMeter`, `sourceHash`, `maskPath`, dan konvensi kamera/sumbu ke schema `views.json` (schema baru yang tetap membaca versi lama).
 - Gunakan aturan “baris pixel yang sama = tinggi yang sama” untuk semua view.
 - Tolak manifest yang baseline/centerline-nya di luar toleransi.
 - Simpan `silhouetteQa` bersama output hull.
+
+Kode rujukan: [layout kontrak dua kamera](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/mocap/layout.py), [solver dan fit](https://github.com/patch-gg/anymove/blob/8b42c4818ea702de90edd7f2cb22195b6a34dbf0/mocap/solve.py), serta implementasi Aetheria yang sudah ada: [`sheet_split.rs`](../../core/aetheria-rig/src/sheet_split.rs), [`visual_hull.rs`](../../core/aetheria-rig/src/visual_hull.rs), [`SheetSplitManifest`](../../core/aetheria-rig/src/sheet_split.rs#L78-L91).
 
 **Acceptance:**
 
@@ -801,16 +809,25 @@ Untuk karakter humanoid dari sheet, jalur ini tidak menyelesaikan masalah.
 - `requirements.txt`
 - `LICENSE`
 
-### 11.3 Dokumen Aetheria
+### 11.3 Kode Aetheria yang dibandingkan
+
+- [`sheet_split.rs`](../../core/aetheria-rig/src/sheet_split.rs) — pemisah sheet, alignment baseline/centerline, dan `views.json`.
+- [`visual_hull.rs`](../../core/aetheria-rig/src/visual_hull.rs) — auto-mirror dan silhouette IoU QA.
+- [`auto_rig_hull.rs`](../../core/aetheria-rig/src/auto_rig_hull.rs) — auto-rig humanoid 19 joint dan skin weights.
+- [`cutout_rig.rs`](../../core/aetheria-rig/src/cutout_rig.rs) — binding parts dan lima slot view.
+- [`rig_studio.rs`](../../core/aetheria-engine/src/tool/rig_studio.rs) — action `sheet_split`, `visual_hull`, `auto_rig_hull`, `cutout_bind`.
+
+### 11.4 Dokumen Aetheria
 
 - [`CHARACTER-SHEET-TO-ANIMATABLE-3D.md`](../../architecture/raster-360/CHARACTER-SHEET-TO-ANIMATABLE-3D.md) — analisis sheet → 3D, tiga jalur, gap.
+- [`CHARACTER-SHEET-IMPLEMENTATION-REPORT.md`](../../architecture/raster-360/CHARACTER-SHEET-IMPLEMENTATION-REPORT.md) — hasil implementasi P0–P3 dan E2E.
 - [`RASTER-TO-360-RESEARCH.md`](../../architecture/raster-360/RASTER-TO-360-RESEARCH.md) — riset raster → 360°.
 - [`RASTER-TO-360-IMPLEMENTATION-REPORT.md`](../../architecture/raster-360/RASTER-TO-360-IMPLEMENTATION-REPORT.md) — implementasi F0–F3.
 - [`SPINE-RUNTIMES-MOTION-ADOPTION.md`](../spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md) — playback dan `AnimationState`.
-- [`docs/architecture/gerak/README.md`](../../architecture/gerak/README.md) — roadmap gerak.
-- [`docs/architecture/gerak/UNIVERSAL-MOTION-SPEC.md`](../../architecture/gerak/UNIVERSAL-MOTION-SPEC.md) — kontrak Universal Motion.
+- [`README.md` gerak](../../architecture/gerak/README.md) — roadmap gerak.
+- [`UNIVERSAL-MOTION-SPEC.md`](../../architecture/gerak/UNIVERSAL-MOTION-SPEC.md) — kontrak Universal Motion.
 
-### 11.4 Lisensi pihak ketiga yang disebut
+### 11.5 Lisensi pihak ketiga yang disebut
 
 - DINOv2: Apache-2.0.
 - MiniMax H3: community license.
