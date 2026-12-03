@@ -25,6 +25,52 @@ pub struct AnimationEventKey {
     pub payload: serde_json::Value,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotAttachmentKey {
+    pub t: f32,
+    #[serde(default)]
+    pub attachment: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SlotAttachmentTimeline {
+    pub slot: String,
+    pub keys: Vec<SlotAttachmentKey>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawOrderOffset {
+    pub slot: String,
+    pub delta_z: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawOrderKey {
+    pub t: f32,
+    #[serde(default)]
+    pub offsets: Vec<DrawOrderOffset>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeformKey {
+    pub t: f32,
+    pub deltas: Vec<[f32; 2]>,
+    #[serde(default)]
+    pub ease: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeformTimeline {
+    pub slot: String,
+    pub keys: Vec<DeformKey>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MotionClipDef {
@@ -37,6 +83,12 @@ pub struct MotionClipDef {
     pub keys: Vec<ControlRigKeyframe>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub events: Vec<AnimationEventKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub slot_timelines: Vec<SlotAttachmentTimeline>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub draw_order_keys: Vec<DrawOrderKey>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub deform_timelines: Vec<DeformTimeline>,
 }
 
 fn default_ver() -> u32 {
@@ -203,6 +255,62 @@ impl MotionClipDef {
                 ));
             }
             prev_ev_t = ev.t;
+        }
+
+        for (si, st) in self.slot_timelines.iter().enumerate() {
+            if st.slot.trim().is_empty() {
+                return Err(format!("[PERIKSA] motionClip.slotTimelines[{si}].slot kosong"));
+            }
+            let mut pt = -1.0f32;
+            for (ki, k) in st.keys.iter().enumerate() {
+                if !k.t.is_finite() || k.t < 0.0 || k.t > self.duration_sec + 1e-3 {
+                    return Err(format!("[PERIKSA] slotTimelines[{si}].keys[{ki}].t={} di luar durasi", k.t));
+                }
+                if k.t < pt {
+                    return Err(format!("[PERIKSA] slotTimelines[{si}].keys[{ki}].t={} mundur", k.t));
+                }
+                if let Some(ref att) = k.attachment {
+                    if att.contains("..") || Path::new(att).is_absolute() {
+                        return Err(format!("[PERIKSA] slotTimelines[{si}].keys[{ki}] attachment '{att}' tidak aman"));
+                    }
+                }
+                pt = k.t;
+            }
+        }
+
+        let mut prev_do_t = -1.0f32;
+        for (di, dk) in self.draw_order_keys.iter().enumerate() {
+            if !dk.t.is_finite() || dk.t < 0.0 || dk.t > self.duration_sec + 1e-3 {
+                return Err(format!("[PERIKSA] drawOrderKeys[{di}].t={} di luar durasi", dk.t));
+            }
+            if dk.t < prev_do_t {
+                return Err(format!("[PERIKSA] drawOrderKeys[{di}].t={} mundur", dk.t));
+            }
+            prev_do_t = dk.t;
+        }
+
+        for (fi, df) in self.deform_timelines.iter().enumerate() {
+            if df.slot.trim().is_empty() {
+                return Err(format!("[PERIKSA] motionClip.deformTimelines[{fi}].slot kosong"));
+            }
+            let mut pt = -1.0f32;
+            for (ki, k) in df.keys.iter().enumerate() {
+                if !k.t.is_finite() || k.t < 0.0 || k.t > self.duration_sec + 1e-3 {
+                    return Err(format!("[PERIKSA] deformTimelines[{fi}].keys[{ki}].t={} di luar durasi", k.t));
+                }
+                if k.t < pt {
+                    return Err(format!("[PERIKSA] deformTimelines[{fi}].keys[{ki}].t={} mundur", k.t));
+                }
+                if k.deltas.iter().any(|d| !d[0].is_finite() || !d[1].is_finite()) {
+                    return Err(format!("[PERIKSA] deformTimelines[{fi}].keys[{ki}] berisi NaN/Inf"));
+                }
+                if let Some(ref ez) = k.ease {
+                    if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
+                        return Err(format!("[PERIKSA] deformTimelines[{fi}].keys[{ki}].ease='{ez}' tidak dikenal"));
+                    }
+                }
+                pt = k.t;
+            }
         }
         Ok(())
     }

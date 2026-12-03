@@ -5,12 +5,20 @@
 //! double-emission or backward-scrub emission) directly over Aetheria's existing
 //! `MotionClipDef` and `SkeletonPose`. Contains zero third-party Spine code or formats.
 
+use crate::fcurve::eval_fcurve_ease;
 use crate::motion_clip_def::MotionClipDef;
 use crate::skeleton::{RigProportions, SkeletonPose};
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
+
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct EvaluatedClipExtras {
+    pub slot_attachments: HashMap<String, Option<String>>,
+    pub slot_z_deltas: HashMap<String, i32>,
+    pub slot_deforms: HashMap<String, Vec<[f32; 2]>>,
+}
 
 pub const MAX_ANIMATION_TRACKS: usize = 32;
 pub const MAX_QUEUE_PER_TRACK: usize = 64;
@@ -479,6 +487,133 @@ impl AnimationState {
         }
         pose
     }
+
+    /// Evaluates both `SkeletonPose` and slot/drawOrder/deform timelines across active tracks.
+    pub fn apply_pose_and_slots(
+        &self,
+        setup_pose: &SkeletonPose,
+        anchor_pos: Vec3,
+        base_yaw_rad: f32,
+        props: RigProportions,
+        scale: f32,
+    ) -> (SkeletonPose, EvaluatedClipExtras) {
+        let pose = self.apply_pose(setup_pose, anchor_pos, base_yaw_rad, props, scale);
+        let mut extras = EvaluatedClipExtras::default();
+        for entry in self.tracks.iter().flatten() {
+            if entry.alpha <= 1e-4 {
+                continue;
+            }
+            let clip_t = if entry.looped && entry.clip.duration_sec > 1e-4 {
+                entry.time.rem_euclid(entry.clip.duration_sec)
+            } else {
+                entry.time.clamp(0.0, entry.clip.duration_sec)
+            };
+            let mix_ready = entry
+                .mix_from
+                .as_ref()
+                .map(|mf| {
+                    if mf.mix_duration > 1e-5 {
+                        (mf.mix_elapsed / mf.mix_duration).clamp(0.0, 1.0)
+                    } else {
+                        1.0
+                    }
+                })
+                .unwrap_or(1.0);
+            if mix_ready < 0.5 && entry.mix_from.is_some() {
+                if let Some(ref mf) = entry.mix_from {
+                    eval_single_clip_slots(&mf.clip, mf.time, 1.0 - mix_ready, entry.additive, &mut extras);
+                }
+            }
+            if mix_ready >= 0.5 || entry.mix_from.is_none() {
+                eval_single_clip_slots(&entry.clip, clip_t, entry.alpha, entry.additive, &mut extras);
+            } else {
+                // Blend deform deltas cleanly during transition too.
+                eval_single_clip_deforms(&entry.clip, clip_t, entry.alpha * mix_ready, true, &mut extras);
+            }
+        }
+        (pose, extras)
+    }
+}
+
+fn eval_single_clip_slots(
+    clip: &MotionClipDef,
+    t: f32,
+    weight: f32,
+    additive: bool,
+    out: &mut EvaluatedClipExtras,
+) {
+    for st in &clip.slot_timelines {
+        if let Some(last) = st.keys.iter().rfind(|k| k.t <= t + 1e-5) {
+            out.slot_attachments.insert(st.slot.clone(), last.attachment.clone());
+        }
+    }
+    if let Some(dk) = clip.draw_order_keys.iter().rfind(|k| k.t <= t + 1e-5) {
+        for off in &dk.offsets {
+            if additive {
+                *out.slot_z_deltas.entry(off.slot.clone()).or_insert(0) += off.delta_z;
+            } else {
+                out.slot_z_deltas.insert(off.slot.clone(), off.delta_z);
+            }
+        }
+    }
+    eval_single_clip_deforms(clip, t, weight, additive, out);
+}
+
+fn eval_single_clip_deforms(
+    clip: &MotionClipDef,
+    t: f32,
+    weight: f32,
+    additive: bool,
+    out: &mut EvaluatedClipExtras,
+) {
+    for df in &clip.deform_timelines {
+        if df.keys.is_empty() {
+            continue;
+        }
+        let sampled = if t <= df.keys[0].t {
+            df.keys[0].deltas.clone()
+        } else if t >= df.keys[df.keys.len() - 1].t {
+            df.keys[df.keys.len() - 1].deltas.clone()
+        } else {
+            let mut idx = 0usize;
+            for i in 0..(df.keys.len() - 1) {
+                if t >= df.keys[i].t && t <= df.keys[i + 1].t {
+                    idx = i;
+                    break;
+                }
+            }
+            let k0 = &df.keys[idx];
+            let k1 = &df.keys[idx + 1];
+            let span = (k1.t - k0.t).max(1e-4);
+            let u = ((t - k0.t) / span).clamp(0.0, 1.0);
+            let w = eval_fcurve_ease(k1.ease.as_deref().or(k0.ease.as_deref()), None, u);
+            let max_len = k0.deltas.len().max(k1.deltas.len());
+            (0..max_len)
+                .map(|i| {
+                    let a = k0.deltas.get(i).copied().unwrap_or([0.0, 0.0]);
+                    let b = k1.deltas.get(i).copied().unwrap_or([0.0, 0.0]);
+                    [a[0] + (b[0] - a[0]) * w, a[1] + (b[1] - a[1]) * w]
+                })
+                .collect()
+        };
+
+        if additive {
+            let dst = out.slot_deforms.entry(df.slot.clone()).or_default();
+            if dst.len() < sampled.len() {
+                dst.resize(sampled.len(), [0.0, 0.0]);
+            }
+            for (i, d) in sampled.iter().enumerate() {
+                dst[i][0] += d[0] * weight;
+                dst[i][1] += d[1] * weight;
+            }
+        } else {
+            let weighted: Vec<[f32; 2]> = sampled
+                .into_iter()
+                .map(|d| [d[0] * weight, d[1] * weight])
+                .collect();
+            out.slot_deforms.insert(df.slot.clone(), weighted);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -591,5 +726,69 @@ mod tests {
         assert_eq!(p_add_a.local_rot[BoneId::SpineLower.idx()], p_add_b.local_rot[BoneId::SpineLower.idx()]);
         assert_ne!(p_add_a.local_rot[BoneId::UpperArmR.idx()], setup.local_rot[BoneId::UpperArmR.idx()]);
         assert!(angle_spine(&p_add_a) > 0.15, "base track lean preserved under additive layer");
+    }
+
+    #[test]
+    fn slot_attachment_draw_order_and_deform_timelines_evaluate_and_validate() {
+        let props = RigProportions::for_preset("aria", None);
+        let setup = SkeletonPose::default();
+        let rich = MotionClipDef::from_json_str(
+            &serde_json::json!({
+                "version": 1,
+                "id": "rich_25d",
+                "durationSec": 1.0,
+                "looping": false,
+                "keys": [
+                    { "t": 0.0, "crouch": 0.0 },
+                    { "t": 1.0, "crouch": 0.2 }
+                ],
+                "slotTimelines": [
+                    { "slot": "mouth", "keys": [
+                        { "t": 0.0, "attachment": "parts/mouth_idle.png" },
+                        { "t": 0.5, "attachment": "parts/mouth_smile.png" },
+                        { "t": 0.9, "attachment": null }
+                    ] }
+                ],
+                "drawOrderKeys": [
+                    { "t": 0.0, "offsets": [{ "slot": "arm_r", "deltaZ": -4 }] },
+                    { "t": 0.5, "offsets": [{ "slot": "arm_r", "deltaZ": 6 }] }
+                ],
+                "deformTimelines": [
+                    { "slot": "cape", "keys": [
+                        { "t": 0.0, "deltas": [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]] },
+                        { "t": 1.0, "deltas": [[0.10, 0.02], [0.20, 0.04], [0.0, 0.0], [0.0, 0.0]], "ease": "linear" }
+                    ] }
+                ]
+            })
+            .to_string(),
+        )
+        .expect("valid rich 2.5D clip");
+
+        let mut st = AnimationState::new();
+        st.set_animation(0, rich, TrackPlayOptions { looped: false, mix_duration: 0.0, ..Default::default() }).unwrap();
+
+        st.scrub(0.25).unwrap();
+        let (_, ex0) = st.apply_pose_and_slots(&setup, Vec3::ZERO, 0.0, props, 1.0);
+        assert_eq!(ex0.slot_attachments.get("mouth"), Some(&Some("parts/mouth_idle.png".to_string())));
+        assert_eq!(ex0.slot_z_deltas.get("arm_r"), Some(&-4));
+        assert!(ex0.slot_deforms.get("cape").unwrap()[1][0] > 0.03);
+
+        st.scrub(0.6).unwrap();
+        let (_, ex1) = st.apply_pose_and_slots(&setup, Vec3::ZERO, 0.0, props, 1.0);
+        assert_eq!(ex1.slot_attachments.get("mouth"), Some(&Some("parts/mouth_smile.png".to_string())));
+        assert_eq!(ex1.slot_z_deltas.get("arm_r"), Some(&6));
+        assert!(ex1.slot_deforms.get("cape").unwrap()[1][0] > 0.10);
+
+        st.scrub(0.95).unwrap();
+        let (_, ex2) = st.apply_pose_and_slots(&setup, Vec3::ZERO, 0.0, props, 1.0);
+        assert_eq!(ex2.slot_attachments.get("mouth"), Some(&None));
+
+        // Rejects unsafe path in slotTimeline
+        let bad_slot = serde_json::json!({
+            "version": 1, "id": "bad_slot", "durationSec": 1.0,
+            "keys": [{ "t": 0.0 }, { "t": 1.0 }],
+            "slotTimelines": [{ "slot": "mouth", "keys": [{ "t": 0.1, "attachment": "../../secret.png" }] }]
+        });
+        assert!(MotionClipDef::from_json_str(&bad_slot.to_string()).unwrap_err().contains("[PERIKSA]"));
     }
 }

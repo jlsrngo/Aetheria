@@ -2,6 +2,7 @@
 //! and multi-layer GPU draw-item emitter (`CutoutPart`) with DQS skinning (`skin25d.rs`) and
 //! GreasePencil-inspired layer attributes (`source/blender/blenkernel/intern/grease_pencil.cc`).
 
+use crate::animation_state::EvaluatedClipExtras;
 use crate::camera::Camera3D;
 use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
 use crate::cutout_slice::CutoutSliceManifest;
@@ -13,7 +14,8 @@ use crate::part_tree::{
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::skin25d::{
-    build_skinned_attachment_mesh_with_pivot, camera_facing_billboard_rot, make_25d_card_draw_item,
+    apply_2d_vertex_deform, build_skinned_attachment_mesh_with_pivot,
+    build_transformed_quad_grid_mesh, camera_facing_billboard_rot, make_25d_card_draw_item,
 };
 use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -513,6 +515,34 @@ pub fn append_cutout_actor_draw_items_with_pivots(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) {
+    append_cutout_actor_draw_items_full(
+        actor_id,
+        loaded,
+        skel,
+        camera,
+        active_skin_preset,
+        active_palette_swap,
+        part_pivots,
+        None,
+        renderer,
+        out,
+    );
+}
+
+/// Emits layered 2.5D Cut-Out Puppet parts supporting dynamic slot/drawOrder/deform timelines.
+#[allow(clippy::too_many_arguments)]
+pub fn append_cutout_actor_draw_items_full(
+    actor_id: &str,
+    loaded: &LoadedCutoutRig,
+    skel: &WorldSkeleton,
+    camera: &Camera3D,
+    active_skin_preset: Option<&str>,
+    active_palette_swap: Option<&PaletteSwapSpec>,
+    part_pivots: Option<&HashMap<String, [f32; 2]>>,
+    clip_extras: Option<&EvaluatedClipExtras>,
+    renderer: &mut RigRenderer,
+    out: &mut Vec<DrawItem>,
+) {
     let s = skel.scale;
     let pelvis = skel.bone_pos(BoneId::Pelvis);
     out.push(DrawItem {
@@ -572,14 +602,23 @@ pub fn append_cutout_actor_draw_items_with_pivots(
                     .values()
                     .find(|n| n.slot.as_deref() == Some(slot_key))
             });
-        let visible = ov.and_then(|o| o.visible).unwrap_or(true)
+        let slot_attach_ov = clip_extras.and_then(|ex| {
+            ex.slot_attachments
+                .get(slot_key)
+                .or_else(|| ex.slot_attachments.get(&part.id))
+        });
+        let hidden_by_slot_clip = matches!(slot_attach_ov, Some(None));
+        let visible = !hidden_by_slot_clip
+            && ov.and_then(|o| o.visible).unwrap_or(true)
             && tree_node.map_or(true, |n| n.visible);
         if !visible {
             continue;
         }
 
-        let rel_img = ov
-            .and_then(|o| o.image.as_deref())
+        let rel_img = slot_attach_ov
+            .and_then(|o| o.as_deref())
+            .filter(|s| !s.contains("..") && !Path::new(s).is_absolute())
+            .or_else(|| ov.and_then(|o| o.image.as_deref()))
             .unwrap_or(&part.image);
         let img_path = loaded.base_dir.join(rel_img);
         let tex_key = cutout_tex_key(&img_path, skin_hash);
@@ -611,6 +650,13 @@ pub fn append_cutout_actor_draw_items_with_pivots(
         if let Some(tn) = tree_node {
             z_order += tn.total_z_order;
         }
+        if let Some(dz) = clip_extras.and_then(|ex| {
+            ex.slot_z_deltas
+                .get(slot_key)
+                .or_else(|| ex.slot_z_deltas.get(&part.id))
+        }) {
+            z_order += *dz;
+        }
         if let Some(ref mask_id) = part.mask_layer {
             if let Some(mask_part) = parts.iter().find(|p| p.id == *mask_id) {
                 let mb = BoneId::from_name(&mask_part.target).unwrap_or(BoneId::SpineUpper);
@@ -639,8 +685,15 @@ pub fn append_cutout_actor_draw_items_with_pivots(
             + tree_node.map_or(Vec3::ZERO, |n| n.total_offset);
         let eff_rot_deg = ov.and_then(|o| o.rotation_deg).unwrap_or(part.rotation_deg);
 
+        let deform_ov = clip_extras.and_then(|ex| {
+            ex.slot_deforms
+                .get(slot_key)
+                .or_else(|| ex.slot_deforms.get(&part.id))
+                .filter(|d| !d.is_empty())
+        });
+
         if skin_chain.len() >= 2 {
-            let mesh = build_skinned_attachment_mesh_with_pivot(
+            let mut mesh = build_skinned_attachment_mesh_with_pivot(
                 skel,
                 &skin_chain,
                 world_size,
@@ -650,6 +703,10 @@ pub fn append_cutout_actor_draw_items_with_pivots(
                 6,
                 14,
             );
+            if let Some(deltas) = deform_ov {
+                let cam_right = camera_facing_billboard_rot(camera.eye, skel.bone_pos(bone), false, 0.0) * Vec3::X;
+                apply_2d_vertex_deform(&mut mesh, deltas, cam_right, Vec3::Y, s);
+            }
             let mkey = cutout_dqs_mesh_key(actor_id, &part.id);
             renderer.upload_mesh(mkey, &mesh);
             let mut item = make_25d_card_draw_item(
@@ -693,13 +750,27 @@ pub fn append_cutout_actor_draw_items_with_pivots(
             * Mat4::from_scale(Vec3::new(sx, h, 1.0));
         let model = Mat4::from_rotation_translation(rot, anchor_pos) * pivot_local;
 
-        let mut item = make_25d_card_draw_item(
-            MESH_QUAD_25D,
-            model,
-            tex_key,
-            base_color,
-            DrawKind::CutoutPart(z_order),
-        );
+        let mut item = if let Some(deltas) = deform_ov {
+            let mut mesh = build_transformed_quad_grid_mesh(model, 4, 4, false);
+            apply_2d_vertex_deform(&mut mesh, deltas, rot * Vec3::X, rot * Vec3::Y, s);
+            let mkey = cutout_dqs_mesh_key(actor_id, &part.id);
+            renderer.upload_mesh(mkey, &mesh);
+            make_25d_card_draw_item(
+                mkey,
+                Mat4::IDENTITY,
+                tex_key,
+                base_color,
+                DrawKind::CutoutPart(z_order),
+            )
+        } else {
+            make_25d_card_draw_item(
+                MESH_QUAD_25D,
+                model,
+                tex_key,
+                base_color,
+                DrawKind::CutoutPart(z_order),
+            )
+        };
         if rel_img == part.image {
             if let Some([u, v, uw, vh]) = part.atlas_uv {
                 item.uv_transform = [uw, vh, u, v];
