@@ -36,6 +36,7 @@ pub mod microstock;
 pub mod motion;
 pub(crate) mod motion_blur;
 pub mod motion_linter;
+pub mod motion_registry;
 pub mod physics_bridge;
 pub mod presets;
 pub(crate) mod preview_browser;

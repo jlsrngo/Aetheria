@@ -1,5 +1,6 @@
 # FASE 1 — Specialized Engine Registry Berbasis Capability
 
+> **Status:** Implemented (`core/aetheria-engine/src/studio/motion_registry.rs` — `cargo test -p aetheria-engine --lib motion_registry`: 3 passed, 0 failed)  
 > **Ketergantungan:** Fase 0 selesai  
 > **Target Crate:** `core/aetheria-engine` (`src/studio/motion_registry.rs`) + metadata kontrak di `core/aetheria-motion`
 

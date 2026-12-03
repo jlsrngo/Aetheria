@@ -1,6 +1,6 @@
 # Motion Engine — Research, Reuse & Native Integration
 
-**Status:** rencana riset + implementasi. Dokumen sumber dipecah dari prompt root `aetheria-motion-engine-research-and-implementation-prompt.md`; tidak ada kode yang diubah.
+**Status:** Fase 0–1 Implemented (`AETHERIA_MOTION_ENGINE_REUSE_AUDIT.md`, `AETHERIA_MOTION_ENGINE_ARCHITECTURE.md`, `AETHERIA_CANONICAL_MOTION_SCHEMA.md`, `studio/motion_registry.rs`). Dokumen sumber dipecah dari prompt root `aetheria-motion-engine-research-and-implementation-prompt.md`.
 
 ## Tujuan
 
