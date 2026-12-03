@@ -35,3 +35,11 @@ Verified end-to-end against a 5-view (`0°, 45°, 90°, 135°, 180°`) turnaroun
 | **Tier 1 (`cutout_rig`)** | Multi-angle layered 2.5D cards (`front`, `three_quarter`, `side`, `three_quarter_back`, `back`) | Discrete sector snap | Yes (per-part `target` bone + DQS skinning) | Crisp original hand-drawn line art; no true back/side occlusion parallax inside one sector |
 | **Tier 2 (`visual_hull`)** | Watertight static surface-nets `.glb` + multi-view texture atlas | Yes (continuous 360°) | No (rigid prop until rigged) | Accurate exterior silhouette (`0.84–0.94` IoU); concavities bounded by convex visual hull |
 | **Tier 3 (`auto_rig_hull` / Blender bridge)** | Skinned 19-bone humanoid `.glb` (`JOINTS_0` / `WEIGHTS_0`) | Yes (continuous 360°) | Yes (`RigScene` FK/IK + `controlRigKeys` + `AnimationState`) | Cleanest elbow/shoulder separation requires open A/T-pose input sheets; arms-down sheets trade seam stretch |
+
+---
+
+## 4. Re-Verification on `autonomy/docs-closure` (`T006`)
+
+- `cargo test -p aetheria-rig --lib -- visual_hull sdf_extrude sheet_split auto_rig_hull cutout_rig turnaround_bake decal_paint raster_vectorize` -> **24 passed; 0 failed**.
+- `cargo test -p aetheria-engine --lib -- image_to_3d rig_blueprint_cmds rig_studio` -> **5 passed; 0 failed**.
+- **Scope Honesty:** Measured tests run on deterministic synthetic/mock fixtures; real owner-provided turnaround sheets (`scratch/refs/<id>-sheet.png`) remain tracked under `T013` (`BLOCKED`).
