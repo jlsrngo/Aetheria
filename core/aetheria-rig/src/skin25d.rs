@@ -18,12 +18,15 @@ fn default_clip_space() -> String {
 }
 
 /// Convex polygon clipping mask applied geometrically to a 2.5D part mesh (`Sutherland-Hodgman`).
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CutoutClipPolygonSpec {
     pub vertices: Vec<[f32; 2]>,
     #[serde(default = "default_clip_space")]
     pub space: String,
+    /// When true, subtracts the convex polygon (inverse cutout/hole punch) via disjoint half-space partitioning.
+    #[serde(default)]
+    pub inverted: bool,
 }
 
 pub const MAX_INFLUENCES: usize = 4;
@@ -466,12 +469,68 @@ fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
     }
 }
 
-/// Geometrically clips `mesh` against a convex 2D polygon using Sutherland-Hodgman half-space clipping,
-/// slicing triangles smoothly along boundary edges while preserving UV & normal interpolation.
-pub fn clip_mesh_by_convex_polygon(
+fn clip_half_space_polygon(
+    work: &[Vertex],
+    a: Vec2,
+    b: Vec2,
+    keep_inside: bool,
+    coord: &impl Fn(&Vertex) -> Vec2,
+) -> Vec<Vertex> {
+    if work.is_empty() {
+        return Vec::new();
+    }
+    let edge = b - a;
+    let signed_dist = |v: &Vertex| -> f32 {
+        let d = edge.perp_dot(coord(v) - a);
+        if keep_inside {
+            d
+        } else {
+            -d
+        }
+    };
+    let mut next = Vec::with_capacity(work.len() + 2);
+    let mut prev = work[work.len() - 1];
+    let mut prev_dist = signed_dist(&prev);
+    for &cur in work {
+        let cur_dist = signed_dist(&cur);
+        let prev_in = prev_dist >= -1e-6;
+        let cur_in = cur_dist >= -1e-6;
+        if cur_in != prev_in {
+            let denom = prev_dist - cur_dist;
+            let t = if denom.abs() > 1e-8 {
+                (prev_dist / denom).clamp(0.0, 1.0)
+            } else {
+                0.5
+            };
+            next.push(lerp_vertex(&prev, &cur, t));
+        }
+        if cur_in {
+            next.push(cur);
+        }
+        prev = cur;
+        prev_dist = cur_dist;
+    }
+    next
+}
+
+fn emit_convex_fan(out: &mut MeshData, poly: &[Vertex]) {
+    if poly.len() < 3 {
+        return;
+    }
+    let base = out.vertices.len() as u32;
+    out.vertices.extend_from_slice(poly);
+    for k in 1..(poly.len() - 1) {
+        out.indices.extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
+    }
+}
+
+/// Geometrically clips `mesh` against a convex 2D polygon using Sutherland-Hodgman half-space clipping
+/// (`inverted = false` keeps interior, `inverted = true` subtracts the polygon as disjoint exterior triangles).
+pub fn clip_mesh_by_convex_polygon_with_mode(
     mesh: &MeshData,
     poly_pts: &[Vec2],
     use_uv_space: bool,
+    inverted: bool,
 ) -> MeshData {
     if poly_pts.len() < 3 || mesh.indices.len() < 3 {
         return mesh.clone();
@@ -509,46 +568,40 @@ pub fn clip_mesh_by_convex_polygon(
             mesh.vertices[tri[1] as usize],
             mesh.vertices[tri[2] as usize],
         ];
-        for i in 0..poly.len() {
-            let a = poly[i];
-            let b = poly[(i + 1) % poly.len()];
-            let edge = b - a;
-            if work.is_empty() {
-                break;
-            }
-            let mut next = Vec::with_capacity(work.len() + 2);
-            let mut prev = work[work.len() - 1];
-            let mut prev_dist = edge.perp_dot(coord(&prev) - a);
-            for &cur in &work {
-                let cur_dist = edge.perp_dot(coord(&cur) - a);
-                let prev_in = prev_dist >= -1e-6;
-                let cur_in = cur_dist >= -1e-6;
-                if cur_in != prev_in {
-                    let denom = prev_dist - cur_dist;
-                    let t = if denom.abs() > 1e-8 {
-                        (prev_dist / denom).clamp(0.0, 1.0)
-                    } else {
-                        0.5
-                    };
-                    next.push(lerp_vertex(&prev, &cur, t));
+        if inverted {
+            for i in 0..poly.len() {
+                if work.len() < 3 {
+                    break;
                 }
-                if cur_in {
-                    next.push(cur);
+                let a = poly[i];
+                let b = poly[(i + 1) % poly.len()];
+                let outside = clip_half_space_polygon(&work, a, b, false, &coord);
+                emit_convex_fan(&mut out, &outside);
+                work = clip_half_space_polygon(&work, a, b, true, &coord);
+            }
+        } else {
+            for i in 0..poly.len() {
+                if work.len() < 3 {
+                    break;
                 }
-                prev = cur;
-                prev_dist = cur_dist;
+                let a = poly[i];
+                let b = poly[(i + 1) % poly.len()];
+                work = clip_half_space_polygon(&work, a, b, true, &coord);
             }
-            work = next;
-        }
-        if work.len() >= 3 {
-            let base = out.vertices.len() as u32;
-            out.vertices.extend_from_slice(&work);
-            for k in 1..(work.len() - 1) {
-                out.indices.extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
-            }
+            emit_convex_fan(&mut out, &work);
         }
     }
     out
+}
+
+/// Geometrically clips `mesh` against a convex 2D polygon using Sutherland-Hodgman half-space clipping,
+/// slicing triangles smoothly along boundary edges while preserving UV & normal interpolation.
+pub fn clip_mesh_by_convex_polygon(
+    mesh: &MeshData,
+    poly_pts: &[Vec2],
+    use_uv_space: bool,
+) -> MeshData {
+    clip_mesh_by_convex_polygon_with_mode(mesh, poly_pts, use_uv_space, false)
 }
 
 /// Computes a camera-facing billboard quaternion at `world_pos` with optional upright Y-only axis
@@ -721,5 +774,23 @@ mod tests {
             assert!(v.uv[0] <= 0.5001, "uv.x escaped clip right: {}", v.uv[0]);
             assert!(v.uv[1] <= 0.5001, "uv.y escaped clip bottom: {}", v.uv[1]);
         }
+
+        // Verify inverse clipping partitions area cleanly (2x2 world area = 4.0)
+        let tri_area_2d = |m: &MeshData| -> f32 {
+            m.indices
+                .chunks_exact(3)
+                .map(|c| {
+                    let a = m.vertices[c[0] as usize].uv;
+                    let b = m.vertices[c[1] as usize].uv;
+                    let d = m.vertices[c[2] as usize].uv;
+                    0.5 * ((b[0] - a[0]) * (d[1] - a[1]) - (b[1] - a[1]) * (d[0] - a[0])).abs()
+                })
+                .sum()
+        };
+        let inv_clipped = clip_mesh_by_convex_polygon_with_mode(&quad, &clip_poly, true, true);
+        let a_in = tri_area_2d(&clipped);
+        let a_out = tri_area_2d(&inv_clipped);
+        assert!((a_in - 0.25).abs() < 1e-4, "expected 0.25 UV inside, got {a_in}");
+        assert!((a_out - 0.75).abs() < 1e-4, "expected 0.75 UV outside, got {a_out}");
     }
 }

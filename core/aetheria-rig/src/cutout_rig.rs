@@ -15,8 +15,8 @@ use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::skin25d::{
     apply_2d_vertex_deform, build_skinned_attachment_mesh_with_pivot,
-    build_transformed_quad_grid_mesh, camera_facing_billboard_rot, clip_mesh_by_convex_polygon,
-    make_25d_card_draw_item, CutoutClipPolygonSpec,
+    build_transformed_quad_grid_mesh, camera_facing_billboard_rot,
+    clip_mesh_by_convex_polygon_with_mode, make_25d_card_draw_item, CutoutClipPolygonSpec,
 };
 use glam::{Mat4, Quat, Vec2, Vec3};
 use serde::{Deserialize, Serialize};
@@ -492,7 +492,7 @@ fn maybe_clip_mesh(
     let out = if let Some(clip) = clip_ov {
         let poly: Vec<Vec2> = clip.vertices.iter().map(|p| Vec2::new(p[0], p[1])).collect();
         let uv_space = !clip.space.eq_ignore_ascii_case("world_xy");
-        clip_mesh_by_convex_polygon(&mesh, &poly, uv_space)
+        clip_mesh_by_convex_polygon_with_mode(&mesh, &poly, uv_space, clip.inverted)
     } else {
         mesh
     };
@@ -912,6 +912,7 @@ mod tests {
         clipped_loaded.spec.views.front[0].clip_polygon = Some(CutoutClipPolygonSpec {
             vertices: vec![[0.0, 0.0], [0.5, 0.0], [0.5, 1.0], [0.0, 1.0]],
             space: "uv".into(),
+            inverted: false,
         });
         let mut ex = EvaluatedClipExtras::default();
         ex.slot_z_deltas.insert(clipped_loaded.spec.views.front[1].id.clone(), 50);

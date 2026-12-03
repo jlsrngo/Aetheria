@@ -116,6 +116,17 @@ pub enum RigConstraintKind {
         #[serde(default = "default_true")]
         follow_curve_tangent: bool,
     },
+    /// Multi-bone Spine-style Path Constraint placing a chain of bones at arc-length `spacing` offsets.
+    PathChain {
+        chain_bones: Vec<BoneId>,
+        points: Vec<[f32; 3]>,
+        progress: f32,
+        spacing: f32,
+        #[serde(default)]
+        loop_path: bool,
+        #[serde(default = "default_true")]
+        follow_curve_tangent: bool,
+    },
     /// Multi-channel transform constraint mixing translation, rotation, scale, and XY shear from `source_bone`.
     Transform {
         source_bone: BoneId,
@@ -285,6 +296,26 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                     check_vec3(*p, &format!("{}.points[{}]", c.id, i))?;
                 }
             }
+            RigConstraintKind::PathChain {
+                chain_bones,
+                points,
+                progress,
+                spacing,
+                ..
+            } => {
+                if chain_bones.is_empty() {
+                    return Err(format!("[PERIKSA] PathChain '{}' needs at least 1 bone", c.id));
+                }
+                if points.len() < 2 {
+                    return Err(format!("[PERIKSA] PathChain '{}' needs at least 2 points", c.id));
+                }
+                if !progress.is_finite() || !spacing.is_finite() {
+                    return Err(format!("[PERIKSA] PathChain '{}' non-finite progress/spacing", c.id));
+                }
+                for (i, p) in points.iter().enumerate() {
+                    check_vec3(*p, &format!("{}.points[{}]", c.id, i))?;
+                }
+            }
             RigConstraintKind::Transform {
                 source_bone,
                 mix_rotate,
@@ -398,6 +429,29 @@ fn build_basis_for_axes(track_axis: TrackAxis, track_dir: Vec3, up_axis: TrackAx
     let world_m = Mat3::from_cols(dir, ortho_up, world_s);
     let local_m = Mat3::from_cols(local_t, local_u, local_s);
     Quat::from_mat3(&(world_m * local_m.transpose())).normalize()
+}
+
+fn apply_path_sample(
+    cur: RigBonePose,
+    points: &[[f32; 3]],
+    progress_01: f32,
+    follow_curve_tangent: bool,
+    w: f32,
+) -> RigBonePose {
+    let mut next = cur;
+    let start = Vec3::from_array(points[0]);
+    let end = Vec3::from_array(points[points.len() - 1]);
+    let wps = &points[1..points.len() - 1];
+    let sample = sample_arc_length_path(start, wps, end, progress_01);
+    next.position = cur.position.lerp(sample.pos, w);
+    if follow_curve_tangent {
+        let mut qb = build_basis_for_axes(TrackAxis::PosZ, sample.tangent, TrackAxis::PosY, Vec3::Y);
+        if cur.rotation.dot(qb) < 0.0 {
+            qb = -qb;
+        }
+        next.rotation = cur.rotation.slerp(qb, w);
+    }
+    next
 }
 
 /// Evaluates the validated constraint stack deterministically onto mutable bone poses.
@@ -552,25 +606,35 @@ pub fn apply_rig_constraints(
                 follow_curve_tangent,
             } => {
                 let p = path_progress_override.unwrap_or(*progress).clamp(0.0, 1.0);
-                let start = Vec3::from_array(points[0]);
-                let end = Vec3::from_array(points[points.len() - 1]);
-                let wps = &points[1..points.len() - 1];
-                let sample = sample_arc_length_path(start, wps, end, p);
-                next.position = cur.position.lerp(sample.pos, w);
-                if *follow_curve_tangent {
-                    let fwd = sample.tangent;
-                    let target_rot = build_basis_for_axes(
-                        TrackAxis::PosZ,
-                        fwd,
-                        TrackAxis::PosY,
-                        Vec3::Y,
-                    );
-                    let mut qb = target_rot;
-                    if cur.rotation.dot(qb) < 0.0 {
-                        qb = -qb;
-                    }
-                    next.rotation = cur.rotation.slerp(qb, w);
+                next = apply_path_sample(cur, points, p, *follow_curve_tangent, w);
+            }
+            RigConstraintKind::PathChain {
+                chain_bones,
+                points,
+                progress,
+                spacing,
+                loop_path,
+                follow_curve_tangent,
+            } => {
+                let base_p = path_progress_override.unwrap_or(*progress);
+                for (idx, &bone) in chain_bones.iter().enumerate() {
+                    let Some(bone_cur) = poses.get(&bone).copied() else {
+                        return Err(format!(
+                            "[PERIKSA] chain bone {:?} missing from rig pose map for constraint '{}'",
+                            bone, c.id
+                        ));
+                    };
+                    let raw_p = base_p + (idx as f32) * *spacing;
+                    let p = if *loop_path {
+                        raw_p.rem_euclid(1.0)
+                    } else {
+                        raw_p.clamp(0.0, 1.0)
+                    };
+                    let sampled = apply_path_sample(bone_cur, points, p, *follow_curve_tangent, w);
+                    poses.insert(bone, sampled);
                 }
+                // Chain bones are updated directly; preserve target_bone unchanged unless it appeared in chain_bones.
+                continue;
             }
             RigConstraintKind::Transform {
                 source_bone,
@@ -858,5 +922,48 @@ mod tests {
         target.set_euler(BoneId::Head, 0.0, 1.0, 0.0);
         let mid = evaluate_slider_pose_mix(&crate::skeleton::SkeletonPose::default(), &target, 0.5);
         assert!(mid.local_rot[BoneId::Head.idx()].to_euler(EulerRot::YXZ).0 > 0.45);
+    }
+
+    #[test]
+    fn path_chain_places_multiple_bones_by_arc_length_spacing_and_wraps_on_loop() {
+        let mut poses = base_poses();
+        // 1. Straight collinear path verifies exact arc-length wrapping (`0.75 -> 3.0`, `0.0 -> 0.0`, `0.25 -> 1.0`)
+        let stack = vec![RigConstraintSpec {
+            id: "ribbon_chain".into(),
+            target_bone: BoneId::Root,
+            influence: 1.0,
+            kind: RigConstraintKind::PathChain {
+                chain_bones: vec![BoneId::HandL, BoneId::FootL, BoneId::Head],
+                points: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [4.0, 0.0, 0.0]],
+                progress: 0.25,
+                spacing: 0.25,
+                loop_path: true,
+                follow_curve_tangent: true,
+            },
+        }];
+
+        apply_rig_constraints(&mut poses, &stack, Some(0.75)).expect("path chain");
+        assert!((poses[&BoneId::HandL].position.x - 3.0).abs() < 1e-3);
+        assert!((poses[&BoneId::FootL].position.x - 0.0).abs() < 1e-3);
+        assert!((poses[&BoneId::Head].position.x - 1.0).abs() < 1e-3);
+
+        // 2. Curved Catmull-Rom L-path verifies smooth tangent alignment toward +Z near path end
+        let curved = vec![RigConstraintSpec {
+            id: "curved_chain".into(),
+            target_bone: BoneId::Root,
+            influence: 1.0,
+            kind: RigConstraintKind::PathChain {
+                chain_bones: vec![BoneId::HandL, BoneId::Head],
+                points: vec![[0.0, 0.0, 0.0], [2.0, 0.0, 0.0], [2.0, 0.0, 2.0]],
+                progress: 0.90,
+                spacing: 0.05,
+                loop_path: false,
+                follow_curve_tangent: true,
+            },
+        }];
+        apply_rig_constraints(&mut poses, &curved, None).expect("curved chain");
+        let fwd = poses[&BoneId::HandL].rotation * Vec3::Z;
+        assert!(poses[&BoneId::HandL].position.z > 0.8);
+        assert!(fwd.z > 0.7, "curved tangent should bend toward +Z: {:?}", fwd);
     }
 }

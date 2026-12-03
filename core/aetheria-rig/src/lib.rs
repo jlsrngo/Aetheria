@@ -81,6 +81,8 @@ pub mod sheet_split;
 pub mod silhouette_qa;
 pub mod skeleton;
 pub mod skin25d;
+#[cfg(feature = "spine-importer")]
+pub mod spine_importer;
 pub mod unified_anime_base;
 pub mod vector2d;
 pub mod visual_hull;

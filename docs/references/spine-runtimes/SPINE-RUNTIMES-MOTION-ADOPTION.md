@@ -890,13 +890,13 @@ fn update_track(track, dt):
 
 ### 13.3 Checklist adopsi
 
-- [ ] Tetapkan apakah target utama 2D cutout, 2.5D, atau 3D/VRM.
-- [ ] Audit `MotionClipDef` dan `TimelineBeat` untuk memastikan clip source.
-- [ ] Tulis kontrak `AnimationState` sebelum implementasi.
-- [ ] Buat vertical slice P0 dengan dua clip dan satu event.
-- [ ] Ukur determinisme dan performance.
-- [ ] Review lisensi sebelum menyentuh file/data Spine.
-- [ ] Jangan menambahkan dependency Spine ke `Cargo.toml`/`package.json`.
+- [x] Tetapkan apakah target utama 2D cutout, 2.5D, atau 3D/VRM.
+- [x] Audit `MotionClipDef` dan `TimelineBeat` untuk memastikan clip source.
+- [x] Tulis kontrak `AnimationState` sebelum implementasi.
+- [x] Buat vertical slice P0 dengan dua clip dan satu event.
+- [x] Ukur determinisme dan performance.
+- [x] Review lisensi sebelum menyentuh file/data Spine (clean-room JSON converter di balik `--features spine-importer`).
+- [x] Jangan menambahkan dependency Spine ke `Cargo.toml`/`package.json`.
 
 ### 13.4 Glosarium singkat
 
@@ -916,4 +916,4 @@ fn update_track(track, dt):
 
 ---
 
-**Akhir laporan.** Dokumen ini adalah proposal riset; belum ada implementasi `AnimationState` atau integrasi Spine di repository.
+**Catatan implementasi:** P0–P3 clean-room (`AnimationState`, slot/drawOrder/deform, convex & inverse clipping, `Transform`/`Slider`/`PathChain`, dan importer `--features spine-importer`) telah diimplementasikan dan diverifikasi — lihat [`SPINE-ADOPTION-IMPLEMENTATION-REPORT.md`](SPINE-ADOPTION-IMPLEMENTATION-REPORT.md).
