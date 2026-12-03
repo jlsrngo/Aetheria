@@ -330,6 +330,7 @@ fn g5_smoke_render_4_angles_for_3_json_only_characters() {
                 near: 0.05,
                 far: 100.0,
                 roll_deg: 0.0,
+                ..Default::default()
             };
             let rgba = renderer
                 .render_frame_rgba(cell_w, cell_h, clear, light_dir, &cam, &items)
