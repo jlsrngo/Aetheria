@@ -283,24 +283,13 @@ mod tests {
             pos: Vec3::new(0.0, 0.0, t * speed),
             yaw_deg: 0.0,
             base_action: "walk".to_string(),
-            upper_action: None,
-            upper_weight: 0.0,
             local_t: t,
             beat_dur: 5.0,
             beat_progress: (t / 5.0).clamp(0.0, 1.0),
             move_speed: speed,
             seat_height: 0.28,
             expr: "senang".to_string(),
-            look_at: [0.0, 0.0],
-            bvh_path: None,
-            motion_clip: None,
-            speaking: false,
-            hand_pose: None,
-            hand_l_pose: None,
-            hand_r_pose: None,
-            focus_target: None,
-            reach_prop: None,
-            reach_hand: None,
+            ..Default::default()
         }
     }
 

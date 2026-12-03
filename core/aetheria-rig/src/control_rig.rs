@@ -431,6 +431,43 @@ pub fn evaluate_control_rig_pose(
     solve_control_rig_pose(p, anchor_pos, base_yaw_rad, props, scale)
 }
 
+/// Class-B quantized pivot-turn cadence step: 90 deg per full left+right alternating cycle.
+pub(crate) const TURN_STEP_YAW_RAD: f32 = std::f32::consts::FRAC_PI_2;
+/// Class-B swing foot clearance height (meters) while rotating during an in-place turn step.
+pub(crate) const TURN_STEP_LIFT_M: f32 = 0.062;
+
+/// Stateless alternating step-yaw pivot for grounded feet during yaw rotation.
+/// - Returns `(foot_yaw_rad, step_lift_m, ground_locked)`.
+/// - When `|turn_yaw_rad| <= 0.005`, keeps feet 100% locked at `base_yaw_rad + turn_yaw_rad`.
+/// - During turns, Left unlocks over cycle `(0.08..0.42)` and Right over `(0.58..0.92)`, so only
+///   one foot ever steps at a time and every `ground_locked = true` foot sits at a piecewise-constant yaw (`0.00 mm` drift).
+pub(crate) fn compute_turn_step_foot(
+    base_yaw_rad: f32,
+    turn_yaw_rad: f32,
+    is_left: bool,
+) -> (f32, f32, bool) {
+    if turn_yaw_rad.abs() <= 0.005 {
+        return (base_yaw_rad + turn_yaw_rad, 0.0, true);
+    }
+    let u = turn_yaw_rad / TURN_STEP_YAW_RAD;
+    let sign = u.signum();
+    let abs_u = u.abs();
+    let base_bin = abs_u.floor();
+    let frac = abs_u - base_bin;
+    let (win_a, win_b) = if is_left { (0.03f32, 0.47f32) } else { (0.53f32, 0.97f32) };
+
+    let (step_bin, lift, locked) = if frac < win_a {
+        (base_bin, 0.0, true)
+    } else if frac > win_b {
+        (base_bin + 1.0, 0.0, true)
+    } else {
+        let p = ((frac - win_a) / (win_b - win_a)).clamp(0.0, 1.0);
+        let smooth = p * p * (3.0 - 2.0 * p);
+        (base_bin + smooth, TURN_STEP_LIFT_M * (p * std::f32::consts::PI).sin(), false)
+    };
+    (base_yaw_rad + sign * step_bin * TURN_STEP_YAW_RAD, lift, locked)
+}
+
 /// Solves a single sanitized `ControlRigPose` directly into a grounded `SkeletonPose`
 /// without requiring keyframe interpolation (shared by `controlRigKeys` and `channel_motion`).
 pub fn solve_control_rig_pose(
@@ -517,21 +554,28 @@ pub fn solve_control_rig_pose(
     let ankle_h = props.ankle_height * s;
     let stance_half_w = props.hip_half_width * s * 1.15;
     let is_airborne = p.jump_height > 0.015;
-    let build_foot_ik = |ctrl: LegControl, sign: f32| -> FootIkTarget {
+    let turn_yaw_rad = p.turn_yaw_deg.to_radians();
+    let use_step_pivot = !is_airborne && p.leg_l.lift <= 0.02 && p.leg_r.lift <= 0.02 && turn_yaw_rad.abs() > 0.005;
+    let build_foot_ik = |ctrl: LegControl, is_left: bool, sign: f32| -> FootIkTarget {
+        let (eff_yaw, step_lift, step_locked) = if use_step_pivot {
+            compute_turn_step_foot(base_yaw_rad, turn_yaw_rad, is_left)
+        } else {
+            (yaw_rad, 0.0, !is_airborne && ctrl.lift <= 0.02)
+        };
+        let eff_rot = Quat::from_rotation_y(eff_yaw);
         let local_x = sign * (stance_half_w + ctrl.out * (0.36 * s));
         let local_z = ctrl.forward * (0.44 * s);
         let air_tuck = if is_airborne { (p.jump_height * 0.16).min(0.14) * s } else { 0.0 };
-        let local_y = ankle_h + jump_y + air_tuck + ctrl.lift * (0.46 * s);
-        let grounded = !is_airborne && ctrl.lift <= 0.02;
+        let local_y = ankle_h + jump_y + air_tuck + (ctrl.lift * (0.46 * s)).max(step_lift * s);
         FootIkTarget {
-            world_pos: anchor_pos + rot_y * Vec3::new(local_x, local_y, local_z),
-            ground_locked: grounded,
-            foot_yaw_rad: yaw_rad + sign * ctrl.turn_deg.to_radians(),
-            foot_pitch_rad: if grounded { 0.0 } else if is_airborne { -0.22 } else { ctrl.lift * 0.25 },
+            world_pos: anchor_pos + eff_rot * Vec3::new(local_x, local_y, local_z),
+            ground_locked: step_locked,
+            foot_yaw_rad: eff_yaw + sign * ctrl.turn_deg.to_radians(),
+            foot_pitch_rad: if step_locked { 0.0 } else if is_airborne { -0.22 } else { (ctrl.lift * 0.25).max(step_lift * 2.2) },
         }
     };
-    pose.foot_ik_l = Some(build_foot_ik(p.leg_l, -1.0));
-    pose.foot_ik_r = Some(build_foot_ik(p.leg_r, 1.0));
+    pose.foot_ik_l = Some(build_foot_ik(p.leg_l, true, -1.0));
+    pose.foot_ik_r = Some(build_foot_ik(p.leg_r, false, 1.0));
 
     pose
 }

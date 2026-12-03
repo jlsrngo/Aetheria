@@ -311,11 +311,17 @@ fn apply_rig_pose_group_mask(
     };
     if groups.contains("root") {
         let base_yaw = base_defaults.map(|b| b.root_yaw_rad).unwrap_or(tl.yaw_deg.to_radians());
+        let base_pos = base_defaults.map(|b| b.root_pos).unwrap_or(tl.pos);
         pose.root_yaw_rad += overlay.root_yaw_rad - base_yaw;
-        let base_pelvis_y = base_defaults.map(|b| b.pelvis_offset.y).unwrap_or(0.0);
-        let base_pelvis_x = base_defaults.map(|b| b.pelvis_offset.x).unwrap_or(0.0);
-        pose.pelvis_offset.x += overlay.pelvis_offset.x - base_pelvis_x;
-        pose.pelvis_offset.y += overlay.pelvis_offset.y - base_pelvis_y;
+        pose.root_pos += overlay.root_pos - base_pos;
+        if (overlay.root_pos.y - base_pos.y).abs() > 0.015 {
+            if !groups.contains("legL") {
+                pose.foot_ik_l = overlay.foot_ik_l;
+            }
+            if !groups.contains("legR") {
+                pose.foot_ik_r = overlay.foot_ik_r;
+            }
+        }
     }
     let head_locked = groups.contains("head");
     if head_locked {
@@ -323,7 +329,8 @@ fn apply_rig_pose_group_mask(
     }
     if groups.contains("torso") {
         copy(pose, &[BoneId::Pelvis, BoneId::SpineLower, BoneId::SpineUpper]);
-        pose.pelvis_offset.y += overlay.pelvis_offset.y;
+        let base_pelvis_y = base_defaults.map(|b| b.pelvis_offset.y).unwrap_or(0.0);
+        pose.pelvis_offset.y += overlay.pelvis_offset.y - base_pelvis_y;
     }
     if groups.contains("clavicle") {
         copy(pose, &[BoneId::ClavicleL, BoneId::ClavicleR]);
@@ -413,8 +420,13 @@ pub fn apply_control_rig_keys_overlay(
     apply_rig_pose_group_mask(pose, &overlay, None, &groups, (hp, hl, hr), tl)
 }
 
+/// Class-B smooth entry/exit blend window (seconds) for beat semantic `focusTarget`/`reachProp`.
+const SEMANTIC_BLEND_SEC: f32 = 0.45;
+/// Class-B lateral half-separation (meters) when `reachHand = "both"` grasps a prop without side collisions.
+const BOTH_HANDS_HALF_SPAN_M: f32 = 0.14;
+
 /// Applies beat-level `focusTarget` (look-at) and `reachProp` (2-bone hand IK) semantic actions
-/// using the unified `resolved_props` world positions (single source of truth shared with renderer & camera).
+/// with smooth entry/exit beat-boundary envelopes and separated dual-hand grips for `both`.
 /// Returns `true` when `focusTarget` controlled the head/neck orientation.
 pub fn apply_beat_semantic_targets(
     pose: &mut SkeletonPose,
@@ -428,6 +440,16 @@ pub fn apply_beat_semantic_targets(
     scale: f32,
     t: f32,
 ) -> bool {
+    let dur = tl.beat_dur.max(1e-3);
+    let ramp = SEMANTIC_BLEND_SEC.min(dur * 0.35).max(1e-4);
+    let w_in = crate::motion::eval_ease(Some("in_out_cubic"), (tl.local_t / ramp).clamp(0.0, 1.0));
+    let rem = (dur - tl.local_t).max(0.0);
+    let w_out = crate::motion::eval_ease(Some("in_out_cubic"), (rem / ramp).clamp(0.0, 1.0));
+    let sem_w = w_in.min(w_out).clamp(0.0, 1.0);
+    if sem_w <= 1e-4 {
+        return false;
+    }
+
     let resolve_prop_entry = |id: &str| -> Option<(Vec3, f32)> {
         if let Some(rmap) = resolved_props {
             if let Some(&(wp, _, ws)) = rmap.get(id) {
@@ -463,9 +485,11 @@ pub fn apply_beat_semantic_targets(
                 while rel_yaw < -std::f32::consts::PI { rel_yaw += std::f32::consts::TAU; }
                 let clamped_yaw = rel_yaw.clamp(-65.0f32.to_radians(), 65.0f32.to_radians());
                 let pitch = (-to.y).atan2(horiz.length()).clamp(-38.0f32.to_radians(), 38.0f32.to_radians());
-                pose.set_rot(BoneId::Neck, Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.38, pitch * 0.38, 0.0));
-                pose.set_rot(BoneId::Head, Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.62, pitch * 0.62, 0.0));
-                did_focus = true;
+                let tgt_neck = Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.38, pitch * 0.38, 0.0);
+                let tgt_head = Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.62, pitch * 0.62, 0.0);
+                pose.local_rot[BoneId::Neck.idx()] = pose.local_rot[BoneId::Neck.idx()].slerp(tgt_neck, sem_w);
+                pose.local_rot[BoneId::Head.idx()] = pose.local_rot[BoneId::Head.idx()].slerp(tgt_head, sem_w);
+                did_focus = sem_w > 0.35;
             }
         }
     }
@@ -479,15 +503,21 @@ pub fn apply_beat_semantic_targets(
             let char_back = (rot_y * Vec3::NEG_Z).normalize();
             let char_right = (rot_y * Vec3::X).normalize();
             let mode = tl.reach_hand.as_deref().unwrap_or("right").trim().to_ascii_lowercase();
+            let skel_cur = crate::skeleton::WorldSkeleton::solve(pose, a_props, scale);
+            let half_span = (BOTH_HANDS_HALF_SPAN_M * p_scale.max(0.5)).clamp(0.08, 0.24);
             if mode == "left" || mode == "both" {
+                let raw_goal = if mode == "both" { goal - char_right * half_span } else { goal };
+                let hand_cur = skel_cur.bone_pos(BoneId::HandL);
                 pose.hand_ik_l = Some(HandIkTarget {
-                    world_pos: goal,
+                    world_pos: hand_cur.lerp(raw_goal, sem_w),
                     pole_dir: (char_back - char_right * 0.45).normalize(),
                 });
             }
             if mode == "right" || mode == "both" {
+                let raw_goal = if mode == "both" { goal + char_right * half_span } else { goal };
+                let hand_cur = skel_cur.bone_pos(BoneId::HandR);
                 pose.hand_ik_r = Some(HandIkTarget {
-                    world_pos: goal,
+                    world_pos: hand_cur.lerp(raw_goal, sem_w),
                     pole_dir: (char_back + char_right * 0.45).normalize(),
                 });
             }

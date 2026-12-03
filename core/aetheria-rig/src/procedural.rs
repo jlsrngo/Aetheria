@@ -365,12 +365,37 @@ fn build_base_pose(
                 (global_t * 0.58 + 0.3).sin() * 0.11,
                 -0.03 + sway_lag * 0.048,
             );
-            let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
-            // Natural staggered contrapposto foot placement (never frozen parallel robot feet!)
-            fl.world_pos += rot * Vec3::new(-0.012 * scale, 0.0, -0.038 * scale);
-            fl.foot_yaw_rad = yaw_rad - 0.10;
-            fr.world_pos += rot * Vec3::new(0.016 * scale, 0.0, 0.058 * scale);
-            fr.foot_yaw_rad = yaw_rad + 0.18;
+            let (fl, fr) = if st.turn_delta_deg.abs() > 1.0 {
+                let hip_w = props.hip_half_width * scale * 1.06;
+                let base_y = st.turn_start_yaw_deg.to_radians();
+                let turn_y = (st.yaw_deg - st.turn_start_yaw_deg).to_radians();
+                let (yl, ll, lock_l) = crate::control_rig::compute_turn_step_foot(base_y, turn_y, true);
+                let (yr, lr, lock_r) = crate::control_rig::compute_turn_step_foot(base_y, turn_y, false);
+                let rl = Quat::from_rotation_y(yl);
+                let rr = Quat::from_rotation_y(yr);
+                (
+                    FootIkTarget {
+                        world_pos: st.pos + rl * Vec3::new(-hip_w - 0.012 * scale, ankle_h + ll * scale, -0.038 * scale),
+                        ground_locked: lock_l,
+                        foot_yaw_rad: yl - 0.10,
+                        foot_pitch_rad: if lock_l { 0.0 } else { ll * 2.2 },
+                    },
+                    FootIkTarget {
+                        world_pos: st.pos + rr * Vec3::new(hip_w + 0.016 * scale, ankle_h + lr * scale, 0.058 * scale),
+                        ground_locked: lock_r,
+                        foot_yaw_rad: yr + 0.18,
+                        foot_pitch_rad: if lock_r { 0.0 } else { lr * 2.2 },
+                    },
+                )
+            } else {
+                let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.0);
+                // Natural staggered contrapposto foot placement (never frozen parallel robot feet!)
+                fl.world_pos += rot * Vec3::new(-0.012 * scale, 0.0, -0.038 * scale);
+                fl.foot_yaw_rad = yaw_rad - 0.10;
+                fr.world_pos += rot * Vec3::new(0.016 * scale, 0.0, 0.058 * scale);
+                fr.foot_yaw_rad = yaw_rad + 0.18;
+                (fl, fr)
+            };
             pose.foot_ik_l = Some(fl);
             pose.foot_ik_r = Some(fr);
             pose.set_euler(BoneId::UpperArmL, 0.06 + sway * 0.035, 0.0, -0.14 - breath * 0.03);

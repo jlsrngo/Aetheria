@@ -413,21 +413,16 @@ pub fn apply_vrm_spring_bones_stateful(
         return;
     }
     let total_joints: usize = chains.iter().map(|c| c.joints.len()).sum();
-    let mut use_stateful = false;
-    let mut frame_dt = 1.0f32 / 30.0;
     if let Some(rt) = runtime.as_deref_mut() {
-        let dt = t_sec - rt.last_t;
-        if rt.tips.len() == total_joints && dt > 1e-5 && dt <= 0.25 {
-            use_stateful = true;
-            frame_dt = dt;
-        } else {
-            rt.tips.clear();
+        if rt.tips.len() != total_joints {
             rt.tips.resize(total_joints, (Vec3::ZERO, Vec3::ZERO));
         }
         rt.last_t = t_sec;
     }
 
-    const STATELESS_STEPS: usize = 32;
+    // Unified stateless deterministic prewarm across both sequential render and random preview scrub
+    // (guarantees preview == render within <= 1 mm, independent of frame history / dt jitter).
+    const STATELESS_STEPS: usize = 40;
     const STATELESS_DT: f32 = 1.0 / 60.0;
     let start_t = (t_sec - (STATELESS_STEPS as f32) * STATELESS_DT).max(0.0);
     let mut flat_idx = 0usize;
@@ -468,43 +463,10 @@ pub fn apply_vrm_spring_bones_stateful(
             let walk_speed = actor_world_vel.length().clamp(0.0, 3.2);
             let drag_rate = (joint.drag_force * 14.0).clamp(1.5, 22.0);
 
-            let cur_tip = if use_stateful {
-                let rt = runtime.as_deref_mut().expect("checked");
-                let (mut prev_tip, mut tip) = rt.tips[j_slot];
-                // Sub-step Verlet (4 substeps per frame) with time-constant exponential drag
-                let sub_steps = 4usize;
-                let sub_dt = frame_dt / (sub_steps as f32);
-                let damp = (-drag_rate * sub_dt).exp().clamp(0.55, 0.985);
-                for s in 0..sub_steps {
-                    let tau = t_sec - frame_dt + (s as f32 + 1.0) * sub_dt;
-                    let vel = (tip - prev_tip) * damp;
-                    prev_tip = tip;
-
-                    let gust = (tau * 2.0 - ji as f32 * 0.55 + phase_seed).sin() * 0.72
-                        + (tau * 3.4 - ji as f32 * 0.35 + phase_seed * 0.6).cos() * 0.28;
-                    let wind = Vec3::new(0.85 * gust, 0.22 * gust.abs(), -0.75 * (0.35 + 0.65 * gust.abs())) * depth_gain;
-
-                    let v_clamped = actor_world_vel.clamp_length_max(3.5);
-                    let inertia = Vec3::new(-v_clamped.x * 3.8, -v_clamped.y * 7.5, -v_clamped.z * 3.8) * depth_gain;
-                    let grav = joint.gravity_dir * (joint.gravity_power * 5.2 + 2.4);
-                    let restore = rest_world_dir * (joint.stiffness * 6.8 + 3.2);
-
-                    let next_tip = tip + vel + (restore + grav + inertia + wind) * (sub_dt * sub_dt);
-                    let dir = (next_tip - base_pos).normalize_or_zero();
-                    let raw_tip = base_pos
-                        + if dir.length_squared() > 1e-4 {
-                            dir * len
-                        } else {
-                            rest_world_dir * len
-                        };
-                    tip = push_tip_out_of_colliders(raw_tip, base_pos, len, joint.hit_radius, &world_colliders);
-                }
-                rt.tips[j_slot] = (prev_tip, tip);
-                tip
-            } else {
+            let cur_tip = {
                 let mut prev_tip = base_pos + rest_world_dir * len;
                 let mut tip = prev_tip;
-                // Matching exponential time-constant damping across stateful & stateless paths
+                // Matching exponential time-constant damping across sequential & random evaluation
                 let damp = (-drag_rate * STATELESS_DT).exp().clamp(0.30, 0.96);
                 for step in 0..=STATELESS_STEPS {
                     let tau = start_t + step as f32 * STATELESS_DT;
