@@ -4,6 +4,7 @@
 //! Universal Motion JSON drives Rig (3D/2.5D), Objects, Cameras, and 2D/HTML/SVG/Text/Shape/Effects.
 
 pub mod contract;
+pub mod coordinator;
 pub mod effects;
 pub mod interaction;
 pub mod interpolation;
@@ -14,10 +15,16 @@ pub mod visual_effects;
 
 pub use contract::{
     migrate_universal_motion_json, validate_universal_motion_doc,
-    validate_universal_motion_doc_with_registry, AttachmentSpec, TransformSpec, UniversalAction,
+    validate_universal_motion_doc_with_registry, AttachmentSpec, CameraTrackingExtensionSpec,
+    FacialExtensionSpec, MocapExtensionSpec, MotionExtensionsSpec, PhysicsExtensionSpec,
+    PhysicsMode, RigExtensionSpec, SecondaryExtensionSpec, TransformSpec, UniversalAction,
     UniversalActor, UniversalCamera, UniversalChannelTrack, UniversalDomain, UniversalKeyframe,
     UniversalMotionDoc, UniversalObject, UniversalTarget, UniversalTimelineItem,
     CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
+};
+pub use coordinator::{
+    coordinate_motion_claims, ArbitrationRecord, CoordinatedExecutionPlan, CoordinatorPassStage,
+    JointGroup, KinematicsSource, MotionClaim, ScheduledMotionPass,
 };
 pub use effects::{
     composite_effects_rgba, eval_effect_at_time, evaluate_effect_stack, hash_effects_prefix,

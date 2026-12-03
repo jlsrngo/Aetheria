@@ -1,5 +1,6 @@
 # FASE 2 — Unified Contract Extensions & Motion Conflict Coordinator
 
+> **Status:** Implemented (`core/aetheria-motion/src/{contract.rs,coordinator.rs}` — `cargo test -p aetheria-motion`: 15 unit + 2 integration passed, 0 failed; `motion_adapter`: 2 passed, 0 failed)  
 > **Ketergantungan:** Fase 1 (`motion_registry`)  
 > **Target Crate:** `core/aetheria-motion` & `core/aetheria-rig`
 

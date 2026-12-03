@@ -113,6 +113,7 @@ pub fn rig_film_to_universal_motion(spec: &RigFilmSpec) -> Result<UniversalMotio
         custom_channels: Vec::new(),
         timeline,
         channels: Vec::new(),
+        extensions: None,
     };
     validate_universal_motion_doc(&doc)?;
     Ok(doc)

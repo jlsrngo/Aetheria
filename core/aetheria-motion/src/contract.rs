@@ -188,6 +188,104 @@ pub struct UniversalTimelineItem {
     pub effects: Vec<EffectSpec>,
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RigExtensionSpec {
+    #[serde(default)]
+    pub actor_rig_ref: Option<String>,
+    #[serde(default)]
+    pub control_rig_layer_mode: Option<String>,
+    #[serde(default)]
+    pub personality: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PhysicsMode {
+    #[default]
+    PropOnly,
+    Ballistic,
+    RagdollSegment,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PhysicsExtensionSpec {
+    #[serde(default)]
+    pub mode: PhysicsMode,
+    #[serde(default)]
+    pub collision_layer: Option<String>,
+    #[serde(default)]
+    pub intent_ref: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MocapExtensionSpec {
+    #[serde(default)]
+    pub source_path: Option<String>,
+    #[serde(default)]
+    pub stabilize_lr_swaps: bool,
+    #[serde(default)]
+    pub foot_lock_hysteresis: Option<f32>,
+    #[serde(default)]
+    pub additive_layer_weight: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FacialExtensionSpec {
+    #[serde(default)]
+    pub expression: Option<String>,
+    #[serde(default)]
+    pub blink_auto: bool,
+    #[serde(default)]
+    pub gaze_target_id: Option<String>,
+    #[serde(default)]
+    pub lipsync_clip_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecondaryExtensionSpec {
+    #[serde(default)]
+    pub vrm_spring_scale: Option<f32>,
+    #[serde(default)]
+    pub cloth_wind: Option<[f32; 3]>,
+    #[serde(default)]
+    pub angular_spring_damping: Option<f32>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CameraTrackingExtensionSpec {
+    #[serde(default)]
+    pub follow_target_id: Option<String>,
+    #[serde(default)]
+    pub framing: Option<String>,
+    #[serde(default)]
+    pub lead_sec: Option<f32>,
+    #[serde(default)]
+    pub axis_180_deg: bool,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MotionExtensionsSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rig_profile: Option<RigExtensionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physics: Option<PhysicsExtensionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mocap: Option<MocapExtensionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub facial: Option<FacialExtensionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secondary: Option<SecondaryExtensionSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub camera_tracking: Option<CameraTrackingExtensionSpec>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UniversalMotionDoc {
@@ -208,6 +306,8 @@ pub struct UniversalMotionDoc {
     pub timeline: Vec<UniversalTimelineItem>,
     #[serde(default)]
     pub channels: Vec<UniversalChannelTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<MotionExtensionsSpec>,
 }
 
 fn default_fps() -> u32 {
@@ -679,6 +779,76 @@ pub fn validate_universal_motion_doc_with_registry(
             }
         }
     }
+
+    if let Some(ext) = &doc.extensions {
+        if let Some(mocap) = &ext.mocap {
+            if let Some(h) = mocap.foot_lock_hysteresis {
+                if !h.is_finite() || !(0.0..=1.0).contains(&h) {
+                    return Err(format!(
+                        "[PERIKSA] extensions.mocap.footLockHysteresis={} harus [0..=1]",
+                        h
+                    ));
+                }
+            }
+            if let Some(w) = mocap.additive_layer_weight {
+                if !w.is_finite() || !(0.0..=1.0).contains(&w) {
+                    return Err(format!(
+                        "[PERIKSA] extensions.mocap.additiveLayerWeight={} harus [0..=1]",
+                        w
+                    ));
+                }
+            }
+        }
+        if let Some(facial) = &ext.facial {
+            if let Some(gaze_id) = facial.gaze_target_id.as_deref() {
+                if gaze_id.trim().is_empty() || !ids.contains(gaze_id) {
+                    return Err(format!(
+                        "[PERIKSA] extensions.facial.gazeTargetId='{}' tidak ditemukan di entitas dokumen",
+                        gaze_id
+                    ));
+                }
+            }
+        }
+        if let Some(sec) = &ext.secondary {
+            if let Some(sc) = sec.vrm_spring_scale {
+                if !sc.is_finite() || !(0.0..=5.0).contains(&sc) {
+                    return Err(format!(
+                        "[PERIKSA] extensions.secondary.vrmSpringScale={} harus [0..=5]",
+                        sc
+                    ));
+                }
+            }
+            if let Some(wind) = sec.cloth_wind {
+                check_vec3(wind, "extensions.secondary.clothWind", 100.0)?;
+            }
+            if let Some(damp) = sec.angular_spring_damping {
+                if !damp.is_finite() || !(0.0..=1.0).contains(&damp) {
+                    return Err(format!(
+                        "[PERIKSA] extensions.secondary.angularSpringDamping={} harus [0..=1]",
+                        damp
+                    ));
+                }
+            }
+        }
+        if let Some(cam_ext) = &ext.camera_tracking {
+            if let Some(fid) = cam_ext.follow_target_id.as_deref() {
+                if fid.trim().is_empty() || !ids.contains(fid) {
+                    return Err(format!(
+                        "[PERIKSA] extensions.cameraTracking.followTargetId='{}' tidak ditemukan di entitas dokumen",
+                        fid
+                    ));
+                }
+            }
+            if let Some(lead) = cam_ext.lead_sec {
+                if !lead.is_finite() || !(-5.0..=5.0).contains(&lead) {
+                    return Err(format!(
+                        "[PERIKSA] extensions.cameraTracking.leadSec={} harus [-5..=5]",
+                        lead
+                    ));
+                }
+            }
+        }
+    }
     Ok(())
 }
 
@@ -724,10 +894,17 @@ mod tests {
             "channels": [
                 { "targetId": "title_card", "channel": "opacity", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 0.5, "value": 1.0 }] },
                 { "targetId": "hero", "channel": "halo_spin", "keys": [{ "t": 0.0, "value": 0.0 }, { "t": 1.0, "value": 25.0 }] }
-            ]
+            ],
+            "extensions": {
+                "rigProfile": { "actorRigRef": "aria_v2", "personality": "calm" },
+                "facial": { "expression": "focused", "blinkAuto": true, "gazeTargetId": "cup" },
+                "secondary": { "vrmSpringScale": 1.1, "clothWind": [1.2, 0.0, 0.4] },
+                "cameraTracking": { "followTargetId": "hero", "framing": "medium_two_shot", "leadSec": 0.2 }
+            }
         });
         let doc = migrate_universal_motion_json(v1).expect("valid v1");
         assert_eq!(doc.timeline.len(), 2);
+        assert!(doc.extensions.is_some());
 
         // Reject future version, NaN offset, zero duration, broken target refs, cycles, unknown channel
         assert!(migrate_universal_motion_json(serde_json::json!({ "schemaVersion": 99 })).unwrap_err().contains("[PERIKSA]"));
