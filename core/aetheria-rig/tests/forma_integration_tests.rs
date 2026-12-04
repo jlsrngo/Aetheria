@@ -1,10 +1,11 @@
 use aetheria_rig::parametric::forma_bridge::{
     forma_bevel, forma_boolean, forma_check_invariants, forma_clearance, forma_contact,
-    forma_extrude_faces, forma_inset_faces, forma_shell, forma_subsurf_catmull_clark,
-    FormaSceneSession,
+    forma_extrude_faces, forma_inset_faces, forma_mirror_mesh, forma_repeat_grid, forma_shell,
+    forma_subsurf_catmull_clark, FormaSceneSession,
 };
 use aetheria_rig::parametric::geometry_core::{prim_box, prim_cylinder, transform_mesh};
 use aetheria_rig::parametric::generator::{ParametricFamily, ParametricGeneratorSpec};
+use aetheria_rig::parametric::grammar::{mirror_mesh, repeat_grid};
 use aetheria_rig::parametric::qa_loop::lint_parametric_mesh_with_forma;
 use forma_core::boolean::BoolOp;
 use glam::{Mat4, Vec3};
@@ -83,4 +84,36 @@ fn forma_spatial_clearance_and_transactional_rollback() {
 
 fn forma_core_helper_box() -> forma_core::PolyMesh {
     forma_core::primitives::make_box(4.0, 4.0, 4.0, 1)
+}
+
+#[test]
+fn forma_repeat_grid_and_mirror_preserve_winding_normals_uv_and_budget() {
+    let unit = transform_mesh(
+        &prim_box([0.4, 0.4, 0.4]),
+        Mat4::from_translation(Vec3::new(1.0, 0.2, 0.8)),
+    );
+
+    // 1. Mirror X + Z (4 symmetric copies, negative-scale winding must stay outward & watertight)
+    let mir = forma_mirror_mesh(&unit, true, false, true).expect("mirror x+z");
+    let inv_mir = forma_check_invariants(&mir);
+    assert_eq!(inv_mir.components, 4, "X+Z mirror must produce 4 symmetric instances");
+    assert_eq!(inv_mir.non_manifold_edges, 0);
+    assert!(inv_mir.watertight, "mirrored mesh must stay watertight");
+    assert!(inv_mir.consistent_winding, "negative-scale mirror must preserve outward winding");
+    assert!(inv_mir.signed_volume > 0.0, "mirrored mesh must have positive signed volume");
+
+    // 2. Grammar wrapper uses Forma directly
+    let mir_g = mirror_mesh(&unit, true, false, false);
+    assert_eq!(forma_check_invariants(&mir_g).components, 2);
+
+    // 3. Repeat grid 3x2x2 = 12 instances via Forma array_linear_bounded
+    let grid = forma_repeat_grid(&unit, [3, 2, 2], [1.0, 1.0, 1.0]).expect("repeat_grid");
+    let inv_grid = forma_check_invariants(&grid);
+    assert_eq!(inv_grid.components, 12);
+    assert_eq!(inv_grid.non_manifold_edges, 0);
+    assert!(inv_grid.watertight);
+    assert!(inv_grid.consistent_winding);
+
+    let grid_g = repeat_grid(&unit, [2, 1, 2], [1.0, 1.0, 1.0]);
+    assert_eq!(forma_check_invariants(&grid_g).components, 4);
 }

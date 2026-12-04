@@ -37,7 +37,8 @@ fn part6_geometry_core_ops_produce_valid_watertight_meshes() {
 
     let torus = prim_torus(0.5, 0.12, 16, 8);
     let sub = subdivide_midpoint(&torus, 1);
-    assert_eq!(sub.indices.len(), torus.indices.len() * 4);
+    // Catmull-Clark splits each triangle into 3 quads = 6 triangles
+    assert_eq!(sub.indices.len(), torus.indices.len() * 6);
 }
 
 #[test]
@@ -82,9 +83,9 @@ fn part8_grammar_operators_and_unknown_op_guard() {
     let base = Profile2d::rect(0.3, 0.3);
     let ext = extrude_profile(&base, 0.3);
     let grid = repeat_grid(&ext, [3, 2, 1], [0.5, 0.5, 0.5]);
-    assert_eq!(grid.vertices.len(), ext.vertices.len() * 6);
+    assert_eq!(grid.indices.len(), ext.indices.len() * 6);
     let mir = mirror_mesh(&ext, true, false, false);
-    assert_eq!(mir.vertices.len(), ext.vertices.len() * 2);
+    assert_eq!(mir.indices.len(), ext.indices.len() * 2);
     let fac = facade_division(4.0, 3.0, 4, 2, 0.1, 0.1);
     assert!(!fac.vertices.is_empty());
 

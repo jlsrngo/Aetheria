@@ -11,13 +11,14 @@
 //! - Exact manifold/watertight `MeshInvariants` verification
 
 use crate::mesh::{MeshData, Vertex};
+use crate::parametric::generator::MAX_GENERATED_TRIS;
 use forma_core::boolean::{boolean_op, BoolOp};
 use forma_core::invariants::MeshInvariants;
 use forma_core::math::Vec3 as FVec3;
 use forma_core::mesh::PolyMesh;
 use forma_core::ops::{
-    bevel_edges_with_warning, extrude_faces, inset_faces, shell_solid,
-    subsurf_catmull_clark_creased,
+    array_linear_bounded, bevel_edges_with_warning, extrude_faces, inset_faces,
+    mirror_mesh as forma_ops_mirror_mesh, shell_solid, subsurf_catmull_clark_creased,
 };
 use forma_core::scene::{Scene, SceneTransaction};
 use forma_core::selector::{EdgeSelector, FaceSelector};
@@ -169,6 +170,87 @@ pub fn forma_subsurf_catmull_clark(
     let poly = mesh_data_to_poly_mesh(mesh);
     let res = subsurf_catmull_clark_creased(&poly, levels.clamp(1, 3), crease_deg, 2);
     Ok(poly_mesh_to_mesh_data(&res))
+}
+
+/// 3D grid repetition powered by `forma_core::ops::array_linear_bounded`
+/// (with AABB disjoint fast-path and bounded face budget).
+pub fn forma_repeat_grid(
+    mesh: &MeshData,
+    counts: [usize; 3],
+    spacing: [f32; 3],
+) -> Result<MeshData, String> {
+    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+        return Err("[PERIKSA] repeat_grid requires non-empty mesh".to_string());
+    }
+    let nx = counts[0].clamp(1, 32);
+    let ny = counts[1].clamp(1, 32);
+    let nz = counts[2].clamp(1, 32);
+    if !spacing.iter().all(|v| v.is_finite()) {
+        return Err("[PERIKSA] repeat_grid spacing must be finite".to_string());
+    }
+
+    let mut poly = mesh_data_to_poly_mesh(mesh);
+    let ox = -0.5 * (nx as f64 - 1.0) * spacing[0] as f64;
+    let oz = -0.5 * (nz as f64 - 1.0) * spacing[2] as f64;
+    // Aetheria Y-up (x, 0, z) -> Forma Z-up (x, -z, 0)
+    poly.translate(FVec3::new(ox, -oz, 0.0));
+
+    if nx > 1 {
+        poly = array_linear_bounded(
+            &poly,
+            nx,
+            FVec3::new(spacing[0] as f64, 0.0, 0.0),
+            false,
+            MAX_GENERATED_TRIS,
+            2,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+    }
+    if nz > 1 {
+        poly = array_linear_bounded(
+            &poly,
+            nz,
+            FVec3::new(0.0, -(spacing[2] as f64), 0.0),
+            false,
+            MAX_GENERATED_TRIS,
+            2,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+    }
+    if ny > 1 {
+        poly = array_linear_bounded(
+            &poly,
+            ny,
+            FVec3::new(0.0, 0.0, spacing[1] as f64),
+            false,
+            MAX_GENERATED_TRIS,
+            2,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+    }
+    Ok(poly_mesh_to_mesh_data(&poly))
+}
+
+/// Symmetry mirroring powered by `forma_core::ops::mirror_mesh` (handles negative-scale winding).
+pub fn forma_mirror_mesh(
+    mesh: &MeshData,
+    mirror_x: bool,
+    mirror_y: bool,
+    mirror_z: bool,
+) -> Result<MeshData, String> {
+    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+        return Err("[PERIKSA] mirror_mesh requires non-empty mesh".to_string());
+    }
+    let mut acc = mesh_data_to_poly_mesh(mesh);
+    // Aetheria X -> Forma X, Aetheria Y (up) -> Forma Z, Aetheria Z (depth) -> Forma Y
+    for (enabled, axis) in [(mirror_x, 'x'), (mirror_y, 'z'), (mirror_z, 'y')] {
+        if enabled {
+            let mirrored = forma_ops_mirror_mesh(&acc, axis, false, 2)
+                .map_err(|e| format!("[PERIKSA] {e}"))?;
+            acc.append_mesh(&mirrored);
+        }
+    }
+    Ok(poly_mesh_to_mesh_data(&acc))
 }
 
 pub fn forma_clearance(a: &MeshData, b: &MeshData) -> ClearanceReport {

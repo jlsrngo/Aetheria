@@ -22,6 +22,12 @@
   - Spatial Constraints: `forma_clearance`, `forma_contact`
   - Transaction/Rollback: `FormaSceneSession` wrapping `forma_core::Scene` (`begin_transaction`, `commit_transaction`, `abort_transaction`, `run_transactional`, `apply_boolean_tx`)
   - Manifold/Watertight Validation: `lint_parametric_mesh_with_forma` using `MeshInvariants::compute`
+  - Grid & Symmetry Grammar: `repeat_grid` -> `forma_repeat_grid` (`forma_core::ops::array_linear_bounded`) and `mirror_mesh` -> `forma_mirror_mesh` (`forma_core::ops::mirror_mesh`); manual `flip_axis()` and 3-loop grid builder removed.
+- **Aetheria-Specific Helpers Retained (Documented):**
+  - `transform_mesh(mesh, glam::Mat4)`: Arbitrary 4x4 SRT matrix transform on `MeshData` (Forma `PolyMesh` only exposes separate `translate`/`scale`/`rotate_deg`).
+  - `merge_meshes(parts: &[MeshData])`: Fast buffer concatenation for already-generated `MeshData` parts without `PolyMesh` roundtrip.
+  - `snap_to_floor(mesh, floor_y)`: O(V) `MeshData` Y-grounding helper called after every domain builder.
+  - `facade_division` & `distribute_along_path`: Architectural mullion grid and polyline yaw-oriented placement not provided directly by `forma-core`.
 
 ## 3. File Inventory (Copied / Created / Modified)
 

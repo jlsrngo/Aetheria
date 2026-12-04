@@ -4,7 +4,8 @@
 
 use crate::mesh::MeshData;
 use crate::parametric::forma_bridge::{
-    forma_bevel, forma_extrude_faces, forma_inset_faces, forma_shell, forma_subsurf_catmull_clark,
+    forma_bevel, forma_extrude_faces, forma_inset_faces, forma_mirror_mesh, forma_repeat_grid,
+    forma_shell, forma_subsurf_catmull_clark,
 };
 use crate::parametric::generator::{enforce_mesh_budget, OperatorSpec};
 use crate::parametric::geometry_core::{
@@ -12,55 +13,18 @@ use crate::parametric::geometry_core::{
 };
 use glam::{Mat4, Quat, Vec3};
 
+/// 3D grid repetition powered directly by `forma_core::ops::array_linear_bounded`.
 pub fn repeat_grid(
     mesh: &MeshData,
     counts: [usize; 3],
     spacing: [f32; 3],
 ) -> MeshData {
-    let nx = counts[0].clamp(1, 32);
-    let ny = counts[1].clamp(1, 32);
-    let nz = counts[2].clamp(1, 32);
-    let mut parts = Vec::with_capacity(nx * ny * nz);
-    let ox = -0.5 * (nx as f32 - 1.0) * spacing[0];
-    let oz = -0.5 * (nz as f32 - 1.0) * spacing[2];
-    for iy in 0..ny {
-        for iz in 0..nz {
-            for ix in 0..nx {
-                let xf = Mat4::from_translation(Vec3::new(
-                    ox + ix as f32 * spacing[0],
-                    iy as f32 * spacing[1],
-                    oz + iz as f32 * spacing[2],
-                ));
-                parts.push(transform_mesh(mesh, xf));
-            }
-        }
-    }
-    merge_meshes(&parts)
+    forma_repeat_grid(mesh, counts, spacing).unwrap_or_else(|_| mesh.clone())
 }
 
+/// Symmetry mirroring powered directly by `forma_core::ops::mirror_mesh`.
 pub fn mirror_mesh(mesh: &MeshData, mirror_x: bool, mirror_y: bool, mirror_z: bool) -> MeshData {
-    let mut parts = vec![mesh.clone()];
-    if mirror_x {
-        parts.push(flip_axis(mesh, Vec3::new(-1.0, 1.0, 1.0)));
-    }
-    if mirror_y {
-        parts.push(flip_axis(mesh, Vec3::new(1.0, -1.0, 1.0)));
-    }
-    if mirror_z {
-        parts.push(flip_axis(mesh, Vec3::new(1.0, 1.0, -1.0)));
-    }
-    merge_meshes(&parts)
-}
-
-fn flip_axis(mesh: &MeshData, s: Vec3) -> MeshData {
-    let mut out = transform_mesh(mesh, Mat4::from_scale(s));
-    let neg_count = (s.x < 0.0) as u8 + (s.y < 0.0) as u8 + (s.z < 0.0) as u8;
-    if neg_count % 2 == 1 {
-        for tri in out.indices.chunks_exact_mut(3) {
-            tri.swap(1, 2);
-        }
-    }
-    out
+    forma_mirror_mesh(mesh, mirror_x, mirror_y, mirror_z).unwrap_or_else(|_| mesh.clone())
 }
 
 pub fn distribute_along_path(mesh: &MeshData, path: &[Vec3]) -> MeshData {
@@ -152,13 +116,13 @@ pub fn apply_operators(
                 let sx = arg_f32("sx", 1.0);
                 let sy = arg_f32("sy", 1.0);
                 let sz = arg_f32("sz", 1.0);
-                mesh = repeat_grid(&mesh, [nx, ny, nz], [sx, sy, sz]);
+                mesh = forma_repeat_grid(&mesh, [nx, ny, nz], [sx, sy, sz])?;
             }
             "mirror" => {
                 let mx = op.args.get("x").and_then(|v| v.as_bool()).unwrap_or(true);
                 let my = op.args.get("y").and_then(|v| v.as_bool()).unwrap_or(false);
                 let mz = op.args.get("z").and_then(|v| v.as_bool()).unwrap_or(false);
-                mesh = mirror_mesh(&mesh, mx, my, mz);
+                mesh = forma_mirror_mesh(&mesh, mx, my, mz)?;
             }
             "snap_to_floor" => {
                 let fy = arg_f32("floorY", 0.0);
