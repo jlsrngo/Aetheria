@@ -104,6 +104,7 @@ pub mod turnaround_bake;
 pub mod universal_motion;
 pub mod vrm_extensions;
 pub mod vrm_spring;
+pub mod world_catalog;
 
 pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
 pub use bvh::BvhClip;

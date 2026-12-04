@@ -69,7 +69,8 @@ pub struct RigScene {
 }
 
 impl RigScene {
-    pub fn new(spec: RigFilmSpec, project_root: Option<PathBuf>) -> Result<Self, String> {
+    pub fn new(mut spec: RigFilmSpec, project_root: Option<PathBuf>) -> Result<Self, String> {
+        crate::world_catalog::apply_style_pack_to_spec(&mut spec, project_root.as_deref())?;
         spec.validate()?;
         let actor_styles = resolve_actor_styles(&spec, project_root.as_deref())?;
         let caches = preload_scene_assets(&spec, project_root.as_deref(), &actor_styles)?;

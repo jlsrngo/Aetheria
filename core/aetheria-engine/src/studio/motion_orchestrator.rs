@@ -169,12 +169,40 @@ fn build_extensions_from_intent(
     }
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct OrchestratorDefaults {
+    default_preset: String,
+    default_actor_pos: [f32; 3],
+    actor_spacing_x: f32,
+    actor_start_offset_x: f32,
+    actor_primary_yaw_deg: f32,
+    actor_secondary_yaw_deg: f32,
+    default_camera_pos: [f32; 3],
+    default_camera_fov: f32,
+}
+
+impl OrchestratorDefaults {
+    fn load_embedded() -> Result<Self, String> {
+        serde_json::from_str(include_str!("../../assets/orchestrator_defaults.json"))
+            .map_err(|e| format!("[PERIKSA] orchestrator_defaults.json invalid: {e}"))
+    }
+}
+
 fn synthesize_doc_from_intent(
     intent: &SceneMotionIntent,
     plan: &FeatureSelectionPlan,
     duration: f32,
     fps: u32,
 ) -> Result<UniversalMotionDoc, String> {
+    if let Some(ref sp) = intent.scene_plan {
+        return super::scene_plan::compile_scene_plan_to_doc(
+            sp,
+            build_extensions_from_intent(intent, plan),
+            fps,
+        );
+    }
+    let defs = OrchestratorDefaults::load_embedded()?;
     let mut actors: Vec<UniversalActor> = intent
         .actors
         .iter()
@@ -182,10 +210,22 @@ fn synthesize_doc_from_intent(
         .map(|(idx, a)| UniversalActor {
             id: a.id.clone(),
             domain: UniversalDomain::Rig,
-            preset: Some("aria".to_string()),
+            preset: Some(defs.default_preset.clone()),
             transform: TransformSpec {
-                pos: Some([idx as f32 * 1.4 - 0.5, 0.0, 0.0]),
-                rot_euler_deg: Some([0.0, if idx == 0 { 10.0 } else { -170.0 }, 0.0]),
+                pos: Some([
+                    idx as f32 * defs.actor_spacing_x + defs.actor_start_offset_x,
+                    0.0,
+                    0.0,
+                ]),
+                rot_euler_deg: Some([
+                    0.0,
+                    if idx == 0 {
+                        defs.actor_primary_yaw_deg
+                    } else {
+                        defs.actor_secondary_yaw_deg
+                    },
+                    0.0,
+                ]),
                 rot_quat: None,
                 scale: None,
             },
@@ -197,9 +237,9 @@ fn synthesize_doc_from_intent(
         actors.push(UniversalActor {
             id: "actor_main".to_string(),
             domain: UniversalDomain::Rig,
-            preset: Some("aria".to_string()),
+            preset: Some(defs.default_preset.clone()),
             transform: TransformSpec {
-                pos: Some([0.0, 0.0, 0.0]),
+                pos: Some(defs.default_actor_pos),
                 ..Default::default()
             },
             metadata: HashMap::new(),
@@ -263,9 +303,9 @@ fn synthesize_doc_from_intent(
             id: "cam_main".to_string(),
             mode: "track".to_string(),
             target: first_actor_id.clone(),
-            fov: 38.0,
+            fov: defs.default_camera_fov,
             transform: TransformSpec {
-                pos: Some([0.0, 1.45, 3.6]),
+                pos: Some(defs.default_camera_pos),
                 ..Default::default()
             },
         }]
@@ -361,7 +401,7 @@ fn synthesize_doc_from_intent(
                 pos: Some([0.4, 1.5, 3.2]),
                 ..Default::default()
             }),
-            path_points: vec![[0.0, 1.45, 3.6], [0.8, 1.5, 3.4]],
+            path_points: vec![defs.default_camera_pos, [defs.default_camera_pos[0] + 0.8, defs.default_camera_pos[1] + 0.05, defs.default_camera_pos[2] - 0.2]],
             ease: Some("in_out_quad".to_string()),
             weight: 1.0,
             effects: Vec::new(),

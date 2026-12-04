@@ -2517,7 +2517,7 @@ mod tests {
         let good_parts = vec![json!({
             "type": "tool",
             "name": "capture_film_preview",
-            "state": { "structured": { "ok": true, "savedFiles": [f1, f2] } }
+            "state": { "structured": { "ok": true, "savedFiles": [f1, f2], "visionScores": { "motion.timing_beats": 0.95, "layout.composition": 0.92 } } }
         })];
         apply_preview_visual_eval_and_correction(
             "msg_eval_1",

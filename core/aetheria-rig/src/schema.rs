@@ -93,6 +93,9 @@ pub struct RigFilmSpec {
     /// Optional pre-baked physics timeline driving matching `stage.props` at O(1) cost per frame.
     #[serde(default, alias = "physicsBake")]
     pub physics_bake: Option<crate::bake::PhysicsBake>,
+    /// Optional style pack ID or workspace `*.style.json` path (`aetheria.style/v1`).
+    #[serde(default)]
+    pub style: Option<String>,
 }
 
 impl RigFilmSpec {

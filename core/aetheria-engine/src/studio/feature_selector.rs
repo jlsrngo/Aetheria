@@ -108,6 +108,9 @@ pub struct SceneMotionIntent {
     pub wind_active: bool,
     #[serde(default)]
     pub requested_external: Vec<String>,
+    /// Typed scene plan (`beats[]`, actors, props, camera, physics, style) for lossless M2 compilation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub scene_plan: Option<super::scene_plan::ScenePlanSpec>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -201,8 +204,9 @@ pub fn select_motion_features(
     if intent.summary.trim().is_empty()
         && intent.capabilities.is_empty()
         && intent.actions.is_empty()
+        && intent.scene_plan.is_none()
     {
-        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, or actions".to_string());
+        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan".to_string());
     }
     let catalog = CapabilityAliasCatalog::load_embedded()?;
     select_motion_features_with_catalog(intent, registry, &catalog)
@@ -244,8 +248,9 @@ pub fn select_motion_features_with_catalog(
     if intent.summary.trim().is_empty()
         && intent.capabilities.is_empty()
         && intent.actions.is_empty()
+        && intent.scene_plan.is_none()
     {
-        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, or actions".to_string());
+        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan".to_string());
     }
 
     let mut statuses: BTreeMap<MotionCapabilityId, (FeatureNeedStatus, String)> = BTreeMap::new();

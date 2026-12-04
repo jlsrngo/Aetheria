@@ -230,6 +230,18 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 if topic.eq_ignore_ascii_case("capabilities") {
                     return crate::studio::motion_registry::discover_motion_engines().describe_capabilities_compact();
                 }
+                if topic.eq_ignore_ascii_case("styles") {
+                    let styles: Vec<String> = aetheria_rig::world_catalog::StylePackCatalog::load_embedded()
+                        .styles.into_iter().map(|s| s.id).collect();
+                    return json!({ "ok": true, "topic": "styles", "schema": "aetheria.style/v1", "usage": "Set RigFilmSpec.style or scenePlan.style to an id or *.style.json path", "styles": styles });
+                }
+                if topic.eq_ignore_ascii_case("props") {
+                    let kinds = aetheria_rig::world_catalog::PropCatalog::load_embedded().all_kinds();
+                    return json!({ "ok": true, "topic": "props", "usage": "Use kind from catalog, *.prop.json, or sdf_mesh:<glb>", "kinds": kinds });
+                }
+                if topic.eq_ignore_ascii_case("plan") {
+                    return json!({ "ok": true, "topic": "plan", "schema": "SceneMotionIntent.scenePlan", "fields": ["actors[{id,preset|blueprintPath,pos,yaw}]", "props[{id,kind,pos,color}]", "beats[{id,t,actor,base,intent,expression}]", "camera", "physics", "style"] });
+                }
                 return match aetheria_rig::intent_feedback::describe_topic_compact(topic) {
                     Ok(v) => v,
                     Err(e) => json!({ "ok": false, "error": e }),

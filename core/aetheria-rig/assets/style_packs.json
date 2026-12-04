@@ -1,0 +1,56 @@
+{
+  "version": 1,
+  "styles": [
+    {
+      "schema": "aetheria.style/v1",
+      "id": "cel_bold",
+      "renderProfile": "npr_v3",
+      "painterlyStrength": 0.0,
+      "nprV3Settings": {
+        "outlineWidthScale": 2.4,
+        "outlineInkHex": "#0f0d14",
+        "shadeSteps": 2,
+        "rimStrength": 0.85
+      },
+      "stagePreset": "studio_putih",
+      "palette": {
+        "hair": "#1f2d5c",
+        "shirt": "#e03a3e",
+        "pants": "#202530",
+        "shoes": "#111116",
+        "skin": "#ffd7b8"
+      },
+      "faceStyle": { "eyeStyle": "sharp", "irisColor": "#2563eb" }
+    },
+    {
+      "schema": "aetheria.style/v1",
+      "id": "watercolor_soft",
+      "renderProfile": "npr_v2",
+      "painterlyStrength": 0.92,
+      "stagePreset": "taman_ghibli_sore",
+      "palette": {
+        "hair": "#7a5842",
+        "shirt": "#d4a373",
+        "pants": "#6b7d65",
+        "shoes": "#5c4738",
+        "skin": "#f5d0b5"
+      },
+      "faceStyle": { "eyeStyle": "gentle", "irisColor": "#4f6d52" }
+    },
+    {
+      "schema": "aetheria.style/v1",
+      "id": "flat_graphic",
+      "renderProfile": "legacy",
+      "painterlyStrength": 0.0,
+      "stagePreset": "jalan_senja",
+      "palette": {
+        "hair": "#f2c14e",
+        "shirt": "#2b9eb3",
+        "pants": "#3d348b",
+        "shoes": "#262335",
+        "skin": "#e8b490"
+      },
+      "faceStyle": { "eyeStyle": "normal", "irisColor": "#0ea5e9" }
+    }
+  ]
+}

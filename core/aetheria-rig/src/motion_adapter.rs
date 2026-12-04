@@ -179,6 +179,7 @@ pub fn universal_motion_to_rig_film(
         actors.push(ActorSpec {
             id: a.id.clone(),
             preset: a.preset.clone().unwrap_or_else(|| "aria".to_string()),
+            blueprint_path: a.metadata.get("blueprintPath").and_then(Value::as_str).map(str::to_string),
             start_pos: a.transform.pos.unwrap_or([0.0, 0.0, 0.0]),
             start_yaw: a.transform.rot_euler_deg.map(|r| r[1]).unwrap_or(0.0),
             scale: a.transform.scale.map(|s| s[0]).unwrap_or(1.0),
@@ -364,10 +365,16 @@ pub fn universal_motion_to_rig_film(
         } else {
             act_name.clone()
         };
+        let act_params = item.action.as_ref().map(|a| &a.params);
+        let beat_intent: Vec<crate::schema::BeatIntentSpec> = act_params
+            .and_then(|p| p.get("intent"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default();
         timeline.push(TimelineBeat {
             t: item.t,
             actor: item.target_id.clone(),
             base: mapped_base,
+            yaw_to: act_params.and_then(|p| p.get("yawTo")).and_then(Value::as_f64).map(|v| v as f32),
             move_to: item
                 .transform
                 .as_ref()
@@ -379,20 +386,29 @@ pub fn universal_motion_to_rig_film(
                 Some(item.path_points.clone())
             },
             ease: item.ease.clone(),
-            reach_prop: item.action.as_ref().and_then(|a| {
-                if a.name.eq_ignore_ascii_case("reach") {
-                    a.target.as_ref().map(|t| t.id.clone())
-                } else {
-                    None
-                }
-            }),
-            focus_target: item.action.as_ref().and_then(|a| {
-                if a.name.eq_ignore_ascii_case("look_at") || a.name.eq_ignore_ascii_case("focus") {
-                    a.target.as_ref().map(|t| t.id.clone())
-                } else {
-                    None
-                }
-            }),
+            reach_prop: item
+                .action
+                .as_ref()
+                .and_then(|a| {
+                    if a.name.eq_ignore_ascii_case("reach") {
+                        a.target.as_ref().map(|t| t.id.clone())
+                    } else {
+                        a.params.get("reachProp").and_then(Value::as_str).map(str::to_string)
+                    }
+                }),
+            reach_hand: act_params.and_then(|p| p.get("reachHand")).and_then(Value::as_str).map(str::to_string),
+            focus_target: item
+                .action
+                .as_ref()
+                .and_then(|a| {
+                    if a.name.eq_ignore_ascii_case("look_at") || a.name.eq_ignore_ascii_case("focus") {
+                        a.target.as_ref().map(|t| t.id.clone())
+                    } else {
+                        a.params.get("focusTarget").and_then(Value::as_str).map(str::to_string)
+                    }
+                }),
+            expr: act_params.and_then(|p| p.get("expression")).and_then(Value::as_str).map(str::to_string),
+            intent: beat_intent,
             ..Default::default()
         });
     }
@@ -444,19 +460,51 @@ pub fn universal_motion_to_rig_film(
             .collect()
     };
 
+    let phys_val = doc.objects.iter().find_map(|o| o.metadata.get("physicsIntent").cloned());
+    let (physics, physics_bake) = if let Some(pv) = phys_val {
+        let (_, phys_scene, dur, phys_fps) = crate::physics_intent::compile_physics_intent_json(pv)?;
+        let bake = crate::bake::PhysicsBake::generate(&phys_scene, dur.max(doc.duration).max(0.1), phys_fps.max(12.0))?;
+        (Some(phys_scene), Some(bake))
+    } else {
+        (None, None)
+    };
+    let stage_preset = doc
+        .actors
+        .iter()
+        .find_map(|a| a.metadata.get("stagePreset").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            doc.objects
+                .iter()
+                .find_map(|o| o.metadata.get("stagePreset").and_then(Value::as_str).map(str::to_string))
+        });
+
+    let style = doc
+        .actors
+        .iter()
+        .find_map(|a| a.metadata.get("style").and_then(Value::as_str).map(str::to_string))
+        .or_else(|| {
+            doc.objects
+                .iter()
+                .find_map(|o| o.metadata.get("style").and_then(Value::as_str).map(str::to_string))
+        });
+
     let spec = RigFilmSpec {
         version: 1,
         width: width.max(64),
         height: height.max(64),
         fps: doc.fps.clamp(1, 120),
         render_profile: Some("npr_v2".to_string()),
+        style,
         actors,
         stage: StageSpec {
+            preset: stage_preset,
             props,
             ..Default::default()
         },
         camera,
         timeline,
+        physics,
+        physics_bake,
         ..Default::default()
     };
     spec.validate()?;

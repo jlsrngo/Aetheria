@@ -50,6 +50,7 @@ pub mod reference_compare;
 pub mod render_cache;
 pub mod renderer;
 pub mod rig_bridge;
+pub mod scene_plan;
 pub mod scheduler;
 pub mod script_generator;
 pub mod social_publisher;
