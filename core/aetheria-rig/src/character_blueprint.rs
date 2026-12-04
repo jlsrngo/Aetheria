@@ -17,8 +17,8 @@ use crate::part_tree::{
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba};
 use crate::sculpt25d::{
-    build_extruded_polygon_mesh, build_revolve_mesh, build_tube_lathe_along_chain,
-    rest_chain_world_points, SculptSpec,
+    build_extruded_polygon_mesh, build_revolve_mesh, build_sdf_extrude_mesh,
+    build_tube_lathe_along_chain, rest_chain_world_points, SculptSpec,
 };
 use crate::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton};
 use crate::skin25d::BoneInfluence;
@@ -53,6 +53,10 @@ pub struct BlueprintBaseSpec {
     pub unified_anime: Option<bool>,
     #[serde(default)]
     pub morphs: Option<AnimeMorphSpec>,
+    /// Base surfaces to suppress because blueprint parts replace them:
+    /// `hair`, `shirt`, `pants`, `shoes`. Hidden shirt/pants fall back to skin.
+    #[serde(default, alias = "hide_surfaces")]
+    pub hide_surfaces: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -229,6 +233,8 @@ pub struct CompiledBlueprint {
     custom_skeleton: CompiledCustomSkeleton,
     rest_mats: Vec<Mat4>,
     unified_base: Option<UnifiedAnimeRig>,
+    /// `[shirt, pants, hair, shoes]` base surfaces replaced by blueprint parts.
+    hide_base: [bool; 4],
     parts: Vec<CompiledPart>,
     pub skin_presets: Vec<SkinPresetSpec>,
 }
@@ -315,6 +321,39 @@ fn resolve_bone_indices(
     out
 }
 
+/// Base surfaces replaced by blueprint parts, indexed `[shirt, pants, hair, shoes]`.
+/// Explicit `base.hideSurfaces` wins; otherwise part ids are matched by category keyword.
+fn detect_hidden_base(spec: &CharacterBlueprintSpec) -> [bool; 4] {
+    let mut h = [false; 4];
+    if let Some(b) = &spec.base {
+        for s in &b.hide_surfaces {
+            match s.to_ascii_lowercase().as_str() {
+                "shirt" | "top" | "jacket" => h[0] = true,
+                "pants" | "shorts" | "jeans" | "skirt" => h[1] = true,
+                "hair" | "cap" | "hat" => h[2] = true,
+                "shoes" | "boots" | "boot" => h[3] = true,
+                _ => {}
+            }
+        }
+    }
+    for p in &spec.parts {
+        let id = p.id.to_ascii_lowercase();
+        if ["hair", "cap", "hat", "bob", "pigtail", "twintail"].iter().any(|k| id.contains(k)) {
+            h[2] = true;
+        }
+        if ["jacket", "shirt", "top", "vest", "coat"].iter().any(|k| id.contains(k)) {
+            h[0] = true;
+        }
+        if ["shorts", "pants", "jeans", "skirt"].iter().any(|k| id.contains(k)) {
+            h[1] = true;
+        }
+        if ["boot", "shoe", "sneaker"].iter().any(|k| id.contains(k)) {
+            h[3] = true;
+        }
+    }
+    h
+}
+
 impl CompiledBlueprint {
     pub fn has_unified_base(&self) -> bool {
         self.unified_base.is_some()
@@ -361,6 +400,12 @@ impl CompiledBlueprint {
                         }
                     }
                     "revolve" => build_revolve_mesh(&geom.points, geom.radial_segments)?,
+                    "sdf_extrude" | "sdfextrude" => build_sdf_extrude_mesh(
+                        &geom.points,
+                        geom.depth,
+                        geom.voxel_size,
+                        geom.smooth_passes.unwrap_or(2),
+                    )?,
                     _ => build_extruded_polygon_mesh(&geom.points, geom.depth)?,
                 }
             } else if let Some(v2) = &part.vector_2d {
@@ -387,13 +432,38 @@ impl CompiledBlueprint {
                 resolve_bone_indices(&[], &custom_skeleton, part.attach_bone.as_deref())
             };
 
-            if !part.modifiers.is_empty() {
-                apply_modifiers(&mut rest_mesh, &part.modifiers, &part.id)?;
-            }
             let is_tube = part
                 .geometry
                 .as_ref()
                 .is_some_and(|g| matches!(g.kind.trim().to_ascii_lowercase().as_str(), "tube_lathe" | "tubelathe"));
+            // Head-attached props (cap/hair shells/face patches) are authored against the
+            // base head radius; scale them with `headRatio` so they are not buried in a big head.
+            let head_scale = if !is_tube
+                && part
+                    .attach_bone
+                    .as_deref()
+                    .is_some_and(|b| b.eq_ignore_ascii_case("head"))
+            {
+                let ratio = spec
+                    .base
+                    .as_ref()
+                    .and_then(|b| b.morphs.as_ref())
+                    .map(|m| m.head_ratio)
+                    .unwrap_or(1.0);
+                props.head_radius / 0.145 * ratio
+            } else {
+                1.0
+            };
+            if (head_scale - 1.0).abs() > 1e-4 {
+                for v in &mut rest_mesh.vertices {
+                    v.pos[0] *= head_scale;
+                    v.pos[1] *= head_scale;
+                    v.pos[2] *= head_scale;
+                }
+            }
+            if !part.modifiers.is_empty() {
+                apply_modifiers(&mut rest_mesh, &part.modifiers, &part.id)?;
+            }
             if !is_tube {
                 if let Some([rx, ry, rz]) = part.rot_deg {
                     let q = Quat::from_euler(glam::EulerRot::YXZ, ry.to_radians(), rx.to_radians(), rz.to_radians());
@@ -406,7 +476,7 @@ impl CompiledBlueprint {
                         v.smooth_normal = sn.to_array();
                     }
                 }
-                let local_off = Vec3::from_array(part.offset.unwrap_or([0.0, 0.0, 0.0]));
+                let local_off = Vec3::from_array(part.offset.unwrap_or([0.0, 0.0, 0.0])) * head_scale;
                 if let Some(ab) = part.attach_bone.as_deref().and_then(BoneId::from_name) {
                     let total_off = rest.bone_pos(ab) + rest.bone_rot(ab) * local_off;
                     for v in &mut rest_mesh.vertices {
@@ -492,6 +562,7 @@ impl CompiledBlueprint {
             }
             _ => None,
         };
+        let hide_base = detect_hidden_base(spec);
         let triangle_count = parts.iter().map(|p| p.rest_mesh.indices.len() / 3).sum();
         Ok(Self {
             name: spec.name.clone(),
@@ -500,6 +571,7 @@ impl CompiledBlueprint {
             custom_skeleton,
             rest_mats,
             unified_base,
+            hide_base,
             parts,
             skin_presets: spec.skin_presets.clone(),
         })
@@ -551,7 +623,7 @@ impl CompiledBlueprint {
         out: &mut Vec<DrawItem>,
     ) {
         if let (Some(base), Some(st)) = (&self.unified_base, style) {
-            base.emit_draw_items(actor_id, skel, st, renderer, out);
+            base.emit_draw_items(actor_id, skel, st, self.hide_base, renderer, out);
         }
         let (_, merged_swap) =
             resolve_skin_preset_and_swap(&[], &self.skin_presets, skin_preset, palette_swap);
@@ -647,6 +719,26 @@ mod tests {
     }
 
     #[test]
+    fn blueprint_parts_suppress_matching_base_surfaces() {
+        let fox = sample_fox_chibi_blueprint();
+        assert_eq!(detect_hidden_base(&fox), [false, false, false, false]);
+
+        let mut spec = fox;
+        spec.parts.push(serde_json::from_value(serde_json::json!({
+            "id": "jacket_torso",
+            "geometry": { "type": "revolve", "points": [[0.0, 0.0], [0.1, 0.2]], "radialSegments": 10 },
+            "color": "#d73f4e"
+        })).unwrap());
+        spec.parts.push(serde_json::from_value(serde_json::json!({
+            "id": "cap_crown",
+            "geometry": { "type": "revolve", "points": [[0.0, 0.0], [0.1, 0.2]], "radialSegments": 10 },
+            "color": "#222222"
+        })).unwrap());
+        spec.base.as_mut().unwrap().hide_surfaces = vec!["boots".into()];
+        assert_eq!(detect_hidden_base(&spec), [true, false, true, true]);
+    }
+
+    #[test]
     fn blueprint_compiles_mirrors_deforms_and_rejects_bad_inputs() {
         let bp = sample_fox_chibi_blueprint();
         let compiled = CompiledBlueprint::compile(&bp, "fuxy").expect("compile");
@@ -703,5 +795,35 @@ mod tests {
         bad_leaf.parts[0].geometry.as_mut().unwrap().chain = Some("ToeL".into());
         bad_leaf.parts[0].skin = None;
         assert!(CompiledBlueprint::compile(&bad_leaf, "x").unwrap_err().contains("[PERIKSA]"));
+    }
+
+    #[test]
+    fn blueprint_supports_sdf_extrude_with_smooth_passes() {
+        let bp_json = serde_json::json!({
+            "schema": "aetheria.character-blueprint/v1",
+            "name": "sdf_prop_test",
+            "skeleton": { "mode": "humanoid22", "proportions": "anime" },
+            "base": { "unifiedAnime": true, "hideSurfaces": ["hair", "shirt", "pants", "shoes"] },
+            "parts": [
+                {
+                    "id": "visor",
+                    "geometry": {
+                        "type": "sdfExtrude",
+                        "points": [[-0.09, -0.02], [0.09, -0.02], [0.08, 0.08], [-0.08, 0.08]],
+                        "depth": 0.03,
+                        "voxelSize": 0.015,
+                        "smoothPasses": 2
+                    },
+                    "attachBone": "Head",
+                    "offset": [0.0, 0.16, 0.10],
+                    "skin": { "bones": ["Head"], "autoWeight": "heat" },
+                    "color": "#2b252a"
+                }
+            ]
+        });
+        let bp: CharacterBlueprintSpec = serde_json::from_value(bp_json).expect("parse sdfExtrude bp");
+        let compiled = CompiledBlueprint::compile(&bp, "sdf_actor").expect("compile sdfExtrude");
+        assert!(compiled.vertex_count > 12, "SDF Surface Nets must emit smooth mesh");
+        assert_eq!(compiled.parts.len(), 1);
     }
 }

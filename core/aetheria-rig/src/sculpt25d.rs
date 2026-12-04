@@ -24,6 +24,10 @@ pub struct SculptSpec {
     pub points: Vec<[f32; 2]>,
     #[serde(default = "default_depth")]
     pub depth: f32,
+    #[serde(default, alias = "voxelSize")]
+    pub voxel_size: Option<f32>,
+    #[serde(default, alias = "smoothPasses")]
+    pub smooth_passes: Option<usize>,
 }
 
 fn default_depth() -> f32 {
@@ -63,8 +67,27 @@ impl SculptSpec {
                 }
                 Ok(())
             }
+            "sdf_extrude" | "sdfextrude" => {
+                if self.points.len() < 3 || self.points.len() > 64 {
+                    return Err(format!("[PERIKSA] {ctx}.geometry.points harus 3..=64 titik untuk sdf_extrude"));
+                }
+                if !self.depth.is_finite() || self.depth <= 0.002 || self.depth > 2.0 {
+                    return Err(format!("[PERIKSA] {ctx}.geometry.depth harus (0.002..=2.0]"));
+                }
+                if let Some(vs) = self.voxel_size {
+                    if !vs.is_finite() || !(0.004..=0.25).contains(&vs) {
+                        return Err(format!("[PERIKSA] {ctx}.geometry.voxelSize harus dalam [0.004..=0.25]"));
+                    }
+                }
+                if let Some(sp) = self.smooth_passes {
+                    if sp > 8 {
+                        return Err(format!("[PERIKSA] {ctx}.geometry.smoothPasses maksimal 8"));
+                    }
+                }
+                Ok(())
+            }
             other => Err(format!(
-                "[PERIKSA] {ctx}.geometry.kind='{other}' tidak dikenal (nilai valid: [tube_lathe, extrude, revolve])"
+                "[PERIKSA] {ctx}.geometry.kind='{other}' tidak dikenal (nilai valid: [tube_lathe, extrude, revolve, sdf_extrude])"
             )),
         }
     }
@@ -137,7 +160,7 @@ pub fn build_tube_lathe_along_chain(
             let b = a + 1;
             let c = a + stride;
             let d = c + 1;
-            indices.extend_from_slice(&[a, b, c, b, d, c]);
+            indices.extend_from_slice(&[a, c, b, b, c, d]);
         }
     }
     let mut mesh = MeshData { vertices, indices };
@@ -192,6 +215,13 @@ pub fn build_revolve_mesh(profile_pts: &[[f32; 2]], radial_segs: u32) -> Result<
     {
         return Err("[PERIKSA] revolve.points harus finite dengan r in [0..=2], |y| <= 3".into());
     }
+    // Profiles authored top-to-bottom would otherwise emit inward normals + CW winding,
+    // which the back-face-culling renderer discards. Normalize to bottom-to-top.
+    let mut ordered = profile_pts.to_vec();
+    if ordered[0][1] > ordered[ordered.len() - 1][1] {
+        ordered.reverse();
+    }
+    let profile_pts = &ordered[..];
     let segs = radial_segs.clamp(8, 32);
     let rings = profile_pts.len();
     let mut vertices = Vec::with_capacity(rings * (segs as usize + 1));
@@ -238,6 +268,71 @@ pub fn build_revolve_mesh(profile_pts: &[[f32; 2]], radial_segs: u32) -> Result<
     }
     let mut mesh = MeshData { vertices, indices };
     mesh.compute_welded_smooth_normals();
+    Ok(mesh)
+}
+
+/// Builds a smooth watertight 3D mesh from a 2D polygon profile using Smooth SDF + Naive Surface Nets
+/// (`crate::sdf_extrude::extrude_sketch_points`) followed by optional Taubin/Laplacian smoothing.
+pub fn build_sdf_extrude_mesh(
+    points: &[[f32; 2]],
+    depth: f32,
+    voxel_size: Option<f32>,
+    smooth_passes: usize,
+) -> Result<MeshData, String> {
+    if points.len() < 3 {
+        return Err("[PERIKSA] sdf_extrude memerlukan minimal 3 titik".into());
+    }
+    let mut min_x = f32::INFINITY;
+    let mut max_x = f32::NEG_INFINITY;
+    let mut min_y = f32::INFINITY;
+    let mut max_y = f32::NEG_INFINITY;
+    for p in points {
+        min_x = min_x.min(p[0]);
+        max_x = max_x.max(p[0]);
+        min_y = min_y.min(p[1]);
+        max_y = max_y.max(p[1]);
+    }
+    let auto_voxel = ((max_x - min_x).max(max_y - min_y).max(depth) / 20.0).clamp(0.008, 0.04);
+    let opts = crate::sdf_extrude::ExtrudeOptions {
+        voxel_size: voxel_size.unwrap_or(auto_voxel).clamp(0.004, 0.25),
+        depth,
+    };
+    let mut mesh = crate::sdf_extrude::extrude_sketch_points(points, &[], &opts)?;
+
+    if smooth_passes > 0 && !mesh.vertices.is_empty() && !mesh.indices.is_empty() {
+        let n = mesh.vertices.len();
+        let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+        for tri in mesh.indices.chunks_exact(3) {
+            let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+            for (u, v) in [(a, b), (b, c), (c, a)] {
+                if !adj[u].contains(&v) {
+                    adj[u].push(v);
+                }
+                if !adj[v].contains(&u) {
+                    adj[v].push(u);
+                }
+            }
+        }
+        let passes = smooth_passes.min(8);
+        for _ in 0..passes {
+            let old_pos: Vec<Vec3> = mesh.vertices.iter().map(|v| Vec3::from_array(v.pos)).collect();
+            for i in 0..n {
+                if adj[i].is_empty() {
+                    continue;
+                }
+                let mut avg = Vec3::ZERO;
+                for &nb in &adj[i] {
+                    avg += old_pos[nb];
+                }
+                avg /= adj[i].len() as f32;
+                let blended = old_pos[i].lerp(avg, 0.35);
+                mesh.vertices[i].pos = blended.to_array();
+            }
+        }
+    }
+
+    mesh.compute_welded_smooth_normals();
+    auto_unwrap_planar_charts(&mut mesh);
     Ok(mesh)
 }
 
