@@ -66,6 +66,7 @@ pub mod part_attach;
 pub mod part_mesh;
 pub mod part_spec;
 pub mod part_tree;
+pub mod particle_3d;
 pub mod physics;
 pub mod physics_intent;
 pub mod procedural;
@@ -173,10 +174,14 @@ pub use bake::{
     DEFAULT_BAKE_CACHE_MAX_ENTRIES,
 };
 pub use rigid_body::{
-    simulate_physics_scene, validate_physics_scene, BodyPoseSnapshot, ContactEventRecord,
-    PhysicsBodyKind, PhysicsBodySpec, PhysicsJointKind, PhysicsJointSpec, PhysicsSceneSpec,
-    PhysicsShapeSpec, PhysicsSimResult, PhysicsStepFrame, PhysicsWorld, RigidBody,
-    DEFAULT_FIXED_DT, DEFAULT_GRAVITY_M_S2, PHYSICS_SOLVER_VERSION,
+    simulate_physics_scene, validate_physics_scene, BodyPoseSnapshot, CompoundPartSpec,
+    ContactEventRecord, PhysicsBodyKind, PhysicsBodySpec, PhysicsJointKind, PhysicsJointSpec,
+    PhysicsSceneSpec, PhysicsShapeSpec, PhysicsSimResult, PhysicsStepFrame, PhysicsWorld,
+    RigidBody, DEFAULT_FIXED_DT, DEFAULT_GRAVITY_M_S2, PHYSICS_SOLVER_VERSION,
+};
+pub use scene_physics::{
+    bake_actor_bone_bound_cloth, build_skeleton_capsules, load_collider_profile,
+    resolve_physics_mesh_refs,
 };
 pub use raster_vectorize::{
     apply_temporal_majority, quantize_oklab_regions, vectorize_rgba_part, PaletteEdits,
@@ -195,6 +200,10 @@ pub use mesh::{MeshData, Vertex};
 pub use motion_adapter::{rig_film_to_universal_motion, universal_motion_to_rig_film};
 pub use motion_library::{LlmClipView, MotionClipEntry, MotionLibrary};
 pub use motion_path::{eval_penner_ease, sample_arc_length_path, PathSample};
+pub use particle_3d::{
+    available_emitter_ids, build_billboard_mesh, evaluate_emitter_particles, load_emitter_preset,
+    EmitterSourceShape, EmitterSpecV1, Particle3dSample, MAX_PARTICLES_3D,
+};
 pub use physics::{
     evaluate_ballistic_jump, evaluate_verlet_chain, volume_preserving_squash, BallisticJumpSample,
     VerletChainParams, GRAVITY_M_S2,
@@ -210,9 +219,9 @@ pub use qa_channels::{
 pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer};
 pub use scene::{demo_12s_film_spec, RigScene};
 pub use schema::{
-    ActorSpec, AudioSpec, BackdropLayerSpec, BoneSpringSpec, CameraBeat, ManualPoseKeyframe,
-    PropSpec, RigAttachmentSpec, RigFilmSpec, RigPointerSpec, StageSpec, StyleOverride,
-    TimelineBeat,
+    ActorSpec, AudioSpec, BackdropLayerSpec, BoneSpringSpec, CameraBeat, ClothMeshSceneSpec,
+    ClothPinBinding, ManualPoseKeyframe, PropSpec, RigAttachmentSpec, RigFilmSpec,
+    RigPointerSpec, StageSpec, StyleOverride, TimelineBeat,
 };
 pub use skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
 pub use skin25d::{

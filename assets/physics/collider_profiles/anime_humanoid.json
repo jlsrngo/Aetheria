@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "profile": "anime_humanoid",
+  "capsules": [
+    { "boneA": "hips", "boneB": "spine", "radiusRatio": 0.16 },
+    { "boneA": "spine", "boneB": "chest", "radiusRatio": 0.17 },
+    { "boneA": "chest", "boneB": "neck", "radiusRatio": 0.15 },
+    { "boneA": "neck", "boneB": "head", "radiusRatio": 0.14 },
+    { "boneA": "upper_arm_l", "boneB": "forearm_l", "radiusRatio": 0.065 },
+    { "boneA": "forearm_l", "boneB": "hand_l", "radiusRatio": 0.055 },
+    { "boneA": "upper_arm_r", "boneB": "forearm_r", "radiusRatio": 0.065 },
+    { "boneA": "forearm_r", "boneB": "hand_r", "radiusRatio": 0.055 },
+    { "boneA": "thigh_l", "boneB": "shin_l", "radiusRatio": 0.105 },
+    { "boneA": "shin_l", "boneB": "foot_l", "radiusRatio": 0.075 },
+    { "boneA": "thigh_r", "boneB": "shin_r", "radiusRatio": 0.105 },
+    { "boneA": "shin_r", "boneB": "foot_r", "radiusRatio": 0.075 }
+  ]
+}

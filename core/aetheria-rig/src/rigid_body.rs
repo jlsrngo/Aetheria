@@ -77,6 +77,11 @@ pub enum PhysicsShapeSpec {
         vertices: Vec<[f32; 3]>,
         indices: Vec<[u32; 3]>,
     },
+    /// Reference to a scene prop, set, or glTF asset (`prop:<id>`, `set:<id>`, or path)
+    /// resolved into a static `TriMesh` before simulation.
+    MeshRef {
+        source: String,
+    },
     Compound {
         parts: Vec<CompoundPartSpec>,
     },
@@ -403,33 +408,70 @@ fn validate_shape(id: &str, shape: &PhysicsShapeSpec, depth: usize) -> Result<()
                     id
                 ));
             }
-            if indices.is_empty() || indices.len() > 131_072 {
+            if indices.is_empty() || indices.len() > 20_000 {
                 return Err(format!(
-                    "[PERIKSA] triMesh body '{}' needs 1..=131072 triangles",
-                    id
+                    "[PERIKSA] triMesh body '{}' needs 1..=20000 triangles (got {})",
+                    id,
+                    indices.len()
                 ));
             }
             for v in vertices {
                 check_vec3(*v, &format!("triMesh '{}'.vertices", id))?;
             }
             let n = vertices.len() as u32;
-            for tri in indices {
+            for (t_idx, tri) in indices.iter().enumerate() {
                 if tri[0] >= n || tri[1] >= n || tri[2] >= n {
                     return Err(format!(
                         "[PERIKSA] triMesh body '{}' index {:?} >= vertex count {}",
                         id, tri, n
                     ));
                 }
+                if tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2] {
+                    return Err(format!(
+                        "[PERIKSA] triMesh body '{}' triangle {} has duplicate vertex indices {:?}",
+                        id, t_idx, tri
+                    ));
+                }
+                let a = glam::Vec3::from(vertices[tri[0] as usize]);
+                let b = glam::Vec3::from(vertices[tri[1] as usize]);
+                let c = glam::Vec3::from(vertices[tri[2] as usize]);
+                if (b - a).cross(c - a).length_squared() < 1e-12 {
+                    return Err(format!(
+                        "[PERIKSA] triMesh body '{}' triangle {} is degenerate (zero area)",
+                        id, t_idx
+                    ));
+                }
             }
         }
-        PhysicsShapeSpec::Compound { parts } => {
-            if parts.is_empty() || parts.len() > 64 {
+        PhysicsShapeSpec::MeshRef { source } => {
+            if source.trim().is_empty() {
                 return Err(format!(
-                    "[PERIKSA] compound body '{}' needs 1..=64 parts",
+                    "[PERIKSA] meshRef body '{}' requires a non-empty source",
                     id
                 ));
             }
+        }
+        PhysicsShapeSpec::Compound { parts } => {
+            if parts.is_empty() || parts.len() > 16 {
+                return Err(format!(
+                    "[PERIKSA] compound body '{}' needs 1..=16 parts (got {})",
+                    id,
+                    parts.len()
+                ));
+            }
             for (idx, part) in parts.iter().enumerate() {
+                match part.shape.as_ref() {
+                    PhysicsShapeSpec::Plane { .. }
+                    | PhysicsShapeSpec::TriMesh { .. }
+                    | PhysicsShapeSpec::MeshRef { .. }
+                    | PhysicsShapeSpec::Compound { .. } => {
+                        return Err(format!(
+                            "[PERIKSA] compound '{}'.parts[{}] must be a convex shape (Sphere/Box/Capsule/ConvexHull)",
+                            id, idx
+                        ));
+                    }
+                    _ => {}
+                }
                 check_vec3(part.position, &format!("compound '{}'.parts[{}].position", id, idx))?;
                 if !part.rotation_xyzw.iter().all(|v| v.is_finite()) {
                     return Err(format!(
@@ -517,6 +559,17 @@ pub fn validate_physics_scene(scene: &PhysicsSceneSpec) -> Result<(), String> {
         let _ = check_quat(b.rotation_xyzw, &format!("body '{}'.rotation_xyzw", id))?;
         check_vec3(b.linear_velocity, &format!("body '{}'.linear_velocity", id))?;
         check_vec3(b.angular_velocity, &format!("body '{}'.angular_velocity", id))?;
+
+        if matches!(
+            b.shape,
+            PhysicsShapeSpec::TriMesh { .. } | PhysicsShapeSpec::MeshRef { .. }
+        ) && b.kind != PhysicsBodyKind::Fixed
+        {
+            return Err(format!(
+                "[PERIKSA] triMesh/meshRef body '{}' is only valid for Fixed bodies",
+                id
+            ));
+        }
 
         validate_shape(id, &b.shape, 0)?;
     }
@@ -1023,6 +1076,12 @@ fn build_shared_shape(id: &str, shape: &PhysicsShapeSpec) -> Result<SharedShape,
                 format!("[PERIKSA] Invalid triMesh on body '{}': {}", id, e)
             })
         }
+        PhysicsShapeSpec::MeshRef { source } => {
+            Err(format!(
+                "[PERIKSA] Unresolved meshRef '{}' on body '{}'; resolve against scene props/assets before simulating",
+                source, id
+            ))
+        }
         PhysicsShapeSpec::Compound { parts } => {
             let mut shapes = Vec::with_capacity(parts.len());
             for part in parts {
@@ -1175,7 +1234,9 @@ fn push_shape_proxies(
                 );
             }
         }
-        PhysicsShapeSpec::ConvexHull { .. } | PhysicsShapeSpec::TriMesh { .. } => {}
+        PhysicsShapeSpec::ConvexHull { .. }
+        | PhysicsShapeSpec::TriMesh { .. }
+        | PhysicsShapeSpec::MeshRef { .. } => {}
     }
 }
 

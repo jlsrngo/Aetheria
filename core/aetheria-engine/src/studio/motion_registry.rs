@@ -19,12 +19,14 @@ pub enum MotionCapabilityId {
     CcdIk,
     FootLock,
     RigidBodyPhysics,
+    StaticMeshCollision,
     BallisticTrajectory,
     BvhRetarget,
     GltfRetarget,
     MocapCleanup,
     SpringSecondary,
     ClothDeform,
+    BoneCollidedCloth,
     FacialExpression,
     LipSync,
     AttachmentHandoff,
@@ -32,6 +34,7 @@ pub enum MotionCapabilityId {
     MotionGraphicsHtml,
     KineticTypography,
     ParticleWind,
+    ParticleEmitter3d,
     VideoPoseEstimation3d,
 }
 
@@ -45,6 +48,9 @@ impl MotionCapabilityId {
             "ccd_ik" => Some(Self::CcdIk),
             "foot_lock" | "foot_ik" => Some(Self::FootLock),
             "rigid_body_physics" | "physics" => Some(Self::RigidBodyPhysics),
+            "static_mesh_collision" | "trimesh" | "concave_collision" => {
+                Some(Self::StaticMeshCollision)
+            }
             "ballistic_trajectory" | "ballistic_physics" | "trajectory" => {
                 Some(Self::BallisticTrajectory)
             }
@@ -53,6 +59,7 @@ impl MotionCapabilityId {
             "mocap_cleanup" | "mocap" => Some(Self::MocapCleanup),
             "spring_secondary" | "secondary_motion" => Some(Self::SpringSecondary),
             "cloth_deform" | "cloth" => Some(Self::ClothDeform),
+            "bone_collided_cloth" | "actor_cloth" => Some(Self::BoneCollidedCloth),
             "facial_expression" | "facial" => Some(Self::FacialExpression),
             "lip_sync" | "lipsync" | "facial_lipsync" => Some(Self::LipSync),
             "attachment_handoff" | "interaction" | "handoff" => Some(Self::AttachmentHandoff),
@@ -60,6 +67,7 @@ impl MotionCapabilityId {
             "motion_graphics_html" | "html_motion" | "mograph" => Some(Self::MotionGraphicsHtml),
             "kinetic_typography" | "typography" => Some(Self::KineticTypography),
             "particle_wind" | "wind" | "effects" => Some(Self::ParticleWind),
+            "particle_emitter_3d" | "particles_3d" | "emitter_3d" => Some(Self::ParticleEmitter3d),
             "video_pose_estimation_3d" | "video_to_motion_3d" => Some(Self::VideoPoseEstimation3d),
             _ => None,
         }
@@ -358,6 +366,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
                 adapter_entrypoint: "studio::physics_bridge+aetheria_rig::physics_intent".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::RigidBodyPhysics,
+                    MotionCapabilityId::StaticMeshCollision,
                     MotionCapabilityId::BallisticTrajectory,
                 ],
                 supported_domains: vec![UniversalDomain::Rig, UniversalDomain::Object],
@@ -407,13 +416,28 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
                 id: "engine.cloth_sim".to_string(),
                 name: "XPBD Cloth & Soft Garment Solver".to_string(),
                 adapter_entrypoint: "aetheria_rig::cloth_sim".to_string(),
-                provides_capabilities: vec![MotionCapabilityId::ClothDeform],
+                provides_capabilities: vec![
+                    MotionCapabilityId::ClothDeform,
+                    MotionCapabilityId::BoneCollidedCloth,
+                ],
                 supported_domains: vec![UniversalDomain::Rig, UniversalDomain::Object],
                 depends_on: vec![],
                 conflicts_with: vec![],
                 ownership_targets: vec![JointOrTransformTarget::ClothMesh],
-                readiness: EngineReadiness::ImplementedLimited,
-                notes: "XPBD cloth particles with distance/bending constraints, gust wind, and capsule colliders.".to_string(),
+                readiness: EngineReadiness::ProductionReady,
+                notes: "XPBD cloth particles with bone-pinned bindings, collider profiles, Coulomb friction, and gust wind.".to_string(),
+            },
+            SpecializedEngineDescriptor {
+                id: "engine.particles_3d".to_string(),
+                name: "Closed-Form 3D Stylized Particle Emitter".to_string(),
+                adapter_entrypoint: "aetheria_rig::particle_3d".to_string(),
+                provides_capabilities: vec![MotionCapabilityId::ParticleEmitter3d],
+                supported_domains: vec![UniversalDomain::Object, UniversalDomain::Rig],
+                depends_on: vec![],
+                conflicts_with: vec![],
+                ownership_targets: vec![JointOrTransformTarget::SceneObjects],
+                readiness: EngineReadiness::ProductionReady,
+                notes: "Order-independent closed-form 3D billboard particles (aetheria.emitter/v1) with depth occlusion.".to_string(),
             },
             SpecializedEngineDescriptor {
                 id: "engine.facial_lipsync".to_string(),
@@ -505,6 +529,27 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
     }
 }
 
+/// Generates a compact (`<= 2 KiB`) physics capability & emitter summary from the live registry and data presets.
+pub fn describe_physics_topic() -> String {
+    let reg = discover_motion_engines();
+    let emitters = aetheria_rig::available_emitter_ids();
+    let mut lines = vec![
+        "Physics & 3D FX (declarative only — no inline vertices/keyframes):".to_string(),
+        format!("Emitters (aetheria.emitter/v1): {}", emitters.join(", ")),
+        "Shapes: Sphere, Box, Capsule, Plane, ConvexHull, TriMesh(Fixed<=20k), MeshRef(prop:<id>|asset), Compound(<=16 convex)".to_string(),
+        "Cloth: pinnedBindings([{index,bone,offsetLocal}]), collidersFrom(\"anime_humanoid\"), friction(0..5)".to_string(),
+    ];
+    for eng in reg.engines {
+        if matches!(
+            eng.id.as_str(),
+            "engine.physics_rapier" | "engine.cloth_sim" | "engine.particles_3d" | "engine.vrm_spring"
+        ) {
+            lines.push(format!("- {} [{:?}]: {}", eng.id, eng.readiness, eng.notes));
+        }
+    }
+    lines.join("\n")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -544,5 +589,16 @@ mod tests {
             assert!(!eng.ownership_targets.is_empty(), "empty ownership on {}", eng.id);
             assert!(!eng.adapter_entrypoint.is_empty(), "empty entrypoint on {}", eng.id);
         }
+    }
+
+    #[test]
+    fn p26_f8_registry_capabilities_and_describe_physics_under_2kib() {
+        let reg = discover_motion_engines();
+        assert!(!reg.find_for_capability(MotionCapabilityId::StaticMeshCollision).is_empty());
+        assert!(!reg.find_for_capability(MotionCapabilityId::BoneCollidedCloth).is_empty());
+        assert!(!reg.find_for_capability(MotionCapabilityId::ParticleEmitter3d).is_empty());
+        let desc = describe_physics_topic();
+        assert!(desc.len() <= 2048, "describe_physics_topic {} bytes > 2048", desc.len());
+        assert!(desc.contains("footstep_dust"));
     }
 }

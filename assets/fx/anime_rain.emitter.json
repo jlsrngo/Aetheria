@@ -1,0 +1,20 @@
+{
+  "schema": "aetheria.emitter/v1",
+  "id": "anime_rain",
+  "sourceShape": { "kind": "box", "halfExtentsM": [2.5, 0.1, 2.5] },
+  "rateHz": 180.0,
+  "burstCount": 0,
+  "lifetimeRangeSec": [0.75, 1.05],
+  "speedRangeMS": [5.5, 7.5],
+  "coneAngleDeg": 6.0,
+  "direction": [0.12, -1.0, 0.04],
+  "gravityScale": 0.6,
+  "drag": 0.05,
+  "sizeCurve": [0.018, 0.018, 0.018, 0.014],
+  "colorRamp": [
+    [0.72, 0.86, 0.98, 1.0],
+    [0.56, 0.74, 0.92, 1.0]
+  ],
+  "spriteKind": "rain_streak",
+  "defaultSeed": 303
+}

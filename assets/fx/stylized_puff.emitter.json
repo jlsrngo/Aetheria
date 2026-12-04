@@ -1,0 +1,20 @@
+{
+  "schema": "aetheria.emitter/v1",
+  "id": "stylized_puff",
+  "sourceShape": { "kind": "disc", "radiusM": 0.22 },
+  "rateHz": 0.0,
+  "burstCount": 20,
+  "lifetimeRangeSec": [0.45, 0.85],
+  "speedRangeMS": [0.8, 2.1],
+  "coneAngleDeg": 75.0,
+  "direction": [0.0, 1.0, 0.0],
+  "gravityScale": -0.25,
+  "drag": 2.0,
+  "sizeCurve": [0.05, 0.11, 0.13, 0.03],
+  "colorRamp": [
+    [0.96, 0.96, 0.98, 1.0],
+    [0.82, 0.86, 0.92, 1.0]
+  ],
+  "spriteKind": "stylized_puff",
+  "defaultSeed": 505
+}

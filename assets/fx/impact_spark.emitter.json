@@ -1,0 +1,20 @@
+{
+  "schema": "aetheria.emitter/v1",
+  "id": "impact_spark",
+  "sourceShape": { "kind": "point" },
+  "rateHz": 0.0,
+  "burstCount": 32,
+  "lifetimeRangeSec": [0.22, 0.48],
+  "speedRangeMS": [2.8, 6.5],
+  "coneAngleDeg": 80.0,
+  "direction": [0.0, 0.7, 0.7],
+  "gravityScale": 1.0,
+  "drag": 0.8,
+  "sizeCurve": [0.025, 0.020, 0.012, 0.004],
+  "colorRamp": [
+    [1.0, 0.95, 0.55, 1.0],
+    [1.0, 0.52, 0.14, 1.0]
+  ],
+  "spriteKind": "spark_streak",
+  "defaultSeed": 202
+}

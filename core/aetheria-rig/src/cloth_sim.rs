@@ -67,6 +67,13 @@ pub struct ClothMeshSpec {
     pub enable_dihedral_bend: bool,
     #[serde(default)]
     pub bend_compliance: Option<f32>,
+    /// Optional Coulomb friction coefficient on floor/capsule contacts (`0.0` = frictionless legacy).
+    #[serde(default, skip_serializing_if = "is_zero_f32")]
+    pub friction: f32,
+}
+
+fn is_zero_f32(v: &f32) -> bool {
+    *v == 0.0
 }
 
 fn default_gravity_y() -> f32 {
@@ -122,6 +129,7 @@ impl Default for ClothMeshSpec {
             pin_weights: Vec::new(),
             enable_dihedral_bend: false,
             bend_compliance: None,
+            friction: 0.0,
         }
     }
 }
@@ -194,6 +202,12 @@ pub fn validate_cloth_spec(spec: &ClothMeshSpec, capsules: &[CapsuleCollider]) -
         || spec.self_collision_radius < 0.0
     {
         return Err("[PERIKSA] invalid scalar parameter in ClothMeshSpec".to_string());
+    }
+    if !spec.friction.is_finite() || spec.friction < 0.0 || spec.friction > 5.0 {
+        return Err(format!(
+            "[PERIKSA] cloth friction {} must be finite within [0.0, 5.0]",
+            spec.friction
+        ));
     }
     if spec.substeps == 0 || spec.substeps > 32 || spec.iterations == 0 || spec.iterations > 64 {
         return Err("[PERIKSA] cloth substeps/iterations out of valid bounds".to_string());
@@ -565,6 +579,32 @@ impl ClothMeshSim {
         self.sim_colliders = colliders;
     }
 
+    pub fn set_capsules(&mut self, capsules: Vec<CapsuleCollider>) {
+        self.capsules = capsules;
+    }
+
+    pub fn reset_velocities(&mut self) {
+        self.prev_pos.copy_from_slice(&self.pos);
+    }
+
+    pub fn set_pinned_targets(&mut self, targets: &[(usize, [f32; 3])]) -> Result<(), String> {
+        for &(idx, pos_xyz) in targets {
+            if idx >= self.pos.len() {
+                return Err(format!(
+                    "[PERIKSA] cloth pinned target index {} >= particle count {}",
+                    idx,
+                    self.pos.len()
+                ));
+            }
+            let p = Vec3::from_array(pos_xyz);
+            self.pos[idx] = p;
+            self.prev_pos[idx] = p;
+            self.pinned[idx] = true;
+            self.inv_mass[idx] = 0.0;
+        }
+        Ok(())
+    }
+
     pub fn inv_masses(&self) -> &[f32] {
         &self.inv_mass
     }
@@ -621,12 +661,33 @@ impl ClothMeshSim {
         let gust_amp = Vec3::from_array(self.spec.wind_gust_amp);
         let thick = self.spec.thickness_m;
 
+        let friction = self.spec.friction;
+        let g_abs = self.spec.gravity_y.abs();
+        let apply_coulomb = |p: Vec3, prev_p: Vec3, n: Vec3| -> (Vec3, Vec3) {
+            let dp = p - prev_p;
+            let dp_n = dp.dot(n);
+            let dp_t = dp - n * dp_n;
+            let t_len = dp_t.length();
+            if t_len <= 1e-8 {
+                return (p, prev_p);
+            }
+            let dp_max = friction * g_abs * sub_dt * sub_dt;
+            if t_len <= dp_max {
+                let p_new = p - dp_t;
+                (p_new, p_new - n * dp_n)
+            } else {
+                let p_new = p - dp_t * (dp_max / t_len);
+                (p_new, prev_p)
+            }
+        };
+
         let project_colliders = |pos: &mut [Vec3],
                                  prev_pos: &mut [Vec3],
                                  pinned: &[bool],
                                  capsules: &[CapsuleCollider],
                                  sim_colliders: &[SimColliderProxy],
-                                 floor_y: Option<f32>| {
+                                 floor_y: Option<f32>,
+                                 do_friction: bool| {
             for k in 0..pos.len() {
                 if pinned[k] {
                     continue;
@@ -647,17 +708,29 @@ impl ClothMeshSim {
                     let diff = p - closest;
                     let d = diff.length();
                     let min_r = cap.radius + thick;
-                    if d < min_r {
+                    let eps = if do_friction && friction > 0.0 { 1e-5 } else { 0.0 };
+                    if d < min_r + eps {
                         let normal = if d > 1e-6 { diff / d } else { Vec3::Y };
-                        p = closest + normal * min_r;
+                        if d < min_r {
+                            p = closest + normal * min_r;
+                        }
+                        if do_friction && friction > 0.0 {
+                            (p, prev_p) = apply_coulomb(p, prev_p, normal);
+                        }
                     }
                 }
                 for proxy in sim_colliders {
                     (p, prev_p) = proxy.project_point(p, prev_p, thick);
                 }
                 if let Some(fy) = floor_y {
-                    if p.y < fy + thick {
-                        p.y = fy + thick;
+                    let eps = if do_friction && friction > 0.0 { 1e-5 } else { 0.0 };
+                    if p.y < fy + thick + eps {
+                        if p.y < fy + thick {
+                            p.y = fy + thick;
+                        }
+                        if do_friction && friction > 0.0 {
+                            (p, prev_p) = apply_coulomb(p, prev_p, Vec3::Y);
+                        }
                     }
                 }
                 pos[k] = p;
@@ -747,6 +820,7 @@ impl ClothMeshSim {
                     &self.capsules,
                     &self.sim_colliders,
                     self.floor_y,
+                    false,
                 );
             }
 
@@ -811,6 +885,8 @@ impl ClothMeshSim {
                         }
                     }
                 }
+            }
+            if friction > 0.0 || (self.spec.enable_self_collision && self.spec.self_collision_radius > 1e-5) {
                 project_colliders(
                     &mut self.pos,
                     &mut self.prev_pos,
@@ -818,6 +894,7 @@ impl ClothMeshSim {
                     &self.capsules,
                     &self.sim_colliders,
                     self.floor_y,
+                    true,
                 );
             }
         }

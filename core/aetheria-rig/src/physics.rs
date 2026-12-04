@@ -122,33 +122,60 @@ pub struct VerletChainParams {
     pub floor_y: f32,
 }
 
+use serde::Deserialize;
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct VerletPresetEntry {
+    node_count: usize,
+    seg_len: f32,
+    gravity_scale: f32,
+    damping: f32,
+    wind_local: [f32; 3],
+    gust_hz: f32,
+    gust_amp: f32,
+    floor_y: f32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+struct VerletPresetsDoc {
+    presets: BTreeMap<String, VerletPresetEntry>,
+}
+
+fn verlet_presets() -> &'static VerletPresetsDoc {
+    static CACHE: OnceLock<VerletPresetsDoc> = OnceLock::new();
+    CACHE.get_or_init(|| {
+        serde_json::from_str(include_str!("../../../assets/physics/verlet_presets.json"))
+            .expect("valid assets/physics/verlet_presets.json")
+    })
+}
+
 impl VerletChainParams {
-    /// Flowing hero red scarf (like Aria's trailing ribbon scarf: lively breeze + gravity drape).
-    pub fn hero_scarf(scale: f32) -> Self {
-        Self {
-            node_count: 7,
-            seg_len: 0.105 * scale,
-            gravity_y: -GRAVITY_M_S2 * 0.72,
-            damping: 0.945,
-            wind_local: Vec3::new(-0.6, 0.35, -3.4),
-            gust_hz: 1.85,
-            gust_amp: 2.6,
-            floor_y: 0.04,
-        }
+    /// Loads a named Verlet preset from `assets/physics/verlet_presets.json`.
+    pub fn from_preset_name(name: &str, scale: f32) -> Option<Self> {
+        let entry = verlet_presets().presets.get(name)?;
+        Some(Self {
+            node_count: entry.node_count,
+            seg_len: entry.seg_len * scale,
+            gravity_y: -GRAVITY_M_S2 * entry.gravity_scale,
+            damping: entry.damping,
+            wind_local: Vec3::from_array(entry.wind_local),
+            gust_hz: entry.gust_hz,
+            gust_amp: entry.gust_amp,
+            floor_y: entry.floor_y,
+        })
     }
 
-    /// Short layered teal shoulder cape (heavier cloth drape, softer ripple).
+    /// Flowing hero red scarf (loaded from `assets/physics/verlet_presets.json`).
+    pub fn hero_scarf(scale: f32) -> Self {
+        Self::from_preset_name("hero_scarf", scale).expect("hero_scarf preset")
+    }
+
+    /// Short layered teal shoulder cape (loaded from `assets/physics/verlet_presets.json`).
     pub fn hero_cape(scale: f32) -> Self {
-        Self {
-            node_count: 5,
-            seg_len: 0.10 * scale,
-            gravity_y: -GRAVITY_M_S2 * 0.92,
-            damping: 0.92,
-            wind_local: Vec3::new(0.0, 0.15, -1.6),
-            gust_hz: 1.35,
-            gust_amp: 1.2,
-            floor_y: 0.05,
-        }
+        Self::from_preset_name("hero_cape", scale).expect("hero_cape preset")
     }
 }
 
@@ -160,6 +187,20 @@ pub fn evaluate_verlet_chain<F>(
     t: f32,
     fps: f32,
     params: VerletChainParams,
+    sample_anchor: F,
+) -> Vec<Vec3>
+where
+    F: Fn(f32) -> (Vec3, Vec3, Vec3),
+{
+    evaluate_verlet_chain_with_colliders(t, fps, params, &[], sample_anchor)
+}
+
+/// Evaluates a stateless deterministic Verlet chain with optional body capsule colliders.
+pub fn evaluate_verlet_chain_with_colliders<F>(
+    t: f32,
+    fps: f32,
+    params: VerletChainParams,
+    body_capsules: &[crate::cloth_sim::CapsuleCollider],
     sample_anchor: F,
 ) -> Vec<Vec3>
 where
@@ -237,6 +278,24 @@ where
                     }
                     if pos[i + 1].y < params.floor_y {
                         pos[i + 1].y = params.floor_y;
+                    }
+                    for cap in body_capsules {
+                        let a = Vec3::from_array(cap.a);
+                        let b = Vec3::from_array(cap.b);
+                        let ab = b - a;
+                        let ab2 = ab.length_squared();
+                        let t_seg = if ab2 > 1e-8 {
+                            ((pos[i + 1] - a).dot(ab) / ab2).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let closest = a + ab * t_seg;
+                        let diff = pos[i + 1] - closest;
+                        let d = diff.length();
+                        if d < cap.radius {
+                            let n = if d > 1e-6 { diff / d } else { Vec3::Y };
+                            pos[i + 1] = closest + n * cap.radius;
+                        }
                     }
                 }
             }

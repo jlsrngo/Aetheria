@@ -96,6 +96,35 @@ pub struct RigFilmSpec {
     /// Optional style pack ID or workspace `*.style.json` path (`aetheria.style/v1`).
     #[serde(default)]
     pub style: Option<String>,
+    /// Optional 3D stylized particle emitters (`aetheria.emitter/v1`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emitters: Vec<ParticleEmitterInstanceSpec>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ParticleEmitterAtSpec {
+    World {
+        pos: [f32; 3],
+    },
+    ActorBone {
+        actor: String,
+        bone: String,
+        #[serde(default)]
+        offset: [f32; 3],
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParticleEmitterInstanceSpec {
+    pub emitter: String,
+    pub at: ParticleEmitterAtSpec,
+    pub t: [f32; 2],
+    #[serde(default = "default_one")]
+    pub intensity: f32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub seed: Option<u64>,
 }
 
 impl RigFilmSpec {
@@ -335,6 +364,15 @@ impl RigFilmSpec {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClothPinBinding {
+    pub index: usize,
+    pub bone: String,
+    #[serde(default)]
+    pub offset_local: [f32; 3],
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ClothMeshSceneSpec {
@@ -348,6 +386,12 @@ pub struct ClothMeshSceneSpec {
     pub capsules: Vec<crate::cloth_sim::CapsuleCollider>,
     #[serde(default)]
     pub sample_fps: Option<f32>,
+    /// Optional per-vertex bone pin bindings (`[{index, bone, offsetLocal}]`) evaluated per frame.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pinned_bindings: Vec<ClothPinBinding>,
+    /// Optional collider profile name (e.g. `"anime_humanoid"`) loaded from `assets/physics/collider_profiles/`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colliders_from: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

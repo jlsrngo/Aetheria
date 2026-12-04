@@ -1,0 +1,20 @@
+{
+  "schema": "aetheria.emitter/v1",
+  "id": "footstep_dust",
+  "sourceShape": { "kind": "disc", "radiusM": 0.14 },
+  "rateHz": 0.0,
+  "burstCount": 18,
+  "lifetimeRangeSec": [0.35, 0.70],
+  "speedRangeMS": [0.5, 1.4],
+  "coneAngleDeg": 65.0,
+  "direction": [0.0, 1.0, 0.0],
+  "gravityScale": -0.15,
+  "drag": 2.4,
+  "sizeCurve": [0.03, 0.07, 0.09, 0.02],
+  "colorRamp": [
+    [0.86, 0.81, 0.72, 1.0],
+    [0.74, 0.69, 0.62, 1.0]
+  ],
+  "spriteKind": "dust_puff",
+  "defaultSeed": 101
+}

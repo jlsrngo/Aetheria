@@ -25,6 +25,7 @@ Untuk permintaan gerak biasa, nyatakan **WHAT** via field beat (`yawTo`, `moveTo
 - **Alur Konsep Universal (`universal_motion`):** (1) `discover_capabilities` -> (2) tulis `intent` (`capabilities[]` + `scenePlan.beats[]`) -> (3) `orchestrate` + `design_preview` (cek gratis sebelum render) -> (4) QC stills -> `render` + `qa` & laporan jujur.
 - **Durasi otomatis:** bila `durationSec` pada `intent` dihilangkan, mesin memakai sisa panjang beat diklem ke rentang resep (dengan peringatan bernomor bila beat terlalu pendek).
 - **Aturan tumpukan (`overlay`):** `intent` beat berjalan dalam waktu lokal beat setelah `actor` overlay dan sebelum `focusTarget`/`reachProp`. Dua `intent` pada satu beat tidak boleh menyentuh `group` tulang yang sama (`[PERIKSA]`). Identitas tak dikenal selalu gagal eksplisit `[PERIKSA]` dengan kandidat terdekat (tanpa fallback diam-diam).
+- **Fisika & Partikel 3D:** Gunakan `physics` (`MeshRef` `prop:<id>` untuk `Fixed` cekung `<= 20k` segitiga, `Compound` `<= 16` konveks), `actors[].clothMeshes` (`pinnedBindings`, `collidersFrom: "anime_humanoid"`, `friction`), dan `emitters[]` (`footstep_dust`, `impact_spark`, `anime_rain`, `sakura_petal`, `stylized_puff`). Semua deklaratif tanpa vertex/keyframe inline.
 
 ---
 

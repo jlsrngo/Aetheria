@@ -25,6 +25,8 @@ const FORBIDDEN_INTENT_FIELDS: &[&str] = &[
     "keyframes",
     "rawPoses",
     "raw_poses",
+    "vertices",
+    "positions",
     "code",
     "script",
     "expression",
@@ -89,6 +91,9 @@ pub struct PhysicsObjectParams {
     pub angular_damping: f32,
     #[serde(default = "default_sphere_shape")]
     pub shape: PhysicsShapeSpec,
+    /// Optional declarative collider reference (`prop:<id>`, `set:<id>`, or glTF path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collider: Option<String>,
     #[serde(default)]
     pub initial: Option<PhysicsInitialState>,
     #[serde(default)]
@@ -120,6 +125,7 @@ impl Default for PhysicsObjectParams {
             linear_damping: 0.0,
             angular_damping: 0.05,
             shape: default_sphere_shape(),
+            collider: None,
             initial: None,
             kind: PhysicsBodyKind::Dynamic,
         }
@@ -219,7 +225,13 @@ fn to_body_spec(id: String, p: &PhysicsObjectParams, default_pos: [f32; 3]) -> P
     PhysicsBodySpec {
         id,
         kind: p.kind,
-        shape: p.shape.clone(),
+        shape: if let Some(ref col) = p.collider {
+            PhysicsShapeSpec::MeshRef {
+                source: col.clone(),
+            }
+        } else {
+            p.shape.clone()
+        },
         mass_kg: p.mass_kg,
         restitution: p.restitution,
         friction: p.friction,

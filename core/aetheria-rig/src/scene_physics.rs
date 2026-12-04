@@ -156,10 +156,178 @@ pub fn prebake_scene_cloth_meshes_with_physics(
     for actor in &spec.actors {
         let scope = format!("actor:{}", actor.id);
         for cm in &actor.cloth_meshes {
+            if !cm.pinned_bindings.is_empty() || cm.colliders_from.is_some() {
+                continue;
+            }
             bake_single_cloth_entry(&scope, cm, duration, fps, physics_ctx, &mut baked)?;
         }
     }
     Ok(baked)
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColliderProfileCapsule {
+    pub bone_a: String,
+    pub bone_b: String,
+    pub radius_ratio: f32,
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ColliderProfileDoc {
+    pub version: u32,
+    pub profile: String,
+    pub capsules: Vec<ColliderProfileCapsule>,
+}
+
+/// Loads a named skeleton collider profile from `assets/physics/collider_profiles/`.
+pub fn load_collider_profile(name: &str) -> Result<ColliderProfileDoc, String> {
+    match name.trim() {
+        "anime_humanoid" => serde_json::from_str(include_str!(
+            "../../../assets/physics/collider_profiles/anime_humanoid.json"
+        ))
+        .map_err(|e| format!("[PERIKSA] Invalid anime_humanoid collider profile: {}", e)),
+        other => Err(format!(
+            "[PERIKSA] Unknown collider profile '{}' (available: [\"anime_humanoid\"])",
+            other
+        )),
+    }
+}
+
+/// Evaluates world-space `CapsuleCollider`s for `skel` using a data-driven `ColliderProfileDoc`.
+pub fn build_skeleton_capsules(
+    profile: &ColliderProfileDoc,
+    skel: &WorldSkeleton,
+    actor_scale: f32,
+) -> Result<Vec<crate::cloth_sim::CapsuleCollider>, String> {
+    let mut out = Vec::with_capacity(profile.capsules.len());
+    for cap in &profile.capsules {
+        let ba = BoneId::from_name(&cap.bone_a).ok_or_else(|| {
+            format!("[PERIKSA] Unknown boneA '{}' in collider profile '{}'", cap.bone_a, profile.profile)
+        })?;
+        let bb = BoneId::from_name(&cap.bone_b).ok_or_else(|| {
+            format!("[PERIKSA] Unknown boneB '{}' in collider profile '{}'", cap.bone_b, profile.profile)
+        })?;
+        out.push(crate::cloth_sim::CapsuleCollider {
+            a: skel.world_pos[ba.idx()].to_array(),
+            b: skel.world_pos[bb.idx()].to_array(),
+            radius: (cap.radius_ratio * actor_scale.max(0.2)).max(0.005),
+        });
+    }
+    Ok(out)
+}
+
+/// Phase-2 deterministic baker for actor-bound cloth meshes (`pinnedBindings` / `collidersFrom`).
+pub fn bake_actor_bone_bound_cloth<F>(
+    scope_id: &str,
+    entry: &ClothMeshSceneSpec,
+    duration_sec: f32,
+    default_fps: f32,
+    actor_scale: f32,
+    physics_ctx: Option<(&PhysicsSceneSpec, &PhysicsBake)>,
+    mut sample_skel: F,
+) -> Result<BakedSceneCloth, String>
+where
+    F: FnMut(f32) -> WorldSkeleton,
+{
+    let id = entry.id.trim();
+    if id.is_empty() {
+        return Err("[PERIKSA] ClothMeshSceneSpec id cannot be empty".to_string());
+    }
+    let profile = match entry.colliders_from.as_deref() {
+        Some(name) => Some(load_collider_profile(name)?),
+        None => None,
+    };
+    let mut resolved_pins = Vec::with_capacity(entry.pinned_bindings.len());
+    for pb in &entry.pinned_bindings {
+        let bone = BoneId::from_name(&pb.bone).ok_or_else(|| {
+            format!("[PERIKSA] Unknown bone '{}' in cloth pinnedBindings", pb.bone)
+        })?;
+        resolved_pins.push((pb.index, bone, Vec3::from_array(pb.offset_local)));
+    }
+
+    let eval_frame_state = |skel: &WorldSkeleton| -> Result<(Vec<crate::cloth_sim::CapsuleCollider>, Vec<(usize, [f32; 3])>), String> {
+        let mut caps = entry.capsules.clone();
+        if let Some(ref prof) = profile {
+            caps.extend(build_skeleton_capsules(prof, skel, actor_scale)?);
+        }
+        let mut pins = Vec::with_capacity(resolved_pins.len());
+        for &(idx, bone, off) in &resolved_pins {
+            let wp = skel.world_pos[bone.idx()] + skel.world_rot[bone.idx()] * (off * actor_scale.max(0.2));
+            pins.push((idx, wp.to_array()));
+        }
+        Ok((caps, pins))
+    };
+
+    let sample_fps = entry.sample_fps.unwrap_or(default_fps).clamp(1.0, 120.0);
+    let dt = entry.spec.fixed_dt;
+    let total_steps = ((duration_sec / dt).ceil() as usize).max(1);
+    let sample_interval = (1.0 / (sample_fps * dt)).round().max(1.0) as usize;
+
+    let skel0 = sample_skel(0.0);
+    let (caps0, pins0) = eval_frame_state(&skel0)?;
+    let mut sim_spec = entry.spec.clone();
+    // Initialize cloth origin/pinned vertices at t=0 bone pose if pinned_bindings are provided
+    if let Some((_, first_p)) = pins0.first() {
+        if entry.spec.origin == [0.0, 1.5, 0.0] {
+            sim_spec.origin = *first_p;
+        }
+    }
+    let mut sim = ClothMeshSim::new(sim_spec, caps0, entry.floor_y)?;
+    sim.set_pinned_targets(&pins0)?;
+    if let Some((phys, phys_bake)) = physics_ctx {
+        sim.set_colliders(extract_sim_colliders(phys, &phys_bake.sample_at(0.0)));
+    }
+    // Pre-relax initial frame around t=0 body capsules so frame 0 has no initial penetration/pop
+    for _ in 0..30 {
+        sim.step(dt);
+        sim.set_pinned_targets(&pins0)?;
+    }
+    sim.reset_velocities();
+
+    let mut frames = Vec::new();
+    frames.push(ClothFrameSnapshot {
+        time_sec: 0.0,
+        vertices: sim.vertices(),
+    });
+
+    for step_idx in 0..total_steps {
+        let t = (step_idx as f32 + 1.0) * dt;
+        let skel_t = sample_skel(t);
+        let (caps_t, pins_t) = eval_frame_state(&skel_t)?;
+        sim.set_capsules(caps_t);
+        sim.set_pinned_targets(&pins_t)?;
+        if let Some((phys, phys_bake)) = physics_ctx {
+            sim.set_colliders(extract_sim_colliders(phys, &phys_bake.sample_at(t)));
+        }
+        sim.step(dt);
+        let done = step_idx + 1;
+        if done % sample_interval == 0 || done == total_steps {
+            frames.push(ClothFrameSnapshot {
+                time_sec: done as f32 * dt,
+                vertices: sim.vertices(),
+            });
+        }
+    }
+
+    let color = entry
+        .color
+        .as_deref()
+        .map(|c| parse_hex_rgba(c, [0.85, 0.30, 0.36, 1.0]))
+        .unwrap_or([0.85, 0.30, 0.36, 1.0]);
+    Ok(BakedSceneCloth {
+        mesh_key: cloth_mesh_key(&format!("{}:{}", scope_id, id)),
+        cols: entry.spec.cols,
+        rows: entry.spec.rows,
+        color,
+        outline_color: [0.15, 0.11, 0.16, 1.0],
+        bake: ClothBakeResult {
+            cols: entry.spec.cols,
+            rows: entry.spec.rows,
+            frames,
+        },
+    })
 }
 
 fn sample_cloth_vertices(bake: &ClothBakeResult, t_sec: f32) -> Option<Vec<Vec3>> {
@@ -277,19 +445,187 @@ pub fn emit_baked_cloth_draw_items(
 }
 
 /// Resolves optional scene `PhysicsBake` from explicit bake JSON or `RigFilmSpec.physics`.
+#[allow(dead_code)]
 pub fn prebake_scene_physics(spec: &RigFilmSpec) -> Result<Option<Arc<PhysicsBake>>, String> {
+    prebake_scene_physics_with_root(spec, None)
+}
+
+/// Resolves optional scene `PhysicsBake` with `project_root` for `MeshRef` asset resolution.
+pub fn prebake_scene_physics_with_root(
+    spec: &RigFilmSpec,
+    project_root: Option<&std::path::Path>,
+) -> Result<Option<Arc<PhysicsBake>>, String> {
     if let Some(ref bake) = spec.physics_bake {
         return Ok(Some(Arc::new(bake.clone())));
     }
     if let Some(ref phys) = spec.physics {
+        let resolved = resolve_physics_mesh_refs(phys, &spec.stage.props, project_root)?;
         let bake = PhysicsBake::generate(
-            phys,
+            &resolved,
             spec.duration_sec().max(0.1),
             spec.fps.max(12) as f32,
         )?;
         return Ok(Some(Arc::new(bake)));
     }
     Ok(None)
+}
+
+fn levenshtein_simple(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut dp = vec![vec![0usize; b.len() + 1]; a.len() + 1];
+    for i in 0..=a.len() {
+        dp[i][0] = i;
+    }
+    for j in 0..=b.len() {
+        dp[0][j] = j;
+    }
+    for i in 1..=a.len() {
+        for j in 1..=b.len() {
+            let cost = usize::from(a[i - 1] != b[j - 1]);
+            dp[i][j] = (dp[i - 1][j] + 1)
+                .min(dp[i][j - 1] + 1)
+                .min(dp[i - 1][j - 1] + cost);
+        }
+    }
+    dp[a.len()][b.len()]
+}
+
+fn gltf_to_trimesh(
+    bytes: &[u8],
+    label: &str,
+    xf: Mat4,
+) -> Result<(Vec<[f32; 3]>, Vec<[u32; 3]>), String> {
+    let model = crate::gltf_model::LoadedGltfModel::load_from_bytes(bytes, label)?;
+    let mut vertices = Vec::new();
+    let mut indices = Vec::new();
+    for m in &model.meshes {
+        for prim in &m.primitives {
+            let base = vertices.len() as u32;
+            for p in &prim.positions {
+                let wp = xf.transform_point3(Vec3::from(*p));
+                vertices.push([wp.x, wp.y, wp.z]);
+            }
+            for tri in prim.indices.chunks_exact(3) {
+                indices.push([base + tri[0], base + tri[1], base + tri[2]]);
+            }
+        }
+    }
+    if vertices.len() < 3 || indices.is_empty() {
+        return Err(format!("[PERIKSA] glTF '{}' has no triangle mesh for MeshRef", label));
+    }
+    Ok((vertices, indices))
+}
+
+fn append_mesh_data(
+    mesh: &crate::mesh::MeshData,
+    xf: Mat4,
+    vertices: &mut Vec<[f32; 3]>,
+    indices: &mut Vec<[u32; 3]>,
+) {
+    let base = vertices.len() as u32;
+    for v in &mesh.vertices {
+        let wp = xf.transform_point3(Vec3::from(v.pos));
+        vertices.push([wp.x, wp.y, wp.z]);
+    }
+    for tri in mesh.indices.chunks_exact(3) {
+        indices.push([base + tri[0], base + tri[1], base + tri[2]]);
+    }
+}
+
+/// Resolves all `PhysicsShapeSpec::MeshRef` bodies in `phys` against `props` or isolated glTF assets.
+pub fn resolve_physics_mesh_refs(
+    phys: &crate::rigid_body::PhysicsSceneSpec,
+    props: &[crate::schema::PropSpec],
+    project_root: Option<&std::path::Path>,
+) -> Result<crate::rigid_body::PhysicsSceneSpec, String> {
+    use crate::rigid_body::PhysicsShapeSpec;
+    let mut out = phys.clone();
+    let cat = crate::world_catalog::PropCatalog::load_embedded();
+    for body in &mut out.bodies {
+        let PhysicsShapeSpec::MeshRef { ref source } = body.shape else {
+            continue;
+        };
+        let src = source.trim();
+        if let Some(prop_id) = src.strip_prefix("prop:") {
+            let Some(prop) = props.iter().find(|p| p.id == prop_id) else {
+                let mut cands: Vec<(&str, usize)> = props
+                    .iter()
+                    .map(|p| (p.id.as_str(), levenshtein_simple(prop_id, &p.id)))
+                    .collect();
+                cands.sort_by_key(|c| c.1);
+                let did_you_mean: Vec<&str> = cands.into_iter().take(3).map(|c| c.0).collect();
+                return Err(format!(
+                    "[PERIKSA] Unknown prop collider '{}' in MeshRef (didYouMean: {:?})",
+                    src, did_you_mean
+                ));
+            };
+            let rot = Quat::from_rotation_y(prop.yaw.to_radians());
+            let base = Vec3::from(prop.pos);
+            let s = prop.scale.max(0.2);
+            let kind = prop.kind.trim();
+            if kind.ends_with(".glb") || kind.ends_with(".gltf") {
+                let path = crate::scene_assets::resolve_isolated_file(
+                    project_root,
+                    kind,
+                    "MeshRef prop",
+                    "prop",
+                )?;
+                let bytes = std::fs::read(&path)
+                    .map_err(|e| format!("[PERIKSA] Failed reading prop glTF '{}': {}", kind, e))?;
+                let xf = Mat4::from_scale_rotation_translation(Vec3::splat(s), rot, base);
+                let (vertices, indices) = gltf_to_trimesh(&bytes, kind, xf)?;
+                body.shape = PhysicsShapeSpec::TriMesh { vertices, indices };
+            } else if let Some(def) = cat.find(kind) {
+                let mut vertices = Vec::new();
+                let mut indices = Vec::new();
+                for part in &def.parts {
+                    let xf = Mat4::from_scale_rotation_translation(
+                        Vec3::from(part.size) * s,
+                        rot,
+                        base + rot * (Vec3::from(part.pos) * s),
+                    );
+                    let m = match part.shape.as_str() {
+                        "sphere" => crate::mesh::uv_sphere(0.5, 12, 8),
+                        "cylinder" => crate::mesh::tapered_limb(0.5, 0.5, 1.0, 12),
+                        _ => crate::mesh::box_mesh([0.5, 0.5, 0.5]),
+                    };
+                    append_mesh_data(&m, xf, &mut vertices, &mut indices);
+                }
+                if vertices.len() < 3 || indices.is_empty() {
+                    return Err(format!(
+                        "[PERIKSA] Prop '{}' (kind '{}') produced no mesh for MeshRef",
+                        prop.id, prop.kind
+                    ));
+                }
+                body.shape = PhysicsShapeSpec::TriMesh { vertices, indices };
+            } else {
+                return Err(format!(
+                    "[PERIKSA] Prop '{}' (kind '{}') has no resolvable mesh for MeshRef",
+                    prop.id, prop.kind
+                ));
+            }
+        } else {
+            let rel = src.strip_prefix("asset:").unwrap_or(src);
+            if !rel.ends_with(".glb") && !rel.ends_with(".gltf") {
+                return Err(format!(
+                    "[PERIKSA] Unknown MeshRef source '{}'; expected 'prop:<id>' or .glb/.gltf path",
+                    src
+                ));
+            }
+            let path = crate::scene_assets::resolve_isolated_file(
+                project_root,
+                rel,
+                "MeshRef asset",
+                "mesh",
+            )?;
+            let bytes = std::fs::read(&path)
+                .map_err(|e| format!("[PERIKSA] Failed reading MeshRef '{}': {}", rel, e))?;
+            let (vertices, indices) = gltf_to_trimesh(&bytes, rel, Mat4::IDENTITY)?;
+            body.shape = PhysicsShapeSpec::TriMesh { vertices, indices };
+        }
+    }
+    Ok(out)
 }
 
 /// Applies sampled rigid-body body poses matching stage prop IDs onto `prop_overrides`.
@@ -359,6 +695,8 @@ mod tests {
                 floor_y: Some(0.0),
                 capsules: Vec::new(),
                 sample_fps: Some(24.0),
+                pinned_bindings: Vec::new(),
+                colliders_from: None,
             }],
             ..Default::default()
         };

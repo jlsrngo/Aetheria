@@ -74,7 +74,8 @@ impl RigScene {
         spec.validate()?;
         let actor_styles = resolve_actor_styles(&spec, project_root.as_deref())?;
         let caches = preload_scene_assets(&spec, project_root.as_deref(), &actor_styles)?;
-        let baked_physics = crate::scene_physics::prebake_scene_physics(&spec)?;
+        let baked_physics =
+            crate::scene_physics::prebake_scene_physics_with_root(&spec, project_root.as_deref())?;
         let baked_cloth_meshes = crate::scene_physics::prebake_scene_cloth_meshes_with_physics(
             &spec,
             baked_physics.as_deref(),
@@ -1330,7 +1331,7 @@ impl RigScene {
             }
             if !actor.hide_mannequin_body && !suppress_mannequin_by_bp {
                 if let (Some(unified), Some(style)) = (self.unified_rigs_cache.get(&actor.id), self.actor_styles.get(&actor.id)) {
-                    unified.emit_draw_items(&actor.id, skel, style, renderer, &mut items);
+                    unified.emit_draw_items(&actor.id, skel, style, [false; 4], renderer, &mut items);
                 } else if let Some(style) = self.actor_styles.get(&actor.id) {
                     build_character_draw_items_with_hands(
                         skel,
@@ -1376,6 +1377,74 @@ impl RigScene {
                 renderer,
                 &mut items,
             );
+        }
+
+        if !self.spec.emitters.is_empty() {
+            for (e_idx, em) in self.spec.emitters.iter().enumerate() {
+                if t < em.t[0] || t > em.t[1] {
+                    continue;
+                }
+                let preset = crate::particle_3d::load_emitter_preset(&em.emitter)?;
+                let origin = match &em.at {
+                    crate::schema::ParticleEmitterAtSpec::World { pos } => Vec3::from_array(*pos),
+                    crate::schema::ParticleEmitterAtSpec::ActorBone {
+                        actor: actor_id,
+                        bone,
+                        offset,
+                    } => {
+                        let actor = self
+                            .spec
+                            .actors
+                            .iter()
+                            .find(|a| a.id == *actor_id)
+                            .ok_or_else(|| {
+                                format!("[PERIKSA] emitter '{}' references unknown actor '{}'", em.emitter, actor_id)
+                            })?;
+                        let b_id = BoneId::from_name(bone).ok_or_else(|| {
+                            format!("[PERIKSA] emitter '{}' references unknown bone '{}'", em.emitter, bone)
+                        })?;
+                        let prop_map: HashMap<String, &PropSpec> = self
+                            .spec
+                            .stage
+                            .props
+                            .iter()
+                            .map(|p| (p.id.clone(), p))
+                            .collect();
+                        let (_, pose) = self.eval_actor_pose_public(actor, &prop_map, t);
+                        let props = self.actor_props(actor);
+                        let skel = WorldSkeleton::solve(&pose, props, actor.scale);
+                        skel.world_pos[b_id.idx()]
+                            + skel.world_rot[b_id.idx()] * Vec3::from_array(*offset)
+                    }
+                };
+                let dur = (em.t[1] - em.t[0]).max(0.01);
+                let samples = crate::particle_3d::evaluate_emitter_particles(
+                    preset,
+                    origin,
+                    t - em.t[0],
+                    dur,
+                    em.intensity,
+                    em.seed,
+                )?;
+                if samples.is_empty() {
+                    continue;
+                }
+                let color = samples[0].color;
+                let mesh = crate::particle_3d::build_billboard_mesh(&samples, &camera);
+                let mesh_key = 0xE317_0000_0000_u64 + e_idx as u64;
+                renderer.upload_mesh(mesh_key, &mesh);
+                items.push(DrawItem {
+                    mesh_key,
+                    model: glam::Mat4::IDENTITY,
+                    base_color: color,
+                    shadow_color: crate::schema::derive_cel_shadow(color),
+                    outline_width: 0.0,
+                    rim_strength: 0.0,
+                    fog_strength: 0.0,
+                    kind: crate::renderer::DrawKind::Toon,
+                    ..Default::default()
+                });
+            }
         }
 
         let cc = clear_color_override.unwrap_or(env.clear_color);
