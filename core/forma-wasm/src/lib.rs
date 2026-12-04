@@ -654,3 +654,88 @@ pub extern "C" fn forma_session_features(id: u32, part_ptr: *const u8, part_len:
         }
     })
 }
+
+/// Audit a part's multi-layer planar Z-sliceability and 128x128 UV coverage/overlap layout.
+#[no_mangle]
+pub extern "C" fn forma_session_verify_quality(
+    id: u32,
+    part_ptr: *const u8,
+    part_len: usize,
+    layers: u32,
+) -> u32 {
+    let part_opt = match unsafe { read_utf8(part_ptr, part_len) } {
+        Ok(s) if !s.is_empty() => Some(s),
+        Ok(_) => None,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    STATE.with(|st| {
+        let mut s = st.borrow_mut();
+        let Some(scene) = s.sessions.get(&id) else {
+            return s.set_err(format!("invalid session id {id}"));
+        };
+        let mesh = match scene.merged_mesh(part_opt.as_deref()) {
+            Ok(m) => m,
+            Err(e) => return s.set_err(e.to_string()),
+        };
+        let inv = MeshInvariants::compute(&mesh);
+        let sliceability = forma_core::check_sliceability(&mesh, (layers as usize).clamp(1, 64));
+        let uv_audit = forma_core::verify_uv_layout(&mesh);
+        let payload = json!({
+            "invariants": inv,
+            "sliceability": sliceability,
+            "uvAudit": uv_audit,
+        })
+        .to_string();
+        s.set_ok_str(payload)
+    })
+}
+
+/// Verify a part against reference mesh bytes (`.glb`/`.obj`/`.stl`): Chamfer, Hausdorff-99/max, GWN IoU, Normal Consistency.
+#[no_mangle]
+pub extern "C" fn forma_session_verify_against(
+    id: u32,
+    part_ptr: *const u8,
+    part_len: usize,
+    ref_ptr: *const u8,
+    ref_len: usize,
+    ext_ptr: *const u8,
+    ext_len: usize,
+) -> u32 {
+    let part_opt = match unsafe { read_utf8(part_ptr, part_len) } {
+        Ok(s) if !s.is_empty() => Some(s),
+        Ok(_) => None,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    let ext = match unsafe { read_utf8(ext_ptr, ext_len) } {
+        Ok(s) if !s.is_empty() => s,
+        Ok(_) => "glb".to_string(),
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
+    };
+    let ref_bytes = if ref_len == 0 {
+        &[][..]
+    } else {
+        unsafe { std::slice::from_raw_parts(ref_ptr, ref_len) }
+    };
+    let ref_mesh = match forma_core::import::import_mesh_bytes(ref_bytes, &ext) {
+        Ok(m) => m,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(format!("reference import error: {e}"))),
+    };
+    STATE.with(|st| {
+        let mut s = st.borrow_mut();
+        let Some(scene) = s.sessions.get(&id) else {
+            return s.set_err(format!("invalid session id {id}"));
+        };
+        let cand_mesh = match scene.merged_mesh(part_opt.as_deref()) {
+            Ok(m) => m,
+            Err(e) => return s.set_err(e.to_string()),
+        };
+        let rep = forma_core::verify_mesh_against_reference(
+            &cand_mesh,
+            &ref_mesh,
+            &forma_core::VerifyOptions::default(),
+        );
+        let payload = serde_json::to_string(&rep)
+            .unwrap_or_else(|e| json!({ "error": e.to_string() }).to_string());
+        s.set_ok_str(payload)
+    })
+}

@@ -1018,6 +1018,26 @@ pub fn execute_artist_plan_with_usage(
     plan_iteration: usize,
     tool_calls: usize,
 ) -> Result<ArtistExecutionReport, String> {
+    let (rep, _) = execute_artist_plan_core(plan, preview_out, plan_iteration, tool_calls)?;
+    Ok(rep)
+}
+
+/// Executes `plan` via Forma and returns both the QA report and the final merged Y-up `MeshData`.
+pub fn execute_artist_plan_with_mesh(
+    plan: &Artist3dConstructionPlan,
+    preview_out: Option<&Path>,
+    plan_iteration: usize,
+    tool_calls: usize,
+) -> Result<(ArtistExecutionReport, aetheria_rig::mesh::MeshData), String> {
+    execute_artist_plan_core(plan, preview_out, plan_iteration, tool_calls)
+}
+
+fn execute_artist_plan_core(
+    plan: &Artist3dConstructionPlan,
+    preview_out: Option<&Path>,
+    plan_iteration: usize,
+    tool_calls: usize,
+) -> Result<(ArtistExecutionReport, aetheria_rig::mesh::MeshData), String> {
     let t0 = Instant::now();
     let budget = ArtistResourceBudget::for_complexity(plan.complexity);
     if plan_iteration > budget.max_plan_iterations {
@@ -1130,18 +1150,21 @@ pub fn execute_artist_plan_with_usage(
         preview_path = Some(out_png.display().to_string());
     }
 
-    Ok(ArtistExecutionReport {
-        ok: qa_report.ok,
-        intent: plan.intent.clone(),
-        complexity: plan.complexity,
-        component_count: plan.components.len(),
-        cache_hits,
-        qa_report,
-        execution_ms: t0.elapsed().as_secs_f64() * 1000.0,
-        preview_path,
-        features_summary,
-        spatial_diagnostics,
-    })
+    Ok((
+        ArtistExecutionReport {
+            ok: qa_report.ok,
+            intent: plan.intent.clone(),
+            complexity: plan.complexity,
+            component_count: plan.components.len(),
+            cache_hits,
+            qa_report,
+            execution_ms: t0.elapsed().as_secs_f64() * 1000.0,
+            preview_path,
+            features_summary,
+            spatial_diagnostics,
+        },
+        mesh.as_ref().clone(),
+    ))
 }
 
 /// Targeted repair: updates ONLY `component_id` in `plan` (preserving all other components & IDs),
@@ -1163,6 +1186,26 @@ pub fn repair_artist_component_with_usage(
     repair_iteration: usize,
     tool_calls: usize,
 ) -> Result<ArtistExecutionReport, String> {
+    let (rep, _) = repair_artist_component_with_mesh(
+        plan,
+        component_id,
+        replacement,
+        preview_out,
+        repair_iteration,
+        tool_calls,
+    )?;
+    Ok(rep)
+}
+
+/// Targeted repair returning both `ArtistExecutionReport` and updated `MeshData`.
+pub fn repair_artist_component_with_mesh(
+    plan: &mut Artist3dConstructionPlan,
+    component_id: &str,
+    replacement: ArtistComponentSpec,
+    preview_out: Option<&Path>,
+    repair_iteration: usize,
+    tool_calls: usize,
+) -> Result<(ArtistExecutionReport, aetheria_rig::mesh::MeshData), String> {
     let budget = ArtistResourceBudget::for_complexity(plan.complexity);
     if repair_iteration > budget.max_repair_iterations {
         return Err(format!(
@@ -1183,5 +1226,5 @@ pub fn repair_artist_component_with_usage(
         ));
     };
     *slot = replacement;
-    execute_artist_plan_with_usage(plan, preview_out, 1, tool_calls)
+    execute_artist_plan_core(plan, preview_out, 1, tool_calls)
 }

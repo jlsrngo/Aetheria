@@ -1,12 +1,16 @@
-//! Prompt 24 M0 Baseline & Expressiveness Audit (NEW file only; zero existing code edits).
+//! Prompt 24 M0 Baseline & Expressiveness Audit.
 //! Measures:
 //! 1. Row 10(a) proof: decode_rgba_image_fit resize_exact aspect distortion vs uniform scale
 //! 2. Row 10(b) proof: corner RGB L1 > 42 matte false-positive on floor shadow #a09896
-//! 3. Lampiran B + row 16(a)-(f): real CompiledBlueprint mini compilation tests for every primitive
+//! 3. Forma Parametric & Bridge audit: revolve/extrude/primitive checks via `forma_bridge`
 //! 4. Headless GPU probe on this machine (reporting honest adapter presence)
 
-use aetheria_rig::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
 use aetheria_rig::face_atlas::supported_expressions;
+use aetheria_rig::mesh::MeshData;
+use aetheria_rig::parametric::forma_bridge::{
+    forma_check_invariants, forma_extrude_profile, forma_prim_cylinder, forma_revolve_profile,
+    Profile2d,
+};
 use aetheria_rig::renderer::RigRenderer;
 use aetheria_rig::silhouette_qa::{compare_silhouettes_with_overlay, decode_rgba_image_fit};
 use aetheria_rig::{encode_rgba_png, RigFilmSpec, RigScene};
@@ -68,119 +72,38 @@ fn check_row10_bugs() {
     );
 }
 
-fn test_mini_blueprint(label: &str, bp_json: serde_json::Value) {
-    match serde_json::from_value::<CharacterBlueprintSpec>(bp_json) {
-        Err(e) => println!("AUDIT [{label}]: PARSE_ERR -> {e}"),
-        Ok(spec) => match CompiledBlueprint::compile(&spec, label) {
-            Ok(comp) => println!(
-                "AUDIT [{label}]: COMPILE_OK (verts={}, tris={}, unifiedBase={})",
-                comp.vertex_count,
-                comp.triangle_count,
-                comp.has_unified_base()
-            ),
-            Err(e) => println!("AUDIT [{label}]: COMPILE_ERR -> {e}"),
-        },
+fn audit_forma_mesh(label: &str, res: Result<MeshData, String>) {
+    match res {
+        Err(e) => println!("AUDIT [{label}]: FORMA_ERR -> {e}"),
+        Ok(mesh) => {
+            let inv = forma_check_invariants(&mesh);
+            println!(
+                "AUDIT [{label}]: FORMA_OK (verts={}, tris={}, wt={}, nm_edges={})",
+                mesh.vertices.len(),
+                mesh.indices.len() / 3,
+                inv.watertight,
+                inv.non_manifold_edges
+            );
+        }
     }
 }
 
 fn check_expressiveness_audit() {
-    println!("\n=== P24 M0 Expressiveness Audit (Lampiran B + Row 16) ===");
-    test_mini_blueprint("base_unified_morphs", json!({
-        "schema": "aetheria.character-blueprint/v1",
-        "name": "base_morphs",
-        "base": {
-            "unifiedAnime": true,
-            "morphs": { "headRatio": 0.92, "cheekFullness": 0.25, "jawWidth": 0.95, "shoulderWidth": 0.95, "limbSlimness": 1.0 }
-        },
-        "parts": []
-    }));
-
-    test_mini_blueprint("revolve_plus_decal_repeat_hatch", json!({
-        "schema": "aetheria.character-blueprint/v1",
-        "name": "revolve_basket",
-        "base": { "unifiedAnime": false },
-        "parts": [{
-            "id": "basket",
-            "geometry": { "kind": "revolve", "points": [[0.10, 0.0], [0.16, 0.12], [0.14, 0.22]], "radialSegments": 16 },
-            "attachBone": "Pelvis",
-            "color": "#b07c56",
-            "paint": {
-                "version": 1, "size": [128, 128],
-                "ops": [
-                    { "op": "fill", "color": "#b07c56" },
-                    { "op": "hatch", "x": 0, "y": 0, "w": 128, "h": 128, "spacing": 12, "angleDeg": 35.0, "color": "#7d5536", "strokeWidth": 2.0 },
-                    { "op": "repeat", "count": 4, "dx": 28, "dy": 0, "op_ref": { "op": "ellipse", "cx": 16, "cy": 24, "rx": 6, "ry": 6, "color": "#1d1314" } }
-                ]
-            }
-        }]
-    }));
-
-    // Row 16(a) check: does tube_lathe accept standard bone chain on ThighL/ShinL/FootL?
-    test_mini_blueprint("row16a_tube_lathe_on_standard_leg_bones", json!({
-        "schema": "aetheria.character-blueprint/v1",
-        "name": "leg_lathe",
-        "base": { "unifiedAnime": false },
-        "parts": [{
-            "id": "balloon_pant",
-            "geometry": { "kind": "tube_lathe", "chain": "ThighL", "profileWidth": [0.10, 0.16, 0.06], "radialSegments": 12 },
-            "skin": { "bones": ["ThighL", "ShinL", "FootL"] },
-            "color": "#3a475c"
-        }]
-    }));
-
-    // Row 16(a) alt: tube_lathe on custom bone chain with skin.bones including SpineUpper/Neck/Head
-    test_mini_blueprint("row16a_custom_chain_plus_standard_skin_bones", json!({
-        "schema": "aetheria.character-blueprint/v1",
-        "name": "custom_chain",
-        "skeleton": {
-            "mode": "humanoid22",
-            "customChains": [{
-                "name": "hair_curl", "attach": "Head", "segments": 3, "length": 0.30, "dir": [0.2, -1.0, 0.0], "mirrorX": "R", "spring": "cloth"
-            }]
-        },
-        "base": { "unifiedAnime": false },
-        "parts": [{
-            "id": "hair_tail",
-            "geometry": { "kind": "tube_lathe", "chain": "hair_curl", "profileWidth": [0.05, 0.06, 0.03], "radialSegments": 10 },
-            "skin": { "bones": ["Head", "Neck"] },
-            "color": "#764c37"
-        }]
-    }));
-
-    // Row 16(b): Does BlueprintPartSpec support offset on attachBone, or only origin of attachBone?
-    test_mini_blueprint("row16b_attach_bone_basket_on_pelvis", json!({
-        "schema": "aetheria.character-blueprint/v1",
-        "name": "basket_attach",
-        "base": { "unifiedAnime": false },
-        "parts": [{
-            "id": "basket_attach",
-            "geometry": { "kind": "revolve", "points": [[0.10, 0.0], [0.16, 0.12], [0.14, 0.22]], "radialSegments": 16 },
-            "attachBone": "Pelvis",
-            "offset": [0.20, -0.05, 0.05],
-            "color": "#b07c56"
-        }]
-    }));
-
-    // Extrude bib + vector2d ribbon_2d cross straps + skin on SpineUpper/Pelvis
-    test_mini_blueprint("bib_extrude_and_ribbon_straps", json!({
-        "schema": "aetheria.character-blueprint/v1",
-        "name": "overalls",
-        "base": { "unifiedAnime": false },
-        "parts": [
-            {
-                "id": "bib",
-                "geometry": { "kind": "extrude", "points": [[-0.10, 0.0], [0.10, 0.0], [0.09, 0.18], [-0.09, 0.18]], "depth": 0.04 },
-                "skin": { "bones": ["SpineUpper", "SpineLower"] },
-                "color": "#3a475c"
-            },
-            {
-                "id": "strap_x",
-                "vector2d": { "shape": "ribbon", "strokePoints": [[-0.08, 0.16], [0.0, 0.06], [0.08, -0.04]], "width": 0.028 },
-                "attachBone": "SpineUpper",
-                "color": "#3a475c"
-            }
-        ]
-    }));
+    println!("\n=== P24 M0 Expressiveness Audit (Forma Kernel) ===");
+    audit_forma_mesh(
+        "revolve_basket",
+        forma_revolve_profile(&[(0.10, 0.0), (0.16, 0.12), (0.14, 0.22)], 16),
+    );
+    audit_forma_mesh("cylinder_limb", Ok(forma_prim_cylinder(0.08, 0.42, 16)));
+    let prof = Profile2d {
+        points: vec![
+            glam::Vec2::new(-0.10, 0.0),
+            glam::Vec2::new(0.10, 0.0),
+            glam::Vec2::new(0.09, 0.18),
+            glam::Vec2::new(-0.09, 0.18),
+        ],
+    };
+    audit_forma_mesh("extrude_bib", forma_extrude_profile(&prof, 0.04));
 
     println!("FACE_ATLAS_EXPRESSIONS: count={}", supported_expressions().len());
 }

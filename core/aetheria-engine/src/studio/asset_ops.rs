@@ -207,13 +207,13 @@ pub fn discover_asset_operations() -> Vec<AssetOperationDescriptor> {
         AssetOperationDescriptor {
             id: AssetOperationKind::ImageTo3dSidecar,
             version: 1,
-            name: "Optional Local Image-to-3D Sidecar".to_string(),
+            name: "AI Artist Image-to-3D Workflow (+ Optional Sidecar)".to_string(),
             provider_kind: ProviderKind::OptionalSidecar,
             entrypoint: "tool::image_to_3d".to_string(),
             input_media: vec!["png".into()],
             output_media: vec!["glb".into()],
             modifies_source_by_default: false,
-            limitations: "Falls back gracefully to native visual_hull/sdf_extrude when sidecar unavailable.".to_string(),
+            limitations: "Runs shared Visual Understanding -> Universal Construction IR -> Forma Engine workflow natively when neural sidecar is unconfigured.".to_string(),
         },
         AssetOperationDescriptor {
             id: AssetOperationKind::RegisterManifest,

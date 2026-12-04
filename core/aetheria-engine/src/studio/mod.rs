@@ -24,6 +24,7 @@ pub(crate) mod cdp_pool;
 pub mod cdp_ws;
 pub mod composition_scanner;
 pub mod compositions;
+pub mod construction_ir;
 pub mod feature_selector;
 pub mod ffmpeg_pipeline;
 pub mod fidelity_guard;
@@ -35,6 +36,7 @@ pub mod film_static_server;
 pub mod film_timeline_ops;
 pub mod gpu;
 pub mod html_renderer;
+pub mod image_to_3d_workflow;
 pub mod media_stream;
 pub mod microstock;
 pub mod motion;
@@ -73,6 +75,7 @@ pub mod universal_interpreter;
 pub mod video_reference;
 pub mod visual_eval;
 pub mod visual_hash;
+pub mod visual_understanding;
 
 use axum::{
     routing::{delete, get, post},

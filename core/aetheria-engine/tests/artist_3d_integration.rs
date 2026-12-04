@@ -380,6 +380,58 @@ async fn phase1_schema_capabilities_graph_budgets_and_repair_acceptance() {
     .await;
     assert_eq!(insp["ok"], true, "forma_inspect failed: {insp}");
     assert!(insp["summary"].as_str().unwrap_or("").contains("WT=ok"));
+    assert_eq!(insp["sliceability"]["passed"], true);
+    assert!(insp["sliceability"]["closedLayers"].as_u64().unwrap_or(0) >= 15);
+
+    // Reference verification parity check via forma_inspect (exact match vs shifted wrong mesh)
+    let matched_res = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "forma_pipe",
+            "script": "ref = box(40, 20, 10) | bevel(edges=\"top_rim\", w=1.2) | cut(cyl(r=5, h=12)) | unwrap(45, 0.01)",
+            "outputPath": "output/forma_bracket_uv.glb",
+            "strict": true
+        }),
+    )
+    .await;
+    assert_eq!(matched_res["ok"], true, "forma_pipe uv failed: {matched_res}");
+
+    let verify_ok = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "forma_inspect",
+            "inputPath": "output/forma_bracket_uv.glb",
+            "referencePath": "output/forma_bracket.glb"
+        }),
+    )
+    .await;
+    assert_eq!(verify_ok["ok"], true);
+    assert_eq!(verify_ok["verification"]["passed"], true, "self verification failed: {}", verify_ok["verification"]);
+    assert!(verify_ok["verification"]["volumetricIou"].as_f64().unwrap_or(0.0) >= 0.90);
+
+    let wrong_res = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "forma_pipe",
+            "script": "wrong = box(10, 10, 10) | move(35, 0, 0)",
+            "outputPath": "output/forma_wrong.glb",
+            "strict": true
+        }),
+    )
+    .await;
+    assert_eq!(wrong_res["ok"], true);
+    let verify_bad = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "forma_inspect",
+            "inputPath": "output/forma_wrong.glb",
+            "referencePath": "output/forma_bracket.glb"
+        }),
+    )
+    .await;
+    assert_eq!(verify_bad["ok"], true);
+    assert_eq!(verify_bad["verification"]["passed"], false, "disjoint mesh must fail reference verification");
+    assert!(verify_bad["verification"]["volumetricIou"].as_f64().unwrap_or(1.0) < 0.05);
 
     let exp_3mf = execute_rig_studio(
         &tmp_str,

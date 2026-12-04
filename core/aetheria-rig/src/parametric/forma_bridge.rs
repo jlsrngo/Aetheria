@@ -625,6 +625,11 @@ mod full_forma_bridge {
         Ok(audit_mesh(poly, printer, material, &DfmOptions::default()))
     }
 
+    pub use forma_core::verify::{
+        check_sliceability, verify_mesh_against_reference, verify_uv_layout, SliceabilityReport,
+        UvLayoutAudit, VerifyOptions, VerifyResult,
+    };
+
     pub fn forma_inspect_mesh_bytes(
         bytes: &[u8],
         input_format: &str,
@@ -634,6 +639,51 @@ mod full_forma_bridge {
     ) -> Result<MeshInspectSummary, String> {
         inspect_mesh_bytes(bytes, input_format, yup, name, unit)
             .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn forma_inspect_slice_and_uv_bytes(
+        bytes: &[u8],
+        input_format: &str,
+        yup: Option<bool>,
+        layers: usize,
+    ) -> Result<(SliceabilityReport, UvLayoutAudit), String> {
+        let poly = forma_core::import::import_mesh_bytes_with_opts(bytes, input_format, yup)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok((check_sliceability(&poly, layers), verify_uv_layout(&poly)))
+    }
+
+    pub fn forma_verify_mesh_bytes_against(
+        cand_bytes: &[u8],
+        cand_ext: &str,
+        ref_bytes: &[u8],
+        ref_ext: &str,
+        options: &VerifyOptions,
+    ) -> Result<VerifyResult, String> {
+        let cand = forma_core::import::import_mesh_bytes(cand_bytes, cand_ext)
+            .map_err(|e| format!("[PERIKSA] candidate import: {e}"))?;
+        let reference = forma_core::import::import_mesh_bytes(ref_bytes, ref_ext)
+            .map_err(|e| format!("[PERIKSA] reference import: {e}"))?;
+        Ok(verify_mesh_against_reference(&cand, &reference, options))
+    }
+
+    pub fn forma_verify_against_reference(
+        cand: &MeshData,
+        reference: &MeshData,
+        options: &VerifyOptions,
+    ) -> VerifyResult {
+        let p_cand = mesh_data_to_poly_mesh(cand);
+        let p_ref = mesh_data_to_poly_mesh(reference);
+        verify_mesh_against_reference(&p_cand, &p_ref, options)
+    }
+
+    pub fn forma_check_sliceability(mesh: &MeshData, layers: usize) -> SliceabilityReport {
+        let poly = mesh_data_to_poly_mesh(mesh);
+        check_sliceability(&poly, layers)
+    }
+
+    pub fn forma_audit_uv_layout(mesh: &MeshData) -> UvLayoutAudit {
+        let poly = mesh_data_to_poly_mesh(mesh);
+        verify_uv_layout(&poly)
     }
 
     pub fn forma_process_mesh_bytes(req: MeshProcessRequest<'_>) -> Result<MeshProcessResult, String> {

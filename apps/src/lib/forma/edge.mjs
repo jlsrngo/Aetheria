@@ -369,6 +369,28 @@ export class FormaSession {
     return JSON.parse(this._engine._readResultString());
   }
 
+  /** Audit multi-layer planar Z-sliceability and 128x128 UV coverage/overlap layout. */
+  verifyQuality(part = "", layers = 16) {
+    this._checkOpen();
+    this._engine._withUtf8(part || "", (pp, pl) => {
+      this._engine.exports.forma_session_verify_quality(this._id, pp, pl, layers >>> 0);
+    });
+    return JSON.parse(this._engine._readResultString());
+  }
+
+  /** Verify part quantitatively against reference mesh bytes (Chamfer, Hausdorff, GWN IoU, Normal Consistency). */
+  verifyAgainstRef(refBytes, ext = "glb", part = "") {
+    this._checkOpen();
+    return this._engine._withUtf8(part || "", (pp, pl) =>
+      this._engine._withBytes(refBytes, (rp, rl) =>
+        this._engine._withUtf8(ext || "glb", (ep, el) => {
+          this._engine.exports.forma_session_verify_against(this._id, pp, pl, rp, rl, ep, el);
+          return JSON.parse(this._engine._readResultString());
+        })
+      )
+    );
+  }
+
   /** Free session memory in the WASM heap. */
   free() {
     if (!this._freed) {

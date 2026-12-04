@@ -1,8 +1,8 @@
 //! Orthographic N-angle Turnaround Atlas Baker & QA (`turnaround_bake.rs`).
 //!
-//! Bakes any 3D asset (VRM/GLB character, `UnifiedAnimeBase`, `CharacterBlueprint`, `CutoutRig`,
-//! `visual_hull` mesh, or `sdf_extrude` relief) into a locked-framing N-angle orthographic PNG sprite
-//! sheet + `"aetheria.turnaround-atlas/v1"` metadata JSON + Chickxel-style QA report (`pivotDriftPx`,
+//! Bakes any 3D asset (VRM/GLB character, `UnifiedAnimeBase`, Forma parametric / IR asset, or
+//! AI sidecar mesh) into a locked-framing N-angle orthographic PNG sprite sheet +
+//! `"aetheria.turnaround-atlas/v1"` metadata JSON + Chickxel-style QA report (`pivotDriftPx`,
 //! `bboxHeightVarPct`, `missingFrames`, `adjacentSilhouetteIou`).
 
 use crate::camera::Camera3D;
@@ -122,12 +122,9 @@ pub fn mesh_world_aabb(mesh: &MeshData) -> WorldAabb {
 
 fn honest_tier_for_source(source_type: &str) -> String {
     match source_type {
-        "glb" | "vrm" | "procedural" => "tier0_true_3d".to_string(),
+        "glb" | "vrm" | "procedural" | "forma_workflow" => "tier0_true_3d".to_string(),
         "image_to_3d" => "tier1_ai_3d_sidecar".to_string(),
-        "visual_hull" => "tier2_multiview_visual_hull".to_string(),
-        "cutout_25d" => "tier3_discrete_cutout_25d".to_string(),
-        "sdf_relief" => "tier3_single_view_relief".to_string(),
-        _ => "tier0_true_3d".to_string(),
+        other => format!("legacy_{other}"),
     }
 }
 

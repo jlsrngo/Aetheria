@@ -23,8 +23,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "sheet_split", "bake_turnaround", "artist_plan", "artist_repair", "forma_pipe", "forma_inspect", "forma_export", "forma_dfm"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, `sprite_ingest`, `sheet_split`, `bake_turnaround`, `artist_plan`, `artist_repair`, plus Forma CAD/Mesh tools: `forma_pipe` (eval Forma-Pipe/Compact DSL), `forma_inspect` (`MeshFeatures` + `MeshInvariants`), `forma_export` (`glb|obj|stl|step|3mf|svg|png`), `forma_dfm` (9-check printability audit)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "sheet_split", "bake_turnaround", "artist_plan", "artist_repair", "image_to_character", "image_to_asset", "forma_pipe", "forma_inspect", "forma_export", "forma_dfm"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, `sprite_ingest`, `sheet_split`, `bake_turnaround`, `artist_plan`, `artist_repair`, `image_to_character`, `image_to_asset`, plus Forma CAD/Mesh tools: `forma_pipe` (eval Forma-Pipe/Compact DSL), `forma_inspect` (`MeshFeatures` + `MeshInvariants`), `forma_export` (`glb|obj|stl|step|3mf|svg|png`), `forma_dfm` (9-check printability audit)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
@@ -63,6 +63,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "strict": { "type": "boolean", "description": "For `forma_pipe`: reject non-manifold / non-watertight solids (default true)." },
         "part": { "type": "string", "description": "Optional part name to inspect/export from Forma scene." },
         "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect`, `forma_export`, or `forma_dfm`." },
+        "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
         "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`)." },
         "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png"], "description": "Target export format for `forma_export` or `forma_pipe`." },
         "printerId": { "type": "string", "description": "Optional printer profile ID for `forma_dfm` or `3mf` export (e.g. `bambu_p1s`)." },
@@ -97,6 +98,35 @@ pub fn rig_studio_tool_definition() -> Value {
         "toolCallCount": {
             "type": "integer",
             "description": "Optional cumulative tool call counter for budget enforcement."
+        },
+        "imagePath": {
+            "type": "string",
+            "description": "For `image_to_character` / `image_to_asset`: workspace-relative reference PNG/JPG or turnaround sheet path."
+        },
+        "outputGlbPath": {
+            "type": "string",
+            "description": "For `image_to_character` / `image_to_asset`: workspace-relative destination `.glb` path."
+        },
+        "category": {
+            "type": "string",
+            "enum": ["character", "vehicle", "building", "furniture", "mechanical", "generic"],
+            "description": "For `image_to_asset`: optional semantic category hint."
+        },
+        "style": {
+            "type": "string",
+            "description": "For `image_to_character`: optional proportion style (`anime`, `chibi`, `hero`, etc.)."
+        },
+        "prompt": {
+            "type": "string",
+            "description": "For `image_to_character` / `image_to_asset`: optional semantic attribute/material prompt hint."
+        },
+        "enableRig": {
+            "type": "boolean",
+            "description": "For `image_to_character` / `image_to_asset`: verify WorldSkeleton + DQS skinning compatibility."
+        },
+        "repairComponent": {
+            "type": "string",
+            "description": "Optional targeted component ID for single-part `artist_repair` verification."
         }
     }) {
         props.extend(extra2);
@@ -653,19 +683,38 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }
             }
         }
+        "image_to_character" => {
+            crate::tool::image_to_3d::execute_unified_image_to_3d(
+                workspace_dir,
+                args,
+                "image_to_character",
+                Some("character"),
+            )
+            .await
+        }
+        "image_to_asset" => {
+            crate::tool::image_to_3d::execute_unified_image_to_3d(
+                workspace_dir,
+                args,
+                "image_to_asset",
+                None,
+            )
+            .await
+        }
         "forma_pipe" | "forma_inspect" | "forma_export" | "forma_dfm" => {
             execute_forma_studio_action(workspace_dir, &action, args)
         }
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | sheet_split | bake_turnaround | artist_plan | artist_repair | forma_pipe | forma_inspect | forma_export | forma_dfm.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | sheet_split | bake_turnaround | artist_plan | artist_repair | image_to_character | image_to_asset | forma_pipe | forma_inspect | forma_export | forma_dfm.", other)
         }),
     }
 }
 
 fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) -> Value {
     use aetheria_rig::parametric::forma_bridge::{
-        forma_eval_pipe_script, forma_inspect_mesh_bytes, forma_process_mesh_bytes,
+        forma_eval_pipe_script, forma_inspect_mesh_bytes, forma_inspect_slice_and_uv_bytes,
+        forma_process_mesh_bytes, forma_verify_mesh_bytes_against, VerifyOptions,
         Dialect, ExportTarget, InspectQuery, MeshProcessRequest, Unit,
     };
 
@@ -785,13 +834,51 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                 .and_then(|s| s.to_str())
                 .unwrap_or("glb");
             match forma_inspect_mesh_bytes(&bytes, ext, None, in_rel, unit) {
-                Ok(rep) => json!({
-                    "ok": true,
-                    "inputPath": in_rel,
-                    "invariants": rep.invariants,
-                    "features": rep.features,
-                    "summary": rep.summary_text,
-                }),
+                Ok(rep) => {
+                    let (sliceability, uv_audit) =
+                        match forma_inspect_slice_and_uv_bytes(&bytes, ext, None, 16) {
+                            Ok((s, u)) => (Some(s), Some(u)),
+                            Err(_) => (None, None),
+                        };
+                    let verification = if let Some(ref_rel) = args
+                        .get("referencePath")
+                        .and_then(Value::as_str)
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
+                        let ref_abs = match resolve_isolated_path(workspace_dir, ref_rel) {
+                            Ok(p) => p,
+                            Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                        };
+                        let ref_bytes = match std::fs::read(&ref_abs) {
+                            Ok(b) => b,
+                            Err(e) => return json!({ "ok": false, "error": format!("Failed reading reference '{}': {e}", ref_rel) }),
+                        };
+                        let ref_ext = ref_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
+                        match forma_verify_mesh_bytes_against(
+                            &bytes,
+                            ext,
+                            &ref_bytes,
+                            ref_ext,
+                            &VerifyOptions::default(),
+                        ) {
+                            Ok(v) => Some(v),
+                            Err(e) => return json!({ "ok": false, "errorCode": "FORMA_VERIFY_ERROR", "error": e }),
+                        }
+                    } else {
+                        None
+                    };
+                    json!({
+                        "ok": true,
+                        "inputPath": in_rel,
+                        "invariants": rep.invariants,
+                        "features": rep.features,
+                        "sliceability": sliceability,
+                        "uvAudit": uv_audit,
+                        "verification": verification,
+                        "summary": rep.summary_text,
+                    })
+                }
                 Err(e) => json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": e }),
             }
         }

@@ -181,6 +181,55 @@ export interface TopicOptions {
   wasm?: WasmSource;
 }
 
+export interface FormaSliceabilityReport {
+  layersTested: number;
+  closedLayers: number;
+  passed: boolean;
+  minLayerArea: number;
+  maxLayerArea: number;
+}
+
+export interface FormaUvLayoutAudit {
+  hasUvs: boolean;
+  uvVertCount: number;
+  nonFiniteUvs: number;
+  oobUvs: number;
+  uvAreaSum: number;
+  rasterCoverage: number;
+  overlapRatio: number;
+  clean: boolean;
+}
+
+export interface FormaVerifyQualityReport {
+  invariants: FormaInvariants;
+  sliceability: FormaSliceabilityReport;
+  uvAudit: FormaUvLayoutAudit;
+}
+
+export interface FormaVerifyResult {
+  validLoad: boolean;
+  watertight: boolean;
+  isVolume: boolean;
+  nonManifoldEdges: number;
+  degenerateFaces: number;
+  nanVerts: number;
+  vertices: number;
+  faces: number;
+  eulerNumber: number;
+  components: number;
+  volume: number;
+  bboxMin: [number, number, number];
+  bboxMax: [number, number, number];
+  bboxErr: number;
+  chamfer: number;
+  hausdorff99: number;
+  hausdorffMax: number;
+  volumetricIou: number;
+  normalConsistency: number;
+  passed: boolean;
+  failReasons: string[];
+}
+
 /** Stateful transactional modeling session backed by the WASM engine. */
 export class FormaSession {
   /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
@@ -213,6 +262,10 @@ export class FormaSession {
   invariants(part?: string): FormaInvariants;
   /** Compile (lazily cached) geometric features (planes, bores/bosses, symmetry, wall thickness). */
   features(part?: string): FormaFeaturesResult;
+  /** Audit multi-layer planar Z-sliceability and 128x128 UV coverage/overlap layout. */
+  verifyQuality(part?: string, layers?: number): FormaVerifyQualityReport;
+  /** Verify part quantitatively against reference mesh bytes (Chamfer, Hausdorff, GWN IoU, Normal Consistency). */
+  verifyAgainstRef(refBytes: Uint8Array, ext?: string, part?: string): FormaVerifyResult;
   /** Release this session's memory from the WASM heap. */
   free(): void;
 }

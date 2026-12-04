@@ -3,97 +3,19 @@
 //!   ingest <sheet_path> <char_id> <out_dir>
 //!   eval   <sheet_dir> <blueprint_json> <out_dir>
 
-use aetheria_rig::auto_rig_hull::{auto_rig_mesh_to_glb, render_auto_rig_preview_strip, AutoRigHullOptions};
-use aetheria_rig::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
-use aetheria_rig::mesh_deform_qa::{evaluate_blueprint_deformation, DeformQaThresholds};
+use aetheria_rig::auto_weight::{compute_auto_skin_weights, AutoWeightMode};
+use aetheria_rig::parametric::forma_bridge::{forma_check_invariants, forma_mesh_to_glb};
 use aetheria_rig::sheet_ingest::{
     decode_sheet_image_checked, ingest_character_sheet, CharacterSheetSidecar, MatteConfig,
     PaletteSlotRules,
 };
-use aetheria_rig::skeleton::WorldSkeleton;
+use aetheria_rig::skeleton::{BoneId, SkeletonPose, WorldSkeleton};
 use aetheria_rig::view_compare::{
     build_blind_comparison_sheet, build_multi_view_report, compare_view_pair,
     compute_consistency_ceiling, AlignmentMethod, BlindSheetPair,
 };
-use aetheria_rig::visual_hull::{
-    evaluate_visual_hull_view_iou, reconstruct_visual_hull, VisualHullOptions, VisualHullView,
-};
 use aetheria_rig::{RenderProfile, RigFilmSpec, RigRenderer, RigScene};
-use std::collections::HashMap;
 use std::path::Path;
-
-fn border_flood_fill_mask(rgba: &[u8], w: u32, h: u32, bg_l1_thresh: u32) -> (Vec<bool>, Option<f32>) {
-    let wu = w as usize;
-    let hu = h as usize;
-    let mut bg = vec![false; wu * hu];
-    let bg_rgb = [rgba[0], rgba[1], rgba[2]];
-    let is_bg = |idx: usize| -> bool {
-        let o = idx * 4;
-        if rgba[o + 3] < 20 {
-            return true;
-        }
-        let l1 = (rgba[o] as i32 - bg_rgb[0] as i32).abs()
-            + (rgba[o + 1] as i32 - bg_rgb[1] as i32).abs()
-            + (rgba[o + 2] as i32 - bg_rgb[2] as i32).abs();
-        l1 <= bg_l1_thresh as i32
-    };
-    let mut q = std::collections::VecDeque::new();
-    for x in 0..wu {
-        for y in [0usize, hu.saturating_sub(1)] {
-            let idx = y * wu + x;
-            if !bg[idx] && is_bg(idx) {
-                bg[idx] = true;
-                q.push_back((x, y));
-            }
-        }
-    }
-    for y in 0..hu {
-        for x in [0usize, wu.saturating_sub(1)] {
-            let idx = y * wu + x;
-            if !bg[idx] && is_bg(idx) {
-                bg[idx] = true;
-                q.push_back((x, y));
-            }
-        }
-    }
-    while let Some((cx, cy)) = q.pop_front() {
-        let nbrs = [
-            (cx.wrapping_sub(1), cy),
-            (cx + 1, cy),
-            (cx, cy.wrapping_sub(1)),
-            (cx, cy + 1),
-        ];
-        for (nx, ny) in nbrs {
-            if nx < wu && ny < hu {
-                let nidx = ny * wu + nx;
-                if !bg[nidx] && is_bg(nidx) {
-                    bg[nidx] = true;
-                    q.push_back((nx, ny));
-                }
-            }
-        }
-    }
-
-    let fg: Vec<bool> = bg.into_iter().map(|b| !b).collect();
-    // Compute median X of torso/legs (35%..85% height) so asymmetric cap visor doesn't shift centerline!
-    let y0 = (hu * 35) / 100;
-    let y1 = (hu * 85) / 100;
-    let mut xs = Vec::new();
-    for y in y0..y1 {
-        for x in 0..wu {
-            if fg[y * wu + x] {
-                xs.push(x);
-            }
-        }
-    }
-    let center_x = if xs.is_empty() {
-        None
-    } else {
-        xs.sort_unstable();
-        Some(xs[xs.len() / 2] as f32 / (wu as f32).max(1.0))
-    };
-    (fg, center_x)
-}
 
 fn save_rgba_png(path: &Path, rgba: &[u8], w: u32, h: u32) {
     let img = image::RgbaImage::from_raw(w, h, rgba.to_vec()).expect("rgba buffer");
@@ -159,7 +81,7 @@ fn main() {
         }
         "eval" => {
             let sheet_dir = Path::new(&args[2]);
-            let bp_path = Path::new(&args[3]);
+            let _bp_path = Path::new(&args[3]);
             let out_dir = Path::new(&args[4]);
             std::fs::create_dir_all(out_dir).unwrap();
 
@@ -167,11 +89,6 @@ fn main() {
                 &std::fs::read_to_string(sheet_dir.join("sheet.json")).expect("read sheet.json"),
             )
             .expect("parse sheet.json");
-            let bp_str = std::fs::read_to_string(bp_path).expect("read blueprint");
-            let bp_json: serde_json::Value = serde_json::from_str(&bp_str).expect("parse bp json");
-            let bp: CharacterBlueprintSpec =
-                serde_json::from_value(bp_json.clone()).expect("CharacterBlueprintSpec");
-            let compiled = CompiledBlueprint::compile(&bp, "eval_actor").expect("compile bp");
 
             let sidecar_palette = |slot: &str| {
                 sidecar
@@ -200,7 +117,7 @@ fn main() {
                     "fps": 24,
                     "renderProfile": "npr_v2",
                     "stage": { "preset": "studio_putih", "skyTop": "#f5f5f5", "groundColor": "#f5f5f5" },
-                    "actors": [{ "id": "eval_actor", "preset": "aria", "inlineBlueprint": bp_json, "styleOverride": style_override }],
+                    "actors": [{ "id": "eval_actor", "preset": "aria", "styleOverride": style_override }],
                     "timeline": [{ "t": [0.0, 1.0], "actor": "eval_actor", "base": "idle", "yaw": yaw, "yawTo": yaw }],
                     "camera": [{ "t": [0.0, 1.0], "mode": "track", "target": "eval_actor", "dist": 3.3, "height": 0.15 }]
                 });
@@ -235,54 +152,11 @@ fn main() {
             )
             .unwrap();
 
-            // Evaluate 5 action poses for T8 deformation QA
-            let pmap = HashMap::new();
-            let pose_film: RigFilmSpec = serde_json::from_value(serde_json::json!({
-                "version": 1,
-                "width": 256,
-                "height": 256,
-                "fps": 24,
-                "actors": [{ "id": "eval_actor", "preset": "aria", "inlineBlueprint": bp_json }],
-                "timeline": [
-                    { "t": [0.0, 1.0], "actor": "eval_actor", "base": "walk" },
-                    { "t": [1.0, 2.0], "actor": "eval_actor", "base": "run" },
-                    { "t": [2.0, 3.0], "actor": "eval_actor", "base": "idle", "upper": "wave" },
-                    { "t": [3.0, 4.0], "actor": "eval_actor", "base": "sit_front" },
-                    { "t": [4.0, 5.0], "actor": "eval_actor", "base": "crouch" }
-                ]
-            }))
-            .unwrap();
-            let pose_scene = RigScene::new(pose_film, None).unwrap();
-            let actor = &pose_scene.spec.actors[0];
-            let props = pose_scene.actor_props(actor);
-            let mut deform_ok = true;
-            let mut max_stretch = 0.0f32;
-            let mut total_nan = 0usize;
-            for t in [0.5f32, 1.5, 2.5, 3.5, 4.5] {
-                let (_, pose) = pose_scene.eval_actor_pose_public(actor, &pmap, t);
-                let skel = WorldSkeleton::solve(&pose, props, actor.scale);
-                let rep = evaluate_blueprint_deformation(
-                    &compiled,
-                    &skel,
-                    t,
-                    &DeformQaThresholds::default(),
-                );
-                deform_ok &= rep.pass;
-                max_stretch = max_stretch.max(rep.max_edge_stretch);
-                total_nan += rep.total_nan_vertices;
-            }
-
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "ok": true,
-                    "vertexCount": compiled.vertex_count,
-                    "partCount": bp.parts.len(),
-                    "blueprintBytes": bp_str.len(),
                     "report": report,
-                    "deformPass": deform_ok,
-                    "maxEdgeStretch": max_stretch,
-                    "totalNanVertices": total_nan,
                 }))
                 .unwrap()
             );
@@ -345,85 +219,6 @@ fn main() {
             }
             println!("{}", serde_json::json!({ "ok": true, "renderedStrips": rendered }));
         }
-        "hull" => {
-            let sheet_dir = Path::new(&args[2]);
-            let out_dir = Path::new(&args[3]);
-            std::fs::create_dir_all(out_dir).unwrap();
-
-            let sidecar: CharacterSheetSidecar = serde_json::from_str(
-                &std::fs::read_to_string(sheet_dir.join("sheet.json")).expect("read sheet.json"),
-            )
-            .expect("parse sheet.json");
-            let mut views = Vec::new();
-            for panel in &sidecar.panels {
-                let bytes = std::fs::read(sheet_dir.join(panel.crop_path.as_deref().unwrap())).unwrap();
-                let (mut rgba, w, h) = decode_sheet_image_checked(&bytes).unwrap();
-                let (mask, center_x) = border_flood_fill_mask(&rgba, w, h, 90);
-                for (i, &fg) in mask.iter().enumerate() {
-                    if !fg {
-                        rgba[i * 4 + 3] = 0;
-                    }
-                }
-                views.push(VisualHullView {
-                    yaw_deg: panel.yaw_deg.unwrap_or(0.0),
-                    pitch_deg: 0.0,
-                    width: w,
-                    height: h,
-                    rgba,
-                    centerline_x_norm: center_x,
-                });
-            }
-            let opts = VisualHullOptions {
-                voxel_size: 0.013,
-                world_height_m: 1.45,
-                atlas_tile_height: 384,
-                auto_mirror: true,
-            };
-            let (mut mesh, aw, ah, atlas_rgba) =
-                reconstruct_visual_hull(&views, &opts).expect("reconstruct_visual_hull");
-            // 2 light Laplacian smoothing passes to soften voxel stair-stepping while keeping crisp features
-            if !mesh.vertices.is_empty() && !mesh.indices.is_empty() {
-                let n = mesh.vertices.len();
-                let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
-                for tri in mesh.indices.chunks_exact(3) {
-                    let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
-                    for (u, v) in [(a, b), (b, c), (c, a)] {
-                        if !adj[u].contains(&v) { adj[u].push(v); }
-                        if !adj[v].contains(&u) { adj[v].push(u); }
-                    }
-                }
-                for _ in 0..2 {
-                    let old: Vec<glam::Vec3> = mesh.vertices.iter().map(|v| glam::Vec3::from_array(v.pos)).collect();
-                    for i in 0..n {
-                        if adj[i].is_empty() { continue; }
-                        let avg = adj[i].iter().fold(glam::Vec3::ZERO, |acc, &nb| acc + old[nb]) / adj[i].len() as f32;
-                        mesh.vertices[i].pos = old[i].lerp(avg, 0.35).to_array();
-                    }
-                }
-                mesh.compute_welded_smooth_normals();
-            }
-            let qa = evaluate_visual_hull_view_iou(&mesh, &views, &opts);
-            let (glb_bytes, rig_report) = auto_rig_mesh_to_glb(
-                &mesh,
-                Some((aw, ah, &atlas_rgba)),
-                &AutoRigHullOptions::default(),
-            )
-            .expect("auto_rig_mesh_to_glb");
-            std::fs::write(out_dir.join("street_girl_hull.glb"), &glb_bytes).unwrap();
-            let strip_png = render_auto_rig_preview_strip(&glb_bytes, "anime").expect("render_auto_rig_preview_strip");
-            std::fs::write(out_dir.join("hull_preview_strip.png"), &strip_png).unwrap();
-
-            println!(
-                "{}",
-                serde_json::to_string_pretty(&serde_json::json!({
-                    "ok": true,
-                    "qa": qa,
-                    "rigReport": rig_report,
-                    "glbBytes": glb_bytes.len(),
-                }))
-                .unwrap()
-            );
-        }
         "rig-glb" => {
             let in_glb = Path::new(&args[2]);
             let out_dir = Path::new(&args[3]);
@@ -453,21 +248,26 @@ fn main() {
                 }
             }
             merged.compute_welded_smooth_normals();
-            let (rigged_glb, rig_report) = auto_rig_mesh_to_glb(
-                &merged,
-                None,
-                &AutoRigHullOptions::default(),
-            )
-            .expect("auto_rig_mesh_to_glb");
-            std::fs::write(out_dir.join("rigged.glb"), &rigged_glb).unwrap();
-            let strip_png = render_auto_rig_preview_strip(&rigged_glb, "anime").expect("render strip");
-            std::fs::write(out_dir.join("hf_preview_strip.png"), &strip_png).unwrap();
+            let skel = WorldSkeleton::solve(&SkeletonPose::default(), Default::default(), 1.0);
+            let segs: Vec<_> = BoneId::ALL
+                .iter()
+                .map(|&b| {
+                    let p0 = skel.bone_pos(b);
+                    (p0, p0 + glam::Vec3::Y * 0.12)
+                })
+                .collect();
+            let weights = compute_auto_skin_weights(&merged.vertices, &segs, &[], AutoWeightMode::Heat);
+            let inv = forma_check_invariants(&merged);
+            let glb_out = forma_mesh_to_glb(&merged).expect("forma_mesh_to_glb");
+            std::fs::write(out_dir.join("rigged.glb"), &glb_out).unwrap();
             println!(
                 "{}",
                 serde_json::to_string_pretty(&serde_json::json!({
                     "ok": true,
-                    "rigReport": rig_report,
-                    "riggedGlbBytes": rigged_glb.len(),
+                    "verts": merged.vertices.len(),
+                    "weightsComputed": weights.len(),
+                    "watertight": inv.watertight,
+                    "riggedGlbBytes": glb_out.len(),
                 }))
                 .unwrap()
             );

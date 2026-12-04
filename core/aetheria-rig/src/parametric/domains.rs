@@ -42,11 +42,16 @@ pub fn evaluate_generator(
     };
 
     let mesh = poly_mesh_to_mesh_data(&poly);
-    let out = if spec.operators.is_empty() {
+    let mut out = if spec.operators.is_empty() {
         mesh
     } else {
         apply_operators(&spec.id, mesh, &spec.operators)?
     };
+    if spec.family != ParametricFamily::Composite && !spec.children.is_empty() {
+        let base_poly = mesh_data_to_poly_mesh(&out);
+        let combined = evaluate_composite_poly_with_base(spec, registry, Some(base_poly))?;
+        out = poly_mesh_to_mesh_data(&combined);
+    }
     enforce_mesh_budget(&spec.id, &out)?;
     Ok(out)
 }
@@ -55,10 +60,21 @@ fn evaluate_composite_poly(
     spec: &ParametricGeneratorSpec,
     registry: &GeneratorRegistry,
 ) -> Result<PolyMesh, String> {
-    if spec.children.is_empty() {
+    evaluate_composite_poly_with_base(spec, registry, None)
+}
+
+fn evaluate_composite_poly_with_base(
+    spec: &ParametricGeneratorSpec,
+    registry: &GeneratorRegistry,
+    base_poly: Option<PolyMesh>,
+) -> Result<PolyMesh, String> {
+    if spec.children.is_empty() && base_poly.is_none() {
         return Ok(PolyMesh::new());
     }
-    let mut child_polys: Vec<PolyMesh> = Vec::with_capacity(spec.children.len());
+    let mut child_polys: Vec<PolyMesh> = Vec::with_capacity(spec.children.len() + 1);
+    if let Some(base) = base_poly {
+        child_polys.push(base);
+    }
     for child in &spec.children {
         let sub_spec = if let Some(ref inline) = child.inline {
             inline.as_ref().clone()

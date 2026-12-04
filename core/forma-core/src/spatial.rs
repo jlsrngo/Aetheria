@@ -776,8 +776,8 @@ pub fn classify_contact(a: &PolyMesh, b: &PolyMesh, grazing_ratio: f64) -> (Cont
     }
 }
 
-/// Exact 2D horizontal cross-section query at elevation `Z = z`.
-pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
+/// Exact 2D horizontal cross-section query at elevation `Z = z`, also returning whether every extracted loop closed cleanly.
+pub(crate) fn section_z_with_closure(mesh: &PolyMesh, z: f64) -> (SectionReport, bool) {
     // Use exact half-open [z, +inf) vertex classification so horizontal faces at exact z
     // do not double-count cross-section edges.
     let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::new();
@@ -835,15 +835,18 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
     }
 
     if segs.is_empty() {
-        return SectionReport {
-            z,
-            area: 0.0,
-            perimeter: 0.0,
-            loops: 0,
-            bbox_min: [0.0, 0.0],
-            bbox_max: [0.0, 0.0],
-            size: [0.0, 0.0],
-        };
+        return (
+            SectionReport {
+                z,
+                area: 0.0,
+                perimeter: 0.0,
+                loops: 0,
+                bbox_min: [0.0, 0.0],
+                bbox_max: [0.0, 0.0],
+                size: [0.0, 0.0],
+            },
+            false,
+        );
     }
 
     let mut area2 = 0.0f64;
@@ -856,6 +859,7 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
     // Count connected closed loops via endpoint adjacency
     let mut used = vec![false; segs.len()];
     let mut loops = 0usize;
+    let mut all_closed = true;
     let tol2 = 1e-8;
     for start in 0..segs.len() {
         if used[start] {
@@ -865,8 +869,10 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
         used[start] = true;
         let mut cur = segs[start].1;
         let origin = segs[start].0;
+        let mut closed = false;
         for _ in 0..segs.len() {
             if (cur.0 - origin.0).powi(2) + (cur.1 - origin.1).powi(2) < tol2 {
+                closed = true;
                 break;
             }
             let mut next_idx = None;
@@ -888,17 +894,28 @@ pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
                 break;
             }
         }
+        if !closed && (cur.0 - origin.0).powi(2) + (cur.1 - origin.1).powi(2) >= tol2 {
+            all_closed = false;
+        }
     }
 
-    SectionReport {
-        z,
-        area: 0.5 * area2.abs(),
-        perimeter,
-        loops,
-        bbox_min: [min_x, min_y],
-        bbox_max: [max_x, max_y],
-        size: [max_x - min_x, max_y - min_y],
-    }
+    (
+        SectionReport {
+            z,
+            area: 0.5 * area2.abs(),
+            perimeter,
+            loops,
+            bbox_min: [min_x, min_y],
+            bbox_max: [max_x, max_y],
+            size: [max_x - min_x, max_y - min_y],
+        },
+        all_closed,
+    )
+}
+
+/// Exact 2D horizontal cross-section query at elevation `Z = z`.
+pub fn section_z(mesh: &PolyMesh, z: f64) -> SectionReport {
+    section_z_with_closure(mesh, z).0
 }
 
 /// Align `mesh`'s `min`, `center`, or `max` coordinate along `axis` ('x'|'y'|'z') to `target`.

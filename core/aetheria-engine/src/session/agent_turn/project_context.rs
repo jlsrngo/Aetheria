@@ -370,7 +370,6 @@ fn inspect_rig_files(ws_root: &Path, film_dir: &Path, revision: u64, diagnostics
                             actor.get("skeleton").is_some()
                                 || actor.get("modelPath").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false)
                                 || actor.get("rigBlueprint").is_some()
-                                || actor.get("cutoutRig").is_some()
                         })
                     })
                     .unwrap_or(false);
