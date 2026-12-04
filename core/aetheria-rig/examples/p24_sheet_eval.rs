@@ -3,16 +3,20 @@
 //!   ingest <sheet_path> <char_id> <out_dir>
 //!   eval   <sheet_dir> <blueprint_json> <out_dir>
 
+use aetheria_rig::auto_rig_hull::{auto_rig_mesh_to_glb, render_auto_rig_preview_strip, AutoRigHullOptions};
 use aetheria_rig::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
 use aetheria_rig::mesh_deform_qa::{evaluate_blueprint_deformation, DeformQaThresholds};
 use aetheria_rig::sheet_ingest::{
-    decode_sheet_image_checked, ingest_character_sheet, CharacterSheetSidecar, MatteConfig,
-    PaletteSlotRules,
+    decode_sheet_image_checked, extract_shadow_safe_mask, ingest_character_sheet,
+    CharacterSheetSidecar, MatteConfig, PaletteSlotRules,
 };
 use aetheria_rig::skeleton::WorldSkeleton;
 use aetheria_rig::view_compare::{
     build_blind_comparison_sheet, build_multi_view_report, compare_view_pair,
     compute_consistency_ceiling, AlignmentMethod, BlindSheetPair,
+};
+use aetheria_rig::visual_hull::{
+    evaluate_visual_hull_view_iou, reconstruct_visual_hull, VisualHullOptions, VisualHullView,
 };
 use aetheria_rig::{RenderProfile, RigFilmSpec, RigRenderer, RigScene};
 use std::collections::HashMap;
@@ -47,7 +51,7 @@ fn main() {
             )
             .expect("ingest_character_sheet");
 
-            let panels_dir = out_dir.join("panels");
+            let _panels_dir = out_dir.join("panels");
             let front = sidecar.panels.iter().find(|p| p.kind == "front");
             let back = sidecar.panels.iter().find(|p| p.kind == "back");
             let ceiling = if let (Some(fp), Some(bp)) = (front, back) {
@@ -105,14 +109,14 @@ fn main() {
                 "stage": { "preset": "studio_putih", "skyTop": "#f5f5f5", "groundColor": "#f5f5f5" },
                 "actors": [{ "id": "eval_actor", "preset": "aria", "inlineBlueprint": bp_json }],
                 "timeline": [{ "t": [0.0, 2.0], "actor": "eval_actor", "base": "idle", "yaw": 0.0, "yawTo": 360.0 }],
-                "camera": [{ "t": [0.0, 2.0], "mode": "track", "target": "eval_actor", "dist": 2.4, "height": 0.1 }]
+                "camera": [{ "t": [0.0, 2.0], "mode": "track", "target": "eval_actor", "dist": 2.9, "height": 0.05 }]
             });
             let spec: RigFilmSpec = serde_json::from_value(film_json).expect("RigFilmSpec");
             let mut scene = RigScene::new(spec, None).expect("RigScene");
             let mut renderer = RigRenderer::new().expect("RigRenderer GPU");
             renderer.set_render_profile(RenderProfile::NprV2);
 
-            let panels_dir = sheet_dir.join("panels");
+            let _panels_dir = sheet_dir.join("panels");
             let matte = MatteConfig::default();
             let align = AlignmentMethod::FeetBottomMedianTorsoX;
             let mut entries = Vec::new();
@@ -259,6 +263,67 @@ fn main() {
                 rendered += 1;
             }
             println!("{}", serde_json::json!({ "ok": true, "renderedStrips": rendered }));
+        }
+        "hull" => {
+            let sheet_dir = Path::new(&args[2]);
+            let out_dir = Path::new(&args[3]);
+            std::fs::create_dir_all(out_dir).unwrap();
+
+            let sidecar: CharacterSheetSidecar = serde_json::from_str(
+                &std::fs::read_to_string(sheet_dir.join("sheet.json")).expect("read sheet.json"),
+            )
+            .expect("parse sheet.json");
+            let hull_matte = MatteConfig {
+                threshold: 32,
+                ..sidecar.matte.clone()
+            };
+            let mut views = Vec::new();
+            for panel in &sidecar.panels {
+                let bytes = std::fs::read(sheet_dir.join(panel.crop_path.as_deref().unwrap())).unwrap();
+                let (mut rgba, w, h) = decode_sheet_image_checked(&bytes).unwrap();
+                let (mask, _bbox) = extract_shadow_safe_mask(&rgba, w, h, &hull_matte);
+                for (i, &fg) in mask.iter().enumerate() {
+                    if !fg {
+                        rgba[i * 4 + 3] = 0;
+                    }
+                }
+                views.push(VisualHullView {
+                    yaw_deg: panel.yaw_deg.unwrap_or(0.0),
+                    pitch_deg: 0.0,
+                    width: w,
+                    height: h,
+                    rgba,
+                    centerline_x_norm: None,
+                });
+            }
+            let opts = VisualHullOptions {
+                voxel_size: 0.020,
+                world_height_m: 1.45,
+                atlas_tile_height: 384,
+                auto_mirror: true,
+            };
+            let (mesh, aw, ah, atlas_rgba) = reconstruct_visual_hull(&views, &opts).expect("reconstruct_visual_hull");
+            let qa = evaluate_visual_hull_view_iou(&mesh, &views, &opts);
+            let (glb_bytes, rig_report) = auto_rig_mesh_to_glb(
+                &mesh,
+                Some((aw, ah, &atlas_rgba)),
+                &AutoRigHullOptions::default(),
+            )
+            .expect("auto_rig_mesh_to_glb");
+            std::fs::write(out_dir.join("street_girl_hull.glb"), &glb_bytes).unwrap();
+            let strip_png = render_auto_rig_preview_strip(&glb_bytes, "anime").expect("render_auto_rig_preview_strip");
+            std::fs::write(out_dir.join("hull_preview_strip.png"), &strip_png).unwrap();
+
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "qa": qa,
+                    "rigReport": rig_report,
+                    "glbBytes": glb_bytes.len(),
+                }))
+                .unwrap()
+            );
         }
         other => {
             eprintln!("Unknown subcommand '{other}'");
