@@ -3,6 +3,9 @@
 //! and declarative `OperatorSpec` execution on `MeshData`.
 
 use crate::mesh::MeshData;
+use crate::parametric::forma_bridge::{
+    forma_bevel, forma_extrude_faces, forma_inset_faces, forma_shell, forma_subsurf_catmull_clark,
+};
 use crate::parametric::generator::{enforce_mesh_budget, OperatorSpec};
 use crate::parametric::geometry_core::{
     merge_meshes, prim_box, subdivide_midpoint, transform_mesh,
@@ -202,6 +205,33 @@ pub fn apply_operators(
             "rotate_y" => {
                 let deg = arg_f32("deg", 0.0);
                 mesh = transform_mesh(&mesh, Mat4::from_rotation_y(deg.to_radians()));
+            }
+            "bevel_edges" | "bevel" => {
+                let sel = op.args.get("selector").and_then(|v| v.as_str()).unwrap_or("all");
+                let width = op.args.get("width").and_then(|v| v.as_f64()).unwrap_or(0.05);
+                let segs = arg_usize("segments", 1);
+                mesh = forma_bevel(&mesh, sel, width, segs)?;
+            }
+            "shell_solid" | "shell" => {
+                let thickness = op.args.get("thickness").and_then(|v| v.as_f64()).unwrap_or(0.05);
+                let open_top = op.args.get("openTop").and_then(|v| v.as_bool()).unwrap_or(true);
+                mesh = forma_shell(&mesh, thickness, open_top)?;
+            }
+            "extrude_faces" => {
+                let sel = op.args.get("selector").and_then(|v| v.as_str()).unwrap_or("top");
+                let dist = op.args.get("dist").and_then(|v| v.as_f64()).unwrap_or(0.25);
+                mesh = forma_extrude_faces(&mesh, sel, dist)?;
+            }
+            "inset_faces" => {
+                let sel = op.args.get("selector").and_then(|v| v.as_str()).unwrap_or("top");
+                let amount = op.args.get("amount").and_then(|v| v.as_f64()).unwrap_or(0.1);
+                let depth = op.args.get("depth").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                mesh = forma_inset_faces(&mesh, sel, amount, depth)?;
+            }
+            "subsurf_catmull_clark" | "subsurf" => {
+                let levels = arg_usize("levels", 1);
+                let crease_deg = op.args.get("creaseDeg").and_then(|v| v.as_f64());
+                mesh = forma_subsurf_catmull_clark(&mesh, levels, crease_deg)?;
             }
             other => {
                 return Err(format!(

@@ -175,6 +175,14 @@ pub fn supported_parametric_capabilities() -> Vec<ParametricCapabilityInfo> {
         ParametricCapabilityInfo { op: "domain_vehicle", category: "composable", inputs: "dimensions, wheelRadius", output: "MeshData", cost_estimate: "low", constraints: "wheelRadius 0.15..0.7" },
         ParametricCapabilityInfo { op: "domain_furniture", category: "composable", inputs: "dimensions, legRadius, topThickness", output: "MeshData", cost_estimate: "low", constraints: "dims >= 0.3" },
         ParametricCapabilityInfo { op: "domain_machine", category: "composable", inputs: "dimensions, gearTeeth", output: "MeshData", cost_estimate: "low", constraints: "gearTeeth 4..24" },
+        ParametricCapabilityInfo { op: "bevel_edges", category: "forma_poly", inputs: "selector (all|top_rim|bottom_rim|outer_rim|vertical|sharp), width, segments", output: "MeshData", cost_estimate: "O(edges)", constraints: "width > 0, segs 1..8" },
+        ParametricCapabilityInfo { op: "shell_solid", category: "forma_poly", inputs: "thickness, openTop", output: "MeshData", cost_estimate: "O(verts+faces)", constraints: "thickness > 0" },
+        ParametricCapabilityInfo { op: "extrude_faces", category: "forma_poly", inputs: "selector (top|bottom|sides|all), dist", output: "MeshData", cost_estimate: "O(faces)", constraints: "dist != 0" },
+        ParametricCapabilityInfo { op: "inset_faces", category: "forma_poly", inputs: "selector (top|bottom|sides|all), amount, depth", output: "MeshData", cost_estimate: "O(faces)", constraints: "amount > 0" },
+        ParametricCapabilityInfo { op: "subsurf_catmull_clark", category: "forma_poly", inputs: "levels (1..3), creaseDeg", output: "MeshData", cost_estimate: "O(4^levels*faces)", constraints: "levels 1..3" },
+        ParametricCapabilityInfo { op: "boolean_union", category: "forma_csg", inputs: "target + tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
+        ParametricCapabilityInfo { op: "boolean_difference", category: "forma_csg", inputs: "target - tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
+        ParametricCapabilityInfo { op: "boolean_intersect", category: "forma_csg", inputs: "target & tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
     ]
 }
 
@@ -184,9 +192,9 @@ pub fn validate_parametric_op(op: &str) -> Result<(), String> {
         return Ok(());
     }
     let alt = match norm {
-        "boolean_csg" | "boolean" => "compose parts via `Composite` children or `loft_profiles`",
-        "sculpt_brush" | "sculpt" => "use `loft_profiles`, `sweep_along_path`, or `subdivide_midpoint`",
-        "bevel" => "use `Profile2d::rounded_rect` (`extrude_profile` with `profileKind=2`) or `subdivide_midpoint`",
+        "boolean_csg" | "boolean" => "use `boolean_union`, `boolean_difference`, or `boolean_intersect`",
+        "sculpt_brush" | "sculpt" => "use `loft_profiles`, `sweep_along_path`, or `subsurf_catmull_clark`",
+        "bevel" => "use `bevel_edges` (with `selector`, `width`, `segments`)",
         _ => "query `rig_studio` action=`describe` topic=`geometry_ops`",
     };
     Err(format!(
@@ -209,6 +217,14 @@ pub fn is_supported_operator_kind(kind: &str) -> bool {
             | "facade_division"
             | "distribute_along_path"
             | "along_path"
+            | "bevel_edges"
+            | "bevel"
+            | "shell_solid"
+            | "shell"
+            | "extrude_faces"
+            | "inset_faces"
+            | "subsurf_catmull_clark"
+            | "subsurf"
     )
 }
 

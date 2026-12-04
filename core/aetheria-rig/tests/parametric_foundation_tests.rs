@@ -38,7 +38,12 @@ fn geometry_all_primitive_and_surface_shape_kinds_produce_distinct_valid_meshes(
             &format!("shape_{kind}"),
             ParametricFamily::Primitive,
             [1.6, 1.4, 1.2],
-            &[("shapeKind", kind as f32), ("majorR", 0.6), ("minorR", 0.2)],
+            &[
+                ("shapeKind", kind as f32),
+                ("profileKind", if kind == 5 { 2.0 } else { 0.0 }),
+                ("majorR", 0.6),
+                ("minorR", 0.2),
+            ],
         );
         let mesh = evaluate_generator(&spec, &reg).unwrap_or_else(|e| panic!("kind {kind}: {e}"));
         let qa = lint_parametric_mesh(&spec, &mesh, 0.0, false);

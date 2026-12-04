@@ -2,10 +2,12 @@
 //! furniture, machine, primitive, and recursive composite evaluation.
 
 use crate::mesh::MeshData;
+use crate::parametric::forma_bridge::forma_boolean;
 use crate::parametric::generator::{
     enforce_mesh_budget, GeneratorRegistry, ParametricFamily, ParametricGeneratorSpec, SeededRng,
     MAX_RECURSION_DEPTH,
 };
+use forma_core::boolean::BoolOp;
 use crate::parametric::geometry_core::{
     extrude_profile, loft_profiles, merge_meshes, prim_box, prim_cone, prim_cylinder,
     prim_sphere, prim_torus, quat_from_euler_deg, revolve_profile, sample_catmull_rom,
@@ -83,7 +85,27 @@ fn eval_recursive(
     }
 
     active.remove(&spec.id);
-    let merged = merge_meshes(&parts);
+    let bool_op_kind = spec.param("booleanOp", 0.0).round() as i32;
+    let merged = if bool_op_kind > 0 && parts.len() >= 2 {
+        let op = match bool_op_kind {
+            1 => BoolOp::Union,
+            2 => BoolOp::Difference,
+            3 => BoolOp::Intersect,
+            other => {
+                return Err(format!(
+                    "[PERIKSA] UNSUPPORTED_CAPABILITY: unknown booleanOp {} on '{}'",
+                    other, spec.id
+                ));
+            }
+        };
+        let mut acc = parts[0].clone();
+        for tool in &parts[1..] {
+            acc = forma_boolean(&acc, tool, op)?;
+        }
+        acc
+    } else {
+        merge_meshes(&parts)
+    };
     let out = apply_operators(&spec.id, merged, &spec.operators)?;
     enforce_mesh_budget(&spec.id, &out)?;
     Ok(out)

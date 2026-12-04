@@ -4,6 +4,7 @@ members = [
   "core/aetheria-motion",
   "core/aetheria-engine",
   "core/aetheria-rig",
+  "core/forma-core",
   "src-tauri",
 ]
 

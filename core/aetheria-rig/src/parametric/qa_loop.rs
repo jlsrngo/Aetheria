@@ -2,6 +2,7 @@
 //! (bounds, floor grounding, NaN/Inf, index integrity, building door proportions).
 
 use crate::mesh::MeshData;
+use crate::parametric::forma_bridge::forma_check_invariants;
 use crate::parametric::generator::{
     ParametricFamily, ParametricGeneratorSpec, MAX_GENERATED_TRIS, MAX_GENERATED_VERTICES,
 };
@@ -259,4 +260,52 @@ pub fn lint_parametric_mesh(
         findings,
         diagnostics,
     }
+}
+
+/// Extended QA lint that also runs Forma's exact polyhedral `MeshInvariants::compute`
+/// to verify manifoldness (`non_manifold_edges`) and watertightness (`boundary_edges`).
+pub fn lint_parametric_mesh_with_forma(
+    spec: &ParametricGeneratorSpec,
+    mesh: &MeshData,
+    floor_y: f32,
+    allow_floating: bool,
+    require_watertight: bool,
+) -> ParametricQaReport {
+    let mut rep = lint_parametric_mesh(spec, mesh, floor_y, allow_floating);
+    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+        return rep;
+    }
+    let inv = forma_check_invariants(mesh);
+    if inv.non_manifold_edges > 0 {
+        push_diag(
+            &mut rep.findings,
+            &mut rep.diagnostics,
+            QaSeverity::Error,
+            "NON_MANIFOLD_EDGES",
+            &spec.id,
+            None,
+            format!(
+                "generator '{}' has {} non-manifold edges (Forma MeshInvariants)",
+                spec.id, inv.non_manifold_edges
+            ),
+            "Ensure faces share edges cleanly without T-junctions or >2 faces per edge.",
+        );
+    }
+    if require_watertight && !inv.watertight {
+        push_diag(
+            &mut rep.findings,
+            &mut rep.diagnostics,
+            QaSeverity::Error,
+            "NOT_WATERTIGHT",
+            &spec.id,
+            None,
+            format!(
+                "generator '{}' is not watertight ({} boundary edges)",
+                spec.id, inv.boundary_edges
+            ),
+            "Cap open ends or use solid/closed Forma operations.",
+        );
+    }
+    rep.ok = !rep.diagnostics.iter().any(|d| d.severity == QaSeverity::Error);
+    rep
 }

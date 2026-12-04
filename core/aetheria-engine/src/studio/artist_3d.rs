@@ -202,6 +202,9 @@ fn is_supported_relationship_kind(kind: &str) -> bool {
             | "symmetrical_to"
             | "above"
             | "below"
+            | "boolean_union"
+            | "boolean_difference"
+            | "boolean_intersect"
     )
 }
 
@@ -365,18 +368,30 @@ impl Artist3dConstructionPlan {
             id_to_idx.insert(c.id.clone(), i);
         }
 
-        // Resolve parent_of relationships into effective parent map if parent_id isn't set
+        // Resolve parent_of and boolean_* relationships into effective parent map
         let mut effective_parent: Vec<Option<usize>> = self
             .components
             .iter()
             .map(|c| c.parent_id.as_ref().and_then(|p| id_to_idx.get(p).copied()))
             .collect();
+        let mut boolean_ops_for_parent: BTreeMap<usize, f32> = BTreeMap::new();
         for r in &self.relationships {
-            if r.kind.trim() == "parent_of" {
+            let kind = r.kind.trim();
+            if kind == "parent_of" {
                 if let (Some(&p), Some(&ch)) = (id_to_idx.get(&r.source), id_to_idx.get(&r.target)) {
                     if effective_parent[ch].is_none() {
                         effective_parent[ch] = Some(p);
                     }
+                }
+            } else if matches!(kind, "boolean_union" | "boolean_difference" | "boolean_intersect") {
+                if let (Some(&p), Some(&ch)) = (id_to_idx.get(&r.source), id_to_idx.get(&r.target)) {
+                    effective_parent[ch] = Some(p);
+                    let code = match kind {
+                        "boolean_union" => 1.0,
+                        "boolean_difference" => 2.0,
+                        _ => 3.0,
+                    };
+                    boolean_ops_for_parent.insert(p, code);
                 }
             }
         }
@@ -407,7 +422,10 @@ impl Artist3dConstructionPlan {
 
         for &idx in &order {
             let c = &self.components[idx];
-            let sub = build_component_generator_spec(c, self.seed)?;
+            let mut sub = build_component_generator_spec(c, self.seed)?;
+            if let Some(&bcode) = boolean_ops_for_parent.get(&idx) {
+                sub.params.insert("booleanOp".to_string(), bcode);
+            }
             let (_k, mesh, hit) = get_or_generate_mesh(&sub, &reg)?;
             if hit {
                 cache_hits += 1;
@@ -675,6 +693,81 @@ fn build_component_generator_spec(
                 kind: "distribute_along_path".to_string(),
                 args,
             });
+            ParametricFamily::Primitive
+        }
+        "bevel_edges" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert("selector".to_string(), json!("all"));
+            args.insert("width".to_string(), json!(params.get("width").copied().unwrap_or(0.06)));
+            args.insert(
+                "segments".to_string(),
+                json!(params.get("segments").copied().unwrap_or(1.0).round().clamp(1.0, 8.0) as u64),
+            );
+            operators.push(OperatorSpec {
+                kind: "bevel_edges".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "shell_solid" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert("thickness".to_string(), json!(params.get("thickness").copied().unwrap_or(0.06)));
+            args.insert("openTop".to_string(), json!(params.get("openTop").copied().unwrap_or(1.0) != 0.0));
+            operators.push(OperatorSpec {
+                kind: "shell_solid".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "extrude_faces" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert("selector".to_string(), json!("top"));
+            args.insert("dist".to_string(), json!(params.get("dist").copied().unwrap_or(0.25)));
+            operators.push(OperatorSpec {
+                kind: "extrude_faces".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "inset_faces" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert("selector".to_string(), json!("top"));
+            args.insert("amount".to_string(), json!(params.get("amount").copied().unwrap_or(0.1)));
+            args.insert("depth".to_string(), json!(params.get("depth").copied().unwrap_or(0.0)));
+            operators.push(OperatorSpec {
+                kind: "inset_faces".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "subsurf_catmull_clark" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert(
+                "levels".to_string(),
+                json!(params.get("levels").copied().unwrap_or(1.0).round().clamp(1.0, 3.0) as u64),
+            );
+            if let Some(cd) = params.get("creaseDeg") {
+                args.insert("creaseDeg".to_string(), json!(cd));
+            }
+            operators.push(OperatorSpec {
+                kind: "subsurf_catmull_clark".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "boolean_union" | "boolean_difference" | "boolean_intersect" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let bcode = match c.construction.trim() {
+                "boolean_union" => 1.0,
+                "boolean_difference" => 2.0,
+                _ => 3.0,
+            };
+            params.entry("booleanOp".to_string()).or_insert(bcode);
             ParametricFamily::Primitive
         }
         other => {

@@ -13,6 +13,7 @@
 
 pub mod cache;
 pub mod domains;
+pub mod forma_bridge;
 pub mod generator;
 pub mod geometry_core;
 pub mod grammar;

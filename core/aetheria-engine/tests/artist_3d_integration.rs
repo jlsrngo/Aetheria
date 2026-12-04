@@ -202,7 +202,7 @@ async fn artist_3d_ten_benchmarks_and_rig_studio_integration() {
     let mut bad_plan = repaired_plan.clone();
     bad_plan.components[0].construction = "boolean_csg".to_string();
     let err = execute_artist_plan(&bad_plan, None).unwrap_err();
-    assert!(err.contains("[PERIKSA]") && err.contains("Composite"));
+    assert!(err.contains("[PERIKSA]") && err.contains("boolean_union"));
     bad_plan.components[0].construction = "prim_box".to_string();
     let recovered = execute_artist_plan(&bad_plan, None).expect("recovered");
     assert!(recovered.ok);
@@ -330,4 +330,27 @@ async fn phase1_schema_capabilities_graph_budgets_and_repair_acceptance() {
     assert_eq!(rep_tool["ok"], true, "artist_repair failed: {rep_tool}");
     assert!(tmp.join("output/repaired_torus.png").is_file());
     let _ = &mut repair_target;
+
+    // 6. Forma CSG boolean_difference relationship + bevel_edges via Artist3dConstructionPlan
+    let housing = make_comp("housing", "enclosure", "bevel_edges", [2.0, 1.6, 2.0], [0.0; 3]);
+    let bore = make_comp("bore", "cutout", "prim_cylinder", [0.8, 2.4, 0.8], [0.0; 3]);
+    let csg_plan = Artist3dConstructionPlan {
+        intent: "forma_csg_housing".into(),
+        design: ArtistDesignDesc {
+            description: "Beveled enclosure with cylindrical bore".into(),
+            visual_attributes: vec!["beveled edges".into(), "center bore".into()],
+            domain_hints: vec!["mechanical".into()],
+        },
+        complexity: TaskComplexity::Medium,
+        seed: 7,
+        components: vec![housing, bore],
+        relationships: vec![ArtistRelationship {
+            kind: "boolean_difference".into(),
+            source: "housing".into(),
+            target: "bore".into(),
+        }],
+        allow_floating: false,
+    };
+    let csg_rep = execute_artist_plan(&csg_plan, None).expect("Forma boolean_difference plan");
+    assert!(csg_rep.ok, "CSG housing QA failed: {:?}", csg_rep.qa_report.findings);
 }
