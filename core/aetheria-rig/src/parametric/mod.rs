@@ -15,5 +15,6 @@ pub mod domains;
 pub mod generator;
 pub mod geometry_core;
 pub mod grammar;
+pub mod scene_desc;
 
 pub const PARAMETRIC_ENGINE_VERSION: u32 = 1;

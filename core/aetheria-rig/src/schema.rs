@@ -468,6 +468,9 @@ pub struct PropSpec {
     pub keys: Vec<crate::universal_motion::PropTransformKey>,
     #[serde(default, alias = "attachTo")]
     pub attach_to: Option<crate::universal_motion::PropAttachmentSpec>,
+    /// Optional universal parametric generator (`Part 10/19`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generator: Option<crate::parametric::generator::ParametricGeneratorSpec>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

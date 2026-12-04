@@ -434,6 +434,11 @@ fn append_prop(
         )
     });
     let s = raw_scale.max(0.2);
+    if let Some(ref gen) = prop.generator {
+        return crate::parametric::scene_desc::emit_parametric_prop_draw_items(
+            prop, gen, base, rot, raw_scale, ol, renderer, out,
+        );
+    }
     let tf = |local_pos: Vec3, size: Vec3| -> Mat4 {
         Mat4::from_scale_rotation_translation(size * s, rot, base + rot * (local_pos * s))
     };
