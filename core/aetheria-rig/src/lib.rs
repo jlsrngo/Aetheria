@@ -62,6 +62,7 @@ pub mod motion_library;
 pub mod motion_path;
 pub mod motion_qa;
 pub mod oklab;
+pub mod parametric;
 pub mod part_attach;
 pub mod part_mesh;
 pub mod part_spec;

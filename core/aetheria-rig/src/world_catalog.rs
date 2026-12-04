@@ -56,8 +56,16 @@ pub struct PropCatalog {
 }
 
 impl PropCatalog {
+    pub fn cached() -> &'static Self {
+        static CACHE: std::sync::OnceLock<PropCatalog> = std::sync::OnceLock::new();
+        CACHE.get_or_init(|| {
+            Self::from_json_str(include_str!("../assets/prop_catalog.json"))
+                .expect("embedded prop_catalog.json valid")
+        })
+    }
+
     pub fn load_embedded() -> Self {
-        Self::from_json_str(include_str!("../assets/prop_catalog.json")).expect("embedded prop_catalog.json valid")
+        Self::cached().clone()
     }
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
@@ -256,7 +264,7 @@ pub fn emit_data_prop(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) -> Result<(), String> {
-    let cat = PropCatalog::load_embedded();
+    let cat = PropCatalog::cached();
     let owned_def: Option<PropDef> = if let Some(found) = cat.find(&prop.kind) {
         Some(found.clone())
     } else if prop.kind.trim().ends_with(".prop.json") {
