@@ -11,6 +11,7 @@
 | Prompt 24 (Karakter) | 🔴 Blocked | — | Character sheet + STOP-0 | Owner |
 | ADR Paritas Upstream | 🔴 Blocked | — | 6 keputusan owner | Owner |
 | Final Project Frontend | 🔴 Belum dimulai | — | Workstream B belum siap | — |
+| Full Forma Engine Adoption | ✅ Verified | `forma-core` (119), `forma-lang` (52), `forma-print` (76), `forma-wasm` (`wasm-release`), `aetheria-rig` (162 lib + parametric/physics), `aetheria-engine` (`artist_3d_integration`, `mesh_process`), Vitest (155), Playwright (5) | — | — |
 | Full Final Gate | 🔴 GAGAL | — | D1-D7 blokir, working tree kotor | — |
 
 **Catatan:**  

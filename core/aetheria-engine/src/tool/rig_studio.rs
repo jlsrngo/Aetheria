@@ -17,122 +17,59 @@ use crate::studio::rig_bridge::{
     decode_video_to_rgba_frames, parse_key_rgb_opt, render_rig_film_mp4_sync,
     render_rig_preview_png_sync,
 };
-use crate::tool::path_guard::resolve_isolated_path;
+use crate::tool::path_guard::{resolve_isolated_path, resolve_writable_isolated_path};
 
 pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "sheet_split", "bake_turnaround", "artist_plan", "artist_repair"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, `sprite_ingest`, `sheet_split`, `bake_turnaround`, `artist_plan` (compile & validate `Artist3dConstructionPlan` via Forma + optional preview PNG), `artist_repair` (targeted single-component repair on an `Artist3dConstructionPlan`)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "sheet_split", "bake_turnaround", "artist_plan", "artist_repair", "forma_pipe", "forma_inspect", "forma_export", "forma_dfm"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, `sprite_ingest`, `sheet_split`, `bake_turnaround`, `artist_plan`, `artist_repair`, plus Forma CAD/Mesh tools: `forma_pipe` (eval Forma-Pipe/Compact DSL), `forma_inspect` (`MeshFeatures` + `MeshInvariants`), `forma_export` (`glb|obj|stl|step|3mf|svg|png`), `forma_dfm` (9-check printability audit)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
-        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops"], "description": "For `describe`: optional compact topic (`<= 2 KiB`, generated from data)." },
+        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
-        "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/` (e.g. `anime-short.mp4`)." },
-        "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip (default: `output/rig-qa-strip.png`)." },
-        "inputVideoPath": { "type": "string", "description": "For `sprite_ingest`: workspace-relative video/GIF path (e.g. `raw/aria-walk.mp4`)." },
-        "outputDir": { "type": "string", "description": "For `sprite_ingest`: workspace-relative output directory (e.g. `sprites/aria-walk`)." },
-        "mode": { "type": "string", "enum": ["loop", "one_shot"], "description": "For `sprite_ingest`: `loop` (auto-loop seam picker) or `one_shot`." },
-        "fps": { "type": "integer", "description": "For `sprite_ingest`: sample FPS (6..30, default 12 for anime)." },
-        "keyColor": { "type": "string", "description": "For `sprite_ingest` or `cutout_slice`: `auto` or `#RRGGBB` chroma key color." },
-        "inputImagePath": { "type": "string", "description": "For `cutout_slice` or `sdf_extrude`: workspace-relative image path (e.g. `img/chihiro.jpg` or `characters/girl/sheet.png`)." },
-        "vectorize": { "type": "boolean", "description": "For `cutout_slice`: run OKLab quantization + smooth SVG Bezier + crisp tiny-skia PNG reconstruction per sliced part." },
-        "maxColors": { "type": "integer", "description": "For `cutout_slice` with `vectorize=true`: max palette colors (`0` = auto elbow/tail 2..32)." },
-        "atlasMaxSize": { "type": "integer", "description": "Optional max square atlas size (128..4096) for `cutout_slice` packed cutout-atlas.png output." },
-        "gridSnap": { "type": "boolean", "description": "For `cutout_slice` with `vectorize=true`: detect pixel/mixel grid scale and snap cleanly before vectorizing." },
-        "outlineWidthPx": { "type": "number", "description": "For `cutout_slice` with `vectorize=true`: stroke outline width in pixels (default `1.5`)." },
-        "pinnedColors": { "type": "array", "items": { "type": "string" }, "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to pin non-destructively (PaletteEdits, OKLab match <= 0.03)." },
-        "excludedColors": { "type": "array", "items": { "type": "string" }, "description": "For `cutout_slice` with `vectorize=true`: list of `#RRGGBB` hex colors to exclude and remap without re-clustering." }
+        "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/`." },
+        "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip." },
+        "inputVideoPath": { "type": "string", "description": "For `sprite_ingest`: workspace-relative video/GIF path." },
+        "outputDir": { "type": "string", "description": "Workspace-relative output directory for sprite/sheet/turnaround packages." },
+        "mode": { "type": "string", "enum": ["loop", "one_shot"], "description": "For `sprite_ingest`: `loop` or `one_shot`." },
+        "fps": { "type": "integer", "description": "For `sprite_ingest`: sample FPS (6..30, default 12)." },
+        "keyColor": { "type": "string", "description": "For `sprite_ingest` or `sheet_split`: `auto` or `#RRGGBB` chroma key." },
+        "inputImagePath": { "type": "string", "description": "For `sheet_split`: workspace-relative model sheet PNG path." },
+        "propPath": { "type": "string", "description": "For `bake_turnaround`: workspace-relative `.glb` path." },
+        "glbPath": { "type": "string", "description": "Workspace-relative `.glb` path." },
+        "tSec": { "type": "number", "description": "Optional animation evaluation timestamp in seconds." },
+        "margin": { "type": "number", "description": "Framing padding ratio." },
+        "turnaroundFrames": { "type": "integer", "description": "Turnaround angle frame count." }
     }) {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
-    if let Value::Object(extra) = json!({
-        "characterDir": { "type": "string", "description": "For `cutout_bind`: workspace-relative character folder (e.g. `characters/girl`) containing `cutout-slices.json`." },
-        "name": { "type": "string", "description": "For `cutout_bind`: actor rig display name." },
-        "proportions": { "type": "string", "enum": ["anime", "chibi"], "description": "For `cutout_bind`: skeleton proportions (default `anime`)." },
-        "view": { "type": "string", "enum": ["front", "three_quarter", "side", "three_quarter_back", "back"], "description": "For `cutout_bind`: camera view slot (`front` default, `three_quarter`, `side`, `three_quarter_back`, or `back`)." },
-        "bindings": { "description": "For `cutout_bind`: map `{ \"1\": \"Head\", \"2\": \"SpineUpper\", ... }` OR array `[{ \"part\": \"1\", \"target\": \"UpperArmL\", \"skinBones\": [\"UpperArmL\", \"ForeArmL\"] }]`." },
-        "partTree": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` PartTreeNodeSpec list; replaces only partTree in cutout-rig.json." },
-        "skins": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` CutoutSkinSpec list; replaces only skins in cutout-rig.json." },
-        "skinPresets": { "type": "array", "items": { "type": "object" }, "description": "Optional `cutout_bind` SkinPresetSpec list; replaces only skinPresets in cutout-rig.json." },
-        "presetId": { "type": "string", "description": "For `set_skin_preset`: skin preset ID; writes non-destructively to rig-film.json actor or timeline." },
-        "actorId": { "type": "string", "description": "For `set_skin_preset`: actor ID in rig-film.json (defaults to sole matching cutout rig actor)." },
-        "blueprint": { "description": "For `blueprint_validate` / `blueprint_build`: inline `aetheria.character-blueprint/v1` JSON." },
-        "blueprintPath": { "type": "string", "description": "For `blueprint_validate` / `blueprint_build`: workspace-relative path to `*.blueprint.json`." },
-        "referenceImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative reference image path." },
-        "outline": { "type": "array", "items": { "type": "array", "items": { "type": "number" } }, "description": "For sdf_extrude: closed polygon [[x,y], ...]." },
-        "guides": { "type": "array", "items": { "type": "object" }, "description": "For sdf_extrude: guide segments [{start:[x,y],end:[x,y],width:number}]." },
-        "voxelSize": { "type": "number" },
-        "depth": { "type": "number" },
-        "outputPath": { "type": "string", "description": "Workspace-relative output GLB path." },
-        "renderTurnaround": { "type": "boolean", "description": "For `sdf_extrude`: render N-angle orthographic turnaround atlas & preview frames into `.aetheria/rig-preview/` and attach to vision context." },
-        "propPath": { "type": "string", "description": "For `bake_turnaround`: workspace-relative `.glb` prop/mesh path to orbit in orthographic view." }
-    }) {
-        props.extend(extra);
-    }
     if let Value::Object(extra2) = json!({
-        "frameCount": { "type": "integer", "description": "For `bake_turnaround` or `renderTurnaround`: number of angles (4..64, default 8 or 16)." },
+        "frameCount": { "type": "integer", "description": "For `bake_turnaround`: number of angles (4..64)." },
         "frameWidth": { "type": "integer", "description": "Turnaround tile width in px (32..1024, default 256)." },
         "frameHeight": { "type": "integer", "description": "Turnaround tile height in px (32..1024, default 256)." },
-        "angleOffsetDeg": { "type": "number", "description": "Starting yaw angle offset in degrees (default 0)." },
-        "pitchDeg": { "type": "number", "description": "Elevation pitch angle in degrees (default 0)." },
-        "ortho": { "type": "boolean", "description": "Use locked orthographic projection (default true)." },
-        "pixelQuantize": { "type": "object", "description": "Optional `{ targetW, targetH, maxColors }` pixel-art grid & OKLab quantization pass per frame." },
-        "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir` (default `turnaround`)." },
-        "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files (default true when frameCount <= 8)." },
-        "views": { "type": "array", "items": { "type": "object" }, "description": "For `visual_hull`: array of `{ angleDeg, pitchDeg?, centerlineXNorm?, imagePath }` calibrated view images (2..12 views, e.g. front 0, right 90, back 180, left 270), or `manifestPath` to `views.json`." },
-        "manifestPath": { "type": "string", "description": "For `visual_hull` (`views.json`) or `asset_validate` (`assets.json`)." },
-        "autoMirror": { "type": "boolean", "description": "For `visual_hull` (default false): mirror asymmetric 1..179 deg views cleanly to 181..359 deg (e.g. fill 225/270/315 from 135/90/45 on 5-view 0..180 sheets)." },
-        "inputGlbPath": { "type": "string", "description": "For `auto_rig_hull`: workspace-relative static `.glb` path (e.g. from `visual_hull`)." },
-        "armAngleDeg": { "type": "number", "description": "For `auto_rig_hull`: optional outward A-pose arm angle in degrees (omit for auto estimate)." },
-        "renderPreview": { "type": "boolean", "description": "For `auto_rig_hull`: render multi-angle posed skeletal deformation strip into `.aetheria/rig-preview/`." },
-        "expectedViews": { "type": "integer", "description": "For `sheet_split`: expected horizontal character view columns (e.g. 5 for front/3/4/side/3/4-back/back)." },
-        "separateProps": { "type": "boolean", "description": "For `sheet_split`: save secondary disconnected props into `props/` and omit from views." },
-        "propId": { "type": "string" },
-        "position": { "type": "array", "items": { "type": "number" } },
-        "scale": { "type": "number" },
-        "color": { "type": "string" },
-        "renderImagePath": { "type": "string", "description": "For `compare_silhouette`: workspace-relative rendered frame path." },
-        "sheetPath": { "type": "string", "description": "For `sheet_ingest` or multi-view `compare_silhouette`: workspace-relative model sheet image path." },
-        "characterId": { "type": "string", "description": "For `sheet_ingest` or multi-view `compare_silhouette`: character folder id under `characters/<id>`." },
-        "sidecarPath": { "type": "string", "description": "For multi-view `compare_silhouette`: workspace-relative path to `sheet.json`." },
-        "paletteRulesPath": { "type": "string", "description": "For `sheet_ingest`: optional workspace-relative OKLab palette slot rules JSON override." },
-        "alignment": { "type": "string", "enum": ["feetBottom+bboxCenter", "feetBottom+medianTorsoX"], "description": "For multi-view `compare_silhouette`: silhouette alignment mode." }
-    }) {
-        props.extend(extra2);
-    }
-    if let Value::Object(extra3) = json!({
-        "reviewPath": { "type": "string", "description": "For `asset_validate`: workspace-relative path to `review.json`." },
-        "assembledImagePath": { "type": "string", "description": "For `cutout_propose`: assembled reference view PNG path." },
-        "partsManifestPath": { "type": "string", "description": "For `cutout_propose`: workspace-relative path to `cutout-slices.json`." },
-        "scales": { "type": "array", "items": { "type": "number" }, "description": "Optional candidate scale multipliers for `cutout_propose`." },
-        "initLedger": { "type": "boolean", "description": "For `cutout_propose`: initialize `cutout-adjustments.json` if missing (default true)." },
-        "ledgerPath": { "type": "string", "description": "For `cutout_adjust` or `job_ledger`: path to ledger JSON." },
-        "subAction": { "type": "string", "description": "For `cutout_adjust` (`apply|revert_last|approve`) or `job_ledger` (`status|record_intent|transition`)." },
-        "partId": { "type": "string", "description": "For `cutout_adjust`: target part ID." },
-        "dxPx": { "type": "number" },
-        "dyPx": { "type": "number" },
-        "pivotDx": { "type": "number" },
-        "pivotDy": { "type": "number" },
-        "zOrderDelta": { "type": "integer" },
-        "scaleMul": { "type": "number" },
-        "evidence": { "type": "string" },
-        "recordId": { "type": "integer" },
-        "verdict": { "type": "string" },
-        "assetId": { "type": "string" },
-        "step": { "type": "string" },
-        "generator": { "type": "string" },
-        "model": { "type": "string" },
-        "promptSummary": { "type": "string" },
-        "seed": { "type": "integer" },
-        "license": { "type": "string" },
-        "allowRetryFailed": { "type": "boolean" },
-        "jobId": { "type": "string" },
-        "nextStatus": { "type": "string" },
-        "costUsd": { "type": "number" },
-        "jobError": { "type": "string" },
+        "angleOffsetDeg": { "type": "number", "description": "Starting yaw angle offset in degrees." },
+        "pitchDeg": { "type": "number", "description": "Elevation pitch angle in degrees." },
+        "ortho": { "type": "boolean", "description": "Use locked orthographic projection." },
+        "pixelQuantize": { "type": "object", "description": "Optional `{ targetW, targetH, maxColors }` pixel-art grid & OKLab quantization pass." },
+        "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir`." },
+        "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files." },
+        "expectedViews": { "type": "integer", "description": "For `sheet_split`: expected horizontal character view columns." },
+        "separateProps": { "type": "boolean", "description": "For `sheet_split`: save secondary disconnected props into `props/`." },
+        "script": { "type": "string", "description": "For `forma_pipe` / `forma_export` / `forma_dfm`: Forma-Pipe (`Dialect::Pipe`) or Compact DSL (`Dialect::Compact`) script." },
+        "dialect": { "type": "string", "enum": ["pipe", "compact"], "description": "For `forma_pipe`: DSL dialect (`pipe` default)." },
+        "strict": { "type": "boolean", "description": "For `forma_pipe`: reject non-manifold / non-watertight solids (default true)." },
+        "part": { "type": "string", "description": "Optional part name to inspect/export from Forma scene." },
+        "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect`, `forma_export`, or `forma_dfm`." },
+        "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`)." },
+        "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png"], "description": "Target export format for `forma_export` or `forma_pipe`." },
+        "printerId": { "type": "string", "description": "Optional printer profile ID for `forma_dfm` or `3mf` export (e.g. `bambu_p1s`)." },
+        "materialId": { "type": "string", "description": "Optional material profile ID for `forma_dfm` (e.g. `pla_basic`)." },
+        "unit": { "type": "string", "enum": ["m", "cm", "mm", "um", "in", "ft"], "description": "Model unit for Forma inspection/export (default `m`)." },
+        "size": { "type": "integer", "description": "Optional PNG preview resolution for `forma_export` / `forma_pipe` (default 256)." },
+        "view": { "type": "string", "description": "Optional preview view angle (`iso`, `front`, `top`, `side`) for `forma_export`." },
         "plan": {
             "type": "object",
             "description": "For `artist_plan` and `artist_repair`: `Artist3dConstructionPlan` JSON (`intent`, `design`, `complexity`, `seed`, `components`, `relationships`, `allowFloating`)."
@@ -143,7 +80,7 @@ pub fn rig_studio_tool_definition() -> Value {
         },
         "componentId": {
             "type": "string",
-            "description": "For `artist_repair`: target component ID inside `plan.components` to replace without rebuilding unaffected components."
+            "description": "For `artist_repair`: target component ID inside `plan.components`."
         },
         "replacement": {
             "type": "object",
@@ -162,7 +99,7 @@ pub fn rig_studio_tool_definition() -> Value {
             "description": "Optional cumulative tool call counter for budget enforcement."
         }
     }) {
-        props.extend(extra3);
+        props.extend(extra2);
     }
     json!({
         "type": "function",
@@ -271,6 +208,18 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }
                 if topic.eq_ignore_ascii_case("plan") {
                     return json!({ "ok": true, "topic": "plan", "schema": "SceneMotionIntent.scenePlan", "fields": ["actors[{id,preset|blueprintPath,pos,yaw}]", "props[{id,kind,pos,color}]", "beats[{id,t,actor,base,intent,expression}]", "camera", "physics", "style"] });
+                }
+                if topic.eq_ignore_ascii_case("forma_pipe") {
+                    return json!({ "ok": true, "topic": "forma_pipe", "spec": aetheria_rig::parametric::forma_bridge::SPEC_PIPE });
+                }
+                if topic.eq_ignore_ascii_case("forma_compact") {
+                    return json!({ "ok": true, "topic": "forma_compact", "spec": aetheria_rig::parametric::forma_bridge::SPEC_COMPACT });
+                }
+                if topic.eq_ignore_ascii_case("forma_gbnf") {
+                    return json!({ "ok": true, "topic": "forma_gbnf", "gbnf": aetheria_rig::parametric::forma_bridge::SPEC_PIPE_GBNF });
+                }
+                if let Ok(forma_doc) = aetheria_rig::parametric::forma_bridge::spec_topic(topic) {
+                    return json!({ "ok": true, "topic": topic, "spec": forma_doc });
                 }
                 return match aetheria_rig::intent_feedback::describe_topic_compact(topic) {
                     Ok(v) => v,
@@ -704,10 +653,290 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }
             }
         }
+        "forma_pipe" | "forma_inspect" | "forma_export" | "forma_dfm" => {
+            execute_forma_studio_action(workspace_dir, &action, args)
+        }
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | sheet_split | bake_turnaround | artist_plan | artist_repair.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | sheet_split | bake_turnaround | artist_plan | artist_repair | forma_pipe | forma_inspect | forma_export | forma_dfm.", other)
         }),
+    }
+}
+
+fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) -> Value {
+    use aetheria_rig::parametric::forma_bridge::{
+        forma_eval_pipe_script, forma_inspect_mesh_bytes, forma_process_mesh_bytes,
+        Dialect, ExportTarget, InspectQuery, MeshProcessRequest, Unit,
+    };
+
+    let unit_str = args.get("unit").and_then(Value::as_str).unwrap_or("m");
+    let unit = match Unit::parse(unit_str) {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "errorCode": "INVALID_UNIT", "error": e }),
+    };
+
+    match action {
+        "forma_pipe" => {
+            let Some(script) = args
+                .get("script")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_pipe requires non-empty `script`" });
+            };
+            let dialect = match args
+                .get("dialect")
+                .and_then(Value::as_str)
+                .unwrap_or("pipe")
+                .trim()
+                .to_ascii_lowercase()
+                .as_str()
+            {
+                "compact" => Dialect::Compact,
+                _ => Dialect::Pipe,
+            };
+            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(true);
+            let (mut sess, res) = match forma_eval_pipe_script(script, dialect, strict) {
+                Ok(pair) => pair,
+                Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e }),
+            };
+            let target_part = args
+                .get("part")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty());
+            let features_text = target_part
+                .and_then(|p| sess.inspect(InspectQuery::Part(p)).ok())
+                .or_else(|| {
+                    sess.scene
+                        .last_part_name()
+                        .and_then(|p| sess.inspect(InspectQuery::Part(p)).ok())
+                });
+            let mut exported_path = None;
+            if let Some(out_rel) = args
+                .get("outputPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let out_abs = match resolve_writable_isolated_path(workspace_dir, out_rel) {
+                    Ok(p) => p,
+                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                };
+                let fmt = args
+                    .get("outputFormat")
+                    .and_then(Value::as_str)
+                    .or_else(|| out_abs.extension().and_then(|s| s.to_str()))
+                    .unwrap_or("glb");
+                let size = args.get("size").and_then(Value::as_u64).unwrap_or(256) as usize;
+                let view = args.get("view").and_then(Value::as_str).unwrap_or("iso");
+                let is_scene = target_part.is_none() && sess.scene.part_names().len() > 1;
+                match sess.export_target(ExportTarget {
+                    part: target_part,
+                    is_scene,
+                    format: fmt,
+                    size,
+                    view,
+                }) {
+                    Ok((_msg, bytes, _note)) => {
+                        if let Some(parent) = out_abs.parent() {
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                return json!({ "ok": false, "error": e.to_string() });
+                            }
+                        }
+                        if let Err(e) = std::fs::write(&out_abs, bytes) {
+                            return json!({ "ok": false, "error": e.to_string() });
+                        }
+                        exported_path = Some(out_rel.to_string());
+                    }
+                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e }),
+                }
+            }
+            json!({
+                "ok": res.observation.ok,
+                "revision": res.revision,
+                "parts": res.observation.parts,
+                "warnings": res.observation.warnings,
+                "summary": res.combined_text,
+                "partInspection": features_text,
+                "outputPath": exported_path,
+            })
+        }
+        "forma_inspect" => {
+            let Some(in_rel) = args
+                .get("inputPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_inspect requires `inputPath`" });
+            };
+            let full = match resolve_isolated_path(workspace_dir, in_rel) {
+                Ok(p) => p,
+                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+            };
+            let bytes = match std::fs::read(&full) {
+                Ok(b) => b,
+                Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+            };
+            let ext = full
+                .extension()
+                .and_then(|s| s.to_str())
+                .unwrap_or("glb");
+            match forma_inspect_mesh_bytes(&bytes, ext, None, in_rel, unit) {
+                Ok(rep) => json!({
+                    "ok": true,
+                    "inputPath": in_rel,
+                    "invariants": rep.invariants,
+                    "features": rep.features,
+                    "summary": rep.summary_text,
+                }),
+                Err(e) => json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": e }),
+            }
+        }
+        "forma_export" => {
+            let Some(out_rel) = args
+                .get("outputPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `outputPath`" });
+            };
+            let out_abs = match resolve_writable_isolated_path(workspace_dir, out_rel) {
+                Ok(p) => p,
+                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+            };
+            let fmt = args
+                .get("outputFormat")
+                .and_then(Value::as_str)
+                .or_else(|| out_abs.extension().and_then(|s| s.to_str()))
+                .unwrap_or("glb");
+            let size = args.get("size").and_then(Value::as_u64).unwrap_or(256) as usize;
+
+            if let Some(script) = args
+                .get("script")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let (mut sess, _) = match forma_eval_pipe_script(script, Dialect::Pipe, false) {
+                    Ok(pair) => pair,
+                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e }),
+                };
+                let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+                let is_scene = part.is_none() && sess.scene.part_names().len() > 1;
+                let view = args.get("view").and_then(Value::as_str).unwrap_or("iso");
+                return match sess.export_target(ExportTarget { part, is_scene, format: fmt, size, view }) {
+                    Ok((msg, bytes, note)) => {
+                        if let Some(parent) = out_abs.parent() {
+                            if let Err(e) = std::fs::create_dir_all(parent) {
+                                return json!({ "ok": false, "error": e.to_string() });
+                            }
+                        }
+                        if let Err(e) = std::fs::write(&out_abs, &bytes) {
+                            return json!({ "ok": false, "error": e.to_string() });
+                        }
+                        json!({ "ok": true, "outputPath": out_rel, "format": fmt, "bytes": bytes.len(), "summary": msg, "note": note })
+                    }
+                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e }),
+                };
+            }
+
+            let Some(in_rel) = args
+                .get("inputPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `script` or `inputPath`" });
+            };
+            let in_abs = match resolve_isolated_path(workspace_dir, in_rel) {
+                Ok(p) => p,
+                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+            };
+            let in_bytes = match std::fs::read(&in_abs) {
+                Ok(b) => b,
+                Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+            };
+            let in_fmt = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
+            match forma_process_mesh_bytes(MeshProcessRequest {
+                bytes: &in_bytes,
+                input_format: in_fmt,
+                output_format: fmt,
+                yup: None,
+                scale: None,
+                center_z0: false,
+                decimate_ratio: None,
+                target_faces: None,
+                preview_size: size,
+                output_unit: unit,
+            }) {
+                Ok(res) => {
+                    if let Some(parent) = out_abs.parent() {
+                        if let Err(e) = std::fs::create_dir_all(parent) {
+                            return json!({ "ok": false, "error": e.to_string() });
+                        }
+                    }
+                    if let Err(e) = std::fs::write(&out_abs, &res.bytes) {
+                        return json!({ "ok": false, "error": e.to_string() });
+                    }
+                    json!({
+                        "ok": true,
+                        "inputPath": in_rel,
+                        "outputPath": out_rel,
+                        "format": fmt,
+                        "bytes": res.bytes.len(),
+                        "invariants": res.invariants,
+                    })
+                }
+                Err(e) => json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e }),
+            }
+        }
+        "forma_dfm" => {
+            let printer = args.get("printerId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            let material = args.get("materialId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+            if let Some(script) = args
+                .get("script")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let (sess, _) = match forma_eval_pipe_script(script, Dialect::Pipe, false) {
+                    Ok(pair) => pair,
+                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e }),
+                };
+                return match sess.dfm_audit_scene(printer, material) {
+                    Ok(rep) => json!({ "ok": true, "report": rep }),
+                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "error": e }),
+                };
+            }
+            let Some(in_rel) = args
+                .get("inputPath")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            else {
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_dfm requires `script` or `inputPath`" });
+            };
+            let in_abs = match resolve_isolated_path(workspace_dir, in_rel) {
+                Ok(p) => p,
+                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+            };
+            let bytes = match std::fs::read(&in_abs) {
+                Ok(b) => b,
+                Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+            };
+            let ext = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
+            match aetheria_rig::parametric::forma_bridge::forma_dfm_audit_bytes(
+                &bytes, ext, None, printer, material,
+            ) {
+                Ok(rep) => json!({ "ok": true, "inputPath": in_rel, "report": rep }),
+                Err(e) => json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "error": e }),
+            }
+        }
+        _ => unreachable!(),
     }
 }
 

@@ -11,9 +11,9 @@ ROLE: 3D_ARTIST_INTELLIGENCE (Expert 3D Artist, Modeler, Technical Director & QA
 WORKFLOW:
 1. Design Interpretation: Identify object identity, purpose, silhouette, proportions, and descriptive style attributes.
 2. Object Anatomy: Decompose into primary/secondary components, hierarchy, attachment points, symmetry, and repetition.
-3. Construction Strategy: Select ONLY verified engine operations (`rig_studio` action=`describe` topic=`geometry_ops`). Never emit raw vertex/Rust/JS code.
-4. Construction Planning: Emit a structured `Artist3dConstructionPlan` ordered by dependencies and ground contact.
-5. Evaluation & Targeted Repair: Inspect `qaReport` & preview PNG; patch ONLY defective components without regenerating the whole object.";
+3. Construction Strategy: Use Forma Engine natively: structured `Artist3dConstructionPlan` (`rig_studio` `artist_plan` / `describe` `geometry_ops`) OR constrained Forma-Pipe scripts (`rig_studio` `forma_pipe`, inspect `describe` `forma_pipe`/`forma_gbnf`). Never emit raw Rust/JS code.
+4. Construction Planning & Analysis: Inspect semantic `MeshFeatures` (`forma_inspect`), contact/clearance, and printability (`forma_dfm`) before final export (`forma_export` -> `.glb`/`.obj`/`.stl`/`.step`/`.3mf`).
+5. Evaluation & Targeted Repair: Inspect `qaReport` & preview PNG; patch ONLY defective components (`artist_repair`) without regenerating the whole object.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

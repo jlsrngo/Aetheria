@@ -5,6 +5,9 @@ members = [
   "core/aetheria-engine",
   "core/aetheria-rig",
   "core/forma-core",
+  "core/forma-lang",
+  "core/forma-print",
+  "core/forma-wasm",
   "src-tauri",
 ]
 
@@ -32,5 +35,12 @@ debug = 0
 [profile.release]
 opt-level = 3
 lto = "thin"
+codegen-units = 1
+strip = true
+
+[profile.wasm-release]
+inherits = "release"
+opt-level = "z"
+lto = true
 codegen-units = 1
 strip = true

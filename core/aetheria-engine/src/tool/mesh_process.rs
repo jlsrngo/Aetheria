@@ -24,8 +24,15 @@ pub fn mesh_process_tool_definition() -> Value {
             "parameters": {
                 "type": "object",
                 "properties": {
-                    "inputPath": { "type": "string", "description": "Workspace-relative static .glb source path." },
-                    "outputPath": { "type": "string", "description": "New workspace-relative .glb destination path; must not already exist." },
+                    "inputPath": { "type": "string", "description": "Workspace-relative static .glb/.obj/.stl source path." },
+                    "outputPath": { "type": "string", "description": "New workspace-relative destination path (.glb/.obj/.stl/.step/.3mf/.png/.svg); required unless inspectOnly=true." },
+                    "inspectOnly": { "type": "boolean", "description": "Inspect mesh invariants & Forma semantic MeshFeatures without writing a file." },
+                    "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "png", "svg"], "description": "Optional Forma export format (inferred from outputPath extension if omitted)." },
+                    "unit": { "type": "string", "enum": ["m", "cm", "mm", "um", "in", "ft"], "description": "Model unit for Forma export/inspection (default `m`)." },
+                    "scale": { "type": "array", "items": { "type": "number" }, "minItems": 3, "maxItems": 3, "description": "Optional [sx, sy, sz] non-uniform scale (Forma stateless mode)." },
+                    "centerZ0": { "type": "boolean", "description": "Center XY and ground min Z = 0 via Forma (Forma stateless mode)." },
+                    "decimateRatio": { "type": "number", "minimum": 0.05, "maximum": 1.0, "description": "Optional QEM decimation ratio via Forma." },
+                    "targetFaces": { "type": "integer", "minimum": 4, "description": "Optional QEM target face count via Forma." },
                     "modifiers": {
                         "type": "array",
                         "minItems": 1,
@@ -85,7 +92,7 @@ pub fn mesh_process_tool_definition() -> Value {
                         "description": "Aetheria ModifierSpec list, e.g. [{\"op\":\"subsurf\",\"level\":1}] or [{\"op\":\"solidify\",\"thickness\":0.01}]."
                     }
                 },
-                "required": ["inputPath", "outputPath", "modifiers"],
+                "required": ["inputPath"],
                 "additionalProperties": false
             }
         }
@@ -98,7 +105,7 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
     };
     if obj
         .keys()
-        .any(|key| !matches!(key.as_str(), "inputPath" | "outputPath" | "modifiers"))
+        .any(|key| !matches!(key.as_str(), "inputPath" | "outputPath" | "modifiers" | "inspectOnly" | "outputFormat" | "unit" | "scale" | "centerZ0" | "decimateRatio" | "targetFaces"))
     {
         return json!({ "ok": false, "error": "mesh_process received an unknown argument" });
     }
@@ -110,6 +117,11 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
     else {
         return json!({ "ok": false, "error": "mesh_process requires inputPath" });
     };
+
+    if args.get("modifiers").is_none() {
+        return execute_forma_mesh_process(workspace_dir, input_rel, args).await;
+    }
+
     let Some(output_rel) = args
         .get("outputPath")
         .and_then(Value::as_str)
@@ -300,6 +312,133 @@ pub async fn execute_mesh_process(workspace_dir: &str, args: &Value) -> Value {
     })
 }
 
+async fn execute_forma_mesh_process(workspace_dir: &str, input_rel: &str, args: &Value) -> Value {
+    use aetheria_rig::parametric::forma_bridge::{
+        forma_inspect_mesh_bytes, forma_process_mesh_bytes, MeshProcessRequest, Unit,
+    };
+
+    let ws = Path::new(workspace_dir);
+    let input = match resolve_isolated_path(workspace_dir, input_rel) {
+        Ok(p) => p,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    let in_bytes = match tokio::fs::read(&input).await {
+        Ok(b) => b,
+        Err(e) => return json!({ "ok": false, "error": format!("failed reading input mesh: {e}") }),
+    };
+    let in_fmt = input.extension().and_then(|s| s.to_str()).unwrap_or("glb").to_string();
+    let unit_str = args.get("unit").and_then(Value::as_str).unwrap_or("m");
+    let unit = match Unit::parse(unit_str) {
+        Ok(u) => u,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    if args.get("inspectOnly").and_then(Value::as_bool).unwrap_or(false) {
+        return match forma_inspect_mesh_bytes(&in_bytes, &in_fmt, None, input_rel, unit) {
+            Ok(rep) => json!({
+                "ok": true,
+                "inputPath": input_rel,
+                "invariants": rep.invariants,
+                "features": rep.features,
+                "summary": rep.summary_text,
+            }),
+            Err(e) => json!({ "ok": false, "error": e }),
+        };
+    }
+
+    let Some(output_rel) = args
+        .get("outputPath")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        return json!({ "ok": false, "error": "mesh_process requires outputPath (or inspectOnly=true)" });
+    };
+    let output = match resolve_writable_isolated_path(workspace_dir, output_rel) {
+        Ok(p) => p,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+    if !contains_path(ws, output.parent().unwrap_or(ws)) {
+        return json!({ "ok": false, "error": "output parent escapes isolated workspace" });
+    }
+    let scale = match args.get("scale").and_then(Value::as_array) {
+        Some(arr) if arr.len() == 3 => {
+            let (Some(sx), Some(sy), Some(sz)) = (arr[0].as_f64(), arr[1].as_f64(), arr[2].as_f64()) else {
+                return json!({ "ok": false, "error": "scale elements must be numbers" });
+            };
+            Some([sx, sy, sz])
+        }
+        Some(_) => return json!({ "ok": false, "error": "scale must be a 3-element array" }),
+        None => None,
+    };
+    let center_z0 = args.get("centerZ0").and_then(Value::as_bool).unwrap_or(false);
+    let decimate_ratio = args.get("decimateRatio").and_then(Value::as_f64);
+    let target_faces = args.get("targetFaces").and_then(Value::as_u64).map(|n| n as usize);
+    let out_fmt = args
+        .get("outputFormat")
+        .and_then(Value::as_str)
+        .or_else(|| output.extension().and_then(|s| s.to_str()))
+        .unwrap_or("glb")
+        .to_string();
+
+    let res = match tokio::task::spawn_blocking(move || {
+        forma_process_mesh_bytes(MeshProcessRequest {
+            bytes: &in_bytes,
+            input_format: &in_fmt,
+            output_format: &out_fmt,
+            yup: None,
+            scale,
+            center_z0,
+            decimate_ratio,
+            target_faces,
+            preview_size: 256,
+            output_unit: unit,
+        })
+    })
+    .await
+    {
+        Ok(Ok(r)) => r,
+        Ok(Err(e)) => return json!({ "ok": false, "error": e }),
+        Err(e) => return json!({ "ok": false, "error": format!("forma mesh_process task failed: {e}") }),
+    };
+
+    if let Some(parent) = output.parent() {
+        if let Err(e) = tokio::fs::create_dir_all(parent).await {
+            return json!({ "ok": false, "error": format!("failed creating output directory: {e}") });
+        }
+        if !contains_path(ws, parent) {
+            return json!({ "ok": false, "error": "output parent escapes isolated workspace after creation" });
+        }
+    }
+    let mut file = match tokio::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&output)
+        .await
+    {
+        Ok(f) => f,
+        Err(e) => return json!({ "ok": false, "error": format!("outputPath must be new and writable: {e}") }),
+    };
+    use tokio::io::AsyncWriteExt;
+    if let Err(e) = file.write_all(&res.bytes).await {
+        let _ = tokio::fs::remove_file(&output).await;
+        return json!({ "ok": false, "error": format!("failed writing output: {e}") });
+    }
+    if let Err(e) = file.sync_all().await {
+        let _ = tokio::fs::remove_file(&output).await;
+        return json!({ "ok": false, "error": format!("failed syncing output: {e}") });
+    }
+    json!({
+        "ok": true,
+        "engine": "forma",
+        "inputPath": input_rel,
+        "outputPath": output_rel,
+        "bytes": res.bytes.len(),
+        "invariants": res.invariants,
+        "features": res.features,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -381,6 +520,33 @@ mod tests {
         )
         .await;
         assert_eq!(missing_fields["ok"], false);
+
+        // Forma stateless inspect & process (.step export)
+        let inspected = execute_mesh_process(
+            &ws,
+            &json!({
+                "inputPath": "source.glb",
+                "inspectOnly": true
+            }),
+        )
+        .await;
+        assert_eq!(inspected["ok"], true, "{inspected}");
+        assert!(inspected["summary"].as_str().unwrap_or("").contains("V="));
+
+        let exported_step = execute_mesh_process(
+            &ws,
+            &json!({
+                "inputPath": "source.glb",
+                "outputPath": "scaled.step",
+                "centerZ0": true,
+                "scale": [1.0, 1.0, 1.0],
+                "unit": "mm"
+            }),
+        )
+        .await;
+        assert_eq!(exported_step["ok"], true, "{exported_step}");
+        assert!(root.join("scaled.step").is_file());
+
         let _ = tokio::fs::remove_dir_all(root).await;
     }
 }

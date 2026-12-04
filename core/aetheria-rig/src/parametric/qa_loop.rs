@@ -2,10 +2,11 @@
 //! (bounds, floor grounding, NaN/Inf, index integrity, building door proportions).
 
 use crate::mesh::MeshData;
-use crate::parametric::forma_bridge::forma_check_invariants;
+use crate::parametric::forma_bridge::{forma_check_invariants, forma_extract_features};
 use crate::parametric::generator::{
     ParametricFamily, ParametricGeneratorSpec, MAX_GENERATED_TRIS, MAX_GENERATED_VERTICES,
 };
+use forma_core::MeshFeatures;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
 
@@ -101,32 +102,33 @@ pub fn lint_parametric_mesh(
         );
     }
 
-    let mut min_b = [f32::INFINITY; 3];
-    let mut max_b = [f32::NEG_INFINITY; 3];
-    let mut non_unit_normals = 0usize;
-    for (vi, v) in mesh.vertices.iter().enumerate() {
-        if !v.pos.iter().all(|x| x.is_finite()) || !v.normal.iter().all(|x| x.is_finite()) {
-            push_diag(
-                &mut findings,
-                &mut diagnostics,
-                QaSeverity::Error,
-                "NON_FINITE_VERTEX",
-                &spec.id,
-                Some(format!("vertex:{}", vi)),
-                format!("generator '{}' vertex {} has non-finite pos/normal", spec.id, vi),
-                "Check for division by zero or NaN/Inf in transform or profile parameters.",
-            );
-            break;
-        }
-        let n_len = Vec3::from_array(v.normal).length();
-        if n_len < 1e-4 || (n_len - 1.0).abs() > 0.25 {
-            non_unit_normals += 1;
-        }
-        for k in 0..3 {
-            min_b[k] = min_b[k].min(v.pos[k]);
-            max_b[k] = max_b[k].max(v.pos[k]);
-        }
+    let inv = forma_check_invariants(mesh);
+    if inv.nan_verts > 0
+        || mesh
+            .vertices
+            .iter()
+            .any(|v| !v.pos.iter().all(|x| x.is_finite()) || !v.normal.iter().all(|x| x.is_finite()))
+    {
+        push_diag(
+            &mut findings,
+            &mut diagnostics,
+            QaSeverity::Error,
+            "NON_FINITE_VERTEX",
+            &spec.id,
+            None,
+            format!("generator '{}' has non-finite vertex/normal coordinates (nan_verts={})", spec.id, inv.nan_verts),
+            "Check for division by zero or NaN/Inf in transform or profile parameters.",
+        );
     }
+
+    let non_unit_normals = mesh
+        .vertices
+        .iter()
+        .filter(|v| {
+            let n_len = Vec3::from_array(v.normal).length();
+            n_len < 1e-4 || (n_len - 1.0).abs() > 0.25
+        })
+        .count();
     if v_count > 0 && non_unit_normals > 0 {
         push_diag(
             &mut findings,
@@ -140,41 +142,29 @@ pub fn lint_parametric_mesh(
         );
     }
 
-    let mut oob_reported = false;
-    let mut dup_idx_count = 0usize;
-    let mut zero_area_count = 0usize;
-    for (ti, tri) in mesh.indices.chunks_exact(3).enumerate() {
-        let (i0, i1, i2) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        if i0 >= v_count || i1 >= v_count || i2 >= v_count {
-            if !oob_reported {
-                push_diag(
-                    &mut findings,
-                    &mut diagnostics,
-                    QaSeverity::Error,
-                    "INDEX_OUT_OF_BOUNDS",
-                    &spec.id,
-                    Some(format!("tri:{}", ti)),
-                    format!("generator '{}' triangle {} out-of-bounds index {:?}", spec.id, ti, tri),
-                    "Ensure index buffer only references valid vertex indices < vertex_count.",
-                );
-                oob_reported = true;
-            }
-            continue;
-        }
-        if i0 == i1 || i1 == i2 || i0 == i2 {
-            dup_idx_count += 1;
-            continue;
-        }
-        let p0 = Vec3::from_array(mesh.vertices[i0].pos);
-        let p1 = Vec3::from_array(mesh.vertices[i1].pos);
-        let p2 = Vec3::from_array(mesh.vertices[i2].pos);
-        if p0.is_finite() && p1.is_finite() && p2.is_finite() {
-            let area2 = (p1 - p0).cross(p2 - p0).length();
-            if area2 < 1e-8 {
-                zero_area_count += 1;
-            }
-        }
+    if let Some((ti, tri)) = mesh
+        .indices
+        .chunks_exact(3)
+        .enumerate()
+        .find(|(_, tri)| tri[0] as usize >= v_count || tri[1] as usize >= v_count || tri[2] as usize >= v_count)
+    {
+        push_diag(
+            &mut findings,
+            &mut diagnostics,
+            QaSeverity::Error,
+            "INDEX_OUT_OF_BOUNDS",
+            &spec.id,
+            Some(format!("tri:{}", ti)),
+            format!("generator '{}' triangle {} out-of-bounds index {:?}", spec.id, ti, tri),
+            "Ensure index buffer only references valid vertex indices < vertex_count.",
+        );
     }
+
+    let dup_idx_count = mesh
+        .indices
+        .chunks_exact(3)
+        .filter(|tri| tri[0] == tri[1] || tri[1] == tri[2] || tri[0] == tri[2])
+        .count();
     if dup_idx_count > 0 {
         push_diag(
             &mut findings,
@@ -187,7 +177,7 @@ pub fn lint_parametric_mesh(
             "Remove collapsed triangles with repeated indices.",
         );
     }
-    if zero_area_count > 0 {
+    if inv.degenerate_faces > 0 {
         push_diag(
             &mut findings,
             &mut diagnostics,
@@ -195,10 +185,33 @@ pub fn lint_parametric_mesh(
             "ZERO_AREA_TRIANGLE",
             &spec.id,
             None,
-            format!("generator '{}' has {} zero-area degenerate triangles", spec.id, zero_area_count),
+            format!(
+                "generator '{}' has {} degenerate triangles (Forma MeshInvariants)",
+                spec.id, inv.degenerate_faces
+            ),
             "Ensure profile points are distinct and non-collinear.",
         );
     }
+
+    // Map Forma Z-up AABB back to Aetheria Y-up ([x, z, -y])
+    let min_b = if v_count > 0 && t_count > 0 {
+        [
+            inv.bbox_min[0] as f32,
+            inv.bbox_min[2] as f32,
+            (-inv.bbox_max[1]) as f32,
+        ]
+    } else {
+        [f32::INFINITY; 3]
+    };
+    let max_b = if v_count > 0 && t_count > 0 {
+        [
+            inv.bbox_max[0] as f32,
+            inv.bbox_max[2] as f32,
+            (-inv.bbox_min[1]) as f32,
+        ]
+    } else {
+        [f32::NEG_INFINITY; 3]
+    };
 
     if min_b[0].is_finite() {
         let vol = (max_b[0] - min_b[0]) * (max_b[1] - min_b[1]) * (max_b[2] - min_b[2]);
@@ -308,4 +321,45 @@ pub fn lint_parametric_mesh_with_forma(
     }
     rep.ok = !rep.diagnostics.iter().any(|d| d.severity == QaSeverity::Error);
     rep
+}
+
+/// Runs Forma QA + geometric feature extraction (`MeshFeatures`: planes, bores/bosses,
+/// symmetry, and opposite-wall thickness report).
+pub fn lint_parametric_mesh_with_features(
+    spec: &ParametricGeneratorSpec,
+    mesh: &MeshData,
+    floor_y: f32,
+    allow_floating: bool,
+    require_watertight: bool,
+) -> (ParametricQaReport, Option<MeshFeatures>) {
+    let mut rep = lint_parametric_mesh_with_forma(
+        spec,
+        mesh,
+        floor_y,
+        allow_floating,
+        require_watertight,
+    );
+    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+        return (rep, None);
+    }
+    let feats = forma_extract_features(mesh);
+    if let Some(ref wt) = feats.wall_thickness {
+        if wt.min > 0.0 && wt.min < 0.002 {
+            push_diag(
+                &mut rep.findings,
+                &mut rep.diagnostics,
+                QaSeverity::Warning,
+                "THIN_WALL_WARNING",
+                &spec.id,
+                None,
+                format!(
+                    "generator '{}' min wall thickness {:.4}m (< 2mm)",
+                    spec.id, wt.min
+                ),
+                "Increase shell thickness or bevel offset so thin walls stay printable/robust.",
+            );
+        }
+    }
+    rep.ok = !rep.diagnostics.iter().any(|d| d.severity == QaSeverity::Error);
+    (rep, Some(feats))
 }

@@ -353,4 +353,54 @@ async fn phase1_schema_capabilities_graph_budgets_and_repair_acceptance() {
     };
     let csg_rep = execute_artist_plan(&csg_plan, None).expect("Forma boolean_difference plan");
     assert!(csg_rep.ok, "CSG housing QA failed: {:?}", csg_rep.qa_report.findings);
+    assert!(csg_rep.features_summary.is_some(), "Forma MeshFeatures summary must be populated");
+
+    // 7. Forma Engine native rig_studio actions: describe(forma_pipe/forma_gbnf), forma_pipe, forma_inspect, forma_export, forma_dfm
+    let gbnf_desc = execute_rig_studio(&tmp_str, &json!({ "action": "describe", "topic": "forma_gbnf" })).await;
+    assert_eq!(gbnf_desc["ok"], true);
+    assert!(gbnf_desc["gbnf"].as_str().unwrap_or("").contains("root"));
+
+    let pipe_res = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "forma_pipe",
+            "script": "bracket = box(40, 20, 10) | bevel(edges=\"top_rim\", w=1.2) | cut(cyl(r=5, h=12))",
+            "outputPath": "output/forma_bracket.glb",
+            "strict": true
+        }),
+    )
+    .await;
+    assert_eq!(pipe_res["ok"], true, "forma_pipe failed: {pipe_res}");
+    assert!(tmp.join("output/forma_bracket.glb").is_file());
+
+    let insp = execute_rig_studio(
+        &tmp_str,
+        &json!({ "action": "forma_inspect", "inputPath": "output/forma_bracket.glb" }),
+    )
+    .await;
+    assert_eq!(insp["ok"], true, "forma_inspect failed: {insp}");
+    assert!(insp["summary"].as_str().unwrap_or("").contains("WT=ok"));
+
+    let exp_3mf = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "forma_export",
+            "inputPath": "output/forma_bracket.glb",
+            "outputPath": "output/forma_bracket.3mf",
+            "unit": "mm"
+        }),
+    )
+    .await;
+    assert_eq!(exp_3mf["ok"], true, "forma_export 3mf failed: {exp_3mf}");
+    assert!(tmp.join("output/forma_bracket.3mf").is_file());
+
+    let dfm = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "forma_dfm",
+            "script": "box(40, 20, 10)"
+        }),
+    )
+    .await;
+    assert_eq!(dfm["ok"], true, "forma_dfm failed: {dfm}");
 }

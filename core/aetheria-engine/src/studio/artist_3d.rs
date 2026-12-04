@@ -7,14 +7,19 @@
 //! - Deterministic validation, headless preview, and single-component targeted repair
 
 use aetheria_rig::parametric::cache::get_or_generate_mesh;
+use aetheria_rig::parametric::forma_bridge::{
+    forma_check_invariants, forma_clearance, forma_contact, forma_extract_features,
+    forma_transform_mesh, Unit,
+};
 use aetheria_rig::parametric::generator::{
     supported_parametric_capabilities, validate_parametric_op, ChildGeneratorRef,
     GeneratorRegistry, OperatorSpec, ParametricCapabilityInfo, ParametricFamily,
     ParametricGeneratorSpec, MAX_GENERATED_TRIS, MAX_GENERATED_VERTICES, MAX_RECURSION_DEPTH,
     PARAMETRIC_ENGINE_VERSION,
 };
-use aetheria_rig::parametric::qa_loop::{lint_parametric_mesh, ParametricQaReport};
+use aetheria_rig::parametric::qa_loop::{lint_parametric_mesh_with_forma, ParametricQaReport};
 use aetheria_rig::schema::{CameraBeat, PropSpec, RigFilmSpec, StageSpec};
+use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -100,7 +105,13 @@ pub fn describe_geometry_ops_compact() -> Value {
             "maxTriangles": MAX_GENERATED_TRIS,
             "maxRecursionDepth": MAX_RECURSION_DEPTH
         },
-        "unsupported": ["boolean_csg", "sculpt_brush"],
+        "formaEngine": {
+            "dialects": ["pipe", "compact"],
+            "gbnfGrammar": "grammar/forma_pipe.gbnf",
+            "actions": ["forma_pipe", "forma_inspect", "forma_export", "forma_dfm"],
+            "topics": ["forma_pipe", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"],
+            "exportFormats": ["glb", "obj", "stl", "step", "3mf", "svg", "png"]
+        },
         "operations": caps
     })
 }
@@ -430,7 +441,7 @@ impl Artist3dConstructionPlan {
             if hit {
                 cache_hits += 1;
             }
-            let (lmin, lmax) = compute_mesh_bounds(&mesh);
+            let (lmin, lmax) = forma_mesh_bounds_yup(&mesh);
             local_bounds[idx] = (lmin, lmax);
             specs[idx] = Some(sub);
 
@@ -563,19 +574,49 @@ impl Artist3dConstructionPlan {
     }
 }
 
-fn compute_mesh_bounds(mesh: &aetheria_rig::mesh::MeshData) -> ([f32; 3], [f32; 3]) {
-    if mesh.vertices.is_empty() {
+fn forma_mesh_bounds_yup(mesh: &aetheria_rig::mesh::MeshData) -> ([f32; 3], [f32; 3]) {
+    if mesh.vertices.is_empty() || mesh.indices.is_empty() {
         return ([0.0; 3], [0.0; 3]);
     }
-    let mut min_b = [f32::INFINITY; 3];
-    let mut max_b = [f32::NEG_INFINITY; 3];
-    for v in &mesh.vertices {
-        for k in 0..3 {
-            min_b[k] = min_b[k].min(v.pos[k]);
-            max_b[k] = max_b[k].max(v.pos[k]);
-        }
+    let inv = forma_check_invariants(mesh);
+    (
+        [
+            inv.bbox_min[0] as f32,
+            inv.bbox_min[2] as f32,
+            (-inv.bbox_max[1]) as f32,
+        ],
+        [
+            inv.bbox_max[0] as f32,
+            inv.bbox_max[2] as f32,
+            (-inv.bbox_min[1]) as f32,
+        ],
+    )
+}
+
+fn selector_from_component(c: &ArtistComponentSpec, default_sel: &str) -> String {
+    if let Some(sel) = c
+        .operators
+        .iter()
+        .find_map(|o| o.args.get("selector").and_then(|v| v.as_str()))
+    {
+        return sel.to_string();
     }
-    (min_b, max_b)
+    if let Some(code) = c.params.get("selectorCode").map(|v| v.round() as i32) {
+        return match code {
+            0 => "all",
+            1 => "top",
+            2 => "bottom",
+            3 => "sides",
+            4 => "top_rim",
+            5 => "bottom_rim",
+            6 => "outer_rim",
+            7 => "vertical",
+            8 => "sharp",
+            _ => default_sel,
+        }
+        .to_string();
+    }
+    default_sel.to_string()
 }
 
 fn build_component_generator_spec(
@@ -661,6 +702,14 @@ fn build_component_generator_spec(
         }
         "mirror" => {
             params.entry("shapeKind".to_string()).or_insert(0.0);
+            let offset_x = c
+                .dimensions
+                .map(|d| d[0] * 0.6)
+                .unwrap_or(0.6);
+            operators.push(OperatorSpec {
+                kind: "translate".to_string(),
+                args: BTreeMap::from([("x".to_string(), json!(params.get("offsetX").copied().unwrap_or(offset_x)))]),
+            });
             let mut args = BTreeMap::new();
             args.insert("x".to_string(), json!(params.get("x").copied().unwrap_or(1.0) != 0.0));
             args.insert("y".to_string(), json!(params.get("y").copied().unwrap_or(0.0) != 0.0));
@@ -698,7 +747,10 @@ fn build_component_generator_spec(
         "bevel_edges" => {
             params.entry("shapeKind".to_string()).or_insert(0.0);
             let mut args = BTreeMap::new();
-            args.insert("selector".to_string(), json!("all"));
+            args.insert(
+                "selector".to_string(),
+                json!(selector_from_component(c, "all")),
+            );
             args.insert("width".to_string(), json!(params.get("width").copied().unwrap_or(0.06)));
             args.insert(
                 "segments".to_string(),
@@ -724,7 +776,10 @@ fn build_component_generator_spec(
         "extrude_faces" => {
             params.entry("shapeKind".to_string()).or_insert(0.0);
             let mut args = BTreeMap::new();
-            args.insert("selector".to_string(), json!("top"));
+            args.insert(
+                "selector".to_string(),
+                json!(selector_from_component(c, "top")),
+            );
             args.insert("dist".to_string(), json!(params.get("dist").copied().unwrap_or(0.25)));
             operators.push(OperatorSpec {
                 kind: "extrude_faces".to_string(),
@@ -735,7 +790,10 @@ fn build_component_generator_spec(
         "inset_faces" => {
             params.entry("shapeKind".to_string()).or_insert(0.0);
             let mut args = BTreeMap::new();
-            args.insert("selector".to_string(), json!("top"));
+            args.insert(
+                "selector".to_string(),
+                json!(selector_from_component(c, "top")),
+            );
             args.insert("amount".to_string(), json!(params.get("amount").copied().unwrap_or(0.1)));
             args.insert("depth".to_string(), json!(params.get("depth").copied().unwrap_or(0.0)));
             operators.push(OperatorSpec {
@@ -756,6 +814,143 @@ fn build_component_generator_spec(
             }
             operators.push(OperatorSpec {
                 kind: "subsurf_catmull_clark".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "deform_simple" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            let mode = c
+                .operators
+                .iter()
+                .find_map(|o| o.args.get("mode").and_then(|v| v.as_str()))
+                .unwrap_or("bend");
+            args.insert("mode".to_string(), json!(mode));
+            args.insert(
+                "axis".to_string(),
+                json!(c
+                    .operators
+                    .iter()
+                    .find_map(|o| o.args.get("axis").and_then(|v| v.as_str()))
+                    .unwrap_or("y")),
+            );
+            args.insert(
+                "angleDeg".to_string(),
+                json!(params.get("angleDeg").copied().unwrap_or(25.0)),
+            );
+            args.insert(
+                "factor".to_string(),
+                json!(params.get("factor").copied().unwrap_or(0.5)),
+            );
+            args.insert(
+                "subdivs".to_string(),
+                json!(params.get("subdivs").copied().unwrap_or(4.0).round().clamp(2.0, 24.0) as u64),
+            );
+            operators.push(OperatorSpec {
+                kind: "deform_simple".to_string(),
+                args,
+            });
+            operators.push(OperatorSpec {
+                kind: "snap_to_floor".to_string(),
+                args: BTreeMap::from([("floorY".to_string(), json!(0.0))]),
+            });
+            ParametricFamily::Primitive
+        }
+        "solidify_mesh" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert(
+                "thickness".to_string(),
+                json!(params.get("thickness").copied().unwrap_or(0.06)),
+            );
+            args.insert(
+                "offset".to_string(),
+                json!(params.get("offset").copied().unwrap_or(0.0)),
+            );
+            args.insert(
+                "openTop".to_string(),
+                json!(params.get("openTop").copied().unwrap_or(1.0) != 0.0),
+            );
+            operators.push(OperatorSpec {
+                kind: "solidify_mesh".to_string(),
+                args,
+            });
+            operators.push(OperatorSpec {
+                kind: "snap_to_floor".to_string(),
+                args: BTreeMap::from([("floorY".to_string(), json!(0.0))]),
+            });
+            ParametricFamily::Primitive
+        }
+        "radial_array" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert(
+                "count".to_string(),
+                json!(params.get("count").copied().unwrap_or(6.0).round().clamp(1.0, 256.0) as u64),
+            );
+            args.insert(
+                "radius".to_string(),
+                json!(params.get("radius").copied().unwrap_or(0.8)),
+            );
+            args.insert("axis".to_string(), json!("y"));
+            operators.push(OperatorSpec {
+                kind: "radial_array".to_string(),
+                args,
+            });
+            operators.push(OperatorSpec {
+                kind: "snap_to_floor".to_string(),
+                args: BTreeMap::from([("floorY".to_string(), json!(0.0))]),
+            });
+            ParametricFamily::Primitive
+        }
+        "decimate" => {
+            params.entry("shapeKind".to_string()).or_insert(1.0);
+            let mut args = BTreeMap::new();
+            args.insert(
+                "targetRatio".to_string(),
+                json!(params.get("targetRatio").copied().unwrap_or(0.5)),
+            );
+            operators.push(OperatorSpec {
+                kind: "decimate".to_string(),
+                args,
+            });
+            operators.push(OperatorSpec {
+                kind: "snap_to_floor".to_string(),
+                args: BTreeMap::from([("floorY".to_string(), json!(0.0))]),
+            });
+            ParametricFamily::Primitive
+        }
+        "remesh_voxel" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert(
+                "voxelSize".to_string(),
+                json!(params.get("voxelSize").copied().unwrap_or(0.15)),
+            );
+            operators.push(OperatorSpec {
+                kind: "remesh_voxel".to_string(),
+                args,
+            });
+            operators.push(OperatorSpec {
+                kind: "snap_to_floor".to_string(),
+                args: BTreeMap::from([("floorY".to_string(), json!(0.0))]),
+            });
+            ParametricFamily::Primitive
+        }
+        "uv_unwrap" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert(
+                "angleDeg".to_string(),
+                json!(params.get("angleDeg").copied().unwrap_or(66.0)),
+            );
+            args.insert(
+                "margin".to_string(),
+                json!(params.get("margin").copied().unwrap_or(0.02)),
+            );
+            operators.push(OperatorSpec {
+                kind: "uv_unwrap".to_string(),
                 args,
             });
             ParametricFamily::Primitive
@@ -804,6 +999,10 @@ pub struct ArtistExecutionReport {
     pub execution_ms: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_path: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spatial_diagnostics: Vec<String>,
 }
 
 pub fn execute_artist_plan(
@@ -841,7 +1040,7 @@ pub fn execute_artist_plan_with_usage(
         cache_hits += 1;
     }
 
-    let qa_report = lint_parametric_mesh(&gen, &mesh, 0.0, plan.allow_floating);
+    let qa_report = lint_parametric_mesh_with_forma(&gen, &mesh, 0.0, plan.allow_floating, false);
     if qa_report.vertex_count > budget.max_vertices || qa_report.triangle_count > budget.max_triangles {
         return Err(format!(
             "[PERIKSA] BUDGET_EXCEEDED: plan '{}' ({}v/{}t > {:?} budget {}v/{}t)",
@@ -852,6 +1051,51 @@ pub fn execute_artist_plan_with_usage(
             budget.max_vertices,
             budget.max_triangles
         ));
+    }
+
+    let features_summary = (!mesh.vertices.is_empty() && !mesh.indices.is_empty())
+        .then(|| forma_extract_features(&mesh).summary(&plan.intent, Unit::Meter));
+
+    // Evaluate spatial clearance / contact telemetry for attached/connected component pairs via Forma.
+    let mut spatial_diagnostics = Vec::new();
+    let contact_rels: Vec<&ArtistRelationship> = plan
+        .relationships
+        .iter()
+        .filter(|r| matches!(r.kind.trim(), "attached_to" | "connected_to" | "above" | "below"))
+        .collect();
+    if !contact_rels.is_empty() {
+        let mut comp_meshes = BTreeMap::new();
+        for c in &plan.components {
+            if let Ok(sub) = build_component_generator_spec(c, plan.seed) {
+                if let Ok((_, m, _)) = get_or_generate_mesh(&sub, &reg) {
+                    let mat = Mat4::from_scale_rotation_translation(
+                        Vec3::from_array(c.scale),
+                        Quat::from_euler(
+                            glam::EulerRot::YXZ,
+                            c.rot_deg[1].to_radians(),
+                            c.rot_deg[0].to_radians(),
+                            c.rot_deg[2].to_radians(),
+                        ),
+                        Vec3::from_array(c.offset),
+                    );
+                    let transformed = forma_transform_mesh(&m, mat);
+                    comp_meshes.insert(c.id.as_str(), transformed);
+                }
+            }
+        }
+        for r in contact_rels {
+            if let (Some(a), Some(b)) = (
+                comp_meshes.get(r.source.as_str()),
+                comp_meshes.get(r.target.as_str()),
+            ) {
+                let (kind, gap) = forma_contact(a, b);
+                let cl = forma_clearance(a, b);
+                spatial_diagnostics.push(format!(
+                    "{}({})->{}: {:?} gap={:.4}m min_dist={:.4}m",
+                    r.kind, r.source, r.target, kind, gap, cl.min_distance
+                ));
+            }
+        }
     }
 
     let mut preview_path = None;
@@ -895,6 +1139,8 @@ pub fn execute_artist_plan_with_usage(
         qa_report,
         execution_ms: t0.elapsed().as_secs_f64() * 1000.0,
         preview_path,
+        features_summary,
+        spatial_diagnostics,
     })
 }
 

@@ -3,6 +3,7 @@
 
 use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
 use crate::export::export_mesh_with_unit;
+use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
@@ -39,6 +40,7 @@ struct CachedPart {
     inv: MeshInvariants,
     overlap: OnceLock<OverlapCheck>,
     self_ix: OnceLock<OverlapCheck>,
+    features: OnceLock<MeshFeatures>,
 }
 
 impl CachedPart {
@@ -61,7 +63,12 @@ impl CachedPart {
             inv,
             overlap: overlap_cell,
             self_ix: self_ix_cell,
+            features: OnceLock::new(),
         }
+    }
+
+    fn features(&self) -> &MeshFeatures {
+        self.features.get_or_init(|| extract_features(&self.mesh))
     }
 
     fn overlap_check(&self) -> OverlapCheck {
@@ -342,6 +349,21 @@ impl Scene {
     pub fn section_z(&self, part: &str, z: f64) -> Result<crate::spatial::SectionReport, SceneError> {
         let m = self.get_part(part)?;
         Ok(crate::spatial::section_z(m, z))
+    }
+
+    /// Return lazily compiled, cached geometric features for a named part (or the latest part if `None`).
+    pub fn features(&self, part: Option<&str>) -> Result<(&str, &MeshFeatures), SceneError> {
+        let target = match part {
+            Some(name) if !name.is_empty() => name,
+            _ => self
+                .last_part_name()
+                .ok_or(SceneError::EmptyScene)?,
+        };
+        let (key, entry) = self
+            .parts
+            .get_key_value(target)
+            .ok_or_else(|| SceneError::UnknownPart(target.to_string(), self.part_list_str()))?;
+        Ok((key.as_str(), entry.features()))
     }
 
     pub fn render_preview(&self, path: &Path, part_opt: Option<&str>, size: usize) -> Result<(), SceneError> {
@@ -723,10 +745,13 @@ impl Scene {
                 });
             }
             if !inv.watertight || !inv.consistent_winding || inv.non_manifold_edges > 0 || inv.nan_verts > 0 {
+                let diag = crate::boolean::diagnose_bad_edges(&mesh)
+                    .map(|d| format!("; {d}"))
+                    .unwrap_or_default();
                 return Err(SceneError::InvariantViolation {
                     part: name,
                     reason: format!(
-                        "non-manifold result (WT={}, CW={}, NM={}, B={}, NaN={})",
+                        "non-manifold result (WT={}, CW={}, NM={}, B={}, NaN={}){diag}",
                         inv.watertight,
                         inv.consistent_winding,
                         inv.non_manifold_edges,
@@ -770,17 +795,26 @@ impl Scene {
                 });
             }
             cached_overlap = Some(overlap);
-            match crate::boolean::check_self_intersections(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET) {
-                OverlapCheck::Clear => {
+            match crate::boolean::check_self_intersections_with_witness(&mesh, crate::boolean::SELF_INTERSECTION_BUDGET) {
+                (OverlapCheck::Clear, _) => {
                     cached_self_ix = Some(OverlapCheck::Clear);
                 }
-                OverlapCheck::Overlap => {
+                (OverlapCheck::Overlap, witness) => {
+                    let loc = witness
+                        .filter(|p| p.is_finite())
+                        .map(|p| {
+                            format!(
+                                " near ({:.3}, {:.3}, {:.3}); reduce bevel/shell/solidify thickness or widen overlap/clearance",
+                                p.x, p.y, p.z
+                            )
+                        })
+                        .unwrap_or_default();
                     return Err(SceneError::InvariantViolation {
                         part: name,
-                        reason: "self-intersecting surface (faces of one shell pass through each other)".into(),
+                        reason: format!("self-intersecting surface (faces of one shell pass through each other){loc}"),
                     });
                 }
-                OverlapCheck::Unverified => {
+                (OverlapCheck::Unverified, _) => {
                     return Err(SceneError::InvariantViolation {
                         part: name,
                         reason: "self-intersection check exceeded its work budget (mesh too dense to verify; simplify or run without --strict)".into(),

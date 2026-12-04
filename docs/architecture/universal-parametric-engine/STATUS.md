@@ -1,8 +1,9 @@
 # Universal Parametric Creation Engine — Status
 
-**Status:** Terintegrasi penuh dengan kernel **Forma** (`core/forma-core`, `GPL-3.0-or-later`).
+**Status:** **Full Forma Engine Adoption Selesai** (`core/forma-core`, `core/forma-lang`, `core/forma-print`, `core/forma-wasm`, `GPL-3.0-or-later`).
 
-- **Alur Tunggal Pembuatan Model 3D:** Seluruh pembuatan primitif, extrude, revolve, sweep, loft, bevel, shell, inset, Catmull-Clark subsurf, CSG boolean, array/grid (`repeat_grid`), mirror (`mirror_mesh`), spatial clearance, transaksi/rollback, dan `MeshInvariants` QA berjalan melalui `core/forma-core` & [`forma_bridge.rs`](../../../core/aetheria-rig/src/parametric/forma_bridge.rs).
-- **Jalur Alternatif yang Dihapus:** `cutout_*`, `sdf_extrude`, `visual_hull`, `auto_rig_hull`, `sculpt25d`, `character_blueprint`, dan implementasi primitif/grammar manual lama telah dihapus.
-- **Rigging & Animasi:** Tetap aktif melalui `GLTF/VRM`, `BVH`, `ControlRig`, `cloth_sim`, `soft_body`, dan headless `wgpu` renderer.
-- **Dokumen Utama:** [`FORMA-INTEGRATION-AUDIT.md`](./FORMA-INTEGRATION-AUDIT.md)
+- **Single Geometry Kernel (`Forma`):** Seluruh pembuatan primitif, kurva, extrude, revolve, sweep, loft, deform (`bend`/`twist`/`taper`), solidify, Catmull-Clark subsurf, voxel remesh, QEM decimation, LSCM UV unwrap, bevel, shell, inset, CSG booleans, radial/linear arrays, `mirror_mesh`, `MeshFeatures` extraction, spatial clearance/contact, `forma-print` 9-check DFM audit, transactional `Scene`/rollback, serta import/export `.glb/.obj/.stl/.step/.3mf/.svg/.png` berjalan langsung lewat Forma (`forma-core` + `forma-lang` + `forma-print`) via [`forma_bridge.rs`](../../../core/aetheria-rig/src/parametric/forma_bridge.rs).
+- **Zero Legacy Geometry Duplication:** `geometry_core.rs`, `flip_axis()`, implementasi manual `prim_*` / `merge_meshes` / `transform_mesh` / `build_machine` gear loop / bounds scanning, serta dead schema args (`cutout_*`, `sdf_extrude`, `visual_hull`, `auto_rig_hull`, `blueprint_*`) pada `rig_studio` telah dihapus total.
+- **Browser WASM Runtime:** `core/forma-wasm` terkompilasi ke `apps/public/wasm/forma.wasm` dengan Worker adapter di `apps/src/lib/forma/`.
+- **Rigging & Animasi Aetheria Dipertahankan:** Character rigging (`UnifiedAnimeRig`, DQS skinning), animasi (`BVH`, `ControlRig`, F-Curve), simulasi kain/rambut (`cloth_sim`, `vrm_spring`, `mesh_modifiers.rs` open-shell UV cards), dan headless `wgpu`/browser renderer tetap aktif tanpa bergantung pada renderer software Forma sebagai jalur tampil utama.
+- **Dokumen Utama:** [`FORMA-INTEGRATION-AUDIT.md`](./FORMA-INTEGRATION-AUDIT.md) & [`FULL-FORMA-ADOPTION-REPORT.md`](../../audit/FULL-FORMA-ADOPTION-REPORT.md)

@@ -183,6 +183,12 @@ pub fn supported_parametric_capabilities() -> Vec<ParametricCapabilityInfo> {
         ParametricCapabilityInfo { op: "boolean_union", category: "forma_csg", inputs: "target + tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
         ParametricCapabilityInfo { op: "boolean_difference", category: "forma_csg", inputs: "target - tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
         ParametricCapabilityInfo { op: "boolean_intersect", category: "forma_csg", inputs: "target & tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
+        ParametricCapabilityInfo { op: "deform_simple", category: "forma_deform", inputs: "mode (bend|twist|taper), axis, angleDeg, factor", output: "MeshData", cost_estimate: "O(tris)", constraints: "finite params" },
+        ParametricCapabilityInfo { op: "solidify_mesh", category: "forma_deform", inputs: "thickness, offset, openTop", output: "MeshData", cost_estimate: "O(verts+faces)", constraints: "thickness != 0" },
+        ParametricCapabilityInfo { op: "radial_array", category: "forma_ops", inputs: "count, radius, axis (x|y|z), unionAll", output: "MeshData", cost_estimate: "O(count*tris)", constraints: "count 1..256" },
+        ParametricCapabilityInfo { op: "decimate", category: "forma_remesh", inputs: "targetRatio (0.05..1.0), targetFaces", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "ratio in 0.05..=1.0" },
+        ParametricCapabilityInfo { op: "remesh_voxel", category: "forma_remesh", inputs: "voxelSize", output: "MeshData", cost_estimate: "O(grid^3)", constraints: "watertight output" },
+        ParametricCapabilityInfo { op: "uv_unwrap", category: "forma_uv", inputs: "angleDeg, margin", output: "MeshData+UvStats", cost_estimate: "O(verts*log)", constraints: "non-empty mesh" },
     ]
 }
 
@@ -225,6 +231,15 @@ pub fn is_supported_operator_kind(kind: &str) -> bool {
             | "inset_faces"
             | "subsurf_catmull_clark"
             | "subsurf"
+            | "deform_simple"
+            | "deform"
+            | "solidify_mesh"
+            | "solidify"
+            | "decimate"
+            | "remesh_voxel"
+            | "remesh"
+            | "radial_array"
+            | "uv_unwrap"
     )
 }
 

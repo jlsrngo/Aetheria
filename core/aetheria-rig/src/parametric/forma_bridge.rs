@@ -276,6 +276,524 @@ pub fn forma_mesh_to_glb(mesh: &MeshData) -> Result<Vec<u8>, String> {
     write_glb_bytes(&poly, true).map_err(|e| format!("[PERIKSA] {e}"))
 }
 
+mod full_forma_bridge {
+    use super::{mesh_data_to_poly_mesh, poly_mesh_to_mesh_data, y_up_to_z_up, z_up_to_y_up};
+    use crate::mesh::MeshData;
+    use crate::parametric::generator::MAX_GENERATED_TRIS;
+    use forma_core::deform::{deform_simple, solidify_mesh};
+    use forma_core::export::export_mesh_bytes_with_unit;
+    use forma_core::features::extract_features;
+    use forma_core::math::Vec3 as FVec3;
+    use forma_core::ops::{array_radial_ex_bounded, decimate_mesh};
+    use forma_core::remesh::remesh_voxel;
+    use forma_core::render::{render_blueprint_svg_string_with_unit, render_quad_png_bytes};
+    use forma_core::uv::{unwrap_lscm, UvStats};
+    pub use forma_core::{MeshFeatures, Unit};
+    use forma_core::PolyMesh;
+    pub use forma_lang::workflow::{
+        eval_with_critique, inspect_mesh_bytes, process_mesh_bytes, EvalCritiqueResult,
+        ExportTarget, InspectQuery, MeshInspectSummary, MeshProcessRequest, MeshProcessResult,
+        TxAction,
+    };
+    pub use forma_lang::{spec_topic, Dialect, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
+    pub use forma_print::DfmReport;
+    use forma_print::{
+        audit_mesh, default_material_for_printer, export_3mf_bytes, get_material, get_printer,
+        DfmOptions, Export3mfOptions, DEFAULT_PRINTER_ID,
+    };
+    use glam::{Mat4, Vec2, Vec3};
+
+    /// Closed 2D contour profile in XZ/XY plane (used with Forma `make_extrude_2d` / `make_loft` / `make_sweep_advanced`).
+    #[derive(Debug, Clone)]
+    pub struct Profile2d {
+        pub points: Vec<Vec2>,
+    }
+
+    impl Profile2d {
+        pub fn rect(w: f32, d: f32) -> Self {
+            let hw = (w * 0.5).max(1e-4);
+            let hd = (d * 0.5).max(1e-4);
+            Self {
+                points: vec![
+                    Vec2::new(-hw, -hd),
+                    Vec2::new(hw, -hd),
+                    Vec2::new(hw, hd),
+                    Vec2::new(-hw, hd),
+                ],
+            }
+        }
+
+        pub fn rounded_rect(w: f32, d: f32, radius: f32, arc_segs: usize) -> Self {
+            let hw = (w * 0.5).max(1e-4);
+            let hd = (d * 0.5).max(1e-4);
+            let r = radius.clamp(0.0, hw.min(hd) * 0.49);
+            if r < 1e-4 {
+                return Self::rect(w, d);
+            }
+            let segs = arc_segs.clamp(1, 16);
+            let corners = [
+                (hw - r, hd - r, 0.0_f32),
+                (-hw + r, hd - r, std::f32::consts::FRAC_PI_2),
+                (-hw + r, -hd + r, std::f32::consts::PI),
+                (hw - r, -hd + r, 3.0 * std::f32::consts::FRAC_PI_2),
+            ];
+            let mut pts = Vec::with_capacity(corners.len() * (segs + 1));
+            for (cx, cy, a0) in corners {
+                for i in 0..=segs {
+                    let a = a0 + std::f32::consts::FRAC_PI_2 * (i as f32) / (segs as f32);
+                    pts.push(Vec2::new(cx + a.cos() * r, cy + a.sin() * r));
+                }
+            }
+            Self { points: pts }
+        }
+
+        pub fn circle(radius: f32, segs: usize) -> Self {
+            Self::regular_polygon(radius, segs.clamp(6, 64))
+        }
+
+        pub fn regular_polygon(radius: f32, sides: usize) -> Self {
+            let r = radius.max(1e-4);
+            let s = sides.clamp(3, 64);
+            let points = (0..s)
+                .map(|i| {
+                    let a = std::f32::consts::TAU * (i as f32) / (s as f32);
+                    Vec2::new(a.cos() * r, a.sin() * r)
+                })
+                .collect();
+            Self { points }
+        }
+
+        pub fn as_f64_pairs(&self) -> Vec<(f64, f64)> {
+            self.points
+                .iter()
+                .map(|p| (p.x as f64, p.y as f64))
+                .collect()
+        }
+    }
+
+    pub fn quat_from_euler_deg(deg: [f32; 3]) -> glam::Quat {
+        glam::Quat::from_euler(
+            glam::EulerRot::YXZ,
+            deg[1].to_radians(),
+            deg[0].to_radians(),
+            deg[2].to_radians(),
+        )
+    }
+
+    pub fn sample_catmull_rom(ctrl: &[Vec3], samples_per_seg: usize) -> Vec<Vec3> {
+        if ctrl.len() < 2 {
+            return ctrl.to_vec();
+        }
+        let sps = samples_per_seg.clamp(1, 32);
+        let mut out = Vec::with_capacity((ctrl.len() - 1) * sps + 1);
+        for i in 0..ctrl.len() - 1 {
+            let p0 = ctrl[i.saturating_sub(1)];
+            let p1 = ctrl[i];
+            let p2 = ctrl[i + 1];
+            let p3 = ctrl[(i + 2).min(ctrl.len() - 1)];
+            for s in 0..sps {
+                let t = (s as f32) / (sps as f32);
+                let t2 = t * t;
+                let t3 = t2 * t;
+                let p = 0.5
+                    * ((2.0 * p1)
+                        + (-p0 + p2) * t
+                        + (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * t2
+                        + (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * t3);
+                out.push(p);
+            }
+        }
+        if let Some(last) = ctrl.last().copied() {
+            out.push(last);
+        }
+        out
+    }
+
+    /// Transforms a Forma Z-up `PolyMesh` by an Aetheria Y-up `Mat4`, handling negative-scale winding.
+    pub fn forma_transform_poly_mat4(poly: &mut PolyMesh, mat: Mat4) {
+        if mat == Mat4::IDENTITY {
+            return;
+        }
+        let det = mat.determinant();
+        for v in &mut poly.verts {
+            let py = Vec3::from_array(z_up_to_y_up(*v));
+            let transformed = mat.transform_point3(py);
+            *v = y_up_to_z_up(transformed.to_array());
+        }
+        if det < 0.0 {
+            for f in &mut poly.faces {
+                f.verts.reverse();
+            }
+        }
+    }
+
+    pub fn forma_translate_y_up(poly: &mut PolyMesh, pos: Vec3) {
+        if pos.length_squared() > 0.0 {
+            poly.translate(y_up_to_z_up(pos.to_array()));
+        }
+    }
+
+    pub fn forma_transform_mesh(mesh: &MeshData, mat: Mat4) -> MeshData {
+        if mat == Mat4::IDENTITY || mesh.vertices.is_empty() {
+            return mesh.clone();
+        }
+        let mut poly = mesh_data_to_poly_mesh(mesh);
+        forma_transform_poly_mat4(&mut poly, mat);
+        poly_mesh_to_mesh_data(&poly)
+    }
+
+    pub fn forma_merge_meshes(parts: &[MeshData]) -> MeshData {
+        let mut acc = PolyMesh::new();
+        for p in parts {
+            if !p.vertices.is_empty() && !p.indices.is_empty() {
+                acc.append_mesh(&mesh_data_to_poly_mesh(p));
+            }
+        }
+        poly_mesh_to_mesh_data(&acc)
+    }
+
+    pub fn forma_radial_array(
+        mesh: &MeshData,
+        count: usize,
+        radius: f32,
+        axis: char,
+        union_all: bool,
+    ) -> Result<MeshData, String> {
+        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+            return Err("[PERIKSA] radial_array requires non-empty mesh".into());
+        }
+        let poly = mesh_data_to_poly_mesh(mesh);
+        // Map Aetheria Y-up axis to Forma Z-up axis.
+        let forma_axis = match axis.to_ascii_lowercase() {
+            'y' => 'z',
+            'z' => 'y',
+            other => other,
+        };
+        let out = array_radial_ex_bounded(
+            &poly,
+            count,
+            radius as f64,
+            forma_axis,
+            union_all,
+            MAX_GENERATED_TRIS,
+            2,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&out))
+    }
+
+    pub fn forma_deform_simple(
+        mesh: &MeshData,
+        mode: &str,
+        axis: char,
+        angle_deg: f64,
+        factor: f64,
+        subdivs: usize,
+    ) -> Result<MeshData, String> {
+        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+            return Err("[PERIKSA] deform_simple requires non-empty mesh".into());
+        }
+        let poly = mesh_data_to_poly_mesh(mesh);
+        let forma_axis = match axis.to_ascii_lowercase() {
+            'y' => 'z',
+            'z' => 'y',
+            other => other,
+        };
+        let res = deform_simple(&poly, mode, forma_axis, angle_deg, factor, subdivs, 2)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&res))
+    }
+
+    pub fn forma_solidify_mesh(
+        mesh: &MeshData,
+        thickness: f64,
+        offset: f64,
+        open_top: bool,
+    ) -> Result<MeshData, String> {
+        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+            return Err("[PERIKSA] solidify_mesh requires non-empty mesh".into());
+        }
+        let poly = mesh_data_to_poly_mesh(mesh);
+        let res =
+            solidify_mesh(&poly, thickness, offset, open_top, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&res))
+    }
+
+    pub fn forma_decimate(
+        mesh: &MeshData,
+        target_ratio: f64,
+        target_faces: Option<usize>,
+    ) -> Result<MeshData, String> {
+        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+            return Err("[PERIKSA] decimate requires non-empty mesh".into());
+        }
+        let poly = mesh_data_to_poly_mesh(mesh);
+        let res = decimate_mesh(&poly, target_ratio, target_faces, 2)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&res))
+    }
+
+    pub fn forma_remesh_voxel(mesh: &MeshData, voxel_size: f64) -> Result<MeshData, String> {
+        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+            return Err("[PERIKSA] remesh_voxel requires non-empty mesh".into());
+        }
+        let poly = mesh_data_to_poly_mesh(mesh);
+        let res = remesh_voxel(&poly, voxel_size, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&res))
+    }
+
+    pub fn forma_uv_unwrap(
+        mesh: &MeshData,
+        angle_deg: f64,
+        margin: f32,
+    ) -> Result<(MeshData, UvStats), String> {
+        if mesh.vertices.is_empty() || mesh.indices.is_empty() {
+            return Err("[PERIKSA] uv_unwrap requires non-empty mesh".into());
+        }
+        let mut poly = mesh_data_to_poly_mesh(mesh);
+        let stats = unwrap_lscm(&mut poly, angle_deg, margin).map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok((poly_mesh_to_mesh_data(&poly), stats))
+    }
+
+    pub fn forma_extract_features(mesh: &MeshData) -> MeshFeatures {
+        let poly = mesh_data_to_poly_mesh(mesh);
+        extract_features(&poly)
+    }
+
+    pub fn forma_export_format(
+        mesh: &MeshData,
+        format: &str,
+        unit: Unit,
+        printer_id: Option<&str>,
+    ) -> Result<Vec<u8>, String> {
+        let poly = mesh_data_to_poly_mesh(mesh);
+        let fmt = format.trim().trim_start_matches('.').to_ascii_lowercase();
+        match fmt.as_str() {
+            "png" => render_quad_png_bytes(&poly, 256).map_err(|e| format!("[PERIKSA] {e}")),
+            "svg" => render_blueprint_svg_string_with_unit(&poly, "AETHERIA PART", unit)
+                .map(|s| s.into_bytes())
+                .map_err(|e| format!("[PERIKSA] {e}")),
+            "3mf" => {
+                let pid = printer_id.unwrap_or(DEFAULT_PRINTER_ID);
+                let printer = get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
+                let material = default_material_for_printer(printer);
+                let opts = Export3mfOptions {
+                    scale_to_mm: unit.meters_per_unit() * 1000.0,
+                    include_thumbnail: false,
+                    ..Default::default()
+                };
+                export_3mf_bytes(&poly, printer, material, &opts).map_err(|e| format!("[PERIKSA] {e}"))
+            }
+            other => export_mesh_bytes_with_unit(&poly, other, unit)
+                .map_err(|e| format!("[PERIKSA] {e}")),
+        }
+    }
+
+    pub fn forma_dfm_audit(
+        mesh: &MeshData,
+        printer_id: Option<&str>,
+        material_id: Option<&str>,
+    ) -> Result<DfmReport, String> {
+        let poly = mesh_data_to_poly_mesh(mesh);
+        forma_dfm_audit_poly(&poly, printer_id, material_id)
+    }
+
+    pub fn forma_dfm_audit_bytes(
+        bytes: &[u8],
+        input_format: &str,
+        yup: Option<bool>,
+        printer_id: Option<&str>,
+        material_id: Option<&str>,
+    ) -> Result<DfmReport, String> {
+        let poly = forma_core::import::import_mesh_bytes_with_opts(bytes, input_format, yup)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        forma_dfm_audit_poly(&poly, printer_id, material_id)
+    }
+
+    fn forma_dfm_audit_poly(
+        poly: &PolyMesh,
+        printer_id: Option<&str>,
+        material_id: Option<&str>,
+    ) -> Result<DfmReport, String> {
+        let pid = printer_id.unwrap_or(DEFAULT_PRINTER_ID);
+        let printer = get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
+        let material = if let Some(mid) = material_id {
+            get_material(mid).ok_or_else(|| format!("[PERIKSA] unknown material '{mid}'"))?
+        } else {
+            default_material_for_printer(printer)
+        };
+        Ok(audit_mesh(poly, printer, material, &DfmOptions::default()))
+    }
+
+    pub fn forma_inspect_mesh_bytes(
+        bytes: &[u8],
+        input_format: &str,
+        yup: Option<bool>,
+        name: &str,
+        unit: Unit,
+    ) -> Result<MeshInspectSummary, String> {
+        inspect_mesh_bytes(bytes, input_format, yup, name, unit)
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn forma_process_mesh_bytes(req: MeshProcessRequest<'_>) -> Result<MeshProcessResult, String> {
+        process_mesh_bytes(req).map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn forma_eval_pipe_script(
+        script: &str,
+        dialect: Dialect,
+        strict: bool,
+    ) -> Result<(crate::parametric::forma_bridge::FormaSceneSession, EvalCritiqueResult), String> {
+        let mut session = crate::parametric::forma_bridge::FormaSceneSession::new();
+        let res = eval_with_critique(&mut session.scene, dialect, script, strict)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok((session, res))
+    }
+
+    pub fn forma_poly_scale_y_up(poly: &mut PolyMesh, sx: f64, sy: f64, sz: f64) {
+        // Y-up (x, y, z) maps to Forma Z-up (x, z, y) scales.
+        poly.scale(FVec3::new(sx, sz, sy));
+    }
+
+    pub fn forma_prim_box(dims_yup: [f32; 3]) -> MeshData {
+        let poly = forma_core::primitives::make_box(
+            dims_yup[0].max(1e-4) as f64,
+            dims_yup[2].max(1e-4) as f64,
+            dims_yup[1].max(1e-4) as f64,
+            1,
+        );
+        poly_mesh_to_mesh_data(&poly)
+    }
+
+    pub fn forma_prim_sphere(radius: f32, u_segs: u32, v_segs: u32) -> MeshData {
+        let poly = forma_core::primitives::make_sphere(
+            radius.max(1e-4) as f64,
+            u_segs.max(4) as usize,
+            v_segs.max(6) as usize,
+            1,
+        );
+        poly_mesh_to_mesh_data(&poly)
+    }
+
+    pub fn forma_prim_cylinder(radius: f32, height: f32, segs: u32) -> MeshData {
+        let poly = forma_core::primitives::make_cylinder(
+            radius.max(1e-4) as f64,
+            height.max(1e-4) as f64,
+            segs.max(3) as usize,
+            1,
+        );
+        poly_mesh_to_mesh_data(&poly)
+    }
+
+    pub fn forma_prim_cone(r_bot: f32, r_top: f32, height: f32, segs: u32) -> MeshData {
+        let poly = forma_core::primitives::make_cone(
+            r_bot.max(0.0) as f64,
+            r_top.max(0.0) as f64,
+            height.max(1e-4) as f64,
+            segs.max(3) as usize,
+            1,
+        );
+        poly_mesh_to_mesh_data(&poly)
+    }
+
+    pub fn forma_prim_torus(
+        major_r: f32,
+        minor_r: f32,
+        major_segs: usize,
+        minor_segs: usize,
+    ) -> MeshData {
+        let poly = forma_core::primitives::make_torus(
+            major_r.max(1e-3) as f64,
+            minor_r.max(1e-4) as f64,
+            major_segs.clamp(6, 64),
+            minor_segs.clamp(4, 32),
+            1,
+        );
+        poly_mesh_to_mesh_data(&poly)
+    }
+
+    pub fn forma_extrude_profile(profile: &Profile2d, height: f32) -> Result<MeshData, String> {
+        let poly = forma_core::primitives::make_extrude_2d(
+            &profile.as_f64_pairs(),
+            0.0,
+            height.max(1e-4) as f64,
+            1,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&poly))
+    }
+
+    pub fn forma_revolve_profile(profile_ry: &[(f32, f32)], segs: usize) -> Result<MeshData, String> {
+        let pts: Vec<(f64, f64)> = profile_ry
+            .iter()
+            .map(|&(r, y)| (r.max(0.0) as f64, y as f64))
+            .collect();
+        let poly = forma_core::primitives::make_revolve(&pts, segs.clamp(6, 128), 1)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&poly))
+    }
+
+    pub fn forma_sweep_along_path(
+        profile: &Profile2d,
+        path_yup: &[Vec3],
+        cap_ends: bool,
+    ) -> Result<MeshData, String> {
+        let path_z: Vec<FVec3> = path_yup
+            .iter()
+            .map(|p| y_up_to_z_up(p.to_array()))
+            .collect();
+        let poly = forma_core::curves::make_sweep_advanced(
+            &profile.as_f64_pairs(),
+            &path_z,
+            1.0,
+            0.0,
+            !cap_ends,
+            1,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&poly))
+    }
+
+    pub fn forma_loft_profiles(
+        sections: &[(&Profile2d, Mat4)],
+        cap_ends: bool,
+    ) -> Result<MeshData, String> {
+        let forma_sections: Vec<(f64, Vec<(f64, f64)>)> = sections
+            .iter()
+            .map(|(prof, mat)| {
+                let mut z_sum = 0.0_f64;
+                let mut ring = Vec::with_capacity(prof.points.len());
+                for pt in &prof.points {
+                    let p_yup = mat.transform_point3(Vec3::new(pt.x, 0.0, pt.y));
+                    let p_zup = y_up_to_z_up(p_yup.to_array());
+                    z_sum += p_zup.z;
+                    ring.push((p_zup.x, p_zup.y));
+                }
+                let z_avg = z_sum / (prof.points.len().max(1) as f64);
+                (z_avg, ring)
+            })
+            .collect();
+        let segs = sections
+            .iter()
+            .map(|(p, _)| p.points.len())
+            .max()
+            .unwrap_or(16)
+            .clamp(8, 64);
+        let poly = forma_core::primitives::make_loft_ext(
+            &forma_sections,
+            segs,
+            if cap_ends { 0.0 } else { 0.02 },
+            true,
+            1,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&poly))
+    }
+}
+
+pub use full_forma_bridge::*;
+
 /// Transactional modeling session backed by `forma_core::Scene` with copy-on-write rollback.
 pub struct FormaSceneSession {
     pub scene: Scene,
@@ -307,6 +825,61 @@ impl FormaSceneSession {
             .get_part(name)
             .map_err(|e| format!("[PERIKSA] {e}"))?;
         Ok(poly_mesh_to_mesh_data(poly))
+    }
+
+    pub fn eval_script(
+        &mut self,
+        dialect: forma_lang::Dialect,
+        code: &str,
+        strict: bool,
+    ) -> Result<forma_lang::workflow::EvalCritiqueResult, String> {
+        forma_lang::workflow::eval_with_critique(&mut self.scene, dialect, code, strict)
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn inspect(&self, query: forma_lang::workflow::InspectQuery<'_>) -> Result<String, String> {
+        forma_lang::workflow::inspect_route(&self.scene, query).map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn features(&self, part: Option<&str>) -> Result<(&str, &forma_core::MeshFeatures), String> {
+        self.scene
+            .features(part)
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn tx(&mut self, action: forma_lang::workflow::TxAction<'_>) -> Result<String, String> {
+        forma_lang::workflow::tx_dispatch(&mut self.scene, action)
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn export_target(
+        &mut self,
+        target: forma_lang::workflow::ExportTarget<'_>,
+    ) -> Result<(String, Vec<u8>, Option<String>), String> {
+        forma_lang::workflow::export_target_bytes(&mut self.scene, target)
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn dfm_audit_scene(
+        &self,
+        printer_id: Option<&str>,
+        material_id: Option<&str>,
+    ) -> Result<forma_print::DfmReport, String> {
+        let pid = printer_id.unwrap_or(forma_print::DEFAULT_PRINTER_ID);
+        let printer = forma_print::get_printer(pid)
+            .ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
+        let material = if let Some(mid) = material_id {
+            forma_print::get_material(mid)
+                .ok_or_else(|| format!("[PERIKSA] unknown material '{mid}'"))?
+        } else {
+            forma_print::default_material_for_printer(printer)
+        };
+        Ok(forma_print::audit_scene(
+            &self.scene,
+            printer,
+            material,
+            &forma_print::DfmOptions::default(),
+        ))
     }
 
     pub fn begin_transaction(&mut self) -> SceneTransaction {
