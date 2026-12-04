@@ -23,10 +23,8 @@ Untuk permintaan gerak biasa, nyatakan **WHAT** via field beat (`yawTo`, `moveTo
 
 - **Workflow:** (1) panggil `rig_studio({ action: "describe", topic: "recipes" })` (`topics`: `recipes | channels | semantics | errors | capabilities`, masing-masing `<= 2 KiB`); (2) tulis `rig-film.json`; (3) verifikasi lewat `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` -> baca `digest`, `unknownKeys`, `normalized`, `suggestions[].patch` (RFC 6902), `qaV2`; (4) jalankan `render` setelah `status == "pass"`.
 - **Alur Konsep Universal (`universal_motion`):** (1) `discover_capabilities` -> (2) tulis `intent` (`capabilities[]` + `scenePlan.beats[]`) -> (3) `orchestrate` + `design_preview` (cek gratis sebelum render) -> (4) QC stills -> `render` + `qa` & laporan jujur.
-- **Durasi otomatis:** bila `durationSec` pada `intent` dihilangkan, mesin memakai sisa panjang beat diklem ke rentang resep (dengan peringatan bernomor bila beat terlalu pendek).
-- **Aturan tumpukan (`overlay`):** `intent` beat berjalan dalam waktu lokal beat setelah `actor` overlay dan sebelum `focusTarget`/`reachProp`. Dua `intent` pada satu beat tidak boleh menyentuh `group` tulang yang sama (`[PERIKSA]`). Identitas tak dikenal selalu gagal eksplisit `[PERIKSA]` dengan kandidat terdekat (tanpa fallback diam-diam).
-- **Fisika & Partikel 3D:** Gunakan `physics` (`MeshRef` `prop:<id>` untuk `Fixed` cekung `<= 20k` segitiga, `Compound` `<= 16` konveks), `actors[].clothMeshes` (`pinnedBindings`, `collidersFrom: "anime_humanoid"`, `friction`), dan `emitters[]` (`footstep_dust`, `impact_spark`, `anime_rain`, `sakura_petal`, `stylized_puff`). Semua deklaratif tanpa vertex/keyframe inline.
-- **Generator Parametrik Universal:** `stage.props[].generator` (`ParametricGeneratorSpec`: `family` `building|tree|road|vehicle|furniture|machine|primitive|composite`, `dimensions`, `params`, `operators`, `seed`, `children`, `materialSlots`) membangun geometri prosedural deterministik dengan guard siklus & budget.
+- **Durasi otomatis:** bila `durationSec` dihilangkan, mesin memakai sisa durasi beat diklem ke rentang resep (dengan peringatan bila pendek).
+- **Aturan tumpukan (`overlay`):** `intent` beat berjalan setelah overlay `actor` dan sebelum `focusTarget`/`reachProp`. Dua `intent` dalam satu beat tak boleh menyentuh `group` tulang sama (`[PERIKSA]`); ID asing gagal eksplisit dengan kandidat terdekat.
 
 ---
 
@@ -82,6 +80,8 @@ Supports `renderProfile` (`"npr_v3"` | `"npr_v2"` | `"legacy"`), `painterlyStren
 - `markerTrackPath`: workspace-relative path to `markers.json` produced by `core/ref_extractor/marker_tracker.py` (13 anatomical markers).
 - `partSet` / `inlinePartSet`: up to `24` procedural 3D parts (`box`, `sphere`, `capsule`, `lathe`, `sweep`) anchored to humanoid bones (or VRM joints when `modelPath` is set); supports `"color": "@palette.<slot>"` and `"spring": "hair" | "bowtie" | "secondary"`.
 - Timed Props, Camera Easing & Semantic Targets: `stage.props[].keys` (`t, pos, pathPoints, yaw, scale, ease`) + `attachTo` (`{ actor, bone, offset, fromT, toT }`), `camera[].ease`, `channelMotion.layerMode` & `actors[].controlRigLayerMode` (`"replace" | "overlay"` over walk/clip), and `timeline[].{focusTarget, reachProp, reachHand}`. Cross-refs validated with `[PERIKSA]`.
+- Fisika & Partikel 3D: Gunakan `physics` (`MeshRef` `prop:<id>`), `actors[].clothMeshes` (`pinnedBindings`, `collidersFrom: "anime_humanoid"`, `friction`), dan `emitters[]` (`footstep_dust`, `impact_spark`, `anime_rain`, `sakura_petal`, `stylized_puff`).
+- Generator Parametrik Universal (Forma): `stage.props[].generator` (`ParametricGeneratorSpec`: `family` `building|tree|road|vehicle|furniture|machine|primitive|composite`) serta `rig_studio` aksi `forma_pipe`/`forma_inspect`/`forma_export`/`forma_dfm`.
 
 ---
 

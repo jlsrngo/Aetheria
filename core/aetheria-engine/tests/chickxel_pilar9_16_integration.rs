@@ -150,7 +150,14 @@ fn chickxel_pilar9_to_16_end_to_end_canonical_flow() {
         "turn-int-1",
         "node_capture",
         2,
-        &json!({ "ok": true, "savedFiles": [f1, f2] }),
+        &json!({
+            "ok": true,
+            "savedFiles": [f1, f2],
+            "visionScores": {
+                "motion.timing_beats": 0.95,
+                "layout.composition": 0.90
+            }
+        }),
         &[IntentDomain::MotionGraphics],
         &policy,
         true,

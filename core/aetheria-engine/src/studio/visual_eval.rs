@@ -250,6 +250,7 @@ pub fn evaluate_preview_payload(
         .pointer("/referenceComparison/overallScore")
         .or_else(|| raw.pointer("/referenceComparison/overall"))
         .or_else(|| raw.pointer("/referenceComparison/overallFidelity"))
+        .or_else(|| raw.pointer("/visionScores/style.reference_similarity"))
         .and_then(Value::as_f64);
     let frozen_flag = raw
         .get("allFramesIdentical")

@@ -1673,6 +1673,7 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
     let candidates: Vec<String> = match std::env::var("BLENDER_BIN") {
         Ok(v) if !v.trim().is_empty() => vec![v],
         _ => {
+            #[allow(unused_mut)]
             let mut list = vec!["blender".to_string()];
             #[cfg(target_os = "macos")]
             list.push("/Applications/Blender.app/Contents/MacOS/Blender".to_string());

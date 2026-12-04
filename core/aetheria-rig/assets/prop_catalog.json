@@ -93,7 +93,7 @@
     },
     {
       "kind": "crate",
-      "aliases": ["box", "podium", "prop"],
+      "aliases": ["box", "cube", "cup", "podium", "prop"],
       "defaultSeatHeight": 0.32,
       "parts": [
         { "shape": "box", "pos": [0.0, 0.5, 0.0], "posYBySeatHeight": true, "size": [0.48, 1.0, 0.48], "sizeYBySeatHeight": true, "defaultColor": "#ad8f70", "usePropColor": true }

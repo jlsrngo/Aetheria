@@ -1190,4 +1190,64 @@ mod tests {
         let mid = ((64 * 128) + 64) * 4;
         assert!(with_shadow[mid] < no_shadow[mid], "ContactShadow must darken center floor pixel in NprV3");
     }
+
+    #[test]
+    fn nprv3_shadow_pcf_is_bit_deterministic_across_repeated_renders() {
+        let mut renderer = RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        let sphere = uv_sphere(0.55, 24, 32);
+        let floor = crate::mesh::ground_quad(3.0, 3.0);
+        renderer.upload_mesh(21, &sphere);
+        renderer.upload_mesh(22, &floor);
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.4, 1.4, 3.2),
+            target: Vec3::new(0.0, 0.4, 0.0),
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let skin = [0.96, 0.80, 0.68, 1.0];
+        let items = vec![
+            DrawItem {
+                mesh_key: 22,
+                model: Mat4::IDENTITY,
+                base_color: [0.85, 0.88, 0.90, 1.0],
+                shadow_color: derive_cel_shadow([0.85, 0.88, 0.90, 1.0]),
+                kind: DrawKind::ToonNoOutline,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 21,
+                object_id: 2,
+                model: Mat4::from_translation(Vec3::new(0.0, 0.65, 0.0)),
+                base_color: skin,
+                shadow_color: derive_cel_shadow(skin),
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+            DrawItem {
+                mesh_key: 21,
+                object_id: 3,
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.48),
+                    glam::Quat::IDENTITY,
+                    Vec3::new(0.32, 0.95, 0.45),
+                ),
+                base_color: [0.35, 0.68, 0.72, 1.0],
+                shadow_color: derive_cel_shadow([0.35, 0.68, 0.72, 1.0]),
+                kind: DrawKind::Toon,
+                ..Default::default()
+            },
+        ];
+
+        let baseline = renderer
+            .render_frame_rgba(180, 320, [0.82, 0.88, 0.92, 1.0], Vec3::new(0.45, 0.85, 0.55), &cam, &items)
+            .expect("baseline render");
+        for i in 1..20 {
+            let cur = renderer
+                .render_frame_rgba(180, 320, [0.82, 0.88, 0.92, 1.0], Vec3::new(0.45, 0.85, 0.55), &cam, &items)
+                .expect("repeat render");
+            assert_eq!(baseline, cur, "NprV3 render drifted on iteration {}", i);
+        }
+    }
 }

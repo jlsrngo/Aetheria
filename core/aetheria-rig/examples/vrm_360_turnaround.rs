@@ -235,7 +235,6 @@ fn render_motion_video(
             sprite_clips: HashMap::new(),
             model_path: Some(fname),
             model_animation: None,
-            cutout_rig: None,
             control_rig_keys: if let Some(mp_str) = markers_file {
                 aetheria_rig::MarkerTrack::load_from_file(std::path::Path::new(mp_str))?
                     .extract_control_rig_keys()

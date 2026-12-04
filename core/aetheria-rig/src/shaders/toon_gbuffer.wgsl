@@ -139,7 +139,7 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
     for (var dy: i32 = -1; dy <= 1; dy = dy + 1) {
         for (var dx: i32 = -1; dx <= 1; dx = dx + 1) {
             let off = vec2<f32>(f32(dx), f32(dy)) * texel * 1.35;
-            acc = acc + textureSampleCompare(shadow_map, shadow_sampler, uv + off, depth - 0.0012);
+            acc = acc + textureSampleCompareLevel(shadow_map, shadow_sampler, uv + off, depth - 0.0012);
         }
     }
     if (uv.x <= 0.01 || uv.x >= 0.99 || uv.y <= 0.01 || uv.y >= 0.99 || depth <= 0.0 || depth >= 1.0) {

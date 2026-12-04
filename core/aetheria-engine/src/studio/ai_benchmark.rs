@@ -451,7 +451,14 @@ fn execute_scenario_inner(
                 "bench-corr",
                 "n_capture",
                 2,
-                &json!({ "ok": true, "savedFiles": [f_fixed_1, f_fixed_2] }),
+                &json!({
+                    "ok": true,
+                    "savedFiles": [f_fixed_1, f_fixed_2],
+                    "visionScores": {
+                        "motion.timing_beats": 0.95,
+                        "layout.composition": 0.90
+                    }
+                }),
                 &[IntentDomain::MotionGraphics],
                 &policy,
                 true,
@@ -490,10 +497,26 @@ fn execute_scenario_inner(
                 &json!({
                     "ok": true,
                     "savedFiles": [f1, f2],
+                    "qa": {
+                        "actors": [{
+                            "ikFootDriftMaxM": 0.005,
+                            "groundPenetrationMaxM": 0.0,
+                            "seamJumpRatio": 1.15,
+                            "ikClampFrames": 0
+                        }]
+                    },
+                    "metrics": {
+                        "subjectNdcBounds": [-0.45, 0.45, -0.65, 0.65],
+                        "cameraJumpDeg": 2.0,
+                        "propCollisionDepthM": 0.0
+                    },
                     "visionScores": {
                         "motion.timing_beats": 0.95,
                         "layout.composition": 0.90,
-                        "style.reference_similarity": 0.92
+                        "style.reference_similarity": 0.92,
+                        "camera.framing": 0.94,
+                        "camera.subject_visible": 0.96,
+                        "vfx.effect_span": 0.92
                     }
                 }),
                 &plan.intent.domains,
