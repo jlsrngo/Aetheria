@@ -1,7 +1,7 @@
 //! Universal Scene Description integration (Part 10/19):
 //! evaluates `PropSpec.generator` into `DrawItem`s with deterministic FNV-1a mesh keys.
 
-use crate::parametric::domains::evaluate_generator;
+use crate::parametric::cache::get_or_generate_mesh;
 use crate::parametric::generator::{GeneratorRegistry, ParametricGeneratorSpec};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec};
@@ -30,7 +30,7 @@ pub fn emit_parametric_prop_draw_items(
     let mesh_key = hash_generator_spec(gen);
     if !renderer.has_mesh(mesh_key) {
         let reg = GeneratorRegistry::new();
-        let mesh = evaluate_generator(gen, &reg)?;
+        let (_k, mesh, _hit) = get_or_generate_mesh(gen, &reg)?;
         renderer.upload_mesh(mesh_key, &mesh);
     }
     let col = prop
