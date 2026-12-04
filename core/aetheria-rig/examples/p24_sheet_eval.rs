@@ -7,8 +7,8 @@ use aetheria_rig::auto_rig_hull::{auto_rig_mesh_to_glb, render_auto_rig_preview_
 use aetheria_rig::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
 use aetheria_rig::mesh_deform_qa::{evaluate_blueprint_deformation, DeformQaThresholds};
 use aetheria_rig::sheet_ingest::{
-    decode_sheet_image_checked, extract_shadow_safe_mask, ingest_character_sheet,
-    CharacterSheetSidecar, MatteConfig, PaletteSlotRules,
+    decode_sheet_image_checked, ingest_character_sheet, CharacterSheetSidecar, MatteConfig,
+    PaletteSlotRules,
 };
 use aetheria_rig::skeleton::WorldSkeleton;
 use aetheria_rig::view_compare::{
@@ -21,6 +21,79 @@ use aetheria_rig::visual_hull::{
 use aetheria_rig::{RenderProfile, RigFilmSpec, RigRenderer, RigScene};
 use std::collections::HashMap;
 use std::path::Path;
+
+fn border_flood_fill_mask(rgba: &[u8], w: u32, h: u32, bg_l1_thresh: u32) -> (Vec<bool>, Option<f32>) {
+    let wu = w as usize;
+    let hu = h as usize;
+    let mut bg = vec![false; wu * hu];
+    let bg_rgb = [rgba[0], rgba[1], rgba[2]];
+    let is_bg = |idx: usize| -> bool {
+        let o = idx * 4;
+        if rgba[o + 3] < 20 {
+            return true;
+        }
+        let l1 = (rgba[o] as i32 - bg_rgb[0] as i32).abs()
+            + (rgba[o + 1] as i32 - bg_rgb[1] as i32).abs()
+            + (rgba[o + 2] as i32 - bg_rgb[2] as i32).abs();
+        l1 <= bg_l1_thresh as i32
+    };
+    let mut q = std::collections::VecDeque::new();
+    for x in 0..wu {
+        for y in [0usize, hu.saturating_sub(1)] {
+            let idx = y * wu + x;
+            if !bg[idx] && is_bg(idx) {
+                bg[idx] = true;
+                q.push_back((x, y));
+            }
+        }
+    }
+    for y in 0..hu {
+        for x in [0usize, wu.saturating_sub(1)] {
+            let idx = y * wu + x;
+            if !bg[idx] && is_bg(idx) {
+                bg[idx] = true;
+                q.push_back((x, y));
+            }
+        }
+    }
+    while let Some((cx, cy)) = q.pop_front() {
+        let nbrs = [
+            (cx.wrapping_sub(1), cy),
+            (cx + 1, cy),
+            (cx, cy.wrapping_sub(1)),
+            (cx, cy + 1),
+        ];
+        for (nx, ny) in nbrs {
+            if nx < wu && ny < hu {
+                let nidx = ny * wu + nx;
+                if !bg[nidx] && is_bg(nidx) {
+                    bg[nidx] = true;
+                    q.push_back((nx, ny));
+                }
+            }
+        }
+    }
+
+    let fg: Vec<bool> = bg.into_iter().map(|b| !b).collect();
+    // Compute median X of torso/legs (35%..85% height) so asymmetric cap visor doesn't shift centerline!
+    let y0 = (hu * 35) / 100;
+    let y1 = (hu * 85) / 100;
+    let mut xs = Vec::new();
+    for y in y0..y1 {
+        for x in 0..wu {
+            if fg[y * wu + x] {
+                xs.push(x);
+            }
+        }
+    }
+    let center_x = if xs.is_empty() {
+        None
+    } else {
+        xs.sort_unstable();
+        Some(xs[xs.len() / 2] as f32 / (wu as f32).max(1.0))
+    };
+    (fg, center_x)
+}
 
 fn save_rgba_png(path: &Path, rgba: &[u8], w: u32, h: u32) {
     let img = image::RgbaImage::from_raw(w, h, rgba.to_vec()).expect("rgba buffer");
@@ -100,32 +173,40 @@ fn main() {
                 serde_json::from_value(bp_json.clone()).expect("CharacterBlueprintSpec");
             let compiled = CompiledBlueprint::compile(&bp, "eval_actor").expect("compile bp");
 
-            let film_json = serde_json::json!({
-                "version": 1,
-                "width": 256,
-                "height": 256,
-                "fps": 24,
-                "renderProfile": "npr_v2",
-                "stage": { "preset": "studio_putih", "skyTop": "#f5f5f5", "groundColor": "#f5f5f5" },
-                "actors": [{ "id": "eval_actor", "preset": "aria", "inlineBlueprint": bp_json }],
-                "timeline": [{ "t": [0.0, 2.0], "actor": "eval_actor", "base": "idle", "yaw": 0.0, "yawTo": 360.0 }],
-                "camera": [{ "t": [0.0, 2.0], "mode": "track", "target": "eval_actor", "dist": 2.9, "height": 0.05 }]
-            });
-            let spec: RigFilmSpec = serde_json::from_value(film_json).expect("RigFilmSpec");
-            let mut scene = RigScene::new(spec, None).expect("RigScene");
-            let mut renderer = RigRenderer::new().expect("RigRenderer GPU");
-            renderer.set_render_profile(RenderProfile::NprV2);
+            let sidecar_palette = |slot: &str| {
+                sidecar
+                    .palette
+                    .iter()
+                    .find(|p| p.slot == slot)
+                    .map(|p| p.hex.clone())
+            };
+            let skin_hex = sidecar_palette("skin_warm").unwrap_or_else(|| "#facaad".into());
+            let ink_hex = sidecar_palette("ink").unwrap_or_else(|| "#231016".into());
+            let style_override = serde_json::json!({ "skin": skin_hex, "outline": ink_hex });
 
-            let _panels_dir = sheet_dir.join("panels");
             let matte = MatteConfig::default();
             let align = AlignmentMethod::FeetBottomMedianTorsoX;
             let mut entries = Vec::new();
             let mut blind_pairs = Vec::new();
+            let mut renderer = RigRenderer::new().expect("RigRenderer GPU");
+            renderer.set_render_profile(RenderProfile::NprV2);
 
             for panel in &sidecar.panels {
                 let yaw = panel.yaw_deg.unwrap_or(0.0).rem_euclid(360.0);
-                let t = (yaw / 360.0) * 2.0;
-                let ren_rgba = scene.render_frame_rgba(&mut renderer, t, 256, 256).expect("render");
+                let film_json = serde_json::json!({
+                    "version": 1,
+                    "width": 256,
+                    "height": 256,
+                    "fps": 24,
+                    "renderProfile": "npr_v2",
+                    "stage": { "preset": "studio_putih", "skyTop": "#f5f5f5", "groundColor": "#f5f5f5" },
+                    "actors": [{ "id": "eval_actor", "preset": "aria", "inlineBlueprint": bp_json, "styleOverride": style_override }],
+                    "timeline": [{ "t": [0.0, 1.0], "actor": "eval_actor", "base": "idle", "yaw": yaw, "yawTo": yaw }],
+                    "camera": [{ "t": [0.0, 1.0], "mode": "track", "target": "eval_actor", "dist": 3.3, "height": 0.15 }]
+                });
+                let spec: RigFilmSpec = serde_json::from_value(film_json).expect("RigFilmSpec");
+                let mut scene = RigScene::new(spec, None).expect("RigScene");
+                let ren_rgba = scene.render_frame_rgba(&mut renderer, 0.0, 256, 256).expect("render");
                 let ref_bytes = std::fs::read(sheet_dir.join(panel.crop_path.as_deref().unwrap())).unwrap();
                 let (ref_rgba, rw, rh) = decode_sheet_image_checked(&ref_bytes).unwrap();
                 let (entry, _ov) = compare_view_pair(
@@ -273,15 +354,11 @@ fn main() {
                 &std::fs::read_to_string(sheet_dir.join("sheet.json")).expect("read sheet.json"),
             )
             .expect("parse sheet.json");
-            let hull_matte = MatteConfig {
-                threshold: 32,
-                ..sidecar.matte.clone()
-            };
             let mut views = Vec::new();
             for panel in &sidecar.panels {
                 let bytes = std::fs::read(sheet_dir.join(panel.crop_path.as_deref().unwrap())).unwrap();
                 let (mut rgba, w, h) = decode_sheet_image_checked(&bytes).unwrap();
-                let (mask, _bbox) = extract_shadow_safe_mask(&rgba, w, h, &hull_matte);
+                let (mask, center_x) = border_flood_fill_mask(&rgba, w, h, 90);
                 for (i, &fg) in mask.iter().enumerate() {
                     if !fg {
                         rgba[i * 4 + 3] = 0;
@@ -293,16 +370,38 @@ fn main() {
                     width: w,
                     height: h,
                     rgba,
-                    centerline_x_norm: None,
+                    centerline_x_norm: center_x,
                 });
             }
             let opts = VisualHullOptions {
-                voxel_size: 0.020,
+                voxel_size: 0.013,
                 world_height_m: 1.45,
                 atlas_tile_height: 384,
                 auto_mirror: true,
             };
-            let (mesh, aw, ah, atlas_rgba) = reconstruct_visual_hull(&views, &opts).expect("reconstruct_visual_hull");
+            let (mut mesh, aw, ah, atlas_rgba) =
+                reconstruct_visual_hull(&views, &opts).expect("reconstruct_visual_hull");
+            // 2 light Laplacian smoothing passes to soften voxel stair-stepping while keeping crisp features
+            if !mesh.vertices.is_empty() && !mesh.indices.is_empty() {
+                let n = mesh.vertices.len();
+                let mut adj: Vec<Vec<usize>> = vec![Vec::new(); n];
+                for tri in mesh.indices.chunks_exact(3) {
+                    let [a, b, c] = [tri[0] as usize, tri[1] as usize, tri[2] as usize];
+                    for (u, v) in [(a, b), (b, c), (c, a)] {
+                        if !adj[u].contains(&v) { adj[u].push(v); }
+                        if !adj[v].contains(&u) { adj[v].push(u); }
+                    }
+                }
+                for _ in 0..2 {
+                    let old: Vec<glam::Vec3> = mesh.vertices.iter().map(|v| glam::Vec3::from_array(v.pos)).collect();
+                    for i in 0..n {
+                        if adj[i].is_empty() { continue; }
+                        let avg = adj[i].iter().fold(glam::Vec3::ZERO, |acc, &nb| acc + old[nb]) / adj[i].len() as f32;
+                        mesh.vertices[i].pos = old[i].lerp(avg, 0.35).to_array();
+                    }
+                }
+                mesh.compute_welded_smooth_normals();
+            }
             let qa = evaluate_visual_hull_view_iou(&mesh, &views, &opts);
             let (glb_bytes, rig_report) = auto_rig_mesh_to_glb(
                 &mesh,
