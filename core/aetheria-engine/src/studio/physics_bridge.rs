@@ -27,6 +27,8 @@ pub struct PhysicsBakeRequest {
     pub fps: Option<f32>,
     #[serde(default)]
     pub scrub_times: Option<Vec<f32>>,
+    #[serde(default)]
+    pub invalidate: bool,
 }
 
 /// Shared evaluation helper used by both `/api/studio/physics/intent` and the `physics_intent` agent tool.
@@ -72,6 +74,9 @@ pub async fn handle_physics_bake(Json(req): Json<PhysicsBakeRequest>) -> impl In
         let mut guard = shared_cache()
             .lock()
             .map_err(|_| "[PERIKSA] physics bake cache lock poisoned".to_string())?;
+        if req.invalidate {
+            guard.clear();
+        }
         let (bake, cache_hit) = guard.get_or_bake(&scene, duration_sec, sample_fps)?;
         let scrubbed: Vec<PhysicsStepFrame> = req
             .scrub_times
@@ -81,6 +86,7 @@ pub async fn handle_physics_bake(Json(req): Json<PhysicsBakeRequest>) -> impl In
 
         Ok(json!({
             "ok": true,
+            "simMode": if cache_hit { "baked_playback" } else { "live_cpu_baked" },
             "bakeKey": bake.key,
             "cacheHit": cache_hit,
             "solverVersion": bake.solver_version,

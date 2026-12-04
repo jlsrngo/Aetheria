@@ -248,6 +248,12 @@ impl PhysicsBakeCache {
             false
         }
     }
+
+    pub fn clear(&mut self) {
+        self.entries.clear();
+        self.lru_order.clear();
+        self.total_bytes = 0;
+    }
 }
 
 #[cfg(test)]
@@ -314,5 +320,9 @@ mod tests {
         let (b3, _) = cache.get_or_bake(&drop_scene(0.9), 1.0, 30.0).expect("b3");
         assert_eq!(cache.len(), 2, "entry cap must evict oldest");
         assert!(b3.approx_bytes > 0);
+
+        cache.clear();
+        assert_eq!(cache.len(), 0);
+        assert_eq!(cache.total_bytes(), 0);
     }
 }

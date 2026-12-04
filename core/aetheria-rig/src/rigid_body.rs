@@ -37,6 +37,20 @@ pub enum PhysicsBodyKind {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompoundPartSpec {
+    #[serde(default)]
+    pub position: [f32; 3],
+    #[serde(default = "default_identity_quat")]
+    pub rotation_xyzw: [f32; 4],
+    pub shape: Box<PhysicsShapeSpec>,
+}
+
+fn default_identity_quat() -> [f32; 4] {
+    [0.0, 0.0, 0.0, 1.0]
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum PhysicsShapeSpec {
     Sphere {
@@ -58,6 +72,13 @@ pub enum PhysicsShapeSpec {
     },
     ConvexHull {
         points: Vec<[f32; 3]>,
+    },
+    TriMesh {
+        vertices: Vec<[f32; 3]>,
+        indices: Vec<[u32; 3]>,
+    },
+    Compound {
+        parts: Vec<CompoundPartSpec>,
     },
 }
 
@@ -317,6 +338,109 @@ fn check_vec3(v: [f32; 3], ctx: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn validate_shape(id: &str, shape: &PhysicsShapeSpec, depth: usize) -> Result<(), String> {
+    if depth > 2 {
+        return Err(format!(
+            "[PERIKSA] compound shape nesting depth exceeds limit on body '{}'",
+            id
+        ));
+    }
+    match shape {
+        PhysicsShapeSpec::Sphere { radius_m } => {
+            if !radius_m.is_finite() || *radius_m <= 0.0 || *radius_m > 1000.0 {
+                return Err(format!(
+                    "[PERIKSA] sphere body '{}' radius_m ({}) must be in (0, 1000]",
+                    id, radius_m
+                ));
+            }
+        }
+        PhysicsShapeSpec::Box { half_extents_m } => {
+            check_vec3(*half_extents_m, &format!("box '{}'.half_extents_m", id))?;
+            if half_extents_m.iter().any(|&v| v <= 0.0 || v > 1000.0) {
+                return Err(format!(
+                    "[PERIKSA] box body '{}' half_extents_m {:?} must be in (0, 1000]",
+                    id, half_extents_m
+                ));
+            }
+        }
+        PhysicsShapeSpec::Capsule {
+            half_height_m,
+            radius_m,
+        } => {
+            if !half_height_m.is_finite()
+                || *half_height_m <= 0.0
+                || !radius_m.is_finite()
+                || *radius_m <= 0.0
+            {
+                return Err(format!("[PERIKSA] capsule body '{}' invalid dimensions", id));
+            }
+        }
+        PhysicsShapeSpec::Plane { normal } => {
+            check_vec3(*normal, &format!("plane '{}'.normal", id))?;
+            let len2 = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
+            if len2 < 1e-6 {
+                return Err(format!("[PERIKSA] plane '{}' has zero normal", id));
+            }
+        }
+        PhysicsShapeSpec::ConvexHull { points } => {
+            if points.len() < 4 || points.len() > 4096 {
+                return Err(format!(
+                    "[PERIKSA] convexHull body '{}' needs 4..=4096 points",
+                    id
+                ));
+            }
+            for p in points {
+                check_vec3(*p, &format!("convexHull '{}'.points", id))?;
+            }
+        }
+        PhysicsShapeSpec::TriMesh { vertices, indices } => {
+            if vertices.len() < 3 || vertices.len() > 65_536 {
+                return Err(format!(
+                    "[PERIKSA] triMesh body '{}' needs 3..=65536 vertices",
+                    id
+                ));
+            }
+            if indices.is_empty() || indices.len() > 131_072 {
+                return Err(format!(
+                    "[PERIKSA] triMesh body '{}' needs 1..=131072 triangles",
+                    id
+                ));
+            }
+            for v in vertices {
+                check_vec3(*v, &format!("triMesh '{}'.vertices", id))?;
+            }
+            let n = vertices.len() as u32;
+            for tri in indices {
+                if tri[0] >= n || tri[1] >= n || tri[2] >= n {
+                    return Err(format!(
+                        "[PERIKSA] triMesh body '{}' index {:?} >= vertex count {}",
+                        id, tri, n
+                    ));
+                }
+            }
+        }
+        PhysicsShapeSpec::Compound { parts } => {
+            if parts.is_empty() || parts.len() > 64 {
+                return Err(format!(
+                    "[PERIKSA] compound body '{}' needs 1..=64 parts",
+                    id
+                ));
+            }
+            for (idx, part) in parts.iter().enumerate() {
+                check_vec3(part.position, &format!("compound '{}'.parts[{}].position", id, idx))?;
+                if !part.rotation_xyzw.iter().all(|v| v.is_finite()) {
+                    return Err(format!(
+                        "[PERIKSA] compound '{}'.parts[{}] has non-finite rotation",
+                        id, idx
+                    ));
+                }
+                validate_shape(id, &part.shape, depth + 1)?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_quat(q: [f32; 4], ctx: &str) -> Result<[f32; 4], String> {
     if !q.iter().all(|x| x.is_finite()) {
         return Err(format!("[PERIKSA] Non-finite quaternion in {}", ctx));
@@ -391,58 +515,7 @@ pub fn validate_physics_scene(scene: &PhysicsSceneSpec) -> Result<(), String> {
         check_vec3(b.linear_velocity, &format!("body '{}'.linear_velocity", id))?;
         check_vec3(b.angular_velocity, &format!("body '{}'.angular_velocity", id))?;
 
-        match &b.shape {
-            PhysicsShapeSpec::Sphere { radius_m } => {
-                if !radius_m.is_finite() || *radius_m <= 0.0 || *radius_m > 1000.0 {
-                    return Err(format!(
-                        "[PERIKSA] sphere body '{}' radius_m ({}) must be in (0, 1000]",
-                        id, radius_m
-                    ));
-                }
-            }
-            PhysicsShapeSpec::Box { half_extents_m } => {
-                check_vec3(*half_extents_m, &format!("box '{}'.half_extents_m", id))?;
-                if half_extents_m.iter().any(|&v| v <= 0.0 || v > 1000.0) {
-                    return Err(format!(
-                        "[PERIKSA] box body '{}' half_extents_m {:?} must be in (0, 1000]",
-                        id, half_extents_m
-                    ));
-                }
-            }
-            PhysicsShapeSpec::Capsule {
-                half_height_m,
-                radius_m,
-            } => {
-                if !half_height_m.is_finite()
-                    || *half_height_m <= 0.0
-                    || !radius_m.is_finite()
-                    || *radius_m <= 0.0
-                {
-                    return Err(format!(
-                        "[PERIKSA] capsule body '{}' invalid dimensions",
-                        id
-                    ));
-                }
-            }
-            PhysicsShapeSpec::Plane { normal } => {
-                check_vec3(*normal, &format!("plane '{}'.normal", id))?;
-                let len2 = normal[0] * normal[0] + normal[1] * normal[1] + normal[2] * normal[2];
-                if len2 < 1e-6 {
-                    return Err(format!("[PERIKSA] plane '{}' has zero normal", id));
-                }
-            }
-            PhysicsShapeSpec::ConvexHull { points } => {
-                if points.len() < 4 || points.len() > 4096 {
-                    return Err(format!(
-                        "[PERIKSA] convexHull body '{}' needs 4..=4096 points",
-                        id
-                    ));
-                }
-                for p in points {
-                    check_vec3(*p, &format!("convexHull '{}'.points", id))?;
-                }
-            }
-        }
+        validate_shape(id, &b.shape, 0)?;
     }
 
     let mut joint_ids = BTreeSet::new();
@@ -618,26 +691,8 @@ impl PhysicsWorld {
 
         let rb_handle = self.bodies.insert(rb_builder.build());
 
-        let mut col_builder = match &spec.shape {
-            PhysicsShapeSpec::Sphere { radius_m } => ColliderBuilder::ball(*radius_m),
-            PhysicsShapeSpec::Box { half_extents_m } => {
-                ColliderBuilder::cuboid(half_extents_m[0], half_extents_m[1], half_extents_m[2])
-            }
-            PhysicsShapeSpec::Capsule {
-                half_height_m,
-                radius_m,
-            } => ColliderBuilder::capsule_y(*half_height_m, *radius_m),
-            PhysicsShapeSpec::Plane { normal } => {
-                let n = Vector::new(normal[0], normal[1], normal[2]).normalize();
-                ColliderBuilder::new(SharedShape::halfspace(n))
-            }
-            PhysicsShapeSpec::ConvexHull { points } => {
-                let pts: Vec<Vector> = points.iter().map(|p| Vector::new(p[0], p[1], p[2])).collect();
-                ColliderBuilder::convex_hull(&pts).ok_or_else(|| {
-                    format!("[PERIKSA] Degenerate convexHull points on body '{}'", spec.id)
-                })?
-            }
-        };
+        let shared_shape = build_shared_shape(&spec.id, &spec.shape)?;
+        let mut col_builder = ColliderBuilder::new(shared_shape);
 
         if spec.kind == PhysicsBodyKind::Dynamic && !spec.is_sensor {
             col_builder = col_builder.mass(spec.mass_kg);
@@ -909,6 +964,188 @@ pub fn simulate_physics_scene(
         frames,
         contact_events: world.contact_events,
     })
+}
+
+fn build_shared_shape(id: &str, shape: &PhysicsShapeSpec) -> Result<SharedShape, String> {
+    match shape {
+        PhysicsShapeSpec::Sphere { radius_m } => Ok(SharedShape::ball(*radius_m)),
+        PhysicsShapeSpec::Box { half_extents_m } => {
+            Ok(SharedShape::cuboid(half_extents_m[0], half_extents_m[1], half_extents_m[2]))
+        }
+        PhysicsShapeSpec::Capsule {
+            half_height_m,
+            radius_m,
+        } => Ok(SharedShape::capsule_y(*half_height_m, *radius_m)),
+        PhysicsShapeSpec::Plane { normal } => {
+            let n = Vector::new(normal[0], normal[1], normal[2]).normalize();
+            Ok(SharedShape::halfspace(n))
+        }
+        PhysicsShapeSpec::ConvexHull { points } => {
+            let pts: Vec<Vector> = points.iter().map(|p| Vector::new(p[0], p[1], p[2])).collect();
+            SharedShape::convex_hull(&pts).ok_or_else(|| {
+                format!("[PERIKSA] Degenerate convexHull points on body '{}'", id)
+            })
+        }
+        PhysicsShapeSpec::TriMesh { vertices, indices } => {
+            let pts: Vec<Vector> = vertices.iter().map(|p| Vector::new(p[0], p[1], p[2])).collect();
+            SharedShape::trimesh(pts, indices.clone()).map_err(|e| {
+                format!("[PERIKSA] Invalid triMesh on body '{}': {}", id, e)
+            })
+        }
+        PhysicsShapeSpec::Compound { parts } => {
+            let mut shapes = Vec::with_capacity(parts.len());
+            for part in parts {
+                let q = glam::Quat::from_xyzw(
+                    part.rotation_xyzw[0],
+                    part.rotation_xyzw[1],
+                    part.rotation_xyzw[2],
+                    part.rotation_xyzw[3],
+                );
+                let q = if q.length_squared() > 1e-8 {
+                    q.normalize()
+                } else {
+                    glam::Quat::IDENTITY
+                };
+                let iso = Pose::from_parts(
+                    Vector::new(part.position[0], part.position[1], part.position[2]),
+                    Rotation::from_xyzw(q.x, q.y, q.z, q.w),
+                );
+                let sub = build_shared_shape(id, &part.shape)?;
+                shapes.push((iso, sub));
+            }
+            Ok(SharedShape::compound(shapes))
+        }
+    }
+}
+
+/// Converts active rigid bodies and their pose snapshot into shared `SimColliderProxy` entries
+/// so cloth and soft-body solvers can collide deterministically against Rapier bodies.
+pub fn extract_sim_colliders(
+    scene: &PhysicsSceneSpec,
+    frame: &PhysicsStepFrame,
+) -> Vec<crate::sim_core::SimColliderProxy> {
+    let mut out = Vec::new();
+    for body in &scene.bodies {
+        if body.is_sensor {
+            continue;
+        }
+        let pose = frame.bodies.get(&body.id);
+        let pos = pose
+            .map(|p| glam::Vec3::from_array(p.position))
+            .unwrap_or_else(|| glam::Vec3::from_array(body.position));
+        let rot = pose
+            .map(|p| {
+                glam::Quat::from_xyzw(
+                    p.rotation_xyzw[0],
+                    p.rotation_xyzw[1],
+                    p.rotation_xyzw[2],
+                    p.rotation_xyzw[3],
+                )
+            })
+            .unwrap_or_else(|| {
+                glam::Quat::from_xyzw(
+                    body.rotation_xyzw[0],
+                    body.rotation_xyzw[1],
+                    body.rotation_xyzw[2],
+                    body.rotation_xyzw[3],
+                )
+            });
+        let rot = if rot.length_squared() > 1e-8 {
+            rot.normalize()
+        } else {
+            glam::Quat::IDENTITY
+        };
+        push_shape_proxies(&body.id, &body.shape, pos, rot, body.friction, body.restitution, &mut out);
+    }
+    out
+}
+
+fn push_shape_proxies(
+    id: &str,
+    shape: &PhysicsShapeSpec,
+    pos: glam::Vec3,
+    rot: glam::Quat,
+    friction: f32,
+    restitution: f32,
+    out: &mut Vec<crate::sim_core::SimColliderProxy>,
+) {
+    use crate::sim_core::{SimColliderKind, SimColliderProxy};
+    match shape {
+        PhysicsShapeSpec::Sphere { radius_m } => out.push(SimColliderProxy {
+            id: id.to_string(),
+            kind: SimColliderKind::Sphere {
+                center: pos.to_array(),
+                radius: *radius_m,
+            },
+            friction,
+            restitution,
+        }),
+        PhysicsShapeSpec::Box { half_extents_m } => out.push(SimColliderProxy {
+            id: id.to_string(),
+            kind: SimColliderKind::Box {
+                center: pos.to_array(),
+                rotation_xyzw: [rot.x, rot.y, rot.z, rot.w],
+                half_extents: *half_extents_m,
+            },
+            friction,
+            restitution,
+        }),
+        PhysicsShapeSpec::Capsule {
+            half_height_m,
+            radius_m,
+        } => {
+            let axis = rot * glam::Vec3::Y * *half_height_m;
+            out.push(SimColliderProxy {
+                id: id.to_string(),
+                kind: SimColliderKind::Capsule {
+                    a: (pos - axis).to_array(),
+                    b: (pos + axis).to_array(),
+                    radius: *radius_m,
+                },
+                friction,
+                restitution,
+            });
+        }
+        PhysicsShapeSpec::Plane { normal } => {
+            let n = (rot * glam::Vec3::from_array(*normal)).normalize_or_zero();
+            out.push(SimColliderProxy {
+                id: id.to_string(),
+                kind: SimColliderKind::Plane {
+                    point: pos.to_array(),
+                    normal: n.to_array(),
+                },
+                friction,
+                restitution,
+            });
+        }
+        PhysicsShapeSpec::Compound { parts } => {
+            for (idx, part) in parts.iter().enumerate() {
+                let pq = glam::Quat::from_xyzw(
+                    part.rotation_xyzw[0],
+                    part.rotation_xyzw[1],
+                    part.rotation_xyzw[2],
+                    part.rotation_xyzw[3],
+                );
+                let pq = if pq.length_squared() > 1e-8 {
+                    pq.normalize()
+                } else {
+                    glam::Quat::IDENTITY
+                };
+                let world_pos = pos + rot * glam::Vec3::from_array(part.position);
+                let world_rot = (rot * pq).normalize();
+                push_shape_proxies(
+                    &format!("{}:{}", id, idx),
+                    &part.shape,
+                    world_pos,
+                    world_rot,
+                    friction,
+                    restitution,
+                    out,
+                );
+            }
+        }
+        PhysicsShapeSpec::ConvexHull { .. } | PhysicsShapeSpec::TriMesh { .. } => {}
+    }
 }
 
 /// Convenience single-body wrapper mirroring `BLENDER-PARITY-ROADMAP.md` §10.2 ergonomics.

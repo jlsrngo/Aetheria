@@ -87,7 +87,9 @@ pub mod sheet_ingest;
 pub mod sheet_palette;
 pub mod sheet_split;
 pub mod silhouette_qa;
+pub mod sim_core;
 pub mod skeleton;
+pub mod soft_body;
 pub mod skin25d;
 #[cfg(feature = "spine-importer")]
 pub mod spine_importer;

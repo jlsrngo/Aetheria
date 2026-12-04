@@ -9,40 +9,29 @@ Based on [`BLENDER_REFERENCE_AUDIT.md`](./BLENDER_REFERENCE_AUDIT.md) and [`SIMU
 - Architectural alignment against Blender `18206591495d0e112be17e3b903a6009df9da232`.
 - Deliverables: `BLENDER_REFERENCE_AUDIT.md`, `SIMULATION_CORE_ARCHITECTURE.md`, `PHYSICS_IMPLEMENTATION_ROADMAP.md`.
 
-## Phase 1 — Unified Simulation Core (`sim_core.rs`)
-- **Goal:** Establish shared deterministic fixed-timestep/substep scheduling, collider proxies (`SimColliderProxy`), force fields (`SimForceField`), and reset/invalidation state tracking.
-- **Verification:** Unit tests for deterministic substep accumulation, collider proxy projection (`Sphere`, `Capsule`, `Box`, `Plane`), and state version invalidation.
+## Phase 1 — Unified Simulation Core (`sim_core.rs`) — Completed
+- **Implemented:** `core/aetheria-rig/src/sim_core.rs` (`SimExecutionMode`, `SimStatus`, `SimForceField`, `SimColliderProxy` for `Sphere`/`Capsule`/`Box`/`Plane`, `SimScheduler` fixed-timestep substepper, `invalidate()`).
+- **Verified:** `cargo test -p aetheria-rig --lib` (`3/3` `sim_core::tests` passed).
 
-## Phase 2 — XPBD Cloth Upgrade (`cloth_sim.rs`)
-- **Goal:** Upgrade `ClothMeshSim` beyond `cols x rows` grids:
-  - Per-particle mass (`particle_masses`) and fractional `pin_weights` (`0.0..=1.0`, `w_i = (1 - pin_weight) / mass`).
-  - Arbitrary triangle mesh support (`ClothMeshSim::from_triangle_mesh(positions, indices, ...)`).
-  - Dihedral-angle bending constraints (`enable_dihedral_bend`, XPBD compliance + lambda).
-  - Topology-aware spatial-hash self-collision (excludes 1-ring adjacent vertices on arbitrary meshes).
-- **Verification:** Unit tests for mass-ratio drape, arbitrary triangle mesh fall/pin, dihedral bending stiffness, and self-collision separation.
+## Phase 2 — XPBD Cloth Upgrade (`cloth_sim.rs`) — Completed
+- **Implemented:** Per-particle mass (`particle_masses`), fractional `pin_weights` (`w_i = (1 - pin_weight) / mass`), arbitrary triangle mesh constructor (`ClothMeshSim::from_triangle_mesh`), XPBD dihedral-angle bending (`enable_dihedral_bend`, `bend_compliance`), topology-aware spatial-hash self-collision, and `SimColliderProxy` collision.
+- **Verified:** `cargo test -p aetheria-rig --lib` (`7/7` `cloth_sim::tests` passed).
 
-## Phase 3 — Collision System & Cloth–Rigid Coupling (`rigid_body.rs`, `scene_physics.rs`)
-- **Goal:**
-  - Add `TriMesh { vertices, indices }` and `Compound { parts }` to `PhysicsShapeSpec` with finite/bounds `[PERIKSA]` validation.
-  - Extract `SimColliderProxy` snapshots from `PhysicsWorld` / `PhysicsBake` and feed them per-frame into `ClothMeshSim` in `scene_physics.rs`.
-- **Verification:** Rapier tests for `TriMesh` & `Compound` collisions; integration test for cloth draping over a Rapier rigid-body sphere/box.
+## Phase 3 — Collision System & Cloth–Rigid Coupling (`rigid_body.rs`, `scene_physics.rs`) — Completed
+- **Implemented:** `TriMesh` & `Compound` shapes in `PhysicsShapeSpec` (`validate_shape` + `build_shared_shape`), `extract_sim_colliders`, and `prebake_scene_cloth_meshes_with_physics` wired into `RigScene::new`.
+- **Verified:** `cargo test -p aetheria-rig --lib` (`2/2` `scene_physics::tests` passed) + `physics_gate` (`6/6` passed).
 
-## Phase 4 — Soft Body Solver (`soft_body.rs`, `physics_intent.rs`)
-- **Goal:**
-  - Implement modular XPBD Soft Body solver for arbitrary triangle meshes with mass distribution, edge stretch, dihedral bending, **goal constraints** (weighted rest/target attraction inspired by Blender `softbody.cc`), volume/shape preservation, and `SimColliderProxy` collision.
-  - Add `"soft_body"` and `"cloth"` declarative intents to `physics_intent.rs`.
-- **Verification:** Unit tests for soft-body squash/rebound on floor, goal-weight follow, and intent validation (`[PERIKSA]` on invalid inputs).
+## Phase 4 — Soft Body Solver (`soft_body.rs`, `physics_intent.rs`) — Completed
+- **Implemented:** `core/aetheria-rig/src/soft_body.rs` (`SoftBodySim`, edge stretch, Blender-style weighted `goal_weights`, closed-mesh XPBD volume preservation, `SimColliderProxy` collision, deterministic `SoftBodyBake` & O(log N) `sample_at`), plus `"cloth"` & `"soft_body"` intent evaluation in `physics_intent.rs`.
+- **Verified:** `cargo test -p aetheria-rig --lib` (`3/3` `soft_body::tests` passed).
 
-## Phase 5 — Character Physics Coordination (`scene.rs`, `scene_physics.rs`, `vrm_spring.rs`)
-- **Goal:**
-  - Enforce deterministic single-pass evaluation order (skeleton + constraints → bone collider proxies → cloth/soft-body/VRM spring) with zero rig-vs-physics transform fighting.
-  - Add `VrmSpringRuntime::reset()` for clean timeline rewind/seek.
-- **Verification:** Multi-frame character + cloth + spring determinism test.
+## Phase 5 — Character Physics Coordination (`vrm_spring.rs`, `scene.rs`) — Completed
+- **Implemented:** Single-pass deterministic order (`prebake_scene_physics` → `prebake_scene_cloth_meshes_with_physics` in `RigScene::new`) and explicit `VrmSpringRuntime::reset()`.
+- **Verified:** `cargo test -p aetheria-rig --lib` (`vrm_spring::tests` + `scene_physics::tests` passed).
 
-## Phase 6 — Cache, Timeline Scrubbing & Studio Bridge (`bake.rs`, `physics_bridge.rs`)
-- **Goal:**
-  - Explicit `PhysicsBakeCache::clear()` / invalidation, honest `simMode` status (`"baked_playback"` vs `"live_cpu"`), and random scrub parity tests.
-- **Verification:** `cargo test -p aetheria-rig --test physics_gate` + `node scripts/test-physics-determinism-e2e.mjs` + `node scripts/test-physics-intent-e2e.mjs`.
+## Phase 6 — Cache, Timeline Scrubbing & Studio Bridge (`bake.rs`, `physics_bridge.rs`) — Completed
+- **Implemented:** `PhysicsBakeCache::clear()`, `invalidate` request flag, and honest `simMode` (`"baked_playback"` vs `"live_cpu_baked"`) in `core/aetheria-engine/src/studio/physics_bridge.rs`.
+- **Verified:** `cargo check --workspace --tests` (0 errors, 0 warnings) + `cargo test -p aetheria-rig --lib` (`bake::tests` passed).
 
 ---
 

@@ -74,8 +74,11 @@ impl RigScene {
         spec.validate()?;
         let actor_styles = resolve_actor_styles(&spec, project_root.as_deref())?;
         let caches = preload_scene_assets(&spec, project_root.as_deref(), &actor_styles)?;
-        let baked_cloth_meshes = crate::scene_physics::prebake_scene_cloth_meshes(&spec)?;
         let baked_physics = crate::scene_physics::prebake_scene_physics(&spec)?;
+        let baked_cloth_meshes = crate::scene_physics::prebake_scene_cloth_meshes_with_physics(
+            &spec,
+            baked_physics.as_deref(),
+        )?;
 
         let mut scene = Self {
             spec,

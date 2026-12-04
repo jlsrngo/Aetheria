@@ -4,10 +4,13 @@
 //! - Pre-baked `rapier3d` `PhysicsBake` prop transform overrides
 
 use crate::bake::PhysicsBake;
-use crate::cloth_sim::{simulate_cloth_mesh, ClothBakeResult};
+use crate::cloth_sim::{
+    simulate_cloth_mesh, ClothBakeResult, ClothFrameSnapshot, ClothMeshSim,
+};
 use crate::constraints::{apply_rig_constraints, RigBonePose, RigConstraintSpec};
 use crate::mesh::{MeshData, Vertex};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
+use crate::rigid_body::{extract_sim_colliders, PhysicsSceneSpec};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, ClothMeshSceneSpec, RigFilmSpec};
 use crate::skeleton::{BoneId, WorldSkeleton};
 use glam::{Mat4, Quat, Vec3};
@@ -68,6 +71,7 @@ fn bake_single_cloth_entry(
     entry: &ClothMeshSceneSpec,
     duration_sec: f32,
     default_fps: f32,
+    physics_ctx: Option<(&PhysicsSceneSpec, &PhysicsBake)>,
     out: &mut Vec<BakedSceneCloth>,
 ) -> Result<(), String> {
     let id = entry.id.trim();
@@ -75,13 +79,43 @@ fn bake_single_cloth_entry(
         return Err("[PERIKSA] ClothMeshSceneSpec id cannot be empty".to_string());
     }
     let sample_fps = entry.sample_fps.unwrap_or(default_fps).clamp(1.0, 120.0);
-    let bake = simulate_cloth_mesh(
-        &entry.spec,
-        &entry.capsules,
-        entry.floor_y,
-        duration_sec,
-        sample_fps,
-    )?;
+    let bake = if let Some((phys, phys_bake)) = physics_ctx {
+        let mut sim = ClothMeshSim::new(entry.spec.clone(), entry.capsules.clone(), entry.floor_y)?;
+        let dt = entry.spec.fixed_dt;
+        let total_steps = ((duration_sec / dt).ceil() as usize).max(1);
+        let sample_interval = (1.0 / (sample_fps * dt)).round().max(1.0) as usize;
+        let mut frames = Vec::new();
+        sim.set_colliders(extract_sim_colliders(phys, &phys_bake.sample_at(0.0)));
+        frames.push(ClothFrameSnapshot {
+            time_sec: 0.0,
+            vertices: sim.vertices(),
+        });
+        for step_idx in 0..total_steps {
+            let t = step_idx as f32 * dt;
+            sim.set_colliders(extract_sim_colliders(phys, &phys_bake.sample_at(t)));
+            sim.step(dt);
+            let done = step_idx + 1;
+            if done % sample_interval == 0 || done == total_steps {
+                frames.push(ClothFrameSnapshot {
+                    time_sec: done as f32 * dt,
+                    vertices: sim.vertices(),
+                });
+            }
+        }
+        ClothBakeResult {
+            cols: entry.spec.cols,
+            rows: entry.spec.rows,
+            frames,
+        }
+    } else {
+        simulate_cloth_mesh(
+            &entry.spec,
+            &entry.capsules,
+            entry.floor_y,
+            duration_sec,
+            sample_fps,
+        )?
+    };
     let color = entry
         .color
         .as_deref()
@@ -99,17 +133,30 @@ fn bake_single_cloth_entry(
 }
 
 /// Pre-bakes all stage and actor `cloth_meshes` deterministically on `RigScene::new`.
+#[allow(dead_code)]
 pub fn prebake_scene_cloth_meshes(spec: &RigFilmSpec) -> Result<Vec<BakedSceneCloth>, String> {
+    prebake_scene_cloth_meshes_with_physics(spec, None)
+}
+
+/// Pre-bakes all stage and actor `cloth_meshes`, coupling them against baked Rapier rigid-body colliders when present.
+pub fn prebake_scene_cloth_meshes_with_physics(
+    spec: &RigFilmSpec,
+    physics_bake: Option<&PhysicsBake>,
+) -> Result<Vec<BakedSceneCloth>, String> {
     let duration = spec.duration_sec().max(0.1);
     let fps = spec.fps.max(12) as f32;
+    let physics_ctx = match (spec.physics.as_ref(), physics_bake) {
+        (Some(phys), Some(bake)) => Some((phys, bake)),
+        _ => None,
+    };
     let mut baked = Vec::new();
     for cm in &spec.stage.cloth_meshes {
-        bake_single_cloth_entry("stage", cm, duration, fps, &mut baked)?;
+        bake_single_cloth_entry("stage", cm, duration, fps, physics_ctx, &mut baked)?;
     }
     for actor in &spec.actors {
         let scope = format!("actor:{}", actor.id);
         for cm in &actor.cloth_meshes {
-            bake_single_cloth_entry(&scope, cm, duration, fps, &mut baked)?;
+            bake_single_cloth_entry(&scope, cm, duration, fps, physics_ctx, &mut baked)?;
         }
     }
     Ok(baked)
@@ -401,5 +448,84 @@ mod tests {
         let f0 = scene.render_frame_rgba(&mut renderer, 0.0, 160, 120).unwrap();
         let f1 = scene.render_frame_rgba(&mut renderer, 0.8, 160, 120).unwrap();
         assert_ne!(f0, f1, "Cloth and falling ball must animate across frames");
+    }
+
+    #[test]
+    fn trimesh_compound_colliders_and_cloth_rb_coupling_work() {
+        use crate::rigid_body::{simulate_physics_scene, CompoundPartSpec};
+        let ramp_verts = vec![
+            [-2.0, 0.0, -2.0],
+            [2.0, 0.0, -2.0],
+            [2.0, 0.0, 2.0],
+            [-2.0, 0.0, 2.0],
+        ];
+        let ramp_idx = vec![[0, 1, 2], [0, 2, 3]];
+        let scene_spec = PhysicsSceneSpec {
+            gravity: DEFAULT_GRAVITY_M_S2,
+            fixed_dt: 1.0 / 120.0,
+            bodies: vec![
+                PhysicsBodySpec {
+                    id: "ramp".to_string(),
+                    kind: PhysicsBodyKind::Fixed,
+                    shape: PhysicsShapeSpec::TriMesh {
+                        vertices: ramp_verts,
+                        indices: ramp_idx,
+                    },
+                    mass_kg: 0.0,
+                    restitution: 0.2,
+                    friction: 0.5,
+                    linear_damping: 0.0,
+                    angular_damping: 0.0,
+                    position: [0.0, 0.0, 0.0],
+                    rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                    linear_velocity: [0.0, 0.0, 0.0],
+                    angular_velocity: [0.0, 0.0, 0.0],
+                    collision_group: u32::MAX,
+                    collision_mask: u32::MAX,
+                    is_sensor: false,
+                    can_sleep: false,
+                    enable_ccd: false,
+                },
+                PhysicsBodySpec {
+                    id: "compound_prop".to_string(),
+                    kind: PhysicsBodyKind::Dynamic,
+                    shape: PhysicsShapeSpec::Compound {
+                        parts: vec![
+                            CompoundPartSpec {
+                                position: [0.0, 0.0, 0.0],
+                                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                                shape: Box::new(PhysicsShapeSpec::Sphere { radius_m: 0.25 }),
+                            },
+                            CompoundPartSpec {
+                                position: [0.3, 0.0, 0.0],
+                                rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                                shape: Box::new(PhysicsShapeSpec::Box {
+                                    half_extents_m: [0.15, 0.15, 0.15],
+                                }),
+                            },
+                        ],
+                    },
+                    mass_kg: 1.0,
+                    restitution: 0.3,
+                    friction: 0.5,
+                    linear_damping: 0.0,
+                    angular_damping: 0.05,
+                    position: [0.0, 1.0, 0.0],
+                    rotation_xyzw: [0.0, 0.0, 0.0, 1.0],
+                    linear_velocity: [0.0, 0.0, 0.0],
+                    angular_velocity: [0.0, 0.0, 0.0],
+                    collision_group: u32::MAX,
+                    collision_mask: u32::MAX,
+                    is_sensor: false,
+                    can_sleep: true,
+                    enable_ccd: true,
+                },
+            ],
+            joints: Vec::new(),
+            impulses: Vec::new(),
+        };
+        let sim = simulate_physics_scene(&scene_spec, 0.8, 30.0).expect("trimesh + compound");
+        let last_y = sim.frames.last().unwrap().bodies["compound_prop"].position[1];
+        assert!(last_y >= 0.15 && last_y < 0.5, "compound must rest on trimesh, got {last_y}");
     }
 }

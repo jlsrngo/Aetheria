@@ -325,6 +325,13 @@ pub struct VrmSpringRuntime {
     tips: Vec<(Vec3, Vec3)>,
 }
 
+impl VrmSpringRuntime {
+    pub fn reset(&mut self) {
+        self.last_t = 0.0;
+        self.tips.clear();
+    }
+}
+
 /// Evaluates stateless deterministic VRM SpringBone sway (gravity + actor momentum + gentle anime wind)
 /// and applies local rotational offsets directly into `node_r`.
 pub fn apply_vrm_spring_bones(

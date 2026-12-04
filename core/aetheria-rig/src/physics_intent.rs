@@ -6,11 +6,13 @@
 //! with `[PERIKSA]` diagnostics before compilation into deterministic `PhysicsBake` frames.
 
 use crate::bake::{PhysicsBake, PhysicsBakeCache};
+use crate::cloth_sim::{simulate_cloth_mesh, ClothBakeResult, ClothMeshSpec};
 use crate::rigid_body::{
     validate_physics_scene, ContactEventRecord, PhysicsBodyKind, PhysicsBodySpec,
     PhysicsJointKind, PhysicsJointSpec, PhysicsSceneSpec, PhysicsShapeSpec, PhysicsStepFrame,
     TimedImpulseSpec, DEFAULT_FIXED_DT, DEFAULT_GRAVITY_M_S2,
 };
+use crate::soft_body::{simulate_soft_body, SoftBodyBake, SoftBodySpec};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
@@ -171,6 +173,25 @@ pub struct PhysicsIntentDoc {
     pub duration_sec: Option<f32>,
     #[serde(default)]
     pub fps: Option<f32>,
+    #[serde(default)]
+    pub cloth: Option<ClothMeshSpec>,
+    #[serde(default)]
+    pub soft_body: Option<SoftBodySpec>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum DeformableIntentResult {
+    Cloth {
+        duration_sec: f32,
+        sample_fps: f32,
+        bake: ClothBakeResult,
+    },
+    SoftBody {
+        duration_sec: f32,
+        sample_fps: f32,
+        bake: SoftBodyBake,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -337,6 +358,46 @@ pub fn compile_physics_intent_json(raw: Value) -> Result<(String, PhysicsSceneSp
     };
     validate_physics_scene(&scene)?;
     Ok((intent_kind, scene, duration_sec, sample_fps))
+}
+
+/// Validates and simulates a declarative `"cloth"` or `"soft_body"` physics intent.
+pub fn evaluate_deformable_intent_json(raw: Value) -> Result<DeformableIntentResult, String> {
+    validate_intent_json_raw(&raw)?;
+    let doc: PhysicsIntentDoc = serde_json::from_value(raw)
+        .map_err(|e| format!("[PERIKSA] Invalid deformable physics_intent JSON: {}", e))?;
+    let intent_kind = doc.intent.trim().to_ascii_lowercase();
+    let duration_sec = doc.duration_sec.unwrap_or(1.0);
+    let sample_fps = doc.fps.unwrap_or(30.0);
+    let floor_y = if doc.floor.unwrap_or(true) {
+        Some(doc.floor_y.unwrap_or(0.0))
+    } else {
+        None
+    };
+
+    match intent_kind.as_str() {
+        "cloth" => {
+            let spec = doc.cloth.unwrap_or_default();
+            let bake = simulate_cloth_mesh(&spec, &[], floor_y, duration_sec, sample_fps)?;
+            Ok(DeformableIntentResult::Cloth {
+                duration_sec,
+                sample_fps,
+                bake,
+            })
+        }
+        "soft_body" | "softbody" => {
+            let spec = doc.soft_body.unwrap_or_default();
+            let bake = simulate_soft_body(&spec, &[], floor_y, duration_sec, sample_fps)?;
+            Ok(DeformableIntentResult::SoftBody {
+                duration_sec,
+                sample_fps,
+                bake,
+            })
+        }
+        _ => Err(format!(
+            "[PERIKSA] Unsupported deformable intent '{}'; expected 'cloth' or 'soft_body'",
+            doc.intent
+        )),
+    }
 }
 
 /// Validates, compiles, simulates, and caches a `physics_intent` document deterministically.
