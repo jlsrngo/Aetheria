@@ -18,8 +18,8 @@ Status selesai: M0 baseline & evaluator, M1 (`H4` tapak kaki stateless, `H5` war
 |---|---|---|---|---|
 | 1 | **≥ 10 brief `held-out` ditulis dengan kalimat owner sendiri** | `H3` (`STOP-0`) | 20 berkas `held-001..020.json` saat ini ditulis agen dan sengaja **belum dibuka** agar tidak terbakar sebelum review owner | Owner menulis/mengedit ≥ 10 brief di [`docs/architecture/gerak/qa/maksud_suite/`](../gerak/qa/maksud_suite/), lalu bekukan SHA-256 baru dan buka 1× di evaluasi akhir |
 | 2 | **Kelengkapan `dev-*.handwritten.json` (16 brief tersisa)** | `H3` / M3 | Baru 4 sanity check tulisan tangan (`dev-001`, `006`, `008`, `009`) dari 20 brief dev | Opsional: lengkapi `dev-002..020.handwritten.json` bila ingin 20/20 sanity check penuh |
-| 3 | **Lembar penilaian buta owner (≥ 20 sampel acak)** | §3 / `STOP-3` | Belum dibuat & dinilai owner ("sesuai yang saya minta? ya/tidak") | Bangkitkan lembar buta + berkas kunci terpisah dari 20 sampel acak, lalu serahkan ke owner untuk penilaian |
-| 4 | **M4 Live LLM `pass@2` + interval Wilson 95%** | `H11` (M4) | **Belum dijalankan** (dilarang memanggil LLM berbayar tanpa izin tertulis) | Jalankan hanya setelah perintah tertulis `GO M4 <anggaran maks token>` + pilihan owner soal `N=40` vs perluasan `N` |
+| 3 | **Lembar penilaian buta owner (≥ 20 sampel acak)** | §3 / `STOP-3` | **Dibangkitkan** (`scratch/p23_m4_9router/p23_m4_blind_sheet.md` + `p23_m4_blind_key.json`) | Owner mengisi verdict `[ ] Sesuai / [ ] Tidak sesuai` pada 20 sampel di `scratch/p23_m4_9router/p23_m4_blind_sheet.md` |
+| 4 | **M4 Live LLM `pass@2` + interval Wilson 95%** | `H11` (M4) | **Sudah dijalankan via 9Router `ComboMaut`** (`scripts/bench-p23-m4-9router.mjs`): total `n=40` (`pass@1=24/40` / `60.0%`, Wilson `[0.446, 0.737]`; `pass@2=29/40` / `72.5%`, Wilson `[0.572, 0.839]`; `tokens=483699+32944`). Catatan jujur: `20/20` `held-*` placeholder belum punya `assert[]` owner sehingga semua `20/20` lolos validasi sintaks; pada `dev-001..020` ber-assert fisik, `pass@1=4/20`, `pass@2=9/20` | Owner melengkapi brief + `assert[]` pada `held-001..020` dan menilai lembar buta untuk evaluasi final |
 
 ---
 

@@ -427,6 +427,29 @@ fn build_dev_timeline(id: &str) -> Value {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().collect();
+    if args.len() == 4 && args[1] == "--eval" {
+        let brief_str = std::fs::read_to_string(&args[2]).expect("read brief");
+        let spec_str = std::fs::read_to_string(&args[3]).expect("read spec");
+        let brief_val: Value = serde_json::from_str(&brief_str).expect("parse brief");
+        match serde_json::from_str::<RigFilmSpec>(&spec_str) {
+            Ok(spec) => match eval_scene_against_brief(&brief_val, spec) {
+                Ok(()) => {
+                    println!("{}", serde_json::json!({ "ok": true, "errors": [] }));
+                    std::process::exit(0);
+                }
+                Err(errs) => {
+                    println!("{}", serde_json::json!({ "ok": false, "errors": errs }));
+                    std::process::exit(1);
+                }
+            },
+            Err(e) => {
+                println!("{}", serde_json::json!({ "ok": false, "errors": [format!("[PERIKSA] JSON parse: {e}")] }));
+                std::process::exit(1);
+            }
+        }
+    }
+
     let suite_dir = Path::new("docs/architecture/gerak/qa/maksud_suite");
     let ok = [
         check_case(suite_dir, "dev-001", "dev-001.handwritten.json", true),
