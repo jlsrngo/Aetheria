@@ -161,9 +161,31 @@ pub fn apply_operators(
                 let fy = arg_f32("floorY", 0.0);
                 mesh = snap_to_floor(&mesh, fy);
             }
-            "subdivide" => {
-                let levels = arg_usize("levels", 1);
+            "subdivide" | "subdivide_midpoint" => {
+                let levels = arg_usize("levels", 1).clamp(1, 3);
                 mesh = subdivide_midpoint(&mesh, levels);
+            }
+            "facade_division" => {
+                let w = arg_f32("width", 4.0).max(0.5);
+                let floor_h = arg_f32("floorHeight", 3.0).max(0.5);
+                let cols = arg_usize("cols", 3).clamp(1, 24);
+                let floors = arg_usize("floors", 2).clamp(1, 32);
+                let md = arg_f32("mullionDepth", 0.12);
+                let mw = arg_f32("mullionWidth", 0.12);
+                let div = facade_division(w, floor_h, cols, floors, md, mw);
+                mesh = if mesh.vertices.is_empty() {
+                    div
+                } else {
+                    merge_meshes(&[mesh, div])
+                };
+            }
+            "distribute_along_path" | "along_path" => {
+                let count = arg_usize("count", 4).clamp(1, 32);
+                let step_z = arg_f32("stepZ", 1.5);
+                let path: Vec<Vec3> = (0..count)
+                    .map(|i| Vec3::new(0.0, 0.0, i as f32 * step_z))
+                    .collect();
+                mesh = distribute_along_path(&mesh, &path);
             }
             "translate" => {
                 let x = arg_f32("x", 0.0);

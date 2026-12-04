@@ -1,23 +1,27 @@
 //! LLM 3D Artist Intelligence Integration (`core/aetheria-engine/src/studio/artist_3d.rs`).
 //!
 //! Connects Aetheria's existing LLM & `rig_studio` tool to `aetheria_rig::parametric`:
-//! - Capability discovery with honest limitations & `[PERIKSA]` unsupported-op rejection
-//! - Complexity-aware resource budgets (`Simple`, `Medium`, `Complex`)
-//! - Structured `Artist3dConstructionPlan` -> `ParametricGeneratorSpec` compiler
+//! - Single-source capability discovery delegated to `aetheria_rig::parametric::generator`
+//! - Complexity-aware resource budgets (`Simple`, `Medium`, `Complex`) enforced at execution boundaries
+//! - Real component graph (topological ordering, cycle rejection, `parent_id` hierarchy, spatial relationships)
 //! - Deterministic validation, headless preview, and single-component targeted repair
 
 use aetheria_rig::parametric::cache::get_or_generate_mesh;
 use aetheria_rig::parametric::generator::{
-    ChildGeneratorRef, GeneratorRegistry, OperatorSpec, ParametricFamily, ParametricGeneratorSpec,
-    MAX_GENERATED_TRIS, MAX_GENERATED_VERTICES, MAX_RECURSION_DEPTH,
+    supported_parametric_capabilities, validate_parametric_op, ChildGeneratorRef,
+    GeneratorRegistry, OperatorSpec, ParametricCapabilityInfo, ParametricFamily,
+    ParametricGeneratorSpec, MAX_GENERATED_TRIS, MAX_GENERATED_VERTICES, MAX_RECURSION_DEPTH,
+    PARAMETRIC_ENGINE_VERSION,
 };
 use aetheria_rig::parametric::qa_loop::{lint_parametric_mesh, ParametricQaReport};
 use aetheria_rig::schema::{CameraBeat, PropSpec, RigFilmSpec, StageSpec};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 use std::time::Instant;
+
+pub type GeometryCapabilityInfo = ParametricCapabilityInfo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -36,6 +40,8 @@ pub struct ArtistResourceBudget {
     pub max_tool_calls: usize,
     pub max_vertices: usize,
     pub max_triangles: usize,
+    pub max_components: usize,
+    pub max_recursion_depth: usize,
 }
 
 impl ArtistResourceBudget {
@@ -48,6 +54,8 @@ impl ArtistResourceBudget {
                 max_tool_calls: 2,
                 max_vertices: 8_192,
                 max_triangles: 8_192,
+                max_components: 4,
+                max_recursion_depth: 2,
             },
             TaskComplexity::Medium => Self {
                 complexity,
@@ -56,6 +64,8 @@ impl ArtistResourceBudget {
                 max_tool_calls: 5,
                 max_vertices: 32_768,
                 max_triangles: 32_768,
+                max_components: 16,
+                max_recursion_depth: 4,
             },
             TaskComplexity::Complex => Self {
                 complexity,
@@ -64,62 +74,19 @@ impl ArtistResourceBudget {
                 max_tool_calls: 10,
                 max_vertices: MAX_GENERATED_VERTICES,
                 max_triangles: MAX_GENERATED_TRIS,
+                max_components: 64,
+                max_recursion_depth: MAX_RECURSION_DEPTH,
             },
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GeometryCapabilityInfo {
-    pub op: &'static str,
-    pub category: &'static str,
-    pub inputs: &'static str,
-    pub output: &'static str,
-    pub cost_estimate: &'static str,
-    pub constraints: &'static str,
-}
-
 pub fn supported_geometry_capabilities() -> Vec<GeometryCapabilityInfo> {
-    vec![
-        GeometryCapabilityInfo { op: "prim_box", category: "primitive", inputs: "dimensions[3]", output: "MeshData", cost_estimate: "O(1)", constraints: "dims > 0" },
-        GeometryCapabilityInfo { op: "prim_sphere", category: "primitive", inputs: "dimensions[0] (diameter)", output: "MeshData", cost_estimate: "O(rings*segs)", constraints: "dims > 0" },
-        GeometryCapabilityInfo { op: "prim_cylinder", category: "primitive", inputs: "dimensions[0,1]", output: "MeshData", cost_estimate: "O(segs)", constraints: "dims > 0" },
-        GeometryCapabilityInfo { op: "prim_cone", category: "primitive", inputs: "dimensions[0,1,2]", output: "MeshData", cost_estimate: "O(segs)", constraints: "dims > 0" },
-        GeometryCapabilityInfo { op: "prim_torus", category: "primitive", inputs: "majorR, minorR", output: "MeshData", cost_estimate: "O(ms*ns)", constraints: "r > 0" },
-        GeometryCapabilityInfo { op: "extrude_profile", category: "surface", inputs: "Profile2d, height", output: "MeshData", cost_estimate: "O(pts)", constraints: "pts >= 2" },
-        GeometryCapabilityInfo { op: "revolve_profile", category: "surface", inputs: "profile[(r,y)], segs", output: "MeshData", cost_estimate: "O(pts*segs)", constraints: "segs 4..64" },
-        GeometryCapabilityInfo { op: "sweep_along_path", category: "surface", inputs: "Profile2d, path[Vec3]", output: "MeshData", cost_estimate: "O(pts*path)", constraints: "path >= 2" },
-        GeometryCapabilityInfo { op: "loft_profiles", category: "surface", inputs: "profiles[(Profile2d,Mat4)]", output: "MeshData", cost_estimate: "O(rings*pts)", constraints: "equal pts/ring" },
-        GeometryCapabilityInfo { op: "subdivide_midpoint", category: "topology", inputs: "levels (1..3)", output: "MeshData", cost_estimate: "O(4^levels*tris)", constraints: "levels <= 3" },
-        GeometryCapabilityInfo { op: "repeat_grid", category: "grammar", inputs: "nx,ny,nz,sx,sy,sz", output: "MeshData", cost_estimate: "O(n*tris)", constraints: "each <= 32" },
-        GeometryCapabilityInfo { op: "mirror", category: "grammar", inputs: "x,y,z bool", output: "MeshData", cost_estimate: "O(2^axes*tris)", constraints: "non-zero mesh" },
-        GeometryCapabilityInfo { op: "facade_division", category: "grammar", inputs: "w,floorH,cols,floors", output: "MeshData", cost_estimate: "O(cols+floors)", constraints: "cols<=24,floors<=32" },
-        GeometryCapabilityInfo { op: "snap_to_floor", category: "grammar", inputs: "floorY", output: "MeshData", cost_estimate: "O(verts)", constraints: "finite floorY" },
-        GeometryCapabilityInfo { op: "domain_building", category: "composable", inputs: "dimensions, floors, windowCols, doorHeight", output: "MeshData", cost_estimate: "low", constraints: "doorHeight 1.8..2.6" },
-        GeometryCapabilityInfo { op: "domain_tree", category: "composable", inputs: "dimensions, trunkRadius, canopyClusters", output: "MeshData", cost_estimate: "low", constraints: "clusters 1..8" },
-        GeometryCapabilityInfo { op: "domain_road", category: "composable", inputs: "dimensions", output: "MeshData", cost_estimate: "low", constraints: "width >= 1.5" },
-        GeometryCapabilityInfo { op: "domain_vehicle", category: "composable", inputs: "dimensions, wheelRadius", output: "MeshData", cost_estimate: "low", constraints: "wheelRadius 0.15..0.7" },
-        GeometryCapabilityInfo { op: "domain_furniture", category: "composable", inputs: "dimensions, legRadius, topThickness", output: "MeshData", cost_estimate: "low", constraints: "dims >= 0.3" },
-        GeometryCapabilityInfo { op: "domain_machine", category: "composable", inputs: "dimensions, gearTeeth", output: "MeshData", cost_estimate: "low", constraints: "gearTeeth 4..24" },
-    ]
+    supported_parametric_capabilities()
 }
 
 pub fn validate_construction_op(op: &str) -> Result<(), String> {
-    let norm = op.trim();
-    if supported_geometry_capabilities().iter().any(|c| c.op == norm) {
-        return Ok(());
-    }
-    let alt = match norm {
-        "boolean_csg" | "boolean" => "compose parts via `Composite` children or `loft_profiles`",
-        "sculpt_brush" | "sculpt" => "use `loft_profiles`, `sweep_along_path`, or `subdivide_midpoint`",
-        "bevel" => "use `Profile2d::rounded_rect` or `subdivide_midpoint`",
-        _ => "query `rig_studio` action=`describe` topic=`geometry_ops`",
-    };
-    Err(format!(
-        "[PERIKSA] Unsupported geometry operation '{}'; alternative: {}",
-        op, alt
-    ))
+    validate_parametric_op(op)
 }
 
 pub fn describe_geometry_ops_compact() -> Value {
@@ -127,6 +94,7 @@ pub fn describe_geometry_ops_compact() -> Value {
     json!({
         "ok": true,
         "topic": "geometry_ops",
+        "version": PARAMETRIC_ENGINE_VERSION,
         "limits": {
             "maxVertices": MAX_GENERATED_VERTICES,
             "maxTriangles": MAX_GENERATED_TRIS,
@@ -135,6 +103,20 @@ pub fn describe_geometry_ops_compact() -> Value {
         "unsupported": ["boolean_csg", "sculpt_brush"],
         "operations": caps
     })
+}
+
+pub fn classify_artist_error(err: &str) -> &'static str {
+    if err.contains("UNSUPPORTED_CAPABILITY") {
+        "UNSUPPORTED_CAPABILITY"
+    } else if err.contains("DEPENDENCY_CYCLE") {
+        "DEPENDENCY_CYCLE"
+    } else if err.contains("BUDGET_EXCEEDED") {
+        "BUDGET_EXCEEDED"
+    } else if err.contains("INVALID_REFERENCE") {
+        "INVALID_REFERENCE"
+    } else {
+        "VALIDATION_ERROR"
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -153,6 +135,8 @@ pub struct ArtistComponentSpec {
     pub id: String,
     pub role: String,
     pub construction: String,
+    #[serde(default)]
+    pub parent_id: Option<String>,
     #[serde(default)]
     pub dimensions: Option<[f32; 3]>,
     #[serde(default)]
@@ -208,6 +192,19 @@ fn default_seed() -> u64 {
     1
 }
 
+fn is_supported_relationship_kind(kind: &str) -> bool {
+    matches!(
+        kind.trim(),
+        "attached_to"
+            | "connected_to"
+            | "parent_of"
+            | "aligned_with"
+            | "symmetrical_to"
+            | "above"
+            | "below"
+    )
+}
+
 impl Artist3dConstructionPlan {
     pub fn validate(&self) -> Result<(), String> {
         if self.intent.trim().is_empty() {
@@ -225,85 +222,481 @@ impl Artist3dConstructionPlan {
                 return Err(format!("[PERIKSA] duplicate component.id '{}'", c.id));
             }
             validate_construction_op(&c.construction)?;
+            if let Some(d) = c.dimensions {
+                if !d.iter().all(|v| v.is_finite() && *v > 0.0) {
+                    return Err(format!(
+                        "[PERIKSA] component '{}' dimensions {:?} must be finite > 0",
+                        c.id, d
+                    ));
+                }
+            }
         }
         for c in &self.components {
+            if let Some(ref pid) = c.parent_id {
+                if pid == &c.id || !ids.contains(pid) {
+                    return Err(format!(
+                        "[PERIKSA] INVALID_REFERENCE: component '{}' has invalid parentId '{}'",
+                        c.id, pid
+                    ));
+                }
+            }
             for dep in &c.depends_on {
                 if dep == &c.id || !ids.contains(dep) {
                     return Err(format!(
-                        "[PERIKSA] component '{}' has invalid dependsOn '{}'",
+                        "[PERIKSA] INVALID_REFERENCE: component '{}' has invalid dependsOn '{}'",
                         c.id, dep
                     ));
                 }
             }
         }
         for r in &self.relationships {
-            if !ids.contains(&r.source) || !ids.contains(&r.target) {
+            if !is_supported_relationship_kind(&r.kind) {
                 return Err(format!(
-                    "[PERIKSA] relationship '{}' references unknown component ('{}' -> '{}')",
+                    "[PERIKSA] UNSUPPORTED_CAPABILITY: unknown relationship type '{}'",
+                    r.kind
+                ));
+            }
+            if r.source == r.target || !ids.contains(&r.source) || !ids.contains(&r.target) {
+                return Err(format!(
+                    "[PERIKSA] INVALID_REFERENCE: relationship '{}' has invalid ('{}' -> '{}')",
                     r.kind, r.source, r.target
                 ));
             }
         }
+        let _order = self.topological_order()?;
         Ok(())
     }
 
-    pub fn compile_to_generator(&self) -> Result<ParametricGeneratorSpec, String> {
-        self.validate()?;
-        let mut children = Vec::with_capacity(self.components.len());
-        for c in &self.components {
-            let (family, mut params) = map_construction_to_family(&c.construction, &c.params);
-            if c.construction == "prim_sphere" {
-                params.insert("shapeKind".to_string(), 1.0);
-            } else if c.construction == "prim_cylinder" {
-                params.insert("shapeKind".to_string(), 2.0);
-            } else if c.construction == "prim_cone" {
-                params.insert("shapeKind".to_string(), 3.0);
+    /// Computes a deterministic topological execution order over `depends_on`, `parent_id`,
+    /// and directional spatial `relationships`, rejecting any cycle.
+    pub fn topological_order(&self) -> Result<Vec<usize>, String> {
+        let n = self.components.len();
+        let mut id_to_idx = BTreeMap::new();
+        for (i, c) in self.components.iter().enumerate() {
+            id_to_idx.insert(c.id.as_str(), i);
+        }
+
+        let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+        let mut indegree = vec![0usize; n];
+        let mut add_edge = |from: usize, to: usize| {
+            if from != to && adj[from].insert(to) {
+                indegree[to] += 1;
             }
-            let sub = ParametricGeneratorSpec {
-                id: c.id.clone(),
-                family,
-                seed: self.seed,
-                dimensions: c.dimensions,
-                params,
-                operators: c.operators.clone(),
-                children: Vec::new(),
-                material_slots: BTreeMap::new(),
-            };
-            children.push(ChildGeneratorRef {
+        };
+
+        for (i, c) in self.components.iter().enumerate() {
+            if let Some(ref pid) = c.parent_id {
+                if let Some(&p_idx) = id_to_idx.get(pid.as_str()) {
+                    add_edge(p_idx, i);
+                }
+            }
+            for dep in &c.depends_on {
+                if let Some(&d_idx) = id_to_idx.get(dep.as_str()) {
+                    add_edge(d_idx, i);
+                }
+            }
+        }
+        for r in &self.relationships {
+            if let (Some(&s), Some(&t)) = (
+                id_to_idx.get(r.source.as_str()),
+                id_to_idx.get(r.target.as_str()),
+            ) {
+                match r.kind.trim() {
+                    "parent_of" => add_edge(s, t),
+                    _ => add_edge(t, s),
+                }
+            }
+        }
+
+        let mut q = VecDeque::new();
+        for (i, &deg) in indegree.iter().enumerate() {
+            if deg == 0 {
+                q.push_back(i);
+            }
+        }
+        let mut order = Vec::with_capacity(n);
+        while let Some(u) = q.pop_front() {
+            order.push(u);
+            for &v in &adj[u] {
+                indegree[v] -= 1;
+                if indegree[v] == 0 {
+                    q.push_back(v);
+                }
+            }
+        }
+        if order.len() != n {
+            let stuck: Vec<&str> = self
+                .components
+                .iter()
+                .enumerate()
+                .filter(|(i, _)| indegree[*i] > 0)
+                .map(|(_, c)| c.id.as_str())
+                .collect();
+            return Err(format!(
+                "[PERIKSA] DEPENDENCY_CYCLE: cyclic component dependency involving {:?}",
+                stuck
+            ));
+        }
+        Ok(order)
+    }
+
+    pub fn compile_to_generator(&self) -> Result<ParametricGeneratorSpec, String> {
+        let (spec, _cache_hits) = self.compile_with_cache_stats()?;
+        Ok(spec)
+    }
+
+    fn compile_with_cache_stats(&self) -> Result<(ParametricGeneratorSpec, usize), String> {
+        self.validate()?;
+        let order = self.topological_order()?;
+        let reg = GeneratorRegistry::new();
+        let budget = ArtistResourceBudget::for_complexity(self.complexity);
+        if self.components.len() > budget.max_components {
+            return Err(format!(
+                "[PERIKSA] BUDGET_EXCEEDED: plan '{}' has {} components > {:?} max_components ({})",
+                self.intent,
+                self.components.len(),
+                self.complexity,
+                budget.max_components
+            ));
+        }
+
+        let mut id_to_idx = BTreeMap::new();
+        for (i, c) in self.components.iter().enumerate() {
+            id_to_idx.insert(c.id.clone(), i);
+        }
+
+        // Resolve parent_of relationships into effective parent map if parent_id isn't set
+        let mut effective_parent: Vec<Option<usize>> = self
+            .components
+            .iter()
+            .map(|c| c.parent_id.as_ref().and_then(|p| id_to_idx.get(p).copied()))
+            .collect();
+        for r in &self.relationships {
+            if r.kind.trim() == "parent_of" {
+                if let (Some(&p), Some(&ch)) = (id_to_idx.get(&r.source), id_to_idx.get(&r.target)) {
+                    if effective_parent[ch].is_none() {
+                        effective_parent[ch] = Some(p);
+                    }
+                }
+            }
+        }
+
+        // Check hierarchy depth against budget.max_recursion_depth
+        for i in 0..self.components.len() {
+            let mut d = 0usize;
+            let mut cur = effective_parent[i];
+            while let Some(p) = cur {
+                d += 1;
+                if d > budget.max_recursion_depth {
+                    return Err(format!(
+                        "[PERIKSA] BUDGET_EXCEEDED: component '{}' hierarchy depth {} > max_recursion_depth ({})",
+                        self.components[i].id, d, budget.max_recursion_depth
+                    ));
+                }
+                cur = effective_parent[p];
+            }
+        }
+
+        // Evaluate each component in topological order to obtain local bounds & resolve spatial relationships
+        let mut specs: Vec<Option<ParametricGeneratorSpec>> = vec![None; self.components.len()];
+        let mut local_bounds: Vec<([f32; 3], [f32; 3])> = vec![([0.0; 3], [0.0; 3]); self.components.len()];
+        let mut resolved_offsets: Vec<[f32; 3]> = self.components.iter().map(|c| c.offset).collect();
+        let mut world_offsets: Vec<[f32; 3]> = vec![[0.0; 3]; self.components.len()];
+        let mut world_scales: Vec<[f32; 3]> = vec![[1.0; 3]; self.components.len()];
+        let mut cache_hits = 0usize;
+
+        for &idx in &order {
+            let c = &self.components[idx];
+            let sub = build_component_generator_spec(c, self.seed)?;
+            let (_k, mesh, hit) = get_or_generate_mesh(&sub, &reg)?;
+            if hit {
+                cache_hits += 1;
+            }
+            let (lmin, lmax) = compute_mesh_bounds(&mesh);
+            local_bounds[idx] = (lmin, lmax);
+            specs[idx] = Some(sub);
+
+            // Apply spatial relationships where `c` is the source
+            let mut off = resolved_offsets[idx];
+            for r in &self.relationships {
+                if r.source != c.id {
+                    continue;
+                }
+                let Some(&t_idx) = id_to_idx.get(&r.target) else {
+                    continue;
+                };
+                let (tmin, tmax) = local_bounds[t_idx];
+                let ts = world_scales[t_idx];
+                let to = world_offsets[t_idx];
+                let t_world_min = [tmin[0] * ts[0] + to[0], tmin[1] * ts[1] + to[1], tmin[2] * ts[2] + to[2]];
+                let t_world_max = [tmax[0] * ts[0] + to[0], tmax[1] * ts[1] + to[1], tmax[2] * ts[2] + to[2]];
+                let t_center = [
+                    (t_world_min[0] + t_world_max[0]) * 0.5,
+                    (t_world_min[1] + t_world_max[1]) * 0.5,
+                    (t_world_min[2] + t_world_max[2]) * 0.5,
+                ];
+                match r.kind.trim() {
+                    "above" => {
+                        if off[1] <= t_world_max[1] {
+                            off[1] = t_world_max[1] - lmin[1];
+                        }
+                    }
+                    "below" => {
+                        if off[1] >= t_world_min[1] {
+                            off[1] = t_world_min[1] - lmax[1];
+                        }
+                    }
+                    "attached_to" | "connected_to" => {
+                        if off == [0.0, 0.0, 0.0] {
+                            off = [t_center[0], t_world_max[1] - lmin[1], t_center[2]];
+                        }
+                    }
+                    "aligned_with" => {
+                        if off[0] == 0.0 && off[2] == 0.0 {
+                            off[0] = t_center[0];
+                            off[2] = t_center[2];
+                        }
+                    }
+                    "symmetrical_to" => {
+                        if off == [0.0, 0.0, 0.0] {
+                            let t_off = resolved_offsets[t_idx];
+                            off = [-t_off[0], t_off[1], t_off[2]];
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            resolved_offsets[idx] = off;
+
+            if let Some(p) = effective_parent[idx] {
+                let ps = world_scales[p];
+                let po = world_offsets[p];
+                world_scales[idx] = [ps[0] * c.scale[0], ps[1] * c.scale[1], ps[2] * c.scale[2]];
+                world_offsets[idx] = [po[0] + off[0] * ps[0], po[1] + off[1] * ps[1], po[2] + off[2] * ps[2]];
+            } else {
+                world_scales[idx] = c.scale;
+                world_offsets[idx] = off;
+            }
+        }
+
+        // Build nested ChildGeneratorRef tree so parent_id / parent_of hierarchy is preserved inside ParametricGeneratorSpec
+        let mut child_indices: Vec<Vec<usize>> = vec![Vec::new(); self.components.len()];
+        let mut roots = Vec::new();
+        for &idx in &order {
+            if let Some(p) = effective_parent[idx] {
+                child_indices[p].push(idx);
+            } else {
+                roots.push(idx);
+            }
+        }
+
+        fn build_subtree(
+            idx: usize,
+            specs: &mut [Option<ParametricGeneratorSpec>],
+            components: &[ArtistComponentSpec],
+            resolved_offsets: &[[f32; 3]],
+            child_indices: &[Vec<usize>],
+        ) -> ChildGeneratorRef {
+            let mut spec = specs[idx].take().unwrap();
+            for &ch in &child_indices[idx] {
+                spec.children.push(build_subtree(
+                    ch,
+                    specs,
+                    components,
+                    resolved_offsets,
+                    child_indices,
+                ));
+            }
+            let c = &components[idx];
+            ChildGeneratorRef {
                 ref_id: None,
-                inline: Some(Box::new(sub)),
-                offset: c.offset,
+                inline: Some(Box::new(spec)),
+                offset: resolved_offsets[idx],
                 rot_deg: c.rot_deg,
                 scale: c.scale,
-            });
+            }
         }
-        Ok(ParametricGeneratorSpec {
-            id: self.intent.clone(),
-            family: ParametricFamily::Composite,
-            seed: self.seed,
-            dimensions: None,
-            params: BTreeMap::new(),
-            operators: Vec::new(),
-            children,
-            material_slots: BTreeMap::new(),
-        })
+
+        let mut children = Vec::with_capacity(roots.len());
+        for r_idx in roots {
+            children.push(build_subtree(
+                r_idx,
+                &mut specs,
+                &self.components,
+                &resolved_offsets,
+                &child_indices,
+            ));
+        }
+
+        Ok((
+            ParametricGeneratorSpec {
+                id: self.intent.clone(),
+                version: PARAMETRIC_ENGINE_VERSION,
+                family: ParametricFamily::Composite,
+                seed: self.seed,
+                dimensions: None,
+                params: BTreeMap::new(),
+                operators: Vec::new(),
+                children,
+                material_slots: BTreeMap::new(),
+            },
+            cache_hits,
+        ))
     }
 }
 
-fn map_construction_to_family(
-    construction: &str,
-    base_params: &BTreeMap<String, f32>,
-) -> (ParametricFamily, BTreeMap<String, f32>) {
-    let family = match construction {
-        "domain_building" | "facade_division" => ParametricFamily::Building,
+fn compute_mesh_bounds(mesh: &aetheria_rig::mesh::MeshData) -> ([f32; 3], [f32; 3]) {
+    if mesh.vertices.is_empty() {
+        return ([0.0; 3], [0.0; 3]);
+    }
+    let mut min_b = [f32::INFINITY; 3];
+    let mut max_b = [f32::NEG_INFINITY; 3];
+    for v in &mesh.vertices {
+        for k in 0..3 {
+            min_b[k] = min_b[k].min(v.pos[k]);
+            max_b[k] = max_b[k].max(v.pos[k]);
+        }
+    }
+    (min_b, max_b)
+}
+
+fn build_component_generator_spec(
+    c: &ArtistComponentSpec,
+    seed: u64,
+) -> Result<ParametricGeneratorSpec, String> {
+    let mut params = c.params.clone();
+    let mut operators = Vec::new();
+    let family = match c.construction.trim() {
+        "domain_building" => ParametricFamily::Building,
         "domain_tree" => ParametricFamily::Tree,
         "domain_road" => ParametricFamily::Road,
         "domain_vehicle" => ParametricFamily::Vehicle,
         "domain_furniture" => ParametricFamily::Furniture,
         "domain_machine" => ParametricFamily::Machine,
-        _ => ParametricFamily::Primitive,
+        "prim_box" => {
+            params.insert("shapeKind".to_string(), 0.0);
+            ParametricFamily::Primitive
+        }
+        "prim_sphere" => {
+            params.insert("shapeKind".to_string(), 1.0);
+            ParametricFamily::Primitive
+        }
+        "prim_cylinder" => {
+            params.insert("shapeKind".to_string(), 2.0);
+            ParametricFamily::Primitive
+        }
+        "prim_cone" => {
+            params.insert("shapeKind".to_string(), 3.0);
+            ParametricFamily::Primitive
+        }
+        "prim_torus" => {
+            params.insert("shapeKind".to_string(), 4.0);
+            ParametricFamily::Primitive
+        }
+        "extrude_profile" => {
+            params.insert("shapeKind".to_string(), 5.0);
+            ParametricFamily::Primitive
+        }
+        "revolve_profile" => {
+            params.insert("shapeKind".to_string(), 6.0);
+            ParametricFamily::Primitive
+        }
+        "sweep_along_path" => {
+            params.insert("shapeKind".to_string(), 7.0);
+            ParametricFamily::Primitive
+        }
+        "loft_profiles" => {
+            params.insert("shapeKind".to_string(), 8.0);
+            ParametricFamily::Primitive
+        }
+        "facade_division" => {
+            params.insert("shapeKind".to_string(), 9.0);
+            ParametricFamily::Primitive
+        }
+        "subdivide_midpoint" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            let levels = params.get("levels").copied().unwrap_or(1.0).round() as u64;
+            args.insert("levels".to_string(), json!(levels.clamp(1, 3)));
+            operators.push(OperatorSpec {
+                kind: "subdivide".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "repeat_grid" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            for k in ["nx", "ny", "nz"] {
+                let v = params.get(k).copied().unwrap_or(1.0).round().max(1.0) as u64;
+                args.insert(k.to_string(), json!(v));
+            }
+            for k in ["sx", "sy", "sz"] {
+                let v = params.get(k).copied().unwrap_or(1.0);
+                args.insert(k.to_string(), json!(v));
+            }
+            operators.push(OperatorSpec {
+                kind: "repeat_grid".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "mirror" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert("x".to_string(), json!(params.get("x").copied().unwrap_or(1.0) != 0.0));
+            args.insert("y".to_string(), json!(params.get("y").copied().unwrap_or(0.0) != 0.0));
+            args.insert("z".to_string(), json!(params.get("z").copied().unwrap_or(0.0) != 0.0));
+            operators.push(OperatorSpec {
+                kind: "mirror".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "snap_to_floor" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert("floorY".to_string(), json!(params.get("floorY").copied().unwrap_or(0.0)));
+            operators.push(OperatorSpec {
+                kind: "snap_to_floor".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        "distribute_along_path" => {
+            params.entry("shapeKind".to_string()).or_insert(0.0);
+            let mut args = BTreeMap::new();
+            args.insert(
+                "count".to_string(),
+                json!(params.get("count").copied().unwrap_or(4.0).round().max(1.0) as u64),
+            );
+            args.insert("stepZ".to_string(), json!(params.get("stepZ").copied().unwrap_or(1.5)));
+            operators.push(OperatorSpec {
+                kind: "distribute_along_path".to_string(),
+                args,
+            });
+            ParametricFamily::Primitive
+        }
+        other => {
+            return Err(format!(
+                "[PERIKSA] UNSUPPORTED_CAPABILITY: construction '{}' on component '{}'",
+                other, c.id
+            ));
+        }
     };
-    (family, base_params.clone())
+    operators.extend(c.operators.iter().cloned());
+
+    Ok(ParametricGeneratorSpec {
+        id: c.id.clone(),
+        version: PARAMETRIC_ENGINE_VERSION,
+        family,
+        seed,
+        dimensions: c.dimensions,
+        params,
+        operators,
+        children: Vec::new(),
+        material_slots: BTreeMap::new(),
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -324,34 +717,45 @@ pub fn execute_artist_plan(
     plan: &Artist3dConstructionPlan,
     preview_out: Option<&Path>,
 ) -> Result<ArtistExecutionReport, String> {
+    execute_artist_plan_with_usage(plan, preview_out, 1, 1)
+}
+
+pub fn execute_artist_plan_with_usage(
+    plan: &Artist3dConstructionPlan,
+    preview_out: Option<&Path>,
+    plan_iteration: usize,
+    tool_calls: usize,
+) -> Result<ArtistExecutionReport, String> {
     let t0 = Instant::now();
     let budget = ArtistResourceBudget::for_complexity(plan.complexity);
-    let gen = plan.compile_to_generator()?;
-    let reg = GeneratorRegistry::new();
-
-    // Evaluate each component individually first so cache hits & per-component budgets work
-    let mut cache_hits = 0usize;
-    for child in &gen.children {
-        if let Some(ref inline) = child.inline {
-            let (_k, _m, hit) = get_or_generate_mesh(inline, &reg)?;
-            if hit {
-                cache_hits += 1;
-            }
-        }
+    if plan_iteration > budget.max_plan_iterations {
+        return Err(format!(
+            "[PERIKSA] BUDGET_EXCEEDED: plan '{}' planIteration {} > {:?} max_plan_iterations ({})",
+            plan.intent, plan_iteration, budget.complexity, budget.max_plan_iterations
+        ));
+    }
+    if tool_calls > budget.max_tool_calls {
+        return Err(format!(
+            "[PERIKSA] BUDGET_EXCEEDED: plan '{}' toolCallCount {} > {:?} max_tool_calls ({})",
+            plan.intent, tool_calls, budget.complexity, budget.max_tool_calls
+        ));
     }
 
+    let (gen, mut cache_hits) = plan.compile_with_cache_stats()?;
+    let reg = GeneratorRegistry::new();
     let (_key, mesh, root_hit) = get_or_generate_mesh(&gen, &reg)?;
     if root_hit {
         cache_hits += 1;
     }
+
     let qa_report = lint_parametric_mesh(&gen, &mesh, 0.0, plan.allow_floating);
     if qa_report.vertex_count > budget.max_vertices || qa_report.triangle_count > budget.max_triangles {
         return Err(format!(
-            "[PERIKSA] plan '{}' exceeds {:?} budget ({}v/{}t > {}v/{}t)",
+            "[PERIKSA] BUDGET_EXCEEDED: plan '{}' ({}v/{}t > {:?} budget {}v/{}t)",
             plan.intent,
-            budget.complexity,
             qa_report.vertex_count,
             qa_report.triangle_count,
+            budget.complexity,
             budget.max_vertices,
             budget.max_triangles
         ));
@@ -409,6 +813,24 @@ pub fn repair_artist_component(
     replacement: ArtistComponentSpec,
     preview_out: Option<&Path>,
 ) -> Result<ArtistExecutionReport, String> {
+    repair_artist_component_with_usage(plan, component_id, replacement, preview_out, 1, 1)
+}
+
+pub fn repair_artist_component_with_usage(
+    plan: &mut Artist3dConstructionPlan,
+    component_id: &str,
+    replacement: ArtistComponentSpec,
+    preview_out: Option<&Path>,
+    repair_iteration: usize,
+    tool_calls: usize,
+) -> Result<ArtistExecutionReport, String> {
+    let budget = ArtistResourceBudget::for_complexity(plan.complexity);
+    if repair_iteration > budget.max_repair_iterations {
+        return Err(format!(
+            "[PERIKSA] BUDGET_EXCEEDED: plan '{}' repairIteration {} > {:?} max_repair_iterations ({})",
+            plan.intent, repair_iteration, budget.complexity, budget.max_repair_iterations
+        ));
+    }
     if replacement.id != component_id {
         return Err(format!(
             "[PERIKSA] targeted repair must preserve component id '{}' (got '{}')",
@@ -417,10 +839,10 @@ pub fn repair_artist_component(
     }
     let Some(slot) = plan.components.iter_mut().find(|c| c.id == component_id) else {
         return Err(format!(
-            "[PERIKSA] targeted repair cannot find component '{}'",
+            "[PERIKSA] INVALID_REFERENCE: targeted repair cannot find component '{}'",
             component_id
         ));
     };
     *slot = replacement;
-    execute_artist_plan(plan, preview_out)
+    execute_artist_plan_with_usage(plan, preview_out, 1, tool_calls)
 }

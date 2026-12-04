@@ -8,6 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 pub const MAX_RECURSION_DEPTH: usize = 8;
 pub const MAX_GENERATED_VERTICES: usize = 65_536;
 pub const MAX_GENERATED_TRIS: usize = 65_536;
+pub const PARAMETRIC_ENGINE_VERSION: u32 = 1;
+
+fn default_spec_version() -> u32 {
+    PARAMETRIC_ENGINE_VERSION
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +64,8 @@ fn default_one_vec3() -> [f32; 3] {
 #[serde(rename_all = "camelCase")]
 pub struct ParametricGeneratorSpec {
     pub id: String,
+    #[serde(default = "default_spec_version")]
+    pub version: u32,
     #[serde(default)]
     pub family: ParametricFamily,
     #[serde(default)]
@@ -79,6 +86,7 @@ impl Default for ParametricGeneratorSpec {
     fn default() -> Self {
         Self {
             id: "default_gen".to_string(),
+            version: PARAMETRIC_ENGINE_VERSION,
             family: ParametricFamily::Primitive,
             seed: 1,
             dimensions: None,
@@ -115,8 +123,93 @@ impl ParametricGeneratorSpec {
                 ));
             }
         }
+        if self.version == 0 {
+            return Err(format!(
+                "[PERIKSA] generator '{}' version must be >= 1",
+                self.id
+            ));
+        }
+        for op in &self.operators {
+            if !is_supported_operator_kind(&op.kind) {
+                return Err(format!(
+                    "[PERIKSA] UNSUPPORTED_CAPABILITY: unknown grammar operator '{}' on generator '{}'",
+                    op.kind, self.id
+                ));
+            }
+        }
         Ok(())
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ParametricCapabilityInfo {
+    pub op: &'static str,
+    pub category: &'static str,
+    pub inputs: &'static str,
+    pub output: &'static str,
+    pub cost_estimate: &'static str,
+    pub constraints: &'static str,
+}
+
+pub fn supported_parametric_capabilities() -> Vec<ParametricCapabilityInfo> {
+    vec![
+        ParametricCapabilityInfo { op: "prim_box", category: "primitive", inputs: "dimensions[3]", output: "MeshData", cost_estimate: "O(1)", constraints: "dims > 0" },
+        ParametricCapabilityInfo { op: "prim_sphere", category: "primitive", inputs: "dimensions[0] (diameter)", output: "MeshData", cost_estimate: "O(rings*segs)", constraints: "dims > 0" },
+        ParametricCapabilityInfo { op: "prim_cylinder", category: "primitive", inputs: "dimensions[0,1]", output: "MeshData", cost_estimate: "O(segs)", constraints: "dims > 0" },
+        ParametricCapabilityInfo { op: "prim_cone", category: "primitive", inputs: "dimensions[0,1,2]", output: "MeshData", cost_estimate: "O(segs)", constraints: "dims > 0" },
+        ParametricCapabilityInfo { op: "prim_torus", category: "primitive", inputs: "majorR, minorR", output: "MeshData", cost_estimate: "O(ms*ns)", constraints: "r > 0" },
+        ParametricCapabilityInfo { op: "extrude_profile", category: "surface", inputs: "profileKind, dimensions, height", output: "MeshData", cost_estimate: "O(pts)", constraints: "pts >= 2, height > 0" },
+        ParametricCapabilityInfo { op: "revolve_profile", category: "surface", inputs: "rBottom, rMid, rTop, segs", output: "MeshData", cost_estimate: "O(pts*segs)", constraints: "segs 4..64" },
+        ParametricCapabilityInfo { op: "sweep_along_path", category: "surface", inputs: "radius, bendX, bendZ, height", output: "MeshData", cost_estimate: "O(pts*path)", constraints: "path >= 2" },
+        ParametricCapabilityInfo { op: "loft_profiles", category: "surface", inputs: "dimensions, midScale, topScale", output: "MeshData", cost_estimate: "O(rings*pts)", constraints: "equal pts/ring" },
+        ParametricCapabilityInfo { op: "subdivide_midpoint", category: "topology", inputs: "levels (1..3)", output: "MeshData", cost_estimate: "O(4^levels*tris)", constraints: "levels <= 3" },
+        ParametricCapabilityInfo { op: "repeat_grid", category: "grammar", inputs: "nx,ny,nz,sx,sy,sz", output: "MeshData", cost_estimate: "O(n*tris)", constraints: "each <= 32" },
+        ParametricCapabilityInfo { op: "mirror", category: "grammar", inputs: "x,y,z bool", output: "MeshData", cost_estimate: "O(2^axes*tris)", constraints: "non-zero mesh" },
+        ParametricCapabilityInfo { op: "facade_division", category: "grammar", inputs: "w,floorH,cols,floors", output: "MeshData", cost_estimate: "O(cols+floors)", constraints: "cols<=24,floors<=32" },
+        ParametricCapabilityInfo { op: "snap_to_floor", category: "grammar", inputs: "floorY", output: "MeshData", cost_estimate: "O(verts)", constraints: "finite floorY" },
+        ParametricCapabilityInfo { op: "distribute_along_path", category: "grammar", inputs: "count, stepZ", output: "MeshData", cost_estimate: "O(count*tris)", constraints: "count 1..32" },
+        ParametricCapabilityInfo { op: "domain_building", category: "composable", inputs: "dimensions, floors, windowCols, doorHeight", output: "MeshData", cost_estimate: "low", constraints: "doorHeight 1.8..2.6" },
+        ParametricCapabilityInfo { op: "domain_tree", category: "composable", inputs: "dimensions, trunkRadius, canopyClusters", output: "MeshData", cost_estimate: "low", constraints: "clusters 1..8" },
+        ParametricCapabilityInfo { op: "domain_road", category: "composable", inputs: "dimensions", output: "MeshData", cost_estimate: "low", constraints: "width >= 1.5" },
+        ParametricCapabilityInfo { op: "domain_vehicle", category: "composable", inputs: "dimensions, wheelRadius", output: "MeshData", cost_estimate: "low", constraints: "wheelRadius 0.15..0.7" },
+        ParametricCapabilityInfo { op: "domain_furniture", category: "composable", inputs: "dimensions, legRadius, topThickness", output: "MeshData", cost_estimate: "low", constraints: "dims >= 0.3" },
+        ParametricCapabilityInfo { op: "domain_machine", category: "composable", inputs: "dimensions, gearTeeth", output: "MeshData", cost_estimate: "low", constraints: "gearTeeth 4..24" },
+    ]
+}
+
+pub fn validate_parametric_op(op: &str) -> Result<(), String> {
+    let norm = op.trim();
+    if supported_parametric_capabilities().iter().any(|c| c.op == norm) {
+        return Ok(());
+    }
+    let alt = match norm {
+        "boolean_csg" | "boolean" => "compose parts via `Composite` children or `loft_profiles`",
+        "sculpt_brush" | "sculpt" => "use `loft_profiles`, `sweep_along_path`, or `subdivide_midpoint`",
+        "bevel" => "use `Profile2d::rounded_rect` (`extrude_profile` with `profileKind=2`) or `subdivide_midpoint`",
+        _ => "query `rig_studio` action=`describe` topic=`geometry_ops`",
+    };
+    Err(format!(
+        "[PERIKSA] UNSUPPORTED_CAPABILITY '{}'; alternative: {}",
+        op, alt
+    ))
+}
+
+pub fn is_supported_operator_kind(kind: &str) -> bool {
+    matches!(
+        kind.trim(),
+        "repeat_grid"
+            | "mirror"
+            | "snap_to_floor"
+            | "subdivide"
+            | "subdivide_midpoint"
+            | "translate"
+            | "scale"
+            | "rotate_y"
+            | "facade_division"
+            | "distribute_along_path"
+            | "along_path"
+    )
 }
 
 /// Deterministic SplitMix64 PRNG for parametric variation.

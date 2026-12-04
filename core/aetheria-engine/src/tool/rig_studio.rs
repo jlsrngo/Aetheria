@@ -133,7 +133,35 @@ pub fn rig_studio_tool_definition() -> Value {
         "jobId": { "type": "string" },
         "nextStatus": { "type": "string" },
         "costUsd": { "type": "number" },
-        "jobError": { "type": "string" }
+        "jobError": { "type": "string" },
+        "plan": {
+            "type": "object",
+            "description": "For `artist_plan` and `artist_repair`: `Artist3dConstructionPlan` JSON (`intent`, `design`, `complexity`, `seed`, `components`, `relationships`, `allowFloating`)."
+        },
+        "previewOutPath": {
+            "type": "string",
+            "description": "For `artist_plan` and `artist_repair`: workspace-relative PNG output path for headless preview rendering."
+        },
+        "componentId": {
+            "type": "string",
+            "description": "For `artist_repair`: target component ID inside `plan.components` to replace without rebuilding unaffected components."
+        },
+        "replacement": {
+            "type": "object",
+            "description": "For `artist_repair`: replacement `ArtistComponentSpec` JSON (must keep `id == componentId`)."
+        },
+        "planIteration": {
+            "type": "integer",
+            "description": "Optional 1-based planning iteration counter for `artist_plan` budget enforcement."
+        },
+        "repairIteration": {
+            "type": "integer",
+            "description": "Optional 1-based repair iteration counter for `artist_repair` budget enforcement."
+        },
+        "toolCallCount": {
+            "type": "integer",
+            "description": "Optional cumulative tool call counter for budget enforcement."
+        }
     }) {
         props.extend(extra3);
     }
@@ -924,43 +952,60 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "job_ledger" => crate::tool::rig_pipeline_cmds::execute_job_ledger(workspace_dir, args).await,
         "artist_plan" => {
             let Some(plan_val) = args.get("plan") else {
-                return json!({ "ok": false, "error": "[PERIKSA] artist_plan requires `plan` object" });
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] artist_plan requires `plan` object" });
             };
             let plan: crate::studio::artist_3d::Artist3dConstructionPlan = match serde_json::from_value(plan_val.clone()) {
                 Ok(p) => p,
-                Err(e) => return json!({ "ok": false, "error": format!("[PERIKSA] invalid Artist3dConstructionPlan: {e}") }),
+                Err(e) => return json!({ "ok": false, "errorCode": "INVALID_PLAN_SCHEMA", "error": format!("[PERIKSA] invalid Artist3dConstructionPlan: {e}") }),
             };
             let preview_path = match args.get("previewOutPath").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
                 Some(rel) => match resolve_isolated_path(workspace_dir, rel) {
                     Ok(p) => Some(p),
-                    Err(e) => return json!({ "ok": false, "error": e }),
+                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
                 },
                 None => None,
             };
-            match crate::studio::artist_3d::execute_artist_plan(&plan, preview_path.as_deref()) {
+            let plan_iter = args.get("planIteration").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let tool_calls = args.get("toolCallCount").and_then(Value::as_u64).unwrap_or(1) as usize;
+            match crate::studio::artist_3d::execute_artist_plan_with_usage(&plan, preview_path.as_deref(), plan_iter, tool_calls) {
                 Ok(rep) => serde_json::to_value(rep).unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
-                Err(e) => json!({ "ok": false, "error": e }),
+                Err(e) => {
+                    let code = crate::studio::artist_3d::classify_artist_error(&e);
+                    json!({ "ok": false, "errorCode": code, "error": e })
+                }
             }
         }
         "artist_repair" => {
             let (Some(plan_val), Some(comp_id), Some(repl_val)) = (
                 args.get("plan"),
-                args.get("componentId").and_then(Value::as_str),
+                args.get("componentId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()),
                 args.get("replacement"),
             ) else {
-                return json!({ "ok": false, "error": "[PERIKSA] artist_repair requires `plan`, `componentId`, and `replacement`" });
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] artist_repair requires `plan`, non-empty `componentId`, and `replacement`" });
             };
             let mut plan: crate::studio::artist_3d::Artist3dConstructionPlan = match serde_json::from_value(plan_val.clone()) {
                 Ok(p) => p,
-                Err(e) => return json!({ "ok": false, "error": format!("[PERIKSA] invalid plan: {e}") }),
+                Err(e) => return json!({ "ok": false, "errorCode": "INVALID_PLAN_SCHEMA", "error": format!("[PERIKSA] invalid plan: {e}") }),
             };
             let repl: crate::studio::artist_3d::ArtistComponentSpec = match serde_json::from_value(repl_val.clone()) {
                 Ok(r) => r,
-                Err(e) => return json!({ "ok": false, "error": format!("[PERIKSA] invalid replacement: {e}") }),
+                Err(e) => return json!({ "ok": false, "errorCode": "INVALID_COMPONENT_SCHEMA", "error": format!("[PERIKSA] invalid replacement: {e}") }),
             };
-            match crate::studio::artist_3d::repair_artist_component(&mut plan, comp_id, repl, None) {
+            let preview_path = match args.get("previewOutPath").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                Some(rel) => match resolve_isolated_path(workspace_dir, rel) {
+                    Ok(p) => Some(p),
+                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                },
+                None => None,
+            };
+            let repair_iter = args.get("repairIteration").and_then(Value::as_u64).unwrap_or(1) as usize;
+            let tool_calls = args.get("toolCallCount").and_then(Value::as_u64).unwrap_or(1) as usize;
+            match crate::studio::artist_3d::repair_artist_component_with_usage(&mut plan, comp_id, repl, preview_path.as_deref(), repair_iter, tool_calls) {
                 Ok(rep) => json!({ "ok": true, "report": rep, "updatedPlan": plan }),
-                Err(e) => json!({ "ok": false, "error": e }),
+                Err(e) => {
+                    let code = crate::studio::artist_3d::classify_artist_error(&e);
+                    json!({ "ok": false, "errorCode": code, "error": e })
+                }
             }
         }
         other => json!({

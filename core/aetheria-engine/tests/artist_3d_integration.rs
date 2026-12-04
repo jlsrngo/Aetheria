@@ -15,6 +15,7 @@ fn make_comp(id: &str, role: &str, op: &str, dims: [f32; 3], offset: [f32; 3]) -
         id: id.to_string(),
         role: role.to_string(),
         construction: op.to_string(),
+        parent_id: None,
         dimensions: Some(dims),
         offset,
         rot_deg: [0.0; 3],
@@ -210,4 +211,123 @@ async fn artist_3d_ten_benchmarks_and_rig_studio_integration() {
         "ARTIST_3D_BENCH: valid_plans={}/{} qa_passed={}/{} total_ms={:.2} repair_cache_hits={}",
         valid_plans, total_plans, qa_passed, total_plans, total_ms, rep_res.cache_hits
     );
+}
+
+#[tokio::test]
+async fn phase1_schema_capabilities_graph_budgets_and_repair_acceptance() {
+    use aetheria_engine::studio::artist_3d::supported_geometry_capabilities;
+    use aetheria_engine::tool::rig_studio::rig_studio_tool_definition;
+
+    // 1. Tool schema completeness check
+    let def = rig_studio_tool_definition();
+    let props = &def["function"]["parameters"]["properties"];
+    for key in ["plan", "previewOutPath", "componentId", "replacement", "planIteration", "repairIteration", "toolCallCount"] {
+        assert!(props.get(key).is_some(), "rig_studio schema missing property `{key}`");
+    }
+
+    // 2. Every advertised capability executes real geometry without error
+    let caps = supported_geometry_capabilities();
+    assert!(caps.len() >= 20);
+    for cap in &caps {
+        let mut comp = make_comp(&format!("c_{}", cap.op), cap.category, cap.op, [1.2, 1.2, 1.2], [0.0; 3]);
+        if cap.op == "prim_torus" {
+            comp.params.insert("majorR".into(), 0.5);
+            comp.params.insert("minorR".into(), 0.15);
+        }
+        let plan = Artist3dConstructionPlan {
+            intent: format!("cap_test_{}", cap.op),
+            design: ArtistDesignDesc {
+                description: cap.op.to_string(),
+                visual_attributes: vec![],
+                domain_hints: vec![],
+            },
+            complexity: TaskComplexity::Simple,
+            seed: 1,
+            components: vec![comp],
+            relationships: vec![],
+            allow_floating: false,
+        };
+        let rep = execute_artist_plan(&plan, None).unwrap_or_else(|e| panic!("capability {} failed: {e}", cap.op));
+        assert!(rep.ok, "capability {} QA failed: {:?}", cap.op, rep.qa_report.findings);
+    }
+
+    // 3. Component graph: cycle rejection + spatial relationship execution (`above`, `symmetrical_to`, `parent_id`)
+    let mut cyc_a = make_comp("a", "part", "prim_box", [0.5, 0.5, 0.5], [0.0; 3]);
+    cyc_a.depends_on = vec!["b".into()];
+    let mut cyc_b = make_comp("b", "part", "prim_box", [0.5, 0.5, 0.5], [0.0; 3]);
+    cyc_b.depends_on = vec!["a".into()];
+    let cyc_plan = Artist3dConstructionPlan {
+        intent: "cycle_test".into(),
+        design: ArtistDesignDesc { description: "cycle".into(), visual_attributes: vec![], domain_hints: vec![] },
+        complexity: TaskComplexity::Simple,
+        seed: 1,
+        components: vec![cyc_a, cyc_b],
+        relationships: vec![],
+        allow_floating: false,
+    };
+    assert!(execute_artist_plan(&cyc_plan, None).unwrap_err().contains("DEPENDENCY_CYCLE"));
+
+    // Spatial relationship `above` stacks sphere cleanly on top of base box even when offset=[0,0,0]
+    let base = make_comp("base", "pedestal", "prim_box", [1.0, 0.8, 1.0], [0.0; 3]);
+    let top = make_comp("top", "orb", "prim_sphere", [0.4, 0.4, 0.4], [0.0; 3]);
+    let stacked = Artist3dConstructionPlan {
+        intent: "stacked_test".into(),
+        design: ArtistDesignDesc { description: "stacked".into(), visual_attributes: vec![], domain_hints: vec![] },
+        complexity: TaskComplexity::Simple,
+        seed: 1,
+        components: vec![top, base], // intentionally out of order to test topological sort!
+        relationships: vec![ArtistRelationship {
+            kind: "above".into(),
+            source: "top".into(),
+            target: "base".into(),
+        }],
+        allow_floating: false,
+    };
+    let stacked_rep = execute_artist_plan(&stacked, None).unwrap();
+    assert!(stacked_rep.ok);
+    assert!(stacked_rep.qa_report.max_bounds[1] >= 1.15, "top must be stacked above 0.8m base");
+
+    // 4. Budget enforcement via rig_studio tool handler
+    let tmp = std::env::temp_dir().join("aetheria_phase1_tool_test");
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let tmp_str = tmp.to_string_lossy().to_string();
+
+    let budget_err = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "artist_plan",
+            "plan": stacked,
+            "planIteration": 5
+        }),
+    )
+    .await;
+    assert_eq!(budget_err["ok"], false);
+    assert_eq!(budget_err["errorCode"], "BUDGET_EXCEEDED");
+
+    // 5. artist_repair with previewOutPath
+    let mut repair_target = Artist3dConstructionPlan {
+        intent: "repair_preview".into(),
+        design: ArtistDesignDesc { description: "repair".into(), visual_attributes: vec![], domain_hints: vec![] },
+        complexity: TaskComplexity::Medium,
+        seed: 1,
+        components: vec![make_comp("box1", "body", "prim_box", [1.0, 1.0, 1.0], [0.0; 3])],
+        relationships: vec![],
+        allow_floating: false,
+    };
+    let repl = make_comp("box1", "body", "prim_torus", [1.2, 0.6, 1.2], [0.0; 3]);
+    let rep_tool = execute_rig_studio(
+        &tmp_str,
+        &json!({
+            "action": "artist_repair",
+            "plan": repair_target,
+            "componentId": "box1",
+            "replacement": repl,
+            "previewOutPath": "output/repaired_torus.png"
+        }),
+    )
+    .await;
+    assert_eq!(rep_tool["ok"], true, "artist_repair failed: {rep_tool}");
+    assert!(tmp.join("output/repaired_torus.png").is_file());
+    let _ = &mut repair_target;
 }
