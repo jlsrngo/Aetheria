@@ -424,6 +424,54 @@ fn main() {
                 .unwrap()
             );
         }
+        "rig-glb" => {
+            let in_glb = Path::new(&args[2]);
+            let out_dir = Path::new(&args[3]);
+            std::fs::create_dir_all(out_dir).unwrap();
+            let raw = std::fs::read(in_glb).expect("read in_glb");
+            let model = aetheria_rig::gltf_model::LoadedGltfModel::load_from_bytes(&raw, "hf_glb")
+                .expect("load_from_bytes");
+            let mut merged = aetheria_rig::mesh::MeshData {
+                vertices: Vec::new(),
+                indices: Vec::new(),
+            };
+            for m in &model.meshes {
+                for prim in &m.primitives {
+                    let base = merged.vertices.len() as u32;
+                    for i in 0..prim.positions.len() {
+                        let pos = prim.positions[i];
+                        let normal = prim.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                        let uv = prim.uvs.get(i).copied().unwrap_or([0.0, 0.0]);
+                        merged.vertices.push(aetheria_rig::mesh::Vertex {
+                            pos,
+                            normal,
+                            smooth_normal: normal,
+                            uv,
+                        });
+                    }
+                    merged.indices.extend(prim.indices.iter().map(|&i| i + base));
+                }
+            }
+            merged.compute_welded_smooth_normals();
+            let (rigged_glb, rig_report) = auto_rig_mesh_to_glb(
+                &merged,
+                None,
+                &AutoRigHullOptions::default(),
+            )
+            .expect("auto_rig_mesh_to_glb");
+            std::fs::write(out_dir.join("rigged.glb"), &rigged_glb).unwrap();
+            let strip_png = render_auto_rig_preview_strip(&rigged_glb, "anime").expect("render strip");
+            std::fs::write(out_dir.join("hf_preview_strip.png"), &strip_png).unwrap();
+            println!(
+                "{}",
+                serde_json::to_string_pretty(&serde_json::json!({
+                    "ok": true,
+                    "rigReport": rig_report,
+                    "riggedGlbBytes": rigged_glb.len(),
+                }))
+                .unwrap()
+            );
+        }
         other => {
             eprintln!("Unknown subcommand '{other}'");
             std::process::exit(2);

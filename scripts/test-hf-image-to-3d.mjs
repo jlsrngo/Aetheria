@@ -14,10 +14,12 @@ const DEFAULT_IN = path.join(REPO_ROOT, "scratch", "street_girl_tpose_ingest", "
 const DEFAULT_OUT = path.join(REPO_ROOT, "scratch", "street_girl_hf", "street_girl_hf.glb");
 const SPACE = (process.env.HF_SPACE || "instantmesh").toLowerCase();
 const SPACE_URL =
-  SPACE === "hunyuan"
+  process.env.HF_SPACE_URL ||
+  (SPACE === "hunyuan"
     ? "https://tencent-hunyuan3d-2.hf.space"
-    : "https://tencentarc-instantmesh.hf.space";
-const API_PREFIX = SPACE === "hunyuan" ? "" : "/gradio_api";
+    : "https://tencentarc-instantmesh.hf.space");
+const API_PREFIX = process.env.HF_API_PREFIX ?? (SPACE === "hunyuan" ? "" : "/gradio_api");
+const HUNYUAN_ENDPOINT = process.env.HF_ENDPOINT || "/generation_all";
 const HF_TOKEN = process.env.HF_TOKEN || process.env.HUGGINGFACE_TOKEN || "";
 
 function authHeaders(extra = {}) {
@@ -115,7 +117,7 @@ async function main() {
 
   let result;
   if (SPACE === "hunyuan") {
-    result = await callGradioEndpoint("/generation_all", [
+    result = await callGradioEndpoint(HUNYUAN_ENDPOINT, [
       null, uploaded, null, null, null, null, 25, 5.0, 1234, 256, true, 8000, false,
     ]);
   } else {
