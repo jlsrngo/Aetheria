@@ -9,7 +9,7 @@
 
 ## Konteks
 
-Repository Aetheria memiliki enam kelompok referensi eksternal ([`modly-adaptation/`](modly-adaptation/README.md), [`spine-runtimes/`](../references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md), [`motion2mixamorig/`](../references/motion2mixamorig/MOTION2MIXAMORIG-AUDIT.md), [`agent-asset-pipelines/`](../references/agent-asset-pipelines/AGENT-ASSET-PIPELINES-IMPLEMENTATION-REPORT.md), [`raster-360/`](raster-360/README.md), dan [`chickxel-extension/`](chickxel-extension/README.md)). Seluruh implementasi di Aetheria harus tetap mematuhi lisensi `GPL-3.0-or-later`, Windows-first offline safety, dan zero non-commercial / proprietary contamination.
+Repository Aetheria memiliki enam kelompok referensi eksternal ([`modly-adaptation/`](modly-adaptation/README.md), [`spine-runtimes/`](../references/spine-runtimes/SPINE-RUNTIMES-MOTION-ADOPTION.md), [`motion2mixamorig/`](../references/motion2mixamorig/MOTION2MIXAMORIG-AUDIT.md), [`agent-asset-pipelines/`](../references/agent-asset-pipelines/AGENT-ASSET-PIPELINES-IMPLEMENTATION-REPORT.md), [`raster-360/`](raster-360/RASTER-TO-360-RESEARCH.md), dan [`chickxel-extension/`](chickxel-extension/README.md)). Seluruh implementasi di Aetheria harus tetap mematuhi lisensi `GPL-3.0-or-later`, Windows-first offline safety, dan zero non-commercial / proprietary contamination.
 
 ---
 

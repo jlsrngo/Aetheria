@@ -460,11 +460,63 @@ pub fn universal_motion_to_rig_film(
             .collect()
     };
 
-    let phys_val = doc.objects.iter().find_map(|o| o.metadata.get("physicsIntent").cloned());
+    let phys_val = doc
+        .objects
+        .iter()
+        .find_map(|o| o.metadata.get("physicsIntent").cloned())
+        .or_else(|| {
+            doc.extensions
+                .as_ref()
+                .and_then(|e| e.physics.as_ref())
+                .and_then(|p| p.intent_ref.as_deref())
+                .and_then(|s| serde_json::from_str::<Value>(s).ok())
+        });
     let (physics, physics_bake) = if let Some(pv) = phys_val {
         let (_, phys_scene, dur, phys_fps) = crate::physics_intent::compile_physics_intent_json(pv)?;
         let bake = crate::bake::PhysicsBake::generate(&phys_scene, dur.max(doc.duration).max(0.1), phys_fps.max(12.0))?;
         (Some(phys_scene), Some(bake))
+    } else if let Some(phys_ext) = doc.extensions.as_ref().and_then(|e| e.physics.as_ref()) {
+        if !doc.objects.is_empty() {
+            let mut bodies = vec![crate::rigid_body::PhysicsBodySpec::fixed_floor("floor", 0.0)];
+            for o in &doc.objects {
+                let mass_kg = o
+                    .metadata
+                    .get("massKg")
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32)
+                    .unwrap_or(1.0)
+                    .max(0.05);
+                let radius = (o.transform.scale.unwrap_or([1.0, 1.0, 1.0]).iter().copied().fold(0.25f32, f32::max) * 0.25).max(0.05);
+                let mut body = crate::rigid_body::PhysicsBodySpec::sphere(o.id.clone(), mass_kg, radius);
+                body.position = o.transform.pos.unwrap_or([0.0, 1.0, 0.0]);
+                if matches!(phys_ext.mode, aetheria_motion::PhysicsMode::PropOnly) {
+                    body.kind = crate::rigid_body::PhysicsBodyKind::KinematicPosition;
+                }
+                bodies.push(body);
+            }
+            let wind_vec = doc
+                .extensions
+                .as_ref()
+                .and_then(|e| e.secondary.as_ref())
+                .and_then(|s| s.cloth_wind);
+            let force_field = wind_vec.map(|w| crate::sim_core::SimForceField {
+                wind_accel: w,
+                ..Default::default()
+            });
+            let phys_scene = crate::rigid_body::PhysicsSceneSpec {
+                bodies,
+                force_field,
+                ..Default::default()
+            };
+            let bake = crate::bake::PhysicsBake::generate(
+                &phys_scene,
+                doc.duration.max(0.1),
+                (doc.fps.clamp(12, 120)) as f32,
+            )?;
+            (Some(phys_scene), Some(bake))
+        } else {
+            (None, None)
+        }
     } else {
         (None, None)
     };
@@ -539,5 +591,37 @@ mod tests {
         // Verify hero grabbed cup at t in [0.5..3.5] while walking along pathPoints
         let (tl, _pose) = scene.eval_actor_pose_public(&scene.spec.actors[0], &HashMap::new(), 1.5);
         assert!(tl.pos.z > 0.2);
+    }
+
+    #[test]
+    fn universal_motion_physics_extension_compiles_into_rig_film_physics() {
+        let mut doc = rig_film_to_universal_motion(&crate::demo_12s_film_spec()).expect("base doc");
+        doc.fps = 24;
+        doc.objects.push(UniversalObject {
+            id: "falling_crate".to_string(),
+            domain: UniversalDomain::Object,
+            kind: "box".to_string(),
+            transform: TransformSpec {
+                pos: Some([0.0, 2.0, 0.0]),
+                ..Default::default()
+            },
+            attach: None,
+            anchors: HashMap::new(),
+            effects: Vec::new(),
+            metadata: HashMap::new(),
+        });
+        doc.extensions = Some(aetheria_motion::MotionExtensionsSpec {
+            physics: Some(aetheria_motion::PhysicsExtensionSpec {
+                mode: aetheria_motion::PhysicsMode::Ballistic,
+                ..Default::default()
+            }),
+            ..Default::default()
+        });
+        let rig_spec = universal_motion_to_rig_film(&doc, 160, 120).expect("adapt with physics ext");
+        assert!(rig_spec.physics.is_some(), "RigFilmSpec.physics must be populated");
+        let bake = rig_spec.physics_bake.as_ref().expect("RigFilmSpec.physics_bake must be populated");
+        let y0 = bake.sample_at(0.0).bodies["falling_crate"].position[1];
+        let y_end = bake.sample_at(0.6).bodies["falling_crate"].position[1];
+        assert!(y_end < y0 - 0.5, "ballistic object must fall: y0={y0}, y_end={y_end}");
     }
 }

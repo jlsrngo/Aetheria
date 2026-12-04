@@ -2,7 +2,7 @@
 
 > **Rujukan Audit Baseline:** [`UNIFIED-MOTION-ORCHESTRATION-AUDIT.md`](../audit/UNIFIED-MOTION-ORCHESTRATION-AUDIT.md)  
 > **Indeks Eksekusi Bertahap:** [`docs/architecture/unified-motion/README.md`](unified-motion/README.md)  
-> **Status Dokumen:** **Spesifikasi Target & Proposal Arsitektur** (belum diimplementasikan ke kode; ikuti fase eksekusi pada `docs/architecture/unified-motion/`).
+> **Status Dokumen:** **Spesifikasi Target & Implementasi Bertahap** (Fase 1–6 terimplementasi pada `motion_registry.rs`, `feature_selector.rs`, `motion_orchestrator.rs`, `coordinator.rs`, dan `motion_adapter.rs`; lihat [`UNIFIED-MOTION-IMPLEMENTATION-REPORT.md`](../audit/UNIFIED-MOTION-IMPLEMENTATION-REPORT.md) & [`DOCS-IMPLEMENTATION-UPSTREAM-AUDIT-2026-12-04.md`](../audit/DOCS-IMPLEMENTATION-UPSTREAM-AUDIT-2026-12-04.md)).
 
 ---
 
