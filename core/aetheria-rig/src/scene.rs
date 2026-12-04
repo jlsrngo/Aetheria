@@ -1432,6 +1432,15 @@ impl RigScene {
                 let color = samples[0].color;
                 let mesh = crate::particle_3d::build_billboard_mesh(&samples, &camera);
                 let mesh_key = 0xE317_0000_0000_u64 + e_idx as u64;
+                let mut tex_key = 0xE317_5700_0000_u64;
+                for &b in preset.sprite_kind.as_bytes() {
+                    tex_key = tex_key.wrapping_mul(0x100000001b3) ^ b as u64;
+                }
+                if !renderer.has_texture(tex_key) {
+                    let (tw, th, trgba) =
+                        crate::particle_3d::build_particle_sprite_rgba(&preset.sprite_kind);
+                    renderer.upload_rgba_texture(tex_key, tw, th, &trgba);
+                }
                 renderer.upload_mesh(mesh_key, &mesh);
                 items.push(DrawItem {
                     mesh_key,
@@ -1441,7 +1450,8 @@ impl RigScene {
                     outline_width: 0.0,
                     rim_strength: 0.0,
                     fog_strength: 0.0,
-                    kind: crate::renderer::DrawKind::Toon,
+                    texture_key: Some(tex_key),
+                    kind: crate::renderer::DrawKind::MToonNoOutline,
                     ..Default::default()
                 });
             }

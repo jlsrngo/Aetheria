@@ -85,7 +85,7 @@ impl AnimeMorphSpec {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SurfaceTint {
     Skin,
     Shirt,
@@ -487,6 +487,7 @@ impl UnifiedAnimeRig {
         actor_id: &str,
         skel: &WorldSkeleton,
         style: &CharacterStyle,
+        hide: [bool; 4],
         renderer: &mut RigRenderer,
         out: &mut Vec<DrawItem>,
     ) {
@@ -502,10 +503,22 @@ impl UnifiedAnimeRig {
         let _ = (self.props, &scale_mat);
 
         for surf in &self.surfaces {
+            // Blueprint garment/hair parts replace the mannequin surface; hidden
+            // shirt/pants fall back to skin so the body reads as a crop top/shorts gap.
+            let tint = match surf.tint {
+                SurfaceTint::Shirt if hide[0] => SurfaceTint::Skin,
+                SurfaceTint::Pants if hide[1] => SurfaceTint::Skin,
+                t => t,
+            };
+            if (surf.tint == SurfaceTint::Hair && hide[2])
+                || (surf.tint == SurfaceTint::Shoes && hide[3])
+            {
+                continue;
+            }
             let deformed = skin_mesh_dqs_general(&surf.mesh, &surf.weights, &self.rest_mats, &posed_mats);
             let mesh_key = fnv1a_u64(&format!("unified:{}:{}", actor_id, surf.tag));
             renderer.upload_mesh(mesh_key, &deformed);
-            let base_color = match surf.tint {
+            let base_color = match tint {
                 SurfaceTint::Skin => style.skin,
                 SurfaceTint::Shirt => style.shirt,
                 SurfaceTint::Pants => style.pants,
@@ -565,7 +578,7 @@ mod tests {
         let skel = WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::anime_hero(), 1.0);
         let mut renderer = RigRenderer::new().expect("renderer");
         let mut items = Vec::new();
-        rig.emit_draw_items("aria", &skel, &style, &mut renderer, &mut items);
+        rig.emit_draw_items("aria", &skel, &style, [false; 4], &mut renderer, &mut items);
         assert_eq!(items.len(), 10);
         assert!(items.iter().any(|d| d.mtoon_params[3] > 1.5 && d.texture_key.is_some()));
     }

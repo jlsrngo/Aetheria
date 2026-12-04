@@ -363,3 +363,39 @@ pub fn build_billboard_mesh(samples: &[Particle3dSample], cam: &Camera3D) -> Mes
     }
     MeshData { vertices, indices }
 }
+
+/// Generates a 32x32 procedural white-RGB alpha-masked RGBA8 sprite texture for `sprite_kind`.
+pub fn build_particle_sprite_rgba(sprite_kind: &str) -> (u32, u32, Vec<u8>) {
+    let w = 32u32;
+    let h = 32u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let u = (x as f32 + 0.5) / w as f32 - 0.5;
+            let v = (y as f32 + 0.5) / h as f32 - 0.5;
+            let inside = match sprite_kind.trim() {
+                "rain_streak" => u.abs() <= 0.11 && v.abs() <= 0.44,
+                "spark_streak" => (u.abs() + v.abs() <= 0.34) || (u.abs() <= 0.08 && v.abs() <= 0.44) || (v.abs() <= 0.08 && u.abs() <= 0.44),
+                "petal" => {
+                    let rx = u * 1.35;
+                    let ry = v * 0.95;
+                    let notch = v < -0.24 && u.abs() < 0.09;
+                    (rx * rx + ry * ry <= 0.18) && !notch
+                }
+                _ => {
+                    // Stylized 3-lobe anime dust / puff silhouette
+                    let d0 = u * u + (v + 0.04) * (v + 0.04);
+                    let d1 = (u + 0.14) * (u + 0.14) + (v - 0.06) * (v - 0.06);
+                    let d2 = (u - 0.14) * (u - 0.14) + (v - 0.06) * (v - 0.06);
+                    d0 <= 0.14 || d1 <= 0.09 || d2 <= 0.09
+                }
+            };
+            let idx = ((y * w + x) * 4) as usize;
+            rgba[idx] = 255;
+            rgba[idx + 1] = 255;
+            rgba[idx + 2] = 255;
+            rgba[idx + 3] = if inside { 255 } else { 0 };
+        }
+    }
+    (w, h, rgba)
+}
