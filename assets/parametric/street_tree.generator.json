@@ -1,0 +1,19 @@
+{
+  "id": "street_tree",
+  "family": "tree",
+  "seed": 202,
+  "dimensions": [2.2, 4.4, 2.2],
+  "params": {
+    "trunkRadius": 0.18,
+    "lean": 0.22,
+    "canopyClusters": 5,
+    "crownRadius": 1.35
+  },
+  "operators": [
+    { "kind": "snap_to_floor", "args": { "floorY": 0.0 } }
+  ],
+  "materialSlots": {
+    "bark": "#78350f",
+    "foliage": "#16a34a"
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "id": "town_building",
+  "family": "building",
+  "seed": 101,
+  "dimensions": [6.0, 7.5, 5.0],
+  "params": {
+    "floors": 2,
+    "floorHeight": 3.2,
+    "windowCols": 3,
+    "doorHeight": 2.1,
+    "doorWidth": 1.15,
+    "roofPitchH": 1.3
+  },
+  "operators": [
+    { "kind": "snap_to_floor", "args": { "floorY": 0.0 } }
+  ],
+  "materialSlots": {
+    "wall": "#e2e8f0",
+    "roof": "#b91c1c",
+    "trim": "#475569"
+  }
+}

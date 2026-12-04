@@ -283,12 +283,12 @@ pub fn validate_scene(spec: &RigFilmSpec) -> ValidationReport {
 
 ## 7. Status Checklist
 
-- [ ] **Phase 0**: `OnceLock` cache di `PropCatalog::load_embedded()`
-- [ ] **Phase 1**: `GeneratorSpec` enum + extend `PropSpec` di `schema.rs`
-- [ ] **Phase 2**: `generator.rs` + integrasi ke `emit_data_prop`
-- [ ] **Phase 3**: 5 built-in operators
-- [ ] **Phase 4**: `layout.rs` + `LayoutEngine`
-- [ ] **Phase 5**: `validator.rs` + integration test
+- [x] **Phase 0**: `OnceLock` cache di `PropCatalog::cached()` (`world_catalog.rs`)
+- [x] **Phase 1**: `ParametricGeneratorSpec` + extend `PropSpec.generator` di `schema.rs`
+- [x] **Phase 2**: `parametric/` runtime (`geometry_core`, `generator`, `domains`, `scene_desc`) + integrasi `stage.rs`
+- [x] **Phase 3**: Grammar operators (`repeat_grid`, `mirror`, `along_path`, `facade_division`, `snap_to_floor`)
+- [x] **Phase 4**: Bounded `OnceLock` mesh cache (`parametric/cache.rs`) + `DescriptiveStyleSpec`
+- [x] **Phase 5**: `qa_loop.rs` lint + `parametric_engine_gate.rs` integration test
 - [ ] **Docs**: Update `AGENTS.md` / `CODING-STANDARDS.md` dengan pola baru
 - [ ] **Tests**: Visual regression untuk 3 family (building, tree, road)
 
