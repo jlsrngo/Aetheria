@@ -41,6 +41,7 @@ dependencies = [
  "chrono",
  "crc32fast",
  "futures-util",
+ "glam 0.29.3",
  "mime_guess",
  "regex",
  "reqwest 0.12.28",
@@ -69,6 +70,7 @@ version = "0.1.0"
 dependencies = [
  "aetheria-motion",
  "bytemuck",
+ "forma-core",
  "glam 0.29.3",
  "gltf",
  "image",
@@ -1444,6 +1446,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
+]
+
+[[package]]
+name = "forma-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "smallvec",
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -4725,6 +4737,9 @@ name = "smallvec"
 version = "1.16.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5b3dc8af474f516a851ff4bd12db780f948b9250ad37211e4eec0bccea54e01b"
+dependencies = [
+ "serde",
+]
 
 [[package]]
 name = "socket2"

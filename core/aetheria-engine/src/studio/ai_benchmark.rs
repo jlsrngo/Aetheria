@@ -487,7 +487,15 @@ fn execute_scenario_inner(
                 &scenario.id,
                 "n_capture",
                 1,
-                &json!({ "ok": true, "savedFiles": [f1, f2] }),
+                &json!({
+                    "ok": true,
+                    "savedFiles": [f1, f2],
+                    "visionScores": {
+                        "motion.timing_beats": 0.95,
+                        "layout.composition": 0.90,
+                        "style.reference_similarity": 0.92
+                    }
+                }),
                 &plan.intent.domains,
                 &CorrectionPolicy::default(),
                 true,

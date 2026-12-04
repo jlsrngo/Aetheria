@@ -155,6 +155,11 @@ fn scenario_2_run_jump_land_with_ballistic_physics() {
         .and_then(Value::as_array)
         .expect("frames array");
     assert!(frames.len() >= 30, "expected >=30 physics frames, got {}", frames.len());
+
+    // Integrasi: fisika dibawa ke RigFilmSpec via motion_adapter
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for physics bake");
+    assert!(rig_spec.physics_bake.is_some(), "physics_bake harus ada pada RigFilmSpec");
+    assert!(rig_spec.stage.props.len() > 0, "props harus terkuatkan sebagai stage.props di RigFilmSpec");
 }
 
 #[test]
@@ -197,6 +202,10 @@ fn scenario_3_two_actors_interaction_and_handoff() {
         .domains
         .get(&UniversalDomain::Object)
         .is_some_and(|objs| objs.entities.contains_key("package")));
+    
+    // Integrasi: props terintegrasi sebagai stage.props pada RigFilmSpec
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for props integration");
+    assert!(rig_spec.stage.props.len() > 0, "props harus ada pada stage.props RigFilmSpec");
 
     let spec = PartnerHandoffSpec {
         id: "pass_pkg".into(),
@@ -349,6 +358,10 @@ fn scenario_6_camera_tracking_follows_character() {
         .expect("cameraTracking extension");
     assert_eq!(cam_ext.follow_target_id.as_deref(), Some("hero"));
     assert!(cam_ext.axis_180_deg);
+    
+    // Integrasi: kamera terintegrasi dengan UniversalMotionRuntime
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for camera tracking");
+    assert!(rig_spec.camera.len() > 0, "cameras harus ada pada RigFilmSpec");
 
     let rt = UniversalMotionRuntime::with_builtin_evaluators();
     let snap_t0 = rt.evaluate_frame(&out.doc, 0.0).unwrap();
@@ -445,6 +458,11 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
         .ordered_passes
         .iter()
         .any(|p| p.stage == CoordinatorPassStage::SecondarySpringCloth));
+
+    // Integrasi: physics_bake + props (crate) ada pada RigFilmSpec
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for combined scenario");
+    assert!(rig_spec.physics_bake.is_some(), "physics_bake harus ada pada RigFilmSpec");
+    assert!(rig_spec.stage.props.len() > 0, "props harus ada pada stage.props RigFilmSpec");
 }
 
 #[tokio::test]

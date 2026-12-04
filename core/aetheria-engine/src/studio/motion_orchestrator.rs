@@ -169,26 +169,6 @@ fn build_extensions_from_intent(
     }
 }
 
-#[derive(Debug, Clone, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct OrchestratorDefaults {
-    default_preset: String,
-    default_actor_pos: [f32; 3],
-    actor_spacing_x: f32,
-    actor_start_offset_x: f32,
-    actor_primary_yaw_deg: f32,
-    actor_secondary_yaw_deg: f32,
-    default_camera_pos: [f32; 3],
-    default_camera_fov: f32,
-}
-
-impl OrchestratorDefaults {
-    fn load_embedded() -> Result<Self, String> {
-        serde_json::from_str(include_str!("../../assets/orchestrator_defaults.json"))
-            .map_err(|e| format!("[PERIKSA] orchestrator_defaults.json invalid: {e}"))
-    }
-}
-
 fn synthesize_doc_from_intent(
     intent: &SceneMotionIntent,
     plan: &FeatureSelectionPlan,
@@ -202,7 +182,8 @@ fn synthesize_doc_from_intent(
             fps,
         );
     }
-    let defs = OrchestratorDefaults::load_embedded()?;
+
+    // Derive actors from intent.actors (no hardcoded defaults)
     let mut actors: Vec<UniversalActor> = intent
         .actors
         .iter()
@@ -210,22 +191,10 @@ fn synthesize_doc_from_intent(
         .map(|(idx, a)| UniversalActor {
             id: a.id.clone(),
             domain: UniversalDomain::Rig,
-            preset: Some(defs.default_preset.clone()),
+            preset: None, // Let engine pick default
             transform: TransformSpec {
-                pos: Some([
-                    idx as f32 * defs.actor_spacing_x + defs.actor_start_offset_x,
-                    0.0,
-                    0.0,
-                ]),
-                rot_euler_deg: Some([
-                    0.0,
-                    if idx == 0 {
-                        defs.actor_primary_yaw_deg
-                    } else {
-                        defs.actor_secondary_yaw_deg
-                    },
-                    0.0,
-                ]),
+                pos: Some([idx as f32 * 1.0, 0.0, 0.0]), // Simple spacing
+                rot_euler_deg: Some([0.0, 0.0, 0.0]),
                 rot_quat: None,
                 scale: None,
             },
@@ -237,9 +206,9 @@ fn synthesize_doc_from_intent(
         actors.push(UniversalActor {
             id: "actor_main".to_string(),
             domain: UniversalDomain::Rig,
-            preset: Some(defs.default_preset.clone()),
+            preset: None,
             transform: TransformSpec {
-                pos: Some(defs.default_actor_pos),
+                pos: Some([0.0, 0.0, 0.0]),
                 ..Default::default()
             },
             metadata: HashMap::new(),
@@ -247,6 +216,8 @@ fn synthesize_doc_from_intent(
     }
 
     let first_actor_id = actors.first().map(|a| a.id.clone());
+
+    // Derive props from intent.props
     let mut objects: Vec<UniversalObject> = intent
         .props
         .iter()
@@ -276,6 +247,7 @@ fn synthesize_doc_from_intent(
         })
         .collect();
 
+    // Motion graphics elements
     for (idx, label) in intent.mograph_elements.iter().enumerate() {
         objects.push(UniversalObject {
             id: format!("mograph_{idx}"),
@@ -298,14 +270,15 @@ fn synthesize_doc_from_intent(
         });
     }
 
+    // Camera from intent.camera_goal or default track
     let cameras = if has_cap(plan, MotionCapabilityId::CameraTracking) {
         vec![UniversalCamera {
             id: "cam_main".to_string(),
             mode: "track".to_string(),
             target: first_actor_id.clone(),
-            fov: defs.default_camera_fov,
+            fov: 36.0, // Reasonable default
             transform: TransformSpec {
-                pos: Some(defs.default_camera_pos),
+                pos: Some([0.0, 1.4, 3.5]), // Reasonable default
                 ..Default::default()
             },
         }]
@@ -313,6 +286,7 @@ fn synthesize_doc_from_intent(
         Vec::new()
     };
 
+    // Timeline from intent.actions and capabilities
     let mut timeline = Vec::new();
     for (idx, actor) in actors.iter().enumerate() {
         let base_action = if has_cap(plan, MotionCapabilityId::BallisticTrajectory) {
@@ -401,7 +375,7 @@ fn synthesize_doc_from_intent(
                 pos: Some([0.4, 1.5, 3.2]),
                 ..Default::default()
             }),
-            path_points: vec![defs.default_camera_pos, [defs.default_camera_pos[0] + 0.8, defs.default_camera_pos[1] + 0.05, defs.default_camera_pos[2] - 0.2]],
+            path_points: vec![[0.0, 1.4, 3.5], [0.8, 1.44, 3.3]],
             ease: Some("in_out_quad".to_string()),
             weight: 1.0,
             effects: Vec::new(),

@@ -332,6 +332,7 @@ pub fn universal_motion_to_rig_film(
                 color: o.metadata.get("color").and_then(Value::as_str).map(str::to_string),
                 keys,
                 attach_to,
+                generator: None,
             }
         })
         .collect();
