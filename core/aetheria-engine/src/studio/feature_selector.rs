@@ -9,8 +9,40 @@ use super::motion_registry::{
     discover_motion_engines, EngineReadiness, MotionCapabilityId, MotionEngineRegistry,
     SpecializedEngineDescriptor,
 };
+use aetheria_rig::intent_feedback::{closest_candidates, levenshtein};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnavailableAliasInfo {
+    pub reason: String,
+    pub local_fallback: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CapabilityAliasCatalog {
+    pub version: u32,
+    pub aliases: BTreeMap<String, Vec<String>>,
+    #[serde(default)]
+    pub unavailable_external: BTreeMap<String, UnavailableAliasInfo>,
+}
+
+impl CapabilityAliasCatalog {
+    pub fn load_embedded() -> Result<Self, String> {
+        Self::from_json_str(include_str!("../../assets/motion_capability_aliases.json"))
+    }
+
+    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        let parsed: Self = serde_json::from_str(raw)
+            .map_err(|e| format!("[PERIKSA] motion_capability_aliases.json tidak valid: {e}"))?;
+        if parsed.version != 1 {
+            return Err("[PERIKSA] motion_capability_aliases.json version harus 1".into());
+        }
+        Ok(parsed)
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -59,6 +91,9 @@ pub struct ScenePropIntent {
 #[serde(rename_all = "camelCase")]
 pub struct SceneMotionIntent {
     pub summary: String,
+    /// Typed capabilities explicitly selected by the LLM (`MotionCapabilityId` snake_case names).
+    #[serde(default)]
+    pub capabilities: Vec<String>,
     #[serde(default)]
     pub actors: Vec<SceneActorIntent>,
     #[serde(default)]
@@ -102,27 +137,115 @@ pub struct FeatureSelectionPlan {
     pub unavailable_requests: Vec<UnavailableFeatureRequest>,
     pub conflict_resolution_rules: Vec<String>,
     pub missing_inputs: Vec<String>,
+    #[serde(default)]
+    pub normalized: Vec<String>,
+    #[serde(default)]
+    pub unsupported: Vec<String>,
 }
 
-fn has_token(intent: &SceneMotionIntent, needles: &[&str]) -> bool {
-    let summary = intent.summary.to_ascii_lowercase();
-    if needles.iter().any(|n| summary.contains(n)) {
-        return true;
+fn cap_snake_name(cap: MotionCapabilityId) -> String {
+    serde_json::to_value(cap)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_default()
+}
+
+fn parse_canonical_capability(raw: &str, registry: &MotionEngineRegistry) -> Result<MotionCapabilityId, String> {
+    let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
+    let all_caps = [
+        MotionCapabilityId::Locomotion,
+        MotionCapabilityId::GaitBlending,
+        MotionCapabilityId::TwoBoneIk,
+        MotionCapabilityId::CcdIk,
+        MotionCapabilityId::FootLock,
+        MotionCapabilityId::RigidBodyPhysics,
+        MotionCapabilityId::BallisticTrajectory,
+        MotionCapabilityId::BvhRetarget,
+        MotionCapabilityId::GltfRetarget,
+        MotionCapabilityId::MocapCleanup,
+        MotionCapabilityId::SpringSecondary,
+        MotionCapabilityId::ClothDeform,
+        MotionCapabilityId::FacialExpression,
+        MotionCapabilityId::LipSync,
+        MotionCapabilityId::AttachmentHandoff,
+        MotionCapabilityId::CameraTracking,
+        MotionCapabilityId::MotionGraphicsHtml,
+        MotionCapabilityId::KineticTypography,
+        MotionCapabilityId::ParticleWind,
+        MotionCapabilityId::VideoPoseEstimation3d,
+    ];
+    let mut valid_names: Vec<String> = Vec::new();
+    for cap in all_caps {
+        let name = cap_snake_name(cap);
+        if name == norm {
+            return Ok(cap);
+        }
+        if !registry.find_for_capability(cap).is_empty() || cap == MotionCapabilityId::VideoPoseEstimation3d {
+            valid_names.push(name);
+        }
     }
-    intent.actions.iter().any(|a| {
-        let low = a.to_ascii_lowercase();
-        needles.iter().any(|n| low.contains(n))
-    })
+    let refs: Vec<&str> = valid_names.iter().map(String::as_str).collect();
+    let cand = closest_candidates(&norm, refs, 3);
+    Err(format!(
+        "[PERIKSA] capability '{}' tidak dikenal di registry; didYouMean: {:?}",
+        raw, cand
+    ))
 }
 
-/// Evaluates `SceneMotionIntent` against `MotionEngineRegistry` to select only
-/// scene-relevant specialized engines plus dependency/conflict rules.
+/// Evaluates `SceneMotionIntent` against `MotionEngineRegistry` using LLM-selected `capabilities[]`
+/// or exact data-driven aliases (`assets/motion_capability_aliases.json`), never substring guessing.
 pub fn select_motion_features(
     intent: &SceneMotionIntent,
     registry: &MotionEngineRegistry,
 ) -> Result<FeatureSelectionPlan, String> {
-    if intent.summary.trim().is_empty() && intent.actions.is_empty() {
-        return Err("[PERIKSA] SceneMotionIntent requires summary or actions".to_string());
+    if intent.summary.trim().is_empty()
+        && intent.capabilities.is_empty()
+        && intent.actions.is_empty()
+    {
+        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, or actions".to_string());
+    }
+    let catalog = CapabilityAliasCatalog::load_embedded()?;
+    select_motion_features_with_catalog(intent, registry, &catalog)
+}
+
+fn push_unavailable_alias(
+    catalog: &CapabilityAliasCatalog,
+    key: &str,
+    raw_req: &str,
+    seen_ext: &mut BTreeSet<String>,
+    statuses: &mut BTreeMap<MotionCapabilityId, (FeatureNeedStatus, String)>,
+    unavailable_requests: &mut Vec<UnavailableFeatureRequest>,
+) -> bool {
+    if let Some(info) = catalog.unavailable_external.get(key) {
+        if seen_ext.insert(key.to_string()) {
+            if key.contains("video") || key == "wham" || key == "gvhmr" {
+                statuses.insert(
+                    MotionCapabilityId::VideoPoseEstimation3d,
+                    (FeatureNeedStatus::Unavailable, info.reason.clone()),
+                );
+            }
+            unavailable_requests.push(UnavailableFeatureRequest {
+                requested: raw_req.to_string(),
+                reason: info.reason.clone(),
+                local_fallback: info.local_fallback.clone(),
+            });
+        }
+        true
+    } else {
+        false
+    }
+}
+
+pub fn select_motion_features_with_catalog(
+    intent: &SceneMotionIntent,
+    registry: &MotionEngineRegistry,
+    catalog: &CapabilityAliasCatalog,
+) -> Result<FeatureSelectionPlan, String> {
+    if intent.summary.trim().is_empty()
+        && intent.capabilities.is_empty()
+        && intent.actions.is_empty()
+    {
+        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, or actions".to_string());
     }
 
     let mut statuses: BTreeMap<MotionCapabilityId, (FeatureNeedStatus, String)> = BTreeMap::new();
@@ -130,62 +253,183 @@ pub fn select_motion_features(
     let mut conflict_rules: Vec<String> = Vec::new();
     let mut missing_inputs: Vec<String> = Vec::new();
     let mut unavailable_requests: Vec<UnavailableFeatureRequest> = Vec::new();
+    let mut normalized: Vec<String> = Vec::new();
+    let mut unsupported: Vec<String> = Vec::new();
 
-    let wants_walk = has_token(intent, &["walk", "jalan", "berjalan", "stroll", "sneak"]);
-    let wants_run_jump = has_token(
-        intent,
-        &["run_jump_land", "run", "lari", "berlari", "jump", "lompat", "melompat", "land"],
-    );
-    let wants_two_actor = intent.actors.len() >= 2
-        && has_token(
-            intent,
-            &[
-                "two_actor_interaction",
-                "interaction",
-                "interaksi",
-                "handoff",
-                "serah",
-                "grab",
-                "pass",
-                "shake",
-            ],
-        );
-    let wants_dialogue = has_token(
-        intent,
-        &["emotional_dialogue", "dialogue", "dialog", "talk", "bicara", "speech"],
-    ) || intent.actors.iter().any(|a| a.speech_active || a.emotion.is_some());
-    let wants_mocap = has_token(intent, &["mocap_import", "mocap", "bvh", "retarget"])
-        || intent.actors.iter().any(|a| a.has_mocap_ref || a.mocap_path.is_some());
-    let wants_secondary = intent.actors.iter().any(|a| a.clothing_or_hair)
-        || has_token(intent, &["hair", "rambut", "cape", "jubah", "scarf", "syal", "skirt"]);
-    let wants_cloth = intent.actors.iter().any(|a| a.cloth_sim_deform)
-        || has_token(intent, &["cloth_deform", "cloth", "kain", "pakaian"]);
-    let wants_physics = has_token(intent, &["physics_impact", "physics", "ballistic", "fall", "throw"])
-        || wants_run_jump
-        || intent.props.iter().any(|p| p.physics_body);
-    let wants_prop_carry = intent.props.iter().any(|p| p.carried) || wants_two_actor;
-    let wants_camera = intent
-        .camera_goal
-        .as_deref()
-        .is_some_and(|s| !s.trim().is_empty())
-        || has_token(intent, &["camera_follow", "camera", "kamera", "pan", "orbit", "follow"]);
-    let wants_mograph = !intent.mograph_elements.is_empty()
-        || has_token(intent, &["mograph_overlay", "mograph", "motion_graphics", "typography", "title", "lower_third"]);
-    let wants_wind = intent.wind_active || has_token(intent, &["wind", "angin", "particle", "dust", "sparkles"]);
+    let mut seen_ext = BTreeSet::new();
 
-    // 1. Base locomotion vs mocap arbitration
-    if wants_mocap {
+    // 1. Explicit typed capabilities[] chosen by LLM (validated strictly against registry)
+    for (idx, raw_cap) in intent.capabilities.iter().enumerate() {
+        let cap = parse_canonical_capability(raw_cap, registry)?;
+        let canonical = cap_snake_name(cap);
+        if raw_cap.trim() != canonical {
+            normalized.push(format!("capabilities[{idx}]='{}' -> '{}'", raw_cap.trim(), canonical));
+        }
+        if cap == MotionCapabilityId::VideoPoseEstimation3d {
+            let _ = push_unavailable_alias(
+                catalog,
+                "video_pose_estimation_3d",
+                raw_cap,
+                &mut seen_ext,
+                &mut statuses,
+                &mut unavailable_requests,
+            );
+            continue;
+        }
         statuses.insert(
-            MotionCapabilityId::BvhRetarget,
-            (FeatureNeedStatus::Required, "Scene provides mocap reference".into()),
+            cap,
+            (FeatureNeedStatus::Required, "Explicitly selected in intent.capabilities".into()),
         );
-        statuses.insert(
-            MotionCapabilityId::MocapCleanup,
-            (FeatureNeedStatus::Required, "Clean/ground mocap clip before evaluation".into()),
-        );
+        active_caps.insert(cap);
+    }
+
+    // 2. Legacy actions[] accepted ONLY via exact match in CapabilityAliasCatalog (recorded in normalized[])
+    if intent.capabilities.is_empty() {
+        let mut alias_keys: Vec<&str> = catalog.aliases.keys().map(String::as_str).collect();
+        alias_keys.extend(catalog.unavailable_external.keys().map(String::as_str));
+        for (idx, raw_act) in intent.actions.iter().enumerate() {
+            let key = raw_act.trim().to_ascii_lowercase().replace('-', "_");
+            if key.is_empty() {
+                continue;
+            }
+            if push_unavailable_alias(
+                catalog,
+                &key,
+                raw_act,
+                &mut seen_ext,
+                &mut statuses,
+                &mut unavailable_requests,
+            ) {
+                continue;
+            }
+            if let Some(mapped) = catalog.aliases.get(&key) {
+                normalized.push(format!("actions[{idx}]='{}' -> {:?}", raw_act.trim(), mapped));
+                for cap_name in mapped {
+                    let cap = parse_canonical_capability(cap_name, registry)?;
+                    statuses.insert(
+                        cap,
+                        (FeatureNeedStatus::Required, format!("Exact data alias from actions[{idx}]")),
+                    );
+                    active_caps.insert(cap);
+                }
+            } else {
+                let cand = closest_candidates(&key, alias_keys.iter().copied(), 3);
+                if cand.first().is_some_and(|c| levenshtein(&key, c) <= 2) {
+                    return Err(format!(
+                        "[PERIKSA] action '{}' tidak dikenal; didYouMean: {:?}",
+                        raw_act, cand
+                    ));
+                }
+                unsupported.push(format!(
+                    "action '{}' tidak ada di katalog kemampuan; pilih capabilities[] atau recipe eksplisit",
+                    raw_act
+                ));
+            }
+        }
+    }
+
+    // 3. Structured actor / prop / camera / mograph flags (no free-text summary guessing)
+    if intent.actors.iter().any(|a| a.has_mocap_ref || a.mocap_path.is_some()) {
+        statuses.insert(MotionCapabilityId::BvhRetarget, (FeatureNeedStatus::Required, "Actor provides mocap ref".into()));
+        statuses.insert(MotionCapabilityId::MocapCleanup, (FeatureNeedStatus::Required, "Clean/ground mocap clip".into()));
         active_caps.insert(MotionCapabilityId::BvhRetarget);
         active_caps.insert(MotionCapabilityId::MocapCleanup);
-        if wants_walk || wants_run_jump {
+    }
+    if intent.actors.iter().any(|a| a.clothing_or_hair) {
+        statuses.entry(MotionCapabilityId::SpringSecondary).or_insert((
+            FeatureNeedStatus::Optional,
+            "Secondary hair/ribbon spring follow-through".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::SpringSecondary);
+    }
+    if intent.actors.iter().any(|a| a.cloth_sim_deform) {
+        statuses.entry(MotionCapabilityId::ClothDeform).or_insert((
+            FeatureNeedStatus::Optional,
+            "XPBD cloth deformation requested".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::ClothDeform);
+    }
+    if intent.actors.iter().any(|a| a.speech_active || a.emotion.is_some()) {
+        statuses.entry(MotionCapabilityId::FacialExpression).or_insert((
+            FeatureNeedStatus::Required,
+            "Actor emotion/speech active".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::FacialExpression);
+        if intent.actors.iter().any(|a| a.speech_active) {
+            statuses.entry(MotionCapabilityId::LipSync).or_insert((
+                FeatureNeedStatus::Required,
+                "Actor speech active".into(),
+            ));
+            active_caps.insert(MotionCapabilityId::LipSync);
+        }
+    }
+    if intent.props.iter().any(|p| p.physics_body) {
+        statuses.entry(MotionCapabilityId::RigidBodyPhysics).or_insert((
+            FeatureNeedStatus::Required,
+            "Prop physics_body=true".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::RigidBodyPhysics);
+    }
+    if intent.props.iter().any(|p| p.carried) {
+        statuses.entry(MotionCapabilityId::AttachmentHandoff).or_insert((
+            FeatureNeedStatus::Required,
+            "Prop carried=true".into(),
+        ));
+        statuses.entry(MotionCapabilityId::TwoBoneIk).or_insert((
+            FeatureNeedStatus::Required,
+            "Hand IK for carried prop".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::AttachmentHandoff);
+        active_caps.insert(MotionCapabilityId::TwoBoneIk);
+    }
+    if intent.camera_goal.as_deref().is_some_and(|s| !s.trim().is_empty()) {
+        statuses.entry(MotionCapabilityId::CameraTracking).or_insert((
+            FeatureNeedStatus::Required,
+            "cameraGoal active".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::CameraTracking);
+    }
+    if !intent.mograph_elements.is_empty() {
+        statuses.entry(MotionCapabilityId::MotionGraphicsHtml).or_insert((
+            FeatureNeedStatus::Required,
+            "mographElements non-empty".into(),
+        ));
+        statuses.entry(MotionCapabilityId::KineticTypography).or_insert((
+            FeatureNeedStatus::Optional,
+            "mographElements text/card support".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::MotionGraphicsHtml);
+        active_caps.insert(MotionCapabilityId::KineticTypography);
+    }
+    if intent.wind_active {
+        statuses.entry(MotionCapabilityId::ParticleWind).or_insert((
+            FeatureNeedStatus::Optional,
+            "windActive=true".into(),
+        ));
+        active_caps.insert(MotionCapabilityId::ParticleWind);
+    }
+
+    // 4. Exact requested_external checks
+    for raw in &intent.requested_external {
+        let key = raw.trim().to_ascii_lowercase().replace('-', "_");
+        if key.is_empty() {
+            continue;
+        }
+        if !push_unavailable_alias(
+            catalog,
+            &key,
+            raw,
+            &mut seen_ext,
+            &mut statuses,
+            &mut unavailable_requests,
+        ) {
+            unsupported.push(format!("requestedExternal '{}' tidak tersedia di registry", raw));
+        }
+    }
+
+    // 5. Dependency-derived conflict rules & missing input checks
+    if active_caps.contains(&MotionCapabilityId::BvhRetarget) {
+        if active_caps.contains(&MotionCapabilityId::Locomotion) {
             conflict_rules.push(
                 "Coordinate MocapRetarget and ProceduralLocomotion on separate windows or BlendMode::Additive with blendWindowSec".to_string(),
             );
@@ -194,184 +438,31 @@ pub fn select_motion_features(
             missing_inputs.push("Provide mocap_path (.bvh/.gltf) or markerTrack JSON for mocap retargeting".to_string());
         }
     }
-
-    if wants_walk || wants_run_jump {
-        statuses.insert(
-            MotionCapabilityId::Locomotion,
-            (FeatureNeedStatus::Required, "Character traversal / gait action requested".into()),
-        );
-        statuses.insert(
-            MotionCapabilityId::GaitBlending,
-            (FeatureNeedStatus::Required, "Smooth speed & stance-swing phase blending".into()),
-        );
-        statuses.insert(
-            MotionCapabilityId::TwoBoneIk,
-            (FeatureNeedStatus::Required, "Foot planting & limb reach IK".into()),
-        );
-        statuses.insert(
-            MotionCapabilityId::FootLock,
-            (FeatureNeedStatus::Required, "Prevent foot sliding during stance phase".into()),
-        );
-        active_caps.insert(MotionCapabilityId::Locomotion);
-        active_caps.insert(MotionCapabilityId::GaitBlending);
-        active_caps.insert(MotionCapabilityId::TwoBoneIk);
-        active_caps.insert(MotionCapabilityId::FootLock);
-    }
-
-    if wants_run_jump {
-        statuses.insert(
-            MotionCapabilityId::BallisticTrajectory,
-            (FeatureNeedStatus::Required, "Airborne jump arc & landing velocity continuity".into()),
-        );
-        statuses.insert(
-            MotionCapabilityId::RigidBodyPhysics,
-            (FeatureNeedStatus::Required, "Physics-coupled jump trajectory & landing impulse".into()),
-        );
-        active_caps.insert(MotionCapabilityId::BallisticTrajectory);
-        active_caps.insert(MotionCapabilityId::RigidBodyPhysics);
+    if active_caps.contains(&MotionCapabilityId::BallisticTrajectory)
+        && active_caps.contains(&MotionCapabilityId::FootLock)
+    {
         conflict_rules.push(
             "Disable FootLock stance pinning during airborne jump arc; re-engage TwoBoneIk upon landing recovery".to_string(),
         );
-    } else if wants_physics {
-        statuses.insert(
-            MotionCapabilityId::RigidBodyPhysics,
-            (FeatureNeedStatus::Required, "Dynamic physics props / collision requested".into()),
+    }
+    if active_caps.contains(&MotionCapabilityId::AttachmentHandoff)
+        && active_caps.contains(&MotionCapabilityId::RigidBodyPhysics)
+    {
+        conflict_rules.push(
+            "Attachment Carry precedes RigidBodyPhysics on carried prop until explicit Release/Detach".to_string(),
         );
-        active_caps.insert(MotionCapabilityId::RigidBodyPhysics);
+    }
+    if active_caps.contains(&MotionCapabilityId::LipSync)
+        && intent.actors.iter().all(|a| a.audio_lipsync_path.is_none())
+    {
+        missing_inputs.push("Provide WAV audio or precomputed lipsync track (.levels.json) for spoken dialogue".to_string());
     }
 
-    if wants_prop_carry || wants_two_actor {
-        statuses.insert(
-            MotionCapabilityId::AttachmentHandoff,
-            (FeatureNeedStatus::Required, "Multi-actor interaction / prop carry-handoff graph".into()),
+    // Never silently pretend an empty free-text summary succeeded
+    if active_caps.is_empty() && unavailable_requests.is_empty() && unsupported.is_empty() {
+        unsupported.push(
+            "Tidak ada capabilities[] atau alias action eksplisit pada SceneMotionIntent; pilih capabilities[] lewat discover_capabilities atau gunakan recipe".to_string(),
         );
-        statuses.insert(
-            MotionCapabilityId::TwoBoneIk,
-            (FeatureNeedStatus::Required, "Contact-aware hand/arm IK during interaction".into()),
-        );
-        active_caps.insert(MotionCapabilityId::AttachmentHandoff);
-        active_caps.insert(MotionCapabilityId::TwoBoneIk);
-        if wants_physics {
-            conflict_rules.push(
-                "Attachment Carry precedes RigidBodyPhysics on carried prop until explicit Release/Detach".to_string(),
-            );
-        }
-    }
-
-    if wants_dialogue {
-        statuses.insert(
-            MotionCapabilityId::FacialExpression,
-            (FeatureNeedStatus::Required, "Emotional expression, gaze, and blinking".into()),
-        );
-        active_caps.insert(MotionCapabilityId::FacialExpression);
-        let speech_needed = intent.actors.iter().any(|a| a.speech_active)
-            || has_token(intent, &["dialogue", "dialog", "lipsync", "lip_sync", "speech", "talk"]);
-        if speech_needed {
-            statuses.insert(
-                MotionCapabilityId::LipSync,
-                (FeatureNeedStatus::Required, "Speech viseme synchronization".into()),
-            );
-            active_caps.insert(MotionCapabilityId::LipSync);
-            if intent.actors.iter().all(|a| a.audio_lipsync_path.is_none()) {
-                missing_inputs.push("Provide WAV audio or precomputed lipsync track (.levels.json) for spoken dialogue".to_string());
-            }
-        }
-    }
-
-    if wants_secondary {
-        statuses.insert(
-            MotionCapabilityId::SpringSecondary,
-            (FeatureNeedStatus::Optional, "Secondary hair/ribbon spring follow-through".into()),
-        );
-        active_caps.insert(MotionCapabilityId::SpringSecondary);
-    }
-    if wants_cloth {
-        statuses.insert(
-            MotionCapabilityId::ClothDeform,
-            (FeatureNeedStatus::Optional, "XPBD cloth deformation requested".into()),
-        );
-        active_caps.insert(MotionCapabilityId::ClothDeform);
-    }
-
-    if wants_camera {
-        statuses.insert(
-            MotionCapabilityId::CameraTracking,
-            (FeatureNeedStatus::Required, "Camera follow / framing goal active".into()),
-        );
-        active_caps.insert(MotionCapabilityId::CameraTracking);
-    }
-
-    if wants_mograph {
-        statuses.insert(
-            MotionCapabilityId::MotionGraphicsHtml,
-            (FeatureNeedStatus::Required, "2D HTML/SVG/Shape motion graphics overlay".into()),
-        );
-        statuses.insert(
-            MotionCapabilityId::KineticTypography,
-            (FeatureNeedStatus::Optional, "Title/text animation alongside scene".into()),
-        );
-        active_caps.insert(MotionCapabilityId::MotionGraphicsHtml);
-        active_caps.insert(MotionCapabilityId::KineticTypography);
-    }
-
-    if wants_wind {
-        statuses.insert(
-            MotionCapabilityId::ParticleWind,
-            (FeatureNeedStatus::Optional, "Ambient wind / CPU effect pass".into()),
-        );
-        active_caps.insert(MotionCapabilityId::ParticleWind);
-    }
-
-    // Check explicit or implicit requests for Unavailable external capabilities
-    let mut ext_checks: Vec<String> = intent.requested_external.clone();
-    for tok in ["fbx", "remotion", "video_pose_estimation_3d", "video_to_motion_3d", "wham", "gvhmr"] {
-        if has_token(intent, &[tok]) {
-            ext_checks.push(tok.to_string());
-        }
-    }
-    let mut seen_ext = BTreeSet::new();
-    for raw in ext_checks {
-        let norm = raw.trim().to_ascii_lowercase();
-        if norm.is_empty() {
-            continue;
-        }
-        if norm.contains("remotion") && seen_ext.insert("remotion".to_string()) {
-            unavailable_requests.push(UnavailableFeatureRequest {
-                requested: raw,
-                reason: "Remotion is forbidden by browser-first architecture; use native HtmlMotion runtime".into(),
-                local_fallback: "engine.html_am (aetheria-motion.js + headless Chromium CDP)".into(),
-            });
-        } else if norm.contains("fbx") && seen_ext.insert("fbx".to_string()) {
-            unavailable_requests.push(UnavailableFeatureRequest {
-                requested: raw,
-                reason: "Proprietary FBX parser is not bundled natively in aetheria-rig".into(),
-                local_fallback: "Convert asset externally to .glb/.gltf or .bvh before ingestion".into(),
-            });
-        } else if (norm.contains("video_pose")
-            || norm.contains("video_to_motion")
-            || norm.contains("wham")
-            || norm.contains("gvhmr"))
-            && seen_ext.insert("video_pose_estimation_3d".to_string())
-        {
-            statuses.insert(
-                MotionCapabilityId::VideoPoseEstimation3d,
-                (FeatureNeedStatus::Unavailable, "Unlicensed / uninstalled monocular 3D ML model weights".into()),
-            );
-            unavailable_requests.push(UnavailableFeatureRequest {
-                requested: raw,
-                reason: "Monocular 3D video pose sidecar is Unavailable (license/weight gate)".into(),
-                local_fallback: "core/ref_extractor/marker_tracker.py + engine.mocap_retarget (BVH/marker solver)".into(),
-            });
-        }
-    }
-
-    // Fallback when a simple scene didn't match specific tags: keep minimal Html2d or Camera/Locomotion
-    if active_caps.is_empty() && !unavailable_requests.is_empty() {
-        statuses.insert(
-            MotionCapabilityId::Locomotion,
-            (FeatureNeedStatus::Optional, "Fallback base idle/pose evaluator".into()),
-        );
-        active_caps.insert(MotionCapabilityId::Locomotion);
     }
 
     let selected_caps_vec: Vec<MotionCapabilityId> = active_caps.iter().copied().collect();
@@ -381,7 +472,6 @@ pub fn select_motion_features(
         registry.resolve_execution_chain(&selected_caps_vec)?
     };
 
-    // Populate Irrelevant / Unavailable classifications across full catalog for transparent inspection
     let all_caps = [
         MotionCapabilityId::Locomotion,
         MotionCapabilityId::GaitBlending,
@@ -429,6 +519,8 @@ pub fn select_motion_features(
         unavailable_requests,
         conflict_resolution_rules: conflict_rules,
         missing_inputs,
+        normalized,
+        unsupported,
     })
 }
 
@@ -517,5 +609,105 @@ mod tests {
         let plan = select_motion_features_default(&intent).expect("unavailable check");
         assert_eq!(plan.unavailable_requests.len(), 3);
         assert_eq!(status_of(&plan, MotionCapabilityId::VideoPoseEstimation3d), FeatureNeedStatus::Unavailable);
+    }
+
+    #[test]
+    fn u2_explicit_capabilities_25_typos_12_counter_briefs_and_12_free_verbs() {
+        let reg = discover_motion_engines();
+        // 1. Explicit LLM-selected capabilities[] resolve chain cleanly
+        let exp = SceneMotionIntent {
+            summary: "custom scene".into(),
+            capabilities: vec!["locomotion".into(), "camera_tracking".into()],
+            ..Default::default()
+        };
+        let plan_exp = select_motion_features(&exp, &reg).expect("explicit caps");
+        assert!(plan_exp.selected_capabilities.contains(&MotionCapabilityId::Locomotion));
+        assert!(plan_exp.selected_capabilities.contains(&MotionCapabilityId::CameraTracking));
+        assert!(plan_exp.unsupported.is_empty());
+
+        // 2. >= 25 capability typos -> 100% rejected with [PERIKSA] and >= 90% top-1 didYouMean
+        let typos = [
+            ("locomotn", "locomotion"),
+            ("locomoton", "locomotion"),
+            ("gait_blendng", "gait_blending"),
+            ("two_bon_ik", "two_bone_ik"),
+            ("ccd_k", "ccd_ik"),
+            ("fot_lock", "foot_lock"),
+            ("foot_lok", "foot_lock"),
+            ("rigd_body_physics", "rigid_body_physics"),
+            ("rigid_body_physic", "rigid_body_physics"),
+            ("balistic_trajectory", "ballistic_trajectory"),
+            ("bvh_retaget", "bvh_retarget"),
+            ("gltf_retaget", "gltf_retarget"),
+            ("mocap_cleanp", "mocap_cleanup"),
+            ("spring_secondry", "spring_secondary"),
+            ("cloth_defrm", "cloth_deform"),
+            ("facial_expresson", "facial_expression"),
+            ("facal_expression", "facial_expression"),
+            ("lip_syn", "lip_sync"),
+            ("attachment_handof", "attachment_handoff"),
+            ("camera_trackng", "camera_tracking"),
+            ("camra_tracking", "camera_tracking"),
+            ("motion_graphcs_html", "motion_graphics_html"),
+            ("kinetic_typogrphy", "kinetic_typography"),
+            ("particle_wnd", "particle_wind"),
+            ("partcle_wind", "particle_wind"),
+        ];
+        let mut top1_hits = 0usize;
+        for (bad, expected) in typos {
+            let err = select_motion_features(
+                &SceneMotionIntent {
+                    summary: "typo".into(),
+                    capabilities: vec![bad.into()],
+                    ..Default::default()
+                },
+                &reg,
+            )
+            .unwrap_err();
+            assert!(err.contains("[PERIKSA]"), "missing [PERIKSA] for {bad}: {err}");
+            if err.contains(&format!("didYouMean: [\"{expected}\"")) {
+                top1_hits += 1;
+            }
+        }
+        assert!(top1_hits * 10 >= typos.len() * 9, "top-1 didYouMean {top1_hits}/{} < 90%", typos.len());
+
+        // 3. 12 counter-briefs (landscape, panik, panci, jalan raya, air terjun, etc.) trigger ZERO capabilities
+        for counter in [
+            "A calm landscape with a small island",
+            "Anak panik melihat kupu-kupu",
+            "Uap naik dari panci di atas meja",
+            "Mobil melaju di jalan raya yang sepi",
+            "Prune old branches before autumn waterfall",
+            "Passing passport control at the airport",
+            "Windmill company banner on a quiet hill",
+            "Running water in a shallow stream",
+            "Throwback photo of an old bridge",
+            "Ballad of a quiet harbor",
+            "Dialog kotak kayu di gudang tua",
+            "Title deed of the farmhouse",
+        ] {
+            let p = select_motion_features(&SceneMotionIntent { summary: counter.into(), ..Default::default() }, &reg).unwrap();
+            assert!(p.selected_capabilities.is_empty(), "counter '{counter}' triggered {:?}", p.selected_capabilities);
+            assert!(!p.unsupported.is_empty(), "empty free-text '{counter}' must report unsupported");
+        }
+
+        // 4. 12 free verbs outside catalog -> honest unsupported, never silent empty success
+        for verb in [
+            "terbang", "menari_balet", "memotong_sayur", "memanjat_tebing", "berenang",
+            "mendayung", "meluncur_es", "menyelam", "memanah", "mengukir", "menyulam", "bersepeda",
+        ] {
+            let p = select_motion_features(
+                &SceneMotionIntent { summary: "free verb".into(), actions: vec![verb.into()], ..Default::default() },
+                &reg,
+            )
+            .unwrap();
+            assert!(p.selected_capabilities.is_empty());
+            assert!(!p.unsupported.is_empty(), "free verb '{verb}' must report unsupported");
+        }
+
+        // 5. U2 rg check: non-test feature_selector.rs has zero `has_token` substring matcher
+        let src = include_str!("feature_selector.rs");
+        let non_test = src.split("#[cfg(test)]").next().unwrap_or(src);
+        assert!(!non_test.contains("has_token"), "has_token must not exist in non-test Rust");
     }
 }

@@ -276,6 +276,37 @@ impl MotionEngineRegistry {
             "engines": self.engines,
         })
     }
+
+    /// Compact `<= 2 KiB` capability summary generated directly from registry (U9).
+    pub fn describe_capabilities_compact(&self) -> Value {
+        let caps: Vec<Value> = self
+            .engines
+            .iter()
+            .map(|e| {
+                json!({
+                    "id": e.id,
+                    "caps": e.provides_capabilities,
+                    "readiness": e.readiness,
+                    "deps": e.depends_on,
+                })
+            })
+            .collect();
+        let mut out = json!({
+            "ok": true,
+            "topic": "capabilities",
+            "usage": "universal_motion.orchestrate({ intent: { capabilities[], scenePlan: { beats[] } } })",
+            "engines": caps,
+        });
+        if serde_json::to_string(&out).map_or(0, |s| s.len()) > 2048 {
+            let slim: Vec<Value> = self
+                .engines
+                .iter()
+                .map(|e| json!({ "id": e.id, "caps": e.provides_capabilities, "readiness": e.readiness }))
+                .collect();
+            out["engines"] = Value::Array(slim);
+        }
+        out
+    }
 }
 
 /// Discovers and constructs the authoritative catalog of Aetheria's motion engines.

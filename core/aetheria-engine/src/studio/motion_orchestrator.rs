@@ -702,6 +702,7 @@ mod tests {
                 mograph_elements: vec!["title_card".into()],
                 wind_active: true,
                 requested_external: vec![],
+                ..Default::default()
             },
             duration_sec: Some(4.0),
             fps: Some(30),

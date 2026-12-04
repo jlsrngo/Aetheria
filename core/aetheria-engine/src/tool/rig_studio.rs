@@ -28,7 +28,7 @@ pub fn rig_studio_tool_definition() -> Value {
             "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa` (+ shortlist `gateReport`), `render`, `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset`, `blueprint_validate`, `blueprint_build`, `compare_silhouette` (legacy single-image or opt-in multi-view `views[]` with aspect-preserving bands & overlays), `sheet_ingest` (detect panels with shadow-safe matte + data-driven OKLab palette sidecar `sheet.json`), `sdf_extrude`, `sheet_split`, `visual_hull`, `auto_rig_hull`, `bake_turnaround`, `asset_validate` (validate assets.json + review.json + SHA-256 freshness), `cutout_propose` (non-destructive 2.5D part offset & topological z-order proposal + overlay), `cutout_adjust` (reversible adjustment ledger apply/revert_last/approve), `job_ledger` (idempotent job status/record_intent/transition)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
-        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors"], "description": "For `describe`: optional compact topic (`<= 2 KiB`, generated from data)." },
+        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan"], "description": "For `describe`: optional compact topic (`<= 2 KiB`, generated from data)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
         "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/` (e.g. `anime-short.mp4`)." },
         "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip (default: `output/rig-qa-strip.png`)." },
@@ -227,6 +227,9 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
     match action.as_str() {
         "describe" => {
             if let Some(topic) = args.get("topic").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                if topic.eq_ignore_ascii_case("capabilities") {
+                    return crate::studio::motion_registry::discover_motion_engines().describe_capabilities_compact();
+                }
                 return match aetheria_rig::intent_feedback::describe_topic_compact(topic) {
                     Ok(v) => v,
                     Err(e) => json!({ "ok": false, "error": e }),

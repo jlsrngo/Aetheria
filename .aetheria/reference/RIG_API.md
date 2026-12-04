@@ -21,7 +21,8 @@ Untuk permintaan gerak biasa, nyatakan **WHAT** via field beat (`yawTo`, `moveTo
 }
 ```
 
-- **Workflow:** (1) panggil `rig_studio({ action: "describe", topic: "recipes" })` (`topics`: `recipes | channels | semantics | errors`, masing-masing `<= 2 KiB`); (2) tulis `rig-film.json`; (3) verifikasi lewat `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` -> baca `digest`, `unknownKeys`, `normalized`, `suggestions[].patch` (RFC 6902), `qaV2`; (4) jalankan `render` setelah `status == "pass"`.
+- **Workflow:** (1) panggil `rig_studio({ action: "describe", topic: "recipes" })` (`topics`: `recipes | channels | semantics | errors | capabilities`, masing-masing `<= 2 KiB`); (2) tulis `rig-film.json`; (3) verifikasi lewat `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` -> baca `digest`, `unknownKeys`, `normalized`, `suggestions[].patch` (RFC 6902), `qaV2`; (4) jalankan `render` setelah `status == "pass"`.
+- **Alur Konsep Universal (`universal_motion`):** (1) `discover_capabilities` -> (2) tulis `intent` (`capabilities[]` + `scenePlan.beats[]`) -> (3) `orchestrate` + `design_preview` (cek gratis sebelum render) -> (4) QC stills -> `render` + `qa` & laporan jujur.
 - **Durasi otomatis:** bila `durationSec` pada `intent` dihilangkan, mesin memakai sisa panjang beat diklem ke rentang resep (dengan peringatan bernomor bila beat terlalu pendek).
 - **Aturan tumpukan (`overlay`):** `intent` beat berjalan dalam waktu lokal beat setelah `actor` overlay dan sebelum `focusTarget`/`reachProp`. Dua `intent` pada satu beat tidak boleh menyentuh `group` tulang yang sama (`[PERIKSA]`). Identitas tak dikenal selalu gagal eksplisit `[PERIKSA]` dengan kandidat terdekat (tanpa fallback diam-diam).
 
