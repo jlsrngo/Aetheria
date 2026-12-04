@@ -148,6 +148,7 @@ fn part9_to_13_domains_qa_loop_style_cache_and_scene_render() {
 
     // RigScene integration render with PropSpec.generator
     let mut film = RigFilmSpec::default();
+    film.fps = 24;
     film.width = 160;
     film.height = 120;
     film.stage = StageSpec {

@@ -43,6 +43,7 @@ fn main() {
     }
 
     let mut film = RigFilmSpec::default();
+    film.fps = 24;
     film.width = 480;
     film.height = 360;
     film.stage = StageSpec {

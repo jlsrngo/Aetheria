@@ -41,6 +41,7 @@ fn base_spec_with_table_and_cup() -> RigFilmSpec {
             from_t: Some(1.0),
             to_t: Some(2.0),
         }),
+        generator: None,
     });
     spec
 }
