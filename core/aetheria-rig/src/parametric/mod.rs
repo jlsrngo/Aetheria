@@ -11,4 +11,6 @@
 //! - Part 12: `qa_loop` (quantitative geometry lint & refinement diagnostics)
 //! - Part 13: `cache` (bounded deterministic parametric mesh cache)
 
+pub mod geometry_core;
+
 pub const PARAMETRIC_ENGINE_VERSION: u32 = 1;
