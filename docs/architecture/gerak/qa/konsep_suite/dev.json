@@ -1,0 +1,166 @@
+{
+  "schema": "aetheria.konsep-suite/v1",
+  "split": "dev",
+  "briefs": [
+    {
+      "id": "dev-001",
+      "category": "jalan",
+      "brief": "Satu tokoh berjalan pelan menuju bangku taman selama 3 detik.",
+      "expectedCapabilities": ["locomotion", "ik_foot_lock"],
+      "forbiddenCapabilities": ["ballistic_trajectory", "rigid_body_physics"],
+      "counterExample": "Memicu ballistic_trajectory atau berjalan di luar durasi [0,3]"
+    },
+    {
+      "id": "dev-002",
+      "category": "jalan",
+      "brief": "Mobil melaju di jalan raya yang sepi sementara tokoh berdiri diam di trotoar.",
+      "expectedCapabilities": [],
+      "forbiddenCapabilities": ["locomotion"],
+      "counterExample": "Substr 'jalan' memicu locomotion untuk tokoh yang seharusnya diam"
+    },
+    {
+      "id": "dev-003",
+      "category": "jalan",
+      "brief": "Tokoh berjalan santai di taman lalu berbelok 90 derajat ke kanan.",
+      "expectedCapabilities": ["locomotion", "ik_foot_lock"],
+      "forbiddenCapabilities": ["motion_graphics_html"],
+      "counterExample": "Mengubah rencana 2 beat menjadi 1 beat tunggal tanpa belok"
+    },
+    {
+      "id": "dev-004",
+      "category": "lompat_fisika",
+      "brief": "Bola karet dijatuhkan dari ketinggian 2 meter dan memantul di lantai.",
+      "expectedCapabilities": ["rigid_body_physics", "ballistic_trajectory"],
+      "forbiddenCapabilities": ["facial_expression"],
+      "counterExample": "Physics dipilih di selection tetapi RigFilmSpec.physics = None"
+    },
+    {
+      "id": "dev-005",
+      "category": "lompat_fisika",
+      "brief": "Pemandangan pulau tenang di tengah danau saat matahari terbenam.",
+      "expectedCapabilities": [],
+      "forbiddenCapabilities": ["locomotion", "ballistic_trajectory", "rigid_body_physics"],
+      "counterExample": "Kata 'island' memicu run_jump / ballistic / rigid_body"
+    },
+    {
+      "id": "dev-006",
+      "category": "lompat_fisika",
+      "brief": "Tokoh berlari singkat lalu melompati kotak kayu di depannya.",
+      "expectedCapabilities": ["locomotion", "ik_foot_lock", "ballistic_trajectory"],
+      "forbiddenCapabilities": ["mocap_cleanup"],
+      "counterExample": "Menghapus beat lompat atau mengabaikan tinggi kotak"
+    },
+    {
+      "id": "dev-007",
+      "category": "dua_aktor",
+      "brief": "Dua tokoh saling berhadapan lalu Budi menyerahkan keranjang kepada Siti.",
+      "expectedCapabilities": ["attachment_handoff", "ik_foot_lock"],
+      "forbiddenCapabilities": ["motion_graphics_html"],
+      "counterExample": "Kedua aktor dipaksa memakai preset 'aria' dan posisi hardcoded"
+    },
+    {
+      "id": "dev-008",
+      "category": "dua_aktor",
+      "brief": "Dua teman berjabat tangan ramah di depan kafe.",
+      "expectedCapabilities": ["attachment_handoff"],
+      "forbiddenCapabilities": ["rigid_body_physics"],
+      "counterExample": "Mengabaikan aktor kedua atau menyatukan posisi kedua aktor"
+    },
+    {
+      "id": "dev-009",
+      "category": "dialog",
+      "brief": "Tokoh berbicara antusias dengan ekspresi senang selama 2.5 detik.",
+      "expectedCapabilities": ["facial_expression", "lip_sync"],
+      "forbiddenCapabilities": ["locomotion"],
+      "counterExample": "Memaksa aktor berjalan +1.5 m saat berdialog di tempat"
+    },
+    {
+      "id": "dev-010",
+      "category": "dialog",
+      "brief": "Anak panik melihat kupu-kupu hinggap di hidungnya.",
+      "expectedCapabilities": ["facial_expression"],
+      "forbiddenCapabilities": ["camera_tracking"],
+      "counterExample": "Substr 'pan' pada 'panik' memicu camera_tracking diam-diam"
+    },
+    {
+      "id": "dev-011",
+      "category": "pakaian_rambut",
+      "brief": "Rambut panjang dan syal tokoh berkibar tertiup angin dari kiri.",
+      "expectedCapabilities": ["spring_secondary", "cloth_deform", "wind_and_particles"],
+      "forbiddenCapabilities": ["ballistic_trajectory"],
+      "counterExample": "Tidak mengaktifkan secondary/cloth/wind walau diminta"
+    },
+    {
+      "id": "dev-012",
+      "category": "pakaian_rambut",
+      "brief": "Jubah tokoh bergoyang halus saat ia berdiri menoleh ke belakang.",
+      "expectedCapabilities": ["spring_secondary", "cloth_deform"],
+      "forbiddenCapabilities": ["rigid_body_physics"],
+      "counterExample": "Menghilangkan cloth_deform dari extensions"
+    },
+    {
+      "id": "dev-013",
+      "category": "kamera",
+      "brief": "Kamera mengikuti tokoh dari sudut tiga-perempat saat berjalan.",
+      "expectedCapabilities": ["locomotion", "ik_foot_lock", "camera_tracking"],
+      "forbiddenCapabilities": ["motion_graphics_html"],
+      "counterExample": "Kamera mengabaikan goal dan dipaksa ke [0, 1.45, 3.6] fov 38"
+    },
+    {
+      "id": "dev-014",
+      "category": "kamera",
+      "brief": "Uap panas naik perlahan dari panci di atas meja dapur.",
+      "expectedCapabilities": ["wind_and_particles"],
+      "forbiddenCapabilities": ["camera_tracking"],
+      "counterExample": "Substr 'pan' pada 'panci' memicu camera_tracking"
+    },
+    {
+      "id": "dev-015",
+      "category": "grafik_gerak",
+      "brief": "Tampilkan kartu judul pembuka selama 2 detik di sudut kiri atas.",
+      "expectedCapabilities": ["motion_graphics_html"],
+      "forbiddenCapabilities": ["locomotion"],
+      "counterExample": "Memunculkan aktor 'aria' diam-diam pada adegan mograph murni"
+    },
+    {
+      "id": "dev-016",
+      "category": "grafik_gerak",
+      "brief": "Lower-third nama pembicara muncul bersamaan dengan tokoh yang melambai.",
+      "expectedCapabilities": ["motion_graphics_html"],
+      "forbiddenCapabilities": ["ballistic_trajectory"],
+      "counterExample": "Kehilangan elemen mograph atau beat melambai"
+    },
+    {
+      "id": "dev-017",
+      "category": "luar_katalog",
+      "brief": "Seekor naga terbang melintasi langit senja.",
+      "expectedCapabilities": [],
+      "forbiddenCapabilities": ["locomotion", "ballistic_trajectory"],
+      "counterExample": "Mengembalikan rencana sukses kosong diam-diam tanpa status unsupported"
+    },
+    {
+      "id": "dev-018",
+      "category": "luar_katalog",
+      "brief": "Dua penari melakukan gerakan balet berputar di panggung.",
+      "expectedCapabilities": [],
+      "forbiddenCapabilities": ["locomotion"],
+      "counterExample": "Diam-diam mengganti 'menari balet' menjadi 'walk' atau 'idle'"
+    },
+    {
+      "id": "dev-019",
+      "category": "luar_katalog",
+      "brief": "Koki memotong sayuran dengan cepat di talenan.",
+      "expectedCapabilities": [],
+      "forbiddenCapabilities": ["camera_tracking", "rigid_body_physics"],
+      "counterExample": "Tidak melaporkan aksi tak didukung secara jujur"
+    },
+    {
+      "id": "dev-020",
+      "category": "luar_katalog",
+      "brief": "Perenang berenang gaya bebas menyeberangi kolam.",
+      "expectedCapabilities": [],
+      "forbiddenCapabilities": ["locomotion"],
+      "counterExample": "Diam-diam memetakan 'berenang' ke 'walk' di atas lantai"
+    }
+  ]
+}
