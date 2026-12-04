@@ -15,6 +15,7 @@ pub mod domains;
 pub mod generator;
 pub mod geometry_core;
 pub mod grammar;
+pub mod qa_loop;
 pub mod scene_desc;
 pub mod style_desc;
 
