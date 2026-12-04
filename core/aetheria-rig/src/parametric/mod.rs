@@ -11,6 +11,7 @@
 //! - Part 12: `qa_loop` (quantitative geometry lint & refinement diagnostics)
 //! - Part 13: `cache` (bounded deterministic parametric mesh cache)
 
+pub mod domains;
 pub mod generator;
 pub mod geometry_core;
 pub mod grammar;
