@@ -24,11 +24,11 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sheet_ingest", "sdf_extrude", "sheet_split", "visual_hull", "auto_rig_hull", "bake_turnaround", "asset_validate", "cutout_propose", "cutout_adjust", "job_ledger"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa` (+ shortlist `gateReport`), `render`, `sprite_ingest`, `cutout_slice`, `cutout_bind`, `list_skins`, `set_skin_preset`, `blueprint_validate`, `blueprint_build`, `compare_silhouette` (legacy single-image or opt-in multi-view `views[]` with aspect-preserving bands & overlays), `sheet_ingest` (detect panels with shadow-safe matte + data-driven OKLab palette sidecar `sheet.json`), `sdf_extrude`, `sheet_split`, `visual_hull`, `auto_rig_hull`, `bake_turnaround`, `asset_validate` (validate assets.json + review.json + SHA-256 freshness), `cutout_propose` (non-destructive 2.5D part offset & topological z-order proposal + overlay), `cutout_adjust` (reversible adjustment ledger apply/revert_last/approve), `job_ledger` (idempotent job status/record_intent/transition)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "cutout_slice", "cutout_bind", "list_skins", "set_skin_preset", "blueprint_validate", "blueprint_build", "compare_silhouette", "sheet_ingest", "sdf_extrude", "sheet_split", "visual_hull", "auto_rig_hull", "bake_turnaround", "asset_validate", "cutout_propose", "cutout_adjust", "job_ledger", "artist_plan", "artist_repair"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, ..., `artist_plan` (compile & validate `Artist3dConstructionPlan` + optional preview PNG), `artist_repair` (targeted single-component repair on an `Artist3dConstructionPlan`)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
-        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan"], "description": "For `describe`: optional compact topic (`<= 2 KiB`, generated from data)." },
+        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops"], "description": "For `describe`: optional compact topic (`<= 2 KiB`, generated from data)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
         "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/` (e.g. `anime-short.mp4`)." },
         "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip (default: `output/rig-qa-strip.png`)." },
@@ -235,9 +235,12 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                         .styles.into_iter().map(|s| s.id).collect();
                     return json!({ "ok": true, "topic": "styles", "schema": "aetheria.style/v1", "usage": "Set RigFilmSpec.style or scenePlan.style to an id or *.style.json path", "styles": styles });
                 }
+                if topic.eq_ignore_ascii_case("geometry_ops") {
+                    return crate::studio::artist_3d::describe_geometry_ops_compact();
+                }
                 if topic.eq_ignore_ascii_case("props") {
-                    let kinds = aetheria_rig::world_catalog::PropCatalog::load_embedded().all_kinds();
-                    return json!({ "ok": true, "topic": "props", "usage": "Use kind from catalog, *.prop.json, or sdf_mesh:<glb>", "kinds": kinds });
+                    let kinds = aetheria_rig::world_catalog::PropCatalog::cached().all_kinds();
+                    return json!({ "ok": true, "topic": "props", "usage": "Use kind from catalog, *.prop.json, sdf_mesh:<glb>, or PropSpec.generator", "kinds": kinds });
                 }
                 if topic.eq_ignore_ascii_case("plan") {
                     return json!({ "ok": true, "topic": "plan", "schema": "SceneMotionIntent.scenePlan", "fields": ["actors[{id,preset|blueprintPath,pos,yaw}]", "props[{id,kind,pos,color}]", "beats[{id,t,actor,base,intent,expression}]", "camera", "physics", "style"] });
@@ -919,6 +922,47 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "cutout_propose" => crate::tool::rig_pipeline_cmds::execute_cutout_propose(workspace_dir, args).await,
         "cutout_adjust" => crate::tool::rig_pipeline_cmds::execute_cutout_adjust(workspace_dir, args).await,
         "job_ledger" => crate::tool::rig_pipeline_cmds::execute_job_ledger(workspace_dir, args).await,
+        "artist_plan" => {
+            let Some(plan_val) = args.get("plan") else {
+                return json!({ "ok": false, "error": "[PERIKSA] artist_plan requires `plan` object" });
+            };
+            let plan: crate::studio::artist_3d::Artist3dConstructionPlan = match serde_json::from_value(plan_val.clone()) {
+                Ok(p) => p,
+                Err(e) => return json!({ "ok": false, "error": format!("[PERIKSA] invalid Artist3dConstructionPlan: {e}") }),
+            };
+            let preview_path = match args.get("previewOutPath").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                Some(rel) => match resolve_isolated_path(workspace_dir, rel) {
+                    Ok(p) => Some(p),
+                    Err(e) => return json!({ "ok": false, "error": e }),
+                },
+                None => None,
+            };
+            match crate::studio::artist_3d::execute_artist_plan(&plan, preview_path.as_deref()) {
+                Ok(rep) => serde_json::to_value(rep).unwrap_or_else(|e| json!({ "ok": false, "error": e.to_string() })),
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
+        "artist_repair" => {
+            let (Some(plan_val), Some(comp_id), Some(repl_val)) = (
+                args.get("plan"),
+                args.get("componentId").and_then(Value::as_str),
+                args.get("replacement"),
+            ) else {
+                return json!({ "ok": false, "error": "[PERIKSA] artist_repair requires `plan`, `componentId`, and `replacement`" });
+            };
+            let mut plan: crate::studio::artist_3d::Artist3dConstructionPlan = match serde_json::from_value(plan_val.clone()) {
+                Ok(p) => p,
+                Err(e) => return json!({ "ok": false, "error": format!("[PERIKSA] invalid plan: {e}") }),
+            };
+            let repl: crate::studio::artist_3d::ArtistComponentSpec = match serde_json::from_value(repl_val.clone()) {
+                Ok(r) => r,
+                Err(e) => return json!({ "ok": false, "error": format!("[PERIKSA] invalid replacement: {e}") }),
+            };
+            match crate::studio::artist_3d::repair_artist_component(&mut plan, comp_id, repl, None) {
+                Ok(rep) => json!({ "ok": true, "report": rep, "updatedPlan": plan }),
+                Err(e) => json!({ "ok": false, "error": e }),
+            }
+        }
         other => json!({
             "ok": false,
             "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | cutout_slice | cutout_bind | blueprint_validate | blueprint_build | compare_silhouette | sheet_ingest | sdf_extrude | sheet_split | visual_hull | auto_rig_hull | bake_turnaround | asset_validate | cutout_propose | cutout_adjust | job_ledger.", other)
