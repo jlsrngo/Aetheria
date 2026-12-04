@@ -273,6 +273,8 @@ pub struct PhysicsSceneSpec {
     pub joints: Vec<PhysicsJointSpec>,
     #[serde(default)]
     pub impulses: Vec<TimedImpulseSpec>,
+    #[serde(default, alias = "wind")]
+    pub force_field: Option<crate::sim_core::SimForceField>,
 }
 
 fn default_gravity() -> [f32; 3] {
@@ -290,6 +292,7 @@ impl Default for PhysicsSceneSpec {
             bodies: Vec::new(),
             joints: Vec::new(),
             impulses: Vec::new(),
+            force_field: None,
         }
     }
 }
@@ -584,6 +587,14 @@ pub fn validate_physics_scene(scene: &PhysicsSceneSpec) -> Result<(), String> {
             check_vec3(t, &format!("impulse '{}'.torque", imp.body_id))?;
         }
     }
+    if let Some(ref ff) = scene.force_field {
+        check_vec3(ff.gravity, "force_field.gravity")?;
+        check_vec3(ff.wind_accel, "force_field.wind_accel")?;
+        check_vec3(ff.wind_gust_amp, "force_field.wind_gust_amp")?;
+        if !ff.wind_gust_hz.is_finite() || ff.wind_gust_hz < 0.0 {
+            return Err("[PERIKSA] force_field.wind_gust_hz must be finite >= 0".to_string());
+        }
+    }
     Ok(())
 }
 
@@ -607,6 +618,7 @@ pub struct PhysicsWorld {
     collider_to_body_id: HashMap<ColliderHandle, String>,
     step_count: usize,
     sim_time_sec: f32,
+    force_field: Option<crate::sim_core::SimForceField>,
     pub contact_events: Vec<ContactEventRecord>,
 }
 
@@ -641,6 +653,7 @@ impl PhysicsWorld {
             collider_to_body_id: HashMap::new(),
             step_count: 0,
             sim_time_sec: 0.0,
+            force_field: scene.force_field,
             contact_events: Vec::new(),
         };
 
@@ -825,6 +838,24 @@ impl PhysicsWorld {
     }
 
     pub fn step(&mut self, dt_sec: f32) {
+        if let Some(ff) = self.force_field {
+            let phase = self.sim_time_sec * ff.wind_gust_hz * std::f32::consts::TAU;
+            let gust = phase.sin();
+            let wx = ff.wind_accel[0] + ff.wind_gust_amp[0] * gust;
+            let wy = ff.wind_accel[1] + ff.wind_gust_amp[1] * gust;
+            let wz = ff.wind_accel[2] + ff.wind_gust_amp[2] * gust;
+            if wx.abs() > 1e-6 || wy.abs() > 1e-6 || wz.abs() > 1e-6 {
+                let wf = Vector::new(wx, wy, wz);
+                for &handle in self.body_handles.values() {
+                    if let Some(rb) = self.bodies.get_mut(handle) {
+                        if rb.is_dynamic() {
+                            rb.reset_forces(false);
+                            rb.add_force(wf, true);
+                        }
+                    }
+                }
+            }
+        }
         self.integration_parameters.dt = dt_sec;
         self.pipeline.step(
             self.gravity,

@@ -170,6 +170,12 @@ pub struct PhysicsIntentDoc {
     #[serde(default)]
     pub gravity: Option<[f32; 3]>,
     #[serde(default)]
+    pub wind: Option<[f32; 3]>,
+    #[serde(default)]
+    pub wind_gust_amp: Option<[f32; 3]>,
+    #[serde(default)]
+    pub wind_gust_hz: Option<f32>,
+    #[serde(default)]
     pub duration_sec: Option<f32>,
     #[serde(default)]
     pub fps: Option<f32>,
@@ -349,12 +355,24 @@ pub fn compile_physics_intent_json(raw: Value) -> Result<(String, PhysicsSceneSp
         return Err("[PERIKSA] physics_intent requires `physics` or non-empty `objects`".to_string());
     }
 
+    let force_field = if doc.wind.is_some() || doc.wind_gust_amp.is_some() {
+        Some(crate::sim_core::SimForceField {
+            gravity: doc.gravity.unwrap_or(DEFAULT_GRAVITY_M_S2),
+            wind_accel: doc.wind.unwrap_or([0.0, 0.0, 0.0]),
+            wind_gust_amp: doc.wind_gust_amp.unwrap_or([0.0, 0.0, 0.0]),
+            wind_gust_hz: doc.wind_gust_hz.unwrap_or(1.4),
+        })
+    } else {
+        None
+    };
+
     let scene = PhysicsSceneSpec {
         gravity: doc.gravity.unwrap_or(DEFAULT_GRAVITY_M_S2),
         fixed_dt: DEFAULT_FIXED_DT,
         bodies,
         joints,
         impulses,
+        force_field,
     };
     validate_physics_scene(&scene)?;
     Ok((intent_kind, scene, duration_sec, sample_fps))
@@ -376,7 +394,16 @@ pub fn evaluate_deformable_intent_json(raw: Value) -> Result<DeformableIntentRes
 
     match intent_kind.as_str() {
         "cloth" => {
-            let spec = doc.cloth.unwrap_or_default();
+            let mut spec = doc.cloth.unwrap_or_default();
+            if let Some(w) = doc.wind {
+                spec.wind_accel = w;
+            }
+            if let Some(ga) = doc.wind_gust_amp {
+                spec.wind_gust_amp = ga;
+            }
+            if let Some(hz) = doc.wind_gust_hz {
+                spec.wind_gust_hz = hz;
+            }
             let bake = simulate_cloth_mesh(&spec, &[], floor_y, duration_sec, sample_fps)?;
             Ok(DeformableIntentResult::Cloth {
                 duration_sec,
@@ -385,7 +412,16 @@ pub fn evaluate_deformable_intent_json(raw: Value) -> Result<DeformableIntentRes
             })
         }
         "soft_body" | "softbody" => {
-            let spec = doc.soft_body.unwrap_or_default();
+            let mut spec = doc.soft_body.unwrap_or_default();
+            if let Some(w) = doc.wind {
+                spec.wind_accel = w;
+            }
+            if let Some(ga) = doc.wind_gust_amp {
+                spec.wind_gust_amp = ga;
+            }
+            if let Some(hz) = doc.wind_gust_hz {
+                spec.wind_gust_hz = hz;
+            }
             let bake = simulate_soft_body(&spec, &[], floor_y, duration_sec, sample_fps)?;
             Ok(DeformableIntentResult::SoftBody {
                 duration_sec,
@@ -475,5 +511,67 @@ mod tests {
             let err_f = evaluate_physics_intent_cached(forbidden, None).expect_err("forbidden field");
             assert!(err_f.contains("[PERIKSA]"), "err={err_f}");
         }
+    }
+
+    #[test]
+    fn generic_wind_intent_drives_rigid_bodies_cloth_and_soft_bodies() {
+        let rb_wind = json!({
+            "intent": "drop",
+            "floor": false,
+            "gravity": [0.0, 0.0, 0.0],
+            "wind": [6.0, 0.0, 0.0],
+            "objects": [
+                { "id": "light", "massKg": 0.2, "initial": { "pos": [0.0, 1.0, 0.0] } },
+                { "id": "heavy", "massKg": 5.0, "initial": { "pos": [0.0, 1.0, 0.0] } }
+            ],
+            "durationSec": 0.8,
+            "fps": 30.0
+        });
+        let rb_res = evaluate_physics_intent_cached(rb_wind, None).expect("rb wind");
+        let last = rb_res.frames.last().unwrap();
+        let x_light = last.bodies["light"].position[0];
+        let x_heavy = last.bodies["heavy"].position[0];
+        assert!(x_light > x_heavy && x_heavy > 0.01, "light={x_light}, heavy={x_heavy}");
+
+        let cloth_no_wind = json!({
+            "intent": "cloth",
+            "durationSec": 0.5,
+            "fps": 30.0
+        });
+        let cloth_wind = json!({
+            "intent": "cloth",
+            "wind": [6.0, 0.0, 12.0],
+            "durationSec": 0.5,
+            "fps": 30.0
+        });
+        let DeformableIntentResult::Cloth { bake: cb_none, .. } =
+            evaluate_deformable_intent_json(cloth_no_wind).expect("cloth no wind")
+        else {
+            panic!("expected Cloth");
+        };
+        let DeformableIntentResult::Cloth { bake: cb, .. } =
+            evaluate_deformable_intent_json(cloth_wind).expect("cloth wind")
+        else {
+            panic!("expected Cloth");
+        };
+        let free_none = cb_none.frames.last().unwrap().vertices.last().unwrap();
+        let free_wind = cb.frames.last().unwrap().vertices.last().unwrap();
+        assert!(
+            free_wind[2] > free_none[2] + 0.02,
+            "wind must deflect cloth free edge along +Z: none={free_none:?} wind={free_wind:?}"
+        );
+
+        let sb_wind = json!({
+            "intent": "soft_body",
+            "wind": [8.0, 0.0, 0.0],
+            "durationSec": 0.5,
+            "fps": 30.0
+        });
+        let DeformableIntentResult::SoftBody { bake: sb, .. } =
+            evaluate_deformable_intent_json(sb_wind).expect("soft body wind")
+        else {
+            panic!("expected SoftBody");
+        };
+        assert!(sb.frames.last().unwrap().vertices[0][0] > sb.frames[0].vertices[0][0] + 0.05);
     }
 }

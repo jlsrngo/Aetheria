@@ -35,6 +35,12 @@ pub struct SoftBodySpec {
     pub damping: f32,
     #[serde(default = "default_gravity_y")]
     pub gravity_y: f32,
+    #[serde(default)]
+    pub wind_accel: [f32; 3],
+    #[serde(default)]
+    pub wind_gust_amp: [f32; 3],
+    #[serde(default = "default_gust_hz")]
+    pub wind_gust_hz: f32,
     #[serde(default = "default_fixed_dt")]
     pub fixed_dt: f32,
     #[serde(default = "default_substeps")]
@@ -66,6 +72,9 @@ fn default_damping() -> f32 {
 fn default_gravity_y() -> f32 {
     -9.81
 }
+fn default_gust_hz() -> f32 {
+    1.4
+}
 fn default_fixed_dt() -> f32 {
     1.0 / 120.0
 }
@@ -94,6 +103,9 @@ impl Default for SoftBodySpec {
             preserve_volume: default_preserve_volume(),
             damping: default_damping(),
             gravity_y: default_gravity_y(),
+            wind_accel: [0.0, 0.0, 0.0],
+            wind_gust_amp: [0.0, 0.0, 0.0],
+            wind_gust_hz: default_gust_hz(),
             fixed_dt: default_fixed_dt(),
             substeps: default_substeps(),
             iterations: default_iterations(),
@@ -236,6 +248,10 @@ pub fn validate_soft_body_spec(spec: &SoftBodySpec) -> Result<(), String> {
         }
     }
     if !spec.gravity_y.is_finite()
+        || !spec.wind_accel.iter().all(|v| v.is_finite())
+        || !spec.wind_gust_amp.iter().all(|v| v.is_finite())
+        || !spec.wind_gust_hz.is_finite()
+        || spec.wind_gust_hz < 0.0
         || !spec.damping.is_finite()
         || !(0.0..=0.95).contains(&spec.damping)
         || !spec.fixed_dt.is_finite()
@@ -265,6 +281,7 @@ pub struct SoftBodySim {
     rest_volume: f32,
     colliders: Vec<SimColliderProxy>,
     floor_y: Option<f32>,
+    sim_time_sec: f32,
 }
 
 impl SoftBodySim {
@@ -336,6 +353,7 @@ impl SoftBodySim {
             rest_volume,
             colliders,
             floor_y,
+            sim_time_sec: 0.0,
         })
     }
 
@@ -369,9 +387,14 @@ impl SoftBodySim {
         let sub_dt2 = (sub_dt * sub_dt).max(1e-8);
         let damp = (1.0 - self.spec.damping).powf(1.0 / self.spec.substeps as f32);
         let grav = Vec3::new(0.0, self.spec.gravity_y, 0.0);
+        let wind_base = Vec3::from_array(self.spec.wind_accel);
+        let gust_amp = Vec3::from_array(self.spec.wind_gust_amp);
         let thick = self.spec.thickness_m;
 
         for _ in 0..self.spec.substeps {
+            self.sim_time_sec += sub_dt;
+            let gust = (self.sim_time_sec * self.spec.wind_gust_hz * std::f32::consts::TAU).sin();
+            let wind_force = wind_base + gust_amp * gust;
             for i in 0..self.pos.len() {
                 if self.goal_weights[i] >= 0.999 {
                     self.pos[i] = self.goal_targets[i];
@@ -381,7 +404,8 @@ impl SoftBodySim {
                 let cur = self.pos[i];
                 let vel = (cur - self.prev_pos[i]) * damp;
                 self.prev_pos[i] = cur;
-                self.pos[i] = cur + vel + grav * sub_dt2;
+                let acc = grav + wind_force * self.inv_mass[i];
+                self.pos[i] = cur + vel + acc * sub_dt2;
             }
 
             self.edge_lambdas.fill(0.0);

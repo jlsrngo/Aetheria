@@ -33,6 +33,16 @@ pub struct PhysicsBakeRequest {
 
 /// Shared evaluation helper used by both `/api/studio/physics/intent` and the `physics_intent` agent tool.
 pub fn evaluate_intent_with_shared_cache(raw: Value) -> Result<Value, String> {
+    let intent_kind = raw
+        .get("intent")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_default();
+    if matches!(intent_kind.as_str(), "cloth" | "soft_body" | "softbody") {
+        let res = aetheria_rig::physics_intent::evaluate_deformable_intent_json(raw)?;
+        return serde_json::to_value(&res)
+            .map_err(|e| format!("[PERIKSA] failed serializing deformable physics result: {}", e));
+    }
     let mut guard = shared_cache()
         .lock()
         .map_err(|_| "[PERIKSA] physics bake cache lock poisoned".to_string())?;

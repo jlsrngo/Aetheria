@@ -430,6 +430,7 @@ mod tests {
             ],
             joints: Vec::new(),
             impulses: Vec::new(),
+            force_field: None,
         });
 
         let mut scene = RigScene::new(spec, None).expect("RigScene loads physics/cloth/constraints");
@@ -523,6 +524,7 @@ mod tests {
             ],
             joints: Vec::new(),
             impulses: Vec::new(),
+            force_field: None,
         };
         let sim = simulate_physics_scene(&scene_spec, 0.8, 30.0).expect("trimesh + compound");
         let last_y = sim.frames.last().unwrap().bodies["compound_prop"].position[1];
