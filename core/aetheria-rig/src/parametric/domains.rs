@@ -2,7 +2,7 @@
 //! furniture, machine, primitive, and recursive composite evaluation.
 
 use crate::mesh::MeshData;
-use crate::parametric::forma_bridge::forma_boolean;
+use crate::parametric::forma_bridge::{forma_boolean, forma_mirror_mesh};
 use crate::parametric::generator::{
     enforce_mesh_budget, GeneratorRegistry, ParametricFamily, ParametricGeneratorSpec, SeededRng,
     MAX_RECURSION_DEPTH,
@@ -13,7 +13,7 @@ use crate::parametric::geometry_core::{
     prim_sphere, prim_torus, quat_from_euler_deg, revolve_profile, sample_catmull_rom,
     sweep_along_path, transform_mesh, Profile2d,
 };
-use crate::parametric::grammar::{apply_operators, facade_division, mirror_mesh, snap_to_floor};
+use crate::parametric::grammar::{apply_operators, facade_division, snap_to_floor};
 use glam::{Mat4, Quat, Vec3};
 use std::collections::BTreeSet;
 use std::f32::consts::TAU;
@@ -313,7 +313,7 @@ pub fn build_road(spec: &ParametricGeneratorSpec) -> MeshData {
         &curb,
         Mat4::from_translation(Vec3::new(w * 0.5 + 0.11, thick * 0.9, 0.0)),
     );
-    parts.push(mirror_mesh(&curb_offset, true, false, false));
+    parts.push(forma_mirror_mesh(&curb_offset, true, false, false).unwrap_or(curb_offset));
     snap_to_floor(&merge_meshes(&parts), 0.0)
 }
 
@@ -352,7 +352,7 @@ pub fn build_vehicle(spec: &ParametricGeneratorSpec) -> MeshData {
         &wheel,
         Mat4::from_translation(Vec3::new(w * 0.48, wheel_r, l * 0.32)),
     );
-    parts.push(mirror_mesh(&front_wheel, true, false, true));
+    parts.push(forma_mirror_mesh(&front_wheel, true, false, true).unwrap_or(front_wheel));
     snap_to_floor(&merge_meshes(&parts), 0.0)
 }
 
@@ -373,7 +373,7 @@ pub fn build_furniture(spec: &ParametricGeneratorSpec) -> MeshData {
         &leg,
         Mat4::from_translation(Vec3::new(w * 0.5 - leg_r * 2.0, 0.0, depth * 0.5 - leg_r * 2.0)),
     );
-    parts.push(mirror_mesh(&leg_corner, true, false, true));
+    parts.push(forma_mirror_mesh(&leg_corner, true, false, true).unwrap_or(leg_corner));
     snap_to_floor(&merge_meshes(&parts), 0.0)
 }
 

@@ -11,7 +11,6 @@ use crate::character::{
     resolve_character_style, CharacterStyle,
 };
 use crate::control_rig::sample_control_rig_meta;
-use crate::cutout_rig::{append_cutout_actor_draw_items_full, LoadedCutoutRig};
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::{emit_gltf_actor_with_profile_and_clip, GltfPoseSmoother};
 use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
@@ -53,13 +52,11 @@ pub struct RigScene {
     gltf_models_cache: HashMap<String, LoadedGltfModel>,
     model_profiles_cache: HashMap<String, ModelProfileSpec>,
     gltf_smoother_cache: HashMap<String, GltfPoseSmoother>,
-    cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
     channel_motions_cache: HashMap<String, crate::channel_motion::CompiledChannelMotion>,
     beat_intents_cache: HashMap<usize, Vec<(f32, crate::channel_motion::CompiledChannelMotion)>>,
     pub(crate) beat_intent_warnings: Vec<String>,
     part_sets_cache: HashMap<String, PreparedPartSet>,
-    blueprints_cache: HashMap<String, crate::character_blueprint::CompiledBlueprint>,
     unified_rigs_cache: HashMap<String, crate::unified_anime_base::UnifiedAnimeRig>,
     retargeted_clips_cache: HashMap<String, GltfAnimClip>,
     union_fit_cameras: HashMap<usize, Camera3D>,
@@ -92,13 +89,11 @@ impl RigScene {
             gltf_models_cache: caches.gltf_models_cache,
             model_profiles_cache: caches.model_profiles_cache,
             gltf_smoother_cache: HashMap::new(),
-            cutout_rigs_cache: caches.cutout_rigs_cache,
             marker_tracks_cache: caches.marker_tracks_cache,
             channel_motions_cache: caches.channel_motions_cache,
             beat_intents_cache: caches.beat_intents_cache,
             beat_intent_warnings: caches.beat_intent_warnings,
             part_sets_cache: caches.part_sets_cache,
-            blueprints_cache: caches.blueprints_cache,
             unified_rigs_cache: caches.unified_rigs_cache,
             retargeted_clips_cache: caches.retargeted_clips_cache,
             union_fit_cameras: HashMap::new(),
@@ -112,53 +107,6 @@ impl RigScene {
     }
 
     fn validate_skin_presets(&self) -> Result<(), String> {
-        for actor in &self.spec.actors {
-            let mut requested: Vec<&str> = Vec::new();
-            if let Some(sp) = actor.skin_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                requested.push(sp);
-            }
-            for b in &self.spec.timeline {
-                if b.actor == actor.id {
-                    if let Some(sp) = b.skin_preset.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                        requested.push(sp);
-                    }
-                }
-            }
-            if requested.is_empty() {
-                continue;
-            }
-            let cutout_presets = actor
-                .cutout_rig
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|rel| self.cutout_rigs_cache.get(rel))
-                .map(|c| &c.spec.skin_presets);
-            let bp_presets = actor
-                .blueprint_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|rel| self.blueprints_cache.get(rel))
-                .or_else(|| {
-                    actor
-                        .inline_blueprint
-                        .as_ref()
-                        .and_then(|_| self.blueprints_cache.get(&format!("inline:{}", actor.id)))
-                })
-                .map(|bp| &bp.skin_presets);
-
-            for req_id in requested {
-                let in_cutout = cutout_presets.is_some_and(|list| list.iter().any(|p| p.id == req_id));
-                let in_bp = bp_presets.is_some_and(|list| list.iter().any(|p| p.id == req_id));
-                if !in_cutout && !in_bp {
-                    return Err(format!(
-                        "[PERIKSA] Actor '{}' merujuk skin_preset '{}' yang tidak ditemukan pada cutoutRig/blueprint",
-                        actor.id, req_id
-                    ));
-                }
-            }
-        }
         Ok(())
     }
 
@@ -239,19 +187,9 @@ impl RigScene {
         self.props_rig
     }
 
-    /// Resolves per-actor proportions (e.g. Chibi 3D-stickman vs 6.5-head Anime Hero `aria`,
-    /// or `cutout-rig.json`'s declared proportions when `actor.proportions` is unset).
+    /// Resolves per-actor proportions (e.g. Chibi 3D-stickman vs 6.5-head Anime Hero `aria`).
     pub fn actor_props(&self, actor: &ActorSpec) -> RigProportions {
-        let cutout_prop = actor
-            .cutout_rig
-            .as_deref()
-            .map(str::trim)
-            .and_then(|rel| self.cutout_rigs_cache.get(rel))
-            .map(|r| r.spec.proportions.as_str());
-        RigProportions::for_preset(
-            &actor.preset,
-            actor.proportions.as_deref().or(cutout_prop),
-        )
+        RigProportions::for_preset(&actor.preset, actor.proportions.as_deref())
     }
 
     /// Public pose evaluator used by the pure-CPU motion QA verifier (`crate::qa`).
@@ -1259,77 +1197,14 @@ impl RigScene {
                 .timeline
                 .iter()
                 .find(|b| b.actor == actor.id && t >= b.t[0] && t <= b.t[1]);
-            let active_skin_preset = actor_beat
+            let _active_skin_preset = actor_beat
                 .and_then(|b| b.skin_preset.as_deref())
                 .or(actor.skin_preset.as_deref());
-            let active_palette_swap = actor_beat
+            let _active_palette_swap = actor_beat
                 .and_then(|b| b.palette_swap.as_ref())
                 .or(actor.palette_swap.as_ref());
 
-            if let Some(rel_cutout) = actor.cutout_rig.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if let Some(loaded_cutout) = self.cutout_rigs_cache.get(rel_cutout) {
-                    let clip_extras = if actor.animation_tracks.is_empty() {
-                        None
-                    } else {
-                        let (_, ex) = self.eval_actor_animation_state(
-                            actor,
-                            &crate::skeleton::SkeletonPose::default(),
-                            tl.pos,
-                            tl.yaw_deg.to_radians(),
-                            self.actor_props(actor),
-                            t,
-                        );
-                        Some(ex)
-                    };
-                    append_cutout_actor_draw_items_full(
-                        &actor.id,
-                        loaded_cutout,
-                        skel,
-                        &camera,
-                        active_skin_preset,
-                        active_palette_swap,
-                        actor_beat.map(|beat| &beat.part_pivots),
-                        clip_extras.as_ref(),
-                        renderer,
-                        &mut items,
-                    );
-                    append_actor_attachments(
-                        actor,
-                        skel,
-                        &camera,
-                        self.project_root.as_deref(),
-                        renderer,
-                        &mut items,
-                    );
-                    continue;
-                }
-            }
-            let active_bp = actor
-                .blueprint_path
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .and_then(|rel| self.blueprints_cache.get(rel))
-                .or_else(|| {
-                    actor
-                        .inline_blueprint
-                        .as_ref()
-                        .and_then(|_| self.blueprints_cache.get(&format!("inline:{}", actor.id)))
-                });
-            let suppress_mannequin_by_bp = active_bp.is_some_and(|bp| bp.has_unified_base());
-            if let Some(bp) = active_bp {
-                bp.emit_draw_items_with_skin(
-                    &actor.id,
-                    skel,
-                    t,
-                    self.actor_styles.get(&actor.id),
-                    active_skin_preset,
-                    active_palette_swap,
-                    renderer,
-                    &mut items,
-                );
-            }
-            if !actor.hide_mannequin_body && !suppress_mannequin_by_bp {
+            if !actor.hide_mannequin_body {
                 if let (Some(unified), Some(style)) = (self.unified_rigs_cache.get(&actor.id), self.actor_styles.get(&actor.id)) {
                     unified.emit_draw_items(&actor.id, skel, style, [false; 4], renderer, &mut items);
                 } else if let Some(style) = self.actor_styles.get(&actor.id) {

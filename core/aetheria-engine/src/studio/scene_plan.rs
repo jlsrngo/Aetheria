@@ -174,9 +174,6 @@ pub fn compile_scene_plan_to_doc(
         .enumerate()
         .map(|(idx, a)| {
             let mut meta = HashMap::new();
-            if let Some(ref bp) = a.blueprint_path {
-                meta.insert("blueprintPath".into(), Value::String(bp.clone()));
-            }
             if idx == 0 {
                 if let Some(ref st) = plan.style {
                     meta.insert("style".into(), Value::String(st.clone()));

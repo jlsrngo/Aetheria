@@ -3,8 +3,8 @@
 use aetheria_rig::{
     gltf_model::LoadedGltfModel,
     mesh_modifiers::{apply_modifiers, ModifierSpec},
+    parametric::forma_bridge::forma_mesh_to_glb as mesh_to_glb,
     part_mesh::MAX_VERTS_PER_PART,
-    sdf_extrude::mesh_to_glb,
     stage::load_static_glb_prop_mesh,
 };
 use serde_json::{json, Value};
@@ -310,7 +310,7 @@ mod tests {
         let root = std::env::temp_dir().join(format!("aetheria_mesh_process_{}", now_ms()));
         tokio::fs::create_dir_all(&root).await.unwrap();
         let source =
-            aetheria_rig::sdf_extrude::mesh_to_glb(&aetheria_rig::mesh::uv_sphere(0.5, 6, 8))
+            mesh_to_glb(&aetheria_rig::mesh::uv_sphere(0.5, 6, 8))
                 .unwrap();
         tokio::fs::write(root.join("source.glb"), &source)
             .await

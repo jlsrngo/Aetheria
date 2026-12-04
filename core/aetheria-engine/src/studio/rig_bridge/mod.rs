@@ -1,16 +1,9 @@
 //! Thin bridge connecting `aetheria-engine` studio routes to `aetheria-rig` (headless `wgpu`)
 //! and local FFmpeg RGBA stdin piping, enforcing strict workspace path isolation.
 
-mod cutout_handlers;
 mod mannequin_handlers;
 mod qa_sprite_handlers;
 
-pub use cutout_handlers::{
-    handle_rig_cutout_bind, handle_rig_cutout_slice, RigCutoutBindRequest, RigCutoutSliceRequest,
-};
-pub(crate) use cutout_handlers::{
-    build_vectorize_options, run_cutout_bind_isolated, run_cutout_slice_isolated,
-};
 pub use mannequin_handlers::{
     handle_rig_joints, handle_rig_spec_get, handle_rig_spec_save, RigSpecQuery, RigSpecSaveRequest,
 };

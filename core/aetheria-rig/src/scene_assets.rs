@@ -4,10 +4,8 @@
 use crate::bvh::BvhClip;
 use crate::channel_motion::{ChannelMotionDoc, CompiledChannelMotion};
 use crate::character::{resolve_character_from_def, resolve_character_style, CharacterStyle};
-use crate::character_blueprint::{CharacterBlueprintSpec, CompiledBlueprint};
 use crate::control_channels::ControlChannels;
 use crate::character_def::{CharacterCatalog, CharacterDef};
-use crate::cutout_rig::LoadedCutoutRig;
 use crate::gltf_clip_retarget::retarget_gltf_clip_to_target;
 use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
 use crate::gltf_profile::ModelProfileSpec;
@@ -30,13 +28,11 @@ pub(crate) struct SceneAssetCaches {
     pub sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     pub gltf_models_cache: HashMap<String, LoadedGltfModel>,
     pub model_profiles_cache: HashMap<String, ModelProfileSpec>,
-    pub cutout_rigs_cache: HashMap<String, LoadedCutoutRig>,
     pub marker_tracks_cache: HashMap<String, MarkerTrack>,
     pub channel_motions_cache: HashMap<String, CompiledChannelMotion>,
     pub beat_intents_cache: HashMap<usize, Vec<(f32, CompiledChannelMotion)>>,
     pub beat_intent_warnings: Vec<String>,
     pub part_sets_cache: HashMap<String, PreparedPartSet>,
-    pub blueprints_cache: HashMap<String, CompiledBlueprint>,
     pub unified_rigs_cache: HashMap<String, UnifiedAnimeRig>,
     pub retargeted_clips_cache: HashMap<String, GltfAnimClip>,
     pub vo_lipsync: Option<LipSyncTrack>,
@@ -320,34 +316,6 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
-    // Preload 2.5D Cut-Out Puppet rigs (`cutout-rig.json`) strictly inside project_root
-    let mut cutout_rigs_cache = HashMap::new();
-    for a in &spec.actors {
-        if let Some(ref rel_rig) = a.cutout_rig {
-            let rel = rel_rig.trim();
-            if !rel.is_empty() {
-                if rel.contains("..") || PathBuf::from(rel).is_absolute() {
-                    return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
-                }
-                let root = project_root.ok_or_else(|| {
-                    format!("Actor '{}' cutout_rig '{}' requires an isolated project root", a.id, rel)
-                })?;
-                if !cutout_rigs_cache.contains_key(rel) {
-                    let full = root.join(rel);
-                    let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-                    let canon_file = full
-                        .canonicalize()
-                        .map_err(|e| format!("Failed locating cutout_rig '{}': {}", rel, e))?;
-                    if !canon_file.starts_with(&canon_root) {
-                        return Err(format!("Actor '{}' cutout_rig '{}' escapes isolated workspace", a.id, rel));
-                    }
-                    let loaded = LoadedCutoutRig::load_from_path(&canon_file)?;
-                    cutout_rigs_cache.insert(rel.to_string(), loaded);
-                }
-            }
-        }
-    }
-
     // Preload isolated workspace Motion Capture Marker tracks (`markers/*.json`)
     let mut marker_tracks_cache = HashMap::new();
     for a in &spec.actors {
@@ -463,25 +431,8 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
-    let mut blueprints_cache = HashMap::new();
     let mut unified_rigs_cache = HashMap::new();
     for a in &spec.actors {
-        if let Some(ref rel_bp) = a.blueprint_path {
-            let rel = rel_bp.trim();
-            if !rel.is_empty() && !blueprints_cache.contains_key(rel) {
-                let canon_file = resolve_isolated_file(project_root, rel, &a.id, "blueprint_path")?;
-                let raw = std::fs::read_to_string(&canon_file)
-                    .map_err(|e| format!("Failed reading blueprint_path '{}': {}", rel, e))?;
-                let bp_spec: CharacterBlueprintSpec = serde_json::from_str(&raw)
-                    .map_err(|e| format!("[PERIKSA] Invalid blueprint JSON '{}': {}", rel, e))?;
-                let compiled = CompiledBlueprint::compile(&bp_spec, &a.id)?;
-                blueprints_cache.insert(rel.to_string(), compiled);
-            }
-        }
-        if let Some(ref inline_bp) = a.inline_blueprint {
-            let compiled = CompiledBlueprint::compile(inline_bp, &a.id)?;
-            blueprints_cache.insert(format!("inline:{}", a.id), compiled);
-        }
         if matches!(
             a.skin_mode.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
             Some("unified" | "unified_anime")
@@ -508,13 +459,11 @@ pub(crate) fn preload_scene_assets(
         sprite_clips_cache,
         gltf_models_cache,
         model_profiles_cache,
-        cutout_rigs_cache,
         marker_tracks_cache,
         channel_motions_cache,
         beat_intents_cache,
         beat_intent_warnings,
         part_sets_cache,
-        blueprints_cache,
         unified_rigs_cache,
         retargeted_clips_cache,
         vo_lipsync,

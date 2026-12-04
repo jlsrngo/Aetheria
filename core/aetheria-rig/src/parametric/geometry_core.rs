@@ -4,10 +4,8 @@
 //! all primitives, extrusions, revolves, sweeps, lofts, and subdivisions execute on `forma_core::PolyMesh`.
 
 use crate::mesh::{MeshData, Vertex};
-use crate::parametric::forma_bridge::{
-    forma_subsurf_catmull_clark, poly_mesh_to_mesh_data, y_up_to_z_up, z_up_to_y_up,
-};
-use forma_core::curves::{eval_bezier_3d, make_sweep_advanced};
+use crate::parametric::forma_bridge::{poly_mesh_to_mesh_data, y_up_to_z_up};
+use forma_core::curves::make_sweep_advanced;
 use forma_core::primitives::{
     make_box, make_cone, make_cylinder, make_extrude_2d, make_loft, make_revolve, make_sphere,
     make_torus,
@@ -122,22 +120,6 @@ pub fn prim_cone(radius_bottom: f32, radius_top: f32, height: f32, segs: u32) ->
     poly_mesh_to_mesh_data(&poly)
 }
 
-pub fn prim_capsule(radius: f32, height: f32, segs: u32) -> MeshData {
-    let r = radius.max(1e-4);
-    let cyl_h = (height - 2.0 * r).max(0.01);
-    let body = prim_cylinder(r, cyl_h, segs);
-    let cap_top = transform_mesh(
-        &prim_sphere(r, (segs / 2).max(4), segs),
-        Mat4::from_translation(Vec3::new(0.0, cyl_h, 0.0)),
-    );
-    let cap_bot = prim_sphere(r, (segs / 2).max(4), segs);
-    merge_meshes(&[body, cap_top, cap_bot])
-}
-
-pub fn prim_plane(width: f32, depth: f32) -> MeshData {
-    prim_box([width.max(1e-4), 0.01, depth.max(1e-4)])
-}
-
 pub fn prim_torus(major_r: f32, minor_r: f32, major_segs: usize, minor_segs: usize) -> MeshData {
     let poly = make_torus(
         major_r.max(1e-3) as f64,
@@ -174,22 +156,6 @@ pub fn sample_catmull_rom(ctrl: &[Vec3], samples_per_seg: usize) -> Vec<Vec3> {
     }
     out.push(*ctrl.last().unwrap());
     out
-}
-
-pub fn sample_cubic_bezier(p0: Vec3, p1: Vec3, p2: Vec3, p3: Vec3, steps: usize) -> Vec<Vec3> {
-    let ctrl = [
-        y_up_to_z_up(p0.to_array()),
-        y_up_to_z_up(p1.to_array()),
-        y_up_to_z_up(p2.to_array()),
-        y_up_to_z_up(p3.to_array()),
-    ];
-    match eval_bezier_3d(&ctrl, steps.max(1)) {
-        Ok(pts) => pts
-            .into_iter()
-            .map(|p| Vec3::from_array(z_up_to_y_up(p)))
-            .collect(),
-        Err(_) => vec![p0, p3],
-    }
 }
 
 pub fn transform_mesh(mesh: &MeshData, mat: Mat4) -> MeshData {
@@ -296,10 +262,6 @@ pub fn loft_profiles(profiles: &[(&Profile2d, Mat4)], _cap_ends: bool) -> MeshDa
             indices: Vec::new(),
         },
     }
-}
-
-pub fn subdivide_midpoint(mesh: &MeshData, levels: usize) -> MeshData {
-    forma_subsurf_catmull_clark(mesh, levels, None).unwrap_or_else(|_| mesh.clone())
 }
 
 pub fn quat_from_euler_deg(deg: [f32; 3]) -> Quat {

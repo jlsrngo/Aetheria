@@ -3,11 +3,14 @@ use aetheria_rig::parametric::domains::evaluate_generator;
 use aetheria_rig::parametric::generator::{
     ChildGeneratorRef, GeneratorRegistry, OperatorSpec, ParametricFamily, ParametricGeneratorSpec,
 };
+use aetheria_rig::parametric::forma_bridge::{
+    forma_mirror_mesh, forma_repeat_grid, forma_subsurf_catmull_clark,
+};
 use aetheria_rig::parametric::geometry_core::{
     extrude_profile, loft_profiles, prim_torus, revolve_profile, sample_catmull_rom,
-    subdivide_midpoint, sweep_along_path, Profile2d,
+    sweep_along_path, Profile2d,
 };
-use aetheria_rig::parametric::grammar::{apply_operators, facade_division, mirror_mesh, repeat_grid};
+use aetheria_rig::parametric::grammar::{apply_operators, facade_division};
 use aetheria_rig::parametric::qa_loop::lint_parametric_mesh;
 use aetheria_rig::parametric::style_desc::DescriptiveStyleSpec;
 use aetheria_rig::renderer::RigRenderer;
@@ -36,7 +39,7 @@ fn part6_geometry_core_ops_produce_valid_watertight_meshes() {
     assert!(!loft.vertices.is_empty());
 
     let torus = prim_torus(0.5, 0.12, 16, 8);
-    let sub = subdivide_midpoint(&torus, 1);
+    let sub = forma_subsurf_catmull_clark(&torus, 1, None).unwrap();
     // Catmull-Clark splits each triangle into 3 quads = 6 triangles
     assert_eq!(sub.indices.len(), torus.indices.len() * 6);
 }
@@ -82,9 +85,9 @@ fn part7_cycle_depth_and_nan_guards_reject_with_periksa() {
 fn part8_grammar_operators_and_unknown_op_guard() {
     let base = Profile2d::rect(0.3, 0.3);
     let ext = extrude_profile(&base, 0.3);
-    let grid = repeat_grid(&ext, [3, 2, 1], [0.5, 0.5, 0.5]);
+    let grid = forma_repeat_grid(&ext, [3, 2, 1], [0.5, 0.5, 0.5]).unwrap();
     assert_eq!(grid.indices.len(), ext.indices.len() * 6);
-    let mir = mirror_mesh(&ext, true, false, false);
+    let mir = forma_mirror_mesh(&ext, true, false, false).unwrap();
     assert_eq!(mir.indices.len(), ext.indices.len() * 2);
     let fac = facade_division(4.0, 3.0, 4, 2, 0.1, 0.1);
     assert!(!fac.vertices.is_empty());

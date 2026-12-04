@@ -182,12 +182,10 @@ impl RigFilmSpec {
             for (field, path_opt) in [
                 ("model_path", a.model_path.as_deref()),
                 ("model_profile", a.model_profile.as_deref()),
-                ("cutout_rig", a.cutout_rig.as_deref()),
                 ("marker_track_path", a.marker_track_path.as_deref()),
                 ("channel_motion_path", a.channel_motion_path.as_deref()),
                 ("part_set", a.part_set.as_deref()),
                 ("character_def", a.character_def.as_deref()),
-                ("blueprint_path", a.blueprint_path.as_deref()),
                 ("retarget_clip_path", a.retarget_clip_path.as_deref()),
             ] {
                 if let Some(mp) = path_opt {
@@ -220,9 +218,6 @@ impl RigFilmSpec {
             }
             if let Some(ref morphs) = a.morphs {
                 morphs.validate(&format!("Actor '{}'.morphs", a.id))?;
-            }
-            if let Some(ref bp) = a.inline_blueprint {
-                crate::character_blueprint::validate_character_blueprint(bp)?;
             }
             if let Some(ref ps) = a.palette_swap {
                 crate::part_tree::validate_palette_swap(ps, &format!("Actor '{}'.palette_swap", a.id))?;
@@ -516,10 +511,6 @@ pub struct ActorSpec {
     /// Optional explicit embedded glTF animation clip name (otherwise auto-matched to timeline action or retargeted from WorldSkeleton).
     #[serde(default, alias = "modelAnimation")]
     pub model_animation: Option<String>,
-    /// Optional workspace-relative path to a 2.5D Cut-Out Puppet rig (`characters/<slug>/cutout-rig.json`)
-    /// rendered via layered double-sided PNG cards with joint pivots and DQS skinning.
-    #[serde(default, alias = "cutoutRig")]
-    pub cutout_rig: Option<String>,
     /// Optional LLM-directed Anatomical Control Rig keyframes (`turnYawDeg`, `crouch`, `leanForward`,
     /// `chestTwist`, `armL/R`, `legL/R`). When non-empty, drives the full body with strict 1-DOF
     /// anatomical hinges, torso anti-clipping, and 2-bone grounded Foot IK.
@@ -562,12 +553,6 @@ pub struct ActorSpec {
     /// Optional anime shape-key morphs when `skinMode == "unified"`.
     #[serde(default)]
     pub morphs: Option<crate::unified_anime_base::AnimeMorphSpec>,
-    /// Optional workspace-relative path to `"aetheria.character-blueprint/v1"` JSON (`characters/*.blueprint.json`).
-    #[serde(default, alias = "blueprintPath")]
-    pub blueprint_path: Option<String>,
-    /// Optional inline `"aetheria.character-blueprint/v1"` creative character blueprint.
-    #[serde(default, alias = "inlineBlueprint")]
-    pub inline_blueprint: Option<crate::character_blueprint::CharacterBlueprintSpec>,
     /// Optional workspace-relative path to external `.gltf`/`.glb` skeletal animation clip retargeted via hip-height ratio.
     #[serde(default, alias = "retargetClipPath")]
     pub retarget_clip_path: Option<String>,

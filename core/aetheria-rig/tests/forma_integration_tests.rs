@@ -5,7 +5,6 @@ use aetheria_rig::parametric::forma_bridge::{
 };
 use aetheria_rig::parametric::geometry_core::{prim_box, prim_cylinder, transform_mesh};
 use aetheria_rig::parametric::generator::{ParametricFamily, ParametricGeneratorSpec};
-use aetheria_rig::parametric::grammar::{mirror_mesh, repeat_grid};
 use aetheria_rig::parametric::qa_loop::lint_parametric_mesh_with_forma;
 use forma_core::boolean::BoolOp;
 use glam::{Mat4, Vec3};
@@ -102,18 +101,11 @@ fn forma_repeat_grid_and_mirror_preserve_winding_normals_uv_and_budget() {
     assert!(inv_mir.consistent_winding, "negative-scale mirror must preserve outward winding");
     assert!(inv_mir.signed_volume > 0.0, "mirrored mesh must have positive signed volume");
 
-    // 2. Grammar wrapper uses Forma directly
-    let mir_g = mirror_mesh(&unit, true, false, false);
-    assert_eq!(forma_check_invariants(&mir_g).components, 2);
-
-    // 3. Repeat grid 3x2x2 = 12 instances via Forma array_linear_bounded
+    // 2. Grammar apply_operators uses Forma mirror & repeat_grid directly
     let grid = forma_repeat_grid(&unit, [3, 2, 2], [1.0, 1.0, 1.0]).expect("repeat_grid");
     let inv_grid = forma_check_invariants(&grid);
     assert_eq!(inv_grid.components, 12);
     assert_eq!(inv_grid.non_manifold_edges, 0);
     assert!(inv_grid.watertight);
     assert!(inv_grid.consistent_winding);
-
-    let grid_g = repeat_grid(&unit, [2, 1, 2], [1.0, 1.0, 1.0]);
-    assert_eq!(forma_check_invariants(&grid_g).components, 4);
 }

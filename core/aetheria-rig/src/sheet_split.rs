@@ -7,12 +7,111 @@
 //! - Normalized body height (`< 1%` variance) and aligned feet baseline (`< 1 px` drift)
 //! - Torso spine `centerline_x_norm` unaffected by asymmetric props/weapons
 
-use crate::cutout_slice::clear_enclosed_flat_holes;
 use crate::sprite_clip::{detect_corner_key_rgb, soft_matte_key_frame, RgbaFrame};
 use crate::{decode_rgba_image, encode_rgba_png};
 use serde::{Deserialize, Serialize};
 use std::collections::VecDeque;
 use std::path::Path;
+
+fn color_dist(r: u8, g: u8, b: u8, key: [u8; 3]) -> f32 {
+    let dr = (r as f32 - key[0] as f32) / 255.0;
+    let dg = (g as f32 - key[1] as f32) / 255.0;
+    let db = (b as f32 - key[2] as f32) / 255.0;
+    (0.30 * dr * dr + 0.59 * dg * dg + 0.11 * db * db).sqrt()
+}
+
+fn clear_enclosed_flat_holes(frame: &mut RgbaFrame, key_rgb: [u8; 3], tolerance: f32) {
+    let w = frame.width as usize;
+    let h = frame.height as usize;
+    if w < 8 || h < 8 {
+        return;
+    }
+    let hole_tol = (tolerance * 0.32).clamp(0.025, 0.055);
+    let mut visited = vec![false; w * h];
+    let mut queue = VecDeque::new();
+    let mut region = Vec::new();
+    for sy in 0..h {
+        for sx in 0..w {
+            let sidx = sy * w + sx;
+            if visited[sidx] {
+                continue;
+            }
+            let sp = sidx * 4;
+            if frame.rgba[sp + 3] <= 128
+                || color_dist(frame.rgba[sp], frame.rgba[sp + 1], frame.rgba[sp + 2], key_rgb)
+                    > hole_tol
+            {
+                continue;
+            }
+            visited[sidx] = true;
+            queue.clear();
+            region.clear();
+            queue.push_back((sx, sy));
+            let mut touches_edge = false;
+            let mut sum_rgb = [0.0f64; 3];
+            while let Some((x, y)) = queue.pop_front() {
+                if x == 0 || y == 0 || x + 1 == w || y + 1 == h {
+                    touches_edge = true;
+                }
+                let idx = y * w + x;
+                let p = idx * 4;
+                sum_rgb[0] += frame.rgba[p] as f64;
+                sum_rgb[1] += frame.rgba[p + 1] as f64;
+                sum_rgb[2] += frame.rgba[p + 2] as f64;
+                region.push(idx);
+                for (nx, ny) in [
+                    (x.wrapping_sub(1), y),
+                    (x + 1, y),
+                    (x, y.wrapping_sub(1)),
+                    (x, y + 1),
+                ] {
+                    if nx < w && ny < h {
+                        let nidx = ny * w + nx;
+                        if !visited[nidx] {
+                            let np = nidx * 4;
+                            if frame.rgba[np + 3] > 128
+                                && color_dist(
+                                    frame.rgba[np],
+                                    frame.rgba[np + 1],
+                                    frame.rgba[np + 2],
+                                    key_rgb,
+                                ) <= hole_tol
+                            {
+                                visited[nidx] = true;
+                                queue.push_back((nx, ny));
+                            }
+                        }
+                    }
+                }
+            }
+            if touches_edge || region.len() < 48 {
+                continue;
+            }
+            let n = region.len() as f64;
+            let mean = [sum_rgb[0] / n, sum_rgb[1] / n, sum_rgb[2] / n];
+            let mad: f64 = region
+                .iter()
+                .map(|&idx| {
+                    let p = idx * 4;
+                    ((frame.rgba[p] as f64 - mean[0]).abs()
+                        + (frame.rgba[p + 1] as f64 - mean[1]).abs()
+                        + (frame.rgba[p + 2] as f64 - mean[2]).abs())
+                        / 3.0
+                })
+                .sum::<f64>()
+                / n;
+            if mad <= 7.0 {
+                for &idx in &region {
+                    let p = idx * 4;
+                    frame.rgba[p] = 0;
+                    frame.rgba[p + 1] = 0;
+                    frame.rgba[p + 2] = 0;
+                    frame.rgba[p + 3] = 0;
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -179,7 +179,6 @@ pub fn universal_motion_to_rig_film(
         actors.push(ActorSpec {
             id: a.id.clone(),
             preset: a.preset.clone().unwrap_or_else(|| "aria".to_string()),
-            blueprint_path: a.metadata.get("blueprintPath").and_then(Value::as_str).map(str::to_string),
             start_pos: a.transform.pos.unwrap_or([0.0, 0.0, 0.0]),
             start_yaw: a.transform.rot_euler_deg.map(|r| r[1]).unwrap_or(0.0),
             scale: a.transform.scale.map(|s| s[0]).unwrap_or(1.0),

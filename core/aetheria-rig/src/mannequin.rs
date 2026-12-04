@@ -453,7 +453,6 @@ mod tests {
                 sprite_clips: HashMap::new(),
                 model_path: None,
                 model_animation: None,
-                cutout_rig: None,
             control_rig_keys: Vec::new(),
         marker_track_path: None,
                 ..Default::default()

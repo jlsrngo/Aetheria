@@ -38,7 +38,7 @@ pub fn domain_knowledge_snippet(domain: KnowledgeDomain3d) -> &'static str {
             "[3D:Furniture] Ergonomic height (table ~0.75m, seat ~0.45m) -> horizontal top/seat panel -> mirrored/grid supports/legs -> backrest/armrests."
         }
         KnowledgeDomain3d::Characters => {
-            "[3D:Characters] Use `WorldSkeleton` proportions + `character_blueprint` (`tube`/`lathe`/`sdfExtrude`) + `clothMeshes` (`pinnedBindings`, `collidersFrom`) + `vrm_spring` hair."
+            "[3D:Characters] Use `WorldSkeleton` proportions + `UnifiedAnimeRig` (`skinMode=\"unified\"`) + `clothMeshes` (`pinnedBindings`, `collidersFrom`) + `vrm_spring` hair + Forma `artist_plan` props."
         }
         KnowledgeDomain3d::Mechanical => {
             "[3D:Mechanical] Base frame -> central shaft (`prim_cylinder`) -> radial gear/fin teeth -> swept pipes (`sweep_along_path`) -> strict parent-child joints."

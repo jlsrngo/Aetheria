@@ -3,7 +3,6 @@
 pub mod angular_spring;
 pub mod animation_state;
 pub mod asset_manifest;
-pub mod auto_rig_hull;
 pub mod bake;
 pub mod bvh;
 pub mod bvh_retarget;
@@ -21,15 +20,11 @@ pub mod character_presets;
 pub mod cloth_sim;
 pub mod constraints;
 pub mod auto_weight;
-pub mod character_blueprint;
 pub mod control_channels;
 pub mod control_rig;
 pub mod custom_bone_channels;
 pub mod custom_skeleton;
 pub mod atlas_packer;
-pub mod cutout_assist;
-pub mod cutout_rig;
-pub mod cutout_slice;
 pub mod decal_paint;
 mod decal_paint_brushes;
 pub mod demo_spec;
@@ -53,7 +48,6 @@ pub mod lipsync;
 pub mod mannequin;
 pub mod marker_solver;
 pub mod mesh;
-pub mod mesh_deform_qa;
 pub mod mesh_modifiers;
 pub mod motion;
 pub mod motion_adapter;
@@ -82,9 +76,7 @@ pub mod rigid_body;
 pub mod scene;
 mod scene_assets;
 mod scene_physics;
-pub mod sdf_extrude;
 pub mod schema;
-pub mod sculpt25d;
 pub mod sheet_ingest;
 pub mod sheet_palette;
 pub mod sheet_split;
@@ -98,7 +90,6 @@ pub mod spine_importer;
 pub mod unified_anime_base;
 pub mod vector2d;
 pub mod view_compare;
-pub mod visual_hull;
 pub mod warp25d;
 pub mod spring;
 pub mod sprite_actor;
@@ -144,15 +135,6 @@ pub use gltf_variant::{
 };
 pub use motion_clip_def::MotionClipDef;
 pub use motion_qa::{evaluate_motion_clip_qa, MotionKinematicsQa};
-pub use cutout_rig::{
-    append_cutout_actor_draw_items, append_cutout_actor_draw_items_with_pivots, auto_fit_part_size, bind_cutout_rig, default_pivot_for_bone,
-    default_z_order_for_bone, CutoutBindInput, CutoutPartSpec, CutoutRigSpec, CutoutViewsSpec,
-    LoadedCutoutRig,
-};
-pub use cutout_slice::{
-    slice_cutout_sheet, slice_cutout_sheet_with_atlas, CutoutSliceManifest, CutoutSliceOptions,
-    CutoutSlicePart,
-};
 pub use oklab::Oklab;
 pub use part_tree::{
     apply_palette_swap_rgba, eval_part_tree_world, validate_part_tree_and_skins, CutoutSkinSpec,

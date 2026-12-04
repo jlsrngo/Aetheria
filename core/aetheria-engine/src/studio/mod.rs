@@ -184,14 +184,6 @@ pub fn router() -> Router {
             "/api/studio/rig/sprite-ingest",
             post(rig_bridge::handle_rig_sprite_ingest),
         )
-        .route(
-            "/api/studio/rig/cutout-slice",
-            post(rig_bridge::handle_rig_cutout_slice),
-        )
-        .route(
-            "/api/studio/rig/cutout-bind",
-            post(rig_bridge::handle_rig_cutout_bind),
-        )
         // 4. Background Scheduler & Auto-Posting Queue Daemon
         .route(
             "/api/studio/schedule-post",

@@ -312,7 +312,7 @@ mod tests {
 
         // 3. Round-trip with local mock HTTP GLB sidecar
         let sphere = aetheria_rig::mesh::uv_sphere(0.5, 12, 16);
-        let glb = aetheria_rig::sdf_extrude::mesh_to_glb(&sphere).expect("glb");
+        let glb = aetheria_rig::parametric::forma_bridge::forma_mesh_to_glb(&sphere).expect("glb");
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.expect("bind");
         let addr = listener.local_addr().expect("addr");
         let srv = tokio::spawn(async move {

@@ -13,6 +13,7 @@
 use crate::mesh::{MeshData, Vertex};
 use crate::parametric::generator::MAX_GENERATED_TRIS;
 use forma_core::boolean::{boolean_op, BoolOp};
+use forma_core::export::write_glb_bytes;
 use forma_core::invariants::MeshInvariants;
 use forma_core::math::Vec3 as FVec3;
 use forma_core::mesh::PolyMesh;
@@ -268,6 +269,11 @@ pub fn forma_contact(a: &MeshData, b: &MeshData) -> (ContactKind, f64) {
 pub fn forma_check_invariants(mesh: &MeshData) -> MeshInvariants {
     let poly = mesh_data_to_poly_mesh(mesh);
     MeshInvariants::compute(&poly)
+}
+
+pub fn forma_mesh_to_glb(mesh: &MeshData) -> Result<Vec<u8>, String> {
+    let poly = mesh_data_to_poly_mesh(mesh);
+    write_glb_bytes(&poly, true).map_err(|e| format!("[PERIKSA] {e}"))
 }
 
 /// Transactional modeling session backed by `forma_core::Scene` with copy-on-write rollback.

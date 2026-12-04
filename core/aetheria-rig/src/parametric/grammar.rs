@@ -8,24 +8,8 @@ use crate::parametric::forma_bridge::{
     forma_shell, forma_subsurf_catmull_clark,
 };
 use crate::parametric::generator::{enforce_mesh_budget, OperatorSpec};
-use crate::parametric::geometry_core::{
-    merge_meshes, prim_box, subdivide_midpoint, transform_mesh,
-};
+use crate::parametric::geometry_core::{merge_meshes, prim_box, transform_mesh};
 use glam::{Mat4, Quat, Vec3};
-
-/// 3D grid repetition powered directly by `forma_core::ops::array_linear_bounded`.
-pub fn repeat_grid(
-    mesh: &MeshData,
-    counts: [usize; 3],
-    spacing: [f32; 3],
-) -> MeshData {
-    forma_repeat_grid(mesh, counts, spacing).unwrap_or_else(|_| mesh.clone())
-}
-
-/// Symmetry mirroring powered directly by `forma_core::ops::mirror_mesh`.
-pub fn mirror_mesh(mesh: &MeshData, mirror_x: bool, mirror_y: bool, mirror_z: bool) -> MeshData {
-    forma_mirror_mesh(mesh, mirror_x, mirror_y, mirror_z).unwrap_or_else(|_| mesh.clone())
-}
 
 pub fn distribute_along_path(mesh: &MeshData, path: &[Vec3]) -> MeshData {
     if path.is_empty() {
@@ -130,7 +114,7 @@ pub fn apply_operators(
             }
             "subdivide" | "subdivide_midpoint" => {
                 let levels = arg_usize("levels", 1).clamp(1, 3);
-                mesh = subdivide_midpoint(&mesh, levels);
+                mesh = forma_subsurf_catmull_clark(&mesh, levels, None)?;
             }
             "facade_division" => {
                 let w = arg_f32("width", 4.0).max(0.5);
