@@ -1488,7 +1488,13 @@ async fn resolve_provider_connection(
         .or_else(|| cfg.pointer(&format!("/providers/{}/api/url", provider_id)))
         .and_then(|v| v.as_str())
         .map(|s| s.trim_end_matches('/').to_string())
-        .unwrap_or_else(|| crate::bridge::get_bridge_base_url());
+        .unwrap_or_else(|| {
+            if provider_id == "9router" {
+                "http://127.0.0.1:20128/v1".to_string()
+            } else {
+                crate::bridge::get_bridge_base_url()
+            }
+        });
     if is_local_bridge {
         let active_port = crate::bridge::ensure_bridge_running().await;
         base_url = format!("http://127.0.0.1:{}/v1", active_port);

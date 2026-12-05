@@ -386,15 +386,20 @@ fn history_used_any_tool(history: &[Value], tool_names: &[&str]) -> bool {
 }
 
 fn history_used_video_tools(history: &[Value]) -> bool {
-    const VIDEO_TOOLS: &[&str] = &[
+    const STUDIO_TOOLS: &[&str] = &[
         "film_scaffold",
         "film_audio",
         "capture_film_preview",
         "render_video",
         "extract_video_reference",
         "produce_video",
+        "rig_studio",
+        "image_to_3d",
+        "mesh_process",
+        "universal_motion",
+        "physics_intent",
     ];
-    history_used_any_tool(history, VIDEO_TOOLS)
+    history_used_any_tool(history, STUDIO_TOOLS)
 }
 
 fn history_used_write_or_exec_tools(history: &[Value]) -> bool {
@@ -501,6 +506,42 @@ fn prompt_has_slash_media(prompt_text: &str) -> bool {
     .any(|k| lower.contains(k))
 }
 
+fn prompt_has_3d_keywords(prompt_text: &str) -> bool {
+    let lower = prompt_text.to_ascii_lowercase();
+    [
+        "3d",
+        ".glb",
+        ".3mf",
+        ".step",
+        ".stl",
+        ".obj",
+        "forma",
+        "forma_pipe",
+        "forma_inspect",
+        "forma_export",
+        "forma_dfm",
+        "rig_studio",
+        "image_to_3d",
+        "image_to_character",
+        "image_to_asset",
+        "mesh_process",
+        "universal_motion",
+        "physics_intent",
+        "rigged",
+        "rigging",
+        "skinning",
+        "vrm",
+        "cad ",
+        " cad",
+        "turnaround",
+        "flange",
+        "bracket",
+        "sculpt",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
+}
+
 fn prompt_has_video_keywords(prompt_text: &str) -> bool {
     let lower = prompt_text.to_ascii_lowercase();
     [
@@ -599,14 +640,16 @@ pub fn resolve_coordinator_profile(
 
     let has_slash_media = prompt_has_slash_media(prompt_text);
     let has_video_keywords = !explicitly_non_video && prompt_has_video_keywords(prompt_text);
+    let has_3d_keywords = prompt_has_3d_keywords(prompt_text);
 
-    let in_video_flow = !explicitly_non_video
-        && !prompt_looks_like_general_engineering(prompt_text)
-        && (has_slash_media
-            || has_video_keywords
-            || crate::studio::microstock::active_microstock_lock(workspace_dir).is_some()
-            || history_used_video_tools(history)
-            || history_has_video_user_turn(history));
+    let in_video_flow = !prompt_looks_like_general_engineering(prompt_text)
+        && (has_3d_keywords
+            || (!explicitly_non_video
+                && (has_slash_media
+                    || has_video_keywords
+                    || crate::studio::microstock::active_microstock_lock(workspace_dir).is_some()
+                    || history_used_video_tools(history)
+                    || history_has_video_user_turn(history))));
 
     if crate::studio::project_registry::is_hypothetical_or_planning_question(prompt_text) {
         return ToolProfile::GeneralChat;
@@ -962,6 +1005,26 @@ mod tests {
                 &video_history
             ),
             ToolProfile::GeneralCode
+        );
+        assert_eq!(
+            resolve_coordinator_profile(
+                &ws,
+                "Buatkan model 3D bracket berlubang di output/bracket.glb memakai forma_pipe",
+                &[]
+            ),
+            ToolProfile::Director {
+                include_render: false
+            }
+        );
+        assert_eq!(
+            resolve_coordinator_profile(
+                &ws,
+                "Gunakan image_to_3d pada refs/hero.png menjadi karakter 3D rigged",
+                &[]
+            ),
+            ToolProfile::Director {
+                include_render: false
+            }
         );
 
         assert!(check_tool_allowed_runtime(
