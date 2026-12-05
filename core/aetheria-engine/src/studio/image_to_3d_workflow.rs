@@ -432,6 +432,7 @@ fn verify_character_rig_dqs(
             projected: texture.is_some(),
             back_uv: None,
             part_texture_png: None,
+            allowed_bones: None,
         }]
     } else {
         parts
@@ -455,6 +456,7 @@ fn verify_character_rig_dqs(
                     .filter(|_| p.id == "head" || p.id.starts_with("hair"))
                     .map(|t| t.back_uv),
                 part_texture_png: None,
+                allowed_bones: None,
             })
             .collect()
     };

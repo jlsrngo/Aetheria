@@ -33,6 +33,11 @@ pub struct RiggedGlbPart<'a> {
     pub back_uv: Option<[f32; 2]>,
     /// Optional per-part PNG texture embedded into the GLB (`baseColorTexture` with cylindrical/planar UVs).
     pub part_texture_png: Option<&'a [u8]>,
+    /// Optional bone whitelist for per-part skinning:
+    /// - `None`: full 22-bone heat auto-weighting.
+    /// - `Some(&[b])`: 100% rigid binding (`weight = 1.0`) to bone `b`.
+    /// - `Some(&[b0, b1, ...])`: heat auto-weighting restricted strictly to those bones.
+    pub allowed_bones: Option<&'a [BoneId]>,
 }
 
 /// Orthographic front texture projection: PNG bytes + `[min_x, max_x, min_y, max_y]` Y-up metres.
@@ -241,13 +246,37 @@ pub fn export_rigged_character_glb_textured(
 
     for (pi, part) in non_empty.iter().enumerate() {
         let vcount = part.mesh.vertices.len();
-        let weights =
-            compute_auto_skin_weights(&part.mesh.vertices, &bone_segments, &[], auto_weight_mode);
         let fallback_bone = part
             .primary_bone
             .and_then(BoneId::from_name)
             .unwrap_or(BoneId::Pelvis)
             .idx() as u16;
+        let rigid_bone: Option<u16> = match part.allowed_bones {
+            Some([single]) => Some(single.idx() as u16),
+            _ => None,
+        };
+        let (weights, subset_map): (Vec<Vec<crate::skin25d::BoneInfluence>>, Option<Vec<usize>>) =
+            if rigid_bone.is_some() {
+                (Vec::new(), None)
+            } else if let Some(allowed) = part.allowed_bones.filter(|a| a.len() >= 2) {
+                let sub_segs: Vec<(Vec3, Vec3)> =
+                    allowed.iter().map(|b| bone_segments[b.idx()]).collect();
+                let map: Vec<usize> = allowed.iter().map(|b| b.idx()).collect();
+                (
+                    compute_auto_skin_weights(&part.mesh.vertices, &sub_segs, &[], auto_weight_mode),
+                    Some(map),
+                )
+            } else {
+                (
+                    compute_auto_skin_weights(
+                        &part.mesh.vertices,
+                        &bone_segments,
+                        &[],
+                        auto_weight_mode,
+                    ),
+                    None,
+                )
+            };
 
         // Precompute local bounding box & check if mesh already carries valid UVs
         let mut lmin = [f32::INFINITY; 3];
@@ -305,22 +334,31 @@ pub fn export_rigged_character_glb_textured(
             uv_bytes.extend_from_slice(&uv[0].to_le_bytes());
             uv_bytes.extend_from_slice(&uv[1].to_le_bytes());
 
-            let mut j4 = [fallback_bone, 0u16, 0u16, 0u16];
-            let mut w4 = [0.0f32; 4];
-            if let Some(infs) = weights.get(vi) {
-                for (slot, inf) in infs.iter().take(4).enumerate() {
-                    j4[slot] = (inf.bone_idx.min(BONE_COUNT - 1)) as u16;
-                    w4[slot] = inf.weight.max(0.0);
-                }
-            }
-            let sum: f32 = w4.iter().sum();
-            if sum > 1e-5 {
-                for w in &mut w4 {
-                    *w /= sum;
-                }
+            let (j4, w4) = if let Some(rb) = rigid_bone {
+                ([rb, 0u16, 0u16, 0u16], [1.0f32, 0.0, 0.0, 0.0])
             } else {
-                w4 = [1.0, 0.0, 0.0, 0.0];
-            }
+                let mut j4 = [fallback_bone, 0u16, 0u16, 0u16];
+                let mut w4 = [0.0f32; 4];
+                if let Some(infs) = weights.get(vi) {
+                    for (slot, inf) in infs.iter().take(4).enumerate() {
+                        let real_bi = match subset_map.as_ref() {
+                            Some(m) => m.get(inf.bone_idx).copied().unwrap_or(fallback_bone as usize),
+                            None => inf.bone_idx,
+                        };
+                        j4[slot] = (real_bi.min(BONE_COUNT - 1)) as u16;
+                        w4[slot] = inf.weight.max(0.0);
+                    }
+                }
+                let sum: f32 = w4.iter().sum();
+                if sum > 1e-5 {
+                    for w in &mut w4 {
+                        *w /= sum;
+                    }
+                } else {
+                    w4 = [1.0, 0.0, 0.0, 0.0];
+                }
+                (j4, w4)
+            };
             for j in j4 {
                 joint_bytes.extend_from_slice(&j.to_le_bytes());
             }
@@ -785,6 +823,7 @@ mod tests {
                     projected: true,
                     back_uv: None,
                     part_texture_png: None,
+                    allowed_bones: None,
                 },
                 RiggedGlbPart {
                     name: "arm_l",
@@ -797,6 +836,7 @@ mod tests {
                     projected: false,
                     back_uv: None,
                     part_texture_png: None,
+                    allowed_bones: None,
                 },
                 RiggedGlbPart {
                     name: "head",
@@ -809,6 +849,7 @@ mod tests {
                     projected: true,
                     back_uv: Some([0.5, 0.05]),
                     part_texture_png: None,
+                    allowed_bones: None,
                 },
             ],
             &skel,

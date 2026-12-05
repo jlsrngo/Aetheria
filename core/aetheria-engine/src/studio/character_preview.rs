@@ -12,13 +12,31 @@ use aetheria_rig::rigged_glb::{
     RiggedGlbVerification,
 };
 use aetheria_rig::{
-    emit_gltf_actor, encode_rgba_png, ensure_shared_meshes, Camera3D, FaceState, LoadedGltfModel,
-    MeshData, RigProportions, RigRenderer, SkeletonPose, WorldSkeleton,
+    emit_gltf_actor, encode_rgba_png, ensure_shared_meshes, BoneId, Camera3D, FaceState,
+    LoadedGltfModel, MeshData, RigProportions, RigRenderer, SkeletonPose, WorldSkeleton,
 };
 use glam::Vec3;
 
-fn infer_bone_from_part_name(name: &str) -> &'static str {
+const RIGID_HEAD: &[BoneId] = &[BoneId::Head];
+const HAIR_FLOW: &[BoneId] = &[BoneId::Head, BoneId::SpineUpper];
+const RIGID_NECK: &[BoneId] = &[BoneId::Neck];
+const RIGID_SPINE_UP: &[BoneId] = &[BoneId::SpineUpper];
+const TORSO_CHAIN: &[BoneId] = &[BoneId::SpineUpper, BoneId::SpineLower, BoneId::Pelvis];
+const SKIRT_CHAIN: &[BoneId] = &[BoneId::Pelvis, BoneId::SpineLower];
+const RIGID_HAND_L: &[BoneId] = &[BoneId::HandL];
+const RIGID_HAND_R: &[BoneId] = &[BoneId::HandR];
+const FOREARM_L_CHAIN: &[BoneId] = &[BoneId::ForeArmL, BoneId::HandL];
+const FOREARM_R_CHAIN: &[BoneId] = &[BoneId::ForeArmR, BoneId::HandR];
+const ARM_L_CHAIN: &[BoneId] = &[BoneId::ClavicleL, BoneId::UpperArmL, BoneId::ForeArmL];
+const ARM_R_CHAIN: &[BoneId] = &[BoneId::ClavicleR, BoneId::UpperArmR, BoneId::ForeArmR];
+const LEG_L_CHAIN: &[BoneId] = &[BoneId::ThighL, BoneId::ShinL, BoneId::FootL];
+const LEG_R_CHAIN: &[BoneId] = &[BoneId::ThighR, BoneId::ShinR, BoneId::FootR];
+const RIGID_FOOT_L: &[BoneId] = &[BoneId::FootL];
+const RIGID_FOOT_R: &[BoneId] = &[BoneId::FootR];
+
+fn infer_bone_binding(name: &str) -> (&'static str, &'static [BoneId]) {
     let n = name.to_ascii_lowercase();
+    // Rigid facial features, head, and crown/bangs: 100% locked to Head (never melt into shoulders!)
     if n.contains("head")
         || n.contains("eye")
         || n.contains("lash")
@@ -27,48 +45,53 @@ fn infer_bone_from_part_name(name: &str) -> &'static str {
         || n.contains("nose")
         || n.contains("mouth")
         || n.contains("ear")
-        || n.contains("hair")
+        || n.contains("hair_dome")
+        || n.contains("hair_crown")
         || n.contains("bang")
-        || n.contains("curl")
         || n.contains("ahoge")
         || n.contains("hat")
         || n.contains("halo")
     {
-        "Head"
+        ("Head", RIGID_HEAD)
+    } else if n.contains("hair") || n.contains("curl") {
+        // Long flowing back hair blends gently between Head and SpineUpper only
+        ("Head", HAIR_FLOW)
     } else if n.contains("neck") || n.contains("choker") {
-        "Neck"
-    } else if n.contains("staff") || n.contains("orb") || n.contains("wand") || n.contains("hand_l") || n.contains("glove_l") {
-        "HandL"
+        ("Neck", RIGID_NECK)
+    } else if n.contains("staff") || n.contains("orb") || n.contains("wand") {
+        // Rigid held props move cleanly as one solid object with the gripping hand
+        if n.ends_with("_r") {
+            ("HandR", RIGID_HAND_R)
+        } else {
+            ("HandL", RIGID_HAND_L)
+        }
+    } else if n.contains("hand_l") || n.contains("glove_l") {
+        ("HandL", RIGID_HAND_L)
     } else if n.contains("hand_r") || n.contains("glove_r") {
-        "HandR"
+        ("HandR", RIGID_HAND_R)
     } else if n.contains("forearm_l") {
-        "ForeArmL"
+        ("ForeArmL", FOREARM_L_CHAIN)
     } else if n.contains("forearm_r") {
-        "ForeArmR"
-    } else if n.contains("arm_l") || n.contains("sleeve_l") || n.contains("cuff_l") && n.contains("sleeve") {
-        "UpperArmL"
-    } else if n.contains("arm_r") || n.contains("sleeve_r") || n.contains("cuff_r") && n.contains("sleeve") {
-        "UpperArmR"
+        ("ForeArmR", FOREARM_R_CHAIN)
+    } else if n.contains("arm_l") || n.contains("sleeve_l") || (n.contains("cuff_l") && n.contains("sleeve")) {
+        ("UpperArmL", ARM_L_CHAIN)
+    } else if n.contains("arm_r") || n.contains("sleeve_r") || (n.contains("cuff_r") && n.contains("sleeve")) {
+        ("UpperArmR", ARM_R_CHAIN)
     } else if n.contains("boot_l") || n.contains("foot_l") || n.contains("shoe_l") {
-        "FootL"
+        ("FootL", RIGID_FOOT_L)
     } else if n.contains("boot_r") || n.contains("foot_r") || n.contains("shoe_r") {
-        "FootR"
+        ("FootR", RIGID_FOOT_R)
     } else if n.contains("leg_l") || n.contains("cuff_l") || n.contains("shin_l") {
-        "ThighL"
+        ("ThighL", LEG_L_CHAIN)
     } else if n.contains("leg_r") || n.contains("cuff_r") || n.contains("shin_r") {
-        "ThighR"
-    } else if n.contains("torso")
-        || n.contains("chest")
-        || n.contains("hood")
-        || n.contains("collar")
-        || n.contains("brooch")
-        || n.contains("cloak")
-        || n.contains("cape")
-        || n.contains("tab_")
-    {
-        "SpineUpper"
+        ("ThighR", LEG_R_CHAIN)
+    } else if n.contains("brooch") || n.contains("tab_") || n.contains("hood") || n.contains("collar") {
+        ("SpineUpper", RIGID_SPINE_UP)
+    } else if n.contains("torso") || n.contains("chest") || n.contains("cloak") || n.contains("cape") {
+        ("SpineUpper", TORSO_CHAIN)
     } else {
-        "Pelvis"
+        // Skirt, belt, pouches, straps, pelvis
+        ("Pelvis", SKIRT_CHAIN)
     }
 }
 
@@ -85,8 +108,16 @@ pub fn forma_auto_rig_scene(
         return Err("[PERIKSA] forma_auto_rig_scene: scene has no named parts".into());
     }
 
-    let mut converted: Vec<(String, MeshData, [f32; 4], f32, f32, [f32; 3], &'static str)> =
-        Vec::with_capacity(part_names.len());
+    let mut converted: Vec<(
+        String,
+        MeshData,
+        [f32; 4],
+        f32,
+        f32,
+        [f32; 3],
+        &'static str,
+        &'static [BoneId],
+    )> = Vec::with_capacity(part_names.len());
     let mut min_y = f32::INFINITY;
     let mut max_y = f32::NEG_INFINITY;
 
@@ -107,8 +138,8 @@ pub fn forma_auto_rig_scene(
             .first()
             .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
             .unwrap_or(([0.75, 0.75, 0.78, 1.0], 0.05, 0.55, [0.0; 3]));
-        let bone = infer_bone_from_part_name(name);
-        converted.push((name.clone(), mesh, color, metallic, roughness, emissive, bone));
+        let (bone, allowed) = infer_bone_binding(name);
+        converted.push((name.clone(), mesh, color, metallic, roughness, emissive, bone, allowed));
     }
     if converted.is_empty() {
         return Err("[PERIKSA] forma_auto_rig_scene: all scene parts are empty".into());
@@ -136,7 +167,7 @@ pub fn forma_auto_rig_scene(
 
     let part_textures: Vec<Option<Vec<u8>>> = converted
         .iter()
-        .map(|(name, _, color, metallic, _, emissive, _)| {
+        .map(|(name, _, color, metallic, _, emissive, _, _)| {
             paint_procedural_part_texture_png(name, *color, *metallic, *emissive)
         })
         .collect();
@@ -144,17 +175,20 @@ pub fn forma_auto_rig_scene(
     let rig_parts: Vec<RiggedGlbPart<'_>> = converted
         .iter()
         .zip(part_textures.iter())
-        .map(|((name, mesh, color, metallic, roughness, emissive, bone), tex_png)| RiggedGlbPart {
-            name: name.as_str(),
-            mesh,
-            base_color_rgba: *color,
-            metallic: *metallic,
-            roughness: *roughness,
-            primary_bone: Some(*bone),
-            emissive_rgb: *emissive,
-            projected: false,
-            back_uv: None,
-            part_texture_png: tex_png.as_deref(),
+        .map(|((name, mesh, color, metallic, roughness, emissive, bone, allowed), tex_png)| {
+            RiggedGlbPart {
+                name: name.as_str(),
+                mesh,
+                base_color_rgba: *color,
+                metallic: *metallic,
+                roughness: *roughness,
+                primary_bone: Some(*bone),
+                emissive_rgb: *emissive,
+                projected: false,
+                back_uv: None,
+                part_texture_png: tex_png.as_deref(),
+                allowed_bones: Some(*allowed),
+            }
         })
         .collect();
 
