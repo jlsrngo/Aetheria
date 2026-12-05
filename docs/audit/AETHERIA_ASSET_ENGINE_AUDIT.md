@@ -21,9 +21,9 @@
 - **Sebelum `asset_ops.rs`:** Primitif tersebar di `rig_studio`, `rig_pipeline_cmds`, `mesh_process`, `cutout_slice`, `raster_vectorize`. Pemanggilan tidak memiliki satu amplop input/output seragam yang menandai apakah operasi bersifat **Native CPU/GPU** vs **External Provider** atau apakah `preserve_source` dijamin.
 - **Solusi Fase 1 (`studio/asset_ops.rs`):** Menyediakan kontrak `AssetOperationRequest`, `AssetOperationPlan`, `AssetOperationDescriptor` dengan:
   - Batas keamanan eksplisit (`MAX_RASTER_DIM = 8192`, `MAX_OPERATION_STEPS = 32`).
-  - Status native vs optional provider (`ProviderKind::NativeCpu`, `ProviderKind::OptionalSidecar`, `ProviderKind::ExternalApi`).
+  - Status native vs external provider (`ProviderKind::NativeCpu`, `ProviderKind::NativeGpu`, `ProviderKind::ExternalApi`; varian legacy `OptionalSidecar` telah dihapus).
   - Jaminan non-destructive (`preserve_source = true` default; penolakan `[PERIKSA]` jika output path menimpa input saat `preserve_source == true`).
-  - Pelacakan ID aset & dependensi topologis (`AssetOperationKind::DecodeInspect` -> `MatteKeyCleanup` -> `CutoutExtract` -> `VectorizeOklab` -> `PackAtlas` -> `RegisterManifest`).
+  - Pelacakan ID aset & dependensi topologis (`AssetOperationKind::DecodeInspect` -> `MatteKeyCleanup` -> `CutoutExtract` -> `VectorizeOklab` -> `PackAtlas` -> `ImageTo3dWorkflow` -> `RegisterManifest`).
 
 ## Audit C — AI Capability Discovery & Tool Composition
 
@@ -34,9 +34,9 @@
 
 | Kategori | Implementasi Nyata di Repo | Sifat Eksekusi |
 | :--- | :--- | :--- |
-| **Native 2D/3D (Zero Network)** | `raster_vectorize`, `cutout_slice`, `sprite_clip`, `sdf_extrude`, `visual_hull`, `sculpt25d`, `auto_weight`, `mesh_process`, `asset_registry`, `asset_manifest` | **Native (Offline, 0 API key)** |
+| **Native 2D/3D (Zero Network)** | `raster_vectorize`, `cutout_slice`, `sprite_clip`, `forma_bridge` (Forma Engine CSG/CAD/Remesh/Deform/DFM), `auto_weight`, `rigged_glb`, `mesh_process`, `asset_registry`, `asset_manifest` | **Native (Offline, 0 API key)** |
 | **Optional 2D Image Gen** | `tool/generate_image.rs` (Gemini / OpenAI) | **External API (Opsional)** — gagal bersih tanpa mematikan fitur native |
-| **Optional 3D Sidecar** | `tool/image_to_3d.rs` | **Optional Local Sidecar** — fallback aman ke native `visual_hull` / `sdf_extrude` saat sidecar tidak tersedia |
+| **Unified Image-to-3D Workflow** | `tool/image_to_3d.rs` + `studio/image_to_3d_workflow.rs` | **Native Forma Single-Path** — `Visual Understanding -> UniversalConstructionIR -> Forma Engine + DQS Rigging + Skinned GLB Export` (bypass HTTP sidecar & legacy `visual_hull`/`sdf_extrude` telah dihapus) |
 
 ## Audit E — Quality, Reliability, & Security
 
