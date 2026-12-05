@@ -249,7 +249,7 @@
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "9291e8d1037dd779e8e06a1e528b5afd23ad41e54ecd256abdf2e0464cec543e",
+          "sha256": "eefeeeb6623565639185e99ad3df6e13eff62333da9185029fa0b1e1707151fd",
           "upstreamSha256": "cad8a48ec3ab4a579d1defe8a8c3f38c1b1f93d77c8cd02d934b64726c866633",
           "patch": "core/forma-patches/forma-print/src/lib.rs.patch",
           "reason": "Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = \"wasm32\"))."

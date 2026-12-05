@@ -20,7 +20,23 @@ from typing import Any
 import numpy as np
 
 AETHERIA_ROOT = Path(__file__).resolve().parent.parent
-FORMA_REF_ROOT = Path(os.environ.get("FORMA_REF_ROOT", r"e:\references\forma"))
+
+
+def resolve_forma_ref_root() -> Path:
+    env_root = os.environ.get("FORMA_REF_ROOT")
+    if env_root:
+        return Path(env_root)
+    lock_file = AETHERIA_ROOT / "core" / "forma-upstream.lock.json"
+    if lock_file.exists():
+        sha = json.loads(lock_file.read_text(encoding="utf-8")).get("sha", "")
+        if sha:
+            ref_dir = AETHERIA_ROOT / ".cache" / "forma-ref" / sha
+            if ref_dir.exists():
+                return ref_dir
+    return AETHERIA_ROOT / ".cache" / "forma-upstream"
+
+
+FORMA_REF_ROOT = resolve_forma_ref_root()
 WASM_PATH = AETHERIA_ROOT / "apps" / "public" / "wasm" / "forma.wasm"
 EDGE_MJS = AETHERIA_ROOT / "apps" / "src" / "lib" / "forma" / "edge.mjs"
 

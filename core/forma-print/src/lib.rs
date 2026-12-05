@@ -5,7 +5,6 @@ pub mod bvh;
 pub mod dfm;
 pub mod export_3mf;
 pub mod heatmap;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod orient;
 pub mod profiles;
 pub mod units;

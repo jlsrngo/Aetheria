@@ -935,8 +935,14 @@ impl FormaSceneSession {
             ));
         }
         let tx = self.scene.begin_transaction();
-        let res = forma_lang::workflow::eval_with_critique(&mut self.scene, dialect, code, strict)
-            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        let res = match forma_lang::workflow::eval_with_critique(&mut self.scene, dialect, code, strict) {
+            Ok(r) => r,
+            Err(e) => {
+                // Persistent sessions must never keep partial state from a failed script.
+                self.scene.abort_transaction(tx);
+                return Err(format!("[PERIKSA] {e}"));
+            }
+        };
         let total_tris: usize = res.observation.parts.iter().map(|p| p.1.tris).sum();
         if total_tris > crate::parametric::generator::MAX_GENERATED_TRIS {
             self.scene.abort_transaction(tx);
@@ -960,8 +966,56 @@ impl FormaSceneSession {
     }
 
     pub fn tx(&mut self, action: forma_lang::workflow::TxAction<'_>) -> Result<String, String> {
-        forma_lang::workflow::tx_dispatch(&mut self.scene, action)
-            .map_err(|e| format!("[PERIKSA] {e}"))
+        let is_reset = matches!(action, forma_lang::workflow::TxAction::Reset);
+        let out = forma_lang::workflow::tx_dispatch(&mut self.scene, action)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        if is_reset {
+            // `tx_dispatch(Reset)` rebuilds `Scene::new()`; re-apply the sandbox.
+            self.scene = new_sandboxed_forma_scene();
+        }
+        Ok(out)
+    }
+
+    /// Export the active part or whole scene to a native Blender `.blend` file via Blender CLI
+    /// (`BLENDER_BIN` / `blender` on PATH), mirroring upstream `forma export --scene x.blend`.
+    pub fn export_blend_to_path(
+        &mut self,
+        part: Option<&str>,
+        is_scene: bool,
+        out_abs: &std::path::Path,
+    ) -> Result<usize, String> {
+        let glb = if is_scene {
+            self.scene
+                .export_scene_glb_bytes(true)
+                .map_err(|e| format!("[PERIKSA] {e}"))?
+        } else {
+            let mesh = self
+                .scene
+                .merged_mesh(part)
+                .map_err(|e| format!("[PERIKSA] {e}"))?;
+            self.scene
+                .export_mesh_bytes(&mesh, "glb")
+                .map_err(|e| format!("[PERIKSA] {e}"))?
+        };
+        forma_core::export::write_blend_from_glb_bytes(&glb, out_abs)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        self.scene.mark_exported();
+        let len = std::fs::metadata(out_abs)
+            .map_err(|e| format!("[PERIKSA] .blend not written: {e}"))?
+            .len() as usize;
+        Ok(len)
+    }
+
+    /// Snapshot the sandboxed session scene as a `forma-print` input (no filesystem loading).
+    pub fn print_input(&self, label: &str) -> Result<forma_print::LoadedInput, String> {
+        if self.scene.part_names().is_empty() {
+            return Err("[PERIKSA] Forma session has no parts to print".into());
+        }
+        Ok(forma_print::LoadedInput {
+            source_label: label.to_string(),
+            is_forma_source: true,
+            geometry: forma_print::LoadedGeometry::Scene(self.scene.clone()),
+        })
     }
 
     pub fn export_target(
@@ -1038,4 +1092,275 @@ impl FormaSceneSession {
                 .map_err(|e| format!("[PERIKSA] {e}"))
         })
     }
+}
+
+// ---------------------------------------------------------------------------
+// Persistent per-workspace Forma sessions (single-path replacement for the
+// stateful `forma-mcp` stdio session). Keyed by canonical workspace root so
+// `forma_pipe` / `forma_tx` / `forma_inspect` / `forma_export` share one scene
+// across tool calls without any second process.
+// ---------------------------------------------------------------------------
+
+static FORMA_WORKSPACE_SESSIONS: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, FormaSceneSession>>,
+> = std::sync::OnceLock::new();
+
+fn forma_workspace_key(workspace_root: &std::path::Path) -> Result<String, String> {
+    let canon = std::fs::canonicalize(workspace_root)
+        .map_err(|e| format!("[PERIKSA] invalid workspace root: {e}"))?;
+    Ok(canon.to_string_lossy().to_string())
+}
+
+/// Run `f` against the persistent sandboxed Forma session of `workspace_root`
+/// (created on first use).
+pub fn with_workspace_forma_session<R>(
+    workspace_root: &std::path::Path,
+    f: impl FnOnce(&mut FormaSceneSession) -> R,
+) -> Result<R, String> {
+    let key = forma_workspace_key(workspace_root)?;
+    let map = FORMA_WORKSPACE_SESSIONS.get_or_init(|| std::sync::Mutex::new(Default::default()));
+    let mut guard = map
+        .lock()
+        .map_err(|_| "[PERIKSA] Forma session registry poisoned".to_string())?;
+    let sess = guard.entry(key).or_default();
+    Ok(f(sess))
+}
+
+/// Drop the persistent Forma session of `workspace_root` (no-op if absent).
+pub fn drop_workspace_forma_session(workspace_root: &std::path::Path) -> Result<bool, String> {
+    let key = forma_workspace_key(workspace_root)?;
+    let Some(map) = FORMA_WORKSPACE_SESSIONS.get() else {
+        return Ok(false);
+    };
+    let mut guard = map
+        .lock()
+        .map_err(|_| "[PERIKSA] Forma session registry poisoned".to_string())?;
+    Ok(guard.remove(&key).is_some())
+}
+
+// ---------------------------------------------------------------------------
+// forma-print surface (single-path replacement for `forma-print` CLI/MCP:
+// print_check / print_prep / print_export / print_profiles).
+// ---------------------------------------------------------------------------
+
+/// Resolved printable job: geometry already scaled to millimetres + printer/material profiles.
+pub struct FormaPrintJob {
+    pub loaded_mm: forma_print::LoadedInput,
+    pub unit_scale: forma_print::UnitScale,
+    pub printer: &'static forma_print::PrinterProfile,
+    pub material: &'static forma_print::MaterialProfile,
+}
+
+/// Output of [`FormaPrintJob::prep`] / [`FormaPrintJob::export`].
+pub struct FormaPrintArtifacts {
+    pub summary: serde_json::Value,
+    pub output_bytes: Option<Vec<u8>>,
+    pub heatmap_png: Option<Vec<u8>>,
+}
+
+fn forma_print_profiles_for(
+    printer_id: Option<&str>,
+    material_id: Option<&str>,
+) -> Result<
+    (
+        &'static forma_print::PrinterProfile,
+        &'static forma_print::MaterialProfile,
+    ),
+    String,
+> {
+    let pid = printer_id.unwrap_or(forma_print::DEFAULT_PRINTER_ID);
+    let printer =
+        forma_print::get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
+    let material = match material_id {
+        Some(mid) => forma_print::get_material(mid)
+            .ok_or_else(|| format!("[PERIKSA] unknown material '{mid}'"))?,
+        None => forma_print::default_material_for_printer(printer),
+    };
+    Ok((printer, material))
+}
+
+impl FormaPrintJob {
+    /// Build a print job from an already-loaded `forma-print` input (session scene or mesh bytes).
+    pub fn resolve(
+        loaded: forma_print::LoadedInput,
+        unit: Option<&str>,
+        scale: Option<f64>,
+        printer_id: Option<&str>,
+        material_id: Option<&str>,
+    ) -> Result<Self, String> {
+        let (printer, material) = forma_print_profiles_for(printer_id, material_id)?;
+        let unit_mode = match unit {
+            Some(u) => forma_print::UnitMode::parse(u).map_err(|e| format!("[PERIKSA] {e}"))?,
+            None => forma_print::UnitMode::Auto,
+        };
+        let unit_scale = loaded
+            .resolve_units_and_scale(unit_mode, scale)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        let loaded_mm = loaded
+            .try_scaled_to_mm(unit_scale.scale_to_mm)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(Self {
+            loaded_mm,
+            unit_scale,
+            printer,
+            material,
+        })
+    }
+
+    /// Build a print job from workspace mesh bytes (`.glb`/`.obj`/`.stl`).
+    pub fn from_mesh_bytes(
+        bytes: &[u8],
+        ext: &str,
+        label: &str,
+        unit: Option<&str>,
+        scale: Option<f64>,
+        printer_id: Option<&str>,
+        material_id: Option<&str>,
+    ) -> Result<Self, String> {
+        let loaded =
+            forma_print::load_mesh_bytes(bytes, ext, label).map_err(|e| format!("[PERIKSA] {e}"))?;
+        Self::resolve(loaded, unit, scale, printer_id, material_id)
+    }
+
+    fn base_summary(&self, report: &forma_print::DfmReport, parts: usize) -> serde_json::Value {
+        serde_json::json!({
+            "printerId": self.printer.id,
+            "materialId": self.material.id,
+            "parts": parts,
+            "unitScale": self.unit_scale,
+            "report": report,
+        })
+    }
+
+    /// `print_check`: 9-check DFM audit + optional diagnostic heatmap PNG.
+    pub fn check(&self, heatmap_size: Option<usize>) -> Result<FormaPrintArtifacts, String> {
+        let report = self
+            .loaded_mm
+            .audit(self.printer, self.material, &forma_print::DfmOptions::default());
+        let heatmap_png = match heatmap_size {
+            Some(sz) => Some(
+                self.loaded_mm
+                    .render_heatmap_png(&report, sz.clamp(64, 2048))
+                    .map_err(|e| format!("[PERIKSA] {e}"))?,
+            ),
+            None => None,
+        };
+        Ok(FormaPrintArtifacts {
+            summary: self.base_summary(&report, self.loaded_mm.part_count()),
+            output_bytes: None,
+            heatmap_png,
+        })
+    }
+
+    /// `print_prep`: auto-orient + re-audit, optionally exporting the oriented geometry
+    /// (`3mf|step|stl|obj|glb`) and a heatmap of the winning orientation.
+    pub fn prep(
+        &self,
+        out_ext: Option<&str>,
+        heatmap_size: Option<usize>,
+    ) -> Result<FormaPrintArtifacts, String> {
+        let (oriented, mut orient_res) = self
+            .loaded_mm
+            .auto_orient_mm(self.printer, self.material, &forma_print::DfmOptions::default())
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        let output_bytes = match out_ext {
+            Some(ext) => {
+                let opts = forma_print::Export3mfOptions {
+                    part_name: oriented.source_label.clone(),
+                    scale_to_mm: 1.0,
+                    ..Default::default()
+                };
+                Some(
+                    oriented
+                        .export_to_format_bytes(ext, self.printer, self.material, &opts)
+                        .map_err(|e| format!("[PERIKSA] {e}"))?,
+                )
+            }
+            None => None,
+        };
+        let heatmap_png = match heatmap_size {
+            Some(sz) => Some(
+                oriented
+                    .render_heatmap_png(&orient_res.report, sz.clamp(64, 2048))
+                    .map_err(|e| format!("[PERIKSA] {e}"))?,
+            ),
+            None => None,
+        };
+        let top: Vec<forma_print::OrientCandidate> =
+            orient_res.candidates.drain(..).take(5).collect();
+        let mut summary = self.base_summary(&orient_res.report, oriented.part_count());
+        summary["rotatedFromInput"] = serde_json::json!(orient_res.rotated_from_input);
+        summary["candidatesEvaluated"] = serde_json::json!(orient_res.candidates_evaluated);
+        summary["best"] = serde_json::json!(orient_res.best);
+        summary["topCandidates"] = serde_json::json!(top);
+        Ok(FormaPrintArtifacts {
+            summary,
+            output_bytes,
+            heatmap_png,
+        })
+    }
+
+    /// `print_export`: slicer-ready export (`3mf|step|stl|obj|glb`), optionally auto-oriented.
+    pub fn export(&self, ext: &str, orient: bool) -> Result<FormaPrintArtifacts, String> {
+        let target = if orient {
+            self.loaded_mm
+                .auto_orient_mm(self.printer, self.material, &forma_print::DfmOptions::default())
+                .map_err(|e| format!("[PERIKSA] {e}"))?
+                .0
+        } else {
+            self.loaded_mm.clone()
+        };
+        let opts = forma_print::Export3mfOptions {
+            part_name: target.source_label.clone(),
+            scale_to_mm: 1.0,
+            ..Default::default()
+        };
+        let bytes = target
+            .export_to_format_bytes(ext, self.printer, self.material, &opts)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        let bb = target.aabb();
+        let sz = bb.size();
+        let summary = serde_json::json!({
+            "printerId": self.printer.id,
+            "materialId": self.material.id,
+            "format": ext.trim_start_matches('.').to_ascii_lowercase(),
+            "bytes": bytes.len(),
+            "oriented": orient,
+            "unitScale": self.unit_scale,
+            "parts": target.part_count(),
+            "bboxMinMm": bb.min.to_array(),
+            "bboxMaxMm": bb.max.to_array(),
+            "sizeMm": sz.to_array(),
+        });
+        Ok(FormaPrintArtifacts {
+            summary,
+            output_bytes: Some(bytes),
+            heatmap_png: None,
+        })
+    }
+}
+
+/// `print_profiles`: list printers, materials (optionally filtered by `fdm|sla|msla|sls`) and heat inserts.
+pub fn forma_print_profiles(tech: Option<&str>) -> Result<serde_json::Value, String> {
+    let tech = match tech {
+        Some(t) => Some(forma_print::parse_tech(t).map_err(|e| format!("[PERIKSA] {e}"))?),
+        None => None,
+    };
+    Ok(serde_json::json!({
+        "printers": forma_print::list_printers(tech),
+        "materials": forma_print::list_materials(tech),
+        "heatInserts": forma_print::list_heat_inserts(),
+    }))
+}
+
+/// Convert in-memory GLB bytes to a native Blender `.blend` file via Blender CLI.
+pub fn forma_write_blend_from_glb(
+    glb_bytes: &[u8],
+    out_abs: &std::path::Path,
+) -> Result<(), String> {
+    if let Some(parent) = out_abs.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| format!("[PERIKSA] {e}"))?;
+    }
+    forma_core::export::write_blend_from_glb_bytes(glb_bytes, out_abs)
+        .map_err(|e| format!("[PERIKSA] {e}"))
 }

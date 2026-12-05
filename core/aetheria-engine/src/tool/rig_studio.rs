@@ -23,8 +23,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "sheet_split", "bake_turnaround", "artist_plan", "artist_repair", "image_to_character", "image_to_asset", "forma_pipe", "forma_inspect", "forma_export", "forma_dfm"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, `sprite_ingest`, `sheet_split`, `bake_turnaround`, `artist_plan`, `artist_repair`, `image_to_character`, `image_to_asset`, plus Forma CAD/Mesh tools: `forma_pipe` (eval Forma-Pipe/Compact DSL), `forma_inspect` (`MeshFeatures` + `MeshInvariants`), `forma_export` (`glb|obj|stl|step|3mf|svg|png`), `forma_dfm` (9-check printability audit)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "sprite_ingest", "sheet_split", "bake_turnaround", "artist_plan", "artist_repair", "image_to_character", "image_to_asset", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, `sprite_ingest`, `sheet_split`, `bake_turnaround`, `artist_plan`, `artist_repair`, `image_to_character`, `image_to_asset`, plus Forma CAD/Mesh/Print tools: `forma_pipe` (eval Forma-Pipe/Compact DSL on persistent workspace session), `forma_tx` (checkpoint/rollback/undo/reset/status), `forma_inspect` (`topic`/`lint`/`part`/file invariants+features+verify), `forma_export` (single or batch `glb|obj|stl|step|3mf|svg|png|blend`), `forma_dfm` (`check|prep|export|profiles` 3D printability DFM/orient/heatmap/3mf)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
@@ -57,20 +57,40 @@ pub fn rig_studio_tool_definition() -> Value {
         "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir`." },
         "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files." },
         "expectedViews": { "type": "integer", "description": "For `sheet_split`: expected horizontal character view columns." },
-        "separateProps": { "type": "boolean", "description": "For `sheet_split`: save secondary disconnected props into `props/`." },
+        "separateProps": { "type": "boolean", "description": "For `sheet_split`: save secondary disconnected props into `props/`." }
+    }) {
+        props.extend(extra2);
+    }
+    if let Value::Object(extra_forma) = json!({
         "script": { "type": "string", "description": "For `forma_pipe` / `forma_export` / `forma_dfm`: Forma-Pipe (`Dialect::Pipe`) or Compact DSL (`Dialect::Compact`) script." },
         "dialect": { "type": "string", "enum": ["pipe", "compact"], "description": "For `forma_pipe`: DSL dialect (`pipe` default)." },
         "strict": { "type": "boolean", "description": "For `forma_pipe`: reject non-manifold / non-watertight solids (default true)." },
+        "session": { "type": "boolean", "description": "For `forma_pipe`: reuse persistent workspace Forma session across calls (default true; false = ephemeral)." },
+        "assets": { "type": "array", "items": { "type": "string" }, "description": "Workspace-relative asset paths preloaded into Forma session memory for `load(...)`." },
+        "txAction": { "type": "string", "enum": ["checkpoint", "rollback", "undo", "reset", "status"], "description": "For `forma_tx`: transaction command on the workspace Forma session." },
+        "tag": { "type": "string", "description": "For `forma_tx` (`checkpoint`/`rollback`): snapshot tag name." },
+        "lint": { "type": "boolean", "description": "For `forma_inspect`: run full scene lint on the active workspace Forma session." },
+        "scene": { "type": "boolean", "description": "For `forma_pipe` / `forma_export`: export all named parts as a multi-part scene." },
         "part": { "type": "string", "description": "Optional part name to inspect/export from Forma scene." },
         "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect`, `forma_export`, or `forma_dfm`." },
         "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
-        "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`)." },
-        "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png"], "description": "Target export format for `forma_export` or `forma_pipe`." },
+        "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `forma_dfm` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`)." },
+        "outputPaths": { "type": "array", "items": { "type": "string" }, "description": "Batch workspace-relative destination files for `forma_pipe` / `forma_export`." },
+        "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png", "blend"], "description": "Target export format for `forma_export` or `forma_pipe`." },
+        "printOp": { "type": "string", "enum": ["check", "prep", "orient", "export", "profiles"], "description": "For `forma_dfm`: `check` (default DFM audit), `prep`/`orient` (auto-orient + re-audit), `export` (slicer-ready 3mf/step/stl/obj/glb), or `profiles` (list printers/materials/heat-inserts)." },
+        "tech": { "type": "string", "enum": ["fdm", "sla", "msla", "sls"], "description": "Optional print technology filter for `forma_dfm` `profiles`." },
+        "heatmapPath": { "type": "string", "description": "Optional workspace-relative PNG output path for DFM diagnostic heatmap (`forma_dfm` `check`/`prep`)." },
+        "orient": { "type": "boolean", "description": "For `forma_dfm` `export`: auto-orient before exporting (default false)." },
+        "scale": { "type": "number", "description": "Optional positive scale multiplier for `forma_dfm` unit resolution." },
         "printerId": { "type": "string", "description": "Optional printer profile ID for `forma_dfm` or `3mf` export (e.g. `bambu_p1s`)." },
         "materialId": { "type": "string", "description": "Optional material profile ID for `forma_dfm` (e.g. `pla_basic`)." },
         "unit": { "type": "string", "enum": ["m", "cm", "mm", "um", "in", "ft"], "description": "Model unit for Forma inspection/export (default `m`)." },
         "size": { "type": "integer", "description": "Optional PNG preview resolution for `forma_export` / `forma_pipe` (default 256)." },
-        "view": { "type": "string", "description": "Optional preview view angle (`iso`, `front`, `top`, `side`) for `forma_export`." },
+        "view": { "type": "string", "description": "Optional preview view angle (`iso`, `front`, `top`, `side`) for `forma_export`." }
+    }) {
+        props.extend(extra_forma);
+    }
+    if let Value::Object(extra_artist) = json!({
         "plan": {
             "type": "object",
             "description": "For `artist_plan` and `artist_repair`: `Artist3dConstructionPlan` JSON (`intent`, `design`, `complexity`, `seed`, `components`, `relationships`, `allowFloating`)."
@@ -129,7 +149,7 @@ pub fn rig_studio_tool_definition() -> Value {
             "description": "Optional targeted component ID for single-part `artist_repair` verification."
         }
     }) {
-        props.extend(extra2);
+        props.extend(extra_artist);
     }
     json!({
         "type": "function",
@@ -701,23 +721,265 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             )
             .await
         }
-        "forma_pipe" | "forma_inspect" | "forma_export" | "forma_dfm" => {
+        "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" | "forma_dfm" => {
             execute_forma_studio_action(workspace_dir, &action, args)
         }
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | sheet_split | bake_turnaround | artist_plan | artist_repair | image_to_character | image_to_asset | forma_pipe | forma_inspect | forma_export | forma_dfm.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | sprite_ingest | sheet_split | bake_turnaround | artist_plan | artist_repair | image_to_character | image_to_asset | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm.", other)
         }),
     }
 }
 
+fn forma_str_arg<'a>(args: &'a Value, key: &str) -> Option<&'a str> {
+    args.get(key)
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+}
+
+fn forma_write_workspace_file(out_abs: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = out_abs.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(out_abs, bytes).map_err(|e| e.to_string())
+}
+
+fn forma_parse_dialect(args: &Value) -> aetheria_rig::parametric::forma_bridge::Dialect {
+    use aetheria_rig::parametric::forma_bridge::Dialect;
+    match forma_str_arg(args, "dialect")
+        .unwrap_or("pipe")
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "compact" | "dsl" | "forma-dsl" => Dialect::Compact,
+        _ => Dialect::Pipe,
+    }
+}
+
+/// Loads workspace-relative `assets` (isolated, no `..`, no symlink escape) into the session
+/// so Forma scripts can `load("<rel path>")` without any filesystem import.
+fn forma_load_assets(
+    sess: &mut aetheria_rig::parametric::forma_bridge::FormaSceneSession,
+    ws_root: &Path,
+    args: &Value,
+) -> Result<Vec<String>, String> {
+    let Some(raw) = args.get("assets") else {
+        return Ok(Vec::new());
+    };
+    let arr = raw
+        .as_array()
+        .ok_or_else(|| "[PERIKSA] `assets` must be an array of workspace-relative paths".to_string())?;
+    let mut loaded = Vec::with_capacity(arr.len());
+    for v in arr {
+        let rel = v
+            .as_str()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "[PERIKSA] `assets` entries must be non-empty strings".to_string())?;
+        sess.insert_workspace_asset(ws_root, rel)?;
+        loaded.push(rel.to_string());
+    }
+    Ok(loaded)
+}
+
+/// Collects `outputPath` + `outputPaths` (batch export, upstream `export(paths=[...])`).
+fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
+    let mut paths = Vec::new();
+    if let Some(p) = forma_str_arg(args, "outputPath") {
+        paths.push(p.to_string());
+    }
+    if let Some(raw) = args.get("outputPaths") {
+        let Some(arr) = raw.as_array() else {
+            return Err(json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` must be an array" }));
+        };
+        for v in arr {
+            match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(s) => paths.push(s.to_string()),
+                None => {
+                    return Err(json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` entries must be non-empty strings" }))
+                }
+            }
+        }
+    }
+    Ok(paths)
+}
+
+/// Exports the session (part or full scene) to every requested workspace path.
+/// Supports `glb|obj|stl|step|stp|3mf|svg|png|blend`.
+fn forma_export_session_outputs(
+    sess: &mut aetheria_rig::parametric::forma_bridge::FormaSceneSession,
+    workspace_dir: &str,
+    args: &Value,
+    paths: &[String],
+    part: Option<&str>,
+) -> Result<Vec<Value>, Value> {
+    use aetheria_rig::parametric::forma_bridge::ExportTarget;
+    let single_fmt = if paths.len() == 1 {
+        forma_str_arg(args, "outputFormat")
+    } else {
+        None
+    };
+    let size = args.get("size").and_then(Value::as_u64).unwrap_or(256) as usize;
+    let view = forma_str_arg(args, "view").unwrap_or("iso");
+    let is_scene = args
+        .get("scene")
+        .and_then(Value::as_bool)
+        .unwrap_or(part.is_none() && sess.scene.part_names().len() > 1);
+    let mut out = Vec::with_capacity(paths.len());
+    for rel in paths {
+        let out_abs = resolve_writable_isolated_path(workspace_dir, rel).map_err(|e| {
+            json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e, "outputPath": rel })
+        })?;
+        let fmt = single_fmt
+            .map(str::to_ascii_lowercase)
+            .or_else(|| {
+                out_abs
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(str::to_ascii_lowercase)
+            })
+            .unwrap_or_else(|| "glb".to_string());
+        if fmt == "blend" {
+            let n = sess
+                .export_blend_to_path(part, is_scene, &out_abs)
+                .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel }))?;
+            out.push(json!({ "outputPath": rel, "format": "blend", "bytes": n, "scene": is_scene }));
+            continue;
+        }
+        let (msg, bytes, note) = sess
+            .export_target(ExportTarget {
+                part,
+                is_scene,
+                format: &fmt,
+                size,
+                view,
+            })
+            .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel }))?;
+        forma_write_workspace_file(&out_abs, &bytes)
+            .map_err(|e| json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel }))?;
+        out.push(json!({
+            "outputPath": rel,
+            "format": fmt,
+            "bytes": bytes.len(),
+            "scene": is_scene,
+            "summary": msg,
+            "note": note,
+        }));
+    }
+    Ok(out)
+}
+
+/// `forma_pipe` body shared by persistent workspace sessions and ephemeral (`session:false`) runs.
+fn forma_pipe_on_session(
+    sess: &mut aetheria_rig::parametric::forma_bridge::FormaSceneSession,
+    ws_root: &Path,
+    workspace_dir: &str,
+    args: &Value,
+    script: &str,
+    persistent: bool,
+) -> Value {
+    use aetheria_rig::parametric::forma_bridge::InspectQuery;
+    let assets = match forma_load_assets(sess, ws_root, args) {
+        Ok(a) => a,
+        Err(e) => return json!({ "ok": false, "errorCode": "FORMA_ASSET_ERROR", "error": e }),
+    };
+    let dialect = forma_parse_dialect(args);
+    let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(true);
+    let res = match sess.eval_script(dialect, script, strict) {
+        Ok(r) => r,
+        Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e, "session": persistent }),
+    };
+    let target_part = forma_str_arg(args, "part");
+    let inspect_part = target_part
+        .map(str::to_string)
+        .or_else(|| sess.scene.last_part_name().map(str::to_string));
+    let part_inspection = match inspect_part.as_deref() {
+        Some(p) => match sess.inspect(InspectQuery::Part(p)) {
+            Ok(text) => json!(text),
+            Err(e) => json!({ "error": e }),
+        },
+        None => Value::Null,
+    };
+    let paths = match forma_collect_output_paths(args) {
+        Ok(p) => p,
+        Err(v) => return v,
+    };
+    let exports = if paths.is_empty() {
+        Vec::new()
+    } else {
+        match forma_export_session_outputs(sess, workspace_dir, args, &paths, target_part) {
+            Ok(v) => v,
+            Err(v) => return v,
+        }
+    };
+    json!({
+        "ok": res.observation.ok,
+        "session": persistent,
+        "revision": res.revision,
+        "parts": res.observation.parts,
+        "warnings": res.observation.warnings,
+        "summary": res.combined_text,
+        "critique": res.critique_text,
+        "partInspection": part_inspection,
+        "assets": assets,
+        "outputPath": paths.first(),
+        "exports": exports,
+    })
+}
+
+/// Builds a `forma-print` job from `script` (sandboxed ephemeral scene), `inputPath`
+/// (isolated workspace mesh), or the persistent workspace session (default).
+fn forma_resolve_print_job(
+    ws_root: &Path,
+    workspace_dir: &str,
+    args: &Value,
+) -> Result<aetheria_rig::parametric::forma_bridge::FormaPrintJob, Value> {
+    use aetheria_rig::parametric::forma_bridge::{
+        with_workspace_forma_session, FormaPrintJob, FormaSceneSession,
+    };
+    let printer = forma_str_arg(args, "printerId");
+    let material = forma_str_arg(args, "materialId");
+    let unit = forma_str_arg(args, "unit");
+    let scale = args.get("scale").and_then(Value::as_f64);
+    let err = |code: &str, e: String| json!({ "ok": false, "errorCode": code, "error": e });
+
+    if let Some(script) = forma_str_arg(args, "script") {
+        let mut sess = FormaSceneSession::new();
+        forma_load_assets(&mut sess, ws_root, args).map_err(|e| err("FORMA_ASSET_ERROR", e))?;
+        sess.eval_script(forma_parse_dialect(args), script, false)
+            .map_err(|e| err("FORMA_EVAL_ERROR", e))?;
+        let loaded = sess
+            .print_input("forma script")
+            .map_err(|e| err("FORMA_DFM_ERROR", e))?;
+        return FormaPrintJob::resolve(loaded, unit, scale, printer, material)
+            .map_err(|e| err("FORMA_DFM_ERROR", e));
+    }
+    if let Some(in_rel) = forma_str_arg(args, "inputPath") {
+        let in_abs = resolve_isolated_path(workspace_dir, in_rel)
+            .map_err(|e| err("PATH_ISOLATION_ERROR", e))?;
+        let bytes = std::fs::read(&in_abs)
+            .map_err(|e| err("READ_ERROR", format!("Failed reading '{}': {e}", in_rel)))?;
+        let ext = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
+        return FormaPrintJob::from_mesh_bytes(&bytes, ext, in_rel, unit, scale, printer, material)
+            .map_err(|e| err("FORMA_DFM_ERROR", e));
+    }
+    let loaded = with_workspace_forma_session(ws_root, |sess| sess.print_input("forma session"))
+        .map_err(|e| err("FORMA_SESSION_ERROR", e))?
+        .map_err(|e| err("FORMA_DFM_ERROR", e))?;
+    FormaPrintJob::resolve(loaded, unit, scale, printer, material)
+        .map_err(|e| err("FORMA_DFM_ERROR", e))
+}
+
 fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) -> Value {
     use aetheria_rig::parametric::forma_bridge::{
-        forma_eval_pipe_script, forma_inspect_mesh_bytes, forma_inspect_slice_and_uv_bytes,
-        forma_process_mesh_bytes, forma_verify_mesh_bytes_against, VerifyOptions,
-        Dialect, ExportTarget, InspectQuery, MeshProcessRequest, Unit,
+        forma_inspect_mesh_bytes, forma_inspect_slice_and_uv_bytes, forma_print_profiles,
+        forma_process_mesh_bytes, forma_verify_mesh_bytes_against, spec_topic,
+        with_workspace_forma_session, FormaSceneSession, InspectQuery, MeshProcessRequest,
+        TxAction, Unit, VerifyOptions,
     };
 
+    let ws_root = Path::new(workspace_dir);
     let unit_str = args.get("unit").and_then(Value::as_str).unwrap_or("m");
     let unit = match Unit::parse(unit_str) {
         Ok(u) => u,
@@ -725,127 +987,72 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
     };
 
     match action {
+        // eval (+ out[] + auto-critique) — upstream `forma eval` / MCP `eval` / `POST /v1/eval`.
         "forma_pipe" => {
-            let Some(script) = args
-                .get("script")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
+            let Some(script) = forma_str_arg(args, "script") else {
                 return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_pipe requires non-empty `script`" });
             };
-            let dialect = match args
-                .get("dialect")
-                .and_then(Value::as_str)
-                .unwrap_or("pipe")
-                .trim()
-                .to_ascii_lowercase()
-                .as_str()
-            {
-                "compact" => Dialect::Compact,
-                _ => Dialect::Pipe,
-            };
-            let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(true);
-            let (mut sess, res) = match forma_eval_pipe_script(script, dialect, strict) {
-                Ok(pair) => pair,
-                Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e }),
-            };
-            let target_part = args
-                .get("part")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty());
-            let features_text = target_part
-                .and_then(|p| sess.inspect(InspectQuery::Part(p)).ok())
-                .or_else(|| {
-                    sess.scene
-                        .last_part_name()
-                        .and_then(|p| sess.inspect(InspectQuery::Part(p)).ok())
-                });
-            let mut exported_path = None;
-            if let Some(out_rel) = args
-                .get("outputPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let out_abs = match resolve_writable_isolated_path(workspace_dir, out_rel) {
+            let persistent = args.get("session").and_then(Value::as_bool).unwrap_or(true);
+            if persistent {
+                match with_workspace_forma_session(ws_root, |sess| {
+                    forma_pipe_on_session(sess, ws_root, workspace_dir, args, script, true)
+                }) {
+                    Ok(v) => v,
+                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e }),
+                }
+            } else {
+                let mut sess = FormaSceneSession::new();
+                forma_pipe_on_session(&mut sess, ws_root, workspace_dir, args, script, false)
+            }
+        }
+        // tx checkpoint/rollback/undo/reset/status — upstream MCP `tx`.
+        "forma_tx" => {
+            let op = forma_str_arg(args, "txAction").unwrap_or("status").to_ascii_lowercase();
+            let tag = forma_str_arg(args, "tag");
+            let res = with_workspace_forma_session(ws_root, |sess| -> Result<String, String> {
+                match op.as_str() {
+                    "checkpoint" => sess.tx(TxAction::Checkpoint(
+                        tag.ok_or("[PERIKSA] forma_tx checkpoint requires `tag`")?,
+                    )),
+                    "rollback" => sess.tx(TxAction::Rollback(
+                        tag.ok_or("[PERIKSA] forma_tx rollback requires `tag`")?,
+                    )),
+                    "undo" => sess.tx(TxAction::Undo),
+                    "reset" => sess.tx(TxAction::Reset),
+                    "status" => sess.inspect(InspectQuery::Overview),
+                    other => Err(format!(
+                        "[PERIKSA] unknown txAction '{other}' (use checkpoint | rollback | undo | reset | status)"
+                    )),
+                }
+            });
+            match res {
+                Ok(Ok(text)) => json!({ "ok": true, "txAction": op, "summary": text }),
+                Ok(Err(e)) => json!({ "ok": false, "errorCode": "FORMA_TX_ERROR", "error": e }),
+                Err(e) => json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e }),
+            }
+        }
+        // inspect: file (`inputPath` [+ `referencePath`]) or session (`topic` | `lint` | `part` | overview).
+        "forma_inspect" => {
+            if let Some(in_rel) = forma_str_arg(args, "inputPath") {
+                let full = match resolve_isolated_path(workspace_dir, in_rel) {
                     Ok(p) => p,
                     Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
                 };
-                let fmt = args
-                    .get("outputFormat")
-                    .and_then(Value::as_str)
-                    .or_else(|| out_abs.extension().and_then(|s| s.to_str()))
-                    .unwrap_or("glb");
-                let size = args.get("size").and_then(Value::as_u64).unwrap_or(256) as usize;
-                let view = args.get("view").and_then(Value::as_str).unwrap_or("iso");
-                let is_scene = target_part.is_none() && sess.scene.part_names().len() > 1;
-                match sess.export_target(ExportTarget {
-                    part: target_part,
-                    is_scene,
-                    format: fmt,
-                    size,
-                    view,
-                }) {
-                    Ok((_msg, bytes, _note)) => {
-                        if let Some(parent) = out_abs.parent() {
-                            if let Err(e) = std::fs::create_dir_all(parent) {
-                                return json!({ "ok": false, "error": e.to_string() });
-                            }
-                        }
-                        if let Err(e) = std::fs::write(&out_abs, bytes) {
-                            return json!({ "ok": false, "error": e.to_string() });
-                        }
-                        exported_path = Some(out_rel.to_string());
-                    }
-                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e }),
-                }
-            }
-            json!({
-                "ok": res.observation.ok,
-                "revision": res.revision,
-                "parts": res.observation.parts,
-                "warnings": res.observation.warnings,
-                "summary": res.combined_text,
-                "partInspection": features_text,
-                "outputPath": exported_path,
-            })
-        }
-        "forma_inspect" => {
-            let Some(in_rel) = args
-                .get("inputPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_inspect requires `inputPath`" });
-            };
-            let full = match resolve_isolated_path(workspace_dir, in_rel) {
-                Ok(p) => p,
-                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
-            };
-            let bytes = match std::fs::read(&full) {
-                Ok(b) => b,
-                Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
-            };
-            let ext = full
-                .extension()
-                .and_then(|s| s.to_str())
-                .unwrap_or("glb");
-            match forma_inspect_mesh_bytes(&bytes, ext, None, in_rel, unit) {
-                Ok(rep) => {
-                    let (sliceability, uv_audit) =
-                        match forma_inspect_slice_and_uv_bytes(&bytes, ext, None, 16) {
-                            Ok((s, u)) => (Some(s), Some(u)),
-                            Err(_) => (None, None),
-                        };
-                    let verification = if let Some(ref_rel) = args
-                        .get("referencePath")
-                        .and_then(Value::as_str)
-                        .map(str::trim)
-                        .filter(|s| !s.is_empty())
-                    {
+                let bytes = match std::fs::read(&full) {
+                    Ok(b) => b,
+                    Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+                };
+                let ext = full.extension().and_then(|s| s.to_str()).unwrap_or("glb");
+                let rep = match forma_inspect_mesh_bytes(&bytes, ext, None, in_rel, unit) {
+                    Ok(r) => r,
+                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": e }),
+                };
+                let (sliceability, uv_audit) = match forma_inspect_slice_and_uv_bytes(&bytes, ext, None, 16) {
+                    Ok((s, u)) => (json!(s), json!(u)),
+                    Err(e) => (json!({ "error": e }), Value::Null),
+                };
+                let verification = match forma_str_arg(args, "referencePath") {
+                    Some(ref_rel) => {
                         let ref_abs = match resolve_isolated_path(workspace_dir, ref_rel) {
                             Ok(p) => p,
                             Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
@@ -855,173 +1062,207 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                             Err(e) => return json!({ "ok": false, "error": format!("Failed reading reference '{}': {e}", ref_rel) }),
                         };
                         let ref_ext = ref_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
-                        match forma_verify_mesh_bytes_against(
-                            &bytes,
-                            ext,
-                            &ref_bytes,
-                            ref_ext,
-                            &VerifyOptions::default(),
-                        ) {
-                            Ok(v) => Some(v),
+                        match forma_verify_mesh_bytes_against(&bytes, ext, &ref_bytes, ref_ext, &VerifyOptions::default()) {
+                            Ok(v) => json!(v),
                             Err(e) => return json!({ "ok": false, "errorCode": "FORMA_VERIFY_ERROR", "error": e }),
                         }
-                    } else {
-                        None
-                    };
-                    json!({
-                        "ok": true,
-                        "inputPath": in_rel,
-                        "invariants": rep.invariants,
-                        "features": rep.features,
-                        "sliceability": sliceability,
-                        "uvAudit": uv_audit,
-                        "verification": verification,
-                        "summary": rep.summary_text,
-                    })
+                    }
+                    None => Value::Null,
+                };
+                return json!({
+                    "ok": true,
+                    "inputPath": in_rel,
+                    "invariants": rep.invariants,
+                    "features": rep.features,
+                    "sliceability": sliceability,
+                    "uvAudit": uv_audit,
+                    "verification": verification,
+                    "summary": rep.summary_text,
+                });
+            }
+            if let Some(topic) = forma_str_arg(args, "topic") {
+                return match spec_topic(topic) {
+                    Ok(spec) => json!({ "ok": true, "topic": topic, "spec": spec }),
+                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": format!("[PERIKSA] {e}") }),
+                };
+            }
+            let lint = args.get("lint").and_then(Value::as_bool).unwrap_or(false);
+            let part = forma_str_arg(args, "part");
+            let (query_name, res) = with_workspace_forma_session(ws_root, |sess| {
+                if lint {
+                    ("lint", sess.inspect(InspectQuery::Lint))
+                } else if let Some(p) = part {
+                    ("part", sess.inspect(InspectQuery::Part(p)))
+                } else {
+                    ("overview", sess.inspect(InspectQuery::Overview))
                 }
-                Err(e) => json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": e }),
+            })
+            .unwrap_or_else(|e| ("session", Err(e)));
+            match res {
+                Ok(text) => json!({ "ok": true, "query": query_name, "part": part, "summary": text }),
+                Err(e) => json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "query": query_name, "error": e }),
             }
         }
+        // export: `script` (ephemeral) | `inputPath` (stateless process) | persistent session (default).
         "forma_export" => {
-            let Some(out_rel) = args
-                .get("outputPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `outputPath`" });
+            let paths = match forma_collect_output_paths(args) {
+                Ok(p) if !p.is_empty() => p,
+                Ok(_) => return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `outputPath` or `outputPaths`" }),
+                Err(v) => return v,
             };
-            let out_abs = match resolve_writable_isolated_path(workspace_dir, out_rel) {
-                Ok(p) => p,
-                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
-            };
-            let fmt = args
-                .get("outputFormat")
-                .and_then(Value::as_str)
-                .or_else(|| out_abs.extension().and_then(|s| s.to_str()))
-                .unwrap_or("glb");
-            let size = args.get("size").and_then(Value::as_u64).unwrap_or(256) as usize;
+            let part = forma_str_arg(args, "part");
 
-            if let Some(script) = args
-                .get("script")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let (mut sess, _) = match forma_eval_pipe_script(script, Dialect::Pipe, false) {
-                    Ok(pair) => pair,
-                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e }),
-                };
-                let part = args.get("part").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-                let is_scene = part.is_none() && sess.scene.part_names().len() > 1;
-                let view = args.get("view").and_then(Value::as_str).unwrap_or("iso");
-                return match sess.export_target(ExportTarget { part, is_scene, format: fmt, size, view }) {
-                    Ok((msg, bytes, note)) => {
-                        if let Some(parent) = out_abs.parent() {
-                            if let Err(e) = std::fs::create_dir_all(parent) {
-                                return json!({ "ok": false, "error": e.to_string() });
-                            }
-                        }
-                        if let Err(e) = std::fs::write(&out_abs, &bytes) {
-                            return json!({ "ok": false, "error": e.to_string() });
-                        }
-                        json!({ "ok": true, "outputPath": out_rel, "format": fmt, "bytes": bytes.len(), "summary": msg, "note": note })
-                    }
-                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e }),
+            if let Some(script) = forma_str_arg(args, "script") {
+                let mut sess = FormaSceneSession::new();
+                if let Err(e) = forma_load_assets(&mut sess, ws_root, args) {
+                    return json!({ "ok": false, "errorCode": "FORMA_ASSET_ERROR", "error": e });
+                }
+                if let Err(e) = sess.eval_script(forma_parse_dialect(args), script, false) {
+                    return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e });
+                }
+                return match forma_export_session_outputs(&mut sess, workspace_dir, args, &paths, part) {
+                    Ok(exports) => json!({ "ok": true, "source": "script", "outputPath": paths.first(), "exports": exports }),
+                    Err(v) => v,
                 };
             }
 
-            let Some(in_rel) = args
-                .get("inputPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `script` or `inputPath`" });
-            };
-            let in_abs = match resolve_isolated_path(workspace_dir, in_rel) {
-                Ok(p) => p,
-                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
-            };
-            let in_bytes = match std::fs::read(&in_abs) {
-                Ok(b) => b,
-                Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
-            };
-            let in_fmt = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
-            match forma_process_mesh_bytes(MeshProcessRequest {
-                bytes: &in_bytes,
-                input_format: in_fmt,
-                output_format: fmt,
-                yup: None,
-                scale: None,
-                center_z0: false,
-                decimate_ratio: None,
-                target_faces: None,
-                preview_size: size,
-                output_unit: unit,
-            }) {
-                Ok(res) => {
-                    if let Some(parent) = out_abs.parent() {
-                        if let Err(e) = std::fs::create_dir_all(parent) {
-                            return json!({ "ok": false, "error": e.to_string() });
+            if let Some(in_rel) = forma_str_arg(args, "inputPath") {
+                let in_abs = match resolve_isolated_path(workspace_dir, in_rel) {
+                    Ok(p) => p,
+                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                };
+                let in_bytes = match std::fs::read(&in_abs) {
+                    Ok(b) => b,
+                    Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+                };
+                let in_fmt = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
+                let size = args.get("size").and_then(Value::as_u64).unwrap_or(256) as usize;
+                let single_fmt = if paths.len() == 1 { forma_str_arg(args, "outputFormat") } else { None };
+                let mut exports = Vec::with_capacity(paths.len());
+                for rel in &paths {
+                    let out_abs = match resolve_writable_isolated_path(workspace_dir, rel) {
+                        Ok(p) => p,
+                        Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e, "outputPath": rel }),
+                    };
+                    let fmt = single_fmt
+                        .map(str::to_ascii_lowercase)
+                        .or_else(|| out_abs.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase))
+                        .unwrap_or_else(|| "glb".to_string());
+                    let process_fmt = if fmt == "blend" { "glb" } else { fmt.as_str() };
+                    let res = match forma_process_mesh_bytes(MeshProcessRequest {
+                        bytes: &in_bytes,
+                        input_format: in_fmt,
+                        output_format: process_fmt,
+                        yup: args.get("yup").and_then(Value::as_bool),
+                        scale: None,
+                        center_z0: args.get("centerZ0").and_then(Value::as_bool).unwrap_or(false),
+                        decimate_ratio: args.get("decimate").and_then(Value::as_f64),
+                        target_faces: args.get("targetFaces").and_then(Value::as_u64).map(|n| n as usize),
+                        preview_size: size,
+                        output_unit: unit,
+                    }) {
+                        Ok(r) => r,
+                        Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel }),
+                    };
+                    let written = if fmt == "blend" {
+                        if let Err(e) = aetheria_rig::parametric::forma_bridge::forma_write_blend_from_glb(&res.bytes, &out_abs) {
+                            return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel });
                         }
-                    }
-                    if let Err(e) = std::fs::write(&out_abs, &res.bytes) {
-                        return json!({ "ok": false, "error": e.to_string() });
-                    }
-                    json!({
-                        "ok": true,
-                        "inputPath": in_rel,
-                        "outputPath": out_rel,
-                        "format": fmt,
-                        "bytes": res.bytes.len(),
-                        "invariants": res.invariants,
-                    })
+                        std::fs::metadata(&out_abs).map(|m| m.len() as usize).unwrap_or(0)
+                    } else {
+                        if let Err(e) = forma_write_workspace_file(&out_abs, &res.bytes) {
+                            return json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel });
+                        }
+                        res.bytes.len()
+                    };
+                    exports.push(json!({ "outputPath": rel, "format": fmt, "bytes": written, "invariants": res.invariants }));
                 }
-                Err(e) => json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e }),
+                return json!({ "ok": true, "source": "inputPath", "inputPath": in_rel, "outputPath": paths.first(), "exports": exports });
+            }
+
+            match with_workspace_forma_session(ws_root, |sess| {
+                if sess.scene.part_names().is_empty() {
+                    return Err(json!({ "ok": false, "errorCode": "FORMA_SESSION_EMPTY", "error": "[PERIKSA] forma_export: workspace Forma session is empty; run `forma_pipe` first or pass `script` / `inputPath`" }));
+                }
+                forma_export_session_outputs(sess, workspace_dir, args, &paths, part)
+            }) {
+                Ok(Ok(exports)) => json!({ "ok": true, "source": "session", "outputPath": paths.first(), "exports": exports }),
+                Ok(Err(v)) => v,
+                Err(e) => json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e }),
             }
         }
+        // forma-print: `printOp` = check (default) | prep (auto-orient) | export (3mf/step/...) | profiles.
         "forma_dfm" => {
-            let printer = args.get("printerId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-            let material = args.get("materialId").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty());
-            if let Some(script) = args
-                .get("script")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            {
-                let (sess, _) = match forma_eval_pipe_script(script, Dialect::Pipe, false) {
-                    Ok(pair) => pair,
-                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e }),
-                };
-                return match sess.dfm_audit_scene(printer, material) {
-                    Ok(rep) => json!({ "ok": true, "report": rep }),
+            let op = forma_str_arg(args, "printOp").unwrap_or("check").to_ascii_lowercase();
+            if op == "profiles" {
+                return match forma_print_profiles(forma_str_arg(args, "tech")) {
+                    Ok(v) => json!({ "ok": true, "printOp": "profiles", "profiles": v }),
                     Err(e) => json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "error": e }),
                 };
             }
-            let Some(in_rel) = args
-                .get("inputPath")
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-            else {
-                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_dfm requires `script` or `inputPath`" });
+            let heatmap_rel = forma_str_arg(args, "heatmapPath");
+            let heatmap_abs = match heatmap_rel {
+                Some(rel) => match resolve_writable_isolated_path(workspace_dir, rel) {
+                    Ok(p) => Some(p),
+                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                },
+                None => None,
             };
-            let in_abs = match resolve_isolated_path(workspace_dir, in_rel) {
-                Ok(p) => p,
-                Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+            let heatmap_size = heatmap_abs
+                .as_ref()
+                .map(|_| args.get("size").and_then(Value::as_u64).unwrap_or(512) as usize);
+            let out_rel = forma_str_arg(args, "outputPath");
+            let out_abs = match out_rel {
+                Some(rel) => match resolve_writable_isolated_path(workspace_dir, rel) {
+                    Ok(p) => Some(p),
+                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                },
+                None => None,
             };
-            let bytes = match std::fs::read(&in_abs) {
-                Ok(b) => b,
-                Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+            let out_ext = out_abs.as_ref().map(|p| {
+                forma_str_arg(args, "outputFormat")
+                    .map(str::to_ascii_lowercase)
+                    .or_else(|| p.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase))
+                    .unwrap_or_else(|| "3mf".to_string())
+            });
+
+            let job = match forma_resolve_print_job(ws_root, workspace_dir, args) {
+                Ok(j) => j,
+                Err(v) => return v,
             };
-            let ext = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
-            match aetheria_rig::parametric::forma_bridge::forma_dfm_audit_bytes(
-                &bytes, ext, None, printer, material,
-            ) {
-                Ok(rep) => json!({ "ok": true, "inputPath": in_rel, "report": rep }),
-                Err(e) => json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "error": e }),
+            let artifacts = match op.as_str() {
+                "check" => job.check(heatmap_size),
+                "prep" | "orient" => job.prep(out_ext.as_deref(), heatmap_size),
+                "export" => match out_ext.as_deref() {
+                    Some(ext) => job.export(ext, args.get("orient").and_then(Value::as_bool).unwrap_or(false)),
+                    None => Err("[PERIKSA] forma_dfm export requires `outputPath`".to_string()),
+                },
+                other => Err(format!(
+                    "[PERIKSA] unknown printOp '{other}' (use check | prep | export | profiles)"
+                )),
+            };
+            let artifacts = match artifacts {
+                Ok(a) => a,
+                Err(e) => return json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "printOp": op, "error": e }),
+            };
+            if let (Some(abs), Some(bytes)) = (out_abs.as_ref(), artifacts.output_bytes.as_ref()) {
+                if let Err(e) = forma_write_workspace_file(abs, bytes) {
+                    return json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e });
+                }
             }
+            if let (Some(abs), Some(png)) = (heatmap_abs.as_ref(), artifacts.heatmap_png.as_ref()) {
+                if let Err(e) = forma_write_workspace_file(abs, png) {
+                    return json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e });
+                }
+            }
+            json!({
+                "ok": true,
+                "printOp": op,
+                "report": artifacts.summary.get("report"),
+                "result": artifacts.summary,
+                "outputPath": artifacts.output_bytes.as_ref().and(out_rel),
+                "heatmapPath": artifacts.heatmap_png.as_ref().and(heatmap_rel),
+            })
         }
         _ => unreachable!(),
     }

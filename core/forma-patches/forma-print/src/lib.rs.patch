@@ -1,17 +1,16 @@
 diff --git a/crates/forma-print/src/lib.rs b/crates/forma-print/src/lib.rs
-index 43a771c..aa15d90 100644
+index 43a771c..79ec340 100644
 --- a/crates/forma-print/src/lib.rs
 +++ b/crates/forma-print/src/lib.rs
-@@ -5,7 +5,7 @@ pub mod bvh;
+@@ -5,7 +5,6 @@ pub mod bvh;
  pub mod dfm;
  pub mod export_3mf;
  pub mod heatmap;
 -pub mod mcp;
-+#[cfg(not(target_arch = "wasm32"))]
  pub mod orient;
  pub mod profiles;
  pub mod units;
-@@ -38,6 +38,7 @@ use forma_core::import::import_mesh_bytes_with_opts;
+@@ -38,6 +37,7 @@ use forma_core::import::import_mesh_bytes_with_opts;
  use forma_core::math::{Aabb, Vec3};
  use forma_core::{PolyMesh, Scene};
  use forma_lang::{eval_script, Dialect};
@@ -19,7 +18,7 @@ index 43a771c..aa15d90 100644
  use std::io::Read;
  use std::path::Path;
  
-@@ -699,6 +700,7 @@ pub fn load_mesh_bytes(bytes: &[u8], ext: &str, label: &str) -> Result<LoadedInp
+@@ -699,6 +699,7 @@ pub fn load_mesh_bytes(bytes: &[u8], ext: &str, label: &str) -> Result<LoadedInp
      })
  }
  
@@ -27,7 +26,7 @@ index 43a771c..aa15d90 100644
  fn looks_like_binary_stl(buf: &[u8]) -> bool {
      if buf.len() < 84 {
          return false;
-@@ -707,6 +709,7 @@ fn looks_like_binary_stl(buf: &[u8]) -> bool {
+@@ -707,6 +708,7 @@ fn looks_like_binary_stl(buf: &[u8]) -> bool {
      tri_count > 0 && 84usize.saturating_add(tri_count.saturating_mul(50)) == buf.len()
  }
  
@@ -35,7 +34,7 @@ index 43a771c..aa15d90 100644
  fn looks_like_ascii_stl(text: &str) -> bool {
      let trimmed = text.trim_start();
      let mut lines = trimmed.lines();
-@@ -729,6 +732,7 @@ fn looks_like_ascii_stl(text: &str) -> bool {
+@@ -729,6 +731,7 @@ fn looks_like_ascii_stl(text: &str) -> bool {
      })
  }
  
@@ -43,7 +42,7 @@ index 43a771c..aa15d90 100644
  fn looks_like_obj(text: &str) -> bool {
      let mut has_v = false;
      let mut has_f = false;
-@@ -767,6 +771,7 @@ fn looks_like_obj(text: &str) -> bool {
+@@ -767,6 +770,7 @@ fn looks_like_obj(text: &str) -> bool {
      has_v || has_f
  }
  
@@ -51,7 +50,7 @@ index 43a771c..aa15d90 100644
  fn looks_like_file_path(input: &str) -> bool {
      let trimmed = input.trim();
      if trimmed.is_empty()
-@@ -795,6 +800,7 @@ fn looks_like_file_path(input: &str) -> bool {
+@@ -795,6 +799,7 @@ fn looks_like_file_path(input: &str) -> bool {
      trimmed.contains('/') && !trimmed.contains('(') && !trimmed.contains('=')
  }
  
@@ -59,7 +58,7 @@ index 43a771c..aa15d90 100644
  pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
      if path_or_stdin == "-" {
          let mut buf = Vec::new();
-@@ -852,6 +858,7 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
+@@ -852,6 +857,7 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
      }
  }
  

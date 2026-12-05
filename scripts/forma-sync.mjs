@@ -15,9 +15,6 @@ const ALL_UPSTREAM_CRATES = [
   'forma-lang',
   'forma-print',
   'forma-wasm',
-  'forma-cli',
-  'forma-mcp',
-  'forma-server',
 ];
 
 const REGISTERED_OVERLAYS = {
