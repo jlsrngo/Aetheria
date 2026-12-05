@@ -22,6 +22,7 @@ pub mod assets;
 pub mod builtin_runtime;
 pub mod character_preview;
 pub mod character_sculpt;
+pub mod character_style;
 pub(crate) mod cdp_pool;
 pub mod cdp_ws;
 pub mod composition_scanner;

@@ -19,6 +19,9 @@ pub struct MToonMaterialParams {
     /// `[scale_x, scale_y, offset_x, offset_y]`
     pub uv_transform: [f32; 4],
     pub matcap_tex_idx: Option<usize>,
+    /// When `true` (`extras.aetheria.shadeExact`), `gltf_actor` applies `shade_color` verbatim
+    /// without clamping to the external-VRM bright floor.
+    pub shade_exact: bool,
 }
 
 impl Default for MToonMaterialParams {
@@ -34,6 +37,7 @@ impl Default for MToonMaterialParams {
             shade_toony: 0.90,
             uv_transform: [1.0, 1.0, 0.0, 0.0],
             matcap_tex_idx: None,
+            shade_exact: false,
         }
     }
 }
@@ -161,6 +165,10 @@ pub fn parse_mtoon_material_params(
 
         // VRM 1.0: VRMC_materials_mtoon
         if let Some(mt) = raw_json.pointer(&format!("/materials/{}/extensions/VRMC_materials_mtoon", idx)) {
+            out.shade_exact = raw_json
+                .pointer(&format!("/materials/{}/extras/aetheria/shadeExact", idx))
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
             let mode = mt.get("outlineWidthMode").and_then(Value::as_str).unwrap_or("none");
             out.outline_width = if mode == "none" {
                 Some(0.0)

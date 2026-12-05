@@ -4,6 +4,7 @@
 //! `wgpu` `RigRenderer` (projected source texture + MToon toon ramp + G-buffer ink outlines).
 //! Returns `Err` when no GPU adapter is available so callers can keep the Forma CPU preview.
 
+use crate::studio::character_style::{build_mtoon_spec_for_part, style_entry, style_light_dir};
 use crate::studio::forma_texture_painter::paint_procedural_part_texture_png;
 use aetheria_rig::auto_weight::AutoWeightMode;
 use aetheria_rig::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
@@ -13,9 +14,30 @@ use aetheria_rig::rigged_glb::{
 };
 use aetheria_rig::{
     emit_gltf_actor, encode_rgba_png, ensure_shared_meshes, BoneId, Camera3D, FaceState,
-    LoadedGltfModel, MeshData, RigProportions, RigRenderer, SkeletonPose, WorldSkeleton,
+    LoadedGltfModel, MeshData, RenderProfile, RigProportions, RigRenderer, SkeletonPose,
+    WorldSkeleton,
 };
 use glam::Vec3;
+
+/// Configurable preview options (Prompt 30 D1). Default uses `RenderProfile::NprV2` and
+/// key light from `character_style.json`.
+#[derive(Debug, Clone)]
+pub struct PreviewOptions {
+    pub profile: RenderProfile,
+    pub light_dir: Vec3,
+    pub bg: [f32; 4],
+}
+
+impl Default for PreviewOptions {
+    fn default() -> Self {
+        let entry = style_entry(None);
+        Self {
+            profile: RenderProfile::NprV2,
+            light_dir: style_light_dir(None),
+            bg: entry.bg,
+        }
+    }
+}
 
 const RIGID_HEAD: &[BoneId] = &[BoneId::Head];
 const HAIR_FLOW: &[BoneId] = &[BoneId::Head, BoneId::SpineUpper];
@@ -176,6 +198,14 @@ pub fn forma_auto_rig_scene(
         .iter()
         .zip(part_textures.iter())
         .map(|((name, mesh, color, metallic, roughness, emissive, bone, allowed), tex_png)| {
+            let mtoon = build_mtoon_spec_for_part(
+                name,
+                *color,
+                *metallic,
+                *emissive,
+                tex_png.is_some(),
+                style_hint,
+            );
             RiggedGlbPart {
                 name: name.as_str(),
                 mesh,
@@ -188,6 +218,7 @@ pub fn forma_auto_rig_scene(
                 back_uv: None,
                 part_texture_png: tex_png.as_deref(),
                 allowed_bones: Some(*allowed),
+                mtoon: Some(mtoon),
             }
         })
         .collect();
@@ -197,7 +228,7 @@ pub fn forma_auto_rig_scene(
     Ok((glb, ver, rest_skel, total_h))
 }
 
-/// Renders `yaws_deg.len()` side-by-side square panels of the rigged character and encodes a PNG.
+/// Renders `yaws_deg.len()` side-by-side square panels of the rigged character using `PreviewOptions::default()` (NprV2).
 pub fn render_rigged_character_preview_png(
     glb_bytes: &[u8],
     rest_skel: &WorldSkeleton,
@@ -205,8 +236,28 @@ pub fn render_rigged_character_preview_png(
     panel_px: u32,
     yaws_deg: &[f32],
 ) -> Result<Vec<u8>, String> {
+    render_rigged_character_preview_png_with_options(
+        glb_bytes,
+        rest_skel,
+        height_m,
+        panel_px,
+        yaws_deg,
+        &PreviewOptions::default(),
+    )
+}
+
+/// Renders `yaws_deg.len()` side-by-side square panels of the rigged character with explicit `PreviewOptions`.
+pub fn render_rigged_character_preview_png_with_options(
+    glb_bytes: &[u8],
+    rest_skel: &WorldSkeleton,
+    height_m: f32,
+    panel_px: u32,
+    yaws_deg: &[f32],
+    opts: &PreviewOptions,
+) -> Result<Vec<u8>, String> {
     let model = LoadedGltfModel::load_from_bytes(glb_bytes, "image_to_3d_preview.glb")?;
     let mut renderer = RigRenderer::new()?;
+    renderer.apply_spec_render_settings(None, None, opts.profile);
     ensure_shared_meshes(&mut renderer);
     let face = FaceState::default();
     let panel = panel_px.clamp(128, 1024);
@@ -220,8 +271,8 @@ pub fn render_rigged_character_preview_png(
         fov_deg: 31.0,
         ..Default::default()
     };
-    let bg = [0.93, 0.91, 0.87, 1.0];
-    let light = Vec3::new(0.45, 0.85, 0.65);
+    let bg = opts.bg;
+    let light = opts.light_dir;
 
     let row_bytes = (panel * n * 4) as usize;
     let mut sheet = vec![0u8; row_bytes * panel as usize];

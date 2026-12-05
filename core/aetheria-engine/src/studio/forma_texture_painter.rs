@@ -6,6 +6,7 @@
 //! draped cloak folds, saddle-stitched leather, wood grain, and warm anime skin shading) and
 //! embeds them directly into the rigged `.glb` via `RiggedGlbPart::part_texture_png`.
 
+use crate::studio::character_style::{classify_material_class, MaterialClass};
 use aetheria_rig::encode_rgba_png;
 
 #[inline]
@@ -33,50 +34,27 @@ enum TextureKind {
 }
 
 fn classify_part_texture(part_name: &str, metallic: f32, emissive: [f32; 3]) -> TextureKind {
-    if emissive.iter().any(|e| *e > 0.05) || metallic > 0.4 {
-        return TextureKind::Solid;
-    }
     let n = part_name.to_ascii_lowercase();
-    if n.contains("eye")
-        || n.contains("lash")
-        || n.contains("brow")
-        || n.contains("blush")
-        || n.contains("nose")
-        || n.contains("mouth")
-        || n.contains("gold")
-        || n.contains("trim")
-        || n.contains("brooch")
-        || n.contains("gem")
-        || n.contains("orb")
-        || n.contains("tab_")
-        || n.contains("strap_tip")
-        || n.contains("collar") && n.contains("staff")
-    {
-        return TextureKind::Solid;
-    }
-    if n.contains("hair") || n.contains("bang") || n.contains("curl") || n.contains("ahoge") {
-        TextureKind::Hair
-    } else if n.contains("skirt") || n.contains("sleeve") {
-        TextureKind::TunicHem
-    } else if n.contains("torso") || n.contains("tunic") || n.contains("shirt") {
-        TextureKind::ClothPleated
-    } else if n.contains("cloak") || n.contains("cape") || n.contains("hood") {
-        TextureKind::Cloak
-    } else if n.contains("belt")
-        || n.contains("pouch")
-        || n.contains("glove")
-        || n.contains("boot")
-        || n.contains("cuff")
-        || n.contains("leather")
-        || n.contains("strap")
-    {
-        TextureKind::Leather
-    } else if n.contains("staff") || n.contains("wood") || n.contains("wand") {
-        TextureKind::Wood
-    } else if n.contains("head") || n.contains("neck") || n.contains("ear") || n.contains("hand") || n.contains("forearm") {
-        TextureKind::Skin
-    } else {
-        TextureKind::Solid
+    match classify_material_class(part_name, metallic, emissive) {
+        MaterialClass::Hair => TextureKind::Hair,
+        MaterialClass::Cloth => {
+            if n.contains("skirt") || n.contains("sleeve") {
+                TextureKind::TunicHem
+            } else if n.contains("cloak") || n.contains("cape") || n.contains("hood") {
+                TextureKind::Cloak
+            } else {
+                TextureKind::ClothPleated
+            }
+        }
+        MaterialClass::Leather => {
+            if n.contains("staff") || n.contains("wood") || n.contains("wand") {
+                TextureKind::Wood
+            } else {
+                TextureKind::Leather
+            }
+        }
+        MaterialClass::Skin => TextureKind::Skin,
+        MaterialClass::Metal | MaterialClass::Solid => TextureKind::Solid,
     }
 }
 

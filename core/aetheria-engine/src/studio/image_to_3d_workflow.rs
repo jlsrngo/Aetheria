@@ -433,6 +433,7 @@ fn verify_character_rig_dqs(
             back_uv: None,
             part_texture_png: None,
             allowed_bones: None,
+            mtoon: None,
         }]
     } else {
         parts
@@ -457,6 +458,7 @@ fn verify_character_rig_dqs(
                     .map(|t| t.back_uv),
                 part_texture_png: None,
                 allowed_bones: None,
+                mtoon: None,
             })
             .collect()
     };

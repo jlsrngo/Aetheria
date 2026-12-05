@@ -316,7 +316,9 @@ fn evaluate_fixture(
         preview_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         let model = LoadedGltfModel::load_from_bytes(&glb, name)?;
+        let opts = aetheria_engine::studio::character_preview::PreviewOptions::default();
         let mut renderer = RigRenderer::new()?;
+        renderer.apply_spec_render_settings(None, None, opts.profile);
         ensure_shared_meshes(&mut renderer);
         let face = FaceState::default();
         let yaws = [0.0f32, 45.0, 90.0, 180.0, 270.0];
@@ -328,9 +330,13 @@ fn evaluate_fixture(
             fov_deg: 31.0,
             ..Default::default()
         };
-        let bg_f = [0.93f32, 0.91, 0.87, 1.0];
-        let bg_u8 = [237u8, 232, 222];
-        let light = Vec3::new(0.45, 0.85, 0.65);
+        let bg_f = opts.bg;
+        let bg_u8 = [
+            (bg_f[0] * 255.0).round() as u8,
+            (bg_f[1] * 255.0).round() as u8,
+            (bg_f[2] * 255.0).round() as u8,
+        ];
+        let light = opts.light_dir;
 
         let yaws_dir = out_dir.join("renders").join(phase).join(name);
         std::fs::create_dir_all(&yaws_dir).map_err(|e| e.to_string())?;

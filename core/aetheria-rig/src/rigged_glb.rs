@@ -17,6 +17,19 @@ use glam::{Mat4, Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
+/// Optional `VRMC_materials_mtoon` extension parameters written per material in `.glb`.
+#[derive(Debug, Clone)]
+pub struct RiggedMToonSpec {
+    pub shade_color: [f32; 3],
+    pub shading_shift: f32,
+    pub shading_toony: f32,
+    pub rim_color: [f32; 3],
+    pub rim_power: f32,
+    pub rim_lift: f32,
+    pub outline_width: f32,
+    pub shade_exact: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct RiggedGlbPart<'a> {
     pub name: &'a str,
@@ -38,6 +51,8 @@ pub struct RiggedGlbPart<'a> {
     /// - `Some(&[b])`: 100% rigid binding (`weight = 1.0`) to bone `b`.
     /// - `Some(&[b0, b1, ...])`: heat auto-weighting restricted strictly to those bones.
     pub allowed_bones: Option<&'a [BoneId]>,
+    /// Optional `VRMC_materials_mtoon` material extension + `extras.aetheria.shadeExact`.
+    pub mtoon: Option<RiggedMToonSpec>,
 }
 
 /// Orthographic front texture projection: PNG bytes + `[min_x, max_x, min_y, max_y]` Y-up metres.
@@ -240,6 +255,7 @@ pub fn export_rigged_character_glb_textured(
     let mut materials = Vec::<Value>::with_capacity(non_empty.len());
     let mut primitives = Vec::<Value>::with_capacity(non_empty.len());
     let mut embedded_pngs: Vec<&[u8]> = Vec::new();
+    let mut uses_mtoon_ext = false;
     if let Some(tex) = texture {
         embedded_pngs.push(tex.png);
     }
@@ -404,6 +420,26 @@ pub fn export_rigged_character_glb_textured(
         if part.emissive_rgb.iter().any(|e| *e > 1e-3) {
             mat["emissiveFactor"] = json!(part.emissive_rgb.map(|e| e.clamp(0.0, 1.0)));
         }
+        if let Some(ref mt) = part.mtoon {
+            uses_mtoon_ext = true;
+            let outline_mode = if mt.outline_width <= 1e-5 { "none" } else { "worldCoordinates" };
+            mat["extensions"] = json!({
+                "VRMC_materials_mtoon": {
+                    "specVersion": "1.0",
+                    "shadeColorFactor": mt.shade_color.map(|c| c.clamp(0.0, 1.0)),
+                    "shadingShiftFactor": mt.shading_shift.clamp(-1.0, 1.0),
+                    "shadingToonyFactor": mt.shading_toony.clamp(0.0, 1.0),
+                    "parametricRimColorFactor": mt.rim_color.map(|c| c.clamp(0.0, 1.0)),
+                    "parametricRimFresnelPowerFactor": mt.rim_power.clamp(0.5, 20.0),
+                    "parametricRimLiftFactor": mt.rim_lift.clamp(-0.5, 1.0),
+                    "outlineWidthMode": outline_mode,
+                    "outlineWidthFactor": mt.outline_width.clamp(0.0, 0.015),
+                }
+            });
+            if mt.shade_exact {
+                mat["extras"] = json!({ "aetheria": { "shadeExact": true } });
+            }
+        }
         materials.push(mat);
         primitives.push(json!({
             "attributes": {
@@ -560,6 +596,9 @@ pub fn export_rigged_character_glb_textured(
         "bufferViews": buffer_views,
         "accessors": accessors,
     });
+    if uses_mtoon_ext {
+        gltf_json["extensionsUsed"] = json!(["VRMC_materials_mtoon"]);
+    }
     if !image_bvs.is_empty() {
         let imgs: Vec<Value> = image_bvs
             .iter()
@@ -824,6 +863,7 @@ mod tests {
                     back_uv: None,
                     part_texture_png: None,
                     allowed_bones: None,
+                    mtoon: None,
                 },
                 RiggedGlbPart {
                     name: "arm_l",
@@ -837,6 +877,7 @@ mod tests {
                     back_uv: None,
                     part_texture_png: None,
                     allowed_bones: None,
+                    mtoon: None,
                 },
                 RiggedGlbPart {
                     name: "head",
@@ -850,6 +891,7 @@ mod tests {
                     back_uv: Some([0.5, 0.05]),
                     part_texture_png: None,
                     allowed_bones: None,
+                    mtoon: None,
                 },
             ],
             &skel,
