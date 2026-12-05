@@ -1,0 +1,113 @@
+{
+  "faceAtlasDefaultHash": "2d401dd6a6e69e60",
+  "fixtures": {
+    "anime_ranger": {
+      "cloak": {
+        "degenerateTris": 0,
+        "nanVerts": 0,
+        "normalAngleStdDeg": 0.0,
+        "peaks": 0
+      },
+      "fixture": "anime_ranger",
+      "glbBytes": 594052,
+      "glbVerificationPassed": true,
+      "gpu": {
+        "sheetPath": "benchmarks/anime-quality/sheets/before_anime_ranger.png",
+        "yaw0ForeheadOverCheekLuma": 1.1322486400604248,
+        "yaw0OutlinePx": 8878
+      },
+      "handStaffContact": {
+        "distanceM": 0.03199997544288635,
+        "kind": "Disjoint"
+      },
+      "hasEars": false,
+      "hasFaceDecal": false,
+      "hasNeck": false,
+      "headJawRatio15": 0.7071068286895752,
+      "imageCount": 8,
+      "materialCount": 15,
+      "maxShadeLumaRatio": null,
+      "minShadeHueDiffDeg": null,
+      "minShadeLumaRatio": null,
+      "mtoonExtensionMaterials": 0,
+      "partCount": 15,
+      "preview3PanelMs": 251.3536,
+      "rigVerification": {
+        "animatedMaxDisplacementM": 0.35173627734184265,
+        "animationCount": 1,
+        "humanoidBoneCount": 19,
+        "ibmCount": 22,
+        "jointCount": 22,
+        "maxWeightSumErr": 1.1920928955078125e-7,
+        "meshCount": 1,
+        "nanVerts": 0,
+        "passed": true,
+        "primitiveCount": 15,
+        "skinCount": 1,
+        "skinnedVertexCount": 5568,
+        "validLoad": true
+      },
+      "shadeExactMaterials": 0,
+      "style": "anime"
+    },
+    "chibi_mage": {
+      "cloak": {
+        "degenerateTris": 0,
+        "nanVerts": 0,
+        "normalAngleStdDeg": 0.0,
+        "peaks": 0
+      },
+      "fixture": "chibi_mage",
+      "glbBytes": 871896,
+      "glbVerificationPassed": true,
+      "gpu": {
+        "sheetPath": "benchmarks/anime-quality/sheets/before_chibi_mage.png",
+        "yaw0ForeheadOverCheekLuma": 0.7319720983505249,
+        "yaw0OutlinePx": 8201
+      },
+      "handStaffContact": {
+        "distanceM": 0.031500011682510376,
+        "kind": "Disjoint"
+      },
+      "hasEars": false,
+      "hasFaceDecal": false,
+      "hasNeck": false,
+      "headJawRatio15": 0.7071068286895752,
+      "imageCount": 12,
+      "materialCount": 19,
+      "maxShadeLumaRatio": null,
+      "minShadeHueDiffDeg": null,
+      "minShadeLumaRatio": null,
+      "mtoonExtensionMaterials": 0,
+      "partCount": 19,
+      "preview3PanelMs": 323.9674,
+      "rigVerification": {
+        "animatedMaxDisplacementM": 0.31966498494148254,
+        "animationCount": 1,
+        "humanoidBoneCount": 19,
+        "ibmCount": 22,
+        "jointCount": 22,
+        "maxWeightSumErr": 1.1920928955078125e-7,
+        "meshCount": 1,
+        "nanVerts": 0,
+        "passed": true,
+        "primitiveCount": 19,
+        "skinCount": 1,
+        "skinnedVertexCount": 7924,
+        "validLoad": true
+      },
+      "shadeExactMaterials": 0,
+      "style": "chibi"
+    }
+  },
+  "gpuAvailable": true,
+  "hairPainterStats": {
+    "colLumaStd": 0.020249970257282257,
+    "deterministic": true,
+    "hash": "853b6d91297b3409",
+    "height": 192,
+    "meanAbsLaplacian": 0.01533363728146804,
+    "width": 192
+  },
+  "phase": "before"
+}
