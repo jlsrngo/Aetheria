@@ -31,6 +31,8 @@ pub struct RiggedGlbPart<'a> {
     pub projected: bool,
     /// UV sampled by back-facing vertices (`normal.z < -0.2`) instead of the front projection.
     pub back_uv: Option<[f32; 2]>,
+    /// Optional per-part PNG texture embedded into the GLB (`baseColorTexture` with cylindrical/planar UVs).
+    pub part_texture_png: Option<&'a [u8]>,
 }
 
 /// Orthographic front texture projection: PNG bytes + `[min_x, max_x, min_y, max_y]` Y-up metres.
@@ -232,6 +234,10 @@ pub fn export_rigged_character_glb_textured(
     // 2. Pack each anatomical/clothing/prop part as a skinned primitive + PBR material
     let mut materials = Vec::<Value>::with_capacity(non_empty.len());
     let mut primitives = Vec::<Value>::with_capacity(non_empty.len());
+    let mut embedded_pngs: Vec<&[u8]> = Vec::new();
+    if let Some(tex) = texture {
+        embedded_pngs.push(tex.png);
+    }
 
     for (pi, part) in non_empty.iter().enumerate() {
         let vcount = part.mesh.vertices.len();
@@ -242,6 +248,23 @@ pub fn export_rigged_character_glb_textured(
             .and_then(BoneId::from_name)
             .unwrap_or(BoneId::Pelvis)
             .idx() as u16;
+
+        // Precompute local bounding box & check if mesh already carries valid UVs
+        let mut lmin = [f32::INFINITY; 3];
+        let mut lmax = [f32::NEG_INFINITY; 3];
+        let mut has_mesh_uvs = false;
+        for v in &part.mesh.vertices {
+            for k in 0..3 {
+                lmin[k] = lmin[k].min(v.pos[k]);
+                lmax[k] = lmax[k].max(v.pos[k]);
+            }
+            if v.uv[0].abs() > 1e-4 || v.uv[1].abs() > 1e-4 {
+                has_mesh_uvs = true;
+            }
+        }
+        let lcx = 0.5 * (lmin[0] + lmax[0]);
+        let lcz = 0.5 * (lmin[2] + lmax[2]);
+        let lspan_y = (lmax[1] - lmin[1]).max(1e-4);
 
         let mut pos_bytes = Vec::with_capacity(vcount * 12);
         let mut norm_bytes = Vec::with_capacity(vcount * 12);
@@ -260,12 +283,24 @@ pub fn export_rigged_character_glb_textured(
                 pos_bytes.extend_from_slice(&v.pos[k].to_le_bytes());
                 norm_bytes.extend_from_slice(&n_arr[k].to_le_bytes());
             }
-            let uv = match texture {
-                Some(tex) if part.projected => match part.back_uv {
-                    Some(buv) if n_arr[2] < -0.2 => buv,
-                    _ => project_uv(tex.bounds_m, v.pos),
-                },
-                _ => v.uv,
+            let uv = if part.part_texture_png.is_some() {
+                if has_mesh_uvs {
+                    [v.uv[0].clamp(0.002, 0.998), v.uv[1].clamp(0.002, 0.998)]
+                } else {
+                    // Seamless cylindrical UV wrap around part's local Y axis (u: azimuth, v: top->bottom)
+                    let ang = (v.pos[0] - lcx).atan2(v.pos[2] - lcz);
+                    let u = (ang / std::f32::consts::TAU + 0.5).clamp(0.002, 0.998);
+                    let vv = (1.0 - (v.pos[1] - lmin[1]) / lspan_y).clamp(0.002, 0.998);
+                    [u, vv]
+                }
+            } else {
+                match texture {
+                    Some(tex) if part.projected => match part.back_uv {
+                        Some(buv) if n_arr[2] < -0.2 => buv,
+                        _ => project_uv(tex.bounds_m, v.pos),
+                    },
+                    _ => v.uv,
+                }
             };
             uv_bytes.extend_from_slice(&uv[0].to_le_bytes());
             uv_bytes.extend_from_slice(&uv[1].to_le_bytes());
@@ -306,14 +341,26 @@ pub fn export_rigged_character_glb_textured(
         let acc_wgt = add_bv_acc(&weight_bytes, 5126, vcount, "VEC4", None, None);
         let acc_idx = add_bv_acc(&idx_bytes, 5125, part.mesh.indices.len(), "SCALAR", None, None);
 
-        let textured = texture.is_some() && part.projected;
+        let tex_idx: Option<usize> = if let Some(png) = part.part_texture_png {
+            if let Some(existing) = embedded_pngs.iter().position(|b| *b == png) {
+                Some(existing)
+            } else {
+                let idx = embedded_pngs.len();
+                embedded_pngs.push(png);
+                Some(idx)
+            }
+        } else if texture.is_some() && part.projected {
+            Some(0)
+        } else {
+            None
+        };
         let mut pbr = json!({
-            "baseColorFactor": if textured { [1.0, 1.0, 1.0, 1.0] } else { part.base_color_rgba },
+            "baseColorFactor": if tex_idx.is_some() { [1.0, 1.0, 1.0, 1.0] } else { part.base_color_rgba },
             "metallicFactor": part.metallic.clamp(0.0, 1.0),
             "roughnessFactor": part.roughness.clamp(0.04, 1.0),
         });
-        if textured {
-            pbr["baseColorTexture"] = json!({ "index": 0 });
+        if let Some(ti) = tex_idx {
+            pbr["baseColorTexture"] = json!({ "index": ti });
         }
         let mut mat = json!({ "name": part.name, "pbrMetallicRoughness": pbr });
         if part.emissive_rgb.iter().any(|e| *e > 1e-3) {
@@ -408,16 +455,18 @@ pub fn export_rigged_character_glb_textured(
         bin.push(0);
     }
 
-    // 3b. Embedded projected source-artwork texture (PNG in the BIN chunk)
-    if let Some(tex) = texture {
+    // 3b. Embedded PNG textures (shared projection + per-part procedural/baked textures)
+    let mut image_bvs = Vec::with_capacity(embedded_pngs.len());
+    for png in &embedded_pngs {
         let off = bin.len();
-        bin.extend_from_slice(tex.png);
-        buffer_views.push(json!({ "buffer": 0, "byteOffset": off, "byteLength": tex.png.len() }));
+        bin.extend_from_slice(png);
+        let bv_i = buffer_views.len();
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": off, "byteLength": png.len() }));
+        image_bvs.push(bv_i);
         while bin.len() % 4 != 0 {
             bin.push(0);
         }
     }
-    let image_bv = buffer_views.len().wrapping_sub(1);
 
     // 4. Nodes + Skin + VRM Humanoid Extension
     let mut nodes = Vec::<Value>::with_capacity(BONE_COUNT + 1);
@@ -473,11 +522,18 @@ pub fn export_rigged_character_glb_textured(
         "bufferViews": buffer_views,
         "accessors": accessors,
     });
-    if texture.is_some() {
-        gltf_json["images"] = json!([{ "bufferView": image_bv, "mimeType": "image/png" }]);
+    if !image_bvs.is_empty() {
+        let imgs: Vec<Value> = image_bvs
+            .iter()
+            .map(|&bv| json!({ "bufferView": bv, "mimeType": "image/png" }))
+            .collect();
+        let texs: Vec<Value> = (0..image_bvs.len())
+            .map(|i| json!({ "source": i, "sampler": 0 }))
+            .collect();
+        gltf_json["images"] = json!(imgs);
         gltf_json["samplers"] =
             json!([{ "magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071 }]);
-        gltf_json["textures"] = json!([{ "source": 0, "sampler": 0 }]);
+        gltf_json["textures"] = json!(texs);
     }
 
     let mut json_bytes = serde_json::to_vec(&gltf_json).map_err(|e| e.to_string())?;
@@ -728,6 +784,7 @@ mod tests {
                     emissive_rgb: [0.0; 3],
                     projected: true,
                     back_uv: None,
+                    part_texture_png: None,
                 },
                 RiggedGlbPart {
                     name: "arm_l",
@@ -739,6 +796,7 @@ mod tests {
                     emissive_rgb: [0.2, 0.8, 0.7],
                     projected: false,
                     back_uv: None,
+                    part_texture_png: None,
                 },
                 RiggedGlbPart {
                     name: "head",
@@ -750,6 +808,7 @@ mod tests {
                     emissive_rgb: [0.0; 3],
                     projected: true,
                     back_uv: Some([0.5, 0.05]),
+                    part_texture_png: None,
                 },
             ],
             &skel,

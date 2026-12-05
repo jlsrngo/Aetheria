@@ -36,6 +36,7 @@ pub mod film_project;
 pub mod film_qc;
 pub mod film_static_server;
 pub mod film_timeline_ops;
+pub mod forma_texture_painter;
 pub mod gpu;
 pub mod html_renderer;
 pub mod image_contour;

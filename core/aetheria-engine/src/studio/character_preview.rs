@@ -4,6 +4,7 @@
 //! `wgpu` `RigRenderer` (projected source texture + MToon toon ramp + G-buffer ink outlines).
 //! Returns `Err` when no GPU adapter is available so callers can keep the Forma CPU preview.
 
+use crate::studio::forma_texture_painter::paint_procedural_part_texture_png;
 use aetheria_rig::auto_weight::AutoWeightMode;
 use aetheria_rig::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
 use aetheria_rig::rigged_glb::{
@@ -133,9 +134,17 @@ pub fn forma_auto_rig_scene(
     let scale = (total_h / canonical_h).clamp(0.4, 2.2);
     let rest_skel = WorldSkeleton::solve(&SkeletonPose::default(), props, scale);
 
+    let part_textures: Vec<Option<Vec<u8>>> = converted
+        .iter()
+        .map(|(name, _, color, metallic, _, emissive, _)| {
+            paint_procedural_part_texture_png(name, *color, *metallic, *emissive)
+        })
+        .collect();
+
     let rig_parts: Vec<RiggedGlbPart<'_>> = converted
         .iter()
-        .map(|(name, mesh, color, metallic, roughness, emissive, bone)| RiggedGlbPart {
+        .zip(part_textures.iter())
+        .map(|((name, mesh, color, metallic, roughness, emissive, bone), tex_png)| RiggedGlbPart {
             name: name.as_str(),
             mesh,
             base_color_rgba: *color,
@@ -145,6 +154,7 @@ pub fn forma_auto_rig_scene(
             emissive_rgb: *emissive,
             projected: false,
             back_uv: None,
+            part_texture_png: tex_png.as_deref(),
         })
         .collect();
 
