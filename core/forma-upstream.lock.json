@@ -1,18 +1,18 @@
 {
   "repo": "https://github.com/wrong-nebula/forma.git",
-  "sha": "91b530c3827dd2c85edc5704e29312062acdf361",
+  "sha": "5cecae80d791c63d0e9524996b51a3183d6f472c",
   "version": "0.4.2",
   "crates": {
     "forma-core": {
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "461521e7e0dc95501ec3257309d34eb5a30e8ebbcbb7b7ebb68f403a9a193825",
+          "sha256": "da834664643e6b0a728347400ccd62d81be241bb59ed7b23abfc8ccbe3b71aea",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
           "status": "identical",
-          "sha256": "e1f7087529d40472fc20e8dd5c8f6841a9ef082173e7ef1af6789d6a5bfb4e82"
+          "sha256": "96134d2ded0bf976995387522c08263529c0866afcb1a3b1ab923de98626f584"
         },
         "LICENSE": {
           "status": "overlay",
@@ -21,34 +21,31 @@
         },
         "examples/perf_bench.rs": {
           "status": "identical",
-          "sha256": "5dce3af9fe563d449f7cf8a32c0d9c8f67acd7f070c5b5009ed9d6a2ea9b54d4"
+          "sha256": "f16fbc2f2ef7360664ab971117f82a2c4b87a55a599c8f13d0ea6c62a1f6b3f9"
         },
         "src/boolean.rs": {
           "status": "identical",
-          "sha256": "1d8e874dabbae7ec95975dc748b5ea9784edb1f39d88146a3faf8d5c653967e9"
+          "sha256": "0bac63eaa73e9970045c76e289cc130a5fb11a5a9f6ae8cc4d94e0b60d5bcfdd"
         },
         "src/curves.rs": {
           "status": "identical",
-          "sha256": "65a36cc8c6c103a0e219359a28476c48fa708a4175c737c8aebf6235a7ff699b"
+          "sha256": "ee180c353d316f28d46720665ad1e5233801b3db09f3e05deaa169e15299779e"
         },
         "src/deform.rs": {
           "status": "identical",
-          "sha256": "ab76073b7e142e529cc7490fc983fa792cfb362cf292b055dc4301a7760c3aab"
+          "sha256": "006bc270a99827fa81fbf5f69b29e2156689bc80c565bbde0d3511d5940248dd"
         },
         "src/export.rs": {
-          "status": "patched",
-          "sha256": "808950041376d6c11512dd7a218167a16c5253ac16d5a72011d23dbf98bef1ec",
-          "upstreamSha256": "a981607abe685a8561da361a93ce0b9752cad8f6f2c666f39b3bf138d442091c",
-          "patch": "core/forma-patches/forma-core/src/export.rs.patch",
-          "reason": "Fix unused mut warning in export module (upstreamed in 5cecae8)."
+          "status": "identical",
+          "sha256": "232c6dd7098b48315825761a6ca8dd6fb95cf03fa3462fd5207dad069ce4dd9c"
         },
         "src/features.rs": {
           "status": "identical",
-          "sha256": "86c9103b104ba4488a411d2999011ab41e9b9f53ab4a1b64027d35096b939ca7"
+          "sha256": "efde18353ce9fb8f9fcf779fbc9fe7bb51bd47f6c3e5466506d782645b9f79da"
         },
         "src/import.rs": {
           "status": "identical",
-          "sha256": "4805e3ee3120cb838184bb814ec0e67d9d6e485ab2de3e49db4aa67f469d672e"
+          "sha256": "5632abb1bd11fe881181cc8fe877323cc605804a7b73332397ff4e0714cda341"
         },
         "src/instancing.rs": {
           "status": "identical",
@@ -56,7 +53,7 @@
         },
         "src/invariants.rs": {
           "status": "identical",
-          "sha256": "df2072810b14b70580e45377271b146d1c75e542d03de56efec75e0c3fa739f6"
+          "sha256": "52b5667998ac0dd6ffccf7b0c33ca7d21a11299c8b29d55ab7b94c9edc2ab6d8"
         },
         "src/lib.rs": {
           "status": "patched",
@@ -71,31 +68,31 @@
         },
         "src/mesh.rs": {
           "status": "identical",
-          "sha256": "9d22a63e7723d34193b2299e389e3af1b9d89ece6c96cf98d0d014124e8c2635"
+          "sha256": "b254091c5e4cdceabc5a15c59c6066afa8c3c2991cedbdb8fc74caa68dd3a47e"
         },
         "src/ops.rs": {
           "status": "identical",
-          "sha256": "c034a668970b56c575ad453206fcf78d14780c815d00f4c7bb2e0c851b32a0b8"
+          "sha256": "4632ad63a8675f58b9472ba333c7ec097ac3acac34e66908a02825914e294f64"
         },
         "src/primitives.rs": {
           "status": "identical",
-          "sha256": "6587e0b45f62de62abe9d8df979fc30a0b92f490960ca4a7e2bc21beeb7d1b94"
+          "sha256": "109f24acfb587351f7b91ac84560fd4351ca585bd09ef638c7bb9fbd8a1bfa52"
         },
         "src/remesh.rs": {
           "status": "identical",
-          "sha256": "2e3d38fdc4fbc4a06f159e70cd12b62b9068f56dc3656f7da8811ada43e83ec1"
+          "sha256": "a6a909f493742835793874e3f7de894738f62cde7cf6fa04ff6a940664f64701"
         },
         "src/render.rs": {
           "status": "identical",
-          "sha256": "18c61fceb46501d9d0eb9af89a4598044f1b3206c96b125e779d30da62d236d2"
+          "sha256": "b3d6ba97261b8544e84d8e18c9df6b711cca98b88f7d710fc40de6050ca4e04e"
         },
         "src/scene.rs": {
           "status": "identical",
-          "sha256": "8505794bd5cb306eeca120d1105e532453b26653016a841968de0d54a7e5ba27"
+          "sha256": "01392d49247ba7b7a4bd06b89c378db927e5e69bcb581e2607331983c6e39367"
         },
         "src/selector.rs": {
           "status": "identical",
-          "sha256": "a8d4e62fcef9bbc090104a54d78ce9e7471131e14234218642ed110a2623adf6"
+          "sha256": "7b1fe0c7d6600de2efae5383a7cd36b56c39f60c9de4d26fe6b3526f51eb7ea4"
         },
         "src/spatial.rs": {
           "status": "identical",
@@ -107,11 +104,11 @@
         },
         "src/uv.rs": {
           "status": "identical",
-          "sha256": "4afd3c5ea193285592e779d1512a181972146b08063d387ed8e91094ce77d1eb"
+          "sha256": "62b66678dec2ac85938c7c80b6a1b45c2295df57f0a8d6f9274456949351cb6e"
         },
         "src/uv_policy.rs": {
           "status": "identical",
-          "sha256": "18809eee20b24a9f724528ad92cd1c69f71c51a92e445e40eb2f89744f08dcc3"
+          "sha256": "502810ff37e25ef231be7a24596c3a50ad07c1af93c37ac29b75b80ffb448561"
         },
         "src/verify.rs": {
           "status": "overlay",
@@ -124,7 +121,7 @@
         },
         "tests/boolean_seams.rs": {
           "status": "identical",
-          "sha256": "3c43cf814b1ec7b2f5642a0451ea8180dd37e49fff709f7598ab9a1fd62bc01b"
+          "sha256": "fd0696f12fbd3384754ef552f52cffd1bf7f3cd020f9b6a94b97caf24feff5f5"
         },
         "tests/clearance_fit.rs": {
           "status": "identical",
@@ -140,27 +137,27 @@
         },
         "tests/fuzz_invariants.rs": {
           "status": "identical",
-          "sha256": "a58452bbd05e66bbfe83829c3e475b010d22089fb49f4bf3dc39bfc07e70827b"
+          "sha256": "0d8c4ad9d57729bc549db81104f0f8e8f3fcd42a3c9c44cb26bac32ef4dad203"
         },
         "tests/issue_regressions.rs": {
           "status": "identical",
-          "sha256": "6ce55032de8b9f923c5a5762772c3cb9d56098bcc29ff49fb88115afd8ed0b65"
+          "sha256": "678c7e0cf8d38f06555fd9704ba35952edec6710c1798c1181858a0d82a3ec53"
         },
         "tests/kernel_tests.rs": {
           "status": "identical",
-          "sha256": "f7f529e201036a08d946c7bfa21c0231321a1c5f257ee44c14654ff900578bea"
+          "sha256": "fa16d3545138fdc6dc65aeee09fe75bf32cf28198f3a855f7232b7be39f36069"
         },
         "tests/mcp_ergonomics.rs": {
           "status": "identical",
-          "sha256": "8b9d37fb6045203f0fcc8c3f805f6cffc28bd24087c6bbad66b6922375e7de1c"
+          "sha256": "8a3eb88a66bfca9e0643a3e8c1dee18f746d5f73123f6d998306e7c7813399b3"
         },
         "tests/regression_fixes.rs": {
           "status": "identical",
-          "sha256": "ad0bce239a7ad1d10e89e12c76e957c5fcde7f94a3510817304071fa37164b7a"
+          "sha256": "ae2528c960c85351a481e29e2b0ba03a538b9f2c8ca9b086de4670c79722b4d5"
         },
         "tests/units_export.rs": {
           "status": "identical",
-          "sha256": "e8011b01f7864638fe512ffbcec03d427c7817243e532cb2fdcd393b6976df2b"
+          "sha256": "51f26a848d453c7cc5072b912f19474ef7c3c6fdaceb795c5c78bffa50e8f3e2"
         }
       }
     },
@@ -168,15 +165,15 @@
       "files": {
         "Cargo.toml": {
           "status": "identical",
-          "sha256": "e287bede770be05f642cd6cb500363b908cd75258e7dda67a58fc3e8ab77f9f0"
+          "sha256": "4adc0a5094a09f1a49c5f2d46fe7010f1ebbc02b573e0709e300e7d8bfe7a6e0"
         },
         "examples/uv_oracle.rs": {
           "status": "identical",
-          "sha256": "b5346f418ad4f3055f5b7bf06a8917dfe32b9dc1533ba82abb455f7fdbbd119c"
+          "sha256": "12828b677e8b3a20b0082fdc2e47bb4b63e008e8b03594d50348c291d62aa689"
         },
         "src/compact.rs": {
           "status": "identical",
-          "sha256": "3ef59b2dad888b39a20a4987cf422c30edb3e0e77613d7f4383e602a94547004"
+          "sha256": "a42849029b399d178fd3184cd79c2ab02cb994e1f322951a02c0358482ed33e6"
         },
         "src/lib.rs": {
           "status": "patched",
@@ -187,7 +184,7 @@
         },
         "src/pipeline.rs": {
           "status": "identical",
-          "sha256": "385c509b4828071cca24d7d6d1592639db49b90b3b27469843d4ebda268331e2"
+          "sha256": "40329a800f40eef570464ccb4cd29c39a4b43d2c3384dd5681e42694e76d94e9"
         },
         "src/workflow.rs": {
           "status": "overlay",
@@ -229,8 +226,8 @@
       "files": {
         "Cargo.toml": {
           "status": "patched",
-          "sha256": "d150f87090abcf4db37f5ea6dbbd68bb32a44328de80ba3c78081147e1a66624",
-          "upstreamSha256": "72e98ef6e223a95bd94d97d65a77b4ba7f39e248c1d824c2f965d55539b5a215",
+          "sha256": "f6cc149444cf7d907f04342de11986dee542b11b4b35dc386646e5ea13a462ac",
+          "upstreamSha256": "6e031b74470cd9bc2237fa03bd963e33c0fd2b5f5b60243bf2416ecd9a4b3203",
           "patch": "core/forma-patches/forma-print/Cargo.toml.patch",
           "reason": "Local patch on forma-print/Cargo.toml"
         },
@@ -240,20 +237,20 @@
         },
         "src/dfm.rs": {
           "status": "identical",
-          "sha256": "07891c8b7302f6998741d5564105125d5b765875f5627841950f075c21f1e4e7"
+          "sha256": "0592a7a9e421ade00dabe4b16979fa8865fcef1026bc3d7c74057a6e33935f46"
         },
         "src/export_3mf.rs": {
           "status": "identical",
-          "sha256": "6bf7eb25c49778d9f44ae3eb1eb822cb82182f672305894c35ce1dfc2b16010c"
+          "sha256": "2f384c92de7a62c7de73a05b916b304cba0ee502b5184f58e1d2e8810af5e591"
         },
         "src/heatmap.rs": {
           "status": "identical",
-          "sha256": "77697225e07ddda913c210dfe536048e6d1885ab1dd1b0de0f966ee090aed7ad"
+          "sha256": "a85360cd7dc91a8396dd8f2b6a1d044a14a591a3a76d5fbd88ae5ca493179f98"
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "afd540f5882e53c9314399c88253e1ddcb601d32572d44fdebf91615f408dacb",
-          "upstreamSha256": "24685c9862081faa35ce6b607fcbe0dd97a994afdb1da28edfaba3c7958d546a",
+          "sha256": "9291e8d1037dd779e8e06a1e528b5afd23ad41e54ecd256abdf2e0464cec543e",
+          "upstreamSha256": "cad8a48ec3ab4a579d1defe8a8c3f38c1b1f93d77c8cd02d934b64726c866633",
           "patch": "core/forma-patches/forma-print/src/lib.rs.patch",
           "reason": "Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = \"wasm32\"))."
         },
@@ -279,12 +276,12 @@
       "files": {
         "Cargo.toml": {
           "status": "identical",
-          "sha256": "b1d68bfb6e06fad0dd2ff2ca6114bac998be785f5c8efa18fba79f6f13c4241e"
+          "sha256": "787c72f3df4939e26113efb3069694925818723f48518e3bb63913e6fb55b74f"
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "257a0f9cc4a719faffdae89610891ba9775c0a370b4e4ee4edd0a1a928bbf211",
-          "upstreamSha256": "96130a4d684e0b53d3b8de380b5862117c6c356c63dded3562df411f31783bc1",
+          "sha256": "5d78f8d359cd38ffeb0fd427f8e169c2525915540394e7683a6d0bff25e772c9",
+          "upstreamSha256": "516aba1b473476084d0897f0234384916fbf4d307f560a608263d502e549af7a",
           "patch": "core/forma-patches/forma-wasm/src/lib.rs.patch",
           "reason": "Add forma_session_verify_quality export on top of upstream WASM FFI."
         }

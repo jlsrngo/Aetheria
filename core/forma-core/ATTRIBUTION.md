@@ -3,7 +3,7 @@
 Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lock.json`.
 
 - **Upstream Repository:** https://github.com/wrong-nebula/forma.git
-- **Pinned Commit SHA:** `91b530c3827dd2c85edc5704e29312062acdf361`
+- **Pinned Commit SHA:** `5cecae80d791c63d0e9524996b51a3183d6f472c`
 - **Crate Version:** `0.4.2`
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`, see [`LICENSE`](./LICENSE))
 
@@ -11,14 +11,13 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 37 | 32 | 2 | 3 |
+| `forma-core` | 37 | 33 | 1 | 3 |
 | `forma-lang` | 13 | 10 | 1 | 2 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 1 | 1 | 0 |
 
 ## Saved Patches (`core/forma-patches/`)
 
-- `core/forma-patches/forma-core/src/export.rs.patch`: Fix unused mut warning in export module (upstreamed in 5cecae8).
 - `core/forma-patches/forma-core/src/lib.rs.patch`: Expose pub mod verify overlay in forma-core crate root.
 - `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod workflow overlay in forma-lang crate root.
 - `core/forma-patches/forma-print/Cargo.toml.patch`: Local patch on forma-print/Cargo.toml

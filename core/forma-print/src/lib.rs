@@ -1,10 +1,11 @@
 //! forma-print: Pure-Rust 3D printing DFM audit, unit bridging, orientation,
-//! diagnostic heatmap, and slicer-ready .3mf / .step library.
+//! diagnostic heatmap, slicer-ready .3mf / .step export, CLI, and opt-in MCP.
 
 pub mod bvh;
 pub mod dfm;
 pub mod export_3mf;
 pub mod heatmap;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod orient;
 pub mod profiles;
 pub mod units;
@@ -70,6 +71,10 @@ pub enum PrintError {
 pub type Result<T> = std::result::Result<T, PrintError>;
 
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::large_enum_variant,
+    reason = "public API enum with two distinct input representations; boxing would be a breaking change"
+)]
 pub enum LoadedGeometry {
     Mesh(PolyMesh),
     Scene(Scene),
