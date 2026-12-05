@@ -390,7 +390,8 @@ async fn phase1_schema_capabilities_graph_budgets_and_repair_acceptance() {
             "action": "forma_pipe",
             "script": "ref = box(40, 20, 10) | bevel(edges=\"top_rim\", w=1.2) | cut(cyl(r=5, h=12)) | unwrap(45, 0.01)",
             "outputPath": "output/forma_bracket_uv.glb",
-            "strict": true
+            "strict": true,
+            "session": false
         }),
     )
     .await;
@@ -415,7 +416,8 @@ async fn phase1_schema_capabilities_graph_budgets_and_repair_acceptance() {
             "action": "forma_pipe",
             "script": "wrong = box(10, 10, 10) | move(35, 0, 0)",
             "outputPath": "output/forma_wrong.glb",
-            "strict": true
+            "strict": true,
+            "session": false
         }),
     )
     .await;

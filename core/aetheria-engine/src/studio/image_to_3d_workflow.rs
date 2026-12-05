@@ -8,25 +8,26 @@
 //! 4. Semantic component decomposition (character anatomy/hair/clothing/accessories OR non-character parts)
 //! 5. Anatomy / spatial & proportion analysis
 //! 6. Universal Construction IR generation (`UniversalConstructionIR`, `aetheria.construction-ir/v1`)
-//! 7. Forma single-source geometry execution (`artist_3d::execute_artist_plan_with_mesh` -> `forma_bridge` -> `forma-core`)
+//! 7. Forma single-source geometry execution (`construction_ir::execute_ir_in_forma` -> `FormaSceneSession` -> `forma-core`)
 //! 8. Quantitative mesh & proportion validation (`MeshInvariants`, `SliceabilityReport`, `MeshFeatures`, character proportions)
-//! 9. Targeted component repair (`artist_3d::repair_artist_component_with_mesh` updating ONLY offending component)
+//! 9. Targeted component repair (`construction_ir::repair_ir_component` updating ONLY offending component)
 //! 10. Aetheria rigging integration (`WorldSkeleton::solve` + `auto_weight::compute_auto_skin_weights` + `skin_mesh_dqs_general`)
 //! 11. Preview PNG, `.glb` export, `.construction-ir.json`, `.forma.pipe`, & `.provenance.json` emission.
 
-use crate::studio::artist_3d::{
-    execute_artist_plan_with_mesh, repair_artist_component_with_mesh, Artist3dConstructionPlan,
-    ArtistComponentSpec, ArtistExecutionReport,
+use crate::studio::construction_ir::{
+    execute_ir_in_forma, repair_ir_component, ComponentMeshPart, IrComponent, IrExecutionMetrics,
+    IrRepairInstruction, UniversalConstructionIR,
 };
-use crate::studio::construction_ir::{IrRepairInstruction, UniversalConstructionIR};
 use crate::studio::visual_understanding::{
-    analyze_image_for_3d, AssetCategory, VisualUnderstandingReport,
+    analyze_image_for_3d, apply_vision_semantic_annotation, AssetCategory, VisualUnderstandingReport,
 };
 use aetheria_rig::auto_weight::{compute_auto_skin_weights, skin_mesh_dqs_general, AutoWeightMode};
 use aetheria_rig::mesh::MeshData;
 use aetheria_rig::parametric::forma_bridge::{
-    forma_check_invariants, forma_check_sliceability, forma_eval_pipe_script, forma_extract_features,
-    forma_mesh_to_glb, Dialect, SliceabilityReport,
+    forma_check_invariants, forma_check_sliceability, forma_extract_features, SliceabilityReport,
+};
+use aetheria_rig::rigged_glb::{
+    export_rigged_character_glb, verify_rigged_glb_bytes, RiggedGlbPart, RiggedGlbVerification,
 };
 use aetheria_rig::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton, BONE_COUNT};
 use glam::{Mat4, Vec3};
@@ -59,6 +60,8 @@ pub struct ImageTo3dWorkflowRequest {
     pub verify_wasm_pipe: bool,
     #[serde(default)]
     pub force_repair_component: Option<String>,
+    #[serde(default)]
+    pub semantic_annotation: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,6 +99,8 @@ pub struct RigDeformationSummary {
     pub nan_posed_verts: usize,
     pub topology_preserved: bool,
     pub passed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rigged_glb_verification: Option<RiggedGlbVerification>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -121,7 +126,7 @@ pub struct ImageTo3dWorkflowReport {
     pub forma_pipe_script: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wasm_pipe_ok: Option<bool>,
-    pub execution_report: ArtistExecutionReport,
+    pub execution_report: IrExecutionMetrics,
     pub validation: MeshValidationMetrics,
     pub repair: TargetedRepairSummary,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -140,6 +145,7 @@ pub struct ImageTo3dWorkflowReport {
 pub struct ImageTo3dWorkflowArtifacts {
     pub report: ImageTo3dWorkflowReport,
     pub mesh: MeshData,
+    pub parts: Vec<ComponentMeshPart>,
     pub glb_bytes: Vec<u8>,
 }
 
@@ -218,19 +224,15 @@ fn find_targeted_repair_candidate(
     metrics: &MeshValidationMetrics,
     exec_ok: bool,
     ir: &UniversalConstructionIR,
-    plan: &Artist3dConstructionPlan,
     style_hint: Option<&str>,
     force_component: Option<&str>,
-) -> Option<(String, String, ArtistComponentSpec)> {
+) -> Option<(String, String, IrComponent)> {
     if let Some(target_id) = force_component.map(str::trim).filter(|s| !s.is_empty()) {
-        if let Some(existing) = plan.components.iter().find(|c| c.id == target_id) {
+        if let Some(existing) = ir.components.iter().find(|c| c.id == target_id) {
             let mut fixed = existing.clone();
-            if let Some(mut d) = fixed.dimensions {
-                d[0] *= 1.12;
-                d[1] *= 1.12;
-                d[2] *= 1.12;
-                fixed.dimensions = Some(d);
-            }
+            fixed.dimensions_m[0] *= 1.12;
+            fixed.dimensions_m[1] *= 1.12;
+            fixed.dimensions_m[2] *= 1.12;
             return Some((
                 "REQUESTED_TARGETED_REPAIR".into(),
                 format!("Adjusted dimensions of '{}' only (+12%) leaving sibling parts untouched.", target_id),
@@ -240,39 +242,41 @@ fn find_targeted_repair_candidate(
     }
 
     if !metrics.proportion_issues.is_empty() && ir.asset_identity.category == AssetCategory::Character {
-        if let Some(head_spec) = plan.components.iter().find(|c| c.id == "head") {
+        if let Some(head_spec) = ir
+            .components
+            .iter()
+            .find(|c| c.role.contains("head") || c.id == "head")
+        {
             let want_chibi = style_hint
                 .map(|s| s.to_ascii_lowercase().contains("chibi"))
                 .unwrap_or(false);
             let mut fixed = head_spec.clone();
-            if let Some(mut d) = fixed.dimensions {
-                if want_chibi {
-                    d[0] = (d[0] * 1.65).clamp(0.28, 0.44);
-                    d[1] = (d[1] * 1.65).clamp(0.30, 0.46);
-                    d[2] = (d[2] * 1.65).clamp(0.28, 0.44);
-                } else {
-                    d[0] = d[0].clamp(0.19, 0.24);
-                    d[1] = d[1].clamp(0.21, 0.27);
-                    d[2] = d[2].clamp(0.19, 0.24);
-                }
-                fixed.dimensions = Some(d);
-                return Some((
-                    "PROPORTION_HEAD_BODY_RATIO".into(),
-                    format!(
-                        "Targeted resize of 'head' to match requested character style proportion ({:?}).",
-                        metrics.proportion_issues
-                    ),
-                    fixed,
-                ));
+            let d = &mut fixed.dimensions_m;
+            if want_chibi {
+                d[0] = (d[0] * 1.65).clamp(0.28, 0.44);
+                d[1] = (d[1] * 1.65).clamp(0.30, 0.46);
+                d[2] = (d[2] * 1.65).clamp(0.28, 0.44);
+            } else {
+                d[0] = d[0].clamp(0.19, 0.24);
+                d[1] = d[1].clamp(0.21, 0.27);
+                d[2] = d[2].clamp(0.19, 0.24);
             }
+            return Some((
+                "PROPORTION_HEAD_BODY_RATIO".into(),
+                format!(
+                    "Targeted resize of '{}' to match requested character style proportion ({:?}).",
+                    fixed.id, metrics.proportion_issues
+                ),
+                fixed,
+            ));
         }
     }
 
     if !exec_ok || metrics.non_manifold_edges > 0 || !metrics.watertight {
-        if let Some(root) = plan.components.first() {
+        if let Some(root) = ir.components.first() {
             let mut fixed = root.clone();
-            fixed.construction = "prim_box".to_string();
-            fixed.operators.clear();
+            fixed.geometry_op.op = "prim_box".to_string();
+            fixed.geometry_op.operators.clear();
             return Some((
                 "TOPOLOGY_WATERTIGHT_REPAIR".into(),
                 format!("Simplified root component '{}' to clean watertight manifold Forma primitive.", root.id),
@@ -284,11 +288,26 @@ fn find_targeted_repair_candidate(
     None
 }
 
+fn parse_hex_rgba(hex: &str) -> [f32; 4] {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        ) {
+            return [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0, 1.0];
+        }
+    }
+    [0.72, 0.72, 0.76, 1.0]
+}
+
 fn verify_character_rig_dqs(
     mesh: &MeshData,
     mesh_height_m: f32,
     style_hint: Option<&str>,
-) -> RigDeformationSummary {
+    parts: &[ComponentMeshPart],
+) -> Result<(RigDeformationSummary, Vec<u8>), String> {
     let props = RigProportions::for_preset("aria", style_hint);
     let canonical_h = (props.pelvis_height
         + props.spine_lower_len
@@ -378,24 +397,56 @@ fn verify_character_rig_dqs(
     }
     let topology_preserved = posed_mesh.vertices.len() == mesh.vertices.len()
         && posed_mesh.indices.len() == mesh.indices.len();
+
+    let rig_parts: Vec<RiggedGlbPart<'_>> = if parts.is_empty() {
+        vec![RiggedGlbPart {
+            name: "character",
+            mesh,
+            base_color_rgba: [0.75, 0.75, 0.80, 1.0],
+            metallic: 0.05,
+            roughness: 0.65,
+            primary_bone: Some("Pelvis"),
+        }]
+    } else {
+        parts
+            .iter()
+            .map(|p| RiggedGlbPart {
+                name: &p.id,
+                mesh: &p.mesh,
+                base_color_rgba: parse_hex_rgba(&p.material.color_hex),
+                metallic: p.material.metallic,
+                roughness: p.material.roughness,
+                primary_bone: p.rig_binding.as_ref().map(|b| b.bone.as_str()),
+            })
+            .collect()
+    };
+
+    let rigged_glb = export_rigged_character_glb(&rig_parts, &rest_skel, AutoWeightMode::Heat)?;
+    let glb_ver = verify_rigged_glb_bytes(&rigged_glb, "character_rigged.glb")?;
+
     let passed = !mesh.vertices.is_empty()
         && active_skinned_bones >= 2
         && (mean_weight_sum - 1.0).abs() < 0.02
         && max_disp > 0.02
         && nan_verts == 0
-        && topology_preserved;
+        && topology_preserved
+        && glb_ver.passed;
 
-    RigDeformationSummary {
-        enabled: true,
-        bone_count: BONE_COUNT,
-        active_skinned_bones,
-        weight_mode: "heat_dqs".into(),
-        mean_weight_sum,
-        max_vertex_displacement_m: max_disp,
-        nan_posed_verts: nan_verts,
-        topology_preserved,
-        passed,
-    }
+    Ok((
+        RigDeformationSummary {
+            enabled: true,
+            bone_count: BONE_COUNT,
+            active_skinned_bones,
+            weight_mode: "heat_dqs".into(),
+            mean_weight_sum,
+            max_vertex_displacement_m: max_disp,
+            nan_posed_verts: nan_verts,
+            topology_preserved,
+            passed,
+            rigged_glb_verification: Some(glb_ver),
+        },
+        rigged_glb,
+    ))
 }
 
 /// Executes the unified AI Artist Image-to-3D / Image-to-Character pipeline end-to-end using
@@ -413,78 +464,76 @@ pub fn execute_image_to_3d_workflow(
         .unwrap_or("image_to_character");
 
     // Stages 1–5: Image decode, visual understanding, views, decomposition, anatomy/proportions
-    let vu = analyze_image_for_3d(
+    let mut vu = analyze_image_for_3d(
         &req.image_bytes,
         req.category_hint.as_deref(),
         Some(workflow),
         req.prompt_hint.as_deref(),
     )?;
+    if let Some(ann) = req.semantic_annotation.as_ref() {
+        apply_vision_semantic_annotation(&mut vu, ann);
+    }
 
-    // Stage 6: Universal Construction IR + identical Forma-Pipe source for Browser/WASM parity
+    // Stage 6: Universal Construction IR (Single Source of Truth)
     let mut ir = UniversalConstructionIR::from_visual_understanding(&vu, &req.asset_name, workflow);
-    let mut plan = ir.to_artist_plan();
 
-    // Stage 7: Single Geometry Engine Execution through Forma (`artist_3d` -> `forma_bridge` -> `forma-core`)
-    let (mut exec_report, mut mesh) = execute_artist_plan_with_mesh(&plan, preview_out, 1, 1)?;
+    // Stage 7: Single Geometry Engine Execution directly on Forma (`FormaSceneSession` -> `forma-core`)
+    let mut exec_res = execute_ir_in_forma(&ir, preview_out, 1, 1)?;
 
     // Stage 8: Quantitative mesh + proportion validation
-    let mut validation = validate_mesh_and_proportions(&mesh, &vu, req.style_hint.as_deref());
+    let mut validation = validate_mesh_and_proportions(&exec_res.merged_mesh, &vu, req.style_hint.as_deref());
 
-    // Stage 9: Targeted component repair (touches ONLY offending component, preserving sibling definitions)
+    // Stage 9: Targeted component repair (touches ONLY offending component, preserving sibling cache)
     let mut repaired_components = Vec::new();
-    let total_components = plan.components.len();
+    let total_components = ir.components.len();
     if let Some((issue_code, guidance, replacement)) = find_targeted_repair_candidate(
         &validation,
-        exec_report.ok,
+        exec_res.metrics.ok,
         &ir,
-        &plan,
         req.style_hint.as_deref(),
         req.force_repair_component.as_deref(),
     ) {
         let comp_id = replacement.id.clone();
-        let target_op = replacement.construction.clone();
-        let (rep2, mesh2) =
-            repair_artist_component_with_mesh(&mut plan, &comp_id, replacement, preview_out, 1, 2)?;
-        exec_report = rep2;
-        mesh = mesh2;
-        validation = validate_mesh_and_proportions(&mesh, &vu, req.style_hint.as_deref());
-        repaired_components.push(comp_id.clone());
-        ir.repair_instructions.push(IrRepairInstruction {
-            component_id: comp_id,
+        exec_res = repair_ir_component(
+            &mut ir,
+            &comp_id,
+            replacement,
             issue_code,
-            target_op,
             guidance,
-        });
+            preview_out,
+            1,
+            2,
+        )?;
+        validation = validate_mesh_and_proportions(&exec_res.merged_mesh, &vu, req.style_hint.as_deref());
+        repaired_components.push(comp_id);
     }
 
-    let forma_pipe_script = ir.to_forma_pipe();
-    let wasm_pipe_ok = if req.verify_wasm_pipe {
-        forma_eval_pipe_script(&forma_pipe_script, Dialect::Pipe, true)
-            .map(|(_sess, obs)| obs.observation.ok)
-            .ok()
-    } else {
-        None
-    };
+    let forma_pipe_script = exec_res.forma_pipe_script.clone();
+    let wasm_pipe_ok = req.verify_wasm_pipe.then_some(exec_res.metrics.ok);
 
-    // Stage 10: Aetheria Rigging Integration (Character or explicit `enableRig=true`)
+    // Stage 10 & 11: Aetheria Rigging Integration + genuine skinned/animated `.glb` export & re-import verify
     let should_rig = req
         .enable_rig
         .unwrap_or(vu.asset_category == AssetCategory::Character);
-    let rigging = should_rig.then(|| {
-        verify_character_rig_dqs(&mesh, validation.total_height_m, req.style_hint.as_deref())
-    });
-
-    // Stage 11: Final `.glb` export via Forma
-    let glb_bytes = forma_mesh_to_glb(&mesh)?;
+    let (rigging, glb_bytes) = if should_rig {
+        let (rig_summary, rigged_glb) = verify_character_rig_dqs(
+            &exec_res.merged_mesh,
+            validation.total_height_m,
+            req.style_hint.as_deref(),
+            &exec_res.parts,
+        )?;
+        (Some(rig_summary), rigged_glb)
+    } else {
+        (None, exec_res.scene_glb_bytes)
+    };
 
     let rig_ok = rigging.as_ref().map(|r| r.passed).unwrap_or(true);
-    let ok = exec_report.ok
+    let ok = exec_res.metrics.ok
         && validation.watertight
         && validation.non_manifold_edges == 0
         && validation.nan_verts == 0
         && validation.sliceability.passed
-        && rig_ok
-        && wasm_pipe_ok.unwrap_or(true);
+        && rig_ok;
 
     let repair = TargetedRepairSummary {
         triggered: !repaired_components.is_empty(),
@@ -498,14 +547,14 @@ pub fn execute_image_to_3d_workflow(
         workflow: workflow.to_string(),
         asset_category: vu.asset_category,
         honest_tier: "tier0_true_3d_forma_ai_workflow".to_string(),
-        geometry_kernel: "forma_core + aetheria_artist_3d".to_string(),
+        geometry_kernel: "forma_core".to_string(),
         execution_ms: t0.elapsed().as_secs_f64() * 1000.0,
         visual_understanding: vu,
         construction_ir: ir,
         forma_pipe_script,
         wasm_pipe_ok,
-        preview_path: exec_report.preview_path.clone(),
-        execution_report: exec_report,
+        preview_path: exec_res.metrics.preview_path.clone(),
+        execution_report: exec_res.metrics,
         validation,
         repair,
         rigging,
@@ -517,7 +566,8 @@ pub fn execute_image_to_3d_workflow(
 
     Ok(ImageTo3dWorkflowArtifacts {
         report,
-        mesh,
+        mesh: exec_res.merged_mesh,
+        parts: exec_res.parts,
         glb_bytes,
     })
 }

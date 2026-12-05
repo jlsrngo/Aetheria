@@ -18,7 +18,6 @@ pub const MAX_PIPELINE_STEPS: usize = 32;
 pub enum ProviderKind {
     NativeCpu,
     NativeGpu,
-    OptionalSidecar,
     ExternalApi,
 }
 
@@ -36,7 +35,7 @@ pub enum AssetOperationKind {
     MeshCleanupDecimate,
     NativeSdfExtrude,
     GenerateImageRemote,
-    ImageTo3dSidecar,
+    ImageTo3dWorkflow,
     RegisterManifest,
 }
 
@@ -205,15 +204,15 @@ pub fn discover_asset_operations() -> Vec<AssetOperationDescriptor> {
             limitations: "Requires user-configured API provider; never hides native failures silently.".to_string(),
         },
         AssetOperationDescriptor {
-            id: AssetOperationKind::ImageTo3dSidecar,
+            id: AssetOperationKind::ImageTo3dWorkflow,
             version: 1,
-            name: "AI Artist Image-to-3D Workflow (+ Optional Sidecar)".to_string(),
-            provider_kind: ProviderKind::OptionalSidecar,
-            entrypoint: "tool::image_to_3d".to_string(),
-            input_media: vec!["png".into()],
-            output_media: vec!["glb".into()],
+            name: "AI Artist Image-to-3D & Image-to-Character Workflow (Forma Single-Source)".to_string(),
+            provider_kind: ProviderKind::NativeCpu,
+            entrypoint: "tool::image_to_3d+studio::image_to_3d_workflow".to_string(),
+            input_media: vec!["png".into(), "jpg".into()],
+            output_media: vec!["glb".into(), "json".into()],
             modifies_source_by_default: false,
-            limitations: "Runs shared Visual Understanding -> Universal Construction IR -> Forma Engine workflow natively when neural sidecar is unconfigured.".to_string(),
+            limitations: "Visual Understanding -> Universal Construction IR -> Forma Engine + Aetheria DQS Rigging -> Rigged GLB.".to_string(),
         },
         AssetOperationDescriptor {
             id: AssetOperationKind::RegisterManifest,

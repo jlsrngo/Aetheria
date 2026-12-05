@@ -14,6 +14,7 @@ use aetheria_rig::sheet_ingest::{
     extract_shadow_safe_mask, MatteConfig, PaletteSlotRules, SheetPaletteEntry, SheetPanelSpec,
 };
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -98,6 +99,7 @@ pub enum GeometryVisibility {
     Visible,
     PartiallyOccluded,
     Inferred,
+    Unknown,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -142,11 +144,23 @@ pub struct UnderstoodComponent {
     pub parent_id: Option<String>,
     pub role: String,
     pub semantic_identity: String,
+    /// Data-driven Forma geometry primitive/op hint (`"box"`, `"bevel_box"`, `"sphere"`, `"cylinder"`, `"cone"`, `"torus"`).
+    #[serde(default = "default_shape_hint")]
+    pub shape_hint: String,
     /// Normalized `[min_x, min_y, max_x, max_y]` in primary foreground space (`[0, 1]`, top-down Y).
     pub bounds_norm: [f32; 4],
     pub centroid_norm: [f32; 2],
     /// Estimated Y-up dimensions `[width_x, height_y, depth_z]` in metres.
     pub dimensions_m: [f32; 3],
+    /// World Y-up center `[x, y, z]` in metres derived from silhouette/anatomy strata.
+    #[serde(default)]
+    pub center_m: [f32; 3],
+    /// Local Euler rotation degrees `[rx, ry, rz]` in Y-up coordinates.
+    #[serde(default)]
+    pub rot_deg: [f32; 3],
+    /// Additional data-driven Forma parameters (e.g. `topRatio`, `bevelFrac`, `segs`).
+    #[serde(default)]
+    pub shape_params: BTreeMap<String, f32>,
     pub material: UnderstoodMaterial,
     pub spatial_relation: String,
     pub visibility: GeometryVisibility,
@@ -155,6 +169,10 @@ pub struct UnderstoodComponent {
     pub uncertainty_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rig_semantics: Option<ComponentRigSemantics>,
+}
+
+fn default_shape_hint() -> String {
+    "bevel_box".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,9 +191,12 @@ pub struct AnatomicalProportions {
 pub struct VisualUnderstandingReport {
     pub schema: String,
     pub asset_category: AssetCategory,
+    pub recognition_backend: String,
+    pub pose_orientation: String,
     pub image_width: u32,
     pub image_height: u32,
     pub has_multi_view: bool,
+    pub multi_view_consistency: f32,
     pub views: Vec<IdentifiedView>,
     pub palette: Vec<UnderstoodMaterial>,
     pub components: Vec<UnderstoodComponent>,
@@ -375,11 +396,17 @@ fn decompose_character_components(
     profile: &PanelProfile,
     palette: &[UnderstoodMaterial],
     has_multi_view: bool,
+    consistency: f32,
+    prompt_hint: Option<&str>,
     uncertainty_notes: &mut Vec<String>,
 ) -> (Vec<UnderstoodComponent>, AnatomicalProportions) {
     let total_h = 1.66f32;
     let body_w = (primary.aspect_ratio * total_h * profile.shoulder_w_frac).clamp(0.32, 0.58);
-    let depth_conf = if has_multi_view { 0.88 } else { 0.46 };
+    let depth_conf = if has_multi_view {
+        (0.78 + 0.16 * consistency).clamp(0.78, 0.96)
+    } else {
+        0.46
+    };
     let depth_vis = if has_multi_view {
         GeometryVisibility::Visible
     } else {
@@ -424,9 +451,13 @@ fn decompose_character_components(
             parent_id: None,
             role: "anatomy_root".into(),
             semantic_identity: "pelvis".into(),
+            shape_hint: "bevel_box".into(),
             bounds_norm: [0.35, 0.48, 0.65, 0.58],
             centroid_norm: [0.5, 0.53],
             dimensions_m: [pelvis_w, 0.16, torso_d],
+            center_m: [0.0, 0.90, 0.0],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
             material: primary_mat.clone(),
             spatial_relation: "root_grounded_via_legs".into(),
             visibility: GeometryVisibility::Visible,
@@ -443,13 +474,17 @@ fn decompose_character_components(
             parent_id: Some("pelvis".into()),
             role: "anatomy_torso".into(),
             semantic_identity: "torso_chest".into(),
+            shape_hint: "bevel_box".into(),
             bounds_norm: [0.32, 0.22, 0.68, 0.48],
             centroid_norm: [0.5, 0.35],
             dimensions_m: [torso_w, 0.44, torso_d],
+            center_m: [0.0, 1.18, 0.0],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
             material: primary_mat.clone(),
             spatial_relation: "above pelvis".into(),
             visibility: if has_multi_view { GeometryVisibility::Visible } else { GeometryVisibility::PartiallyOccluded },
-            confidence: if has_multi_view { 0.92 } else { 0.72 },
+            confidence: if has_multi_view { (0.85 + 0.10 * consistency).min(0.96) } else { 0.72 },
             uncertainty_note: back_note.clone(),
             rig_semantics: Some(ComponentRigSemantics {
                 bone: "SpineUpper".into(),
@@ -462,9 +497,13 @@ fn decompose_character_components(
             parent_id: Some("torso".into()),
             role: "anatomy_head_face".into(),
             semantic_identity: "head_and_facial_region".into(),
+            shape_hint: "sphere".into(),
             bounds_norm: [0.38, 0.03, 0.62, 0.21],
             centroid_norm: [0.5, 0.12],
             dimensions_m: [head_w, head_h, head_w * 0.96],
+            center_m: [0.0, 1.54, 0.0],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::new(),
             material: skin_mat,
             spatial_relation: "above torso".into(),
             visibility: GeometryVisibility::Visible,
@@ -481,9 +520,13 @@ fn decompose_character_components(
             parent_id: Some("head".into()),
             role: "hair_section".into(),
             semantic_identity: "hair_front_and_crown".into(),
+            shape_hint: "sphere".into(),
             bounds_norm: [0.34, 0.01, 0.66, 0.18],
             centroid_norm: [0.5, 0.09],
             dimensions_m: [head_w * 1.14, head_h * 0.92, head_w * 1.10],
+            center_m: [0.0, 1.56, -0.01],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::new(),
             material: hair_mat.clone(),
             spatial_relation: "attached_to head".into(),
             visibility: GeometryVisibility::Visible,
@@ -500,9 +543,13 @@ fn decompose_character_components(
             parent_id: Some("head".into()),
             role: "hair_section_back".into(),
             semantic_identity: "hair_back_drape".into(),
+            shape_hint: "bevel_box".into(),
             bounds_norm: [0.33, 0.06, 0.67, 0.34],
             centroid_norm: [0.5, 0.20],
             dimensions_m: [head_w * 1.18, head_h * 1.35, head_w * 0.45],
+            center_m: [0.0, 1.44, -0.09],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::from([("bevelFrac".into(), 0.10)]),
             material: hair_mat,
             spatial_relation: "behind head".into(),
             visibility: depth_vis,
@@ -523,14 +570,19 @@ fn decompose_character_components(
         let pair = if side == "l" { "arm_r" } else { "arm_l" };
         let h_pair = if side == "l" { "hand_r" } else { "hand_l" };
         let ax = if dir < 0.0 { 0.22 } else { 0.78 };
+        let wx = dir * (torso_w * 0.5 + 0.055);
         comps.push(UnderstoodComponent {
             id: format!("arm_{side}"),
             parent_id: Some("torso".into()),
             role: "anatomy_limb".into(),
             semantic_identity: format!("arm_{side}"),
+            shape_hint: "cylinder".into(),
             bounds_norm: [ax - 0.06, 0.24, ax + 0.06, 0.48],
             centroid_norm: [ax, 0.36],
             dimensions_m: [0.095, 0.46, 0.095],
+            center_m: [wx, 1.17, 0.0],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::new(),
             material: secondary_mat.clone(),
             spatial_relation: format!("attached_to torso ({side})"),
             visibility: GeometryVisibility::Visible,
@@ -547,9 +599,13 @@ fn decompose_character_components(
             parent_id: Some(format!("arm_{side}")),
             role: "anatomy_hand".into(),
             semantic_identity: format!("hand_{side}"),
+            shape_hint: "sphere".into(),
             bounds_norm: [ax - 0.04, 0.48, ax + 0.04, 0.54],
             centroid_norm: [ax, 0.51],
             dimensions_m: [0.07, 0.09, 0.06],
+            center_m: [wx, 0.91, 0.0],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::new(),
             material: find_material(palette, &["skin"], 0),
             spatial_relation: format!("below arm_{side}"),
             visibility: GeometryVisibility::PartiallyOccluded,
@@ -570,14 +626,19 @@ fn decompose_character_components(
         let pair = if side == "l" { "leg_r" } else { "leg_l" };
         let f_pair = if side == "l" { "foot_r" } else { "foot_l" };
         let lx = if dir < 0.0 { 0.41 } else { 0.59 };
+        let wx = dir * 0.11;
         comps.push(UnderstoodComponent {
             id: format!("leg_{side}"),
             parent_id: Some("pelvis".into()),
             role: "anatomy_leg".into(),
             semantic_identity: format!("leg_{side}"),
+            shape_hint: "cylinder".into(),
             bounds_norm: [lx - 0.06, 0.56, lx + 0.06, 0.92],
             centroid_norm: [lx, 0.74],
             dimensions_m: [0.125, 0.76, 0.125],
+            center_m: [wx, 0.455, 0.0],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::new(),
             material: primary_mat.clone(),
             spatial_relation: "below pelvis".into(),
             visibility: if has_skirt { GeometryVisibility::PartiallyOccluded } else { GeometryVisibility::Visible },
@@ -594,9 +655,13 @@ fn decompose_character_components(
             parent_id: Some(format!("leg_{side}")),
             role: "anatomy_foot".into(),
             semantic_identity: format!("foot_{side}"),
+            shape_hint: "bevel_box".into(),
             bounds_norm: [lx - 0.06, 0.92, lx + 0.06, 1.0],
             centroid_norm: [lx, 0.96],
             dimensions_m: [0.095, 0.075, 0.19],
+            center_m: [wx, 0.0375, 0.04],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
             material: accent_mat.clone(),
             spatial_relation: format!("below leg_{side} grounded y=0"),
             visibility: GeometryVisibility::Visible,
@@ -616,14 +681,18 @@ fn decompose_character_components(
             parent_id: Some("pelvis".into()),
             role: "clothing_layer".into(),
             semantic_identity: "pleated_or_flared_skirt".into(),
+            shape_hint: "cone".into(),
             bounds_norm: [0.30, 0.52, 0.70, 0.74],
             centroid_norm: [0.50, 0.63],
             dimensions_m: [pelvis_w * 1.48, 0.34, pelvis_w * 1.38],
-            material: secondary_mat,
+            center_m: [0.0, 0.78, 0.0],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::from([("topRatio".into(), 0.65)]),
+            material: secondary_mat.clone(),
             spatial_relation: "attached_to pelvis outer layer".into(),
             visibility: depth_vis,
             confidence: if has_multi_view { 0.86 } else { 0.62 },
-            uncertainty_note: back_note,
+            uncertainty_note: back_note.clone(),
             rig_semantics: Some(ComponentRigSemantics {
                 bone: "Hips".into(),
                 symmetry_pair: None,
@@ -638,10 +707,14 @@ fn decompose_character_components(
             parent_id: Some("torso".into()),
             role: "accessory".into(),
             semantic_identity: "chest_accessory_badge".into(),
+            shape_hint: "bevel_box".into(),
             bounds_norm: [0.46, 0.25, 0.54, 0.32],
             centroid_norm: [0.50, 0.285],
             dimensions_m: [0.10, 0.10, 0.05],
-            material: accent_mat,
+            center_m: [0.0, 1.24, 0.10],
+            rot_deg: [0.0; 3],
+            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
+            material: accent_mat.clone(),
             spatial_relation: "attached_to torso front".into(),
             visibility: GeometryVisibility::Visible,
             confidence: 0.76,
@@ -654,7 +727,79 @@ fn decompose_character_components(
         });
     }
 
+    // Prompt-driven dynamic clothing/accessory attachments (never hardcoded in Construction IR!)
+    if let Some(p_raw) = prompt_hint {
+        let pl = p_raw.to_ascii_lowercase();
+        if pl.contains("cape") || pl.contains("mantle") || pl.contains("cloak") {
+            comps.push(UnderstoodComponent {
+                id: "outer_cape_drape".into(),
+                parent_id: Some("torso".into()),
+                role: "clothing_layer".into(),
+                semantic_identity: "back_cape_or_mantle".into(),
+                shape_hint: "cone".into(),
+                bounds_norm: [0.24, 0.22, 0.76, 0.78],
+                centroid_norm: [0.50, 0.50],
+                dimensions_m: [torso_w * 1.45, 0.84, 0.08],
+                center_m: [0.0, 0.96, -(torso_d * 0.5 + 0.06)],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::from([("topRatio".into(), 0.58)]),
+                material: secondary_mat,
+                spatial_relation: "attached_to upper back".into(),
+                visibility: if has_multi_view { GeometryVisibility::Visible } else { GeometryVisibility::Unknown },
+                confidence: if has_multi_view { depth_conf } else { 0.35 },
+                uncertainty_note: (!has_multi_view).then(|| "Rear cape thickness & drape profile unknown/inferred from single front view.".into()),
+                rig_semantics: Some(ComponentRigSemantics {
+                    bone: "SpineUpper".into(),
+                    symmetry_pair: None,
+                    clothing_layer: Some(3),
+                }),
+            });
+        }
+        if pl.contains("halo") {
+            comps.push(UnderstoodComponent {
+                id: "headgear_halo".into(),
+                parent_id: Some("head".into()),
+                role: "accessory".into(),
+                semantic_identity: "overhead_torus_halo".into(),
+                shape_hint: "torus".into(),
+                bounds_norm: [0.36, 0.00, 0.64, 0.06],
+                centroid_norm: [0.50, 0.03],
+                dimensions_m: [0.26, 0.04, 0.26],
+                center_m: [0.0, 1.72, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::from([("majorR".into(), 0.11), ("minorR".into(), 0.02)]),
+                material: accent_mat,
+                spatial_relation: "above head".into(),
+                visibility: GeometryVisibility::Visible,
+                confidence: 0.82,
+                uncertainty_note: None,
+                rig_semantics: Some(ComponentRigSemantics {
+                    bone: "Head".into(),
+                    symmetry_pair: None,
+                    clothing_layer: Some(3),
+                }),
+            });
+        }
+    }
+
     (comps, prop)
+}
+
+fn compute_multi_view_consistency(views: &[IdentifiedView]) -> f32 {
+    if views.len() < 2 {
+        return 0.0;
+    }
+    let h0 = ((views[0].bounds_px[3] - views[0].bounds_px[1] + 1) as f32).max(1.0);
+    let mut err_acc = 0.0f32;
+    let mut pairs = 0usize;
+    for v in &views[1..] {
+        let hi = ((v.bounds_px[3] - v.bounds_px[1] + 1) as f32).max(1.0);
+        let h_rel_err = ((hi - h0).abs() / h0.max(hi)).clamp(0.0, 1.0);
+        let fill_diff = (v.fill_ratio - views[0].fill_ratio).abs().clamp(0.0, 1.0);
+        err_acc += 0.65 * h_rel_err + 0.35 * fill_diff;
+        pairs += 1;
+    }
+    (1.0 - err_acc / (pairs.max(1) as f32)).clamp(0.25, 0.99)
 }
 
 fn decompose_non_character_components(
@@ -663,6 +808,8 @@ fn decompose_non_character_components(
     profile: &PanelProfile,
     palette: &[UnderstoodMaterial],
     has_multi_view: bool,
+    consistency: f32,
+    prompt_hint: Option<&str>,
     uncertainty_notes: &mut Vec<String>,
 ) -> Vec<UnderstoodComponent> {
     let m0 = find_material(palette, &["primary", "metal", "wood"], 0);
@@ -677,22 +824,32 @@ fn decompose_non_character_components(
         ));
         GeometryVisibility::Inferred
     };
-    let z_conf = if has_multi_view { 0.88 } else { 0.48 };
+    let z_conf = if has_multi_view {
+        (0.78 + 0.16 * consistency).clamp(0.78, 0.96)
+    } else {
+        0.48
+    };
 
-    match category {
+    let mut comps = match category {
         AssetCategory::Vehicle => {
             let len_x = (3.6 * primary.aspect_ratio.clamp(1.1, 2.5) / 1.8).clamp(2.8, 4.8);
             let h_y = 1.45;
             let w_z = 1.75;
-            vec![
+            let chassis_y = 0.32 + (h_y * 0.42) * 0.5;
+            let cabin_y = 0.32 + h_y * 0.42 + (h_y * 0.38) * 0.5;
+            let mut v = vec![
                 UnderstoodComponent {
                     id: "chassis".into(),
                     parent_id: None,
                     role: "primary_body".into(),
                     semantic_identity: "vehicle_lower_chassis".into(),
+                    shape_hint: "bevel_box".into(),
                     bounds_norm: [0.05, 0.38, 0.95, 0.78],
                     centroid_norm: [0.5, 0.58],
                     dimensions_m: [len_x, h_y * 0.42, w_z],
+                    center_m: [0.0, chassis_y, 0.0],
+                    rot_deg: [0.0; 3],
+                    shape_params: BTreeMap::from([("bevelFrac".into(), 0.06)]),
                     material: m0,
                     spatial_relation: "root chassis above ground clearance".into(),
                     visibility: GeometryVisibility::Visible,
@@ -705,60 +862,69 @@ fn decompose_non_character_components(
                     parent_id: Some("chassis".into()),
                     role: "upper_superstructure".into(),
                     semantic_identity: "vehicle_cabin".into(),
+                    shape_hint: "bevel_box".into(),
                     bounds_norm: [0.22, 0.14, 0.74, 0.42],
                     centroid_norm: [0.48, 0.28],
                     dimensions_m: [len_x * 0.55, h_y * 0.38, w_z * 0.86],
-                    material: m2,
+                    center_m: [-0.1, cabin_y, 0.0],
+                    rot_deg: [0.0; 3],
+                    shape_params: BTreeMap::from([("bevelFrac".into(), 0.06)]),
+                    material: m2.clone(),
                     spatial_relation: "above chassis".into(),
                     visibility: vis_hidden,
                     confidence: z_conf,
                     uncertainty_note: (!has_multi_view).then(|| "Rear cabin taper inferred from single angle.".into()),
                     rig_semantics: None,
                 },
-                UnderstoodComponent {
-                    id: "wheel_front_l".into(),
+            ];
+            for (wid, wx, wz, vis) in [
+                ("wheel_front_l", -1.1, 0.82, GeometryVisibility::Visible),
+                ("wheel_rear_l", 1.1, 0.82, GeometryVisibility::Visible),
+                ("wheel_front_r", -1.1, -0.82, vis_hidden),
+                ("wheel_rear_r", 1.1, -0.82, vis_hidden),
+            ] {
+                v.push(UnderstoodComponent {
+                    id: wid.into(),
                     parent_id: Some("chassis".into()),
                     role: "wheel".into(),
-                    semantic_identity: "front_wheel".into(),
-                    bounds_norm: [0.16, 0.62, 0.34, 0.96],
-                    centroid_norm: [0.25, 0.79],
+                    semantic_identity: wid.into(),
+                    shape_hint: "cylinder".into(),
+                    bounds_norm: [0.16, 0.62, 0.84, 0.96],
+                    centroid_norm: [0.5, 0.79],
                     dimensions_m: [0.64, 0.64, 0.24],
+                    center_m: [wx, 0.32, wz],
+                    rot_deg: [90.0, 0.0, 0.0],
+                    shape_params: BTreeMap::new(),
                     material: m1.clone(),
-                    spatial_relation: "attached_to chassis axle front".into(),
-                    visibility: GeometryVisibility::Visible,
-                    confidence: 0.86,
-                    uncertainty_note: None,
+                    spatial_relation: "attached_to chassis axle".into(),
+                    visibility: vis,
+                    confidence: if vis == GeometryVisibility::Visible { 0.88 } else { z_conf },
+                    uncertainty_note: (vis != GeometryVisibility::Visible)
+                        .then(|| "Far-side wheel inferred by bilateral vehicle symmetry.".into()),
                     rig_semantics: None,
-                },
-                UnderstoodComponent {
-                    id: "wheel_rear_l".into(),
-                    parent_id: Some("chassis".into()),
-                    role: "wheel".into(),
-                    semantic_identity: "rear_wheel".into(),
-                    bounds_norm: [0.66, 0.62, 0.84, 0.96],
-                    centroid_norm: [0.75, 0.79],
-                    dimensions_m: [0.64, 0.64, 0.24],
-                    material: m1,
-                    spatial_relation: "attached_to chassis axle rear".into(),
-                    visibility: vis_hidden,
-                    confidence: z_conf,
-                    uncertainty_note: (!has_multi_view).then(|| "Far-side symmetrical wheels inferred by bilateral symmetry.".into()),
-                    rig_semantics: None,
-                },
-            ]
+                });
+            }
+            v
         }
         AssetCategory::Building => {
             let w = (4.0 * profile.hip_w_frac.clamp(0.5, 1.0)).clamp(2.4, 6.0);
             let h = (5.0 / primary.aspect_ratio.clamp(0.5, 1.8)).clamp(3.0, 9.0);
+            let plinth_h = h * 0.12;
+            let mass_h = h * 0.68;
+            let roof_h = h * 0.20;
             vec![
                 UnderstoodComponent {
                     id: "plinth".into(),
                     parent_id: None,
                     role: "foundation".into(),
                     semantic_identity: "grounded_building_plinth".into(),
+                    shape_hint: "box".into(),
                     bounds_norm: [0.10, 0.84, 0.90, 1.0],
                     centroid_norm: [0.5, 0.92],
-                    dimensions_m: [w * 1.08, h * 0.12, w * 1.08],
+                    dimensions_m: [w * 1.08, plinth_h, w * 1.08],
+                    center_m: [0.0, plinth_h * 0.5, 0.0],
+                    rot_deg: [0.0; 3],
+                    shape_params: BTreeMap::new(),
                     material: m1,
                     spatial_relation: "grounded y=0".into(),
                     visibility: GeometryVisibility::Visible,
@@ -771,9 +937,13 @@ fn decompose_non_character_components(
                     parent_id: Some("plinth".into()),
                     role: "primary_mass".into(),
                     semantic_identity: "main_architectural_mass".into(),
+                    shape_hint: "box".into(),
                     bounds_norm: [0.14, 0.22, 0.86, 0.84],
                     centroid_norm: [0.5, 0.53],
-                    dimensions_m: [w, h * 0.68, w * 0.85],
+                    dimensions_m: [w, mass_h, w * 0.85],
+                    center_m: [0.0, plinth_h + mass_h * 0.5, 0.0],
+                    rot_deg: [0.0; 3],
+                    shape_params: BTreeMap::new(),
                     material: m0,
                     spatial_relation: "above plinth".into(),
                     visibility: vis_hidden,
@@ -786,10 +956,14 @@ fn decompose_non_character_components(
                     parent_id: Some("facade_mass".into()),
                     role: "roof".into(),
                     semantic_identity: "tapered_roof_crown".into(),
+                    shape_hint: "cone".into(),
                     bounds_norm: [0.08, 0.04, 0.92, 0.24],
                     centroid_norm: [0.5, 0.14],
-                    dimensions_m: [w * 1.12, h * 0.20, w * 0.95],
-                    material: m2,
+                    dimensions_m: [w * 1.12, roof_h, w * 0.95],
+                    center_m: [0.0, plinth_h + mass_h + roof_h * 0.5, 0.0],
+                    rot_deg: [0.0; 3],
+                    shape_params: BTreeMap::from([("topRatio".into(), 0.25)]),
+                    material: m2.clone(),
                     spatial_relation: "above facade_mass".into(),
                     visibility: GeometryVisibility::Visible,
                     confidence: 0.84,
@@ -804,9 +978,13 @@ fn decompose_non_character_components(
                 parent_id: None,
                 role: "support_legs".into(),
                 semantic_identity: "furniture_support_frame".into(),
+                shape_hint: "box".into(),
                 bounds_norm: [0.15, 0.35, 0.85, 1.0],
                 centroid_norm: [0.5, 0.67],
                 dimensions_m: [1.10, 0.70, 0.66],
+                center_m: [0.0, 0.35, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::new(),
                 material: m1,
                 spatial_relation: "grounded y=0".into(),
                 visibility: vis_hidden,
@@ -819,9 +997,13 @@ fn decompose_non_character_components(
                 parent_id: Some("leg_base".into()),
                 role: "primary_surface".into(),
                 semantic_identity: "tabletop_or_seat_panel".into(),
+                shape_hint: "bevel_box".into(),
                 bounds_norm: [0.08, 0.25, 0.92, 0.38],
                 centroid_norm: [0.5, 0.31],
                 dimensions_m: [1.35, 0.08, 0.80],
+                center_m: [0.0, 0.74, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::from([("bevelFrac".into(), 0.06)]),
                 material: m0,
                 spatial_relation: "above leg_base".into(),
                 visibility: GeometryVisibility::Visible,
@@ -836,9 +1018,13 @@ fn decompose_non_character_components(
                 parent_id: None,
                 role: "mechanical_body".into(),
                 semantic_identity: "machined_enclosure_housing".into(),
+                shape_hint: "bevel_box".into(),
                 bounds_norm: [0.15, 0.20, 0.85, 0.90],
                 centroid_norm: [0.5, 0.55],
                 dimensions_m: [1.60, 0.80, 1.20],
+                center_m: [0.0, 0.40, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::from([("bevelFrac".into(), 0.06)]),
                 material: m0,
                 spatial_relation: "grounded y=0".into(),
                 visibility: vis_hidden,
@@ -851,9 +1037,13 @@ fn decompose_non_character_components(
                 parent_id: Some("housing".into()),
                 role: "mechanical_boss".into(),
                 semantic_identity: "cylindrical_shaft_boss".into(),
+                shape_hint: "cylinder".into(),
                 bounds_norm: [0.35, 0.05, 0.65, 0.25],
                 centroid_norm: [0.5, 0.15],
                 dimensions_m: [0.52, 0.42, 0.52],
+                center_m: [0.0, 1.01, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::new(),
                 material: m1,
                 spatial_relation: "above housing".into(),
                 visibility: GeometryVisibility::Visible,
@@ -868,9 +1058,13 @@ fn decompose_non_character_components(
                 parent_id: None,
                 role: "base".into(),
                 semantic_identity: "primary_support_base".into(),
+                shape_hint: "box".into(),
                 bounds_norm: [0.18, 0.68, 0.82, 1.0],
                 centroid_norm: [0.5, 0.84],
                 dimensions_m: [1.20, 0.28, 1.20],
+                center_m: [0.0, 0.14, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::new(),
                 material: m1,
                 spatial_relation: "grounded y=0".into(),
                 visibility: GeometryVisibility::Visible,
@@ -883,9 +1077,13 @@ fn decompose_non_character_components(
                 parent_id: Some("base_plinth".into()),
                 role: "primary_body".into(),
                 semantic_identity: "main_silhouette_volume".into(),
+                shape_hint: "bevel_box".into(),
                 bounds_norm: [0.22, 0.14, 0.78, 0.70],
                 centroid_norm: [0.5, 0.42],
                 dimensions_m: [0.95 * profile.shoulder_w_frac.max(0.4), 0.90, 0.85],
+                center_m: [0.0, 0.73, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::from([("bevelFrac".into(), 0.06)]),
                 material: m0,
                 spatial_relation: "above base_plinth".into(),
                 visibility: vis_hidden,
@@ -894,7 +1092,36 @@ fn decompose_non_character_components(
                 rig_semantics: None,
             },
         ],
+    };
+
+    if let Some(p_raw) = prompt_hint {
+        let pl = p_raw.to_ascii_lowercase();
+        if (pl.contains("antenna") || pl.contains("spoiler")) && !comps.is_empty() {
+            let root_id = comps[0].id.clone();
+            let top_y = comps.iter().map(|c| c.center_m[1] + c.dimensions_m[1] * 0.5).fold(0.5f32, f32::max);
+            comps.push(UnderstoodComponent {
+                id: if pl.contains("spoiler") { "rear_spoiler".into() } else { "top_antenna".into() },
+                parent_id: Some(root_id),
+                role: "accessory".into(),
+                semantic_identity: if pl.contains("spoiler") { "aerodynamic_spoiler".into() } else { "mounted_antenna".into() },
+                shape_hint: if pl.contains("spoiler") { "bevel_box".into() } else { "cylinder".into() },
+                bounds_norm: [0.40, 0.02, 0.60, 0.16],
+                centroid_norm: [0.50, 0.09],
+                dimensions_m: if pl.contains("spoiler") { [0.22, 0.18, 1.35] } else { [0.06, 0.45, 0.06] },
+                center_m: [0.0, top_y + 0.14, 0.0],
+                rot_deg: [0.0; 3],
+                shape_params: BTreeMap::new(),
+                material: m2,
+                spatial_relation: "mounted on superstructure".into(),
+                visibility: GeometryVisibility::Visible,
+                confidence: 0.78,
+                uncertainty_note: None,
+                rig_semantics: None,
+            });
+        }
     }
+
+    comps
 }
 
 /// Reusable Visual Understanding analysis across single images or multi-view sheets.
@@ -983,6 +1210,12 @@ pub fn analyze_image_for_3d(
     let primary = &views[0];
     let primary_prof = &profiles[0];
     let has_multi_view = views.len() >= 2;
+    let multi_view_consistency = compute_multi_view_consistency(&views);
+    let pose_orientation = if has_multi_view {
+        "multi_view_turnaround".to_string()
+    } else {
+        primary.view_label.clone()
+    };
     let rules = PaletteSlotRules::load_embedded()?;
     let palette_entries = extract_oklab_palette(&rgba, w, h, &mask, &rules);
     let palette = palette_to_materials(&palette_entries);
@@ -991,8 +1224,15 @@ pub fn analyze_image_for_3d(
 
     let mut uncertainty_notes = Vec::new();
     let (components, anatomical_proportions) = if asset_category == AssetCategory::Character {
-        let (c, prop) =
-            decompose_character_components(primary, primary_prof, &palette, has_multi_view, &mut uncertainty_notes);
+        let (c, prop) = decompose_character_components(
+            primary,
+            primary_prof,
+            &palette,
+            has_multi_view,
+            multi_view_consistency,
+            prompt_hint,
+            &mut uncertainty_notes,
+        );
         (c, Some(prop))
     } else {
         (
@@ -1002,6 +1242,8 @@ pub fn analyze_image_for_3d(
                 primary_prof,
                 &palette,
                 has_multi_view,
+                multi_view_consistency,
+                prompt_hint,
                 &mut uncertainty_notes,
             ),
             None,
@@ -1011,15 +1253,176 @@ pub fn analyze_image_for_3d(
     Ok(VisualUnderstandingReport {
         schema: "aetheria.visual-understanding/v1".into(),
         asset_category,
+        recognition_backend: "heuristic_raster_oklab".into(),
+        pose_orientation,
         image_width: w,
         image_height: h,
         has_multi_view,
+        multi_view_consistency,
         views,
         palette,
         components,
         anatomical_proportions,
         uncertainty_notes,
     })
+}
+
+/// Applies optional structured multimodal vision annotations emitted by an upstream
+/// vision/chat turn onto `VisualUnderstandingReport`, updating materials, dimensions,
+/// pose, or appending extra semantic components cleanly while preserving `heuristic_raster_oklab`
+/// fallback provenance whenever omitted.
+pub fn apply_vision_semantic_annotation(
+    report: &mut VisualUnderstandingReport,
+    ann: &serde_json::Value,
+) {
+    let Some(obj) = ann.as_object() else {
+        return;
+    };
+    report.recognition_backend = obj
+        .get("recognitionBackend")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("multimodal_vision_annotation")
+        .to_string();
+    if let Some(pose) = obj
+        .get("poseOrientation")
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        report.pose_orientation = pose.to_string();
+    }
+    if let Some(cat_str) = obj.get("category").and_then(serde_json::Value::as_str) {
+        report.asset_category = AssetCategory::from_hints(Some(cat_str), None, None, 1.0);
+    }
+    if let Some(arr) = obj.get("components").and_then(serde_json::Value::as_array) {
+        for item in arr {
+            let Some(cid) = item.get("id").and_then(serde_json::Value::as_str).map(str::trim) else {
+                continue;
+            };
+            if cid.is_empty() {
+                continue;
+            }
+            if let Some(existing) = report.components.iter_mut().find(|c| c.id == cid) {
+                if let Some(sh) = item.get("shapeHint").and_then(serde_json::Value::as_str) {
+                    existing.shape_hint = sh.trim().to_string();
+                }
+                if let Some(col) = item.get("colorHex").and_then(serde_json::Value::as_str) {
+                    existing.material.color_hex = col.trim().to_string();
+                }
+                if let Some(dims) = item.get("dimensionsM").and_then(serde_json::Value::as_array) {
+                    if dims.len() == 3 {
+                        existing.dimensions_m = [
+                            dims[0].as_f64().unwrap_or(existing.dimensions_m[0] as f64) as f32,
+                            dims[1].as_f64().unwrap_or(existing.dimensions_m[1] as f64) as f32,
+                            dims[2].as_f64().unwrap_or(existing.dimensions_m[2] as f64) as f32,
+                        ];
+                    }
+                }
+                if let Some(ctr) = item.get("centerM").and_then(serde_json::Value::as_array) {
+                    if ctr.len() == 3 {
+                        existing.center_m = [
+                            ctr[0].as_f64().unwrap_or(existing.center_m[0] as f64) as f32,
+                            ctr[1].as_f64().unwrap_or(existing.center_m[1] as f64) as f32,
+                            ctr[2].as_f64().unwrap_or(existing.center_m[2] as f64) as f32,
+                        ];
+                    }
+                }
+                if let Some(vis) = item.get("visibility").and_then(serde_json::Value::as_str) {
+                    existing.visibility = match vis.trim().to_ascii_lowercase().as_str() {
+                        "visible" => GeometryVisibility::Visible,
+                        "partially_occluded" => GeometryVisibility::PartiallyOccluded,
+                        "inferred" => GeometryVisibility::Inferred,
+                        _ => GeometryVisibility::Unknown,
+                    };
+                }
+            } else {
+                let role = item
+                    .get("role")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("prop_detail")
+                    .to_string();
+                let shape_hint = item
+                    .get("shapeHint")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("cylinder")
+                    .to_string();
+                let color_hex = item
+                    .get("colorHex")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("#d4af37")
+                    .to_string();
+                let dims = item
+                    .get("dimensionsM")
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|a| a.len() == 3)
+                    .map(|a| {
+                        [
+                            a[0].as_f64().unwrap_or(0.18) as f32,
+                            a[1].as_f64().unwrap_or(0.18) as f32,
+                            a[2].as_f64().unwrap_or(0.18) as f32,
+                        ]
+                    })
+                    .unwrap_or([0.18, 0.18, 0.18]);
+                let ctr = item
+                    .get("centerM")
+                    .and_then(serde_json::Value::as_array)
+                    .filter(|a| a.len() == 3)
+                    .map(|a| {
+                        [
+                            a[0].as_f64().unwrap_or(0.0) as f32,
+                            a[1].as_f64().unwrap_or(1.1) as f32,
+                            a[2].as_f64().unwrap_or(0.0) as f32,
+                        ]
+                    })
+                    .unwrap_or([0.0, 1.1, 0.0]);
+                report.components.push(UnderstoodComponent {
+                    id: cid.to_string(),
+                    parent_id: item
+                        .get("parentId")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string),
+                    role,
+                    semantic_identity: item
+                        .get("semanticIdentity")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or(cid)
+                        .to_string(),
+                    shape_hint,
+                    bounds_norm: [0.4, 0.4, 0.6, 0.6],
+                    centroid_norm: [0.5, 0.5],
+                    dimensions_m: dims,
+                    center_m: ctr,
+                    rot_deg: [0.0, 0.0, 0.0],
+                    shape_params: BTreeMap::new(),
+                    material: UnderstoodMaterial {
+                        slot: cid.to_string(),
+                        color_hex,
+                        coverage: 0.05,
+                        metallic: 0.25,
+                        roughness: 0.45,
+                    },
+                    spatial_relation: item
+                        .get("spatialRelation")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("attached")
+                        .to_string(),
+                    visibility: GeometryVisibility::Visible,
+                    confidence: 0.85,
+                    uncertainty_note: None,
+                    rig_semantics: item
+                        .get("bone")
+                        .and_then(serde_json::Value::as_str)
+                        .map(|b| ComponentRigSemantics {
+                            bone: b.to_string(),
+                            symmetry_pair: None,
+                            clothing_layer: None,
+                        }),
+                });
+            }
+        }
+    }
 }
 
 #[cfg(test)]

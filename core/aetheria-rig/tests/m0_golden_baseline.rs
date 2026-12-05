@@ -1,5 +1,5 @@
 use aetheria_rig::mesh::{box_mesh, capsule, tapered_limb, uv_sphere, MeshData};
-use aetheria_rig::mesh_modifiers::{solidify_mesh, subdivide_mesh_loop};
+use aetheria_rig::mesh_modifiers::{apply_modifiers, ModifierSpec};
 use aetheria_rig::parametric::forma_bridge::forma_check_invariants;
 use aetheria_rig::skeleton::RigProportions;
 use aetheria_rig::unified_anime_base::{AnimeMorphSpec, UnifiedAnimeRig};
@@ -61,8 +61,12 @@ fn capture_m0_golden_geometry_baseline() {
         entries.push(measure_entry("mesh::box_mesh", &format!("hx={hx},hy={hy},hz={hz}"), &box_mesh([hx, hy, hz])));
     }
     let cube = box_mesh([0.5, 0.5, 0.5]);
-    entries.push(measure_entry("mesh_modifiers::subdivide_mesh_loop", "level=1", &subdivide_mesh_loop(&cube, "cube").unwrap()));
-    entries.push(measure_entry("mesh_modifiers::solidify_mesh", "t=0.05", &solidify_mesh(&cube, 0.05, "cube").unwrap()));
+    let mut sub_cube = cube.clone();
+    apply_modifiers(&mut sub_cube, &[ModifierSpec::Subsurf { level: 1 }], "cube").unwrap();
+    entries.push(measure_entry("mesh_modifiers::subsurf_forma", "level=1", &sub_cube));
+    let mut sol_cube = cube;
+    apply_modifiers(&mut sol_cube, &[ModifierSpec::Solidify { thickness: 0.05 }], "cube").unwrap();
+    entries.push(measure_entry("mesh_modifiers::solidify_forma", "t=0.05", &sol_cube));
     let contour = vec![
         Vec2::new(0.0, 0.0),
         Vec2::new(1.0, 0.0),

@@ -613,3 +613,14 @@ E2E: tidak berlaku — audit read-only, tidak ada perubahan runtime.
 Tidak diverifikasi: compile crate hasil migrasi belum dijalankan karena laporan ini tidak memindahkan kode; build WASM penuh tidak dijalankan.
 Temuan di luar scope: .gitignore memiliki perubahan pre-existing `.cache/`; tidak diubah.
 ```
+
+---
+
+## 13. Status Pasca-Penyelesaian Single-Path Forma
+
+Pembaruan lanjutan di atas baseline `bb4e44c` menutup seluruh celah sinkronisasi dan duplikasi yang tersisa:
+
+1. **Single-Path IR -> Forma (Native + Browser WASM Parity):** `core/aetheria-engine/src/studio/construction_ir.rs` mengeksekusi 100% komponen lewat `FormaSceneSession` + cache `PolyMesh` berkapasitas terbatas (tanpa `to_artist_plan()` ataupun percabangan `match comp_id`). `apps/src/lib/forma/forma.worker.ts` mengekspor handler worker untuk `eval`, `export`, dan `verifyQuality`, dibuild via `npm run build:wasm` (`apps/public/wasm/forma.wasm`), dan diuji parity nyata terhadap native Rust di Chromium (`e2e/forma-wasm-worker.spec.ts`).
+2. **Pembersihan Duplikasi & Jalur Sidecar Bypass:** Duplikat manual Loop subdiv (`subdivide_mesh_loop`) & solidify (`solidify_mesh`) di `core/aetheria-rig/src/mesh_modifiers.rs` dihapus dan didelegasikan ke `forma_subsurf_catmull_clark` & `forma_solidify_mesh`; `forma_bridge::mesh_data_to_poly_mesh` mempertahankan UV per-sudut; `execute_artist_plan_with_mesh` / `repair_artist_component_with_mesh` di `artist_3d.rs` dihapus; serta bypass sidecar HTTP GLB pada `tool/image_to_3d.rs` dan `AssetOperationKind::ImageTo3dSidecar` di `studio/asset_ops.rs` telah dihapus (`SIDECAR_REMOVED`).
+3. **Export Karakter `.glb` Rigged/Skinned/Animated + Verifikasi Re-Import:** `core/aetheria-rig/src/rigged_glb.rs` mengekspor `.glb` glTF 2.0 lengkap (`JOINTS_0`, `WEIGHTS_0`, `skins`, `inverseBindMatrices`, 22 node tulang `WorldSkeleton`, material PBR per-part, ekstensi humanoid VRM, dan clip animasi `idle_motion`), lalu memverifikasinya dengan re-import nyata lewat `LoadedGltfModel::load_from_bytes` pada `image_to_3d_workflow.rs` & `unify_image_to_3d_integration.rs`.
+4. **Hook Visual Multimodal & Data-Driven IR:** `visual_understanding.rs` mendukung `GeometryVisibility::Unknown`, `multi_view_consistency`, `pose_orientation`, serta hook opsional `semanticAnnotation` (`apply_vision_semantic_annotation`) sambil mempertahankan fallback jujur `heuristic_raster_oklab`.

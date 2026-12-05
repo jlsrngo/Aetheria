@@ -8,6 +8,8 @@ import {
   type FormaFeaturesResult,
   type FormaObservation,
   type FormaSession,
+  type FormaVerifyQualityReport,
+  type WasmSource,
 } from "./edge.mjs";
 
 export type FormaWorkerRequest =
@@ -17,7 +19,7 @@ export type FormaWorkerRequest =
       code: string;
       dialect?: FormaDialect;
       strict?: boolean;
-      wasmUrl?: string;
+      wasmUrl?: WasmSource;
     }
   | {
       id: number;
@@ -28,7 +30,7 @@ export type FormaWorkerRequest =
       scene?: boolean;
       size?: number;
       view?: "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
-      wasmUrl?: string;
+      wasmUrl?: WasmSource;
     }
   | {
       id: number;
@@ -36,7 +38,16 @@ export type FormaWorkerRequest =
       code: string;
       part?: string;
       dialect?: FormaDialect;
-      wasmUrl?: string;
+      wasmUrl?: WasmSource;
+    }
+  | {
+      id: number;
+      op: "verifyQuality";
+      code: string;
+      part?: string;
+      layers?: number;
+      dialect?: FormaDialect;
+      wasmUrl?: WasmSource;
     };
 
 export type FormaWorkerResponse =
@@ -46,6 +57,7 @@ export type FormaWorkerResponse =
       observation?: FormaObservation;
       bytes?: Uint8Array;
       features?: FormaFeaturesResult;
+      quality?: FormaVerifyQualityReport;
     }
   | {
       id: number;
@@ -53,49 +65,57 @@ export type FormaWorkerResponse =
       error: string;
     };
 
-async function runRequest(req: FormaWorkerRequest): Promise<FormaWorkerResponse> {
-  const wasmSource = req.wasmUrl ?? "/wasm/forma.wasm";
-  if (req.op === "eval") {
-    const observation = await evalPipe(req.code, {
-      wasm: wasmSource,
-      dialect: req.dialect,
-      strict: req.strict,
-    });
-    return { id: req.id, ok: true, observation };
-  }
-  if (req.op === "export") {
-    const bytes = await exportMesh(req.code, req.format, {
-      wasm: wasmSource,
-      dialect: req.dialect,
-      scene: req.scene,
-      size: req.size,
-      view: req.view,
-    });
-    return { id: req.id, ok: true, bytes };
-  }
-  const engine = await loadForma(wasmSource);
-  const session: FormaSession = engine.createSession();
+export async function handleFormaWorkerRequest(
+  req: FormaWorkerRequest,
+): Promise<FormaWorkerResponse> {
   try {
-    session.eval(req.code, { dialect: req.dialect });
-    const features = session.features(req.part);
-    return { id: req.id, ok: true, features };
-  } finally {
-    session.free();
+    const wasmSource: WasmSource = req.wasmUrl ?? "/wasm/forma.wasm";
+    if (req.op === "eval") {
+      const observation = await evalPipe(req.code, {
+        wasm: wasmSource,
+        dialect: req.dialect,
+        strict: req.strict,
+      });
+      return { id: req.id, ok: true, observation };
+    }
+    if (req.op === "export") {
+      const bytes = await exportMesh(req.code, req.format, {
+        wasm: wasmSource,
+        dialect: req.dialect,
+        scene: req.scene,
+        size: req.size,
+        view: req.view,
+      });
+      return { id: req.id, ok: true, bytes };
+    }
+    const engine = await loadForma(wasmSource);
+    const session: FormaSession = engine.createSession();
+    try {
+      session.eval(req.code, { dialect: req.dialect, strict: true });
+      if (req.op === "verifyQuality") {
+        const quality = session.verifyQuality(req.part ?? "", req.layers ?? 16);
+        return { id: req.id, ok: true, quality };
+      }
+      const features = session.features(req.part);
+      return { id: req.id, ok: true, features };
+    } finally {
+      session.free();
+    }
+  } catch (err: unknown) {
+    const msg = err instanceof Error ? err.message : String(err);
+    return { id: req.id, ok: false, error: msg };
   }
 }
 
-self.addEventListener("message", (ev: MessageEvent<FormaWorkerRequest>) => {
-  const req = ev.data;
-  void runRequest(req)
-    .then((res) => {
+if (typeof self !== "undefined" && typeof self.addEventListener === "function") {
+  self.addEventListener("message", (ev: MessageEvent<FormaWorkerRequest>) => {
+    const req = ev.data;
+    void handleFormaWorkerRequest(req).then((res) => {
       if (res.ok && res.bytes) {
         self.postMessage(res, [res.bytes.buffer]);
       } else {
         self.postMessage(res);
       }
-    })
-    .catch((err: unknown) => {
-      const msg = err instanceof Error ? err.message : String(err);
-      self.postMessage({ id: req.id, ok: false, error: msg } satisfies FormaWorkerResponse);
     });
-});
+  });
+}

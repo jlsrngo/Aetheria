@@ -72,6 +72,7 @@ pub mod raster_vectorize;
 mod raster_vectorize_grid;
 pub mod recipe;
 pub mod renderer;
+pub mod rigged_glb;
 pub mod rigid_body;
 pub mod scene;
 mod scene_assets;

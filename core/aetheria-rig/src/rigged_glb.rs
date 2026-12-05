@@ -1,0 +1,695 @@
+//! Genuine glTF 2.0 rigged, skinned & animated `.glb` exporter + re-import verifier.
+//!
+//! Exports Forma-constructed meshes (`MeshData` parts) bound to Aetheria's 22-bone
+//! `WorldSkeleton` hierarchy with normalized `JOINTS_0` / `WEIGHTS_0`, `skins`
+//! (`inverseBindMatrices`), per-part PBR materials, VRM humanoid bone metadata,
+//! and an embedded skeletal animation clip — then verifies every exported `.glb`
+//! by re-importing it with `LoadedGltfModel::load_from_bytes`.
+
+use crate::auto_weight::{compute_auto_skin_weights, AutoWeightMode};
+use crate::face_atlas::FaceState;
+use crate::gltf_model::{GltfChannelValues, GltfInterpolation, LoadedGltfModel};
+use crate::gltf_skinning::{build_skinned_mesh, compute_world_matrices};
+use crate::mesh::MeshData;
+use crate::skeleton::{BoneId, WorldSkeleton, BONE_COUNT};
+use crate::vrm_extensions::EvaluatedVrmExpressions;
+use glam::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+#[derive(Debug, Clone)]
+pub struct RiggedGlbPart<'a> {
+    pub name: &'a str,
+    pub mesh: &'a MeshData,
+    pub base_color_rgba: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub primary_bone: Option<&'a str>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RiggedGlbVerification {
+    pub valid_load: bool,
+    pub mesh_count: usize,
+    pub primitive_count: usize,
+    pub skin_count: usize,
+    pub joint_count: usize,
+    pub ibm_count: usize,
+    pub animation_count: usize,
+    pub humanoid_bone_count: usize,
+    pub skinned_vertex_count: usize,
+    pub max_weight_sum_err: f32,
+    pub animated_max_displacement_m: f32,
+    pub nan_verts: usize,
+    pub passed: bool,
+}
+
+fn vrm_bone_name(bone: BoneId) -> Option<&'static str> {
+    match bone {
+        BoneId::Root => None,
+        BoneId::Pelvis => Some("hips"),
+        BoneId::SpineLower => Some("spine"),
+        BoneId::SpineUpper => Some("chest"),
+        BoneId::Neck => Some("neck"),
+        BoneId::Head => Some("head"),
+        BoneId::ClavicleL => Some("leftShoulder"),
+        BoneId::UpperArmL => Some("leftUpperArm"),
+        BoneId::ForeArmL => Some("leftLowerArm"),
+        BoneId::HandL => Some("leftHand"),
+        BoneId::ClavicleR => Some("rightShoulder"),
+        BoneId::UpperArmR => Some("rightUpperArm"),
+        BoneId::ForeArmR => Some("rightLowerArm"),
+        BoneId::HandR => Some("rightHand"),
+        BoneId::ThighL => Some("leftUpperLeg"),
+        BoneId::ShinL => Some("leftLowerLeg"),
+        BoneId::FootL => Some("leftFoot"),
+        BoneId::ToeL => Some("leftToes"),
+        BoneId::ThighR => Some("rightUpperLeg"),
+        BoneId::ShinR => Some("rightLowerLeg"),
+        BoneId::FootR => Some("rightFoot"),
+        BoneId::ToeR => Some("rightToes"),
+    }
+}
+
+pub fn skeleton_bone_segments(skel: &WorldSkeleton) -> Vec<(Vec3, Vec3)> {
+    let scale = (skel.bone_pos(BoneId::Head).y / 1.55).clamp(0.4, 2.5);
+    let mut segs = Vec::with_capacity(BONE_COUNT);
+    for bone in BoneId::ALL {
+        let p0 = skel.bone_pos(bone);
+        let mut child_sum = Vec3::ZERO;
+        let mut child_cnt = 0usize;
+        for cb in BoneId::ALL {
+            if cb.parent() == Some(bone) {
+                child_sum += skel.bone_pos(cb);
+                child_cnt += 1;
+            }
+        }
+        let p1 = if child_cnt > 0 {
+            let avg = child_sum / (child_cnt as f32);
+            if p0.distance_squared(avg) > 1e-5 {
+                avg
+            } else {
+                p0 + skel.bone_rot(bone) * Vec3::Y * (0.14 * scale)
+            }
+        } else {
+            p0 + skel.bone_rot(bone) * Vec3::Y * (0.14 * scale)
+        };
+        segs.push((p0, p1));
+    }
+    segs
+}
+
+fn push_aligned_bin(bin: &mut Vec<u8>, bytes: &[u8]) -> (usize, usize) {
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let off = bin.len();
+    bin.extend_from_slice(bytes);
+    (off, bytes.len())
+}
+
+/// Exports Forma-built character parts bound to Aetheria's 22-bone `WorldSkeleton` into
+/// a valid, skinned, animated glTF 2.0 `.glb` binary with PBR materials & VRM humanoid metadata.
+pub fn export_rigged_character_glb(
+    parts: &[RiggedGlbPart<'_>],
+    skel: &WorldSkeleton,
+    auto_weight_mode: AutoWeightMode,
+) -> Result<Vec<u8>, String> {
+    let non_empty: Vec<&RiggedGlbPart<'_>> = parts
+        .iter()
+        .filter(|p| !p.mesh.vertices.is_empty() && !p.mesh.indices.is_empty())
+        .collect();
+    if non_empty.is_empty() {
+        return Err("[PERIKSA] export_rigged_character_glb requires >= 1 non-empty mesh part".into());
+    }
+
+    let bone_segments = skeleton_bone_segments(skel);
+    let mut bin = Vec::<u8>::new();
+    let mut buffer_views = Vec::<Value>::new();
+    let mut accessors = Vec::<Value>::new();
+
+    let mut add_bv_acc = |bytes: &[u8],
+                          comp_type: u32,
+                          count: usize,
+                          acc_type: &str,
+                          min_max: Option<([f32; 3], [f32; 3])>,
+                          scalar_mm: Option<(f32, f32)>|
+     -> usize {
+        let (byte_offset, byte_length) = push_aligned_bin(&mut bin, bytes);
+        let bv_idx = buffer_views.len();
+        buffer_views.push(json!({
+            "buffer": 0,
+            "byteOffset": byte_offset,
+            "byteLength": byte_length,
+        }));
+        let acc_idx = accessors.len();
+        let mut acc = json!({
+            "bufferView": bv_idx,
+            "componentType": comp_type,
+            "count": count,
+            "type": acc_type,
+        });
+        if let Some((mn, mx)) = min_max {
+            acc["min"] = json!(mn);
+            acc["max"] = json!(mx);
+        } else if let Some((smin, smax)) = scalar_mm {
+            acc["min"] = json!([smin]);
+            acc["max"] = json!([smax]);
+        }
+        accessors.push(acc);
+        acc_idx
+    };
+
+    // 1. Skeleton local transforms, parent links, and inverse bind matrices
+    let mut world_mats = [Mat4::IDENTITY; BONE_COUNT];
+    for bone in BoneId::ALL {
+        world_mats[bone.idx()] =
+            Mat4::from_rotation_translation(skel.bone_rot(bone), skel.bone_pos(bone));
+    }
+
+    let mut local_rots = [Quat::IDENTITY; BONE_COUNT];
+    let mut local_pos = [Vec3::ZERO; BONE_COUNT];
+    let mut children_map: Vec<Vec<usize>> = vec![Vec::new(); BONE_COUNT];
+    let mut ibm_bytes = Vec::<u8>::with_capacity(BONE_COUNT * 64);
+
+    for bone in BoneId::ALL {
+        let bi = bone.idx();
+        let local_m = match bone.parent() {
+            Some(p) => {
+                children_map[p.idx()].push(bi);
+                world_mats[p.idx()].inverse() * world_mats[bi]
+            }
+            None => world_mats[bi],
+        };
+        let (_s, r, t) = local_m.to_scale_rotation_translation();
+        local_rots[bi] = r.normalize();
+        local_pos[bi] = t;
+
+        let ibm = world_mats[bi].inverse();
+        for col in ibm.to_cols_array_2d() {
+            for f in col {
+                ibm_bytes.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+    }
+    let acc_ibm = add_bv_acc(&ibm_bytes, 5126, BONE_COUNT, "MAT4", None, None);
+
+    // 2. Pack each anatomical/clothing/prop part as a skinned primitive + PBR material
+    let mut materials = Vec::<Value>::with_capacity(non_empty.len());
+    let mut primitives = Vec::<Value>::with_capacity(non_empty.len());
+
+    for (pi, part) in non_empty.iter().enumerate() {
+        let vcount = part.mesh.vertices.len();
+        let weights =
+            compute_auto_skin_weights(&part.mesh.vertices, &bone_segments, &[], auto_weight_mode);
+        let fallback_bone = part
+            .primary_bone
+            .and_then(BoneId::from_name)
+            .unwrap_or(BoneId::Pelvis)
+            .idx() as u16;
+
+        let mut pos_bytes = Vec::with_capacity(vcount * 12);
+        let mut norm_bytes = Vec::with_capacity(vcount * 12);
+        let mut uv_bytes = Vec::with_capacity(vcount * 8);
+        let mut joint_bytes = Vec::with_capacity(vcount * 8);
+        let mut weight_bytes = Vec::with_capacity(vcount * 16);
+        let mut min_p = [f32::INFINITY; 3];
+        let mut max_p = [f32::NEG_INFINITY; 3];
+
+        for (vi, v) in part.mesh.vertices.iter().enumerate() {
+            let n = Vec3::from_array(v.normal).normalize_or_zero();
+            let n_arr = if n.length_squared() > 1e-6 { n.to_array() } else { [0.0, 1.0, 0.0] };
+            for k in 0..3 {
+                min_p[k] = min_p[k].min(v.pos[k]);
+                max_p[k] = max_p[k].max(v.pos[k]);
+                pos_bytes.extend_from_slice(&v.pos[k].to_le_bytes());
+                norm_bytes.extend_from_slice(&n_arr[k].to_le_bytes());
+            }
+            uv_bytes.extend_from_slice(&v.uv[0].to_le_bytes());
+            uv_bytes.extend_from_slice(&v.uv[1].to_le_bytes());
+
+            let mut j4 = [fallback_bone, 0u16, 0u16, 0u16];
+            let mut w4 = [0.0f32; 4];
+            if let Some(infs) = weights.get(vi) {
+                for (slot, inf) in infs.iter().take(4).enumerate() {
+                    j4[slot] = (inf.bone_idx.min(BONE_COUNT - 1)) as u16;
+                    w4[slot] = inf.weight.max(0.0);
+                }
+            }
+            let sum: f32 = w4.iter().sum();
+            if sum > 1e-5 {
+                for w in &mut w4 {
+                    *w /= sum;
+                }
+            } else {
+                w4 = [1.0, 0.0, 0.0, 0.0];
+            }
+            for j in j4 {
+                joint_bytes.extend_from_slice(&j.to_le_bytes());
+            }
+            for w in w4 {
+                weight_bytes.extend_from_slice(&w.to_le_bytes());
+            }
+        }
+
+        let mut idx_bytes = Vec::with_capacity(part.mesh.indices.len() * 4);
+        for &idx in &part.mesh.indices {
+            idx_bytes.extend_from_slice(&idx.to_le_bytes());
+        }
+
+        let acc_pos = add_bv_acc(&pos_bytes, 5126, vcount, "VEC3", Some((min_p, max_p)), None);
+        let acc_nrm = add_bv_acc(&norm_bytes, 5126, vcount, "VEC3", None, None);
+        let acc_uv = add_bv_acc(&uv_bytes, 5126, vcount, "VEC2", None, None);
+        let acc_jnt = add_bv_acc(&joint_bytes, 5123, vcount, "VEC4", None, None);
+        let acc_wgt = add_bv_acc(&weight_bytes, 5126, vcount, "VEC4", None, None);
+        let acc_idx = add_bv_acc(&idx_bytes, 5125, part.mesh.indices.len(), "SCALAR", None, None);
+
+        materials.push(json!({
+            "name": part.name,
+            "pbrMetallicRoughness": {
+                "baseColorFactor": part.base_color_rgba,
+                "metallicFactor": part.metallic.clamp(0.0, 1.0),
+                "roughnessFactor": part.roughness.clamp(0.04, 1.0),
+            }
+        }));
+        primitives.push(json!({
+            "attributes": {
+                "POSITION": acc_pos,
+                "NORMAL": acc_nrm,
+                "TEXCOORD_0": acc_uv,
+                "JOINTS_0": acc_jnt,
+                "WEIGHTS_0": acc_wgt,
+            },
+            "indices": acc_idx,
+            "material": pi,
+        }));
+    }
+
+    // 3. Embedded idle/wave animation clip (guarantees real multi-bone animated deformation)
+    let key_times = [0.0f32, 0.5, 1.0, 1.5];
+    let mut time_bytes = Vec::with_capacity(key_times.len() * 4);
+    for t in key_times {
+        time_bytes.extend_from_slice(&t.to_le_bytes());
+    }
+    let acc_time = add_bv_acc(&time_bytes, 5126, key_times.len(), "SCALAR", None, Some((0.0, 1.5)));
+
+    let animated_bones: [(BoneId, [Quat; 4]); 4] = [
+        (
+            BoneId::SpineUpper,
+            [
+                Quat::IDENTITY,
+                Quat::from_euler(glam::EulerRot::YXZ, 0.08, 0.04, 0.0),
+                Quat::from_euler(glam::EulerRot::YXZ, -0.06, -0.02, 0.0),
+                Quat::IDENTITY,
+            ],
+        ),
+        (
+            BoneId::Head,
+            [
+                Quat::IDENTITY,
+                Quat::from_euler(glam::EulerRot::YXZ, -0.14, 0.06, 0.05),
+                Quat::from_euler(glam::EulerRot::YXZ, 0.12, -0.04, -0.04),
+                Quat::IDENTITY,
+            ],
+        ),
+        (
+            BoneId::UpperArmL,
+            [
+                Quat::IDENTITY,
+                Quat::from_euler(glam::EulerRot::XYZ, 0.35, 0.0, 0.25),
+                Quat::from_euler(glam::EulerRot::XYZ, -0.25, 0.0, 0.10),
+                Quat::IDENTITY,
+            ],
+        ),
+        (
+            BoneId::UpperArmR,
+            [
+                Quat::IDENTITY,
+                Quat::from_euler(glam::EulerRot::XYZ, -0.30, 0.0, -0.22),
+                Quat::from_euler(glam::EulerRot::XYZ, 0.30, 0.0, -0.12),
+                Quat::IDENTITY,
+            ],
+        ),
+    ];
+
+    let mut samplers = Vec::with_capacity(animated_bones.len());
+    let mut channels = Vec::with_capacity(animated_bones.len());
+    for (si, (bone, deltas)) in animated_bones.iter().enumerate() {
+        let bi = bone.idx();
+        let base_q = local_rots[bi];
+        let mut rot_bytes = Vec::with_capacity(deltas.len() * 16);
+        for d in deltas {
+            let q = (base_q * *d).normalize();
+            for f in [q.x, q.y, q.z, q.w] {
+                rot_bytes.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let acc_rot = add_bv_acc(&rot_bytes, 5126, deltas.len(), "VEC4", None, None);
+        samplers.push(json!({
+            "input": acc_time,
+            "output": acc_rot,
+            "interpolation": "LINEAR",
+        }));
+        channels.push(json!({
+            "sampler": si,
+            "target": { "node": bi, "path": "rotation" },
+        }));
+    }
+
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+
+    // 4. Nodes + Skin + VRM Humanoid Extension
+    let mut nodes = Vec::<Value>::with_capacity(BONE_COUNT + 1);
+    let mut human_bones = Vec::<Value>::new();
+    for bone in BoneId::ALL {
+        let bi = bone.idx();
+        let p = local_pos[bi];
+        let q = local_rots[bi];
+        let mut node = json!({
+            "name": bone.name(),
+            "translation": [p.x, p.y, p.z],
+            "rotation": [q.x, q.y, q.z, q.w],
+        });
+        if !children_map[bi].is_empty() {
+            node["children"] = json!(children_map[bi]);
+        }
+        nodes.push(node);
+        if let Some(vrm_name) = vrm_bone_name(bone) {
+            human_bones.push(json!({ "bone": vrm_name, "node": bi }));
+        }
+    }
+    let mesh_node_idx = nodes.len();
+    nodes.push(json!({
+        "name": "AetheriaCharacter",
+        "mesh": 0,
+        "skin": 0,
+    }));
+
+    let joint_indices: Vec<usize> = (0..BONE_COUNT).collect();
+    let gltf_json = json!({
+        "asset": { "version": "2.0", "generator": "Aetheria Forma+Rig Pipeline" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0, mesh_node_idx] }],
+        "nodes": nodes,
+        "skins": [{
+            "joints": joint_indices,
+            "inverseBindMatrices": acc_ibm,
+            "skeleton": 0,
+        }],
+        "materials": materials,
+        "meshes": [{ "name": "FormaCharacterMesh", "primitives": primitives }],
+        "animations": [{
+            "name": "idle_motion",
+            "channels": channels,
+            "samplers": samplers,
+        }],
+        "extensions": {
+            "VRM": {
+                "humanoid": { "humanBones": human_bones }
+            }
+        },
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": buffer_views,
+        "accessors": accessors,
+    });
+
+    let mut json_bytes = serde_json::to_vec(&gltf_json).map_err(|e| e.to_string())?;
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(0x20);
+    }
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total_len);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F_534Au32.to_le_bytes());
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E_4942u32.to_le_bytes());
+    glb.extend_from_slice(&bin);
+    Ok(glb)
+}
+
+fn sample_clip_node_trs(model: &LoadedGltfModel, t: f32) -> (Vec<Vec3>, Vec<Quat>, Vec<Vec3>) {
+    let mut nt: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_t).collect();
+    let mut nr: Vec<Quat> = model.nodes.iter().map(|n| n.rest_r).collect();
+    let mut ns: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_s).collect();
+
+    if let Some(clip) = model.animations.first() {
+        for ch in &clip.channels {
+            if ch.node_idx >= model.nodes.len() || ch.times.is_empty() {
+                continue;
+            }
+            let ts = &ch.times;
+            let (i0, i1, alpha) = if t <= ts[0] || ts.len() == 1 {
+                (0, 0, 0.0)
+            } else if t >= ts[ts.len() - 1] {
+                let last = ts.len() - 1;
+                (last, last, 0.0)
+            } else {
+                let pos = ts.partition_point(|&x| x <= t).saturating_sub(1);
+                let next = (pos + 1).min(ts.len() - 1);
+                let dt = (ts[next] - ts[pos]).max(1e-6);
+                let a = if ch.interpolation == GltfInterpolation::Step {
+                    0.0
+                } else {
+                    ((t - ts[pos]) / dt).clamp(0.0, 1.0)
+                };
+                (pos, next, a)
+            };
+            match &ch.values {
+                GltfChannelValues::Translations(vs) if !vs.is_empty() => {
+                    let a = vs[i0.min(vs.len() - 1)];
+                    let b = vs[i1.min(vs.len() - 1)];
+                    nt[ch.node_idx] = a.lerp(b, alpha);
+                }
+                GltfChannelValues::Rotations(rs) if !rs.is_empty() => {
+                    let a = rs[i0.min(rs.len() - 1)];
+                    let b = rs[i1.min(rs.len() - 1)];
+                    nr[ch.node_idx] = a.slerp(b, alpha).normalize();
+                }
+                GltfChannelValues::Scales(ss) if !ss.is_empty() => {
+                    let a = ss[i0.min(ss.len() - 1)];
+                    let b = ss[i1.min(ss.len() - 1)];
+                    ns[ch.node_idx] = a.lerp(b, alpha);
+                }
+                _ => {}
+            }
+        }
+    }
+    (nt, nr, ns)
+}
+
+/// Re-imports an exported `.glb` byte buffer using `LoadedGltfModel::load_from_bytes` and verifies
+/// skins, inverse bind matrices, normalized weights, animation playback, and real mesh deformation.
+pub fn verify_rigged_glb_bytes(glb_bytes: &[u8], label: &str) -> Result<RiggedGlbVerification, String> {
+    let model = LoadedGltfModel::load_from_bytes(glb_bytes, label)?;
+    let mesh_count = model.meshes.len();
+    let primitive_count: usize = model.meshes.iter().map(|m| m.primitives.len()).sum();
+    let skin_count = model.skins.len();
+    let (joint_count, ibm_count) = model
+        .skins
+        .first()
+        .map(|s| (s.joints.len(), s.inverse_bind_matrices.len()))
+        .unwrap_or((0, 0));
+    let animation_count = model.animations.len();
+    let humanoid_bone_count = model.humanoid_map.len();
+
+    let mut skinned_vertex_count = 0usize;
+    let mut max_weight_sum_err = 0.0f32;
+    for mesh in &model.meshes {
+        for prim in &mesh.primitives {
+            if prim.joints.len() == prim.positions.len()
+                && prim.weights.len() == prim.positions.len()
+                && !prim.positions.is_empty()
+            {
+                skinned_vertex_count += prim.positions.len();
+                for (js, ws) in prim.joints.iter().zip(prim.weights.iter()) {
+                    let sum: f32 = ws.iter().sum();
+                    max_weight_sum_err = max_weight_sum_err.max((sum - 1.0).abs());
+                    if js.iter().any(|&j| (j as usize) >= joint_count.max(1)) {
+                        max_weight_sum_err = max_weight_sum_err.max(1.0);
+                    }
+                }
+            }
+        }
+    }
+
+    let (t0_t, t0_r, t0_s) = sample_clip_node_trs(&model, 0.0);
+    let rest_world = compute_world_matrices(&model, &t0_t, &t0_r, &t0_s);
+
+    let mid_t = model
+        .animations
+        .first()
+        .map(|c| c.duration * 0.35)
+        .unwrap_or(0.5);
+    let (t1_t, t1_r, t1_s) = sample_clip_node_trs(&model, mid_t);
+    let anim_world = compute_world_matrices(&model, &t1_t, &t1_r, &t1_s);
+
+    let compute_skin_mats = |world: &[Mat4]| -> Vec<Mat4> {
+        model
+            .skins
+            .first()
+            .map(|skin| {
+                skin.joints
+                    .iter()
+                    .enumerate()
+                    .map(|(ji, &ni)| {
+                        let w = world.get(ni).copied().unwrap_or(Mat4::IDENTITY);
+                        let ibm = skin
+                            .inverse_bind_matrices
+                            .get(ji)
+                            .copied()
+                            .unwrap_or(Mat4::IDENTITY);
+                        w * ibm
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+
+    let skin_rest = compute_skin_mats(&rest_world);
+    let skin_anim = compute_skin_mats(&anim_world);
+    let face = FaceState::default();
+    let expr = EvaluatedVrmExpressions::default();
+
+    let mut max_disp = 0.0f32;
+    let mut nan_verts = 0usize;
+    for (mi, mesh) in model.meshes.iter().enumerate() {
+        for prim in &mesh.primitives {
+            let (m0, _) = build_skinned_mesh(
+                prim,
+                mi,
+                (!skin_rest.is_empty()).then_some(skin_rest.as_slice()),
+                None,
+                Mat4::IDENTITY,
+                &face,
+                0.0,
+                "rest",
+                &expr,
+            );
+            let (m1, _) = build_skinned_mesh(
+                prim,
+                mi,
+                (!skin_anim.is_empty()).then_some(skin_anim.as_slice()),
+                None,
+                Mat4::IDENTITY,
+                &face,
+                mid_t,
+                "idle_motion",
+                &expr,
+            );
+            for (v0, v1) in m0.vertices.iter().zip(m1.vertices.iter()) {
+                let p0 = Vec3::from_array(v0.pos);
+                let p1 = Vec3::from_array(v1.pos);
+                if !p1.is_finite() || !Vec3::from_array(v1.normal).is_finite() {
+                    nan_verts += 1;
+                } else {
+                    max_disp = max_disp.max(p0.distance(p1));
+                }
+            }
+        }
+    }
+
+    let passed = mesh_count >= 1
+        && primitive_count >= 1
+        && skin_count == 1
+        && joint_count == BONE_COUNT
+        && ibm_count == BONE_COUNT
+        && animation_count >= 1
+        && humanoid_bone_count >= 15
+        && skinned_vertex_count > 0
+        && max_weight_sum_err <= 1e-3
+        && max_disp > 0.01
+        && nan_verts == 0;
+
+    Ok(RiggedGlbVerification {
+        valid_load: true,
+        mesh_count,
+        primitive_count,
+        skin_count,
+        joint_count,
+        ibm_count,
+        animation_count,
+        humanoid_bone_count,
+        skinned_vertex_count,
+        max_weight_sum_err,
+        animated_max_displacement_m: max_disp,
+        nan_verts,
+        passed,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mesh::box_mesh;
+    use crate::skeleton::{RigProportions, SkeletonPose};
+
+    #[test]
+    fn rigged_character_glb_exports_and_reimports_with_valid_skin_and_animation() {
+        let skel = WorldSkeleton::solve(
+            &SkeletonPose::default(),
+            RigProportions::for_preset("aria", None),
+            1.0,
+        );
+        let torso = box_mesh([0.28, 0.55, 0.18]);
+        let mut arm = box_mesh([0.12, 0.42, 0.12]);
+        for v in &mut arm.vertices {
+            v.pos[0] += 0.30;
+            v.pos[1] += 1.25;
+        }
+        let mut head = box_mesh([0.22, 0.24, 0.22]);
+        for v in &mut head.vertices {
+            v.pos[1] += 1.56;
+        }
+        let mut t = torso;
+        for v in &mut t.vertices {
+            v.pos[1] += 1.15;
+        }
+
+        let glb = export_rigged_character_glb(
+            &[
+                RiggedGlbPart {
+                    name: "torso",
+                    mesh: &t,
+                    base_color_rgba: [0.3, 0.5, 0.85, 1.0],
+                    metallic: 0.05,
+                    roughness: 0.65,
+                    primary_bone: Some("SpineUpper"),
+                },
+                RiggedGlbPart {
+                    name: "arm_l",
+                    mesh: &arm,
+                    base_color_rgba: [0.95, 0.80, 0.72, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.55,
+                    primary_bone: Some("UpperArmL"),
+                },
+                RiggedGlbPart {
+                    name: "head",
+                    mesh: &head,
+                    base_color_rgba: [0.95, 0.80, 0.72, 1.0],
+                    metallic: 0.0,
+                    roughness: 0.55,
+                    primary_bone: Some("Head"),
+                },
+            ],
+            &skel,
+            AutoWeightMode::Heat,
+        )
+        .expect("export rigged glb");
+
+        let ver = verify_rigged_glb_bytes(&glb, "unit_test_rigged.glb").expect("re-import glb");
+        assert!(ver.passed, "rigged GLB verification failed: {ver:?}");
+        assert_eq!(ver.primitive_count, 3);
+        assert_eq!(ver.skin_count, 1);
+        assert_eq!(ver.joint_count, BONE_COUNT);
+        assert_eq!(ver.animation_count, 1);
+        assert!(ver.animated_max_displacement_m > 0.02);
+    }
+}

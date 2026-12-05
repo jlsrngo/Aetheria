@@ -1,25 +1,32 @@
-//! Universal Construction IR (Fase 3 — `unify-image-to-3d`).
+//! Universal Construction IR (`core/aetheria-engine/src/studio/construction_ir.rs`).
 //!
-//! Single shared structured JSON intermediate representation used across ALL AI asset workflows
-//! (`image_to_character`, `image_to_vehicle`, `image_to_building`, `image_to_furniture`,
-//! `image_to_mechanical`, `image_to_3d`, `text_to_3d`).
+//! Single source of truth for ALL AI 3D construction workflows
+//! (`image_to_character`, `image_to_asset`, `image_to_3d`, `artist_plan`).
 //!
-//! Compiles deterministically to:
-//! 1. `Artist3dConstructionPlan` -> `ParametricGeneratorSpec` -> `forma_bridge` -> `forma-core` (native Rust)
-//! 2. `Forma-Pipe` script string -> `forma-wasm` (`FormaSession.eval` in browser WebWorker)
+//! Data-driven components (no hardcoded `component_id` switching) validate cleanly
+//! in topological order, enforce resource budgets, compile to ONE canonical Forma-Pipe
+//! representation executed directly through `FormaSceneSession` (`forma-lang` + `forma-core`),
+//! and cache per-component Forma `PolyMesh` solids deterministically.
 
-use crate::studio::artist_3d::{
-    Artist3dConstructionPlan, ArtistComponentSpec, ArtistDesignDesc, ArtistRelationship,
-    TaskComplexity,
-};
+use crate::studio::artist_3d::{ArtistRelationship, TaskComplexity};
 use crate::studio::visual_understanding::{
     AssetCategory, GeometryVisibility, UnderstoodMaterial, VisualUnderstandingReport,
 };
-use aetheria_rig::parametric::generator::OperatorSpec;
+use aetheria_rig::mesh::MeshData;
+use aetheria_rig::parametric::forma_bridge::{
+    forma_check_invariants, forma_check_sliceability, forma_clearance, forma_contact,
+    forma_extract_features, Dialect, FormaSceneSession, PolyMesh, SliceabilityReport, Unit,
+};
+use aetheria_rig::parametric::generator::{OperatorSpec, MAX_GENERATED_TRIS, MAX_GENERATED_VERTICES};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::hash::{Hash, Hasher};
+use std::path::Path;
+use std::sync::{Arc, Mutex, OnceLock};
+use std::time::Instant;
 
 pub const CONSTRUCTION_IR_SCHEMA: &str = "aetheria.construction-ir/v1";
+const IR_CACHE_CAPACITY: usize = 256;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,6 +49,10 @@ pub struct IrGeometryOp {
     pub params: BTreeMap<String, f32>,
     #[serde(default)]
     pub operators: Vec<OperatorSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub boolean_op: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target_part: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,7 +137,121 @@ pub struct UniversalConstructionIR {
     pub repair_instructions: Vec<IrRepairInstruction>,
 }
 
-fn bevel_operator(dims: [f32; 3], frac: f32) -> OperatorSpec {
+#[derive(Debug, Clone)]
+pub struct ComponentMeshPart {
+    pub id: String,
+    pub safe_id: String,
+    pub material: UnderstoodMaterial,
+    pub rig_binding: Option<IrRigBinding>,
+    pub mesh: MeshData,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IrExecutionMetrics {
+    pub ok: bool,
+    pub intent: String,
+    pub complexity: TaskComplexity,
+    pub component_count: usize,
+    pub cache_hits: usize,
+    pub vertex_count: usize,
+    pub triangle_count: usize,
+    pub watertight: bool,
+    pub non_manifold_edges: usize,
+    pub degenerate_faces: usize,
+    pub nan_verts: usize,
+    pub volume: f64,
+    pub min_bounds: [f32; 3],
+    pub max_bounds: [f32; 3],
+    pub sliceability: SliceabilityReport,
+    pub execution_ms: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub features_summary: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spatial_diagnostics: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_path: Option<String>,
+}
+
+pub struct IrExecutionResult {
+    pub metrics: IrExecutionMetrics,
+    pub forma_pipe_script: String,
+    pub merged_mesh: MeshData,
+    pub parts: Vec<ComponentMeshPart>,
+    pub scene_glb_bytes: Vec<u8>,
+}
+
+#[derive(Default)]
+struct BoundedIrPartCache {
+    entries: BTreeMap<u64, Arc<PolyMesh>>,
+    order: VecDeque<u64>,
+}
+
+fn ir_part_cache() -> &'static Mutex<BoundedIrPartCache> {
+    static CACHE: OnceLock<Mutex<BoundedIrPartCache>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(BoundedIrPartCache::default()))
+}
+
+fn fnv1a_str(s: &str) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut h);
+    h.finish()
+}
+
+fn parse_hex_rgb01(hex: &str) -> [f32; 3] {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() == 6 {
+        if let (Ok(r), Ok(g), Ok(b)) = (
+            u8::from_str_radix(&h[0..2], 16),
+            u8::from_str_radix(&h[2..4], 16),
+            u8::from_str_radix(&h[4..6], 16),
+        ) {
+            return [r as f32 / 255.0, g as f32 / 255.0, b as f32 / 255.0];
+        }
+    }
+    [0.72, 0.76, 0.82]
+}
+
+pub fn sanitize_forma_ident(id: &str) -> String {
+    let mut s: String = id
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    if s.is_empty()
+        || !s
+            .chars()
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+    {
+        s.insert_str(0, "p_");
+    }
+    s
+}
+
+fn normalize_op_name(shape_hint: &str) -> String {
+    match shape_hint.trim().to_ascii_lowercase().as_str() {
+        "sphere" | "prim_sphere" => "prim_sphere".to_string(),
+        "cylinder" | "cyl" | "prim_cylinder" => "prim_cylinder".to_string(),
+        "cone" | "frustum" | "prim_cone" => "prim_cone".to_string(),
+        "torus" | "prim_torus" => "prim_torus".to_string(),
+        "bevel" | "bevel_box" | "bevel_edges" => "bevel_edges".to_string(),
+        "shell" | "shell_solid" => "shell_solid".to_string(),
+        "solidify" | "solidify_mesh" => "solidify_mesh".to_string(),
+        "subsurf" | "subdiv" | "subdivide_midpoint" => "subdivide_midpoint".to_string(),
+        "boolean_union" => "boolean_union".to_string(),
+        "boolean_difference" => "boolean_difference".to_string(),
+        "boolean_intersect" => "boolean_intersect".to_string(),
+        _ => "prim_box".to_string(),
+    }
+}
+
+fn make_bevel_operator(dims: [f32; 3], frac: f32) -> OperatorSpec {
     let mut args = BTreeMap::new();
     args.insert("selector".to_string(), serde_json::json!("top_rim"));
     args.insert(
@@ -140,57 +265,19 @@ fn bevel_operator(dims: [f32; 3], frac: f32) -> OperatorSpec {
     }
 }
 
-fn map_character_op_and_offsets(
-    comp_id: &str,
-    dims: [f32; 3],
-) -> (String, [f32; 3], [f32; 3], Vec<OperatorSpec>) {
-    let bevel_op = bevel_operator(dims, 0.08);
-
-    match comp_id {
-        "leg_l" => ("prim_cylinder".into(), [-0.11, 0.455, 0.0], [0.0; 3], vec![]),
-        "leg_r" => ("prim_cylinder".into(), [0.11, 0.455, 0.0], [0.0; 3], vec![]),
-        "foot_l" => ("bevel_edges".into(), [-0.11, 0.038, 0.04], [0.0; 3], vec![bevel_op]),
-        "foot_r" => ("bevel_edges".into(), [0.11, 0.038, 0.04], [0.0; 3], vec![bevel_op]),
-        "pelvis" => ("bevel_edges".into(), [0.0, 0.90, 0.0], [0.0; 3], vec![bevel_op]),
-        "torso" => ("bevel_edges".into(), [0.0, 1.18, 0.0], [0.0; 3], vec![bevel_op]),
-        "head" => ("prim_sphere".into(), [0.0, 1.54, 0.0], [0.0; 3], vec![]),
-        "hair_crown" => ("prim_sphere".into(), [0.0, 1.56, -0.01], [0.0; 3], vec![]),
-        "hair_back" => ("bevel_edges".into(), [0.0, 1.44, -0.09], [0.0; 3], vec![bevel_op]),
-        "arm_l" => ("prim_cylinder".into(), [-0.21, 1.17, 0.0], [0.0; 3], vec![]),
-        "arm_r" => ("prim_cylinder".into(), [0.21, 1.17, 0.0], [0.0; 3], vec![]),
-        "hand_l" => ("prim_sphere".into(), [-0.21, 0.91, 0.0], [0.0; 3], vec![]),
-        "hand_r" => ("prim_sphere".into(), [0.21, 0.91, 0.0], [0.0; 3], vec![]),
-        "clothing_skirt" => ("prim_cone".into(), [0.0, 0.78, 0.0], [0.0; 3], vec![]),
-        "accessory_crest" => ("bevel_edges".into(), [0.0, 1.24, 0.10], [0.0; 3], vec![bevel_op]),
-        _ => ("prim_box".into(), [0.0, dims[1] * 0.5, 0.0], [0.0; 3], vec![]),
-    }
-}
-
-fn map_non_char_op_and_offsets(
-    category: AssetCategory,
-    comp_id: &str,
-    dims: [f32; 3],
-) -> (String, [f32; 3], [f32; 3], Vec<OperatorSpec>) {
-    let bevel_op = bevel_operator(dims, 0.06);
-
-    match (category, comp_id) {
-        (AssetCategory::Vehicle, "chassis") => ("bevel_edges".into(), [0.0, dims[1] * 0.5 + 0.24, 0.0], [0.0; 3], vec![bevel_op]),
-        (AssetCategory::Vehicle, "cabin") => ("bevel_edges".into(), [-0.1, dims[1] * 0.5 + 0.84, 0.0], [0.0; 3], vec![bevel_op]),
-        (AssetCategory::Vehicle, "wheel_front_l") => ("prim_cylinder".into(), [-1.1, 0.32, 0.82], [90.0, 0.0, 0.0], vec![]),
-        (AssetCategory::Vehicle, "wheel_rear_l") => ("prim_cylinder".into(), [1.1, 0.32, 0.82], [90.0, 0.0, 0.0], vec![]),
-        (AssetCategory::Building, "plinth") => ("prim_box".into(), [0.0, dims[1] * 0.5, 0.0], [0.0; 3], vec![]),
-        (AssetCategory::Building, "facade_mass") => ("prim_box".into(), [0.0, dims[1] * 0.5 + 0.45, 0.0], [0.0; 3], vec![]),
-        (AssetCategory::Building, "roof_crown") => ("prim_cone".into(), [0.0, dims[1] * 0.5 + 3.2, 0.0], [0.0; 3], vec![]),
-        (AssetCategory::Furniture, "leg_base") => ("prim_box".into(), [0.0, dims[1] * 0.5, 0.0], [0.0; 3], vec![]),
-        (AssetCategory::Furniture, "top_panel") => ("bevel_edges".into(), [0.0, 0.74, 0.0], [0.0; 3], vec![bevel_op]),
-        (AssetCategory::Mechanical, "housing") => ("bevel_edges".into(), [0.0, dims[1] * 0.5, 0.0], [0.0; 3], vec![bevel_op]),
-        (AssetCategory::Mechanical, "collar_shaft") => ("prim_cylinder".into(), [0.0, dims[1] * 0.5 + 0.78, 0.0], [0.0; 3], vec![]),
-        (_, "base_plinth") => ("prim_box".into(), [0.0, dims[1] * 0.5, 0.0], [0.0; 3], vec![]),
-        _ => ("bevel_edges".into(), [0.0, dims[1] * 0.5 + 0.25, 0.0], [0.0; 3], vec![bevel_op]),
+fn component_half_height(c: &IrComponent) -> f32 {
+    if c.rot_deg[0].abs() > 45.0 || c.rot_deg[2].abs() > 45.0 {
+        // Horizontal cylinder/wheels rotated ~90 deg around X/Z span [-max(dx,dz)/2..+max(dx,dz)/2] along Y.
+        (c.dimensions_m[0].max(c.dimensions_m[2]) * 0.5).max(0.01) * c.scale[1].abs().max(0.01)
+    } else {
+        (c.dimensions_m[1] * 0.5).max(0.01) * c.scale[1].abs().max(0.01)
     }
 }
 
 impl UniversalConstructionIR {
+    /// Data-driven compilation from shared VisualUnderstandingReport into Universal Construction IR.
+    /// Zero branching on hardcoded `component_id` values: uses component metadata, shape_hint,
+    /// spatial center, orientation, material, visibility, and rig_semantics directly.
     pub fn from_visual_understanding(
         report: &VisualUnderstandingReport,
         asset_name: &str,
@@ -200,15 +287,21 @@ impl UniversalConstructionIR {
         let mut rels = Vec::new();
 
         for comp in &report.components {
-            let (op, offset_m, rot_deg, operators) = if report.asset_category == AssetCategory::Character {
-                map_character_op_and_offsets(&comp.id, comp.dimensions_m)
-            } else {
-                map_non_char_op_and_offsets(report.asset_category, &comp.id, comp.dimensions_m)
-            };
-
-            let mut params = BTreeMap::new();
+            let op = normalize_op_name(&comp.shape_hint);
+            let mut params = comp.shape_params.clone();
+            let mut operators = Vec::new();
+            if op == "bevel_edges" {
+                let frac = params.get("bevelFrac").copied().unwrap_or(0.07);
+                operators.push(make_bevel_operator(comp.dimensions_m, frac));
+            }
             if op == "prim_cone" {
-                params.insert("topRatio".into(), if report.asset_category == AssetCategory::Character { 0.65 } else { 0.25 });
+                params.entry("topRatio".into()).or_insert(
+                    if report.asset_category == AssetCategory::Character {
+                        0.65
+                    } else {
+                        0.25
+                    },
+                );
             }
 
             let depends_on = comp.parent_id.iter().cloned().collect::<Vec<_>>();
@@ -223,7 +316,7 @@ impl UniversalConstructionIR {
             let rig_binding = comp.rig_semantics.as_ref().map(|rs| IrRigBinding {
                 bone: rs.bone.clone(),
                 skin_mode: "dqs_auto_weight".into(),
-                weight_mode: "vector_quartic".into(),
+                weight_mode: "heat_dqs".into(),
                 cloth_layer: rs.clothing_layer,
             });
 
@@ -236,10 +329,12 @@ impl UniversalConstructionIR {
                     op,
                     params,
                     operators,
+                    boolean_op: None,
+                    target_part: None,
                 },
                 dimensions_m: comp.dimensions_m,
-                offset_m,
-                rot_deg,
+                offset_m: comp.center_m,
+                rot_deg: comp.rot_deg,
                 scale: [1.0, 1.0, 1.0],
                 material: comp.material.clone(),
                 depends_on,
@@ -249,16 +344,8 @@ impl UniversalConstructionIR {
             });
         }
 
-        let source_views = report
-            .views
-            .iter()
-            .map(|v| v.view_label.clone())
-            .collect();
-
-        let head_to_body_range = report
-            .anatomical_proportions
-            .as_ref()
-            .map(|_| [4.5, 8.5]);
+        let source_views = report.views.iter().map(|v| v.view_label.clone()).collect();
+        let head_to_body_range = report.anatomical_proportions.as_ref().map(|_| [4.5, 8.5]);
 
         Self {
             schema: CONSTRUCTION_IR_SCHEMA.into(),
@@ -298,171 +385,523 @@ impl UniversalConstructionIR {
         }
     }
 
-    /// Compiles this Universal Construction IR into Aetheria's single-kernel `Artist3dConstructionPlan`
-    /// executed 100% by Forma (`forma_bridge` -> `forma-core`).
-    pub fn to_artist_plan(&self) -> Artist3dConstructionPlan {
-        fn prim_half_height(c: &IrComponent) -> f32 {
-            match c.geometry_op.op.as_str() {
-                "prim_sphere" => c.dimensions_m[0].max(0.02) * 0.5,
-                _ => c.dimensions_m[1].max(0.02) * 0.5,
+    /// Validates IR invariants, reference integrity, finite transforms, and returns
+    /// deterministic topological execution order (rejecting cycles cleanly with `[PERIKSA]`).
+    pub fn validate_and_order(&self) -> Result<Vec<usize>, String> {
+        if self.schema.trim() != CONSTRUCTION_IR_SCHEMA {
+            return Err(format!(
+                "[PERIKSA] INVALID_IR_SCHEMA: expected '{}' got '{}'",
+                CONSTRUCTION_IR_SCHEMA, self.schema
+            ));
+        }
+        if self.components.is_empty() {
+            return Err("[PERIKSA] EMPTY_IR: UniversalConstructionIR has no components".into());
+        }
+        let max_comps = match self.complexity {
+            TaskComplexity::Simple => 12,
+            TaskComplexity::Medium => 28,
+            TaskComplexity::Complex => 48,
+        };
+        if self.components.len() > max_comps {
+            return Err(format!(
+                "[PERIKSA] BUDGET_EXCEEDED: component count {} > {:?} max ({})",
+                self.components.len(),
+                self.complexity,
+                max_comps
+            ));
+        }
+
+        let mut id_to_idx: BTreeMap<&str, usize> = BTreeMap::new();
+        for (i, c) in self.components.iter().enumerate() {
+            if c.id.trim().is_empty() {
+                return Err("[PERIKSA] INVALID_COMPONENT_ID: empty component id".into());
+            }
+            if id_to_idx.insert(c.id.as_str(), i).is_some() {
+                return Err(format!("[PERIKSA] DUPLICATE_ID: duplicate component id '{}'", c.id));
+            }
+            for &d in &c.dimensions_m {
+                if !d.is_finite() || d <= 0.002 || d > 250.0 {
+                    return Err(format!(
+                        "[PERIKSA] INVALID_DIMENSION: component '{}' has non-finite or out-of-range dimension {}",
+                        c.id, d
+                    ));
+                }
+            }
+            for &v in c.offset_m.iter().chain(c.rot_deg.iter()) {
+                if !v.is_finite() {
+                    return Err(format!("[PERIKSA] NON_FINITE_TRANSFORM: component '{}'", c.id));
+                }
+            }
+            for &s in &c.scale {
+                if !s.is_finite() || s.abs() < 1e-4 || s.abs() > 100.0 {
+                    return Err(format!("[PERIKSA] INVALID_SCALE: component '{}' scale {}", c.id, s));
+                }
             }
         }
-        fn world_anchor_for_artist_plan(c: &IrComponent) -> [f32; 3] {
-            let hh = prim_half_height(c);
-            let y_shift = if c.rot_deg[0].abs() > 45.0 || c.rot_deg[2].abs() > 45.0 {
-                0.0
-            } else {
-                hh
-            };
-            [c.offset_m[0], c.offset_m[1] - y_shift, c.offset_m[2]]
-        }
 
-        let mut min_world_y = f32::INFINITY;
-        for c in &self.components {
-            min_world_y = min_world_y.min(c.offset_m[1] - prim_half_height(c));
-        }
-        let ground_dy = if min_world_y.is_finite() { -min_world_y } else { 0.0 };
+        let n = self.components.len();
+        let mut adj = vec![BTreeSet::<usize>::new(); n];
+        let mut indeg = vec![0usize; n];
+        let mut add_edge = |from: usize, to: usize| {
+            if from != to && adj[from].insert(to) {
+                indeg[to] += 1;
+            }
+        };
 
-        let mut world_anchors: BTreeMap<&str, [f32; 3]> = BTreeMap::new();
-        for c in &self.components {
-            let mut a = world_anchor_for_artist_plan(c);
-            a[1] += ground_dy;
-            world_anchors.insert(c.id.as_str(), a);
-        }
-
-        let components = self
-            .components
-            .iter()
-            .map(|c| {
-                let my_anchor = world_anchors.get(c.id.as_str()).copied().unwrap_or(c.offset_m);
-                let local_offset = if let Some(pid) = c.parent_id.as_deref() {
-                    if let Some(pa) = world_anchors.get(pid) {
-                        [my_anchor[0] - pa[0], my_anchor[1] - pa[1], my_anchor[2] - pa[2]]
-                    } else {
-                        my_anchor
-                    }
-                } else {
-                    my_anchor
+        for (i, c) in self.components.iter().enumerate() {
+            if let Some(ref pid) = c.parent_id {
+                let Some(&p) = id_to_idx.get(pid.as_str()) else {
+                    return Err(format!(
+                        "[PERIKSA] INVALID_REFERENCE: component '{}' has unknown parentId '{}'",
+                        c.id, pid
+                    ));
                 };
-                ArtistComponentSpec {
-                    id: c.id.clone(),
-                    role: c.role.clone(),
-                    construction: c.geometry_op.op.clone(),
-                    parent_id: c.parent_id.clone(),
-                    dimensions: Some(c.dimensions_m),
-                    offset: local_offset,
-                    rot_deg: c.rot_deg,
-                    scale: c.scale,
-                    params: c.geometry_op.params.clone(),
-                    operators: c.geometry_op.operators.clone(),
-                    depends_on: c.depends_on.clone(),
-                    color: Some(c.material.color_hex.clone()),
+                if p == i {
+                    return Err(format!("[PERIKSA] DEPENDENCY_CYCLE: component '{}' self-parent", c.id));
                 }
-            })
-            .collect();
-
-        Artist3dConstructionPlan {
-            intent: format!(
-                "{}:{}",
-                self.asset_identity.workflow,
-                self.asset_identity.category.as_str()
-            ),
-            design: ArtistDesignDesc {
-                description: format!(
-                    "Universal Construction IR '{}' ({}) from views [{}]",
-                    self.asset_identity.name,
-                    self.asset_identity.category.as_str(),
-                    self.asset_identity.source_views.join(", ")
-                ),
-                visual_attributes: self
-                    .components
-                    .iter()
-                    .take(6)
-                    .map(|c| c.semantic_identity.clone())
-                    .collect(),
-                domain_hints: vec![self.asset_identity.category.as_str().to_string()],
-            },
-            complexity: self.complexity,
-            seed: self.seed,
-            components,
-            relationships: self.spatial_relationships.clone(),
-            allow_floating: self.allow_floating,
+                add_edge(p, i);
+            }
+            for dep in &c.depends_on {
+                let Some(&d) = id_to_idx.get(dep.as_str()) else {
+                    return Err(format!(
+                        "[PERIKSA] INVALID_REFERENCE: component '{}' has unknown dependency '{}'",
+                        c.id, dep
+                    ));
+                };
+                if d == i {
+                    return Err(format!("[PERIKSA] DEPENDENCY_CYCLE: component '{}' self-dependency", c.id));
+                }
+                add_edge(d, i);
+            }
         }
+
+        let mut q: VecDeque<usize> = (0..n).filter(|&i| indeg[i] == 0).collect();
+        let mut order = Vec::with_capacity(n);
+        while let Some(u) = q.pop_front() {
+            order.push(u);
+            for &v in &adj[u] {
+                indeg[v] -= 1;
+                if indeg[v] == 0 {
+                    q.push_back(v);
+                }
+            }
+        }
+        if order.len() != n {
+            return Err(format!(
+                "[PERIKSA] DEPENDENCY_CYCLE: cyclic component dependencies in '{}'",
+                self.asset_identity.id
+            ));
+        }
+        Ok(order)
     }
 
-    /// Compiles the exact same Universal Construction IR to a deterministic Forma-Pipe script
-    /// executable directly in Browser WebWorker `forma-wasm` (`FormaSession.eval`) or CLI.
-    pub fn to_forma_pipe(&self) -> String {
-        let mut lines = Vec::with_capacity(self.components.len() + 2);
-        let mut var_names = Vec::with_capacity(self.components.len());
+    fn compute_ground_dy(&self) -> f32 {
         let mut min_y = f32::INFINITY;
         for c in &self.components {
-            min_y = min_y.min(c.offset_m[1] - c.dimensions_m[1] * 0.5);
+            min_y = min_y.min(c.offset_m[1] - component_half_height(c));
         }
-        let ground_dy = if min_y.is_finite() { -min_y } else { 0.0 };
+        if min_y.is_finite() {
+            -min_y
+        } else {
+            0.0
+        }
+    }
 
-        for c in &self.components {
-            let safe_id: String = c
-                .id
-                .chars()
-                .map(|ch| if ch.is_ascii_alphanumeric() || ch == '_' { ch } else { '_' })
-                .collect();
-            let [dx, dy, dz] = c.dimensions_m;
-            // Convert Aetheria Y-up (x, y, z) -> Forma Z-up (x, -z, y)
-            let (fx, fy, fz) = (
-                dx.max(0.02),
-                dz.max(0.02),
-                dy.max(0.02),
-            );
-            let prim_expr = match c.geometry_op.op.as_str() {
-                "prim_sphere" => {
-                    let r = (fx.max(fy).max(fz) * 0.5).max(0.015);
-                    format!("sphere(r={:.4}, segs=16)", r)
-                }
-                "prim_cylinder" => {
-                    let r = (fx.max(fy) * 0.5).max(0.015);
+    fn compile_component_pipe_line(&self, c: &IrComponent, ground_dy: f32) -> Result<String, String> {
+        let safe_id = sanitize_forma_ident(&c.id);
+        let [dx, dy, dz] = c.dimensions_m;
+        // Convert Aetheria Y-up (x, y, z) -> Forma Z-up (x, -z, y)
+        let (fx, fy, fz) = (dx.max(0.02), dz.max(0.02), dy.max(0.02));
+        let op = c.geometry_op.op.trim();
+
+        let base_expr = match op {
+            "prim_sphere" => format!(
+                "sphere(r=0.5, segs=16) | scale({:.4}, {:.4}, {:.4})",
+                fx, fy, fz
+            ),
+            "prim_cylinder" => {
+                let r = (fx.max(fy) * 0.5).max(0.015);
+                let sx = (fx / (2.0 * r)).clamp(0.25, 4.0);
+                let sy = (fy / (2.0 * r)).clamp(0.25, 4.0);
+                if (sx - 1.0).abs() > 0.03 || (sy - 1.0).abs() > 0.03 {
+                    format!("cyl(r={:.4}, h={:.4}, segs=20) | scale({:.4}, {:.4}, 1.0)", r, fz, sx, sy)
+                } else {
                     format!("cyl(r={:.4}, h={:.4}, segs=20)", r, fz)
                 }
-                "prim_cone" => {
-                    let r_bot = (fx.max(fy) * 0.5).max(0.015);
-                    let ratio = c.geometry_op.params.get("topRatio").copied().unwrap_or(0.5);
-                    format!(
-                        "cone(r_bot={:.4}, r_top={:.4}, h={:.4}, segs=20)",
-                        r_bot,
-                        (r_bot * ratio).max(0.005),
-                        fz
-                    )
+            }
+            "prim_cone" => {
+                let r_bot = (fx.max(fy) * 0.5).max(0.015);
+                let ratio = c.geometry_op.params.get("topRatio").copied().unwrap_or(0.5);
+                let sx = (fx / (2.0 * r_bot)).clamp(0.25, 4.0);
+                let sy = (fy / (2.0 * r_bot)).clamp(0.25, 4.0);
+                let base = format!(
+                    "cone(r_bot={:.4}, r_top={:.4}, h={:.4}, segs=20)",
+                    r_bot,
+                    (r_bot * ratio).max(0.005),
+                    fz
+                );
+                if (sx - 1.0).abs() > 0.03 || (sy - 1.0).abs() > 0.03 {
+                    format!("{base} | scale({:.4}, {:.4}, 1.0)", sx, sy)
+                } else {
+                    base
                 }
-                "bevel_edges" => {
-                    let bw = (fx.min(fy).min(fz) * 0.08).clamp(0.005, 0.04);
-                    format!(
-                        "box({:.4}, {:.4}, {:.4}) | bevel(top_rim, {:.4}, 1)",
-                        fx, fy, fz, bw
-                    )
+            }
+            "prim_torus" => {
+                let major = c
+                    .geometry_op
+                    .params
+                    .get("majorR")
+                    .copied()
+                    .unwrap_or((fx.max(fy) * 0.38).max(0.04));
+                let minor = c
+                    .geometry_op
+                    .params
+                    .get("minorR")
+                    .copied()
+                    .unwrap_or((fz * 0.28).max(0.01));
+                format!("torus(R={:.4}, r={:.4}, segs=24)", major, minor)
+            }
+            "bevel_edges" | "prim_box" => format!("box({:.4}, {:.4}, {:.4})", fx, fy, fz),
+            "shell_solid" => {
+                let t = c
+                    .geometry_op
+                    .params
+                    .get("thickness")
+                    .copied()
+                    .unwrap_or((fx.min(fy).min(fz) * 0.1).clamp(0.005, 0.06));
+                format!("box({:.4}, {:.4}, {:.4}) | shell(t={:.4}, open_top=true)", fx, fy, fz, t)
+            }
+            "solidify_mesh" => {
+                let t = c
+                    .geometry_op
+                    .params
+                    .get("thickness")
+                    .copied()
+                    .unwrap_or((fx.min(fy).min(fz) * 0.08).clamp(0.004, 0.04));
+                format!("box({:.4}, {:.4}, {:.4}) | solidify(t={:.4})", fx, fy, fz, t)
+            }
+            "subdivide_midpoint" => {
+                let lv = c
+                    .geometry_op
+                    .params
+                    .get("levels")
+                    .copied()
+                    .unwrap_or(1.0)
+                    .round()
+                    .clamp(1.0, 2.0) as u32;
+                format!("box({:.4}, {:.4}, {:.4}) | subsurf(levels={lv})", fx, fy, fz)
+            }
+            "boolean_union" | "boolean_difference" | "boolean_intersect" => {
+                format!("box({:.4}, {:.4}, {:.4})", fx, fy, fz)
+            }
+            other => {
+                return Err(format!(
+                    "[PERIKSA] UNSUPPORTED_CAPABILITY: construction '{}' on IR component '{}'",
+                    other, c.id
+                ));
+            }
+        };
+
+        let mut chain = vec![base_expr];
+        if op == "bevel_edges" {
+            let bw = (fx.min(fy).min(fz) * 0.07).clamp(0.004, 0.04);
+            chain.push(format!("bevel(\"all\", w={:.4}, segs=1)", bw));
+        } else {
+            for cop in &c.geometry_op.operators {
+                match cop.kind.trim() {
+                    "bevel_edges" => {
+                        let w = cop
+                            .args
+                            .get("width")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or((fx.min(fy).min(fz) * 0.07) as f64)
+                            .clamp(0.003, 0.06);
+                        let sel = cop
+                            .args
+                            .get("selector")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("all");
+                        chain.push(format!("bevel(\"{sel}\", w={:.4}, segs=1)", w));
+                    }
+                    "shell_solid" => {
+                        let t = cop.args.get("thickness").and_then(|v| v.as_f64()).unwrap_or(0.02);
+                        chain.push(format!("shell(t={:.4}, open_top=true)", t));
+                    }
+                    "solidify_mesh" => {
+                        let t = cop.args.get("thickness").and_then(|v| v.as_f64()).unwrap_or(0.02);
+                        chain.push(format!("solidify(t={:.4})", t));
+                    }
+                    "subdivide" | "subsurf" => {
+                        let lv = cop.args.get("levels").and_then(|v| v.as_u64()).unwrap_or(1).clamp(1, 2);
+                        chain.push(format!("subsurf(levels={lv})"));
+                    }
+                    _ => {}
                 }
-                _ => format!("box({:.4}, {:.4}, {:.4})", fx, fy, fz),
-            };
-            let mx = c.offset_m[0];
-            let my = -c.offset_m[2];
-            let mz = c.offset_m[1] + ground_dy;
-            lines.push(format!(
-                "{safe_id} = {prim_expr} | rot({:.2}, {:.2}, {:.2}) | move({:.4}, {:.4}, {:.4})",
-                c.rot_deg[0], -c.rot_deg[2], c.rot_deg[1], mx, my, mz
-            ));
-            var_names.push(safe_id);
+            }
         }
-        lines.join("\n")
+
+        if (c.scale[0] - 1.0).abs() > 1e-4
+            || (c.scale[1] - 1.0).abs() > 1e-4
+            || (c.scale[2] - 1.0).abs() > 1e-4
+        {
+            chain.push(format!(
+                "scale({:.4}, {:.4}, {:.4})",
+                c.scale[0], c.scale[2], c.scale[1]
+            ));
+        }
+
+        if c.rot_deg[0].abs() > 1e-3 || c.rot_deg[1].abs() > 1e-3 || c.rot_deg[2].abs() > 1e-3 {
+            chain.push(format!(
+                "rot({:.2}, {:.2}, {:.2})",
+                c.rot_deg[0], -c.rot_deg[2], c.rot_deg[1]
+            ));
+        }
+
+        let mx = c.offset_m[0];
+        let my = -c.offset_m[2];
+        let mz = c.offset_m[1] + ground_dy;
+        chain.push(format!("move({:.4}, {:.4}, {:.4})", mx, my, mz));
+
+        let slot = sanitize_forma_ident(&c.material.slot);
+        let [cr, cg, cb] = parse_hex_rgb01(&c.material.color_hex);
+        chain.push(format!(
+            "mat(name=\"{}\", color=({:.3}, {:.3}, {:.3}), metallic={:.2}, roughness={:.2})",
+            slot,
+            cr,
+            cg,
+            cb,
+            c.material.metallic.clamp(0.0, 1.0),
+            c.material.roughness.clamp(0.02, 1.0)
+        ));
+
+        Ok(format!("{safe_id} = {}", chain.join(" | ")))
     }
+
+    /// Compiles this Universal Construction IR into ONE canonical Forma-Pipe script
+    /// executable identically by Native Rust (`FormaSceneSession`) AND Browser WebWorker `forma-wasm`.
+    pub fn to_forma_pipe(&self) -> Result<String, String> {
+        let order = self.validate_and_order()?;
+        let ground_dy = self.compute_ground_dy();
+        let mut lines = Vec::with_capacity(order.len());
+        for idx in order {
+            lines.push(self.compile_component_pipe_line(&self.components[idx], ground_dy)?);
+        }
+        Ok(lines.join("\n"))
+    }
+}
+
+/// Executes a `UniversalConstructionIR` directly on Forma's single geometry engine (`FormaSceneSession`)
+/// with deterministic per-component Forma `PolyMesh` caching, resource budget enforcement,
+/// Forma invariants/features/sliceability verification, spatial clearance diagnostics, and optional preview PNG.
+pub fn execute_ir_in_forma(
+    ir: &UniversalConstructionIR,
+    preview_out: Option<&Path>,
+    plan_iteration: usize,
+    tool_calls: usize,
+) -> Result<IrExecutionResult, String> {
+    let t0 = Instant::now();
+    let (max_plan_iter, max_calls, max_verts, max_tris) = match ir.complexity {
+        TaskComplexity::Simple => (1usize, 2usize, 8_192usize, 16_384usize),
+        TaskComplexity::Medium => (2usize, 6usize, 24_576usize, 49_152usize),
+        TaskComplexity::Complex => (3usize, 12usize, MAX_GENERATED_VERTICES, MAX_GENERATED_TRIS),
+    };
+    if plan_iteration > max_plan_iter {
+        return Err(format!(
+            "[PERIKSA] BUDGET_EXCEEDED: IR '{}' planIteration {} > {:?} max ({})",
+            ir.asset_identity.id, plan_iteration, ir.complexity, max_plan_iter
+        ));
+    }
+    if tool_calls > max_calls {
+        return Err(format!(
+            "[PERIKSA] BUDGET_EXCEEDED: IR '{}' toolCallCount {} > {:?} max ({})",
+            ir.asset_identity.id, tool_calls, ir.complexity, max_calls
+        ));
+    }
+
+    let order = ir.validate_and_order()?;
+    let ground_dy = ir.compute_ground_dy();
+    let mut pipe_lines = Vec::with_capacity(order.len());
+    let mut sess = FormaSceneSession::new();
+    let mut cache_hits = 0usize;
+    let mut ordered_safe_ids = Vec::with_capacity(order.len());
+
+    for &idx in &order {
+        let c = &ir.components[idx];
+        let safe_id = sanitize_forma_ident(&c.id);
+        let line = ir.compile_component_pipe_line(c, ground_dy)?;
+        let line_key = fnv1a_str(&line);
+        pipe_lines.push(line.clone());
+        ordered_safe_ids.push((idx, safe_id.clone()));
+
+        let cached_poly = ir_part_cache()
+            .lock()
+            .ok()
+            .and_then(|g| g.entries.get(&line_key).cloned());
+        if let Some(poly) = cached_poly {
+            sess.set_poly_part(&safe_id, (*poly).clone())?;
+            cache_hits += 1;
+        } else {
+            sess.eval_script(Dialect::Pipe, &line, ir.constraints.require_watertight)?;
+            let built = sess.get_poly_part(&safe_id)?;
+            if let Ok(mut g) = ir_part_cache().lock() {
+                if !g.entries.contains_key(&line_key) {
+                    if g.order.len() >= IR_CACHE_CAPACITY {
+                        if let Some(ev) = g.order.pop_front() {
+                            g.entries.remove(&ev);
+                        }
+                    }
+                    g.order.push_back(line_key);
+                    g.entries.insert(line_key, built);
+                }
+            }
+        }
+    }
+
+    let forma_pipe_script = pipe_lines.join("\n");
+    let merged_mesh = sess.export_merged_scene_mesh()?;
+    if merged_mesh.vertices.len() > max_verts || (merged_mesh.indices.len() / 3) > max_tris {
+        return Err(format!(
+            "[PERIKSA] BUDGET_EXCEEDED: IR '{}' ({}v/{}t > {:?} budget {}v/{}t)",
+            ir.asset_identity.id,
+            merged_mesh.vertices.len(),
+            merged_mesh.indices.len() / 3,
+            ir.complexity,
+            max_verts,
+            max_tris
+        ));
+    }
+
+    let mut parts = Vec::with_capacity(ordered_safe_ids.len());
+    let mut id_to_mesh: BTreeMap<String, usize> = BTreeMap::new();
+    for (idx, safe_id) in ordered_safe_ids {
+        let c = &ir.components[idx];
+        let pm = sess.export_mesh(&safe_id)?;
+        id_to_mesh.insert(c.id.clone(), parts.len());
+        parts.push(ComponentMeshPart {
+            id: c.id.clone(),
+            safe_id,
+            material: c.material.clone(),
+            rig_binding: c.rig_binding.clone(),
+            mesh: pm,
+        });
+    }
+
+    let mut spatial_diagnostics = Vec::new();
+    for rel in &ir.spatial_relationships {
+        if let (Some(&ai), Some(&bi)) = (id_to_mesh.get(&rel.source), id_to_mesh.get(&rel.target)) {
+            let (kind, gap) = forma_contact(&parts[ai].mesh, &parts[bi].mesh);
+            let cl = forma_clearance(&parts[ai].mesh, &parts[bi].mesh);
+            spatial_diagnostics.push(format!(
+                "{}({})->{}: {:?} gap={:.4}m min_dist={:.4}m",
+                rel.kind, rel.source, rel.target, kind, gap, cl.min_distance
+            ));
+        }
+    }
+
+    let inv = forma_check_invariants(&merged_mesh);
+    let feats = forma_extract_features(&merged_mesh);
+    let sliceability = forma_check_sliceability(&merged_mesh, 16);
+    let features_summary = Some(feats.summary(&ir.asset_identity.id, Unit::Meter));
+    let scene_glb_bytes = sess.export_scene_glb_bytes()?;
+
+    let mut preview_path = None;
+    if let Some(out_png) = preview_out {
+        if let Some(parent) = out_png.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let png_bytes = sess.export_scene_preview_png_bytes(384)?;
+        std::fs::write(out_png, png_bytes).map_err(|e| e.to_string())?;
+        preview_path = Some(out_png.display().to_string());
+    }
+
+    let ok = inv.watertight
+        && inv.non_manifold_edges == 0
+        && inv.nan_verts == 0
+        && (!ir.constraints.check_sliceability || sliceability.passed);
+
+    let metrics = IrExecutionMetrics {
+        ok,
+        intent: format!("{}:{}", ir.asset_identity.workflow, ir.asset_identity.category.as_str()),
+        complexity: ir.complexity,
+        component_count: ir.components.len(),
+        cache_hits,
+        vertex_count: merged_mesh.vertices.len(),
+        triangle_count: merged_mesh.indices.len() / 3,
+        watertight: inv.watertight,
+        non_manifold_edges: inv.non_manifold_edges,
+        degenerate_faces: inv.degenerate_faces,
+        nan_verts: inv.nan_verts,
+        volume: inv.volume,
+        min_bounds: [inv.bbox_min[0] as f32, inv.bbox_min[2] as f32, (-inv.bbox_max[1]) as f32],
+        max_bounds: [inv.bbox_max[0] as f32, inv.bbox_max[2] as f32, (-inv.bbox_min[1]) as f32],
+        sliceability,
+        execution_ms: t0.elapsed().as_secs_f64() * 1000.0,
+        features_summary,
+        spatial_diagnostics,
+        preview_path,
+    };
+
+    Ok(IrExecutionResult {
+        metrics,
+        forma_pipe_script,
+        merged_mesh,
+        parts,
+        scene_glb_bytes,
+    })
+}
+
+/// Targeted repair on ONE `IrComponent`, preserving all sibling components & hitting cache for unchanged parts.
+pub fn repair_ir_component(
+    ir: &mut UniversalConstructionIR,
+    component_id: &str,
+    replacement: IrComponent,
+    issue_code: String,
+    guidance: String,
+    preview_out: Option<&Path>,
+    repair_iteration: usize,
+    tool_calls: usize,
+) -> Result<IrExecutionResult, String> {
+    let max_repair = match ir.complexity {
+        TaskComplexity::Simple => 1usize,
+        TaskComplexity::Medium => 2usize,
+        TaskComplexity::Complex => 4usize,
+    };
+    if repair_iteration > max_repair {
+        return Err(format!(
+            "[PERIKSA] BUDGET_EXCEEDED: IR '{}' repairIteration {} > {:?} max ({})",
+            ir.asset_identity.id, repair_iteration, ir.complexity, max_repair
+        ));
+    }
+    if replacement.id != component_id {
+        return Err(format!(
+            "[PERIKSA] targeted repair must preserve component id '{}' (got '{}')",
+            component_id, replacement.id
+        ));
+    }
+    let Some(slot) = ir.components.iter_mut().find(|c| c.id == component_id) else {
+        return Err(format!(
+            "[PERIKSA] INVALID_REFERENCE: targeted repair cannot find IR component '{}'",
+            component_id
+        ));
+    };
+    let target_op = replacement.geometry_op.op.clone();
+    *slot = replacement;
+    ir.repair_instructions.push(IrRepairInstruction {
+        component_id: component_id.to_string(),
+        issue_code,
+        target_op,
+        guidance,
+    });
+    execute_ir_in_forma(ir, preview_out, 1, tool_calls)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::artist_3d::execute_artist_plan;
     use crate::studio::visual_understanding::analyze_image_for_3d;
 
     #[test]
-    fn universal_ir_compiles_for_both_character_and_vehicle_and_executes_in_forma() {
+    fn single_ir_executes_directly_in_forma_and_supports_arbitrary_novel_component_ids() {
         let (w, h) = (128u32, 256u32);
         let mut buf = vec![248u8; (w * h * 4) as usize];
         for y in 20..=240 {
@@ -472,24 +911,168 @@ mod tests {
             }
         }
         let png = aetheria_rig::encode_rgba_png(w, h, buf).expect("png");
-        let vu = analyze_image_for_3d(&png, Some("character"), Some("image_to_character"), None)
-            .expect("vu");
-        let ir = UniversalConstructionIR::from_visual_understanding(&vu, "hero_test", "image_to_character");
-        assert_eq!(ir.schema, CONSTRUCTION_IR_SCHEMA);
-        assert!(ir.components.iter().any(|c| c.rig_binding.is_some()));
-
-        let plan = ir.to_artist_plan();
-        let exec = execute_artist_plan(&plan, None).expect("Forma execution of Character IR");
-        assert!(exec.ok, "Character IR Forma QA failed: {:?}", exec.qa_report.findings);
-        assert!(exec.qa_report.vertex_count > 24);
-
-        let pipe = ir.to_forma_pipe();
-        let (_sess, res) = aetheria_rig::parametric::forma_bridge::forma_eval_pipe_script(
-            &pipe,
-            aetheria_rig::parametric::forma_bridge::Dialect::Pipe,
-            true,
+        let vu = analyze_image_for_3d(
+            &png,
+            Some("character"),
+            Some("image_to_character"),
+            Some("character with cape and halo"),
         )
-        .expect("Forma-Pipe WASM-compatible evaluation of Character IR");
-        assert!(res.observation.ok);
+        .expect("vu");
+        let mut ir = UniversalConstructionIR::from_visual_understanding(&vu, "hero_test", "image_to_character");
+        assert_eq!(ir.schema, CONSTRUCTION_IR_SCHEMA);
+        // Add a brand-new arbitrary component ID never seen in any hardcoded lookup table!
+        ir.components.push(IrComponent {
+            id: "arcane_orbital_ring_77".into(),
+            parent_id: Some("torso".into()),
+            role: "accessory".into(),
+            semantic_identity: "floating_back_emblem".into(),
+            geometry_op: IrGeometryOp {
+                op: "prim_torus".into(),
+                params: BTreeMap::from([("majorR".into(), 0.22), ("minorR".into(), 0.03)]),
+                operators: Vec::new(),
+                boolean_op: None,
+                target_part: None,
+            },
+            dimensions_m: [0.44, 0.44, 0.06],
+            offset_m: [0.0, 1.25, -0.18],
+            rot_deg: [90.0, 0.0, 0.0],
+            scale: [1.0, 1.0, 1.0],
+            material: UnderstoodMaterial {
+                slot: "accent".into(),
+                color_hex: "#ffd24d".into(),
+                coverage: 0.1,
+                metallic: 0.9,
+                roughness: 0.25,
+            },
+            depends_on: vec!["torso".into()],
+            visibility: GeometryVisibility::Visible,
+            confidence: 0.9,
+            rig_binding: None,
+        });
+
+        let exec = execute_ir_in_forma(&ir, None, 1, 1).expect("Forma execution of IR");
+        assert!(exec.metrics.ok);
+        assert!(exec.metrics.watertight);
+        assert_eq!(exec.metrics.non_manifold_edges, 0);
+        assert!(exec.parts.iter().any(|p| p.id == "arcane_orbital_ring_77"));
+        assert!(exec.parts.iter().any(|p| p.id == "outer_cape_drape"));
+        assert!(exec.parts.iter().any(|p| p.id == "headgear_halo"));
+        assert!(exec.scene_glb_bytes.starts_with(b"glTF"));
+
+        // Verify cache hit on targeted single-component repair
+        let mut head = ir.components.iter().find(|c| c.id == "head").unwrap().clone();
+        head.dimensions_m = [0.24, 0.26, 0.24];
+        let rep = repair_ir_component(
+            &mut ir,
+            "head",
+            head,
+            "TEST_REPAIR".into(),
+            "Resize head slightly".into(),
+            None,
+            1,
+            2,
+        )
+        .expect("repair");
+        assert!(rep.metrics.ok);
+        assert!(
+            rep.metrics.cache_hits >= ir.components.len() - 1,
+            "expected unchanged parts to reuse cache (got {} hits out of {})",
+            rep.metrics.cache_hits,
+            ir.components.len()
+        );
+    }
+
+    #[test]
+    fn ir_rejects_dependency_cycles_and_out_of_budget_iterations() {
+        let mut ir = UniversalConstructionIR {
+            schema: CONSTRUCTION_IR_SCHEMA.into(),
+            asset_identity: IrAssetIdentity {
+                id: "cyc".into(),
+                name: "cyc".into(),
+                category: AssetCategory::Generic,
+                workflow: "test".into(),
+                source_views: vec![],
+                uncertainty_notes: vec![],
+            },
+            complexity: TaskComplexity::Simple,
+            seed: 1,
+            allow_floating: false,
+            components: vec![
+                IrComponent {
+                    id: "a".into(),
+                    parent_id: Some("b".into()),
+                    role: "part".into(),
+                    semantic_identity: "a".into(),
+                    geometry_op: IrGeometryOp {
+                        op: "prim_box".into(),
+                        params: BTreeMap::new(),
+                        operators: Vec::new(),
+                        boolean_op: None,
+                        target_part: None,
+                    },
+                    dimensions_m: [1.0, 1.0, 1.0],
+                    offset_m: [0.0, 0.5, 0.0],
+                    rot_deg: [0.0; 3],
+                    scale: [1.0; 3],
+                    material: UnderstoodMaterial {
+                        slot: "primary".into(),
+                        color_hex: "#aaaaaa".into(),
+                        coverage: 1.0,
+                        metallic: 0.0,
+                        roughness: 0.5,
+                    },
+                    depends_on: vec![],
+                    visibility: GeometryVisibility::Visible,
+                    confidence: 1.0,
+                    rig_binding: None,
+                },
+                IrComponent {
+                    id: "b".into(),
+                    parent_id: Some("a".into()),
+                    role: "part".into(),
+                    semantic_identity: "b".into(),
+                    geometry_op: IrGeometryOp {
+                        op: "prim_box".into(),
+                        params: BTreeMap::new(),
+                        operators: Vec::new(),
+                        boolean_op: None,
+                        target_part: None,
+                    },
+                    dimensions_m: [1.0, 1.0, 1.0],
+                    offset_m: [0.0, 1.5, 0.0],
+                    rot_deg: [0.0; 3],
+                    scale: [1.0; 3],
+                    material: UnderstoodMaterial {
+                        slot: "primary".into(),
+                        color_hex: "#aaaaaa".into(),
+                        coverage: 1.0,
+                        metallic: 0.0,
+                        roughness: 0.5,
+                    },
+                    depends_on: vec![],
+                    visibility: GeometryVisibility::Visible,
+                    confidence: 1.0,
+                    rig_binding: None,
+                },
+            ],
+            spatial_relationships: vec![],
+            constraints: IrConstraints {
+                require_watertight: true,
+                require_manifold: true,
+                min_clearance_m: 0.0,
+                max_bbox_err_m: 0.1,
+                check_sliceability: true,
+                symmetry_axes: vec![],
+                head_to_body_range: None,
+            },
+            validation_requirements: vec![],
+            repair_instructions: vec![],
+        };
+        assert!(ir.validate_and_order().unwrap_err().contains("DEPENDENCY_CYCLE"));
+        ir.components[0].parent_id = None;
+        let err = execute_ir_in_forma(&ir, None, 99, 1)
+            .err()
+            .expect("budget exceeded");
+        assert!(err.contains("BUDGET_EXCEEDED"));
     }
 }

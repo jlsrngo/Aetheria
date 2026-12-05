@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { loadForma } from "./edge.mjs";
+import { handleFormaWorkerRequest } from "./forma.worker";
 
 function resolveCompiledWasmPath(): string {
   const candidates = [
@@ -16,7 +17,24 @@ function resolveCompiledWasmPath(): string {
   return found;
 }
 
-describe("Forma WASM browser runtime", () => {
+const IR_CHARACTER_PIPE = [
+  'foot_l = box(0.0950, 0.1900, 0.0750) | bevel("all", w=0.0040, segs=1) | move(-0.1100, -0.0400, 0.0375) | mat(name="accent", color=(0.200, 0.300, 0.550), metallic=0.10, roughness=0.50)',
+  'foot_r = box(0.0950, 0.1900, 0.0750) | bevel("all", w=0.0040, segs=1) | move(0.1100, -0.0400, 0.0375) | mat(name="accent", color=(0.200, 0.300, 0.550), metallic=0.10, roughness=0.50)',
+  'leg_l = cyl(r=0.0625, h=0.7600, segs=20) | move(-0.1100, 0.0000, 0.4550) | mat(name="primary", color=(0.620, 0.760, 0.920), metallic=0.05, roughness=0.55)',
+  'leg_r = cyl(r=0.0625, h=0.7600, segs=20) | move(0.1100, 0.0000, 0.4550) | mat(name="primary", color=(0.620, 0.760, 0.920), metallic=0.05, roughness=0.55)',
+  'pelvis = box(0.2400, 0.1600, 0.1400) | bevel("all", w=0.0080, segs=1) | move(0.0000, 0.0000, 0.9000) | mat(name="primary", color=(0.620, 0.760, 0.920), metallic=0.05, roughness=0.55)',
+  'torso = box(0.2600, 0.1800, 0.4200) | bevel("all", w=0.0100, segs=1) | move(0.0000, 0.0000, 1.1800) | mat(name="primary", color=(0.620, 0.760, 0.920), metallic=0.05, roughness=0.55)',
+  'head = sphere(r=0.5, segs=16) | scale(0.2000, 0.1920, 0.2400) | move(0.0000, 0.0000, 1.5400) | mat(name="skin", color=(0.960, 0.800, 0.700), metallic=0.02, roughness=0.62)',
+].join("\n");
+
+const IR_VEHICLE_PIPE = [
+  'chassis = box(3.6000, 1.7500, 0.6090) | bevel("all", w=0.0365, segs=1) | move(0.0000, 0.0000, 0.6245) | mat(name="primary", color=(0.760, 0.180, 0.180), metallic=0.60, roughness=0.35)',
+  'cabin = box(1.9800, 1.5050, 0.5510) | bevel("all", w=0.0331, segs=1) | move(-0.1000, 0.0000, 1.2045) | mat(name="accent", color=(0.590, 0.760, 0.880), metallic=0.10, roughness=0.18)',
+  'wheel_front_l = cyl(r=0.3200, h=0.2400, segs=20) | scale(1.0000, 1.0000, 1.0) | rot(90.00, 0.00, 0.00) | move(-1.1000, -0.8200, 0.3200) | mat(name="secondary", color=(0.140, 0.140, 0.160), metallic=0.15, roughness=0.72)',
+  'wheel_rear_l = cyl(r=0.3200, h=0.2400, segs=20) | rot(90.00, 0.00, 0.00) | move(1.1000, -0.8200, 0.3200) | mat(name="secondary", color=(0.140, 0.140, 0.160), metallic=0.15, roughness=0.72)',
+].join("\n");
+
+describe("Forma WASM browser runtime & worker parity", () => {
   it("evaluates Forma-Pipe scripts, extracts features, supports tx rollback, and exports GLB/STEP/3MF", async () => {
     const wasmBytes = fs.readFileSync(resolveCompiledWasmPath());
     const engine = await loadForma(wasmBytes, { fresh: true });
@@ -70,25 +88,82 @@ describe("Forma WASM browser runtime", () => {
       expect(verify.passed).toBe(true);
       expect(verify.volumetricIou).toBeGreaterThanOrEqual(0.95);
       expect(verify.normalConsistency).toBeGreaterThanOrEqual(0.93);
-
-      // Unified Construction IR Forma-Pipe script parity (Character + Vehicle) executed natively inside WASM
-      const irCharObs = session.eval(
-        [
-          "foot_l = box(0.0950, 0.1900, 0.0750) | bevel(\"all\", w=0.0040, segs=1) | rot(0.00, 0.00, 0.00) | move(-0.1100, -0.0400, 0.0375)",
-          "leg_l = cyl(r=0.0625, h=0.7600, segs=20) | rot(0.00, 0.00, 0.00) | move(-0.1100, 0.0000, 0.4550)",
-          "pelvis = box(0.2400, 0.1600, 0.1400) | bevel(\"all\", w=0.0080, segs=1) | rot(0.00, 0.00, 0.00) | move(0.0000, 0.0000, 0.9000)",
-          "torso = box(0.2600, 0.1800, 0.4200) | bevel(\"all\", w=0.0100, segs=1) | rot(0.00, 0.00, 0.00) | move(0.0000, 0.0000, 1.1800)",
-          "head = sphere(r=0.1150, segs=16) | rot(0.00, 0.00, 0.00) | move(0.0000, 0.0000, 1.5400)",
-        ].join("\n"),
-        { strict: true },
-      );
-      expect(irCharObs.ok).toBe(true);
-      expect(irCharObs.parts.head?.watertight).toBe(true);
-      expect(irCharObs.parts.torso?.non_manifold_edges).toBe(0);
-      const irGlb = session.exportBytes("glb");
-      expect(Buffer.from(irGlb.slice(0, 4)).toString("ascii")).toBe("glTF");
     } finally {
       session.free();
+    }
+  });
+
+  it("handles worker eval, scene export (materials preserved), features, verifyQuality, and clean error propagation", async () => {
+    const wasmBytes = fs.readFileSync(resolveCompiledWasmPath());
+
+    // 1. Character IR in worker
+    const evalChar = await handleFormaWorkerRequest({
+      id: 1,
+      op: "eval",
+      code: IR_CHARACTER_PIPE,
+      strict: true,
+      wasmUrl: wasmBytes,
+    });
+    expect(evalChar.ok).toBe(true);
+    if (!evalChar.ok) throw new Error(evalChar.error);
+    expect(evalChar.observation?.ok).toBe(true);
+    expect(Object.keys(evalChar.observation?.parts ?? {})).toEqual([
+      "foot_l",
+      "foot_r",
+      "head",
+      "leg_l",
+      "leg_r",
+      "pelvis",
+      "torso",
+    ]);
+    for (const part of Object.values(evalChar.observation?.parts ?? {})) {
+      expect(part.watertight).toBe(true);
+      expect(part.non_manifold_edges).toBe(0);
+    }
+
+    // 2. Scene GLB export from worker preserves material chunk inside glTF JSON
+    const glbRes = await handleFormaWorkerRequest({
+      id: 2,
+      op: "export",
+      code: IR_CHARACTER_PIPE,
+      format: "glb",
+      scene: true,
+      wasmUrl: wasmBytes,
+    });
+    expect(glbRes.ok).toBe(true);
+    if (!glbRes.ok || !glbRes.bytes) throw new Error("scene export failed");
+    expect(Buffer.from(glbRes.bytes.slice(0, 4)).toString("ascii")).toBe("glTF");
+    const jsonLen = new DataView(glbRes.bytes.buffer, glbRes.bytes.byteOffset + 12, 4).getUint32(0, true);
+    const gltf = JSON.parse(new TextDecoder().decode(glbRes.bytes.slice(20, 20 + jsonLen)));
+    expect(Array.isArray(gltf.materials)).toBe(true);
+    expect(gltf.materials.length).toBeGreaterThanOrEqual(3);
+
+    // 3. Vehicle IR features & quality check via worker
+    const qualVeh = await handleFormaWorkerRequest({
+      id: 3,
+      op: "verifyQuality",
+      code: IR_VEHICLE_PIPE,
+      part: "wheel_front_l",
+      layers: 16,
+      wasmUrl: wasmBytes,
+    });
+    expect(qualVeh.ok).toBe(true);
+    if (!qualVeh.ok || !qualVeh.quality) throw new Error("verifyQuality failed");
+    expect(qualVeh.quality.invariants.watertight).toBe(true);
+    expect(qualVeh.quality.invariants.bbox_min[2]).toBeCloseTo(0.0, 3);
+    expect(qualVeh.quality.sliceability.passed).toBe(true);
+
+    // 4. Error propagation in worker
+    const badRes = await handleFormaWorkerRequest({
+      id: 4,
+      op: "eval",
+      code: "broken = box(-1, 1, 1)",
+      strict: true,
+      wasmUrl: wasmBytes,
+    });
+    expect(badRes.ok).toBe(false);
+    if (!badRes.ok) {
+      expect(badRes.error.length).toBeGreaterThan(0);
     }
   });
 });

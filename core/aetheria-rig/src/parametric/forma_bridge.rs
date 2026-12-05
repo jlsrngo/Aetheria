@@ -16,7 +16,7 @@ use forma_core::boolean::{boolean_op, BoolOp};
 use forma_core::export::write_glb_bytes;
 use forma_core::invariants::MeshInvariants;
 use forma_core::math::Vec3 as FVec3;
-use forma_core::mesh::PolyMesh;
+pub use forma_core::mesh::PolyMesh;
 use forma_core::ops::{
     array_linear_bounded, bevel_edges_with_warning, extrude_faces, inset_faces,
     mirror_mesh as forma_ops_mirror_mesh, shell_solid, subsurf_catmull_clark_creased,
@@ -52,7 +52,12 @@ pub fn mesh_data_to_poly_mesh(mesh: &MeshData) -> PolyMesh {
             && i1 != i2
             && i0 != i2
         {
-            poly.add_face([i0, i1, i2].as_slice(), 1, None);
+            let fi = poly.add_face([i0, i1, i2].as_slice(), 1, None);
+            poly.faces[fi].uvs = vec![
+                mesh.vertices[i0].uv,
+                mesh.vertices[i1].uv,
+                mesh.vertices[i2].uv,
+            ];
         }
     }
     poly.weld_and_clean(1e-6);
@@ -914,12 +919,47 @@ impl FormaSceneSession {
             .map_err(|e| format!("[PERIKSA] {e}"))
     }
 
+    pub fn set_poly_part(&mut self, name: &str, poly: PolyMesh) -> Result<MeshInvariants, String> {
+        self.scene
+            .set_part(name, poly)
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn get_poly_part(&self, name: &str) -> Result<std::sync::Arc<PolyMesh>, String> {
+        self.scene
+            .get_part(name)
+            .cloned()
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
     pub fn export_mesh(&self, name: &str) -> Result<MeshData, String> {
         let poly = self
             .scene
             .get_part(name)
             .map_err(|e| format!("[PERIKSA] {e}"))?;
         Ok(poly_mesh_to_mesh_data(poly))
+    }
+
+    pub fn export_merged_scene_mesh(&self) -> Result<MeshData, String> {
+        let poly = self
+            .scene
+            .merged_scene_mesh()
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&poly))
+    }
+
+    pub fn export_scene_glb_bytes(&self) -> Result<Vec<u8>, String> {
+        self.scene
+            .export_scene_glb_bytes(true)
+            .map_err(|e| format!("[PERIKSA] {e}"))
+    }
+
+    pub fn export_scene_preview_png_bytes(&self, size: usize) -> Result<Vec<u8>, String> {
+        let poly = self
+            .scene
+            .merged_scene_mesh()
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        forma_core::render::render_quad_png_bytes(&poly, size).map_err(|e| format!("[PERIKSA] {e}"))
     }
 
     pub fn eval_script(

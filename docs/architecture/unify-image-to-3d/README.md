@@ -1,6 +1,6 @@
 # Unify Image-to-3D Workflows Under Aetheria AI Artist + Forma
 
-**Status:** **Roadmap / Proposal** (spesifikasi dipecah ke folder `docs/`; belum dieksekusi pada kode sumber Aetheria).  
+**Status:** **Terimplementasi & Terverifikasi pada Single-Path Forma + Rigged GLB Pipeline** (`studio::visual_understanding`, `studio::construction_ir`, `studio::image_to_3d_workflow`, `tool::image_to_3d`, `aetheria_rig::rigged_glb`).  
 **Prinsip Akhir:** **ONE AI ARTIST, ONE UNIVERSAL CONSTRUCTION IR, ONE FORMA GEOMETRY ENGINE, MULTIPLE INTELLIGENT WORKFLOW TOOLS.**
 
 ## Tujuan Utama

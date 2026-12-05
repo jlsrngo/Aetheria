@@ -77,8 +77,6 @@ async fn unify_image_to_3d_executes_character_multiview_vehicle_furniture_repair
     std::fs::write(tmp.join("refs/car.png"), make_vehicle_png()).unwrap();
     std::fs::write(tmp.join("refs/table.png"), make_furniture_png()).unwrap();
 
-    std::env::remove_var("AETHERIA_IMAGE_TO_3D_URL");
-
     // 1. Single-view character via `rig_studio(action='image_to_character')`
     let ch_single = execute_rig_studio(
         &ws,
@@ -92,7 +90,7 @@ async fn unify_image_to_3d_executes_character_multiview_vehicle_furniture_repair
     )
     .await;
     assert_eq!(ch_single["ok"], true, "single char failed: {ch_single}");
-    assert_eq!(ch_single["geometryKernel"], "forma_core + aetheria_artist_3d");
+    assert_eq!(ch_single["geometryKernel"], "forma_core");
     assert_eq!(ch_single["wasmPipeOk"], true);
     assert_eq!(ch_single["visualUnderstanding"]["hasMultiView"], false);
     assert!(
@@ -111,10 +109,39 @@ async fn unify_image_to_3d_executes_character_multiview_vehicle_furniture_repair
     assert_eq!(ch_single["validation"]["sliceability"]["passed"], true);
     assert_eq!(ch_single["rigging"]["passed"], true);
     assert!(ch_single["rigging"]["maxVertexDisplacementM"].as_f64().unwrap() > 0.02);
-    assert!(tmp.join("output/char_single.glb").is_file());
+    assert_eq!(ch_single["rigging"]["riggedGlbVerification"]["passed"], true);
+    assert_eq!(ch_single["rigging"]["riggedGlbVerification"]["skinCount"], 1);
+    assert_eq!(ch_single["rigging"]["riggedGlbVerification"]["jointCount"], 22);
+    assert_eq!(ch_single["rigging"]["riggedGlbVerification"]["animationCount"], 1);
+
+    let single_glb_bytes = std::fs::read(tmp.join("output/char_single.glb")).unwrap();
+    let loaded_single = aetheria_rig::gltf_model::LoadedGltfModel::load_from_bytes(
+        &single_glb_bytes,
+        "char_single.glb",
+    )
+    .expect("re-import exported rigged character GLB");
+    assert_eq!(loaded_single.skins.len(), 1);
+    assert_eq!(loaded_single.skins[0].joints.len(), 22);
+    assert_eq!(loaded_single.skins[0].inverse_bind_matrices.len(), 22);
+    assert!(!loaded_single.animations.is_empty());
+    assert!(loaded_single.humanoid_map.len() >= 15);
+    let total_prims: usize = loaded_single.meshes.iter().map(|m| m.primitives.len()).sum();
+    assert!(total_prims >= 10, "expected multi-material anatomical primitives, got {total_prims}");
+    for prim in &loaded_single.meshes[0].primitives {
+        assert_eq!(prim.joints.len(), prim.positions.len());
+        assert_eq!(prim.weights.len(), prim.positions.len());
+        for w4 in &prim.weights {
+            let sum: f32 = w4.iter().sum();
+            assert!((sum - 1.0).abs() < 1e-3, "unnormalized skin weight sum {sum}");
+        }
+    }
+    let glb_ver = aetheria_rig::rigged_glb::verify_rigged_glb_bytes(&single_glb_bytes, "char_single.glb")
+        .expect("verify rigged GLB");
+    assert!(glb_ver.passed && glb_ver.animated_max_displacement_m > 0.02);
+
     assert!(tmp.join("output/char_single.forma.pipe").is_file());
 
-    // 2. Multi-view sheet via `image_to_3d(mode='auto')`
+    // 2. Multi-view sheet via `image_to_3d(mode='auto')` + multimodal semanticAnnotation hook
     let ch_multi = execute_image_to_3d(
         &ws,
         &json!({
@@ -122,17 +149,35 @@ async fn unify_image_to_3d_executes_character_multiview_vehicle_furniture_repair
             "outputPath": "output/char_multi.glb",
             "category": "character",
             "workflow": "image_to_character",
-            "repairComponent": "torso"
+            "repairComponent": "torso",
+            "semanticAnnotation": {
+                "poseOrientation": "turnaround_front_side_back",
+                "components": [{
+                    "id": "halo_crest",
+                    "role": "accessory",
+                    "shapeHint": "torus",
+                    "colorHex": "#ffd700",
+                    "dimensionsM": [0.24, 0.04, 0.24],
+                    "centerM": [0.0, 1.78, 0.0],
+                    "bone": "Head"
+                }]
+            }
         }),
     )
     .await;
     assert_eq!(ch_multi["ok"], true, "multi char failed: {ch_multi}");
+    assert_eq!(ch_multi["visualUnderstanding"]["recognitionBackend"], "multimodal_vision_annotation");
     assert_eq!(ch_multi["visualUnderstanding"]["hasMultiView"], true);
     assert!(ch_multi["visualUnderstanding"]["views"].as_array().unwrap().len() >= 3);
     assert_eq!(ch_multi["repair"]["triggered"], true);
     assert_eq!(ch_multi["repair"]["repairedComponents"], json!(["torso"]));
     assert!(ch_multi["repair"]["untouchedComponents"].as_u64().unwrap() >= 8);
     assert_eq!(ch_multi["rigging"]["passed"], true);
+    assert_eq!(ch_multi["rigging"]["riggedGlbVerification"]["passed"], true);
+    let multi_glb_bytes = std::fs::read(tmp.join("output/char_multi.glb")).unwrap();
+    let multi_ver = aetheria_rig::rigged_glb::verify_rigged_glb_bytes(&multi_glb_bytes, "char_multi.glb")
+        .expect("re-import char_multi rigged GLB");
+    assert!(multi_ver.passed && multi_ver.skin_count == 1 && multi_ver.animation_count == 1);
 
     // 3. Vehicle & Furniture via unified `rig_studio(action='image_to_asset')` (no humanoid hardcoding)
     let car_res = execute_rig_studio(
