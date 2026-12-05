@@ -86,7 +86,9 @@ Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,d
 pub fn op_usage_hint(name: &str) -> Option<&'static str> {
     match name {
         "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),
-        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\", axis=x|y|z, angle=45, factor=0.5, subdivs=0) | deform(\"curve\", path=[(x,y,z),...], axis=x|y|z) | deform(\"lattice\", corners=[8 pts])"),
+        "deform" => Some("deform(\"bend\"|\"twist\"|\"taper\"|\"curve\"|\"lattice\"|\"inflate\"|\"grab\"|\"pinch\"|\"flatten\"|\"crease\"|\"smooth\"|\"noise\", ...)"),
+        "repair" => Some("repair(weld=0.0, smooth=0)"),
+        "bridge" => Some("bridge(a, b, segs=4, profile=0.0)"),
         "bezier" => Some("bezier([(x,y,z),...], segs=24)"),
         "nurbs" | "bspline" => Some("nurbs([(x,y,z),...], degree=3, segs=32, weights=)"),
         "sweep" => Some("sweep(profile2d, path3d, scale_end=1.0, twist=0.0, closed=false)"),

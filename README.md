@@ -1,6 +1,12 @@
 # Aetheria Nexus
 
-Local-first Windows desktop AI video studio built with **Tauri v2**, **Rust**, **React 19**, and an **HTML5 / Three.js** motion engine.
+Local-first Windows desktop AI animation film studio built with **Tauri v2**, **Rust**, **React 19**, and the **Forma** parametric/organic 3D geometry kernel (`core/forma-core`, `core/forma-lang`).
+
+## Permanent Development Direction (Mandatory)
+
+- **Forma Geometry Kernel Permanent Direction:** [`docs/ARAH-PENGERJAAN-FORMA.md`](docs/ARAH-PENGERJAAN-FORMA.md) — every agent and developer must read this before modifying `core/forma-core` or `core/forma-lang`.
+- **Project Vision & 9-Stage Pipeline:** [`docs/VISI-DAN-ARAH-PROYEK.md`](docs/VISI-DAN-ARAH-PROYEK.md)
+- **Agent Rules:** [`AGENTS.md`](AGENTS.md)
 
 ## Architecture & Core Modules
 
