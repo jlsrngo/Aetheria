@@ -118,6 +118,9 @@ test-results/
 playwright-report/
 blob-report/
 
+# Generated parity test reports (keep scripts/parity/golden/ tracked)
+scripts/parity/report/
+
 # Parity conformance transient actual outputs
 scripts/parity/actual/
 

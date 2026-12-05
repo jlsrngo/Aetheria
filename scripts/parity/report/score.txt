@@ -1,2 +1,0 @@
-ORACLE spec-derived (pass --golden scripts/parity/golden for canonical parity score)
-SCORE 17/17 (100.0%)
