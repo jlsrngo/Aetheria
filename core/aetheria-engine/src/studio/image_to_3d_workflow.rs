@@ -14,9 +14,10 @@
 //! 10. Aetheria rigging integration (`WorldSkeleton::solve` + `auto_weight::compute_auto_skin_weights` + `skin_mesh_dqs_general`)
 //! 11. Preview PNG, `.glb` export, `.construction-ir.json`, `.forma.pipe`, & `.provenance.json` emission.
 
+use crate::studio::character_preview::render_rigged_character_preview_png;
 use crate::studio::construction_ir::{
-    execute_ir_in_forma, repair_ir_component, ComponentMeshPart, IrComponent, IrExecutionMetrics,
-    IrRepairInstruction, UniversalConstructionIR,
+    component_emissive_rgb, execute_ir_in_forma, repair_ir_component, ComponentMeshPart,
+    IrComponent, IrExecutionMetrics, IrRepairInstruction, UniversalConstructionIR,
 };
 use crate::studio::visual_understanding::{
     analyze_image_for_3d, apply_vision_semantic_annotation, AssetCategory, VisualUnderstandingReport,
@@ -27,7 +28,8 @@ use aetheria_rig::parametric::forma_bridge::{
     forma_check_invariants, forma_check_sliceability, forma_extract_features, SliceabilityReport,
 };
 use aetheria_rig::rigged_glb::{
-    export_rigged_character_glb, verify_rigged_glb_bytes, RiggedGlbPart, RiggedGlbVerification,
+    export_rigged_character_glb_textured, verify_rigged_glb_bytes, GlbTextureProjection,
+    RiggedGlbPart, RiggedGlbVerification,
 };
 use aetheria_rig::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton, BONE_COUNT};
 use glam::{Mat4, Vec3};
@@ -136,6 +138,9 @@ pub struct ImageTo3dWorkflowReport {
     pub output_glb_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub preview_path: Option<String>,
+    /// Renderer used for `previewPath` (`mtoon_gpu_rigged_glb` or `forma_cpu`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_renderer: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub construction_ir_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -169,7 +174,15 @@ fn validate_mesh_and_proportions(
     if vu.asset_category == AssetCategory::Character {
         if let Some(head_comp) = vu.components.iter().find(|c| c.id == "head") {
             let head_h = head_comp.dimensions_m[1].max(0.05);
-            let live_ratio = total_height_m / head_h;
+            // Held props (staffs, banners) must not inflate the anatomical head:body ratio.
+            let char_h = vu
+                .anatomical_proportions
+                .as_ref()
+                .map(|p| p.total_height_m)
+                .filter(|h| *h > 0.3)
+                .map(|h| h.min(total_height_m.max(0.3)))
+                .unwrap_or(total_height_m);
+            let live_ratio = char_h / head_h;
             head_to_body_ratio = Some(live_ratio);
 
             let want_chibi = style_hint
@@ -302,12 +315,21 @@ fn parse_hex_rgba(hex: &str) -> [f32; 4] {
     [0.72, 0.72, 0.76, 1.0]
 }
 
+/// Optional source-artwork projection forwarded into the rigged `.glb` exporter.
+struct RigTextureInput<'a> {
+    png: &'a [u8],
+    bounds_m: [f32; 4],
+    back_uv: [f32; 2],
+}
+
 fn verify_character_rig_dqs(
     mesh: &MeshData,
     mesh_height_m: f32,
     style_hint: Option<&str>,
     parts: &[ComponentMeshPart],
-) -> Result<(RigDeformationSummary, Vec<u8>), String> {
+    ir: &UniversalConstructionIR,
+    texture: Option<RigTextureInput<'_>>,
+) -> Result<(RigDeformationSummary, Vec<u8>, WorldSkeleton), String> {
     let props = RigProportions::for_preset("aria", style_hint);
     let canonical_h = (props.pelvis_height
         + props.spine_lower_len
@@ -406,6 +428,9 @@ fn verify_character_rig_dqs(
             metallic: 0.05,
             roughness: 0.65,
             primary_bone: Some("Pelvis"),
+            emissive_rgb: [0.0; 3],
+            projected: texture.is_some(),
+            back_uv: None,
         }]
     } else {
         parts
@@ -417,11 +442,24 @@ fn verify_character_rig_dqs(
                 metallic: p.material.metallic,
                 roughness: p.material.roughness,
                 primary_bone: p.rig_binding.as_ref().map(|b| b.bone.as_str()),
+                emissive_rgb: ir
+                    .components
+                    .iter()
+                    .find(|c| c.id == p.id)
+                    .and_then(component_emissive_rgb)
+                    .unwrap_or([0.0; 3]),
+                projected: texture.is_some(),
+                back_uv: texture
+                    .as_ref()
+                    .filter(|_| p.id == "head" || p.id.starts_with("hair"))
+                    .map(|t| t.back_uv),
             })
             .collect()
     };
 
-    let rigged_glb = export_rigged_character_glb(&rig_parts, &rest_skel, AutoWeightMode::Heat)?;
+    let tex = texture.as_ref().map(|t| GlbTextureProjection { png: t.png, bounds_m: t.bounds_m });
+    let rigged_glb =
+        export_rigged_character_glb_textured(&rig_parts, &rest_skel, AutoWeightMode::Heat, tex.as_ref())?;
     let glb_ver = verify_rigged_glb_bytes(&rigged_glb, "character_rigged.glb")?;
 
     let passed = !mesh.vertices.is_empty()
@@ -446,6 +484,7 @@ fn verify_character_rig_dqs(
             rigged_glb_verification: Some(glb_ver),
         },
         rigged_glb,
+        rest_skel,
     ))
 }
 
@@ -473,6 +512,14 @@ pub fn execute_image_to_3d_workflow(
     if let Some(ann) = req.semantic_annotation.as_ref() {
         apply_vision_semantic_annotation(&mut vu, ann);
     }
+    let style_owned = req
+        .style_hint
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| vu.detected_style.clone());
+    let style = style_owned.as_deref();
 
     // Stage 6: Universal Construction IR (Single Source of Truth)
     let mut ir = UniversalConstructionIR::from_visual_understanding(&vu, &req.asset_name, workflow);
@@ -481,7 +528,7 @@ pub fn execute_image_to_3d_workflow(
     let mut exec_res = execute_ir_in_forma(&ir, preview_out, 1, 1)?;
 
     // Stage 8: Quantitative mesh + proportion validation
-    let mut validation = validate_mesh_and_proportions(&exec_res.merged_mesh, &vu, req.style_hint.as_deref());
+    let mut validation = validate_mesh_and_proportions(&exec_res.merged_mesh, &vu, style);
 
     // Stage 9: Targeted component repair (touches ONLY offending component, preserving sibling cache)
     let mut repaired_components = Vec::new();
@@ -490,7 +537,7 @@ pub fn execute_image_to_3d_workflow(
         &validation,
         exec_res.metrics.ok,
         &ir,
-        req.style_hint.as_deref(),
+        style,
         req.force_repair_component.as_deref(),
     ) {
         let comp_id = replacement.id.clone();
@@ -504,7 +551,7 @@ pub fn execute_image_to_3d_workflow(
             1,
             2,
         )?;
-        validation = validate_mesh_and_proportions(&exec_res.merged_mesh, &vu, req.style_hint.as_deref());
+        validation = validate_mesh_and_proportions(&exec_res.merged_mesh, &vu, style);
         repaired_components.push(comp_id);
     }
 
@@ -515,13 +562,42 @@ pub fn execute_image_to_3d_workflow(
     let should_rig = req
         .enable_rig
         .unwrap_or(vu.asset_category == AssetCategory::Character);
+    let mut preview_renderer = exec_res.metrics.preview_path.as_ref().map(|_| "forma_cpu".to_string());
     let (rigging, glb_bytes) = if should_rig {
-        let (rig_summary, rigged_glb) = verify_character_rig_dqs(
+        let rig_h = vu
+            .anatomical_proportions
+            .as_ref()
+            .map(|p| p.total_height_m)
+            .filter(|h| *h > 0.3)
+            .unwrap_or(validation.total_height_m);
+        let texture = match (vu.projected_texture_png.as_deref(), vu.texture_projection.as_ref()) {
+            (Some(png), Some(tp)) => Some(RigTextureInput { png, bounds_m: tp.bounds_m, back_uv: tp.back_uv }),
+            _ => None,
+        };
+        let (rig_summary, rigged_glb, rest_skel) = verify_character_rig_dqs(
             &exec_res.merged_mesh,
-            validation.total_height_m,
-            req.style_hint.as_deref(),
+            rig_h,
+            style,
             &exec_res.parts,
+            &ir,
+            texture,
         )?;
+        if let Some(out) = preview_out {
+            match render_rigged_character_preview_png(
+                &rigged_glb,
+                &rest_skel,
+                validation.total_height_m,
+                512,
+                &[0.0, 35.0, 160.0],
+            ) {
+                Ok(png) => {
+                    if std::fs::write(out, png).is_ok() {
+                        preview_renderer = Some("mtoon_gpu_rigged_glb".into());
+                    }
+                }
+                Err(e) => eprintln!("[aetheria] MToon GPU preview unavailable, keeping Forma preview: {e}"),
+            }
+        }
         (Some(rig_summary), rigged_glb)
     } else {
         (None, exec_res.scene_glb_bytes)
@@ -554,6 +630,7 @@ pub fn execute_image_to_3d_workflow(
         forma_pipe_script,
         wasm_pipe_ok,
         preview_path: exec_res.metrics.preview_path.clone(),
+        preview_renderer,
         execution_report: exec_res.metrics,
         validation,
         repair,

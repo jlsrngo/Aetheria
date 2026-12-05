@@ -1,4 +1,4 @@
-//! Shared Reusable Visual Understanding (Fase 2 — `unify-image-to-3d`).
+//! Shared Reusable Visual Understanding (Fase 2 â€” `unify-image-to-3d`).
 //!
 //! Analyzes single images or multi-view turnaround sheets across ALL asset categories
 //! (`character`, `vehicle`, `building`, `furniture`, `mechanical`, `generic`) using
@@ -12,6 +12,10 @@
 use aetheria_rig::sheet_ingest::{
     decode_sheet_image_checked, detect_sheet_panels, extract_oklab_palette,
     extract_shadow_safe_mask, MatteConfig, PaletteSlotRules, SheetPaletteEntry, SheetPanelSpec,
+};
+use crate::studio::character_sculpt::{sculpt_stylized_character, SculptInputs};
+use crate::studio::image_contour::{
+    build_projected_foreground_texture_png, scan_character_silhouette, BoxRaster,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -204,12 +208,31 @@ pub struct VisualUnderstandingReport {
     pub anatomical_proportions: Option<AnatomicalProportions>,
     #[serde(default)]
     pub uncertainty_notes: Vec<String>,
+    /// Orthographic front projection of the cleaned (edge-bled) source artwork onto Y-up metres.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub texture_projection: Option<TextureProjection>,
+    /// Stylization detected from silhouette strata (`chibi` / `anime`) when no explicit style hint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detected_style: Option<String>,
+    /// Encoded PNG of the projected foreground texture (kept out of JSON reports).
+    #[serde(skip)]
+    pub projected_texture_png: Option<Vec<u8>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TextureProjection {
+    /// `[min_x, max_x, min_y, max_y]` Y-up metres covered by the texture (u: left->right, v: top->bottom).
+    pub bounds_m: [f32; 4],
+    /// UV used for back-facing head/hair vertices so faces never project onto the back of the head.
+    pub back_uv: [f32; 2],
 }
 
 struct PanelProfile {
     sym_x: f32,
     fill: f32,
     center_x_norm: f32,
+    #[allow(dead_code)]
     head_w_frac: f32,
     shoulder_w_frac: f32,
     waist_w_frac: f32,
@@ -391,399 +414,6 @@ fn find_material<'a>(palette: &'a [UnderstoodMaterial], slots: &[&str], fallback
         })
 }
 
-fn decompose_character_components(
-    primary: &IdentifiedView,
-    profile: &PanelProfile,
-    palette: &[UnderstoodMaterial],
-    has_multi_view: bool,
-    consistency: f32,
-    prompt_hint: Option<&str>,
-    uncertainty_notes: &mut Vec<String>,
-) -> (Vec<UnderstoodComponent>, AnatomicalProportions) {
-    let total_h = 1.66f32;
-    let body_w = (primary.aspect_ratio * total_h * profile.shoulder_w_frac).clamp(0.32, 0.58);
-    let depth_conf = if has_multi_view {
-        (0.78 + 0.16 * consistency).clamp(0.78, 0.96)
-    } else {
-        0.46
-    };
-    let depth_vis = if has_multi_view {
-        GeometryVisibility::Visible
-    } else {
-        GeometryVisibility::Inferred
-    };
-    let back_note = (!has_multi_view).then(|| {
-        "Depth Z and rear surface inferred from single view with symmetry/canonical proportion prior.".to_string()
-    });
-    if !has_multi_view {
-        uncertainty_notes.push(
-            "Single-view character input: back geometry, hair back-mass, and Z-thickness are explicitly inferred (not directly observed)."
-                .into(),
-        );
-    }
-
-    let skin_mat = find_material(palette, &["skin", "primary"], 0);
-    let hair_mat = find_material(palette, &["hair", "secondary", "accent"], 1);
-    let primary_mat = find_material(palette, &["primary", "outfit", "other"], 0);
-    let secondary_mat = find_material(palette, &["secondary", "accent", "other"], 2);
-    let accent_mat = find_material(palette, &["accent", "metal", "secondary"], 3);
-
-    let head_h = (total_h * 0.145).clamp(0.19, 0.27);
-    let head_w = (head_h * 0.88 * (0.85 + 0.35 * profile.head_w_frac)).clamp(0.17, 0.25);
-    let torso_w = (body_w * 0.56).clamp(0.22, 0.36);
-    let torso_d = (torso_w * (0.58 + 0.12 * profile.fill)).clamp(0.14, 0.24);
-    let pelvis_w = (torso_w * (profile.hip_w_frac / profile.shoulder_w_frac.max(0.2)).clamp(0.78, 1.15)).clamp(0.20, 0.36);
-    let has_skirt = profile.hip_w_frac > profile.waist_w_frac * 1.10
-        || (profile.hip_w_frac > profile.lower_w_frac * 1.35 && profile.hip_w_frac > 0.60);
-
-    let prop = AnatomicalProportions {
-        total_height_m: total_h,
-        head_to_body_ratio: total_h / head_h,
-        shoulder_to_hip_ratio: profile.shoulder_w_frac / profile.hip_w_frac.max(0.1),
-        torso_fraction: 0.32,
-        leg_fraction: 0.48,
-        waist_center_x_norm: profile.center_x_norm,
-    };
-
-    let mut comps = vec![
-        UnderstoodComponent {
-            id: "pelvis".into(),
-            parent_id: None,
-            role: "anatomy_root".into(),
-            semantic_identity: "pelvis".into(),
-            shape_hint: "bevel_box".into(),
-            bounds_norm: [0.35, 0.48, 0.65, 0.58],
-            centroid_norm: [0.5, 0.53],
-            dimensions_m: [pelvis_w, 0.16, torso_d],
-            center_m: [0.0, 0.90, 0.0],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
-            material: primary_mat.clone(),
-            spatial_relation: "root_grounded_via_legs".into(),
-            visibility: GeometryVisibility::Visible,
-            confidence: 0.90,
-            uncertainty_note: None,
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: "Hips".into(),
-                symmetry_pair: None,
-                clothing_layer: Some(1),
-            }),
-        },
-        UnderstoodComponent {
-            id: "torso".into(),
-            parent_id: Some("pelvis".into()),
-            role: "anatomy_torso".into(),
-            semantic_identity: "torso_chest".into(),
-            shape_hint: "bevel_box".into(),
-            bounds_norm: [0.32, 0.22, 0.68, 0.48],
-            centroid_norm: [0.5, 0.35],
-            dimensions_m: [torso_w, 0.44, torso_d],
-            center_m: [0.0, 1.18, 0.0],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
-            material: primary_mat.clone(),
-            spatial_relation: "above pelvis".into(),
-            visibility: if has_multi_view { GeometryVisibility::Visible } else { GeometryVisibility::PartiallyOccluded },
-            confidence: if has_multi_view { (0.85 + 0.10 * consistency).min(0.96) } else { 0.72 },
-            uncertainty_note: back_note.clone(),
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: "SpineUpper".into(),
-                symmetry_pair: None,
-                clothing_layer: Some(1),
-            }),
-        },
-        UnderstoodComponent {
-            id: "head".into(),
-            parent_id: Some("torso".into()),
-            role: "anatomy_head_face".into(),
-            semantic_identity: "head_and_facial_region".into(),
-            shape_hint: "sphere".into(),
-            bounds_norm: [0.38, 0.03, 0.62, 0.21],
-            centroid_norm: [0.5, 0.12],
-            dimensions_m: [head_w, head_h, head_w * 0.96],
-            center_m: [0.0, 1.54, 0.0],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::new(),
-            material: skin_mat,
-            spatial_relation: "above torso".into(),
-            visibility: GeometryVisibility::Visible,
-            confidence: 0.94,
-            uncertainty_note: None,
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: "Head".into(),
-                symmetry_pair: None,
-                clothing_layer: Some(0),
-            }),
-        },
-        UnderstoodComponent {
-            id: "hair_crown".into(),
-            parent_id: Some("head".into()),
-            role: "hair_section".into(),
-            semantic_identity: "hair_front_and_crown".into(),
-            shape_hint: "sphere".into(),
-            bounds_norm: [0.34, 0.01, 0.66, 0.18],
-            centroid_norm: [0.5, 0.09],
-            dimensions_m: [head_w * 1.14, head_h * 0.92, head_w * 1.10],
-            center_m: [0.0, 1.56, -0.01],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::new(),
-            material: hair_mat.clone(),
-            spatial_relation: "attached_to head".into(),
-            visibility: GeometryVisibility::Visible,
-            confidence: 0.88,
-            uncertainty_note: None,
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: "Head".into(),
-                symmetry_pair: None,
-                clothing_layer: Some(1),
-            }),
-        },
-        UnderstoodComponent {
-            id: "hair_back".into(),
-            parent_id: Some("head".into()),
-            role: "hair_section_back".into(),
-            semantic_identity: "hair_back_drape".into(),
-            shape_hint: "bevel_box".into(),
-            bounds_norm: [0.33, 0.06, 0.67, 0.34],
-            centroid_norm: [0.5, 0.20],
-            dimensions_m: [head_w * 1.18, head_h * 1.35, head_w * 0.45],
-            center_m: [0.0, 1.44, -0.09],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::from([("bevelFrac".into(), 0.10)]),
-            material: hair_mat,
-            spatial_relation: "behind head".into(),
-            visibility: depth_vis,
-            confidence: depth_conf,
-            uncertainty_note: back_note.clone(),
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: "Head".into(),
-                symmetry_pair: None,
-                clothing_layer: Some(1),
-            }),
-        },
-    ];
-
-    for (side, dir, bone_u, bone_h) in [
-        ("l", -1.0f32, "UpperArmL", "HandL"),
-        ("r", 1.0f32, "UpperArmR", "HandR"),
-    ] {
-        let pair = if side == "l" { "arm_r" } else { "arm_l" };
-        let h_pair = if side == "l" { "hand_r" } else { "hand_l" };
-        let ax = if dir < 0.0 { 0.22 } else { 0.78 };
-        let wx = dir * (torso_w * 0.5 + 0.055);
-        comps.push(UnderstoodComponent {
-            id: format!("arm_{side}"),
-            parent_id: Some("torso".into()),
-            role: "anatomy_limb".into(),
-            semantic_identity: format!("arm_{side}"),
-            shape_hint: "cylinder".into(),
-            bounds_norm: [ax - 0.06, 0.24, ax + 0.06, 0.48],
-            centroid_norm: [ax, 0.36],
-            dimensions_m: [0.095, 0.46, 0.095],
-            center_m: [wx, 1.17, 0.0],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::new(),
-            material: secondary_mat.clone(),
-            spatial_relation: format!("attached_to torso ({side})"),
-            visibility: GeometryVisibility::Visible,
-            confidence: 0.85,
-            uncertainty_note: None,
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: bone_u.into(),
-                symmetry_pair: Some(pair.into()),
-                clothing_layer: Some(1),
-            }),
-        });
-        comps.push(UnderstoodComponent {
-            id: format!("hand_{side}"),
-            parent_id: Some(format!("arm_{side}")),
-            role: "anatomy_hand".into(),
-            semantic_identity: format!("hand_{side}"),
-            shape_hint: "sphere".into(),
-            bounds_norm: [ax - 0.04, 0.48, ax + 0.04, 0.54],
-            centroid_norm: [ax, 0.51],
-            dimensions_m: [0.07, 0.09, 0.06],
-            center_m: [wx, 0.91, 0.0],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::new(),
-            material: find_material(palette, &["skin"], 0),
-            spatial_relation: format!("below arm_{side}"),
-            visibility: GeometryVisibility::PartiallyOccluded,
-            confidence: 0.70,
-            uncertainty_note: Some("Finger articulation summarized to hand envelope.".into()),
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: bone_h.into(),
-                symmetry_pair: Some(h_pair.into()),
-                clothing_layer: Some(0),
-            }),
-        });
-    }
-
-    for (side, dir, bone_l, bone_f) in [
-        ("l", -1.0f32, "ThighL", "FootL"),
-        ("r", 1.0f32, "ThighR", "FootR"),
-    ] {
-        let pair = if side == "l" { "leg_r" } else { "leg_l" };
-        let f_pair = if side == "l" { "foot_r" } else { "foot_l" };
-        let lx = if dir < 0.0 { 0.41 } else { 0.59 };
-        let wx = dir * 0.11;
-        comps.push(UnderstoodComponent {
-            id: format!("leg_{side}"),
-            parent_id: Some("pelvis".into()),
-            role: "anatomy_leg".into(),
-            semantic_identity: format!("leg_{side}"),
-            shape_hint: "cylinder".into(),
-            bounds_norm: [lx - 0.06, 0.56, lx + 0.06, 0.92],
-            centroid_norm: [lx, 0.74],
-            dimensions_m: [0.125, 0.76, 0.125],
-            center_m: [wx, 0.455, 0.0],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::new(),
-            material: primary_mat.clone(),
-            spatial_relation: "below pelvis".into(),
-            visibility: if has_skirt { GeometryVisibility::PartiallyOccluded } else { GeometryVisibility::Visible },
-            confidence: if has_skirt && !has_multi_view { 0.58 } else { 0.88 },
-            uncertainty_note: has_skirt.then(|| "Upper thigh partially occluded by skirt/lower garment layer.".into()),
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: bone_l.into(),
-                symmetry_pair: Some(pair.into()),
-                clothing_layer: Some(0),
-            }),
-        });
-        comps.push(UnderstoodComponent {
-            id: format!("foot_{side}"),
-            parent_id: Some(format!("leg_{side}")),
-            role: "anatomy_foot".into(),
-            semantic_identity: format!("foot_{side}"),
-            shape_hint: "bevel_box".into(),
-            bounds_norm: [lx - 0.06, 0.92, lx + 0.06, 1.0],
-            centroid_norm: [lx, 0.96],
-            dimensions_m: [0.095, 0.075, 0.19],
-            center_m: [wx, 0.0375, 0.04],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
-            material: accent_mat.clone(),
-            spatial_relation: format!("below leg_{side} grounded y=0"),
-            visibility: GeometryVisibility::Visible,
-            confidence: 0.86,
-            uncertainty_note: None,
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: bone_f.into(),
-                symmetry_pair: Some(f_pair.into()),
-                clothing_layer: Some(1),
-            }),
-        });
-    }
-
-    if has_skirt {
-        comps.push(UnderstoodComponent {
-            id: "clothing_skirt".into(),
-            parent_id: Some("pelvis".into()),
-            role: "clothing_layer".into(),
-            semantic_identity: "pleated_or_flared_skirt".into(),
-            shape_hint: "cone".into(),
-            bounds_norm: [0.30, 0.52, 0.70, 0.74],
-            centroid_norm: [0.50, 0.63],
-            dimensions_m: [pelvis_w * 1.48, 0.34, pelvis_w * 1.38],
-            center_m: [0.0, 0.78, 0.0],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::from([("topRatio".into(), 0.65)]),
-            material: secondary_mat.clone(),
-            spatial_relation: "attached_to pelvis outer layer".into(),
-            visibility: depth_vis,
-            confidence: if has_multi_view { 0.86 } else { 0.62 },
-            uncertainty_note: back_note.clone(),
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: "Hips".into(),
-                symmetry_pair: None,
-                clothing_layer: Some(2),
-            }),
-        });
-    }
-
-    if palette.iter().any(|p| p.slot == "accent" || p.slot == "metal") {
-        comps.push(UnderstoodComponent {
-            id: "accessory_crest".into(),
-            parent_id: Some("torso".into()),
-            role: "accessory".into(),
-            semantic_identity: "chest_accessory_badge".into(),
-            shape_hint: "bevel_box".into(),
-            bounds_norm: [0.46, 0.25, 0.54, 0.32],
-            centroid_norm: [0.50, 0.285],
-            dimensions_m: [0.10, 0.10, 0.05],
-            center_m: [0.0, 1.24, 0.10],
-            rot_deg: [0.0; 3],
-            shape_params: BTreeMap::from([("bevelFrac".into(), 0.08)]),
-            material: accent_mat.clone(),
-            spatial_relation: "attached_to torso front".into(),
-            visibility: GeometryVisibility::Visible,
-            confidence: 0.76,
-            uncertainty_note: None,
-            rig_semantics: Some(ComponentRigSemantics {
-                bone: "Chest".into(),
-                symmetry_pair: None,
-                clothing_layer: Some(3),
-            }),
-        });
-    }
-
-    // Prompt-driven dynamic clothing/accessory attachments (never hardcoded in Construction IR!)
-    if let Some(p_raw) = prompt_hint {
-        let pl = p_raw.to_ascii_lowercase();
-        if pl.contains("cape") || pl.contains("mantle") || pl.contains("cloak") {
-            comps.push(UnderstoodComponent {
-                id: "outer_cape_drape".into(),
-                parent_id: Some("torso".into()),
-                role: "clothing_layer".into(),
-                semantic_identity: "back_cape_or_mantle".into(),
-                shape_hint: "cone".into(),
-                bounds_norm: [0.24, 0.22, 0.76, 0.78],
-                centroid_norm: [0.50, 0.50],
-                dimensions_m: [torso_w * 1.45, 0.84, 0.08],
-                center_m: [0.0, 0.96, -(torso_d * 0.5 + 0.06)],
-                rot_deg: [0.0; 3],
-                shape_params: BTreeMap::from([("topRatio".into(), 0.58)]),
-                material: secondary_mat,
-                spatial_relation: "attached_to upper back".into(),
-                visibility: if has_multi_view { GeometryVisibility::Visible } else { GeometryVisibility::Unknown },
-                confidence: if has_multi_view { depth_conf } else { 0.35 },
-                uncertainty_note: (!has_multi_view).then(|| "Rear cape thickness & drape profile unknown/inferred from single front view.".into()),
-                rig_semantics: Some(ComponentRigSemantics {
-                    bone: "SpineUpper".into(),
-                    symmetry_pair: None,
-                    clothing_layer: Some(3),
-                }),
-            });
-        }
-        if pl.contains("halo") {
-            comps.push(UnderstoodComponent {
-                id: "headgear_halo".into(),
-                parent_id: Some("head".into()),
-                role: "accessory".into(),
-                semantic_identity: "overhead_torus_halo".into(),
-                shape_hint: "torus".into(),
-                bounds_norm: [0.36, 0.00, 0.64, 0.06],
-                centroid_norm: [0.50, 0.03],
-                dimensions_m: [0.26, 0.04, 0.26],
-                center_m: [0.0, 1.72, 0.0],
-                rot_deg: [0.0; 3],
-                shape_params: BTreeMap::from([("majorR".into(), 0.11), ("minorR".into(), 0.02)]),
-                material: accent_mat,
-                spatial_relation: "above head".into(),
-                visibility: GeometryVisibility::Visible,
-                confidence: 0.82,
-                uncertainty_note: None,
-                rig_semantics: Some(ComponentRigSemantics {
-                    bone: "Head".into(),
-                    symmetry_pair: None,
-                    clothing_layer: Some(3),
-                }),
-            });
-        }
-    }
-
-    (comps, prop)
-}
 
 fn compute_multi_view_consistency(views: &[IdentifiedView]) -> f32 {
     if views.len() < 2 {
@@ -1223,17 +853,47 @@ pub fn analyze_image_for_3d(
         AssetCategory::from_hints(category_hint, workflow_hint, prompt_hint, primary.aspect_ratio);
 
     let mut uncertainty_notes = Vec::new();
+    let mut texture_projection = None;
+    let mut detected_style = None;
+    let mut projected_texture_png = None;
     let (components, anatomical_proportions) = if asset_category == AssetCategory::Character {
-        let (c, prop) = decompose_character_components(
-            primary,
-            primary_prof,
-            &palette,
+        let scan = scan_character_silhouette(&rgba, w, h, &mask, primary.bounds_px);
+        let raster = BoxRaster::new(&rgba, w, h, &mask, primary.bounds_px);
+        let skin = find_material(&palette, &["skin", "primary"], 0);
+        let outfit = find_material(&palette, &["primary", "outfit", "other"], 0);
+        let hair = find_material(&palette, &["hair", "secondary", "accent"], 1);
+        let accent = find_material(&palette, &["accent", "metal", "secondary"], 3);
+        let p = primary_prof;
+        let has_skirt_hint = p.hip_w_frac > p.waist_w_frac * 1.10
+            || (p.hip_w_frac > p.lower_w_frac * 1.35 && p.hip_w_frac > 0.60);
+        let sculpt = sculpt_stylized_character(&SculptInputs {
+            scan: &scan,
+            raster: &raster,
+            aspect_w_over_h: primary.aspect_ratio,
             has_multi_view,
-            multi_view_consistency,
+            consistency: multi_view_consistency,
+            has_skirt_hint,
             prompt_hint,
-            &mut uncertainty_notes,
-        );
-        (c, Some(prop))
+            skin_fallback: &skin,
+            outfit_fallback: &outfit,
+            hair_fallback: &hair,
+            accent_fallback: &accent,
+        });
+        if !has_multi_view {
+            uncertainty_notes.push(
+                "Single-view character input: back geometry, hair back-mass, and Z-thickness are explicitly inferred (not directly observed)."
+                    .into(),
+            );
+        }
+        match build_projected_foreground_texture_png(&rgba, w, h, &mask, primary.bounds_px) {
+            Ok(png) => {
+                projected_texture_png = Some(png);
+                texture_projection = Some(sculpt.projection);
+            }
+            Err(e) => uncertainty_notes.push(format!("Texture projection skipped: {e}")),
+        }
+        detected_style = Some(sculpt.style_detected.to_string());
+        (sculpt.components, Some(sculpt.proportions))
     } else {
         (
             decompose_non_character_components(
@@ -1264,6 +924,9 @@ pub fn analyze_image_for_3d(
         components,
         anatomical_proportions,
         uncertainty_notes,
+        texture_projection,
+        detected_style,
+        projected_texture_png,
     })
 }
 

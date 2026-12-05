@@ -240,6 +240,8 @@ fn normalize_op_name(shape_hint: &str) -> String {
         "cylinder" | "cyl" | "prim_cylinder" => "prim_cylinder".to_string(),
         "cone" | "frustum" | "prim_cone" => "prim_cone".to_string(),
         "torus" | "prim_torus" => "prim_torus".to_string(),
+        "organic_loft" | "loft" => "organic_loft".to_string(),
+        "revolve_profile" | "revolve" => "revolve_profile".to_string(),
         "bevel" | "bevel_box" | "bevel_edges" => "bevel_edges".to_string(),
         "shell" | "shell_solid" => "shell_solid".to_string(),
         "solidify" | "solidify_mesh" => "solidify_mesh".to_string(),
@@ -263,6 +265,122 @@ fn make_bevel_operator(dims: [f32; 3], frac: f32) -> OperatorSpec {
         kind: "bevel_edges".into(),
         args,
     }
+}
+
+/// Optional emissive RGB declared through `emissiveR/G/B` geometry params.
+pub fn component_emissive_rgb(c: &IrComponent) -> Option<[f32; 3]> {
+    let p = &c.geometry_op.params;
+    let rgb = [
+        p.get("emissiveR").copied()?,
+        p.get("emissiveG").copied().unwrap_or(0.0),
+        p.get("emissiveB").copied().unwrap_or(0.0),
+    ];
+    rgb.iter()
+        .any(|v| *v > 1e-3)
+        .then(|| rgb.map(|v| v.clamp(0.0, 4.0)))
+}
+
+fn fmt_ring(pts: &[[f32; 2]]) -> String {
+    let body: Vec<String> = pts.iter().map(|p| format!("({:.4}, {:.4})", p[0], p[1])).collect();
+    format!("[{}]", body.join(", "))
+}
+
+fn ccw(mut pts: Vec<[f32; 2]>) -> Vec<[f32; 2]> {
+    let mut a2 = 0.0f32;
+    for i in 0..pts.len() {
+        let (p, q) = (pts[i], pts[(i + 1) % pts.len()]);
+        a2 += p[0] * q[1] - q[0] * p[1];
+    }
+    if a2 < 0.0 {
+        pts.reverse();
+    }
+    pts
+}
+
+/// Loft ring in Forma XY (`x` = width, `y` = -Aetheria depth). `kind` 0 = rounded superellipse,
+/// 1 = back crescent (open towards the front) for capes/cloaks.
+fn organic_ring(kind: u8, rx: f32, ry: f32, oy: f32, pow: f32, span_deg: f32, thick: f32) -> Vec<[f32; 2]> {
+    let rx = rx.max(0.003);
+    let ry = ry.max(0.003);
+    if kind == 1 {
+        let n = 12usize;
+        let span = span_deg.clamp(90.0, 330.0).to_radians();
+        let t = thick.clamp(0.03, 0.6);
+        let mut pts = Vec::with_capacity(n * 2);
+        let ang = |i: usize| std::f32::consts::FRAC_PI_2 - span * 0.5 + span * (i as f32) / ((n - 1) as f32);
+        for i in 0..n {
+            let a = ang(i);
+            pts.push([rx * a.cos(), oy + ry * a.sin()]);
+        }
+        for i in (0..n).rev() {
+            let a = ang(i);
+            pts.push([rx * (1.0 - t) * a.cos(), oy + ry * (1.0 - t) * a.sin()]);
+        }
+        return ccw(pts);
+    }
+    let n = 20usize;
+    let p = pow.clamp(0.4, 2.0);
+    let pts = (0..n)
+        .map(|i| {
+            let a = std::f32::consts::TAU * (i as f32) / (n as f32);
+            let (c, s) = (a.cos(), a.sin());
+            [rx * c.signum() * c.abs().powf(p), oy + ry * s.signum() * s.abs().powf(p)]
+        })
+        .collect();
+    ccw(pts)
+}
+
+/// `organic_loft`: multi-ring cross-section loft (`ringCount`, `r{i}y/w/d/oz`, `ringKind`, `ringPow`).
+fn compile_organic_loft(params: &BTreeMap<String, f32>, fx: f32, fy: f32, fz: f32) -> String {
+    let g = |k: &str, d: f32| params.get(k).copied().unwrap_or(d);
+    let count = (g("ringCount", 0.0).round() as usize).min(12);
+    let kind = g("ringKind", 0.0).round().clamp(0.0, 1.0) as u8;
+    let pow = g("ringPow", 1.0);
+    let span = g("arcSpanDeg", 250.0);
+    let thick = g("arcThick", 0.12);
+    let mut rings: Vec<(f32, f32, f32, f32)> = (0..count)
+        .map(|i| {
+            (
+                g(&format!("r{i}y"), 0.0).clamp(-0.5, 0.5),
+                g(&format!("r{i}w"), 0.5).clamp(0.01, 0.5),
+                g(&format!("r{i}d"), 0.5).clamp(0.01, 0.5),
+                g(&format!("r{i}oz"), 0.0).clamp(-0.5, 0.5),
+            )
+        })
+        .collect();
+    if rings.len() < 2 {
+        rings = vec![(-0.5, 0.5, 0.5, 0.0), (0.5, 0.5, 0.5, 0.0)];
+    }
+    rings.sort_by(|a, b| a.0.total_cmp(&b.0));
+    rings.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-3);
+    let mut sections = Vec::with_capacity(rings.len());
+    let mut npts = 0usize;
+    for (y, w, d, oz) in &rings {
+        // Aetheria +Z (front) == Forma -Y
+        let ring = organic_ring(kind, w * fx, d * fy, -oz * fy, pow, span, thick);
+        npts = ring.len();
+        sections.push(format!("({:.4}, {})", y * fz, fmt_ring(&ring)));
+    }
+    format!("loft([{}], segs={}) | smooth(angle=60)", sections.join(", "), npts.max(8))
+}
+
+/// `revolve_profile`: radial profile (`profileCount`, `p{i}` radius fractions of width) revolved
+/// around the vertical axis and closed at both poles, then squashed to the requested depth.
+fn compile_revolve_profile(params: &BTreeMap<String, f32>, fx: f32, fy: f32, fz: f32) -> String {
+    let n = (params.get("profileCount").copied().unwrap_or(0.0).round() as usize).clamp(0, 16);
+    let radii: Vec<f32> = if n >= 2 {
+        (0..n).map(|i| params.get(&format!("p{i}")).copied().unwrap_or(0.5).clamp(0.02, 0.5)).collect()
+    } else {
+        vec![0.25, 0.42, 0.5, 0.5, 0.42, 0.25]
+    };
+    let mut pts = vec![[0.0f32, -fz * 0.5]];
+    for (i, r) in radii.iter().enumerate() {
+        let z = -fz * 0.5 + fz * ((i + 1) as f32) / ((radii.len() + 1) as f32);
+        pts.push([r * fx, z]);
+    }
+    pts.push([0.0, fz * 0.5]);
+    let sy = (fy / fx.max(1e-4)).clamp(0.2, 5.0);
+    format!("revolve({}, segs=24) | scale(1.0, {:.4}, 1.0) | smooth(angle=60)", fmt_ring(&pts), sy)
 }
 
 fn component_half_height(c: &IrComponent) -> f32 {
@@ -561,6 +679,8 @@ impl UniversalConstructionIR {
                     .unwrap_or((fz * 0.28).max(0.01));
                 format!("torus(R={:.4}, r={:.4}, segs=24)", major, minor)
             }
+            "organic_loft" => compile_organic_loft(&c.geometry_op.params, fx, fy, fz),
+            "revolve_profile" => compile_revolve_profile(&c.geometry_op.params, fx, fy, fz),
             "bevel_edges" | "prim_box" => format!("box({:.4}, {:.4}, {:.4})", fx, fy, fz),
             "shell_solid" => {
                 let t = c
@@ -664,14 +784,18 @@ impl UniversalConstructionIR {
 
         let slot = sanitize_forma_ident(&c.material.slot);
         let [cr, cg, cb] = parse_hex_rgb01(&c.material.color_hex);
+        let emissive = component_emissive_rgb(c)
+            .map(|[er, eg, eb]| format!(", emissive=({er:.3}, {eg:.3}, {eb:.3})"))
+            .unwrap_or_default();
         chain.push(format!(
-            "mat(name=\"{}\", color=({:.3}, {:.3}, {:.3}), metallic={:.2}, roughness={:.2})",
+            "mat(name=\"{}\", color=({:.3}, {:.3}, {:.3}), metallic={:.2}, roughness={:.2}{})",
             slot,
             cr,
             cg,
             cb,
             c.material.metallic.clamp(0.0, 1.0),
-            c.material.roughness.clamp(0.02, 1.0)
+            c.material.roughness.clamp(0.02, 1.0),
+            emissive
         ));
 
         Ok(format!("{safe_id} = {}", chain.join(" | ")))

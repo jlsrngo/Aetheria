@@ -25,6 +25,29 @@ pub struct RiggedGlbPart<'a> {
     pub metallic: f32,
     pub roughness: f32,
     pub primary_bone: Option<&'a str>,
+    /// Emissive glTF factor (`[0,0,0]` = none), e.g. glowing staff orbs.
+    pub emissive_rgb: [f32; 3],
+    /// When a projected texture is supplied, map this part's UVs orthographically onto it.
+    pub projected: bool,
+    /// UV sampled by back-facing vertices (`normal.z < -0.2`) instead of the front projection.
+    pub back_uv: Option<[f32; 2]>,
+}
+
+/// Orthographic front texture projection: PNG bytes + `[min_x, max_x, min_y, max_y]` Y-up metres.
+#[derive(Debug, Clone, Copy)]
+pub struct GlbTextureProjection<'a> {
+    pub png: &'a [u8],
+    pub bounds_m: [f32; 4],
+}
+
+#[inline]
+fn project_uv(bounds: [f32; 4], pos: [f32; 3]) -> [f32; 2] {
+    let sx = (bounds[1] - bounds[0]).max(1e-5);
+    let sy = (bounds[3] - bounds[2]).max(1e-5);
+    [
+        ((pos[0] - bounds[0]) / sx).clamp(0.002, 0.998),
+        (1.0 - (pos[1] - bounds[2]) / sy).clamp(0.002, 0.998),
+    ]
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -115,6 +138,17 @@ pub fn export_rigged_character_glb(
     parts: &[RiggedGlbPart<'_>],
     skel: &WorldSkeleton,
     auto_weight_mode: AutoWeightMode,
+) -> Result<Vec<u8>, String> {
+    export_rigged_character_glb_textured(parts, skel, auto_weight_mode, None)
+}
+
+/// Same as [`export_rigged_character_glb`] plus an optional embedded orthographic projected
+/// `baseColorTexture` (source artwork) and per-part emissive factors.
+pub fn export_rigged_character_glb_textured(
+    parts: &[RiggedGlbPart<'_>],
+    skel: &WorldSkeleton,
+    auto_weight_mode: AutoWeightMode,
+    texture: Option<&GlbTextureProjection<'_>>,
 ) -> Result<Vec<u8>, String> {
     let non_empty: Vec<&RiggedGlbPart<'_>> = parts
         .iter()
@@ -226,8 +260,15 @@ pub fn export_rigged_character_glb(
                 pos_bytes.extend_from_slice(&v.pos[k].to_le_bytes());
                 norm_bytes.extend_from_slice(&n_arr[k].to_le_bytes());
             }
-            uv_bytes.extend_from_slice(&v.uv[0].to_le_bytes());
-            uv_bytes.extend_from_slice(&v.uv[1].to_le_bytes());
+            let uv = match texture {
+                Some(tex) if part.projected => match part.back_uv {
+                    Some(buv) if n_arr[2] < -0.2 => buv,
+                    _ => project_uv(tex.bounds_m, v.pos),
+                },
+                _ => v.uv,
+            };
+            uv_bytes.extend_from_slice(&uv[0].to_le_bytes());
+            uv_bytes.extend_from_slice(&uv[1].to_le_bytes());
 
             let mut j4 = [fallback_bone, 0u16, 0u16, 0u16];
             let mut w4 = [0.0f32; 4];
@@ -265,14 +306,20 @@ pub fn export_rigged_character_glb(
         let acc_wgt = add_bv_acc(&weight_bytes, 5126, vcount, "VEC4", None, None);
         let acc_idx = add_bv_acc(&idx_bytes, 5125, part.mesh.indices.len(), "SCALAR", None, None);
 
-        materials.push(json!({
-            "name": part.name,
-            "pbrMetallicRoughness": {
-                "baseColorFactor": part.base_color_rgba,
-                "metallicFactor": part.metallic.clamp(0.0, 1.0),
-                "roughnessFactor": part.roughness.clamp(0.04, 1.0),
-            }
-        }));
+        let textured = texture.is_some() && part.projected;
+        let mut pbr = json!({
+            "baseColorFactor": if textured { [1.0, 1.0, 1.0, 1.0] } else { part.base_color_rgba },
+            "metallicFactor": part.metallic.clamp(0.0, 1.0),
+            "roughnessFactor": part.roughness.clamp(0.04, 1.0),
+        });
+        if textured {
+            pbr["baseColorTexture"] = json!({ "index": 0 });
+        }
+        let mut mat = json!({ "name": part.name, "pbrMetallicRoughness": pbr });
+        if part.emissive_rgb.iter().any(|e| *e > 1e-3) {
+            mat["emissiveFactor"] = json!(part.emissive_rgb.map(|e| e.clamp(0.0, 1.0)));
+        }
+        materials.push(mat);
         primitives.push(json!({
             "attributes": {
                 "POSITION": acc_pos,
@@ -361,6 +408,17 @@ pub fn export_rigged_character_glb(
         bin.push(0);
     }
 
+    // 3b. Embedded projected source-artwork texture (PNG in the BIN chunk)
+    if let Some(tex) = texture {
+        let off = bin.len();
+        bin.extend_from_slice(tex.png);
+        buffer_views.push(json!({ "buffer": 0, "byteOffset": off, "byteLength": tex.png.len() }));
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
+    }
+    let image_bv = buffer_views.len().wrapping_sub(1);
+
     // 4. Nodes + Skin + VRM Humanoid Extension
     let mut nodes = Vec::<Value>::with_capacity(BONE_COUNT + 1);
     let mut human_bones = Vec::<Value>::new();
@@ -389,7 +447,7 @@ pub fn export_rigged_character_glb(
     }));
 
     let joint_indices: Vec<usize> = (0..BONE_COUNT).collect();
-    let gltf_json = json!({
+    let mut gltf_json = json!({
         "asset": { "version": "2.0", "generator": "Aetheria Forma+Rig Pipeline" },
         "scene": 0,
         "scenes": [{ "nodes": [0, mesh_node_idx] }],
@@ -415,6 +473,12 @@ pub fn export_rigged_character_glb(
         "bufferViews": buffer_views,
         "accessors": accessors,
     });
+    if texture.is_some() {
+        gltf_json["images"] = json!([{ "bufferView": image_bv, "mimeType": "image/png" }]);
+        gltf_json["samplers"] =
+            json!([{ "magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071 }]);
+        gltf_json["textures"] = json!([{ "source": 0, "sampler": 0 }]);
+    }
 
     let mut json_bytes = serde_json::to_vec(&gltf_json).map_err(|e| e.to_string())?;
     while json_bytes.len() % 4 != 0 {
@@ -652,7 +716,7 @@ mod tests {
             v.pos[1] += 1.15;
         }
 
-        let glb = export_rigged_character_glb(
+        let glb = export_rigged_character_glb_textured(
             &[
                 RiggedGlbPart {
                     name: "torso",
@@ -661,6 +725,9 @@ mod tests {
                     metallic: 0.05,
                     roughness: 0.65,
                     primary_bone: Some("SpineUpper"),
+                    emissive_rgb: [0.0; 3],
+                    projected: true,
+                    back_uv: None,
                 },
                 RiggedGlbPart {
                     name: "arm_l",
@@ -669,6 +736,9 @@ mod tests {
                     metallic: 0.0,
                     roughness: 0.55,
                     primary_bone: Some("UpperArmL"),
+                    emissive_rgb: [0.2, 0.8, 0.7],
+                    projected: false,
+                    back_uv: None,
                 },
                 RiggedGlbPart {
                     name: "head",
@@ -677,12 +747,22 @@ mod tests {
                     metallic: 0.0,
                     roughness: 0.55,
                     primary_bone: Some("Head"),
+                    emissive_rgb: [0.0; 3],
+                    projected: true,
+                    back_uv: Some([0.5, 0.05]),
                 },
             ],
             &skel,
             AutoWeightMode::Heat,
+            Some(&GlbTextureProjection {
+                png: &crate::encode_rgba_png(4, 4, vec![200u8; 64]).expect("png"),
+                bounds_m: [-0.4, 0.4, 0.0, 1.8],
+            }),
         )
         .expect("export rigged glb");
+
+        let model = LoadedGltfModel::load_from_bytes(&glb, "unit_textured.glb").expect("load textured");
+        assert_eq!(model.textures.len(), 1, "projected PNG texture must be embedded");
 
         let ver = verify_rigged_glb_bytes(&glb, "unit_test_rigged.glb").expect("re-import glb");
         assert!(ver.passed, "rigged GLB verification failed: {ver:?}");
