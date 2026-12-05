@@ -232,8 +232,73 @@ fn parse_hex(hex: &str) -> [u8; 3] {
     [p(0), p(2), p(4)]
 }
 
-/// Crops primary view `box_px`, bleeds silhouette edge colours outward over background pixels so
-/// curved/side geometry never samples paper colour, downsizes to `<= 512px`, and encodes an opaque PNG.
+/// Fills interior holes in `mask` inside `box_px` via 4-neighbor BFS from exterior border pixels.
+/// Prevents light skin/eyes/clothes enclosed by outlines from being punched out as background.
+pub fn fill_interior_mask_holes(mask: &[bool], img_w: u32, img_h: u32, box_px: [u32; 4]) -> Vec<bool> {
+    let x0 = box_px[0].min(img_w.saturating_sub(1));
+    let y0 = box_px[1].min(img_h.saturating_sub(1));
+    let x1 = box_px[2].clamp(x0, img_w.saturating_sub(1));
+    let y1 = box_px[3].clamp(y0, img_h.saturating_sub(1));
+    let bw = (x1 - x0 + 1) as usize;
+    let bh = (y1 - y0 + 1) as usize;
+    let mut exterior = vec![false; bw * bh];
+    let mut queue = std::collections::VecDeque::new();
+
+    let push_if_bg = |lx: usize, ly: usize, exterior: &mut [bool], queue: &mut std::collections::VecDeque<(usize, usize)>| {
+        let li = ly * bw + lx;
+        if exterior[li] {
+            return;
+        }
+        let gx = x0 as usize + lx;
+        let gy = y0 as usize + ly;
+        let gi = gy * (img_w as usize) + gx;
+        if gi < mask.len() && !mask[gi] {
+            exterior[li] = true;
+            queue.push_back((lx, ly));
+        }
+    };
+
+    for lx in 0..bw {
+        push_if_bg(lx, 0, &mut exterior, &mut queue);
+        push_if_bg(lx, bh - 1, &mut exterior, &mut queue);
+    }
+    for ly in 0..bh {
+        push_if_bg(0, ly, &mut exterior, &mut queue);
+        push_if_bg(bw - 1, ly, &mut exterior, &mut queue);
+    }
+
+    while let Some((cx, cy)) = queue.pop_front() {
+        if cx > 0 {
+            push_if_bg(cx - 1, cy, &mut exterior, &mut queue);
+        }
+        if cx + 1 < bw {
+            push_if_bg(cx + 1, cy, &mut exterior, &mut queue);
+        }
+        if cy > 0 {
+            push_if_bg(cx, cy - 1, &mut exterior, &mut queue);
+        }
+        if cy + 1 < bh {
+            push_if_bg(cx, cy + 1, &mut exterior, &mut queue);
+        }
+    }
+
+    let mut solid = mask.to_vec();
+    for ly in 0..bh {
+        for lx in 0..bw {
+            if !exterior[ly * bw + lx] {
+                let gi = (y0 as usize + ly) * (img_w as usize) + (x0 as usize + lx);
+                if gi < solid.len() {
+                    solid[gi] = true;
+                }
+            }
+        }
+    }
+    solid
+}
+
+/// Crops primary view `box_px`, fills interior foreground holes so face/eyes/skin stay 100% intact,
+/// bleeds silhouette edge colours outward over exterior background pixels, downsizes to `<= 512px`,
+/// and encodes an opaque PNG.
 pub fn build_projected_foreground_texture_png(
     rgba: &[u8],
     img_w: u32,
@@ -241,7 +306,8 @@ pub fn build_projected_foreground_texture_png(
     mask: &[bool],
     box_px: [u32; 4],
 ) -> Result<Vec<u8>, String> {
-    let r = BoxRaster::new(rgba, img_w, img_h, mask, box_px);
+    let solid_mask = fill_interior_mask_holes(mask, img_w, img_h, box_px);
+    let r = BoxRaster::new(rgba, img_w, img_h, &solid_mask, box_px);
     let (bw, bh) = (r.bw() as u32, r.bh() as u32);
     let scale = (bw.max(bh) as f32 / 512.0).max(1.0);
     let tw = ((bw as f32 / scale).round() as u32).clamp(16, 512);
@@ -350,14 +416,14 @@ fn detect_held_staff_on_side(r: &BoxRaster<'_>, core_cx: f32, is_left: bool) -> 
         if let Some(&(a, b2)) = pick {
             let cx = (r.xn(a) + r.xn(b2)) * 0.5;
             let wn = (b2 - a + 1) as f32 / r.bw();
-            let side_ok = if is_left { cx < core_cx - 0.12 } else { cx > core_cx + 0.12 };
-            let max_w = if yn < 0.28 { 0.22 } else { 0.14 };
-            if side_ok && wn <= max_w {
+            let side_ok = if is_left { cx < core_cx - 0.14 } else { cx > core_cx + 0.14 };
+            // Only thin shaft segments feed the straight-line fit (finials/orbs are searched above y_top)
+            if side_ok && wn <= 0.09 {
                 samples.push((yn, cx, wn));
             }
         }
     }
-    if samples.len() < 6 {
+    if samples.len() < 8 {
         return None;
     }
     // Least-squares line fit x = a + b*y (staffs are frequently tilted)
@@ -376,12 +442,12 @@ fn detect_held_staff_on_side(r: &BoxRaster<'_>, core_cx: f32, is_left: bool) -> 
         .sum::<f32>()
         / n)
         .sqrt();
-    if resid > 0.055 || slope.abs() > 0.55 {
+    if resid > 0.032 || slope.abs() > 0.45 {
         return None;
     }
     let mut y_top = samples.iter().map(|s| s.0).fold(1.0f32, f32::min);
     let mut y_bot = samples.iter().map(|s| s.0).fold(0.0f32, f32::max);
-    if y_bot - y_top < 0.22 {
+    if y_bot - y_top < 0.20 {
         return None;
     }
     let line_x = |y: f32| mx + slope * (y - my);
@@ -397,7 +463,7 @@ fn detect_held_staff_on_side(r: &BoxRaster<'_>, core_cx: f32, is_left: bool) -> 
         }
     }
     y_bot = ext_y;
-    if y_bot - y_top < 0.38 {
+    if y_bot - y_top < 0.44 {
         return None;
     }
     let mut widths: Vec<f32> = samples.iter().map(|s| s.2).collect();
@@ -459,6 +525,8 @@ fn detect_held_staff_on_side(r: &BoxRaster<'_>, core_cx: f32, is_left: bool) -> 
     });
     if orb.is_some() {
         y_top = y_top.min(top_fg + 0.01);
+    } else if samples.len() < 16 {
+        return None;
     }
 
     Some(HeldStaffDetection {
@@ -482,7 +550,8 @@ pub fn scan_character_silhouette(
     mask: &[bool],
     box_px: [u32; 4],
 ) -> SilhouetteCharacterScan {
-    let r = BoxRaster::new(rgba, img_w, img_h, mask, box_px);
+    let solid_mask = fill_interior_mask_holes(mask, img_w, img_h, box_px);
+    let r = BoxRaster::new(rgba, img_w, img_h, &solid_mask, box_px);
     let min_gap = ((r.bw() * 0.025).round() as u32).max(2);
 
     // Pass 1: coarse core centre from widest spans in the upper/middle body

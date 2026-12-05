@@ -289,26 +289,26 @@ pub fn sculpt_stylized_character(inp: &SculptInputs<'_>) -> SculptOutput {
         p.note = back_note.clone();
         cx.push(p);
     }
-    // Head: smooth multi-ring organic_loft with tapered chibi chin & rounded cheeks (no pole creases)
+    // Head: smooth plump chibi/anime organic_loft with rounded cheeks, gentle chin, and clean front plane
     {
-        let h = head_h * 0.94;
-        let hw = fw * 0.56;
-        let hd = fw * 0.52;
+        let h = head_h * 0.92;
+        let hw = (fw * 0.64).max(h * 0.44);
+        let hd = (fw * 0.54).max(h * 0.38);
         let (dims, params) = loft_params(
             &[
-                [0.0, hw * 0.26, hd * 0.24, 0.0],
-                [h * 0.14, hw * 0.68, hd * 0.64, hd * 0.06],
-                [h * 0.36, hw * 0.96, hd * 0.92, hd * 0.05],
-                [h * 0.62, hw * 1.00, hd * 0.96, 0.0],
-                [h * 0.86, hw * 0.82, hd * 0.80, -hd * 0.03],
-                [h, hw * 0.30, hd * 0.30, -hd * 0.04],
+                [0.0, hw * 0.34, hd * 0.30, 0.0],
+                [h * 0.16, hw * 0.78, hd * 0.72, hd * 0.06],
+                [h * 0.38, hw * 1.00, hd * 0.94, hd * 0.05],
+                [h * 0.62, hw * 0.98, hd * 0.94, hd * 0.02],
+                [h * 0.84, hw * 0.80, hd * 0.78, -hd * 0.02],
+                [h, hw * 0.34, hd * 0.34, -hd * 0.04],
             ],
             0,
-            &[("ringPow", 0.92)],
+            &[("ringPow", 0.96)],
         );
         let mut p = PartSpec::new("head", "anatomy_head_face", "organic_loft", "Head");
         p.parent = Some("torso");
-        p.center = [fx, chin_y + head_h * 0.47, fw * 0.08];
+        p.center = [fx, chin_y + head_h * 0.47, fw * 0.10];
         p.dims = dims;
         p.params = params;
         p.color = skin_hex.clone();
@@ -317,36 +317,37 @@ pub fn sculpt_stylized_character(inp: &SculptInputs<'_>) -> SculptOutput {
         p.conf = 0.93;
         cx.push(p);
     }
-    // Hair crown shell (tucked behind forehead plane so face eyes & cheeks remain unobstructed)
+    // Hair crown shell (smoothly wraps top-back of head without protruding onto cheeks/forehead)
     {
         let mut p = PartSpec::new("hair_crown", "hair_section", "sphere", "Head");
         p.parent = Some("head");
-        p.center = [fx, head_top_y - head_h * 0.26, -fw * 0.24];
-        p.dims = [fw * 1.38, head_h * 0.62, fw * 1.18];
+        p.center = [fx, head_top_y - head_h * 0.24, -fw * 0.22];
+        p.dims = [fw * 1.40, head_h * 0.56, fw * 1.15];
         p.color = hair_hex.clone();
         p.roughness = 0.5;
         p.conf = 0.88;
         cx.push(p);
     }
-    // Hair back drape shaped directly from measured hair_rows width strata (one cohesive flowing mane)
+    // Hair back drape: smooth 6-ring loft following measured hair_rows (one cohesive flowing mane, no detached balls)
     let below: Vec<&(f32, f32, f32)> = s.hair_rows.iter().filter(|r| r.0 > s.chin_norm).collect();
     {
         let bottom_n = below.iter().map(|r| r.0).fold(s.chin_norm - 0.03, f32::max);
         let bottom_y = map.y(bottom_n).min(chin_y + head_h * 0.15);
-        let top_y = chin_y + head_h * 0.78;
-        let h = (top_y - bottom_y).max(head_h * 0.45);
+        let top_y = head_top_y - head_h * 0.06;
+        let h = (top_y - bottom_y).max(head_h * 0.55);
         let hair_w_at = |frac: f32, fallback: f32| -> f32 {
             let yn = bottom_n - frac * (bottom_n - s.head_top_norm).max(0.05);
             s.hair_rows
                 .iter()
                 .min_by(|a, b| (a.0 - yn).abs().total_cmp(&(b.0 - yn).abs()))
-                .map(|r| map.lx(r.2 - r.1).clamp(fw * 0.85, fw * 2.8))
+                .map(|r| map.lx(r.2 - r.1).clamp(fw * 0.90, fw * 2.6))
                 .unwrap_or(fallback)
         };
-        let w0 = hair_w_at(0.08, fw * 1.2) * 0.44;
-        let w1 = hair_w_at(0.32, fw * 1.6) * 0.50;
-        let w2 = hair_w_at(0.58, fw * 1.7) * 0.52;
-        let w3 = hair_w_at(0.82, fw * 1.4) * 0.48;
+        let w0 = hair_w_at(0.06, fw * 1.1) * 0.44;
+        let w1 = hair_w_at(0.26, fw * 1.6) * 0.52;
+        let w2 = hair_w_at(0.50, fw * 1.8) * 0.56;
+        let w3 = hair_w_at(0.74, fw * 1.6) * 0.54;
+        let w4 = hair_w_at(0.90, fw * 1.3) * 0.46;
         let mid_x = if below.is_empty() {
             fx
         } else {
@@ -354,18 +355,19 @@ pub fn sculpt_stylized_character(inp: &SculptInputs<'_>) -> SculptOutput {
         };
         let (dims, params) = loft_params(
             &[
-                [0.0, (w0 * 0.68).max(fw * 0.30), fw * 0.22, -fw * 0.08],
-                [h * 0.28, w1, fw * 0.36, -fw * 0.04],
-                [h * 0.58, w2, fw * 0.44, -fw * 0.02],
-                [h * 0.84, w3.max(fw * 0.62), fw * 0.48, 0.0],
-                [h, fw * 0.46, fw * 0.38, 0.0],
+                [0.0, (w0 * 0.65).max(fw * 0.32), fw * 0.24, -fw * 0.08],
+                [h * 0.24, w1, fw * 0.38, -fw * 0.04],
+                [h * 0.50, w2, fw * 0.46, -fw * 0.02],
+                [h * 0.74, w3.max(fw * 0.66), fw * 0.48, 0.0],
+                [h * 0.90, w4.max(fw * 0.58), fw * 0.42, 0.0],
+                [h, fw * 0.34, fw * 0.30, 0.0],
             ],
             0,
             &[("ringPow", 0.95)],
         );
         let mut p = PartSpec::new("hair_back", "hair_section_back", "organic_loft", "Head");
         p.parent = Some("head");
-        p.center = [(mid_x * 0.65 + fx * 0.35), bottom_y + h * 0.5, -fw * 0.30];
+        p.center = [(mid_x * 0.60 + fx * 0.40), bottom_y + h * 0.5, -fw * 0.28];
         p.dims = dims;
         p.params = params;
         p.color = shade_hex(&hair_hex, 0.94);
@@ -373,49 +375,6 @@ pub fn sculpt_stylized_character(inp: &SculptInputs<'_>) -> SculptOutput {
         p.conf = depth_conf;
         p.note = back_note.clone();
         cx.push(p);
-    }
-    // Soft overlapping side hair locks tucked tightly beside cheeks/shoulders (zero detached floating spheres)
-    {
-        let face_l = s.face_center_x_norm - s.face_w_norm * 0.5;
-        let face_r = s.face_center_x_norm + s.face_w_norm * 0.5;
-        let mut curls = 0usize;
-        let mut band = s.face_top_norm + 0.02;
-        while band < s.chin_norm + 0.24 && curls < 6 {
-            let rows: Vec<&(f32, f32, f32)> =
-                s.hair_rows.iter().filter(|r| r.0 >= band && r.0 < band + 0.085).collect();
-            band += 0.085;
-            if rows.is_empty() {
-                continue;
-            }
-            let yn = rows.iter().map(|r| r.0).sum::<f32>() / rows.len() as f32;
-            let l = rows.iter().map(|r| r.1).fold(1.0f32, f32::min);
-            let r = rows.iter().map(|r| r.2).fold(0.0f32, f32::max);
-            for (side, gap, edge) in [(-1.0f32, face_l - l, l), (1.0f32, r - face_r, r)] {
-                if gap < 0.03 || curls >= 6 {
-                    continue;
-                }
-                let rad_n = (gap * 0.42).clamp(0.022, 0.062);
-                // Tuck tightly inward so locks blend seamlessly into hair_back with no gap
-                let cxn = edge - side * rad_n * 1.25;
-                let rad = map.lx(rad_n);
-                let y = map.y(yn);
-                let below_chin = y < chin_y;
-                let mut p = PartSpec::new(
-                    format!("hair_curl_{}{}", if side < 0.0 { "l" } else { "r" }, curls),
-                    "hair_section",
-                    "sphere",
-                    if below_chin { "SpineUpper" } else { "Head" },
-                );
-                p.parent = Some("hair_back");
-                p.center = [map.x(cxn), y, if below_chin { -fw * 0.26 } else { -fw * 0.18 }];
-                p.dims = [rad * 2.0, rad * 2.2, rad * 1.55];
-                p.color = shade_hex(&hair_hex, if below_chin { 0.94 } else { 1.0 });
-                p.roughness = 0.5;
-                p.conf = 0.8;
-                cx.push(p);
-                curls += 1;
-            }
-        }
     }
 
     // Arms (bell sleeves) + hands: towards detected hands, else relaxed A-pose
