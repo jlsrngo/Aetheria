@@ -5,11 +5,58 @@
 **Repo sumber:** `https://github.com/wrong-nebula/forma.git`  
 **Commit sumber yang diaudit:** `5cecae8` (`Merge pull request #165 from wrong-nebula/chore/rust-safety-and-workspace-lints`)  
 **Snapshot yang di-vendor Aetheria:** `91b530c` (v0.4.5) + modifikasi lokal  
-**Sifat pekerjaan:** audit read-only + referensi migrasi. Tidak ada kode runtime Aetheria yang diubah.
+**Sifat pekerjaan:** audit + rencana lebur *single-path* + batch implementasi source-level yang aman. Kode runtime yang sudah diubah pada batch ini: `core/forma-wasm/src/lib.rs` (hardening FFI), `scripts/copy-wasm.mjs` (baru), `package.json` (`build:wasm`). Perubahan destruktif (hapus modul) **belum** dilakukan dan menunggu keputusan pada §3.
 
 > **Kesimpulan singkat:** Aetheria **belum** mengadopsi semua bagian Forma kecuali UI. Inti geometri/DSL/DFM/WASM sudah diadopsi, tetapi lapisan transport (`forma-cli`, `forma-mcp`, `forma-server`), binary `forma-print`, entrypoint npm/edge, artifact WASM, dan aset dev/QA belum.
 
 > **Keputusan arah (5 Desember 2026):** Forma **dilebur sebagai source code** ke dalam Aetheria, bukan dijadikan aplikasi/crate/binary terpisah. Tidak ada `forma` CLI, `forma-mcp`, `forma-server`, atau paket npm `forma-3d` di dalam repo. Semua logika dari crate upstream dipindahkan ke modul internal `aetheria-engine`/`aetheria-rig`; artifact WASM dibangun dari source `core/forma-wasm`. Bagian 5–8 di bawah tetap berguna sebagai referensi kode asli, tetapi target akhirnya adalah modul internal Aetheria, bukan crate/binary baru.
+
+---
+
+## 0. Arsitektur final: satu jalur Aetheria
+
+Prinsip:
+
+1. **Satu aplikasi, satu surface agent.** Agent hanya melihat `aetheria-engine` (`--mcp`, `/mcp`, router axum, tool `rig_studio`/`mesh_process`). Tidak ada server/MCP Forma kedua.
+2. **Source, bukan binary.** Yang masuk repo adalah `.rs`/`.mjs` Forma yang bisa dimodifikasi. `forma.wasm` adalah artifact build dari `core/forma-wasm`, bukan file upstream yang di-commit.
+3. **Logika transport dipindah, bukan binernya.** Isi `forma-cli`/`forma-mcp`/`forma-server` adalah pembungkus tipis di atas `forma-lang`. Logikanya sudah diekstrak ke `core/forma-lang/src/workflow.rs` (pure, WASM32-safe) dan tinggal dipetakan ke tool Aetheria.
+
+### 0.1 Status source per crate
+
+| Crate upstream | Source di Aetheria | Status | Catatan |
+|---|---|---|---|
+| `forma-core` | `core/forma-core/` | ✅ Ada & bisa dimodifikasi | + `verify.rs` (tambahan Aetheria) |
+| `forma-lang` | `core/forma-lang/` | ✅ Ada & bisa dimodifikasi | + `workflow.rs` (logika cli/mcp/server) |
+| `forma-print` (library) | `core/forma-print/` | ✅ Ada | binary `main.rs`/`mcp.rs` = transport, tidak disalin |
+| `forma-wasm` | `core/forma-wasm/` | ✅ Ada | artifact dibangun via `npm run build:wasm` |
+| `forma-cli` | — | ⚠️ Logika di `workflow.rs`, binari tidak disalin | transport terminal |
+| `forma-mcp` | — | ⚠️ Logika di `workflow.rs`, wire di `rig_studio` | transport stdio MCP |
+| `forma-server` | — | ⚠️ Logika di `workflow.rs`, server = `aetheria-engine` | transport HTTP |
+
+### 0.2 Peta lebur logika transport ke jalur Aetheria
+
+| Logika upstream | Fungsi sumber (sudah ada) | Permukaan Aetheria | Status |
+|---|---|---|---|
+| `eval` + `out[]` + auto-critique | `forma_lang::workflow::eval_with_critique` | `rig_studio` action `forma_pipe` | ✅ |
+| `inspect` (`topic`/`lint`/`part`) | `forma_lang::workflow::inspect_route` | `rig_studio` action `forma_inspect` | ✅ (part/invariants); `lint`/`topic` perlu ditambah |
+| `tx` checkpoint/rollback/undo/reset | `forma_lang::workflow::tx_dispatch` | `FormaSceneSession::tx` | ⏳ belum diekspos lintas-call |
+| `export` (multi-target, batch `paths`) | `forma_lang::workflow::export_target_bytes` | `rig_studio` action `forma_export` | ✅ single-target; batch `.blend` belum |
+| `process` (stateless) | `forma_lang::workflow::process_mesh_bytes` | `mesh_process` / `rig_studio.forma_export` | ✅ |
+| `print_check`/`print_prep`/`print_export`/`print_profiles` | `forma_print::{dfm,orient,profiles,export_3mf}` | `rig_studio` action `forma_dfm` | ✅ DFM; orient/profiles/3mf belum |
+| `/health`,`/spec`,`/v1/eval`,`/v1/process` | `workflow::*` | router `aetheria-engine` | ✅ ekuivalen internal |
+
+### 0.3 Kode lama: hapus atau pertahankan
+
+| Modul | Keputusan | Alasan |
+|---|---|---|
+| `core/aetheria-rig/src/parametric/geometry_core.rs` | **Sudah dihapus** (`c224892`) | digantikan penuh oleh `forma-core` |
+| loop manual `build_machine` di `domains.rs` | **Sudah dihapus** | diganti `forma_core::primitives::make_gear` |
+| loop manual bounds/NaN di `qa_loop.rs`/`artist_3d.rs` | **Sudah dihapus** | diganti `MeshInvariants`/`MeshFeatures` |
+| `core/aetheria-rig/src/mesh_modifiers.rs` | **Pertahankan** | subsurf/solidify versi Aetheria menjaga UV open-shell kartu karakter; dipakai `part_mesh`, `part_spec`, `rig_studio`, `mesh_process`, baseline golden. Menghapus = regresi karakter. |
+| `core/aetheria-rig/src/mesh.rs` (`Vertex`/`MeshData` + primitif) | **Pertahankan tipe**, primitif boleh dimigrasi bertahap | `MeshData`/`Vertex` adalah tipe buffer `wgpu`; primitif Forma menghasilkan `PolyMesh` yang dikonversi di boundary |
+| framing "UI/INFRA" untuk `forma-cli/mcp/server` di `docs/audit/FULL-FORMA-ADOPTION-REPORT.md` | **Perbaiki dokumentasi** | itu lapisan agent, bukan UI |
+
+> **Catatan:** Tidak ada modul lama lain yang terbukti *dead* dan aman dihapus tanpa uji paritas. Penghapusan `mesh_modifiers.rs`/`mesh.rs` akan memutus rendering karakter, jadi **tidak** dihapus pada batch ini.
 
 ---
 
