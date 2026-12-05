@@ -108,8 +108,8 @@ workspace/
 # Runtime video assets in apps/public
 apps/public/*.wav
 apps/public/*.words.json
-apps/public/audio/*.wav
-apps/public/audio/*.words.json
+apps/public/audio/
+apps/public/sfx/
 apps/public/.voice_lock.json
 public/
 

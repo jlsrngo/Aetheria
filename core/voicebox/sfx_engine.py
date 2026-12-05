@@ -968,9 +968,8 @@ class SmartSfxScheduler:
 
 if __name__ == "__main__":
     import sys
-    # When run directly, ensure soundbank in workspace/public/sfx
+    # When run directly, ensure soundbank in workspace/public/sfx (isolated from Vite frontendDist apps/public)
     project_root = Path(__file__).resolve().parent.parent.parent
     ensure_soundbank(project_root / "workspace" / "public" / "sfx")
     ensure_soundbank(project_root / "public" / "sfx")
-    ensure_soundbank(project_root / "apps" / "public" / "sfx")
     print(json.dumps({"status": "ok", "soundbank": "synced"}))
