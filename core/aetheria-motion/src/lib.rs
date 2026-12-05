@@ -6,12 +6,17 @@
 pub mod contract;
 pub mod coordinator;
 pub mod effects;
+pub mod forma_bridge;
 pub mod interaction;
 pub mod interpolation;
+pub mod kernel;
+pub mod motion_ir;
 pub mod overlay;
+pub mod physics;
 pub mod registry;
 pub mod runtime;
 pub mod visual_effects;
+pub mod world;
 
 pub use contract::{
     migrate_universal_motion_json, validate_universal_motion_doc,
@@ -57,3 +62,15 @@ pub use runtime::{
     Motion2dDomainEvaluator, ObjectDomainEvaluator, RigDomainEvaluator, UniversalFrameSnapshot,
     UniversalMotionRuntime,
 };
+pub use forma_bridge::{collider_from_forma_mesh, rigid_body_from_forma_mesh};
+pub use kernel::{
+    compose_hierarchy, evaluate_motion_op, KinematicChain, KinematicJoint, TransformState,
+};
+pub use motion_ir::{
+    parse_universal_doc_to_ir, topo_sort_entities, MotionEntityIr, MotionIrProgram, MotionOpIr,
+    MotionOpKind, SolverConfigIr, MOTION_GRAMMAR_SPEC,
+};
+pub use physics::{
+    ClothSim, ColliderShape, ContactEvent, PhysicsConstraint, PhysicsWorld, RigidBodyState,
+};
+pub use world::{SimulationWorld, WorldSnapshot};

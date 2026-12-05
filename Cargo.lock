@@ -59,6 +59,7 @@ dependencies = [
 name = "aetheria-motion"
 version = "0.1.0"
 dependencies = [
+ "forma-core",
  "glam 0.29.3",
  "serde",
  "serde_json",
