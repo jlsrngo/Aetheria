@@ -192,19 +192,7 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
         if !target_scenes.is_empty() {
             if let Some(html_path) = crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir)) {
                 if let Some(film_root) = html_path.parent() {
-                    let ws_root = if workspace_dir.trim().is_empty() {
-                        film_root.to_path_buf()
-                    } else {
-                        std::path::PathBuf::from(workspace_dir)
-                    };
-                    let meta = crate::studio::film_inspector::inspect_workspace_film(&html_path);
-                    timestamps = crate::studio::reference_compare::recommended_reference_timestamps_for_film_scenes(
-                        &ws_root,
-                        film_root,
-                        meta.duration,
-                        &target_scenes,
-                        12,
-                    );
+                    let _ = (workspace_dir, film_root, &target_scenes, &html_path);
                 }
             }
         }
@@ -255,51 +243,10 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
     )
     .await
     {
-        Ok(mut res) => {
-            let mut motion_check_val: Option<Value> = None;
-            let mut custom_strip_label: Option<&str> = None;
-            if !res.frames.is_empty() && (build_motion_strip || res.comparison_strip_data_url.is_none()) {
-                let ws_root = std::path::Path::new(workspace_dir);
-                let ref_vid = super::ref_probe::locate_reference_video(ws_root, None).or_else(|| {
-                    crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir))
-                        .and_then(|hp| hp.parent().map(std::path::Path::to_path_buf))
-                        .and_then(|fr| super::ref_probe::locate_reference_video(&fr, None))
-                });
-                if let Some(video_path) = ref_vid {
-                    if build_motion_strip {
-                        if let Some(mut ms_val) = super::ref_probe::build_visual_ref_vs_preview_motion_strip(
-                            ws_root,
-                            &video_path,
-                            &res.frames,
-                            "motion_strip.jpg",
-                        )
-                        .await
-                        {
-                            if let Some(ms_url) = ms_val
-                                .as_object_mut()
-                                .and_then(|o| o.remove("dataUrl"))
-                                .and_then(|v| v.as_str().map(str::to_string))
-                            {
-                                res.comparison_strip_data_url = Some(ms_url);
-                                custom_strip_label = Some(
-                                    "motion_strip.jpg (TOP: REF | BOTTOM: RND + frame step deltas)",
-                                );
-                            }
-                            motion_check_val = Some(ms_val);
-                        }
-                    } else if res.comparison_strip_data_url.is_none() {
-                        if let Some(strip_url) = super::ref_probe::build_visual_ref_vs_preview_strip(
-                            ws_root,
-                            &video_path,
-                            &res.frames,
-                        )
-                        .await
-                        {
-                            res.comparison_strip_data_url = Some(strip_url);
-                        }
-                    }
-                }
-            }
+        Ok(res) => {
+            let motion_check_val: Option<Value> = None;
+            let custom_strip_label: Option<&str> = None;
+            let _ = build_motion_strip;
             let attach_full_res = if res.comparison_strip_data_url.is_some() {
                 include_full_res_frames.unwrap_or(false)
             } else {

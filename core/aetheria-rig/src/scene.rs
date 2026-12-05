@@ -30,7 +30,6 @@ use crate::scene_assets::{preload_scene_assets, resolve_actor_styles};
 use crate::schema::{ActorSpec, PropSpec, RigFilmSpec};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use crate::spring::{evaluate_stateless_spring, SpringParams};
-use crate::sprite_clip::{emit_sprite_clip_actor, LoadedSpriteClip};
 use crate::stage::{build_stage_draw_items_at, build_stage_props_only, resolve_stage_environment};
 use crate::universal_motion::{
     apply_beat_semantic_targets, apply_channel_motion_overlay, resolve_scene_props_with_history,
@@ -48,11 +47,9 @@ pub struct RigScene {
     actor_styles: HashMap<String, CharacterStyle>,
     bvh_cache: HashMap<String, BvhClip>,
     motion_clips_cache: HashMap<String, MotionClipDef>,
-    sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     gltf_models_cache: HashMap<String, LoadedGltfModel>,
     model_profiles_cache: HashMap<String, ModelProfileSpec>,
     gltf_smoother_cache: HashMap<String, GltfPoseSmoother>,
-    marker_tracks_cache: HashMap<String, crate::marker_solver::MarkerTrack>,
     channel_motions_cache: HashMap<String, crate::channel_motion::CompiledChannelMotion>,
     beat_intents_cache: HashMap<usize, Vec<(f32, crate::channel_motion::CompiledChannelMotion)>>,
     pub(crate) beat_intent_warnings: Vec<String>,
@@ -85,11 +82,9 @@ impl RigScene {
             actor_styles,
             bvh_cache: caches.bvh_cache,
             motion_clips_cache: caches.motion_clips_cache,
-            sprite_clips_cache: caches.sprite_clips_cache,
             gltf_models_cache: caches.gltf_models_cache,
             model_profiles_cache: caches.model_profiles_cache,
             gltf_smoother_cache: HashMap::new(),
-            marker_tracks_cache: caches.marker_tracks_cache,
             channel_motions_cache: caches.channel_motions_cache,
             beat_intents_cache: caches.beat_intents_cache,
             beat_intent_warnings: caches.beat_intent_warnings,
@@ -397,16 +392,6 @@ impl RigScene {
     ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose, bool, bool) {
         let a_props = self.actor_props(actor);
         let mut tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
-        if let Some(rel_mk) = actor.marker_track_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            if let Some(track) = self.marker_tracks_cache.get(rel_mk) {
-                let mut pose = track.sample_pose(t, tl.pos, tl.yaw_deg.to_radians(), a_props, actor.scale);
-                tl.yaw_deg = pose.root_yaw_rad.to_degrees();
-                tl.pos = pose.root_pos;
-                Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true, false, false);
-                apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
-                return (tl, pose, true, false);
-            }
-        }
         let cm_compiled = self.actor_channel_motion(actor);
         if let Some(compiled) = cm_compiled {
             if !compiled.is_overlay() {
@@ -1071,29 +1056,6 @@ impl RigScene {
 
         // 3. Emit 2.5D SpriteClip OR .glb/.vrm MToon Anime model OR 3D toon character meshes + attachments
         for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_state, face_key) in &solved_actors {
-            if !actor.sprite_clips.is_empty() {
-                let action_key = tl.base_action.trim().to_ascii_lowercase();
-                let clip_rel = actor
-                    .sprite_clips
-                    .get(&action_key)
-                    .or_else(|| actor.sprite_clips.get("idle"))
-                    .or_else(|| actor.sprite_clips.values().next());
-                if let Some(rel) = clip_rel {
-                    if let Some(loaded) = self.sprite_clips_cache.get(rel) {
-                        emit_sprite_clip_actor(
-                            loaded,
-                            tl.pos,
-                            tl.yaw_deg,
-                            actor.scale,
-                            tl.local_t,
-                            &camera,
-                            renderer,
-                            &mut items,
-                        );
-                        continue;
-                    }
-                }
-            }
             let hands_dist = skel.bone_pos(BoneId::HandL).distance(skel.bone_pos(BoneId::HandR));
             let (hand_l, hand_r) = resolve_hand_poses(
                 tl.upper_action.as_deref(),

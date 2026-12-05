@@ -216,13 +216,6 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
         .sum();
     let (mut kn_body, kn_kept, kn_total, kn_reduced) =
         super::dynamic_context::filter_and_cap_knowledge(&active_kn, prompt_text, caps.knowledge_chars);
-    let artist_3d_ctx = crate::studio::artist_3d_knowledge::retrieve_3d_artist_context(prompt_text, 1200);
-    if !artist_3d_ctx.is_empty() {
-        if !kn_body.is_empty() {
-            kn_body.push_str("\n\n");
-        }
-        kn_body.push_str(&artist_3d_ctx);
-    }
     if kn_reduced && kn_total > 0 {
         crate::paths::log_engine(
             "context",

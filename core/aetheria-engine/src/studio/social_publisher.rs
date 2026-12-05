@@ -1,3 +1,4 @@
+//! [STATUS: AKAN DIKEMBANGKAN — di-skip dari build default; aktifkan dengan `--features social`]
 //! U-29: Multi-provider `SocialPublisher` trait (Buffer, Publer, TikTok, YouTube, Instagram),
 //! H-24 rolling queue window selector, live Publish Now, Analytics Sync, and On-Demand Copy Assist.
 

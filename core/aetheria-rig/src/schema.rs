@@ -182,7 +182,6 @@ impl RigFilmSpec {
             for (field, path_opt) in [
                 ("model_path", a.model_path.as_deref()),
                 ("model_profile", a.model_profile.as_deref()),
-                ("marker_track_path", a.marker_track_path.as_deref()),
                 ("channel_motion_path", a.channel_motion_path.as_deref()),
                 ("part_set", a.part_set.as_deref()),
                 ("character_def", a.character_def.as_deref()),
@@ -236,12 +235,6 @@ impl RigFilmSpec {
             }
             if !b.intent.is_empty() {
                 if let Some(actor) = self.actors.iter().find(|a| a.id == b.actor) {
-                    if actor.marker_track_path.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-                        return Err(format!(
-                            "[PERIKSA] timeline[{bi}].intent tidak dapat digabung dengan markerTrackPath (jalur return dini) pada aktor '{}'",
-                            actor.id
-                        ));
-                    }
                     if let Some(ref icm) = actor.inline_channel_motion {
                         let is_ov = icm.layer_mode.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"));
                         if !is_ov {
@@ -502,8 +495,6 @@ pub struct ActorSpec {
     pub proportions: Option<String>,
     /// Optional 2.5D animated sprite clip directory map (e.g. `{ "walk": "sprites/aria-walk", "run": "sprites/aria-run" }`)
     /// produced by `POST /api/studio/rig/sprite-ingest` (video2dsprite pipeline).
-    #[serde(default, alias = "spriteClips")]
-    pub sprite_clips: std::collections::HashMap<String, String>,
     /// Optional workspace-relative path to a real 3D anime `.glb` / `.gltf` / `.vrm` character model
     /// rendered with MToon cel-shading, 4-bone skeletal skinning, and BlendShape expressions/lip-sync.
     #[serde(default, alias = "modelPath")]
@@ -519,10 +510,6 @@ pub struct ActorSpec {
     /// Optional layer composition mode for `controlRigKeys` (`"replace"` default or `"overlay"` over beats).
     #[serde(default, alias = "controlRigLayerMode")]
     pub control_rig_layer_mode: Option<String>,
-    /// Optional workspace-relative path to a Motion Capture Marker track JSON (`markers/*.json`)
-    /// produced by `core/ref_extractor/marker_tracker.py` (LLM-anchored 13-point optical flow).
-    #[serde(default, alias = "markerTrackPath")]
-    pub marker_track_path: Option<String>,
     /// Optional workspace-relative path to a stateless numerical channel motion JSON (`motions/*.channel.json`).
     #[serde(default, alias = "channelMotionPath")]
     pub channel_motion_path: Option<String>,
@@ -960,7 +947,6 @@ mod tests {
         assert_eq!(film.render_profile.as_deref(), Some("npr_v2"));
         assert!((film.painterly_strength.unwrap() - 0.25).abs() < 1e-5);
         assert_eq!(film.actors[0].part_set.as_deref(), Some("parts/aria_gear.json"));
-        assert_eq!(film.actors[0].marker_track_path.as_deref(), Some("markers/track.json"));
         assert_eq!(film.actors[0].control_rig_keys.len(), 1);
         assert!((film.actors[0].control_rig_keys[0].pose.jump_height - 0.42).abs() < 1e-5);
         assert_eq!(film.timeline[0].hand_l_pose.as_deref(), Some("wave"));

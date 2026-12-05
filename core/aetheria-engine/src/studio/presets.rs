@@ -5,7 +5,6 @@
 //! - POST `/api/studio/voice-presets/save`   — Add or update a voice preset (and optional base64 WAV sample)
 //! - POST `/api/studio/voice-presets/test`   — Synthesize a live preview sample with custom tuning (no LLM)
 
-pub use super::video_reference::{handle_extract_video_reference, ExtractVideoRefPayload};
 
 use axum::{response::IntoResponse, Json};
 use base64::Engine as _;

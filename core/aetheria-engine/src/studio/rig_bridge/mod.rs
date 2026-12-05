@@ -7,10 +7,7 @@ mod qa_sprite_handlers;
 pub use mannequin_handlers::{
     handle_rig_joints, handle_rig_spec_get, handle_rig_spec_save, RigSpecQuery, RigSpecSaveRequest,
 };
-pub use qa_sprite_handlers::{
-    handle_rig_qa, handle_rig_sprite_ingest, RigQaRequest, RigSpriteIngestRequest,
-};
-pub(crate) use qa_sprite_handlers::{decode_video_to_rgba_frames, parse_key_rgb_opt};
+pub use qa_sprite_handlers::{handle_rig_qa, RigQaRequest};
 
 use aetheria_rig::{
     list_character_presets, supported_expressions, MotionLibrary, RenderProfile, RigFilmSpec,

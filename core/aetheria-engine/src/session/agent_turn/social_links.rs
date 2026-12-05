@@ -357,6 +357,70 @@ pub(crate) async fn extract_compact_contact_sheet_ffmpeg(
     Some(format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(&bytes)))
 }
 
+fn parse_ffmpeg_duration_stderr(stderr: &str) -> Option<f64> {
+    let idx = stderr.find("Duration:")?;
+    let after = stderr[idx + "Duration:".len()..].trim_start();
+    let token = after.split(&[',', ' ', '\r', '\n'][..]).next()?.trim();
+    let parts: Vec<&str> = token.split(':').collect();
+    if parts.len() != 3 {
+        return None;
+    }
+    let hours: f64 = parts[0].parse().ok()?;
+    let mins: f64 = parts[1].parse().ok()?;
+    let secs: f64 = parts[2].parse().ok()?;
+    let total = hours * 3600.0 + mins * 60.0 + secs;
+    if total.is_finite() && total > 0.05 {
+        Some((total * 100.0).round() / 100.0)
+    } else {
+        None
+    }
+}
+
+pub(crate) fn probe_video_duration_secs(ffmpeg_bin: &Path, video_path: &Path) -> Option<f64> {
+    let mut cmd = std::process::Command::new(ffmpeg_bin);
+    crate::paths::configure_hidden_std_command(&mut cmd);
+    let out = cmd
+        .args(["-hide_banner", "-i"])
+        .arg(video_path)
+        .output()
+        .ok()?;
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    parse_ffmpeg_duration_stderr(&stderr)
+}
+
+fn probe_video_dimensions_sync(ffmpeg_bin: &Path, video_path: &Path) -> Option<(u32, u32)> {
+    let ffprobe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+    let ffprobe_path = ffmpeg_bin
+        .parent()
+        .map(|p| p.join(ffprobe_name))
+        .filter(|p| p.is_file())
+        .unwrap_or_else(|| std::path::PathBuf::from(ffprobe_name));
+    let mut cmd = std::process::Command::new(ffprobe_path);
+    crate::paths::configure_hidden_std_command(&mut cmd);
+    let out = cmd
+        .args([
+            "-v",
+            "error",
+            "-select_streams",
+            "v:0",
+            "-show_entries",
+            "stream=width,height",
+            "-of",
+            "csv=s=x:p=0",
+        ])
+        .arg(video_path)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let text = String::from_utf8_lossy(&out.stdout);
+    let (w_s, h_s) = text.trim().split_once('x')?;
+    let w = w_s.trim().parse::<u32>().ok().filter(|&n| n >= 16)?;
+    let h = h_s.trim().parse::<u32>().ok().filter(|&n| n >= 16)?;
+    Some((w, h))
+}
+
 pub(crate) async fn probe_video_meta_async(
     ffmpeg_bin: Option<&Path>,
     mp4_path: &Path,
@@ -366,9 +430,8 @@ pub(crate) async fn probe_video_meta_async(
     };
     let mp4 = mp4_path.to_path_buf();
     tokio::task::spawn_blocking(move || {
-        let dur = crate::studio::reference_compare::probe_video_duration_secs(&ff, &mp4)
-            .unwrap_or(10.0);
-        let dims = crate::tool::ref_extractor::probe_video_dimensions_sync(&ff, &mp4);
+        let dur = probe_video_duration_secs(&ff, &mp4).unwrap_or(10.0);
+        let dims = probe_video_dimensions_sync(&ff, &mp4);
         (dur, dims)
     })
     .await

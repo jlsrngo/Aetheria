@@ -46,7 +46,6 @@ pub mod intent_feedback;
 pub mod job_ledger;
 pub mod lipsync;
 pub mod mannequin;
-pub mod marker_solver;
 pub mod mesh;
 pub mod mesh_modifiers;
 pub mod motion;
@@ -68,8 +67,6 @@ pub mod procedural;
 pub mod procedural_locomotion;
 pub mod qa;
 pub mod qa_channels;
-pub mod raster_vectorize;
-mod raster_vectorize_grid;
 pub mod recipe;
 pub mod renderer;
 pub mod rigged_glb;
@@ -80,23 +77,16 @@ mod scene_physics;
 pub mod schema;
 pub mod sheet_ingest;
 pub mod sheet_palette;
-pub mod sheet_split;
 pub mod silhouette_qa;
 pub mod sim_core;
 pub mod skeleton;
 pub mod soft_body;
 pub mod skin25d;
-#[cfg(feature = "spine-importer")]
-pub mod spine_importer;
 pub mod unified_anime_base;
 pub mod vector2d;
 pub mod view_compare;
-pub mod warp25d;
 pub mod spring;
-pub mod sprite_actor;
-pub mod sprite_clip;
 pub mod stage;
-pub mod turnaround_bake;
 pub mod universal_motion;
 pub mod vrm_extensions;
 pub mod vrm_spring;
@@ -125,7 +115,6 @@ pub use control_rig::{
     evaluate_control_rig_pose, sample_control_rig_meta, solve_control_rig_pose, ArmControl,
     ControlRigKeyframe, ControlRigPose, LegControl, CHANNEL_ACCESSOR_IDS,
 };
-pub use marker_solver::{MarkerFrameDoc, MarkerTrack, MarkerTrackDoc};
 pub use gltf_skinning::{
     compute_vrm_humanoid_joint_matrices, count_inverted_triangles, count_model_inverted_triangles,
 };
@@ -166,10 +155,6 @@ pub use rigid_body::{
 pub use scene_physics::{
     bake_actor_bone_bound_cloth, build_skeleton_capsules, load_collider_profile,
     resolve_physics_mesh_refs,
-};
-pub use raster_vectorize::{
-    apply_temporal_majority, quantize_oklab_regions, vectorize_rgba_part, PaletteEdits,
-    VectorizeOptions, VectorizeResult, VectorizedRegion, TEMPORAL_MAJORITY_OKLAB_TOL,
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
@@ -213,12 +198,6 @@ pub use skin25d::{
     BoneInfluence, DualQuat,
 };
 pub use spring::{evaluate_stateless_spring, SpringParams};
-pub use sprite_clip::{
-    detect_corner_key_rgb, emit_sprite_clip_actor, estimate_contact_foot_stride,
-    pick_best_loop_window, register_and_crop_frames, soft_matte_key_frame,
-    write_sprite_clip_package, LoadedSpriteClip, RgbaFrame, SpriteClipManifest,
-    SpriteIngestOptions,
-};
 pub use stage::{build_stage_draw_items, build_stage_draw_items_at, resolve_stage_environment};
 pub use universal_motion::{
     evaluate_prop_transform, resolve_scene_props_at, validate_universal_spec, PropAttachmentSpec,

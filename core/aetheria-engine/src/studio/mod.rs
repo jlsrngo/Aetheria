@@ -14,20 +14,16 @@
 //! - `film_static_server`, `ffmpeg_pipeline`, `cdp_ws` & `html_renderer`: Pure-Rust headless browser CDP + FFmpeg renderer.
 
 pub mod ai_benchmark;
-pub mod artist_3d;
-pub mod artist_3d_knowledge;
 pub mod asset_ops;
 pub mod asset_registry;
 pub mod assets;
 pub mod builtin_runtime;
 pub mod character_preview;
-pub mod character_sculpt;
 pub mod character_style;
 pub(crate) mod cdp_pool;
 pub mod cdp_ws;
 pub mod composition_scanner;
 pub mod compositions;
-pub mod construction_ir;
 pub mod feature_selector;
 pub mod ffmpeg_pipeline;
 pub mod fidelity_guard;
@@ -40,8 +36,6 @@ pub mod film_timeline_ops;
 pub mod forma_texture_painter;
 pub mod gpu;
 pub mod html_renderer;
-pub mod image_contour;
-pub mod image_to_3d_workflow;
 pub mod media_stream;
 pub mod microstock;
 pub mod motion;
@@ -55,32 +49,23 @@ pub(crate) mod preview_browser;
 pub mod preview_capture;
 pub mod project_registry;
 pub mod proxy_preview;
-pub mod reference_compare;
 pub mod render_cache;
 pub mod renderer;
 pub mod rig_bridge;
 pub mod scene_plan;
+// [AKAN DIKEMBANGKAN] Modul sosial media & scheduler di-skip dari build default (`--features social`)
+#[cfg(feature = "social")]
 pub mod scheduler;
 pub mod script_generator;
+#[cfg(feature = "social")]
 pub mod social_publisher;
 pub mod stage_extractor;
-pub mod collage_lint;
-pub mod generic_kit_lint;
-pub mod keynote_lint;
-pub mod story_camera_lint;
-pub mod story_checks;
-pub mod story_dialect;
-pub mod story_lint;
-#[cfg(test)]
-mod story_characterization_tests;
 pub mod styles;
 pub mod subtitles;
 pub mod types;
 pub mod universal_interpreter;
-pub mod video_reference;
 pub mod visual_eval;
 pub mod visual_hash;
-pub mod visual_understanding;
 
 use axum::{
     routing::{delete, get, post},
@@ -88,13 +73,14 @@ use axum::{
 };
 
 pub use compositions::default_presets;
+#[cfg(feature = "social")]
 pub use scheduler::start_scheduler_daemon;
 pub use types::{
     CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, ScheduledPost, SubtitleCue,
 };
 
 pub fn router() -> Router {
-    Router::new()
+    let router = Router::new()
         .route(
             "/api/get-compositions",
             post(compositions::handle_get_compositions).get(compositions::handle_get_compositions),
@@ -188,48 +174,6 @@ pub fn router() -> Router {
             "/api/studio/rig/qa",
             post(rig_bridge::handle_rig_qa),
         )
-        .route(
-            "/api/studio/rig/sprite-ingest",
-            post(rig_bridge::handle_rig_sprite_ingest),
-        )
-        // 4. Background Scheduler & Auto-Posting Queue Daemon
-        .route(
-            "/api/studio/schedule-post",
-            post(scheduler::handle_schedule_post),
-        )
-        .route(
-            "/api/studio/schedule-list",
-            post(scheduler::handle_schedule_list).get(scheduler::handle_schedule_list),
-        )
-        .route(
-            "/api/studio/schedule-cancel",
-            post(scheduler::handle_schedule_cancel),
-        )
-        .route(
-            "/api/studio/schedule-publish-now",
-            post(social_publisher::handle_schedule_publish_now),
-        )
-        .route(
-            "/api/studio/social/accounts",
-            get(crate::cred_store::social_vault::handle_social_accounts_list)
-                .post(crate::cred_store::social_vault::handle_social_account_connect),
-        )
-        .route(
-            "/api/studio/social/accounts/:provider",
-            delete(crate::cred_store::social_vault::handle_social_account_revoke),
-        )
-        .route(
-            "/api/studio/social/accounts/:provider/refresh",
-            post(crate::cred_store::social_vault::handle_social_account_refresh),
-        )
-        .route(
-            "/api/studio/social/analytics-sync",
-            post(social_publisher::handle_social_analytics_sync),
-        )
-        .route(
-            "/api/studio/social/assist-copy",
-            post(social_publisher::handle_social_assist_copy),
-        )
         // 5. Creative AI Script-to-Composition Orchestrator
         .route(
             "/api/studio/generate-script",
@@ -247,10 +191,6 @@ pub fn router() -> Router {
         .route(
             "/api/studio/voice-presets/test",
             post(presets::handle_test_voice_preset),
-        )
-        .route(
-            "/api/studio/video-reference/extract",
-            post(video_reference::handle_extract_video_reference),
         )
         // 8. Isolated Skill Manager (/add skill, /menu, slash skills in .aetheria/skills)
         .route(
@@ -376,5 +316,48 @@ pub fn router() -> Router {
         .route(
             "/api/studio/film-project/timeline/op",
             post(film_timeline_ops::handle_timeline_op),
+        );
+
+    // [AKAN DIKEMBANGKAN] Rute sosial media & scheduler di-skip dari build default (`--features social`)
+    #[cfg(feature = "social")]
+    let router = router
+        .route(
+            "/api/studio/schedule-post",
+            post(scheduler::handle_schedule_post),
         )
+        .route(
+            "/api/studio/schedule-list",
+            post(scheduler::handle_schedule_list).get(scheduler::handle_schedule_list),
+        )
+        .route(
+            "/api/studio/schedule-cancel",
+            post(scheduler::handle_schedule_cancel),
+        )
+        .route(
+            "/api/studio/schedule-publish-now",
+            post(social_publisher::handle_schedule_publish_now),
+        )
+        .route(
+            "/api/studio/social/accounts",
+            get(crate::cred_store::social_vault::handle_social_accounts_list)
+                .post(crate::cred_store::social_vault::handle_social_account_connect),
+        )
+        .route(
+            "/api/studio/social/accounts/:provider",
+            delete(crate::cred_store::social_vault::handle_social_account_revoke),
+        )
+        .route(
+            "/api/studio/social/accounts/:provider/refresh",
+            post(crate::cred_store::social_vault::handle_social_account_refresh),
+        )
+        .route(
+            "/api/studio/social/analytics-sync",
+            post(social_publisher::handle_social_analytics_sync),
+        )
+        .route(
+            "/api/studio/social/assist-copy",
+            post(social_publisher::handle_social_assist_copy),
+        );
+
+    router
 }

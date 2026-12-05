@@ -1,3 +1,4 @@
+//! [STATUS: AKAN DIKEMBANGKAN — di-skip dari build default; aktifkan dengan `--features social`]
 //! Studio background scheduler and auto-posting queue daemon.
 
 use super::types::{CancelPostPayload, SchedulePostPayload, ScheduledPost};

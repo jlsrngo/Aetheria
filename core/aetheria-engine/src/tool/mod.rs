@@ -18,7 +18,6 @@ pub mod grep;
 pub mod json_repair;
 pub mod json_syntax_helpers;
 pub mod lsp;
-pub mod mesh_process;
 pub mod path_guard;
 pub mod preview_film;
 pub mod profiles;
@@ -26,15 +25,11 @@ pub mod project_context;
 pub mod question;
 pub mod read;
 pub mod physics_intent_tool;
-pub mod ref_extractor;
-pub mod ref_filmstrip;
-pub mod ref_probe;
 pub mod reference_management;
 pub mod reference_search;
 pub mod render;
 pub mod render_command;
 pub mod generate_image;
-pub mod image_to_3d;
 pub mod rig_studio;
 pub mod sfx;
 pub mod skill_inspector;
@@ -280,26 +275,14 @@ async fn execute_tool_call_inner(
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
-        "mesh_process" => mesh_process::execute_mesh_process(workspace_dir, arguments).await,
         "universal_motion" => universal_motion_tool::execute_universal_motion(workspace_dir, arguments),
         "physics_intent" => physics_intent_tool::execute_physics_intent(workspace_dir, arguments),
         "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,
-        "image_to_3d" => image_to_3d::execute_image_to_3d(workspace_dir, arguments).await,
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
             voicebox::execute_voicebox(workspace_dir, arguments).await
         }
         "generate_smart_sfx" | "smart_sfx" | "sfx_cues" | "sfx" => {
             sfx::execute_smart_sfx(workspace_dir, arguments).await
-        }
-        "extract_video_reference" | "extract_reference" | "ref_extract" => {
-            ref_extractor::execute_ref_extractor(workspace_dir, arguments).await
-        }
-        "read_filmstrip" => ref_filmstrip::execute_read_filmstrip(workspace_dir, arguments),
-        "inspect_ref_frame" | "probe_ref_frame" => {
-            ref_probe::execute_inspect_ref_frame(workspace_dir, arguments).await
-        }
-        "sample_ref_region" | "sample_ref_pixels" => {
-            ref_probe::execute_sample_ref_region(workspace_dir, arguments).await
         }
         "visual_search" | "search_visual" | "find_visual_reference" => {
             visual_search::execute_visual_search(workspace_dir, arguments)

@@ -581,9 +581,6 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                     .unwrap_or(false);
                             let has_custom_stage_kit = !seeded_kits.is_empty()
                                 || path.join("examples").join("index.html").is_file();
-                            let custom_kit_manifest = crate::studio::generic_kit_lint::load_kit_manifest(
-                                &path.join("examples"),
-                            );
                             let is_2d_collage_kit = path
                                 .join("examples")
                                 .join("script")
@@ -594,16 +591,12 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                 .join("script")
                                 .join("keynote-kit.js")
                                 .is_file();
-                            let scaffold_three_flag = if let Some(ref km) = custom_kit_manifest {
-                                if km.use_three { "true" } else { "false" }
-                            } else if is_2d_collage_kit || is_2d_keynote_kit {
+                            let scaffold_three_flag = if is_2d_collage_kit || is_2d_keynote_kit {
                                 "false"
                             } else {
                                 "true"
                             };
-                            let kit_glob_hint = if let Some(ref km) = custom_kit_manifest {
-                                format!("seeded kit scripts ({})", km.scripts.join(", "))
-                            } else if is_2d_collage_kit {
+                            let kit_glob_hint = if is_2d_collage_kit {
                                 "script/collage-*.js or script/story-runtime.js".to_string()
                             } else if is_2d_keynote_kit {
                                 "script/keynote-*.js or script/story-runtime.js".to_string()

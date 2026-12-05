@@ -291,22 +291,6 @@ pub fn resolve_parent_skill_or_voice_directive(
                 blocks.push(bp);
             }
 
-            let ref_kfs = crate::studio::reference_compare::discover_reference_keyframes(
-                std::path::Path::new(workspace_dir),
-                12.0,
-            );
-            if !ref_kfs.is_empty() {
-                let kf_list: Vec<String> = ref_kfs
-                    .iter()
-                    .take(12)
-                    .map(|k| format!("- t={:.2}s -> `{}`", k.timestamp, k.rel_path))
-                    .collect();
-                blocks.push(format!(
-                    "[Extracted Reference Keyframes on Disk]:\n{}\nUse `read` on any keyframe or `.aetheria/preview/comparison_strip.jpg` to inspect pixels directly, and run `capture_film_preview` (`compareToReference: true`) to measure RGB SSIM.",
-                    kf_list.join("\n")
-                ));
-            }
-
             if let Some(style_or_proj) =
                 crate::session::agent_turn::command_resolvers::resolve_motioncraft_style_readonly(
                     workspace_dir,
@@ -397,18 +381,7 @@ pub fn collect_reference_vision_images(
         return Vec::new();
     }
     let ws = std::path::Path::new(workspace_dir);
-    let frames_dir = ws.join("ref").join("extracted").join("frames");
-    let style_path = ws.join("ref").join("extracted").join("style.json");
-
-    let mut candidate_paths = if frames_dir.is_dir() {
-        crate::tool::ref_extractor::select_extracted_vision_keyframes(
-            &frames_dir,
-            style_path.is_file().then_some(style_path.as_path()),
-            max_frames,
-        )
-    } else {
-        Vec::new()
-    };
+    let mut candidate_paths: Vec<std::path::PathBuf> = Vec::new();
 
     if candidate_paths.is_empty() {
         let ref_dir = ws.join("ref");

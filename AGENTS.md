@@ -23,27 +23,17 @@ Aturan umum untuk AI agent (dan manusia) pada repo ini (**Windows-first: Tauri v
    - **Jangan sentuh `Cargo.toml`** tanpa alasan tugas (menginvalidasi seluruh cache dependensi Rust).
    - **Hindari cold `git worktree` rebuild** hanya untuk investigasi; periksa riwayat commit (`git show`/`git log`) lebih dulu.
    - Jalankan `npm run test:fast` (atau `-- --allow-dirty`) cukup **1× di akhir** pada tree beku (plus `node scripts/run-visual-regression.mjs` atau spec Playwright yang relevan).
-4. **Kolaborasi paralel multi-agent (wajib terisolasi):** Jika 2+ agent berjalan bersamaan, tiap agent wajib memakai `git worktree` + branch terpisah dengan kepemilikan file *disjoint* (tanpa overlap, `Cargo.toml` beku), cache Cargo terpisah atau non-bentrok (`target/.cargo-lock`), dan giliran E2E port live (`4196`/`5173`) tidak bersamaan — gabung ke `main` lalu jalankan `npm run test:fast` 1× di akhir (lihat [`MULTI-AGENT-COLLABORATION.md`](docs/agents/MULTI-AGENT-COLLABORATION.md)).
+4. **Kolaborasi paralel multi-agent (wajib terisolasi):** Jika 2+ agent berjalan bersamaan, tiap agent wajib memakai `git worktree` + branch terpisah dengan kepemilikan file *disjoint* (tanpa overlap, `Cargo.toml` beku), cache Cargo terpisah atau non-bentrok (`target/.cargo-lock`), dan giliran E2E port live (`4196`/`5173`) tidak bersamaan — gabung ke `main` lalu jalankan `npm run test:fast` 1× di akhir.
 
 ---
 
-## 3. Rujukan Terperinci (Baca Sesuai Area Tugas)
+## 3. Arah Pengerjaan & Rujukan
 
-* **Indeks seluruh dokumentasi:** [`docs/README.md`](docs/README.md)
-
-Rincian teknis dipisahkan agar file ini tetap ringkas — buka dokumen yang sesuai saja:
-
-* **Peta Repo, Ground-Truth Benchmarks, & Isolasi Path:** [`docs/agents/REPO-MAP-AND-BENCHMARKS.md`](docs/agents/REPO-MAP-AND-BENCHMARKS.md)
-* **Workflow Efisien, Cache Cargo, & Mode Build:** [`docs/agents/EFFICIENT-WORKFLOW.md`](docs/agents/EFFICIENT-WORKFLOW.md)
-* **Kolaborasi Multi-Agent Paralel (Worktree, Ownership, Lock & Port):** [`docs/agents/MULTI-AGENT-COLLABORATION.md`](docs/agents/MULTI-AGENT-COLLABORATION.md)
-* **Definisi Selesai (Gate Statis, E2E Checklist, Kebersihan Diff):** [`docs/agents/DEFINITION-OF-DONE.md`](docs/agents/DEFINITION-OF-DONE.md)
-* **Standar Kode Modular, React/TS, & Rust Engine:** [`docs/agents/CODING-STANDARDS.md`](docs/agents/CODING-STANDARDS.md)
-* **Sistem Desain UI & Paket Skill `.aetheria/skills/mg-*`:** [`docs/agents/UI-AND-SKILLS.md`](docs/agents/UI-AND-SKILLS.md)
-* **Visi Proyek Final & Pipeline Produksi Film:** [`docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md`](docs/architecture/final-project/AETHERIA-FINAL-PROJECT-VISION.md)
-* **Dokumen implementasi per fase Final Project (Pipeline Film Utuh, Fase 0–7):** [`docs/architecture/final-project/README.md`](docs/architecture/final-project/README.md)
-* **Ekstensi Blueprint Chickxel (Pilar 9-16, Bahasa Indonesia):** [`docs/architecture/chickxel-extension/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md`](docs/architecture/chickxel-extension/AETHERIA-EKSTENSI-BLUEPRINT-CHICKXEL.md)
-* **Dokumen implementasi per fase Fase 0–8 (Pilar 9–16, contoh kode referensi Chickxel):** [`docs/architecture/chickxel-extension/README.md`](docs/architecture/chickxel-extension/README.md)
-* **Roadmap Character Motion Engine (audit + Fase 0–11):** [`docs/architecture/gerak/README.md`](docs/architecture/gerak/README.md)
+* **Indeks dokumentasi:** [`docs/README.md`](docs/README.md)
+* **Aturan & Arah Pengerjaan Forma Core (WAJIB):** [`docs/ARAH-PENGERJAAN-FORMA.md`](docs/ARAH-PENGERJAAN-FORMA.md)
+  - Semua peningkatan kemampuan pemodelan 3D (organic modeling, advanced surface construction, Boolean, declarative sculpting, deformation, procedural geometry, topology management) **wajib** dikembangkan di dalam kernel `core/forma-core` yang sudah ada.
+  - **Dilarang** membuat geometry engine alternatif, sistem paralel, generator mesh terpisah di luar Forma, atau menambah LLM baru.
+  - Cara komunikasi LLM ↔ Forma, **Forma-Pipe**, **Forma-Lang**, **grammar GBNF**, dan mekanisme eksekusi transaksional **tidak diubah**.
 
 ---
 
@@ -58,4 +48,4 @@ Tidak diverifikasi: <apa + alasannya> | tidak ada
 Temuan di luar scope: <jika ada>
 ```
 
-`Selesai` hanya boleh dipakai bila seluruh gate di [`DEFINITION-OF-DONE.md`](docs/agents/DEFINITION-OF-DONE.md) lulus dan permintaan terpenuhi sepenuhnya. Jika ada gate yang gagal akibat kode pre-existing, buktikan pada baseline sebelumnya, laporkan di *Temuan di luar scope*, dan jangan memperbaikinya diam-diam di luar scope.
+`Selesai` hanya boleh dipakai bila seluruh verifikasi yang relevan lulus dan permintaan terpenuhi sepenuhnya. Jika ada gate yang gagal akibat kode pre-existing, buktikan pada baseline sebelumnya, laporkan di *Temuan di luar scope*, dan jangan memperbaikinya diam-diam di luar scope.

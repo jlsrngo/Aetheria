@@ -11,13 +11,11 @@ use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
 use crate::gltf_profile::ModelProfileSpec;
 use crate::gltf_variant::build_gltf_model_variant;
 use crate::lipsync::{load_wav_lipsync_track, LipSyncTrack};
-use crate::marker_solver::MarkerTrack;
 use crate::motion_clip_def::MotionClipDef;
 use crate::motion_library::MotionLibrary;
 use crate::part_attach::{prepare_part_set_with_palette, PreparedPartSet};
 use crate::schema::RigFilmSpec;
 use crate::skeleton::RigProportions;
-use crate::sprite_clip::LoadedSpriteClip;
 use crate::unified_anime_base::UnifiedAnimeRig;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -25,10 +23,8 @@ use std::path::{Path, PathBuf};
 pub(crate) struct SceneAssetCaches {
     pub bvh_cache: HashMap<String, BvhClip>,
     pub motion_clips_cache: HashMap<String, MotionClipDef>,
-    pub sprite_clips_cache: HashMap<String, LoadedSpriteClip>,
     pub gltf_models_cache: HashMap<String, LoadedGltfModel>,
     pub model_profiles_cache: HashMap<String, ModelProfileSpec>,
-    pub marker_tracks_cache: HashMap<String, MarkerTrack>,
     pub channel_motions_cache: HashMap<String, CompiledChannelMotion>,
     pub beat_intents_cache: HashMap<usize, Vec<(f32, CompiledChannelMotion)>>,
     pub beat_intent_warnings: Vec<String>,
@@ -101,7 +97,6 @@ pub(crate) fn preload_scene_assets(
     actor_styles: &HashMap<String, CharacterStyle>,
 ) -> Result<SceneAssetCaches, String> {
     let mut bvh_cache = HashMap::new();
-    let mut sprite_clips_cache = HashMap::new();
 
     // Validate & preload closed-vocabulary `clip_id` beats via `[PERIKSA]`
     let mut loaded_lib: Option<MotionLibrary> = None;
@@ -143,19 +138,6 @@ pub(crate) fn preload_scene_assets(
                                 bvh_cache.insert(rel.clone(), clip);
                             }
                         }
-                    }
-                }
-            }
-        }
-        for a in &spec.actors {
-            for rel_dir in a.sprite_clips.values() {
-                if !rel_dir.trim().is_empty()
-                    && !rel_dir.contains("..")
-                    && !sprite_clips_cache.contains_key(rel_dir)
-                {
-                    let p = root.join(rel_dir);
-                    if let Some(loaded) = LoadedSpriteClip::load_from_dir(&p) {
-                        sprite_clips_cache.insert(rel_dir.clone(), loaded);
                     }
                 }
             }
@@ -316,35 +298,6 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
-    // Preload isolated workspace Motion Capture Marker tracks (`markers/*.json`)
-    let mut marker_tracks_cache = HashMap::new();
-    for a in &spec.actors {
-        if let Some(ref rel_mk) = a.marker_track_path {
-            let rel = rel_mk.trim();
-            if rel.is_empty() {
-                continue;
-            }
-            if rel.contains("..") || PathBuf::from(rel).is_absolute() {
-                return Err(format!("Actor '{}' marker_track_path '{}' escapes isolated workspace", a.id, rel));
-            }
-            let root = project_root.ok_or_else(|| {
-                format!("Actor '{}' marker_track_path '{}' requires an isolated project root", a.id, rel)
-            })?;
-            if !marker_tracks_cache.contains_key(rel) {
-                let full = root.join(rel);
-                let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
-                let canon_file = full
-                    .canonicalize()
-                    .map_err(|e| format!("Failed locating marker_track_path '{}': {}", rel, e))?;
-                if !canon_file.starts_with(&canon_root) {
-                    return Err(format!("Actor '{}' marker_track_path '{}' escapes isolated workspace", a.id, rel));
-                }
-                let loaded = MarkerTrack::load_from_file(&canon_file)?;
-                marker_tracks_cache.insert(rel.to_string(), loaded);
-            }
-        }
-    }
-
     // Preload stateless numerical channel motion documents (`channel_motion_path` & `inline_channel_motion`)
     for a in &spec.actors {
         if let Some(ref inline_cm) = a.inline_channel_motion {
@@ -456,10 +409,8 @@ pub(crate) fn preload_scene_assets(
     Ok(SceneAssetCaches {
         bvh_cache,
         motion_clips_cache,
-        sprite_clips_cache,
         gltf_models_cache,
         model_profiles_cache,
-        marker_tracks_cache,
         channel_motions_cache,
         beat_intents_cache,
         beat_intent_warnings,

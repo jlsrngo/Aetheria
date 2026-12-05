@@ -638,30 +638,8 @@ pub fn inspect_workspace_film(html_path: &Path) -> FilmMeta {
             combined_source.push_str(code);
         }
     }
-    let mut lint = lint_html_film(&combined_source);
-
+    let lint = lint_html_film(&combined_source);
     let story_json_path = html_path.parent().map(|p| p.join("story.json"));
-    let story_lint_report = story_json_path
-        .as_ref()
-        .filter(|p| p.is_file())
-        .map(|p| super::story_lint::lint_story_file(p));
-    if let Some(ref srep) = story_lint_report {
-        if !srep.valid {
-            lint.valid = false;
-            for issue in &srep.issues {
-                lint.issues.push(super::motion_linter::FilmLintIssue {
-                    severity: "error".to_string(),
-                    code: issue.code.clone(),
-                    message: if issue.path.is_empty() {
-                        issue.hint.clone()
-                    } else {
-                        format!("[{}] {}", issue.path, issue.hint)
-                    },
-                    line: None,
-                });
-            }
-        }
-    }
 
     let default_title = html_path
         .parent()

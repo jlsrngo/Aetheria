@@ -176,7 +176,7 @@ fn process_attached_files_inner(
                         if !defer_video_frames {
                             let probed_dur = ffmpeg_bin
                                 .and_then(|ff| {
-                                    crate::studio::reference_compare::probe_video_duration_secs(
+                                    super::social_links::probe_video_duration_secs(
                                         ff,
                                         &vid_path,
                                     )
@@ -412,43 +412,6 @@ pub fn process_attached_files(
     (transcriptions, image_urls)
 }
 
-async fn extract_attached_video_blueprint(
-    workspace_dir: &str,
-    video_rel_path: &str,
-    image_urls: &mut Vec<String>,
-) -> Option<String> {
-    let ext_res = crate::tool::ref_extractor::execute_ref_extractor(
-        workspace_dir,
-        &serde_json::json!({
-            "videoPath": video_rel_path,
-            "outputDir": "ref/extracted"
-        }),
-    )
-    .await;
-
-    if ext_res.get("error").is_some() {
-        return None;
-    }
-
-    if let Some(imgs) = ext_res.get("_vision_images").and_then(|v| v.as_array()) {
-        for item in imgs {
-            if let Some(url) = item.as_str() {
-                if !url.is_empty() && !image_urls.iter().any(|existing| existing == url) {
-                    image_urls.push(url.to_string());
-                }
-            }
-        }
-    }
-
-    let report_path = ext_res
-        .get("reportPath")
-        .and_then(|v| v.as_str())
-        .unwrap_or("ref/extracted/ref_report.md");
-    Some(report_path.to_string())
-}
-
-/// Async attachment ingestion that also runs MotionClone `ref_extractor` on local video attachments
-/// so `ref/extracted/style.json`, `ref_report.md`, and temporal keyframes exist on turn 1.
 pub async fn process_attached_files_and_blueprints(
     workspace_dir: &str,
     files: Option<&Value>,
@@ -459,12 +422,7 @@ pub async fn process_attached_files_and_blueprints(
 
     for vid in saved_videos {
         let mut blueprint_imgs = Vec::new();
-        let report_opt = extract_attached_video_blueprint(
-            workspace_dir,
-            &vid.rel_path,
-            &mut blueprint_imgs,
-        )
-        .await;
+        let report_opt: Option<String> = None;
 
         if blueprint_imgs.is_empty() {
             let ref_dir = resolve_workspace_ref_dir(workspace_dir);

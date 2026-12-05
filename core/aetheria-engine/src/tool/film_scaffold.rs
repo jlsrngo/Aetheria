@@ -1192,7 +1192,7 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
     } else {
         "3d-soft-clay".to_string()
     };
-    let story_lint_report = if story_path.is_file() {
+    if story_path.is_file() {
         if let Ok(raw_s) = std::fs::read_to_string(&story_path) {
             if let Ok(sv) = serde_json::from_str::<Value>(&raw_s) {
                 if let Some(r) = sv.get("renderer").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
@@ -1209,10 +1209,8 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
                 }
             }
         }
-        Some(crate::studio::story_lint::lint_story_file(&story_path))
-    } else {
-        None
-    };
+    }
+    let _ = (&story_renderer, &custom_story_scripts);
 
     let mut wrote_hybrid_starter = false;
     if is_hybrid_mode {
@@ -1235,29 +1233,7 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
             );
         }
     } else if effective_manage_index {
-        let html = if is_story_mode {
-            if let Some(kit) = crate::studio::generic_kit_lint::load_kit_manifest(&film_dir) {
-                crate::studio::generic_kit_lint::render_generic_kit_index_html(
-                    &kit,
-                    &manifest.title,
-                    manifest.width,
-                    manifest.height,
-                    &custom_story_scripts,
-                    lock.is_some(),
-                )
-            } else {
-                crate::studio::story_lint::render_story_index_html_for_renderer(
-                    &story_renderer,
-                    &manifest.title,
-                    manifest.width,
-                    manifest.height,
-                    &custom_story_scripts,
-                    lock.is_some(),
-                )
-            }
-        } else {
-            render_managed_index_html(&manifest, lock.is_some())
-        };
+        let html = render_managed_index_html(&manifest, lock.is_some());
         if let Err(e) = std::fs::write(&index_path, &html) {
             return json!({
                 "ok": false,
@@ -1351,11 +1327,6 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
     }
     if is_story_mode {
         result["storyMode"] = json!(true);
-        if let Some(ref srep) = story_lint_report {
-            result["storyLint"] = serde_json::to_value(srep).unwrap_or(Value::Null);
-            result["customShots"] = json!(srep.custom_shots);
-            result["totalShots"] = json!(srep.total_shots);
-        }
     }
     result
 }

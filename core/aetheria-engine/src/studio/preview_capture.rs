@@ -315,17 +315,7 @@ pub(crate) fn resolve_default_preview_timestamps(
     } else {
         14
     };
-    if requested_timestamps.is_empty() && (should_compare || has_reference) {
-        let aligned = super::reference_compare::recommended_reference_timestamps_for_film(
-            ref_root,
-            film_root,
-            duration,
-            align_budget,
-        );
-        if !aligned.is_empty() {
-            return aligned;
-        }
-    }
+    let _ = (should_compare, has_reference, ref_root, film_root, align_budget);
     if requested_timestamps.is_empty() && !story_midpoints.is_empty() {
         return story_midpoints
             .iter()
@@ -464,16 +454,8 @@ async fn run_cdp_preview_capture(
         .map_err(CdpAttemptError::WarmTransport)?;
     }
 
-    let ref_root = if super::reference_compare::discover_reference_keyframes(args.ws_root, meta.duration)
-        .is_empty()
-        && args.film_root != args.ws_root
-    {
-        args.film_root.to_path_buf()
-    } else {
-        args.ws_root.to_path_buf()
-    };
-    let has_reference =
-        !super::reference_compare::discover_reference_keyframes(&ref_root, meta.duration).is_empty();
+    let ref_root = args.ws_root.to_path_buf();
+    let has_reference = false;
     let (should_compare, compare_to_reference_overridden) = resolve_effective_reference_policy(
         has_reference,
         args.options.compare_to_reference,
@@ -848,15 +830,8 @@ pub async fn capture_film_preview_with_full_options(
     let story_json_path = film_root.join("story.json");
     let has_story_json = story_json_path.is_file();
     let qc_frames_per_shot = if options.frames_per_shot == Some(9) { 9 } else { 3 };
-    let story_triplets = if has_story_json {
-        super::story_lint::story_shot_qc_samples(
-            &story_json_path,
-            qc_frames_per_shot,
-            options.strip_shot_id.as_deref(),
-        )
-    } else {
-        Vec::new()
-    };
+    let story_triplets: Vec<(String, &'static str, f64)> = Vec::new();
+    let _ = (&story_json_path, qc_frames_per_shot);
     let story_midpoints: Vec<(String, f64)> = story_triplets
         .iter()
         .map(|(id, _, t)| (id.clone(), *t))
@@ -971,96 +946,11 @@ pub async fn capture_film_preview_with_full_options(
 
     let anti_cheat = super::fidelity_guard::validate_film_anti_cheat(&film_root);
 
-    let (reference_comparison, comparison_strip_data_url) = if should_compare {
-        match super::reference_compare::compare_preview_to_reference(
-            &ref_root,
-            &film_root,
-            meta.duration,
-            &frames,
-            options.pass_threshold.unwrap_or(DEFAULT_REFERENCE_PASS_THRESHOLD),
-            options.forced_scene_id.as_deref(),
-            options.write_scene_beat_strips.unwrap_or(true),
-        )
-        .await
-        {
-            Ok((mut cmp_json, strip_url)) => {
-                if cmp_json.get("ok").and_then(Value::as_bool) == Some(true) {
-                    let overall = cmp_json
-                        .get("overallFidelity")
-                        .and_then(Value::as_f64)
-                        .unwrap_or(0.0);
-                    let hist = super::fidelity_guard::record_fidelity_score(&project_key, overall);
-                    let target_worst =
-                        super::fidelity_guard::build_target_worst_scenes(&film_root, &cmp_json);
-                    let rolled_back_scenes = if options.disable_auto_rollback {
-                        Vec::new()
-                    } else {
-                        super::fidelity_guard::reconcile_per_scene_snapshots_and_rollback(
-                            &film_root,
-                            runtime_errors.is_empty(),
-                            &cmp_json,
-                        )
-                    };
-                    if let Some(obj) = cmp_json.as_object_mut() {
-                        obj.insert("attempt".to_string(), json!(hist.attempt));
-                        obj.insert("previousOverall".to_string(), json!(hist.previous_overall));
-                        obj.insert("scoreDelta".to_string(), json!(hist.score_delta));
-                        obj.insert(
-                            "regressedFromPrevious".to_string(),
-                            json!(hist.regressed_from_previous),
-                        );
-                        obj.insert("targetWorstScenes".to_string(), json!(target_worst));
-                        if !rolled_back_scenes.is_empty() {
-                            obj.insert(
-                                "autoRolledBackScenes".to_string(),
-                                json!(rolled_back_scenes),
-                            );
-                        }
-                    }
-                }
-                (Some(cmp_json), strip_url)
-            }
-            Err(err) => (
-                Some(json!({
-                    "ok": false,
-                    "error": err,
-                })),
-                None,
-            ),
-        }
-    } else {
-        (None, None)
-    };
+    let _ = (&ref_root, should_compare);
+    let (reference_comparison, comparison_strip_data_url): (Option<Value>, Option<String>) = (None, None);
 
-    let (story_qa, story_contact_sheet_data_url) = if has_story_json {
-        let story_lint = super::story_lint::lint_story_file(&story_json_path);
-        let rolled_back = super::story_lint::reconcile_story_snapshot_and_rollback(
-            &film_root,
-            story_lint.valid,
-            failed_shots.len(),
-            runtime_errors.len(),
-        );
-        let qa_json = json!({
-            "mode": "story",
-            "framesPerShot": qc_frames_per_shot,
-            "lintValid": story_lint.valid,
-            "lintIssues": story_lint.issues,
-            "totalShots": story_lint.total_shots,
-            "customShots": story_lint.custom_shots,
-            "failedShots": failed_shots,
-            "shotReport": shot_report_val,
-            "directorWarnings": shot_state.as_ref().and_then(|s| s.get("directorWarnings")).cloned().unwrap_or_else(|| json!([])),
-            "storyWarnings": shot_state.as_ref().and_then(|s| s.get("storyWarnings")).cloned().unwrap_or_else(|| json!([])),
-            "audioEventsCount": shot_state.as_ref().and_then(|s| s.get("audioEventsCount")).cloned().unwrap_or(json!(0)),
-            "storyStats": shot_state.as_ref().and_then(|s| s.get("storyStats")).cloned().unwrap_or(Value::Null),
-            "contactSheetRelPath": contact_sheet_rel,
-            "autoRolledBack": rolled_back,
-            "maxCorrectionPasses": 1
-        });
-        (Some(qa_json), sheet_data_url)
-    } else {
-        (None, None)
-    };
+    let _ = (has_story_json, &failed_shots, &shot_report_val, &shot_state, &contact_sheet_rel, &sheet_data_url);
+    let (story_qa, story_contact_sheet_data_url): (Option<Value>, Option<String>) = (None, None);
 
     crate::tool::film_state::record_preview_state(&film_root, runtime_errors.len());
 
