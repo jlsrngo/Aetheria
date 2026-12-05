@@ -844,6 +844,18 @@ mod full_forma_bridge {
 
 pub use full_forma_bridge::*;
 
+/// Maximum Forma-Pipe/Compact script size (64 KiB) accepted from untrusted LLM inputs.
+pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
+
+/// Canonical sandboxed `forma_core::Scene` constructor for all non-test Aetheria code.
+/// Disables arbitrary filesystem imports (`allow_fs_import = false`).
+pub fn new_sandboxed_forma_scene() -> Scene {
+    let mut scene = Scene::new();
+    scene.allow_fs_import = false;
+    scene.fs_import_root = None;
+    scene
+}
+
 /// Transactional modeling session backed by `forma_core::Scene` with copy-on-write rollback.
 pub struct FormaSceneSession {
     pub scene: Scene,
@@ -858,8 +870,41 @@ impl Default for FormaSceneSession {
 impl FormaSceneSession {
     pub fn new() -> Self {
         Self {
-            scene: Scene::new(),
+            scene: new_sandboxed_forma_scene(),
         }
+    }
+
+    /// Safely loads a workspace-relative mesh asset into memory after verifying no `..` traversal
+    /// and no symlink escape outside `workspace_root`.
+    pub fn insert_workspace_asset(
+        &mut self,
+        workspace_root: &std::path::Path,
+        rel_path: &str,
+    ) -> Result<(), String> {
+        let trimmed = rel_path.trim();
+        if trimmed.is_empty()
+            || trimmed.contains("..")
+            || std::path::Path::new(trimmed).is_absolute()
+        {
+            return Err(format!(
+                "[PERIKSA] asset path '{}' escapes isolated workspace",
+                rel_path
+            ));
+        }
+        let canon_root = std::fs::canonicalize(workspace_root)
+            .map_err(|e| format!("[PERIKSA] invalid workspace root: {e}"))?;
+        let canon_file = std::fs::canonicalize(workspace_root.join(trimmed))
+            .map_err(|e| format!("[PERIKSA] cannot resolve asset '{}': {e}", trimmed))?;
+        if !canon_file.starts_with(&canon_root) {
+            return Err(format!(
+                "[PERIKSA] symlink/path '{}' escapes isolated workspace",
+                rel_path
+            ));
+        }
+        let bytes = std::fs::read(&canon_file)
+            .map_err(|e| format!("[PERIKSA] failed reading asset '{}': {e}", trimmed))?;
+        self.scene.insert_asset(trimmed, bytes);
+        Ok(())
     }
 
     pub fn insert_mesh(&mut self, name: &str, mesh: &MeshData) -> Result<MeshInvariants, String> {
@@ -883,8 +928,25 @@ impl FormaSceneSession {
         code: &str,
         strict: bool,
     ) -> Result<forma_lang::workflow::EvalCritiqueResult, String> {
-        forma_lang::workflow::eval_with_critique(&mut self.scene, dialect, code, strict)
-            .map_err(|e| format!("[PERIKSA] {e}"))
+        if code.len() > MAX_FORMA_SCRIPT_BYTES {
+            return Err(format!(
+                "[PERIKSA] Forma script ({} bytes) exceeds 64 KiB sandbox limit ({MAX_FORMA_SCRIPT_BYTES} bytes)",
+                code.len()
+            ));
+        }
+        let tx = self.scene.begin_transaction();
+        let res = forma_lang::workflow::eval_with_critique(&mut self.scene, dialect, code, strict)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
+        let total_tris: usize = res.observation.parts.iter().map(|p| p.1.tris).sum();
+        if total_tris > crate::parametric::generator::MAX_GENERATED_TRIS {
+            self.scene.abort_transaction(tx);
+            return Err(format!(
+                "[PERIKSA] Forma script output ({total_tris} tris) exceeds MAX_GENERATED_TRIS ({})",
+                crate::parametric::generator::MAX_GENERATED_TRIS
+            ));
+        }
+        self.scene.commit_transaction(tx);
+        Ok(res)
     }
 
     pub fn inspect(&self, query: forma_lang::workflow::InspectQuery<'_>) -> Result<String, String> {

@@ -42,6 +42,11 @@ pub fn facade_division_poly(
     mullion_w: f32,
     mullion_d: f32,
 ) -> Result<PolyMesh, String> {
+    if !width.is_finite() || width <= 0.0 || !floor_height.is_finite() || floor_height <= 0.0 {
+        return Err(format!(
+            "[PERIKSA] facade_division width ({width}) and floor_height ({floor_height}) must be finite > 0"
+        ));
+    }
     let cols = cols.clamp(1, 24);
     let floors = floors.clamp(1, 32);
     let total_h = (floor_height * floors as f32) as f64;
@@ -93,13 +98,10 @@ pub fn facade_division(
     floors: usize,
     mullion_w: f32,
     mullion_d: f32,
-) -> MeshData {
+) -> Result<MeshData, String> {
     facade_division_poly(width, floor_height, cols, floors, mullion_w, mullion_d)
         .map(|p| poly_mesh_to_mesh_data(&p))
-        .unwrap_or_else(|_| MeshData {
-            vertices: Vec::new(),
-            indices: Vec::new(),
-        })
+        .map_err(|e| format!("[PERIKSA] facade_division failed: {e}"))
 }
 
 pub fn snap_to_floor(mesh: &MeshData, floor_y: f32) -> MeshData {

@@ -1,7 +1,7 @@
 //! Pilar 1: Raster -> Edge-Weighted OKLab Quantized Regions + Vector Outline -> Smooth SVG / Crisp Cutout.
 //!
 //! Clean-room Rust pipeline connecting Chickxel-inspired perceptual quantization, ink skeleton cleanup,
-//! crack-edge contour tracing, and Schneider Bezier / tiny-skia rendering to `cutout_slice`.
+//! crack-edge contour tracing, and Schneider Bezier / tiny-skia rendering.
 
 use crate::oklab::{
     closest_palette_with_shade_guard, hue_diff_deg, oklab_dist, oklab_dist_sq, oklab_hue_weighted_dist,

@@ -46,14 +46,45 @@ thread_local! {
     static STATE: RefCell<WasmState> = RefCell::new(WasmState::new());
 }
 
+/// Reads a caller-provided UTF-8 byte slice from WASM linear memory.
+///
+/// # Safety
+///
+/// When `len > 0`, `ptr` must be valid for reads of `len` bytes for the duration of this call.
 unsafe fn read_utf8(ptr: *const u8, len: usize) -> Result<String, String> {
     if len == 0 {
         return Ok(String::new());
     }
-    let slice = std::slice::from_raw_parts(ptr, len);
+    if ptr.is_null() {
+        return Err("null pointer with non-zero length".to_string());
+    }
+    if len > isize::MAX as usize {
+        return Err(format!("slice length {len} exceeds isize::MAX"));
+    }
+    // SAFETY: Caller guarantees `ptr` is valid for reads of `len` bytes; we checked `ptr` is
+    // non-null and `len <= isize::MAX`.
+    let slice = unsafe { std::slice::from_raw_parts(ptr, len) };
     std::str::from_utf8(slice)
-        .map(|s| s.to_string())
+        .map(str::to_owned)
         .map_err(|e| format!("invalid utf-8: {e}"))
+}
+
+/// Copies a caller-provided byte slice from WASM linear memory.
+///
+/// # Safety
+///
+/// When `len > 0` and `ptr` is non-null, `ptr` must be valid for reads of `len` bytes for the
+/// duration of this call.
+unsafe fn read_bytes(ptr: *const u8, len: usize) -> Result<Vec<u8>, String> {
+    if len == 0 || ptr.is_null() {
+        return Ok(Vec::new());
+    }
+    if len > isize::MAX as usize {
+        return Err(format!("slice length {len} exceeds isize::MAX"));
+    }
+    // SAFETY: Caller guarantees `ptr` is valid for reads of `len` bytes; we checked `ptr` is
+    // non-null and `len <= isize::MAX`.
+    Ok(unsafe { std::slice::from_raw_parts(ptr, len) }.to_vec())
 }
 
 #[no_mangle]
@@ -171,10 +202,9 @@ pub extern "C" fn forma_session_insert_asset(
         Ok(s) => s,
         Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
     };
-    let bytes = if data_len == 0 || data_ptr.is_null() {
-        Vec::new()
-    } else {
-        unsafe { std::slice::from_raw_parts(data_ptr, data_len) }.to_vec()
+    let bytes = match unsafe { read_bytes(data_ptr, data_len) } {
+        Ok(b) => b,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
     };
     STATE.with(|st| {
         let mut s = st.borrow_mut();
@@ -711,12 +741,11 @@ pub extern "C" fn forma_session_verify_against(
         Ok(_) => "glb".to_string(),
         Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
     };
-    let ref_bytes = if ref_len == 0 {
-        &[][..]
-    } else {
-        unsafe { std::slice::from_raw_parts(ref_ptr, ref_len) }
+    let ref_bytes = match unsafe { read_bytes(ref_ptr, ref_len) } {
+        Ok(b) => b,
+        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
     };
-    let ref_mesh = match forma_core::import::import_mesh_bytes(ref_bytes, &ext) {
+    let ref_mesh = match forma_core::import::import_mesh_bytes(&ref_bytes, &ext) {
         Ok(m) => m,
         Err(e) => return STATE.with(|st| st.borrow_mut().set_err(format!("reference import error: {e}"))),
     };

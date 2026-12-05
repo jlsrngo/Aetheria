@@ -87,7 +87,7 @@ fn part8_grammar_operators_and_unknown_op_guard() {
     assert_eq!(grid.indices.len(), ext.indices.len() * 6);
     let mir = forma_mirror_mesh(&ext, true, false, false).unwrap();
     assert_eq!(mir.indices.len(), ext.indices.len() * 2);
-    let fac = facade_division(4.0, 3.0, 4, 2, 0.1, 0.1);
+    let fac = facade_division(4.0, 3.0, 4, 2, 0.1, 0.1).unwrap();
     assert!(!fac.vertices.is_empty());
 
     let bad_op = OperatorSpec {
