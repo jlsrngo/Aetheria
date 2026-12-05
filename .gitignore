@@ -37,6 +37,7 @@ out/
 testing/
 *.traineddata
 scratch/
+.cache/
 
 # Runtime sessions & workspace caches
 .aetheria/sessions/
