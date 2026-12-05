@@ -1,19 +1,34 @@
 # Attribution & License Notice — Forma
 
-All Forma crates and grammar/WASM assets vendored into AetheriaNexus originate from [wrong-nebula/forma](https://github.com/wrong-nebula/forma) (upstream `v0.4.5`, commit `91b530c`) under the **GNU General Public License v3.0 or later (`GPL-3.0-or-later`)**.
+Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lock.json`.
 
-## Adopted Upstream Crates & Assets
+- **Upstream Repository:** https://github.com/wrong-nebula/forma.git
+- **Pinned Commit SHA:** `91b530c3827dd2c85edc5704e29312062acdf361`
+- **Crate Version:** `0.4.2`
+- **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`, see [`LICENSE`](./LICENSE))
 
-- `core/forma-core/` (from `crates/forma-core`): Geometry kernel (`PolyMesh`, primitives, curves, boolean CSG, deform, remesh, UV/UV-policy, semantic selectors, spatial clearance/contact, `features.rs` compiler, `MeshInvariants`, `Scene` transactional state, GLB/OBJ/STL/STEP/3MF import/export, `render.rs`). License: [`core/forma-core/LICENSE`](./LICENSE).
-- `core/forma-lang/` (from `crates/forma-lang`): `Forma-Pipe` (`Dialect::Pipe`) and `Forma-Compact` (`Dialect::Compact`) parsers/evaluators, progressive disclosure specs (`SPEC_PIPE`, `SPEC_COMPACT`, `SPEC_PIPE_GBNF`), plus extracted pure-Rust `workflow.rs` (`eval_with_critique`, `inspect_route`, `tx_dispatch`, `export_target_bytes`, `process_mesh_bytes`, `inspect_mesh_bytes`).
-- `core/forma-print/` (from `crates/forma-print`): Pure-Rust 3D printability DFM library (9 checks, BVH, printer/material profiles, orientation optimizer, diagnostic heatmap, `.3mf` & mm `.step` exporters), excluding standalone binary/stdio MCP wrappers (`main.rs`, `mcp.rs`, `cli_and_mcp.rs`).
-- `core/forma-wasm/` (from `crates/forma-wasm`): WebAssembly browser library compiling Forma (`forma-core` + `forma-lang`) to `apps/public/wasm/forma.wasm`, wrapped by `apps/src/lib/forma/` (`edge.mjs`, `forma.worker.ts`, `workerClient.ts`).
-- `grammar/forma_pipe.gbnf` (from `grammar/forma_pipe.gbnf`): Context-free GBNF grammar for constrained LLM generation.
-- `docs/references/forma/` (from upstream `SKILL.md`, `AGENTS.md`, `docs/explanation/architecture.md`): Provenance & design reference.
+## Vendored Crates
 
-## Integration Boundaries
+| Crate | Total Files | Identical | Patched | Overlay |
+|---|---:|---:|---:|---:|
+| `forma-core` | 37 | 32 | 2 | 3 |
+| `forma-lang` | 13 | 10 | 1 | 2 |
+| `forma-print` | 10 | 8 | 2 | 0 |
+| `forma-wasm` | 2 | 1 | 1 | 0 |
 
-- Native Rust adapter: [`core/aetheria-rig/src/parametric/forma_bridge.rs`](../../core/aetheria-rig/src/parametric/forma_bridge.rs)
-- LLM Artist & tools: [`core/aetheria-engine/src/studio/artist_3d.rs`](../../core/aetheria-engine/src/studio/artist_3d.rs), [`core/aetheria-engine/src/tool/rig_studio.rs`](../../core/aetheria-engine/src/tool/rig_studio.rs), [`core/aetheria-engine/src/tool/mesh_process.rs`](../../core/aetheria-engine/src/tool/mesh_process.rs)
-- Browser WebWorker runtime: [`apps/src/lib/forma/workerClient.ts`](../../apps/src/lib/forma/workerClient.ts) & [`apps/public/wasm/forma.wasm`](../../apps/public/wasm/forma.wasm)
-- No external CLI, MCP server, HTTP daemon, Blender, or Remotion binaries are required at runtime.
+## Saved Patches (`core/forma-patches/`)
+
+- `core/forma-patches/forma-core/src/export.rs.patch`: Fix unused mut warning in export module (upstreamed in 5cecae8).
+- `core/forma-patches/forma-core/src/lib.rs.patch`: Expose pub mod verify overlay in forma-core crate root.
+- `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod workflow overlay in forma-lang crate root.
+- `core/forma-patches/forma-print/Cargo.toml.patch`: Local patch on forma-print/Cargo.toml
+- `core/forma-patches/forma-print/src/lib.rs.patch`: Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).
+- `core/forma-patches/forma-wasm/src/lib.rs.patch`: Add forma_session_verify_quality export on top of upstream WASM FFI.
+
+## Registered Aetheria Overlays
+
+- `core/forma-core/ATTRIBUTION.md`: Generated upstream provenance and divergence ledger notice.
+- `core/forma-core/LICENSE`: Upstream GPL-3.0-or-later LICENSE copied from upstream repository root.
+- `core/forma-core/src/verify.rs`: Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python.
+- `core/forma-lang/src/workflow.rs`: Pure-Rust in-process workflow adapters (eval_with_critique, inspect_route, tx_dispatch, export/process/inspect) verified against forma-cli/mcp/server.
+- `core/forma-lang/tests/canonical_tasks_and_cegar.rs`: Aetheria integration tests verifying canonical Forma-Pipe tasks and CEGAR workflow loops.

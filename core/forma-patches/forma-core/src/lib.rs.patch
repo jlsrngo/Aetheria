@@ -1,0 +1,21 @@
+diff --git a/crates/forma-core/src/lib.rs b/crates/forma-core/src/lib.rs
+index 0084e4f..696841f 100644
+--- a/crates/forma-core/src/lib.rs
++++ b/crates/forma-core/src/lib.rs
+@@ -30,6 +30,7 @@ pub mod spatial;
+ pub mod units;
+ pub mod uv;
+ pub mod uv_policy;
++pub mod verify;
+ 
+ pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
+ pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};
+@@ -38,3 +39,8 @@ pub use scene::{Observation, Scene, SceneError};
+ pub use selector::{EdgeSelector, FaceSelector};
+ pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
+ pub use units::Unit;
++pub use verify::{
++    check_sliceability, compute_volumetric_iou, points_inside_winding,
++    verify_mesh_against_reference, verify_uv_layout, SliceabilityReport, UvLayoutAudit,
++    VerifyOptions, VerifyResult,
++};

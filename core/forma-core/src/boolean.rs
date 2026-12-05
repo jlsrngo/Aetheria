@@ -439,21 +439,16 @@ fn ray_tri_intersect(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3) -> Ray
 /// Half solid angle `atan2(det, denom)` subtended by triangle `t` at `p`
 /// (Van Oosterom & Strackee; sum over a closed mesh equals `2*PI * winding_number`).
 #[inline]
-pub(crate) fn tri_vertices_half_solid_angle(v0: Vec3, v1: Vec3, v2: Vec3, p: Vec3) -> f64 {
-    let a = v0 - p;
-    let b = v1 - p;
-    let c = v2 - p;
+fn tri_half_solid_angle(t: &Tri, p: Vec3) -> f64 {
+    let a = t.v[0] - p;
+    let b = t.v[1] - p;
+    let c = t.v[2] - p;
     let la = a.len();
     let lb = b.len();
     let lc = c.len();
     let det = a.dot(b.cross(c));
     let denom = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
     det.atan2(denom)
-}
-
-#[inline]
-fn tri_half_solid_angle(t: &Tri, p: Vec3) -> f64 {
-    tri_vertices_half_solid_angle(t.v[0], t.v[1], t.v[2], p)
 }
 
 fn winding_number(tris: &[Tri], p: Vec3) -> f64 {

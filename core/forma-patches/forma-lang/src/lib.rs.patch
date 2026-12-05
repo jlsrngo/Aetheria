@@ -1,0 +1,12 @@
+diff --git a/crates/forma-lang/src/lib.rs b/crates/forma-lang/src/lib.rs
+index e2af74e..cb07c27 100644
+--- a/crates/forma-lang/src/lib.rs
++++ b/crates/forma-lang/src/lib.rs
+@@ -7,6 +7,7 @@
+ 
+ pub mod compact;
+ pub mod pipeline;
++pub mod workflow;
+ 
+ use forma_core::{Observation, Scene};
+ #[cfg(not(target_arch = "wasm32"))]

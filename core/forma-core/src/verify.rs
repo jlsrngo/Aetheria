@@ -5,13 +5,155 @@
 //! `bench/gate_verify.py`, and `bench/colab_autoresearch_w2.py`) so native Rust tools,
 //! AI Artist evaluation, and `wasm32` browser Workers run them with zero Python runtime deps.
 
-use crate::boolean::tri_vertices_half_solid_angle;
 use crate::invariants::MeshInvariants;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
-use crate::spatial::section_z_with_closure;
+use crate::spatial::SectionReport;
 use serde::{Deserialize, Serialize};
 use std::f64::consts::PI;
+
+#[inline]
+fn tri_vertices_half_solid_angle(v0: Vec3, v1: Vec3, v2: Vec3, p: Vec3) -> f64 {
+    let a = v0 - p;
+    let b = v1 - p;
+    let c = v2 - p;
+    let la = a.len();
+    let lb = b.len();
+    let lc = c.len();
+    let det = a.dot(b.cross(c));
+    let denom = la * lb * lc + a.dot(b) * lc + b.dot(c) * la + c.dot(a) * lb;
+    det.atan2(denom)
+}
+
+fn section_z_with_closure(mesh: &PolyMesh, z: f64) -> (SectionReport, bool) {
+    let mut segs: Vec<((f64, f64), (f64, f64))> = Vec::new();
+    let mut min_x = f64::INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+
+    for fi in 0..mesh.faces.len() {
+        for [ia, ib, ic] in mesh.triangulate_face(fi) {
+            let v = [mesh.verts[ia], mesh.verts[ib], mesh.verts[ic]];
+            let d = [v[0].z - z, v[1].z - z, v[2].z - z];
+            let above = [d[0] >= 0.0, d[1] >= 0.0, d[2] >= 0.0];
+            let cnt = above.iter().filter(|&&b| b).count();
+            if cnt == 0 || cnt == 3 {
+                continue;
+            }
+            let mut pts: [(f64, f64); 2] = [(0.0, 0.0); 2];
+            let mut k = 0;
+            for i in 0..3 {
+                let j = (i + 1) % 3;
+                if above[i] != above[j] {
+                    let t = d[i] / (d[i] - d[j]);
+                    let p = v[i].lerp(v[j], t);
+                    if k < 2 {
+                        pts[k] = (p.x, p.y);
+                        k += 1;
+                    }
+                }
+            }
+            if k == 2 {
+                let len = (pts[1].0 - pts[0].0).hypot(pts[1].1 - pts[0].1);
+                if len > 1e-9 {
+                    let n = (v[1] - v[0]).cross(v[2] - v[0]);
+                    let seg_dx = pts[1].0 - pts[0].0;
+                    let seg_dy = pts[1].1 - pts[0].1;
+                    let oriented = if seg_dy * n.x - seg_dx * n.y >= 0.0 {
+                        (pts[0], pts[1])
+                    } else {
+                        (pts[1], pts[0])
+                    };
+                    for &(x, y) in &[oriented.0, oriented.1] {
+                        min_x = min_x.min(x);
+                        min_y = min_y.min(y);
+                        max_x = max_x.max(x);
+                        max_y = max_y.max(y);
+                    }
+                    segs.push(oriented);
+                }
+            }
+        }
+    }
+
+    if segs.is_empty() {
+        return (
+            SectionReport {
+                z,
+                area: 0.0,
+                perimeter: 0.0,
+                loops: 0,
+                bbox_min: [0.0, 0.0],
+                bbox_max: [0.0, 0.0],
+                size: [0.0, 0.0],
+            },
+            false,
+        );
+    }
+
+    let mut area2 = 0.0f64;
+    let mut perimeter = 0.0f64;
+    for &(a, b) in &segs {
+        area2 += a.0 * b.1 - b.0 * a.1;
+        perimeter += (b.0 - a.0).hypot(b.1 - a.1);
+    }
+
+    let mut used = vec![false; segs.len()];
+    let mut loops = 0usize;
+    let mut all_closed = true;
+    let tol2 = 1e-8;
+    for start in 0..segs.len() {
+        if used[start] {
+            continue;
+        }
+        loops += 1;
+        used[start] = true;
+        let mut cur = segs[start].1;
+        let origin = segs[start].0;
+        let mut closed = false;
+        for _ in 0..segs.len() {
+            if (cur.0 - origin.0).powi(2) + (cur.1 - origin.1).powi(2) < tol2 {
+                closed = true;
+                break;
+            }
+            let mut next_idx = None;
+            let mut best_d2 = 1e-4;
+            for j in 0..segs.len() {
+                if used[j] {
+                    continue;
+                }
+                let d2 = (segs[j].0 .0 - cur.0).powi(2) + (segs[j].0 .1 - cur.1).powi(2);
+                if d2 < best_d2 {
+                    best_d2 = d2;
+                    next_idx = Some(j);
+                }
+            }
+            if let Some(ni) = next_idx {
+                used[ni] = true;
+                cur = segs[ni].1;
+            } else {
+                break;
+            }
+        }
+        if !closed && (cur.0 - origin.0).powi(2) + (cur.1 - origin.1).powi(2) >= tol2 {
+            all_closed = false;
+        }
+    }
+
+    (
+        SectionReport {
+            z,
+            area: 0.5 * area2.abs(),
+            perimeter,
+            loops,
+            bbox_min: [min_x, min_y],
+            bbox_max: [max_x, max_y],
+            size: [max_x - min_x, max_y - min_y],
+        },
+        all_closed,
+    )
+}
 
 /// Options & grading thresholds matching Forma `bench/verify.py`.
 #[derive(Debug, Clone, Serialize, Deserialize)]

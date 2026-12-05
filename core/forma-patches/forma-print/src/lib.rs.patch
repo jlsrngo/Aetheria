@@ -1,0 +1,73 @@
+diff --git a/crates/forma-print/src/lib.rs b/crates/forma-print/src/lib.rs
+index 94998fa..64f5103 100644
+--- a/crates/forma-print/src/lib.rs
++++ b/crates/forma-print/src/lib.rs
+@@ -1,11 +1,10 @@
+ //! forma-print: Pure-Rust 3D printing DFM audit, unit bridging, orientation,
+-//! diagnostic heatmap, slicer-ready .3mf / .step export, CLI, and opt-in MCP.
++//! diagnostic heatmap, and slicer-ready .3mf / .step library.
+ 
+ pub mod bvh;
+ pub mod dfm;
+ pub mod export_3mf;
+ pub mod heatmap;
+-pub mod mcp;
+ pub mod orient;
+ pub mod profiles;
+ pub mod units;
+@@ -38,6 +37,7 @@ use forma_core::import::import_mesh_bytes_with_opts;
+ use forma_core::math::{Aabb, Vec3};
+ use forma_core::{PolyMesh, Scene};
+ use forma_lang::{eval_script, Dialect};
++#[cfg(not(target_arch = "wasm32"))]
+ use std::io::Read;
+ use std::path::Path;
+ 
+@@ -695,6 +695,7 @@ pub fn load_mesh_bytes(bytes: &[u8], ext: &str, label: &str) -> Result<LoadedInp
+     })
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ fn looks_like_binary_stl(buf: &[u8]) -> bool {
+     if buf.len() < 84 {
+         return false;
+@@ -703,6 +704,7 @@ fn looks_like_binary_stl(buf: &[u8]) -> bool {
+     tri_count > 0 && 84usize.saturating_add(tri_count.saturating_mul(50)) == buf.len()
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ fn looks_like_ascii_stl(text: &str) -> bool {
+     let trimmed = text.trim_start();
+     let mut lines = trimmed.lines();
+@@ -725,6 +727,7 @@ fn looks_like_ascii_stl(text: &str) -> bool {
+     })
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ fn looks_like_obj(text: &str) -> bool {
+     let mut has_v = false;
+     let mut has_f = false;
+@@ -763,6 +766,7 @@ fn looks_like_obj(text: &str) -> bool {
+     has_v || has_f
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ fn looks_like_file_path(input: &str) -> bool {
+     let trimmed = input.trim();
+     if trimmed.is_empty()
+@@ -791,6 +795,7 @@ fn looks_like_file_path(input: &str) -> bool {
+     trimmed.contains('/') && !trimmed.contains('(') && !trimmed.contains('=')
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
+     if path_or_stdin == "-" {
+         let mut buf = Vec::new();
+@@ -848,6 +853,7 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
+     }
+ }
+ 
++#[cfg(not(target_arch = "wasm32"))]
+ pub fn load_input_or_inline(input: &str) -> Result<LoadedInput> {
+     if input == "-" {
+         return Err(PrintError::InvalidMesh(

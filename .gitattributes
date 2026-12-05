@@ -30,3 +30,6 @@ scripts/*.cjs linguist-language=JavaScript linguist-detectable=true
 # Shell & OS native automation
 *.sh linguist-detectable=true
 *.ps1 linguist-detectable=true
+
+# Vendored Forma crates (LF normalized for upstream SHA-256 parity)
+core/forma-*/** text eol=lf
