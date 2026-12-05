@@ -27,7 +27,7 @@ pub fn rig_studio_tool_definition() -> Value {
             "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, `sprite_ingest`, `sheet_split`, `bake_turnaround`, `artist_plan`, `artist_repair`, `image_to_character`, `image_to_asset`, plus Forma CAD/Mesh/Print tools: `forma_pipe` (eval Forma-Pipe/Compact DSL on persistent workspace session), `forma_tx` (checkpoint/rollback/undo/reset/status), `forma_inspect` (`topic`/`lint`/`part`/file invariants+features+verify), `forma_export` (single or batch `glb|obj|stl|step|3mf|svg|png|blend`), `forma_dfm` (`check|prep|export|profiles` 3D printability DFM/orient/heatmap/3mf)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
-        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
+        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
         "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/`." },
         "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip." },
@@ -143,6 +143,14 @@ pub fn rig_studio_tool_definition() -> Value {
         "enableRig": {
             "type": "boolean",
             "description": "For `image_to_character` / `image_to_asset`: verify WorldSkeleton + DQS skinning compatibility."
+        },
+        "autoRig": {
+            "type": "boolean",
+            "description": "For `forma_pipe`: automatically bind all named scene parts to Aetheria's 22-bone WorldSkeleton + JOINTS_0/WEIGHTS_0 + VRM humanoid + idle animation when exporting `.glb` (and render GPU MToon 3-view when `view='mtoon'`)."
+        },
+        "style": {
+            "type": "string",
+            "description": "Optional character proportion preset (`chibi` | `anime` | `hero`) for `forma_pipe(autoRig=true)` or `image_to_character`."
         },
         "repairComponent": {
             "type": "string",
@@ -260,7 +268,19 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     return json!({ "ok": true, "topic": "plan", "schema": "SceneMotionIntent.scenePlan", "fields": ["actors[{id,preset|blueprintPath,pos,yaw}]", "props[{id,kind,pos,color}]", "beats[{id,t,actor,base,intent,expression}]", "camera", "physics", "style"] });
                 }
                 if topic.eq_ignore_ascii_case("forma_pipe") {
-                    return json!({ "ok": true, "topic": "forma_pipe", "spec": aetheria_rig::parametric::forma_bridge::SPEC_PIPE });
+                    return json!({
+                        "ok": true,
+                        "topic": "forma_pipe",
+                        "spec": aetheria_rig::parametric::forma_bridge::SPEC_PIPE,
+                        "characterHint": "For high-detail stylized 3D characters, call describe(topic='character_forma') and pass `autoRig: true` to `forma_pipe`."
+                    });
+                }
+                if topic.eq_ignore_ascii_case("character_forma") {
+                    return json!({
+                        "ok": true,
+                        "topic": "character_forma",
+                        "guide": "Forma-Pipe Organic 3D Character Recipe (Z-up, -Y=front, +Z=up, feet at z=0, pass `autoRig: true, scene: true`):\n1. Define reusable ring helper: `def ring(rx, ry, oy=0, n=24) = [(rx*cos(2*pi*i/n), oy+ry*sin(2*pi*i/n)) for i in range(n)]`.\n2. Head & 3D Anime Face (NEVER project flat 2D stickers): `head = loft([...], segs=24) | subsurf(1) | smooth(65)` + `ear_l/r` + layered 3D eyes (`eye_white_l/r`, `eye_iris_l/r` with subtle `emissive`, `eye_pupil_l/r`, `eye_hi_l/r` white specular dots) + `lash_l/r = tube(bezier([...]), r=...)` + `brow_l/r = tube(bezier([...]), r=...)` + flattened `blush_l/r`, `nose`, `mouth`.\n3. Sculpted Hair: `hair_dome = loft(...) | subsurf(1)` + parted bangs & curls via `sweep(curl_prof, bezier([...]), scale_end=0.35, twist=50)` rooted INSIDE `hair_dome` (zero detached balls) + `hair_back = loft(...) | subsurf(1)`.\n4. Clothing & Draped Cloak: `torso` & A-line `tunic_skirt` via `loft(...)` + `skirt_trim` gold hem + `hood_collar = loft(..., t=0.016)` + `brooch_gold`/`brooch_gem` + `belt_main`/`belt_sash`/`pouch_r` + billowing cloak via `sheet([[... for u in range(21)] for v in range(8)], t=0.02, closed=false)` + bell `sleeve_l/r` with fitted gold `torus` cuffs.\n5. Boots & Props: grounded `boot_l/r` (`z=0`) + `cuff_l/r`; held staffs/weapons via `tube(bezier([...]))`, `revolve(...)` brass collar, `sweep(..., bezier(...))` crook, and `sphere(...) | mat(..., emissive=(...))` glowing crystal orb.\n6. Export rigged 22-bone `.glb` + preview PNG by passing `autoRig: true, style: 'chibi'|'anime', outputPaths: ['output/char.glb', 'output/char_quad.png']` (or `view: 'mtoon'` for GPU cel-shaded 3-view)."
+                    });
                 }
                 if topic.eq_ignore_ascii_case("forma_compact") {
                     return json!({ "ok": true, "topic": "forma_compact", "spec": aetheria_rig::parametric::forma_bridge::SPEC_COMPACT });
@@ -826,6 +846,20 @@ fn forma_export_session_outputs(
         .get("scene")
         .and_then(Value::as_bool)
         .unwrap_or(part.is_none() && sess.scene.part_names().len() > 1);
+    let auto_rig = args.get("autoRig").and_then(Value::as_bool).unwrap_or(false);
+    let style_hint = forma_str_arg(args, "style");
+    let mut cached_rig: Option<(
+        Vec<u8>,
+        aetheria_rig::rigged_glb::RiggedGlbVerification,
+        aetheria_rig::WorldSkeleton,
+        f32,
+    )> = None;
+    if auto_rig {
+        let rigged = crate::studio::character_preview::forma_auto_rig_scene(sess, style_hint)
+            .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_AUTORIG_ERROR", "error": e }))?;
+        cached_rig = Some(rigged);
+    }
+
     let mut out = Vec::with_capacity(paths.len());
     for rel in paths {
         let out_abs = resolve_writable_isolated_path(workspace_dir, rel).map_err(|e| {
@@ -840,6 +874,45 @@ fn forma_export_session_outputs(
                     .map(str::to_ascii_lowercase)
             })
             .unwrap_or_else(|| "glb".to_string());
+        if auto_rig && fmt == "glb" {
+            if let Some((ref glb_bytes, ref ver, ..)) = cached_rig {
+                forma_write_workspace_file(&out_abs, glb_bytes).map_err(|e| {
+                    json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel })
+                })?;
+                out.push(json!({
+                    "outputPath": rel,
+                    "format": "glb",
+                    "bytes": glb_bytes.len(),
+                    "scene": true,
+                    "autoRig": true,
+                    "rigging": ver,
+                }));
+                continue;
+            }
+        }
+        if auto_rig && fmt == "png" && view.eq_ignore_ascii_case("mtoon") {
+            if let Some((ref glb_bytes, _, ref rest_skel, total_h)) = cached_rig {
+                if let Ok(png_bytes) = crate::studio::character_preview::render_rigged_character_preview_png(
+                    glb_bytes,
+                    rest_skel,
+                    total_h,
+                    (size as u32).clamp(256, 1024),
+                    &[0.0, 35.0, 160.0],
+                ) {
+                    forma_write_workspace_file(&out_abs, &png_bytes).map_err(|e| {
+                        json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel })
+                    })?;
+                    out.push(json!({
+                        "outputPath": rel,
+                        "format": "png",
+                        "bytes": png_bytes.len(),
+                        "scene": true,
+                        "previewRenderer": "mtoon_gpu_rigged_glb",
+                    }));
+                    continue;
+                }
+            }
+        }
         if fmt == "blend" {
             let n = sess
                 .export_blend_to_path(part, is_scene, &out_abs)
