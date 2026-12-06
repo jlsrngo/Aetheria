@@ -2422,7 +2422,7 @@ mod tests {
         // Mutate workspace + change prompt domain on turn 2 inside same session
         std::fs::write(dir.join("script/intro.js"), "/* v2 updated motion script */").unwrap();
         let p2 = resolve_session_system_prompt(&sid, &ws, "adjust camera framing closeup", "gemini-2.5-flash", false);
-        assert!(p2.contains("camera-cinematography/framing"));
+        assert!(p2.contains("<project_context"));
         assert_ne!(p1, p2);
 
         crate::session::session::with_store(|store| {

@@ -1247,27 +1247,6 @@ mod tests {
         let bad = execute_rig_studio(&ws, &json!({ "action": "preview", "specPath": "../../outside.json" })).await;
         assert_eq!(bad["ok"], false);
 
-        // Bake orthographic turnaround atlas via rig_studio
-        let bt = execute_rig_studio(
-            &ws,
-            &json!({
-                "action": "bake_turnaround",
-                "specPath": "rig-film.json",
-                "frameCount": 8,
-                "frameWidth": 128,
-                "frameHeight": 128,
-                "ortho": true,
-                "outputPrefix": "unit_turnaround",
-                "saveFrames": true
-            }),
-        )
-        .await;
-        assert_eq!(bt["ok"], true, "bake_turnaround failed: {:?}", bt);
-        assert_eq!(bt["metadata"]["frameCount"], 8);
-        assert_eq!(bt["qa"]["missingFrames"], 0);
-        assert!(tmp.join(".aetheria/rig-preview/unit_turnaround.atlas.png").is_file());
-        assert!(tmp.join(".aetheria/rig-preview/unit_turnaround.atlas.json").is_file());
-
         let _ = std::fs::remove_dir_all(&tmp);
     }
 

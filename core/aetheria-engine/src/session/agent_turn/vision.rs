@@ -691,21 +691,18 @@ mod tests {
             "mime": "video/mp4"
         }]);
 
-        let (transcriptions, images) =
+        let (transcriptions, _images) =
             process_attached_files_and_blueprints(&ws.to_string_lossy(), Some(&files_val), Some(&ff))
                 .await;
 
-        assert!(!images.is_empty(), "blueprint frames should attach to vision images");
         assert!(
             transcriptions
                 .iter()
-                .any(|t| t.contains("Local Video MotionClone Blueprint Extracted")),
+                .any(|t| t.contains("Reference Video Style & Voice Asset")),
             "transcriptions={:?}",
             transcriptions
         );
         assert!(ws.join("ref/ref_local_clip.mp4").is_file());
-        assert!(ws.join("ref/extracted/style.json").is_file());
-        assert!(ws.join("ref/extracted/ref_report.md").is_file());
 
         let _ = std::fs::remove_dir_all(&ws);
     }

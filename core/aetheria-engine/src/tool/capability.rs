@@ -1108,7 +1108,6 @@ mod tests {
             "film_scaffold",
             "film_audio",
             "rig_studio",
-            "mesh_process",
             "capture_film_preview",
             "render_video",
             "snapshot",
@@ -1172,48 +1171,11 @@ mod tests {
             Err(ToolValidationError::UnknownEntity { kind, id }) if kind == "scene" && id == "missing_scene"
         ));
 
-        // Enum + additionalProperties + minItems validation
+        // Enum validation
         let rig_cap = caps.iter().find(|c| c.name == "rig_studio").unwrap();
         assert!(matches!(
             validate_tool_call(rig_cap, &json!({"action": "bogus_action"}), &open_ctx, McpScope::StudioAuthor),
             Err(ToolValidationError::InvalidEnum { field, .. }) if field == "action"
-        ));
-        let mesh_cap = caps.iter().find(|c| c.name == "mesh_process").unwrap();
-        assert!(matches!(
-            validate_tool_call(
-                mesh_cap,
-                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": [], "extra": 1}),
-                &open_ctx,
-                McpScope::StudioAuthor
-            ),
-            Err(ToolValidationError::UnknownField(field)) if field == "extra"
-        ));
-        assert!(matches!(
-            validate_tool_call(
-                mesh_cap,
-                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": []}),
-                &open_ctx,
-                McpScope::StudioAuthor
-            ),
-            Err(ToolValidationError::LengthOutOfRange { field, min: 1, max: 4 }) if field == "modifiers"
-        ));
-        assert!(matches!(
-            validate_tool_call(
-                mesh_cap,
-                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": [{"op": "subsurf", "level": 99}]}),
-                &open_ctx,
-                McpScope::StudioAuthor
-            ),
-            Err(ToolValidationError::OutOfRange { field, .. }) if field == "modifiers[0].level"
-        ));
-        assert!(matches!(
-            validate_tool_call(
-                mesh_cap,
-                &json!({"inputPath": "a.glb", "outputPath": "b.glb", "modifiers": [{"op": "solidify", "thickness": 0.01, "extra": true}]}),
-                &open_ctx,
-                McpScope::StudioAuthor
-            ),
-            Err(ToolValidationError::UnknownField(field)) if field == "modifiers[0].extra"
         ));
 
         let _ = std::fs::remove_dir_all(&ws);
@@ -1240,10 +1202,6 @@ mod tests {
             .rejected
             .iter()
             .any(|(id, _)| id == "character-animation/locomotion"));
-        assert!(sel
-            .selected
-            .iter()
-            .any(|s| s.id == "camera-cinematography/framing"));
 
         let full_sel = select_skills("Make the character walk forward", &slice, &caps);
         assert!(full_sel

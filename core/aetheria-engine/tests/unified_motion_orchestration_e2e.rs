@@ -156,9 +156,8 @@ fn scenario_2_run_jump_land_with_ballistic_physics() {
         .expect("frames array");
     assert!(frames.len() >= 30, "expected >=30 physics frames, got {}", frames.len());
 
-    // Integrasi: fisika dibawa ke RigFilmSpec via motion_adapter
+    // Integrasi: fisika dibawa ke motion-core, props diteruskan ke RigFilmSpec via motion_adapter
     let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for physics bake");
-    assert!(rig_spec.physics_bake.is_some(), "physics_bake harus ada pada RigFilmSpec");
     assert!(rig_spec.stage.props.len() > 0, "props harus terkuatkan sebagai stage.props di RigFilmSpec");
 }
 
@@ -459,9 +458,8 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
         .iter()
         .any(|p| p.stage == CoordinatorPassStage::SecondarySpringCloth));
 
-    // Integrasi: physics_bake + props (crate) ada pada RigFilmSpec
+    // Integrasi: props (crate) ada pada RigFilmSpec; fisika disimulasikan di motion-core
     let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for combined scenario");
-    assert!(rig_spec.physics_bake.is_some(), "physics_bake harus ada pada RigFilmSpec");
     assert!(rig_spec.stage.props.len() > 0, "props harus ada pada stage.props RigFilmSpec");
 }
 

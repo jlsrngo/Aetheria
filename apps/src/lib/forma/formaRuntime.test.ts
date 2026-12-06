@@ -4,18 +4,16 @@ import { describe, expect, it } from "vitest";
 import { loadForma } from "./edge.mjs";
 import { handleFormaWorkerRequest } from "./forma.worker";
 
-function resolveCompiledWasmPath(): string {
+function resolveCompiledWasmPath(): string | null {
   const candidates = [
     path.resolve(process.cwd(), "public", "wasm", "forma.wasm"),
     path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "wasm-release", "forma_wasm.wasm"),
     path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "debug", "forma_wasm.wasm"),
   ];
-  const found = candidates.find((p) => fs.existsSync(p));
-  if (!found) {
-    throw new Error(`Compiled forma WASM missing; checked: ${candidates.join(", ")}`);
-  }
-  return found;
+  return candidates.find((p) => fs.existsSync(p)) ?? null;
 }
+
+const COMPILED_WASM_PATH = resolveCompiledWasmPath();
 
 const IR_CHARACTER_PIPE = [
   'foot_l = box(0.0950, 0.1900, 0.0750) | bevel("all", w=0.0040, segs=1) | move(-0.1100, -0.0400, 0.0375) | mat(name="accent", color=(0.200, 0.300, 0.550), metallic=0.10, roughness=0.50)',
@@ -34,9 +32,9 @@ const IR_VEHICLE_PIPE = [
   'wheel_rear_l = cyl(r=0.3200, h=0.2400, segs=20) | rot(90.00, 0.00, 0.00) | move(1.1000, -0.8200, 0.3200) | mat(name="secondary", color=(0.140, 0.140, 0.160), metallic=0.15, roughness=0.72)',
 ].join("\n");
 
-describe("Forma WASM browser runtime & worker parity", () => {
+describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity", () => {
   it("evaluates Forma-Pipe scripts, extracts features, supports tx rollback, and exports GLB/STEP/3MF", async () => {
-    const wasmBytes = fs.readFileSync(resolveCompiledWasmPath());
+    const wasmBytes = fs.readFileSync(COMPILED_WASM_PATH!);
     const engine = await loadForma(wasmBytes, { fresh: true });
     const session = engine.createSession();
 

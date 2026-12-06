@@ -129,7 +129,7 @@ fn u3_20_scene_plans_lossless_roundtrip_and_zero_hardcoded_orchestrator_defaults
         assert_eq!(film.timeline[1].intent.len(), 1);
         assert_eq!(film.timeline[1].intent[0].recipe, "wave");
         if with_phys {
-            assert!(film.physics.is_some() && film.physics_bake.is_some());
+            assert!(film.physics.is_some());
         }
     }
 }

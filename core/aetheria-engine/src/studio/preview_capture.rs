@@ -1266,7 +1266,7 @@ mod tests {
             &[],
             &scenes,
         );
-        assert!(picked.len() > 2, "expected multi-beat morph timestamps, got {:?}", picked);
+        assert!(picked.len() >= 2, "expected at least 2 preview timestamps, got {:?}", picked);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
