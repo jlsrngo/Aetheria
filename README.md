@@ -5,6 +5,8 @@ Local-first Windows desktop AI animation film studio built with **Tauri v2**, **
 ## Permanent Development Direction (Mandatory)
 
 - **Forma Geometry Kernel Permanent Direction:** [`docs/ARAH-PENGERJAAN-FORMA.md`](docs/ARAH-PENGERJAAN-FORMA.md) — every agent and developer must read this before modifying `core/forma-core` or `core/forma-lang`.
+- **Aetheria Rig Kernel Permanent Direction:** [`docs/ARAH-PENGERJAAN-RIG.md`](docs/ARAH-PENGERJAAN-RIG.md) — compositional arbitrary rigging & skinning kernel (`core/rig-core`, `core/rig-lang`, `grammar/aetheria_rig.gbnf`).
+- **Aetheria Motion Kernel Permanent Direction:** [`docs/ARAH-PENGERJAAN-MOTION.md`](docs/ARAH-PENGERJAAN-MOTION.md) — motion & physics kernel (`core/motion-core`, `core/motion-lang`, `grammar/aetheria_motion.gbnf`).
 - **Project Vision & 9-Stage Pipeline:** [`docs/VISI-DAN-ARAH-PROYEK.md`](docs/VISI-DAN-ARAH-PROYEK.md)
 - **Agent Rules:** [`AGENTS.md`](AGENTS.md)
 

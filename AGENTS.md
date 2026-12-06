@@ -35,8 +35,11 @@ Aturan umum untuk AI agent (dan manusia) pada repo ini (**Windows-first: Tauri v
   - **Dilarang** membuat geometry engine alternatif, sistem paralel, generator mesh terpisah di luar Forma, atau menambah LLM baru.
   - Cara komunikasi LLM ↔ Forma, **Forma-Pipe**, **Forma-Lang**, **grammar GBNF**, dan mekanisme eksekusi transaksional **tidak diubah**.
 * **Aturan & Arah Pengerjaan Aetheria Motion (WAJIB):** [`docs/ARAH-PENGERJAAN-MOTION.md`](docs/ARAH-PENGERJAAN-MOTION.md)
-  - `core/aetheria-motion` adalah Motion & Physics Kernel (Grammar/IR, Motion Kernel, FK/IK, Physics & Constraint Solver, Simulation World), bukan sekadar JSON interpreter/keyframe easing.
-  - Universal Motion JSON tetap menjadi kontrak komunikasi utama LLM; renderer tidak menghitung fisika; batas tanggung jawab Forma (geometri) vs Motion (gerak & fisika) wajib dijaga.
+  - `core/motion-core` + `core/motion-lang` adalah Motion & Physics Kernel (Grammar/IR, Motion Kernel, FK/IK, Physics & Constraint Solver, Simulation World), bukan sekadar JSON interpreter/keyframe easing.
+  - Universal Motion JSON & `grammar/aetheria_motion.gbnf` menjadi kontrak komunikasi LLM; renderer tidak menghitung fisika; batas tanggung jawab Forma (geometri) vs Rig (kerangka & skinning) vs Motion (gerak & fisika) wajib dijaga.
+* **Aturan & Arah Pengerjaan Aetheria Rig (WAJIB):** [`docs/ARAH-PENGERJAAN-RIG.md`](docs/ARAH-PENGERJAAN-RIG.md)
+  - `core/rig-core` + `core/rig-lang` + `grammar/aetheria_rig.gbnf` adalah Arbitrary Compositional Rigging & Skinning Kernel (pure CPU, bebas lock-in preset humanoid, transaksional penuh, DQS/LBS langsung ke `forma-core::PolyMesh`).
+  - `core/aetheria-rig` tetap sebagai GPU (`wgpu`) character renderer & glTF/VRM runtime; matematika rigging generik tidak boleh dicampur dengan kode GPU.
 
 ---
 

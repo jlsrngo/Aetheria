@@ -4218,6 +4218,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "rig-core"
+version = "0.1.0"
+dependencies = [
+ "forma-core",
+ "glam 0.29.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "rig-lang"
+version = "0.1.0"
+dependencies = [
+ "forma-core",
+ "glam 0.29.3",
+ "rig-core",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"

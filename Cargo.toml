@@ -9,6 +9,8 @@ members = [
   "core/forma-wasm",
   "core/motion-core",
   "core/motion-lang",
+  "core/rig-core",
+  "core/rig-lang",
   "src-tauri",
 ]
 

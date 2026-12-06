@@ -1,0 +1,12 @@
+[package]
+name = "rig-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Compositional Arbitrary Rigging, Constraints, Drivers & Forma DQS Skinning Kernel (mirroring forma-core & motion-core)"
+
+[dependencies]
+forma-core = { path = "../forma-core" }
+glam = { version = "0.29", features = ["serde"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

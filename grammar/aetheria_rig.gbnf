@@ -1,0 +1,21 @@
+# Formal GBNF Grammar for Aetheria Rig-Pipe (Compositional Arbitrary Rigging Language)
+# Mirrors `grammar/forma_pipe.gbnf` and `grammar/aetheria_motion.gbnf`.
+
+root      ::= ws program ws
+program   ::= stmt (ws stmt)*
+stmt      ::= rig-call
+
+rig-call  ::= op-name "(" ws arg-list? ws ")"
+op-name   ::= "bone" | "chain" | "mirror" | "ik" | "aim" | "copy_rot"
+            | "limit" | "ctrl" | "driver" | "pose" | "bind_rigid" | "bind_auto"
+
+arg-list  ::= arg (ws "," ws arg)*
+arg       ::= (ident ws "=" ws)? value
+value     ::= number | string | vec3 | list | ident
+vec3      ::= "(" ws number ws "," ws number ws "," ws number ws ")"
+list      ::= "[" ws (value (ws "," ws value)*)? ws "]"
+
+ident     ::= [a-zA-Z_] [a-zA-Z0-9_-]*
+number    ::= "-"? [0-9]+ ("." [0-9]+)?
+string    ::= "\"" [^"\\]* "\""
+ws        ::= [ \t\r\n]*
