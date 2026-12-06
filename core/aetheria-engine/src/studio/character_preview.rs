@@ -5,7 +5,9 @@
 //! Returns `Err` when no GPU adapter is available so callers can keep the Forma CPU preview.
 
 use crate::studio::character_style::{build_mtoon_spec_for_part, style_entry, style_light_dir};
-use crate::studio::forma_texture_painter::paint_procedural_part_texture_png;
+use crate::studio::forma_texture_painter::{
+    bake_part_maps_for_studio, paint_procedural_part_texture_png, part_wants_texture,
+};
 use aetheria_render::auto_weight::AutoWeightMode;
 use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
 use aetheria_render::rigged_glb::{
@@ -184,13 +186,36 @@ pub fn forma_auto_rig_scene(
     let mut min_y = f32::INFINITY;
     let mut max_y = f32::NEG_INFINITY;
 
+    let mut conditioned_parts: Vec<forma_core::PolyMesh> = Vec::with_capacity(part_names.len());
+
     for name in &part_names {
         let Ok(poly) = sess.scene.get_part(name) else {
             continue;
         };
-        // Route generated Forma parts through our existing repair + crease-aware Catmull-Clark
-        // subdivision + SPD cotangent fairing conditioning pipeline (zero new engine).
-        let conditioned = condition_forma_part_for_rig(name, poly);
+        let (color, metallic, roughness, emissive) = poly
+            .materials
+            .first()
+            .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
+            .unwrap_or(([0.75, 0.75, 0.78, 1.0], 0.05, 0.55, [0.0; 3]));
+        // Route generated Forma parts through repair + subsurf + cotangent fairing, then Forma LSCM unwrap
+        // BEFORE texture baking and GVB skinning (so UVs, tangents, baked texels, and skin weights align 1:1).
+        let mut conditioned = condition_forma_part_for_rig(name, poly);
+        let ln = name.to_ascii_lowercase();
+        let is_face_head = ln == "head" || ln == "face" || ln == "anime_head";
+        let has_uvs = !conditioned.faces.is_empty()
+            && conditioned
+                .faces
+                .iter()
+                .all(|f| f.uvs.len() == f.verts.len() && !f.uvs.is_empty());
+        if !is_face_head && !has_uvs && part_wants_texture(name, metallic, emissive) {
+            forma_core::uv::unwrap_lscm_with_policy(
+                &mut conditioned,
+                45.0,
+                0.015,
+                forma_core::uv_policy::UvPolicy::baseline(),
+            )
+            .map_err(|e| format!("[PERIKSA] unwrap Forma gagal pada bagian {name}: {e}"))?;
+        }
         let mesh = poly_mesh_to_mesh_data(&conditioned);
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
             continue;
@@ -199,13 +224,9 @@ pub fn forma_auto_rig_scene(
             min_y = min_y.min(v.pos[1]);
             max_y = max_y.max(v.pos[1]);
         }
-        let (color, metallic, roughness, emissive) = poly
-            .materials
-            .first()
-            .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
-            .unwrap_or(([0.75, 0.75, 0.78, 1.0], 0.05, 0.55, [0.0; 3]));
         let (bone, allowed) = infer_bone_binding(name);
         converted.push((name.clone(), mesh, color, metallic, roughness, emissive, bone, allowed));
+        conditioned_parts.push(conditioned);
     }
     if converted.is_empty() {
         return Err("[PERIKSA] forma_auto_rig_scene: all scene parts are empty".into());
@@ -231,12 +252,16 @@ pub fn forma_auto_rig_scene(
     let scale = (total_h / canonical_h).clamp(0.4, 2.2);
     let rest_skel = WorldSkeleton::solve(&SkeletonPose::default(), props, scale);
 
-    let part_textures: Vec<Option<Vec<u8>>> = converted
-        .iter()
-        .map(|(name, _, color, metallic, _, emissive, _, _)| {
-            paint_procedural_part_texture_png(name, *color, *metallic, *emissive)
-        })
-        .collect();
+    let mut part_textures: Vec<Option<Vec<u8>>> = Vec::with_capacity(converted.len());
+    for ((name, _, color, metallic, _, emissive, _, _), poly) in
+        converted.iter().zip(conditioned_parts.iter())
+    {
+        let tex = match bake_part_maps_for_studio(name, poly, *color, *metallic, *emissive)? {
+            Some(maps) => maps.albedo.encode_png().ok(),
+            None => paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
+        };
+        part_textures.push(tex);
+    }
 
     let rig_parts: Vec<RiggedGlbPart<'_>> = converted
         .iter()

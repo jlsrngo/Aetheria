@@ -111,6 +111,8 @@ enum CompiledOp {
 #[derive(Debug, Clone)]
 pub struct CompiledGraph {
     ops: Vec<CompiledOp>,
+    /// Indices into `ops` reachable backward from `out_height` (skips color-only nodes during normal taps).
+    height_op_indices: Vec<usize>,
     out_base_color: CompiledInput,
     out_roughness: CompiledInput,
     out_metallic: CompiledInput,
@@ -635,8 +637,37 @@ impl CompiledGraph {
             ops.push(cop);
         }
 
+        // Collect exact backward dependency slice for `outputs.height` so 4-tap normal baking skips color nodes
+        let mut needed = vec![false; ops.len()];
+        let mut stack = Vec::new();
+        if let NodeInput::Node(ref h_root) = graph.outputs.height {
+            if let Some(&idx) = slot_map.get(h_root) {
+                stack.push(idx);
+            }
+        }
+        let mut in_buf = Vec::new();
+        while let Some(idx) = stack.pop() {
+            if needed[idx] {
+                continue;
+            }
+            needed[idx] = true;
+            in_buf.clear();
+            graph.nodes[&order[idx]].collect_inputs(&mut in_buf);
+            for inp in &in_buf {
+                if let Some(dep_id) = inp.referenced_node() {
+                    if let Some(&dep_idx) = slot_map.get(dep_id) {
+                        if !needed[dep_idx] {
+                            stack.push(dep_idx);
+                        }
+                    }
+                }
+            }
+        }
+        let height_op_indices: Vec<usize> = (0..ops.len()).filter(|&i| needed[i]).collect();
+
         Ok(Self {
             ops,
+            height_op_indices,
             out_base_color: lower_in(&graph.outputs.base_color),
             out_roughness: lower_in(&graph.outputs.roughness),
             out_metallic: lower_in(&graph.outputs.metallic),
@@ -651,11 +682,16 @@ impl CompiledGraph {
 
     pub fn evaluate(&self, sample: &SurfaceSample) -> EvalResult {
         let mut regs = Vec::with_capacity(self.ops.len());
+        self.evaluate_into(sample, &mut regs)
+    }
+
+    pub fn evaluate_into(&self, sample: &SurfaceSample, regs: &mut Vec<ParamValue>) -> EvalResult {
+        regs.clear();
         for op in &self.ops {
-            regs.push(eval_op(op, sample, &regs));
+            regs.push(eval_op(op, sample, regs));
         }
-        let mut base = self.out_base_color.eval(&regs).as_vec3();
-        let ao = self.out_ao.eval(&regs).as_scalar().clamp(0.0, 1.0);
+        let mut base = self.out_base_color.eval(regs).as_vec3();
+        let ao = self.out_ao.eval(regs).as_scalar().clamp(0.0, 1.0);
         if self.bake_lighting_into_albedo {
             let ao_mul = 0.55 + 0.45 * ao;
             base[0] *= ao_mul;
@@ -664,31 +700,36 @@ impl CompiledGraph {
         }
         EvalResult {
             base_color: [base[0].clamp(0.0, 1.0), base[1].clamp(0.0, 1.0), base[2].clamp(0.0, 1.0)],
-            roughness: self.out_roughness.eval(&regs).as_scalar().clamp(0.04, 1.0),
-            metallic: self.out_metallic.eval(&regs).as_scalar().clamp(0.0, 1.0),
-            height: self.out_height.eval(&regs).as_scalar().clamp(0.0, 1.0),
+            roughness: self.out_roughness.eval(regs).as_scalar().clamp(0.04, 1.0),
+            metallic: self.out_metallic.eval(regs).as_scalar().clamp(0.0, 1.0),
+            height: self.out_height.eval(regs).as_scalar().clamp(0.0, 1.0),
             ao,
             emissive: self
                 .out_emissive
                 .as_ref()
                 .map(|e| {
-                    let v = e.eval(&regs).as_vec3();
+                    let v = e.eval(regs).as_vec3();
                     [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]
                 })
                 .unwrap_or([0.0, 0.0, 0.0]),
             opacity: self
                 .out_opacity
                 .as_ref()
-                .map(|o| o.eval(&regs).as_scalar().clamp(0.0, 1.0))
+                .map(|o| o.eval(regs).as_scalar().clamp(0.0, 1.0))
                 .unwrap_or(1.0),
         }
     }
 
     pub fn evaluate_height(&self, sample: &SurfaceSample) -> f32 {
         let mut regs = Vec::with_capacity(self.ops.len());
-        for op in &self.ops {
-            regs.push(eval_op(op, sample, &regs));
+        self.evaluate_height_into(sample, &mut regs)
+    }
+
+    pub fn evaluate_height_into(&self, sample: &SurfaceSample, regs: &mut Vec<ParamValue>) -> f32 {
+        regs.resize(self.ops.len(), ParamValue::Scalar(0.0));
+        for &idx in &self.height_op_indices {
+            regs[idx] = eval_op(&self.ops[idx], sample, regs);
         }
-        self.out_height.eval(&regs).as_scalar()
+        self.out_height.eval(regs).as_scalar()
     }
 }

@@ -9,10 +9,12 @@
 //! - `image_buf`: RGBA/Gray texture buffers, PNG encoding, and UV gutter dilation.
 //! - `facial_surface` / `sdf_lighting` / `strand_tex` / `profile` / `groom`: Legacy & transition modules scheduled across M3-M7.
 
+pub mod bake;
 pub mod evaluator;
 pub mod facial_surface;
 pub mod groom;
 pub mod image_buf;
+pub mod invariants;
 pub mod ir;
 pub mod noise3d;
 pub mod presets;
@@ -21,6 +23,7 @@ pub mod profile;
 pub mod sdf_lighting;
 pub mod strand_tex;
 
+pub use bake::{bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams, BakedMaterialMaps};
 pub use evaluator::{CompiledGraph, EvalResult, SurfaceSample};
 pub use facial_surface::{
     synthesize_facial_surface_png, synthesize_facial_surface_rgba, FacialExpression,
@@ -28,6 +31,7 @@ pub use facial_surface::{
 };
 pub use groom::{plan_and_build_groom, GroomSpec, StrandLayerSpec};
 pub use image_buf::{dilate_rgba_gutters, fbm_2d, worley_2d, TextureGray, TextureRgba};
+pub use invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use ir::{
     validate_graph, AttrKind, CellMode, CoordSpace, GradientStop, MaterialGraph, MaterialRef,
     NodeInput, NodeOp, NoiseKind, OutputSlots, ParamValue, RepeatMode, SdfFrame, SdfShape,

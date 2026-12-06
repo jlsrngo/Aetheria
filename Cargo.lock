@@ -2772,6 +2772,7 @@ dependencies = [
  "forma-core",
  "image",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

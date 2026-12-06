@@ -313,7 +313,12 @@ pub fn export_rigged_character_glb_textured(
                 has_mesh_uvs = true;
             }
         }
-        let lcx = 0.5 * (lmin[0] + lmax[0]);
+        if part.part_texture_png.is_some() && !part.projected && !has_mesh_uvs {
+            return Err(format!(
+                "[PERIKSA] bagian {} tidak punya UV; jalankan unwrap Forma",
+                part.name
+            ));
+        }
         let lcz = 0.5 * (lmin[2] + lmax[2]);
         let lspan_y = (lmax[1] - lmin[1]).max(1e-4);
         let lspan_z = (lmax[2] - lmin[2]).max(1e-4);
@@ -349,14 +354,8 @@ pub fn export_rigged_character_glb_textured(
                         let vv = (1.0 - (v.pos[1] - lmin[1]) / lspan_y).clamp(0.002, 0.998);
                         [u, vv]
                     }
-                } else if has_mesh_uvs {
-                    [v.uv[0].clamp(0.002, 0.998), v.uv[1].clamp(0.002, 0.998)]
                 } else {
-                    // Seamless cylindrical UV wrap around part's local Y axis (u: azimuth, v: top->bottom)
-                    let ang = (v.pos[0] - lcx).atan2(v.pos[2] - lcz);
-                    let u = (ang / std::f32::consts::TAU + 0.5).clamp(0.002, 0.998);
-                    let vv = (1.0 - (v.pos[1] - lmin[1]) / lspan_y).clamp(0.002, 0.998);
-                    [u, vv]
+                    [v.uv[0].clamp(0.0, 1.0), v.uv[1].clamp(0.0, 1.0)]
                 }
             } else {
                 match texture {
