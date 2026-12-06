@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "3d702d00d6ffd8c1ee0be734aa68e50cb57205b1da4b8e0132bba7f99105ee41",
+          "sha256": "7f3952d872a6a5c3b50091bcce5d3ec485ebb68359b1acfe818490ebd6485d17",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -41,10 +41,10 @@
         },
         "src/deform.rs": {
           "status": "patched",
-          "sha256": "c618ca3cef6a1be696e57c9e03a0a604202ee7f3b7578ac6ac7d0b18e1cdfebf",
+          "sha256": "b8360e4379b9cddf496fe288b629963ec9a5f699d753cdf2b099619d04cb1900",
           "upstreamSha256": "006bc270a99827fa81fbf5f69b29e2156689bc80c565bbde0d3511d5940248dd",
           "patch": "core/forma-patches/forma-core/src/deform.rs.patch",
-          "reason": "Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth) and 3D procedural noise deformers."
+          "reason": "Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth), 3D Perlin FBM noise, and 3D Worley cellular noise deformers (Loverocks MIT)."
         },
         "src/enhanced/boolean.rs": {
           "status": "overlay",
@@ -58,7 +58,7 @@
         },
         "src/enhanced/mod.rs": {
           "status": "overlay",
-          "sha256": "45bb272b5c0120d00c4bd018eb700a1382807262015390f3cf6e8b006fbe9fac",
+          "sha256": "a7224b61433624f74e4236411fab5eaab8a68be23b88554f44a6d9abe9d2c7c5",
           "reason": "Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash."
         },
         "src/enhanced/quality.rs": {
@@ -70,6 +70,16 @@
           "status": "overlay",
           "sha256": "01e1cc16ee7249040d854a4fab088669d0cca991076d4c170bffe9e373fdc885",
           "reason": "Prompt 31 M4: Dual-Contouring 3x3 QEF vertex placement with outward normal filter and Surface Nets fallback."
+        },
+        "src/enhanced/repair.rs": {
+          "status": "overlay",
+          "sha256": "0e01fb33dddab3ed9b6b401a1bccb33389d42981d279da6e6d884a5fd9760e6a",
+          "reason": "Forma Ecosystem Stage 2A (adapted from Hullyeah MIT/Apache-2.0): Non-manifold fin pruning, pinch-vertex split, Newell ear-clip hole filling, debris pruning, and SPD cotangent-Laplacian fairing."
+        },
+        "src/enhanced/sdf.rs": {
+          "status": "overlay",
+          "sha256": "e5727f5cf46d47702b9b7654f79995318d95c3c2b53136f16b51f8fb5bfd8d09",
+          "reason": "Forma Ecosystem Stage 2A (adapted from Loverocks MIT): Generic analytic/procedural f64 SDF field extraction and smooth half-space algebra."
         },
         "src/enhanced/sheet.rs": {
           "status": "overlay",
@@ -170,7 +180,7 @@
         },
         "src/verify.rs": {
           "status": "overlay",
-          "sha256": "68470c1b925590ad10f3f5206f589f36b422da44c7d9cefb021918f5529a1f23",
+          "sha256": "c02bfe5d37d6d064ef54efd746bc1a5e7ed4b1a93f69d2e7c1fd3d7d1f8abe5a",
           "reason": "Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python."
         },
         "tests/adversarial_soundness.rs": {

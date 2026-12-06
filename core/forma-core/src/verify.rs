@@ -235,6 +235,13 @@ pub struct UvLayoutAudit {
     pub uv_area_sum: f64,
     pub raster_coverage: f64,
     pub overlap_ratio: f64,
+    /// True inter-island overlap ratio (separating stacked distinct UV islands from intra-chart shared edges;
+    /// adapted from Potemkin3D `unwrap.ts::uvHealth`, Apache-2.0).
+    #[serde(default)]
+    pub inter_island_overlap_ratio: f64,
+    /// Fraction of 3D surface area mapped to degenerate (near-zero area) UV triangles.
+    #[serde(default)]
+    pub area_weighted_degenerate_ratio: f64,
     pub clean: bool,
 }
 
@@ -688,20 +695,49 @@ pub fn check_sliceability(mesh: &PolyMesh, layers: usize) -> SliceabilityReport 
     }
 }
 
-/// Audits `[0, 1]^2` UV coordinates for OOB/NaN coordinates, utilization, and chart overlap on a 128x128 raster.
+/// Audits `[0, 1]^2` UV coordinates for OOB/NaN coordinates, utilization, chart overlap,
+/// island-aware inter-island overlap, and 3D area-weighted degenerate UV triangles on a 128x128 raster.
 pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
+    use crate::invariants::{dsu_find, dsu_union};
+    use std::collections::BTreeMap;
+
     const GRID: usize = 128;
     let mut counts = vec![0u32; GRID * GRID];
+    let mut owner = vec![u32::MAX; GRID * GRID];
+    let mut inter_island_cells = vec![false; GRID * GRID];
     let mut uv_verts = 0usize;
     let mut non_finite = 0usize;
     let mut oob = 0usize;
     let mut uv_area_sum = 0.0f64;
     let mut tri_hits = 0usize;
+    let mut total_world_area = 0.0f64;
+    let mut degen_world_area = 0.0f64;
 
-    for f in &mesh.faces {
+    // Build UV-island IDs per face via Union-Find on quantized UV corner coordinates.
+    let nf = mesh.faces.len();
+    let mut face_parent: Vec<u32> = (0..nf as u32).collect();
+    let mut uv_key_first: BTreeMap<(i64, i64), u32> = BTreeMap::new();
+    for (fi, f) in mesh.faces.iter().enumerate() {
         if f.uvs.len() != f.verts.len() || f.uvs.len() < 3 {
             continue;
         }
+        for &[u, v] in &f.uvs {
+            if u.is_finite() && v.is_finite() {
+                let key = ((u as f64 * 10_000.0).round() as i64, (v as f64 * 10_000.0).round() as i64);
+                if let Some(&first_f) = uv_key_first.get(&key) {
+                    dsu_union(&mut face_parent, fi as u32, first_f);
+                } else {
+                    uv_key_first.insert(key, fi as u32);
+                }
+            }
+        }
+    }
+
+    for (fi, f) in mesh.faces.iter().enumerate() {
+        if f.uvs.len() != f.verts.len() || f.uvs.len() < 3 {
+            continue;
+        }
+        let island_id = dsu_find(&mut face_parent, fi as u32);
         uv_verts += f.uvs.len();
         for &[u, v] in &f.uvs {
             if !u.is_finite() || !v.is_finite() {
@@ -714,6 +750,19 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
             let p0 = [f.uvs[0][0] as f64, f.uvs[0][1] as f64];
             let p1 = [f.uvs[i][0] as f64, f.uvs[i][1] as f64];
             let p2 = [f.uvs[i + 1][0] as f64, f.uvs[i + 1][1] as f64];
+            let w_area = if f.verts[0] < mesh.verts.len()
+                && f.verts[i] < mesh.verts.len()
+                && f.verts[i + 1] < mesh.verts.len()
+            {
+                let va = mesh.verts[f.verts[0]];
+                let vb = mesh.verts[f.verts[i]];
+                let vc = mesh.verts[f.verts[i + 1]];
+                0.5 * (vb - va).cross(vc - va).len()
+            } else {
+                0.0
+            };
+            total_world_area += w_area;
+
             if !(p0[0].is_finite()
                 && p0[1].is_finite()
                 && p1[0].is_finite()
@@ -721,6 +770,7 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
                 && p2[0].is_finite()
                 && p2[1].is_finite())
             {
+                degen_world_area += w_area;
                 continue;
             }
             let e1x = p1[0] - p0[0];
@@ -730,6 +780,7 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
             let area2 = e1x * e2y - e1y * e2x;
             uv_area_sum += 0.5 * area2.abs();
             if area2.abs() <= 1e-12 {
+                degen_world_area += w_area;
                 continue;
             }
             let min_gx = ((p0[0].min(p1[0]).min(p2[0]) * (GRID as f64)).floor() as isize)
@@ -749,8 +800,14 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
                     let v = (e1x * (cy - p0[1]) - e1y * (cx - p0[0])) / area2;
                     let w = 1.0 - u - v;
                     if u >= -1e-6 && v >= -1e-6 && w >= -1e-6 {
-                        counts[gy * GRID + gx] += 1;
+                        let cell = gy * GRID + gx;
+                        counts[cell] += 1;
                         tri_hits += 1;
+                        if owner[cell] == u32::MAX {
+                            owner[cell] = island_id;
+                        } else if owner[cell] != island_id {
+                            inter_island_cells[cell] = true;
+                        }
                     }
                 }
             }
@@ -765,6 +822,17 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
     } else {
         0.0
     };
+    let inter_cnt = inter_island_cells.iter().filter(|&&b| b).count();
+    let inter_island_overlap_ratio = if covered > 0 {
+        (inter_cnt as f64) / (covered as f64)
+    } else {
+        0.0
+    };
+    let area_weighted_degenerate_ratio = if total_world_area > 1e-12 {
+        (degen_world_area / total_world_area).clamp(0.0, 1.0)
+    } else {
+        0.0
+    };
     let clean = !has_uvs || (non_finite == 0 && oob == 0 && overlap_ratio <= 0.045);
 
     UvLayoutAudit {
@@ -775,6 +843,8 @@ pub fn verify_uv_layout(mesh: &PolyMesh) -> UvLayoutAudit {
         uv_area_sum,
         raster_coverage,
         overlap_ratio,
+        inter_island_overlap_ratio,
+        area_weighted_degenerate_ratio,
         clean,
     }
 }

@@ -1281,3 +1281,84 @@ pub fn deform_noise(
     out.ensure_outward_winding();
     Ok(out)
 }
+
+#[inline]
+fn cell_jitter_hash(ix: i64, iy: i64, iz: i64, seed: u64) -> [f64; 3] {
+    let mut h = (ix as u64).wrapping_mul(0x9e3779b97f4a7c15)
+        ^ (iy as u64).wrapping_mul(0xbf58476d1ce4e5b9)
+        ^ (iz as u64).wrapping_mul(0x94d049bb133111eb)
+        ^ seed.wrapping_mul(0x517cc1b727220a95);
+    let mut next_f = || -> f64 {
+        h ^= h >> 30;
+        h = h.wrapping_mul(0xbf58476d1ce4e5b9);
+        h ^= h >> 27;
+        h = h.wrapping_mul(0x94d049bb133111eb);
+        h ^= h >> 31;
+        ((h >> 11) as f64) * (1.0 / ((1u64 << 53) as f64))
+    };
+    [next_f(), next_f(), next_f()]
+}
+
+/// Deterministic `f64` 3D Worley/Voronoi cellular noise returning `(f1, f2 - f1)`.
+/// Adapted from Loverocks `geology.rs::crystal` (`MIT`, commit `2b0d00c`) into general-purpose `f64` Forma math.
+pub fn worley_noise_3d(p: Vec3, seed: u64) -> (f64, f64) {
+    let bx = p.x.floor() as i64;
+    let by = p.y.floor() as i64;
+    let bz = p.z.floor() as i64;
+    let mut f1 = f64::INFINITY;
+    let mut f2 = f64::INFINITY;
+    for dz in -1..=1 {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let cx = bx + dx;
+                let cy = by + dy;
+                let cz = bz + dz;
+                let j = cell_jitter_hash(cx, cy, cz, seed);
+                let fp = Vec3::new(cx as f64 + j[0], cy as f64 + j[1], cz as f64 + j[2]);
+                let d2 = (fp - p).len_sq();
+                if d2 < f1 {
+                    f2 = f1;
+                    f1 = d2;
+                } else if d2 < f2 {
+                    f2 = d2;
+                }
+            }
+        }
+    }
+    let d1 = f1.sqrt();
+    let d2 = f2.sqrt();
+    (d1, (d2 - d1).max(0.0))
+}
+
+/// Deterministic 3D Worley/Voronoi cellular displacement along area-weighted vertex normals.
+/// When `ridge_mode == true`, displaces by `F2 - F1` (organic cell ridges / faceted seams);
+/// otherwise displaces by `F1` (cellular bumps / organic dimples).
+pub fn deform_worley(
+    mesh: &PolyMesh,
+    scale: f64,
+    amp: f64,
+    ridge_mode: bool,
+    seed: u64,
+    subdivs: usize,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
+    if mesh.faces.is_empty() || mesh.verts.is_empty() {
+        return Err("worley deform: empty mesh".into());
+    }
+    if !scale.is_finite() || scale <= 0.0 || !amp.is_finite() {
+        return Err(format!("worley deform: invalid scale={scale} or amp={amp}"));
+    }
+    let mut out = if subdivs > 0 {
+        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
+    } else {
+        mesh.clone()
+    };
+    let normals = compute_area_weighted_vertex_normals(&out);
+    for (i, v) in out.verts.iter_mut().enumerate() {
+        let (f1, f2_f1) = worley_noise_3d(*v * scale, seed);
+        let signal = if ridge_mode { f2_f1 - 0.35 } else { f1 - 0.5 };
+        *v = *v + normals[i] * (signal * amp);
+    }
+    out.ensure_outward_winding();
+    Ok(out)
+}

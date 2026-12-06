@@ -7,6 +7,8 @@ pub mod boolean;
 pub mod loft;
 pub mod quality;
 pub mod remesh;
+pub mod repair;
+pub mod sdf;
 pub mod sheet;
 pub mod sweep;
 

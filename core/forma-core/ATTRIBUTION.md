@@ -11,7 +11,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 49 | 27 | 7 | 15 |
+| `forma-core` | 51 | 27 | 7 | 17 |
 | `forma-lang` | 15 | 9 | 2 | 4 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 1 | 1 | 0 |
@@ -19,7 +19,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 ## Saved Patches (`core/forma-patches/`)
 
 - `core/forma-patches/forma-core/src/boolean.rs.patch`: Add boolean_op_profiled dispatching Enhanced profile to enhanced::boolean.
-- `core/forma-patches/forma-core/src/deform.rs.patch`: Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth) and 3D procedural noise deformers.
+- `core/forma-patches/forma-core/src/deform.rs.patch`: Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth), 3D Perlin FBM noise, and 3D Worley cellular noise deformers (Loverocks MIT).
 - `core/forma-patches/forma-core/src/lib.rs.patch`: Expose pub mod verify and pub mod enhanced overlays in forma-core crate root.
 - `core/forma-patches/forma-core/src/ops.rs.patch`: Add repair_mesh, Taubin smooth, and bridge_face_loops topology operators.
 - `core/forma-patches/forma-core/src/primitives.rs.patch`: Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5).
@@ -41,6 +41,8 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/src/enhanced/mod.rs`: Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash.
 - `core/forma-core/src/enhanced/quality.rs`: Universal Geometry Engine: Unified deterministic GeometryQualityReport and assembly contact verification.
 - `core/forma-core/src/enhanced/remesh.rs`: Prompt 31 M4: Dual-Contouring 3x3 QEF vertex placement with outward normal filter and Surface Nets fallback.
+- `core/forma-core/src/enhanced/repair.rs`: Forma Ecosystem Stage 2A (adapted from Hullyeah MIT/Apache-2.0): Non-manifold fin pruning, pinch-vertex split, Newell ear-clip hole filling, debris pruning, and SPD cotangent-Laplacian fairing.
+- `core/forma-core/src/enhanced/sdf.rs`: Forma Ecosystem Stage 2A (adapted from Loverocks MIT): Generic analytic/procedural f64 SDF field extraction and smooth half-space algebra.
 - `core/forma-core/src/enhanced/sheet.rs`: Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u.
 - `core/forma-core/src/enhanced/sweep.rs`: Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.
 - `core/forma-core/src/verify.rs`: Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python.
