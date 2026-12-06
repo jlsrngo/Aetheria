@@ -10,7 +10,8 @@ default = []
 spine-importer = []
 
 [dependencies]
-aetheria-motion = { path = "../aetheria-motion" }
+motion-core = { path = "../motion-core" }
+motion-lang = { path = "../motion-lang" }
 forma-core = { path = "../forma-core" }
 forma-lang = { path = "../forma-lang" }
 forma-print = { path = "../forma-print" }

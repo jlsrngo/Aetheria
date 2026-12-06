@@ -5,7 +5,7 @@
 //! -> UniversalMotionRuntime / FilmTimeline / render_cache / film_qc` without
 //! creating a second motion runtime or duplicate JSON format.
 
-use aetheria_motion::{
+use motion_core::{
     coordinate_motion_claims, migrate_universal_motion_json, validate_universal_motion_doc,
     AttachmentSpec, BlendMode, CameraTrackingExtensionSpec, CoordinatedExecutionPlan,
     FacialExtensionSpec, InteractionActionKind, JointGroup, KinematicsSource, MocapExtensionSpec,

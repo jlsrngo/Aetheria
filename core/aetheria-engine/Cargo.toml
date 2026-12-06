@@ -20,7 +20,8 @@ default = []
 social = []
 
 [dependencies]
-aetheria-motion = { path = "../aetheria-motion" }
+motion-core = { path = "../motion-core" }
+motion-lang = { path = "../motion-lang" }
 aetheria-rig = { path = "../aetheria-rig" }
 axum = { version = "0.7", features = ["multipart"] }
 tokio = { version = "1.40", features = ["full"] }

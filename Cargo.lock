@@ -33,7 +33,6 @@ dependencies = [
 name = "aetheria-engine"
 version = "0.1.0"
 dependencies = [
- "aetheria-motion",
  "aetheria-rig",
  "axum",
  "base64 0.22.1",
@@ -43,6 +42,8 @@ dependencies = [
  "futures-util",
  "glam 0.29.3",
  "mime_guess",
+ "motion-core",
+ "motion-lang",
  "regex",
  "reqwest 0.12.28",
  "serde",
@@ -56,21 +57,9 @@ dependencies = [
 ]
 
 [[package]]
-name = "aetheria-motion"
-version = "0.1.0"
-dependencies = [
- "glam 0.29.3",
- "motion-core",
- "motion-lang",
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "aetheria-rig"
 version = "0.1.0"
 dependencies = [
- "aetheria-motion",
  "bytemuck",
  "forma-core",
  "forma-lang",
@@ -78,6 +67,8 @@ dependencies = [
  "glam 0.29.3",
  "gltf",
  "image",
+ "motion-core",
+ "motion-lang",
  "naga",
  "pollster",
  "rapier3d",

@@ -1,4 +1,4 @@
-use aetheria_motion::{
+use motion_core::{
     migrate_universal_motion_json, validate_universal_motion_doc, UniversalDomain,
     UniversalMotionRuntime,
 };

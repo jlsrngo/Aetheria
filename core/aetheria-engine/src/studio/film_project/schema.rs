@@ -1,4 +1,4 @@
-use aetheria_motion::UniversalMotionDoc;
+use motion_core::UniversalMotionDoc;
 use serde::{Deserialize, Serialize};
 
 pub const FILM_SCHEMA_VERSION: u32 = 1;

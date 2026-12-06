@@ -5,7 +5,7 @@
 //! `benchmarks/universal-motion-suite/baselines/rig/`.
 //! Set `AETHERIA_UPDATE_BASELINES=1` after intentional visual changes to refresh baselines.
 
-use aetheria_motion::{
+use motion_core::{
     composite_effects_rgba, evaluate_character_layer_stack, interpolate_transform3d,
     migrate_universal_motion_json, BlendMode, LayerStage, MotionLayer, RootMotionState,
     Transform3D, UniversalDomain, UniversalMotionDoc, UniversalMotionRuntime,

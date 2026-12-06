@@ -4,7 +4,7 @@
 //! `UniversalMotionRuntime`, routes `Rig`/`Object`/`Camera` to `aetheria-rig` (`RigFilmSpec`),
 //! and compiles `Html2d`/`Svg`/`Text`/`Shape`/`Effects` into synchronized `film.json` + `index.html` + `script/scene1.js`.
 
-use aetheria_motion::{
+use motion_core::{
     composite_runtime_effects_rgba, migrate_universal_motion_json, EffectPrefixCache,
     UniversalDomain, UniversalFrameSnapshot, UniversalMotionDoc, UniversalMotionRuntime,
 };
@@ -500,7 +500,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(&tmp).unwrap();
         let raw: Value = serde_json::from_str(include_str!(
-            "../../../aetheria-motion/examples/complex_multidomain.json"
+            "../../../motion-lang/examples/complex_multidomain.json"
         ))
         .unwrap();
 

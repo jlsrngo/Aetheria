@@ -54,7 +54,7 @@ mod tests {
 
     #[test]
     fn eval_motion_json_compiles_example_into_simulation_world() {
-        let raw = include_str!("../../aetheria-motion/examples/complex_multidomain.json");
+        let raw = include_str!("../examples/complex_multidomain.json");
         let mut world = eval_motion_json(raw).expect("eval_motion_json ok");
         let frames = world.bake(1.0);
         assert!(frames >= 60);

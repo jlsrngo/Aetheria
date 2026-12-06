@@ -250,11 +250,11 @@ mod tests {
     #[test]
     fn k4_control_channels_match_aetheria_motion_registry() {
         let rig_reg = ControlChannels::load_embedded();
-        let universal = aetheria_motion::ChannelRegistry::with_builtin_domains();
+        let universal = motion_core::ChannelRegistry::with_builtin_domains();
         for ch in &rig_reg.channels {
             let meta = universal
                 .get(&ch.id)
-                .unwrap_or_else(|| panic!("Channel '{}' missing in aetheria_motion::ChannelRegistry", ch.id));
+                .unwrap_or_else(|| panic!("Channel '{}' missing in motion_core::ChannelRegistry", ch.id));
             assert!((meta.min - ch.min).abs() < 1e-5, "min drift on {}", ch.id);
             assert!((meta.max - ch.max).abs() < 1e-5, "max drift on {}", ch.id);
             assert!((meta.default - ch.default).abs() < 1e-5, "default drift on {}", ch.id);

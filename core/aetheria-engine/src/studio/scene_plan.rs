@@ -3,7 +3,7 @@
 //! Compiles LLM concept plans (`beats[]`, actors, props, camera, `physics_intent`, `recipe` intents)
 //! losslessly into `UniversalMotionDoc` without fabricating undeclared actors, positions, or actions.
 
-use aetheria_motion::{
+use motion_core::{
     validate_universal_motion_doc, MotionExtensionsSpec, TransformSpec, UniversalAction,
     UniversalActor, UniversalCamera, UniversalDomain, UniversalMotionDoc, UniversalObject,
     UniversalTarget, UniversalTimelineItem, CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,

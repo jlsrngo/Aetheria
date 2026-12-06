@@ -4,7 +4,7 @@
 //! Aetheria (`aetheria-motion`, `aetheria-rig`, `studio::physics_bridge`, HTML runtime)
 //! without duplicating runtimes or hardcoding ad-hoc engine switches.
 
-use aetheria_motion::UniversalDomain;
+use motion_core::UniversalDomain;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeMap, BTreeSet};
@@ -457,7 +457,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.interaction_graph".to_string(),
                 name: "Multi-Actor Attachment & Handoff Graph".to_string(),
-                adapter_entrypoint: "aetheria_motion::interaction".to_string(),
+                adapter_entrypoint: "motion_core::interaction".to_string(),
                 provides_capabilities: vec![MotionCapabilityId::AttachmentHandoff],
                 supported_domains: vec![UniversalDomain::Rig, UniversalDomain::Object],
                 depends_on: vec![],
@@ -472,7 +472,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.camera_3d".to_string(),
                 name: "3D Camera Fit & Trajectory Evaluator".to_string(),
-                adapter_entrypoint: "aetheria_motion::runtime::CameraDomainEvaluator".to_string(),
+                adapter_entrypoint: "motion_core::runtime::CameraDomainEvaluator".to_string(),
                 provides_capabilities: vec![MotionCapabilityId::CameraTracking],
                 supported_domains: vec![UniversalDomain::Camera],
                 depends_on: vec![],
@@ -484,7 +484,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.html_am".to_string(),
                 name: "HTML/CSS/SVG/Text Motion Graphics Stage".to_string(),
-                adapter_entrypoint: "aetheria_motion::runtime::Motion2dDomainEvaluator+apps/public/script".to_string(),
+                adapter_entrypoint: "motion_core::runtime::Motion2dDomainEvaluator+apps/public/script".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::MotionGraphicsHtml,
                     MotionCapabilityId::KineticTypography,
@@ -504,7 +504,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.effects_cpu".to_string(),
                 name: "Deterministic CPU Effects & Wind Field".to_string(),
-                adapter_entrypoint: "aetheria_motion::{effects,visual_effects}".to_string(),
+                adapter_entrypoint: "motion_core::{effects,visual_effects}".to_string(),
                 provides_capabilities: vec![MotionCapabilityId::ParticleWind],
                 supported_domains: vec![UniversalDomain::Effects],
                 depends_on: vec![],

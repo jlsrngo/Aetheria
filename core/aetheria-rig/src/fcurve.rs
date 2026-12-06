@@ -22,25 +22,25 @@ pub const FCURVE_EASE_HINTS: &[&str] = &[
 ];
 
 /// Validates any anime preset or Penner easing name supported by `eval_fcurve_ease`
-/// by delegating to `aetheria_motion::is_supported_ease`.
+/// by delegating to `motion_core::is_supported_ease`.
 pub fn is_valid_fcurve_ease_name(raw: &str) -> bool {
-    aetheria_motion::is_supported_ease(raw)
+    motion_core::is_supported_ease(raw)
 }
 
 /// Solves a 1D normalized cubic Bézier easing curve `B(0)=(0,0), B(1)=(x1,y1), B(2)=(x2,y2), B(3)=(1,1)`
 /// for time `t in [0, 1]` by delegating to the single source of truth in `aetheria_motion`.
 pub fn eval_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
-    aetheria_motion::eval_cubic_bezier(x1, y1, x2, y2, t)
+    motion_core::eval_cubic_bezier(x1, y1, x2, y2, t)
 }
 
 /// Evaluates either explicit cubic Bézier handles `[x1, y1, x2, y2]` or a named anime/Blender F-Curve preset
-/// using `aetheria_motion::eval_ease` as single source of truth.
+/// using `motion_core::eval_ease` as single source of truth.
 pub fn eval_fcurve_ease(ease_name: Option<&str>, bezier: Option<[f32; 4]>, t: f32) -> f32 {
     let key = ease_name.unwrap_or("in_out_cubic").trim();
-    if bezier.is_none() && !key.is_empty() && !aetheria_motion::is_supported_ease(key) {
-        return aetheria_motion::eval_penner_ease(Some("in_out_cubic"), t);
+    if bezier.is_none() && !key.is_empty() && !motion_core::is_supported_ease(key) {
+        return motion_core::eval_penner_ease(Some("in_out_cubic"), t);
     }
-    aetheria_motion::eval_ease(Some(key), bezier, t)
+    motion_core::eval_ease(Some(key), bezier, t)
 }
 
 /// Blender-style Stepped F-Modifier (`fmodifier.cc`): quantizes continuous time `t` onto

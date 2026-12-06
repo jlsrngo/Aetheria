@@ -1,11 +1,11 @@
-//! Fase 3 — Bidirectional Domain Adapter bridging `RigFilmSpec` <-> `aetheria_motion::UniversalMotionDoc`
+//! Fase 3 — Bidirectional Domain Adapter bridging `RigFilmSpec` <-> `motion_core::UniversalMotionDoc`
 //! so `aetheria-rig` operates as a clean domain backend of the independent Universal Motion Runtime.
 
 use crate::channel_motion::ChannelMotionDoc;
 use crate::control_channels::ControlChannels;
 use crate::schema::{ActorSpec, CameraBeat, PropSpec, RigFilmSpec, StageSpec, TimelineBeat};
 use crate::universal_motion::{PropAttachmentSpec, PropTransformKey};
-use aetheria_motion::{
+use motion_core::{
     validate_universal_motion_doc, AttachmentSpec, TransformSpec, UniversalAction, UniversalActor,
     UniversalCamera, UniversalDomain, UniversalMotionDoc, UniversalObject, UniversalTimelineItem,
     CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
@@ -13,7 +13,7 @@ use aetheria_motion::{
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
 
-/// Converts a `RigFilmSpec` into a validated `aetheria_motion::UniversalMotionDoc`
+/// Converts a `RigFilmSpec` into a validated `motion_core::UniversalMotionDoc`
 /// without mutating or coupling `aetheria-motion` to `aetheria-rig`.
 pub fn rig_film_to_universal_motion(spec: &RigFilmSpec) -> Result<UniversalMotionDoc, String> {
     let duration = spec.duration_sec().max(0.1);
@@ -119,7 +119,7 @@ pub fn rig_film_to_universal_motion(spec: &RigFilmSpec) -> Result<UniversalMotio
     Ok(doc)
 }
 
-/// Compiles a validated `aetheria_motion::UniversalMotionDoc` into a specialized
+/// Compiles a validated `motion_core::UniversalMotionDoc` into a specialized
 /// `RigFilmSpec` covering all `Rig`, `Object`, and `Camera` entities in the scene
 /// so one Universal Motion JSON can render 3D/2.5D characters + props through `RigScene`.
 pub fn universal_motion_to_rig_film(
@@ -489,7 +489,7 @@ pub fn universal_motion_to_rig_film(
                 let radius = (o.transform.scale.unwrap_or([1.0, 1.0, 1.0]).iter().copied().fold(0.25f32, f32::max) * 0.25).max(0.05);
                 let mut body = crate::rigid_body::PhysicsBodySpec::sphere(o.id.clone(), mass_kg, radius);
                 body.position = o.transform.pos.unwrap_or([0.0, 1.0, 0.0]);
-                if matches!(phys_ext.mode, aetheria_motion::PhysicsMode::PropOnly) {
+                if matches!(phys_ext.mode, motion_core::PhysicsMode::PropOnly) {
                     body.kind = crate::rigid_body::PhysicsBodyKind::KinematicPosition;
                 }
                 bodies.push(body);
@@ -566,7 +566,7 @@ pub fn universal_motion_to_rig_film(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use aetheria_motion::UniversalMotionRuntime;
+    use motion_core::UniversalMotionRuntime;
 
     #[test]
     fn demo_rig_film_adapts_cleanly_into_universal_motion_runtime() {
@@ -580,10 +580,10 @@ mod tests {
     #[test]
     fn complex_universal_motion_doc_compiles_to_rig_scene_and_drives_rendering() {
         let raw: Value = serde_json::from_str(include_str!(
-            "../../aetheria-motion/examples/complex_multidomain.json"
+            "../../motion-lang/examples/complex_multidomain.json"
         ))
         .expect("parse complex example");
-        let doc = aetheria_motion::migrate_universal_motion_json(raw).expect("valid universal doc");
+        let doc = motion_core::migrate_universal_motion_json(raw).expect("valid universal doc");
         let rig_spec = universal_motion_to_rig_film(&doc, 320, 320).expect("adapt universal doc -> RigFilmSpec");
         let scene = crate::RigScene::new(rig_spec, None).expect("build RigScene from UniversalMotionDoc");
         let props = scene.resolve_prop_transforms_at(1.5);
@@ -610,9 +610,9 @@ mod tests {
             effects: Vec::new(),
             metadata: HashMap::new(),
         });
-        doc.extensions = Some(aetheria_motion::MotionExtensionsSpec {
-            physics: Some(aetheria_motion::PhysicsExtensionSpec {
-                mode: aetheria_motion::PhysicsMode::Ballistic,
+        doc.extensions = Some(motion_core::MotionExtensionsSpec {
+            physics: Some(motion_core::PhysicsExtensionSpec {
+                mode: motion_core::PhysicsMode::Ballistic,
                 ..Default::default()
             }),
             ..Default::default()

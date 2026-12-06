@@ -97,7 +97,7 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
         }
         _ => return json!({ "success": false, "error": "[PERIKSA] operation harus set, add, update, remove" }),
     }
-    match aetheria_motion::migrate_universal_motion_json(doc) {
+    match motion_core::migrate_universal_motion_json(doc) {
         Ok(doc) => json!({ "success": true, "doc": serde_json::to_value(doc).unwrap_or(Value::Null) }),
         Err(error) => json!({ "success": false, "error": error }),
     }
@@ -166,7 +166,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
 
     match action.as_str() {
         "edit_effects" => edit_effect_stack(doc_val, arguments),
-        "validate" => match aetheria_motion::migrate_universal_motion_json(doc_val) {
+        "validate" => match motion_core::migrate_universal_motion_json(doc_val) {
             Ok(doc) => json!({
                 "success": true,
                 "schema": doc.schema,

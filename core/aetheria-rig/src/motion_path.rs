@@ -1,18 +1,18 @@
 //! Thin re-export / adapter layer delegating Penner easing & arc-length Catmull-Rom path
-//! sampling to the single source of truth in `aetheria_motion::interpolation`.
+//! sampling to the single source of truth in `motion_core::interpolation`.
 
-pub(crate) use aetheria_motion::interpolation::interpolate_catmull_rom_vec3 as catmull_rom;
-pub use aetheria_motion::interpolation::{tangent_to_yaw_deg, PathSample};
+pub(crate) use motion_core::interpolation::interpolate_catmull_rom_vec3 as catmull_rom;
+pub use motion_core::interpolation::{tangent_to_yaw_deg, PathSample};
 use glam::Vec3;
 
 /// Evaluates all 9 Robert Penner easing families by delegating to `aetheria_motion`,
 /// preserving legacy default `in_out_cubic` for omitted/unknown names.
 pub fn eval_penner_ease(name: Option<&str>, x: f32) -> f32 {
     let key = name.unwrap_or("in_out_cubic").trim();
-    if !key.is_empty() && aetheria_motion::is_supported_ease(key) {
-        aetheria_motion::eval_penner_ease(Some(key), x)
+    if !key.is_empty() && motion_core::is_supported_ease(key) {
+        motion_core::eval_penner_ease(Some(key), x)
     } else {
-        aetheria_motion::eval_penner_ease(Some("in_out_cubic"), x)
+        motion_core::eval_penner_ease(Some("in_out_cubic"), x)
     }
 }
 
@@ -23,7 +23,7 @@ pub fn sample_arc_length_path(
     end: Vec3,
     u: f32,
 ) -> PathSample {
-    aetheria_motion::sample_arc_length_path(start, waypoints, end, u)
+    motion_core::sample_arc_length_path(start, waypoints, end, u)
 }
 
 pub(crate) fn smoothstep01(x: f32) -> f32 {

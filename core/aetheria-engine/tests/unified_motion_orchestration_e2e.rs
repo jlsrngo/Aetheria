@@ -20,7 +20,7 @@ use aetheria_engine::studio::motion_registry::MotionCapabilityId;
 use aetheria_engine::studio::physics_bridge::evaluate_intent_with_shared_cache;
 use aetheria_engine::studio::router;
 use aetheria_engine::tool::universal_motion_tool::execute_universal_motion;
-use aetheria_motion::{
+use motion_core::{
     coordinate_motion_claims, evaluate_partner_handoff, BlendMode, CoordinatorPassStage,
     HandoffPhase, JointGroup, KinematicsSource, MotionClaim, PartnerHandoffSpec, UniversalDomain,
     UniversalMotionRuntime,

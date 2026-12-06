@@ -365,7 +365,7 @@ fn bench_08_pbd_cloth_simulation() {
 #[test]
 fn bench_09_simulation_world_universal_json_and_deterministic_replay() {
     let t0 = Instant::now();
-    let raw = include_str!("../../aetheria-motion/examples/complex_multidomain.json");
+    let raw = include_str!("../examples/complex_multidomain.json");
     let doc: UniversalMotionDoc = serde_json::from_str(raw).expect("parse complex_multidomain.json");
     let ir = parse_universal_doc_to_ir(&doc).expect("compile UniversalMotionDoc -> MotionIrProgram");
     assert!(!ir.ops.is_empty() && !ir.entities.is_empty());
