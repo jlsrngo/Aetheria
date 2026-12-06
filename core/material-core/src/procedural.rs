@@ -5,7 +5,15 @@
 
 use crate::evaluator::{CompiledGraph, SurfaceSample};
 use crate::image_buf::{clamp_u8, TextureRgba};
-use crate::profile::{LookdevProfile, MaterialBundle, SurfaceClass};
+
+/// Standalone CPU material swatch channels (`albedo`, optional tangent-space `normal`,
+/// and packed linear ORM `roughness_metallic` where `R=AO, G=roughness, B=metallic`).
+#[derive(Debug, Clone)]
+pub struct MaterialBundle {
+    pub albedo: TextureRgba,
+    pub normal: Option<TextureRgba>,
+    pub roughness_metallic: Option<TextureRgba>,
+}
 
 /// Evaluates any compiled IR graph over a flat `size x size` unit swatch (`[-0.5, 0.5]` XY)
 /// and returns a complete [`MaterialBundle`] (linear roughness/metallic, derived tangent normal).
@@ -80,8 +88,5 @@ pub fn evaluate_swatch_bundle(compiled: &CompiledGraph, size: u32) -> MaterialBu
         albedo,
         normal: Some(normal),
         roughness_metallic: Some(rm),
-        sdf_shadow: None,
-        specular_mask: None,
-        profile: LookdevProfile::for_class(SurfaceClass::ClothSoft),
     }
 }

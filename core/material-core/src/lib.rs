@@ -19,7 +19,6 @@ pub mod ir;
 pub mod noise3d;
 pub mod presets;
 pub mod procedural;
-pub mod profile;
 pub mod sdf_lighting;
 pub mod strand_tex;
 
@@ -39,8 +38,7 @@ pub use ir::{
 };
 pub use noise3d::{fbm_3d, perlin_noise_3d, value_noise_3d, worley_3d};
 pub use presets::PresetRegistry;
-pub use procedural::evaluate_swatch_bundle;
-pub use profile::{classify_surface_class, LookdevProfile, MaterialBundle, SurfaceClass};
+pub use procedural::{evaluate_swatch_bundle, MaterialBundle};
 pub use sdf_lighting::{generate_face_sdf_shadow_map, sample_sdf_shadow_lit};
 pub use strand_tex::{synthesize_strand_textures, StrandTextureParams};
 

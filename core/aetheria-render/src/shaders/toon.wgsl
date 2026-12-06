@@ -21,6 +21,10 @@ struct ObjectUniform {
     mtoon_params: vec4<f32>,
     // xy = UV scale, zw = UV offset (default [1, 1, 0, 0])
     uv_transform: vec4<f32>,
+    // x = has_normal, y = normal_scale, z = ao_strength, w = has_orm
+    material_flags: vec4<f32>,
+    // rgb = emissive factor, w = has_emissive
+    emissive_factor: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -29,12 +33,17 @@ struct ObjectUniform {
 @group(1) @binding(0) var<uniform> obj: ObjectUniform;
 @group(2) @binding(0) var face_tex: texture_2d<f32>;
 @group(2) @binding(1) var face_sampler: sampler;
+@group(2) @binding(2) var normal_tex: texture_2d<f32>;
+@group(2) @binding(3) var orm_tex: texture_2d<f32>;
+@group(2) @binding(4) var emissive_tex: texture_2d<f32>;
+@group(2) @binding(5) var data_sampler: sampler;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) smooth_normal: vec3<f32>,
     @location(3) uv: vec2<f32>,
+    @location(4) tangent: vec4<f32>,
 };
 
 struct VsOut {
@@ -42,6 +51,7 @@ struct VsOut {
     @location(0) world_pos: vec3<f32>,
     @location(1) world_normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) world_tangent: vec4<f32>,
 };
 
 @vertex
@@ -57,6 +67,9 @@ fn vs_main(in: VsIn) -> VsOut {
     out.world_pos = wp.xyz;
     out.world_normal = normalize(n_mat * in.normal);
     out.uv = in.uv * obj.uv_transform.xy + obj.uv_transform.zw;
+    let wt = n_mat * in.tangent.xyz;
+    let wt_len = length(wt);
+    out.world_tangent = vec4<f32>(select(vec3<f32>(1.0, 0.0, 0.0), wt / max(wt_len, 1e-6), wt_len > 1e-6), in.tangent.w);
     return out;
 }
 
@@ -140,7 +153,29 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
 
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
-    let n = normalize(in.world_normal);
+    let geom_n = normalize(in.world_normal);
+    let tex = textureSample(face_tex, face_sampler, in.uv);
+    let tex_normal_s = textureSample(normal_tex, data_sampler, in.uv);
+    let tex_orm = textureSample(orm_tex, data_sampler, in.uv);
+    let tex_emissive = textureSample(emissive_tex, face_sampler, in.uv);
+
+    var n = geom_n;
+    if (obj.material_flags.x > 0.5) {
+        let tn = tex_normal_s.xyz * 2.0 - vec3<f32>(1.0);
+        let n_scale = obj.material_flags.y;
+        let ts_n = normalize(vec3<f32>(tn.x * n_scale, tn.y * n_scale, max(tn.z, 1e-4)));
+        let t_raw = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
+        if (length(t_raw) > 1e-4) {
+            let T = normalize(t_raw);
+            let B = cross(geom_n, T) * in.world_tangent.w;
+            n = normalize(T * ts_n.x + B * ts_n.y + geom_n * ts_n.z);
+        }
+    }
+    let has_orm = obj.material_flags.w > 0.5;
+    let orm_ao = mix(1.0, tex_orm.r, obj.material_flags.z);
+    let orm_rough = clamp(tex_orm.g, 0.04, 1.0);
+    let orm_metal = clamp(tex_orm.b, 0.0, 1.0);
+
     let l = normalize(frame.light_dir.xyz);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let p_str = frame.light_dir.w;
@@ -148,24 +183,24 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     if (obj.params.z > 2.5) {
         // 2.5D Cut-Out Puppet layer: preserve hand-painted shading & ink outlines, apply layer tint/opacity
-        let tex = textureSample(face_tex, face_sampler, in.uv);
         let alpha = tex.a * obj.base_color.a;
         if (alpha < 0.04) {
             discard;
         }
+        let srgb_tex = linear_to_srgb_vec3(tex.rgb);
         let lit = abs(dot(n, l));
         let soft_shade = mix(0.95, 1.02, smoothstep(0.0, 0.85, lit));
-        return vec4<f32>(clamp(tex.rgb * obj.base_color.rgb * soft_shade, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+        return vec4<f32>(clamp(srgb_tex * obj.base_color.rgb * soft_shade, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
     }
 
     if (obj.params.z > 1.5) {
         // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout)
-        let tex = textureSample(face_tex, face_sampler, in.uv);
         let alpha = tex.a * obj.base_color.a;
         if (alpha < 0.45) {
             discard;
         }
-        let tex_rgb = select(tex.rgb, srgb_to_linear_vec3(tex.rgb), is_v2);
+        // face_tex is Rgba8UnormSrgb -> tex.rgb is already hardware-decoded linear RGB
+        let tex_rgb = select(linear_to_srgb_vec3(tex.rgb), tex.rgb, is_v2);
         let base_rgb = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
         let shadow_mul = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
         let albedo = tex_rgb * base_rgb;
@@ -206,8 +241,14 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let cast_floor = select(0.28, 0.62, is_face_sdf);
             band = band * mix(cast_floor, 1.0, shadow_vis);
         }
+        if (has_orm) {
+            band = band * mix(0.45, 1.0, orm_ao);
+        }
         let shade_rgb = albedo * shadow_mul;
         var col = mix(shade_rgb, albedo, band);
+        if (has_orm) {
+            col = col * mix(0.32, 1.0, orm_ao);
+        }
 
         if (is_v2) {
             // Genshin-style warm subsurface terminator band along light/shadow boundary
@@ -218,13 +259,21 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             // Surface-calibrated specular:
             // - Face SDF: strictly 0.0 specular (silky matte anime skin, zero plastic ball glare)
             // - Hair Angel-Ring: crisp horizontal halo highlight band on upper lit hair locks
-            // - Cloth / general MToon: strictly restrained matte finish
+            // - Cloth / general MToon / Metallic: modulated by ORM roughness & metallic
             if (is_hair_angel) {
                 let h_vec = normalize(l + v);
                 let ndoth = max(dot(n, h_vec), 0.0);
                 let ring_y = exp(-pow((n.y - 0.36) / 0.16, 2.0));
                 let angel_spec = smoothstep(0.88, 0.95, ndoth) * ring_y * smoothstep(0.10, 0.45, ndotl);
                 col = clamp(col + (albedo * 0.55 + vec3<f32>(0.18, 0.19, 0.22)) * angel_spec * 0.42, vec3<f32>(0.0), vec3<f32>(1.0));
+            } else if (has_orm && !is_face_sdf && (orm_metal > 0.15 || orm_rough < 0.45)) {
+                let h_vec = normalize(l + v);
+                let ndoth = max(dot(n, h_vec), 0.0);
+                let spec_lo = mix(0.76, 0.94, 1.0 - orm_rough);
+                let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
+                let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), albedo, orm_metal * 0.80);
+                let spec_gain = mix(0.12, 0.55, max(orm_metal, 1.0 - orm_rough));
+                col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
             }
         }
 
@@ -250,6 +299,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             col = apply_painterly_finish(col, in.world_pos, in.clip_pos.xy, ndotl, p_str);
         }
 
+        if (obj.emissive_factor.w > 0.5) {
+            let em_lin = select(linear_to_srgb_vec3(tex_emissive.rgb), tex_emissive.rgb, is_v2);
+            col = col + em_lin * obj.emissive_factor.rgb;
+        }
         if (is_v2) {
             col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
         }
@@ -262,13 +315,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     if (obj.params.z > 0.5) {
         // Curved 2D face patch: sample crisp tiny-skia RGBA texture; discard transparent pixels
-        let tex = textureSample(face_tex, face_sampler, in.uv);
         if (tex.a < 0.04) {
             discard;
         }
+        let srgb_tex = linear_to_srgb_vec3(tex.rgb);
         // Very subtle light tint so 2D face integrates softly into the 3D head
         let face_shade = mix(0.92, 1.02, smoothstep(-0.35, 0.35, dot(n, l)));
-        return vec4<f32>(clamp(tex.rgb * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), tex.a);
+        return vec4<f32>(clamp(srgb_tex * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), tex.a);
     }
 
     // 2-band Ghibli cel shading with soft transition terminator (plus optional painterly brush edge)

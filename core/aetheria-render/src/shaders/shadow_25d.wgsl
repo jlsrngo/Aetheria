@@ -18,6 +18,8 @@ struct ObjectUniform {
     rim_color: vec4<f32>,
     mtoon_params: vec4<f32>,
     uv_transform: vec4<f32>,
+    material_flags: vec4<f32>,
+    emissive_factor: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -30,6 +32,7 @@ struct VsIn {
     @location(1) normal: vec3<f32>,
     @location(2) smooth_normal: vec3<f32>,
     @location(3) uv: vec2<f32>,
+    @location(4) tangent: vec4<f32>,
 };
 
 struct VsOut {
@@ -54,7 +57,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (alpha < 0.02) {
             discard;
         }
-        return vec4<f32>(tex.rgb * obj.base_color.rgb, alpha);
+        let srgb_tex = pow(clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
+        return vec4<f32>(srgb_tex * obj.base_color.rgb, alpha);
     }
 
     // Procedural soft radial contact shadow ellipse centered at UV (0.5, 0.5)

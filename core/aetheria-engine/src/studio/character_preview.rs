@@ -4,7 +4,9 @@
 //! `wgpu` `RigRenderer` (projected source texture + MToon toon ramp + G-buffer ink outlines).
 //! Returns `Err` when no GPU adapter is available so callers can keep the Forma CPU preview.
 
-use crate::studio::character_style::{build_mtoon_spec_for_part, style_entry, style_light_dir};
+use crate::studio::character_style::{
+    apply_toon_override, build_mtoon_spec_for_part, style_entry, style_light_dir,
+};
 use crate::studio::forma_texture_painter::{
     bake_part_maps_for_studio, bake_part_with_material_system, paint_procedural_part_texture_png,
     part_wants_texture,
@@ -293,14 +295,43 @@ pub fn forma_auto_rig_scene_with_materials(
     let scale = (total_h / canonical_h).clamp(0.4, 2.2);
     let rest_skel = WorldSkeleton::solve(&SkeletonPose::default(), props, scale);
 
-    let mut part_textures: Vec<Option<Vec<u8>>> = Vec::with_capacity(converted.len());
+    struct EncodedPartMaps {
+        albedo_png: Option<Vec<u8>>,
+        normal_png: Option<Vec<u8>>,
+        orm_png: Option<Vec<u8>>,
+        emissive_png: Option<Vec<u8>>,
+        toon: Option<material_core::ToonOverride>,
+    }
+
+    let encode_baked = |maps: material_core::BakedMaterialMaps,
+                        toon: Option<material_core::ToonOverride>|
+     -> Result<EncodedPartMaps, String> {
+        Ok(EncodedPartMaps {
+            albedo_png: Some(maps.albedo.encode_png()?),
+            normal_png: Some(maps.normal.encode_png()?),
+            orm_png: Some(maps.orm.encode_png()?),
+            emissive_png: match maps.emissive {
+                Some(em) => Some(em.encode_png()?),
+                None => None,
+            },
+            toon,
+        })
+    };
+
+    let mut part_textures: Vec<EncodedPartMaps> = Vec::with_capacity(converted.len());
     for ((name, group, _, color, metallic, _, emissive, _, _), poly) in
         converted.iter().zip(conditioned_parts.iter())
     {
         let ln = name.to_ascii_lowercase();
         let is_face_head = ln == "head" || ln == "face" || ln == "anime_head";
         let tex = if is_face_head {
-            paint_procedural_part_texture_png(name, *color, *metallic, *emissive)
+            EncodedPartMaps {
+                albedo_png: paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
+                normal_png: None,
+                orm_png: None,
+                emissive_png: None,
+                toon: None,
+            }
         } else if let Some(sys) = material_sys {
             match bake_part_with_material_system(
                 name,
@@ -310,13 +341,25 @@ pub fn forma_auto_rig_scene_with_materials(
                 sys,
                 &registry,
             )? {
-                Some((maps, _toon)) => maps.albedo.encode_png().ok(),
-                None => None,
+                Some((maps, toon)) => encode_baked(maps, toon)?,
+                None => EncodedPartMaps {
+                    albedo_png: None,
+                    normal_png: None,
+                    orm_png: None,
+                    emissive_png: None,
+                    toon: None,
+                },
             }
         } else {
             match bake_part_maps_for_studio(name, poly, *color, *metallic, *emissive)? {
-                Some(maps) => maps.albedo.encode_png().ok(),
-                None => paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
+                Some(maps) => encode_baked(maps, None)?,
+                None => EncodedPartMaps {
+                    albedo_png: paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
+                    normal_png: None,
+                    orm_png: None,
+                    emissive_png: None,
+                    toon: None,
+                },
             }
         };
         part_textures.push(tex);
@@ -326,15 +369,18 @@ pub fn forma_auto_rig_scene_with_materials(
         .iter()
         .zip(part_textures.iter())
         .map(
-            |((name, _, mesh, color, metallic, roughness, emissive, bone, allowed), tex_png)| {
-                let mtoon = build_mtoon_spec_for_part(
+            |((name, _, mesh, color, metallic, roughness, emissive, bone, allowed), maps)| {
+                let mut mtoon = build_mtoon_spec_for_part(
                     name,
                     *color,
                     *metallic,
                     *emissive,
-                    tex_png.is_some(),
+                    maps.albedo_png.is_some(),
                     style_hint,
                 );
+                if let Some(ref ovr) = maps.toon {
+                    apply_toon_override(&mut mtoon, ovr);
+                }
             let is_face_head = {
                 let ln = name.to_ascii_lowercase();
                 ln == "head" || ln == "face" || ln == "anime_head"
@@ -349,7 +395,12 @@ pub fn forma_auto_rig_scene_with_materials(
                 emissive_rgb: *emissive,
                 projected: is_face_head,
                 back_uv: if is_face_head { Some([0.02, 0.02]) } else { None },
-                part_texture_png: tex_png.as_deref(),
+                part_texture_png: maps.albedo_png.as_deref(),
+                normal_texture_png: maps.normal_png.as_deref(),
+                orm_texture_png: maps.orm_png.as_deref(),
+                emissive_texture_png: maps.emissive_png.as_deref(),
+                normal_scale: 1.0,
+                ao_strength: 1.0,
                 allowed_bones: Some(*allowed),
                 mtoon: Some(mtoon),
             }

@@ -249,3 +249,29 @@ pub fn build_mtoon_spec_for_part(
         shade_exact: true,
     }
 }
+
+/// Applies explicit `material-core::ToonOverride` parameters from an IR graph over the style table default.
+pub fn apply_toon_override(spec: &mut RiggedMToonSpec, ovr: &material_core::ToonOverride) {
+    if let Some(s) = ovr.shade_shift {
+        spec.shading_shift = s;
+        spec.shade_exact = true;
+    }
+    if let Some(t) = ovr.shade_toony {
+        spec.shading_toony = t;
+        spec.shade_exact = true;
+    }
+    if let Some(c) = ovr.shade_tint {
+        spec.shade_color = c;
+        spec.shade_exact = true;
+    }
+    if let Some(rs) = ovr.rim_strength {
+        let rv = rs.clamp(0.0, 1.0);
+        spec.rim_color = [rv, (rv * 0.96).min(1.0), (rv * 0.90).min(1.0)];
+    }
+    if let Some(rp) = ovr.rim_power {
+        spec.rim_power = rp;
+    }
+    if let Some(ow) = ovr.outline_width {
+        spec.outline_width = ow;
+    }
+}

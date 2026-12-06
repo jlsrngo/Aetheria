@@ -158,6 +158,7 @@ pub fn skin_mesh_dqs_general(
             normal: n_out.to_array(),
             smooth_normal: n_out.to_array(),
             uv: v.uv,
+            tangent: v.tangent,
         });
     }
 
@@ -324,6 +325,7 @@ pub fn skin_mesh_cor_general(
             normal: v.normal,
             smooth_normal: v.smooth_normal,
             uv: v.uv,
+            tangent: v.tangent,
         })
         .collect();
     // Recompute face-averaged normals on deformed positions
@@ -358,8 +360,8 @@ mod tests {
     #[test]
     fn auto_weights_sum_to_one_and_heat_penalizes_back_facing_bone() {
         let verts = vec![
-            Vertex { pos: [0.05, 0.25, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 0.0] },
-            Vertex { pos: [0.05, 0.75, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 1.0] },
+            Vertex { pos: [0.05, 0.25, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 0.0], tangent: [0.0, 0.0, 1.0, 1.0] },
+            Vertex { pos: [0.05, 0.75, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 1.0], tangent: [0.0, 0.0, 1.0, 1.0] },
         ];
         // Bone 0 centered on x=0, Bone 1 slightly further on x=-0.10 (behind surface normal!)
         let segs = vec![

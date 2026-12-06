@@ -26,6 +26,8 @@ struct GbObjectUniform {
     rim_color: vec4<f32>,
     mtoon_params: vec4<f32>,
     uv_transform: vec4<f32>,
+    material_flags: vec4<f32>,
+    emissive_factor: vec4<f32>,
     // x = object_id (u32), y..w reserved
     id_info: vec4<u32>,
 };
@@ -36,12 +38,17 @@ struct GbObjectUniform {
 @group(1) @binding(0) var<uniform> obj: GbObjectUniform;
 @group(2) @binding(0) var face_tex: texture_2d<f32>;
 @group(2) @binding(1) var face_sampler: sampler;
+@group(2) @binding(2) var normal_tex: texture_2d<f32>;
+@group(2) @binding(3) var orm_tex: texture_2d<f32>;
+@group(2) @binding(4) var emissive_tex: texture_2d<f32>;
+@group(2) @binding(5) var data_sampler: sampler;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) smooth_normal: vec3<f32>,
     @location(3) uv: vec2<f32>,
+    @location(4) tangent: vec4<f32>,
 };
 
 struct VsOut {
@@ -51,6 +58,7 @@ struct VsOut {
     @location(2) view_pos: vec3<f32>,
     @location(3) view_normal: vec3<f32>,
     @location(4) uv: vec2<f32>,
+    @location(5) world_tangent: vec4<f32>,
 };
 
 struct GBufferOut {
@@ -82,6 +90,9 @@ fn vs_main(in: VsIn) -> VsOut {
     out.view_pos = vp.xyz;
     out.view_normal = normalize(v_mat * wn);
     out.uv = in.uv * obj.uv_transform.xy + obj.uv_transform.zw;
+    let wt = n_mat * in.tangent.xyz;
+    let wt_len = length(wt);
+    out.world_tangent = vec4<f32>(select(vec3<f32>(1.0, 0.0, 0.0), wt / max(wt_len, 1e-6), wt_len > 1e-6), in.tangent.w);
     return out;
 }
 
@@ -151,15 +162,37 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(in: VsOut) -> GBufferOut {
     var out: GBufferOut;
-    let n = normalize(in.world_normal);
+    let geom_n = normalize(in.world_normal);
+    let tex = textureSample(face_tex, face_sampler, in.uv);
+    let tex_normal_s = textureSample(normal_tex, data_sampler, in.uv);
+    let tex_orm = textureSample(orm_tex, data_sampler, in.uv);
+    let tex_emissive = textureSample(emissive_tex, face_sampler, in.uv);
+
+    var n = geom_n;
+    if (obj.material_flags.x > 0.5) {
+        let tn = tex_normal_s.xyz * 2.0 - vec3<f32>(1.0);
+        let n_scale = obj.material_flags.y;
+        let ts_n = normalize(vec3<f32>(tn.x * n_scale, tn.y * n_scale, max(tn.z, 1e-4)));
+        let t_raw = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
+        if (length(t_raw) > 1e-4) {
+            let T = normalize(t_raw);
+            let B = cross(geom_n, T) * in.world_tangent.w;
+            n = normalize(T * ts_n.x + B * ts_n.y + geom_n * ts_n.z);
+        }
+    }
+    let has_orm = obj.material_flags.w > 0.5;
+    let orm_ao = mix(1.0, tex_orm.r, obj.material_flags.z);
+    let orm_rough = clamp(tex_orm.g, 0.04, 1.0);
+    let orm_metal = clamp(tex_orm.b, 0.0, 1.0);
+
     let l = normalize(frame.light_dir.xyz);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let p_str = frame.light_dir.w;
     let scene_rad = max(frame.scene_params.x, 0.1);
     let norm_z = clamp(-in.view_pos.z / scene_rad, 0.0, 1.0);
-    let vn = normalize(in.view_normal);
+    let v_mat = mat3x3<f32>(frame.view[0].xyz, frame.view[1].xyz, frame.view[2].xyz);
+    let vn = normalize(v_mat * n);
 
-    let tex = textureSample(face_tex, face_sampler, in.uv);
     let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
     let use_tex_kind = obj.params.z;
 
@@ -168,9 +201,10 @@ fn fs_main(in: VsOut) -> GBufferOut {
         if (alpha < 0.04) {
             discard;
         }
+        let srgb_tex = linear_to_srgb_vec3(tex.rgb);
         let lit = abs(dot(n, l));
         let soft_shade = mix(0.95, 1.02, smoothstep(0.0, 0.85, lit));
-        let flat_col = clamp(tex.rgb * obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
+        let flat_col = clamp(srgb_tex * obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         out.shaded = vec4<f32>(clamp(flat_col * soft_shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
         out.albedo = vec4<f32>(flat_col, 1.0);
         out.normal_z = vec4<f32>(vn, norm_z);
@@ -183,8 +217,9 @@ fn fs_main(in: VsOut) -> GBufferOut {
         if (alpha < 0.45) {
             discard;
         }
-        let flat_albedo_srgb = clamp(tex.rgb * obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        let albedo_lin = srgb_to_linear_vec3(tex.rgb) * srgb_to_linear_vec3(obj.base_color.rgb);
+        // face_tex is Rgba8UnormSrgb -> tex.rgb is already hardware-decoded linear RGB
+        let albedo_lin = tex.rgb * srgb_to_linear_vec3(obj.base_color.rgb);
+        let flat_albedo_srgb = linear_to_srgb_vec3(clamp(albedo_lin, vec3<f32>(0.0), vec3<f32>(1.0)));
         let shadow_mul = srgb_to_linear_vec3(obj.shadow_color.rgb);
         let is_face_sdf = (obj.mtoon_params.w > 1.5) && (obj.mtoon_params.w < 2.5);
         let is_hair_angel = obj.mtoon_params.w > 2.5;
@@ -218,13 +253,27 @@ fn fs_main(in: VsOut) -> GBufferOut {
         }
         let cast_floor = select(0.28, 0.62, is_face_sdf);
         var band = band_curve * mix(cast_floor, 1.0, shadow_vis);
+        if (has_orm) {
+            band = band * mix(0.45, 1.0, orm_ao);
+        }
         var col = mix(albedo_lin * shadow_mul, albedo_lin, band);
+        if (has_orm) {
+            col = col * mix(0.32, 1.0, orm_ao);
+        }
         if (is_hair_angel) {
             let h_vec = normalize(l + v);
             let ndoth = max(dot(n, h_vec), 0.0);
             let ring_y = exp(-pow((n.y - 0.36) / 0.16, 2.0));
             let angel_spec = smoothstep(0.88, 0.95, ndoth) * ring_y * smoothstep(0.10, 0.45, ndotl);
             col = clamp(col + (albedo_lin * 0.55 + vec3<f32>(0.18, 0.19, 0.22)) * angel_spec * 0.42, vec3<f32>(0.0), vec3<f32>(1.0));
+        } else if (has_orm && !is_face_sdf && (orm_metal > 0.15 || orm_rough < 0.45)) {
+            let h_vec = normalize(l + v);
+            let ndoth = max(dot(n, h_vec), 0.0);
+            let spec_lo = mix(0.76, 0.94, 1.0 - orm_rough);
+            let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
+            let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), albedo_lin, orm_metal * 0.80);
+            let spec_gain = mix(0.12, 0.55, max(orm_metal, 1.0 - orm_rough));
+            col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
         }
         let spec_band = smoothstep(0.76, 0.86, ndotl);
         let spec_w = select(0.06, 0.0, is_face_sdf);
@@ -232,6 +281,9 @@ fn fs_main(in: VsOut) -> GBufferOut {
         let ndotv = max(dot(n, v), 0.0);
         let rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.0) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
         col = clamp(col + vec3<f32>(1.0, 0.96, 0.90) * rim * 0.36, vec3<f32>(0.0), vec3<f32>(1.0));
+        if (obj.emissive_factor.w > 0.5) {
+            col = col + tex_emissive.rgb * obj.emissive_factor.rgb;
+        }
         col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
         let dist = length(frame.camera_pos.xyz - in.world_pos);
         let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
@@ -248,9 +300,10 @@ fn fs_main(in: VsOut) -> GBufferOut {
         if (tex.a < 0.04) {
             discard;
         }
+        let srgb_tex = linear_to_srgb_vec3(tex.rgb);
         let face_shade = mix(0.92, 1.02, smoothstep(-0.35, 0.35, dot(n, l)));
-        out.shaded = vec4<f32>(clamp(tex.rgb * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-        out.albedo = vec4<f32>(clamp(tex.rgb, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        out.shaded = vec4<f32>(clamp(srgb_tex * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        out.albedo = vec4<f32>(clamp(srgb_tex, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
         out.normal_z = vec4<f32>(vn, norm_z);
         out.object_id = obj.id_info.x;
         return out;

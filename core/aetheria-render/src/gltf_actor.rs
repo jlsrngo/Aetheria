@@ -20,7 +20,7 @@ use crate::gltf_skinning::{build_skinned_mesh, compute_world_matrices};
 use crate::gbuffer_pass::compute_connected_component_ids;
 pub use crate::gltf_smoother::GltfPoseSmoother;
 use crate::hand_rig::HandPose;
-use crate::renderer::{DrawItem, DrawKind, RigRenderer};
+use crate::renderer::{DrawItem, DrawKind, RigRenderer, TextureColorSpace};
 use crate::skeleton::{BoneId, WorldSkeleton};
 use crate::vrm_extensions::evaluate_vrm_expressions;
 use crate::vrm_spring::apply_vrm_spring_bones_stateful;
@@ -33,6 +33,31 @@ fn gltf_tex_key(cache_id: &str, tex_idx: usize) -> u64 {
     0x617F_7E81u64.hash(&mut h);
     cache_id.hash(&mut h);
     tex_idx.hash(&mut h);
+    h.finish()
+}
+
+fn gltf_linear_tex_key(cache_id: &str, tex_idx: usize) -> u64 {
+    let mut h = DefaultHasher::new();
+    0x617F_7E82u64.hash(&mut h);
+    cache_id.hash(&mut h);
+    tex_idx.hash(&mut h);
+    h.finish()
+}
+
+fn gltf_orm_packed_key(
+    cache_id: &str,
+    mr_idx: Option<usize>,
+    occ_idx: Option<usize>,
+    rough_f: f32,
+    metal_f: f32,
+) -> u64 {
+    let mut h = DefaultHasher::new();
+    0x617F_7E83u64.hash(&mut h);
+    cache_id.hash(&mut h);
+    mr_idx.hash(&mut h);
+    occ_idx.hash(&mut h);
+    rough_f.to_bits().hash(&mut h);
+    metal_f.to_bits().hash(&mut h);
     h.finish()
 }
 
@@ -460,10 +485,118 @@ pub fn emit_gltf_actor_with_profile_and_clip(
     renderer: &mut RigRenderer,
     out: &mut Vec<DrawItem>,
 ) -> std::collections::HashMap<BoneId, Mat4> {
-    for (ti, tex) in model.textures.iter().enumerate() {
-        let tk = gltf_tex_key(&model.cache_id, ti);
-        if !renderer.has_texture(tk) {
-            renderer.upload_rgba_texture(tk, tex.width, tex.height, &tex.rgba);
+    for mesh_def in &model.meshes {
+        for prim in &mesh_def.primitives {
+            if let Some(ti) = prim.texture_idx {
+                if let Some(tex) = model.textures.get(ti) {
+                    let tk = gltf_tex_key(&model.cache_id, ti);
+                    if !renderer.has_texture(tk) {
+                        renderer.upload_rgba_texture_with_space(
+                            tk,
+                            tex.width,
+                            tex.height,
+                            &tex.rgba,
+                            TextureColorSpace::Srgb,
+                        );
+                    }
+                }
+            }
+            if let Some(ei) = prim.emissive_texture_idx {
+                if let Some(tex) = model.textures.get(ei) {
+                    let ek = gltf_tex_key(&model.cache_id, ei);
+                    if !renderer.has_texture(ek) {
+                        renderer.upload_rgba_texture_with_space(
+                            ek,
+                            tex.width,
+                            tex.height,
+                            &tex.rgba,
+                            TextureColorSpace::Srgb,
+                        );
+                    }
+                }
+            }
+            if let Some(ni) = prim.normal_texture_idx {
+                if let Some(tex) = model.textures.get(ni) {
+                    let nk = gltf_linear_tex_key(&model.cache_id, ni);
+                    if !renderer.has_texture(nk) {
+                        renderer.upload_rgba_texture_with_space(
+                            nk,
+                            tex.width,
+                            tex.height,
+                            &tex.rgba,
+                            TextureColorSpace::Linear,
+                        );
+                    }
+                }
+            }
+            match (prim.metallic_roughness_texture_idx, prim.occlusion_texture_idx) {
+                (Some(mi), Some(oi)) if mi == oi => {
+                    if let Some(tex) = model.textures.get(mi) {
+                        let ok = gltf_linear_tex_key(&model.cache_id, mi);
+                        if !renderer.has_texture(ok) {
+                            renderer.upload_rgba_texture_with_space(
+                                ok,
+                                tex.width,
+                                tex.height,
+                                &tex.rgba,
+                                TextureColorSpace::Linear,
+                            );
+                        }
+                    }
+                }
+                (mr_opt, occ_opt) if mr_opt.is_some() || occ_opt.is_some() => {
+                    let ok = gltf_orm_packed_key(
+                        &model.cache_id,
+                        mr_opt,
+                        occ_opt,
+                        prim.roughness_factor,
+                        prim.metallic_factor,
+                    );
+                    if !renderer.has_texture(ok) {
+                        let mr_tex = mr_opt.and_then(|i| model.textures.get(i));
+                        let occ_tex = occ_opt.and_then(|i| model.textures.get(i));
+                        let (w, h) = mr_tex
+                            .or(occ_tex)
+                            .map(|t| (t.width.max(1), t.height.max(1)))
+                            .unwrap_or((1, 1));
+                        let mut packed = vec![0u8; (w * h * 4) as usize];
+                        let def_r = (prim.roughness_factor.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let def_m = (prim.metallic_factor.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        for y in 0..h {
+                            for x in 0..w {
+                                let dst = ((y * w + x) * 4) as usize;
+                                let ao = occ_tex
+                                    .map(|t| {
+                                        let sx = (x * t.width.max(1) / w).min(t.width - 1);
+                                        let sy = (y * t.height.max(1) / h).min(t.height - 1);
+                                        t.rgba[((sy * t.width + sx) * 4) as usize]
+                                    })
+                                    .unwrap_or(255);
+                                let (rg, mt) = mr_tex
+                                    .map(|t| {
+                                        let sx = (x * t.width.max(1) / w).min(t.width - 1);
+                                        let sy = (y * t.height.max(1) / h).min(t.height - 1);
+                                        let base = ((sy * t.width + sx) * 4) as usize;
+                                        (t.rgba[base + 1], t.rgba[base + 2])
+                                    })
+                                    .unwrap_or((def_r, def_m));
+                                packed[dst] = ao;
+                                packed[dst + 1] = rg;
+                                packed[dst + 2] = mt;
+                                packed[dst + 3] = 255;
+                            }
+                        }
+                        renderer.upload_rgba_texture_with_space(
+                            ok,
+                            w,
+                            h,
+                            &packed,
+                            TextureColorSpace::Linear,
+                        );
+                    }
+                }
+                _ => {}
+            }
         }
     }
 
@@ -630,6 +763,23 @@ pub fn emit_gltf_actor_with_profile_and_clip(
 
     for (prim, mkey, component_id) in skinned_prims {
         let tkey = prim.texture_idx.map(|ti| gltf_tex_key(&model.cache_id, ti));
+        let nkey = prim
+            .normal_texture_idx
+            .map(|ni| gltf_linear_tex_key(&model.cache_id, ni));
+        let okey = match (prim.metallic_roughness_texture_idx, prim.occlusion_texture_idx) {
+            (Some(mi), Some(oi)) if mi == oi => Some(gltf_linear_tex_key(&model.cache_id, mi)),
+            (mr_opt, occ_opt) if mr_opt.is_some() || occ_opt.is_some() => Some(gltf_orm_packed_key(
+                &model.cache_id,
+                mr_opt,
+                occ_opt,
+                prim.roughness_factor,
+                prim.metallic_factor,
+            )),
+            _ => None,
+        };
+        let ekey = prim
+            .emissive_texture_idx
+            .map(|ei| gltf_tex_key(&model.cache_id, ei));
         let mat_l = prim.material_name.to_ascii_lowercase();
         let is_eye_or_mouth = ["eye", "iris", "lash", "brow", "mouth", "teeth", "tongue", "highlight", "blush", "cheek", "tear", "sclera", "cornea", "lip"]
             .iter().any(|kw| mat_l.contains(kw));
@@ -747,6 +897,20 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             mtoon_params,
             uv_transform: mat_ovr.and_then(|o| o.uv_transform).unwrap_or(prim.mtoon.uv_transform),
             object_id: if component_id != 0 { component_id } else { prim.material_idx.map(|mi| (mi as u32).saturating_add(1)).unwrap_or(1) },
+            normal_texture_key: nkey,
+            orm_texture_key: okey,
+            emissive_texture_key: ekey,
+            normal_scale: prim.normal_scale,
+            ao_strength: prim.occlusion_strength,
+            emissive_factor: if ekey.is_some() {
+                if prim.emissive_factor.iter().any(|&v| v > 1e-4) {
+                    prim.emissive_factor
+                } else {
+                    [1.0, 1.0, 1.0]
+                }
+            } else {
+                prim.emissive_factor
+            },
         });
     }
 
@@ -929,9 +1093,13 @@ mod tests {
             cache_id: "eye_test".into(), nodes,
             meshes: vec![GltfMesh { primitives: vec![GltfPrimitive {
                 positions: vec![[0.0; 3]; 3], normals: vec![[0.0, 0.0, 1.0]; 3], uvs: vec![[0.0; 2]; 3],
+                tangents: vec![[1.0, 0.0, 0.0, 1.0]; 3],
                 indices: vec![0, 1, 2], joints: Vec::new(), weights: Vec::new(),
                 morph_targets: vec![GltfMorphTarget { name: "happy".into(), pos_deltas: vec![[0.0; 3]; 3] }],
-                texture_idx: None, base_color: [1.0; 4], double_sided: false, alpha_cutout: false,
+                texture_idx: None, normal_texture_idx: None, normal_scale: 1.0,
+                metallic_roughness_texture_idx: None, occlusion_texture_idx: None, occlusion_strength: 1.0,
+                emissive_texture_idx: None, metallic_factor: 0.0, roughness_factor: 1.0,
+                base_color: [1.0; 4], double_sided: false, alpha_cutout: false,
                 alpha_blend: false, material_name: "eye_mat".into(), material_idx: Some(0),
                 mtoon_outline_width: Some(0.0), mtoon: MToonMaterialParams::default(),
                 mtoon_matcap_tint: None, emissive_factor: [0.0; 3],

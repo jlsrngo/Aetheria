@@ -142,13 +142,13 @@ pub fn extrude_contour_plate(contour: &[Vec2], half_thick: f32) -> MeshData {
 
     // Front +Z fan (center = 0, ring = 1..=n) and Back -Z fan (center = n+1, ring = n+2..=2n+1)
     let to_uv = |p: Vec2| [(p.x - min_p.x) / span.x, 1.0 - (p.y - min_p.y) / span.y];
-    vertices.push(Vertex { pos: [center.x, center.y, half_thick], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: to_uv(center) });
+    vertices.push(Vertex { pos: [center.x, center.y, half_thick], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: to_uv(center), tangent: [1.0, 0.0, 0.0, 1.0] });
     for &p in contour {
-        vertices.push(Vertex { pos: [p.x, p.y, half_thick], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: to_uv(p) });
+        vertices.push(Vertex { pos: [p.x, p.y, half_thick], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: to_uv(p), tangent: [1.0, 0.0, 0.0, 1.0] });
     }
-    vertices.push(Vertex { pos: [center.x, center.y, -half_thick], normal: [0.0, 0.0, -1.0], smooth_normal: [0.0, 0.0, -1.0], uv: to_uv(center) });
+    vertices.push(Vertex { pos: [center.x, center.y, -half_thick], normal: [0.0, 0.0, -1.0], smooth_normal: [0.0, 0.0, -1.0], uv: to_uv(center), tangent: [-1.0, 0.0, 0.0, 1.0] });
     for &p in contour {
-        vertices.push(Vertex { pos: [p.x, p.y, -half_thick], normal: [0.0, 0.0, -1.0], smooth_normal: [0.0, 0.0, -1.0], uv: to_uv(p) });
+        vertices.push(Vertex { pos: [p.x, p.y, -half_thick], normal: [0.0, 0.0, -1.0], smooth_normal: [0.0, 0.0, -1.0], uv: to_uv(p), tangent: [-1.0, 0.0, 0.0, 1.0] });
     }
 
     for i in 0..n {
@@ -198,8 +198,8 @@ pub fn build_ribbon_2d_mesh(stroke_points: &[[f32; 2]], width: f32, smooth: bool
         let taper = (1.0 - 0.25 * v).max(0.2);
         let l = p - perp * hw * taper;
         let r = p + perp * hw * taper;
-        vertices.push(Vertex { pos: [l.x, l.y, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: Vec3::Z.to_array(), uv: [0.0, v] });
-        vertices.push(Vertex { pos: [r.x, r.y, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: Vec3::Z.to_array(), uv: [1.0, v] });
+        vertices.push(Vertex { pos: [l.x, l.y, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: Vec3::Z.to_array(), uv: [0.0, v], tangent: [1.0, 0.0, 0.0, 1.0] });
+        vertices.push(Vertex { pos: [r.x, r.y, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: Vec3::Z.to_array(), uv: [1.0, v], tangent: [1.0, 0.0, 0.0, 1.0] });
     }
     for i in 0..(pts.len().saturating_sub(1) as u32) {
         let a = i * 2;

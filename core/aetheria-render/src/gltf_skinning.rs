@@ -193,13 +193,17 @@ pub(crate) fn build_skinned_mesh(
             }
         }
         let n = Vec3::from_array(prim.normals[i]);
+        let tan_in = prim.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+        let t_in = Vec3::new(tan_in[0], tan_in[1], tan_in[2]);
+        let t_w = tan_in[3];
 
         let mut foot_w = 0.0f32;
-        let (final_p, final_n) = if let Some(mats) = skin_mats.filter(|_| has_skin) {
+        let (final_p, final_n, final_t) = if let Some(mats) = skin_mats.filter(|_| has_skin) {
             let js = prim.joints[i];
             let ws = prim.weights[i];
             let mut sum_p = Vec3::ZERO;
             let mut sum_n = Vec3::ZERO;
+            let mut sum_t = Vec3::ZERO;
             let mut w_tot = 0.0f32;
             for k in 0..4 {
                 let w = ws[k];
@@ -208,6 +212,7 @@ pub(crate) fn build_skinned_mesh(
                     let m = mats[ji];
                     sum_p += m.transform_point3(p) * w;
                     sum_n += m.transform_vector3(n) * w;
+                    sum_t += m.transform_vector3(t_in) * w;
                     w_tot += w;
                     if let Some(mask) = foot_joint_mask {
                         if mask.get(ji).copied().unwrap_or(false) {
@@ -217,14 +222,23 @@ pub(crate) fn build_skinned_mesh(
                 }
             }
             if w_tot > 1e-4 {
-                ((sum_p / w_tot), sum_n.normalize_or_zero())
+                (
+                    (sum_p / w_tot),
+                    sum_n.normalize_or_zero(),
+                    sum_t.normalize_or_zero(),
+                )
             } else {
-                (node_mat.transform_point3(p), node_mat.transform_vector3(n).normalize_or_zero())
+                (
+                    node_mat.transform_point3(p),
+                    node_mat.transform_vector3(n).normalize_or_zero(),
+                    node_mat.transform_vector3(t_in).normalize_or_zero(),
+                )
             }
         } else {
             (
                 node_mat.transform_point3(p),
                 node_mat.transform_vector3(n).normalize_or_zero(),
+                node_mat.transform_vector3(t_in).normalize_or_zero(),
             )
         };
 
@@ -236,11 +250,18 @@ pub(crate) fn build_skinned_mesh(
         } else {
             Vec3::Y
         };
+        let tt = (final_t - nn * nn.dot(final_t)).normalize_or_zero();
+        let tangent = if tt.length_squared() > 1e-6 {
+            [tt.x, tt.y, tt.z, if t_w < 0.0 { -1.0 } else { 1.0 }]
+        } else {
+            [1.0, 0.0, 0.0, 1.0]
+        };
         vertices.push(Vertex {
             pos: final_p.to_array(),
             normal: nn.to_array(),
             smooth_normal: nn.to_array(),
             uv: prim.uvs[i],
+            tangent,
         });
     }
 
@@ -357,9 +378,9 @@ mod tests {
     fn inverted_triangle_counter_detects_flipped_winding() {
         let ccw = MeshData {
             vertices: vec![
-                Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] },
-                Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0] },
-                Vertex { pos: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0] },
+                Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+                Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+                Vertex { pos: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
             ],
             indices: vec![0, 1, 2],
         };

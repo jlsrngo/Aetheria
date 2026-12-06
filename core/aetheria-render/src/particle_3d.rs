@@ -357,6 +357,7 @@ pub fn build_billboard_mesh(samples: &[Particle3dSample], cam: &Camera3D) -> Mes
                 normal: n,
                 smooth_normal: n,
                 uv: uvs[k],
+                tangent: [1.0, 0.0, 0.0, 1.0],
             });
         }
         indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);

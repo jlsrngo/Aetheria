@@ -96,6 +96,7 @@ pub fn poly_mesh_to_mesh_data(poly: &PolyMesh) -> MeshData {
                 normal: n,
                 smooth_normal: n,
                 uv,
+                tangent: [1.0, 0.0, 0.0, 1.0],
             });
         }
         for [c0, c1, c2] in tris {
@@ -106,6 +107,7 @@ pub fn poly_mesh_to_mesh_data(poly: &PolyMesh) -> MeshData {
     }
     let mut out = MeshData { vertices, indices };
     out.compute_welded_smooth_normals();
+    out.compute_tangents();
     out
 }
 

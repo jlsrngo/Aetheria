@@ -75,6 +75,7 @@ pub fn build_skinned_mesh_data(
             normal: n.to_array(),
             smooth_normal: n.to_array(),
             uv: [0.0, 0.0],
+            tangent: [1.0, 0.0, 0.0, 1.0],
         });
     }
 

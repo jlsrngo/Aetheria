@@ -46,8 +46,19 @@ pub struct RiggedGlbPart<'a> {
     pub projected: bool,
     /// UV sampled by back-facing vertices (`normal.z < -0.2`) instead of the front projection.
     pub back_uv: Option<[f32; 2]>,
-    /// Optional per-part PNG texture embedded into the GLB (`baseColorTexture` with cylindrical/planar UVs).
+    /// Optional per-part PNG texture embedded into the GLB (`baseColorTexture`).
     pub part_texture_png: Option<&'a [u8]>,
+    /// Optional tangent-space OpenGL Y+ normal map PNG (`normalTexture`).
+    pub normal_texture_png: Option<&'a [u8]>,
+    /// Optional packed linear ORM PNG (`R=AO, G=roughness, B=metallic`), shared by
+    /// `metallicRoughnessTexture` and `occlusionTexture`.
+    pub orm_texture_png: Option<&'a [u8]>,
+    /// Optional sRGB emissive texture PNG (`emissiveTexture`).
+    pub emissive_texture_png: Option<&'a [u8]>,
+    /// Scalar multiplier for `normalTexture.scale` (default `1.0`).
+    pub normal_scale: f32,
+    /// Scalar multiplier for `occlusionTexture.strength` (default `1.0`).
+    pub ao_strength: f32,
     /// Optional bone whitelist for per-part skinning:
     /// - `None`: full 22-bone heat auto-weighting.
     /// - `Some(&[b])`: 100% rigid binding (`weight = 1.0`) to bone `b`.
@@ -261,6 +272,15 @@ pub fn export_rigged_character_glb_textured(
     if let Some(tex) = texture {
         embedded_pngs.push(tex.png);
     }
+    fn intern_png<'a>(pool: &mut Vec<&'a [u8]>, png: &'a [u8]) -> usize {
+        if let Some(existing) = pool.iter().position(|b| *b == png) {
+            existing
+        } else {
+            let idx = pool.len();
+            pool.push(png);
+            idx
+        }
+    }
 
     for (pi, part) in non_empty.iter().enumerate() {
         let vcount = part.mesh.vertices.len();
@@ -325,6 +345,7 @@ pub fn export_rigged_character_glb_textured(
 
         let mut pos_bytes = Vec::with_capacity(vcount * 12);
         let mut norm_bytes = Vec::with_capacity(vcount * 12);
+        let mut tan_bytes = Vec::with_capacity(vcount * 16);
         let mut uv_bytes = Vec::with_capacity(vcount * 8);
         let mut joint_bytes = Vec::with_capacity(vcount * 8);
         let mut weight_bytes = Vec::with_capacity(vcount * 16);
@@ -334,11 +355,22 @@ pub fn export_rigged_character_glb_textured(
         for (vi, v) in part.mesh.vertices.iter().enumerate() {
             let n = Vec3::from_array(v.normal).normalize_or_zero();
             let n_arr = if n.length_squared() > 1e-6 { n.to_array() } else { [0.0, 1.0, 0.0] };
+            let n_unit = Vec3::from_array(n_arr);
+            let t_raw = Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]);
+            let t_ortho = (t_raw - n_unit * n_unit.dot(t_raw)).normalize_or_zero();
+            let t_arr = if t_ortho.length_squared() > 1e-6 {
+                [t_ortho.x, t_ortho.y, t_ortho.z, if v.tangent[3] < 0.0 { -1.0 } else { 1.0 }]
+            } else {
+                [1.0, 0.0, 0.0, 1.0]
+            };
             for k in 0..3 {
                 min_p[k] = min_p[k].min(v.pos[k]);
                 max_p[k] = max_p[k].max(v.pos[k]);
                 pos_bytes.extend_from_slice(&v.pos[k].to_le_bytes());
                 norm_bytes.extend_from_slice(&n_arr[k].to_le_bytes());
+            }
+            for c in t_arr {
+                tan_bytes.extend_from_slice(&c.to_le_bytes());
             }
             let uv = if part.part_texture_png.is_some() {
                 if part.projected {
@@ -409,34 +441,58 @@ pub fn export_rigged_character_glb_textured(
 
         let acc_pos = add_bv_acc(&pos_bytes, 5126, vcount, "VEC3", Some((min_p, max_p)), None);
         let acc_nrm = add_bv_acc(&norm_bytes, 5126, vcount, "VEC3", None, None);
+        let acc_tan = add_bv_acc(&tan_bytes, 5126, vcount, "VEC4", None, None);
         let acc_uv = add_bv_acc(&uv_bytes, 5126, vcount, "VEC2", None, None);
         let acc_jnt = add_bv_acc(&joint_bytes, 5123, vcount, "VEC4", None, None);
         let acc_wgt = add_bv_acc(&weight_bytes, 5126, vcount, "VEC4", None, None);
         let acc_idx = add_bv_acc(&idx_bytes, 5125, part.mesh.indices.len(), "SCALAR", None, None);
 
         let tex_idx: Option<usize> = if let Some(png) = part.part_texture_png {
-            if let Some(existing) = embedded_pngs.iter().position(|b| *b == png) {
-                Some(existing)
-            } else {
-                let idx = embedded_pngs.len();
-                embedded_pngs.push(png);
-                Some(idx)
-            }
+            Some(intern_png(&mut embedded_pngs, png))
         } else if texture.is_some() && part.projected {
             Some(0)
         } else {
             None
         };
+        let norm_tex_idx: Option<usize> = part
+            .normal_texture_png
+            .map(|p| intern_png(&mut embedded_pngs, p));
+        let orm_tex_idx: Option<usize> = part
+            .orm_texture_png
+            .map(|p| intern_png(&mut embedded_pngs, p));
+        let emis_tex_idx: Option<usize> = part
+            .emissive_texture_png
+            .map(|p| intern_png(&mut embedded_pngs, p));
+
         let mut pbr = json!({
             "baseColorFactor": if tex_idx.is_some() { [1.0, 1.0, 1.0, 1.0] } else { part.base_color_rgba },
-            "metallicFactor": part.metallic.clamp(0.0, 1.0),
-            "roughnessFactor": part.roughness.clamp(0.04, 1.0),
+            "metallicFactor": if orm_tex_idx.is_some() { 1.0 } else { part.metallic.clamp(0.0, 1.0) },
+            "roughnessFactor": if orm_tex_idx.is_some() { 1.0 } else { part.roughness.clamp(0.04, 1.0) },
         });
         if let Some(ti) = tex_idx {
             pbr["baseColorTexture"] = json!({ "index": ti });
         }
+        if let Some(oi) = orm_tex_idx {
+            pbr["metallicRoughnessTexture"] = json!({ "index": oi });
+        }
         let mut mat = json!({ "name": part.name, "pbrMetallicRoughness": pbr });
-        if part.emissive_rgb.iter().any(|e| *e > 1e-3) {
+        if let Some(ni) = norm_tex_idx {
+            let scale = if part.normal_scale.is_finite() { part.normal_scale.max(0.0) } else { 1.0 };
+            mat["normalTexture"] = json!({ "index": ni, "scale": scale });
+        }
+        if let Some(oi) = orm_tex_idx {
+            let strength = if part.ao_strength.is_finite() { part.ao_strength.clamp(0.0, 1.0) } else { 1.0 };
+            mat["occlusionTexture"] = json!({ "index": oi, "strength": strength });
+        }
+        if let Some(ei) = emis_tex_idx {
+            mat["emissiveTexture"] = json!({ "index": ei });
+            let ef = if part.emissive_rgb.iter().any(|e| *e > 1e-3) {
+                part.emissive_rgb.map(|e| e.clamp(0.0, 1.0))
+            } else {
+                [1.0, 1.0, 1.0]
+            };
+            mat["emissiveFactor"] = json!(ef);
+        } else if part.emissive_rgb.iter().any(|e| *e > 1e-3) {
             mat["emissiveFactor"] = json!(part.emissive_rgb.map(|e| e.clamp(0.0, 1.0)));
         }
         if let Some(ref mt) = part.mtoon {
@@ -464,6 +520,7 @@ pub fn export_rigged_character_glb_textured(
             "attributes": {
                 "POSITION": acc_pos,
                 "NORMAL": acc_nrm,
+                "TANGENT": acc_tan,
                 "TEXCOORD_0": acc_uv,
                 "JOINTS_0": acc_jnt,
                 "WEIGHTS_0": acc_wgt,
@@ -881,6 +938,11 @@ mod tests {
                     projected: true,
                     back_uv: None,
                     part_texture_png: None,
+                    normal_texture_png: None,
+                    orm_texture_png: None,
+                    emissive_texture_png: None,
+                    normal_scale: 1.0,
+                    ao_strength: 1.0,
                     allowed_bones: None,
                     mtoon: None,
                 },
@@ -895,6 +957,11 @@ mod tests {
                     projected: false,
                     back_uv: None,
                     part_texture_png: None,
+                    normal_texture_png: None,
+                    orm_texture_png: None,
+                    emissive_texture_png: None,
+                    normal_scale: 1.0,
+                    ao_strength: 1.0,
                     allowed_bones: None,
                     mtoon: None,
                 },
@@ -909,6 +976,11 @@ mod tests {
                     projected: true,
                     back_uv: Some([0.5, 0.05]),
                     part_texture_png: None,
+                    normal_texture_png: None,
+                    orm_texture_png: None,
+                    emissive_texture_png: None,
+                    normal_scale: 1.0,
+                    ao_strength: 1.0,
                     allowed_bones: None,
                     mtoon: None,
                 },

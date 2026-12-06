@@ -357,11 +357,19 @@ pub fn load_static_glb_prop_mesh(
             mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
                 let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
                 let normal = (normal_transform * Vec3::from_array(normal)).normalize_or_zero().to_array();
+                let tangent_in = primitive.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                let t3 = (normal_transform * Vec3::new(tangent_in[0], tangent_in[1], tangent_in[2])).normalize_or_zero();
+                let tangent = if t3.length_squared() > 1e-6 {
+                    [t3.x, t3.y, t3.z, tangent_in[3]]
+                } else {
+                    [1.0, 0.0, 0.0, 1.0]
+                };
                 Vertex {
                     pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
                     normal,
                     smooth_normal: normal,
                     uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                    tangent,
                 }
             }));
             mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));

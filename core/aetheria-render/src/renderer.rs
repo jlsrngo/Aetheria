@@ -20,6 +20,12 @@ const SHADOW_MAP_SIZE: u32 = 2048;
 /// `NprV2` enables sRGB linear shading, Filmic anime tonemapping, mipmaps + 8x anisotropy,
 /// and 2048x2048 3x3 PCF directional shadows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TextureColorSpace {
+    Srgb,
+    Linear,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RenderProfile {
     Legacy,
     NprV2,
@@ -47,6 +53,10 @@ struct ObjectUniform {
     rim_color: [f32; 4],
     mtoon_params: [f32; 4],
     uv_transform: [f32; 4],
+    /// `[has_normal, normal_scale, ao_strength, has_orm]`
+    material_flags: [f32; 4],
+    /// `[er, eg, eb, has_emissive]`
+    emissive_factor: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +99,12 @@ pub struct DrawItem {
     pub uv_transform: [f32; 4],
     /// Optional explicit G-Buffer component ID for `NprV3` Tier 3 boundary outlines (`0` = auto draw index).
     pub object_id: u32,
+    pub normal_texture_key: Option<u64>,
+    pub orm_texture_key: Option<u64>,
+    pub emissive_texture_key: Option<u64>,
+    pub normal_scale: f32,
+    pub ao_strength: f32,
+    pub emissive_factor: [f32; 3],
 }
 
 impl Default for DrawItem {
@@ -108,6 +124,12 @@ impl Default for DrawItem {
             mtoon_params: [0.0, 0.90, 0.0, 0.0],
             uv_transform: [1.0, 1.0, 0.0, 0.0],
             object_id: 0,
+            normal_texture_key: None,
+            orm_texture_key: None,
+            emissive_texture_key: None,
+            normal_scale: 1.0,
+            ao_strength: 1.0,
+            emissive_factor: [0.0, 0.0, 0.0],
         }
     }
 }
@@ -120,6 +142,8 @@ pub(crate) struct GpuMesh {
 
 struct GpuTexture {
     _texture: wgpu::Texture,
+    view: wgpu::TextureView,
+    format: wgpu::TextureFormat,
     bind_group_legacy: wgpu::BindGroup,
     bind_group_v2: wgpu::BindGroup,
 }
@@ -151,13 +175,23 @@ pub struct RigRenderer {
     tex_bgl: wgpu::BindGroupLayout,
     sampler_legacy: wgpu::Sampler,
     sampler_v2: wgpu::Sampler,
+    data_sampler: wgpu::Sampler,
     _shadow_map_tex: wgpu::Texture,
     shadow_map_view: wgpu::TextureView,
     shadow_sampler: wgpu::Sampler,
+    _default_albedo_tex: wgpu::Texture,
+    default_albedo_view: wgpu::TextureView,
+    _default_normal_tex: wgpu::Texture,
+    default_normal_view: wgpu::TextureView,
+    _default_orm_tex: wgpu::Texture,
+    default_orm_view: wgpu::TextureView,
+    _default_emissive_tex: wgpu::Texture,
+    default_emissive_view: wgpu::TextureView,
     default_tex_bg_legacy: wgpu::BindGroup,
     default_tex_bg_v2: wgpu::BindGroup,
     meshes: HashMap<u64, GpuMesh>,
     textures: HashMap<u64, GpuTexture>,
+    material_bgs: HashMap<(Option<u64>, Option<u64>, Option<u64>, Option<u64>, bool), wgpu::BindGroup>,
     targets: Option<RenderTargets>,
     gbuffer: crate::gbuffer_pass::GbufferPipeline,
     painterly_strength: f32,
@@ -278,6 +312,42 @@ impl RigRenderer {
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
                     count: None,
                 },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 2,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 3,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 4,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 5,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
             ],
         });
 
@@ -304,6 +374,11 @@ impl RigRenderer {
                     offset: 36,
                     shader_location: 3,
                     format: wgpu::VertexFormat::Float32x2,
+                },
+                wgpu::VertexAttribute {
+                    offset: 44,
+                    shader_location: 4,
+                    format: wgpu::VertexFormat::Float32x4,
                 },
             ],
         };
@@ -657,15 +732,67 @@ impl RigRenderer {
         });
 
         // 1x1 white fallback texture for untextured draws
-        let default_tex = Self::create_gpu_texture(
+        let data_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            label: Some("rig-data-linear-sampler"),
+            address_mode_u: wgpu::AddressMode::ClampToEdge,
+            address_mode_v: wgpu::AddressMode::ClampToEdge,
+            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            mipmap_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let (default_albedo_tex, default_albedo_view, _) = Self::create_texture_with_mips(
             &device,
             &queue,
-            &tex_bgl,
-            &sampler_legacy,
-            &sampler_v2,
             1,
             1,
             &[255, 255, 255, 255],
+            TextureColorSpace::Srgb,
+        );
+        let (default_normal_tex, default_normal_view, _) = Self::create_texture_with_mips(
+            &device,
+            &queue,
+            1,
+            1,
+            &[128, 128, 255, 255],
+            TextureColorSpace::Linear,
+        );
+        let (default_orm_tex, default_orm_view, _) = Self::create_texture_with_mips(
+            &device,
+            &queue,
+            1,
+            1,
+            &[255, 179, 0, 255],
+            TextureColorSpace::Linear,
+        );
+        let (default_emissive_tex, default_emissive_view, _) = Self::create_texture_with_mips(
+            &device,
+            &queue,
+            1,
+            1,
+            &[0, 0, 0, 255],
+            TextureColorSpace::Srgb,
+        );
+        let default_tex_bg_legacy = Self::create_material_bind_group(
+            &device,
+            &tex_bgl,
+            &default_albedo_view,
+            &sampler_legacy,
+            &default_normal_view,
+            &default_orm_view,
+            &default_emissive_view,
+            &data_sampler,
+        );
+        let default_tex_bg_v2 = Self::create_material_bind_group(
+            &device,
+            &tex_bgl,
+            &default_albedo_view,
+            &sampler_v2,
+            &default_normal_view,
+            &default_orm_view,
+            &default_emissive_view,
+            &data_sampler,
         );
 
         let gbuffer = crate::gbuffer_pass::GbufferPipeline::new(&device, &tex_bgl, &vertex_layout);
@@ -686,13 +813,23 @@ impl RigRenderer {
             tex_bgl,
             sampler_legacy,
             sampler_v2,
+            data_sampler,
             _shadow_map_tex: shadow_map_tex,
             shadow_map_view,
             shadow_sampler,
-            default_tex_bg_legacy: default_tex.bind_group_legacy,
-            default_tex_bg_v2: default_tex.bind_group_v2,
+            _default_albedo_tex: default_albedo_tex,
+            default_albedo_view,
+            _default_normal_tex: default_normal_tex,
+            default_normal_view,
+            _default_orm_tex: default_orm_tex,
+            default_orm_view,
+            _default_emissive_tex: default_emissive_tex,
+            default_emissive_view,
+            default_tex_bg_legacy,
+            default_tex_bg_v2,
             meshes: HashMap::new(),
             textures: HashMap::new(),
+            material_bgs: HashMap::new(),
             targets: None,
             gbuffer,
             painterly_strength: 0.0,
@@ -784,18 +921,39 @@ impl RigRenderer {
         self.textures.contains_key(&key)
     }
 
+    pub fn texture_format(&self, key: u64) -> Option<wgpu::TextureFormat> {
+        self.textures.get(&key).map(|t| t.format)
+    }
+
     pub fn upload_rgba_texture(&mut self, key: u64, width: u32, height: u32, rgba: &[u8]) {
+        self.upload_rgba_texture_with_space(key, width, height, rgba, TextureColorSpace::Srgb);
+    }
+
+    pub fn upload_rgba_texture_with_space(
+        &mut self,
+        key: u64,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        color_space: TextureColorSpace,
+    ) {
         let gpu_tex = Self::create_gpu_texture(
             &self.device,
             &self.queue,
             &self.tex_bgl,
             &self.sampler_legacy,
             &self.sampler_v2,
+            &self.data_sampler,
+            &self.default_normal_view,
+            &self.default_orm_view,
+            &self.default_emissive_view,
             width,
             height,
             rgba,
+            color_space,
         );
         self.textures.insert(key, gpu_tex);
+        self.material_bgs.clear();
     }
 
     fn downsample_rgba_box(src: &[u8], sw: u32, sh: u32) -> (u32, u32, Vec<u8>) {
@@ -824,17 +982,14 @@ impl RigRenderer {
         (dw, dh, dst)
     }
 
-    #[allow(clippy::too_many_arguments)]
-    fn create_gpu_texture(
+    fn create_texture_with_mips(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        tex_bgl: &wgpu::BindGroupLayout,
-        sampler_legacy: &wgpu::Sampler,
-        sampler_v2: &wgpu::Sampler,
         width: u32,
         height: u32,
         rgba: &[u8],
-    ) -> GpuTexture {
+        color_space: TextureColorSpace,
+    ) -> (wgpu::Texture, wgpu::TextureView, wgpu::TextureFormat) {
         let w = width.max(1);
         let h = height.max(1);
         let mip_levels = (w.max(h) as f32).log2().floor() as u32 + 1;
@@ -843,13 +998,17 @@ impl RigRenderer {
             height: h,
             depth_or_array_layers: 1,
         };
+        let format = match color_space {
+            TextureColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
+            TextureColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
+        };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rig-rgba-tex"),
             size,
             mip_level_count: mip_levels,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
+            format,
             usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
             view_formats: &[],
         });
@@ -884,38 +1043,95 @@ impl RigRenderer {
                 cur_data = next_data;
             }
         }
-
         let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
-        let bind_group_legacy = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rig-tex-bg-legacy"),
+        (texture, view, format)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_material_bind_group(
+        device: &wgpu::Device,
+        tex_bgl: &wgpu::BindGroupLayout,
+        albedo_view: &wgpu::TextureView,
+        albedo_sampler: &wgpu::Sampler,
+        normal_view: &wgpu::TextureView,
+        orm_view: &wgpu::TextureView,
+        emissive_view: &wgpu::TextureView,
+        data_sampler: &wgpu::Sampler,
+    ) -> wgpu::BindGroup {
+        device.create_bind_group(&wgpu::BindGroupDescriptor {
+            label: Some("rig-mat-bg"),
             layout: tex_bgl,
             entries: &[
                 wgpu::BindGroupEntry {
                     binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::TextureView(albedo_view),
                 },
                 wgpu::BindGroupEntry {
                     binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler_legacy),
-                },
-            ],
-        });
-        let bind_group_v2 = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("rig-tex-bg-v2"),
-            layout: tex_bgl,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: wgpu::BindingResource::TextureView(&view),
+                    resource: wgpu::BindingResource::Sampler(albedo_sampler),
                 },
                 wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::Sampler(sampler_v2),
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(normal_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(orm_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(emissive_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 5,
+                    resource: wgpu::BindingResource::Sampler(data_sampler),
                 },
             ],
-        });
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_gpu_texture(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        tex_bgl: &wgpu::BindGroupLayout,
+        sampler_legacy: &wgpu::Sampler,
+        sampler_v2: &wgpu::Sampler,
+        data_sampler: &wgpu::Sampler,
+        default_normal_view: &wgpu::TextureView,
+        default_orm_view: &wgpu::TextureView,
+        default_emissive_view: &wgpu::TextureView,
+        width: u32,
+        height: u32,
+        rgba: &[u8],
+        color_space: TextureColorSpace,
+    ) -> GpuTexture {
+        let (texture, view, format) =
+            Self::create_texture_with_mips(device, queue, width, height, rgba, color_space);
+        let bind_group_legacy = Self::create_material_bind_group(
+            device,
+            tex_bgl,
+            &view,
+            sampler_legacy,
+            default_normal_view,
+            default_orm_view,
+            default_emissive_view,
+            data_sampler,
+        );
+        let bind_group_v2 = Self::create_material_bind_group(
+            device,
+            tex_bgl,
+            &view,
+            sampler_v2,
+            default_normal_view,
+            default_orm_view,
+            default_emissive_view,
+            data_sampler,
+        );
         GpuTexture {
             _texture: texture,
+            view,
+            format,
             bind_group_legacy,
             bind_group_v2,
         }
@@ -999,6 +1215,92 @@ impl RigRenderer {
         let height = height.max(16);
 
         let is_v2 = self.render_profile == RenderProfile::NprV2;
+        if self.render_profile != RenderProfile::NprV3 {
+            self.ensure_targets(width, height);
+        }
+        let use_v2_samplers = self.render_profile != RenderProfile::Legacy;
+        for item in items {
+            if item.normal_texture_key.is_some()
+                || item.orm_texture_key.is_some()
+                || item.emissive_texture_key.is_some()
+            {
+                let key = (
+                    item.texture_key,
+                    item.normal_texture_key,
+                    item.orm_texture_key,
+                    item.emissive_texture_key,
+                    use_v2_samplers,
+                );
+                if !self.material_bgs.contains_key(&key) {
+                    let a_view = item
+                        .texture_key
+                        .and_then(|k| self.textures.get(&k))
+                        .map(|t| &t.view)
+                        .unwrap_or(&self.default_albedo_view);
+                    let n_view = item
+                        .normal_texture_key
+                        .and_then(|k| self.textures.get(&k))
+                        .map(|t| &t.view)
+                        .unwrap_or(&self.default_normal_view);
+                    let o_view = item
+                        .orm_texture_key
+                        .and_then(|k| self.textures.get(&k))
+                        .map(|t| &t.view)
+                        .unwrap_or(&self.default_orm_view);
+                    let e_view = item
+                        .emissive_texture_key
+                        .and_then(|k| self.textures.get(&k))
+                        .map(|t| &t.view)
+                        .unwrap_or(&self.default_emissive_view);
+                    let a_samp = if use_v2_samplers {
+                        &self.sampler_v2
+                    } else {
+                        &self.sampler_legacy
+                    };
+                    let bg = Self::create_material_bind_group(
+                        &self.device,
+                        &self.tex_bgl,
+                        a_view,
+                        a_samp,
+                        n_view,
+                        o_view,
+                        e_view,
+                        &self.data_sampler,
+                    );
+                    self.material_bgs.insert(key, bg);
+                }
+            }
+        }
+
+        let item_bgs: Vec<&wgpu::BindGroup> = items
+            .iter()
+            .map(|item| {
+                if item.normal_texture_key.is_some()
+                    || item.orm_texture_key.is_some()
+                    || item.emissive_texture_key.is_some()
+                {
+                    let key = (
+                        item.texture_key,
+                        item.normal_texture_key,
+                        item.orm_texture_key,
+                        item.emissive_texture_key,
+                        use_v2_samplers,
+                    );
+                    if let Some(bg) = self.material_bgs.get(&key) {
+                        return bg;
+                    }
+                }
+                item.texture_key
+                    .and_then(|k| self.textures.get(&k))
+                    .map(|t| if use_v2_samplers { &t.bind_group_v2 } else { &t.bind_group_legacy })
+                    .unwrap_or(if use_v2_samplers {
+                        &self.default_tex_bg_v2
+                    } else {
+                        &self.default_tex_bg_legacy
+                    })
+            })
+            .collect();
+
         let l_norm = light_dir.normalize_or_zero();
         let l_dir = if l_norm.length_squared() > 1e-6 {
             l_norm
@@ -1035,11 +1337,6 @@ impl RigRenderer {
                     resource: frame_buf.as_entire_binding(),
                 }],
             });
-            let tex_lookup: Vec<(&u64, &wgpu::BindGroup)> = self
-                .textures
-                .iter()
-                .map(|(k, t)| (k, &t.bind_group_v2))
-                .collect();
             return self.gbuffer.render_nprv3(
                 &self.device,
                 &self.queue,
@@ -1049,8 +1346,7 @@ impl RigRenderer {
                 &self.shadow_sampler,
                 &self.default_tex_bg_v2,
                 &self.meshes,
-                |_| None,
-                &tex_lookup,
+                &item_bgs,
                 width,
                 height,
                 clear_color,
@@ -1062,8 +1358,6 @@ impl RigRenderer {
                 items,
             );
         }
-
-        self.ensure_targets(width, height);
 
         let aspect = width as f32 / height as f32;
         let frame_u = FrameUniform {
@@ -1137,6 +1431,9 @@ impl RigRenderer {
             } else {
                 0.0
             };
+            let has_n = if item.normal_texture_key.is_some() { 1.0 } else { 0.0 };
+            let has_o = if item.orm_texture_key.is_some() { 1.0 } else { 0.0 };
+            let has_e = if item.emissive_texture_key.is_some() { 1.0 } else { 0.0 };
             let u = ObjectUniform {
                 model: item.model.to_cols_array_2d(),
                 base_color: item.base_color,
@@ -1146,6 +1443,18 @@ impl RigRenderer {
                 rim_color: item.rim_color,
                 mtoon_params: item.mtoon_params,
                 uv_transform: item.uv_transform,
+                material_flags: [
+                    has_n,
+                    item.normal_scale,
+                    item.ao_strength,
+                    has_o,
+                ],
+                emissive_factor: [
+                    item.emissive_factor[0],
+                    item.emissive_factor[1],
+                    item.emissive_factor[2],
+                    has_e,
+                ],
             };
             let start = i * stride;
             obj_bytes[start..start + obj_size].copy_from_slice(bytemuck::bytes_of(&u));
@@ -1220,12 +1529,6 @@ impl RigRenderer {
         } else {
             &self.default_tex_bg_legacy
         };
-        let pick_tbg = |key_opt: Option<u64>| {
-            key_opt
-                .and_then(|k| self.textures.get(&k))
-                .map(|t| if is_v2 { &t.bind_group_v2 } else { &t.bind_group_legacy })
-                .unwrap_or(default_tbg)
-        };
 
         {
             let mut rpass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -1263,7 +1566,7 @@ impl RigRenderer {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    let tbg = pick_tbg(item.texture_key);
+                    let tbg = item_bgs[i];
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                     rpass.set_bind_group(2, tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
@@ -1283,7 +1586,7 @@ impl RigRenderer {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    let tbg = pick_tbg(item.texture_key);
+                    let tbg = item_bgs[i];
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                     rpass.set_bind_group(2, tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
@@ -1331,7 +1634,7 @@ impl RigRenderer {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    let tbg = pick_tbg(item.texture_key);
+                    let tbg = item_bgs[i];
                     rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                     rpass.set_bind_group(2, tbg, &[]);
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
@@ -1362,7 +1665,7 @@ impl RigRenderer {
                 for (i, _, _) in cutout_indices {
                     let item = &items[i];
                     if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                        let tbg = pick_tbg(item.texture_key);
+                        let tbg = item_bgs[i];
                         rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
                         rpass.set_bind_group(2, tbg, &[]);
                         rpass.set_vertex_buffer(0, gm.vbuf.slice(..));

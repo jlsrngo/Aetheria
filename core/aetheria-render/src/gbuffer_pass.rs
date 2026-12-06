@@ -41,6 +41,8 @@ struct GbObjectUniform {
     rim_color: [f32; 4],
     mtoon_params: [f32; 4],
     uv_transform: [f32; 4],
+    material_flags: [f32; 4],
+    emissive_factor: [f32; 4],
     id_info: [u32; 4],
 }
 
@@ -692,8 +694,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         shadow_sampler: &wgpu::Sampler,
         default_tex_bg_v2: &wgpu::BindGroup,
         meshes: &HashMap<u64, GpuMesh>,
-        textures_bg: impl Fn(Option<u64>) -> Option<usize>,
-        tex_lookup: &[(&u64, &wgpu::BindGroup)],
+        item_bgs: &[&wgpu::BindGroup],
         width: u32,
         height: u32,
         clear_color: [f32; 4],
@@ -704,7 +705,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         settings_opt: Option<crate::schema::NprV3Settings>,
         items: &[DrawItem],
     ) -> Result<Vec<u8>, String> {
-        let _ = (textures_bg, tex_lookup);
         let settings = settings_opt.unwrap_or_default();
         self.ensure_targets(device, queue, width, height, settings, camera);
         let t = self.targets.as_ref().ok_or("NprV3 targets missing")?;
@@ -784,6 +784,18 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 rim_color: item.rim_color,
                 mtoon_params: item.mtoon_params,
                 uv_transform: item.uv_transform,
+                material_flags: [
+                    if item.normal_texture_key.is_some() { 1.0 } else { 0.0 },
+                    item.normal_scale,
+                    item.ao_strength,
+                    if item.orm_texture_key.is_some() { 1.0 } else { 0.0 },
+                ],
+                emissive_factor: [
+                    item.emissive_factor[0],
+                    item.emissive_factor[1],
+                    item.emissive_factor[2],
+                    if item.emissive_texture_key.is_some() { 1.0 } else { 0.0 },
+                ],
                 id_info: [oid, 0, 0, 0],
             };
             let s = i * stride;
@@ -806,15 +818,6 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }),
             }],
         });
-
-        let find_tbg = |key_opt: Option<u64>| -> &wgpu::BindGroup {
-            if let Some(k) = key_opt {
-                if let Some(&(_, bg)) = tex_lookup.iter().find(|&&(tk, _)| *tk == k) {
-                    return bg;
-                }
-            }
-            default_tex_bg_v2
-        };
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("nprv3-encoder"),
@@ -903,7 +906,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    gpass.set_bind_group(2, find_tbg(item.texture_key), &[]);
+                    gpass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
                     gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     gpass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -922,7 +925,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    gpass.set_bind_group(2, find_tbg(item.texture_key), &[]);
+                    gpass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
                     gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     gpass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -938,7 +941,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    gpass.set_bind_group(2, find_tbg(item.texture_key), &[]);
+                    gpass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
                     gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     gpass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -971,7 +974,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     shadow_pass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    shadow_pass.set_bind_group(2, find_tbg(item.texture_key), &[]);
+                    shadow_pass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
                     shadow_pass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     shadow_pass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     shadow_pass.draw_indexed(0..gm.index_count, 0, 0..1);

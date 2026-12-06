@@ -165,9 +165,9 @@ fn qa_detects_malformed_meshes() {
     // Duplicate index + NaN + OOB
     let bad = MeshData {
         vertices: vec![
-            Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
-            Vertex { pos: [f32::NAN, 0.0, 0.0], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
-            Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
+            Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [f32::NAN, 0.0, 0.0], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
         ],
         indices: vec![0, 0, 2, 0, 1, 99],
     };

@@ -30,12 +30,21 @@ pub struct GltfPrimitive {
     pub positions: Vec<[f32; 3]>,
     pub normals: Vec<[f32; 3]>,
     pub uvs: Vec<[f32; 2]>,
+    pub tangents: Vec<[f32; 4]>,
     pub joints: Vec<[u16; 4]>,
     pub weights: Vec<[f32; 4]>,
     pub indices: Vec<u32>,
     pub morph_targets: Vec<GltfMorphTarget>,
     pub base_color: [f32; 4],
     pub texture_idx: Option<usize>,
+    pub normal_texture_idx: Option<usize>,
+    pub normal_scale: f32,
+    pub metallic_roughness_texture_idx: Option<usize>,
+    pub occlusion_texture_idx: Option<usize>,
+    pub occlusion_strength: f32,
+    pub emissive_texture_idx: Option<usize>,
+    pub metallic_factor: f32,
+    pub roughness_factor: f32,
     pub double_sided: bool,
     pub alpha_cutout: bool,
     pub alpha_blend: bool,
@@ -211,6 +220,10 @@ impl LoadedGltfModel {
                     .map(|tc| tc.into_f32().collect())
                     .filter(|v: &Vec<[f32; 2]>| v.len() == vcount)
                     .unwrap_or_else(|| vec![[0.0, 0.0]; vcount]);
+                let raw_tangents: Option<Vec<[f32; 4]>> = reader
+                    .read_tangents()
+                    .map(|it| it.collect())
+                    .filter(|v: &Vec<[f32; 4]>| v.len() == vcount);
                 let joints: Vec<[u16; 4]> = reader
                     .read_joints(0)
                     .map(|j| j.into_u16().collect())
@@ -225,6 +238,9 @@ impl LoadedGltfModel {
                     .read_indices()
                     .map(|i| i.into_u32().collect())
                     .unwrap_or_else(|| (0..vcount as u32).collect());
+                let tangents: Vec<[f32; 4]> = raw_tangents.unwrap_or_else(|| {
+                    crate::mesh::compute_uv_tangents(&positions, &normals, &uvs, &indices)
+                });
 
                 let mut morph_targets = Vec::new();
                 for (mi, (pos_it, _, _)) in reader.read_morph_targets().enumerate() {
@@ -247,6 +263,20 @@ impl LoadedGltfModel {
                 let pbr = mat.pbr_metallic_roughness();
                 let base_color = pbr.base_color_factor();
                 let texture_idx = pbr.base_color_texture().map(|info| info.texture().source().index());
+                let normal_info = mat.normal_texture();
+                let normal_texture_idx = normal_info.as_ref().map(|info| info.texture().source().index());
+                let normal_scale = normal_info.map(|info| info.scale()).unwrap_or(1.0);
+                let metallic_roughness_texture_idx = pbr
+                    .metallic_roughness_texture()
+                    .map(|info| info.texture().source().index());
+                let occlusion_info = mat.occlusion_texture();
+                let occlusion_texture_idx = occlusion_info.as_ref().map(|info| info.texture().source().index());
+                let occlusion_strength = occlusion_info.map(|info| info.strength()).unwrap_or(1.0);
+                let emissive_texture_idx = mat
+                    .emissive_texture()
+                    .map(|info| info.texture().source().index());
+                let metallic_factor = pbr.metallic_factor();
+                let roughness_factor = pbr.roughness_factor();
                 let alpha_cutout = mat.alpha_mode() == gltf::material::AlphaMode::Mask;
                 let alpha_blend = mat.alpha_mode() == gltf::material::AlphaMode::Blend;
                 let material_name = mat.name().unwrap_or("").to_string();
@@ -265,12 +295,21 @@ impl LoadedGltfModel {
                     positions,
                     normals,
                     uvs,
+                    tangents,
                     joints,
                     weights,
                     indices,
                     morph_targets,
                     base_color,
                     texture_idx,
+                    normal_texture_idx,
+                    normal_scale,
+                    metallic_roughness_texture_idx,
+                    occlusion_texture_idx,
+                    occlusion_strength,
+                    emissive_texture_idx,
+                    metallic_factor,
+                    roughness_factor,
                     double_sided: mat.double_sided(),
                     alpha_cutout,
                     alpha_blend,

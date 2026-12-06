@@ -345,6 +345,7 @@ pub fn build_skinned_attachment_mesh_with_pivot(
             normal: n_arr,
             smooth_normal: n_arr,
             uv: vert_uvs[vi],
+            tangent: [1.0, 0.0, 0.0, 1.0],
         });
     }
 
@@ -384,6 +385,7 @@ pub fn build_transformed_quad_grid_mesh(
                 normal: n_arr,
                 smooth_normal: n_arr,
                 uv: [uv_u, v],
+                tangent: [1.0, 0.0, 0.0, 1.0],
             });
         }
     }
@@ -415,6 +417,12 @@ fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
             .normalize_or_zero()
             .to_array(),
         uv: [a.uv[0] + (b.uv[0] - a.uv[0]) * t, a.uv[1] + (b.uv[1] - a.uv[1]) * t],
+        tangent: [
+            a.tangent[0] + (b.tangent[0] - a.tangent[0]) * t,
+            a.tangent[1] + (b.tangent[1] - a.tangent[1]) * t,
+            a.tangent[2] + (b.tangent[2] - a.tangent[2]) * t,
+            a.tangent[3],
+        ],
     }
 }
 

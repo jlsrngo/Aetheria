@@ -242,6 +242,7 @@ fn main() {
                             normal,
                             smooth_normal: normal,
                             uv,
+                            tangent: prim.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]),
                         });
                     }
                     merged.indices.extend(prim.indices.iter().map(|&i| i + base));
