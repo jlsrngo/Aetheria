@@ -1,0 +1,11 @@
+[package]
+name = "material-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Pure-CPU, deterministic, WASM-safe procedural surface synthesis, anime/PBR texture generation, SDF face shadow maps, and Forma-backed strand/groom planner"
+
+[dependencies]
+forma-core = { path = "../forma-core" }
+serde = { version = "1.0", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }

@@ -619,12 +619,24 @@ pub fn emit_gltf_actor_with_profile_and_clip(
 
     emit_contact_shadows(world_pos, pin_xz, yaw_deg, scale, foot_l_ni, foot_r_ni, &world_mats, root_model, out);
 
+    // World-space head forward direction for Genshin-style 360° SDF face shadow evaluation
+    let head_fwd = model
+        .humanoid_map
+        .get(&BoneId::Head)
+        .and_then(|&ni| world_mats.get(ni))
+        .map(|wm| (root_model * *wm).transform_vector3(Vec3::Z).normalize_or_zero())
+        .filter(|v| v.length_squared() > 1e-4)
+        .unwrap_or_else(|| root_model.transform_vector3(Vec3::Z).normalize_or_zero());
+
     for (prim, mkey, component_id) in skinned_prims {
         let tkey = prim.texture_idx.map(|ti| gltf_tex_key(&model.cache_id, ti));
         let mat_l = prim.material_name.to_ascii_lowercase();
         let is_eye_or_mouth = ["eye", "iris", "lash", "brow", "mouth", "teeth", "tongue", "highlight", "blush", "cheek", "tear", "sclera", "cornea", "lip"]
             .iter().any(|kw| mat_l.contains(kw));
-        let is_face_skin = ["face", "head", "skin"].iter().any(|kw| mat_l.contains(kw));
+        let is_head_face = mat_l == "head" || mat_l == "face" || mat_l == "anime_head" || mat_l.contains("face_decal");
+        let is_face_skin = is_head_face || ["face", "head", "skin"].iter().any(|kw| mat_l.contains(kw));
+        let is_hair = ["hair", "bang", "ahoge", "ponytail", "twintail", "lock", "curl"]
+            .iter().any(|kw| mat_l.contains(kw));
 
         let (kind, outline_w) = if prim.alpha_blend && tkey.is_some() {
             (DrawKind::FacePatch, 0.0)
@@ -691,19 +703,48 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             rim_strength = (rim_strength + 0.18).clamp(0.0, 1.0);
         }
 
+        // Colored adaptive anime outline (warm sepia on skin/face, dark chroma-matched ink on hair/cloth)
+        let adaptive_outline = if is_face_skin {
+            [
+                (base_c[0] * 0.42).clamp(0.18, 0.46),
+                (base_c[1] * 0.28).clamp(0.12, 0.30),
+                (base_c[2] * 0.25).clamp(0.11, 0.28),
+                1.0,
+            ]
+        } else {
+            [
+                (base_c[0] * 0.26 + 0.04).clamp(0.06, 0.32),
+                (base_c[1] * 0.24 + 0.03).clamp(0.05, 0.28),
+                (base_c[2] * 0.28 + 0.05).clamp(0.07, 0.34),
+                1.0,
+            ]
+        };
+
+        // Route shader mode via `mtoon_params.w`:
+        // 2.0 = 360° Genshin SDF face shadow (strictly matte skin, zero plastic specular)
+        // 3.0 = Hair Angel-Ring anisotropic highlight
+        // 1.0 = Standard MToon matte cloth / leather / metal
+        let mtoon_params = if is_head_face && tkey.is_some() {
+            [head_fwd.x, head_fwd.z, prim.mtoon.rim_lift, 2.0]
+        } else if is_hair {
+            [prim.mtoon.shade_shift, prim.mtoon.shade_toony, prim.mtoon.rim_lift, 3.0]
+        } else {
+            [prim.mtoon.shade_shift, prim.mtoon.shade_toony, prim.mtoon.rim_lift, 1.0]
+        };
+
         out.push(DrawItem {
             mesh_key: mkey,
             model: root_model,
             base_color: base_c,
             shadow_color: shade_mul,
-            outline_color: mat_ovr.and_then(|o| o.outline_color).unwrap_or([0.14, 0.10, 0.12, 1.0]),
+            outline_color: mat_ovr.and_then(|o| o.outline_color).unwrap_or(adaptive_outline),
             outline_width: outline_w,
             rim_strength,
             fog_strength: 0.12,
             texture_key: tkey,
             kind,
             rim_color: [rim_rgb[0], rim_rgb[1], rim_rgb[2], prim.mtoon.rim_power],
-            mtoon_params: [prim.mtoon.shade_shift, prim.mtoon.shade_toony, prim.mtoon.rim_lift, 1.0],
+            mtoon_params,
             uv_transform: mat_ovr.and_then(|o| o.uv_transform).unwrap_or(prim.mtoon.uv_transform),
             object_id: if component_id != 0 { component_id } else { prim.material_idx.map(|mi| (mi as u32).saturating_add(1)).unwrap_or(1) },
         });

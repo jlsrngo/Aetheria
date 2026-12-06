@@ -10,6 +10,7 @@ default = []
 spine-importer = []
 
 [dependencies]
+material-core = { path = "../material-core" }
 motion-core = { path = "../motion-core" }
 motion-lang = { path = "../motion-lang" }
 rig-core = { path = "../rig-core" }

@@ -169,53 +169,69 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let base_rgb = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
         let shadow_mul = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
         let albedo = tex_rgb * base_rgb;
-        let is_face_sdf = is_v2 && (obj.mtoon_params.w > 1.5);
+        let is_face_sdf = is_v2 && (obj.mtoon_params.w > 1.5) && (obj.mtoon_params.w < 2.5);
+        let is_hair_angel = is_v2 && (obj.mtoon_params.w > 2.5);
         var ndotl = dot(n, l);
         if (is_face_sdf) {
-            // Blender-Lite NprV2 360° anime face SDF shadow curve: avoids polygon nose/cheek triangles
+            // Genshin-style 360° anime face SDF shadow curve: flat bright front light, crisp nose/cheek sweep at 3/4 yaw
             let f_len = max(length(obj.mtoon_params.xy), 0.001);
             let head_fwd = vec3<f32>(obj.mtoon_params.x / f_len, 0.0, obj.mtoon_params.y / f_len);
             let head_right = vec3<f32>(-head_fwd.z, 0.0, head_fwd.x);
             let lx = dot(l, head_right);
             let lz = dot(l, head_fwd);
             let face_dir_x = clamp((in.uv.x - 0.5) * 2.0, -1.0, 1.0);
-            let face_sdf_ndotl = clamp(lz * 0.72 + face_dir_x * lx * 0.65 + (0.35 - abs(face_dir_x) * 0.28), -1.0, 1.0);
-            ndotl = mix(ndotl, face_sdf_ndotl, 0.80);
+            let nose_env = exp(-pow((in.uv.y - 0.56) / 0.16, 2.0)) * exp(-pow((in.uv.x - 0.50) / 0.09, 2.0));
+            let forehead_lift = (1.0 - smoothstep(0.16, 0.42, in.uv.y)) * (1.0 - abs(face_dir_x) * 0.65) * 0.14;
+            let face_sdf_ndotl = clamp(
+                lz * 0.78 + face_dir_x * lx * 0.68 + (0.38 - abs(face_dir_x) * 0.26) - nose_env * 0.12 + forehead_lift,
+                -1.0,
+                1.0
+            );
+            ndotl = mix(ndotl, face_sdf_ndotl, 0.90);
         }
         if (p_str > 0.001) {
             let edge_n = brush_noise_3d(in.world_pos * 16.0) - 0.5;
             ndotl = ndotl + edge_n * 0.16 * p_str;
         }
-        let use_mtoon = (obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5);
-        let shade_shift = select(select(0.0, 0.04, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
-        let shade_toony = select(select(0.90, 0.92, is_face_sdf), obj.mtoon_params.y, use_mtoon);
-        let half_w = mix(0.28, 0.055, clamp(shade_toony, 0.0, 1.0));
+        let use_mtoon = ((obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5)) || is_hair_angel;
+        let shade_shift = select(select(0.0, 0.05, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
+        let shade_toony = select(select(0.90, 0.94, is_face_sdf), obj.mtoon_params.y, use_mtoon);
+        let half_w = mix(0.28, 0.050, clamp(shade_toony, 0.0, 1.0));
         let band_lo = select(select(0.02, clamp(0.07 - shade_shift - half_w, -1.0, 0.98), is_face_sdf), clamp(0.07 - shade_shift - half_w, -1.0, 0.98), use_mtoon);
         let band_hi = select(select(0.12, max(band_lo + 0.005, 0.07 - shade_shift + half_w), is_face_sdf), max(band_lo + 0.005, 0.07 - shade_shift + half_w), use_mtoon);
         var band = smoothstep(band_lo, band_hi, ndotl);
         if (is_v2) {
             let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);
-            // Soft anime cast shadow (hair onto forehead, chin onto neck, arms onto torso)
-            band = band * mix(0.28, 1.0, shadow_vis);
+            // Soft anime cast shadow (more delicate on face so bangs don't blot out eyes)
+            let cast_floor = select(0.28, 0.62, is_face_sdf);
+            band = band * mix(cast_floor, 1.0, shadow_vis);
         }
         let shade_rgb = albedo * shadow_mul;
         var col = mix(shade_rgb, albedo, band);
 
         if (is_v2) {
-            // Genshin-style warm subsurface terminator band along the light/shadow boundary
+            // Genshin-style warm subsurface terminator band along light/shadow boundary
             let sss_term = exp(-pow((ndotl - 0.08) / 0.14, 2.0)) * (1.0 - abs(band * 2.0 - 1.0) * 0.45);
-            col = mix(col, min(col * vec3<f32>(1.07, 0.96, 0.92) + vec3<f32>(0.018, 0.005, 0.002), vec3<f32>(1.0)), sss_term * 0.36);
-            // Soft anime specular accent (avoid glossy plastic look on matte skin/cloth)
-            let h_vec = normalize(l + v);
-            let ndoth = max(dot(n, h_vec), 0.0);
-            let angel_spec = smoothstep(0.90, 0.96, ndoth) * smoothstep(0.10, 0.50, ndotl);
-            col = clamp(col + vec3<f32>(1.0, 0.97, 0.93) * angel_spec * 0.09, vec3<f32>(0.0), vec3<f32>(1.0));
+            let sss_w = select(0.32, 0.44, is_face_sdf);
+            col = mix(col, min(col * vec3<f32>(1.08, 0.96, 0.91) + vec3<f32>(0.020, 0.005, 0.002), vec3<f32>(1.0)), sss_term * sss_w);
+
+            // Surface-calibrated specular:
+            // - Face SDF: strictly 0.0 specular (silky matte anime skin, zero plastic ball glare)
+            // - Hair Angel-Ring: crisp horizontal halo highlight band on upper lit hair locks
+            // - Cloth / general MToon: strictly restrained matte finish
+            if (is_hair_angel) {
+                let h_vec = normalize(l + v);
+                let ndoth = max(dot(n, h_vec), 0.0);
+                let ring_y = exp(-pow((n.y - 0.32) / 0.24, 2.0));
+                let angel_spec = smoothstep(0.84, 0.93, ndoth) * (0.45 + 0.55 * ring_y) * smoothstep(0.05, 0.45, ndotl);
+                col = clamp(col + (albedo * 0.35 + vec3<f32>(0.68, 0.67, 0.70)) * angel_spec * 0.34, vec3<f32>(0.0), vec3<f32>(1.0));
+            }
         }
 
-        // Soft anime crown highlight (subtle on NprV2 so matte cloth/skin never look like glossy plastic)
+        // Restrained crown highlight (0.0 on matte anime face, subtle on cloth/hair)
         let spec_band = smoothstep(0.78, 0.88, ndotl);
-        let spec_w = select(0.42, 0.12, is_v2);
-        col = mix(col, min(col * 1.08 + vec3<f32>(0.025, 0.02, 0.018), vec3<f32>(1.0)), spec_band * spec_w);
+        let spec_w = select(0.42, select(0.05, 0.0, is_face_sdf), is_v2);
+        col = mix(col, min(col * 1.06 + vec3<f32>(0.018, 0.015, 0.012), vec3<f32>(1.0)), spec_band * spec_w);
 
         // Anime Fresnel rim light along lit silhouette edge (respects MToon rimColor/lift/power)
         let ndotv = max(dot(n, v), 0.0);

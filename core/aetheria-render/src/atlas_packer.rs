@@ -123,66 +123,21 @@ impl AtlasPacker {
 }
 
 /// Iterative 8-neighbor UV gutter dilation / edge bleeding for RGBA8 atlases.
-///
-/// Copies nearest valid opaque RGB colors outward across transparent gutter pixels (`alpha == 0`)
-/// for `radius` passes, preventing bilinear/mipmap dark seam artifacts around unwrapped UV islands
-/// (adapted from `wrong-nebula/potemkin3D` `atlas.ts:DILATE_FRAG` / `ao.ts:finishAo`, Apache-2.0).
+/// Delegates directly to `material_core::dilate_rgba_gutters` (Potemkin3D MIT algorithm).
 pub fn dilate_rgba_gutters(rgba: &mut [u8], width: u32, height: u32, radius: u32) {
     let w = width as usize;
     let h = height as usize;
     if w == 0 || h == 0 || radius == 0 || rgba.len() < w * h * 4 {
         return;
     }
-    let mut filled: Vec<bool> = (0..w * h).map(|i| rgba[i * 4 + 3] > 0).collect();
-    for _ in 0..radius.min(32) {
-        let prev_rgba = rgba.to_vec();
-        let prev_filled = filled.clone();
-        let mut changed = false;
-        for y in 0..h {
-            for x in 0..w {
-                let idx = y * w + x;
-                if prev_filled[idx] {
-                    continue;
-                }
-                let mut sum_r = 0u32;
-                let mut sum_g = 0u32;
-                let mut sum_b = 0u32;
-                let mut cnt = 0u32;
-                for dy in -1isize..=1 {
-                    for dx in -1isize..=1 {
-                        if dx == 0 && dy == 0 {
-                            continue;
-                        }
-                        let nx = x as isize + dx;
-                        let ny = y as isize + dy;
-                        if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
-                            continue;
-                        }
-                        let nidx = ny as usize * w + nx as usize;
-                        if prev_filled[nidx] {
-                            let off = nidx * 4;
-                            sum_r += prev_rgba[off] as u32;
-                            sum_g += prev_rgba[off + 1] as u32;
-                            sum_b += prev_rgba[off + 2] as u32;
-                            cnt += 1;
-                        }
-                    }
-                }
-                if cnt > 0 {
-                    let off = idx * 4;
-                    rgba[off] = (sum_r / cnt) as u8;
-                    rgba[off + 1] = (sum_g / cnt) as u8;
-                    rgba[off + 2] = (sum_b / cnt) as u8;
-                    // Keep alpha = 0 for transparent padding semantics while bleeding valid RGB color.
-                    filled[idx] = true;
-                    changed = true;
-                }
-            }
-        }
-        if !changed {
-            break;
-        }
-    }
+    let len = w * h * 4;
+    let mut tex = material_core::TextureRgba {
+        width,
+        height,
+        pixels: rgba[..len].to_vec(),
+    };
+    material_core::dilate_rgba_gutters(&mut tex, radius.min(32));
+    rgba[..len].copy_from_slice(&tex.pixels);
 }
 
 #[cfg(test)]

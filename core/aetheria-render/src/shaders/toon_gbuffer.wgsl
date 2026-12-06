@@ -186,7 +186,8 @@ fn fs_main(in: VsOut) -> GBufferOut {
         let flat_albedo_srgb = clamp(tex.rgb * obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
         let albedo_lin = srgb_to_linear_vec3(tex.rgb) * srgb_to_linear_vec3(obj.base_color.rgb);
         let shadow_mul = srgb_to_linear_vec3(obj.shadow_color.rgb);
-        let is_face_sdf = obj.mtoon_params.w > 1.5;
+        let is_face_sdf = (obj.mtoon_params.w > 1.5) && (obj.mtoon_params.w < 2.5);
+        let is_hair_angel = obj.mtoon_params.w > 2.5;
         var ndotl = dot(n, l);
         if (is_face_sdf) {
             let f_len = max(length(obj.mtoon_params.xy), 0.001);
@@ -195,16 +196,17 @@ fn fs_main(in: VsOut) -> GBufferOut {
             let lx = dot(l, head_right);
             let lz = dot(l, head_fwd);
             let face_dir_x = clamp((in.uv.x - 0.5) * 2.0, -1.0, 1.0);
-            let face_sdf_ndotl = clamp(lz * 0.72 + face_dir_x * lx * 0.65 + (0.35 - abs(face_dir_x) * 0.28), -1.0, 1.0);
-            ndotl = mix(ndotl, face_sdf_ndotl, 0.80);
+            let nose_env = exp(-pow((in.uv.y - 0.56) / 0.16, 2.0)) * exp(-pow((in.uv.x - 0.50) / 0.09, 2.0));
+            let face_sdf_ndotl = clamp(lz * 0.78 + face_dir_x * lx * 0.68 + (0.38 - abs(face_dir_x) * 0.26) - nose_env * 0.12, -1.0, 1.0);
+            ndotl = mix(ndotl, face_sdf_ndotl, 0.90);
         }
         if (p_str > 0.001) {
             ndotl = ndotl + (brush_noise_3d(in.world_pos * 16.0) - 0.5) * 0.16 * p_str;
         }
-        let use_mtoon = (obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5);
-        let shade_shift = select(select(0.0, 0.04, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
-        let shade_toony = select(select(0.90, 0.92, is_face_sdf), obj.mtoon_params.y, use_mtoon);
-        let half_w = mix(0.28, 0.055, clamp(shade_toony, 0.0, 1.0));
+        let use_mtoon = ((obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5)) || is_hair_angel;
+        let shade_shift = select(select(0.0, 0.05, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
+        let shade_toony = select(select(0.90, 0.94, is_face_sdf), obj.mtoon_params.y, use_mtoon);
+        let half_w = mix(0.28, 0.050, clamp(shade_toony, 0.0, 1.0));
         let band_lo = clamp(0.07 - shade_shift - half_w, -1.0, 0.98);
         let band_hi = max(band_lo + 0.005, 0.07 - shade_shift + half_w);
         let smooth_band = smoothstep(band_lo, band_hi, ndotl);
@@ -214,10 +216,18 @@ fn fs_main(in: VsOut) -> GBufferOut {
             let stepped = floor(clamp((ndotl + 1.0) * 0.5, 0.0, 0.9999) * steps) / (steps - 1.0);
             band_curve = mix(stepped, smooth_band, 0.35);
         }
-        var band = band_curve * mix(0.28, 1.0, shadow_vis);
+        let cast_floor = select(0.28, 0.62, is_face_sdf);
+        var band = band_curve * mix(cast_floor, 1.0, shadow_vis);
         var col = mix(albedo_lin * shadow_mul, albedo_lin, band);
+        if (is_hair_angel) {
+            let h_vec = normalize(l + v);
+            let ndoth = max(dot(n, h_vec), 0.0);
+            let angel_spec = smoothstep(0.84, 0.93, ndoth) * smoothstep(0.05, 0.45, ndotl);
+            col = clamp(col + (albedo_lin * 0.35 + vec3<f32>(0.68, 0.67, 0.70)) * angel_spec * 0.34, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
         let spec_band = smoothstep(0.76, 0.86, ndotl);
-        col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(1.0)), spec_band * 0.42);
+        let spec_w = select(0.06, 0.0, is_face_sdf);
+        col = mix(col, min(col * 1.08 + vec3<f32>(0.02, 0.018, 0.015), vec3<f32>(1.0)), spec_band * spec_w);
         let ndotv = max(dot(n, v), 0.0);
         let rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.0) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
         col = clamp(col + vec3<f32>(1.0, 0.96, 0.90) * rim * 0.36, vec3<f32>(0.0), vec3<f32>(1.0));

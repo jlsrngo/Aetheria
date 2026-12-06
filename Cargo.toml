@@ -15,6 +15,7 @@ members = [
   "core/jolteon-bvh",
   "core/jolteon-cpu",
   "core/jolteon-ir",
+  "core/material-core",
   "core/motion-core",
   "core/motion-lang",
   "core/rig-core",
