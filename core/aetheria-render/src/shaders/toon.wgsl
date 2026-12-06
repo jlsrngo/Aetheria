@@ -222,9 +222,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             if (is_hair_angel) {
                 let h_vec = normalize(l + v);
                 let ndoth = max(dot(n, h_vec), 0.0);
-                let ring_y = exp(-pow((n.y - 0.32) / 0.24, 2.0));
-                let angel_spec = smoothstep(0.84, 0.93, ndoth) * (0.45 + 0.55 * ring_y) * smoothstep(0.05, 0.45, ndotl);
-                col = clamp(col + (albedo * 0.35 + vec3<f32>(0.68, 0.67, 0.70)) * angel_spec * 0.34, vec3<f32>(0.0), vec3<f32>(1.0));
+                let ring_y = exp(-pow((n.y - 0.36) / 0.16, 2.0));
+                let angel_spec = smoothstep(0.88, 0.95, ndoth) * ring_y * smoothstep(0.10, 0.45, ndotl);
+                col = clamp(col + (albedo * 0.55 + vec3<f32>(0.18, 0.19, 0.22)) * angel_spec * 0.42, vec3<f32>(0.0), vec3<f32>(1.0));
             }
         }
 

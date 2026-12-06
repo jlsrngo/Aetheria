@@ -1,151 +1,191 @@
-# Golden Fixture 2: anime_ranger (style=anime) — Genshin-Inspired Anime Proportions & Layered Hair/Outfit
+# Golden Fixture 2: anime_ranger (style=anime) — Sculpted 3D Anime Anatomy, Layered Hair & Pleated Outfit
+# Constructed 100% in Forma-Pipe (loft, tapered curve sweep, pleated rings, declarative sculpt, bicubic sheet).
 def ring(rx, ry, ox=0, oy=0, n=24) = [(ox + rx * cos(2*pi*i/n), oy + ry * sin(2*pi*i/n)) for i in range(n)]
+def pleat_ring(rx, ry, amp, pleats, n=48) = [((rx + amp * cos(pleats * 2*pi*i/n)) * cos(2*pi*i/n), (ry + amp * cos(pleats * 2*pi*i/n)) * sin(2*pi*i/n)) for i in range(n)]
+# Face contour ring: narrows front jaw (-Y) into anime V-line while keeping cranium/back smooth
+def jaw_ring(rx, ry, chin_pinch, oy=0, n=28) = [(rx * cos(2*pi*i/n) * (1.0 - chin_pinch * 0.5 * (abs(-sin(2*pi*i/n)) - sin(2*pi*i/n))), oy + ry * sin(2*pi*i/n)) for i in range(n)]
+def lock_prof(rx, ry, n=8) = [(rx * cos(2*pi*i/n), ry * sin(2*pi*i/n)) for i in range(n)]
 
-# 1. Sculpted anime V-line head (tapered chin, soft cheeks, rounded cranium) + slender neck + ears
+# 1. Sculpted 3D Anime Head (V-line jaw, soft cheeks, subtle nose bridge, gentle eye recesses) + neck + ears
 head = loft([
-    (1.385, ring(0.036, 0.038, 0.0, -0.022, 24)),
-    (1.425, ring(0.080, 0.084, 0.0, -0.012, 24)),
-    (1.485, ring(0.106, 0.104, 0.0,  0.000, 24)),
-    (1.550, ring(0.104, 0.108, 0.0,  0.006, 24)),
-    (1.605, ring(0.056, 0.062, 0.0,  0.008, 24))
-], segs=24) | smooth(60) | mat("skin", color=(0.99, 0.87, 0.78), roughness=0.72)
+    (1.372, jaw_ring(0.022, 0.028, 0.24, -0.028, 28)),
+    (1.396, jaw_ring(0.060, 0.068, 0.20, -0.020, 28)),
+    (1.430, jaw_ring(0.092, 0.094, 0.12, -0.012, 28)),
+    (1.470, jaw_ring(0.110, 0.108, 0.05, -0.004, 28)),
+    (1.512, jaw_ring(0.114, 0.112, 0.01,  0.002, 28)),
+    (1.556, jaw_ring(0.110, 0.112, 0.00,  0.006, 28)),
+    (1.594, jaw_ring(0.090, 0.095, 0.00,  0.008, 28)),
+    (1.622, jaw_ring(0.048, 0.054, 0.00,  0.008, 28))
+], segs=28) | deform("inflate", at=(0.0, -0.110, 1.454), r=0.024, strength=0.009) | deform("inflate", at=(-0.042, -0.105, 1.482), r=0.028, strength=-0.004) | deform("inflate", at=(0.042, -0.105, 1.482), r=0.028, strength=-0.004) | deform("inflate", at=(-0.068, -0.080, 1.442), r=0.036, strength=0.004) | deform("inflate", at=(0.068, -0.080, 1.442), r=0.036, strength=0.004) | smooth(60) | mat("skin", color=(0.99, 0.87, 0.78), roughness=0.72)
 
 neck = loft([
-    (1.29, ring(0.044, 0.042, 0.0, 0.004, 16)),
-    (1.35, ring(0.037, 0.036, 0.0, 0.002, 16)),
-    (1.41, ring(0.040, 0.038, 0.0, 0.000, 16))
-], segs=16) | smooth(55) | mat("skin", color=(0.97, 0.84, 0.75), roughness=0.72)
+    (1.280, ring(0.042, 0.040, 0.0, 0.005, 18)),
+    (1.340, ring(0.034, 0.033, 0.0, 0.002, 18)),
+    (1.398, ring(0.037, 0.036, 0.0, 0.000, 18))
+], segs=18) | smooth(55) | mat("skin", color=(0.97, 0.84, 0.75), roughness=0.72)
 
-ear_l = sphere(0.022) | scale(0.55, 0.80, 1.25) | move(-0.102, 0.008, 1.48) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
-ear_r = sphere(0.022) | scale(0.55, 0.80, 1.25) | move( 0.102, 0.008, 1.48) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
+ear_l = loft([
+    (1.448, ring(0.008, 0.014, -0.108, 0.006, 12)),
+    (1.474, ring(0.013, 0.021, -0.114, 0.008, 12)),
+    (1.498, ring(0.010, 0.016, -0.110, 0.010, 12))
+], segs=12) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
 
-# 2. Layered Genshin-style indigo anime hair (crown behind forehead + tapered bangs + cheek-framing side locks + flowing back hair)
+ear_r = loft([
+    (1.448, ring(0.008, 0.014,  0.108, 0.006, 12)),
+    (1.474, ring(0.013, 0.021,  0.114, 0.008, 12)),
+    (1.498, ring(0.010, 0.016,  0.110, 0.010, 12))
+], segs=12) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
+
+# 2. Voluminous Layered Indigo Hair (full skull cap + continuous back mantle + overlapping tapered flow locks)
 hair_crown = loft([
-    (1.49, ring(0.108, 0.098, 0.0, 0.038, 28)),
-    (1.55, ring(0.118, 0.106, 0.0, 0.030, 28)),
-    (1.60, ring(0.104, 0.100, 0.0, 0.018, 28)),
-    (1.635, ring(0.044, 0.046, 0.0, 0.010, 28))
-], segs=28) | smooth(60) | mat("hair_indigo", color=(0.18, 0.24, 0.50), roughness=0.45)
+    (1.480, ring(0.118, 0.112, 0.0, 0.024, 28)),
+    (1.545, ring(0.128, 0.120, 0.0, 0.016, 28)),
+    (1.602, ring(0.116, 0.114, 0.0, 0.012, 28)),
+    (1.638, ring(0.074, 0.076, 0.0, 0.010, 28)),
+    (1.656, ring(0.022, 0.022, 0.0, 0.008, 28))
+], segs=28) | smooth(60) | mat("hair_indigo", color=(0.18, 0.24, 0.52), roughness=0.44)
 
-hair_back = loft([
-    (1.10, ring(0.145, 0.032, 0.0, 0.135, 24)),
-    (1.25, ring(0.132, 0.046, 0.0, 0.115, 24)),
-    (1.40, ring(0.120, 0.064, 0.0, 0.088, 24)),
-    (1.52, ring(0.115, 0.072, 0.0, 0.056, 24))
-], segs=24) | smooth(60) | mat("hair_indigo", color=(0.16, 0.22, 0.48), roughness=0.45)
+# Continuous sculpted back-hair volume mantle (eliminates any skin gaps behind the head)
+hair_back_base = loft([
+    (1.060, ring(0.135, 0.036, 0.0, 0.136, 28)),
+    (1.180, ring(0.138, 0.044, 0.0, 0.126, 28)),
+    (1.320, ring(0.134, 0.056, 0.0, 0.108, 28)),
+    (1.440, ring(0.128, 0.074, 0.0, 0.082, 28)),
+    (1.540, ring(0.122, 0.088, 0.0, 0.048, 28)),
+    (1.590, ring(0.098, 0.072, 0.0, 0.032, 28))
+], segs=28) | smooth(60) | mat("hair_indigo", color=(0.15, 0.21, 0.46), roughness=0.46)
 
-hair_bang_c = loft([
-    (1.522, ring(0.008, 0.007,  0.000, -0.112, 12)),
-    (1.562, ring(0.032, 0.016,  0.002, -0.106, 12)),
-    (1.602, ring(0.048, 0.024,  0.000, -0.078, 12))
-], segs=12) | smooth(55) | mat("hair_indigo", color=(0.20, 0.27, 0.54), roughness=0.44)
+# Feathered overlapping front bangs (tucked cleanly into crown hairline, clearing eyes & framing brows)
+hair_bang_c = sweep(lock_prof(0.030, 0.013, 8), [(0.000, -0.048, 1.628), (0.003, -0.108, 1.592), (0.004, -0.122, 1.552), (-0.002, -0.120, 1.518)], scales=[(0.0, 0.55), (0.35, 1.0), (0.76, 0.62), (1.0, 0.14)]) | smooth(55) | mat("hair_indigo", color=(0.19, 0.26, 0.55), roughness=0.42)
+hair_bang_l1 = sweep(lock_prof(0.032, 0.013, 8), [(-0.026, -0.046, 1.624), (-0.046, -0.102, 1.588), (-0.056, -0.114, 1.548), (-0.064, -0.108, 1.512)], scales=[(0.0, 0.55), (0.35, 1.0), (0.76, 0.62), (1.0, 0.14)]) | smooth(55) | mat("hair_indigo", color=(0.19, 0.26, 0.55), roughness=0.42)
+hair_bang_r1 = sweep(lock_prof(0.032, 0.013, 8), [( 0.026, -0.046, 1.624), ( 0.046, -0.102, 1.588), ( 0.056, -0.114, 1.548), ( 0.064, -0.108, 1.512)], scales=[(0.0, 0.55), (0.35, 1.0), (0.76, 0.62), (1.0, 0.14)]) | smooth(55) | mat("hair_indigo", color=(0.19, 0.26, 0.55), roughness=0.42)
+hair_bang_l2 = sweep(lock_prof(0.030, 0.013, 8), [(-0.054, -0.028, 1.612), (-0.086, -0.074, 1.570), (-0.102, -0.082, 1.520), (-0.100, -0.078, 1.478)], scales=[(0.0, 0.50), (0.35, 1.0), (0.78, 0.58), (1.0, 0.14)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.25, 0.53), roughness=0.43)
+hair_bang_r2 = sweep(lock_prof(0.030, 0.013, 8), [( 0.054, -0.028, 1.612), ( 0.086, -0.074, 1.570), ( 0.102, -0.082, 1.520), ( 0.100, -0.078, 1.478)], scales=[(0.0, 0.50), (0.35, 1.0), (0.78, 0.58), (1.0, 0.14)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.25, 0.53), roughness=0.43)
 
-hair_bang_l = loft([
-    (1.515, ring(0.009, 0.008, -0.056, -0.100, 12)),
-    (1.558, ring(0.032, 0.018, -0.050, -0.096, 12)),
-    (1.600, ring(0.044, 0.024, -0.036, -0.072, 12))
-], segs=12) | smooth(55) | mat("hair_indigo", color=(0.20, 0.27, 0.54), roughness=0.44)
+# Sweeping cheek-framing side locks (roots tucked smoothly inside temple crown, flowing down to collarbone)
+hair_side_l = sweep(lock_prof(0.026, 0.014, 8), [(-0.086, -0.012, 1.572), (-0.118, -0.032, 1.500), (-0.120, -0.044, 1.400), (-0.108, -0.050, 1.305), (-0.094, -0.046, 1.225)], scales=[(0.0, 0.38), (0.28, 0.96), (0.68, 0.78), (0.90, 0.36), (1.0, 0.10)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.52), roughness=0.44)
+hair_side_r = sweep(lock_prof(0.026, 0.014, 8), [( 0.086, -0.012, 1.572), ( 0.118, -0.032, 1.500), ( 0.120, -0.044, 1.400), ( 0.108, -0.050, 1.305), ( 0.094, -0.046, 1.225)], scales=[(0.0, 0.38), (0.28, 0.96), (0.68, 0.78), (0.90, 0.36), (1.0, 0.10)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.52), roughness=0.44)
 
-hair_bang_r = loft([
-    (1.515, ring(0.009, 0.008,  0.056, -0.100, 12)),
-    (1.558, ring(0.032, 0.018,  0.050, -0.096, 12)),
-    (1.600, ring(0.044, 0.024,  0.036, -0.072, 12))
-], segs=12) | smooth(55) | mat("hair_indigo", color=(0.20, 0.27, 0.54), roughness=0.44)
+# Dimensional layered outer back hair locks resting over hair_back_base
+hair_back_c = sweep(lock_prof(0.054, 0.022, 10), [(0.000, 0.068, 1.575), (0.000, 0.118, 1.445), (0.000, 0.144, 1.285), (0.000, 0.158, 1.135), (0.000, 0.164, 1.010)], scales=[(0.0, 0.55), (0.30, 1.0), (0.72, 0.82), (0.92, 0.42), (1.0, 0.12)]) | smooth(55) | mat("hair_indigo", color=(0.17, 0.23, 0.50), roughness=0.45)
+hair_back_l1 = sweep(lock_prof(0.048, 0.020, 10), [(-0.052, 0.058, 1.568), (-0.080, 0.104, 1.438), (-0.100, 0.128, 1.275), (-0.114, 0.140, 1.130), (-0.122, 0.144, 1.030)], scales=[(0.0, 0.52), (0.30, 1.0), (0.72, 0.78), (0.92, 0.38), (1.0, 0.12)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.52), roughness=0.45)
+hair_back_r1 = sweep(lock_prof(0.048, 0.020, 10), [( 0.052, 0.058, 1.568), ( 0.080, 0.104, 1.438), ( 0.100, 0.128, 1.275), ( 0.114, 0.140, 1.130), ( 0.122, 0.144, 1.030)], scales=[(0.0, 0.52), (0.30, 1.0), (0.72, 0.78), (0.92, 0.38), (1.0, 0.12)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.52), roughness=0.45)
+hair_back_l2 = sweep(lock_prof(0.038, 0.018, 8), [(-0.088, 0.028, 1.555), (-0.118, 0.068, 1.425), (-0.136, 0.090, 1.270), (-0.146, 0.102, 1.140)], scales=[(0.0, 0.45), (0.32, 0.95), (0.76, 0.65), (1.0, 0.12)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.52), roughness=0.45)
+hair_back_r2 = sweep(lock_prof(0.038, 0.018, 8), [( 0.088, 0.028, 1.555), ( 0.118, 0.068, 1.425), ( 0.136, 0.090, 1.270), ( 0.146, 0.102, 1.140)], scales=[(0.0, 0.45), (0.32, 0.95), (0.76, 0.65), (1.0, 0.12)]) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.52), roughness=0.45)
+hair_ahoge = sweep(lock_prof(0.011, 0.008, 6), [(0.004, 0.002, 1.646), (0.016, -0.008, 1.686), (0.044, -0.014, 1.692), (0.062, -0.018, 1.672)], scales=[(0.0, 0.75), (0.4, 1.0), (0.8, 0.45), (1.0, 0.10)]) | smooth(55) | mat("hair_indigo", color=(0.20, 0.27, 0.56), roughness=0.42)
 
-hair_side_l = loft([
-    (1.26, ring(0.010, 0.010, -0.118, -0.045, 12)),
-    (1.37, ring(0.024, 0.022, -0.114, -0.048, 12)),
-    (1.48, ring(0.030, 0.028, -0.106, -0.038, 12)),
-    (1.56, ring(0.028, 0.026, -0.088, -0.022, 12))
-], segs=12) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.50), roughness=0.45)
-
-hair_side_r = loft([
-    (1.26, ring(0.010, 0.010,  0.118, -0.045, 12)),
-    (1.37, ring(0.024, 0.022,  0.114, -0.048, 12)),
-    (1.48, ring(0.030, 0.028,  0.106, -0.038, 12)),
-    (1.56, ring(0.028, 0.026,  0.088, -0.022, 12))
-], segs=12) | smooth(55) | mat("hair_indigo", color=(0.18, 0.24, 0.50), roughness=0.45)
-
-# 3. Fitted anime ranger tunic (sloping shoulders, slim waist, flared hem) + high collar + leather belt & gold buckle
+# 3. Fitted contoured torso + true 48-seg 3D pleated skirt + high collar + leather belt & gold buckle
 torso = loft([
-    (0.76, ring(0.175, 0.135, 0, 0, 28)),
-    (0.88, ring(0.128, 0.095, 0, 0, 28)),
-    (0.98, ring(0.104, 0.078, 0, 0, 28)),
-    (1.16, ring(0.136, 0.094, 0, 0, 28)),
-    (1.28, ring(0.126, 0.084, 0, 0, 28)),
-    (1.32, ring(0.068, 0.056, 0, 0, 28))
+    (0.92, ring(0.112, 0.080, 0, -0.002, 28)),
+    (0.99, ring(0.096, 0.072, 0, -0.004, 28)),
+    (1.08, ring(0.114, 0.084, 0, -0.008, 28)),
+    (1.17, ring(0.132, 0.096, 0, -0.012, 28)),
+    (1.25, ring(0.128, 0.084, 0, -0.004, 28)),
+    (1.29, ring(0.104, 0.068, 0,  0.000, 28)),
+    (1.32, ring(0.058, 0.050, 0,  0.002, 28))
 ], segs=28) | smooth(60) | mat("tunic_forest", color=(0.18, 0.44, 0.34), roughness=0.68)
 
+# True 3D pleated skirt (8 broad sinusoidal pleats over 48 verts = 6 verts/pleat, crisp zero-aliasing)
+skirt = loft([
+    (0.70, pleat_ring(0.208, 0.174, 0.010, 8, 48)),
+    (0.79, pleat_ring(0.178, 0.146, 0.008, 8, 48)),
+    (0.87, pleat_ring(0.146, 0.116, 0.005, 8, 48)),
+    (0.95, ring(0.114, 0.084, 0, 0, 48))
+], segs=48) | smooth(58) | mat("tunic_forest", color=(0.17, 0.42, 0.33), roughness=0.68)
+
 collar = loft([
-    (1.29, ring(0.068, 0.062, 0, 0.002, 20)),
-    (1.34, ring(0.060, 0.056, 0, 0.004, 20)),
-    (1.36, ring(0.064, 0.060, 0, 0.005, 20))
-], segs=20) | smooth(55) | mat("gold_trim", color=(0.90, 0.74, 0.34), metallic=0.65, roughness=0.32)
+    (1.290, ring(0.064, 0.056, 0, 0.002, 24)),
+    (1.335, ring(0.054, 0.050, 0, 0.004, 24)),
+    (1.358, ring(0.060, 0.056, 0, 0.005, 24))
+], segs=24) | smooth(55) | mat("gold_trim", color=(0.90, 0.74, 0.34), metallic=0.65, roughness=0.32)
 
 belt = loft([
-    (0.92, ring(0.116, 0.086, 0, 0, 24)),
-    (0.955, ring(0.112, 0.084, 0, 0, 24)),
-    (0.99, ring(0.114, 0.085, 0, 0, 24))
+    (0.925, ring(0.118, 0.088, 0, 0, 24)),
+    (0.958, ring(0.113, 0.085, 0, 0, 24)),
+    (0.992, ring(0.116, 0.087, 0, 0, 24))
 ], segs=24) | smooth(50) | mat("leather", color=(0.36, 0.22, 0.14), roughness=0.62)
 
-belt_buckle = box(0.048, 0.022, 0.052) | bevel("all", w=0.006, segs=1) | move(0, -0.084, 0.955) | mat("gold_trim", color=(0.94, 0.78, 0.32), metallic=0.80, roughness=0.25)
+belt_buckle = box(0.048, 0.022, 0.052) | bevel("all", w=0.006, segs=1) | move(0, -0.086, 0.958) | mat("gold_trim", color=(0.94, 0.78, 0.32), metallic=0.80, roughness=0.25)
 
-# 4. Flowing draped ranger cape (bicubic Enhanced sheet)
-cloak = sheet([[((0.30*(1-v/5)+0.135*(v/5))*cos(-0.12*pi+1.24*pi*u/12), (0.17*(1-v/5)+0.085*(v/5))*sin(-0.12*pi+1.24*pi*u/12)+0.065, 0.48+0.82*(v/5)) for u in range(13)] for v in range(6)], t=0.009, closed=false) | smooth(55) | mat("cloak_olive", color=(0.16, 0.24, 0.22), roughness=0.76)
+# 4. Flowing draped ranger cape with gentle hem undulations (bicubic Enhanced sheet)
+cloak = sheet([[((0.32*(1-v/5)+0.132*(v/5) + 0.015*(1-v/5)*cos(4*pi*u/12))*cos(-0.14*pi+1.28*pi*u/12), (0.18*(1-v/5)+0.082*(v/5))*sin(-0.14*pi+1.28*pi*u/12)+0.068, 0.46+0.83*(v/5)) for u in range(13)] for v in range(6)], t=0.009, closed=false) | smooth(55) | mat("cloak_olive", color=(0.16, 0.24, 0.22), roughness=0.76)
 
-# 5. Contoured anime arms, flared cuffs, and sculpted hands
+# 5. Contoured anime arms with rounded deltoid shoulders + gently flared cuffs + shaped hands
 sleeve_l = loft([
-    (0.88, ring(0.042, 0.040, -0.27, -0.02, 18)),
-    (1.02, ring(0.040, 0.038, -0.22, -0.01, 18)),
-    (1.16, ring(0.046, 0.044, -0.17,  0.00, 18)),
-    (1.26, ring(0.052, 0.048, -0.13,  0.00, 18))
-], segs=18) | smooth(55) | mat("tunic_forest", color=(0.18, 0.44, 0.34), roughness=0.68)
+    (0.875, ring(0.043, 0.041, -0.268, -0.022, 20)),
+    (0.918, ring(0.035, 0.034, -0.252, -0.018, 20)),
+    (1.035, ring(0.037, 0.036, -0.214, -0.010, 20)),
+    (1.165, ring(0.043, 0.041, -0.168,  0.000, 20)),
+    (1.245, ring(0.048, 0.045, -0.136,  0.002, 20)),
+    (1.278, ring(0.036, 0.034, -0.118,  0.002, 20)),
+    (1.294, ring(0.018, 0.018, -0.104,  0.002, 20))
+], segs=20) | smooth(58) | mat("tunic_forest", color=(0.18, 0.44, 0.34), roughness=0.68)
 
 sleeve_r = loft([
-    (0.88, ring(0.042, 0.040,  0.27, -0.02, 18)),
-    (1.02, ring(0.040, 0.038,  0.22, -0.01, 18)),
-    (1.16, ring(0.046, 0.044,  0.17,  0.00, 18)),
-    (1.26, ring(0.052, 0.048,  0.13,  0.00, 18))
-], segs=18) | smooth(55) | mat("tunic_forest", color=(0.18, 0.44, 0.34), roughness=0.68)
+    (0.875, ring(0.043, 0.041,  0.268, -0.022, 20)),
+    (0.918, ring(0.035, 0.034,  0.252, -0.018, 20)),
+    (1.035, ring(0.037, 0.036,  0.214, -0.010, 20)),
+    (1.165, ring(0.043, 0.041,  0.168,  0.000, 20)),
+    (1.245, ring(0.048, 0.045,  0.136,  0.002, 20)),
+    (1.278, ring(0.036, 0.034,  0.118,  0.002, 20)),
+    (1.294, ring(0.018, 0.018,  0.104,  0.002, 20))
+], segs=20) | smooth(58) | mat("tunic_forest", color=(0.18, 0.44, 0.34), roughness=0.68)
 
-hand_l = sphere(0.032) | scale(0.85, 0.72, 1.35) | move(-0.285, -0.022, 0.845) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
-hand_r = sphere(0.032) | scale(0.85, 0.72, 1.35) | move( 0.285, -0.022, 0.845) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
+hand_l = loft([
+    (0.800, ring(0.014, 0.011, -0.288, -0.028, 14)),
+    (0.835, ring(0.025, 0.016, -0.284, -0.024, 14)),
+    (0.866, ring(0.022, 0.018, -0.275, -0.022, 14)),
+    (0.884, ring(0.018, 0.017, -0.269, -0.022, 14))
+], segs=14) | smooth(58) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
 
-# 6. Contoured anime legs (thigh -> knee -> calf -> ankle) + tall fitted ranger boots
+hand_r = loft([
+    (0.800, ring(0.014, 0.011,  0.288, -0.028, 14)),
+    (0.835, ring(0.025, 0.016,  0.284, -0.024, 14)),
+    (0.866, ring(0.022, 0.018,  0.275, -0.022, 14)),
+    (0.884, ring(0.018, 0.017,  0.269, -0.022, 14))
+], segs=14) | smooth(58) | mat("skin", color=(0.98, 0.85, 0.76), roughness=0.72)
+
+# 6. Contoured anime legs (strictly inside skirt volume at thigh top) + clean anatomical ranger boots
 leg_l = loft([
-    (0.28, ring(0.034, 0.034, -0.088, 0.002, 18)),
-    (0.46, ring(0.042, 0.044, -0.088, 0.000, 18)),
-    (0.64, ring(0.052, 0.054, -0.086, 0.000, 18)),
-    (0.84, ring(0.062, 0.060, -0.082, 0.000, 18))
-], segs=18) | smooth(55) | mat("leggings", color=(0.20, 0.20, 0.25), roughness=0.72)
+    (0.29, ring(0.034, 0.035, -0.084,  0.002, 20)),
+    (0.41, ring(0.043, 0.046, -0.084,  0.005, 20)),
+    (0.51, ring(0.039, 0.041, -0.082, -0.002, 20)),
+    (0.64, ring(0.048, 0.050, -0.080,  0.000, 20)),
+    (0.77, ring(0.050, 0.050, -0.076,  0.000, 20))
+], segs=20) | smooth(58) | mat("leggings", color=(0.20, 0.20, 0.26), roughness=0.72)
 
 leg_r = loft([
-    (0.28, ring(0.034, 0.034,  0.088, 0.002, 18)),
-    (0.46, ring(0.042, 0.044,  0.088, 0.000, 18)),
-    (0.64, ring(0.052, 0.054,  0.086, 0.000, 18)),
-    (0.84, ring(0.062, 0.060,  0.082, 0.000, 18))
-], segs=18) | smooth(55) | mat("leggings", color=(0.20, 0.20, 0.25), roughness=0.72)
+    (0.29, ring(0.034, 0.035,  0.084,  0.002, 20)),
+    (0.41, ring(0.043, 0.046,  0.084,  0.005, 20)),
+    (0.51, ring(0.039, 0.041,  0.082, -0.002, 20)),
+    (0.64, ring(0.048, 0.050,  0.080,  0.000, 20)),
+    (0.77, ring(0.050, 0.050,  0.076,  0.000, 20))
+], segs=20) | smooth(58) | mat("leggings", color=(0.20, 0.20, 0.26), roughness=0.72)
 
 boot_l = loft([
-    (0.00, ring(0.048, 0.086, -0.088, -0.024, 18)),
-    (0.07, ring(0.044, 0.068, -0.088, -0.012, 18)),
-    (0.18, ring(0.040, 0.042, -0.088,  0.000, 18)),
-    (0.32, ring(0.046, 0.046, -0.088,  0.000, 18))
-], segs=18) | smooth(55) | mat("boot_leather", color=(0.30, 0.19, 0.14), roughness=0.58)
+    (0.00, ring(0.044, 0.078, -0.084, -0.024, 20)),
+    (0.04, ring(0.044, 0.076, -0.084, -0.022, 20)),
+    (0.09, ring(0.039, 0.052, -0.084, -0.006, 20)),
+    (0.16, ring(0.037, 0.039, -0.084,  0.000, 20)),
+    (0.28, ring(0.042, 0.044, -0.084,  0.002, 20)),
+    (0.34, ring(0.046, 0.047, -0.084,  0.001, 20))
+], segs=20) | smooth(58) | mat("boot_leather", color=(0.30, 0.19, 0.14), roughness=0.58)
 
 boot_r = loft([
-    (0.00, ring(0.048, 0.086,  0.088, -0.024, 18)),
-    (0.07, ring(0.044, 0.068,  0.088, -0.012, 18)),
-    (0.18, ring(0.040, 0.042,  0.088,  0.000, 18)),
-    (0.32, ring(0.046, 0.046,  0.088,  0.000, 18))
-], segs=18) | smooth(55) | mat("boot_leather", color=(0.30, 0.19, 0.14), roughness=0.58)
+    (0.00, ring(0.044, 0.078,  0.084, -0.024, 20)),
+    (0.04, ring(0.044, 0.076,  0.084, -0.022, 20)),
+    (0.09, ring(0.039, 0.052,  0.084, -0.006, 20)),
+    (0.16, ring(0.037, 0.039,  0.084,  0.000, 20)),
+    (0.28, ring(0.042, 0.044,  0.084,  0.002, 20)),
+    (0.34, ring(0.046, 0.047,  0.084,  0.001, 20))
+], segs=20) | smooth(58) | mat("boot_leather", color=(0.30, 0.19, 0.14), roughness=0.58)
 
 # 7. Ranger sword held directly inside hand_l (zero floating gap)
 staff_sword = loft([
-    (0.36, ring(0.004, 0.004, -0.295, -0.022, 8)),
-    (0.46, ring(0.018, 0.006, -0.295, -0.022, 8)),
-    (0.80, ring(0.022, 0.007, -0.295, -0.022, 8)),
-    (0.96, ring(0.012, 0.012, -0.295, -0.022, 8))
+    (0.36, ring(0.004, 0.004, -0.295, -0.024, 8)),
+    (0.46, ring(0.018, 0.006, -0.295, -0.024, 8)),
+    (0.80, ring(0.022, 0.007, -0.295, -0.024, 8)),
+    (0.96, ring(0.012, 0.012, -0.295, -0.024, 8))
 ], segs=8) | mat("steel", color=(0.76, 0.80, 0.88), metallic=0.85, roughness=0.22)
 
-sword_guard = box(0.095, 0.022, 0.018) | bevel("all", w=0.004, segs=1) | move(-0.295, -0.022, 0.80) | mat("gold_trim", color=(0.94, 0.78, 0.32), metallic=0.82, roughness=0.25)
+sword_guard = box(0.095, 0.022, 0.018) | bevel("all", w=0.004, segs=1) | move(-0.295, -0.024, 0.80) | mat("gold_trim", color=(0.94, 0.78, 0.32), metallic=0.82, roughness=0.25)

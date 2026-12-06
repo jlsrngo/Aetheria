@@ -117,6 +117,47 @@ fn infer_bone_binding(name: &str) -> (&'static str, &'static [BoneId]) {
     }
 }
 
+/// Conditions a Forma `PolyMesh` through our existing topological repair, smooth Catmull-Clark
+/// subdivision (for closed rounded organic forms), and silhouette-preserving cotangent-Laplacian
+/// fairing pipeline (zero new engine).
+fn condition_forma_part_for_rig(name: &str, poly: &forma_core::PolyMesh) -> forma_core::PolyMesh {
+    let (mut m, _stats) = forma_core::enhanced::repair::repair_topology_enhanced(
+        poly, 1e-6, 0.0, false, 900,
+    );
+    let ln = name.to_ascii_lowercase();
+    let is_smooth_volume = ln == "head"
+        || ln == "face"
+        || ln == "anime_head"
+        || ln == "hair_crown"
+        || ln.contains("neck")
+        || ln.contains("torso")
+        || ln.contains("chest")
+        || ln.contains("ear")
+        || ln.contains("hand");
+    let is_silhouette_organic = ln.contains("skirt")
+        || ln.contains("hair")
+        || ln.contains("bang")
+        || ln.contains("ahoge")
+        || ln.contains("sleeve")
+        || ln.contains("arm")
+        || ln.contains("leg")
+        || ln.contains("boot");
+    if is_smooth_volume && m.faces.len() >= 12 && m.faces.len() <= 700 {
+        let inv = forma_core::invariants::MeshInvariants::compute(&m);
+        if inv.watertight && inv.non_manifold_edges == 0 {
+            // Uncreased Catmull-Clark rounds flat loft end-caps smoothly instead of creating hard rim flares.
+            m = forma_core::ops::subsurf_catmull_clark_creased(&m, 1, None, 901);
+            m = forma_core::enhanced::repair::fair_mesh_cotangent(&m, 0.0008, 45.0, true);
+        }
+    } else if is_silhouette_organic && m.faces.len() >= 12 && m.faces.len() <= 1400 {
+        // Gentle cotangent fairing smooths faceted transitions while strictly preserving boot/sleeve/pleat silhouettes.
+        m = forma_core::enhanced::repair::fair_mesh_cotangent(&m, 0.0005, 42.0, true);
+    }
+    m.materials = poly.materials.clone();
+    m.smooth_angle_deg = poly.smooth_angle_deg.or(Some(58.0));
+    m
+}
+
 /// Converts every named part in a `FormaSceneSession` into Y-up `MeshData`, binds all parts to
 /// Aetheria's 22-bone `WorldSkeleton` (`AutoWeightMode::GeodesicVoxel` via `rig-core` GVB), exports a verified skinned +
 /// animated `.glb`, and returns `(glb_bytes, verification, rest_skel, total_height_m)`.
@@ -147,7 +188,10 @@ pub fn forma_auto_rig_scene(
         let Ok(poly) = sess.scene.get_part(name) else {
             continue;
         };
-        let mesh = poly_mesh_to_mesh_data(poly);
+        // Route generated Forma parts through our existing repair + crease-aware Catmull-Clark
+        // subdivision + SPD cotangent fairing conditioning pipeline (zero new engine).
+        let conditioned = condition_forma_part_for_rig(name, poly);
+        let mesh = poly_mesh_to_mesh_data(&conditioned);
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
             continue;
         }

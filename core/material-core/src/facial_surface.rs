@@ -109,20 +109,20 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
         (params.brow_rgb[2] * 0.50).min(0.19),
     ];
     let crease_col = [sr * 0.62, sg * 0.50, sb * 0.48];
-    let blush_col = [0.97, 0.56, 0.55];
-    let lip_col = [0.83, 0.43, 0.42];
-    let mouth_inner = [0.68, 0.28, 0.32];
+    let blush_col = [0.97, 0.52, 0.52];
+    let lip_col = [0.64, 0.24, 0.28];
+    let mouth_inner = [0.60, 0.22, 0.27];
 
     // Style-adaptive eye scale (stylized cel has larger expressive eyes; semi-realistic is more natural)
     let eye_scale = match params.style {
-        FacialSurfaceStyle::StylizedCel => 1.0,
-        FacialSurfaceStyle::Painted => 0.92,
-        FacialSurfaceStyle::SemiRealistic => 0.74,
+        FacialSurfaceStyle::StylizedCel => 1.18,
+        FacialSurfaceStyle::Painted => 1.02,
+        FacialSurfaceStyle::SemiRealistic => 0.78,
     };
-    let eye_cy = 0.562f32;
-    let blush_cy = 0.665f32;
-    let nose_cy = 0.675f32;
-    let mouth_cy = 0.785f32;
+    let eye_cy = 0.585f32;
+    let blush_cy = 0.688f32;
+    let nose_cy = 0.700f32;
+    let mouth_cy = 0.805f32;
 
     for y in 0..size {
         let v = y as f32 * inv;
@@ -148,7 +148,7 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
                     let dy = (v - blush_cy) / 0.046;
                     let r2 = dx * dx + dy * dy;
                     if r2 < 1.5 {
-                        let glow = (-r2 * 2.1).exp() * params.blush_strength * 0.44;
+                        let glow = (-r2 * 1.9).exp() * params.blush_strength * 0.56;
                         tex.blend_over(x, y, blush_col, glow);
                     }
                     if params.style == FacialSurfaceStyle::StylizedCel {
@@ -168,7 +168,7 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
 
             // 3. Symmetrical Multi-Layer Eyes (left & right)
             for sign in [-1.0f32, 1.0f32] {
-                let eye_cx = 0.5 + sign * 0.164;
+                let eye_cx = 0.5 + sign * 0.174;
                 let ex = ((u - eye_cx) * sign) / eye_scale;
                 let ey = (v - eye_cy) / eye_scale;
 
@@ -252,14 +252,14 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
 
                     // Bold tapered upper eyelash arc + wing
                     let (d_upper, t_upper) = dist_to_quad_bezier(ex, ey, u_p0, u_p1, u_p2, 14);
-                    let lash_w = lerp(0.0044, 0.0135, (t_upper * std::f32::consts::PI).sin())
-                        + smoothstep(0.75, 1.0, t_upper) * 0.0036;
+                    let lash_w = lerp(0.0062, 0.0175, (t_upper * std::f32::consts::PI).sin())
+                        + smoothstep(0.74, 1.0, t_upper) * 0.0044;
                     let upper_lash_a = 1.0 - smoothstep(lash_w, lash_w + px * 1.1, d_upper);
                     if upper_lash_a > 0.005 {
                         tex.blend_over(x, y, lash_col, upper_lash_a);
                     }
-                    let d_wing = sd_segment_2d(ex, ey, 0.094, 0.002, 0.118, -0.012);
-                    let wing_a = 1.0 - smoothstep(0.0038, 0.0038 + px, d_wing);
+                    let d_wing = sd_segment_2d(ex, ey, 0.094, 0.002, 0.120, -0.014);
+                    let wing_a = 1.0 - smoothstep(0.0048, 0.0048 + px, d_wing);
                     if wing_a > 0.005 {
                         tex.blend_over(x, y, lash_col, wing_a * 0.94);
                     }
@@ -302,8 +302,8 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
                         [0.094, -0.112 - brow_tilt * 0.4],
                         10,
                     );
-                    let brow_w = 0.0048 * (0.25 + 0.75 * (t_br * std::f32::consts::PI).sin());
-                    let brow_a = (1.0 - smoothstep(brow_w, brow_w + px, d_brow)) * 0.90;
+                    let brow_w = 0.0062 * (0.28 + 0.72 * (t_br * std::f32::consts::PI).sin());
+                    let brow_a = (1.0 - smoothstep(brow_w, brow_w + px, d_brow)) * 0.94;
                     if brow_a > 0.005 {
                         tex.blend_over(x, y, params.brow_rgb, brow_a);
                     }
@@ -311,14 +311,14 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
             }
 
             // 4. Delicate nose shadow wedge + tip highlight
-            if (u - 0.5).abs() < 0.04 && (v - nose_cy).abs() < 0.045 {
-                let d_nose = sd_segment_2d(u, v, 0.494, nose_cy - 0.015, 0.503, nose_cy + 0.008);
-                let nose_a = (1.0 - smoothstep(0.0022, 0.0022 + px * 1.2, d_nose)) * 0.46;
+            if (u - 0.5).abs() < 0.045 && (v - nose_cy).abs() < 0.045 {
+                let d_nose = sd_segment_2d(u, v, 0.493, nose_cy - 0.016, 0.504, nose_cy + 0.010);
+                let nose_a = (1.0 - smoothstep(0.0036, 0.0036 + px * 1.2, d_nose)) * 0.62;
                 if nose_a > 0.005 {
-                    tex.blend_over(x, y, [sr * 0.66, sg * 0.52, sb * 0.48], nose_a);
+                    tex.blend_over(x, y, [sr * 0.56, sg * 0.42, sb * 0.39], nose_a);
                 }
-                let d_nh = (u - 0.507).hypot(v - (nose_cy - 0.003));
-                let nh_a = (1.0 - smoothstep(0.004, 0.010, d_nh)) * 0.30;
+                let d_nh = (u - 0.508).hypot(v - (nose_cy - 0.002));
+                let nh_a = (1.0 - smoothstep(0.005, 0.012, d_nh)) * 0.36;
                 if nh_a > 0.005 {
                     tex.blend_over(x, y, [1.0, 0.97, 0.95], nh_a);
                 }
@@ -348,27 +348,27 @@ pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -
                     }
                     _ => {
                         let smile_drop = match params.expression {
-                            FacialExpression::GentleSmile => 0.015,
-                            FacialExpression::Determined => -0.004,
-                            _ => 0.005,
+                            FacialExpression::GentleSmile => 0.022,
+                            FacialExpression::Determined => -0.005,
+                            _ => 0.010,
                         };
                         let (d_m, t_m) = dist_to_quad_bezier(
                             u,
                             v,
-                            [0.444, mouth_cy - 0.004],
+                            [0.436, mouth_cy - 0.005],
                             [0.500, mouth_cy - 0.002 + smile_drop],
-                            [0.556, mouth_cy - 0.004],
+                            [0.564, mouth_cy - 0.005],
                             12,
                         );
-                        let mw = 0.0028 * (0.35 + 0.65 * (t_m * std::f32::consts::PI).sin());
-                        let ma = (1.0 - smoothstep(mw, mw + px * 1.1, d_m)) * 0.90;
+                        let mw = 0.0056 * (0.38 + 0.62 * (t_m * std::f32::consts::PI).sin());
+                        let ma = (1.0 - smoothstep(mw, mw + px * 1.1, d_m)) * 0.96;
                         if ma > 0.005 {
                             tex.blend_over(x, y, lip_col, ma);
                         }
-                        let d_ll = ((u - 0.5) / 0.026).hypot((v - (mouth_cy + 0.014 + smile_drop * 0.4)) / 0.008);
-                        let lla = (1.0 - smoothstep(0.4, 1.1, d_ll)) * 0.24;
+                        let d_ll = ((u - 0.5) / 0.036).hypot((v - (mouth_cy + 0.016 + smile_drop * 0.42)) / 0.011);
+                        let lla = (1.0 - smoothstep(0.35, 1.05, d_ll)) * 0.38;
                         if lla > 0.005 {
-                            tex.blend_over(x, y, [0.92, 0.64, 0.62], lla);
+                            tex.blend_over(x, y, [0.92, 0.56, 0.56], lla);
                         }
                     }
                 }

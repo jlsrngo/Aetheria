@@ -316,6 +316,7 @@ pub fn export_rigged_character_glb_textured(
         let lcx = 0.5 * (lmin[0] + lmax[0]);
         let lcz = 0.5 * (lmin[2] + lmax[2]);
         let lspan_y = (lmax[1] - lmin[1]).max(1e-4);
+        let lspan_z = (lmax[2] - lmin[2]).max(1e-4);
 
         let mut pos_bytes = Vec::with_capacity(vcount * 12);
         let mut norm_bytes = Vec::with_capacity(vcount * 12);
@@ -336,9 +337,11 @@ pub fn export_rigged_character_glb_textured(
             }
             let uv = if part.part_texture_png.is_some() {
                 if part.projected {
-                    // Front-planar face UV projection: map front hemisphere (+Z) cleanly onto [0,1]^2
-                    // and map back hemisphere to `back_uv` (pure skin) so eyes never wrap to the back.
-                    if let Some(buv) = part.back_uv.filter(|_| n_arr[2] < 0.05) {
+                    // Front-hemisphere planar face UV projection: preserve eyes, nose, cheeks, AND
+                    // downward-sloping mouth/chin while mapping only the true rear hemisphere to `back_uv`.
+                    let is_back_hemisphere =
+                        v.pos[2] < lcz - 0.015 * lspan_z || n_arr[2] < -0.35;
+                    if let Some(buv) = part.back_uv.filter(|_| is_back_hemisphere) {
                         buv
                     } else {
                         let lspan_x = (lmax[0] - lmin[0]).max(1e-4);
