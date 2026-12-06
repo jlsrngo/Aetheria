@@ -233,7 +233,7 @@ pub fn forma_auto_rig_scene(
 }
 
 /// Auto-rigs ANY non-humanoid or arbitrary `FormaSceneSession` onto an arbitrary `rig_core::RigSkeleton`
-/// using Geodesic Voxel Binding (GVB) and exports a verified skinned `.glb` via `rig_core_bridge`.
+/// using per-part Geodesic Voxel Binding (GVB) and exports a verified skinned `.glb` via `rig_core_bridge`.
 pub fn forma_auto_rig_arbitrary_scene(
     sess: &FormaSceneSession,
     skeleton: &rig_core::RigSkeleton,
@@ -243,34 +243,29 @@ pub fn forma_auto_rig_arbitrary_scene(
     if part_names.is_empty() {
         return Err("[PERIKSA] forma_auto_rig_arbitrary_scene: scene has no named parts".into());
     }
-    let mut combined = forma_core::PolyMesh::new();
+    let mut meshes = std::collections::BTreeMap::new();
+    let mut rig = rig_core::RigSystem::new();
+    rig.skeleton = skeleton.clone();
     for name in &part_names {
         if let Ok(poly) = sess.scene.get_part(name) {
             if !poly.verts.is_empty() && !poly.faces.is_empty() {
-                combined.append_mesh(poly);
+                let binding = rig_core::gvb::bind_forma_mesh_geodesic_voxel(
+                    name,
+                    poly,
+                    &rig.skeleton,
+                    None,
+                    24,
+                    3.0,
+                )?;
+                rig.bindings.insert(name.clone(), binding);
+                meshes.insert(name.clone(), (**poly).clone());
             }
         }
     }
-    if combined.verts.is_empty() || combined.faces.is_empty() {
+    if meshes.is_empty() {
         return Err("[PERIKSA] forma_auto_rig_arbitrary_scene: all scene parts are empty".into());
     }
-    let binding = rig_core::gvb::bind_forma_mesh_geodesic_voxel(
-        "combined",
-        &combined,
-        skeleton,
-        None,
-        24,
-        3.0,
-    )?;
-    let glb = aetheria_render::rig_core_bridge::export_arbitrary_rig_glb_bytes(
-        "arbitrary_rig",
-        &combined,
-        skeleton,
-        &binding,
-        [0.78, 0.80, 0.84, 1.0],
-        0.05,
-        0.55,
-    )?;
+    let glb = aetheria_render::rig_core_bridge::export_arbitrary_rig_glb_bytes(&meshes, &rig)?;
     let ver = verify_rigged_glb_bytes(&glb, "forma_arbitrary_rigged.glb")?;
     Ok((glb, ver))
 }

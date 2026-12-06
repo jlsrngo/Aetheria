@@ -121,7 +121,7 @@ pub fn film_scaffold_tool_definition() -> Value {
                     },
                     "useThree": {
                         "type": "boolean",
-                        "description": "Include `/script/three.min.js` before scene scripts for WebGL 3D scenes."
+                        "description": "Legacy compatibility flag to include `/script/three.min.js` for existing Three.js skill kits only; for all new 3D geometry/objects/characters use Forma via `rig_studio` (`construct_object` / `forma_pipe`) + `aetheria-render` instead."
                     },
                     "manageIndexHtml": {
                         "type": "boolean",
