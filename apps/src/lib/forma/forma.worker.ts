@@ -6,6 +6,7 @@ import {
   type FormaDialect,
   type FormaExportFormat,
   type FormaFeaturesResult,
+  type FormaKernelProfile,
   type FormaObservation,
   type FormaSession,
   type FormaVerifyQualityReport,
@@ -19,6 +20,7 @@ export type FormaWorkerRequest =
       code: string;
       dialect?: FormaDialect;
       strict?: boolean;
+      profile?: FormaKernelProfile;
       wasmUrl?: WasmSource;
     }
   | {
@@ -27,6 +29,7 @@ export type FormaWorkerRequest =
       code: string;
       format: FormaExportFormat;
       dialect?: FormaDialect;
+      profile?: FormaKernelProfile;
       scene?: boolean;
       size?: number;
       view?: "quad" | "front" | "back" | "right" | "left" | "top" | "iso";
@@ -38,6 +41,7 @@ export type FormaWorkerRequest =
       code: string;
       part?: string;
       dialect?: FormaDialect;
+      profile?: FormaKernelProfile;
       wasmUrl?: WasmSource;
     }
   | {
@@ -47,6 +51,7 @@ export type FormaWorkerRequest =
       part?: string;
       layers?: number;
       dialect?: FormaDialect;
+      profile?: FormaKernelProfile;
       wasmUrl?: WasmSource;
     };
 
@@ -70,11 +75,13 @@ export async function handleFormaWorkerRequest(
 ): Promise<FormaWorkerResponse> {
   try {
     const wasmSource: WasmSource = req.wasmUrl ?? "/wasm/forma.wasm";
+    const profile: FormaKernelProfile = req.profile ?? "enhanced";
     if (req.op === "eval") {
       const observation = await evalPipe(req.code, {
         wasm: wasmSource,
         dialect: req.dialect,
         strict: req.strict,
+        profile,
       });
       return { id: req.id, ok: true, observation };
     }
@@ -82,6 +89,7 @@ export async function handleFormaWorkerRequest(
       const bytes = await exportMesh(req.code, req.format, {
         wasm: wasmSource,
         dialect: req.dialect,
+        profile,
         scene: req.scene,
         size: req.size,
         view: req.view,
@@ -91,6 +99,7 @@ export async function handleFormaWorkerRequest(
     const engine = await loadForma(wasmSource);
     const session: FormaSession = engine.createSession();
     try {
+      session.setProfile(profile);
       session.eval(req.code, { dialect: req.dialect, strict: true });
       if (req.op === "verifyQuality") {
         const quality = session.verifyQuality(req.part ?? "", req.layers ?? 16);

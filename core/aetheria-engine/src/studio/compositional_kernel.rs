@@ -6,9 +6,10 @@
 //! 3. **Motion** (`motion-lang` -> `motion-core`) for deterministic timeline & physics simulation
 //! and bridges skinned meshes directly into `aetheria-render::rig_core_bridge`.
 
+use aetheria_render::parametric::forma_bridge::new_sandboxed_forma_scene;
 use aetheria_render::rig_core_bridge::eval_rig_pipe_to_render_meshes;
 use axum::{http::StatusCode, response::IntoResponse, Json};
-use forma_core::{PolyMesh, Scene};
+use forma_core::PolyMesh;
 use forma_lang::{eval_script as eval_forma_script, Dialect as FormaDialect, SPEC_PIPE_GBNF};
 use motion_lang::{eval_motion_json, SPEC_MOTION_GBNF};
 use rig_core::RigSystem;
@@ -88,10 +89,10 @@ pub fn evaluate_compositional_scene(
     let mut meshes: BTreeMap<String, PolyMesh> = BTreeMap::new();
     let mut forma_parts = Vec::new();
 
-    // 1. Forma Geometry Kernel
+    // 1. Forma Geometry Kernel (sandboxed + KernelProfile::Enhanced matching native FormaSceneSession)
     if let Some(ref script) = req.forma_script {
         if !script.trim().is_empty() {
-            let mut scene = Scene::new();
+            let mut scene = new_sandboxed_forma_scene();
             let _obs = eval_forma_script(&mut scene, FormaDialect::Pipe, script)?;
             for name in scene.part_names() {
                 let mesh_arc = scene

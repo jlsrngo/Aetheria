@@ -25,6 +25,8 @@ const REGISTERED_OVERLAYS = {
     'src/enhanced/sheet.rs': 'Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u.',
     'src/enhanced/remesh.rs': 'Prompt 31 M4: Dual-Contouring 3x3 QEF vertex placement with outward normal filter and Surface Nets fallback.',
     'src/enhanced/boolean.rs': 'Prompt 31 M5: Deterministic SoS micro-perturbation recovery for overlapping coplanar booleans.',
+    'src/enhanced/sweep.rs': 'Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.',
+    'src/enhanced/quality.rs': 'Universal Geometry Engine: Unified deterministic GeometryQualityReport and assembly contact verification.',
     'examples/kernel_quality.rs': 'Prompt 31 M0/D9: Forma kernel quality & baseline measurement probe.',
     'tests/enhanced_loft_tests.rs': 'Prompt 31 M2: E1a-E1g enhanced loft verification tests.',
     'tests/enhanced_sheet_tests.rs': 'Prompt 31 M3: E2a-E2c enhanced sheet verification tests.',
@@ -51,9 +53,9 @@ const PATCH_REASONS = {
   'forma-core/src/primitives.rs': 'Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5).',
   'forma-core/src/remesh.rs': 'Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6).',
   'forma-lang/src/lib.rs': 'Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.',
-  'forma-lang/src/pipeline.rs': 'Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints and evolution ops.',
+  'forma-lang/src/pipeline.rs': 'Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.',
   'forma-print/src/lib.rs': 'Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).',
-  'forma-wasm/src/lib.rs': 'Add forma_session_verify_quality export on top of upstream WASM FFI.',
+  'forma-wasm/src/lib.rs': 'Add forma_session_verify_quality and forma_session_set_profile exports on top of upstream WASM FFI.',
 };
 
 const LOCK_PATH = path.join(REPO_ROOT, 'core', 'forma-upstream.lock.json');

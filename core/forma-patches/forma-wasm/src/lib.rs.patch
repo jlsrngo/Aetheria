@@ -1,8 +1,52 @@
 diff --git a/crates/forma-wasm/src/lib.rs b/crates/forma-wasm/src/lib.rs
-index fef8f54..228f6f7 100644
+index fef8f54..17bdea2 100644
 --- a/crates/forma-wasm/src/lib.rs
 +++ b/crates/forma-wasm/src/lib.rs
-@@ -795,6 +795,102 @@ pub unsafe extern "C" fn forma_session_features(
+@@ -204,6 +204,43 @@ pub unsafe extern "C" fn forma_session_set_unit(
+     })
+ }
+ 
++/// Set the Forma kernel profile for a session (`upstream` or `enhanced`).
++///
++/// # Safety
++///
++/// When `profile_len > 0`, `profile_ptr` must be valid for reads of `profile_len` bytes.
++#[no_mangle]
++pub unsafe extern "C" fn forma_session_set_profile(
++    id: u32,
++    profile_ptr: *const u8,
++    profile_len: usize,
++) -> u32 {
++    // SAFETY: Caller upholds the `# Safety` contract for `profile_ptr`/`profile_len`.
++    let profile_str = match unsafe { read_utf8(profile_ptr, profile_len) } {
++        Ok(s) => s,
++        Err(e) => return STATE.with(|st| st.borrow_mut().set_err(e)),
++    };
++    let (profile, canonical) = match profile_str.trim().to_ascii_lowercase().as_str() {
++        "upstream" => (forma_core::KernelProfile::Upstream, "upstream"),
++        "enhanced" => (forma_core::KernelProfile::Enhanced, "enhanced"),
++        other => {
++            return STATE.with(|st| {
++                st.borrow_mut().set_err(format!(
++                    "invalid kernel profile '{other}' (expected 'upstream' or 'enhanced')"
++                ))
++            })
++        }
++    };
++    STATE.with(|st| {
++        let mut s = st.borrow_mut();
++        let Some(scene) = s.sessions.get_mut(&id) else {
++            return s.set_err(format!("invalid session id {id}"));
++        };
++        scene.kernel_profile = profile;
++        s.set_ok_str(canonical)
++    })
++}
++
+ #[no_mangle]
+ pub extern "C" fn forma_session_free(id: u32) {
+     STATE.with(|st| {
+@@ -795,6 +832,102 @@ pub unsafe extern "C" fn forma_session_features(
      })
  }
  

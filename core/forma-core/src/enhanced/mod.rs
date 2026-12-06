@@ -5,8 +5,10 @@
 
 pub mod boolean;
 pub mod loft;
+pub mod quality;
 pub mod remesh;
 pub mod sheet;
+pub mod sweep;
 
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};

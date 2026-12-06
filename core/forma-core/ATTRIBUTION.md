@@ -11,7 +11,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 47 | 27 | 7 | 13 |
+| `forma-core` | 49 | 27 | 7 | 15 |
 | `forma-lang` | 15 | 9 | 2 | 4 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 1 | 1 | 0 |
@@ -26,10 +26,10 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-patches/forma-core/src/remesh.rs.patch`: Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6).
 - `core/forma-patches/forma-core/src/scene.rs.patch`: Add Scene.kernel_profile (default Upstream) and dispatch boolean_parts via boolean_op_profiled.
 - `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.
-- `core/forma-patches/forma-lang/src/pipeline.rs.patch`: Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints and evolution ops.
+- `core/forma-patches/forma-lang/src/pipeline.rs.patch`: Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.
 - `core/forma-patches/forma-print/Cargo.toml.patch`: Local patch on forma-print/Cargo.toml
 - `core/forma-patches/forma-print/src/lib.rs.patch`: Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).
-- `core/forma-patches/forma-wasm/src/lib.rs.patch`: Add forma_session_verify_quality export on top of upstream WASM FFI.
+- `core/forma-patches/forma-wasm/src/lib.rs.patch`: Add forma_session_verify_quality and forma_session_set_profile exports on top of upstream WASM FFI.
 
 ## Registered Aetheria Overlays
 
@@ -39,8 +39,10 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/src/enhanced/boolean.rs`: Prompt 31 M5: Deterministic SoS micro-perturbation recovery for overlapping coplanar booleans.
 - `core/forma-core/src/enhanced/loft.rs`: Prompt 31 M2: Chord-length C2 cubic spline loft refinement with minimax dihedral allocation.
 - `core/forma-core/src/enhanced/mod.rs`: Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash.
+- `core/forma-core/src/enhanced/quality.rs`: Universal Geometry Engine: Unified deterministic GeometryQualityReport and assembly contact verification.
 - `core/forma-core/src/enhanced/remesh.rs`: Prompt 31 M4: Dual-Contouring 3x3 QEF vertex placement with outward normal filter and Surface Nets fallback.
 - `core/forma-core/src/enhanced/sheet.rs`: Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u.
+- `core/forma-core/src/enhanced/sweep.rs`: Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.
 - `core/forma-core/src/verify.rs`: Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python.
 - `core/forma-core/tests/enhanced_boolean_tests.rs`: Prompt 31 M5: E4 coplanar boolean classification and verification tests.
 - `core/forma-core/tests/enhanced_loft_tests.rs`: Prompt 31 M2: E1a-E1g enhanced loft verification tests.

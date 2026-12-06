@@ -169,6 +169,18 @@ export class FormaSession {
     });
   }
 
+  /** Set the Forma kernel profile (`upstream` or `enhanced`). */
+  setProfile(profile) {
+    this._checkOpen();
+    if (typeof this._engine.exports.forma_session_set_profile !== "function") {
+      return "upstream";
+    }
+    return this._engine._withUtf8(String(profile), (pp, pl) => {
+      this._engine.exports.forma_session_set_profile(this._id, pp, pl);
+      return this._engine._readResultString();
+    });
+  }
+
   /** Attach an in-memory binary asset (`.glb`, `.obj`, `.stl`) for `load("name")` calls in WASM. */
   insertAsset(name, bytes) {
     this._checkOpen();
@@ -181,11 +193,14 @@ export class FormaSession {
   }
 
   /** Evaluate Forma-Pipe (or compact) code transactionally; returns parsed Observation. */
-  eval(code, { dialect = "pipe", strict = true, unit } = {}) {
+  eval(code, { dialect = "pipe", strict = true, unit, profile } = {}) {
     this._checkOpen();
     const d = parseDialectCode(dialect);
     const prevUnit = this._unit;
     let unitChanged = false;
+    if (profile != null) {
+      this.setProfile(profile);
+    }
     if (unit != null) {
       this.setUnit(unit);
       unitChanged = true;

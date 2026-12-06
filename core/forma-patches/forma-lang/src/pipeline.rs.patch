@@ -1,5 +1,5 @@
 diff --git a/crates/forma-lang/src/pipeline.rs b/crates/forma-lang/src/pipeline.rs
-index 4629fd9..6f1ef41 100644
+index 4629fd9..2a58efe 100644
 --- a/crates/forma-lang/src/pipeline.rs
 +++ b/crates/forma-lang/src/pipeline.rs
 @@ -408,6 +408,8 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
@@ -20,7 +20,7 @@ index 4629fd9..6f1ef41 100644
  ];
  
  /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
-@@ -527,8 +529,8 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
+@@ -527,10 +529,10 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
          "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "rot", "rotate", "at", "center", "z0"],
          "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
          "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -29,8 +29,11 @@ index 4629fd9..6f1ef41 100644
 +        "loft" => &["sections", "profiles", "segs", "segments", "thickness", "t", "wall", "align", "smooth", "v_segs", "rot", "rotate", "at", "center", "z0"],
 +        "sheet" => &["rows", "grid", "points", "pts", "thickness", "t", "wall", "wrap_u", "closed", "smooth", "subdiv", "rot", "rotate", "at", "center", "z0"],
          "thread" | "helix" => &["r_minor", "r_min", "r_in", "r0", "r", "r_major", "r_maj", "r_out", "r1", "pitch", "p", "turns", "n", "segs", "segments", "rot", "rotate", "at", "center", "z0"],
-         "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
+-        "sweep" => &["profile", "path", "closed", "scale_end", "taper", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
++        "sweep" => &["profile", "profiles", "path", "closed", "scale_end", "taper", "scales", "taper_curve", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
          "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
+         "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
+         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
 @@ -540,7 +542,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
  
  fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
@@ -145,7 +148,102 @@ index 4629fd9..6f1ef41 100644
              }
              "thread" | "helix" => {
                  let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r0", "r"], None)?;
-@@ -2045,6 +2106,17 @@ impl<'a> Parser<'a> {
+@@ -1876,25 +1937,84 @@ impl<'a> Parser<'a> {
+                     .map_err(|e| format!("{ctx}: {e}"))?
+             }
+             "sweep" => {
+-                let prof = kw
+-                    .get("profile")
+-                    .or_else(|| pos.first())
+-                    .ok_or(format!("{ctx}: missing 2D profile"))?
+-                    .as_vec2_list(&ctx)?;
+                 let path = kw
+                     .get("path")
+                     .or_else(|| pos.get(1))
+                     .ok_or(format!("{ctx}: missing 3D path"))?
+                     .as_vec3_list(&ctx)?;
+                 let closed = kw.get("closed").map(|v| v.as_bool(&ctx)).transpose()?.unwrap_or(false);
+-                let scale_end = kw.get("scale_end").or_else(|| kw.get("taper")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0);
+                 let twist_deg = kw.get("twist").or_else(|| kw.get("twist_deg")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
+-                if (scale_end - 1.0).abs() > 1e-6 || twist_deg.abs() > 1e-6 {
+-                    forma_core::curves::make_sweep_advanced(&prof, &path, scale_end, twist_deg, closed, op_id)
+-                        .map_err(|e| format!("{ctx}: {e}"))?
++
++                if let Some(profs_val) = kw.get("profiles") {
++                    let items = match profs_val {
++                        Val::List(v) => v,
++                        _ => return Err(format!("{ctx}: 'profiles' must be a list of 2D point lists")),
++                    };
++                    if items.len() < 2 {
++                        return Err(format!("{ctx}: 'profiles' requires >= 2 2D profile stations"));
++                    }
++                    let denom = (items.len() - 1) as f64;
++                    let mut key_profiles = Vec::with_capacity(items.len());
++                    for (idx, item) in items.iter().enumerate() {
++                        let pts = item.as_vec2_list(&ctx)?;
++                        key_profiles.push((idx as f64 / denom, pts));
++                    }
++                    forma_core::enhanced::sweep::make_variable_profile_sweep(
++                        &key_profiles,
++                        &path,
++                        twist_deg,
++                        closed,
++                        op_id,
++                    )
++                    .map_err(|e| format!("{ctx}: {e}"))?
+                 } else {
+-                    forma_core::primitives::make_sweep(&prof, &path, closed, op_id)
++                    let prof = kw
++                        .get("profile")
++                        .or_else(|| pos.first())
++                        .ok_or(format!("{ctx}: missing 2D profile"))?
++                        .as_vec2_list(&ctx)?;
++                    if let Some(scales_val) = kw.get("scales").or_else(|| kw.get("taper_curve")) {
++                        let items = match scales_val {
++                            Val::List(v) => v,
++                            _ => return Err(format!("{ctx}: 'scales' must be a list of numbers or (u, scale) pairs")),
++                        };
++                        if items.len() < 2 {
++                            return Err(format!("{ctx}: 'scales' requires >= 2 entries"));
++                        }
++                        let mut scale_keys = Vec::with_capacity(items.len());
++                        let denom = (items.len() - 1) as f64;
++                        for (idx, item) in items.iter().enumerate() {
++                            match item {
++                                Val::Num(sc) => scale_keys.push((idx as f64 / denom, *sc)),
++                                Val::List(v) if v.len() == 2 => {
++                                    scale_keys.push((v[0].as_num(&ctx)?, v[1].as_num(&ctx)?));
++                                }
++                                _ => {
++                                    return Err(format!(
++                                        "{ctx}: each 'scales' entry must be a number or (u, scale) pair"
++                                    ));
++                                }
++                            }
++                        }
++                        forma_core::enhanced::sweep::make_tapered_curve_sweep(
++                            &prof,
++                            &path,
++                            &scale_keys,
++                            twist_deg,
++                            closed,
++                            op_id,
++                        )
+                         .map_err(|e| format!("{ctx}: {e}"))?
++                    } else {
++                        let scale_end = kw.get("scale_end").or_else(|| kw.get("taper")).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(1.0);
++                        if (scale_end - 1.0).abs() > 1e-6 || twist_deg.abs() > 1e-6 {
++                            forma_core::curves::make_sweep_advanced(&prof, &path, scale_end, twist_deg, closed, op_id)
++                                .map_err(|e| format!("{ctx}: {e}"))?
++                        } else {
++                            forma_core::primitives::make_sweep(&prof, &path, closed, op_id)
++                                .map_err(|e| format!("{ctx}: {e}"))?
++                        }
++                    }
+                 }
+             }
+             "text3d" | "text" => {
+@@ -2045,6 +2165,17 @@ impl<'a> Parser<'a> {
                  } else {
                      vec![Vec3::ZERO]
                  };
@@ -163,7 +261,7 @@ index 4629fd9..6f1ef41 100644
                  if placements.len() > 1 {
                      let tools: Vec<PolyMesh> = placements
                          .into_iter()
-@@ -2056,15 +2128,31 @@ impl<'a> Parser<'a> {
+@@ -2056,15 +2187,31 @@ impl<'a> Parser<'a> {
                              inst
                          })
                          .collect();
@@ -198,7 +296,7 @@ index 4629fd9..6f1ef41 100644
                  }
                  Ok(mesh)
              }
-@@ -2378,6 +2466,36 @@ impl<'a> Parser<'a> {
+@@ -2378,6 +2525,36 @@ impl<'a> Parser<'a> {
                          })?;
                          forma_core::deform::deform_lattice(&mesh, &corners, op_id).map_err(|e| format!("{ctx}: {e}"))
                      }
@@ -235,7 +333,7 @@ index 4629fd9..6f1ef41 100644
                      _ => {
                          let axis = kw.get("axis").or_else(|| pos.get(1))
                              .and_then(|v| v.as_str(&ctx).ok()).and_then(|s| s.chars().next()).unwrap_or('z');
-@@ -2402,7 +2520,30 @@ impl<'a> Parser<'a> {
+@@ -2402,7 +2579,30 @@ impl<'a> Parser<'a> {
              "remesh" => {
                  let vs = kw.get("voxel_size").or_else(|| kw.get("size")).or_else(|| pos.first())
                      .map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
