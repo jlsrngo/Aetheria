@@ -1,7 +1,7 @@
 //! Universal Anisotropic Strand Texture & Highlight Mask Synthesizer (`strand_tex.rs`).
 //!
-//! Generates directional fiber/strand albedo and anisotropic specular highlight masks for hair,
-//! animal fur, feathers, woven tassels, and fibrous foliage.
+//! Generates directional fiber/strand albedo and anisotropic specular highlight masks for fine
+//! organic filaments, feathers, woven tassels, and fibrous surfaces.
 
 use crate::image_buf::{clamp_u8, fbm_2d, lerp, TextureGray, TextureRgba};
 use serde::{Deserialize, Serialize};

@@ -7,12 +7,11 @@
 //! - `presets`: Data-driven JSON preset registry (`presets/*.json`) supporting composition & runtime loading.
 //! - `procedural`: Uniform planar swatch evaluator over compiled IR graphs.
 //! - `image_buf`: RGBA/Gray texture buffers, PNG encoding, and UV gutter dilation.
-//! - `facial_surface` / `sdf_lighting` / `strand_tex` / `profile` / `groom`: Legacy & transition modules scheduled across M3-M7.
+//! - `facial_surface` / `strand_tex` / `sdf_lighting`: Anchored preset adapter & deprecated transitional utilities.
 
 pub mod bake;
 pub mod evaluator;
 pub mod facial_surface;
-pub mod groom;
 pub mod image_buf;
 pub mod invariants;
 pub mod ir;
@@ -28,7 +27,6 @@ pub use facial_surface::{
     bake_anchored_visage_on_mesh, compile_anchored_visage, synthesize_facial_surface_png,
     synthesize_facial_surface_rgba, FacialExpression, FacialSurfaceParams, FacialSurfaceStyle,
 };
-pub use groom::{plan_and_build_groom, GroomSpec, StrandLayerSpec};
 pub use image_buf::{dilate_rgba_gutters, fbm_2d, worley_2d, TextureGray, TextureRgba};
 pub use invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use ir::{
@@ -39,6 +37,7 @@ pub use ir::{
 pub use noise3d::{fbm_3d, perlin_noise_3d, value_noise_3d, worley_3d};
 pub use presets::PresetRegistry;
 pub use procedural::{evaluate_swatch_bundle, MaterialBundle};
+#[allow(deprecated)]
 pub use sdf_lighting::{generate_face_sdf_shadow_map, sample_sdf_shadow_lit};
 pub use strand_tex::{synthesize_strand_textures, StrandTextureParams};
 
@@ -58,6 +57,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn sdf_lighting_map_lights_front_cleanly_and_sweeps_side_shadow() {
         let sdf = generate_face_sdf_shadow_map(128);
         assert_eq!(sdf.pixels.len(), 128 * 128);
@@ -83,54 +83,6 @@ mod tests {
             assert_eq!(bundle.albedo.width, 64);
             assert!(bundle.normal.is_some());
             assert!(bundle.roughness_metallic.is_some());
-        }
-    }
-
-    #[test]
-    fn groom_planner_builds_watertight_forma_strands() {
-        let spec = GroomSpec {
-            layers: vec![
-                StrandLayerSpec {
-                    name: "front_fringe".into(),
-                    origin: [0.0, 0.0, 1.48],
-                    anchor_radius_xy: 0.10,
-                    root_z_offset: 0.09,
-                    azimuth_start_deg: -38.0,
-                    azimuth_end_deg: 38.0,
-                    strand_count: 5,
-                    length: 0.14,
-                    outward_flare: 0.025,
-                    width: 0.036,
-                    thickness: 0.014,
-                    wave_amp: 0.006,
-                    tip_scale: 0.12,
-                    color: [0.18, 0.30, 0.72, 1.0],
-                },
-                StrandLayerSpec {
-                    name: "rear_cascade".into(),
-                    origin: [0.0, 0.0, 1.48],
-                    anchor_radius_xy: 0.11,
-                    root_z_offset: 0.06,
-                    azimuth_start_deg: 115.0,
-                    azimuth_end_deg: 245.0,
-                    strand_count: 7,
-                    length: 0.42,
-                    outward_flare: 0.045,
-                    width: 0.055,
-                    thickness: 0.018,
-                    wave_amp: 0.015,
-                    tip_scale: 0.14,
-                    color: [0.18, 0.30, 0.72, 1.0],
-                },
-            ],
-            profile_segs: 8,
-            curve_steps: 7,
-        };
-        let strands = plan_and_build_groom(&spec).expect("groom build");
-        assert_eq!(strands.len(), 12);
-        for (name, poly) in &strands {
-            let inv = forma_core::invariants::MeshInvariants::compute(poly);
-            assert!(inv.watertight, "strand {name} must be watertight via forma-core: {inv:?}");
         }
     }
 }

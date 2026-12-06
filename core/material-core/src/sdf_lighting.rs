@@ -6,6 +6,7 @@
 use crate::image_buf::{clamp_u8, smoothstep, TextureGray};
 
 /// Generates a deterministic `size x size` grayscale SDF shadow threshold map (`0..=255`).
+#[deprecated(note = "legacy 2D SDF map; mesh-baked facial SDF deferred to P34")]
 pub fn generate_face_sdf_shadow_map(size: u32) -> TextureGray {
     let size = size.clamp(32, 1024);
     let mut pixels = Vec::with_capacity((size as usize) * (size as usize));
@@ -47,6 +48,7 @@ pub fn generate_face_sdf_shadow_map(size: u32) -> TextureGray {
 
 /// Evaluates lit ratio (`0.0..=1.0`) from an SDF shadow threshold map given horizontal light
 /// projection `light_right` and forward light projection `light_fwd`.
+#[deprecated(note = "legacy 2D SDF map; mesh-baked facial SDF deferred to P34")]
 pub fn sample_sdf_shadow_lit(
     sdf: &TextureGray,
     u: f32,

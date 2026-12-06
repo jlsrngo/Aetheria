@@ -11,19 +11,18 @@ fn g7_new_ir_modules_have_zero_object_nouns() {
         "hair", "skirt", "cloak", "boot", "belt", "staff", "skin", "leather", "wood", "stone",
         "tunic", "sleeve", "blade", "sword",
     ];
-    for file in [
-        "src/ir.rs",
-        "src/noise3d.rs",
-        "src/evaluator.rs",
-        "src/presets.rs",
-        "src/procedural.rs",
-    ] {
-        let src = fs::read_to_string(file).expect("read module source");
+    for entry in fs::read_dir("src").expect("read src dir") {
+        let path = entry.expect("dir entry").path();
+        if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+            continue;
+        }
+        let src = fs::read_to_string(&path).expect("read module source");
         let low = src.to_ascii_lowercase();
         for kw in forbidden {
             assert!(
                 !low.contains(kw),
-                "G7 violation in {file}: found forbidden object noun '{kw}'"
+                "G7 violation in {}: found forbidden object noun '{kw}'",
+                path.display()
             );
         }
     }
