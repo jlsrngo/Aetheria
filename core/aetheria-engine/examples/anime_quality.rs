@@ -292,9 +292,14 @@ fn evaluate_fixture(
     let head_jaw_ratio = get_mesh("head").map(|m| measure_head_jaw_ratio(&m));
     let has_neck = part_names.iter().any(|p| p == "neck");
     let has_ears = part_names.iter().any(|p| p == "ear_l") && part_names.iter().any(|p| p == "ear_r");
-    let has_face_decal = mats
-        .iter()
-        .any(|m| m.get("name").and_then(Value::as_str) == Some("face_decal"));
+    let has_face_decal = mats.iter().any(|m| {
+        let name = m.get("name").and_then(Value::as_str);
+        let has_base_tex = m
+            .get("pbrMetallicRoughness")
+            .and_then(|p| p.get("baseColorTexture"))
+            .is_some();
+        name == Some("face_decal") || (name == Some("head") && has_base_tex)
+    });
     let cloak_stats = get_mesh("cloak").map(|m| measure_cloak_metrics(&m));
     let hand_staff_contact = match (
         get_mesh("hand_l"),

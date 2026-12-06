@@ -7,14 +7,13 @@
 use crate::auto_weight::{compute_auto_skin_weights, skin_mesh_dqs_general, AutoWeightMode};
 use crate::character_presets::CharacterStyle;
 use crate::decal_paint::{paint_to_rgba, PaintOp, PaintSpec};
-use crate::mesh::{MeshData, Vertex};
+use crate::mesh::MeshData;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::derive_cel_shadow;
 use crate::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton, BONE_COUNT};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use crate::skin25d::BoneInfluence;
-use std::f32::consts::TAU;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -157,121 +156,74 @@ pub fn rest_bone_segments_22(rest: &WorldSkeleton) -> Vec<(Vec3, Vec3)> {
 fn push_loft_tube(
     rings: &[(Vec3, f32, f32)],
     segs: usize,
-    cap_bottom: bool,
-    cap_top: bool,
+    _cap_bottom: bool,
+    _cap_top: bool,
 ) -> MeshData {
-    let mut vertices = Vec::with_capacity(rings.len() * segs + 2);
-    let mut indices = Vec::with_capacity(rings.len() * segs * 6);
-    for (r_idx, &(center, rx, rz)) in rings.iter().enumerate() {
-        let v = if rings.len() > 1 { r_idx as f32 / (rings.len() - 1) as f32 } else { 0.0 };
-        for s in 0..segs {
-            let a = (s as f32 / segs as f32) * TAU;
-            let (sa, ca) = a.sin_cos();
-            let pos = Vec3::new(center.x + ca * rx, center.y, center.z + sa * rz);
-            let n = Vec3::new(ca / rx.max(1e-4), 0.15, sa / rz.max(1e-4)).normalize();
-            vertices.push(Vertex {
-                pos: pos.to_array(),
-                normal: n.to_array(),
-                smooth_normal: n.to_array(),
-                uv: [s as f32 / segs as f32, v],
-            });
-        }
-    }
-    for r in 0..rings.len().saturating_sub(1) {
-        let row0 = (r * segs) as u32;
-        let row1 = ((r + 1) * segs) as u32;
-        for s in 0..segs {
-            let s1 = (s + 1) % segs;
-            let i00 = row0 + s as u32;
-            let i01 = row0 + s1 as u32;
-            let i10 = row1 + s as u32;
-            let i11 = row1 + s1 as u32;
-            indices.extend_from_slice(&[i00, i01, i11, i00, i11, i10]);
-        }
-    }
-    if cap_bottom && !rings.is_empty() {
-        let c_idx = vertices.len() as u32;
-        let c = rings[0].0;
-        vertices.push(Vertex {
-            pos: c.to_array(),
-            normal: [0.0, -1.0, 0.0],
-            smooth_normal: [0.0, -1.0, 0.0],
-            uv: [0.5, 0.0],
-        });
-        for s in 0..segs {
-            let s1 = (s + 1) % segs;
-            indices.extend_from_slice(&[c_idx, s1 as u32, s as u32]);
-        }
-    }
-    if cap_top && !rings.is_empty() {
-        let top_row = ((rings.len() - 1) * segs) as u32;
-        let c_idx = vertices.len() as u32;
-        let c = rings[rings.len() - 1].0;
-        vertices.push(Vertex {
-            pos: c.to_array(),
-            normal: [0.0, 1.0, 0.0],
-            smooth_normal: [0.0, 1.0, 0.0],
-            uv: [0.5, 1.0],
-        });
-        for s in 0..segs {
-            let s1 = (s + 1) % segs;
-            indices.extend_from_slice(&[c_idx, top_row + s as u32, top_row + s1 as u32]);
-        }
-    }
-    let mut mesh = MeshData { vertices, indices };
+    use crate::parametric::forma_bridge::poly_mesh_to_mesh_data;
+
+    let n_segs = segs.clamp(8, 64);
+    let sections: Vec<(f64, Vec<(f64, f64)>)> = rings
+        .iter()
+        .map(|&(center, rx, rz)| {
+            let pts = (0..n_segs)
+                .map(|s| {
+                    let a = (s as f64 / n_segs as f64) * std::f64::consts::TAU;
+                    let (sa, ca) = a.sin_cos();
+                    let fx = center.x as f64 + ca * rx as f64;
+                    let fy = -(center.z as f64 + sa * rz as f64);
+                    (fx, fy)
+                })
+                .collect();
+            (center.y as f64, pts)
+        })
+        .collect();
+
+    let (poly, _) = forma_core::primitives::make_loft_ext_profiled(
+        &sections,
+        n_segs,
+        0.0,
+        true,
+        1,
+        forma_core::KernelProfile::Enhanced,
+        32_768,
+    )
+    .expect("forma_core loft tube");
+    let mut mesh = poly_mesh_to_mesh_data(&poly);
     mesh.compute_welded_smooth_normals();
     mesh
 }
 
 fn push_limb_tube(points: &[(Vec3, f32)], segs: usize) -> MeshData {
-    let mut vertices = Vec::with_capacity(points.len() * segs + 2);
-    let mut indices = Vec::with_capacity(points.len() * segs * 6);
-    for (r_idx, &(p, rad)) in points.iter().enumerate() {
-        let tangent = if r_idx + 1 < points.len() {
-            (points[r_idx + 1].0 - p).normalize_or_zero()
-        } else {
-            (p - points[r_idx - 1].0).normalize_or_zero()
-        };
-        let t = if tangent.length_squared() < 1e-6 { Vec3::Y } else { tangent };
-        let up_ref = if t.x.abs() < 0.85 { Vec3::X } else { Vec3::Z };
-        let b1 = t.cross(up_ref).normalize();
-        let b2 = t.cross(b1).normalize();
-        let v = if points.len() > 1 { r_idx as f32 / (points.len() - 1) as f32 } else { 0.0 };
-        for s in 0..segs {
-            let a = (s as f32 / segs as f32) * TAU;
-            let (sa, ca) = a.sin_cos();
-            let dir = b1 * ca + b2 * sa;
-            let pos = p + dir * rad;
-            vertices.push(Vertex {
-                pos: pos.to_array(),
-                normal: dir.to_array(),
-                smooth_normal: dir.to_array(),
-                uv: [s as f32 / segs as f32, v],
-            });
-        }
-    }
-    for r in 0..points.len().saturating_sub(1) {
-        let row0 = (r * segs) as u32;
-        let row1 = ((r + 1) * segs) as u32;
-        for s in 0..segs {
-            let s1 = (s + 1) % segs;
-            indices.extend_from_slice(&[
-                row0 + s as u32, row0 + s1 as u32, row1 + s1 as u32,
-                row0 + s as u32, row1 + s1 as u32, row1 + s as u32,
-            ]);
-        }
-    }
-    let last_row = ((points.len() - 1) * segs) as u32;
-    let c0 = vertices.len() as u32;
-    vertices.push(Vertex { pos: points[0].0.to_array(), normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.5, 0.0] });
-    let c1 = vertices.len() as u32;
-    vertices.push(Vertex { pos: points[points.len() - 1].0.to_array(), normal: [0.0, -1.0, 0.0], smooth_normal: [0.0, -1.0, 0.0], uv: [0.5, 1.0] });
-    for s in 0..segs {
-        let s1 = (s + 1) % segs;
-        indices.extend_from_slice(&[c0, s1 as u32, s as u32]);
-        indices.extend_from_slice(&[c1, last_row + s as u32, last_row + s1 as u32]);
-    }
-    let mut mesh = MeshData { vertices, indices };
+    use crate::parametric::forma_bridge::{poly_mesh_to_mesh_data, y_up_to_z_up};
+
+    let n_segs = segs.clamp(8, 64);
+    let unit_circle: Vec<(f64, f64)> = (0..n_segs)
+        .map(|s| {
+            let a = (s as f64 / n_segs as f64) * std::f64::consts::TAU;
+            (a.cos(), a.sin())
+        })
+        .collect();
+    let path: Vec<forma_core::math::Vec3> = points
+        .iter()
+        .map(|&(p, _)| y_up_to_z_up(p.to_array()))
+        .collect();
+    let denom = (points.len().saturating_sub(1)).max(1) as f64;
+    let scale_keys: Vec<(f64, f64)> = points
+        .iter()
+        .enumerate()
+        .map(|(i, &(_, r))| (i as f64 / denom, (r as f64).max(0.005)))
+        .collect();
+
+    let poly = forma_core::enhanced::sweep::make_tapered_curve_sweep(
+        &unit_circle,
+        &path,
+        &scale_keys,
+        0.0,
+        false,
+        1,
+    )
+    .expect("forma_core tapered limb sweep");
+    let mut mesh = poly_mesh_to_mesh_data(&poly);
     mesh.compute_welded_smooth_normals();
     mesh
 }
@@ -281,7 +233,9 @@ fn build_sculpted_anime_head(rest: &WorldSkeleton, morphs: &AnimeMorphSpec) -> (
     let r_base = rest.props.head_radius * morphs.head_ratio * rest.scale;
     let center = head_p + Vec3::new(0.0, r_base * 0.88, 0.0);
 
-    let mut head = crate::mesh::uv_sphere(1.0, 22, 28);
+    let mut head = crate::parametric::forma_bridge::poly_mesh_to_mesh_data(
+        &forma_core::primitives::make_sphere(1.0, 28, 22, 1),
+    );
     for v in &mut head.vertices {
         let mut p = Vec3::from(v.pos);
         // Morph-key anime jaw taper, cheek fullness, chin sharpness & optical eye indentations
@@ -314,8 +268,10 @@ fn build_sculpted_anime_head(rest: &WorldSkeleton, morphs: &AnimeMorphSpec) -> (
         v.smooth_normal = sphere_n.to_array();
     }
 
-    // Layered sculpted hair volume shell (back + crown + side locks)
-    let mut hair = crate::mesh::uv_sphere(1.0, 18, 24);
+    // Layered sculpted hair volume shell (back + crown + side locks) powered by Forma Core
+    let mut hair = crate::parametric::forma_bridge::poly_mesh_to_mesh_data(
+        &forma_core::primitives::make_sphere(1.0, 24, 18, 2),
+    );
     for v in &mut hair.vertices {
         let mut p = Vec3::from(v.pos);
         if p.z > 0.22 && p.y < 0.32 {
