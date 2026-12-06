@@ -1,0 +1,1350 @@
+{
+  "b1LanguageLocks": {
+    "formaPipeGbnfHash": "86b4394d93c2ea7c",
+    "interpreterArgTablesHash": "6fa335321da87f01",
+    "opUsageHintHashes": {
+      "bezier": "814b3b436e05a544",
+      "bisect": "d9d299e4af0f9bc2",
+      "bridge": "4e8ee8132786c659",
+      "bspline": "b0b60741421d1996",
+      "decimate": "883833e46dce32b0",
+      "deform": "28e6af912f1a1a8a",
+      "group": "4493c7b746373a93",
+      "import": "eb5ebdf676be07eb",
+      "inst": "9d14df673ce94aa3",
+      "instance": "9d14df673ce94aa3",
+      "load": "eb5ebdf676be07eb",
+      "lod": "883833e46dce32b0",
+      "nurbs": "b0b60741421d1996",
+      "remesh": "d1bf9edf9bf6b467",
+      "repair": "a459ad9097bec35f",
+      "solidify": "6db978f0d4ee56cd",
+      "sweep": "08929cb77cd2a67d",
+      "unwrap": "6739455ba6186d3c",
+      "uv": "6739455ba6186d3c"
+    },
+    "specCompactHash": "239669c7819d62d1",
+    "specPipeHash": "cc29ed6711dc0372",
+    "specTopicHashes": {
+      "curves": "9d735f9a60d13f92",
+      "deform": "9b797df855791b5e",
+      "normals": "fa19234543ec9c14",
+      "remesh": "4e7abe4b6f20f92a",
+      "scene": "68501412eef97878",
+      "uv": "fa19234543ec9c14"
+    }
+  },
+  "b2BaselineTests": {
+    "forma-core": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 139
+    },
+    "forma-lang": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 61
+    },
+    "forma-print": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 76
+    },
+    "motion-core": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 18
+    },
+    "rig-core": {
+      "failed": 0,
+      "ignored": 0,
+      "passed": 4
+    }
+  },
+  "commitRef": "40cce26",
+  "cpuBaselineMetrics": {
+    "g2MeshEdgeSeam": {
+      "brushed_metal": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "205c37dd7be1b497",
+        "lscm": [
+          7.2752,
+          11.3266,
+          8.1791
+        ]
+      },
+      "cloth_pleated": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "87a33394a284aaab",
+        "lscm": [
+          4.0439,
+          3.8119,
+          3.9762
+        ]
+      },
+      "draped_cloak": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "f99b452687daa9b6",
+        "lscm": [
+          20.9108,
+          17.7392,
+          20.0242
+        ]
+      },
+      "foliage": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "44a34b816b3b311d",
+        "lscm": [
+          9.5713,
+          9.909,
+          9.8899
+        ]
+      },
+      "leather": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "25ea731adfe98a7b",
+        "lscm": [
+          6.5369,
+          6.4744,
+          6.3107
+        ]
+      },
+      "skin_matte": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "d6cb39c003f1d225",
+        "lscm": [
+          8.4412,
+          10.6942,
+          7.8562
+        ]
+      },
+      "stone_marble": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "5db85bbb4e01d0d5",
+        "lscm": [
+          7.4719,
+          6.2707,
+          6.387
+        ]
+      },
+      "strand_tex": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "a3b6f8a8f41dfd10",
+        "lscm": [
+          6.0265,
+          5.1661,
+          5.8117
+        ]
+      },
+      "tunic_hem_trim": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "12f4586d40825dd3",
+        "lscm": [
+          9.2312,
+          8.3507,
+          10.6437
+        ]
+      },
+      "wood_grain": {
+        "cylindrical": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "hash": "b715d67e5ed8bb33",
+        "lscm": [
+          5.3074,
+          5.1225,
+          4.9782
+        ]
+      }
+    },
+    "g3TexelDensityAt512": {
+      "cylinder": {
+        "medianTpm": 506.88,
+        "pctInBand": 100.0
+      },
+      "sphere": {
+        "medianTpm": 433.15,
+        "pctInBand": 100.0
+      },
+      "targetTpm": 512.0,
+      "torus": {
+        "medianTpm": 449.11,
+        "pctInBand": 100.0
+      }
+    },
+    "g4LegacyNormalProbe": {
+      "maxAngleErrVsAnalyticalQuadDeg": 55.53,
+      "meanAngleErrVsAnalyticalQuadDeg": 16.86,
+      "unitLengthPct": 100.0
+    },
+    "maxSeamRatioCylindrical": 0.0,
+    "maxSeamRatioLscm": 20.9108,
+    "phase": "M0_cpu_baseline",
+    "texSizeLegacy": 192
+  },
+  "f4RuntimeUvAudit": {
+    "anime_ranger": {
+      "glbEmissiveTextureMaterials": 0,
+      "glbMetallicRoughnessTextureMaterials": 0,
+      "glbNormalTextureMaterials": 0,
+      "glbOcclusionTextureMaterials": 0,
+      "glbPrimitives": [
+        {
+          "hasBaseColorTex": true,
+          "part": "belt",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.04835045337677002,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": false,
+          "part": "belt_buckle",
+          "runtimeUvSource": "zero_uv_untextured",
+          "uvRangeU": [
+            0.0,
+            0.0
+          ],
+          "uvRangeV": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "boot_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.026103168725967407,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "boot_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.026103168725967407,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "cloak",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.03305405378341675,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": false,
+          "part": "collar",
+          "runtimeUvSource": "zero_uv_untextured",
+          "uvRangeU": [
+            0.0,
+            0.0
+          ],
+          "uvRangeV": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "ear_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0024929940700531006,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "ear_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9975069761276245
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_ahoge",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.16990557312965393,
+            0.7118805050849915
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_back_base",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_back_c",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_back_l1",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.02306482195854187,
+            0.9916480779647827
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_back_l2",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.018257737159729004,
+            0.9799727201461792
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_back_r1",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.008351892232894897,
+            0.9769351482391357
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_back_r2",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.020027250051498413,
+            0.981742262840271
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_c",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.012775957584381104,
+            0.9753270149230957
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_l1",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0025033652782440186,
+            0.9748064279556274
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_l2",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.2429370880126953,
+            0.9473820328712463
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_r1",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.02519354224205017,
+            0.9974966049194336
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_r2",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.05261796712875366,
+            0.7570629119873047
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_crown",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_side_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.12856191396713257,
+            0.925240159034729
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_side_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.07475987076759338,
+            0.8714380860328674
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hand_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9939248561859131
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hand_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.006075114011764526,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "head",
+          "runtimeUvSource": "rigged_glb_planar_bbox_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "leg_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.006464779376983643,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "leg_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.006962239742279053,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "neck",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "skirt",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.022379368543624878,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "sleeve_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9937140345573425
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "sleeve_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.006283432245254517,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": false,
+          "part": "staff_sword",
+          "runtimeUvSource": "zero_uv_untextured",
+          "uvRangeU": [
+            0.0,
+            0.0
+          ],
+          "uvRangeV": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "hasBaseColorTex": false,
+          "part": "sword_guard",
+          "runtimeUvSource": "zero_uv_untextured",
+          "uvRangeU": [
+            0.0,
+            0.0
+          ],
+          "uvRangeV": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "torso",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        }
+      ],
+      "glbTangentPrimitives": 0,
+      "glbVerificationPassed": true,
+      "partCount": 35,
+      "rawFormaAnyFaceHasUvs": false,
+      "rawPartUvSummary": {
+        "belt": {
+          "faces": 146,
+          "facesWithUvs": 0
+        },
+        "belt_buckle": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "boot_l": {
+          "faces": 402,
+          "facesWithUvs": 0
+        },
+        "boot_r": {
+          "faces": 402,
+          "facesWithUvs": 0
+        },
+        "cloak": {
+          "faces": 586,
+          "facesWithUvs": 0
+        },
+        "collar": {
+          "faces": 194,
+          "facesWithUvs": 0
+        },
+        "ear_l": {
+          "faces": 98,
+          "facesWithUvs": 0
+        },
+        "ear_r": {
+          "faces": 98,
+          "facesWithUvs": 0
+        },
+        "hair_ahoge": {
+          "faces": 20,
+          "facesWithUvs": 0
+        },
+        "hair_back_base": {
+          "faces": 562,
+          "facesWithUvs": 0
+        },
+        "hair_back_c": {
+          "faces": 42,
+          "facesWithUvs": 0
+        },
+        "hair_back_l1": {
+          "faces": 42,
+          "facesWithUvs": 0
+        },
+        "hair_back_l2": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_back_r1": {
+          "faces": 42,
+          "facesWithUvs": 0
+        },
+        "hair_back_r2": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_c": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_l1": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_l2": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_r1": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_r2": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_crown": {
+          "faces": 450,
+          "facesWithUvs": 0
+        },
+        "hair_side_l": {
+          "faces": 34,
+          "facesWithUvs": 0
+        },
+        "hair_side_r": {
+          "faces": 34,
+          "facesWithUvs": 0
+        },
+        "hand_l": {
+          "faces": 170,
+          "facesWithUvs": 0
+        },
+        "hand_r": {
+          "faces": 170,
+          "facesWithUvs": 0
+        },
+        "head": {
+          "faces": 786,
+          "facesWithUvs": 0
+        },
+        "leg_l": {
+          "faces": 302,
+          "facesWithUvs": 0
+        },
+        "leg_r": {
+          "faces": 302,
+          "facesWithUvs": 0
+        },
+        "neck": {
+          "faces": 110,
+          "facesWithUvs": 0
+        },
+        "skirt": {
+          "faces": 434,
+          "facesWithUvs": 0
+        },
+        "sleeve_l": {
+          "faces": 482,
+          "facesWithUvs": 0
+        },
+        "sleeve_r": {
+          "faces": 482,
+          "facesWithUvs": 0
+        },
+        "staff_sword": {
+          "faces": 74,
+          "facesWithUvs": 0
+        },
+        "sword_guard": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "torso": {
+          "faces": 674,
+          "facesWithUvs": 0
+        }
+      }
+    },
+    "chibi_mage": {
+      "glbEmissiveTextureMaterials": 0,
+      "glbMetallicRoughnessTextureMaterials": 0,
+      "glbNormalTextureMaterials": 0,
+      "glbOcclusionTextureMaterials": 0,
+      "glbPrimitives": [
+        {
+          "hasBaseColorTex": true,
+          "part": "belt",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "boot_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.016704946756362915,
+            0.9833199977874756
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "boot_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.01669803261756897,
+            0.9833099842071533
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "cloak",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.033913761377334595,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": false,
+          "part": "collar",
+          "runtimeUvSource": "zero_uv_untextured",
+          "uvRangeU": [
+            0.0,
+            0.0
+          ],
+          "uvRangeV": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "ear_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.007720202207565308,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "ear_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.007720202207565308,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_back",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_c",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.006808340549468994,
+            0.9690881967544556
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_l1",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.27384060621261597,
+            0.993740439414978
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_l2",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.24778732657432556,
+            0.9424774646759033
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_r1",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.006259560585021973,
+            0.726159393787384
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_bang_r2",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.05752253532409668,
+            0.752212643623352
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_braid_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.04353851079940796,
+            0.7536076307296753
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_braid_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.24639233946800232,
+            0.956461489200592
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hair_crown",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hand_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.019303619861602783,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "hand_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.019303619861602783,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "head",
+          "runtimeUvSource": "rigged_glb_planar_bbox_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.015595495700836182,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "leg_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0038617849349975586,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "leg_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9961382150650024
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "neck",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "sleeve_l",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.015849918127059937,
+            0.997164785861969
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "sleeve_r",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0028403401374816895,
+            0.9842008352279663
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": false,
+          "part": "staff_orb",
+          "runtimeUvSource": "zero_uv_untextured",
+          "uvRangeU": [
+            0.0,
+            0.0
+          ],
+          "uvRangeV": [
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "staff_shaft",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.035714298486709595,
+            0.9642857313156128
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "torso",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9750497341156006
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        },
+        {
+          "hasBaseColorTex": true,
+          "part": "tunic_skirt",
+          "runtimeUvSource": "rigged_glb_cylindrical_atan2_override",
+          "uvRangeU": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ],
+          "uvRangeV": [
+            0.0020000000949949026,
+            0.9980000257492065
+          ]
+        }
+      ],
+      "glbTangentPrimitives": 0,
+      "glbVerificationPassed": true,
+      "partCount": 28,
+      "rawFormaAnyFaceHasUvs": false,
+      "rawPartUvSummary": {
+        "belt": {
+          "faces": 146,
+          "facesWithUvs": 0
+        },
+        "boot_l": {
+          "faces": 218,
+          "facesWithUvs": 0
+        },
+        "boot_r": {
+          "faces": 218,
+          "facesWithUvs": 0
+        },
+        "cloak": {
+          "faces": 586,
+          "facesWithUvs": 0
+        },
+        "collar": {
+          "faces": 22,
+          "facesWithUvs": 0
+        },
+        "ear_l": {
+          "faces": 512,
+          "facesWithUvs": 0
+        },
+        "ear_r": {
+          "faces": 512,
+          "facesWithUvs": 0
+        },
+        "hair_back": {
+          "faces": 450,
+          "facesWithUvs": 0
+        },
+        "hair_bang_c": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_l1": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_l2": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_r1": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_bang_r2": {
+          "faces": 26,
+          "facesWithUvs": 0
+        },
+        "hair_braid_l": {
+          "faces": 42,
+          "facesWithUvs": 0
+        },
+        "hair_braid_r": {
+          "faces": 42,
+          "facesWithUvs": 0
+        },
+        "hair_crown": {
+          "faces": 450,
+          "facesWithUvs": 0
+        },
+        "hand_l": {
+          "faces": 512,
+          "facesWithUvs": 0
+        },
+        "hand_r": {
+          "faces": 512,
+          "facesWithUvs": 0
+        },
+        "head": {
+          "faces": 674,
+          "facesWithUvs": 0
+        },
+        "leg_l": {
+          "faces": 98,
+          "facesWithUvs": 0
+        },
+        "leg_r": {
+          "faces": 98,
+          "facesWithUvs": 0
+        },
+        "neck": {
+          "faces": 110,
+          "facesWithUvs": 0
+        },
+        "sleeve_l": {
+          "faces": 218,
+          "facesWithUvs": 0
+        },
+        "sleeve_r": {
+          "faces": 218,
+          "facesWithUvs": 0
+        },
+        "staff_orb": {
+          "faces": 512,
+          "facesWithUvs": 0
+        },
+        "staff_shaft": {
+          "faces": 16,
+          "facesWithUvs": 0
+        },
+        "torso": {
+          "faces": 290,
+          "facesWithUvs": 0
+        },
+        "tunic_skirt": {
+          "faces": 290,
+          "facesWithUvs": 0
+        }
+      }
+    },
+    "f4ClaimConfirmed": true
+  },
+  "g5bChannelConsumptionBaseline": {
+    "consumedInPipeline": [
+      "albedo"
+    ],
+    "produced": [
+      "albedo",
+      "normal",
+      "roughness_metallic",
+      "sdf_shadow",
+      "specular_mask",
+      "lookdev_profile"
+    ],
+    "unconsumed": [
+      "normal",
+      "roughness_metallic",
+      "sdf_shadow",
+      "specular_mask",
+      "lookdev_profile"
+    ]
+  },
+  "gpuAdapter": {
+    "adapter": "Intel(R) UHD Graphics 620 (Vulkan, IntegratedGpu)",
+    "available": true
+  },
+  "phase": "M0_baseline"
+}

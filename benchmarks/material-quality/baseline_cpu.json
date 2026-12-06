@@ -1,0 +1,29 @@
+{
+  "phase": "M0_cpu_baseline",
+  "texSizeLegacy": 192,
+  "maxSeamRatioLscm": 20.9108,
+  "maxSeamRatioCylindrical": 0.0000,
+  "g2MeshEdgeSeam": {
+    "cloth_pleated": {"lscm": [4.0439, 3.8119, 3.9762], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "87a33394a284aaab"},
+    "tunic_hem_trim": {"lscm": [9.2312, 8.3507, 10.6437], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "12f4586d40825dd3"},
+    "draped_cloak": {"lscm": [20.9108, 17.7392, 20.0242], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "f99b452687daa9b6"},
+    "leather": {"lscm": [6.5369, 6.4744, 6.3107], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "25ea731adfe98a7b"},
+    "wood_grain": {"lscm": [5.3074, 5.1225, 4.9782], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "b715d67e5ed8bb33"},
+    "stone_marble": {"lscm": [7.4719, 6.2707, 6.3870], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "5db85bbb4e01d0d5"},
+    "brushed_metal": {"lscm": [7.2752, 11.3266, 8.1791], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "205c37dd7be1b497"},
+    "skin_matte": {"lscm": [8.4412, 10.6942, 7.8562], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "d6cb39c003f1d225"},
+    "foliage": {"lscm": [9.5713, 9.9090, 9.8899], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "44a34b816b3b311d"},
+    "strand_tex": {"lscm": [6.0265, 5.1661, 5.8117], "cylindrical": [0.0000, 0.0000, 0.0000], "hash": "a3b6f8a8f41dfd10"}
+  },
+  "g3TexelDensityAt512": {
+    "targetTpm": 512.0,
+    "sphere": {"medianTpm": 433.15, "pctInBand": 100.00},
+    "cylinder": {"medianTpm": 506.88, "pctInBand": 100.00},
+    "torus": {"medianTpm": 449.11, "pctInBand": 100.00}
+  },
+  "g4LegacyNormalProbe": {
+    "unitLengthPct": 100.00,
+    "meanAngleErrVsAnalyticalQuadDeg": 16.86,
+    "maxAngleErrVsAnalyticalQuadDeg": 55.53
+  }
+}
