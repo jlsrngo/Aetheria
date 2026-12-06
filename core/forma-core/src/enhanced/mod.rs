@@ -3,6 +3,8 @@
 //! Pure-CPU, deterministic, WASM-safe algorithmic upgrades that keep the Forma-Pipe / Forma-Lang
 //! language, GBNF grammar, and `KernelProfile::Upstream` outputs 100% bit-identical.
 
+pub mod loft;
+
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};
 

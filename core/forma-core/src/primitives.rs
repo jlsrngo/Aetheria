@@ -594,6 +594,30 @@ pub fn make_loft_ext(
     align: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    make_loft_ext_profiled(
+        sections,
+        segs,
+        thickness,
+        align,
+        op_id,
+        crate::enhanced::KernelProfile::Upstream,
+        200_000,
+    )
+    .map(|(m, _)| m)
+}
+
+/// Profiled variant of `make_loft_ext` (Prompt 31 D2/D4).
+/// `Upstream` is bit-identical to original `make_loft_ext`; `Enhanced` applies Fritsch–Carlson
+/// monotone cubic ring refinement within `max_faces_per_part` (and 4× upstream budget).
+pub fn make_loft_ext_profiled(
+    sections: &[(f64, Vec<(f64, f64)>)],
+    segs: usize,
+    thickness: f64,
+    align: bool,
+    op_id: u32,
+    profile: crate::enhanced::KernelProfile,
+    max_faces_per_part: usize,
+) -> Result<(PolyMesh, Option<String>), String> {
     if sections.len() < 2 {
         return Err("loft requires at least 2 (z, profile) sections".into());
     }
@@ -619,6 +643,18 @@ pub fn make_loft_ext(
         }
         rings_2d.push((*z, resampled));
     }
+
+    let warning = if matches!(profile, crate::enhanced::KernelProfile::Enhanced) {
+        let (refined, warn) = crate::enhanced::loft::refine_loft_rings_enhanced(
+            &rings_2d,
+            max_faces_per_part,
+            thickness > 1e-9,
+        );
+        rings_2d = refined;
+        warn
+    } else {
+        None
+    };
 
     if thickness > 1e-9 {
         let n_rings = rings_2d.len();
@@ -705,7 +741,7 @@ pub fn make_loft_ext(
             );
         }
         m.ensure_outward_winding();
-        return Ok(m);
+        return Ok((m, warning));
     }
 
     let mut m = PolyMesh::new();
@@ -737,7 +773,7 @@ pub fn make_loft_ext(
         .collect();
     m.add_face(top_f, op_id, Some("top"));
     m.ensure_outward_winding();
-    Ok(m)
+    Ok((m, warning))
 }
 
 #[inline]

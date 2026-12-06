@@ -1855,8 +1855,20 @@ impl<'a> Parser<'a> {
                     forma_core::primitives::make_loft_smooth(&sections, segs, v_segs.max(2), thickness, align, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
-                    forma_core::primitives::make_loft_ext(&sections, segs, thickness, align, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                    let (m, warn) = forma_core::primitives::make_loft_ext_profiled(
+                        &sections,
+                        segs,
+                        thickness,
+                        align,
+                        op_id,
+                        self.scene.kernel_profile,
+                        self.scene.max_faces_per_part,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    if let Some(w) = warn {
+                        self.scene.eval_warnings.push(w);
+                    }
+                    m
                 }
             }
             "sheet" => {
