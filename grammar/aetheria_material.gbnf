@@ -1,0 +1,63 @@
+# Material-Pipe Grammar (llama.cpp GBNF) for Aetheria Material Engine IR Documents
+# Produces MaterialDocument JSON: version, named MaterialRef definitions, and selector bindings.
+
+root            ::= ws "{" ws version-kv "," ws materials-kv "," ws bindings-kv ws "}" ws
+
+version-kv      ::= "\"version\"" ws ":" ws "1"
+materials-kv    ::= "\"materials\"" ws ":" ws material-map
+bindings-kv     ::= "\"bindings\"" ws ":" ws binding-array
+
+material-map    ::= "{" ws (material-entry ("," ws material-entry)*)? ws "}"
+material-entry  ::= string ws ":" ws material-ref
+
+material-ref    ::= preset-ref | inline-graph
+preset-ref      ::= "{" ws "\"preset\"" ws ":" ws string ("," ws "\"params\"" ws ":" ws param-map)? ws "}"
+
+inline-graph    ::= "{" ws "\"version\"" ws ":" ws "1"
+                    ("," ws "\"params\"" ws ":" ws param-map)?
+                    "," ws "\"nodes\"" ws ":" ws node-map
+                    "," ws "\"outputs\"" ws ":" ws outputs-obj
+                    ("," ws "\"toon\"" ws ":" ws toon-obj)?
+                    ("," ws "\"bake_lighting_into_albedo\"" ws ":" ws bool)? ws "}"
+
+param-map       ::= "{" ws (param-entry ("," ws param-entry)*)? ws "}"
+param-entry     ::= string ws ":" ws param-val
+param-val       ::= number | vec3
+
+node-map        ::= "{" ws node-entry ("," ws node-entry)* ws "}"
+node-entry      ::= string ws ":" ws node-obj
+node-obj        ::= "{" ws "\"op\"" ws ":" ws op-name ("," ws kv-pair)* ws "}"
+op-name         ::= "\"" (
+                      "const" | "param" | "attr"
+                      | "noise" | "warp" | "gradient" | "stretch"
+                      | "stripes" | "weave" | "cells" | "sdf" | "repeat"
+                      | "add" | "mul" | "remap" | "clamp" | "smoothstep"
+                      | "pow" | "invert" | "threshold"
+                      | "over" | "multiply" | "screen" | "overlay" | "height_blend"
+                    ) "\""
+
+outputs-obj     ::= "{" ws output-entry ("," ws output-entry)* ws "}"
+output-entry    ::= "\"" ("base_color" | "roughness" | "metallic" | "height" | "ao" | "emissive" | "opacity") "\"" ws ":" ws node-input
+
+toon-obj        ::= "{" ws (toon-entry ("," ws toon-entry)*)? ws "}"
+toon-entry      ::= ("\"shadeShift\"" | "\"shadeToony\"" | "\"rimStrength\"" | "\"rimPower\"" | "\"outlineWidth\"") ws ":" ws number
+                  | "\"shadeTint\"" ws ":" ws vec3
+                  | "\"surfaceMode\"" ws ":" ws ("\"standard\"" | "\"face_sdf\"" | "\"anisotropic_strand\"")
+
+binding-array   ::= "[" ws (binding-obj ("," ws binding-obj)*)? ws "]"
+binding-obj     ::= "{" ws ("\"select\"" | "\"match\"") ws ":" ws selector "," ws "\"material\"" ws ":" ws binding-target ws "}"
+selector        ::= "\"all\""
+                  | "{" ws ("\"tag\"" | "\"group\"" | "\"mat_id\"" | "\"mat\"" | "\"part\"") ws ":" ws string ws "}"
+binding-target  ::= string | material-ref
+
+node-input      ::= number | vec3 | string
+kv-pair         ::= string ws ":" ws json-val
+json-val        ::= string | number | bool | "null" | json-array | json-obj
+json-array      ::= "[" ws (json-val ("," ws json-val)*)? ws "]"
+json-obj        ::= "{" ws (kv-pair ("," ws kv-pair)*)? ws "}"
+
+vec3            ::= "[" ws number "," ws number "," ws number ws "]"
+bool            ::= "true" | "false"
+string          ::= "\"" ([^"\\\x7F\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4}))* "\""
+number          ::= "-"? ([0-9] | [1-9] [0-9]*) ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
+ws              ::= [ \t\r\n]*

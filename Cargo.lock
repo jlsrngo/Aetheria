@@ -44,6 +44,7 @@ dependencies = [
  "futures-util",
  "glam",
  "material-core",
+ "material-lang",
  "mime_guess",
  "motion-core",
  "motion-lang",
@@ -2771,6 +2772,16 @@ version = "0.1.0"
 dependencies = [
  "forma-core",
  "image",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "material-lang"
+version = "0.1.0"
+dependencies = [
+ "forma-core",
+ "material-core",
  "serde",
  "serde_json",
 ]

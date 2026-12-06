@@ -6,8 +6,11 @@
 
 use crate::studio::character_style::{build_mtoon_spec_for_part, style_entry, style_light_dir};
 use crate::studio::forma_texture_painter::{
-    bake_part_maps_for_studio, paint_procedural_part_texture_png, part_wants_texture,
+    bake_part_maps_for_studio, bake_part_with_material_system, paint_procedural_part_texture_png,
+    part_wants_texture,
 };
+use material_core::PresetRegistry;
+use material_lang::{resolve_binding, MaterialSystem};
 use aetheria_render::auto_weight::AutoWeightMode;
 use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
 use aetheria_render::rigged_glb::{
@@ -160,12 +163,21 @@ fn condition_forma_part_for_rig(name: &str, poly: &forma_core::PolyMesh) -> form
     m
 }
 
-/// Converts every named part in a `FormaSceneSession` into Y-up `MeshData`, binds all parts to
-/// Aetheria's 22-bone `WorldSkeleton` (`AutoWeightMode::GeodesicVoxel` via `rig-core` GVB), exports a verified skinned +
-/// animated `.glb`, and returns `(glb_bytes, verification, rest_skel, total_height_m)`.
+/// Legacy/compatibility entrypoint (no Material IR sidecar) preserving B6 behavior.
 pub fn forma_auto_rig_scene(
     sess: &FormaSceneSession,
     style_hint: Option<&str>,
+) -> Result<(Vec<u8>, RiggedGlbVerification, WorldSkeleton, f32), String> {
+    forma_auto_rig_scene_with_materials(sess, style_hint, None)
+}
+
+/// Converts every named part in a `FormaSceneSession` into Y-up `MeshData`, binds all parts to
+/// Aetheria's 22-bone `WorldSkeleton` (`AutoWeightMode::GeodesicVoxel` via `rig-core` GVB), exports a verified skinned +
+/// animated `.glb`, and returns `(glb_bytes, verification, rest_skel, total_height_m)`.
+pub fn forma_auto_rig_scene_with_materials(
+    sess: &FormaSceneSession,
+    style_hint: Option<&str>,
+    material_sys: Option<&MaterialSystem>,
 ) -> Result<(Vec<u8>, RiggedGlbVerification, WorldSkeleton, f32), String> {
     let mut part_names: Vec<String> = sess.scene.part_names();
     part_names.sort();
@@ -173,8 +185,11 @@ pub fn forma_auto_rig_scene(
         return Err("[PERIKSA] forma_auto_rig_scene: scene has no named parts".into());
     }
 
+    let registry = PresetRegistry::builtin();
+    let empty_overrides = std::collections::BTreeMap::new();
     let mut converted: Vec<(
         String,
+        Option<String>,
         MeshData,
         [f32; 4],
         f32,
@@ -192,6 +207,7 @@ pub fn forma_auto_rig_scene(
         let Ok(poly) = sess.scene.get_part(name) else {
             continue;
         };
+        let group = sess.scene.part_group(name).map(str::to_string);
         let (color, metallic, roughness, emissive) = poly
             .materials
             .first()
@@ -207,7 +223,22 @@ pub fn forma_auto_rig_scene(
                 .faces
                 .iter()
                 .all(|f| f.uvs.len() == f.verts.len() && !f.uvs.is_empty());
-        if !is_face_head && !has_uvs && part_wants_texture(name, metallic, emissive) {
+        let wants_bake = if is_face_head {
+            false
+        } else if let Some(sys) = material_sys {
+            resolve_binding(
+                sys,
+                &registry,
+                &conditioned,
+                Some(name),
+                group.as_deref(),
+                &empty_overrides,
+            )?
+            .is_some()
+        } else {
+            part_wants_texture(name, metallic, emissive)
+        };
+        if !is_face_head && !has_uvs && wants_bake {
             forma_core::uv::unwrap_lscm_with_policy(
                 &mut conditioned,
                 45.0,
@@ -225,7 +256,17 @@ pub fn forma_auto_rig_scene(
             max_y = max_y.max(v.pos[1]);
         }
         let (bone, allowed) = infer_bone_binding(name);
-        converted.push((name.clone(), mesh, color, metallic, roughness, emissive, bone, allowed));
+        converted.push((
+            name.clone(),
+            group,
+            mesh,
+            color,
+            metallic,
+            roughness,
+            emissive,
+            bone,
+            allowed,
+        ));
         conditioned_parts.push(conditioned);
     }
     if converted.is_empty() {
@@ -234,7 +275,7 @@ pub fn forma_auto_rig_scene(
 
     // Ground character cleanly at y = 0 if slightly shifted
     if min_y.is_finite() && min_y.abs() > 1e-4 {
-        for (_, mesh, ..) in &mut converted {
+        for (_, _, mesh, ..) in &mut converted {
             for v in &mut mesh.vertices {
                 v.pos[1] -= min_y;
             }
@@ -253,12 +294,30 @@ pub fn forma_auto_rig_scene(
     let rest_skel = WorldSkeleton::solve(&SkeletonPose::default(), props, scale);
 
     let mut part_textures: Vec<Option<Vec<u8>>> = Vec::with_capacity(converted.len());
-    for ((name, _, color, metallic, _, emissive, _, _), poly) in
+    for ((name, group, _, color, metallic, _, emissive, _, _), poly) in
         converted.iter().zip(conditioned_parts.iter())
     {
-        let tex = match bake_part_maps_for_studio(name, poly, *color, *metallic, *emissive)? {
-            Some(maps) => maps.albedo.encode_png().ok(),
-            None => paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
+        let ln = name.to_ascii_lowercase();
+        let is_face_head = ln == "head" || ln == "face" || ln == "anime_head";
+        let tex = if is_face_head {
+            paint_procedural_part_texture_png(name, *color, *metallic, *emissive)
+        } else if let Some(sys) = material_sys {
+            match bake_part_with_material_system(
+                name,
+                group.as_deref(),
+                poly,
+                *color,
+                sys,
+                &registry,
+            )? {
+                Some((maps, _toon)) => maps.albedo.encode_png().ok(),
+                None => None,
+            }
+        } else {
+            match bake_part_maps_for_studio(name, poly, *color, *metallic, *emissive)? {
+                Some(maps) => maps.albedo.encode_png().ok(),
+                None => paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
+            }
         };
         part_textures.push(tex);
     }
@@ -266,15 +325,16 @@ pub fn forma_auto_rig_scene(
     let rig_parts: Vec<RiggedGlbPart<'_>> = converted
         .iter()
         .zip(part_textures.iter())
-        .map(|((name, mesh, color, metallic, roughness, emissive, bone, allowed), tex_png)| {
-            let mtoon = build_mtoon_spec_for_part(
-                name,
-                *color,
-                *metallic,
-                *emissive,
-                tex_png.is_some(),
-                style_hint,
-            );
+        .map(
+            |((name, _, mesh, color, metallic, roughness, emissive, bone, allowed), tex_png)| {
+                let mtoon = build_mtoon_spec_for_part(
+                    name,
+                    *color,
+                    *metallic,
+                    *emissive,
+                    tex_png.is_some(),
+                    style_hint,
+                );
             let is_face_head = {
                 let ln = name.to_ascii_lowercase();
                 ln == "head" || ln == "face" || ln == "anime_head"

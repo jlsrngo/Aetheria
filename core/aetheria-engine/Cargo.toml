@@ -23,6 +23,7 @@ social = []
 forma-core = { path = "../forma-core" }
 forma-lang = { path = "../forma-lang" }
 material-core = { path = "../material-core" }
+material-lang = { path = "../material-lang" }
 motion-core = { path = "../motion-core" }
 motion-lang = { path = "../motion-lang" }
 rig-core = { path = "../rig-core" }

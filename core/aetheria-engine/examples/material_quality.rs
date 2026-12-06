@@ -7,7 +7,9 @@
 //! - GPU adapter availability probe (`RigRenderer::new()`)
 //! - Merges `benchmarks/material-quality/baseline_cpu.json` into `benchmarks/material-quality/baseline.json`.
 
-use aetheria_engine::studio::character_preview::forma_auto_rig_scene;
+use aetheria_engine::studio::character_preview::forma_auto_rig_scene_with_materials;
+use material_core::PresetRegistry;
+use material_lang::load_sidecar_material_system;
 use aetheria_render::parametric::forma_bridge::{Dialect, FormaSceneSession};
 use aetheria_render::{LoadedGltfModel, RigRenderer};
 use forma_lang::{op_usage_hint, spec_topic, SPEC_COMPACT, SPEC_PIPE, SPEC_PIPE_GBNF};
@@ -91,7 +93,12 @@ fn audit_character_runtime_uv(name: &str, fixture_path: &str, style: &str) -> Va
         }
     }
 
-    let (glb_bytes, ver, _, _) = forma_auto_rig_scene(&sess, Some(style)).expect("forma_auto_rig_scene");
+    let registry = PresetRegistry::builtin();
+    let mat_sys = load_sidecar_material_system(std::path::Path::new(fixture_path), &registry)
+        .expect("load sidecar material");
+    let (glb_bytes, ver, _, _) =
+        forma_auto_rig_scene_with_materials(&sess, Some(style), mat_sys.as_ref())
+            .expect("forma_auto_rig_scene");
     let gltf_json = parse_glb_json(&glb_bytes).unwrap_or(Value::Null);
     let model = LoadedGltfModel::load_from_bytes(&glb_bytes, &format!("m0_{name}")).expect("reload glb");
 

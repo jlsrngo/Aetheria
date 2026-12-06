@@ -1,16 +1,52 @@
-//! Temporary studio adapter routing character surface synthesis via `core/material-core` JSON presets
-//! until M4 replaces substring matching with explicit `material-lang` bindings.
+//! Studio material surface synthesis adapter:
+//! - Material IR path (`material-lang` + `material-core` 3D baker via `MaterialSystem`)
+//! - Compatibility fallback path for scenarios without Material IR (B6)
 
+#[allow(deprecated)]
 use crate::studio::character_style::{classify_material_class, MaterialClass};
 use forma_core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
 use forma_core::math::Vec3;
 use forma_core::mesh::PolyMesh;
 use material_core::{
     bake_material, evaluate_swatch_bundle, synthesize_facial_surface_png, BakeParams,
-    BakedMaterialMaps, FacialSurfaceParams, ParamValue, PresetRegistry,
+    BakedMaterialMaps, FacialSurfaceParams, ParamValue, PresetRegistry, ToonOverride,
 };
+use material_lang::{resolve_binding, MaterialSystem};
 use std::collections::BTreeMap;
 
+/// Bakes geometry-aware [`BakedMaterialMaps`] onto an unwrapped Forma `PolyMesh` via explicit `MaterialSystem` bindings.
+/// Returns `Ok(None)` if no selector matches `(mesh, part_name, group)` so unbound parts retain constant Forma material.
+pub fn bake_part_with_material_system(
+    part_name: &str,
+    group: Option<&str>,
+    poly: &PolyMesh,
+    base_rgba: [f32; 4],
+    sys: &MaterialSystem,
+    registry: &PresetRegistry,
+) -> Result<Option<(BakedMaterialMaps, Option<ToonOverride>)>, String> {
+    let mut fallback_overrides = BTreeMap::new();
+    fallback_overrides.insert(
+        "base_color".to_string(),
+        ParamValue::Vec3([base_rgba[0], base_rgba[1], base_rgba[2]]),
+    );
+    let Some(resolved) =
+        resolve_binding(sys, registry, poly, Some(part_name), group, &fallback_overrides)?
+    else {
+        return Ok(None);
+    };
+    let signals = compute_surface_signals(poly, Vec3::Z, &SurfaceSignalBudget::default());
+    let params = BakeParams {
+        texels_per_meter: 384.0,
+        min_res: 128,
+        max_res: 512,
+        padding: 8,
+        normal_strength: 1.0,
+    };
+    let maps = bake_material(part_name, poly, &signals, &resolved.compiled, &params)?;
+    Ok(Some((maps, resolved.graph.toon)))
+}
+
+#[allow(deprecated)]
 fn resolve_preset_for_part(
     part_name: &str,
     metallic: f32,

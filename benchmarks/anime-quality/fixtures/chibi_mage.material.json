@@ -1,0 +1,89 @@
+{
+  "version": 1,
+  "materials": {
+    "strand_amber": {
+      "preset": "anisotropic_fiber",
+      "params": {
+        "base_color": [0.92, 0.45, 0.18],
+        "tip_color": [0.99, 0.66, 0.30],
+        "roughness": 0.42
+      }
+    },
+    "woven_teal_trim": {
+      "preset": "woven_bordered",
+      "params": {
+        "base_color": [0.11, 0.56, 0.50],
+        "accent_color": [0.92, 0.76, 0.32],
+        "trim_dist_m": 0.042,
+        "trim_width_m": 0.011,
+        "motif_period_m": 0.052,
+        "roughness": 0.78
+      }
+    },
+    "drape_slate": {
+      "preset": "draped_weave",
+      "params": {
+        "base_color": [0.16, 0.24, 0.28],
+        "accent_color": [0.90, 0.74, 0.32],
+        "roughness": 0.84
+      }
+    },
+    "weave_slate": {
+      "preset": "woven_plain",
+      "params": {
+        "base_color": [0.24, 0.23, 0.29],
+        "roughness": 0.78,
+        "weave_freq": 44.0
+      }
+    },
+    "hide_boot": {
+      "preset": "pebbled_hide",
+      "params": {
+        "base_color": [0.36, 0.23, 0.24],
+        "stitch_color": [0.90, 0.78, 0.52],
+        "roughness": 0.56
+      }
+    },
+    "hide_strap": {
+      "preset": "pebbled_hide",
+      "params": {
+        "base_color": [0.38, 0.26, 0.23],
+        "stitch_color": [0.90, 0.76, 0.50],
+        "roughness": 0.58
+      }
+    },
+    "grain_dark": {
+      "preset": "ringed_grain",
+      "params": {
+        "base_color": [0.35, 0.26, 0.26],
+        "roughness": 0.62
+      }
+    },
+    "subsurface_warm": {
+      "preset": "matte_subsurface",
+      "params": {
+        "base_color": [0.98, 0.85, 0.74],
+        "roughness": 0.86
+      }
+    },
+    "alloy_gold": {
+      "preset": "anisotropic_alloy",
+      "params": {
+        "base_color": [0.92, 0.76, 0.32],
+        "roughness": 0.28,
+        "metallic": 0.85
+      }
+    }
+  },
+  "bindings": [
+    { "select": { "mat_id": "hair_orange" }, "material": "strand_amber" },
+    { "select": { "mat_id": "tunic_teal" }, "material": "woven_teal_trim" },
+    { "select": { "mat_id": "cloak_dark" }, "material": "drape_slate" },
+    { "select": { "mat_id": "leggings" }, "material": "weave_slate" },
+    { "select": { "mat_id": "boot_leather" }, "material": "hide_boot" },
+    { "select": { "mat_id": "leather" }, "material": "hide_strap" },
+    { "select": { "mat_id": "wood_dark" }, "material": "grain_dark" },
+    { "select": { "mat_id": "skin" }, "material": "subsurface_warm" },
+    { "select": { "mat_id": "gold_trim" }, "material": "alloy_gold" }
+  ]
+}

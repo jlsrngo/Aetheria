@@ -100,6 +100,7 @@ pub fn style_light_dir(style: Option<&str>) -> Vec3 {
 }
 
 /// Single shared material-class classifier used by both `forma_texture_painter` and `character_preview`.
+#[deprecated(note = "compatibility fallback for scenarios without Material IR (B6)")]
 pub fn classify_material_class(part_name: &str, metallic: f32, emissive: [f32; 3]) -> MaterialClass {
     if emissive.iter().any(|e| *e > 0.05) {
         return MaterialClass::Solid;
@@ -187,6 +188,7 @@ pub fn build_mtoon_spec_for_part(
     style: Option<&str>,
 ) -> RiggedMToonSpec {
     let entry = style_entry(style);
+    #[allow(deprecated)]
     let class = classify_material_class(part_name, metallic, emissive);
     let spec = entry
         .materials

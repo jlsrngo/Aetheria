@@ -6,8 +6,10 @@
 //! and contact sheets `benchmarks/anime-quality/sheets/{phase}_{fixture}.png`.
 
 use aetheria_engine::studio::character_preview::{
-    forma_auto_rig_scene, render_rigged_character_preview_png,
+    forma_auto_rig_scene_with_materials, render_rigged_character_preview_png,
 };
+use material_core::PresetRegistry;
+use material_lang::load_sidecar_material_system;
 use aetheria_engine::studio::forma_texture_painter::paint_procedural_part_texture_png;
 use aetheria_render::oklab::{hue_diff_deg, linear_rgb_to_oklab, srgb_u8_to_oklab};
 use aetheria_render::parametric::forma_bridge::{
@@ -236,7 +238,10 @@ fn evaluate_fixture(
     let mut sess = FormaSceneSession::new();
     sess.eval_script(Dialect::Pipe, &script, true)?;
 
-    let (glb, ver, rest_skel, total_h) = forma_auto_rig_scene(&sess, Some(style))?;
+    let registry = PresetRegistry::builtin();
+    let mat_sys = load_sidecar_material_system(fixture_path, &registry)?;
+    let (glb, ver, rest_skel, total_h) =
+        forma_auto_rig_scene_with_materials(&sess, Some(style), mat_sys.as_ref())?;
     let glb_ver = verify_rigged_glb_bytes(&glb, &format!("{name}.glb"))?;
     let glb_json = parse_glb_json(&glb).unwrap_or(Value::Null);
 

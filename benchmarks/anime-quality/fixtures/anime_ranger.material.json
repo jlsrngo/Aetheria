@@ -1,0 +1,90 @@
+{
+  "version": 1,
+  "materials": {
+    "strand_indigo": {
+      "preset": "anisotropic_fiber",
+      "params": {
+        "base_color": [0.18, 0.24, 0.52],
+        "tip_color": [0.27, 0.35, 0.66],
+        "roughness": 0.42
+      }
+    },
+    "woven_forest_trim": {
+      "preset": "woven_bordered",
+      "params": {
+        "base_color": [0.16, 0.42, 0.33],
+        "accent_color": [0.88, 0.72, 0.28],
+        "trim_dist_m": 0.045,
+        "trim_width_m": 0.012,
+        "motif_period_m": 0.055,
+        "roughness": 0.80
+      }
+    },
+    "drape_olive": {
+      "preset": "draped_weave",
+      "params": {
+        "base_color": [0.14, 0.34, 0.26],
+        "accent_color": [0.86, 0.70, 0.26],
+        "roughness": 0.85
+      }
+    },
+    "weave_dark": {
+      "preset": "woven_plain",
+      "params": {
+        "base_color": [0.18, 0.20, 0.28],
+        "roughness": 0.82,
+        "weave_freq": 46.0
+      }
+    },
+    "hide_boot": {
+      "preset": "pebbled_hide",
+      "params": {
+        "base_color": [0.34, 0.21, 0.14],
+        "stitch_color": [0.88, 0.74, 0.48],
+        "roughness": 0.56
+      }
+    },
+    "hide_strap": {
+      "preset": "pebbled_hide",
+      "params": {
+        "base_color": [0.38, 0.24, 0.16],
+        "stitch_color": [0.90, 0.76, 0.50],
+        "roughness": 0.58
+      }
+    },
+    "subsurface_warm": {
+      "preset": "matte_subsurface",
+      "params": {
+        "base_color": [0.98, 0.85, 0.76],
+        "roughness": 0.88
+      }
+    },
+    "alloy_gold": {
+      "preset": "anisotropic_alloy",
+      "params": {
+        "base_color": [0.88, 0.72, 0.28],
+        "roughness": 0.28,
+        "metallic": 0.90
+      }
+    },
+    "alloy_steel": {
+      "preset": "anisotropic_alloy",
+      "params": {
+        "base_color": [0.76, 0.79, 0.84],
+        "roughness": 0.26,
+        "metallic": 0.92
+      }
+    }
+  },
+  "bindings": [
+    { "select": { "mat_id": "hair_indigo" }, "material": "strand_indigo" },
+    { "select": { "mat_id": "tunic_forest" }, "material": "woven_forest_trim" },
+    { "select": { "mat_id": "cloak_olive" }, "material": "drape_olive" },
+    { "select": { "mat_id": "leggings" }, "material": "weave_dark" },
+    { "select": { "mat_id": "boot_leather" }, "material": "hide_boot" },
+    { "select": { "mat_id": "leather" }, "material": "hide_strap" },
+    { "select": { "mat_id": "skin" }, "material": "subsurface_warm" },
+    { "select": { "mat_id": "gold_trim" }, "material": "alloy_gold" },
+    { "select": { "mat_id": "steel" }, "material": "alloy_steel" }
+  ]
+}
