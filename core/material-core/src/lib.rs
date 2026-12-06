@@ -25,8 +25,8 @@ pub mod strand_tex;
 pub use bake::{bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams, BakedMaterialMaps};
 pub use evaluator::{CompiledGraph, EvalResult, SurfaceSample};
 pub use facial_surface::{
-    synthesize_facial_surface_png, synthesize_facial_surface_rgba, FacialExpression,
-    FacialSurfaceParams, FacialSurfaceStyle,
+    bake_anchored_visage_on_mesh, compile_anchored_visage, synthesize_facial_surface_png,
+    synthesize_facial_surface_rgba, FacialExpression, FacialSurfaceParams, FacialSurfaceStyle,
 };
 pub use groom::{plan_and_build_groom, GroomSpec, StrandLayerSpec};
 pub use image_buf::{dilate_rgba_gutters, fbm_2d, worley_2d, TextureGray, TextureRgba};
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn builtin_json_presets_compile_and_evaluate_cleanly() {
         let reg = PresetRegistry::builtin();
-        assert_eq!(reg.preset_names().len(), 10);
+        assert_eq!(reg.preset_names().len(), 11);
         for name in reg.preset_names() {
             let compiled = reg
                 .compile_preset(&name, &Default::default())

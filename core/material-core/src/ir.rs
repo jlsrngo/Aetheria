@@ -157,17 +157,35 @@ pub enum SdfFrame {
         scale: [f32; 2],
     },
     Anchored {
+        #[serde(default = "default_anchor_point")]
         point: [f32; 3],
+        #[serde(default = "default_anchor_up")]
         up: [f32; 3],
         #[serde(default)]
         normal: Option<[f32; 3]>,
         #[serde(default = "default_anchored_scale")]
         scale: [f32; 2],
+        #[serde(default)]
+        point_param: Option<String>,
+        #[serde(default)]
+        up_param: Option<String>,
+        #[serde(default)]
+        normal_param: Option<String>,
+        #[serde(default)]
+        scale_param: Option<String>,
     },
 }
 
 fn default_uv_scale() -> [f32; 2] {
     [1.0, 1.0]
+}
+
+fn default_anchor_point() -> [f32; 3] {
+    [0.0, 0.0, 0.0]
+}
+
+fn default_anchor_up() -> [f32; 3] {
+    [0.0, 1.0, 0.0]
 }
 
 fn default_anchored_scale() -> [f32; 2] {
@@ -706,14 +724,40 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                 }
             }
             NodeOp::Sdf {
-                shape: SdfShape::Polygon { points },
+                shape,
+                frame,
                 feather,
                 ..
             } => {
-                if points.len() < 3 || !feather.is_finite() {
-                    return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: SDF polygon needs >= 3 points"
-                    ));
+                if let SdfShape::Polygon { points } = shape {
+                    if points.len() < 3 || !feather.is_finite() {
+                        return Err(format!(
+                            "[PERIKSA] {path}.nodes.{nid}: SDF polygon needs >= 3 points"
+                        ));
+                    }
+                }
+                if let SdfFrame::Anchored {
+                    point_param,
+                    up_param,
+                    normal_param,
+                    scale_param,
+                    ..
+                } = frame
+                {
+                    for (label, pname) in [
+                        ("point_param", point_param),
+                        ("up_param", up_param),
+                        ("normal_param", normal_param),
+                        ("scale_param", scale_param),
+                    ] {
+                        if let Some(p) = pname {
+                            if !graph.params.contains_key(p) {
+                                return Err(format!(
+                                    "[PERIKSA] {path}.nodes.{nid}.{label}: unknown param '{p}'"
+                                ));
+                            }
+                        }
+                    }
                 }
             }
             _ => {}

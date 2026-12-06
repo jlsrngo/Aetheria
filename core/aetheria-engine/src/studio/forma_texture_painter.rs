@@ -8,11 +8,40 @@ use forma_core::enhanced::surface_signals::{compute_surface_signals, SurfaceSign
 use forma_core::math::Vec3;
 use forma_core::mesh::PolyMesh;
 use material_core::{
-    bake_material, evaluate_swatch_bundle, synthesize_facial_surface_png, BakeParams,
-    BakedMaterialMaps, FacialSurfaceParams, ParamValue, PresetRegistry, ToonOverride,
+    bake_anchored_visage_on_mesh, bake_material, evaluate_swatch_bundle,
+    synthesize_facial_surface_png, BakeParams, BakedMaterialMaps, CompiledGraph,
+    FacialSurfaceParams, ParamValue, PresetRegistry, ToonOverride,
 };
 use material_lang::{resolve_binding, MaterialSystem};
 use std::collections::BTreeMap;
+
+/// Derives a 3D front-surface anchor frame (`point`, `up`, `normal`, `scale`) directly from a
+/// Forma Z-up `PolyMesh` bounding box so anchored SDF shapes lock onto geometry proportions.
+pub fn compute_mesh_front_anchor(poly: &PolyMesh) -> ([f32; 3], [f32; 3], [f32; 3], [f32; 2]) {
+    let mut min = [f64::INFINITY; 3];
+    let mut max = [f64::NEG_INFINITY; 3];
+    for v in &poly.verts {
+        min[0] = min[0].min(v.x);
+        min[1] = min[1].min(v.y);
+        min[2] = min[2].min(v.z);
+        max[0] = max[0].max(v.x);
+        max[1] = max[1].max(v.y);
+        max[2] = max[2].max(v.z);
+    }
+    if !min[0].is_finite() {
+        return ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.1, 0.1]);
+    }
+    let cx = 0.5 * (min[0] + max[0]);
+    let cz = 0.5 * (min[2] + max[2]);
+    let span_x = (max[0] - min[0]).max(1e-4);
+    let span_z = (max[2] - min[2]).max(1e-4);
+    (
+        [cx as f32, min[1] as f32, cz as f32],
+        [0.0, 0.0, 1.0],
+        [0.0, -1.0, 0.0],
+        [(span_x * 0.42) as f32, (span_z * 0.45) as f32],
+    )
+}
 
 /// Bakes geometry-aware [`BakedMaterialMaps`] onto an unwrapped Forma `PolyMesh` via explicit `MaterialSystem` bindings.
 /// Returns `Ok(None)` if no selector matches `(mesh, part_name, group)` so unbound parts retain constant Forma material.
@@ -34,6 +63,17 @@ pub fn bake_part_with_material_system(
     else {
         return Ok(None);
     };
+    let compiled = if resolved.graph.params.contains_key("anchor_point") {
+        let mut graph = resolved.graph.clone();
+        let (pt, up, nrm, sc) = compute_mesh_front_anchor(poly);
+        graph.params.insert("anchor_point".into(), ParamValue::Vec3(pt));
+        graph.params.insert("anchor_up".into(), ParamValue::Vec3(up));
+        graph.params.insert("anchor_normal".into(), ParamValue::Vec3(nrm));
+        graph.params.insert("anchor_scale".into(), ParamValue::Vec3([sc[0], sc[1], 1.0]));
+        CompiledGraph::compile(&graph, part_name)?
+    } else {
+        resolved.compiled
+    };
     let signals = compute_surface_signals(poly, Vec3::Z, &SurfaceSignalBudget::default());
     let params = BakeParams {
         texels_per_meter: 384.0,
@@ -42,7 +82,7 @@ pub fn bake_part_with_material_system(
         padding: 8,
         normal_strength: 1.0,
     };
-    let maps = bake_material(part_name, poly, &signals, &resolved.compiled, &params)?;
+    let maps = bake_material(part_name, poly, &signals, &compiled, &params)?;
     Ok(Some((maps, resolved.graph.toon)))
 }
 
@@ -85,8 +125,26 @@ pub fn bake_part_maps_for_studio(
     emissive: [f32; 3],
 ) -> Result<Option<BakedMaterialMaps>, String> {
     let lower = part_name.to_ascii_lowercase();
+    let signals = compute_surface_signals(poly, Vec3::Z, &SurfaceSignalBudget::default());
+    let params = BakeParams {
+        texels_per_meter: 384.0,
+        min_res: 128,
+        max_res: 512,
+        padding: 8,
+        normal_strength: 1.0,
+    };
     if lower == "head" || lower == "face" || lower == "anime_head" {
-        return Ok(None);
+        let (pt, up, nrm, sc) = compute_mesh_front_anchor(poly);
+        let fparams = FacialSurfaceParams {
+            base_color: Some([base_rgba[0], base_rgba[1], base_rgba[2]]),
+            anchor_point: Some(pt),
+            anchor_up: Some(up),
+            anchor_normal: Some(nrm),
+            anchor_scale: Some(sc),
+            ..FacialSurfaceParams::default()
+        };
+        let maps = bake_anchored_visage_on_mesh(part_name, poly, &signals, &fparams, &params)?;
+        return Ok(Some(maps));
     }
     let Some((preset_name, _)) = resolve_preset_for_part(part_name, metallic, emissive) else {
         return Ok(None);
@@ -98,14 +156,6 @@ pub fn bake_part_maps_for_studio(
         ParamValue::Vec3([base_rgba[0], base_rgba[1], base_rgba[2]]),
     );
     let compiled = reg.compile_preset(preset_name, &overrides)?;
-    let signals = compute_surface_signals(poly, Vec3::Z, &SurfaceSignalBudget::default());
-    let params = BakeParams {
-        texels_per_meter: 384.0,
-        min_res: 128,
-        max_res: 512,
-        padding: 8,
-        normal_strength: 1.0,
-    };
     let maps = bake_material(part_name, poly, &signals, &compiled, &params)?;
     Ok(Some(maps))
 }
@@ -132,7 +182,7 @@ pub fn paint_procedural_part_texture_png(
 
     if lower == "head" || lower == "face" || lower == "anime_head" {
         let params = FacialSurfaceParams {
-            skin_rgb: base_rgb,
+            base_color: Some(base_rgb),
             ..FacialSurfaceParams::default()
         };
         return synthesize_facial_surface_png(&params, 512).ok();

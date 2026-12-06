@@ -30,7 +30,7 @@ MaterialRef:
 Node ops (default 3D object-space coords):
 - Sources: const{value}, param{name}, attr{attr: position|normal|uv|axis_height|boundary_dist|curvature|ao|edge_wear|tag_mask, tag?, axis?}
 - Fields: noise{kind: value|perlin|worley|ridged, scale, octaves, seed, coord?, space?}, warp{coord?, offset, strength}, gradient{input, stops}, stretch{axis, factor, coord?}
-- Patterns: stripes{freq, duty, phase, softness}, weave{freq_u, freq_v, ratio, amplitude}, cells{scale, jitter, mode: f1|f2_minus_f1|cell_id}, sdf{shape_def, frame, fill, background?, softness?}, repeat{mode: linear|radial|mirror|along_boundary, count, period}
+- Patterns: stripes{freq, duty, phase, softness}, weave{freq_u, freq_v, ratio, amplitude}, cells{scale, jitter, mode: f1|f2_minus_f1|cell_id}, sdf{shape, frame, fill, background?, feather?}, repeat{mode: linear|radial|mirror|along_boundary, count, period}
 - Math/Blend: add|mul|multiply|screen|overlay{a,b,strength?}, mix{a,b,t}, over{bottom,top,alpha}, height_blend{a,b,height_a,height_b,contrast}, remap{input,in_min,in_max,out_min,out_max}, clamp{input,min,max}, smoothstep{input,edge0,edge1}, pow{input,exp}, invert{input}, threshold{input,edge}
 Selectors: "all" | {"tag":"..."} | {"group":"..."} | {"mat_id":"..."} | {"part":"..."}. Exact match only; unbound parts retain solid Forma material."#;
 
@@ -325,8 +325,8 @@ pub fn eval_material_doc(
 fn selector_specificity(sel: &BindingSelector) -> u8 {
     match sel {
         BindingSelector::Tag { .. } => 0,
-        BindingSelector::MatId { .. } => 1,
-        BindingSelector::Part { .. } => 2,
+        BindingSelector::Part { .. } => 1,
+        BindingSelector::MatId { .. } => 2,
         BindingSelector::Group { .. } => 3,
         BindingSelector::All => 4,
     }

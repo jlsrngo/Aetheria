@@ -59,6 +59,17 @@
         "roughness": 0.88
       }
     },
+    "visage_anchored": {
+      "preset": "anchored_visage",
+      "params": {
+        "base_color": [0.99, 0.87, 0.78],
+        "iris_color": [0.22, 0.34, 0.78],
+        "iris_dark": [0.08, 0.12, 0.36],
+        "brow_color": [0.16, 0.20, 0.42],
+        "blush_strength": 0.35,
+        "roughness": 0.88
+      }
+    },
     "alloy_gold": {
       "preset": "anisotropic_alloy",
       "params": {
@@ -84,6 +95,7 @@
     { "select": { "mat_id": "boot_leather" }, "material": "hide_boot" },
     { "select": { "mat_id": "leather" }, "material": "hide_strap" },
     { "select": { "mat_id": "skin" }, "material": "subsurface_warm" },
+    { "select": { "part": "head" }, "material": "visage_anchored" },
     { "select": { "mat_id": "gold_trim" }, "material": "alloy_gold" },
     { "select": { "mat_id": "steel" }, "material": "alloy_steel" }
   ]

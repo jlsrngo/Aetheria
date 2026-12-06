@@ -218,16 +218,12 @@ pub fn forma_auto_rig_scene_with_materials(
         // Route generated Forma parts through repair + subsurf + cotangent fairing, then Forma LSCM unwrap
         // BEFORE texture baking and GVB skinning (so UVs, tangents, baked texels, and skin weights align 1:1).
         let mut conditioned = condition_forma_part_for_rig(name, poly);
-        let ln = name.to_ascii_lowercase();
-        let is_face_head = ln == "head" || ln == "face" || ln == "anime_head";
         let has_uvs = !conditioned.faces.is_empty()
             && conditioned
                 .faces
                 .iter()
                 .all(|f| f.uvs.len() == f.verts.len() && !f.uvs.is_empty());
-        let wants_bake = if is_face_head {
-            false
-        } else if let Some(sys) = material_sys {
+        let wants_bake = if let Some(sys) = material_sys {
             resolve_binding(
                 sys,
                 &registry,
@@ -240,7 +236,7 @@ pub fn forma_auto_rig_scene_with_materials(
         } else {
             part_wants_texture(name, metallic, emissive)
         };
-        if !is_face_head && !has_uvs && wants_bake {
+        if !has_uvs && wants_bake {
             forma_core::uv::unwrap_lscm_with_policy(
                 &mut conditioned,
                 45.0,
@@ -322,17 +318,7 @@ pub fn forma_auto_rig_scene_with_materials(
     for ((name, group, _, color, metallic, _, emissive, _, _), poly) in
         converted.iter().zip(conditioned_parts.iter())
     {
-        let ln = name.to_ascii_lowercase();
-        let is_face_head = ln == "head" || ln == "face" || ln == "anime_head";
-        let tex = if is_face_head {
-            EncodedPartMaps {
-                albedo_png: paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
-                normal_png: None,
-                orm_png: None,
-                emissive_png: None,
-                toon: None,
-            }
-        } else if let Some(sys) = material_sys {
+        let tex = if let Some(sys) = material_sys {
             match bake_part_with_material_system(
                 name,
                 group.as_deref(),
@@ -381,10 +367,6 @@ pub fn forma_auto_rig_scene_with_materials(
                 if let Some(ref ovr) = maps.toon {
                     apply_toon_override(&mut mtoon, ovr);
                 }
-            let is_face_head = {
-                let ln = name.to_ascii_lowercase();
-                ln == "head" || ln == "face" || ln == "anime_head"
-            };
             RiggedGlbPart {
                 name: name.as_str(),
                 mesh,
@@ -393,8 +375,8 @@ pub fn forma_auto_rig_scene_with_materials(
                 roughness: *roughness,
                 primary_bone: Some(*bone),
                 emissive_rgb: *emissive,
-                projected: is_face_head,
-                back_uv: if is_face_head { Some([0.02, 0.02]) } else { None },
+                projected: false,
+                back_uv: None,
                 part_texture_png: maps.albedo_png.as_deref(),
                 normal_texture_png: maps.normal_png.as_deref(),
                 orm_texture_png: maps.orm_png.as_deref(),

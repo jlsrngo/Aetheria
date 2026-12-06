@@ -320,12 +320,13 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             ParamValue::Scalar(v)
         }
         CompiledOp::Sdf { shape, frame, feather, fill, background } => {
-            let (x, y) = match frame {
+            let (x, y, side_mask) = match frame {
                 SdfFrame::Uv { origin, scale } => (
                     (sample.uv[0] - origin[0]) / scale[0].max(1e-4),
                     (sample.uv[1] - origin[1]) / scale[1].max(1e-4),
+                    1.0f32,
                 ),
-                SdfFrame::Anchored { point, up, normal, scale } => {
+                SdfFrame::Anchored { point, up, normal, scale, .. } => {
                     let up_n = normalize3(*up);
                     let fwd = normalize3(normal.unwrap_or([0.0, -1.0, 0.0]));
                     let right = normalize3(cross3(fwd, up_n));
@@ -335,20 +336,19 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
                         sample.position_obj[1] - point[1],
                         sample.position_obj[2] - point[2],
                     ];
-                    let side_fade = dot3(sample.normal, fwd);
-                    if side_fade < -0.15 {
-                        (10.0, 10.0)
-                    } else {
-                        (
-                            dot3(rel, right) / scale[0].max(1e-4),
-                            -dot3(rel, ortho_up) / scale[1].max(1e-4),
-                        )
-                    }
+                    let max_s = scale[0].max(scale[1]).max(1e-4);
+                    let depth = dot3(rel, fwd) / max_s;
+                    let sm = smoothstep(-1.15, -0.55, depth);
+                    (
+                        dot3(rel, right) / scale[0].max(1e-4),
+                        -dot3(rel, ortho_up) / scale[1].max(1e-4),
+                        sm,
+                    )
                 }
             };
             let dist = eval_sdf_distance(shape, x, y);
             let f = (*feather).max(1e-4);
-            let mask = 1.0 - smoothstep(-f * 0.5, f * 0.5, dist);
+            let mask = (1.0 - smoothstep(-f * 0.5, f * 0.5, dist)) * side_mask;
             let fg = fill.eval(regs).as_vec3();
             let bg = background.as_ref().map(|b| b.eval(regs).as_vec3()).unwrap_or([0.0, 0.0, 0.0]);
             if background.is_some() {
@@ -593,13 +593,62 @@ impl CompiledGraph {
                     mode: *mode,
                     space: *space,
                 },
-                NodeOp::Sdf { shape, frame, feather, fill, background } => CompiledOp::Sdf {
-                    shape: shape.clone(),
-                    frame: frame.clone(),
-                    feather: *feather,
-                    fill: lower_in(fill),
-                    background: background.as_ref().map(lower_in),
-                },
+                NodeOp::Sdf { shape, frame, feather, fill, background } => {
+                    let resolved_frame = match frame {
+                        SdfFrame::Uv { origin, scale } => SdfFrame::Uv { origin: *origin, scale: *scale },
+                        SdfFrame::Anchored {
+                            point,
+                            up,
+                            normal,
+                            scale,
+                            point_param,
+                            up_param,
+                            normal_param,
+                            scale_param,
+                        } => {
+                            let rp = point_param
+                                .as_ref()
+                                .and_then(|n| graph.params.get(n))
+                                .map(|v| v.as_vec3())
+                                .unwrap_or(*point);
+                            let ru = up_param
+                                .as_ref()
+                                .and_then(|n| graph.params.get(n))
+                                .map(|v| v.as_vec3())
+                                .unwrap_or(*up);
+                            let rn = normal_param
+                                .as_ref()
+                                .and_then(|n| graph.params.get(n))
+                                .map(|v| v.as_vec3())
+                                .or(*normal);
+                            let rs = scale_param
+                                .as_ref()
+                                .and_then(|n| graph.params.get(n))
+                                .map(|v| {
+                                    let c = v.as_vec3();
+                                    [c[0].max(1e-4), c[1].max(1e-4)]
+                                })
+                                .unwrap_or(*scale);
+                            SdfFrame::Anchored {
+                                point: rp,
+                                up: ru,
+                                normal: rn,
+                                scale: rs,
+                                point_param: None,
+                                up_param: None,
+                                normal_param: None,
+                                scale_param: None,
+                            }
+                        }
+                    };
+                    CompiledOp::Sdf {
+                        shape: shape.clone(),
+                        frame: resolved_frame,
+                        feather: *feather,
+                        fill: lower_in(fill),
+                        background: background.as_ref().map(lower_in),
+                    }
+                }
                 NodeOp::Repeat { coord, mode, period, count, space } => CompiledOp::Repeat {
                     coord: coord.as_ref().map(lower_in),
                     mode: *mode,

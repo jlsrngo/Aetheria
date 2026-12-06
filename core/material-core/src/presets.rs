@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 
 /// Embedded JSON presets resolved purely as generic data graphs.
 const BUILTIN_PRESETS: &[(&str, &str)] = &[
+    ("anchored_visage", include_str!("../presets/anchored_visage.json")),
     ("anisotropic_alloy", include_str!("../presets/anisotropic_alloy.json")),
     ("anisotropic_fiber", include_str!("../presets/anisotropic_fiber.json")),
     ("dappled_organic", include_str!("../presets/dappled_organic.json")),
