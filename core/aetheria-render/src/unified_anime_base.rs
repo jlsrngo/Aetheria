@@ -4,7 +4,7 @@
 //! morph-driven sculpted anime head (`headRatio`, `cheekFullness`, `chinSharpness`, `jawWidth`, `faceLength`),
 //! spherical shading normals + front planar face UV `[0,1]` for NprV2 360° SDF face shadow curves.
 
-use crate::auto_weight::{compute_auto_skin_weights, skin_mesh_dqs_general, AutoWeightMode};
+use crate::auto_weight::{compute_auto_skin_weights_geodesic, skin_mesh_cor_general};
 use crate::character_presets::CharacterStyle;
 use crate::decal_paint::{paint_to_rgba, PaintOp, PaintSpec};
 use crate::mesh::MeshData;
@@ -404,7 +404,7 @@ impl UnifiedAnimeRig {
                 let weights = if is_head_face || tag == "hair" {
                     vec![vec![BoneInfluence { bone_idx: BoneId::Head.idx(), weight: 1.0 }]; mesh.vertices.len()]
                 } else {
-                    compute_auto_skin_weights(&mesh.vertices, &segs, &all_22, AutoWeightMode::Heat)
+                    compute_auto_skin_weights_geodesic(&mesh, &segs, &all_22, 20)
                 };
                 SkinnedSurface { tag, mesh, weights, tint, is_head_face }
             })
@@ -471,7 +471,7 @@ impl UnifiedAnimeRig {
             {
                 continue;
             }
-            let deformed = skin_mesh_dqs_general(&surf.mesh, &surf.weights, &self.rest_mats, &posed_mats);
+            let deformed = skin_mesh_cor_general(&surf.mesh, &surf.weights, &self.rest_mats, &posed_mats);
             let mesh_key = fnv1a_u64(&format!("unified:{}:{}", actor_id, surf.tag));
             renderer.upload_mesh(mesh_key, &deformed);
             let base_color = match tint {

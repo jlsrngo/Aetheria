@@ -6,7 +6,9 @@
 //! and an embedded skeletal animation clip — then verifies every exported `.glb`
 //! by re-importing it with `LoadedGltfModel::load_from_bytes`.
 
-use crate::auto_weight::{compute_auto_skin_weights, AutoWeightMode};
+use crate::auto_weight::{
+    compute_auto_skin_weights, compute_auto_skin_weights_geodesic, AutoWeightMode,
+};
 use crate::face_atlas::FaceState;
 use crate::gltf_model::{GltfChannelValues, GltfInterpolation, LoadedGltfModel};
 use crate::gltf_skinning::{build_skinned_mesh, compute_world_matrices};
@@ -278,20 +280,24 @@ pub fn export_rigged_character_glb_textured(
                 let sub_segs: Vec<(Vec3, Vec3)> =
                     allowed.iter().map(|b| bone_segments[b.idx()]).collect();
                 let map: Vec<usize> = allowed.iter().map(|b| b.idx()).collect();
-                (
-                    compute_auto_skin_weights(&part.mesh.vertices, &sub_segs, &[], auto_weight_mode),
-                    Some(map),
-                )
+                let w = if auto_weight_mode == AutoWeightMode::GeodesicVoxel {
+                    compute_auto_skin_weights_geodesic(part.mesh, &sub_segs, &[], 20)
+                } else {
+                    compute_auto_skin_weights(&part.mesh.vertices, &sub_segs, &[], auto_weight_mode)
+                };
+                (w, Some(map))
             } else {
-                (
+                let w = if auto_weight_mode == AutoWeightMode::GeodesicVoxel {
+                    compute_auto_skin_weights_geodesic(part.mesh, &bone_segments, &[], 24)
+                } else {
                     compute_auto_skin_weights(
                         &part.mesh.vertices,
                         &bone_segments,
                         &[],
                         auto_weight_mode,
-                    ),
-                    None,
-                )
+                    )
+                };
+                (w, None)
             };
 
         // Precompute local bounding box & check if mesh already carries valid UVs
