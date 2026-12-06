@@ -64,6 +64,7 @@ pub mod stage_extractor;
 pub mod styles;
 pub mod subtitles;
 pub mod types;
+pub mod universal_construction;
 pub mod universal_interpreter;
 pub mod visual_eval;
 pub mod visual_hash;
@@ -254,6 +255,10 @@ pub fn router() -> Router {
         .route(
             "/api/studio/motion/orchestrate",
             post(motion_orchestrator::handle_motion_orchestrate),
+        )
+        .route(
+            "/api/studio/construction/build",
+            post(universal_construction::handle_universal_construction_build),
         )
         .route(
             "/api/studio/film-bundle",

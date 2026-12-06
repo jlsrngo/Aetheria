@@ -19,8 +19,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, plus Forma tools: `forma_pipe` (eval Forma-Pipe/Compact DSL on persistent workspace session), `forma_tx` (checkpoint/rollback/undo/reset/status), `forma_inspect` (`topic`/`lint`/`part`/file invariants+features+verify), `forma_export` (single or batch `glb|obj|stl|step|3mf|svg|png|blend`), `forma_dfm` (`check|prep|export|profiles`)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), and `universal_build` (compile structured `ConstructionIr` -> Construction Grammar -> Construction Planner -> Forma Kernel with full quality & constraint verification)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
@@ -86,74 +86,21 @@ pub fn rig_studio_tool_definition() -> Value {
     }) {
         props.extend(extra_forma);
     }
-    if let Value::Object(extra_artist) = json!({
-        "plan": {
+    if let Value::Object(extra_universal) = json!({
+        "constructionIr": {
             "type": "object",
-            "description": "For `artist_plan` and `artist_repair`: `Artist3dConstructionPlan` JSON (`intent`, `design`, `complexity`, `seed`, `components`, `relationships`, `allowFloating`)."
-        },
-        "previewOutPath": {
-            "type": "string",
-            "description": "For `artist_plan` and `artist_repair`: workspace-relative PNG output path for headless preview rendering."
-        },
-        "componentId": {
-            "type": "string",
-            "description": "For `artist_repair`: target component ID inside `plan.components`."
-        },
-        "replacement": {
-            "type": "object",
-            "description": "For `artist_repair`: replacement `ArtistComponentSpec` JSON (must keep `id == componentId`)."
-        },
-        "planIteration": {
-            "type": "integer",
-            "description": "Optional 1-based planning iteration counter for `artist_plan` budget enforcement."
-        },
-        "repairIteration": {
-            "type": "integer",
-            "description": "Optional 1-based repair iteration counter for `artist_repair` budget enforcement."
-        },
-        "toolCallCount": {
-            "type": "integer",
-            "description": "Optional cumulative tool call counter for budget enforcement."
-        },
-        "imagePath": {
-            "type": "string",
-            "description": "For `image_to_character` / `image_to_asset`: workspace-relative reference PNG/JPG or turnaround sheet path."
-        },
-        "outputGlbPath": {
-            "type": "string",
-            "description": "For `image_to_character` / `image_to_asset`: workspace-relative destination `.glb` path."
-        },
-        "category": {
-            "type": "string",
-            "enum": ["character", "vehicle", "building", "furniture", "mechanical", "generic"],
-            "description": "For `image_to_asset`: optional semantic category hint."
-        },
-        "style": {
-            "type": "string",
-            "description": "For `image_to_character`: optional proportion style (`anime`, `chibi`, `hero`, etc.)."
-        },
-        "prompt": {
-            "type": "string",
-            "description": "For `image_to_character` / `image_to_asset`: optional semantic attribute/material prompt hint."
-        },
-        "enableRig": {
-            "type": "boolean",
-            "description": "For `image_to_character` / `image_to_asset`: verify WorldSkeleton + DQS skinning compatibility."
+            "description": "For `universal_build`: structured domain-agnostic `ConstructionIr` JSON (`objectId`, `description`, `unit`, `materials`, `components`, `constraints`, optional `referenceHints`). Compiled deterministically to Forma-Pipe and executed on Forma (`KernelProfile::Enhanced`)."
         },
         "autoRig": {
             "type": "boolean",
-            "description": "For `forma_pipe`: automatically bind all named scene parts to Aetheria's 22-bone WorldSkeleton + JOINTS_0/WEIGHTS_0 + VRM humanoid + idle animation when exporting `.glb` (and render GPU MToon 3-view when `view='mtoon'`)."
+            "description": "For `forma_pipe` / `universal_build`: automatically bind all named scene parts to Aetheria's 22-bone WorldSkeleton + JOINTS_0/WEIGHTS_0 + VRM humanoid + idle animation when exporting `.glb`."
         },
         "style": {
             "type": "string",
-            "description": "Optional character proportion preset (`chibi` | `anime` | `hero`) for `forma_pipe(autoRig=true)` or `image_to_character`."
-        },
-        "repairComponent": {
-            "type": "string",
-            "description": "Optional targeted component ID for single-part `artist_repair` verification."
+            "description": "Optional character proportion preset (`chibi` | `anime` | `hero`) for `forma_pipe(autoRig=true)` or `universal_build(autoRig=true)`."
         }
     }) {
-        props.extend(extra_artist);
+        props.extend(extra_universal);
     }
     json!({
         "type": "function",
@@ -588,9 +535,10 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" | "forma_dfm" => {
             execute_forma_studio_action(workspace_dir, &action, args)
         }
+        "universal_build" => execute_universal_build_action(workspace_dir, args),
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build.", other)
         }),
     }
 }
@@ -1183,6 +1131,97 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
         }
         _ => unreachable!(),
     }
+}
+
+fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
+    let Some(raw_ir) = args.get("constructionIr") else {
+        return json!({
+            "ok": false,
+            "errorCode": "MISSING_CONSTRUCTION_IR",
+            "error": "`universal_build` requires `constructionIr` JSON object."
+        });
+    };
+    let ir: crate::studio::universal_construction::ConstructionIr =
+        match serde_json::from_value(raw_ir.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "errorCode": "INVALID_CONSTRUCTION_IR",
+                    "error": format!("[PERIKSA] Invalid ConstructionIr JSON: {e}")
+                });
+            }
+        };
+
+    let (build, session) = match crate::studio::universal_construction::plan_and_build(&ir) {
+        Ok(pair) => pair,
+        Err(e) => {
+            return json!({
+                "ok": false,
+                "errorCode": "UNIVERSAL_BUILD_ERROR",
+                "error": e
+            });
+        }
+    };
+
+    let auto_rig = args.get("autoRig").and_then(Value::as_bool).unwrap_or(false);
+    let mut exported_path: Option<String> = None;
+    let mut exported_bytes: usize = 0;
+
+    if let Some(rel_out) = forma_str_arg(args, "outputPath") {
+        let out_abs = match resolve_writable_isolated_path(workspace_dir, rel_out) {
+            Ok(p) => p,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "errorCode": "PATH_ISOLATION_ERROR",
+                    "error": e
+                });
+            }
+        };
+        let bytes_res: Result<Vec<u8>, String> = if auto_rig {
+            let style = forma_str_arg(args, "style");
+            crate::studio::character_preview::forma_auto_rig_scene(&session, style).map(|r| r.0)
+        } else {
+            let ext = out_abs
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("glb")
+                .to_ascii_lowercase();
+            session
+                .scene
+                .export_scene_bytes(&ext)
+                .map_err(|e| format!("[PERIKSA] {e}"))
+        };
+        match bytes_res {
+            Ok(bytes) => {
+                if let Err(e) = forma_write_workspace_file(&out_abs, &bytes) {
+                    return json!({
+                        "ok": false,
+                        "errorCode": "EXPORT_WRITE_ERROR",
+                        "error": e
+                    });
+                }
+                exported_bytes = bytes.len();
+                exported_path = Some(rel_out.to_string());
+            }
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "errorCode": "EXPORT_ERROR",
+                    "error": e
+                });
+            }
+        }
+    }
+
+    json!({
+        "ok": build.overall_passed,
+        "build": build,
+        "outputPath": exported_path,
+        "outputBytes": exported_bytes,
+        "autoRig": auto_rig
+    })
 }
 
 #[cfg(test)]
