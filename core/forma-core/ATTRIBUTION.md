@@ -11,7 +11,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 51 | 27 | 7 | 17 |
+| `forma-core` | 52 | 27 | 7 | 18 |
 | `forma-lang` | 15 | 9 | 2 | 4 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 1 | 1 | 0 |
@@ -44,6 +44,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/src/enhanced/repair.rs`: Forma Ecosystem Stage 2A (adapted from Hullyeah MIT/Apache-2.0): Non-manifold fin pruning, pinch-vertex split, Newell ear-clip hole filling, debris pruning, and SPD cotangent-Laplacian fairing.
 - `core/forma-core/src/enhanced/sdf.rs`: Forma Ecosystem Stage 2A (adapted from Loverocks MIT): Generic analytic/procedural f64 SDF field extraction and smooth half-space algebra.
 - `core/forma-core/src/enhanced/sheet.rs`: Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u.
+- `core/forma-core/src/enhanced/surfaces.rs`: Universal Geometry Unification Phase 1: Generic watertight capsule, tapered capsule, open surface sheet, conformal spherical patch, topology-frozen dynamic ribbon, analytical UVs, and radial/cavity/halfspace deformers.
 - `core/forma-core/src/enhanced/sweep.rs`: Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.
 - `core/forma-core/src/verify.rs`: Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python.
 - `core/forma-core/tests/enhanced_boolean_tests.rs`: Prompt 31 M5: E4 coplanar boolean classification and verification tests.

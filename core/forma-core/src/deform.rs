@@ -908,7 +908,83 @@ pub fn deform_simple(
                 }
             }
         }
-        other => return Err(format!("deform: unknown mode '{other}' (expected bend|twist|taper|curve|lattice)")),
+        "bulge" => {
+            let k = factor.clamp(-0.9, 4.0);
+            for v in &mut out.verts {
+                let rel = *v - c;
+                let u = match axis {
+                    'x' | 'X' => (v.x - min_t) / span_t,
+                    'y' | 'Y' => (v.y - min_t) / span_t,
+                    _ => (v.z - min_t) / span_t,
+                };
+                let sc = (1.0 + k * (std::f64::consts::PI * u.clamp(0.0, 1.0)).sin()).max(0.05);
+                *v = match axis {
+                    'x' | 'X' => Vec3::new(v.x, c.y + rel.y * sc, c.z + rel.z * sc),
+                    'y' | 'Y' => Vec3::new(c.x + rel.x * sc, v.y, c.z + rel.z * sc),
+                    _ => Vec3::new(c.x + rel.x * sc, c.y + rel.y * sc, v.z),
+                };
+            }
+        }
+        "stretch" => {
+            let k = factor.clamp(-0.85, 3.0);
+            let axial = (1.0 + k).max(0.15);
+            let radial = axial.powf(-0.5);
+            for v in &mut out.verts {
+                let rel = *v - c;
+                *v = match axis {
+                    'x' | 'X' => Vec3::new(c.x + rel.x * axial, c.y + rel.y * radial, c.z + rel.z * radial),
+                    'y' | 'Y' => Vec3::new(c.x + rel.x * radial, c.y + rel.y * axial, c.z + rel.z * radial),
+                    _ => Vec3::new(c.x + rel.x * radial, c.y + rel.y * radial, c.z + rel.z * axial),
+                };
+            }
+        }
+        "wave" => {
+            let amp = factor.clamp(-2.0, 2.0) * span_t * 0.15;
+            for v in &mut out.verts {
+                let u = match axis {
+                    'x' | 'X' => (v.x - min_t) / span_t,
+                    'y' | 'Y' => (v.y - min_t) / span_t,
+                    _ => (v.z - min_t) / span_t,
+                };
+                let d = amp * (u * 2.0 * std::f64::consts::PI).sin();
+                *v = match axis {
+                    'x' | 'X' => Vec3::new(v.x, v.y, v.z + d),
+                    'y' | 'Y' => Vec3::new(v.x, v.y, v.z + d),
+                    _ => Vec3::new(v.x + d, v.y, v.z),
+                };
+            }
+        }
+        "ripple" => {
+            let amp = factor.clamp(-2.0, 2.0) * span_t * 0.12;
+            let rad_max = (sz.x.hypot(sz.y).hypot(sz.z) * 0.5).max(1e-6);
+            for v in &mut out.verts {
+                let rel = *v - c;
+                let r = match axis {
+                    'x' | 'X' => rel.y.hypot(rel.z),
+                    'y' | 'Y' => rel.x.hypot(rel.z),
+                    _ => rel.x.hypot(rel.y),
+                };
+                let u = r / rad_max;
+                let d = amp * (u * 4.0 * std::f64::consts::PI).sin() * (-u * 1.2).exp();
+                *v = match axis {
+                    'x' | 'X' => Vec3::new(v.x + d, v.y, v.z),
+                    'y' | 'Y' => Vec3::new(v.x, v.y + d, v.z),
+                    _ => Vec3::new(v.x, v.y, v.z + d),
+                };
+            }
+        }
+        "shear" => {
+            let k = factor.clamp(-3.0, 3.0);
+            for v in &mut out.verts {
+                let rel = *v - c;
+                *v = match axis {
+                    'x' | 'X' => Vec3::new(v.x, v.y + rel.x * k, v.z),
+                    'y' | 'Y' => Vec3::new(v.x + rel.y * k, v.y, v.z),
+                    _ => Vec3::new(v.x + rel.z * k, v.y, v.z),
+                };
+            }
+        }
+        other => return Err(format!("deform: unknown mode '{other}' (expected bend|twist|taper|bulge|stretch|wave|ripple|shear|curve|lattice|worley)")),
     }
 
     out.ensure_outward_winding();

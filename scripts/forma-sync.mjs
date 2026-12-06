@@ -29,6 +29,7 @@ const REGISTERED_OVERLAYS = {
     'src/enhanced/quality.rs': 'Universal Geometry Engine: Unified deterministic GeometryQualityReport and assembly contact verification.',
     'src/enhanced/repair.rs': 'Forma Ecosystem Stage 2A (adapted from Hullyeah MIT/Apache-2.0): Non-manifold fin pruning, pinch-vertex split, Newell ear-clip hole filling, debris pruning, and SPD cotangent-Laplacian fairing.',
     'src/enhanced/sdf.rs': 'Forma Ecosystem Stage 2A (adapted from Loverocks MIT): Generic analytic/procedural f64 SDF field extraction and smooth half-space algebra.',
+    'src/enhanced/surfaces.rs': 'Universal Geometry Unification Phase 1: Generic watertight capsule, tapered capsule, open surface sheet, conformal spherical patch, topology-frozen dynamic ribbon, analytical UVs, and radial/cavity/halfspace deformers.',
     'examples/kernel_quality.rs': 'Prompt 31 M0/D9: Forma kernel quality & baseline measurement probe.',
     'tests/enhanced_loft_tests.rs': 'Prompt 31 M2: E1a-E1g enhanced loft verification tests.',
     'tests/enhanced_sheet_tests.rs': 'Prompt 31 M3: E2a-E2c enhanced sheet verification tests.',

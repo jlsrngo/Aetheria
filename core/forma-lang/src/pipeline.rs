@@ -576,7 +576,7 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
         "decimate" | "lod" => &["ratio", "faces", "target_faces"],
         "smooth" => &["angle", "weighted"],
         "solidify" => &["t", "thickness", "offset", "open_top"],
-        "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs", "at", "center", "radius", "r", "strength", "dir", "scale", "amp", "octaves", "seed"],
+        "deform" => &["mode", "axis", "path", "corners", "angle", "factor", "subdivs", "at", "center", "radius", "r", "strength", "dir", "scale", "amp", "octaves", "seed", "ridge"],
         "unwrap" | "uv" => &["angle", "margin"],
         "remesh" => &["voxel_size", "size", "smooth"],
         "bisect" => &["normal", "offset", "clear_inner"],
@@ -2555,6 +2555,15 @@ impl<'a> Parser<'a> {
                         forma_core::deform::deform_noise(&mesh, scale, amp, octaves, seed, subdivs, op_id)
                             .map_err(|e| format!("{ctx}: {e}"))
                     }
+                    "worley" => {
+                        let scale = kw.get("scale").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(4.0);
+                        let amp = kw.get("amp").or_else(|| kw.get("strength")).or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.02);
+                        let ridge = kw.get("ridge").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0) > 0.5;
+                        let seed = kw.get("seed").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(42.0).max(0.0) as u64;
+                        let subdivs = whole_count(kw.get("subdivs").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0), &ctx)?;
+                        forma_core::deform::deform_worley(&mesh, scale, amp, ridge, seed, subdivs, op_id)
+                            .map_err(|e| format!("{ctx}: {e}"))
+                    }
                     _ => {
                         let axis = kw.get("axis").or_else(|| pos.get(1))
                             .and_then(|v| v.as_str(&ctx).ok()).and_then(|s| s.chars().next()).unwrap_or('z');
@@ -2593,7 +2602,22 @@ impl<'a> Parser<'a> {
                 let weld = kw.get("weld").or_else(|| kw.get("tol")).or_else(|| pos.first())
                     .map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 let smooth_iters = whole_count(kw.get("smooth").or_else(|| pos.get(1)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0), &ctx)?;
-                forma_core::ops::repair_mesh(&mesh, weld, smooth_iters, op_id).map_err(|e| format!("{ctx}: {e}"))
+                if matches!(self.scene.kernel_profile, forma_core::enhanced::KernelProfile::Enhanced) {
+                    let (mut repaired, _stats) = forma_core::enhanced::repair::repair_topology_enhanced(
+                        &mesh,
+                        weld.max(1e-6),
+                        0.0,
+                        true,
+                        op_id,
+                    );
+                    if smooth_iters > 0 {
+                        let tau = (smooth_iters as f64 * 0.0025).clamp(0.001, 0.05);
+                        repaired = forma_core::enhanced::repair::fair_mesh_cotangent(&repaired, tau, 40.0, true);
+                    }
+                    Ok(repaired)
+                } else {
+                    forma_core::ops::repair_mesh(&mesh, weld, smooth_iters, op_id).map_err(|e| format!("{ctx}: {e}"))
+                }
             }
             "bridge" => {
                 let a_s = kw.get("a").or_else(|| pos.first()).ok_or(format!("{ctx}: missing face selector 'a'"))?.as_str(&ctx)?;

@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "7f3952d872a6a5c3b50091bcce5d3ec485ebb68359b1acfe818490ebd6485d17",
+          "sha256": "e70ca001c777641961d7e5c8344eba6806c6688e9030997191c884a62476bb9d",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -41,7 +41,7 @@
         },
         "src/deform.rs": {
           "status": "patched",
-          "sha256": "b8360e4379b9cddf496fe288b629963ec9a5f699d753cdf2b099619d04cb1900",
+          "sha256": "8b4a2a0fda07a41c8b9276425c878029c61279ff5fd546e78dfb44b1f45477a6",
           "upstreamSha256": "006bc270a99827fa81fbf5f69b29e2156689bc80c565bbde0d3511d5940248dd",
           "patch": "core/forma-patches/forma-core/src/deform.rs.patch",
           "reason": "Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth), 3D Perlin FBM noise, and 3D Worley cellular noise deformers (Loverocks MIT)."
@@ -58,7 +58,7 @@
         },
         "src/enhanced/mod.rs": {
           "status": "overlay",
-          "sha256": "a7224b61433624f74e4236411fab5eaab8a68be23b88554f44a6d9abe9d2c7c5",
+          "sha256": "5714b25f8a01b57deb8c94775f79559612777d9a906281a404ae4a0b43e1d117",
           "reason": "Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash."
         },
         "src/enhanced/quality.rs": {
@@ -85,6 +85,11 @@
           "status": "overlay",
           "sha256": "2a72fd403756e58a5f60cabfb298dacf11994fadea9441ebfa0af1354e7505ab",
           "reason": "Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u."
+        },
+        "src/enhanced/surfaces.rs": {
+          "status": "overlay",
+          "sha256": "69d4f35b7e3c400cdd18cbd0f0b0cadee95cf55b25d122c0e2a9126a2ed092be",
+          "reason": "Universal Geometry Unification Phase 1: Generic watertight capsule, tapered capsule, open surface sheet, conformal spherical patch, topology-frozen dynamic ribbon, analytical UVs, and radial/cavity/halfspace deformers."
         },
         "src/enhanced/sweep.rs": {
           "status": "overlay",
@@ -272,7 +277,7 @@
         },
         "src/pipeline.rs": {
           "status": "patched",
-          "sha256": "c611ed1e34bf2dd73ec0e556a1778214b5dc08fa27f8667eab4c7083d7dd8c93",
+          "sha256": "8273dff08ba5b8cb1e6c62365263d44505939cdf7f4b9437164ee2766b25fa76",
           "upstreamSha256": "40329a800f40eef570464ccb4cd29c39a4b43d2c3384dd5681e42694e76d94e9",
           "patch": "core/forma-patches/forma-lang/src/pipeline.rs.patch",
           "reason": "Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords."

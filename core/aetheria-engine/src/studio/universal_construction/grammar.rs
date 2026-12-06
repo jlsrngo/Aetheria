@@ -586,16 +586,20 @@ pub fn emit_modifier_stage(op: &ModifierOp) -> String {
         }
         ModifierOp::Solidify { thickness } => format!("solidify(t={})", fmt_num(*thickness)),
         ModifierOp::Subsurf { levels } => format!("subsurf(levels={})", (*levels).clamp(1, 3)),
-        ModifierOp::Smooth { iterations, lambda } => {
+        ModifierOp::Smooth { iterations, lambda: _ } => {
             let iters = (*iterations).clamp(1, 12);
-            let lam = lambda.unwrap_or(0.5).clamp(0.05, 0.95);
-            format!("smooth({iters}, {})", fmt_num(lam))
+            format!("repair(smooth={iters})")
         }
         ModifierOp::Deform { kind, amount, axis } => {
+            let param_key = match kind {
+                super::ir::DeformKind::Bend | super::ir::DeformKind::Twist => "angle",
+                _ => "factor",
+            };
             format!(
-                "deform(\"{}\", \"{}\", {})",
+                "deform(\"{}\", \"{}\", {}={})",
                 kind.as_forma_str(),
                 axis,
+                param_key,
                 fmt_num(*amount)
             )
         }
