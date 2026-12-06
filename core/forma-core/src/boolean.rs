@@ -2584,6 +2584,23 @@ pub fn boolean_op(
     Ok(res)
 }
 
+/// Profiled variant of `boolean_op` (Prompt 31 D2/D7).
+pub fn boolean_op_profiled(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    op: BoolOp,
+    b_name: Option<&str>,
+    op_id: u32,
+    profile: crate::enhanced::KernelProfile,
+) -> Result<PolyMesh, String> {
+    match profile {
+        crate::enhanced::KernelProfile::Upstream => boolean_op(a, b, op, b_name, op_id),
+        crate::enhanced::KernelProfile::Enhanced => {
+            crate::enhanced::boolean::boolean_op_enhanced(a, b, op, b_name, op_id)
+        }
+    }
+}
+
 /// Safety net against a boolean that silently returns operand A untouched (or nothing) although
 /// the geometry contradicts it. Only runs when the result looks unchanged or empty, so it is
 /// free otherwise.

@@ -3,6 +3,7 @@
 //! Pure-CPU, deterministic, WASM-safe algorithmic upgrades that keep the Forma-Pipe / Forma-Lang
 //! language, GBNF grammar, and `KernelProfile::Upstream` outputs 100% bit-identical.
 
+pub mod boolean;
 pub mod loft;
 pub mod remesh;
 pub mod sheet;

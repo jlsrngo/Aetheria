@@ -1,7 +1,7 @@
 //! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
-use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
+use crate::boolean::{BoolOp, OverlapCheck};
 use crate::export::export_mesh_with_unit;
 use crate::features::{extract_features, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
@@ -1108,7 +1108,15 @@ impl Scene {
         let a = Arc::clone(self.get_part(target)?);
         let b = Arc::clone(self.get_part(other)?);
         let op = self.next_op();
-        let res = boolean_op(&a, &b, op_kind, Some(other), op).map_err(SceneError::OpFailed)?;
+        let res = crate::boolean::boolean_op_profiled(
+            &a,
+            &b,
+            op_kind,
+            Some(other),
+            op,
+            self.kernel_profile,
+        )
+        .map_err(SceneError::OpFailed)?;
         let inv = self.set_part(target, res)?;
         if !keep_other && target != other {
             self.parts.remove(other);
