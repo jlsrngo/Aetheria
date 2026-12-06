@@ -936,6 +936,45 @@ pub fn make_sheet(
     wrap_u: bool,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    make_sheet_profiled(
+        grid,
+        thickness,
+        wrap_u,
+        op_id,
+        crate::enhanced::KernelProfile::Upstream,
+        200_000,
+    )
+    .map(|(m, _)| m)
+}
+
+/// Profiled variant of `make_sheet` (Prompt 31 D2/D5).
+pub fn make_sheet_profiled(
+    grid: &[Vec<Vec3>],
+    thickness: f64,
+    wrap_u: bool,
+    op_id: u32,
+    profile: crate::enhanced::KernelProfile,
+    max_faces_per_part: usize,
+) -> Result<(PolyMesh, Option<String>), String> {
+    let owned_grid;
+    let (grid, warning) = if matches!(profile, crate::enhanced::KernelProfile::Enhanced) {
+        let (refined, warn) =
+            crate::enhanced::sheet::refine_sheet_grid_enhanced(grid, wrap_u, max_faces_per_part);
+        owned_grid = refined;
+        (owned_grid.as_slice(), warn)
+    } else {
+        (grid, None)
+    };
+    let m = make_sheet_inner(grid, thickness, wrap_u, op_id)?;
+    Ok((m, warning))
+}
+
+fn make_sheet_inner(
+    grid: &[Vec<Vec3>],
+    thickness: f64,
+    wrap_u: bool,
+    op_id: u32,
+) -> Result<PolyMesh, String> {
     let rows = grid.len();
     if rows < 2 {
         return Err("sheet requires at least 2 rows of 3D points".into());

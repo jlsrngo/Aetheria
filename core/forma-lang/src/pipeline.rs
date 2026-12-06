@@ -1911,8 +1911,19 @@ impl<'a> Parser<'a> {
                     forma_core::primitives::make_sheet_smooth(&grid, subdiv.max(2), thickness, wrap_u, op_id)
                         .map_err(|e| format!("{ctx}: {e}"))?
                 } else {
-                    forma_core::primitives::make_sheet(&grid, thickness, wrap_u, op_id)
-                        .map_err(|e| format!("{ctx}: {e}"))?
+                    let (m, warn) = forma_core::primitives::make_sheet_profiled(
+                        &grid,
+                        thickness,
+                        wrap_u,
+                        op_id,
+                        self.scene.kernel_profile,
+                        self.scene.max_faces_per_part,
+                    )
+                    .map_err(|e| format!("{ctx}: {e}"))?;
+                    if let Some(w) = warn {
+                        self.scene.eval_warnings.push(w);
+                    }
+                    m
                 }
             }
             "thread" | "helix" => {

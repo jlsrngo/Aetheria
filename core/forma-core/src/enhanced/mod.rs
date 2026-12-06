@@ -4,6 +4,7 @@
 //! language, GBNF grammar, and `KernelProfile::Upstream` outputs 100% bit-identical.
 
 pub mod loft;
+pub mod sheet;
 
 use crate::mesh::PolyMesh;
 use serde::{Deserialize, Serialize};
