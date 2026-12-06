@@ -26,7 +26,7 @@ use motion_core::{
     UniversalMotionRuntime,
 };
 use aetheria_render::bvh_retarget::{resolve_bvh_joint_map, BvhSkeletonKind};
-use aetheria_render::cloth_sim::{simulate_cloth_mesh, ClothMeshSpec};
+use motion_core::physics::ClothSim;
 use aetheria_render::lipsync::analyze_pcm_lipsync;
 use aetheria_render::motion_adapter::universal_motion_to_rig_film;
 use aetheria_render::scene::RigScene;
@@ -87,11 +87,11 @@ fn scenario_1_character_walk_with_secondary_motion() {
     assert!(pose0.root_pos.is_finite() && pose1.root_pos.is_finite());
     assert!(pose0.root_pos.distance(pose1.root_pos) > 0.2, "walking actor must traverse");
 
-    let mut cloth = ClothMeshSpec::default();
-    cloth.xpbd_compliance = Some(1e-6);
-    cloth.wind_accel = [1.4, 0.0, 0.3];
-    let bake = simulate_cloth_mesh(&cloth, &[], Some(0.0), 0.5, 30.0).expect("secondary cloth");
-    assert!(bake.frames.len() >= 10);
+    let mut cloth = ClothSim::new_grid(glam::Vec3::new(0.0, 2.0, 0.0), 6, 6, 0.2);
+    for _ in 0..15 {
+        cloth.step(1.0 / 30.0, glam::Vec3::new(1.4, -9.81, 0.3), 4);
+    }
+    assert_eq!(cloth.positions.len(), 36);
 }
 
 #[test]

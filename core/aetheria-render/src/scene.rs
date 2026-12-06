@@ -57,8 +57,6 @@ pub struct RigScene {
     unified_rigs_cache: HashMap<String, crate::unified_anime_base::UnifiedAnimeRig>,
     retargeted_clips_cache: HashMap<String, GltfAnimClip>,
     union_fit_cameras: HashMap<usize, Camera3D>,
-    baked_cloth_meshes: Vec<crate::scene_physics::BakedSceneCloth>,
-    baked_physics: Option<std::sync::Arc<crate::bake::PhysicsBake>>,
     vo_lipsync: Option<LipSyncTrack>,
 }
 
@@ -68,12 +66,6 @@ impl RigScene {
         spec.validate()?;
         let actor_styles = resolve_actor_styles(&spec, project_root.as_deref())?;
         let caches = preload_scene_assets(&spec, project_root.as_deref(), &actor_styles)?;
-        let baked_physics =
-            crate::scene_physics::prebake_scene_physics_with_root(&spec, project_root.as_deref())?;
-        let baked_cloth_meshes = crate::scene_physics::prebake_scene_cloth_meshes_with_physics(
-            &spec,
-            baked_physics.as_deref(),
-        )?;
 
         let mut scene = Self {
             spec,
@@ -92,8 +84,6 @@ impl RigScene {
             unified_rigs_cache: caches.unified_rigs_cache,
             retargeted_clips_cache: caches.retargeted_clips_cache,
             union_fit_cameras: HashMap::new(),
-            baked_cloth_meshes,
-            baked_physics,
             vo_lipsync: caches.vo_lipsync,
         };
         scene.validate_skin_presets()?;
@@ -139,8 +129,7 @@ impl RigScene {
                 for &actor in &target_actors {
                     let (_, pose) = self.eval_actor_pose_at(actor, &prop_map, ts, None);
                     let a_props = self.actor_props(actor);
-                    let mut skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
-            crate::scene_physics::apply_actor_constraints_to_skeleton(&mut skel, &actor.constraints);
+                    let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
                     let actor_h = actor
                         .model_path
                         .as_deref()
@@ -359,11 +348,8 @@ impl RigScene {
                 WorldSkeleton::solve(&p, a_props, a.scale)
             })
         };
-        let mut resolved =
+        let resolved =
             resolve_scene_props_with_history(&self.spec.stage.props, &skels, Some(&sample_actor), t);
-        if let Some(ref bake) = self.baked_physics {
-            crate::scene_physics::apply_physics_bake_to_props(bake, &self.spec, t, &mut resolved);
-        }
         resolved
     }
 
@@ -879,8 +865,7 @@ impl RigScene {
                 &spring_cfgs,
                 |tau| self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None).1,
             );
-            let mut skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
-            crate::scene_physics::apply_actor_constraints_to_skeleton(&mut skel, &actor.constraints);
+            let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
 
             // Stateless deterministic spring-bone bounce for hair & bowtie (params from character data)
             let style_ref = self.actor_styles.get(&actor.id);
@@ -1005,20 +990,12 @@ impl RigScene {
                 WorldSkeleton::solve(&p, a_props, a.scale)
             })
         };
-        let mut prop_overrides = resolve_scene_props_with_history(
+        let prop_overrides = resolve_scene_props_with_history(
             &self.spec.stage.props,
             &actor_skel_map,
             Some(&sample_actor_hist),
             t,
         );
-        if let Some(ref bake) = self.baked_physics {
-            crate::scene_physics::apply_physics_bake_to_props(
-                bake,
-                &self.spec,
-                t,
-                &mut prop_overrides,
-            );
-        }
         let final_prop_pos_map: HashMap<String, Vec3> = prop_overrides
             .iter()
             .map(|(k, &(p, _, _))| (k.clone(), p))
@@ -1207,15 +1184,6 @@ impl RigScene {
             extra_draw_hook(actor, skel, renderer, &mut items);
         }
 
-        if !self.baked_cloth_meshes.is_empty() {
-            crate::scene_physics::emit_baked_cloth_draw_items(
-                &self.baked_cloth_meshes,
-                t,
-                renderer,
-                &mut items,
-            );
-        }
-
         if !self.spec.emitters.is_empty() {
             for (e_idx, em) in self.spec.emitters.iter().enumerate() {
                 if t < em.t[0] || t > em.t[1] {
@@ -1322,8 +1290,7 @@ impl RigScene {
         for actor in &self.spec.actors {
             let a_props = self.actor_props(actor);
             let (_, pose) = self.eval_actor_pose_at(actor, &prop_map, t, None);
-            let mut skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
-            crate::scene_physics::apply_actor_constraints_to_skeleton(&mut skel, &actor.constraints);
+            let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
             actor_positions.insert(actor.id.clone(), pose.root_pos);
             solved.push((actor, skel));
         }

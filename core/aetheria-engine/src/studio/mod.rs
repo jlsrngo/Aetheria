@@ -68,8 +68,10 @@ pub mod universal_interpreter;
 pub mod visual_eval;
 pub mod visual_hash;
 
+#[cfg(feature = "social")]
+use axum::routing::delete;
 use axum::{
-    routing::{delete, get, post},
+    routing::{get, post},
     Router,
 };
 

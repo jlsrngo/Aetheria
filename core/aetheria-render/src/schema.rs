@@ -87,12 +87,12 @@ pub struct RigFilmSpec {
     pub timeline: Vec<TimelineBeat>,
     #[serde(default)]
     pub camera: Vec<CameraBeat>,
-    /// Optional deterministic `rapier3d` rigid-body scene baked on load to drive matching `stage.props`.
+    /// Optional physics payload (simulated externally in `motion-core`, not inside the renderer).
     #[serde(default)]
-    pub physics: Option<crate::rigid_body::PhysicsSceneSpec>,
-    /// Optional pre-baked physics timeline driving matching `stage.props` at O(1) cost per frame.
+    pub physics: Option<serde_json::Value>,
+    /// Optional pre-baked physics timeline payload.
     #[serde(default, alias = "physicsBake")]
-    pub physics_bake: Option<crate::bake::PhysicsBake>,
+    pub physics_bake: Option<serde_json::Value>,
     /// Optional style pack ID or workspace `*.style.json` path (`aetheria.style/v1`).
     #[serde(default)]
     pub style: Option<String>,
@@ -324,14 +324,10 @@ impl RigFilmSpec {
                 }
             }
         }
-        if let Some(ref phys) = self.physics {
-            crate::rigid_body::validate_physics_scene(phys)?;
-        }
         for cm in &self.stage.cloth_meshes {
             if cm.id.trim().is_empty() {
                 return Err("[PERIKSA] stage.clothMeshes entry id cannot be empty".to_string());
             }
-            crate::cloth_sim::validate_cloth_spec(&cm.spec, &cm.capsules)?;
         }
         for actor in &self.actors {
             if !actor.constraints.is_empty() {
@@ -344,7 +340,6 @@ impl RigFilmSpec {
                         actor.id
                     ));
                 }
-                crate::cloth_sim::validate_cloth_spec(&cm.spec, &cm.capsules)?;
             }
         }
         crate::universal_motion::validate_universal_spec(self)?;
@@ -365,13 +360,14 @@ pub struct ClothPinBinding {
 #[serde(rename_all = "camelCase")]
 pub struct ClothMeshSceneSpec {
     pub id: String,
-    pub spec: crate::cloth_sim::ClothMeshSpec,
+    #[serde(default)]
+    pub spec: serde_json::Value,
     #[serde(default)]
     pub color: Option<String>,
     #[serde(default)]
     pub floor_y: Option<f32>,
     #[serde(default)]
-    pub capsules: Vec<crate::cloth_sim::CapsuleCollider>,
+    pub capsules: Vec<serde_json::Value>,
     #[serde(default)]
     pub sample_fps: Option<f32>,
     /// Optional per-vertex bone pin bindings (`[{index, bone, offsetLocal}]`) evaluated per frame.

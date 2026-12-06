@@ -18,7 +18,6 @@ forma-core = { path = "../forma-core" }
 forma-lang = { path = "../forma-lang" }
 forma-print = { path = "../forma-print" }
 glam = { version = "0.29", features = ["bytemuck"] }
-rapier3d = { version = "0.36", features = ["enhanced-determinism"] }
 wgpu = "24"
 bytemuck = { version = "1.25", features = ["derive"] }
 serde = { version = "1.0", features = ["derive"] }

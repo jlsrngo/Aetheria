@@ -22,7 +22,7 @@ use std::sync::{Mutex, OnceLock};
 const MAX_PREVIEW_FRAMES: usize = 16;
 const MAX_STORY_QC_FRAMES: usize = 24;
 const PREVIEW_VISION_MAX_EDGE: u32 = 960;
-pub(crate) const DEFAULT_REFERENCE_PASS_THRESHOLD: f64 = 0.85;
+pub const DEFAULT_REFERENCE_PASS_THRESHOLD: f64 = 0.85;
 pub const RELATIVE_PREVIEW_POSITIONS: [f64; 4] = [0.10, 0.35, 0.60, 0.85];
 
 pub(crate) fn compute_preview_capture_scale(width: u32, height: u32, max_edge: u32) -> f64 {

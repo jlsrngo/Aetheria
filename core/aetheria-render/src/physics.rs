@@ -195,12 +195,19 @@ where
     evaluate_verlet_chain_with_colliders(t, fps, params, &[], sample_anchor)
 }
 
+#[derive(Debug, Clone, Copy)]
+pub struct CapsuleCollider {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub radius: f32,
+}
+
 /// Evaluates a stateless deterministic Verlet chain with optional body capsule colliders.
 pub fn evaluate_verlet_chain_with_colliders<F>(
     t: f32,
     fps: f32,
     params: VerletChainParams,
-    body_capsules: &[crate::cloth_sim::CapsuleCollider],
+    body_capsules: &[CapsuleCollider],
     sample_anchor: F,
 ) -> Vec<Vec3>
 where

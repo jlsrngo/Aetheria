@@ -314,7 +314,7 @@ pub fn reconcile_per_scene_snapshots_and_rollback(
     rolled_back
 }
 
-pub(crate) fn record_fidelity_score_in_map(
+pub fn record_fidelity_score_in_map(
     store: &mut HashMap<String, Vec<f64>>,
     project_key: &str,
     overall: f64,
@@ -333,7 +333,7 @@ pub(crate) fn record_fidelity_score_in_map(
     }
 }
 
-pub(crate) fn record_fidelity_score(project_key: &str, overall: f64) -> FidelityHistorySummary {
+pub fn record_fidelity_score(project_key: &str, overall: f64) -> FidelityHistorySummary {
     let mut guard = fidelity_history_store()
         .lock()
         .unwrap_or_else(|e| e.into_inner());

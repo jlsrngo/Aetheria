@@ -8,7 +8,7 @@ use motion_core::{
     UniversalActor, UniversalCamera, UniversalDomain, UniversalMotionDoc, UniversalObject,
     UniversalTarget, UniversalTimelineItem, CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
 };
-use aetheria_render::physics_intent::compile_physics_intent_json;
+use crate::studio::physics_bridge::evaluate_intent_with_shared_cache;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -162,7 +162,12 @@ pub fn compile_scene_plan_to_doc(
 
     let mut validated_physics_dur = 0.0f32;
     if let Some(ref phys_val) = plan.physics {
-        let (_, _, dur, _) = compile_physics_intent_json(phys_val.clone())?;
+        let res = evaluate_intent_with_shared_cache(phys_val.clone())?;
+        let dur = res
+            .get("durationSec")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32)
+            .unwrap_or(1.5);
         validated_physics_dur = dur;
         max_t = max_t.max(dur);
     }

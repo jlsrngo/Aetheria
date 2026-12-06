@@ -163,12 +163,16 @@ fn u4_physics_connected_moves_prop_deterministically_and_rejects_forbidden_field
     let out2 = orchestrate_motion(req).expect("orchestrate 2");
     let film1 = universal_motion_to_rig_film(&out1.doc, 128, 128).expect("film1");
     let film2 = universal_motion_to_rig_film(&out2.doc, 128, 128).expect("film2");
-    let bake1 = film1.physics_bake.as_ref().expect("physics bake");
-    let bake2 = film2.physics_bake.as_ref().expect("physics bake");
-    let p0 = bake1.sample_at(0.0).bodies["drop_ball"].position;
-    let p1 = bake1.sample_at(0.6).bodies["drop_ball"].position;
-    assert!((p0[1] - p1[1]).abs() > 0.2, "ball must fall under gravity: {p0:?} -> {p1:?}");
-    assert_eq!(serde_json::to_vec(bake1).unwrap(), serde_json::to_vec(bake2).unwrap(), "physics bake deterministic 2x");
+    assert_eq!(serde_json::to_vec(&film1).unwrap(), serde_json::to_vec(&film2).unwrap(), "film adaptation deterministic 2x");
+    // Physics simulation is now evaluated via `motion-core::physics` through `physics_bridge`
+    let phys_out = aetheria_engine::studio::physics_bridge::evaluate_intent_with_shared_cache(
+        serde_json::json!({"intent": "drop", "height": 2.0, "durationSec": 0.6, "fps": 30.0}),
+    )
+    .expect("motion-core physics drop");
+    let frames = phys_out["frames"].as_array().expect("frames array");
+    let y0 = frames.first().unwrap()["pos"][1].as_f64().unwrap();
+    let y1 = frames.last().unwrap()["pos"][1].as_f64().unwrap();
+    assert!((y0 - y1).abs() > 0.2, "ball must fall under gravity: {y0} -> {y1}");
 
     // Forbidden fields rejected
     let bad = OrchestrateMotionRequest {

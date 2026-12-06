@@ -363,7 +363,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.physics_rapier".to_string(),
                 name: "Rapier3D Declarative Physics & Ballistics".to_string(),
-                adapter_entrypoint: "studio::physics_bridge+aetheria_render::physics_intent".to_string(),
+                adapter_entrypoint: "studio::physics_bridge+motion_core::physics".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::RigidBodyPhysics,
                     MotionCapabilityId::StaticMeshCollision,
@@ -377,7 +377,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
                     JointOrTransformTarget::SceneObjects,
                 ],
                 readiness: EngineReadiness::ProductionReady,
-                notes: "Fixed-step Rapier3D physics bake with strict physics_intent parameter guard.".to_string(),
+                notes: "Fixed-step motion-core CPU physics bake with strict physics_intent parameter guard.".to_string(),
             },
             SpecializedEngineDescriptor {
                 id: "engine.mocap_retarget".to_string(),
@@ -415,7 +415,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.cloth_sim".to_string(),
                 name: "XPBD Cloth & Soft Garment Solver".to_string(),
-                adapter_entrypoint: "aetheria_render::cloth_sim".to_string(),
+                adapter_entrypoint: "motion_core::physics::ClothSim".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::ClothDeform,
                     MotionCapabilityId::BoneCollidedCloth,

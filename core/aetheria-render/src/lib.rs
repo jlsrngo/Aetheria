@@ -3,7 +3,6 @@
 pub mod angular_spring;
 pub mod animation_state;
 pub mod asset_manifest;
-pub mod bake;
 pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
@@ -17,7 +16,6 @@ pub mod character_def;
 mod character_head;
 mod character_limbs;
 pub mod character_presets;
-pub mod cloth_sim;
 pub mod constraints;
 pub mod auto_weight;
 pub mod control_channels;
@@ -60,7 +58,6 @@ pub mod part_spec;
 pub mod part_tree;
 pub mod particle_3d;
 pub mod physics;
-pub mod physics_intent;
 pub mod procedural;
 pub mod procedural_locomotion;
 pub mod qa;
@@ -69,17 +66,13 @@ pub mod recipe;
 pub mod renderer;
 pub mod rig_core_bridge;
 pub mod rigged_glb;
-pub mod rigid_body;
 pub mod scene;
 mod scene_assets;
-mod scene_physics;
 pub mod schema;
 pub mod sheet_ingest;
 pub mod sheet_palette;
 pub mod silhouette_qa;
-pub mod sim_core;
 pub mod skeleton;
-pub mod soft_body;
 pub mod skin25d;
 pub mod unified_anime_base;
 pub mod vector2d;
@@ -129,31 +122,9 @@ pub use part_tree::{
     apply_palette_swap_rgba, eval_part_tree_world, validate_part_tree_and_skins, CutoutSkinSpec,
     PaletteSwapEntry, PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
 };
-pub use cloth_sim::{
-    simulate_cloth_mesh, validate_cloth_spec, CapsuleCollider, ClothBakeResult, ClothFrameSnapshot,
-    ClothMeshSim, ClothMeshSpec, MAX_CLOTH_PARTICLES,
-};
 pub use constraints::{
     apply_rig_constraints, validate_rig_constraint_stack, CopyRotationMix, RigBonePose,
     RigConstraintKind, RigConstraintSpec, TrackAxis,
-};
-pub use physics_intent::{
-    compile_physics_intent_json, evaluate_physics_intent_cached, validate_intent_json_raw,
-    PhysicsIntentDoc, PhysicsIntentResult, PhysicsObjectParams,
-};
-pub use bake::{
-    compute_physics_bake_key, PhysicsBake, PhysicsBakeCache, DEFAULT_BAKE_CACHE_MAX_BYTES,
-    DEFAULT_BAKE_CACHE_MAX_ENTRIES,
-};
-pub use rigid_body::{
-    simulate_physics_scene, validate_physics_scene, BodyPoseSnapshot, CompoundPartSpec,
-    ContactEventRecord, PhysicsBodyKind, PhysicsBodySpec, PhysicsJointKind, PhysicsJointSpec,
-    PhysicsSceneSpec, PhysicsShapeSpec, PhysicsSimResult, PhysicsStepFrame, PhysicsWorld,
-    RigidBody, DEFAULT_FIXED_DT, DEFAULT_GRAVITY_M_S2, PHYSICS_SOLVER_VERSION,
-};
-pub use scene_physics::{
-    bake_actor_bone_bound_cloth, build_skeleton_capsules, load_collider_profile,
-    resolve_physics_mesh_refs,
 };
 pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
