@@ -425,21 +425,20 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
                             .map(|i| {
                                 let a = 2.0 * PI * (i as f64) / (segs as f64);
                                 format!(
-                                    "({}, {}, {})",
+                                    "({}, {})",
                                     fmt_num(cx + rx * a.cos()),
-                                    fmt_num(cy + ry * a.sin()),
-                                    fmt_num(*z)
+                                    fmt_num(cy + ry * a.sin())
                                 )
                             })
                             .collect();
-                        sec_strs.push(format!("[{}]", ring.join(", ")));
+                        sec_strs.push(format!("({}, [{}])", fmt_num(*z), ring.join(", ")));
                     }
                     LoftSectionSpec::Polygon { z, points } => {
                         let ring: Vec<String> = points
                             .iter()
-                            .map(|&[x, y]| format!("({}, {}, {})", fmt_num(x), fmt_num(y), fmt_num(*z)))
+                            .map(|&[x, y]| format!("({}, {})", fmt_num(x), fmt_num(y)))
                             .collect();
-                        sec_strs.push(format!("[{}]", ring.join(", ")));
+                        sec_strs.push(format!("({}, [{}])", fmt_num(*z), ring.join(", ")));
                     }
                 }
             }
@@ -594,15 +593,15 @@ pub fn emit_modifier_stage(op: &ModifierOp) -> String {
         }
         ModifierOp::Deform { kind, amount, axis } => {
             format!(
-                "deform(\"{}\", {}, \"{}\")",
+                "deform(\"{}\", \"{}\", {})",
                 kind.as_forma_str(),
-                fmt_num(*amount),
-                axis
+                axis,
+                fmt_num(*amount)
             )
         }
         ModifierOp::Mirror { axis, merge } => {
-            let m = if *merge { 1 } else { 0 };
-            format!("mirror(\"{axis}\", merge={m})")
+            let u = if *merge { 1 } else { 0 };
+            format!("mirror(\"{axis}\", union={u})")
         }
         ModifierOp::LinearArray { count, step } => format!(
             "array({}, ({}, {}, {}))",
@@ -668,7 +667,7 @@ pub fn compile_ir_to_forma_pipe(
             SpatialRelation::SymmetricPair { mirror_of, axis } => {
                 // Mirror the sibling part across the specified axis without duplicating geometry code.
                 stages.push(mirror_of.clone());
-                stages.push(format!("mirror(\"{axis}\", merge=0)"));
+                stages.push(format!("mirror(\"{axis}\", union=0)"));
             }
             _ => {
                 stages.push(emit_geometry_expr(&comp.geometry));

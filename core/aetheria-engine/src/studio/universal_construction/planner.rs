@@ -87,7 +87,7 @@ pub fn plan_and_build(ir: &ConstructionIr) -> Result<(ConstructionBuildResult, F
         match &comp.placement {
             SpatialRelation::SymmetricPair { mirror_of, axis } => {
                 stages.push(mirror_of.clone());
-                stages.push(format!("mirror(\"{axis}\", merge=0)"));
+                stages.push(format!("mirror(\"{axis}\", union=0)"));
             }
             _ => {
                 stages.push(emit_geometry_expr(&comp.geometry));
@@ -151,11 +151,11 @@ pub fn plan_and_build(ir: &ConstructionIr) -> Result<(ConstructionBuildResult, F
                             format!("[PERIKSA] target '{target}' not yet materialized")
                         })?;
                         let mut probe = FormaSceneSession::new();
-                        let probe_stmt = format!("_probe = {}", stages.join(" | "));
+                        let probe_stmt = format!("probe_mesh = {}", stages.join(" | "));
                         probe.eval_script(Dialect::Pipe, &probe_stmt, false)?;
                         let probe_mesh = probe
                             .scene
-                            .get_part("_probe")
+                            .get_part("probe_mesh")
                             .map_err(|e| format!("[PERIKSA] flush probe failed: {e}"))?;
                         let (p_min, p_max) = part_bbox(&probe_mesh);
                         let ax_idx = match axis.to_ascii_lowercase().as_str() {

@@ -6,9 +6,9 @@ import { handleFormaWorkerRequest } from "./forma.worker";
 
 function resolveCompiledWasmPath(): string | null {
   const candidates = [
-    path.resolve(process.cwd(), "public", "wasm", "forma.wasm"),
-    path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "wasm-release", "forma_wasm.wasm"),
     path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "debug", "forma_wasm.wasm"),
+    path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "wasm-release", "forma_wasm.wasm"),
+    path.resolve(process.cwd(), "public", "wasm", "forma.wasm"),
   ];
   return candidates.find((p) => fs.existsSync(p)) ?? null;
 }
@@ -92,7 +92,7 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
   });
 
   it("handles worker eval, scene export (materials preserved), features, verifyQuality, and clean error propagation", async () => {
-    const wasmBytes = fs.readFileSync(resolveCompiledWasmPath());
+    const wasmBytes = fs.readFileSync(COMPILED_WASM_PATH!);
 
     // 1. Character IR in worker
     const evalChar = await handleFormaWorkerRequest({
@@ -163,5 +163,25 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     if (!badRes.ok) {
       expect(badRes.error.length).toBeGreaterThan(0);
     }
+
+    // 5. Universal Construction Enhanced Profile & Variable-Profile / Tapered Sweep parity
+    const universalScript = [
+      'duct = sweep(profiles=[[(-0.18,-0.18),(0.18,-0.18),(0.18,0.18),(-0.18,0.18)],[(0.10,0.0),(0.0,0.10),(-0.10,0.0),(0.0,-0.10)]], path=[(0,0,0),(0.08,0.10,0.4),(0.22,0.16,0.8)], twist=20)',
+      'lock = sweep(profile=[(0.04,0.0),(0.0,0.025),(-0.04,0.0),(0.0,-0.02)], path=[(0.35,0,0.6),(0.40,0,0.4),(0.42,-0.02,0.15)], scales=[(0.0,0.8),(0.4,1.25),(1.0,0.15)])',
+    ].join("\n");
+    const enhEval = await handleFormaWorkerRequest({
+      id: 5,
+      op: "eval",
+      code: universalScript,
+      strict: true,
+      profile: "enhanced",
+      wasmUrl: wasmBytes,
+    });
+    expect(enhEval.ok).toBe(true);
+    if (!enhEval.ok) throw new Error(enhEval.error);
+    expect(enhEval.observation?.parts.duct?.watertight).toBe(true);
+    expect(enhEval.observation?.parts.duct?.non_manifold_edges).toBe(0);
+    expect(enhEval.observation?.parts.lock?.watertight).toBe(true);
+    expect(enhEval.observation?.parts.lock?.non_manifold_edges).toBe(0);
   });
 });
