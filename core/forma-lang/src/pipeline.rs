@@ -2521,7 +2521,14 @@ impl<'a> Parser<'a> {
                 let vs = kw.get("voxel_size").or_else(|| kw.get("size")).or_else(|| pos.first())
                     .map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);
                 let smooth_iters = whole_count(kw.get("smooth").map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0), &ctx)?;
-                forma_core::remesh::remesh_voxel_ext(&mesh, vs, smooth_iters, op_id).map_err(|e| format!("{ctx}: {e}"))
+                forma_core::remesh::remesh_voxel_ext_profiled(
+                    &mesh,
+                    vs,
+                    smooth_iters,
+                    op_id,
+                    self.scene.kernel_profile,
+                )
+                .map_err(|e| format!("{ctx}: {e}"))
             }
             "repair" => {
                 let weld = kw.get("weld").or_else(|| kw.get("tol")).or_else(|| pos.first())

@@ -790,7 +790,41 @@ pub fn remesh_voxel_ext(
     smooth_iters: usize,
     op_id: u32,
 ) -> Result<PolyMesh, String> {
+    remesh_voxel_ext_profiled(
+        mesh,
+        voxel_size,
+        smooth_iters,
+        op_id,
+        crate::enhanced::KernelProfile::Upstream,
+    )
+}
+
+/// Profiled variant of `remesh_voxel_ext` (Prompt 31 D2/D6).
+/// `Upstream` is bit-identical to Surface Nets; `Enhanced` applies Dual-Contouring QEF
+/// vertex placement with per-vertex Surface Nets fallback.
+pub fn remesh_voxel_ext_profiled(
+    mesh: &PolyMesh,
+    voxel_size: f64,
+    smooth_iters: usize,
+    op_id: u32,
+    profile: crate::enhanced::KernelProfile,
+) -> Result<PolyMesh, String> {
     let mut out = remesh_voxel(mesh, voxel_size, op_id)?;
+    if matches!(profile, crate::enhanced::KernelProfile::Enhanced) {
+        let bb = mesh.aabb();
+        let sz = bb.size();
+        let diag = sz.len().max(1e-4);
+        let mut h = if voxel_size.is_finite() && voxel_size > 1e-5 {
+            voxel_size
+        } else {
+            diag / 28.0
+        };
+        let max_axis = sz.x.max(sz.y).max(sz.z);
+        if max_axis / h > 128.0 {
+            h = max_axis / 128.0;
+        }
+        crate::enhanced::remesh::refine_remesh_dual_contouring_qef(mesh, &mut out, h);
+    }
     if smooth_iters > 0 {
         crate::ops::taubin_smooth_in_place(&mut out, smooth_iters.min(24), 0.5, -0.53);
         out.ensure_outward_winding();
