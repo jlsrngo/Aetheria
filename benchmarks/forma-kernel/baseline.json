@@ -1,0 +1,174 @@
+{
+  "boolean_fuzz": [
+    {
+      "class": "generic",
+      "err": 0,
+      "ops": 180,
+      "overlap_bad": 0,
+      "seconds": 4.1559716,
+      "seed": 11,
+      "topo_bad": 0,
+      "touch_only": 0,
+      "vol_bad": 0,
+      "vol_checked": 60
+    },
+    {
+      "class": "aligned/koplanar",
+      "err": 0,
+      "ops": 300,
+      "overlap_bad": 8,
+      "seconds": 6.4347411,
+      "seed": 22,
+      "topo_bad": 9,
+      "touch_only": 1,
+      "vol_bad": 7,
+      "vol_checked": 91
+    },
+    {
+      "class": "touching/grazing",
+      "err": 0,
+      "ops": 150,
+      "overlap_bad": 0,
+      "seconds": 0.1609115,
+      "seed": 33,
+      "topo_bad": 0,
+      "touch_only": 0,
+      "vol_bad": 0,
+      "vol_checked": 50
+    }
+  ],
+  "e1_loft": [
+    {
+      "faces": 258,
+      "k": 5,
+      "max_dihedral_deg": 38.990945798479885,
+      "max_radial_err": 0.058367373946553225,
+      "shape": "sphere",
+      "volume": 3.7232790087974057,
+      "watertight": true
+    },
+    {
+      "faces": 514,
+      "k": 9,
+      "max_dihedral_deg": 19.510457528683677,
+      "max_radial_err": 0.015597019990826744,
+      "shape": "sphere",
+      "volume": 4.061773346383544,
+      "watertight": true
+    },
+    {
+      "faces": 1026,
+      "k": 17,
+      "max_dihedral_deg": 9.758483429968331,
+      "max_radial_err": 0.004809041915996182,
+      "shape": "sphere",
+      "volume": 4.149548153887042,
+      "watertight": true
+    },
+    {
+      "faces": 322,
+      "k": 6,
+      "max_dihedral_deg": 32.82641971429829,
+      "max_radial_err": 0.03755183771755555,
+      "shape": "vase",
+      "watertight": true
+    }
+  ],
+  "e2_sheet": [
+    {
+      "faces": 48,
+      "kind": "sin_cos_5x5",
+      "max_dihedral_deg": 13.80072044071667,
+      "max_err": 0.03025911016029287,
+      "watertight": true
+    },
+    {
+      "faces": 96,
+      "kind": "sin_cos_7x7",
+      "max_dihedral_deg": 10.371063958954673,
+      "max_err": 0.019281348182348456,
+      "watertight": true
+    }
+  ],
+  "e3_remesh": [
+    {
+      "corner_err": 0.039466066235167865,
+      "corner_err_pct": 3.9466066235167867,
+      "faces": 1536,
+      "seconds": 0.0439028,
+      "shape": "kotak",
+      "vol_ratio": 0.9999710280633886,
+      "voxel": 0.0,
+      "watertight": true
+    },
+    {
+      "corner_err": 0.02783146738124404,
+      "corner_err_pct": 2.7831467381244037,
+      "faces": 2400,
+      "seconds": 0.0670473,
+      "shape": "kotak",
+      "vol_ratio": 0.9999858118749172,
+      "voxel": 0.05,
+      "watertight": true
+    },
+    {
+      "corner_err": 0.020401678355680346,
+      "corner_err_pct": 68.00559451893449,
+      "faces": 880,
+      "seconds": 0.0125161,
+      "shape": "pelat",
+      "vol_ratio": 0.9997898801080334,
+      "voxel": 0.0,
+      "watertight": true
+    },
+    {
+      "corner_err": 0.024491504097092213,
+      "corner_err_pct": 81.63834699030737,
+      "faces": 880,
+      "seconds": 0.0110366,
+      "shape": "pelat",
+      "vol_ratio": 0.9997516401559278,
+      "voxel": 0.05,
+      "watertight": true
+    },
+    {
+      "faces": 1434,
+      "seconds": 0.0195668,
+      "shape": "silinder",
+      "vol_ratio": 0.9999813871601666,
+      "voxel": 0.0,
+      "watertight": true
+    },
+    {
+      "faces": 1248,
+      "seconds": 0.0193866,
+      "shape": "bola",
+      "vol_ratio": 0.999983497270614,
+      "voxel": 0.0,
+      "watertight": true
+    }
+  ],
+  "e5_conditional": {
+    "decimate_sphere": {
+      "faces_after": 552,
+      "faces_before": 1104,
+      "hausdorff_pct_diag": 0.5577350601864622,
+      "tags_after": 1,
+      "tags_before": 1
+    },
+    "deform_bend": {
+      "faces": 768,
+      "max_dihedral_deg": 84.37499999999999,
+      "watertight": true
+    },
+    "solidify_sphere": {
+      "faces": 576,
+      "volume": 0.22316381097524404,
+      "watertight": true
+    },
+    "sweep_helix": {
+      "faces": 98,
+      "watertight": true
+    }
+  }
+}
