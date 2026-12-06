@@ -17,6 +17,7 @@ pub mod registry;
 pub mod runtime;
 pub mod visual_effects;
 pub mod world;
+pub mod xpbd_softbody;
 
 pub use contract::{
     migrate_universal_motion_json, validate_universal_motion_doc,
@@ -74,3 +75,7 @@ pub use physics::{
     ClothSim, ColliderShape, ContactEvent, PhysicsConstraint, PhysicsWorld, RigidBodyState,
 };
 pub use world::{SimulationWorld, WorldSnapshot};
+pub use xpbd_softbody::{
+    XpbdDihedralBendConstraint, XpbdEdgeConstraint, XpbdLraConstraint, XpbdSkinBackstop,
+    XpbdSoftBody, XpbdSoftBodyConfig, XpbdSphereCollider,
+};
