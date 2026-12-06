@@ -39,6 +39,8 @@ dependencies = [
  "bytes",
  "chrono",
  "crc32fast",
+ "forma-core",
+ "forma-lang",
  "futures-util",
  "glam 0.29.3",
  "mime_guess",

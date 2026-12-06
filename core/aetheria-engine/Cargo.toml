@@ -20,6 +20,8 @@ default = []
 social = []
 
 [dependencies]
+forma-core = { path = "../forma-core" }
+forma-lang = { path = "../forma-lang" }
 motion-core = { path = "../motion-core" }
 motion-lang = { path = "../motion-lang" }
 rig-core = { path = "../rig-core" }

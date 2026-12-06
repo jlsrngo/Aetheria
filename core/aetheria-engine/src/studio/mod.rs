@@ -20,6 +20,7 @@ pub mod assets;
 pub mod builtin_runtime;
 pub mod character_preview;
 pub mod character_style;
+pub mod compositional_kernel;
 pub(crate) mod cdp_pool;
 pub mod cdp_ws;
 pub mod composition_scanner;
@@ -316,6 +317,14 @@ pub fn router() -> Router {
         .route(
             "/api/studio/film-project/timeline/op",
             post(film_timeline_ops::handle_timeline_op),
+        )
+        .route(
+            "/api/studio/kernels/grammars",
+            get(compositional_kernel::handle_get_kernel_grammars),
+        )
+        .route(
+            "/api/studio/kernels/evaluate",
+            post(compositional_kernel::handle_evaluate_compositional_scene),
         );
 
     // [AKAN DIKEMBANGKAN] Rute sosial media & scheduler di-skip dari build default (`--features social`)
