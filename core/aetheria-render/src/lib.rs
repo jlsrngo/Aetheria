@@ -40,6 +40,7 @@ pub mod gltf_variant;
 pub mod hand_rig;
 pub mod ik;
 pub mod intent_feedback;
+pub mod jolteon_bridge;
 pub mod lipsync;
 pub mod mannequin;
 pub mod mesh;

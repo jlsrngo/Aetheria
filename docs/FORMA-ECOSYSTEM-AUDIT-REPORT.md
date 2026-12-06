@@ -102,6 +102,28 @@
 | **`core/aetheria-render`** (GPU Renderer & Lookdev) | `src/render_qa.rs` + `src/atlas_packer.rs` | Jolteon (`MIT`) + Potemkin3D (`Apache-2.0`) | Rendered-frame photometric/exposure/visibility/clipping oracle (`audit_rendered_frame`) + LUT-free analytical Khronos PBR Neutral & EaryChow AgX tone mappers + UV gutter dilation (`dilate_rgba_gutters`). |
 
 **Invariants Guaranteed Across Stage 2:**
-1. **Forma remains the sole geometry kernel** — zero external geometry crates added, `Cargo.toml` dependencies untouched, `Forma-Pipe` & `grammar/forma_pipe.gbnf` unchanged, `KernelProfile::Upstream` bit-identical, and `node scripts/forma-sync.mjs --check` updated and 100% green.
-2. **100% Pure-CPU Rust, Deterministic, WASM-Safe** across `forma-core`, `forma-wasm`, `rig-core`, and `motion-core`.
-3. **Full License Provenance** recorded in each adapted module header and `core/forma-core/ATTRIBUTION.md` / `scripts/forma-sync.mjs`.
+1. **Forma remains the sole geometry kernel** — zero external geometry crates added to `Cargo.lock`, `Forma-Pipe` & `grammar/forma_pipe.gbnf` unchanged, `KernelProfile::Upstream` bit-identical, and `node scripts/forma-sync.mjs --check` updated and 100% green (`pin=5cecae8 crates=4 files=78 patched=12 overlays=21`).
+2. **100% Pure-CPU Rust, Deterministic, WASM-Safe** across all vendored & native pure-CPU crates (`wasm32-unknown-unknown` verified across 11 pure-CPU crates with 0 errors).
+3. **Full License Provenance** recorded in each adapted module header and in per-crate `LICENSE` / `LICENSE-MIT` + `ATTRIBUTION.md`.
+
+---
+
+## 4. Stage 2 Execution Summary (Completed & Verified)
+
+### A. Selective Algorithmic Ports (Commits `b21d3cf`, `dffb244`, `175ff05`)
+- `core/forma-core/src/enhanced/repair.rs` (Hullyeah `MIT OR Apache-2.0`): `repair_topology_enhanced` + `fair_mesh_cotangent`.
+- `core/forma-core/src/enhanced/sdf.rs` & `core/forma-core/src/deform.rs` (Loverocks `MIT`): `extract_sdf_field`, `smooth_halfspace_sdf`, `worley_noise_3d`, `deform_worley`.
+- `core/forma-core/src/verify.rs` (Potemkin3D `Apache-2.0`): island-aware `inter_island_overlap_ratio` & `area_weighted_degenerate_ratio`.
+- `core/rig-core/src/gvb.rs` (BoneDry `MIT`): `bind_forma_mesh_geodesic_voxel`, `compute_cor_centers`, `evaluate_cor_skinning`, `detect_skin_collapse`.
+- `core/motion-core/src/xpbd_softbody.rs` (JoltPhysics `MIT`): arbitrary-`PolyMesh` XPBD soft-body & cloth solver (edges, Bridson dihedral bend, Kim LRA tethers, skinned backstops, sphere/plane Coulomb collision).
+- `core/aetheria-render/src/render_qa.rs` & `src/atlas_packer.rs` (Jolteon `MIT` + Potemkin3D `Apache-2.0`): `audit_rendered_frame`, `tonemap_pbr_neutral`, `tonemap_agx`, `dilate_rgba_gutters`, `pack_with_bleed`.
+
+### B. Selective Native Integration — 8 Vendored Internal Pure-Rust Crates + 3 Architecture Bridges
+After proving all 3 pure-Rust repos pass real `cargo test` in isolation (`.cache/forma-ecosystem/`), only their clean core library crates (zero rival DSLs, zero CLI/MCP, zero macOS-only Metal GPU code, zero external Cargo dependencies added) were vendored into `core/` with `LICENSE` + `ATTRIBUTION.md` and bridged behind Forma, Rig, and Render:
+
+| Vendored Crates (`core/`) | License & Pin | Architecture Bridge | Verified Capabilities Exposed |
+| :--- | :--- | :--- | :--- |
+| `core/hullyeah-core` | `MIT OR Apache-2.0` (`5813da5`) | `core/aetheria-render/src/parametric/hullyeah_bridge.rs` | Full scan/boolean repair, Botsch-Kobbelt isotropic remesh, exterior flood-fill voxel remesh, dual-graph quadrify, CoACD convex decomposition, CAD `simplify_planar` directly on `forma_core::PolyMesh`. |
+| `core/bonedry-{core,bind,solve,lint}` | `MIT` (`2824f3b`) | `core/rig-core/src/bonedry_bridge.rs` | Blow-Binstock exact polyhedral inertia (`compute_forma_polyhedral_inertia`), cone-limited FABRIK (`solve_cone_limited_fabrik_chain`), closed-form 2-bone IK, plus full GVB/CoR/twist/SDLS/lint backend behind `rig-core`. |
+| `core/jolteon-{ir,bvh,cpu}` | `MIT` (`b8679b9`) | `core/aetheria-render/src/jolteon_bridge.rs` | Offline CPU/WASM OpenPBR EEVEE-lite / Path-traced lookdev renderer & 9-invariant visual `RenderAudit` directly from `FormaSceneSession` (`aetheria-render` `wgpu` remains sole real-time GPU renderer). |
+

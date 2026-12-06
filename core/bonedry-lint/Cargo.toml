@@ -1,0 +1,11 @@
+﻿[package]
+name = "bonedry-lint"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Internal pure-Rust organic skinning & motion hygiene linter (vendored from wrong-nebula/bonedry)."
+
+[dependencies]
+bonedry-core = { path = "../bonedry-core" }
+bonedry-bind = { path = "../bonedry-bind" }
+serde = { version = "1.0", features = ["derive"] }

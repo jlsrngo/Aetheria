@@ -1,0 +1,9 @@
+﻿[package]
+name = "jolteon-bvh"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Internal pure-Rust 16-bin SAH BVH4 + WiVe + Woop watertight ray intersection library (vendored from wrong-nebula/jolteon)."
+
+[dependencies]
+jolteon-ir = { path = "../jolteon-ir" }

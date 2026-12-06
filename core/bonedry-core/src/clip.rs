@@ -1,0 +1,145 @@
+use crate::math::{Aabb, Quat, Transform, Vec3};
+use crate::rig::{JointId, LinkId, RigGraph};
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LinkTrack {
+    pub link_id: LinkId,
+    pub link_name: String,
+    pub positions: Vec<Vec3>,
+    pub rotations: Vec<Quat>,
+    pub scales: Vec<Vec3>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JointTrack {
+    pub joint_id: JointId,
+    pub joint_name: String,
+    pub values: Vec<f64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Clip {
+    pub name: String,
+    pub duration: f64,
+    pub fps: f64,
+    pub looped: bool,
+    pub declared_speed_mps: Option<f64>,
+    pub times: Vec<f64>,
+    pub link_tracks: Vec<LinkTrack>,
+    pub joint_tracks: Vec<JointTrack>,
+    pub max_loop_residual_m: f64,
+    pub peak_joint_torques: Vec<(String, f64)>,
+}
+
+impl Clip {
+    pub fn new(name: impl Into<String>, duration: f64, fps: f64, looped: bool) -> Self {
+        let fps = fps.max(1.0);
+        let duration = duration.max(1.0 / fps);
+        let num_frames = ((duration * fps).round() as usize).max(2) + 1;
+        let dt = duration / ((num_frames - 1) as f64);
+        let times = (0..num_frames).map(|i| i as f64 * dt).collect();
+        Self {
+            name: name.into(),
+            duration,
+            fps,
+            looped,
+            declared_speed_mps: None,
+            times,
+            link_tracks: Vec::new(),
+            joint_tracks: Vec::new(),
+            max_loop_residual_m: 0.0,
+            peak_joint_torques: Vec::new(),
+        }
+    }
+
+    pub fn num_frames(&self) -> usize {
+        self.times.len()
+    }
+
+    pub fn sample_link_pose(&self, link_id: LinkId, t: f64) -> Option<Transform> {
+        let track = self.link_tracks.iter().find(|tr| tr.link_id == link_id)?;
+        if self.times.is_empty() || track.positions.is_empty() {
+            return None;
+        }
+        if t <= self.times[0] || self.times.len() == 1 {
+            return Some(Transform {
+                pos: track.positions[0],
+                rot: track.rotations[0],
+                scale: track.scales[0],
+            });
+        }
+        let last = self.times.len() - 1;
+        if t >= self.times[last] {
+            return Some(Transform {
+                pos: track.positions[last],
+                rot: track.rotations[last],
+                scale: track.scales[last],
+            });
+        }
+        let idx = self
+            .times
+            .partition_point(|&tk| tk <= t)
+            .saturating_sub(1)
+            .min(last - 1);
+        let t0 = self.times[idx];
+        let t1 = self.times[idx + 1];
+        let alpha = if (t1 - t0).abs() > 1e-12 {
+            ((t - t0) / (t1 - t0)).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(Transform {
+            pos: track.positions[idx].lerp(track.positions[idx + 1], alpha),
+            rot: track.rotations[idx].slerp(track.rotations[idx + 1], alpha),
+            scale: track.scales[idx].lerp(track.scales[idx + 1], alpha),
+        })
+    }
+
+    pub fn sample_all_links(&self, rig: &RigGraph, t: f64) -> Vec<Transform> {
+        rig.links
+            .iter()
+            .map(|l| self.sample_link_pose(l.id, t).unwrap_or(l.rest_world))
+            .collect()
+    }
+
+    pub fn swept_world_aabb(&self, rig: &RigGraph) -> Aabb {
+        let mut total = Aabb::EMPTY;
+        for link in &rig.links {
+            let local_bb = link
+                .mesh
+                .as_ref()
+                .map(|m| m.aabb())
+                .unwrap_or_else(|| Aabb::from_point(Vec3::ZERO).expand_scalar(0.05));
+            if let Some(track) = self.link_tracks.iter().find(|tr| tr.link_id == link.id) {
+                for i in 0..track.positions.len() {
+                    let tf = Transform {
+                        pos: track.positions[i],
+                        rot: track.rotations[i],
+                        scale: track.scales[i],
+                    };
+                    total = total.union(&local_bb.transformed(&tf));
+                }
+            } else {
+                total = total.union(&local_bb.transformed(&link.rest_world));
+            }
+        }
+        // Include skinned meshes expanded over root/bone trajectories
+        for sm in &rig.skinned_meshes {
+            let mesh_bb = sm.mesh.aabb().transformed(&sm.rest_world);
+            total = total.union(&mesh_bb);
+            if let Some(root_tr) = self.link_tracks.iter().find(|tr| tr.link_id == rig.root) {
+                let root_rest = rig.links[rig.root.0].rest_world.pos;
+                for &p in &root_tr.positions {
+                    let shift = p - root_rest;
+                    total = total.union(&Aabb { min: mesh_bb.min + shift, max: mesh_bb.max + shift });
+                }
+            }
+        }
+        if total.is_empty() {
+            Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }
+        } else {
+            total
+        }
+    }
+}

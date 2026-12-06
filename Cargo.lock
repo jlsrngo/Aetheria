@@ -70,7 +70,11 @@ dependencies = [
  "forma-print",
  "glam",
  "gltf",
+ "hullyeah-core",
  "image",
+ "jolteon-bvh",
+ "jolteon-cpu",
+ "jolteon-ir",
  "motion-core",
  "motion-lang",
  "naga",
@@ -515,6 +519,40 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "bonedry-bind"
+version = "0.1.0"
+dependencies = [
+ "bonedry-core",
+ "serde",
+]
+
+[[package]]
+name = "bonedry-core"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "bonedry-lint"
+version = "0.1.0"
+dependencies = [
+ "bonedry-bind",
+ "bonedry-core",
+ "serde",
+]
+
+[[package]]
+name = "bonedry-solve"
+version = "0.1.0"
+dependencies = [
+ "bonedry-bind",
+ "bonedry-core",
+ "serde",
 ]
 
 [[package]]
@@ -2068,6 +2106,10 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 
 [[package]]
+name = "hullyeah-core"
+version = "0.4.0"
+
+[[package]]
 name = "hyper"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2488,6 +2530,25 @@ dependencies = [
  "quote",
  "syn 2.0.119",
 ]
+
+[[package]]
+name = "jolteon-bvh"
+version = "0.1.0"
+dependencies = [
+ "jolteon-ir",
+]
+
+[[package]]
+name = "jolteon-cpu"
+version = "0.1.0"
+dependencies = [
+ "jolteon-bvh",
+ "jolteon-ir",
+]
+
+[[package]]
+name = "jolteon-ir"
+version = "0.1.0"
 
 [[package]]
 name = "js-sys"
@@ -3939,6 +4000,10 @@ dependencies = [
 name = "rig-core"
 version = "0.1.0"
 dependencies = [
+ "bonedry-bind",
+ "bonedry-core",
+ "bonedry-lint",
+ "bonedry-solve",
  "forma-core",
  "glam",
  "serde",

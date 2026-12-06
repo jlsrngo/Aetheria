@@ -3,12 +3,17 @@
 //! Mirrors `forma-core` (Geometry) and `motion-core` (Motion & Physics):
 //! pure-CPU, zero GPU dependency, WASM-safe, and free of hardcoded humanoid presets.
 
+pub mod bonedry_bridge;
 pub mod constraints;
 pub mod gvb;
 pub mod rig_scene;
 pub mod skeleton;
 pub mod skinning;
 
+pub use bonedry_bridge::{
+    compute_forma_polyhedral_inertia, forma_poly_to_bonedry_mesh, solve_cone_limited_fabrik_chain,
+    solve_two_bone_analytic_ik,
+};
 pub use constraints::{evaluate_rig_constraints, DriverChannel, RigConstraint};
 pub use gvb::{
     bind_forma_mesh_geodesic_voxel, compute_cor_centers, detect_skin_collapse,

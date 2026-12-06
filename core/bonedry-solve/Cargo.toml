@@ -1,0 +1,13 @@
+﻿[package]
+name = "bonedry-solve"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Internal pure-Rust SDLS Jacobian IK, cone/multi-branch FABRIK, 2-bone IK & XPBD linkage solver (vendored from wrong-nebula/bonedry)."
+
+[dependencies]
+bonedry-core = { path = "../bonedry-core" }
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+bonedry-bind = { path = "../bonedry-bind" }

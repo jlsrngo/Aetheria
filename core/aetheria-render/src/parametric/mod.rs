@@ -16,6 +16,7 @@ pub mod domains;
 pub mod forma_bridge;
 pub mod generator;
 pub mod grammar;
+pub mod hullyeah_bridge;
 pub mod qa_loop;
 pub mod scene_desc;
 pub mod style_desc;
