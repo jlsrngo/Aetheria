@@ -1,7 +1,10 @@
-//! Domain-Specific Composable Generators & Evaluators (Part 9/19):
-//! evaluates Building, Tree, Road, Vehicle, Furniture, Machine, Primitive, and Composite
-//! directly on Forma `PolyMesh` kernels (`forma_core::primitives`, `curves`, `boolean`, `ops`),
-//! converting once to Aetheria `MeshData` at the boundary.
+//! Forma-Backed Legacy Compatibility Evaluators for `RigFilmSpec` `ParametricGeneratorSpec` props.
+//!
+//! Evaluates legacy Building, Tree, Road, Vehicle, Furniture, Machine, Primitive, and Composite
+//! descriptors directly on Forma `PolyMesh` kernels (`forma_core::primitives`, `curves`, `boolean`, `ops`),
+//! converting once to Aetheria `MeshData` at the boundary. Retained strictly for backwards-compatible
+//! `stage.rs` playback; all new universal 3D construction routes through
+//! `aetheria_engine::studio::universal_construction` (`ConstructionIr -> Grammar -> Planner -> Forma`).
 
 use crate::mesh::MeshData;
 use crate::parametric::forma_bridge::{

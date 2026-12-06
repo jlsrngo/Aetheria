@@ -1,10 +1,15 @@
-//! Tahap 1 (Blender-Lite) — Declarative CPU mesh modifiers (`subsurf`, `solidify`, `cloth_folds`, `shrinkwrap`, `curve_ribbon`).
+//! Declarative CPU mesh modifiers (`subsurf`, `solidify`, `cloth_folds`, `shrinkwrap`, `curve_ribbon`).
 //!
-//! `Subsurf` and `Solidify` delegate directly to Forma (`forma_subsurf_catmull_clark` & `forma_solidify_mesh`)
-//! to avoid duplicate subdivision/shell kernels. All modifiers remain deterministic (G1) and enforce `MAX_VERTS_PER_PART` (G3).
+//! All five modifiers delegate directly to Forma Core (`forma_subsurf_catmull_clark`,
+//! `forma_solidify_mesh`, `forma_cloth_folds_mesh`, `forma_radial_shrinkwrap_mesh`,
+//! `forma_curve_ribbon_mesh`) so zero local geometry kernels remain outside Forma.
+//! All modifiers remain deterministic (G1) and enforce `MAX_VERTS_PER_PART` (G3).
 
 use crate::mesh::MeshData;
-use crate::parametric::forma_bridge::{forma_solidify_mesh, forma_subsurf_catmull_clark};
+use crate::parametric::forma_bridge::{
+    forma_cloth_folds_mesh, forma_curve_ribbon_mesh, forma_radial_shrinkwrap_mesh,
+    forma_solidify_mesh, forma_subsurf_catmull_clark,
+};
 use crate::part_mesh::MAX_VERTS_PER_PART;
 use glam::Vec3;
 use serde::{Deserialize, Serialize};
@@ -109,30 +114,13 @@ pub fn apply_modifiers(mesh: &mut MeshData, mods: &[ModifierSpec], part_id: &str
                 *mesh = forma_solidify_mesh(mesh, *thickness as f64, -1.0, false)?;
             }
             ModifierSpec::ClothFolds { amp, freq } => {
-                apply_cloth_folds(mesh, *amp, *freq);
+                *mesh = forma_cloth_folds_mesh(mesh, *amp, *freq)?;
             }
             ModifierSpec::Shrinkwrap { target_radius, offset } => {
-                let min_r = target_radius + offset;
-                for v in &mut mesh.vertices {
-                    let r_xz = (v.pos[0] * v.pos[0] + v.pos[2] * v.pos[2]).sqrt();
-                    if r_xz > 1e-5 && r_xz < min_r {
-                        let s = min_r / r_xz;
-                        v.pos[0] *= s;
-                        v.pos[2] *= s;
-                    }
-                }
+                *mesh = forma_radial_shrinkwrap_mesh(mesh, *target_radius, *offset)?;
             }
             ModifierSpec::CurveRibbon { width_taper, twist_deg } => {
-                for v in &mut mesh.vertices {
-                    let u_t = v.uv[1].clamp(0.0, 1.0);
-                    let scale_xz = (1.0 - width_taper * u_t).max(0.05);
-                    let ang = (twist_deg * u_t).to_radians();
-                    let (sa, ca) = ang.sin_cos();
-                    let x = v.pos[0] * scale_xz;
-                    let z = v.pos[2] * scale_xz;
-                    v.pos[0] = x * ca - z * sa;
-                    v.pos[2] = x * sa + z * ca;
-                }
+                *mesh = forma_curve_ribbon_mesh(mesh, *width_taper, *twist_deg)?;
             }
         }
         if mesh.vertices.len() > MAX_VERTS_PER_PART {
@@ -149,21 +137,10 @@ pub fn apply_modifiers(mesh: &mut MeshData, mods: &[ModifierSpec], part_id: &str
     Ok(())
 }
 
-/// Displaces vertices along their normals with deterministic organic cloth folds,
-/// tapered smoothly toward `v=0` and `v=1` so top/bottom seams remain clean.
+/// Displaces vertices via Forma Core's deterministic procedural fold deformer.
 pub fn apply_cloth_folds(mesh: &mut MeshData, amp: f32, freq: f32) {
-    if amp <= 1e-6 {
-        return;
-    }
-    for v in &mut mesh.vertices {
-        let p = Vec3::from_array(v.pos);
-        let n = Vec3::from_array(v.smooth_normal).normalize_or_zero();
-        let angle = p.x.atan2(p.z);
-        let seam_taper = (v.uv[1] * (1.0 - v.uv[1]) * 4.0).clamp(0.0, 1.0);
-        let wave = (angle * freq + p.y * 8.0).sin() * 0.65
-            + (angle * (freq * 1.7) - p.y * 13.0).cos() * 0.35;
-        let disp = n * (amp * seam_taper * wave);
-        v.pos = (p + disp).to_array();
+    if let Ok(deformed) = forma_cloth_folds_mesh(mesh, amp, freq) {
+        *mesh = deformed;
     }
 }
 
@@ -259,5 +236,30 @@ mod tests {
         let inv = crate::parametric::forma_bridge::forma_check_invariants(&m);
         assert!(inv.watertight, "Forma solidify must remain watertight");
         assert_eq!(inv.non_manifold_edges, 0);
+    }
+
+    #[test]
+    fn shrinkwrap_and_curve_ribbon_route_through_forma_deterministically() {
+        let mut m1 = sample_box_mesh();
+        let mut m2 = sample_box_mesh();
+        let mods = vec![
+            ModifierSpec::Shrinkwrap {
+                target_radius: 0.14,
+                offset: 0.01,
+            },
+            ModifierSpec::CurveRibbon {
+                width_taper: 0.35,
+                twist_deg: 25.0,
+            },
+        ];
+        apply_modifiers(&mut m1, &mods, "ribbon_test").expect("forma ribbon 1");
+        apply_modifiers(&mut m2, &mods, "ribbon_test").expect("forma ribbon 2");
+        assert_eq!(m1.vertices.len(), m2.vertices.len());
+        assert_eq!(m1.indices, m2.indices);
+        for (a, b) in m1.vertices.iter().zip(m2.vertices.iter()) {
+            assert_eq!(a.pos, b.pos);
+        }
+        let inv = crate::parametric::forma_bridge::forma_check_invariants(&m1);
+        assert!(inv.watertight, "Forma shrinkwrap + curve_ribbon must remain watertight");
     }
 }

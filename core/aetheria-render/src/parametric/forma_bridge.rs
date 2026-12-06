@@ -845,6 +845,64 @@ mod full_forma_bridge {
         .map_err(|e| format!("[PERIKSA] {e}"))?;
         Ok(poly_mesh_to_mesh_data(&poly))
     }
+
+    /// Deterministic organic cloth-fold displacement via Forma Core's 3D procedural noise deformer.
+    pub fn forma_cloth_folds_mesh(mesh: &MeshData, amp: f32, freq: f32) -> Result<MeshData, String> {
+        if amp <= 1e-6 {
+            return Ok(mesh.clone());
+        }
+        let poly = mesh_data_to_poly_mesh(mesh);
+        let deformed = forma_core::deform::deform_noise(
+            &poly,
+            (freq as f64).max(0.5),
+            amp as f64,
+            2,
+            42,
+            0,
+            1,
+        )
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
+        Ok(poly_mesh_to_mesh_data(&deformed))
+    }
+
+    /// Deterministic taper + twist ribbon deformation via Forma Core's `deform_simple` (`taper` + `twist`).
+    pub fn forma_curve_ribbon_mesh(
+        mesh: &MeshData,
+        width_taper: f32,
+        twist_deg: f32,
+    ) -> Result<MeshData, String> {
+        let mut poly = mesh_data_to_poly_mesh(mesh);
+        if width_taper.abs() > 1e-6 {
+            let factor = (1.0 - width_taper).clamp(0.05, 2.0) as f64;
+            poly = forma_core::deform::deform_simple(&poly, "taper", 'z', 0.0, factor, 2, 1)
+                .map_err(|e| format!("[PERIKSA] {e}"))?;
+        }
+        if twist_deg.abs() > 1e-6 {
+            poly = forma_core::deform::deform_simple(&poly, "twist", 'z', twist_deg as f64, 1.0, 2, 2)
+                .map_err(|e| format!("[PERIKSA] {e}"))?;
+        }
+        Ok(poly_mesh_to_mesh_data(&poly))
+    }
+
+    /// Deterministic radial cylindrical shrinkwrap on Forma Z-up `PolyMesh` preserving outward winding.
+    pub fn forma_radial_shrinkwrap_mesh(
+        mesh: &MeshData,
+        target_radius: f32,
+        offset: f32,
+    ) -> Result<MeshData, String> {
+        let mut poly = mesh_data_to_poly_mesh(mesh);
+        let min_r = (target_radius + offset).max(1e-4) as f64;
+        for v in &mut poly.verts {
+            let r_xy = v.x.hypot(v.y);
+            if r_xy > 1e-6 && r_xy < min_r {
+                let s = min_r / r_xy;
+                v.x *= s;
+                v.y *= s;
+            }
+        }
+        poly.ensure_outward_winding();
+        Ok(poly_mesh_to_mesh_data(&poly))
+    }
 }
 
 pub use full_forma_bridge::*;
