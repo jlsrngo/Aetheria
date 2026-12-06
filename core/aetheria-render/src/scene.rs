@@ -7,7 +7,7 @@ use crate::bvh::BvhClip;
 use crate::camera::{evaluate_camera_with_overrides, Camera3D};
 use crate::camera_fit::{accumulate_skeleton_aabb, solve_union_fit_camera, WorldAabb};
 use crate::character::{
-    build_character_draw_items_with_hands, build_verlet_cloth_draw_items, ensure_shared_meshes,
+    build_character_draw_items_with_hands, build_forma_cloth_draw_items, ensure_shared_meshes,
     resolve_character_style, CharacterStyle,
 };
 use crate::control_rig::sample_control_rig_meta;
@@ -1158,7 +1158,15 @@ impl RigScene {
                         &mut items,
                     );
                     if style.cloth.is_some() {
-                        build_verlet_cloth_draw_items(skel, style, scarf_nodes, cape_nodes, &mut items);
+                        build_forma_cloth_draw_items(
+                            &actor.id,
+                            skel,
+                            style,
+                            scarf_nodes,
+                            cape_nodes,
+                            renderer,
+                            &mut items,
+                        );
                     }
                 }
             }

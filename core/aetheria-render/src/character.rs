@@ -11,7 +11,7 @@ use crate::schema::derive_cel_shadow;
 use crate::skeleton::{BoneId, WorldSkeleton};
 use glam::{Mat4, Vec3};
 
-pub use crate::character_cloth::build_verlet_cloth_draw_items;
+pub use crate::character_cloth::{build_forma_cloth_draw_items, build_verlet_cloth_draw_items};
 pub use crate::character_presets::{
     list_character_presets, resolve_character_from_catalog, resolve_character_from_def,
     resolve_character_style, CharacterPresetInfo, CharacterStyle,

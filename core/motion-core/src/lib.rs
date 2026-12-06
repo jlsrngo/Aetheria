@@ -78,7 +78,7 @@ pub use physics::{
 };
 pub use world::{SimulationWorld, WorldSnapshot};
 pub use xpbd_softbody::{
-    evaluate_xpbd_strand_chain, XpbdCapsuleCollider, XpbdDihedralBendConstraint,
-    XpbdEdgeConstraint, XpbdLraConstraint, XpbdSkinBackstop, XpbdSoftBody, XpbdSoftBodyConfig,
-    XpbdSphereCollider, XpbdStrandParams,
+    apply_pose_driven_cloth_folds_to_buffers, evaluate_xpbd_strand_chain, PoseClothFoldParams,
+    XpbdCapsuleCollider, XpbdDihedralBendConstraint, XpbdEdgeConstraint, XpbdLraConstraint,
+    XpbdSkinBackstop, XpbdSoftBody, XpbdSoftBodyConfig, XpbdSphereCollider, XpbdStrandParams,
 };
