@@ -1,0 +1,46 @@
+diff --git a/crates/forma-core/src/scene.rs b/crates/forma-core/src/scene.rs
+index db64a3b..e594c81 100644
+--- a/crates/forma-core/src/scene.rs
++++ b/crates/forma-core/src/scene.rs
+@@ -1,7 +1,7 @@
+ //! Transactional multi-part modeling scene with O(1) copy-on-write snapshots,
+ //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
+ 
+-use crate::boolean::{boolean_op, BoolOp, OverlapCheck};
++use crate::boolean::{BoolOp, OverlapCheck};
+ use crate::export::export_mesh_with_unit;
+ use crate::features::{extract_features, MeshFeatures};
+ use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
+@@ -146,6 +146,7 @@ pub struct Scene {
+     last_exported_rev: Option<u64>,
+     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
+     pub unit: Unit,
++    pub kernel_profile: crate::enhanced::KernelProfile,
+     pub strict_manifold: bool,
+     pub allow_fs_import: bool,
+     pub fs_import_root: Option<std::path::PathBuf>,
+@@ -177,6 +178,7 @@ impl Scene {
+             last_rendered_rev: None,
+             last_exported_rev: None,
+             unit: Unit::default(),
++            kernel_profile: crate::enhanced::KernelProfile::Upstream,
+             strict_manifold: false,
+             allow_fs_import: true,
+             fs_import_root: None,
+@@ -1106,7 +1108,15 @@ impl Scene {
+         let a = Arc::clone(self.get_part(target)?);
+         let b = Arc::clone(self.get_part(other)?);
+         let op = self.next_op();
+-        let res = boolean_op(&a, &b, op_kind, Some(other), op).map_err(SceneError::OpFailed)?;
++        let res = crate::boolean::boolean_op_profiled(
++            &a,
++            &b,
++            op_kind,
++            Some(other),
++            op,
++            self.kernel_profile,
++        )
++        .map_err(SceneError::OpFailed)?;
+         let inv = self.set_part(target, res)?;
+         if !keep_other && target != other {
+             self.parts.remove(other);

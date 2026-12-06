@@ -20,19 +20,38 @@ const ALL_UPSTREAM_CRATES = [
 const REGISTERED_OVERLAYS = {
   'forma-core': {
     'src/verify.rs': 'Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python.',
+    'src/enhanced/mod.rs': 'Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash.',
+    'src/enhanced/loft.rs': 'Prompt 31 M2: Chord-length C2 cubic spline loft refinement with minimax dihedral allocation.',
+    'src/enhanced/sheet.rs': 'Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u.',
+    'src/enhanced/remesh.rs': 'Prompt 31 M4: Dual-Contouring 3x3 QEF vertex placement with outward normal filter and Surface Nets fallback.',
+    'src/enhanced/boolean.rs': 'Prompt 31 M5: Deterministic SoS micro-perturbation recovery for overlapping coplanar booleans.',
+    'examples/kernel_quality.rs': 'Prompt 31 M0/D9: Forma kernel quality & baseline measurement probe.',
+    'tests/enhanced_loft_tests.rs': 'Prompt 31 M2: E1a-E1g enhanced loft verification tests.',
+    'tests/enhanced_sheet_tests.rs': 'Prompt 31 M3: E2a-E2c enhanced sheet verification tests.',
+    'tests/enhanced_remesh_tests.rs': 'Prompt 31 M4: E3a-E3c enhanced dual-contouring remesh verification tests.',
+    'tests/enhanced_boolean_tests.rs': 'Prompt 31 M5: E4 coplanar boolean classification and verification tests.',
     'ATTRIBUTION.md': 'Generated upstream provenance and divergence ledger notice.',
     'LICENSE': 'Upstream GPL-3.0-or-later LICENSE copied from upstream repository root.',
   },
   'forma-lang': {
     'src/workflow.rs': 'Pure-Rust in-process workflow adapters (eval_with_critique, inspect_route, tx_dispatch, export/process/inspect) verified against forma-cli/mcp/server.',
     'tests/canonical_tasks_and_cegar.rs': 'Aetheria integration tests verifying canonical Forma-Pipe tasks and CEGAR workflow loops.',
+    'tests/kernel_evolution_benchmarks.rs': 'Aetheria Forma Kernel Evolution 8-category complex 3D modeling benchmarks.',
+    'tests/prompt31_guards.rs': 'Prompt 31 B1/B2 language lock and Upstream determinism guard tests.',
   },
 };
 
 const PATCH_REASONS = {
-  'forma-core/src/lib.rs': 'Expose pub mod verify overlay in forma-core crate root.',
+  'forma-core/src/lib.rs': 'Expose pub mod verify and pub mod enhanced overlays in forma-core crate root.',
   'forma-core/src/export.rs': 'Fix unused mut warning in export module (upstreamed in 5cecae8).',
-  'forma-lang/src/lib.rs': 'Expose pub mod workflow overlay in forma-lang crate root.',
+  'forma-core/src/scene.rs': 'Add Scene.kernel_profile (default Upstream) and dispatch boolean_parts via boolean_op_profiled.',
+  'forma-core/src/boolean.rs': 'Add boolean_op_profiled dispatching Enhanced profile to enhanced::boolean.',
+  'forma-core/src/deform.rs': 'Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth) and 3D procedural noise deformers.',
+  'forma-core/src/ops.rs': 'Add repair_mesh, Taubin smooth, and bridge_face_loops topology operators.',
+  'forma-core/src/primitives.rs': 'Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5).',
+  'forma-core/src/remesh.rs': 'Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6).',
+  'forma-lang/src/lib.rs': 'Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.',
+  'forma-lang/src/pipeline.rs': 'Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints and evolution ops.',
   'forma-print/src/lib.rs': 'Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).',
   'forma-wasm/src/lib.rs': 'Add forma_session_verify_quality export on top of upstream WASM FFI.',
 };

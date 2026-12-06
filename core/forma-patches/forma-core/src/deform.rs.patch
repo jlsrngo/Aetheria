@@ -1,0 +1,255 @@
+diff --git a/crates/forma-core/src/deform.rs b/crates/forma-core/src/deform.rs
+index 263b948..9addb7c 100644
+--- a/crates/forma-core/src/deform.rs
++++ b/crates/forma-core/src/deform.rs
+@@ -1034,3 +1034,250 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
+     out.ensure_outward_winding();
+     Ok(out)
+ }
++
++/// Declarative field-based localized sculpting modes.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum SculptMode {
++    Inflate,
++    Grab,
++    Pinch,
++    Flatten,
++    Crease,
++    Smooth,
++}
++
++fn compute_area_weighted_vertex_normals(mesh: &PolyMesh) -> Vec<Vec3> {
++    let mut normals = vec![Vec3::ZERO; mesh.verts.len()];
++    for fi in 0..mesh.faces.len() {
++        let n = mesh.face_normal(fi);
++        let a = mesh.face_area(fi).max(1e-12);
++        let wn = n * a;
++        for &vi in &mesh.faces[fi].verts {
++            if vi < normals.len() {
++                normals[vi] = normals[vi] + wn;
++            }
++        }
++    }
++    for n in &mut normals {
++        *n = n.normalized();
++    }
++    normals
++}
++
++#[inline]
++fn wendland_c2_falloff(dist: f64, radius: f64) -> f64 {
++    let u = (dist / radius).clamp(0.0, 1.0);
++    let om = 1.0 - u;
++    om * om * om * om * (4.0 * u + 1.0)
++}
++
++/// Declarative localized sculpting & proportional deformation around `center` within `radius`.
++pub fn deform_sculpt(
++    mesh: &PolyMesh,
++    mode: SculptMode,
++    center: Vec3,
++    radius: f64,
++    strength: f64,
++    dir: Vec3,
++    subdivs: usize,
++    op_id: u32,
++) -> Result<PolyMesh, String> {
++    if mesh.faces.is_empty() || mesh.verts.is_empty() {
++        return Err("sculpt: empty mesh".into());
++    }
++    if !radius.is_finite() || radius <= 1e-6 {
++        return Err(format!("sculpt: radius must be finite and > 0 (got {radius})"));
++    }
++    if !strength.is_finite() {
++        return Err(format!("sculpt: strength must be finite (got {strength})"));
++    }
++    let mut out = if subdivs > 0 {
++        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
++    } else {
++        mesh.clone()
++    };
++
++    let normals = compute_area_weighted_vertex_normals(&out);
++    match mode {
++        SculptMode::Inflate => {
++            for (i, v) in out.verts.iter_mut().enumerate() {
++                let d = (*v - center).len();
++                if d < radius {
++                    let w = wendland_c2_falloff(d, radius);
++                    *v = *v + normals[i] * (strength * w);
++                }
++            }
++        }
++        SculptMode::Grab => {
++            let delta = if dir.len_sq() > 1e-12 { dir } else { Vec3::Z };
++            for v in &mut out.verts {
++                let d = (*v - center).len();
++                if d < radius {
++                    let w = wendland_c2_falloff(d, radius);
++                    *v = *v + delta * (strength * w);
++                }
++            }
++        }
++        SculptMode::Pinch => {
++            let s = strength.clamp(-0.95, 0.95);
++            for v in &mut out.verts {
++                let d = (*v - center).len();
++                if d < radius {
++                    let w = wendland_c2_falloff(d, radius);
++                    *v = *v + (center - *v) * (s * w);
++                }
++            }
++        }
++        SculptMode::Flatten => {
++            let plane_n = if dir.len_sq() > 1e-12 {
++                dir.normalized()
++            } else {
++                let mut sum = Vec3::ZERO;
++                for (i, v) in out.verts.iter().enumerate() {
++                    let d = (*v - center).len();
++                    if d < radius {
++                        sum = sum + normals[i] * wendland_c2_falloff(d, radius);
++                    }
++                }
++                if sum.len_sq() > 1e-12 { sum.normalized() } else { Vec3::Z }
++            };
++            let s = strength.clamp(0.0, 1.0);
++            for v in &mut out.verts {
++                let d = (*v - center).len();
++                if d < radius {
++                    let w = wendland_c2_falloff(d, radius);
++                    let signed = (*v - center).dot(plane_n);
++                    *v = *v - plane_n * (signed * s * w);
++                }
++            }
++        }
++        SculptMode::Crease => {
++            for (i, v) in out.verts.iter_mut().enumerate() {
++                let d = (*v - center).len();
++                if d < radius {
++                    let w = wendland_c2_falloff(d, radius);
++                    let pinch = (center - *v) * (0.40 * strength.abs().min(0.85) * w);
++                    let indent = normals[i] * (-strength * w);
++                    *v = *v + pinch + indent;
++                }
++            }
++        }
++        SculptMode::Smooth => {
++            let iters = (strength.abs().ceil() as usize).clamp(1, 16);
++            let orig = out.verts.clone();
++            crate::ops::taubin_smooth_in_place(&mut out, iters, 0.5, -0.53);
++            for i in 0..out.verts.len() {
++                let d = (orig[i] - center).len();
++                if d >= radius {
++                    out.verts[i] = orig[i];
++                } else {
++                    let w = wendland_c2_falloff(d, radius);
++                    out.verts[i] = orig[i] + (out.verts[i] - orig[i]) * w;
++                }
++            }
++        }
++    }
++    out.ensure_outward_winding();
++    Ok(out)
++}
++
++#[inline]
++fn hash_grid_3d(ix: i64, iy: i64, iz: i64, seed: u64) -> u64 {
++    let mut h = seed
++        .wrapping_add((ix as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15))
++        .wrapping_add((iy as u64).wrapping_mul(0xBF58_476D_1CE4_E5B9))
++        .wrapping_add((iz as u64).wrapping_mul(0x94D0_49BB_1331_11EB));
++    h ^= h >> 30;
++    h = h.wrapping_mul(0xBF58_476D_1CE4_E5B9);
++    h ^= h >> 27;
++    h = h.wrapping_mul(0x94D0_49BB_1331_11EB);
++    h ^ (h >> 31)
++}
++
++#[inline]
++fn grad3_dot(ix: i64, iy: i64, iz: i64, dx: f64, dy: f64, dz: f64, seed: u64) -> f64 {
++    let h = (hash_grid_3d(ix, iy, iz, seed) & 15) as usize;
++    const GRADS: [(f64, f64, f64); 16] = [
++        (1.0, 1.0, 0.0), (-1.0, 1.0, 0.0), (1.0, -1.0, 0.0), (-1.0, -1.0, 0.0),
++        (1.0, 0.0, 1.0), (-1.0, 0.0, 1.0), (1.0, 0.0, -1.0), (-1.0, 0.0, -1.0),
++        (0.0, 1.0, 1.0), (0.0, -1.0, 1.0), (0.0, 1.0, -1.0), (0.0, -1.0, -1.0),
++        (1.0, 1.0, 0.0), (-1.0, 1.0, 0.0), (0.0, -1.0, 1.0), (0.0, -1.0, -1.0),
++    ];
++    let (gx, gy, gz) = GRADS[h];
++    gx * dx + gy * dy + gz * dz
++}
++
++#[inline]
++fn quintic_fade(t: f64) -> f64 {
++    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
++}
++
++fn gradient_noise_3d(p: Vec3, seed: u64) -> f64 {
++    let ix = p.x.floor() as i64;
++    let iy = p.y.floor() as i64;
++    let iz = p.z.floor() as i64;
++    let fx = p.x - ix as f64;
++    let fy = p.y - iy as f64;
++    let fz = p.z - iz as f64;
++    let u = quintic_fade(fx);
++    let v = quintic_fade(fy);
++    let w = quintic_fade(fz);
++
++    let n000 = grad3_dot(ix, iy, iz, fx, fy, fz, seed);
++    let n100 = grad3_dot(ix + 1, iy, iz, fx - 1.0, fy, fz, seed);
++    let n010 = grad3_dot(ix, iy + 1, iz, fx, fy - 1.0, fz, seed);
++    let n110 = grad3_dot(ix + 1, iy + 1, iz, fx - 1.0, fy - 1.0, fz, seed);
++    let n001 = grad3_dot(ix, iy, iz + 1, fx, fy, fz - 1.0, seed);
++    let n101 = grad3_dot(ix + 1, iy, iz + 1, fx - 1.0, fy, fz - 1.0, seed);
++    let n011 = grad3_dot(ix, iy + 1, iz + 1, fx, fy - 1.0, fz - 1.0, seed);
++    let n111 = grad3_dot(ix + 1, iy + 1, iz + 1, fx - 1.0, fy - 1.0, fz - 1.0, seed);
++
++    let nx00 = n000 + (n100 - n000) * u;
++    let nx10 = n010 + (n110 - n010) * u;
++    let nx01 = n001 + (n101 - n001) * u;
++    let nx11 = n011 + (n111 - n011) * u;
++    let nxy0 = nx00 + (nx10 - nx00) * v;
++    let nxy1 = nx01 + (nx11 - nx01) * v;
++    nxy0 + (nxy1 - nxy0) * w
++}
++
++/// Deterministic 3D gradient FBM noise displacement along area-weighted vertex normals.
++pub fn deform_noise(
++    mesh: &PolyMesh,
++    scale: f64,
++    amp: f64,
++    octaves: usize,
++    seed: u64,
++    subdivs: usize,
++    op_id: u32,
++) -> Result<PolyMesh, String> {
++    if mesh.faces.is_empty() || mesh.verts.is_empty() {
++        return Err("noise deform: empty mesh".into());
++    }
++    if !scale.is_finite() || scale <= 0.0 || !amp.is_finite() {
++        return Err(format!("noise deform: invalid scale={scale} or amp={amp}"));
++    }
++    let mut out = if subdivs > 0 {
++        crate::ops::subsurf_catmull_clark(mesh, subdivs.min(2), op_id)
++    } else {
++        mesh.clone()
++    };
++    let oct = octaves.clamp(1, 6);
++    let normals = compute_area_weighted_vertex_normals(&out);
++    for (i, v) in out.verts.iter_mut().enumerate() {
++        let mut freq = scale;
++        let mut gain = 1.0;
++        let mut norm_sum = 0.0;
++        let mut val = 0.0;
++        for o in 0..oct {
++            val += gradient_noise_3d(*v * freq, seed.wrapping_add(o as u64 * 1013)) * gain;
++            norm_sum += gain;
++            freq *= 2.0;
++            gain *= 0.5;
++        }
++        let disp = (val / norm_sum.max(1e-9)) * amp;
++        *v = *v + normals[i] * disp;
++    }
++    out.ensure_outward_winding();
++    Ok(out)
++}

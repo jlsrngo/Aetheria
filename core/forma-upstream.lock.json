@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "da834664643e6b0a728347400ccd62d81be241bb59ed7b23abfc8ccbe3b71aea",
+          "sha256": "dca5764ab62cf9987b8879dc2a3b1670147fc42fb648bf6ddc9bf179c4d96f40",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -19,21 +19,57 @@
           "sha256": "3972dc9744f6499f0f9b2dbf76696f2ae7ad8af9b23dde66d6af86c9dfb36986",
           "reason": "Upstream GPL-3.0-or-later LICENSE copied from upstream repository root."
         },
+        "examples/kernel_quality.rs": {
+          "status": "overlay",
+          "sha256": "4e25b7c7f6506cf83fed9e88ed3dd39c824dfa412668c7d59d4fcc8920ac252e",
+          "reason": "Prompt 31 M0/D9: Forma kernel quality & baseline measurement probe."
+        },
         "examples/perf_bench.rs": {
           "status": "identical",
           "sha256": "f16fbc2f2ef7360664ab971117f82a2c4b87a55a599c8f13d0ea6c62a1f6b3f9"
         },
         "src/boolean.rs": {
-          "status": "identical",
-          "sha256": "0bac63eaa73e9970045c76e289cc130a5fb11a5a9f6ae8cc4d94e0b60d5bcfdd"
+          "status": "patched",
+          "sha256": "1f04dcd0f09f95c752325f2b4fc4d278cb3b678e04f53b3de9a94c95c6db15cd",
+          "upstreamSha256": "0bac63eaa73e9970045c76e289cc130a5fb11a5a9f6ae8cc4d94e0b60d5bcfdd",
+          "patch": "core/forma-patches/forma-core/src/boolean.rs.patch",
+          "reason": "Add boolean_op_profiled dispatching Enhanced profile to enhanced::boolean."
         },
         "src/curves.rs": {
           "status": "identical",
           "sha256": "ee180c353d316f28d46720665ad1e5233801b3db09f3e05deaa169e15299779e"
         },
         "src/deform.rs": {
-          "status": "identical",
-          "sha256": "006bc270a99827fa81fbf5f69b29e2156689bc80c565bbde0d3511d5940248dd"
+          "status": "patched",
+          "sha256": "c618ca3cef6a1be696e57c9e03a0a604202ee7f3b7578ac6ac7d0b18e1cdfebf",
+          "upstreamSha256": "006bc270a99827fa81fbf5f69b29e2156689bc80c565bbde0d3511d5940248dd",
+          "patch": "core/forma-patches/forma-core/src/deform.rs.patch",
+          "reason": "Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth) and 3D procedural noise deformers."
+        },
+        "src/enhanced/boolean.rs": {
+          "status": "overlay",
+          "sha256": "a42a34be484c348c362905477033b1f4d784ae033f8e2e1c1f82ec75b02c5a14",
+          "reason": "Prompt 31 M5: Deterministic SoS micro-perturbation recovery for overlapping coplanar booleans."
+        },
+        "src/enhanced/loft.rs": {
+          "status": "overlay",
+          "sha256": "c643ffbe7210b8230ca9e9df1a3584360cef9b5d503cb32351b4720ae5613461",
+          "reason": "Prompt 31 M2: Chord-length C2 cubic spline loft refinement with minimax dihedral allocation."
+        },
+        "src/enhanced/mod.rs": {
+          "status": "overlay",
+          "sha256": "d0478f98a7f7df304e6915a8616c0a6ff110a6f1c28b3c2d152855c3dbaaeb2e",
+          "reason": "Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash."
+        },
+        "src/enhanced/remesh.rs": {
+          "status": "overlay",
+          "sha256": "01e1cc16ee7249040d854a4fab088669d0cca991076d4c170bffe9e373fdc885",
+          "reason": "Prompt 31 M4: Dual-Contouring 3x3 QEF vertex placement with outward normal filter and Surface Nets fallback."
+        },
+        "src/enhanced/sheet.rs": {
+          "status": "overlay",
+          "sha256": "2a72fd403756e58a5f60cabfb298dacf11994fadea9441ebfa0af1354e7505ab",
+          "reason": "Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u."
         },
         "src/export.rs": {
           "status": "identical",
@@ -57,10 +93,10 @@
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "afe28ee1e8896f6c0241b78581f274be05145d44dbd7de96b55ce26081f2892c",
+          "sha256": "08bb6cfb69972cde11c2927c4be33d6fc5c31288e0887fd29e7b2c18120b45a8",
           "upstreamSha256": "32f5fe258d81f929244c5e5c0f275fee5be40b650748984943e39afe4ce07714",
           "patch": "core/forma-patches/forma-core/src/lib.rs.patch",
-          "reason": "Expose pub mod verify overlay in forma-core crate root."
+          "reason": "Expose pub mod verify and pub mod enhanced overlays in forma-core crate root."
         },
         "src/math.rs": {
           "status": "identical",
@@ -71,24 +107,36 @@
           "sha256": "b254091c5e4cdceabc5a15c59c6066afa8c3c2991cedbdb8fc74caa68dd3a47e"
         },
         "src/ops.rs": {
-          "status": "identical",
-          "sha256": "4632ad63a8675f58b9472ba333c7ec097ac3acac34e66908a02825914e294f64"
+          "status": "patched",
+          "sha256": "c629a92613c796adb3ed7d12c86f209238eb3f939b4a6d676abc7480221f5f86",
+          "upstreamSha256": "4632ad63a8675f58b9472ba333c7ec097ac3acac34e66908a02825914e294f64",
+          "patch": "core/forma-patches/forma-core/src/ops.rs.patch",
+          "reason": "Add repair_mesh, Taubin smooth, and bridge_face_loops topology operators."
         },
         "src/primitives.rs": {
-          "status": "identical",
-          "sha256": "109f24acfb587351f7b91ac84560fd4351ca585bd09ef638c7bb9fbd8a1bfa52"
+          "status": "patched",
+          "sha256": "d7a2bf43578f6ba1de835253e372a670293cee8426cbd6c50f4c27185eac102b",
+          "upstreamSha256": "109f24acfb587351f7b91ac84560fd4351ca585bd09ef638c7bb9fbd8a1bfa52",
+          "patch": "core/forma-patches/forma-core/src/primitives.rs.patch",
+          "reason": "Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5)."
         },
         "src/remesh.rs": {
-          "status": "identical",
-          "sha256": "a6a909f493742835793874e3f7de894738f62cde7cf6fa04ff6a940664f64701"
+          "status": "patched",
+          "sha256": "074efbe2e143de6faaff2aeee42fe374344156e8017f8da8fff41e4e99ed4da3",
+          "upstreamSha256": "a6a909f493742835793874e3f7de894738f62cde7cf6fa04ff6a940664f64701",
+          "patch": "core/forma-patches/forma-core/src/remesh.rs.patch",
+          "reason": "Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6)."
         },
         "src/render.rs": {
           "status": "identical",
           "sha256": "b3d6ba97261b8544e84d8e18c9df6b711cca98b88f7d710fc40de6050ca4e04e"
         },
         "src/scene.rs": {
-          "status": "identical",
-          "sha256": "01392d49247ba7b7a4bd06b89c378db927e5e69bcb581e2607331983c6e39367"
+          "status": "patched",
+          "sha256": "388784cab7917b1374ae4b026bdbb9f66d3abb10f625233a56943c1f6af4039d",
+          "upstreamSha256": "01392d49247ba7b7a4bd06b89c378db927e5e69bcb581e2607331983c6e39367",
+          "patch": "core/forma-patches/forma-core/src/scene.rs.patch",
+          "reason": "Add Scene.kernel_profile (default Upstream) and dispatch boolean_parts via boolean_op_profiled."
         },
         "src/selector.rs": {
           "status": "identical",
@@ -126,6 +174,26 @@
         "tests/clearance_fit.rs": {
           "status": "identical",
           "sha256": "e41859451f52409645d451f8873cedac19c7bac0c28b9a5beaa5c2841d30b734"
+        },
+        "tests/enhanced_boolean_tests.rs": {
+          "status": "overlay",
+          "sha256": "cbf1d61b90ef3bb0b0fc9e5de13e07460cd227ef3ff3217cdc630a5e7a598e7f",
+          "reason": "Prompt 31 M5: E4 coplanar boolean classification and verification tests."
+        },
+        "tests/enhanced_loft_tests.rs": {
+          "status": "overlay",
+          "sha256": "ddcaf844684d392e4a3fa4dfe9258e5dddc79ab5b4fe9ef35b58fe963893a723",
+          "reason": "Prompt 31 M2: E1a-E1g enhanced loft verification tests."
+        },
+        "tests/enhanced_remesh_tests.rs": {
+          "status": "overlay",
+          "sha256": "db91a6163852a1c2a8b0893d799f6ea6bd852056aeec4c24015a591a41e6d90b",
+          "reason": "Prompt 31 M4: E3a-E3c enhanced dual-contouring remesh verification tests."
+        },
+        "tests/enhanced_sheet_tests.rs": {
+          "status": "overlay",
+          "sha256": "160c7e263b31b2ad56ee0c86414dc322a15eb74bf0f46ea7d5c60e78f1b6f31e",
+          "reason": "Prompt 31 M3: E2a-E2c enhanced sheet verification tests."
         },
         "tests/feature_extraction.rs": {
           "status": "identical",
@@ -177,14 +245,17 @@
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "1c2d4bef1d8f1deec68f9191ddb002c0414d6704fbadd462750dce826c65125e",
+          "sha256": "8dc6d46593ed2ffdbfc35846ae9021feae685aa6470332bf426f82c8fe8edae9",
           "upstreamSha256": "d6a5879b7c98c320e8ff8acb8c973807e51bec09bf9c47e92daba05b91018fa9",
           "patch": "core/forma-patches/forma-lang/src/lib.rs.patch",
-          "reason": "Expose pub mod workflow overlay in forma-lang crate root."
+          "reason": "Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops."
         },
         "src/pipeline.rs": {
-          "status": "identical",
-          "sha256": "40329a800f40eef570464ccb4cd29c39a4b43d2c3384dd5681e42694e76d94e9"
+          "status": "patched",
+          "sha256": "548d616db4f9f26a117eaf36550b21b694523ce98e09e93311dba48d5a8ccd2c",
+          "upstreamSha256": "40329a800f40eef570464ccb4cd29c39a4b43d2c3384dd5681e42694e76d94e9",
+          "patch": "core/forma-patches/forma-lang/src/pipeline.rs.patch",
+          "reason": "Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints and evolution ops."
         },
         "src/workflow.rs": {
           "status": "overlay",
@@ -208,6 +279,11 @@
           "status": "identical",
           "sha256": "6b4bfb76de95daa6a10951315f41c03a764b4453b71b2f0829b4af3a65b967b3"
         },
+        "tests/kernel_evolution_benchmarks.rs": {
+          "status": "overlay",
+          "sha256": "de8474bff44da1963b979a7459052e3bffa413da488420aea34ecdb8f45d16b6",
+          "reason": "Aetheria Forma Kernel Evolution 8-category complex 3D modeling benchmarks."
+        },
         "tests/lang_expressiveness.rs": {
           "status": "identical",
           "sha256": "0b4bd48e4966f45d1732b458235014802f4e1fd4708592bcd972e4f85eca2137"
@@ -215,6 +291,11 @@
         "tests/lint_critique.rs": {
           "status": "identical",
           "sha256": "4456fffdda35a1d21d85f33e9d8500fc1109b40ee4b19ef205dc4b990eaa46f8"
+        },
+        "tests/prompt31_guards.rs": {
+          "status": "overlay",
+          "sha256": "29ad7dd5504c111198625f8b77af5b8444c76396b533e869584a3da887af909b",
+          "reason": "Prompt 31 B1/B2 language lock and Upstream determinism guard tests."
         },
         "tests/validation.rs": {
           "status": "identical",

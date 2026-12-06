@@ -1,16 +1,26 @@
 diff --git a/crates/forma-core/src/lib.rs b/crates/forma-core/src/lib.rs
-index 0084e4f..696841f 100644
+index 0084e4f..65702d8 100644
 --- a/crates/forma-core/src/lib.rs
 +++ b/crates/forma-core/src/lib.rs
-@@ -30,6 +30,7 @@ pub mod spatial;
+@@ -13,6 +13,7 @@
+ pub mod boolean;
+ pub mod curves;
+ pub mod deform;
++pub mod enhanced;
+ pub mod export;
+ pub mod features;
+ pub mod import;
+@@ -30,7 +31,9 @@ pub mod spatial;
  pub mod units;
  pub mod uv;
  pub mod uv_policy;
 +pub mod verify;
  
++pub use enhanced::KernelProfile;
  pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
  pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};
-@@ -38,3 +39,8 @@ pub use scene::{Observation, Scene, SceneError};
+ pub use mesh::{Face, LineageId, Material, PolyMesh};
+@@ -38,3 +41,8 @@ pub use scene::{Observation, Scene, SceneError};
  pub use selector::{EdgeSelector, FaceSelector};
  pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
  pub use units::Unit;
