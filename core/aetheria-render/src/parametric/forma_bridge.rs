@@ -856,6 +856,7 @@ pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
 /// Disables arbitrary filesystem imports (`allow_fs_import = false`).
 pub fn new_sandboxed_forma_scene() -> Scene {
     let mut scene = Scene::new();
+    scene.kernel_profile = forma_core::KernelProfile::Enhanced;
     scene.allow_fs_import = false;
     scene.fs_import_root = None;
     scene

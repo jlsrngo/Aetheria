@@ -13,6 +13,7 @@
 pub mod boolean;
 pub mod curves;
 pub mod deform;
+pub mod enhanced;
 pub mod export;
 pub mod features;
 pub mod import;
@@ -32,6 +33,7 @@ pub mod uv;
 pub mod uv_policy;
 pub mod verify;
 
+pub use enhanced::KernelProfile;
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
 pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};
 pub use mesh::{Face, LineageId, Material, PolyMesh};

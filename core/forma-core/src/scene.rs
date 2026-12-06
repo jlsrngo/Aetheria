@@ -146,6 +146,7 @@ pub struct Scene {
     last_exported_rev: Option<u64>,
     /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
     pub unit: Unit,
+    pub kernel_profile: crate::enhanced::KernelProfile,
     pub strict_manifold: bool,
     pub allow_fs_import: bool,
     pub fs_import_root: Option<std::path::PathBuf>,
@@ -177,6 +178,7 @@ impl Scene {
             last_rendered_rev: None,
             last_exported_rev: None,
             unit: Unit::default(),
+            kernel_profile: crate::enhanced::KernelProfile::Upstream,
             strict_manifold: false,
             allow_fs_import: true,
             fs_import_root: None,
