@@ -6,7 +6,7 @@ Dokumen ini adalah pedoman permanen untuk pengembangan mesin rendering & lookdev
 
 ## 1. Visi Multi-Style & Urutan Prioritas
 
-`core/aetheria-render` adalah **satu-satunya GPU renderer (`wgpu`/WGSL) & glTF/VRM runtime** di AetheriaNexus. Dilarang membuat renderer kedua atau memindahkan perhitungan geometri/rigging/fisika ke dalam renderer.
+`core/aetheria-render` adalah **satu-satunya GPU renderer (`wgpu`/WGSL) & glTF/VRM runtime** di AetheriaNexus. Dilarang membuat renderer kedua atau memindahkan perhitungan geometri/rigging/fisika ke dalam renderer (jalur studio HTML5/CDP preview yang sudah ada tetap dijaga sebagai lapisan kompatibilitas UI/video, bukan renderer geometri 3D kedua).
 
 Target gaya visual didukung secara multi-style melalui profil material/shader di atas pipeline yang sama, dengan urutan prioritas pengerjaan:
 

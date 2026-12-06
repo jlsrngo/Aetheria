@@ -92,8 +92,9 @@ pub fn evaluate_material_invariants(
     maps: &BakedMaterialMaps,
     compiled: Option<&CompiledGraph>,
 ) -> MaterialQualityReport {
+    type EdgeUvMap = BTreeMap<(usize, usize), Vec<([f32; 2], [f32; 2])>>;
     // G2 mesh-edge seam discontinuity
-    let mut edge_map: BTreeMap<(usize, usize), Vec<([f32; 2], [f32; 2])>> = BTreeMap::new();
+    let mut edge_map: EdgeUvMap = BTreeMap::new();
     for f in &mesh.faces {
         if f.uvs.len() != f.verts.len() {
             continue;
@@ -133,7 +134,10 @@ pub fn evaluate_material_invariants(
             let t = (s as f32 + 0.5) / n_samples as f32;
             let ua = [a0[0] + (a1[0] - a0[0]) * t, a0[1] + (a1[1] - a0[1]) * t];
             let ub = [b0[0] + (b1[0] - b0[0]) * t, b0[1] + (b1[1] - b0[1]) * t];
-            let diff = rgb_dist(sample_bilinear_rgb(&maps.albedo, ua), sample_bilinear_rgb(&maps.albedo, ub));
+            let diff = rgb_dist(
+                sample_bilinear_rgb(&maps.albedo, ua),
+                sample_bilinear_rgb(&maps.albedo, ub),
+            );
             ratios.push(diff / grad);
         }
     }
@@ -167,7 +171,7 @@ pub fn evaluate_material_invariants(
                 * (((u1[0] - u0[0]) * maps.width as f32) * ((u2[1] - u0[1]) * maps.height as f32)
                     - ((u2[0] - u0[0]) * maps.width as f32)
                         * ((u1[1] - u0[1]) * maps.height as f32))
-                .abs();
+                    .abs();
             densities.push((ua_px2 / wa).sqrt());
         }
     }
@@ -212,7 +216,8 @@ pub fn evaluate_material_invariants(
                 ..SurfaceSample::default()
             };
             let ev = cg.evaluate(&s);
-            let lum = 0.2126 * ev.base_color[0] + 0.7152 * ev.base_color[1] + 0.0722 * ev.base_color[2];
+            let lum =
+                0.2126 * ev.base_color[0] + 0.7152 * ev.base_color[1] + 0.0722 * ev.base_color[2];
             ls.push(lum);
             aos.push(ev.ao);
         }

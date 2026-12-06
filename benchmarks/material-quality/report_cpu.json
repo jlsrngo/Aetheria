@@ -1,0 +1,57 @@
+{
+  "phase": "M8_cpu_gates",
+  "g1GeometryIntegration": {
+    "g1aLboxInnerCornerRatio": 0.3618,
+    "g1aPassed": true,
+    "g1bBevelEdgeWearRatio": 121168.6954,
+    "g1bPassed": true,
+    "g1cSkirtTrimDeltaM": 0.00102,
+    "g1cSkirtTrimDeltaTexels": 0.52,
+    "g1cPassed": true,
+    "g1dSphereCurvatureErrPct": 0.049,
+    "g1dCylinderCurvatureErrPct": 0.000,
+    "g1dPassed": true
+  },
+  "g2MaxMeanSeamRatio": 0.7462,
+  "g2Passed": true,
+  "g2Presets": {
+    "anchored_visage": {"meanSeam": [0.0741, 0.1798, 0.1290], "g10Corr": 0.0000},
+    "anisotropic_alloy": {"meanSeam": [0.3962, 0.4654, 0.4298], "g10Corr": 0.0637},
+    "anisotropic_fiber": {"meanSeam": [0.3426, 0.4068, 0.3448], "g10Corr": 0.0825},
+    "dappled_organic": {"meanSeam": [0.1788, 0.2033, 0.2148], "g10Corr": 0.0760},
+    "draped_weave": {"meanSeam": [0.2115, 0.2375, 0.2097], "g10Corr": 0.0203},
+    "matte_subsurface": {"meanSeam": [0.0000, 0.0000, 0.0000], "g10Corr": 0.0000},
+    "pebbled_hide": {"meanSeam": [0.4161, 0.3840, 0.4106], "g10Corr": 0.0140},
+    "ringed_grain": {"meanSeam": [0.5172, 0.5813, 0.5215], "g10Corr": 0.0039},
+    "veined_mineral": {"meanSeam": [0.5373, 0.7462, 0.5860], "g10Corr": 0.1392},
+    "woven_bordered": {"meanSeam": [0.1036, 0.1001, 0.0977], "g10Corr": 0.0043},
+    "woven_plain": {"meanSeam": [0.1048, 0.0952, 0.1052], "g10Corr": 0.0623}
+  },
+  "g3TexelDensityAt512": {
+    "targetTpm": 512.0,
+    "sphere": {"medianTpm": 428.74, "pctInBand": 100.00},
+    "cylinder": {"medianTpm": 504.32, "pctInBand": 100.00},
+    "torus": {"medianTpm": 438.68, "pctInBand": 100.00},
+    "minPctInBand": 100.00,
+    "passed": true
+  },
+  "g4BakedNormalProbe": {
+    "unitLengthPct": 100.00,
+    "meanAngleErrDeg": 0.254,
+    "maxAngleErrDeg": 0.329,
+    "passed": true
+  },
+  "g9DeterminismAndTiming": {
+    "bitDeterministic": true,
+    "bake1024Ms": 14598.06,
+    "nodeCount": 37,
+    "hash1024Albedo": "53cf8a9d5f706b95",
+    "hash1024Normal": "c277ff457a74b0f3",
+    "hash1024Orm": "3cd78acda12fd1e2"
+  },
+  "g10AlbedoAoCorrelation": {
+    "anisotropicFiberCorr": 0.0825,
+    "matteSubsurfaceCorr": 0.0000,
+    "passed": true
+  }
+}

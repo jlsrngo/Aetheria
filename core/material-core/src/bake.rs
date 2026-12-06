@@ -70,7 +70,11 @@ fn f32_to_arr(v: Vec3) -> [f32; 3] {
 #[inline]
 fn normalize_f3(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if l > 1e-8 { [v[0] / l, v[1] / l, v[2] / l] } else { [0.0, 0.0, 1.0] }
+    if l > 1e-8 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        [0.0, 0.0, 1.0]
+    }
 }
 
 #[inline]
@@ -121,11 +125,15 @@ pub fn compute_mesh_tangents(
 
     let corner_normals = mesh.compute_corner_normals();
     let quant_uv = |uv: [f32; 2]| -> (i32, i32) {
-        ((uv[0] * 10_000.0).round() as i32, (uv[1] * 10_000.0).round() as i32)
+        (
+            (uv[0] * 10_000.0).round() as i32,
+            (uv[1] * 10_000.0).round() as i32,
+        )
     };
 
+    type TangentAccumMap = BTreeMap<(usize, (i32, i32)), ([f32; 3], [f32; 3])>;
     // Accumulate weighted T and B per (vertex_index, quantized_uv) so chart seams never smear
-    let mut accum: BTreeMap<(usize, (i32, i32)), ([f32; 3], [f32; 3])> = BTreeMap::new();
+    let mut accum: TangentAccumMap = BTreeMap::new();
 
     for (fi, f) in mesh.faces.iter().enumerate() {
         let tris = mesh.triangulate_face_corners(fi);
@@ -178,13 +186,20 @@ pub fn compute_mesh_tangents(
                 .map(normalize_f3)
                 .unwrap_or_else(|| normalize_f3(fn_));
             let key = (vi, quant_uv(f.uvs[ci]));
-            let (t_raw, b_raw) = accum.get(&key).copied().unwrap_or(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
+            let (t_raw, b_raw) = accum
+                .get(&key)
+                .copied()
+                .unwrap_or(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
             let t_proj = sub_f3(t_raw, mul_f3(n, dot_f3(n, t_raw)));
             let t_len = dot_f3(t_proj, t_proj).sqrt();
             let t = if t_len > 1e-6 {
                 mul_f3(t_proj, 1.0 / t_len)
             } else {
-                let ref_ax = if n[2].abs() < 0.9 { [0.0, 0.0, 1.0] } else { [1.0, 0.0, 0.0] };
+                let ref_ax = if n[2].abs() < 0.9 {
+                    [0.0, 0.0, 1.0]
+                } else {
+                    [1.0, 0.0, 0.0]
+                };
                 normalize_f3(cross_f3(ref_ax, n))
             };
             let w = if dot_f3(cross_f3(n, t), b_raw) < 0.0 {
@@ -216,14 +231,16 @@ pub fn choose_bake_resolution(mesh: &PolyMesh, params: &BakeParams) -> u32 {
             let u1 = f.uvs[c1];
             let u2 = f.uvs[c2];
             uv_area += 0.5
-                * (((u1[0] - u0[0]) * (u2[1] - u0[1])) - ((u2[0] - u0[0]) * (u1[1] - u0[1])))
-                    .abs() as f64;
+                * (((u1[0] - u0[0]) * (u2[1] - u0[1])) - ((u2[0] - u0[0]) * (u1[1] - u0[1]))).abs()
+                    as f64;
         }
     }
     let util = uv_area.clamp(0.15, 1.0);
     let ideal_res = (world_area.max(1e-6) / util).sqrt() as f32 * params.texels_per_meter.max(16.0);
     let log_val = ideal_res.max(1.0).log2().round() as i32;
-    let pow2 = 1u32.checked_shl(log_val.clamp(4, 12) as u32).unwrap_or(params.max_res);
+    let pow2 = 1u32
+        .checked_shl(log_val.clamp(4, 12) as u32)
+        .unwrap_or(params.max_res);
     pow2.clamp(params.min_res.max(16), params.max_res.clamp(64, 2048))
 }
 
@@ -289,9 +306,24 @@ pub fn bake_material(
                 continue;
             }
 
-            let n0 = corner_normals.get(fi).and_then(|c| c.get(c0)).copied().map(f32_to_arr).unwrap_or(fnorm);
-            let n1 = corner_normals.get(fi).and_then(|c| c.get(c1)).copied().map(f32_to_arr).unwrap_or(fnorm);
-            let n2 = corner_normals.get(fi).and_then(|c| c.get(c2)).copied().map(f32_to_arr).unwrap_or(fnorm);
+            let n0 = corner_normals
+                .get(fi)
+                .and_then(|c| c.get(c0))
+                .copied()
+                .map(f32_to_arr)
+                .unwrap_or(fnorm);
+            let n1 = corner_normals
+                .get(fi)
+                .and_then(|c| c.get(c1))
+                .copied()
+                .map(f32_to_arr)
+                .unwrap_or(fnorm);
+            let n2 = corner_normals
+                .get(fi)
+                .and_then(|c| c.get(c2))
+                .copied()
+                .map(f32_to_arr)
+                .unwrap_or(fnorm);
             let t0 = corner_tangents[fi][c0];
             let t1 = corner_tangents[fi][c1];
             let t2 = corner_tangents[fi][c2];
@@ -370,8 +402,9 @@ pub fn bake_material(
                     sample.curvature = signals.curvature[vi0] * cb0
                         + signals.curvature[vi1] * cb1
                         + signals.curvature[vi2] * cb2;
-                    sample.ao = (signals.ao[vi0] * cb0 + signals.ao[vi1] * cb1 + signals.ao[vi2] * cb2)
-                        .clamp(0.0, 1.0);
+                    sample.ao =
+                        (signals.ao[vi0] * cb0 + signals.ao[vi1] * cb1 + signals.ao[vi2] * cb2)
+                            .clamp(0.0, 1.0);
                     sample.edge_wear = (signals.edge_wear[vi0] * cb0
                         + signals.edge_wear[vi1] * cb1
                         + signals.edge_wear[vi2] * cb2)
@@ -455,7 +488,10 @@ pub fn bake_material(
     }
 
     let mip_levels = (res as f32).log2().floor() as u32;
-    let pad = params.padding.max(1u32.checked_shl(mip_levels.min(4)).unwrap_or(8)).min(32);
+    let pad = params
+        .padding
+        .max(1u32.checked_shl(mip_levels.min(4)).unwrap_or(8))
+        .min(32);
 
     dilate_rgba_gutters(&mut albedo, pad);
     dilate_rgba_gutters(&mut normal, pad);

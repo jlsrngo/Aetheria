@@ -1,5 +1,5 @@
-use forma_core::mesh::{Face, Material, PolyMesh};
 use forma_core::math::Vec3;
+use forma_core::mesh::{Face, Material, PolyMesh};
 use material_core::PresetRegistry;
 use material_lang::{
     eval_material_doc, resolve_binding, MaterialSystem, SPEC_MATERIAL, SPEC_MATERIAL_GBNF,
@@ -229,9 +229,16 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
     mesh.faces.push(f);
 
     // Even with a noisy part name, resolves strictly via mat_id
-    let r1 = resolve_binding(&sys, &reg, &mesh, Some("unrelated_name"), None, &BTreeMap::new())
-        .expect("resolve mat_id")
-        .expect("bound via mat_id");
+    let r1 = resolve_binding(
+        &sys,
+        &reg,
+        &mesh,
+        Some("unrelated_name"),
+        None,
+        &BTreeMap::new(),
+    )
+    .expect("resolve mat_id")
+    .expect("bound via mat_id");
     assert_eq!(r1.material_id, "m_weave");
 
     // Adding tag overrides mat_id because Tag specificity > MatId specificity
@@ -248,7 +255,9 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
         name: "other_slot".into(),
         ..Material::default()
     });
-    unbound.faces.push(Face::new([0usize, 1, 2].as_slice(), 2, 1));
+    unbound
+        .faces
+        .push(Face::new([0usize, 1, 2].as_slice(), 2, 1));
     assert!(
         resolve_binding(&sys, &reg, &unbound, Some("part_x"), None, &BTreeMap::new())
             .expect("resolve unbound")

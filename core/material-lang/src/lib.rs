@@ -119,9 +119,7 @@ impl<'de> Deserialize<'de> for BindingSelector {
                     de::Error::custom(format!("selector '{k}' value must be a string"))
                 })?;
                 match k.as_str() {
-                    "tag" => Ok(BindingSelector::Tag {
-                        tag: s.to_string(),
-                    }),
+                    "tag" => Ok(BindingSelector::Tag { tag: s.to_string() }),
                     "group" => Ok(BindingSelector::Group {
                         group: s.to_string(),
                     }),
@@ -265,7 +263,9 @@ pub fn eval_material_doc(
     for (id, mref) in &doc.materials {
         let path = format!("doc.materials.{id}");
         if id.trim().is_empty() {
-            return Err(format!("[PERIKSA] {path}: material identifier cannot be empty"));
+            return Err(format!(
+                "[PERIKSA] {path}: material identifier cannot be empty"
+            ));
         }
         let compiled = registry
             .compile_ref(mref, &path, &BTreeMap::new())

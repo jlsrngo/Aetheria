@@ -9,16 +9,37 @@ use std::collections::BTreeMap;
 
 /// Embedded JSON presets resolved purely as generic data graphs.
 const BUILTIN_PRESETS: &[(&str, &str)] = &[
-    ("anchored_visage", include_str!("../presets/anchored_visage.json")),
-    ("anisotropic_alloy", include_str!("../presets/anisotropic_alloy.json")),
-    ("anisotropic_fiber", include_str!("../presets/anisotropic_fiber.json")),
-    ("dappled_organic", include_str!("../presets/dappled_organic.json")),
+    (
+        "anchored_visage",
+        include_str!("../presets/anchored_visage.json"),
+    ),
+    (
+        "anisotropic_alloy",
+        include_str!("../presets/anisotropic_alloy.json"),
+    ),
+    (
+        "anisotropic_fiber",
+        include_str!("../presets/anisotropic_fiber.json"),
+    ),
+    (
+        "dappled_organic",
+        include_str!("../presets/dappled_organic.json"),
+    ),
     ("draped_weave", include_str!("../presets/draped_weave.json")),
-    ("matte_subsurface", include_str!("../presets/matte_subsurface.json")),
+    (
+        "matte_subsurface",
+        include_str!("../presets/matte_subsurface.json"),
+    ),
     ("pebbled_hide", include_str!("../presets/pebbled_hide.json")),
     ("ringed_grain", include_str!("../presets/ringed_grain.json")),
-    ("veined_mineral", include_str!("../presets/veined_mineral.json")),
-    ("woven_bordered", include_str!("../presets/woven_bordered.json")),
+    (
+        "veined_mineral",
+        include_str!("../presets/veined_mineral.json"),
+    ),
+    (
+        "woven_bordered",
+        include_str!("../presets/woven_bordered.json"),
+    ),
     ("woven_plain", include_str!("../presets/woven_plain.json")),
 ];
 
@@ -89,9 +110,10 @@ impl PresetRegistry {
         let mut graph = match mref {
             MaterialRef::Inline(g) => g.clone(),
             MaterialRef::Preset { preset, params } => {
-                let target = self.presets.get(preset).ok_or_else(|| {
-                    format!("[PERIKSA] {path}.preset: unknown preset '{preset}'")
-                })?;
+                let target = self
+                    .presets
+                    .get(preset)
+                    .ok_or_else(|| format!("[PERIKSA] {path}.preset: unknown preset '{preset}'"))?;
                 let mut merged = params.clone();
                 for (k, v) in overrides {
                     merged.insert(k.clone(), *v);

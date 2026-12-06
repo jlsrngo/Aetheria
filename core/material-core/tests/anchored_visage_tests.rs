@@ -15,7 +15,8 @@ fn build_scaled_head(rx: f64, ry: f64, rz: f64, cz: f64) -> PolyMesh {
         v.y *= ry;
         v.z = v.z * rz + cz;
     }
-    unwrap_lscm_with_policy(&mut head, 45.0, 0.015, UvPolicy::baseline()).expect("lscm unwrap head");
+    unwrap_lscm_with_policy(&mut head, 45.0, 0.015, UvPolicy::baseline())
+        .expect("lscm unwrap head");
     head
 }
 

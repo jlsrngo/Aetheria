@@ -461,7 +461,9 @@ impl NodeOp {
             | NodeOp::Pow { input, .. }
             | NodeOp::Invert { input }
             | NodeOp::Threshold { input, .. } => out.push(input),
-            NodeOp::Sdf { fill, background, .. } => {
+            NodeOp::Sdf {
+                fill, background, ..
+            } => {
                 out.push(fill);
                 if let Some(bg) = background {
                     out.push(bg);
@@ -485,7 +487,13 @@ impl NodeOp {
                 out.push(top);
                 out.push(alpha);
             }
-            NodeOp::HeightBlend { a, b, height_a, height_b, .. } => {
+            NodeOp::HeightBlend {
+                a,
+                b,
+                height_a,
+                height_b,
+                ..
+            } => {
                 out.push(a);
                 out.push(b);
                 out.push(height_a);
@@ -561,6 +569,7 @@ fn default_version() -> u32 {
 /// Material reference in a document or preset composition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)]
 pub enum MaterialRef {
     Preset {
         preset: String,
@@ -689,13 +698,15 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
             }
             NodeOp::Repeat { period, .. } => {
                 if !period.is_finite() || *period <= 1e-6 {
-                    return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}.period: must be > 0"
-                    ));
+                    return Err(format!("[PERIKSA] {path}.nodes.{nid}.period: must be > 0"));
                 }
             }
             NodeOp::Gradient { stops, .. } => {
-                if stops.len() < 2 || stops.iter().any(|s| !s.pos.is_finite() || !s.color.is_finite()) {
+                if stops.len() < 2
+                    || stops
+                        .iter()
+                        .any(|s| !s.pos.is_finite() || !s.color.is_finite())
+                {
                     return Err(format!(
                         "[PERIKSA] {path}.nodes.{nid}.stops: need >= 2 finite gradient stops"
                     ));
@@ -708,12 +719,12 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                 out_max,
                 ..
             } => {
-                if ![*in_min, *in_max, *out_min, *out_max].iter().all(|v| v.is_finite())
+                if ![*in_min, *in_max, *out_min, *out_max]
+                    .iter()
+                    .all(|v| v.is_finite())
                     || (*in_max - *in_min).abs() < 1e-12
                 {
-                    return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: invalid remap range"
-                    ));
+                    return Err(format!("[PERIKSA] {path}.nodes.{nid}: invalid remap range"));
                 }
             }
             NodeOp::Pow { exp, .. } => {

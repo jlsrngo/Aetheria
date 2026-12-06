@@ -133,14 +133,20 @@ fn g1c_trim_band_sits_at_same_world_distance_regardless_of_skirt_height() {
 
     let zs_short = find_gold_band_world_z(&short_s, &maps_short.albedo);
     let zs_tall = find_gold_band_world_z(&tall_s, &maps_tall.albedo);
-    assert!(!zs_short.is_empty() && !zs_tall.is_empty(), "gold trim must be visible on both skirts");
+    assert!(
+        !zs_short.is_empty() && !zs_tall.is_empty(),
+        "gold trim must be visible on both skirts"
+    );
 
     let mean_short = zs_short.iter().sum::<f32>() / zs_short.len() as f32;
     let mean_tall = zs_tall.iter().sum::<f32>() / zs_tall.len() as f32;
     // Also verify gold band does NOT sit near top (z ~ 0.90 - 0.032 = 0.868), or filter lower-half open hem!
     let lower_short: Vec<f32> = zs_short.iter().copied().filter(|&z| z < 0.20).collect();
     let lower_tall: Vec<f32> = zs_tall.iter().copied().filter(|&z| z < 0.20).collect();
-    assert!(!lower_short.is_empty() && !lower_tall.is_empty(), "short={mean_short}, tall={mean_tall}");
+    assert!(
+        !lower_short.is_empty() && !lower_tall.is_empty(),
+        "short={mean_short}, tall={mean_tall}"
+    );
     let l_s = lower_short.iter().sum::<f32>() / lower_short.len() as f32;
     let l_t = lower_tall.iter().sum::<f32>() / lower_tall.len() as f32;
     let texel_tol: f32 = 2.0 / 512.0 + 0.015;
@@ -188,7 +194,8 @@ fn g2_and_g3_all_presets_seamless_and_texel_density_on_three_shapes() {
                 rep.mean_seam_ratio
             );
             assert!(
-                (rep.median_texels_per_meter - bp.texels_per_meter).abs() / bp.texels_per_meter <= 0.25,
+                (rep.median_texels_per_meter - bp.texels_per_meter).abs() / bp.texels_per_meter
+                    <= 0.25,
                 "G3 median failed on {sname}: median={:.2}, target={:.2}",
                 rep.median_texels_per_meter,
                 bp.texels_per_meter
@@ -317,7 +324,10 @@ fn g4_analytical_sine_bump_matches_gltf_tbn_normal_within_3deg_mean() {
     }
     let mean_err = sum_err / cnt as f32;
     let unit_pct = (unit_ok as f32 / total as f32) * 100.0;
-    assert!(mean_err <= 3.0, "G4 mean angle err={mean_err:.3} deg > 3 deg");
+    assert!(
+        mean_err <= 3.0,
+        "G4 mean angle err={mean_err:.3} deg > 3 deg"
+    );
     assert!(max_err <= 8.0, "G4 max angle err={max_err:.3} deg > 8 deg");
     assert!(unit_pct >= 99.5, "G4 unit length={unit_pct:.2}% < 99.5%");
 }
@@ -327,10 +337,21 @@ fn g5_missing_uv_rejects_with_periksa_and_g9_is_deterministic_with_1024_timing()
     let raw_no_uv = make_cylinder(0.2, 0.4, 16, 1);
     let sig = compute_surface_signals(&raw_no_uv, Vec3::Z, &SurfaceSignalBudget::default());
     let reg = PresetRegistry::builtin();
-    let compiled = reg.compile_preset("woven_bordered", &BTreeMap::new()).unwrap();
-    let err = bake_material("test_part", &raw_no_uv, &sig, &compiled, &BakeParams::default())
-        .unwrap_err();
-    assert!(err.starts_with("[PERIKSA]"), "expected [PERIKSA] err: {err}");
+    let compiled = reg
+        .compile_preset("woven_bordered", &BTreeMap::new())
+        .unwrap();
+    let err = bake_material(
+        "test_part",
+        &raw_no_uv,
+        &sig,
+        &compiled,
+        &BakeParams::default(),
+    )
+    .unwrap_err();
+    assert!(
+        err.starts_with("[PERIKSA]"),
+        "expected [PERIKSA] err: {err}"
+    );
 
     // G9 determinism + ~40-node 1024^2 timing
     let mut ring: Vec<(f64, f64)> = (0..16)

@@ -149,7 +149,7 @@ pub fn router() -> Router {
             "/api/studio/stream-video",
             get(media_stream::handle_stream_video),
         )
-        // Aetheria Rig 3D/2.5D GPU Renderer
+        // Aetheria Render (wgpu 3D/2.5D GPU Renderer)
         .route(
             "/api/studio/rig/presets",
             get(rig_bridge::handle_rig_presets),

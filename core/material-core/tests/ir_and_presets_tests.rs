@@ -129,18 +129,29 @@ fn preset_composition_and_validation_reject_cycles_with_periksa() {
     }"#;
     let g: MaterialGraph = serde_json::from_str(cyclic_json).expect("json parse");
     let err = validate_graph(&g, "test.cyclic").expect_err("must reject cycle");
-    assert!(err.starts_with("[PERIKSA]"), "err must start with [PERIKSA]: {err}");
+    assert!(
+        err.starts_with("[PERIKSA]"),
+        "err must start with [PERIKSA]: {err}"
+    );
     assert!(CompiledGraph::compile(&g, "test.cyclic").is_err());
 
-    let ref_missing: MaterialRef = serde_json::from_str(r#"{ "preset": "nonexistent_x" }"#).unwrap();
-    let err2 = reg.compile_ref(&ref_missing, "test.missing", &BTreeMap::new()).unwrap_err();
+    let ref_missing: MaterialRef =
+        serde_json::from_str(r#"{ "preset": "nonexistent_x" }"#).unwrap();
+    let err2 = reg
+        .compile_ref(&ref_missing, "test.missing", &BTreeMap::new())
+        .unwrap_err();
     assert!(err2.starts_with("[PERIKSA]"));
 }
 
 #[test]
 fn g10_no_baked_lighting_or_highlight_band_in_albedo() {
     let reg = PresetRegistry::builtin();
-    for pname in ["anisotropic_fiber", "matte_subsurface", "woven_plain", "pebbled_hide"] {
+    for pname in [
+        "anisotropic_fiber",
+        "matte_subsurface",
+        "woven_plain",
+        "pebbled_hide",
+    ] {
         let compiled = reg
             .compile_preset(pname, &BTreeMap::new())
             .expect("compile");
@@ -165,7 +176,9 @@ fn g10_no_baked_lighting_or_highlight_band_in_albedo() {
                     ..SurfaceSample::default()
                 };
                 let res = compiled.evaluate(&sample);
-                let luma = 0.2126 * res.base_color[0] + 0.7152 * res.base_color[1] + 0.0722 * res.base_color[2];
+                let luma = 0.2126 * res.base_color[0]
+                    + 0.7152 * res.base_color[1]
+                    + 0.0722 * res.base_color[2];
                 lum_vals.push(luma);
                 ao_vals.push(res.ao);
             }

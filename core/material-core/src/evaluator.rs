@@ -81,30 +81,141 @@ impl CompiledInput {
 #[derive(Debug, Clone)]
 enum CompiledOp {
     Const(ParamValue),
-    Attr { attr: AttrKind, tag: Option<String> },
-    Noise { kind: NoiseKind, scale: f32, octaves: u32, seed: u32, space: CoordSpace, coord: Option<CompiledInput> },
-    Warp { coord: Option<CompiledInput>, offset: CompiledInput, strength: f32, space: CoordSpace },
-    Gradient { input: CompiledInput, stops: Vec<(f32, [f32; 3])> },
-    Stretch { coord: Option<CompiledInput>, axis: [f32; 3], factor: f32, space: CoordSpace },
-    Stripes { coord: Option<CompiledInput>, axis: [f32; 3], freq: f32, duty: f32, softness: f32, space: CoordSpace },
-    Weave { coord: Option<CompiledInput>, freq_u: f32, freq_v: f32, ratio: f32, depth: f32, space: CoordSpace },
-    Cells { coord: Option<CompiledInput>, scale: f32, jitter: f32, seed: u32, mode: CellMode, space: CoordSpace },
-    Sdf { shape: SdfShape, frame: SdfFrame, feather: f32, fill: CompiledInput, background: Option<CompiledInput> },
-    Repeat { coord: Option<CompiledInput>, mode: RepeatMode, period: f32, count: Option<u32>, space: CoordSpace },
-    Add { a: CompiledInput, b: CompiledInput },
-    Mul { a: CompiledInput, b: CompiledInput },
-    Mix { a: CompiledInput, b: CompiledInput, t: CompiledInput },
-    Remap { input: CompiledInput, in_min: f32, in_max: f32, out_min: f32, out_max: f32 },
-    Clamp { input: CompiledInput, min: f32, max: f32 },
-    Smoothstep { input: CompiledInput, edge0: f32, edge1: f32 },
-    Pow { input: CompiledInput, exp: f32 },
-    Invert { input: CompiledInput },
-    Threshold { input: CompiledInput, cutoff: f32, softness: f32 },
-    Over { bottom: CompiledInput, top: CompiledInput, alpha: CompiledInput },
-    Multiply { a: CompiledInput, b: CompiledInput, factor: f32 },
-    Screen { a: CompiledInput, b: CompiledInput, factor: f32 },
-    Overlay { a: CompiledInput, b: CompiledInput, factor: f32 },
-    HeightBlend { a: CompiledInput, b: CompiledInput, height_a: CompiledInput, height_b: CompiledInput, contrast: f32 },
+    Attr {
+        attr: AttrKind,
+        tag: Option<String>,
+    },
+    Noise {
+        kind: NoiseKind,
+        scale: f32,
+        octaves: u32,
+        seed: u32,
+        space: CoordSpace,
+        coord: Option<CompiledInput>,
+    },
+    Warp {
+        coord: Option<CompiledInput>,
+        offset: CompiledInput,
+        strength: f32,
+        space: CoordSpace,
+    },
+    Gradient {
+        input: CompiledInput,
+        stops: Vec<(f32, [f32; 3])>,
+    },
+    Stretch {
+        coord: Option<CompiledInput>,
+        axis: [f32; 3],
+        factor: f32,
+        space: CoordSpace,
+    },
+    Stripes {
+        coord: Option<CompiledInput>,
+        axis: [f32; 3],
+        freq: f32,
+        duty: f32,
+        softness: f32,
+        space: CoordSpace,
+    },
+    Weave {
+        coord: Option<CompiledInput>,
+        freq_u: f32,
+        freq_v: f32,
+        ratio: f32,
+        depth: f32,
+        space: CoordSpace,
+    },
+    Cells {
+        coord: Option<CompiledInput>,
+        scale: f32,
+        jitter: f32,
+        seed: u32,
+        mode: CellMode,
+        space: CoordSpace,
+    },
+    Sdf {
+        shape: SdfShape,
+        frame: SdfFrame,
+        feather: f32,
+        fill: CompiledInput,
+        background: Option<CompiledInput>,
+    },
+    Repeat {
+        coord: Option<CompiledInput>,
+        mode: RepeatMode,
+        period: f32,
+        count: Option<u32>,
+        space: CoordSpace,
+    },
+    Add {
+        a: CompiledInput,
+        b: CompiledInput,
+    },
+    Mul {
+        a: CompiledInput,
+        b: CompiledInput,
+    },
+    Mix {
+        a: CompiledInput,
+        b: CompiledInput,
+        t: CompiledInput,
+    },
+    Remap {
+        input: CompiledInput,
+        in_min: f32,
+        in_max: f32,
+        out_min: f32,
+        out_max: f32,
+    },
+    Clamp {
+        input: CompiledInput,
+        min: f32,
+        max: f32,
+    },
+    Smoothstep {
+        input: CompiledInput,
+        edge0: f32,
+        edge1: f32,
+    },
+    Pow {
+        input: CompiledInput,
+        exp: f32,
+    },
+    Invert {
+        input: CompiledInput,
+    },
+    Threshold {
+        input: CompiledInput,
+        cutoff: f32,
+        softness: f32,
+    },
+    Over {
+        bottom: CompiledInput,
+        top: CompiledInput,
+        alpha: CompiledInput,
+    },
+    Multiply {
+        a: CompiledInput,
+        b: CompiledInput,
+        factor: f32,
+    },
+    Screen {
+        a: CompiledInput,
+        b: CompiledInput,
+        factor: f32,
+    },
+    Overlay {
+        a: CompiledInput,
+        b: CompiledInput,
+        factor: f32,
+    },
+    HeightBlend {
+        a: CompiledInput,
+        b: CompiledInput,
+        height_a: CompiledInput,
+        height_b: CompiledInput,
+        contrast: f32,
+    },
 }
 
 /// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
@@ -127,7 +238,11 @@ pub struct CompiledGraph {
 #[inline]
 fn normalize3(v: [f32; 3]) -> [f32; 3] {
     let l = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
-    if l > 1e-8 { [v[0] / l, v[1] / l, v[2] / l] } else { [1.0, 0.0, 0.0] }
+    if l > 1e-8 {
+        [v[0] / l, v[1] / l, v[2] / l]
+    } else {
+        [1.0, 0.0, 0.0]
+    }
 }
 
 #[inline]
@@ -155,7 +270,12 @@ fn smoothstep(edge0: f32, edge1: f32, x: f32) -> f32 {
 }
 
 #[inline]
-fn resolve_coord(coord: &Option<CompiledInput>, space: CoordSpace, sample: &SurfaceSample, regs: &[ParamValue]) -> [f32; 3] {
+fn resolve_coord(
+    coord: &Option<CompiledInput>,
+    space: CoordSpace,
+    sample: &SurfaceSample,
+    regs: &[ParamValue],
+) -> [f32; 3] {
     if let Some(c) = coord {
         return c.eval(regs).as_vec3();
     }
@@ -190,7 +310,11 @@ fn dist_to_polygon_2d(px: f32, py: f32, pts: &[[f32; 2]]) -> f32 {
             }
         }
     }
-    if inside { -min_d } else { min_d }
+    if inside {
+        -min_d
+    } else {
+        min_d
+    }
 }
 
 fn dist_to_bezier_2d(px: f32, py: f32, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2]) -> f32 {
@@ -206,7 +330,9 @@ fn dist_to_bezier_2d(px: f32, py: f32, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2])
     let mut prev = p0;
     for i in 1..=steps {
         let curr = eval_b(i as f32 / steps as f32);
-        min_d = min_d.min(dist_point_to_seg_2d(px, py, prev[0], prev[1], curr[0], curr[1]));
+        min_d = min_d.min(dist_point_to_seg_2d(
+            px, py, prev[0], prev[1], curr[0], curr[1],
+        ));
         prev = curr;
     }
     min_d
@@ -215,8 +341,14 @@ fn dist_to_bezier_2d(px: f32, py: f32, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2])
 fn eval_sdf_distance(shape: &SdfShape, x: f32, y: f32) -> f32 {
     match shape {
         SdfShape::Circle { center, radius } => (x - center[0]).hypot(y - center[1]) - *radius,
-        SdfShape::Segment { a, b, radius } => dist_point_to_seg_2d(x, y, a[0], a[1], b[0], b[1]) - *radius,
-        SdfShape::Box { center, half_extents, round } => {
+        SdfShape::Segment { a, b, radius } => {
+            dist_point_to_seg_2d(x, y, a[0], a[1], b[0], b[1]) - *radius
+        }
+        SdfShape::Box {
+            center,
+            half_extents,
+            round,
+        } => {
             let dx = (x - center[0]).abs() - half_extents[0] + *round;
             let dy = (y - center[1]).abs() - half_extents[1] + *round;
             dx.max(0.0).hypot(dy.max(0.0)) + dx.max(dy).min(0.0) - *round
@@ -239,11 +371,21 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             AttrKind::Ao => ParamValue::Scalar(sample.ao),
             AttrKind::EdgeWear => ParamValue::Scalar(sample.edge_wear),
             AttrKind::TagMask => {
-                let hit = tag.as_ref().map(|t| sample.tags.contains(t)).unwrap_or(false);
+                let hit = tag
+                    .as_ref()
+                    .map(|t| sample.tags.contains(t))
+                    .unwrap_or(false);
                 ParamValue::Scalar(if hit { 1.0 } else { 0.0 })
             }
         },
-        CompiledOp::Noise { kind, scale, octaves, seed, space, coord } => {
+        CompiledOp::Noise {
+            kind,
+            scale,
+            octaves,
+            seed,
+            space,
+            coord,
+        } => {
             let c = resolve_coord(coord, *space, sample, regs);
             let (px, py, pz) = (c[0] * *scale, c[1] * *scale, c[2] * *scale);
             let val = match kind {
@@ -254,7 +396,12 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             };
             ParamValue::Scalar(val)
         }
-        CompiledOp::Warp { coord, offset, strength, space } => {
+        CompiledOp::Warp {
+            coord,
+            offset,
+            strength,
+            space,
+        } => {
             let c = resolve_coord(coord, *space, sample, regs);
             let o = offset.eval(regs).as_vec3();
             ParamValue::Vec3([
@@ -282,14 +429,30 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             }
             ParamValue::Vec3(stops[stops.len() - 1].1)
         }
-        CompiledOp::Stretch { coord, axis, factor, space } => {
+        CompiledOp::Stretch {
+            coord,
+            axis,
+            factor,
+            space,
+        } => {
             let c = resolve_coord(coord, *space, sample, regs);
             let a = normalize3(*axis);
             let proj = dot3(c, a);
             let delta = proj * (*factor - 1.0);
-            ParamValue::Vec3([c[0] + a[0] * delta, c[1] + a[1] * delta, c[2] + a[2] * delta])
+            ParamValue::Vec3([
+                c[0] + a[0] * delta,
+                c[1] + a[1] * delta,
+                c[2] + a[2] * delta,
+            ])
         }
-        CompiledOp::Stripes { coord, axis, freq, duty, softness, space } => {
+        CompiledOp::Stripes {
+            coord,
+            axis,
+            freq,
+            duty,
+            softness,
+            space,
+        } => {
             let c = resolve_coord(coord, *space, sample, regs);
             let a = normalize3(*axis);
             let phase = (dot3(c, a) * *freq).rem_euclid(1.0);
@@ -298,20 +461,35 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             let on = smoothstep(0.0, s, phase) * (1.0 - smoothstep((d - s).max(0.0), d, phase));
             ParamValue::Scalar(on.clamp(0.0, 1.0))
         }
-        CompiledOp::Weave { coord, freq_u, freq_v, ratio, depth, space } => {
+        CompiledOp::Weave {
+            coord,
+            freq_u,
+            freq_v,
+            ratio,
+            depth,
+            space,
+        } => {
             let c = resolve_coord(coord, *space, sample, regs);
             // Project 3D position onto two orthogonal axes in world/object tangent space (seam-free)
-            let p_u = c[0] + c[1] * 0.7071;
-            let p_v = c[2] + c[1] * 0.7071 - c[0] * 0.25;
+            let p_u = c[0] + c[1] * std::f32::consts::FRAC_1_SQRT_2;
+            let p_v = c[2] + c[1] * std::f32::consts::FRAC_1_SQRT_2 - c[0] * 0.25;
             let s_u = (p_u * *freq_u * TAU).sin();
             let s_v = (p_v * *freq_v * TAU).sin();
             let r = (*ratio).clamp(0.0, 1.0);
             let w = (s_u * r + s_v * (1.0 - r)) * 0.5 * (*depth) + 0.5;
             ParamValue::Scalar(w.clamp(0.0, 1.0))
         }
-        CompiledOp::Cells { coord, scale, jitter, seed, mode, space } => {
+        CompiledOp::Cells {
+            coord,
+            scale,
+            jitter,
+            seed,
+            mode,
+            space,
+        } => {
             let c = resolve_coord(coord, *space, sample, regs);
-            let (f1, f2_f1, cid) = worley_3d(c[0] * *scale, c[1] * *scale, c[2] * *scale, *jitter, *seed);
+            let (f1, f2_f1, cid) =
+                worley_3d(c[0] * *scale, c[1] * *scale, c[2] * *scale, *jitter, *seed);
             let v = match mode {
                 CellMode::F1 => (1.0 - f1).clamp(0.0, 1.0),
                 CellMode::F2MinusF1 => 1.0 - (f2_f1 * 4.0).clamp(0.0, 1.0),
@@ -319,14 +497,26 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             };
             ParamValue::Scalar(v)
         }
-        CompiledOp::Sdf { shape, frame, feather, fill, background } => {
+        CompiledOp::Sdf {
+            shape,
+            frame,
+            feather,
+            fill,
+            background,
+        } => {
             let (x, y, side_mask) = match frame {
                 SdfFrame::Uv { origin, scale } => (
                     (sample.uv[0] - origin[0]) / scale[0].max(1e-4),
                     (sample.uv[1] - origin[1]) / scale[1].max(1e-4),
                     1.0f32,
                 ),
-                SdfFrame::Anchored { point, up, normal, scale, .. } => {
+                SdfFrame::Anchored {
+                    point,
+                    up,
+                    normal,
+                    scale,
+                    ..
+                } => {
                     let up_n = normalize3(*up);
                     let fwd = normalize3(normal.unwrap_or([0.0, -1.0, 0.0]));
                     let right = normalize3(cross3(fwd, up_n));
@@ -350,7 +540,10 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             let f = (*feather).max(1e-4);
             let mask = (1.0 - smoothstep(-f * 0.5, f * 0.5, dist)) * side_mask;
             let fg = fill.eval(regs).as_vec3();
-            let bg = background.as_ref().map(|b| b.eval(regs).as_vec3()).unwrap_or([0.0, 0.0, 0.0]);
+            let bg = background
+                .as_ref()
+                .map(|b| b.eval(regs).as_vec3())
+                .unwrap_or([0.0, 0.0, 0.0]);
             if background.is_some() {
                 ParamValue::Vec3([
                     bg[0] + (fg[0] - bg[0]) * mask,
@@ -361,12 +554,20 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
                 ParamValue::Scalar(mask * fill.eval(regs).as_scalar())
             }
         }
-        CompiledOp::Repeat { coord, mode, period, count, space } => {
+        CompiledOp::Repeat {
+            coord,
+            mode,
+            period,
+            count,
+            space,
+        } => {
             let p = (*period).max(1e-5);
             match mode {
                 RepeatMode::AlongBoundary => {
                     // Tangential arc-length coordinate around Z/vertical symmetry axis combined with boundary_dist
-                    let r = sample.position_obj[0].hypot(sample.position_obj[1]).max(0.01);
+                    let r = sample.position_obj[0]
+                        .hypot(sample.position_obj[1])
+                        .max(0.01);
                     let arc = (sample.position_obj[1].atan2(sample.position_obj[0]) + PI) * r;
                     let u = (arc / p).rem_euclid(1.0);
                     let v = (sample.boundary_dist / p).clamp(0.0, 1.0);
@@ -384,7 +585,11 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
                     let c = resolve_coord(coord, *space, sample, regs);
                     let fold = |x: f32| {
                         let m = (x / p).rem_euclid(2.0);
-                        if m > 1.0 { 2.0 - m } else { m }
+                        if m > 1.0 {
+                            2.0 - m
+                        } else {
+                            m
+                        }
                     };
                     ParamValue::Vec3([fold(c[0]), fold(c[1]), fold(c[2])])
                 }
@@ -427,7 +632,9 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             let vb = b.eval(regs);
             let ft = t.eval(regs).as_scalar().clamp(0.0, 1.0);
             match (va, vb) {
-                (ParamValue::Scalar(x), ParamValue::Scalar(y)) => ParamValue::Scalar(x + (y - x) * ft),
+                (ParamValue::Scalar(x), ParamValue::Scalar(y)) => {
+                    ParamValue::Scalar(x + (y - x) * ft)
+                }
                 _ => {
                     let ca = va.as_vec3();
                     let cb = vb.as_vec3();
@@ -439,18 +646,30 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
                 }
             }
         }
-        CompiledOp::Remap { input, in_min, in_max, out_min, out_max } => {
+        CompiledOp::Remap {
+            input,
+            in_min,
+            in_max,
+            out_min,
+            out_max,
+        } => {
             let v = input.eval(regs).as_scalar();
             let t = ((v - *in_min) / (*in_max - *in_min)).clamp(0.0, 1.0);
             ParamValue::Scalar(*out_min + (*out_max - *out_min) * t)
         }
         CompiledOp::Clamp { input, min, max } => match input.eval(regs) {
             ParamValue::Scalar(v) => ParamValue::Scalar(v.clamp(*min, *max)),
-            ParamValue::Vec3(c) => ParamValue::Vec3([c[0].clamp(*min, *max), c[1].clamp(*min, *max), c[2].clamp(*min, *max)]),
+            ParamValue::Vec3(c) => ParamValue::Vec3([
+                c[0].clamp(*min, *max),
+                c[1].clamp(*min, *max),
+                c[2].clamp(*min, *max),
+            ]),
         },
-        CompiledOp::Smoothstep { input, edge0, edge1 } => {
-            ParamValue::Scalar(smoothstep(*edge0, *edge1, input.eval(regs).as_scalar()))
-        }
+        CompiledOp::Smoothstep {
+            input,
+            edge0,
+            edge1,
+        } => ParamValue::Scalar(smoothstep(*edge0, *edge1, input.eval(regs).as_scalar())),
         CompiledOp::Pow { input, exp } => {
             let v = input.eval(regs).as_scalar().max(0.0);
             ParamValue::Scalar(v.powf(*exp))
@@ -459,12 +678,20 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             ParamValue::Scalar(v) => ParamValue::Scalar(1.0 - v),
             ParamValue::Vec3(c) => ParamValue::Vec3([1.0 - c[0], 1.0 - c[1], 1.0 - c[2]]),
         },
-        CompiledOp::Threshold { input, cutoff, softness } => {
+        CompiledOp::Threshold {
+            input,
+            cutoff,
+            softness,
+        } => {
             let v = input.eval(regs).as_scalar();
             if *softness <= 1e-6 {
                 ParamValue::Scalar(if v >= *cutoff { 1.0 } else { 0.0 })
             } else {
-                ParamValue::Scalar(smoothstep(*cutoff - *softness * 0.5, *cutoff + *softness * 0.5, v))
+                ParamValue::Scalar(smoothstep(
+                    *cutoff - *softness * 0.5,
+                    *cutoff + *softness * 0.5,
+                    v,
+                ))
             }
         }
         CompiledOp::Over { bottom, top, alpha } => {
@@ -494,20 +721,36 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
             let s0 = 1.0 - (1.0 - ca[0]) * (1.0 - cb[0]);
             let s1 = 1.0 - (1.0 - ca[1]) * (1.0 - cb[1]);
             let s2 = 1.0 - (1.0 - ca[2]) * (1.0 - cb[2]);
-            ParamValue::Vec3([ca[0] + (s0 - ca[0]) * f, ca[1] + (s1 - ca[1]) * f, ca[2] + (s2 - ca[2]) * f])
+            ParamValue::Vec3([
+                ca[0] + (s0 - ca[0]) * f,
+                ca[1] + (s1 - ca[1]) * f,
+                ca[2] + (s2 - ca[2]) * f,
+            ])
         }
         CompiledOp::Overlay { a, b, factor } => {
             let ca = a.eval(regs).as_vec3();
             let cb = b.eval(regs).as_vec3();
             let f = (*factor).clamp(0.0, 1.0);
-            let ov = |x: f32, y: f32| if x < 0.5 { 2.0 * x * y } else { 1.0 - 2.0 * (1.0 - x) * (1.0 - y) };
+            let ov = |x: f32, y: f32| {
+                if x < 0.5 {
+                    2.0 * x * y
+                } else {
+                    1.0 - 2.0 * (1.0 - x) * (1.0 - y)
+                }
+            };
             ParamValue::Vec3([
                 ca[0] + (ov(ca[0], cb[0]) - ca[0]) * f,
                 ca[1] + (ov(ca[1], cb[1]) - ca[1]) * f,
                 ca[2] + (ov(ca[2], cb[2]) - ca[2]) * f,
             ])
         }
-        CompiledOp::HeightBlend { a, b, height_a, height_b, contrast } => {
+        CompiledOp::HeightBlend {
+            a,
+            b,
+            height_a,
+            height_b,
+            contrast,
+        } => {
             let ca = a.eval(regs).as_vec3();
             let cb = b.eval(regs).as_vec3();
             let ha = height_a.eval(regs).as_scalar();
@@ -533,7 +776,9 @@ impl CompiledGraph {
             match inp {
                 NodeInput::Scalar(v) => CompiledInput::Scalar(*v),
                 NodeInput::Vec3(c) => CompiledInput::Vec3(*c),
-                NodeInput::Node(id) => CompiledInput::Slot(*slot_map.get(id).expect("validated node")),
+                NodeInput::Node(id) => {
+                    CompiledInput::Slot(*slot_map.get(id).expect("validated node"))
+                }
             }
         };
 
@@ -542,9 +787,21 @@ impl CompiledGraph {
             let op = &graph.nodes[nid];
             let cop = match op {
                 NodeOp::Const { value } => CompiledOp::Const(*value),
-                NodeOp::Param { name } => CompiledOp::Const(*graph.params.get(name).expect("validated param")),
-                NodeOp::Attr { attr, tag } => CompiledOp::Attr { attr: *attr, tag: tag.clone() },
-                NodeOp::Noise { kind, scale, octaves, seed, space, coord } => CompiledOp::Noise {
+                NodeOp::Param { name } => {
+                    CompiledOp::Const(*graph.params.get(name).expect("validated param"))
+                }
+                NodeOp::Attr { attr, tag } => CompiledOp::Attr {
+                    attr: *attr,
+                    tag: tag.clone(),
+                },
+                NodeOp::Noise {
+                    kind,
+                    scale,
+                    octaves,
+                    seed,
+                    space,
+                    coord,
+                } => CompiledOp::Noise {
                     kind: *kind,
                     scale: *scale,
                     octaves: *octaves,
@@ -552,24 +809,45 @@ impl CompiledGraph {
                     space: *space,
                     coord: coord.as_ref().map(lower_in),
                 },
-                NodeOp::Warp { coord, offset, strength, space } => CompiledOp::Warp {
+                NodeOp::Warp {
+                    coord,
+                    offset,
+                    strength,
+                    space,
+                } => CompiledOp::Warp {
                     coord: coord.as_ref().map(lower_in),
                     offset: lower_in(offset),
                     strength: *strength,
                     space: *space,
                 },
                 NodeOp::Gradient { input, stops } => {
-                    let mut s: Vec<(f32, [f32; 3])> = stops.iter().map(|g| (g.pos, g.color.as_vec3())).collect();
+                    let mut s: Vec<(f32, [f32; 3])> =
+                        stops.iter().map(|g| (g.pos, g.color.as_vec3())).collect();
                     s.sort_by(|a, b| a.0.total_cmp(&b.0));
-                    CompiledOp::Gradient { input: lower_in(input), stops: s }
+                    CompiledOp::Gradient {
+                        input: lower_in(input),
+                        stops: s,
+                    }
                 }
-                NodeOp::Stretch { coord, axis, factor, space } => CompiledOp::Stretch {
+                NodeOp::Stretch {
+                    coord,
+                    axis,
+                    factor,
+                    space,
+                } => CompiledOp::Stretch {
                     coord: coord.as_ref().map(lower_in),
                     axis: *axis,
                     factor: *factor,
                     space: *space,
                 },
-                NodeOp::Stripes { coord, axis, freq, duty, softness, space } => CompiledOp::Stripes {
+                NodeOp::Stripes {
+                    coord,
+                    axis,
+                    freq,
+                    duty,
+                    softness,
+                    space,
+                } => CompiledOp::Stripes {
                     coord: coord.as_ref().map(lower_in),
                     axis: *axis,
                     freq: *freq,
@@ -577,7 +855,14 @@ impl CompiledGraph {
                     softness: *softness,
                     space: *space,
                 },
-                NodeOp::Weave { coord, freq_u, freq_v, ratio, depth, space } => CompiledOp::Weave {
+                NodeOp::Weave {
+                    coord,
+                    freq_u,
+                    freq_v,
+                    ratio,
+                    depth,
+                    space,
+                } => CompiledOp::Weave {
                     coord: coord.as_ref().map(lower_in),
                     freq_u: *freq_u,
                     freq_v: *freq_v,
@@ -585,7 +870,14 @@ impl CompiledGraph {
                     depth: *depth,
                     space: *space,
                 },
-                NodeOp::Cells { coord, scale, jitter, seed, mode, space } => CompiledOp::Cells {
+                NodeOp::Cells {
+                    coord,
+                    scale,
+                    jitter,
+                    seed,
+                    mode,
+                    space,
+                } => CompiledOp::Cells {
                     coord: coord.as_ref().map(lower_in),
                     scale: *scale,
                     jitter: *jitter,
@@ -593,9 +885,18 @@ impl CompiledGraph {
                     mode: *mode,
                     space: *space,
                 },
-                NodeOp::Sdf { shape, frame, feather, fill, background } => {
+                NodeOp::Sdf {
+                    shape,
+                    frame,
+                    feather,
+                    fill,
+                    background,
+                } => {
                     let resolved_frame = match frame {
-                        SdfFrame::Uv { origin, scale } => SdfFrame::Uv { origin: *origin, scale: *scale },
+                        SdfFrame::Uv { origin, scale } => SdfFrame::Uv {
+                            origin: *origin,
+                            scale: *scale,
+                        },
                         SdfFrame::Anchored {
                             point,
                             up,
@@ -649,33 +950,102 @@ impl CompiledGraph {
                         background: background.as_ref().map(lower_in),
                     }
                 }
-                NodeOp::Repeat { coord, mode, period, count, space } => CompiledOp::Repeat {
+                NodeOp::Repeat {
+                    coord,
+                    mode,
+                    period,
+                    count,
+                    space,
+                } => CompiledOp::Repeat {
                     coord: coord.as_ref().map(lower_in),
                     mode: *mode,
                     period: *period,
                     count: *count,
                     space: *space,
                 },
-                NodeOp::Add { a, b } => CompiledOp::Add { a: lower_in(a), b: lower_in(b) },
-                NodeOp::Mul { a, b } => CompiledOp::Mul { a: lower_in(a), b: lower_in(b) },
-                NodeOp::Mix { a, b, t } => CompiledOp::Mix { a: lower_in(a), b: lower_in(b), t: lower_in(t) },
-                NodeOp::Remap { input, in_min, in_max, out_min, out_max } => CompiledOp::Remap {
+                NodeOp::Add { a, b } => CompiledOp::Add {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                },
+                NodeOp::Mul { a, b } => CompiledOp::Mul {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                },
+                NodeOp::Mix { a, b, t } => CompiledOp::Mix {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                    t: lower_in(t),
+                },
+                NodeOp::Remap {
+                    input,
+                    in_min,
+                    in_max,
+                    out_min,
+                    out_max,
+                } => CompiledOp::Remap {
                     input: lower_in(input),
                     in_min: *in_min,
                     in_max: *in_max,
                     out_min: *out_min,
                     out_max: *out_max,
                 },
-                NodeOp::Clamp { input, min, max } => CompiledOp::Clamp { input: lower_in(input), min: *min, max: *max },
-                NodeOp::Smoothstep { input, edge0, edge1 } => CompiledOp::Smoothstep { input: lower_in(input), edge0: *edge0, edge1: *edge1 },
-                NodeOp::Pow { input, exp } => CompiledOp::Pow { input: lower_in(input), exp: *exp },
-                NodeOp::Invert { input } => CompiledOp::Invert { input: lower_in(input) },
-                NodeOp::Threshold { input, cutoff, softness } => CompiledOp::Threshold { input: lower_in(input), cutoff: *cutoff, softness: *softness },
-                NodeOp::Over { bottom, top, alpha } => CompiledOp::Over { bottom: lower_in(bottom), top: lower_in(top), alpha: lower_in(alpha) },
-                NodeOp::Multiply { a, b, factor } => CompiledOp::Multiply { a: lower_in(a), b: lower_in(b), factor: *factor },
-                NodeOp::Screen { a, b, factor } => CompiledOp::Screen { a: lower_in(a), b: lower_in(b), factor: *factor },
-                NodeOp::Overlay { a, b, factor } => CompiledOp::Overlay { a: lower_in(a), b: lower_in(b), factor: *factor },
-                NodeOp::HeightBlend { a, b, height_a, height_b, contrast } => CompiledOp::HeightBlend {
+                NodeOp::Clamp { input, min, max } => CompiledOp::Clamp {
+                    input: lower_in(input),
+                    min: *min,
+                    max: *max,
+                },
+                NodeOp::Smoothstep {
+                    input,
+                    edge0,
+                    edge1,
+                } => CompiledOp::Smoothstep {
+                    input: lower_in(input),
+                    edge0: *edge0,
+                    edge1: *edge1,
+                },
+                NodeOp::Pow { input, exp } => CompiledOp::Pow {
+                    input: lower_in(input),
+                    exp: *exp,
+                },
+                NodeOp::Invert { input } => CompiledOp::Invert {
+                    input: lower_in(input),
+                },
+                NodeOp::Threshold {
+                    input,
+                    cutoff,
+                    softness,
+                } => CompiledOp::Threshold {
+                    input: lower_in(input),
+                    cutoff: *cutoff,
+                    softness: *softness,
+                },
+                NodeOp::Over { bottom, top, alpha } => CompiledOp::Over {
+                    bottom: lower_in(bottom),
+                    top: lower_in(top),
+                    alpha: lower_in(alpha),
+                },
+                NodeOp::Multiply { a, b, factor } => CompiledOp::Multiply {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                    factor: *factor,
+                },
+                NodeOp::Screen { a, b, factor } => CompiledOp::Screen {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                    factor: *factor,
+                },
+                NodeOp::Overlay { a, b, factor } => CompiledOp::Overlay {
+                    a: lower_in(a),
+                    b: lower_in(b),
+                    factor: *factor,
+                },
+                NodeOp::HeightBlend {
+                    a,
+                    b,
+                    height_a,
+                    height_b,
+                    contrast,
+                } => CompiledOp::HeightBlend {
                     a: lower_in(a),
                     b: lower_in(b),
                     height_a: lower_in(height_a),
@@ -748,7 +1118,11 @@ impl CompiledGraph {
             base[2] *= ao_mul;
         }
         EvalResult {
-            base_color: [base[0].clamp(0.0, 1.0), base[1].clamp(0.0, 1.0), base[2].clamp(0.0, 1.0)],
+            base_color: [
+                base[0].clamp(0.0, 1.0),
+                base[1].clamp(0.0, 1.0),
+                base[2].clamp(0.0, 1.0),
+            ],
             roughness: self.out_roughness.eval(regs).as_scalar().clamp(0.04, 1.0),
             metallic: self.out_metallic.eval(regs).as_scalar().clamp(0.0, 1.0),
             height: self.out_height.eval(regs).as_scalar().clamp(0.0, 1.0),
@@ -758,7 +1132,11 @@ impl CompiledGraph {
                 .as_ref()
                 .map(|e| {
                     let v = e.eval(regs).as_vec3();
-                    [v[0].clamp(0.0, 1.0), v[1].clamp(0.0, 1.0), v[2].clamp(0.0, 1.0)]
+                    [
+                        v[0].clamp(0.0, 1.0),
+                        v[1].clamp(0.0, 1.0),
+                        v[2].clamp(0.0, 1.0),
+                    ]
                 })
                 .unwrap_or([0.0, 0.0, 0.0]),
             opacity: self

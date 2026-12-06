@@ -97,7 +97,12 @@ pub fn perlin_noise_3d(x: f32, y: f32, z: f32, seed: u32) -> f32 {
     let g001 = grad3(hash3_u32(ix, iy, iz + 1, seed), fx, fy, fz - 1.0);
     let g101 = grad3(hash3_u32(ix + 1, iy, iz + 1, seed), fx - 1.0, fy, fz - 1.0);
     let g011 = grad3(hash3_u32(ix, iy + 1, iz + 1, seed), fx, fy - 1.0, fz - 1.0);
-    let g111 = grad3(hash3_u32(ix + 1, iy + 1, iz + 1, seed), fx - 1.0, fy - 1.0, fz - 1.0);
+    let g111 = grad3(
+        hash3_u32(ix + 1, iy + 1, iz + 1, seed),
+        fx - 1.0,
+        fy - 1.0,
+        fz - 1.0,
+    );
 
     let x00 = lerp(g000, g100, ux);
     let x10 = lerp(g010, g110, ux);
@@ -129,7 +134,11 @@ pub fn fbm_3d(kind: u8, x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 
         freq *= 2.03;
         amp *= 0.5;
     }
-    if norm > 1e-6 { (acc / norm).clamp(0.0, 1.0) } else { 0.5 }
+    if norm > 1e-6 {
+        (acc / norm).clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
 }
 
 /// Deterministic 3D Worley/Voronoi cellular field returning `(f1, f2_minus_f1, cell_id)` in `[0, ~1]`.
