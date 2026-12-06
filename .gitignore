@@ -26,8 +26,7 @@ ehthumbs.db
 
 # Archived reference files (not active code)
 ref/
-references/*
-!references/aetheria-motion/
+references/
 reference/
 !.aetheria/reference/
 
