@@ -800,27 +800,20 @@ impl ClothSim {
     pub fn new_grid(origin: Vec3, nx: usize, ny: usize, spacing: f32) -> Self {
         let nx = nx.max(2);
         let ny = ny.max(2);
-        let mut poly = forma_core::PolyMesh::new();
         let mut positions = Vec::with_capacity(nx * ny);
         let mut pinned = vec![false; nx * ny];
+        let mut grid = Vec::with_capacity(ny);
         for iy in 0..ny {
+            let mut row = Vec::with_capacity(nx);
             for ix in 0..nx {
                 let p = origin + Vec3::new(ix as f32 * spacing, 0.0, iy as f32 * spacing);
                 positions.push(p);
-                poly.add_vert(forma_core::math::Vec3::new(p.x as f64, p.y as f64, p.z as f64));
+                row.push(forma_core::math::Vec3::new(p.x as f64, p.y as f64, p.z as f64));
             }
+            grid.push(row);
         }
-        let idx = |x: usize, y: usize| y * nx + x;
-        for y in 0..(ny - 1) {
-            for x in 0..(nx - 1) {
-                let a = idx(x, y);
-                let b = idx(x + 1, y);
-                let c = idx(x + 1, y + 1);
-                let d = idx(x, y + 1);
-                poly.add_face([a, b, c].as_slice(), 1, None);
-                poly.add_face([a, c, d].as_slice(), 1, None);
-            }
-        }
+        let poly = forma_core::enhanced::surfaces::make_open_sheet(&grid, false, 1)
+            .expect("ClothSim::new_grid open_sheet");
         // Pin top-left and top-right corners by default
         pinned[0] = true;
         pinned[nx - 1] = true;

@@ -88,7 +88,7 @@
         },
         "src/enhanced/surfaces.rs": {
           "status": "overlay",
-          "sha256": "69d4f35b7e3c400cdd18cbd0f0b0cadee95cf55b25d122c0e2a9126a2ed092be",
+          "sha256": "55beccf353ff5c5c3048a41e3ccd292264b630a59b5e077270a101c9eb595ea3",
           "reason": "Universal Geometry Unification Phase 1: Generic watertight capsule, tapered capsule, open surface sheet, conformal spherical patch, topology-frozen dynamic ribbon, analytical UVs, and radial/cavity/halfspace deformers."
         },
         "src/enhanced/sweep.rs": {

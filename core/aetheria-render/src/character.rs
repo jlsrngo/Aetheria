@@ -18,20 +18,16 @@ pub use crate::character_presets::{
 };
 
 pub const MESH_SPHERE: u64 = 1001;
-pub const MESH_CAPSULE_UNIT: u64 = 1002;
 pub const MESH_LIMB_UNIT: u64 = 1003;
 pub const MESH_BOX_UNIT: u64 = 1004;
 pub const MESH_FACE_PATCH: u64 = 1005;
 pub const MESH_GROUND_QUAD: u64 = 1006;
 pub const MESH_QUAD_25D: u64 = 1007;
 
-/// Uploads the shared primitive meshes used by all characters and stages once per `RigRenderer`.
+/// Uploads the shared Forma-generated primitive meshes used by all characters and stages once per `RigRenderer`.
 pub fn ensure_shared_meshes(renderer: &mut RigRenderer) {
     if !renderer.has_mesh(MESH_SPHERE) {
         renderer.upload_mesh(MESH_SPHERE, &mesh::uv_sphere(1.0, 20, 28));
-    }
-    if !renderer.has_mesh(MESH_CAPSULE_UNIT) {
-        renderer.upload_mesh(MESH_CAPSULE_UNIT, &mesh::capsule(0.5, 1.0, 20, 6, true));
     }
     if !renderer.has_mesh(MESH_LIMB_UNIT) {
         // Anatomically tapered proximal (0.52 at p0: hip/shoulder/knee/elbow) -> distal (0.44 at p1: knee/elbow/ankle/wrist)

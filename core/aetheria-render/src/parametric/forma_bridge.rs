@@ -884,24 +884,16 @@ mod full_forma_bridge {
         Ok(poly_mesh_to_mesh_data(&poly))
     }
 
-    /// Deterministic radial cylindrical shrinkwrap on Forma Z-up `PolyMesh` preserving outward winding.
+    /// Deterministic radial cylindrical shrinkwrap delegated directly to `forma_core::enhanced::surfaces`.
     pub fn forma_radial_shrinkwrap_mesh(
         mesh: &MeshData,
         target_radius: f32,
         offset: f32,
     ) -> Result<MeshData, String> {
-        let mut poly = mesh_data_to_poly_mesh(mesh);
+        let poly = mesh_data_to_poly_mesh(mesh);
         let min_r = (target_radius + offset).max(1e-4) as f64;
-        for v in &mut poly.verts {
-            let r_xy = v.x.hypot(v.y);
-            if r_xy > 1e-6 && r_xy < min_r {
-                let s = min_r / r_xy;
-                v.x *= s;
-                v.y *= s;
-            }
-        }
-        poly.ensure_outward_winding();
-        Ok(poly_mesh_to_mesh_data(&poly))
+        let wrapped = forma_core::enhanced::surfaces::deform_cylindrical_shrinkwrap(&poly, min_r);
+        Ok(poly_mesh_to_mesh_data(&wrapped))
     }
 }
 

@@ -1,7 +1,7 @@
 //! Data-driven Prop, Set (`*.set.json`), and Style Pack (`aetheria.style/v1`) catalogs (Prompt 25 M3 — U5, U6).
 
 use crate::character::{MESH_BOX_UNIT, MESH_SPHERE};
-use crate::mesh::{MeshData, Vertex};
+use crate::mesh::MeshData;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{parse_hex_rgba, NprV3Settings, PropSpec, RigFilmSpec};
 use glam::{Mat4, Quat, Vec3};
@@ -235,23 +235,13 @@ pub fn apply_style_pack_to_spec(spec: &mut RigFilmSpec, project_root: Option<&Pa
 }
 
 fn build_unit_cylinder_or_cone(is_cone: bool) -> MeshData {
-    let segs = 16u32;
-    let mut vertices = Vec::new();
-    let mut indices = Vec::new();
-    let top_r = if is_cone { 0.01f32 } else { 0.5f32 };
-    let bot_r = 0.5f32;
-    for i in 0..=segs {
-        let th = (i as f32 / segs as f32) * std::f32::consts::TAU;
-        let (c, s) = (th.cos(), th.sin());
-        let n = Vec3::new(c, if is_cone { 0.35 } else { 0.0 }, s).normalize().to_array();
-        vertices.push(Vertex { pos: [c * bot_r, -0.5, s * bot_r], normal: n, smooth_normal: n, uv: [i as f32 / segs as f32, 0.0] });
-        vertices.push(Vertex { pos: [c * top_r, 0.5, s * top_r], normal: n, smooth_normal: n, uv: [i as f32 / segs as f32, 1.0] });
-    }
-    for i in 0..segs {
-        let a = i * 2;
-        indices.extend_from_slice(&[a, a + 1, a + 2, a + 1, a + 3, a + 2]);
-    }
-    MeshData { vertices, indices }
+    let mut poly = if is_cone {
+        forma_core::primitives::make_cone(0.5, 0.01, 1.0, 16, 1)
+    } else {
+        forma_core::primitives::make_cylinder(0.5, 1.0, 16, 1)
+    };
+    forma_core::enhanced::surfaces::apply_box_face_uvs(&mut poly);
+    crate::parametric::forma_bridge::poly_mesh_to_mesh_data(&poly)
 }
 
 pub fn emit_data_prop(

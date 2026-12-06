@@ -1,9 +1,11 @@
-//! Procedural smooth 3D mesh primitives with welded smooth normals for spike-free inverted-hull outlines.
+//! Shared 3D/2.5D mesh primitives backed 100% by `forma_core` with welded smooth normals
+//! for spike-free inverted-hull outlines.
 
+use crate::parametric::forma_bridge::poly_mesh_to_mesh_data;
 use bytemuck::{Pod, Zeroable};
-use glam::{Vec2, Vec3};
+use forma_core::math::Vec3 as FVec3;
+use glam::Vec3;
 use std::collections::HashMap;
-use std::f32::consts::{PI, TAU};
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, Pod, Zeroable)]
@@ -52,215 +54,63 @@ impl MeshData {
     }
 }
 
-/// Generates a smooth UV sphere centered at origin with radius `r`.
+/// Generates a smooth UV sphere centered at origin with radius `r` via `forma_core`.
 pub fn uv_sphere(r: f32, rings: u32, segs: u32) -> MeshData {
-    let rings = rings.max(6);
-    let segs = segs.max(8);
-    let mut vertices = Vec::with_capacity(((rings + 1) * (segs + 1)) as usize);
-    let mut indices = Vec::with_capacity((rings * segs * 6) as usize);
-
-    for iy in 0..=rings {
-        let v = iy as f32 / rings as f32;
-        let phi = v * PI;
-        let sin_p = phi.sin();
-        let cos_p = phi.cos();
-        for ix in 0..=segs {
-            let u = ix as f32 / segs as f32;
-            let theta = u * TAU;
-            let n = Vec3::new(sin_p * theta.sin(), cos_p, sin_p * theta.cos());
-            let pos = n * r;
-            vertices.push(Vertex {
-                pos: pos.to_array(),
-                normal: n.to_array(),
-                smooth_normal: n.to_array(),
-                uv: [u, v],
-            });
-        }
-    }
-
-    let stride = segs + 1;
-    for iy in 0..rings {
-        for ix in 0..segs {
-            let a = iy * stride + ix;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            indices.extend_from_slice(&[a, c, b, b, c, d]);
-        }
-    }
-
-    MeshData { vertices, indices }
+    let mut poly = forma_core::primitives::make_sphere(
+        r.abs().max(1e-4) as f64,
+        segs.max(8) as usize,
+        rings.max(6) as usize,
+        1,
+    );
+    forma_core::enhanced::surfaces::apply_spherical_uvs(&mut poly);
+    poly_mesh_to_mesh_data(&poly)
 }
 
-/// Generates a vertical capsule along `+Y` spanning `y = 0.0` (bottom hemisphere tip) to `y = length` (top tip),
-/// OR centered when `centered = true`.
+/// Generates a vertical capsule along `+Y` via `forma_core::enhanced::surfaces::make_capsule`.
 pub fn capsule(radius: f32, total_length: f32, segs: u32, hemi_rings: u32, centered: bool) -> MeshData {
-    let segs = segs.max(8);
-    let hemi = hemi_rings.max(4);
-    let cyl_len = (total_length - 2.0 * radius).max(0.001);
-    let y_shift = if centered { -total_length * 0.5 } else { 0.0 };
-
-    // Build profile rings from top (+Y) to bottom (0)
-    let mut ring_specs: Vec<(f32, f32, f32, f32)> = Vec::new(); // (y, ring_r, ny, nr)
-    // Top hemisphere: phi from 0 to PI/2
-    for i in 0..=hemi {
-        let phi = (i as f32 / hemi as f32) * (PI * 0.5);
-        let y = radius + cyl_len + radius * phi.cos() + y_shift;
-        let rr = radius * phi.sin();
-        ring_specs.push((y, rr, phi.cos(), phi.sin()));
-    }
-    // Bottom hemisphere: phi from PI/2 to PI
-    for i in 0..=hemi {
-        let phi = (PI * 0.5) + (i as f32 / hemi as f32) * (PI * 0.5);
-        let y = radius + radius * phi.cos() + y_shift;
-        let rr = radius * phi.sin();
-        ring_specs.push((y, rr, phi.cos(), phi.sin()));
-    }
-
-    let ring_count = ring_specs.len() as u32;
-    let mut vertices = Vec::with_capacity((ring_count * (segs + 1)) as usize);
-    let mut indices = Vec::with_capacity(((ring_count - 1) * segs * 6) as usize);
-
-    for (ri, &(y, rr, ny, nr)) in ring_specs.iter().enumerate() {
-        let v = ri as f32 / (ring_count - 1).max(1) as f32;
-        for ix in 0..=segs {
-            let u = ix as f32 / segs as f32;
-            let theta = u * TAU;
-            let sx = theta.sin();
-            let cz = theta.cos();
-            let pos = [rr * sx, y, rr * cz];
-            let n = Vec3::new(nr * sx, ny, nr * cz).normalize_or_zero();
-            vertices.push(Vertex {
-                pos,
-                normal: n.to_array(),
-                smooth_normal: n.to_array(),
-                uv: [u, v],
-            });
-        }
-    }
-
-    let stride = segs + 1;
-    for ri in 0..(ring_count - 1) {
-        for ix in 0..segs {
-            let a = ri * stride + ix;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            indices.extend_from_slice(&[a, c, b, b, c, d]);
-        }
-    }
-
-    MeshData { vertices, indices }
+    let r = radius.abs().max(1e-4) as f64;
+    let poly = forma_core::enhanced::surfaces::make_capsule(
+        r,
+        r,
+        total_length.abs().max(2.0 * radius + 1e-3) as f64,
+        segs.max(8) as usize,
+        hemi_rings.max(3) as usize,
+        centered,
+        1,
+    );
+    poly_mesh_to_mesh_data(&poly)
 }
 
 /// Generates a tapered limb segment strictly spanning `y = 0.0` to `y = length`
-/// with smooth rounded end caps inside `[0, length]` so sleeves/pants never overhang hands or ankles.
+/// via `forma_core::enhanced::surfaces::make_tapered_capsule`.
 pub fn tapered_limb(r_bottom: f32, r_top: f32, length: f32, segs: u32) -> MeshData {
-    let segs = segs.max(10);
-    let hemi = 4u32;
-    let body_stacks = 4u32;
-    let cap_h = (length * 0.14).min(r_top.min(r_bottom) * 0.65);
-    let y_top_cyl = (length - cap_h).max(length * 0.55);
-    let y_bot_cyl = cap_h.min(length * 0.45);
-    let mut rings: Vec<(f32, f32, f32, f32)> = Vec::new();
-
-    // Top cap strictly within [y_top_cyl, length]
-    for i in 0..=hemi {
-        let phi = (i as f32 / hemi as f32) * (PI * 0.5);
-        rings.push((y_top_cyl + cap_h * phi.cos(), r_top * phi.sin(), phi.cos(), phi.sin()));
-    }
-    // Tapered body between y_top_cyl and y_bot_cyl
-    let body_len = (y_top_cyl - y_bot_cyl).max(1e-4);
-    let slope = (r_top - r_bottom) / body_len;
-    let body_n = Vec2::new(1.0, -slope).normalize();
-    for i in 1..body_stacks {
-        let f = i as f32 / body_stacks as f32;
-        let y = y_top_cyl * (1.0 - f) + y_bot_cyl * f;
-        let r = r_top * (1.0 - f) + r_bottom * f;
-        rings.push((y, r, body_n.y, body_n.x));
-    }
-    // Bottom cap strictly within [0.0, y_bot_cyl]
-    for i in 0..=hemi {
-        let phi = (PI * 0.5) + (i as f32 / hemi as f32) * (PI * 0.5);
-        rings.push((y_bot_cyl + cap_h * phi.cos(), r_bottom * phi.sin(), phi.cos(), phi.sin()));
-    }
-
-    let rc = rings.len() as u32;
-    let mut vertices = Vec::with_capacity((rc * (segs + 1)) as usize);
-    let mut indices = Vec::with_capacity(((rc - 1) * segs * 6) as usize);
-
-    for (ri, &(y, rr, ny, nr)) in rings.iter().enumerate() {
-        let v = ri as f32 / (rc - 1).max(1) as f32;
-        for ix in 0..=segs {
-            let u = ix as f32 / segs as f32;
-            let theta = u * TAU;
-            let sx = theta.sin();
-            let cz = theta.cos();
-            let n = Vec3::new(nr * sx, ny, nr * cz).normalize_or_zero();
-            vertices.push(Vertex {
-                pos: [rr * sx, y, rr * cz],
-                normal: n.to_array(),
-                smooth_normal: n.to_array(),
-                uv: [u, v],
-            });
-        }
-    }
-
-    let stride = segs + 1;
-    for ri in 0..(rc - 1) {
-        for ix in 0..segs {
-            let a = ri * stride + ix;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            indices.extend_from_slice(&[a, c, b, b, c, d]);
-        }
-    }
-
-    let mut mesh = MeshData { vertices, indices };
-    mesh.compute_welded_smooth_normals();
-    mesh
+    let poly = forma_core::enhanced::surfaces::make_tapered_capsule(
+        r_bottom.abs().max(1e-4) as f64,
+        r_top.abs().max(1e-4) as f64,
+        length.abs().max(1e-4) as f64,
+        segs.max(10) as usize,
+        4,
+        1,
+    );
+    poly_mesh_to_mesh_data(&poly)
 }
 
-/// Generates a crisp box centered at origin with welded smooth normals (prevents split corners in `outline.wgsl`).
+/// Generates a crisp box centered at origin with welded smooth normals via `forma_core::primitives::make_box`.
 pub fn box_mesh(half: [f32; 3]) -> MeshData {
     let [hx, hy, hz] = half;
-    let faces: [([f32; 3], [[f32; 3]; 4]); 6] = [
-        // +Z front
-        ([0.0, 0.0, 1.0], [[-hx, -hy, hz], [hx, -hy, hz], [hx, hy, hz], [-hx, hy, hz]]),
-        // -Z back
-        ([0.0, 0.0, -1.0], [[hx, -hy, -hz], [-hx, -hy, -hz], [-hx, hy, -hz], [hx, hy, -hz]]),
-        // +X right
-        ([1.0, 0.0, 0.0], [[hx, -hy, hz], [hx, -hy, -hz], [hx, hy, -hz], [hx, hy, hz]]),
-        // -X left
-        ([-1.0, 0.0, 0.0], [[-hx, -hy, -hz], [-hx, -hy, hz], [-hx, hy, hz], [-hx, hy, -hz]]),
-        // +Y top
-        ([0.0, 1.0, 0.0], [[-hx, hy, hz], [hx, hy, hz], [hx, hy, -hz], [-hx, hy, -hz]]),
-        // -Y bottom
-        ([0.0, -1.0, 0.0], [[-hx, -hy, -hz], [hx, -hy, -hz], [hx, -hy, hz], [-hx, -hy, hz]]),
-    ];
-    let uvs = [[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
-    let mut vertices = Vec::with_capacity(24);
-    let mut indices = Vec::with_capacity(36);
-    for (normal, corners) in faces {
-        let base = vertices.len() as u32;
-        for (i, pos) in corners.iter().enumerate() {
-            vertices.push(Vertex {
-                pos: *pos,
-                normal,
-                smooth_normal: normal,
-                uv: uvs[i],
-            });
-        }
-        indices.extend_from_slice(&[base, base + 1, base + 2, base, base + 2, base + 3]);
-    }
-    let mut mesh = MeshData { vertices, indices };
-    mesh.compute_welded_smooth_normals();
-    mesh
+    // Forma Z-up: sx=X, sy=Z_yup, sz=Y_yup
+    let mut poly = forma_core::primitives::make_box(
+        (hx.abs() * 2.0).max(1e-4) as f64,
+        (hz.abs() * 2.0).max(1e-4) as f64,
+        (hy.abs() * 2.0).max(1e-4) as f64,
+        1,
+    );
+    forma_core::enhanced::surfaces::apply_box_face_uvs(&mut poly);
+    poly_mesh_to_mesh_data(&poly)
 }
 
-/// Generates a curved spherical patch mounted slightly proud (`radius * 1.015`) on the `+Z` front of a 3D head
-/// so the 2D expressive face texture (`tiny-skia`) hugs the head smoothly with zero side-profile bulge.
+/// Generates a curved spherical patch mounted slightly proud (`radius * 1.014`) on the `+Z` front of a 3D head
+/// via `forma_core::enhanced::surfaces::make_conformal_spherical_patch`.
 pub fn curved_face_patch(
     radius: f32,
     yaw_half_rad: f32,
@@ -268,71 +118,49 @@ pub fn curved_face_patch(
     segs_u: u32,
     segs_v: u32,
 ) -> MeshData {
-    let segs_u = segs_u.max(8);
-    let segs_v = segs_v.max(8);
-    let r = radius * 1.014;
-    let mut vertices = Vec::with_capacity(((segs_u + 1) * (segs_v + 1)) as usize);
-    let mut indices = Vec::with_capacity((segs_u * segs_v * 6) as usize);
-
-    for iv in 0..=segs_v {
-        let v = iv as f32 / segs_v as f32; // 0 top, 1 bottom
-        let pitch = (0.5 - v) * 2.0 * pitch_half_rad;
-        let cp = pitch.cos();
-        let sp = pitch.sin();
-        for iu in 0..=segs_u {
-            let u = iu as f32 / segs_u as f32; // 0 left (-X), 1 right (+X)
-            let yaw = (u - 0.5) * 2.0 * yaw_half_rad;
-            let n = Vec3::new(cp * yaw.sin(), sp, cp * yaw.cos()).normalize();
-            vertices.push(Vertex {
-                pos: (n * r).to_array(),
-                normal: n.to_array(),
-                smooth_normal: n.to_array(),
-                uv: [u, v],
-            });
-        }
-    }
-
-    let stride = segs_u + 1;
-    for iv in 0..segs_v {
-        for iu in 0..segs_u {
-            let a = iv * stride + iu;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            // Counter-clockwise when viewed from +Z
-            indices.extend_from_slice(&[a, c, b, b, c, d]);
-        }
-    }
-
-    MeshData { vertices, indices }
+    let poly = forma_core::enhanced::surfaces::make_conformal_spherical_patch(
+        radius.abs().max(1e-4) as f64,
+        yaw_half_rad as f64,
+        pitch_half_rad as f64,
+        segs_u.max(8) as usize,
+        segs_v.max(8) as usize,
+        1.014,
+        1,
+    );
+    poly_mesh_to_mesh_data(&poly)
 }
 
-/// Generates a horizontal XZ quad at `y = 0` for contact shadows and diorama floor patches.
+/// Generates a horizontal XZ quad at `y = 0` via `forma_core::enhanced::surfaces::make_open_sheet`.
 pub fn ground_quad(half_w: f32, half_d: f32) -> MeshData {
-    let vertices = vec![
-        Vertex { pos: [-half_w, 0.0, half_d], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 1.0] },
-        Vertex { pos: [half_w, 0.0, half_d], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [1.0, 1.0] },
-        Vertex { pos: [half_w, 0.0, -half_d], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [1.0, 0.0] },
-        Vertex { pos: [-half_w, 0.0, -half_d], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
+    let hw = half_w as f64;
+    let hd = half_d as f64;
+    // In Forma Z-up (y = -z_yup, z = y_yup), row 0 at y=-hd (+z_yup), row 1 at y=+hd (-z_yup) yields +Z (+Y_yup) normal
+    let grid = vec![
+        vec![FVec3::new(-hw, -hd, 0.0), FVec3::new(hw, -hd, 0.0)],
+        vec![FVec3::new(-hw, hd, 0.0), FVec3::new(hw, hd, 0.0)],
     ];
-    MeshData {
-        vertices,
-        indices: vec![0, 1, 2, 0, 2, 3],
+    let mut poly = forma_core::enhanced::surfaces::make_open_sheet(&grid, false, 1)
+        .expect("ground_quad open_sheet");
+    if let Some(f) = poly.faces.first_mut() {
+        f.uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]];
     }
+    poly_mesh_to_mesh_data(&poly)
 }
 
-/// Generates an upright XY quad facing `+Z` for 2.5D Ghibli watercolor parallax cards.
+/// Generates an upright XY quad facing `+Z` via `forma_core::enhanced::surfaces::make_open_sheet`.
 pub fn quad_25d(width: f32, height: f32) -> MeshData {
-    let hw = width * 0.5;
-    let hh = height * 0.5;
-    let vertices = vec![
-        Vertex { pos: [-hw, -hh, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0] },
-        Vertex { pos: [hw, -hh, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0] },
-        Vertex { pos: [hw, hh, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0] },
-        Vertex { pos: [-hw, hh, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] },
+    let hw = (width * 0.5) as f64;
+    let hh = (height * 0.5) as f64;
+    let grid = vec![
+        vec![FVec3::new(-hw, 0.0, hh), FVec3::new(hw, 0.0, hh)],
+        vec![FVec3::new(-hw, 0.0, -hh), FVec3::new(hw, 0.0, -hh)],
     ];
-    MeshData {
-        vertices,
-        indices: vec![0, 1, 2, 0, 2, 3],
+    let mut poly = forma_core::enhanced::surfaces::make_open_sheet(&grid, false, 1)
+        .expect("quad_25d open_sheet");
+    // Reverse face winding so outward normal points -Y in Forma Z-up (+Z forward in Y-up) while preserving UVs
+    if let Some(f) = poly.faces.first_mut() {
+        f.verts.reverse();
+        f.uvs.reverse();
     }
+    poly_mesh_to_mesh_data(&poly)
 }

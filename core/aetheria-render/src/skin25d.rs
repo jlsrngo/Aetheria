@@ -11,23 +11,6 @@
 use crate::mesh::{MeshData, Vertex};
 use crate::skeleton::{BoneId, SkeletonPose, WorldSkeleton};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
-use serde::{Deserialize, Serialize};
-
-fn default_clip_space() -> String {
-    "uv".to_string()
-}
-
-/// Convex polygon clipping mask applied geometrically to a 2.5D part mesh (`Sutherland-Hodgman`).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CutoutClipPolygonSpec {
-    pub vertices: Vec<[f32; 2]>,
-    #[serde(default = "default_clip_space")]
-    pub space: String,
-    /// When true, subtracts the convex polygon (inverse cutout/hole punch) via disjoint half-space partitioning.
-    #[serde(default)]
-    pub inverted: bool,
-}
 
 pub const MAX_INFLUENCES: usize = 4;
 const NEAR_FLOOR: f32 = 0.015;
@@ -401,54 +384,6 @@ pub fn build_transformed_quad_grid_mesh(
         }
     }
     MeshData { vertices, indices }
-}
-
-/// Applies keyframed 2D deform offsets (`[dx, dy]`) along `tangent_right`/`tangent_up` to `mesh`.
-/// Supports exact 1-to-1 per-vertex offsets OR 4-corner / square `(k x k)` cage bilinear sampling.
-pub fn apply_2d_vertex_deform(
-    mesh: &mut MeshData,
-    deltas: &[[f32; 2]],
-    tangent_right: Vec3,
-    tangent_up: Vec3,
-    scale: f32,
-) {
-    if deltas.is_empty() || mesh.vertices.is_empty() {
-        return;
-    }
-    let s = scale.max(0.1);
-    let exact = deltas.len() == mesh.vertices.len();
-    let side_n = (deltas.len() as f32).sqrt().round() as usize;
-    let is_grid = !exact && side_n >= 2 && side_n * side_n == deltas.len();
-
-    for (vi, vert) in mesh.vertices.iter_mut().enumerate() {
-        let [dx, dy] = if exact {
-            deltas[vi]
-        } else if is_grid {
-            let u = vert.uv[0].clamp(0.0, 1.0) * (side_n - 1) as f32;
-            let v = vert.uv[1].clamp(0.0, 1.0) * (side_n - 1) as f32;
-            let x0 = u.floor() as usize;
-            let y0 = v.floor() as usize;
-            let x1 = (x0 + 1).min(side_n - 1);
-            let y1 = (y0 + 1).min(side_n - 1);
-            let tx = u - x0 as f32;
-            let ty = v - y0 as f32;
-            let d00 = deltas[y0 * side_n + x0];
-            let d10 = deltas[y0 * side_n + x1];
-            let d01 = deltas[y1 * side_n + x0];
-            let d11 = deltas[y1 * side_n + x1];
-            let rx = (d00[0] + (d10[0] - d00[0]) * tx) * (1.0 - ty)
-                + (d01[0] + (d11[0] - d01[0]) * tx) * ty;
-            let ry = (d00[1] + (d10[1] - d00[1]) * tx) * (1.0 - ty)
-                + (d01[1] + (d11[1] - d01[1]) * tx) * ty;
-            [rx, ry]
-        } else {
-            deltas[vi % deltas.len()]
-        };
-        let shift = (tangent_right * dx + tangent_up * dy) * s;
-        vert.pos[0] += shift.x;
-        vert.pos[1] += shift.y;
-        vert.pos[2] += shift.z;
-    }
 }
 
 fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {

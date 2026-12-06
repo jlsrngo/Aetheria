@@ -3,7 +3,7 @@
 
 use crate::camera::Camera3D;
 use crate::catalog_meta::{CatalogMeta, StageMetaEntry};
-use crate::character::{MESH_BOX_UNIT, MESH_GROUND_QUAD, MESH_QUAD_25D, MESH_SPHERE};
+use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
 use crate::{gltf_model::LoadedGltfModel, mesh::{MeshData, Vertex}};
@@ -135,40 +135,6 @@ fn ensure_image_texture(renderer: &mut RigRenderer, key: u64, path: &Path) -> bo
         return true;
     }
     false
-}
-
-#[allow(dead_code)]
-fn prop_box(model: Mat4, color: [f32; 4], outline: [f32; 4]) -> DrawItem {
-    DrawItem {
-        mesh_key: MESH_BOX_UNIT,
-        model,
-        base_color: color,
-        shadow_color: derive_cel_shadow(color),
-        outline_color: outline,
-        outline_width: 0.009,
-        rim_strength: 0.25,
-        fog_strength: 0.22,
-        texture_key: None,
-        kind: DrawKind::Toon,
-        ..Default::default()
-    }
-}
-
-#[allow(dead_code)]
-fn prop_sphere(model: Mat4, color: [f32; 4], outline: [f32; 4]) -> DrawItem {
-    DrawItem {
-        mesh_key: MESH_SPHERE,
-        model,
-        base_color: color,
-        shadow_color: derive_cel_shadow(color),
-        outline_color: outline,
-        outline_width: 0.010,
-        rim_strength: 0.35,
-        fog_strength: 0.22,
-        texture_key: None,
-        kind: DrawKind::Toon,
-        ..Default::default()
-    }
 }
 
 /// Appends floor, 2.5D Ghibli parallax backdrop cards, and all 3D diorama props to `out`.

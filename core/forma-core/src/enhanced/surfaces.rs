@@ -545,6 +545,22 @@ pub fn deform_radial_shrinkwrap(
     out
 }
 
+/// Deterministic cylindrical min-radius pushout shrinkwrap around the Z axis on a `PolyMesh`.
+pub fn deform_cylindrical_shrinkwrap(mesh: &PolyMesh, min_radius: f64) -> PolyMesh {
+    let mut out = mesh.clone();
+    let min_r = min_radius.max(1e-4);
+    for v in &mut out.verts {
+        let r_xy = v.x.hypot(v.y);
+        if r_xy > 1e-6 && r_xy < min_r {
+            let s = min_r / r_xy;
+            v.x *= s;
+            v.y *= s;
+        }
+    }
+    out.ensure_outward_winding();
+    out
+}
+
 /// Generic smooth ellipsoidal cavity/bulge recess deformer on a `PolyMesh`.
 /// Displaces vertices inside the ellipsoid `(center, radii)` smoothly along `dir` by `depth`
 /// using a C2 cosine-squared falloff kernel.
