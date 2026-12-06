@@ -118,7 +118,7 @@ fn infer_bone_binding(name: &str) -> (&'static str, &'static [BoneId]) {
 }
 
 /// Converts every named part in a `FormaSceneSession` into Y-up `MeshData`, binds all parts to
-/// Aetheria's 22-bone `WorldSkeleton` (`AutoWeightMode::Heat`), exports a verified skinned +
+/// Aetheria's 22-bone `WorldSkeleton` (`AutoWeightMode::GeodesicVoxel` via `rig-core` GVB), exports a verified skinned +
 /// animated `.glb`, and returns `(glb_bytes, verification, rest_skel, total_height_m)`.
 pub fn forma_auto_rig_scene(
     sess: &FormaSceneSession,
@@ -227,7 +227,7 @@ pub fn forma_auto_rig_scene(
         })
         .collect();
 
-    let glb = export_rigged_character_glb_textured(&rig_parts, &rest_skel, AutoWeightMode::Heat, None)?;
+    let glb = export_rigged_character_glb_textured(&rig_parts, &rest_skel, AutoWeightMode::GeodesicVoxel, None)?;
     let ver = verify_rigged_glb_bytes(&glb, "forma_auto_rigged.glb")?;
     Ok((glb, ver, rest_skel, total_h))
 }

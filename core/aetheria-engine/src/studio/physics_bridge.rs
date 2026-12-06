@@ -52,6 +52,7 @@ pub fn evaluate_intent_with_shared_cache(raw: Value) -> Result<Value, String> {
         let positions: Vec<[f32; 3]> = cloth.positions.iter().map(|p| p.to_array()).collect();
         return Ok(json!({
             "solver": "motion-core::physics::ClothSim",
+            "backend": "motion-core::xpbd_softbody::XpbdSoftBody",
             "intent": intent_kind,
             "durationSec": duration_sec,
             "sampleFps": fps,

@@ -912,7 +912,7 @@ mod tests {
                 },
             ],
             &skel,
-            AutoWeightMode::Heat,
+            AutoWeightMode::GeodesicVoxel,
             Some(&GlbTextureProjection {
                 png: &crate::encode_rgba_png(4, 4, vec![200u8; 64]).expect("png"),
                 bounds_m: [-0.4, 0.4, 0.0, 1.8],
