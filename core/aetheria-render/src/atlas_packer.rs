@@ -110,6 +110,79 @@ impl AtlasPacker {
         }
         Ok(AtlasImage { width: used_w, height: used_h, rgba, rects })
     }
+
+    /// Packs images and dilates opaque UV island borders into transparent gutter pixels
+    /// (`dilate_rgba_gutters`) so bilinear / mipmap filtering never bleeds dark transparent seams.
+    pub fn pack_with_bleed(&self, images: &[(u32, u32, Vec<u8>)]) -> Result<AtlasImage, String> {
+        let mut atlas = self.pack(images)?;
+        if self.padding > 0 {
+            dilate_rgba_gutters(&mut atlas.rgba, atlas.width, atlas.height, self.padding);
+        }
+        Ok(atlas)
+    }
+}
+
+/// Iterative 8-neighbor UV gutter dilation / edge bleeding for RGBA8 atlases.
+///
+/// Copies nearest valid opaque RGB colors outward across transparent gutter pixels (`alpha == 0`)
+/// for `radius` passes, preventing bilinear/mipmap dark seam artifacts around unwrapped UV islands
+/// (adapted from `wrong-nebula/potemkin3D` `atlas.ts:DILATE_FRAG` / `ao.ts:finishAo`, Apache-2.0).
+pub fn dilate_rgba_gutters(rgba: &mut [u8], width: u32, height: u32, radius: u32) {
+    let w = width as usize;
+    let h = height as usize;
+    if w == 0 || h == 0 || radius == 0 || rgba.len() < w * h * 4 {
+        return;
+    }
+    let mut filled: Vec<bool> = (0..w * h).map(|i| rgba[i * 4 + 3] > 0).collect();
+    for _ in 0..radius.min(32) {
+        let prev_rgba = rgba.to_vec();
+        let prev_filled = filled.clone();
+        let mut changed = false;
+        for y in 0..h {
+            for x in 0..w {
+                let idx = y * w + x;
+                if prev_filled[idx] {
+                    continue;
+                }
+                let mut sum_r = 0u32;
+                let mut sum_g = 0u32;
+                let mut sum_b = 0u32;
+                let mut cnt = 0u32;
+                for dy in -1isize..=1 {
+                    for dx in -1isize..=1 {
+                        if dx == 0 && dy == 0 {
+                            continue;
+                        }
+                        let nx = x as isize + dx;
+                        let ny = y as isize + dy;
+                        if nx < 0 || ny < 0 || nx >= w as isize || ny >= h as isize {
+                            continue;
+                        }
+                        let nidx = ny as usize * w + nx as usize;
+                        if prev_filled[nidx] {
+                            let off = nidx * 4;
+                            sum_r += prev_rgba[off] as u32;
+                            sum_g += prev_rgba[off + 1] as u32;
+                            sum_b += prev_rgba[off + 2] as u32;
+                            cnt += 1;
+                        }
+                    }
+                }
+                if cnt > 0 {
+                    let off = idx * 4;
+                    rgba[off] = (sum_r / cnt) as u8;
+                    rgba[off + 1] = (sum_g / cnt) as u8;
+                    rgba[off + 2] = (sum_b / cnt) as u8;
+                    // Keep alpha = 0 for transparent padding semantics while bleeding valid RGB color.
+                    filled[idx] = true;
+                    changed = true;
+                }
+            }
+        }
+        if !changed {
+            break;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -142,5 +215,18 @@ mod tests {
     fn rejects_invalid_input_and_oversized_images() {
         assert!(AtlasPacker { max_size: 8, padding: 0 }.pack(&[(1, 1, vec![])]).is_err());
         assert!(AtlasPacker { max_size: 8, padding: 1 }.pack(&[(8, 8, vec![0; 256])]).is_err());
+    }
+
+    #[test]
+    fn pack_with_bleed_dilates_rgb_into_transparent_gutters() {
+        let red_2x2 = vec![
+            220, 40, 30, 255, 220, 40, 30, 255,
+            220, 40, 30, 255, 220, 40, 30, 255,
+        ];
+        let atlas = AtlasPacker { max_size: 8, padding: 1 }
+            .pack_with_bleed(&[(2, 2, red_2x2)])
+            .unwrap();
+        // Corner (0, 0) is a gutter pixel touching the 2x2 opaque tile at (1, 1): RGB bled, alpha 0
+        assert_eq!(&atlas.rgba[0..4], &[220, 40, 30, 0]);
     }
 }

@@ -63,6 +63,7 @@ pub mod procedural_locomotion;
 pub mod qa;
 pub mod qa_channels;
 pub mod recipe;
+pub mod render_qa;
 pub mod renderer;
 pub mod rig_core_bridge;
 pub mod rigged_glb;
