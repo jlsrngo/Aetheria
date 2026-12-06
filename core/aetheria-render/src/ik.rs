@@ -32,7 +32,8 @@ pub fn rotation_from_limb_axis(dir: Vec3, hint_z: Vec3, down_axis: bool) -> Quat
     Quat::from_mat3(&glam::Mat3::from_cols(x_axis, y_axis, z_axis))
 }
 
-/// Analytic 2-bone IK solver using the Law of Cosines.
+/// Analytic 2-bone IK solver delegating directly to `rig_core::bonedry_bridge::solve_two_bone_analytic_ik`
+/// (`bonedry-solve` f64 Law of Cosines).
 ///
 /// - `root`: world-space hip or shoulder joint position.
 /// - `target`: desired world-space ankle or wrist position.
@@ -48,17 +49,11 @@ pub fn solve_two_bone_ik(
 ) -> TwoBoneIkResult {
     let to_target = target - root;
     let raw_dist = to_target.length();
-    let max_reach = (l1 + l2 - 0.0005).max(0.01);
-    let min_reach = ((l1 - l2).abs() + 0.002).max(0.01);
-    let dist = raw_dist.clamp(min_reach, max_reach);
-
     let dir = if raw_dist > 1e-5 {
         to_target / raw_dist
     } else {
         Vec3::NEG_Y
     };
-
-    // Orthonormal bend plane spanned by `dir` and `bend_axis` (projected `pole_dir`)
     let mut bend_axis = pole_dir - dir * pole_dir.dot(dir);
     if bend_axis.length_squared() < 1e-6 {
         let fallback = if dir.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
@@ -66,12 +61,15 @@ pub fn solve_two_bone_ik(
     }
     bend_axis = bend_axis.normalize();
 
-    // Law of cosines for angle at `root`
-    let cos_a = ((l1 * l1 + dist * dist - l2 * l2) / (2.0 * l1 * dist)).clamp(-1.0, 1.0);
-    let sin_a = (1.0 - cos_a * cos_a).max(0.0).sqrt();
-
-    let mid_pos = root + dir * (l1 * cos_a) + bend_axis * (l1 * sin_a);
-    let end_pos = root + dir * dist;
+    let res = rig_core::solve_two_bone_analytic_ik(
+        root,
+        l1.max(1e-4) as f64,
+        l2.max(1e-4) as f64,
+        target,
+        root + bend_axis,
+    );
+    let mid_pos = Vec3::new(res.mid.x as f32, res.mid.y as f32, res.mid.z as f32);
+    let end_pos = Vec3::new(res.end.x as f32, res.end.y as f32, res.end.z as f32);
 
     let upper_vec = (mid_pos - root).normalize_or_zero();
     let lower_vec = (end_pos - mid_pos).normalize_or_zero();
@@ -85,6 +83,16 @@ pub fn solve_two_bone_ik(
         upper_rot,
         lower_rot,
     }
+}
+
+/// Cone-limited N-bone FABRIK IK solver delegating to `rig_core::bonedry_bridge::solve_cone_limited_fabrik_chain`.
+pub fn solve_cone_fabrik_ik(
+    positions: &[Vec3],
+    target: Vec3,
+    max_cone_deg: Option<f64>,
+    max_iterations: usize,
+) -> (Vec<Vec3>, f64, bool) {
+    rig_core::solve_cone_limited_fabrik_chain(positions, target, max_cone_deg, max_iterations)
 }
 
 /// Applies Ground Lock so a foot ankle target never penetrates below `floor_y + ankle_height`,
