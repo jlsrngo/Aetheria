@@ -10,6 +10,7 @@ pub mod remesh;
 pub mod repair;
 pub mod sdf;
 pub mod sheet;
+pub mod surface_signals;
 pub mod surfaces;
 pub mod sweep;
 

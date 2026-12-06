@@ -55,3 +55,5 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-lang/tests/canonical_tasks_and_cegar.rs`: Aetheria integration tests verifying canonical Forma-Pipe tasks and CEGAR workflow loops.
 - `core/forma-lang/tests/kernel_evolution_benchmarks.rs`: Aetheria Forma Kernel Evolution 8-category complex 3D modeling benchmarks.
 - `core/forma-lang/tests/prompt31_guards.rs`: Prompt 31 B1/B2 language lock and Upstream determinism guard tests.
+- core/forma-core/src/enhanced/surface_signals.rs: Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, geodesic boundary_dist, axis_height, convex edge_wear).
+- core/forma-core/tests/surface_signals_tests.rs: Prompt 33 M1: G1a AO, G1b edge wear, and G1d curvature verification tests.

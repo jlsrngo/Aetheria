@@ -1,0 +1,219 @@
+use forma_core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
+use forma_core::math::Vec3;
+use forma_core::mesh::{Face, PolyMesh};
+use forma_core::ops::bevel_edges_with_warning;
+use forma_core::primitives::{make_box, make_loft, make_sphere};
+use forma_core::selector::EdgeSelector;
+
+/// Build a subdivided open L-shaped corner wall (floor + 2 walls meeting at origin) for G1a.
+fn make_hollow_l_box(side: f64, segs: usize) -> PolyMesh {
+    let mut m = PolyMesh::new();
+    let step = side / segs as f64;
+    // Helper to add a subdivided grid patch with explicit vertex coords
+    let mut add_grid = |pt_fn: &dyn Fn(usize, usize) -> Vec3, flip: bool| {
+        let mut grid = vec![vec![0usize; segs + 1]; segs + 1];
+        for i in 0..=segs {
+            for j in 0..=segs {
+                let p = pt_fn(i, j);
+                grid[i][j] = m.add_vert(p);
+            }
+        }
+        for i in 0..segs {
+            for j in 0..segs {
+                let v00 = grid[i][j];
+                let v10 = grid[i + 1][j];
+                let v11 = grid[i + 1][j + 1];
+                let v01 = grid[i][j + 1];
+                if flip {
+                    m.faces.push(Face::new([v00, v01, v11, v10], 1, 1));
+                } else {
+                    m.faces.push(Face::new([v00, v10, v11, v01], 1, 1));
+                }
+            }
+        }
+    };
+
+    // Wall A: z = 0 plane, x in [0, side], y in [0, side], normal +Z
+    add_grid(&|i, j| Vec3::new(i as f64 * step, j as f64 * step, 0.0), false);
+    // Wall B: x = 0 plane, y in [0, side], z in [0, side], normal +X
+    add_grid(&|j, k| Vec3::new(0.0, j as f64 * step, k as f64 * step), false);
+    // Wall C: y = 0 plane, x in [0, side], z in [0, side], normal +Y
+    add_grid(&|i, k| Vec3::new(i as f64 * step, 0.0, k as f64 * step), true);
+
+    m.weld_and_clean(1e-7);
+    m
+}
+
+/// Subdivide each planar quad of a beveled box into an n x n grid so flat face interiors have vertices.
+fn subdivide_planar_faces(mesh: &PolyMesh, n: usize) -> PolyMesh {
+    let mut out = PolyMesh::new();
+    for f in &mesh.faces {
+        if f.verts.len() != 4 || (mesh.verts[f.verts[0]] - mesh.verts[f.verts[1]]).len() < 0.2 {
+            let new_vs: Vec<usize> = f.verts.iter().map(|&vi| out.add_vert(mesh.verts[vi])).collect();
+            out.faces.push(Face::new(new_vs, f.lineage, f.op_id));
+            continue;
+        }
+        let p00 = mesh.verts[f.verts[0]];
+        let p10 = mesh.verts[f.verts[1]];
+        let p11 = mesh.verts[f.verts[2]];
+        let p01 = mesh.verts[f.verts[3]];
+        let mut grid = vec![vec![0usize; n + 1]; n + 1];
+        for i in 0..=n {
+            let u = i as f64 / n as f64;
+            for j in 0..=n {
+                let v = j as f64 / n as f64;
+                let p = p00 * ((1.0 - u) * (1.0 - v))
+                    + p10 * (u * (1.0 - v))
+                    + p11 * (u * v)
+                    + p01 * ((1.0 - u) * v);
+                grid[i][j] = out.add_vert(p);
+            }
+        }
+        for i in 0..n {
+            for j in 0..n {
+                out.faces.push(Face::new(
+                    [grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]],
+                    f.lineage,
+                    f.op_id,
+                ));
+            }
+        }
+    }
+    out.weld_and_clean(1e-6);
+    out.ensure_outward_winding();
+    out
+}
+
+#[test]
+fn g1a_hollow_l_box_inner_corner_ao_is_at_most_0_6x_open_face() {
+    let side = 1.0f64;
+    let lbox = make_hollow_l_box(side, 20);
+    let sig = compute_surface_signals(&lbox, Vec3::Z, &SurfaceSignalBudget::default());
+    assert_eq!(sig.ao.len(), lbox.verts.len());
+
+    let mut inner_sum = 0.0f64;
+    let mut inner_cnt = 0usize;
+    let mut outer_sum = 0.0f64;
+    let mut outer_cnt = 0usize;
+    for (vi, &p) in lbox.verts.iter().enumerate() {
+        let d_corner = p.len();
+        if d_corner <= 0.05 * side + 1e-6 {
+            inner_sum += sig.ao[vi] as f64;
+            inner_cnt += 1;
+        }
+        if p.x > 0.65 * side && p.y > 0.65 * side && p.z < 0.01 {
+            outer_sum += sig.ao[vi] as f64;
+            outer_cnt += 1;
+        }
+    }
+    assert!(inner_cnt > 0 && outer_cnt > 0);
+    let inner_ao = inner_sum / inner_cnt as f64;
+    let outer_ao = outer_sum / outer_cnt as f64;
+    assert!(
+        inner_ao <= 0.6 * outer_ao,
+        "G1a failed: inner_ao={inner_ao:.4} must be <= 0.6 * outer_ao={outer_ao:.4}"
+    );
+}
+
+#[test]
+fn g1b_beveled_box_edge_wear_concentrates_along_bevel_edges() {
+    let b = make_box(1.0, 1.0, 1.0, 1);
+    let bevel_w = 0.06f64;
+    let (beveled, _) = bevel_edges_with_warning(&b, &EdgeSelector::All, bevel_w, 1, 2).expect("bevel");
+    let mesh = subdivide_planar_faces(&beveled, 4);
+    let sig = compute_surface_signals(&mesh, Vec3::Z, &SurfaceSignalBudget::default());
+
+    let mut edge_sum = 0.0f64;
+    let mut edge_cnt = 0usize;
+    let mut center_sum = 0.0f64;
+    let mut center_cnt = 0usize;
+
+    for (vi, &p) in mesh.verts.iter().enumerate() {
+        let ax = p.x.abs();
+        let ay = p.y.abs();
+        let az = p.z.abs();
+        let dist_to_bevel_band = ((0.5 - ax).max(0.5 - ay).min((0.5 - ax).max(0.5 - az)).min((0.5 - ay).max(0.5 - az))).abs();
+        // Vertices near any edge within 1.5x bevel_w vs centers of the 6 flat faces
+        let max_c = ax.max(ay).max(az);
+        let second_c = (ax + ay + az) - max_c - ax.min(ay).min(az);
+        let in_face_center = max_c > 0.49 && second_c < 0.25;
+        let near_edge = (0.5 - second_c) <= 1.5 * bevel_w * 1.5 || dist_to_bevel_band <= 1.5 * bevel_w;
+        if near_edge && !in_face_center {
+            edge_sum += sig.edge_wear[vi] as f64;
+            edge_cnt += 1;
+        } else if in_face_center {
+            center_sum += sig.edge_wear[vi] as f64;
+            center_cnt += 1;
+        }
+    }
+    assert!(edge_cnt > 0 && center_cnt > 0);
+    let edge_mean = edge_sum / edge_cnt as f64;
+    let center_mean = (center_sum / center_cnt as f64).max(1e-6);
+    assert!(
+        edge_mean >= 3.0 * center_mean,
+        "G1b failed: edge_mean={edge_mean:.4} must be >= 3x center_mean={center_mean:.4}"
+    );
+}
+
+#[test]
+fn g1d_mean_curvature_matches_sphere_and_cylinder_analytics() {
+    let r_sph = 0.35f64;
+    let sphere = make_sphere(r_sph, 32, 24, 1);
+    let sig_s = compute_surface_signals(&sphere, Vec3::Z, &SurfaceSignalBudget::default());
+    // Mean curvature on all non-pole vertices of sphere
+    let vals_s: Vec<f64> = sphere
+        .verts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.z.abs() < r_sph * 0.96)
+        .map(|(i, _)| sig_s.curvature[i] as f64)
+        .collect();
+    let mean_s = vals_s.iter().sum::<f64>() / vals_s.len() as f64;
+    let expected_s = 1.0 / r_sph;
+    assert!(
+        (mean_s - expected_s).abs() / expected_s <= 0.05,
+        "G1d sphere failed: mean_H={mean_s:.4}, expected={expected_s:.4}"
+    );
+
+    // Multi-ring smooth cylinder of radius R along Z
+    let r_cyl = 0.25f64;
+    let ring: Vec<(f64, f64)> = (0..36)
+        .map(|i| {
+            let a = (i as f64) * std::f64::consts::TAU / 36.0;
+            (r_cyl * a.cos(), r_cyl * a.sin())
+        })
+        .collect();
+    let sections: Vec<(f64, Vec<(f64, f64)>)> = (0..=8)
+        .map(|k| (k as f64 * 0.125, ring.clone()))
+        .collect();
+    let cyl = make_loft(&sections, 36, 2).expect("loft cylinder");
+    let sig_c = compute_surface_signals(&cyl, Vec3::Z, &SurfaceSignalBudget::default());
+    let vals_c: Vec<f64> = cyl
+        .verts
+        .iter()
+        .enumerate()
+        .filter(|(_, p)| p.z > 0.15 && p.z < 0.85)
+        .map(|(i, _)| sig_c.curvature[i] as f64)
+        .collect();
+    let mean_c = vals_c.iter().sum::<f64>() / vals_c.len() as f64;
+    let expected_c = 1.0 / (2.0 * r_cyl);
+    assert!(
+        (mean_c - expected_c).abs() / expected_c <= 0.05,
+        "G1d cylinder failed: mean_H={mean_c:.4}, expected={expected_c:.4}"
+    );
+}
+
+#[test]
+fn surface_signals_emits_warning_when_ao_ray_budget_exceeded() {
+    let sphere = make_sphere(0.3, 16, 12, 1);
+    let budget = SurfaceSignalBudget {
+        max_faces_per_part: 100,
+        ao_samples: 32,
+        max_ao_ray_budget: 256,
+    };
+    let sig = compute_surface_signals(&sphere, Vec3::Z, &budget);
+    assert!(!sig.warnings.is_empty(), "budget warnings must be emitted");
+    let sig2 = compute_surface_signals(&sphere, Vec3::Z, &budget);
+    assert_eq!(sig.ao, sig2.ao, "AO must be bit-deterministic");
+    assert_eq!(sig.curvature, sig2.curvature, "curvature must be bit-deterministic");
+}

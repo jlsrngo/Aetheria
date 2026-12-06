@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "e70ca001c777641961d7e5c8344eba6806c6688e9030997191c884a62476bb9d",
+          "sha256": "42a3cb842cb46439e3fb506fa7e22c89b4fce70b12a015e2c82810aca00ec85c",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -58,7 +58,7 @@
         },
         "src/enhanced/mod.rs": {
           "status": "overlay",
-          "sha256": "5714b25f8a01b57deb8c94775f79559612777d9a906281a404ae4a0b43e1d117",
+          "sha256": "c25c26d05b0d387b010e0e99763bd8d90d87b81402a7fb91cafb6168e6286d3b",
           "reason": "Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash."
         },
         "src/enhanced/quality.rs": {
@@ -85,6 +85,11 @@
           "status": "overlay",
           "sha256": "2a72fd403756e58a5f60cabfb298dacf11994fadea9441ebfa0af1354e7505ab",
           "reason": "Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u."
+        },
+        "src/enhanced/surface_signals.rs": {
+          "status": "overlay",
+          "sha256": "36645081f826ce382aea0b0d8022a70f6a53e23b688d9a1d0c4992d17ae5dcf5",
+          "reason": "Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, geodesic boundary_dist, axis_height, convex edge_wear)."
         },
         "src/enhanced/surfaces.rs": {
           "status": "overlay",
@@ -247,6 +252,11 @@
         "tests/regression_fixes.rs": {
           "status": "identical",
           "sha256": "ae2528c960c85351a481e29e2b0ba03a538b9f2c8ca9b086de4670c79722b4d5"
+        },
+        "tests/surface_signals_tests.rs": {
+          "status": "overlay",
+          "sha256": "50daf928f1d3411a9d8bedeb378dc36faa5c35ba97541b7aa7db261ff753f32c",
+          "reason": "Prompt 33 M1: G1a AO, G1b edge wear, and G1d curvature verification tests."
         },
         "tests/units_export.rs": {
           "status": "identical",
