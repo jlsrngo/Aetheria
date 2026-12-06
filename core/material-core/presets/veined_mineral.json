@@ -1,0 +1,36 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.76, 0.74, 0.71],
+    "vein_color": [0.38, 0.37, 0.39],
+    "roughness": 0.52
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_vein": { "op": "param", "name": "vein_color" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+    "a_wear": { "op": "attr", "attr": "edge_wear" },
+    "n_w": { "op": "noise", "kind": "perlin", "scale": 7.0, "octaves": 4, "seed": 601 },
+    "warped": { "op": "warp", "offset": "n_w", "strength": 0.35 },
+    "vein_raw": { "op": "noise", "kind": "ridged", "scale": 9.0, "octaves": 3, "seed": 607, "coord": "warped" },
+    "vein_mask": { "op": "pow", "input": "vein_raw", "exp": 5.0 },
+    "micro": { "op": "noise", "kind": "value", "scale": 42.0, "octaves": 2, "seed": 613 },
+    "m_mul": { "op": "remap", "input": "micro", "in_min": 0.0, "in_max": 1.0, "out_min": 0.90, "out_max": 1.08 },
+    "col_m": { "op": "mul", "a": "p_base", "b": "m_mul" },
+    "col_vein": { "op": "mix", "a": "col_m", "b": "p_vein", "t": "vein_mask" },
+    "wear_c": { "op": "mul", "a": "col_m", "b": 1.15 },
+    "wear_t": { "op": "mul", "a": "a_wear", "b": 0.35 },
+    "col_out": { "op": "mix", "a": "col_vein", "b": "wear_c", "t": "wear_t" },
+    "h_out": { "op": "mix", "a": "micro", "b": "vein_mask", "t": 0.35 },
+    "r_v": { "op": "mix", "a": "p_rough", "b": 0.34, "t": "vein_mask" },
+    "r_out": { "op": "mix", "a": "r_v", "b": 0.72, "t": "wear_t" }
+  },
+  "outputs": {
+    "base_color": "col_out",
+    "roughness": "r_out",
+    "metallic": 0.0,
+    "height": "h_out",
+    "ao": "a_ao"
+  }
+}

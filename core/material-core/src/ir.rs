@@ -1,0 +1,751 @@
+//! Declarative Material Intermediate Representation (`ir.rs`).
+//!
+//! Domain-agnostic composable node DAG validated into a topological evaluation plan.
+//! All object semantics and presets live in external JSON data rather than Rust enums.
+
+use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+
+/// Supported IR schema version.
+pub const MATERIAL_IR_VERSION: u32 = 1;
+
+/// Polymorphic value used for parameters and node constants (`Scalar` or linear RGB / XYZ `Vec3`).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ParamValue {
+    Scalar(f32),
+    Vec3([f32; 3]),
+}
+
+impl ParamValue {
+    pub fn as_scalar(self) -> f32 {
+        match self {
+            ParamValue::Scalar(v) => v,
+            ParamValue::Vec3(c) => 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2],
+        }
+    }
+
+    pub fn as_vec3(self) -> [f32; 3] {
+        match self {
+            ParamValue::Scalar(v) => [v, v, v],
+            ParamValue::Vec3(c) => c,
+        }
+    }
+
+    pub fn is_finite(self) -> bool {
+        match self {
+            ParamValue::Scalar(v) => v.is_finite(),
+            ParamValue::Vec3(c) => c.iter().all(|x| x.is_finite()),
+        }
+    }
+}
+
+/// Input reference inside a node: literal scalar, literal vec3, or upstream node id.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum NodeInput {
+    Scalar(f32),
+    Vec3([f32; 3]),
+    Node(String),
+}
+
+impl NodeInput {
+    pub fn referenced_node(&self) -> Option<&str> {
+        match self {
+            NodeInput::Node(id) => Some(id.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn is_finite(&self) -> bool {
+        match self {
+            NodeInput::Scalar(v) => v.is_finite(),
+            NodeInput::Vec3(c) => c.iter().all(|x| x.is_finite()),
+            NodeInput::Node(_) => true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CoordSpace {
+    #[default]
+    Object3d,
+    World3d,
+    Uv,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AttrKind {
+    Position,
+    Normal,
+    Uv,
+    AxisHeight,
+    BoundaryDist,
+    Curvature,
+    Ao,
+    EdgeWear,
+    TagMask,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum NoiseKind {
+    Value,
+    #[default]
+    Perlin,
+    Worley,
+    Ridged,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellMode {
+    #[default]
+    F1,
+    F2MinusF1,
+    CellId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RepeatMode {
+    #[default]
+    Linear,
+    Radial,
+    Mirror,
+    AlongBoundary,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "shape", rename_all = "snake_case")]
+pub enum SdfShape {
+    Circle {
+        center: [f32; 2],
+        radius: f32,
+    },
+    Segment {
+        a: [f32; 2],
+        b: [f32; 2],
+        radius: f32,
+    },
+    Box {
+        center: [f32; 2],
+        half_extents: [f32; 2],
+        #[serde(default)]
+        round: f32,
+    },
+    Polygon {
+        points: Vec<[f32; 2]>,
+    },
+    Bezier {
+        p0: [f32; 2],
+        p1: [f32; 2],
+        p2: [f32; 2],
+        width: f32,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum SdfFrame {
+    Uv {
+        #[serde(default)]
+        origin: [f32; 2],
+        #[serde(default = "default_uv_scale")]
+        scale: [f32; 2],
+    },
+    Anchored {
+        point: [f32; 3],
+        up: [f32; 3],
+        #[serde(default)]
+        normal: Option<[f32; 3]>,
+        #[serde(default = "default_anchored_scale")]
+        scale: [f32; 2],
+    },
+}
+
+fn default_uv_scale() -> [f32; 2] {
+    [1.0, 1.0]
+}
+
+fn default_anchored_scale() -> [f32; 2] {
+    [0.18, 0.18]
+}
+
+fn default_octaves() -> u32 {
+    3
+}
+
+fn default_seed() -> u32 {
+    101
+}
+
+fn default_jitter() -> f32 {
+    1.0
+}
+
+fn default_duty() -> f32 {
+    0.5
+}
+
+fn default_softness() -> f32 {
+    0.08
+}
+
+fn default_ratio() -> f32 {
+    0.5
+}
+
+fn default_depth() -> f32 {
+    1.0
+}
+
+fn default_axis_x() -> [f32; 3] {
+    [1.0, 0.0, 0.0]
+}
+
+fn default_out_max() -> f32 {
+    1.0
+}
+
+fn default_contrast() -> f32 {
+    0.1
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GradientStop {
+    pub pos: f32,
+    pub color: ParamValue,
+}
+
+/// Closed v1 composable operator set for surface graphs.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "op", rename_all = "snake_case")]
+pub enum NodeOp {
+    // --- Sources ---
+    Const {
+        value: ParamValue,
+    },
+    Param {
+        name: String,
+    },
+    Attr {
+        attr: AttrKind,
+        #[serde(default)]
+        tag: Option<String>,
+    },
+
+    // --- Fields ---
+    Noise {
+        #[serde(default)]
+        kind: NoiseKind,
+        scale: f32,
+        #[serde(default = "default_octaves")]
+        octaves: u32,
+        #[serde(default = "default_seed")]
+        seed: u32,
+        #[serde(default)]
+        space: CoordSpace,
+        #[serde(default)]
+        coord: Option<NodeInput>,
+    },
+    Warp {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        offset: NodeInput,
+        strength: f32,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    Gradient {
+        input: NodeInput,
+        stops: Vec<GradientStop>,
+    },
+    Stretch {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default = "default_axis_x")]
+        axis: [f32; 3],
+        factor: f32,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+
+    // --- Patterns ---
+    Stripes {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        #[serde(default = "default_axis_x")]
+        axis: [f32; 3],
+        freq: f32,
+        #[serde(default = "default_duty")]
+        duty: f32,
+        #[serde(default = "default_softness")]
+        softness: f32,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    Weave {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        freq_u: f32,
+        freq_v: f32,
+        #[serde(default = "default_ratio")]
+        ratio: f32,
+        #[serde(default = "default_depth")]
+        depth: f32,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    Cells {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        scale: f32,
+        #[serde(default = "default_jitter")]
+        jitter: f32,
+        #[serde(default = "default_seed")]
+        seed: u32,
+        #[serde(default)]
+        mode: CellMode,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+    Sdf {
+        #[serde(flatten)]
+        shape: SdfShape,
+        frame: SdfFrame,
+        #[serde(default)]
+        feather: f32,
+        fill: NodeInput,
+        #[serde(default)]
+        background: Option<NodeInput>,
+    },
+    Repeat {
+        #[serde(default)]
+        coord: Option<NodeInput>,
+        mode: RepeatMode,
+        period: f32,
+        #[serde(default)]
+        count: Option<u32>,
+        #[serde(default)]
+        space: CoordSpace,
+    },
+
+    // --- Math ---
+    Add {
+        a: NodeInput,
+        b: NodeInput,
+    },
+    Mul {
+        a: NodeInput,
+        b: NodeInput,
+    },
+    Mix {
+        a: NodeInput,
+        b: NodeInput,
+        t: NodeInput,
+    },
+    Remap {
+        input: NodeInput,
+        in_min: f32,
+        in_max: f32,
+        #[serde(default)]
+        out_min: f32,
+        #[serde(default = "default_out_max")]
+        out_max: f32,
+    },
+    Clamp {
+        input: NodeInput,
+        #[serde(default)]
+        min: f32,
+        #[serde(default = "default_out_max")]
+        max: f32,
+    },
+    Smoothstep {
+        input: NodeInput,
+        edge0: f32,
+        edge1: f32,
+    },
+    Pow {
+        input: NodeInput,
+        exp: f32,
+    },
+    Invert {
+        input: NodeInput,
+    },
+    Threshold {
+        input: NodeInput,
+        cutoff: f32,
+        #[serde(default)]
+        softness: f32,
+    },
+
+    // --- Blend ---
+    Over {
+        bottom: NodeInput,
+        top: NodeInput,
+        alpha: NodeInput,
+    },
+    Multiply {
+        a: NodeInput,
+        b: NodeInput,
+        #[serde(default = "default_out_max")]
+        factor: f32,
+    },
+    Screen {
+        a: NodeInput,
+        b: NodeInput,
+        #[serde(default = "default_out_max")]
+        factor: f32,
+    },
+    Overlay {
+        a: NodeInput,
+        b: NodeInput,
+        #[serde(default = "default_out_max")]
+        factor: f32,
+    },
+    HeightBlend {
+        a: NodeInput,
+        b: NodeInput,
+        height_a: NodeInput,
+        height_b: NodeInput,
+        #[serde(default = "default_contrast")]
+        contrast: f32,
+    },
+}
+
+impl NodeOp {
+    pub fn collect_inputs<'a>(&'a self, out: &mut Vec<&'a NodeInput>) {
+        match self {
+            NodeOp::Const { .. } | NodeOp::Param { .. } | NodeOp::Attr { .. } => {}
+            NodeOp::Noise { coord, .. }
+            | NodeOp::Stretch { coord, .. }
+            | NodeOp::Stripes { coord, .. }
+            | NodeOp::Weave { coord, .. }
+            | NodeOp::Cells { coord, .. }
+            | NodeOp::Repeat { coord, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+            }
+            NodeOp::Warp { coord, offset, .. } => {
+                if let Some(c) = coord {
+                    out.push(c);
+                }
+                out.push(offset);
+            }
+            NodeOp::Gradient { input, .. }
+            | NodeOp::Remap { input, .. }
+            | NodeOp::Clamp { input, .. }
+            | NodeOp::Smoothstep { input, .. }
+            | NodeOp::Pow { input, .. }
+            | NodeOp::Invert { input }
+            | NodeOp::Threshold { input, .. } => out.push(input),
+            NodeOp::Sdf { fill, background, .. } => {
+                out.push(fill);
+                if let Some(bg) = background {
+                    out.push(bg);
+                }
+            }
+            NodeOp::Add { a, b }
+            | NodeOp::Mul { a, b }
+            | NodeOp::Multiply { a, b, .. }
+            | NodeOp::Screen { a, b, .. }
+            | NodeOp::Overlay { a, b, .. } => {
+                out.push(a);
+                out.push(b);
+            }
+            NodeOp::Mix { a, b, t } => {
+                out.push(a);
+                out.push(b);
+                out.push(t);
+            }
+            NodeOp::Over { bottom, top, alpha } => {
+                out.push(bottom);
+                out.push(top);
+                out.push(alpha);
+            }
+            NodeOp::HeightBlend { a, b, height_a, height_b, .. } => {
+                out.push(a);
+                out.push(b);
+                out.push(height_a);
+                out.push(height_b);
+            }
+        }
+    }
+}
+
+/// Optional stylized shader override serialized inside a material graph (single source of lookdev).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SurfaceShaderMode {
+    #[default]
+    Standard,
+    FaceSdf,
+    AnisotropicStrand,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ToonOverride {
+    #[serde(default)]
+    pub shade_shift: Option<f32>,
+    #[serde(default)]
+    pub shade_toony: Option<f32>,
+    #[serde(default)]
+    pub shade_tint: Option<[f32; 3]>,
+    #[serde(default)]
+    pub rim_strength: Option<f32>,
+    #[serde(default)]
+    pub rim_power: Option<f32>,
+    #[serde(default)]
+    pub outline_width: Option<f32>,
+    #[serde(default)]
+    pub surface_mode: Option<SurfaceShaderMode>,
+}
+
+/// Output channels emitted by evaluating a [`MaterialGraph`].
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub struct OutputSlots {
+    pub base_color: NodeInput,
+    pub roughness: NodeInput,
+    pub metallic: NodeInput,
+    pub height: NodeInput,
+    pub ao: NodeInput,
+    #[serde(default)]
+    pub emissive: Option<NodeInput>,
+    #[serde(default)]
+    pub opacity: Option<NodeInput>,
+}
+
+/// Complete serializable surface synthesis graph.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MaterialGraph {
+    #[serde(default = "default_version")]
+    pub version: u32,
+    #[serde(default)]
+    pub params: BTreeMap<String, ParamValue>,
+    pub nodes: BTreeMap<String, NodeOp>,
+    pub outputs: OutputSlots,
+    #[serde(default)]
+    pub toon: Option<ToonOverride>,
+    #[serde(default)]
+    pub bake_lighting_into_albedo: bool,
+}
+
+fn default_version() -> u32 {
+    MATERIAL_IR_VERSION
+}
+
+/// Material reference in a document or preset composition.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum MaterialRef {
+    Preset {
+        preset: String,
+        #[serde(default)]
+        params: BTreeMap<String, ParamValue>,
+    },
+    Inline(MaterialGraph),
+}
+
+/// Validates schema version, parameter finiteness, references, and acyclicity,
+/// returning topological node ID evaluation order.
+pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, String> {
+    if graph.version != MATERIAL_IR_VERSION {
+        return Err(format!(
+            "[PERIKSA] {path}.version: expected {}, got {}",
+            MATERIAL_IR_VERSION, graph.version
+        ));
+    }
+    for (pname, pval) in &graph.params {
+        if !pval.is_finite() {
+            return Err(format!(
+                "[PERIKSA] {path}.params.{pname}: non-finite parameter value"
+            ));
+        }
+    }
+
+    let check_ref = |inp: &NodeInput, field: &str| -> Result<(), String> {
+        if !inp.is_finite() {
+            return Err(format!("[PERIKSA] {path}.{field}: non-finite literal"));
+        }
+        if let Some(id) = inp.referenced_node() {
+            if !graph.nodes.contains_key(id) {
+                return Err(format!(
+                    "[PERIKSA] {path}.{field}: unknown node reference '{id}'"
+                ));
+            }
+        }
+        Ok(())
+    };
+
+    check_ref(&graph.outputs.base_color, "outputs.base_color")?;
+    check_ref(&graph.outputs.roughness, "outputs.roughness")?;
+    check_ref(&graph.outputs.metallic, "outputs.metallic")?;
+    check_ref(&graph.outputs.height, "outputs.height")?;
+    check_ref(&graph.outputs.ao, "outputs.ao")?;
+    if let Some(ref em) = graph.outputs.emissive {
+        check_ref(em, "outputs.emissive")?;
+    }
+    if let Some(ref op) = graph.outputs.opacity {
+        check_ref(op, "outputs.opacity")?;
+    }
+
+    let mut in_deg: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut dependents: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for id in graph.nodes.keys() {
+        in_deg.insert(id.as_str(), 0);
+        dependents.insert(id.as_str(), BTreeSet::new());
+    }
+
+    let mut buf = Vec::new();
+    for (nid, op) in &graph.nodes {
+        buf.clear();
+        op.collect_inputs(&mut buf);
+        for inp in &buf {
+            check_ref(inp, &format!("nodes.{nid}"))?;
+            if let Some(dep) = inp.referenced_node() {
+                if dep == nid {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: self-referential cycle"
+                    ));
+                }
+                if let Some(set) = dependents.get_mut(dep) {
+                    if set.insert(nid.as_str()) {
+                        *in_deg.get_mut(nid.as_str()).expect("node exists") += 1;
+                    }
+                }
+            }
+        }
+
+        // Validate operator-specific invariants
+        match op {
+            NodeOp::Param { name } => {
+                if !graph.params.contains_key(name) {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}.name: unknown param '{name}'"
+                    ));
+                }
+            }
+            NodeOp::Attr {
+                attr: AttrKind::TagMask,
+                tag,
+            } => {
+                if tag.as_deref().unwrap_or("").trim().is_empty() {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}.tag: tag_mask requires non-empty tag"
+                    ));
+                }
+            }
+            NodeOp::Noise { scale, octaves, .. } => {
+                if !scale.is_finite() || *scale <= 0.0 || *octaves == 0 || *octaves > 8 {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: invalid noise scale/octaves"
+                    ));
+                }
+            }
+            NodeOp::Cells { scale, jitter, .. } => {
+                if !scale.is_finite() || *scale <= 0.0 || !jitter.is_finite() {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: invalid cells parameters"
+                    ));
+                }
+            }
+            NodeOp::Stripes { freq, duty, .. } => {
+                if !freq.is_finite() || *freq <= 0.0 || !duty.is_finite() {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: invalid stripes parameters"
+                    ));
+                }
+            }
+            NodeOp::Weave { freq_u, freq_v, .. } => {
+                if !freq_u.is_finite() || *freq_u <= 0.0 || !freq_v.is_finite() || *freq_v <= 0.0 {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: invalid weave frequencies"
+                    ));
+                }
+            }
+            NodeOp::Repeat { period, .. } => {
+                if !period.is_finite() || *period <= 1e-6 {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}.period: must be > 0"
+                    ));
+                }
+            }
+            NodeOp::Gradient { stops, .. } => {
+                if stops.len() < 2 || stops.iter().any(|s| !s.pos.is_finite() || !s.color.is_finite()) {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}.stops: need >= 2 finite gradient stops"
+                    ));
+                }
+            }
+            NodeOp::Remap {
+                in_min,
+                in_max,
+                out_min,
+                out_max,
+                ..
+            } => {
+                if ![*in_min, *in_max, *out_min, *out_max].iter().all(|v| v.is_finite())
+                    || (*in_max - *in_min).abs() < 1e-12
+                {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: invalid remap range"
+                    ));
+                }
+            }
+            NodeOp::Pow { exp, .. } => {
+                if !exp.is_finite() {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}.exp: non-finite exponent"
+                    ));
+                }
+            }
+            NodeOp::Sdf {
+                shape: SdfShape::Polygon { points },
+                feather,
+                ..
+            } => {
+                if points.len() < 3 || !feather.is_finite() {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: SDF polygon needs >= 3 points"
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Deterministic Kahn topological sort
+    let mut ready = VecDeque::new();
+    for (&nid, &deg) in &in_deg {
+        if deg == 0 {
+            ready.push_back(nid);
+        }
+    }
+    let mut order = Vec::with_capacity(graph.nodes.len());
+    while let Some(nid) = ready.pop_front() {
+        order.push(nid.to_string());
+        if let Some(deps) = dependents.get(nid) {
+            for &dep in deps {
+                if let Some(d) = in_deg.get_mut(dep) {
+                    *d -= 1;
+                    if *d == 0 {
+                        ready.push_back(dep);
+                    }
+                }
+            }
+        }
+    }
+
+    if order.len() != graph.nodes.len() {
+        return Err(format!(
+            "[PERIKSA] {path}.nodes: cyclic dependency detected"
+        ));
+    }
+    Ok(order)
+}

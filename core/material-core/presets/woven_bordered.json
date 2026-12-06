@@ -1,0 +1,53 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.16, 0.42, 0.33],
+    "accent_color": [0.88, 0.72, 0.28],
+    "trim_dist_m": 0.045,
+    "trim_width_m": 0.012,
+    "motif_period_m": 0.055,
+    "roughness": 0.82
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_acc": { "op": "param", "name": "accent_color" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+    "a_bdist": { "op": "attr", "attr": "boundary_dist" },
+    "a_wear": { "op": "attr", "attr": "edge_wear" },
+    "weave": { "op": "weave", "freq_u": 48.0, "freq_v": 48.0, "ratio": 0.5, "depth": 0.8 },
+    "n_var": { "op": "noise", "kind": "perlin", "scale": 16.0, "octaves": 2, "seed": 203 },
+    "base_mul": { "op": "remap", "input": "n_var", "in_min": 0.0, "in_max": 1.0, "out_min": 0.94, "out_max": 1.06 },
+    "col_cloth": { "op": "mul", "a": "p_base", "b": "base_mul" },
+    "band_outer": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.022, "edge1": 0.028 },
+    "band_inner": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.040, "edge1": 0.046 },
+    "band_a": { "op": "invert", "input": "band_inner" },
+    "band_mask": { "op": "mul", "a": "band_outer", "b": "band_a" },
+    "bnd_rep": { "op": "repeat", "mode": "along_boundary", "period": 0.055 },
+    "motif": { "op": "stripes", "coord": "bnd_rep", "axis": [1.0, 1.0, 0.0], "freq": 1.0, "duty": 0.35, "softness": 0.06 },
+    "m_band_lo": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.050, "edge1": 0.054 },
+    "m_band_hi": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.066, "edge1": 0.070 },
+    "m_hi_inv": { "op": "invert", "input": "m_band_hi" },
+    "m_zone": { "op": "mul", "a": "m_band_lo", "b": "m_hi_inv" },
+    "m_mask": { "op": "mul", "a": "motif", "b": "m_zone" },
+    "trim_raw": { "op": "add", "a": "band_mask", "b": "m_mask" },
+    "trim_mask": { "op": "clamp", "input": "trim_raw", "min": 0.0, "max": 1.0 },
+    "wear_col": { "op": "mul", "a": "p_base", "b": 1.22 },
+    "wear_t": { "op": "mul", "a": "a_wear", "b": 0.25 },
+    "col_worn": { "op": "mix", "a": "col_cloth", "b": "wear_col", "t": "wear_t" },
+    "col_out": { "op": "mix", "a": "col_worn", "b": "p_acc", "t": "trim_mask" },
+    "trim_rough": { "op": "mix", "a": "p_rough", "b": 0.28, "t": "trim_mask" },
+    "r_out": { "op": "mix", "a": "trim_rough", "b": 0.58, "t": "wear_t" },
+    "m_out": { "op": "mul", "a": "trim_mask", "b": 0.72 },
+    "h_trim": { "op": "mul", "a": "trim_mask", "b": 0.35 },
+    "h_base": { "op": "mix", "a": "weave", "b": "n_var", "t": 0.2 },
+    "h_out": { "op": "add", "a": "h_base", "b": "h_trim" }
+  },
+  "outputs": {
+    "base_color": "col_out",
+    "roughness": "r_out",
+    "metallic": "m_out",
+    "height": "h_out",
+    "ao": "a_ao"
+  }
+}

@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.46, 0.29, 0.17],
+    "roughness": 0.66
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+    "str": { "op": "stretch", "axis": [0.0, 0.0, 1.0], "factor": 0.14 },
+    "n_warp": { "op": "noise", "kind": "perlin", "scale": 8.0, "octaves": 3, "seed": 503, "coord": "str" },
+    "warped": { "op": "warp", "coord": "str", "offset": "n_warp", "strength": 0.18 },
+    "rings": { "op": "stripes", "coord": "warped", "axis": [1.0, 0.7, 0.0], "freq": 28.0, "duty": 0.5, "softness": 0.32 },
+    "fibers": { "op": "noise", "kind": "perlin", "scale": 45.0, "octaves": 2, "seed": 509, "coord": "str" },
+    "r_mul": { "op": "remap", "input": "rings", "in_min": 0.0, "in_max": 1.0, "out_min": 0.78, "out_max": 1.12 },
+    "f_mul": { "op": "remap", "input": "fibers", "in_min": 0.0, "in_max": 1.0, "out_min": 0.92, "out_max": 1.08 },
+    "col_r": { "op": "mul", "a": "p_base", "b": "r_mul" },
+    "col_out": { "op": "mul", "a": "col_r", "b": "f_mul" },
+    "h_out": { "op": "mix", "a": "rings", "b": "fibers", "t": 0.3 },
+    "r_delta": { "op": "remap", "input": "rings", "in_min": 0.0, "in_max": 1.0, "out_min": 0.08, "out_max": -0.10 },
+    "r_out": { "op": "add", "a": "p_rough", "b": "r_delta" }
+  },
+  "outputs": {
+    "base_color": "col_out",
+    "roughness": "r_out",
+    "metallic": 0.0,
+    "height": "h_out",
+    "ao": "a_ao"
+  }
+}

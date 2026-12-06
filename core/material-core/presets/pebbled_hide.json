@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.34, 0.21, 0.14],
+    "stitch_color": [0.90, 0.78, 0.56],
+    "roughness": 0.58
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_st": { "op": "param", "name": "stitch_color" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+    "a_wear": { "op": "attr", "attr": "edge_wear" },
+    "a_bdist": { "op": "attr", "attr": "boundary_dist" },
+    "pebble": { "op": "cells", "scale": 48.0, "jitter": 0.92, "seed": 401, "mode": "f1" },
+    "crease": { "op": "cells", "scale": 48.0, "jitter": 0.92, "seed": 401, "mode": "f2_minus_f1" },
+    "n_pat": { "op": "noise", "kind": "perlin", "scale": 10.0, "octaves": 3, "seed": 409 },
+    "pebble_m": { "op": "remap", "input": "pebble", "in_min": 0.0, "in_max": 1.0, "out_min": 0.90, "out_max": 1.08 },
+    "crease_s": { "op": "mul", "a": "crease", "b": 0.12 },
+    "grain_mul": { "op": "add", "a": "pebble_m", "b": "crease_s" },
+    "col_grain": { "op": "mul", "a": "p_base", "b": "grain_mul" },
+    "col_pat": { "op": "mix", "a": "col_grain", "b": "p_base", "t": "n_pat" },
+    "wear_col": { "op": "mul", "a": "p_base", "b": 1.38 },
+    "wear_t": { "op": "mul", "a": "a_wear", "b": 0.55 },
+    "col_worn": { "op": "mix", "a": "col_pat", "b": "wear_col", "t": "wear_t" },
+    "st_lo": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.008, "edge1": 0.011 },
+    "st_hi": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.014, "edge1": 0.017 },
+    "st_hi_inv": { "op": "invert", "input": "st_hi" },
+    "st_band": { "op": "mul", "a": "st_lo", "b": "st_hi_inv" },
+    "rep": { "op": "repeat", "mode": "along_boundary", "period": 0.014 },
+    "dash": { "op": "stripes", "coord": "rep", "axis": [1.0, 0.0, 0.0], "freq": 1.0, "duty": 0.48, "softness": 0.08 },
+    "st_mask": { "op": "mul", "a": "st_band", "b": "dash" },
+    "col_out": { "op": "mix", "a": "col_worn", "b": "p_st", "t": "st_mask" },
+    "r_wear": { "op": "mix", "a": "p_rough", "b": 0.38, "t": "wear_t" },
+    "r_out": { "op": "mix", "a": "r_wear", "b": 0.72, "t": "st_mask" },
+    "h_base": { "op": "mix", "a": "pebble", "b": "crease", "t": 0.35 },
+    "h_st": { "op": "mul", "a": "st_mask", "b": 0.4 },
+    "h_out": { "op": "add", "a": "h_base", "b": "h_st" }
+  },
+  "outputs": {
+    "base_color": "col_out",
+    "roughness": "r_out",
+    "metallic": 0.0,
+    "height": "h_out",
+    "ao": "a_ao"
+  }
+}

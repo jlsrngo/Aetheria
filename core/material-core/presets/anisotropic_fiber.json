@@ -1,0 +1,32 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.18, 0.24, 0.52],
+    "tip_color": [0.26, 0.34, 0.66],
+    "roughness": 0.42
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_tip": { "op": "param", "name": "tip_color" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+    "a_h": { "op": "attr", "attr": "axis_height" },
+    "str": { "op": "stretch", "axis": [0.0, 0.0, 1.0], "factor": 0.08 },
+    "fiber": { "op": "noise", "kind": "perlin", "scale": 88.0, "octaves": 3, "seed": 42, "coord": "str" },
+    "f_mul": { "op": "remap", "input": "fiber", "in_min": 0.0, "in_max": 1.0, "out_min": 0.90, "out_max": 1.10 },
+    "tip_inv": { "op": "invert", "input": "a_h" },
+    "tip_t": { "op": "smoothstep", "input": "tip_inv", "edge0": 0.55, "edge1": 1.0 },
+    "tip_mix": { "op": "mul", "a": "tip_t", "b": 0.38 },
+    "col_grad": { "op": "mix", "a": "p_base", "b": "p_tip", "t": "tip_mix" },
+    "col_out": { "op": "mul", "a": "col_grad", "b": "f_mul" },
+    "r_var": { "op": "remap", "input": "fiber", "in_min": 0.0, "in_max": 1.0, "out_min": -0.06, "out_max": 0.06 },
+    "r_out": { "op": "add", "a": "p_rough", "b": "r_var" }
+  },
+  "outputs": {
+    "base_color": "col_out",
+    "roughness": "r_out",
+    "metallic": 0.0,
+    "height": "fiber",
+    "ao": "a_ao"
+  }
+}

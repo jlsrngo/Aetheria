@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.16, 0.24, 0.22],
+    "accent_color": [0.88, 0.72, 0.28],
+    "roughness": 0.86
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_acc": { "op": "param", "name": "accent_color" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+    "a_bdist": { "op": "attr", "attr": "boundary_dist" },
+    "n_fib": { "op": "noise", "kind": "perlin", "scale": 28.0, "octaves": 3, "seed": 307 },
+    "weave": { "op": "weave", "freq_u": 38.0, "freq_v": 38.0, "ratio": 0.52, "depth": 0.75 },
+    "tone": { "op": "remap", "input": "n_fib", "in_min": 0.0, "in_max": 1.0, "out_min": 0.92, "out_max": 1.08 },
+    "col_sub": { "op": "mul", "a": "p_base", "b": "tone" },
+    "b_lo": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.025, "edge1": 0.032 },
+    "b_hi": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.044, "edge1": 0.050 },
+    "b_hi_inv": { "op": "invert", "input": "b_hi" },
+    "b_mask": { "op": "mul", "a": "b_lo", "b": "b_hi_inv" },
+    "col_out": { "op": "mix", "a": "col_sub", "b": "p_acc", "t": "b_mask" },
+    "r_out": { "op": "mix", "a": "p_rough", "b": 0.42, "t": "b_mask" },
+    "m_out": { "op": "mul", "a": "b_mask", "b": 0.45 },
+    "h_out": { "op": "mix", "a": "weave", "b": "n_fib", "t": 0.4 }
+  },
+  "outputs": {
+    "base_color": "col_out",
+    "roughness": "r_out",
+    "metallic": "m_out",
+    "height": "h_out",
+    "ao": "a_ao"
+  }
+}

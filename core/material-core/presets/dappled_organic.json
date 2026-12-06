@@ -1,0 +1,26 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.22, 0.52, 0.20],
+    "roughness": 0.74
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+    "dapple": { "op": "noise", "kind": "perlin", "scale": 14.0, "octaves": 3, "seed": 907 },
+    "vein": { "op": "noise", "kind": "ridged", "scale": 24.0, "octaves": 2, "seed": 911 },
+    "m": { "op": "remap", "input": "dapple", "in_min": 0.0, "in_max": 1.0, "out_min": 0.88, "out_max": 1.12 },
+    "col_out": { "op": "mul", "a": "p_base", "b": "m" },
+    "h_out": { "op": "mix", "a": "dapple", "b": "vein", "t": 0.35 },
+    "r_var": { "op": "remap", "input": "vein", "in_min": 0.0, "in_max": 1.0, "out_min": -0.08, "out_max": 0.06 },
+    "r_out": { "op": "add", "a": "p_rough", "b": "r_var" }
+  },
+  "outputs": {
+    "base_color": "col_out",
+    "roughness": "r_out",
+    "metallic": 0.0,
+    "height": "h_out",
+    "ao": "a_ao"
+  }
+}

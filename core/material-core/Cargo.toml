@@ -8,4 +8,5 @@ description = "Pure-CPU, deterministic, WASM-safe procedural surface synthesis, 
 [dependencies]
 forma-core = { path = "../forma-core" }
 serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 image = { version = "0.25", default-features = false, features = ["png"] }

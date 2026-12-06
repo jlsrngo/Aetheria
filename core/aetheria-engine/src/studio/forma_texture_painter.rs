@@ -1,10 +1,12 @@
-//! Thin studio adapter delegating procedural surface & facial texture synthesis strictly to `core/material-core`.
+//! Temporary studio adapter routing character surface synthesis via `core/material-core` JSON presets
+//! until M4 replaces substring matching with explicit `material-lang` bindings.
 
 use crate::studio::character_style::{classify_material_class, MaterialClass};
 use material_core::{
-    synthesize_facial_surface_png, synthesize_strand_textures, synthesize_surface_maps,
-    FacialSurfaceParams, ProceduralSurfaceKind, StrandTextureParams, SurfaceMaterialSpec,
+    evaluate_swatch_bundle, synthesize_facial_surface_png, FacialSurfaceParams, ParamValue,
+    PresetRegistry,
 };
+use std::collections::BTreeMap;
 
 /// Synthesizes a stylized PNG texture tailored to `part_name` and its base PBR color via `material-core`,
 /// or returns `None` for small crisp emissive/solid accents.
@@ -25,39 +27,32 @@ pub fn paint_procedural_part_texture_png(
         return synthesize_facial_surface_png(&params, 512).ok();
     }
 
-    match classify_material_class(part_name, metallic, emissive) {
-        MaterialClass::Hair => {
-            let sp = StrandTextureParams::from_base_rgb(base_rgb);
-            let (albedo, _spec_mask) = synthesize_strand_textures(&sp, 192);
-            albedo.encode_png().ok()
-        }
+    let (preset_name, size) = match classify_material_class(part_name, metallic, emissive) {
+        MaterialClass::Hair => ("anisotropic_fiber", 192),
         MaterialClass::Cloth => {
-            let kind = if lower.contains("skirt") || lower.contains("sleeve") {
-                ProceduralSurfaceKind::TunicHemTrim
+            if lower.contains("skirt") || lower.contains("sleeve") {
+                ("woven_bordered", 192)
             } else if lower.contains("cloak") || lower.contains("cape") || lower.contains("hood") {
-                ProceduralSurfaceKind::DrapedCloak
+                ("draped_weave", 192)
             } else {
-                ProceduralSurfaceKind::ClothPleated
-            };
-            let bundle = synthesize_surface_maps(&SurfaceMaterialSpec::new(kind, base_rgb), 192);
-            bundle.albedo.encode_png().ok()
+                ("woven_plain", 192)
+            }
         }
         MaterialClass::Leather => {
-            let kind = if lower.contains("staff") || lower.contains("wood") || lower.contains("wand") {
-                ProceduralSurfaceKind::WoodGrain
+            if lower.contains("staff") || lower.contains("wood") || lower.contains("wand") {
+                ("ringed_grain", 192)
             } else {
-                ProceduralSurfaceKind::Leather
-            };
-            let bundle = synthesize_surface_maps(&SurfaceMaterialSpec::new(kind, base_rgb), 192);
-            bundle.albedo.encode_png().ok()
+                ("pebbled_hide", 192)
+            }
         }
-        MaterialClass::Skin => {
-            let bundle = synthesize_surface_maps(
-                &SurfaceMaterialSpec::new(ProceduralSurfaceKind::SkinMatte, base_rgb),
-                128,
-            );
-            bundle.albedo.encode_png().ok()
-        }
-        MaterialClass::Metal | MaterialClass::Solid => None,
-    }
+        MaterialClass::Skin => ("matte_subsurface", 128),
+        MaterialClass::Metal | MaterialClass::Solid => return None,
+    };
+
+    let reg = PresetRegistry::builtin();
+    let mut overrides = BTreeMap::new();
+    overrides.insert("base_color".to_string(), ParamValue::Vec3(base_rgb));
+    let compiled = reg.compile_preset(preset_name, &overrides).ok()?;
+    let bundle = evaluate_swatch_bundle(&compiled, size);
+    bundle.albedo.encode_png().ok()
 }

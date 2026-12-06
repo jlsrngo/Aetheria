@@ -1,29 +1,41 @@
-//! Aetheria Universal Material, Surface Synthesis, SDF Lighting & Forma-Backed Groom Kernel (`core/material-core`).
+//! Aetheria Universal Material, Surface Graph IR, Geometry-Aware Evaluator & SDF Lighting Kernel (`core/material-core`).
 //!
 //! Pure-CPU, deterministic, WASM-safe crate with zero GPU dependencies:
-//! - `image_buf`: RGBA/Gray texture buffers, PNG encoding, Potemkin3D UV gutter bleed, FBM/Worley noise.
-//! - `profile`: Universal `SurfaceClass`, `LookdevProfile`, and `MaterialBundle` contracts.
-//! - `sdf_lighting`: Analytical 360-degree SDF directional shadow threshold maps.
-//! - `facial_surface`: Multi-style (`StylizedCel`, `SemiRealistic`, `Painted`) facial surface & eye synthesizer.
-//! - `strand_tex`: Universal anisotropic strand albedo + highlight mask synthesizer (hair, fur, feathers, fibers).
-//! - `procedural`: Universal procedural surface maps (cloth, cloak, leather, wood, stone, brushed metal, skin, foliage).
-//! - `groom`: Universal declarative Strand/Groom Planner executing 100% through `forma-core`.
+//! - `noise3d`: Deterministic 3D object-space Value, Perlin, Ridged, and Worley noise fields.
+//! - `ir`: Versioned declarative `MaterialGraph` IR with static DAG validation.
+//! - `evaluator`: Compiled per-surface evaluator consuming full `SurfaceSample` context.
+//! - `presets`: Data-driven JSON preset registry (`presets/*.json`) supporting composition & runtime loading.
+//! - `procedural`: Uniform planar swatch evaluator over compiled IR graphs.
+//! - `image_buf`: RGBA/Gray texture buffers, PNG encoding, and UV gutter dilation.
+//! - `facial_surface` / `sdf_lighting` / `strand_tex` / `profile` / `groom`: Legacy & transition modules scheduled across M3-M7.
 
+pub mod evaluator;
 pub mod facial_surface;
 pub mod groom;
 pub mod image_buf;
+pub mod ir;
+pub mod noise3d;
+pub mod presets;
 pub mod procedural;
 pub mod profile;
 pub mod sdf_lighting;
 pub mod strand_tex;
 
+pub use evaluator::{CompiledGraph, EvalResult, SurfaceSample};
 pub use facial_surface::{
     synthesize_facial_surface_png, synthesize_facial_surface_rgba, FacialExpression,
     FacialSurfaceParams, FacialSurfaceStyle,
 };
 pub use groom::{plan_and_build_groom, GroomSpec, StrandLayerSpec};
 pub use image_buf::{dilate_rgba_gutters, fbm_2d, worley_2d, TextureGray, TextureRgba};
-pub use procedural::{synthesize_surface_maps, ProceduralSurfaceKind, SurfaceMaterialSpec};
+pub use ir::{
+    validate_graph, AttrKind, CellMode, CoordSpace, GradientStop, MaterialGraph, MaterialRef,
+    NodeInput, NodeOp, NoiseKind, OutputSlots, ParamValue, RepeatMode, SdfFrame, SdfShape,
+    SurfaceShaderMode, ToonOverride, MATERIAL_IR_VERSION,
+};
+pub use noise3d::{fbm_3d, perlin_noise_3d, value_noise_3d, worley_3d};
+pub use presets::PresetRegistry;
+pub use procedural::evaluate_swatch_bundle;
 pub use profile::{classify_surface_class, LookdevProfile, MaterialBundle, SurfaceClass};
 pub use sdf_lighting::{generate_face_sdf_shadow_map, sample_sdf_shadow_lit};
 pub use strand_tex::{synthesize_strand_textures, StrandTextureParams};
@@ -58,25 +70,14 @@ mod tests {
     }
 
     #[test]
-    fn strand_textures_and_universal_procedural_surfaces_build_cleanly() {
-        let sp = StrandTextureParams::from_base_rgb([0.16, 0.28, 0.68]);
-        let (albedo, spec) = synthesize_strand_textures(&sp, 128);
-        assert_eq!(albedo.pixels.len(), 128 * 128 * 4);
-        let max_spec = spec.pixels.iter().copied().max().unwrap_or(0);
-        assert!(max_spec > 120, "anisotropic highlight mask must be populated: {max_spec}");
-
-        for kind in [
-            ProceduralSurfaceKind::ClothPleated,
-            ProceduralSurfaceKind::TunicHemTrim,
-            ProceduralSurfaceKind::DrapedCloak,
-            ProceduralSurfaceKind::Leather,
-            ProceduralSurfaceKind::WoodGrain,
-            ProceduralSurfaceKind::StoneMarble,
-            ProceduralSurfaceKind::BrushedMetal,
-            ProceduralSurfaceKind::SkinMatte,
-            ProceduralSurfaceKind::Foliage,
-        ] {
-            let bundle = synthesize_surface_maps(&SurfaceMaterialSpec::new(kind, [0.5, 0.45, 0.4]), 64);
+    fn builtin_json_presets_compile_and_evaluate_cleanly() {
+        let reg = PresetRegistry::builtin();
+        assert_eq!(reg.preset_names().len(), 10);
+        for name in reg.preset_names() {
+            let compiled = reg
+                .compile_preset(&name, &Default::default())
+                .expect("compile builtin preset");
+            let bundle = evaluate_swatch_bundle(&compiled, 64);
             assert_eq!(bundle.albedo.width, 64);
             assert!(bundle.normal.is_some());
             assert!(bundle.roughness_metallic.is_some());

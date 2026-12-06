@@ -12,8 +12,8 @@ use forma_core::primitives::{make_cylinder, make_sphere, make_torus};
 use forma_core::uv::{unwrap_lscm_with_policy, UvStats};
 use forma_core::uv_policy::UvPolicy;
 use material_core::{
-    synthesize_strand_textures, synthesize_surface_maps, ProceduralSurfaceKind, StrandTextureParams,
-    SurfaceMaterialSpec, TextureRgba,
+    evaluate_swatch_bundle, synthesize_strand_textures, ParamValue, PresetRegistry,
+    StrandTextureParams, TextureRgba,
 };
 use std::collections::BTreeMap;
 use std::f64::consts::TAU;
@@ -213,10 +213,11 @@ fn measure_texel_density(mesh: &PolyMesh, tex_w: u32, tex_h: u32, target_tpm: f3
 
 /// Measure G4 unit-length normal validity & analytical sine bump convention on a quad.
 fn probe_legacy_normal_convention(size: u32) -> (f32, f32, f32) {
-    let bundle = synthesize_surface_maps(
-        &SurfaceMaterialSpec::new(ProceduralSurfaceKind::WoodGrain, [0.55, 0.38, 0.24]),
-        size,
-    );
+    let reg = PresetRegistry::builtin();
+    let mut ovr = BTreeMap::new();
+    ovr.insert("base_color".to_string(), ParamValue::Vec3([0.55, 0.38, 0.24]));
+    let compiled = reg.compile_preset("ringed_grain", &ovr).expect("ringed_grain");
+    let bundle = evaluate_swatch_bundle(&compiled, size);
     let ntex = bundle.normal.as_ref().expect("normal");
     let mut valid_len = 0usize;
     let total = (ntex.width * ntex.height) as usize;
@@ -265,17 +266,10 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let write_baseline = args.iter().any(|a| a == "--baseline");
 
-    let kinds = [
-        ("cloth_pleated", ProceduralSurfaceKind::ClothPleated),
-        ("tunic_hem_trim", ProceduralSurfaceKind::TunicHemTrim),
-        ("draped_cloak", ProceduralSurfaceKind::DrapedCloak),
-        ("leather", ProceduralSurfaceKind::Leather),
-        ("wood_grain", ProceduralSurfaceKind::WoodGrain),
-        ("stone_marble", ProceduralSurfaceKind::StoneMarble),
-        ("brushed_metal", ProceduralSurfaceKind::BrushedMetal),
-        ("skin_matte", ProceduralSurfaceKind::SkinMatte),
-        ("foliage", ProceduralSurfaceKind::Foliage),
-    ];
+    let reg = PresetRegistry::builtin();
+    let mut ovr = BTreeMap::new();
+    ovr.insert("base_color".to_string(), ParamValue::Vec3([0.42, 0.54, 0.46]));
+    let preset_names = reg.preset_names();
 
     let mut sphere_lscm = make_sphere(0.25, 24, 16, 1);
     let _sphere_uv_stats: UvStats =
@@ -301,8 +295,9 @@ fn main() {
     let mut max_lscm_seam = 0.0f32;
     let mut max_cyl_seam = 0.0f32;
 
-    for (name, kind) in kinds {
-        let bundle = synthesize_surface_maps(&SurfaceMaterialSpec::new(kind, [0.42, 0.54, 0.46]), tex_size);
+    for name in &preset_names {
+        let compiled = reg.compile_preset(name, &ovr).expect("compile preset");
+        let bundle = evaluate_swatch_bundle(&compiled, tex_size);
         let (_, l_s, _) = measure_mesh_edge_seam_ratio(&sphere_lscm, &bundle.albedo);
         let (_, l_c, _) = measure_mesh_edge_seam_ratio(&cyl_lscm, &bundle.albedo);
         let (_, l_t, _) = measure_mesh_edge_seam_ratio(&torus_lscm, &bundle.albedo);
