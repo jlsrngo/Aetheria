@@ -288,50 +288,64 @@ pub fn build_skinned_attachment_mesh_with_pivot(
     let pu_eff = if mirror_x { 1.0 - pu_raw } else { pu_raw };
     let pv = pivot_uv[1].clamp(0.0, 1.0);
 
-    let mut vertices = Vec::with_capacity(((cols + 1) * (rows + 1)) as usize);
-    let mut indices = Vec::with_capacity((cols * rows * 6) as usize);
-
+    // Construct rest 2.5D grid topology strictly via `forma_core::enhanced::surfaces::make_open_sheet`
+    let mut grid = Vec::with_capacity((rows + 1) as usize);
     for iy in 0..=rows {
         let v = iy as f32 / rows as f32; // 0 = top (+Y), 1 = bottom (-Y)
         let ly = (pv - v) * full_h;
+        let mut row = Vec::with_capacity((cols + 1) as usize);
         for ix in 0..=cols {
             let u_raw = ix as f32 / cols as f32;
             let lx = (u_raw - pu_eff) * full_w;
-            let uv_u = if mirror_x { 1.0 - u_raw } else { u_raw };
             let p_rest = anchor_rest + Vec3::new(lx, ly, 0.0);
+            row.push(crate::parametric::forma_bridge::y_up_to_z_up(p_rest.to_array()));
+        }
+        grid.push(row);
+    }
+    let mut poly = forma_core::enhanced::surfaces::make_open_sheet(&grid, false, 1)
+        .expect("skin25d open_sheet");
+    for f in &mut poly.faces {
+        f.verts.reverse();
+        f.uvs.reverse();
+    }
 
-            let weights = compute_auto_weights(p_rest, &segments);
-            let mut dq_acc = DualQuat::ZERO;
-            let mut w_tot = 0.0f32;
-            for inf in weights {
-                dq_acc.add_weighted(&bone_dqs[inf.bone_idx], inf.weight);
-                w_tot += inf.weight;
-            }
-            dq_acc.normalize_by(w_tot);
-            let (p_posed, n) = dq_acc.transform_point_and_normal(p_rest, Vec3::Z);
-            let n_arr = if n.length_squared() > 1e-6 {
-                n.to_array()
-            } else {
-                [0.0, 0.0, 1.0]
-            };
-            vertices.push(Vertex {
-                pos: p_posed.to_array(),
-                normal: n_arr,
-                smooth_normal: n_arr,
-                uv: [uv_u, v],
-            });
+    // Preserve 1:1 welded shared vertex layout from `forma_core` open_sheet (`(rows+1)*(cols+1)` verts)
+    let mut vert_uvs = vec![[0.0f32, 0.0f32]; poly.verts.len()];
+    let mut indices = Vec::with_capacity(poly.faces.len() * 6);
+    for (fi, f) in poly.faces.iter().enumerate() {
+        for (&vi, &uv) in f.verts.iter().zip(f.uvs.iter()) {
+            let u = if mirror_x { 1.0 - uv[0] } else { uv[0] };
+            vert_uvs[vi] = [u, uv[1]];
+        }
+        for [i0, i1, i2] in poly.triangulate_face(fi) {
+            indices.extend_from_slice(&[i0 as u32, i1 as u32, i2 as u32]);
         }
     }
 
-    let stride = cols + 1;
-    for iy in 0..rows {
-        for ix in 0..cols {
-            let a = iy * stride + ix;
-            let b = a + 1;
-            let c = a + stride;
-            let d = c + 1;
-            indices.extend_from_slice(&[a, c, b, b, c, d]);
+    // Evaluate 2.5D Dual Quaternion Skinning on the Forma rest grid vertices
+    let mut vertices = Vec::with_capacity(poly.verts.len());
+    for (vi, &v_zup) in poly.verts.iter().enumerate() {
+        let p_rest = Vec3::from_array(crate::parametric::forma_bridge::z_up_to_y_up(v_zup));
+        let weights = compute_auto_weights(p_rest, &segments);
+        let mut dq_acc = DualQuat::ZERO;
+        let mut w_tot = 0.0f32;
+        for inf in weights {
+            dq_acc.add_weighted(&bone_dqs[inf.bone_idx], inf.weight);
+            w_tot += inf.weight;
         }
+        dq_acc.normalize_by(w_tot);
+        let (p_posed, n) = dq_acc.transform_point_and_normal(p_rest, Vec3::Z);
+        let n_arr = if n.length_squared() > 1e-6 {
+            n.to_array()
+        } else {
+            [0.0, 0.0, 1.0]
+        };
+        vertices.push(Vertex {
+            pos: p_posed.to_array(),
+            normal: n_arr,
+            smooth_normal: n_arr,
+            uv: vert_uvs[vi],
+        });
     }
 
     MeshData { vertices, indices }

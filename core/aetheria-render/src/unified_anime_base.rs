@@ -8,9 +8,11 @@ use crate::auto_weight::{compute_auto_skin_weights_geodesic, skin_mesh_cor_gener
 use crate::character_presets::CharacterStyle;
 use crate::decal_paint::{paint_to_rgba, PaintOp, PaintSpec};
 use crate::mesh::MeshData;
+use crate::parametric::forma_bridge::{poly_mesh_to_mesh_data, y_up_to_z_up};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::derive_cel_shadow;
 use crate::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton, BONE_COUNT};
+use forma_core::math::Vec3 as FVec3;
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 use crate::skin25d::BoneInfluence;
@@ -232,62 +234,82 @@ fn build_sculpted_anime_head(rest: &WorldSkeleton, morphs: &AnimeMorphSpec) -> (
     let head_p = rest.bone_pos(BoneId::Head);
     let r_base = rest.props.head_radius * morphs.head_ratio * rest.scale;
     let center = head_p + Vec3::new(0.0, r_base * 0.88, 0.0);
+    let center_z = y_up_to_z_up(center.to_array());
 
-    let mut head = crate::parametric::forma_bridge::poly_mesh_to_mesh_data(
-        &forma_core::primitives::make_sphere(1.0, 28, 22, 1),
-    );
-    for v in &mut head.vertices {
-        let mut p = Vec3::from(v.pos);
-        // Morph-key anime jaw taper, cheek fullness, chin sharpness & optical eye indentations
-        if p.y < 0.0 {
-            let low = (-p.y).clamp(0.0, 1.0);
-            p.x *= morphs.jaw_width * (1.0 - morphs.chin_sharpness * 0.42 * low);
-            p.y *= morphs.face_length;
-            p.z *= 1.0 - 0.14 * low * morphs.chin_sharpness;
-            if p.z > 0.15 {
-                let cheek = (1.0 - (p.y + 0.22).abs() * 2.5).clamp(0.0, 1.0) * (p.x.abs() * 1.4).clamp(0.0, 1.0);
-                p.x += p.x.signum() * morphs.cheek_fullness * 0.12 * cheek;
-                p.z += morphs.cheek_fullness * 0.08 * cheek;
+    // 1. Anime head sculpted 100% via `forma_core` declarative geometry & deformer ops (Z-up: -Y is forward, +Z is up)
+    let mut head_poly = forma_core::primitives::make_sphere(1.0, 28, 22, 1);
+    head_poly.scale(FVec3::new(
+        morphs.jaw_width.clamp(0.7, 1.35) as f64,
+        1.0,
+        morphs.face_length.clamp(0.75, 1.35) as f64,
+    ));
+    // Taper jaw/chin subtly along +Z (narrower chin at z=-1, fuller cranium at z=+1)
+    if let Ok(tapered) = forma_core::deform::deform_simple(
+        &head_poly,
+        "taper",
+        'z',
+        0.0,
+        (morphs.chin_sharpness * 0.28).clamp(0.0, 0.45) as f64,
+        0,
+        2,
+    ) {
+        head_poly = tapered;
+    }
+    // Declarative cheek fullness sculpt (left & right)
+    let cheek_s = (morphs.cheek_fullness * 0.08).clamp(-0.08, 0.12) as f64;
+    if cheek_s.abs() > 1e-4 {
+        for side in [-1.0f64, 1.0f64] {
+            if let Ok(sculpted) = forma_core::deform::deform_sculpt(
+                &head_poly,
+                forma_core::deform::SculptMode::Inflate,
+                FVec3::new(side * 0.48, -0.68, -0.22),
+                0.42,
+                cheek_s,
+                FVec3::new(side * 0.6, -0.8, 0.0),
+                0,
+                3,
+            ) {
+                head_poly = sculpted;
             }
         }
-        // Subtle optical eye socket concave sculpting on front hemisphere
-        if p.z > 0.45 && p.y > -0.18 && p.y < 0.24 {
-            let ex = p.x.abs();
-            if ex > 0.16 && ex < 0.56 {
-                let d_eye = ((ex - 0.36).powi(2) * 8.0 + (p.y - 0.03).powi(2) * 14.0).clamp(0.0, 1.0);
-                p.z -= (1.0 - d_eye) * 0.055;
-            }
-        }
-        // Planar front UV [0,1] for clean 2D FacePreset sheet, outer back mapped to blank skin margin
-        let u = if p.z > 0.1 { (p.x * 0.55 + 0.5).clamp(0.06, 0.94) } else { 0.02 };
-        let uv_v = if p.z > 0.1 { (0.52 - p.y * 0.52).clamp(0.06, 0.94) } else { 0.02 };
-        let sphere_n = p.normalize_or_zero();
-        v.pos = (center + p * r_base).to_array();
-        v.uv = [u, uv_v];
-        v.normal = sphere_n.to_array();
-        v.smooth_normal = sphere_n.to_array();
     }
-
-    // Layered sculpted hair volume shell (back + crown + side locks) powered by Forma Core
-    let mut hair = crate::parametric::forma_bridge::poly_mesh_to_mesh_data(
-        &forma_core::primitives::make_sphere(1.0, 24, 18, 2),
+    // Subtle optical eye socket concave recesses on front hemisphere (-Y in Forma Z-up)
+    for side in [-1.0f64, 1.0f64] {
+        head_poly = forma_core::enhanced::surfaces::deform_ellipsoid_recess(
+            &head_poly,
+            FVec3::new(side * 0.36, -0.86, 0.03),
+            FVec3::new(0.24, 0.32, 0.22),
+            FVec3::new(0.0, 1.0, 0.0),
+            0.055,
+        );
+    }
+    forma_core::enhanced::surfaces::apply_planar_front_uvs(
+        &mut head_poly,
+        FVec3::ZERO,
+        0.92,
+        -0.96,
+        0.96,
+        [0.02, 0.02],
     );
-    for v in &mut hair.vertices {
-        let mut p = Vec3::from(v.pos);
-        if p.z > 0.22 && p.y < 0.32 {
-            // Pull open face window; leave tapered sideburn fringes
-            let fringe = if p.x.abs() > 0.62 { 0.96 } else { 0.18 };
-            p.z = p.z.min(fringe);
-        }
-        if p.y < -0.1 && p.z < 0.1 {
-            p.y *= 1.35; // anime back hair silhouette flare
-            p.x *= 1.08;
-        }
-        p *= r_base * 1.10;
-        let world_p = center + p;
-        v.pos = world_p.to_array();
-    }
-    hair.compute_welded_smooth_normals();
+    head_poly.scale(FVec3::new(r_base as f64, r_base as f64, r_base as f64));
+    head_poly.translate(center_z);
+    let head = poly_mesh_to_mesh_data(&head_poly);
+
+    // 2. Layered hair volume shell sculpted 100% via `forma_core` halfspace opening + flare
+    let mut hair_poly = forma_core::primitives::make_sphere(1.0, 24, 18, 4);
+    hair_poly = forma_core::enhanced::surfaces::deform_halfspace_profile(
+        &hair_poly,
+        FVec3::ZERO,
+        FVec3::new(0.0, -1.0, 0.0), // front face window along -Y (Y-up +Z)
+        0.22,
+        0.14,
+        FVec3::new(1.08, 1.05, 1.24),
+    );
+    forma_core::enhanced::surfaces::apply_spherical_uvs(&mut hair_poly);
+    let hr = (r_base * 1.10) as f64;
+    hair_poly.scale(FVec3::new(hr, hr, hr));
+    hair_poly.translate(center_z);
+    let hair = poly_mesh_to_mesh_data(&hair_poly);
     (head, hair)
 }
 
