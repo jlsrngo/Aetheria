@@ -63,7 +63,9 @@ pub use runtime::{
     Motion2dDomainEvaluator, ObjectDomainEvaluator, RigDomainEvaluator, UniversalFrameSnapshot,
     UniversalMotionRuntime,
 };
-pub use forma_bridge::{collider_from_forma_mesh, rigid_body_from_forma_mesh};
+pub use forma_bridge::{
+    collider_from_forma_mesh, rigid_body_from_forma_mesh, soft_body_from_forma_mesh,
+};
 pub use kernel::{
     compose_hierarchy, evaluate_motion_op, KinematicChain, KinematicJoint, TransformState,
 };
@@ -76,6 +78,7 @@ pub use physics::{
 };
 pub use world::{SimulationWorld, WorldSnapshot};
 pub use xpbd_softbody::{
-    XpbdDihedralBendConstraint, XpbdEdgeConstraint, XpbdLraConstraint, XpbdSkinBackstop,
-    XpbdSoftBody, XpbdSoftBodyConfig, XpbdSphereCollider,
+    evaluate_xpbd_strand_chain, XpbdCapsuleCollider, XpbdDihedralBendConstraint,
+    XpbdEdgeConstraint, XpbdLraConstraint, XpbdSkinBackstop, XpbdSoftBody, XpbdSoftBodyConfig,
+    XpbdSphereCollider, XpbdStrandParams,
 };

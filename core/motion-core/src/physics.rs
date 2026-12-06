@@ -783,7 +783,8 @@ impl PhysicsWorld {
 // POSITION-BASED DYNAMICS (PBD) CLOTH / SOFT-BODY GRID
 // ============================================================================
 
-/// PBD Spring-Mass Cloth grid with structural, shear, and bend distance constraints.
+/// XPBD-backed Cloth simulation (wrapping `xpbd_softbody::XpbdSoftBody` with compliance edges,
+/// Bridson dihedral bend, Kim LRA tethers, and ground friction while preserving the grid API).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClothSim {
     pub nx: usize,
@@ -791,49 +792,44 @@ pub struct ClothSim {
     pub positions: Vec<Vec3>,
     pub prev_positions: Vec<Vec3>,
     pub pinned: Vec<bool>,
-    pub constraints: Vec<(usize, usize, f32)>,
     pub ground_y: f32,
+    pub xpbd: crate::xpbd_softbody::XpbdSoftBody,
 }
 
 impl ClothSim {
     pub fn new_grid(origin: Vec3, nx: usize, ny: usize, spacing: f32) -> Self {
         let nx = nx.max(2);
         let ny = ny.max(2);
+        let mut poly = forma_core::PolyMesh::new();
         let mut positions = Vec::with_capacity(nx * ny);
         let mut pinned = vec![false; nx * ny];
         for iy in 0..ny {
             for ix in 0..nx {
-                positions.push(origin + Vec3::new(ix as f32 * spacing, 0.0, iy as f32 * spacing));
+                let p = origin + Vec3::new(ix as f32 * spacing, 0.0, iy as f32 * spacing);
+                positions.push(p);
+                poly.add_vert(forma_core::math::Vec3::new(p.x as f64, p.y as f64, p.z as f64));
+            }
+        }
+        let idx = |x: usize, y: usize| y * nx + x;
+        for y in 0..(ny - 1) {
+            for x in 0..(nx - 1) {
+                let a = idx(x, y);
+                let b = idx(x + 1, y);
+                let c = idx(x + 1, y + 1);
+                let d = idx(x, y + 1);
+                poly.add_face([a, b, c].as_slice(), 1, None);
+                poly.add_face([a, c, d].as_slice(), 1, None);
             }
         }
         // Pin top-left and top-right corners by default
         pinned[0] = true;
         pinned[nx - 1] = true;
-
-        let idx = |x: usize, y: usize| y * nx + x;
-        let mut constraints = Vec::new();
-        for y in 0..ny {
-            for x in 0..nx {
-                let i = idx(x, y);
-                if x + 1 < nx {
-                    constraints.push((i, idx(x + 1, y), spacing));
-                }
-                if y + 1 < ny {
-                    constraints.push((i, idx(x, y + 1), spacing));
-                }
-                if x + 1 < nx && y + 1 < ny {
-                    let diag = spacing * std::f32::consts::SQRT_2;
-                    constraints.push((i, idx(x + 1, y + 1), diag));
-                    constraints.push((idx(x + 1, y), idx(x, y + 1), diag));
-                }
-                if x + 2 < nx {
-                    constraints.push((i, idx(x + 2, y), spacing * 2.0));
-                }
-                if y + 2 < ny {
-                    constraints.push((i, idx(x, y + 2), spacing * 2.0));
-                }
-            }
-        }
+        let pin_indices = vec![0, nx - 1];
+        let xpbd = crate::xpbd_softbody::XpbdSoftBody::from_forma_mesh(
+            &poly,
+            &pin_indices,
+            crate::xpbd_softbody::XpbdSoftBodyConfig::default(),
+        );
 
         Self {
             nx,
@@ -841,44 +837,30 @@ impl ClothSim {
             prev_positions: positions.clone(),
             positions,
             pinned,
-            constraints,
             ground_y: 0.0,
+            xpbd,
         }
     }
 
     pub fn step(&mut self, dt: f32, gravity: Vec3, iterations: u32) {
-        let dt2 = dt * dt;
-        for i in 0..self.positions.len() {
-            if self.pinned[i] {
-                continue;
+        self.xpbd.config.gravity = gravity.to_array();
+        self.xpbd.config.ground_y = self.ground_y;
+        self.xpbd.config.substeps = (iterations as usize).clamp(1, 16);
+        for (i, &p) in self.pinned.iter().enumerate() {
+            if i < self.xpbd.inv_mass.len() {
+                self.xpbd.inv_mass[i] = if p { 0.0 } else { 1.0 };
+                if p && i < self.positions.len() {
+                    let pos = self.positions[i].to_array();
+                    self.xpbd.positions[i] = pos;
+                    self.xpbd.prev_positions[i] = pos;
+                }
             }
-            let cur = self.positions[i];
-            let vel = (cur - self.prev_positions[i]) * 0.99;
-            self.prev_positions[i] = cur;
-            self.positions[i] = cur + vel + gravity * dt2;
         }
-        for _ in 0..iterations.max(1) {
-            for &(a, b, rest) in &self.constraints {
-                let pa = self.positions[a];
-                let pb = self.positions[b];
-                let delta = pb - pa;
-                let dist = delta.length().max(1e-6);
-                let diff = (dist - rest) / dist;
-                let corr = delta * diff;
-                match (self.pinned[a], self.pinned[b]) {
-                    (true, true) => {}
-                    (true, false) => self.positions[b] -= corr,
-                    (false, true) => self.positions[a] += corr,
-                    (false, false) => {
-                        self.positions[a] += corr * 0.5;
-                        self.positions[b] -= corr * 0.5;
-                    }
-                }
-            }
-            for i in 0..self.positions.len() {
-                if !self.pinned[i] && self.positions[i].y < self.ground_y {
-                    self.positions[i].y = self.ground_y;
-                }
+        self.xpbd.step(dt, &[]);
+        for (i, pos) in self.xpbd.positions.iter().enumerate() {
+            if i < self.positions.len() {
+                self.prev_positions[i] = self.positions[i];
+                self.positions[i] = Vec3::from_array(*pos);
             }
         }
     }

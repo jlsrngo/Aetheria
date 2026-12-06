@@ -5,7 +5,6 @@
 //!    travel wind drag, Gauss-Seidel distance constraints, and floor/body collision.
 
 use glam::Vec3;
-use std::f32::consts::TAU;
 
 pub const GRAVITY_M_S2: f32 = 9.81;
 
@@ -202,7 +201,8 @@ pub struct CapsuleCollider {
     pub radius: f32,
 }
 
-/// Evaluates a stateless deterministic Verlet chain with optional body capsule colliders.
+/// Evaluates a stateless deterministic XPBD cloth/ribbon chain with optional body capsule colliders,
+/// delegating all physics integration directly to `motion_core::evaluate_xpbd_strand_chain`.
 pub fn evaluate_verlet_chain_with_colliders<F>(
     t: f32,
     fps: f32,
@@ -213,103 +213,26 @@ pub fn evaluate_verlet_chain_with_colliders<F>(
 where
     F: Fn(f32) -> (Vec3, Vec3, Vec3),
 {
-    let n = params.node_count.clamp(2, 16);
-    let dt = 1.0 / fps.clamp(12.0, 60.0);
-    let lookback = 18usize;
-    let substeps = 4usize;
-    let h = dt / substeps as f32;
-    let h2 = h * h;
-
-    let t_start = (t - lookback as f32 * dt).max(0.0);
-    let (a0, back0, _) = sample_anchor(t_start);
-    let init_dir = (back0 * 0.65 + Vec3::new(0.0, -0.76, 0.0)).normalize_or_zero();
-
-    let mut pos: Vec<Vec3> = (0..n)
-        .map(|i| a0 + init_dir * (i as f32 * params.seg_len))
-        .collect();
-    let mut prev = pos.clone();
-
-    let total_frames = if t <= 1e-4 {
-        1
-    } else {
-        (((t - t_start) / dt).round() as usize).clamp(1, lookback)
+    let xpbd_params = motion_core::XpbdStrandParams {
+        node_count: params.node_count,
+        seg_len: params.seg_len,
+        gravity_y: params.gravity_y,
+        damping: params.damping,
+        wind_local: params.wind_local.to_array(),
+        gust_hz: params.gust_hz,
+        gust_amp: params.gust_amp,
+        floor_y: params.floor_y,
+        edge_compliance: 1e-5,
     };
-
-    for step_idx in 1..=total_frames {
-        let tau0 = t_start + (step_idx - 1) as f32 * dt;
-        let tau1 = (t_start + step_idx as f32 * dt).min(t);
-        let (anc0, back_a, right_a) = sample_anchor(tau0);
-        let (anc1, back_b, right_b) = sample_anchor(tau1);
-
-        for sub in 0..substeps {
-            let f = (sub + 1) as f32 / substeps as f32;
-            let anc = anc0.lerp(anc1, f);
-            let back = back_a.lerp(back_b, f).normalize_or_zero();
-            let right = right_a.lerp(right_b, f).normalize_or_zero();
-            let tau_sub = tau0 + (tau1 - tau0) * f;
-
-            // Pin node 0 firmly to moving collar/shoulder anchor
-            pos[0] = anc;
-            prev[0] = anc;
-
-            // Verlet integration with gravity + traveling wave wind gust
-            for i in 1..n {
-                let wave_phase = tau_sub * params.gust_hz * TAU - i as f32 * 0.72;
-                let gust = wave_phase.sin() * params.gust_amp;
-                let side_gust = (wave_phase * 0.67 + 1.1).cos() * (params.gust_amp * 0.35);
-
-                // Transform local breeze into world space aligned with character facing
-                let wind_world = right * (params.wind_local.x + side_gust)
-                    + Vec3::Y * (params.wind_local.y + gust * 0.28)
-                    + back * (-params.wind_local.z + gust.abs() * 0.55);
-                let acc = Vec3::new(0.0, params.gravity_y, 0.0) + wind_world;
-
-                let cur = pos[i];
-                let vel = (cur - prev[i]) * params.damping;
-                prev[i] = cur;
-                pos[i] = cur + vel + acc * h2;
-            }
-
-            // 3 Gauss-Seidel distance & floor collision iterations (inextensible cloth feel!)
-            for _ in 0..3 {
-                pos[0] = anc;
-                for i in 0..(n - 1) {
-                    let delta = pos[i + 1] - pos[i];
-                    let dist = delta.length().max(1e-5);
-                    let diff = (dist - params.seg_len) / dist;
-                    if i == 0 {
-                        pos[i + 1] -= delta * diff;
-                    } else {
-                        pos[i] += delta * (diff * 0.5);
-                        pos[i + 1] -= delta * (diff * 0.5);
-                    }
-                    if pos[i + 1].y < params.floor_y {
-                        pos[i + 1].y = params.floor_y;
-                    }
-                    for cap in body_capsules {
-                        let a = Vec3::from_array(cap.a);
-                        let b = Vec3::from_array(cap.b);
-                        let ab = b - a;
-                        let ab2 = ab.length_squared();
-                        let t_seg = if ab2 > 1e-8 {
-                            ((pos[i + 1] - a).dot(ab) / ab2).clamp(0.0, 1.0)
-                        } else {
-                            0.0
-                        };
-                        let closest = a + ab * t_seg;
-                        let diff = pos[i + 1] - closest;
-                        let d = diff.length();
-                        if d < cap.radius {
-                            let n = if d > 1e-6 { diff / d } else { Vec3::Y };
-                            pos[i + 1] = closest + n * cap.radius;
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    pos
+    let caps: Vec<motion_core::XpbdCapsuleCollider> = body_capsules
+        .iter()
+        .map(|c| motion_core::XpbdCapsuleCollider {
+            a: c.a,
+            b: c.b,
+            radius: c.radius,
+        })
+        .collect();
+    motion_core::evaluate_xpbd_strand_chain(t, fps, xpbd_params, &caps, sample_anchor)
 }
 
 #[cfg(test)]

@@ -465,6 +465,151 @@ impl XpbdSoftBody {
     }
 }
 
+/// Capsule collider for XPBD strand/ribbon/scarf/cape simulation inside `motion-core`.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct XpbdCapsuleCollider {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub radius: f32,
+}
+
+/// Parameters for stateless deterministic XPBD strand/ribbon/scarf/cape chain evaluation.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct XpbdStrandParams {
+    pub node_count: usize,
+    pub seg_len: f32,
+    pub gravity_y: f32,
+    pub damping: f32,
+    pub wind_local: [f32; 3],
+    pub gust_hz: f32,
+    pub gust_amp: f32,
+    pub floor_y: f32,
+    pub edge_compliance: f32,
+}
+
+/// Evaluates a stateless deterministic XPBD ribbon/scarf/cape/hair chain at time `t` over
+/// a bounded 18-frame lookback window with XPBD compliance edges, LRA tether, capsule colliders,
+/// and floor plane — keeping all secondary cloth physics strictly inside `motion-core`.
+pub fn evaluate_xpbd_strand_chain<F>(
+    t: f32,
+    fps: f32,
+    params: XpbdStrandParams,
+    body_capsules: &[XpbdCapsuleCollider],
+    sample_anchor: F,
+) -> Vec<Vec3>
+where
+    F: Fn(f32) -> (Vec3, Vec3, Vec3),
+{
+    let n = params.node_count.clamp(2, 16);
+    let dt = 1.0 / fps.clamp(12.0, 60.0);
+    let lookback = 18usize;
+    let substeps = 4usize;
+    let h = dt / substeps as f32;
+    let h2 = h * h;
+    let inv_h2 = 1.0 / h2.max(1e-8);
+    let alpha = params.edge_compliance.max(0.0) * inv_h2;
+    let wind_loc = Vec3::from_array(params.wind_local);
+
+    let t_start = (t - lookback as f32 * dt).max(0.0);
+    let (a0, back0, _) = sample_anchor(t_start);
+    let init_dir = (back0 * 0.65 + Vec3::new(0.0, -0.76, 0.0)).normalize_or_zero();
+
+    let mut pos: Vec<Vec3> = (0..n)
+        .map(|i| a0 + init_dir * (i as f32 * params.seg_len))
+        .collect();
+    let mut prev = pos.clone();
+
+    let total_frames = if t <= 1e-4 {
+        1
+    } else {
+        (((t - t_start) / dt).round() as usize).clamp(1, lookback)
+    };
+
+    for step_idx in 1..=total_frames {
+        let tau0 = t_start + (step_idx - 1) as f32 * dt;
+        let tau1 = (t_start + step_idx as f32 * dt).min(t);
+        let (anc0, back_a, right_a) = sample_anchor(tau0);
+        let (anc1, back_b, right_b) = sample_anchor(tau1);
+
+        for sub in 0..substeps {
+            let f = (sub + 1) as f32 / substeps as f32;
+            let anc = anc0.lerp(anc1, f);
+            let back = back_a.lerp(back_b, f).normalize_or_zero();
+            let right = right_a.lerp(right_b, f).normalize_or_zero();
+            let tau_sub = tau0 + (tau1 - tau0) * f;
+
+            pos[0] = anc;
+            prev[0] = anc;
+
+            for i in 1..n {
+                let wave_phase = tau_sub * params.gust_hz * std::f32::consts::TAU - i as f32 * 0.72;
+                let gust = wave_phase.sin() * params.gust_amp;
+                let side_gust = (wave_phase * 0.67 + 1.1).cos() * (params.gust_amp * 0.35);
+
+                let wind_world = right * (wind_loc.x + side_gust)
+                    + Vec3::Y * (wind_loc.y + gust * 0.28)
+                    + back * (-wind_loc.z + gust.abs() * 0.55);
+                let acc = Vec3::new(0.0, params.gravity_y, 0.0) + wind_world;
+
+                let cur = pos[i];
+                let vel = (cur - prev[i]) * params.damping;
+                prev[i] = cur;
+                pos[i] = cur + vel + acc * h2;
+            }
+
+            // 3 XPBD compliance-scaled segment + LRA + capsule/floor collision iterations
+            for _ in 0..3 {
+                pos[0] = anc;
+                for i in 0..(n - 1) {
+                    let w0 = if i == 0 { 0.0 } else { 1.0 };
+                    let w1 = 1.0;
+                    let delta = pos[i + 1] - pos[i];
+                    let dist = delta.length().max(1e-5);
+                    let c = dist - params.seg_len;
+                    let lambda = -c / (w0 + w1 + alpha);
+                    let corr = (delta / dist) * lambda;
+                    if w0 > 0.0 {
+                        pos[i] -= corr * w0;
+                    }
+                    pos[i + 1] += corr * w1;
+
+                    // LRA tether from anchor prevents excess sag under strong gusts
+                    let max_tether = (i + 1) as f32 * params.seg_len * 1.03;
+                    let from_anc = pos[i + 1] - anc;
+                    let anc_dist = from_anc.length();
+                    if anc_dist > max_tether && anc_dist > 1e-6 {
+                        pos[i + 1] = anc + from_anc * (max_tether / anc_dist);
+                    }
+
+                    if pos[i + 1].y < params.floor_y {
+                        pos[i + 1].y = params.floor_y;
+                    }
+                    for cap in body_capsules {
+                        let a = Vec3::from_array(cap.a);
+                        let b = Vec3::from_array(cap.b);
+                        let ab = b - a;
+                        let ab2 = ab.length_squared();
+                        let t_seg = if ab2 > 1e-8 {
+                            ((pos[i + 1] - a).dot(ab) / ab2).clamp(0.0, 1.0)
+                        } else {
+                            0.0
+                        };
+                        let closest = a + ab * t_seg;
+                        let diff = pos[i + 1] - closest;
+                        let d = diff.length();
+                        if d < cap.radius {
+                            let nrm = if d > 1e-6 { diff / d } else { Vec3::Y };
+                            pos[i + 1] = closest + nrm * cap.radius;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    pos
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
