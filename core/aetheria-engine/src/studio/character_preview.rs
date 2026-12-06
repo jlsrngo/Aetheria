@@ -206,6 +206,10 @@ pub fn forma_auto_rig_scene(
                 tex_png.is_some(),
                 style_hint,
             );
+            let is_face_head = {
+                let ln = name.to_ascii_lowercase();
+                ln == "head" || ln == "face" || ln == "anime_head"
+            };
             RiggedGlbPart {
                 name: name.as_str(),
                 mesh,
@@ -214,8 +218,8 @@ pub fn forma_auto_rig_scene(
                 roughness: *roughness,
                 primary_bone: Some(*bone),
                 emissive_rgb: *emissive,
-                projected: false,
-                back_uv: None,
+                projected: is_face_head,
+                back_uv: if is_face_head { Some([0.02, 0.02]) } else { None },
                 part_texture_png: tex_png.as_deref(),
                 allowed_bones: Some(*allowed),
                 mtoon: Some(mtoon),

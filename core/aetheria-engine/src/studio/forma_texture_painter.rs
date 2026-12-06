@@ -66,6 +66,43 @@ pub fn paint_procedural_part_texture_png(
     metallic: f32,
     emissive: [f32; 3],
 ) -> Option<Vec<u8>> {
+    let lower = part_name.to_ascii_lowercase();
+    // For the character's head/face, composite the 512x512 Genshin-style layered anime face atlas
+    // onto warm anime skin so the character always has expressive layered eyes, lashes, blush, and mouth.
+    if lower == "head" || lower == "face" || lower == "anime_head" {
+        let size = aetheria_render::face_atlas::FACE_TEX_SIZE;
+        let face_overlay = aetheria_render::rasterize_face_rgba(&aetheria_render::FaceState::default());
+        let [br, bg, bb, _] = base_rgba;
+        let mut rgba = Vec::with_capacity((size * size * 4) as usize);
+        for y in 0..size {
+            let v = y as f32 / (size - 1) as f32;
+            for x in 0..size {
+                let u = x as f32 / (size - 1) as f32;
+                let dx = u - 0.5;
+                let dy = v - 0.5;
+                // Subtle warm forehead-to-chin anime skin gradient
+                let skin_r = (br * (1.01 - 0.03 * v + 0.015 * (1.0 - (dx * dx + dy * dy).sqrt().min(1.0)))).clamp(0.0, 1.0);
+                let skin_g = (bg * (1.00 - 0.04 * v)).clamp(0.0, 1.0);
+                let skin_b = (bb * (0.99 - 0.03 * v)).clamp(0.0, 1.0);
+
+                let idx = ((y * size + x) * 4) as usize;
+                let fa = face_overlay[idx + 3] as f32 / 255.0;
+                let fr = face_overlay[idx] as f32 / 255.0;
+                let fg = face_overlay[idx + 1] as f32 / 255.0;
+                let fb = face_overlay[idx + 2] as f32 / 255.0;
+
+                let out_r = fr * fa + skin_r * (1.0 - fa);
+                let out_g = fg * fa + skin_g * (1.0 - fa);
+                let out_b = fb * fa + skin_b * (1.0 - fa);
+                rgba.push(clamp_u8(out_r));
+                rgba.push(clamp_u8(out_g));
+                rgba.push(clamp_u8(out_b));
+                rgba.push(255);
+            }
+        }
+        return encode_rgba_png(size, size, rgba).ok();
+    }
+
     let kind = classify_part_texture(part_name, metallic, emissive);
     if kind == TextureKind::Solid {
         return None;

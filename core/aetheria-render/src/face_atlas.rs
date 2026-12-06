@@ -153,18 +153,18 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
     let mouth_dark = Color::from_rgba8(142, 46, 54, 255);
     let tongue_pink = Color::from_rgba8(226, 118, 126, 255);
 
-    let eye_y = 236.0f32;
-    let eye_lx = 166.0f32;
-    let eye_rx = 346.0f32;
-    let look_x = state.look[0].clamp(-1.0, 1.0) * 12.0;
-    let look_y = state.look[1].clamp(-1.0, 1.0) * 9.0;
+    let eye_y = 288.0f32;
+    let eye_lx = 172.0f32;
+    let eye_rx = 340.0f32;
+    let look_x = state.look[0].clamp(-1.0, 1.0) * 10.0;
+    let look_y = state.look[1].clamp(-1.0, 1.0) * 8.0;
 
-    // 1. Soft Ghibli cheek blush
+    // 1. Soft Genshin-style anime cheek blush right beneath the eyes
     if prof.blush > 0.02 {
-        let a = (prof.blush * 115.0).clamp(0.0, 130.0) as u8;
-        let blush_col = Color::from_rgba8(242, 128, 128, a);
-        fill_oval(&mut pm, eye_lx - 24.0, eye_y + 62.0, 38.0, 20.0, blush_col);
-        fill_oval(&mut pm, eye_rx + 24.0, eye_y + 62.0, 38.0, 20.0, blush_col);
+        let a = (prof.blush * 95.0).clamp(0.0, 110.0) as u8;
+        let blush_col = Color::from_rgba8(244, 134, 142, a);
+        fill_oval(&mut pm, eye_lx - 14.0, eye_y + 52.0, 34.0, 16.0, blush_col);
+        fill_oval(&mut pm, eye_rx + 14.0, eye_y + 52.0, 34.0, 16.0, blush_col);
     }
 
     // 2. Eyes (blink overrides open state smoothly)
@@ -188,33 +188,33 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
         } else {
             let open_scale = (1.0 - blink * 0.85).max(0.18);
             let rx = match prof.eye_mode {
-                2 => 36.0,
-                3 => 30.0,
-                _ => 32.0,
+                2 => 48.0,
+                3 => 42.0,
+                _ => 46.0,
             };
             let ry = match prof.eye_mode {
-                2 => 44.0,
-                3 => 24.0,
-                4 => 28.0,
-                _ => 38.0,
+                2 => 54.0,
+                3 => 32.0,
+                4 => 36.0,
+                _ => 51.0,
             } * open_scale;
 
             // Genshin-style layered anime eye: open lower contour, soft upper sclera shadow,
             // 3-tier gradient iris, dual crisp catchlights, bold curved upper lash, and eyelid crease.
-            let sclera_shadow = Color::from_rgba8(218, 222, 236, 255);
-            let iris_deep = Color::from_rgba8(42, 52, 98, 255);
-            let iris_mid = Color::from_rgba8(72, 108, 184, 255);
-            let iris_glow = Color::from_rgba8(142, 198, 246, 255);
-            let pupil_col = Color::from_rgba8(24, 26, 48, 255);
-            let crease_col = Color::from_rgba8(state.ink_rgb[0], state.ink_rgb[1], state.ink_rgb[2], 135);
+            let sclera_shadow = Color::from_rgba8(214, 219, 238, 255);
+            let iris_deep = Color::from_rgba8(30, 40, 94, 255);
+            let iris_mid = Color::from_rgba8(62, 112, 206, 255);
+            let iris_glow = Color::from_rgba8(152, 214, 255, 255);
+            let pupil_col = Color::from_rgba8(18, 20, 44, 255);
+            let crease_col = Color::from_rgba8(state.ink_rgb[0], state.ink_rgb[1], state.ink_rgb[2], 145);
 
             // Sclera base + soft upper shadow band
             fill_oval(&mut pm, ex, eye_y, rx, ry, white);
             fill_oval(&mut pm, ex, eye_y - ry * 0.42, rx * 0.92, ry * 0.42, sclera_shadow);
 
             // Layered 3-tone anime iris + pupil + luminous lower crescent
-            let ir_x = if prof.eye_mode == 2 { 17.0 } else { 22.0 } * open_scale.sqrt();
-            let ir_y = ir_x * 1.16 * open_scale.sqrt();
+            let ir_x = if prof.eye_mode == 2 { 26.0 } else { 32.0 } * open_scale.sqrt();
+            let ir_y = ir_x * 1.18 * open_scale.sqrt();
             let ix = ex + look_x;
             let iy = eye_y + look_y + 2.0;
             fill_oval(&mut pm, ix, iy, ir_x, ir_y, iris_deep);
@@ -253,28 +253,33 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
         }
     }
 
-    // 3. Eyebrows
-    let brow_base_y = eye_y - 68.0 + prof.brow_y;
+    // 3. Delicate anime eyebrows
+    let brow_base_y = eye_y - 58.0 + prof.brow_y * 0.7;
     for (idx, &ex) in [eye_lx, eye_rx].iter().enumerate() {
         let side = if idx == 0 { -1.0f32 } else { 1.0f32 };
-        let inner_y = brow_base_y - prof.brow_tilt * 16.0;
-        let outer_y = brow_base_y + prof.brow_tilt * 10.0;
+        let inner_y = brow_base_y - prof.brow_tilt * 12.0;
+        let outer_y = brow_base_y + prof.brow_tilt * 8.0;
         let (x0, y0, x1, y1) = if side < 0.0 {
-            (ex - 34.0, outer_y, ex + 30.0, inner_y)
+            (ex - 32.0, outer_y, ex + 26.0, inner_y)
         } else {
-            (ex - 30.0, inner_y, ex + 34.0, outer_y)
+            (ex - 26.0, inner_y, ex + 32.0, outer_y)
         };
         let mut pb = PathBuilder::new();
         pb.move_to(x0, y0);
-        pb.quad_to(ex, (y0 + y1) * 0.5 - 8.0, x1, y1);
+        pb.quad_to(ex, (y0 + y1) * 0.5 - 6.0, x1, y1);
         if let Some(p) = pb.finish() {
-            stroke_path(&mut pm, &p, 10.5, ink);
+            stroke_path(&mut pm, &p, 6.5, ink);
         }
     }
 
-    // 4. Mouth (combines expression smile + VO lipsync viseme/openness)
+    // Subtle anime nose shadow accent
+    let nose_col = Color::from_rgba8(168, 114, 104, 150);
+    fill_oval(&mut pm, 256.0, eye_y + 48.0, 4.5, 3.0, nose_col);
+
+    // 4. Mouth (delicate Genshin-style anime mouth + VO lipsync viseme/openness)
     let mx = 256.0f32;
-    let my = 342.0f32;
+    let my = eye_y + 88.0;
+    let lip_ink = Color::from_rgba8(146, 74, 78, 230);
     let eff_open = state.mouth_open.max(prof.mouth_open_base).clamp(0.0, 1.0);
     let viseme_open = match state.viseme {
         Viseme::Rest | Viseme::M => eff_open,
@@ -303,14 +308,14 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
             }
         }
     } else {
-        // Closed expressive mouth curve
-        let curve = prof.mouth_smile * 26.0;
-        let half_w = 34.0 + prof.mouth_smile.abs() * 14.0;
+        // Delicate closed anime mouth curve (small, graceful rose-brown line)
+        let curve = prof.mouth_smile * 12.0;
+        let half_w = 18.0 + prof.mouth_smile.abs() * 6.0;
         let mut pb = PathBuilder::new();
         pb.move_to(mx - half_w, my);
         pb.quad_to(mx, my + curve, mx + half_w, my);
         if let Some(p) = pb.finish() {
-            stroke_path(&mut pm, &p, 9.5, ink);
+            stroke_path(&mut pm, &p, 5.5, lip_ink);
         }
     }
 

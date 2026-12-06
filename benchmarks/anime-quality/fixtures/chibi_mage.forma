@@ -1,26 +1,138 @@
-# Golden Fixture 1: chibi_mage (style=chibi) — M0 baseline (pre-prelude)
-def ring(rx, ry, oy=0, n=20) = [(rx * cos(2*pi*i/n), oy + ry * sin(2*pi*i/n)) for i in range(n)]
+# Golden Fixture 1: chibi_mage (style=chibi) — Genshin/Chibi Anime Proportions & Layered Hair/Outfit
+def ring(rx, ry, ox=0, oy=0, n=24) = [(ox + rx * cos(2*pi*i/n), oy + ry * sin(2*pi*i/n)) for i in range(n)]
 
-head = sphere(0.145) | scale(1.0, 0.94, 1.04) | move(0, 0, 0.99) | smooth(60) | mat("skin", color=(0.98, 0.85, 0.74), roughness=0.58)
-hair_dome = sphere(0.162) | scale(1.0, 0.96, 1.02) | move(0, 0.02, 1.01) | smooth(60) | mat("hair_orange", color=(0.92, 0.44, 0.17), roughness=0.48)
-hair_bang = box(0.24, 0.05, 0.09) | bevel("all", w=0.015, segs=1) | move(0, -0.11, 1.07) | smooth(50) | mat("hair_orange", color=(0.93, 0.45, 0.18), roughness=0.48)
-hair_braid_l = cyl(r=0.042, h=0.42, segs=14) | move(-0.15, 0.06, 0.78) | smooth(50) | mat("hair_orange", color=(0.90, 0.41, 0.17), roughness=0.50)
-hair_braid_r = cyl(r=0.042, h=0.42, segs=14) | move( 0.15, 0.06, 0.78) | smooth(50) | mat("hair_orange", color=(0.90, 0.41, 0.17), roughness=0.50)
+# 1. Sculpted soft chibi anime head + neck + ears
+head = loft([
+    (0.845, ring(0.048, 0.048, 0.0, -0.020, 24)),
+    (0.900, ring(0.115, 0.112, 0.0, -0.010, 24)),
+    (0.985, ring(0.142, 0.136, 0.0,  0.000, 24)),
+    (1.070, ring(0.134, 0.132, 0.0,  0.006, 24)),
+    (1.135, ring(0.068, 0.070, 0.0,  0.008, 24))
+], segs=24) | smooth(60) | mat("skin", color=(0.99, 0.87, 0.77), roughness=0.70)
 
-torso = loft([(0.56, ring(0.085, 0.065, 0, 20)), (0.78, ring(0.11, 0.08, 0, 20))], segs=20) | smooth(55) | mat("tunic_teal", color=(0.11, 0.56, 0.50), roughness=0.55)
-tunic_skirt = loft([(0.20, ring(0.15, 0.12, 0, 24)), (0.56, ring(0.09, 0.07, 0, 24))], segs=24) | smooth(55) | mat("tunic_teal", color=(0.11, 0.56, 0.50), roughness=0.55)
-cloak = sheet([[((0.34*(1-v/5)+0.12*(v/5))*cos(-0.15*pi+1.3*pi*u/12), (0.18*(1-v/5)+0.08*(v/5))*sin(-0.15*pi+1.3*pi*u/12)+0.06, 0.16+0.60*(v/5)) for u in range(13)] for v in range(6)], t=0.008, closed=false) | smooth(50) | mat("cloak_dark", color=(0.16, 0.24, 0.28), roughness=0.68)
-belt = cyl(r=0.095, h=0.06, segs=20) | scale(1.0, 0.80, 1.0) | move(0, 0, 0.58) | mat("leather", color=(0.38, 0.26, 0.23), roughness=0.58)
+neck = loft([
+    (0.76, ring(0.046, 0.044, 0.0, 0.002, 16)),
+    (0.82, ring(0.038, 0.038, 0.0, 0.000, 16)),
+    (0.87, ring(0.042, 0.040, 0.0, 0.000, 16))
+], segs=16) | smooth(55) | mat("skin", color=(0.97, 0.84, 0.74), roughness=0.70)
 
-sleeve_l = cyl(r=0.048, h=0.20, segs=16) | rot(0, 38, 0) | move(-0.17, -0.02, 0.67) | mat("tunic_teal", color=(0.12, 0.58, 0.52), roughness=0.55)
-sleeve_r = cyl(r=0.048, h=0.20, segs=16) | rot(0, -32, 0) | move( 0.17, -0.02, 0.67) | mat("tunic_teal", color=(0.12, 0.58, 0.52), roughness=0.55)
-hand_l = box(0.045, 0.035, 0.045) | move(-0.27, -0.03, 0.58) | mat("skin", color=(0.97, 0.82, 0.70), roughness=0.58)
-hand_r = box(0.045, 0.035, 0.045) | move( 0.25, -0.03, 0.58) | mat("skin", color=(0.97, 0.82, 0.70), roughness=0.58)
+ear_l = sphere(0.025) | scale(0.55, 0.80, 1.20) | move(-0.138, 0.010, 0.97) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.75), roughness=0.70)
+ear_r = sphere(0.025) | scale(0.55, 0.80, 1.20) | move( 0.138, 0.010, 0.97) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.75), roughness=0.70)
 
-leg_l = cyl(r=0.036, h=0.26, segs=16) | move(-0.085, 0, 0.20) | mat("leggings", color=(0.24, 0.23, 0.29), roughness=0.66)
-leg_r = cyl(r=0.036, h=0.26, segs=16) | move( 0.085, 0, 0.20) | mat("leggings", color=(0.24, 0.23, 0.29), roughness=0.66)
-boot_l = box(0.08, 0.13, 0.08) | bevel("all", w=0.015, segs=1) | move(-0.085, -0.02, 0.04) | mat("boot_leather", color=(0.40, 0.27, 0.29), roughness=0.52)
-boot_r = box(0.08, 0.13, 0.08) | bevel("all", w=0.015, segs=1) | move( 0.085, -0.02, 0.04) | mat("boot_leather", color=(0.40, 0.27, 0.29), roughness=0.52)
+# 2. Layered warm-amber chibi anime hair (crown behind forehead + 3 tapered bangs + twin tapered braids)
+hair_crown = loft([
+    (0.99, ring(0.145, 0.130, 0.0, 0.044, 28)),
+    (1.06, ring(0.156, 0.142, 0.0, 0.034, 28)),
+    (1.12, ring(0.136, 0.130, 0.0, 0.022, 28)),
+    (1.165, ring(0.058, 0.060, 0.0, 0.012, 28))
+], segs=28) | smooth(60) | mat("hair_orange", color=(0.92, 0.44, 0.17), roughness=0.46)
 
-staff_shaft = cyl(r=0.016, h=1.08, segs=14) | move(-0.34, -0.03, 0.54) | mat("wood_dark", color=(0.35, 0.26, 0.26), roughness=0.62)
-staff_orb = sphere(0.052) | move(-0.34, -0.03, 1.12) | mat("magic_orb", color=(0.32, 0.96, 0.94), emissive=(0.45, 0.95, 0.94), roughness=0.10)
+hair_back = loft([
+    (0.74, ring(0.140, 0.036, 0.0, 0.142, 24)),
+    (0.86, ring(0.148, 0.058, 0.0, 0.122, 24)),
+    (0.96, ring(0.146, 0.082, 0.0, 0.088, 24)),
+    (1.06, ring(0.140, 0.092, 0.0, 0.056, 24))
+], segs=24) | smooth(60) | mat("hair_orange", color=(0.90, 0.41, 0.16), roughness=0.46)
+
+hair_bang_c = loft([
+    (1.032, ring(0.010, 0.009,  0.000, -0.142, 12)),
+    (1.080, ring(0.042, 0.020,  0.002, -0.134, 12)),
+    (1.132, ring(0.060, 0.030,  0.000, -0.098, 12))
+], segs=12) | smooth(55) | mat("hair_orange", color=(0.94, 0.47, 0.19), roughness=0.45)
+
+hair_bang_l = loft([
+    (1.022, ring(0.011, 0.010, -0.072, -0.126, 12)),
+    (1.075, ring(0.040, 0.022, -0.064, -0.120, 12)),
+    (1.128, ring(0.054, 0.030, -0.046, -0.088, 12))
+], segs=12) | smooth(55) | mat("hair_orange", color=(0.94, 0.47, 0.19), roughness=0.45)
+
+hair_bang_r = loft([
+    (1.022, ring(0.011, 0.010,  0.072, -0.126, 12)),
+    (1.075, ring(0.040, 0.022,  0.064, -0.120, 12)),
+    (1.128, ring(0.054, 0.030,  0.046, -0.088, 12))
+], segs=12) | smooth(55) | mat("hair_orange", color=(0.94, 0.47, 0.19), roughness=0.45)
+
+hair_braid_l = loft([
+    (0.56, ring(0.012, 0.012, -0.165, 0.048, 14)),
+    (0.72, ring(0.036, 0.034, -0.160, 0.052, 14)),
+    (0.88, ring(0.042, 0.040, -0.152, 0.046, 14)),
+    (1.02, ring(0.038, 0.036, -0.132, 0.030, 14))
+], segs=14) | smooth(55) | mat("hair_orange", color=(0.90, 0.41, 0.17), roughness=0.48)
+
+hair_braid_r = loft([
+    (0.56, ring(0.012, 0.012,  0.165, 0.048, 14)),
+    (0.72, ring(0.036, 0.034,  0.160, 0.052, 14)),
+    (0.88, ring(0.042, 0.040,  0.152, 0.046, 14)),
+    (1.02, ring(0.038, 0.036,  0.132, 0.030, 14))
+], segs=14) | smooth(55) | mat("hair_orange", color=(0.90, 0.41, 0.17), roughness=0.48)
+
+# 3. Fitted teal mage tunic & flared skirt + gold collar + leather belt & flowing cape
+torso = loft([
+    (0.54, ring(0.088, 0.068, 0, 0, 24)),
+    (0.68, ring(0.112, 0.084, 0, 0, 24)),
+    (0.78, ring(0.098, 0.072, 0, 0, 24)),
+    (0.81, ring(0.056, 0.048, 0, 0, 24))
+], segs=24) | smooth(55) | mat("tunic_teal", color=(0.11, 0.56, 0.50), roughness=0.66)
+
+collar = loft([
+    (0.78, ring(0.060, 0.054, 0, 0, 20)),
+    (0.82, ring(0.054, 0.050, 0, 0, 20))
+], segs=20) | smooth(50) | mat("gold_trim", color=(0.92, 0.76, 0.32), metallic=0.70, roughness=0.30)
+
+tunic_skirt = loft([
+    (0.20, ring(0.185, 0.155, 0, 0, 28)),
+    (0.36, ring(0.138, 0.112, 0, 0, 28)),
+    (0.56, ring(0.092, 0.072, 0, 0, 28))
+], segs=28) | smooth(55) | mat("tunic_teal", color=(0.11, 0.56, 0.50), roughness=0.66)
+
+cloak = sheet([[((0.34*(1-v/5)+0.12*(v/5))*cos(-0.15*pi+1.3*pi*u/12), (0.18*(1-v/5)+0.08*(v/5))*sin(-0.15*pi+1.3*pi*u/12)+0.06, 0.16+0.62*(v/5)) for u in range(13)] for v in range(6)], t=0.008, closed=false) | smooth(55) | mat("cloak_dark", color=(0.16, 0.24, 0.28), roughness=0.74)
+
+belt = loft([
+    (0.54, ring(0.098, 0.078, 0, 0, 24)),
+    (0.58, ring(0.094, 0.076, 0, 0, 24)),
+    (0.61, ring(0.096, 0.077, 0, 0, 24))
+], segs=24) | smooth(50) | mat("leather", color=(0.38, 0.26, 0.23), roughness=0.60)
+
+# 4. Contoured flared sleeves, sculpted hands, contoured legs & boots
+sleeve_l = loft([
+    (0.58, ring(0.048, 0.044, -0.23, -0.025, 16)),
+    (0.67, ring(0.040, 0.038, -0.17, -0.015, 16)),
+    (0.76, ring(0.044, 0.042, -0.11,  0.000, 16))
+], segs=16) | smooth(55) | mat("tunic_teal", color=(0.12, 0.58, 0.52), roughness=0.66)
+
+sleeve_r = loft([
+    (0.58, ring(0.048, 0.044,  0.23, -0.025, 16)),
+    (0.67, ring(0.040, 0.038,  0.17, -0.015, 16)),
+    (0.76, ring(0.044, 0.042,  0.11,  0.000, 16))
+], segs=16) | smooth(55) | mat("tunic_teal", color=(0.12, 0.58, 0.52), roughness=0.66)
+
+hand_l = sphere(0.028) | scale(0.90, 0.78, 1.20) | move(-0.255, -0.028, 0.56) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.74), roughness=0.70)
+hand_r = sphere(0.028) | scale(0.90, 0.78, 1.20) | move( 0.255, -0.028, 0.56) | smooth(55) | mat("skin", color=(0.98, 0.85, 0.74), roughness=0.70)
+
+leg_l = loft([
+    (0.10, ring(0.032, 0.032, -0.082, 0.0, 16)),
+    (0.22, ring(0.038, 0.038, -0.082, 0.0, 16)),
+    (0.34, ring(0.044, 0.044, -0.080, 0.0, 16))
+], segs=16) | smooth(55) | mat("leggings", color=(0.24, 0.23, 0.29), roughness=0.70)
+
+leg_r = loft([
+    (0.10, ring(0.032, 0.032,  0.082, 0.0, 16)),
+    (0.22, ring(0.038, 0.038,  0.082, 0.0, 16)),
+    (0.34, ring(0.044, 0.044,  0.080, 0.0, 16))
+], segs=16) | smooth(55) | mat("leggings", color=(0.24, 0.23, 0.29), roughness=0.70)
+
+boot_l = loft([
+    (0.00, ring(0.044, 0.072, -0.082, -0.020, 16)),
+    (0.05, ring(0.040, 0.056, -0.082, -0.010, 16)),
+    (0.13, ring(0.038, 0.040, -0.082,  0.000, 16))
+], segs=16) | smooth(55) | mat("boot_leather", color=(0.36, 0.23, 0.24), roughness=0.58)
+
+boot_r = loft([
+    (0.00, ring(0.044, 0.072,  0.082, -0.020, 16)),
+    (0.05, ring(0.040, 0.056,  0.082, -0.010, 16)),
+    (0.13, ring(0.038, 0.040,  0.082,  0.000, 16))
+], segs=16) | smooth(55) | mat("boot_leather", color=(0.36, 0.23, 0.24), roughness=0.58)
+
+# 5. Magic staff held directly in hand_l (zero floating gap)
+staff_shaft = cyl(r=0.016, h=1.08, segs=14) | move(-0.265, -0.028, 0.54) | mat("wood_dark", color=(0.35, 0.26, 0.26), roughness=0.62)
+staff_orb = sphere(0.052) | move(-0.265, -0.028, 1.12) | mat("magic_orb", color=(0.32, 0.96, 0.94), emissive=(0.45, 0.95, 0.94), roughness=0.10)

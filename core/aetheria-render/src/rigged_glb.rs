@@ -329,7 +329,18 @@ pub fn export_rigged_character_glb_textured(
                 norm_bytes.extend_from_slice(&n_arr[k].to_le_bytes());
             }
             let uv = if part.part_texture_png.is_some() {
-                if has_mesh_uvs {
+                if part.projected {
+                    // Front-planar face UV projection: map front hemisphere (+Z) cleanly onto [0,1]^2
+                    // and map back hemisphere to `back_uv` (pure skin) so eyes never wrap to the back.
+                    if let Some(buv) = part.back_uv.filter(|_| n_arr[2] < 0.05) {
+                        buv
+                    } else {
+                        let lspan_x = (lmax[0] - lmin[0]).max(1e-4);
+                        let u = ((v.pos[0] - lmin[0]) / lspan_x).clamp(0.002, 0.998);
+                        let vv = (1.0 - (v.pos[1] - lmin[1]) / lspan_y).clamp(0.002, 0.998);
+                        [u, vv]
+                    }
+                } else if has_mesh_uvs {
                     [v.uv[0].clamp(0.002, 0.998), v.uv[1].clamp(0.002, 0.998)]
                 } else {
                     // Seamless cylindrical UV wrap around part's local Y axis (u: azimuth, v: top->bottom)
