@@ -201,6 +201,17 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let shade_rgb = albedo * shadow_mul;
         var col = mix(shade_rgb, albedo, band);
 
+        if (is_v2) {
+            // Genshin-style warm subsurface terminator band along the light/shadow boundary
+            let sss_term = exp(-pow((ndotl - 0.08) / 0.14, 2.0)) * (1.0 - abs(band * 2.0 - 1.0) * 0.45);
+            col = mix(col, min(col * vec3<f32>(1.08, 0.96, 0.91) + vec3<f32>(0.025, 0.008, 0.004), vec3<f32>(1.0)), sss_term * 0.42);
+            // Crisp anime half-vector specular sheen ("angel ring" on hair & metallic trims)
+            let h_vec = normalize(l + v);
+            let ndoth = max(dot(n, h_vec), 0.0);
+            let angel_spec = smoothstep(0.87, 0.95, ndoth) * smoothstep(0.05, 0.45, ndotl);
+            col = clamp(col + vec3<f32>(1.0, 0.97, 0.93) * angel_spec * 0.24, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
+
         // Soft anime crown highlight
         let spec_band = smoothstep(0.76, 0.86, ndotl);
         col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.03), vec3<f32>(1.0)), spec_band * 0.42);
@@ -257,6 +268,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let b_col = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
     let s_col = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
     var col = mix(s_col, b_col, band);
+
+    if (is_v2) {
+        // Genshin-style warm subsurface terminator + subtle anisotropic-feel specular highlight
+        let sss_term = exp(-pow((ndotl - 0.10) / 0.15, 2.0));
+        col = mix(col, min(col * vec3<f32>(1.08, 0.96, 0.90) + vec3<f32>(0.02, 0.006, 0.002), vec3<f32>(1.0)), sss_term * 0.38);
+        let h_vec = normalize(l + v);
+        let ndoth = max(dot(n, h_vec), 0.0);
+        let spec_ring = smoothstep(0.86, 0.94, ndoth) * smoothstep(0.08, 0.45, ndotl);
+        col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * spec_ring * 0.22, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
 
     // Subtle warm top-light highlight on upper-lit crown
     let spec_band = smoothstep(0.76, 0.84, ndotl);

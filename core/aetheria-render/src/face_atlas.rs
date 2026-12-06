@@ -199,25 +199,56 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
                 _ => 38.0,
             } * open_scale;
 
-            // Sclera + crisp ink ring + dark iris + bright anime catchlights
+            // Genshin-style layered anime eye: open lower contour, soft upper sclera shadow,
+            // 3-tier gradient iris, dual crisp catchlights, bold curved upper lash, and eyelid crease.
+            let sclera_shadow = Color::from_rgba8(218, 222, 236, 255);
+            let iris_deep = Color::from_rgba8(42, 52, 98, 255);
+            let iris_mid = Color::from_rgba8(72, 108, 184, 255);
+            let iris_glow = Color::from_rgba8(142, 198, 246, 255);
+            let pupil_col = Color::from_rgba8(24, 26, 48, 255);
+            let crease_col = Color::from_rgba8(state.ink_rgb[0], state.ink_rgb[1], state.ink_rgb[2], 135);
+
+            // Sclera base + soft upper shadow band
             fill_oval(&mut pm, ex, eye_y, rx, ry, white);
-            if let Some(rect) = tiny_skia::Rect::from_ltrb(ex - rx, eye_y - ry, ex + rx, eye_y + ry) {
-                if let Some(oval) = PathBuilder::from_oval(rect) {
-                    stroke_path(&mut pm, &oval, 7.5, ink);
-                }
-            }
-            let pr = if prof.eye_mode == 2 { 15.0 } else { 20.0 } * open_scale.sqrt();
-            fill_circle(&mut pm, ex + look_x, eye_y + look_y, pr, ink);
-            fill_circle(&mut pm, ex + look_x - pr * 0.34, eye_y + look_y - pr * 0.36, pr * 0.36, white);
+            fill_oval(&mut pm, ex, eye_y - ry * 0.42, rx * 0.92, ry * 0.42, sclera_shadow);
+
+            // Layered 3-tone anime iris + pupil + luminous lower crescent
+            let ir_x = if prof.eye_mode == 2 { 17.0 } else { 22.0 } * open_scale.sqrt();
+            let ir_y = ir_x * 1.16 * open_scale.sqrt();
+            let ix = ex + look_x;
+            let iy = eye_y + look_y + 2.0;
+            fill_oval(&mut pm, ix, iy, ir_x, ir_y, iris_deep);
+            fill_oval(&mut pm, ix, iy + ir_y * 0.08, ir_x * 0.84, ir_y * 0.84, iris_mid);
+            fill_oval(&mut pm, ix, iy + ir_y * 0.34, ir_x * 0.62, ir_y * 0.36, iris_glow);
+            fill_oval(&mut pm, ix, iy - ir_y * 0.04, ir_x * 0.42, ir_y * 0.46, pupil_col);
+
+            // Dual crisp anime catchlights (large upper-left + small lower-right sparkle)
+            fill_oval(&mut pm, ix - ir_x * 0.38, iy - ir_y * 0.34, ir_x * 0.30, ir_y * 0.24, white);
+            fill_circle(&mut pm, ix + ir_x * 0.34, iy + ir_y * 0.28, ir_x * 0.14, white);
             if prof.eye_mode == 5 {
-                fill_circle(&mut pm, ex + look_x + pr * 0.32, eye_y + look_y + pr * 0.30, pr * 0.22, white);
+                fill_circle(&mut pm, ix + ir_x * 0.22, iy - ir_y * 0.42, ir_x * 0.13, white);
             }
-            // Upper lash accent
+
+            // Bold tapered upper eyelash (no heavy cartoon black circle around bottom!)
             let mut lash = PathBuilder::new();
-            lash.move_to(ex - rx - 4.0, eye_y - ry * 0.2);
-            lash.quad_to(ex, eye_y - ry - 10.0, ex + rx + 4.0, eye_y - ry * 0.2);
+            lash.move_to(ex - rx - 6.0, eye_y - ry * 0.12);
+            lash.quad_to(ex, eye_y - ry - 11.0, ex + rx + 6.0, eye_y - ry * 0.12);
             if let Some(p) = lash.finish() {
-                stroke_path(&mut pm, &p, 9.5, ink);
+                stroke_path(&mut pm, &p, 11.5, ink);
+            }
+            // Delicate lower lash hint
+            let mut low_lash = PathBuilder::new();
+            low_lash.move_to(ex - rx * 0.55, eye_y + ry * 0.92);
+            low_lash.quad_to(ex, eye_y + ry * 1.04, ex + rx * 0.55, eye_y + ry * 0.92);
+            if let Some(p) = low_lash.finish() {
+                stroke_path(&mut pm, &p, 3.2, crease_col);
+            }
+            // Subtle upper eyelid crease arc
+            let mut crease = PathBuilder::new();
+            crease.move_to(ex - rx * 0.78, eye_y - ry - 13.0);
+            crease.quad_to(ex, eye_y - ry - 22.0, ex + rx * 0.78, eye_y - ry - 13.0);
+            if let Some(p) = crease.finish() {
+                stroke_path(&mut pm, &p, 3.0, crease_col);
             }
         }
     }

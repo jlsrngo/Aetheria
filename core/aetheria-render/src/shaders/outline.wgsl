@@ -66,5 +66,13 @@ fn vs_main(in: VsIn) -> VsOut {
 
 @fragment
 fn fs_main() -> @location(0) vec4<f32> {
+    let is_v2 = frame.camera_pos.w > 1.5;
+    if (is_v2) {
+        // Genshin-style colored thin ink outline: harmonize dark outline with material base_color
+        // so silhouettes look crisp and painterly instead of heavy cartoon black.
+        let tinted = obj.base_color.rgb * vec3<f32>(0.32, 0.28, 0.36);
+        let col = mix(obj.outline_color.rgb, tinted, 0.68);
+        return vec4<f32>(clamp(col, vec3<f32>(0.04), vec3<f32>(0.65)), 1.0);
+    }
     return vec4<f32>(obj.outline_color.rgb, 1.0);
 }

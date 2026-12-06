@@ -40,6 +40,8 @@ Aturan umum untuk AI agent (dan manusia) pada repo ini (**Windows-first: Tauri v
 * **Aturan & Arah Pengerjaan Aetheria Rig (WAJIB):** [`docs/ARAH-PENGERJAAN-RIG.md`](docs/ARAH-PENGERJAAN-RIG.md)
   - `core/rig-core` + `core/rig-lang` + `grammar/aetheria_rig.gbnf` adalah Arbitrary Compositional Rigging & Skinning Kernel (pure CPU, bebas lock-in preset humanoid, transaksional penuh, DQS/LBS langsung ke `forma-core::PolyMesh`).
   - `core/aetheria-render` tetap sebagai GPU (`wgpu`) character renderer & glTF/VRM runtime; matematika rigging generik tidak boleh dicampur dengan kode GPU.
+* **Aturan & Arah Pengerjaan Aetheria Render (WAJIB):** [`docs/ARAH-PENGERJAAN-RENDER.md`](docs/ARAH-PENGERJAAN-RENDER.md)
+  - `core/aetheria-render` adalah satu-satunya GPU renderer & lookdev multi-style (prioritas #1 **Anime Film Halus ala Genshin**, lalu 3D Stylized & Semi-Realistis) — dilarang menambah renderer kedua atau menghitung fisika/geometri/rigging di dalam renderer.
 
 ---
 
