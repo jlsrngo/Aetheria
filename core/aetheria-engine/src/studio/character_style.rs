@@ -1,8 +1,8 @@
 //! Data-driven character style table (`character_style.json`, Prompt 30 D2) and shared
 //! material-class classifier used by both `forma_texture_painter` and `character_preview`.
 
-use aetheria_rig::oklab::{clamp_oklab_to_gamut, linear_rgb_to_oklab, oklab_to_linear_rgb, Oklab};
-use aetheria_rig::rigged_glb::RiggedMToonSpec;
+use aetheria_render::oklab::{clamp_oklab_to_gamut, linear_rgb_to_oklab, oklab_to_linear_rgb, Oklab};
+use aetheria_render::rigged_glb::RiggedMToonSpec;
 use glam::Vec3;
 use serde::Deserialize;
 use std::collections::BTreeMap;

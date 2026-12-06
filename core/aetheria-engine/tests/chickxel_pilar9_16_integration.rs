@@ -122,7 +122,7 @@ fn chickxel_pilar9_to_16_end_to_end_canonical_flow() {
         for _ in 0..(16 * 16) {
             buf.extend_from_slice(&rgba);
         }
-        let png = aetheria_rig::encode_rgba_png(16, 16, buf).unwrap();
+        let png = aetheria_render::encode_rgba_png(16, 16, buf).unwrap();
         std::fs::write(path, png).unwrap();
     };
     let s1 = ws.join("preview/s1.png");

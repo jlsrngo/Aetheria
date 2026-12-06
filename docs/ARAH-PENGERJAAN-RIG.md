@@ -14,7 +14,7 @@ AetheriaNexus memisahkan tiga domain matematika inti menjadi tiga pasangan kerne
 | **Rigging & Skinning** | `core/rig-core` | `core/rig-lang` | `grammar/aetheria_rig.gbnf` |
 | **Motion & Fisika** | `core/motion-core` | `core/motion-lang` | `grammar/aetheria_motion.gbnf` |
 
-> **`core/aetheria-rig`** tetap berperan sebagai **GPU Character Renderer (`wgpu`/WGSL) & glTF/VRM Runtime**. Semua matematika rigging generik (arbitrary skeleton DAG, joint limits, IK/Aim/CopyRot/Driver, skin binding & DQS/LBS) wajib hidup di `core/rig-core` (pure CPU, tanpa dependensi GPU/`wgpu`).
+> **`core/aetheria-render`** tetap berperan sebagai **GPU Character Renderer (`wgpu`/WGSL) & glTF/VRM Runtime**. Semua matematika rigging generik (arbitrary skeleton DAG, joint limits, IK/Aim/CopyRot/Driver, skin binding & DQS/LBS) wajib hidup di `core/rig-core` (pure CPU, tanpa dependensi GPU/`wgpu`).
 
 ---
 
@@ -40,7 +40,7 @@ AetheriaNexus memisahkan tiga domain matematika inti menjadi tiga pasangan kerne
 - **Forma (`forma-core`/`forma-lang`)**: membangun & memodifikasi geometri 3D (`PolyMesh`). Tidak menghitung tulang, IK, atau skinning.
 - **Rig (`rig-core`/`rig-lang`)**: membangun topologi tulang *arbitrary*, *joint limits*, *constraints/drivers*, *IK/Aim*, dan *mesh-to-skeleton skinning* (DQS/LBS). Tidak menghitung simulasi fisika dunia atau timeline film.
 - **Motion (`motion-core`/`motion-lang`)**: menghitung trajektori, simulasi fisika (rigid body, collision, cloth), dan evaluasi pose seiring waktu.
-- **Renderer (`aetheria-rig`, WebGPU/HTML5 stage)**: hanya me-render hasil evaluasi, bukan sumber kebenaran matematika rig atau fisika.
+- **Renderer (`aetheria-render`, WebGPU/HTML5 stage)**: hanya me-render hasil evaluasi, bukan sumber kebenaran matematika rig atau fisika.
 
 ---
 

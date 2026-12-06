@@ -39,7 +39,7 @@ Aturan umum untuk AI agent (dan manusia) pada repo ini (**Windows-first: Tauri v
   - Universal Motion JSON & `grammar/aetheria_motion.gbnf` menjadi kontrak komunikasi LLM; renderer tidak menghitung fisika; batas tanggung jawab Forma (geometri) vs Rig (kerangka & skinning) vs Motion (gerak & fisika) wajib dijaga.
 * **Aturan & Arah Pengerjaan Aetheria Rig (WAJIB):** [`docs/ARAH-PENGERJAAN-RIG.md`](docs/ARAH-PENGERJAAN-RIG.md)
   - `core/rig-core` + `core/rig-lang` + `grammar/aetheria_rig.gbnf` adalah Arbitrary Compositional Rigging & Skinning Kernel (pure CPU, bebas lock-in preset humanoid, transaksional penuh, DQS/LBS langsung ke `forma-core::PolyMesh`).
-  - `core/aetheria-rig` tetap sebagai GPU (`wgpu`) character renderer & glTF/VRM runtime; matematika rigging generik tidak boleh dicampur dengan kode GPU.
+  - `core/aetheria-render` tetap sebagai GPU (`wgpu`) character renderer & glTF/VRM runtime; matematika rigging generik tidak boleh dicampur dengan kode GPU.
 
 ---
 

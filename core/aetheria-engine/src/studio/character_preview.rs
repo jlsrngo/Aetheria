@@ -6,13 +6,13 @@
 
 use crate::studio::character_style::{build_mtoon_spec_for_part, style_entry, style_light_dir};
 use crate::studio::forma_texture_painter::paint_procedural_part_texture_png;
-use aetheria_rig::auto_weight::AutoWeightMode;
-use aetheria_rig::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
-use aetheria_rig::rigged_glb::{
+use aetheria_render::auto_weight::AutoWeightMode;
+use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
+use aetheria_render::rigged_glb::{
     export_rigged_character_glb_textured, verify_rigged_glb_bytes, RiggedGlbPart,
     RiggedGlbVerification,
 };
-use aetheria_rig::{
+use aetheria_render::{
     emit_gltf_actor, encode_rgba_png, ensure_shared_meshes, BoneId, Camera3D, FaceState,
     LoadedGltfModel, MeshData, RenderProfile, RigProportions, RigRenderer, SkeletonPose,
     WorldSkeleton,

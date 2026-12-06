@@ -54,7 +54,7 @@ function findPartSpikeExe() {
   for (const p of candidates) {
     if (fs.existsSync(p)) return p;
   }
-  throw new Error('Missing target/debug/examples/part_spike.exe — run: cargo build -p aetheria-rig --example part_spike');
+  throw new Error('Missing target/debug/examples/part_spike.exe — run: cargo build -p aetheria-render --example part_spike');
 }
 
 function stripJsonFences(raw) {
@@ -176,7 +176,7 @@ async function runPartSpikeTask(task, vocabDoc, partSpikeExe) {
   fs.mkdirSync(taskDir, { recursive: true });
 
   const sysPrompt =
-    'You are a deterministic 3D accessory & decal author for aetheria-rig. ' +
+    'You are a deterministic 3D accessory & decal author for aetheria-render. ' +
     'Follow the schema and limits strictly. Output ONLY a single valid JSON object with NO markdown prose outside JSON: ' +
     '{ "partSet": { "version": 1, "parts": [...] }, "decals": { "<filename>.json": { "version": 1, "size": [...], "ops": [...] } } }. ' +
     'Every `decal.paint` path in `partSet.parts` MUST match an exact key in `decals` (filename only, e.g. "trim.json").';
@@ -275,7 +275,7 @@ async function runPartSpikeTask(task, vocabDoc, partSpikeExe) {
 async function runRigApiTask(task, rigApiDoc, stack) {
   const { engineUrl, authHeader, workspaceDir } = stack;
   const sysPrompt =
-    'You are authoring open-authoring declarative JSON for aetheria-rig (`RIG_API.md`). ' +
+    'You are authoring open-authoring declarative JSON for aetheria-render (`RIG_API.md`). ' +
     'Output ONLY raw JSON matching the exact schema requested with no surrounding markdown commentary.';
 
   const callQa = async (specObj, clipObj, tag) => {

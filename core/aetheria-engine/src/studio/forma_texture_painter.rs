@@ -7,7 +7,7 @@
 //! embeds them directly into the rigged `.glb` via `RiggedGlbPart::part_texture_png`.
 
 use crate::studio::character_style::{classify_material_class, MaterialClass};
-use aetheria_rig::encode_rgba_png;
+use aetheria_render::encode_rgba_png;
 
 #[inline]
 fn clamp_u8(v: f32) -> u8 {

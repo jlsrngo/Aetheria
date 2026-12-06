@@ -1,6 +1,6 @@
 //! Aetheria Universal Motion Runtime & Contract (`aetheria-motion`).
 //!
-//! Pure-CPU, domain-agnostic motion engine decoupled from `aetheria-rig` so one
+//! Pure-CPU, domain-agnostic motion engine decoupled from `aetheria-render` so one
 //! Universal Motion JSON drives Rig (3D/2.5D), Objects, Cameras, and 2D/HTML/SVG/Text/Shape/Effects.
 
 pub mod contract;

@@ -350,7 +350,7 @@ mod tests {
         for _ in 0..(w * h) {
             rgba.extend_from_slice(&[r, g, b, 255]);
         }
-        let encoded = aetheria_rig::encode_rgba_png(w, h, rgba).expect("encode test png");
+        let encoded = aetheria_render::encode_rgba_png(w, h, rgba).expect("encode test png");
         std::fs::write(path, encoded).unwrap();
     }
 

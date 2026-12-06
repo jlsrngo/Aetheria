@@ -45,11 +45,11 @@
       "localFallback": "engine.html_am (aetheria-motion.js + headless Chromium CDP)"
     },
     "fbx": {
-      "reason": "Proprietary FBX parser is not bundled natively in aetheria-rig",
+      "reason": "Proprietary FBX parser is not bundled natively in aetheria-render",
       "localFallback": "Convert asset externally to .glb/.gltf or .bvh before ingestion"
     },
     "fbx_import": {
-      "reason": "Proprietary FBX parser is not bundled natively in aetheria-rig",
+      "reason": "Proprietary FBX parser is not bundled natively in aetheria-render",
       "localFallback": "Convert asset externally to .glb/.gltf or .bvh before ingestion"
     },
     "video_pose_estimation_3d": {

@@ -1,6 +1,6 @@
 //! Studio HTTP routes and shared deterministic bake cache for Blender P0/Intent physics (`G-04`, `G-06`).
 
-use aetheria_rig::{
+use aetheria_render::{
     compile_physics_intent_json, evaluate_physics_intent_cached, PhysicsBakeCache,
     PhysicsSceneSpec, PhysicsStepFrame,
 };
@@ -39,7 +39,7 @@ pub fn evaluate_intent_with_shared_cache(raw: Value) -> Result<Value, String> {
         .map(|s| s.trim().to_ascii_lowercase())
         .unwrap_or_default();
     if matches!(intent_kind.as_str(), "cloth" | "soft_body" | "softbody") {
-        let res = aetheria_rig::physics_intent::evaluate_deformable_intent_json(raw)?;
+        let res = aetheria_render::physics_intent::evaluate_deformable_intent_json(raw)?;
         return serde_json::to_value(&res)
             .map_err(|e| format!("[PERIKSA] failed serializing deformable physics result: {}", e));
     }

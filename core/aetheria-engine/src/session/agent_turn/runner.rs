@@ -2476,7 +2476,7 @@ mod tests {
             for _ in 0..(8 * 8) {
                 buf.extend_from_slice(&rgba);
             }
-            let encoded = aetheria_rig::encode_rgba_png(8, 8, buf).unwrap();
+            let encoded = aetheria_render::encode_rgba_png(8, 8, buf).unwrap();
             std::fs::write(path, encoded).unwrap();
         };
 

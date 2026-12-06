@@ -25,11 +25,11 @@ use motion_core::{
     HandoffPhase, JointGroup, KinematicsSource, MotionClaim, PartnerHandoffSpec, UniversalDomain,
     UniversalMotionRuntime,
 };
-use aetheria_rig::bvh_retarget::{resolve_bvh_joint_map, BvhSkeletonKind};
-use aetheria_rig::cloth_sim::{simulate_cloth_mesh, ClothMeshSpec};
-use aetheria_rig::lipsync::analyze_pcm_lipsync;
-use aetheria_rig::motion_adapter::universal_motion_to_rig_film;
-use aetheria_rig::scene::RigScene;
+use aetheria_render::bvh_retarget::{resolve_bvh_joint_map, BvhSkeletonKind};
+use aetheria_render::cloth_sim::{simulate_cloth_mesh, ClothMeshSpec};
+use aetheria_render::lipsync::analyze_pcm_lipsync;
+use aetheria_render::motion_adapter::universal_motion_to_rig_film;
+use aetheria_render::scene::RigScene;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
 use serde_json::{json, Value};

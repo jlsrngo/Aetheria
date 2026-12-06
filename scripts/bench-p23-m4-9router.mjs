@@ -120,7 +120,7 @@ function evalCandidate(briefPath, briefJson, candidateRaw, tag) {
 
 async function main() {
   if (!fs.existsSync(MAKSUD_EVAL_EXE)) {
-    throw new Error(`Missing ${MAKSUD_EVAL_EXE}. Run: cargo build -p aetheria-rig --example maksud_eval`);
+    throw new Error(`Missing ${MAKSUD_EVAL_EXE}. Run: cargo build -p aetheria-render --example maksud_eval`);
   }
   fs.mkdirSync(SCRATCH_DIR, { recursive: true });
   const rigApi = fs.readFileSync(RIG_API_PATH, "utf8");

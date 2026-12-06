@@ -31,7 +31,7 @@ UniversalMotionDoc (JSON)
   → Kernel Execution (`evaluate_motion_op`, `compose_hierarchy`, `KinematicChain`)
   → Physics Solving (`PhysicsWorld::step`, `ClothSim::step` — fixed timestep)
   → Simulation State (`WorldSnapshot`, `SimulationWorld::bake` / `sample_cached`)
-  → Runtime Output (dikonsumsi `aetheria-engine` / `aetheria-rig` / browser renderer)
+  → Runtime Output (dikonsumsi `aetheria-engine` / `aetheria-render` / browser renderer)
 ```
 
 ---

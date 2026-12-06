@@ -113,7 +113,7 @@ fn compute_sha256_hex(bytes: &[u8]) -> String {
 /// Computes visual stats (SHA-256, dimensions, palette hex, silhouette hex, aspect) strictly from bytes.
 pub(crate) fn analyze_reference_bytes(bytes: &[u8], record: &mut ReferenceRecord) {
     record.hash = compute_sha256_hex(bytes);
-    if let Ok((w, h, _rgba)) = aetheria_rig::decode_rgba_image(bytes) {
+    if let Ok((w, h, _rgba)) = aetheria_render::decode_rgba_image(bytes) {
         record.width = w;
         record.height = h;
         if record.height > 0 {

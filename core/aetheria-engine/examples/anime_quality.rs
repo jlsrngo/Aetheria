@@ -9,12 +9,12 @@ use aetheria_engine::studio::character_preview::{
     forma_auto_rig_scene, render_rigged_character_preview_png,
 };
 use aetheria_engine::studio::forma_texture_painter::paint_procedural_part_texture_png;
-use aetheria_rig::oklab::{hue_diff_deg, linear_rgb_to_oklab, srgb_u8_to_oklab};
-use aetheria_rig::parametric::forma_bridge::{
+use aetheria_render::oklab::{hue_diff_deg, linear_rgb_to_oklab, srgb_u8_to_oklab};
+use aetheria_render::parametric::forma_bridge::{
     forma_contact, poly_mesh_to_mesh_data, Dialect, FormaSceneSession,
 };
-use aetheria_rig::rigged_glb::verify_rigged_glb_bytes;
-use aetheria_rig::{
+use aetheria_render::rigged_glb::verify_rigged_glb_bytes;
+use aetheria_render::{
     emit_gltf_actor, encode_rgba_png, ensure_shared_meshes, rasterize_face_rgba, Camera3D,
     FaceState, LoadedGltfModel, MeshData, RigRenderer,
 };
@@ -182,7 +182,7 @@ fn measure_hair_painter_stats() -> Value {
     let Some(png) = p1 else {
         return json!({ "deterministic": false, "width": 0, "height": 0 });
     };
-    let (rgba, w, h) = aetheria_rig::sheet_ingest::decode_sheet_image_checked(&png)
+    let (rgba, w, h) = aetheria_render::sheet_ingest::decode_sheet_image_checked(&png)
         .unwrap_or_else(|_| (Vec::new(), 0, 0));
     let mut lap_sum = 0.0f64;
     let mut lap_cnt = 0u64;

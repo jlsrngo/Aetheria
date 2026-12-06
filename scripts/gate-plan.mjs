@@ -141,7 +141,7 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
 
     if (lower.startsWith("core/aetheria-motion/")) {
       crates.add("aetheria-motion");
-      crates.add("aetheria-rig");
+      crates.add("aetheria-render");
       crates.add("aetheria-engine");
       plan.buildEngine = !skipBuild;
       plan.visualRegression = !skipBuild;
@@ -149,8 +149,8 @@ export function computeChangedPlan(rawChangedFiles, options = {}) {
       continue;
     }
 
-    if (lower.startsWith("core/aetheria-rig/")) {
-      crates.add("aetheria-rig");
+    if (lower.startsWith("core/aetheria-render/")) {
+      crates.add("aetheria-render");
       checkCrates.add("aetheria-engine");
       continue;
     }

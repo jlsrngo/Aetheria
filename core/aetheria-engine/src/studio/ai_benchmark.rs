@@ -135,7 +135,7 @@ fn write_minimal_png(path: &Path, rgba: [u8; 4], w: u32, h: u32) -> Result<(), S
     for _ in 0..(w * h) {
         buf.extend_from_slice(&rgba);
     }
-    let encoded = aetheria_rig::encode_rgba_png(w, h, buf)?;
+    let encoded = aetheria_render::encode_rgba_png(w, h, buf)?;
     std::fs::write(path, encoded).map_err(|e| e.to_string())
 }
 

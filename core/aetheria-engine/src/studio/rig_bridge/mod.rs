@@ -1,4 +1,4 @@
-//! Thin bridge connecting `aetheria-engine` studio routes to `aetheria-rig` (headless `wgpu`)
+//! Thin bridge connecting `aetheria-engine` studio routes to `aetheria-render` (headless `wgpu`)
 //! and local FFmpeg RGBA stdin piping, enforcing strict workspace path isolation.
 
 mod mannequin_handlers;
@@ -9,7 +9,7 @@ pub use mannequin_handlers::{
 };
 pub use qa_sprite_handlers::{handle_rig_qa, RigQaRequest};
 
-use aetheria_rig::{
+use aetheria_render::{
     list_character_presets, supported_expressions, MotionLibrary, RenderProfile, RigFilmSpec,
     RigRenderer, RigScene,
 };
@@ -141,7 +141,7 @@ pub(super) fn load_spec_isolated(
     }
 
     if allow_demo_fallback {
-        return Ok((aetheria_rig::demo_12s_film_spec(), ws_root.to_path_buf()));
+        return Ok((aetheria_render::demo_12s_film_spec(), ws_root.to_path_buf()));
     }
     Err("Missing rig film spec (provide `spec` or `specPath` inside workspace)".to_string())
 }
@@ -164,7 +164,7 @@ pub fn render_rig_preview_png_sync(
     );
     let mut scene = RigScene::new(spec, project_root)?;
     let rgba = scene.render_frame_rgba(&mut renderer, t_sec, w, h)?;
-    aetheria_rig::encode_rgba_png(w, h, rgba)
+    aetheria_render::encode_rgba_png(w, h, rgba)
 }
 
 /// Renders an entire `RigFilmSpec` directly via headless `wgpu` -> FFmpeg raw RGBA pipe into MP4.
@@ -302,7 +302,7 @@ pub fn render_rig_film_mp4_sync(
 
 /// `GET /api/studio/rig/presets` — returns data-generated character presets, stage presets, and 39 expressions.
 pub async fn handle_rig_presets() -> impl IntoResponse {
-    let meta = aetheria_rig::CatalogMeta::load_embedded();
+    let meta = aetheria_render::CatalogMeta::load_embedded();
     Json(json!({
         "data": {
             "characters": list_character_presets(),
@@ -310,7 +310,7 @@ pub async fn handle_rig_presets() -> impl IntoResponse {
             "stages": meta.stages,
             "actionsBase": meta.actions_base,
             "actionsUpper": meta.actions_upper,
-            "demoSpec": aetheria_rig::demo_12s_film_spec()
+            "demoSpec": aetheria_render::demo_12s_film_spec()
         }
     }))
 }
@@ -506,12 +506,12 @@ mod tests {
             println!("[fase2_skip] ffmpeg not found");
             return;
         };
-        let out_mp4 = std::env::var("AETHERIA_RIG_DEMO_MP4")
+        let out_mp4 = std::env::var("aetheria_render_DEMO_MP4")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir().join(format!("aetheria_rig_demo12s_{}.mp4", now_ms())));
-        let cleanup = std::env::var("AETHERIA_RIG_DEMO_MP4").is_err();
+            .unwrap_or_else(|_| std::env::temp_dir().join(format!("aetheria_render_demo12s_{}.mp4", now_ms())));
+        let cleanup = std::env::var("aetheria_render_DEMO_MP4").is_err();
 
-        let spec = aetheria_rig::demo_12s_film_spec();
+        let spec = aetheria_render::demo_12s_film_spec();
         let res = render_rig_film_mp4_sync(spec, None, &out_mp4).expect("12s demo mp4 render");
         println!(
             "[fase2_demo] adapter={} | {}x{} @ {}fps ({} frames, {:.1}s) rendered in {} ms ({:.2} ms/frame) -> {}",

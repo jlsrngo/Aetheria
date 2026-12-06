@@ -440,7 +440,7 @@ async function main() {
   }
 
   console.log("[visual-regression] 2/3 Running Rust m6_visual_regression suite (scenes 01..05, 09..11)...");
-  runCmd("cargo", ["test", "-p", "aetheria-rig", "--test", "m6_visual_regression", "--", "--nocapture"], envPatch);
+  runCmd("cargo", ["test", "-p", "aetheria-render", "--test", "m6_visual_regression", "--", "--nocapture"], envPatch);
 
   console.log("[visual-regression] 3/3 Running headless Chromium DOM/2D/SVG/Effects regression (scenes 06..11)...");
   const webResults = await runWebVisualRegression(tolerance);

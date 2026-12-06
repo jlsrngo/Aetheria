@@ -22,7 +22,9 @@ social = []
 [dependencies]
 motion-core = { path = "../motion-core" }
 motion-lang = { path = "../motion-lang" }
-aetheria-rig = { path = "../aetheria-rig" }
+rig-core = { path = "../rig-core" }
+rig-lang = { path = "../rig-lang" }
+aetheria-render = { path = "../aetheria-render" }
 axum = { version = "0.7", features = ["multipart"] }
 tokio = { version = "1.40", features = ["full"] }
 tokio-stream = { version = "0.1", features = ["sync"] }

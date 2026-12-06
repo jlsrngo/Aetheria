@@ -8,7 +8,7 @@ use motion_core::{
     UniversalActor, UniversalCamera, UniversalDomain, UniversalMotionDoc, UniversalObject,
     UniversalTarget, UniversalTimelineItem, CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
 };
-use aetheria_rig::physics_intent::compile_physics_intent_json;
+use aetheria_render::physics_intent::compile_physics_intent_json;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;

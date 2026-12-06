@@ -1,7 +1,7 @@
 //! HTTP handlers for quantitative motion QA (`POST /api/studio/rig/qa`) and
 //! pure-Rust `video2dsprite` clip ingestion (`POST /api/studio/rig/sprite-ingest`).
 
-use aetheria_rig::{
+use aetheria_render::{
     evaluate_rig_channel_qa, evaluate_rig_motion_qa, render_travel_qa_strip_png, RigFilmSpec,
     RigRenderer, RigScene,
 };
@@ -94,7 +94,7 @@ pub async fn handle_rig_qa(Json(req): Json<RigQaRequest>) -> impl IntoResponse {
             renderer.apply_spec_render_settings(
                 scene.spec.render_profile.as_deref(),
                 scene.spec.painterly_strength,
-                aetheria_rig::RenderProfile::NprV2,
+                aetheria_render::RenderProfile::NprV2,
             );
             let dur = scene.spec.duration_sec();
             let png = render_travel_qa_strip_png(

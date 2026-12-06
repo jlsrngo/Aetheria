@@ -2,7 +2,7 @@
 //! engine directly to the LLM so the agent can drive characters via `rig-film.json`, inspect
 //! rendered PNG frames & motion QA strips via vision, ingest 2D SpriteClips, and export MP4.
 
-use aetheria_rig::{
+use aetheria_render::{
     evaluate_rig_channel_qa, evaluate_rig_motion_qa, list_character_presets,
     render_travel_qa_strip_png, supported_expressions, CatalogMeta,
     CharacterCatalog, ControlChannels, MotionLibrary, RigFilmSpec, RigRenderer, RigScene,
@@ -172,7 +172,7 @@ pub fn rig_studio_tool_definition() -> Value {
 fn load_workspace_rig_spec_tolerant(
     ws_dir: &str,
     spec_rel: &str,
-) -> Result<(RigFilmSpec, PathBuf, aetheria_rig::intent_feedback::TolerantInspection), (String, Option<aetheria_rig::intent_feedback::TolerantInspection>)> {
+) -> Result<(RigFilmSpec, PathBuf, aetheria_render::intent_feedback::TolerantInspection), (String, Option<aetheria_render::intent_feedback::TolerantInspection>)> {
     let ws_root = Path::new(ws_dir);
     let full = resolve_isolated_path(ws_dir, spec_rel).map_err(|e| (e, None))?;
     if !contains_path(ws_root, &full) {
@@ -182,7 +182,7 @@ fn load_workspace_rig_spec_tolerant(
         .map_err(|e| (format!("Failed reading '{}': {}", spec_rel, e), None))?;
     let raw_val: Value = serde_json::from_str(&raw)
         .map_err(|e| (format!("Invalid JSON in '{}': {}", spec_rel, e), None))?;
-    let tol = aetheria_rig::intent_feedback::inspect_rig_film_raw(&raw_val);
+    let tol = aetheria_render::intent_feedback::inspect_rig_film_raw(&raw_val);
     let spec: RigFilmSpec = serde_json::from_value(tol.normalized_doc.clone())
         .map_err(|e| (format!("[PERIKSA] Skema '{}' tidak valid: {}", spec_rel, e), Some(tol.clone())))?;
     spec.validate().map_err(|e| (e, Some(tol.clone())))?;
@@ -190,7 +190,7 @@ fn load_workspace_rig_spec_tolerant(
     Ok((spec, proj_root, tol))
 }
 
-fn attach_tolerant_feedback(resp: &mut Value, tol: &aetheria_rig::intent_feedback::TolerantInspection) {
+fn attach_tolerant_feedback(resp: &mut Value, tol: &aetheria_render::intent_feedback::TolerantInspection) {
     if !tol.unknown_keys.is_empty() {
         resp["unknownKeys"] = json!(tol.unknown_keys);
     }
@@ -249,12 +249,12 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     return crate::studio::motion_registry::discover_motion_engines().describe_capabilities_compact();
                 }
                 if topic.eq_ignore_ascii_case("styles") {
-                    let styles: Vec<String> = aetheria_rig::world_catalog::StylePackCatalog::load_embedded()
+                    let styles: Vec<String> = aetheria_render::world_catalog::StylePackCatalog::load_embedded()
                         .styles.into_iter().map(|s| s.id).collect();
                     return json!({ "ok": true, "topic": "styles", "schema": "aetheria.style/v1", "usage": "Set RigFilmSpec.style or scenePlan.style to an id or *.style.json path", "styles": styles });
                 }
                 if topic.eq_ignore_ascii_case("props") {
-                    let kinds = aetheria_rig::world_catalog::PropCatalog::cached().all_kinds();
+                    let kinds = aetheria_render::world_catalog::PropCatalog::cached().all_kinds();
                     return json!({ "ok": true, "topic": "props", "usage": "Use kind from catalog, *.prop.json, sdf_mesh:<glb>, or PropSpec.generator", "kinds": kinds });
                 }
                 if topic.eq_ignore_ascii_case("plan") {
@@ -264,7 +264,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     return json!({
                         "ok": true,
                         "topic": "forma_pipe",
-                        "spec": aetheria_rig::parametric::forma_bridge::SPEC_PIPE,
+                        "spec": aetheria_render::parametric::forma_bridge::SPEC_PIPE,
                         "characterHint": "For high-detail stylized 3D characters, call describe(topic='character_forma') and pass `autoRig: true` to `forma_pipe`."
                     });
                 }
@@ -276,15 +276,15 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     });
                 }
                 if topic.eq_ignore_ascii_case("forma_compact") {
-                    return json!({ "ok": true, "topic": "forma_compact", "spec": aetheria_rig::parametric::forma_bridge::SPEC_COMPACT });
+                    return json!({ "ok": true, "topic": "forma_compact", "spec": aetheria_render::parametric::forma_bridge::SPEC_COMPACT });
                 }
                 if topic.eq_ignore_ascii_case("forma_gbnf") {
-                    return json!({ "ok": true, "topic": "forma_gbnf", "gbnf": aetheria_rig::parametric::forma_bridge::SPEC_PIPE_GBNF });
+                    return json!({ "ok": true, "topic": "forma_gbnf", "gbnf": aetheria_render::parametric::forma_bridge::SPEC_PIPE_GBNF });
                 }
-                if let Ok(forma_doc) = aetheria_rig::parametric::forma_bridge::spec_topic(topic) {
+                if let Ok(forma_doc) = aetheria_render::parametric::forma_bridge::spec_topic(topic) {
                     return json!({ "ok": true, "topic": topic, "spec": forma_doc });
                 }
-                return match aetheria_rig::intent_feedback::describe_topic_compact(topic) {
+                return match aetheria_render::intent_feedback::describe_topic_compact(topic) {
                     Ok(v) => v,
                     Err(e) => json!({ "ok": false, "error": e }),
                 };
@@ -303,7 +303,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let clips = MotionLibrary::load_embedded()
                 .map(|l| l.to_llm_catalog())
                 .unwrap_or_default();
-            let recipe_ids = aetheria_rig::recipe::RecipeCatalog::load_embedded().ids();
+            let recipe_ids = aetheria_render::recipe::RecipeCatalog::load_embedded().ids();
             json!({
                 "ok": true,
                 "defaultCharacter": cat.default_character,
@@ -362,7 +362,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     return err_resp;
                 }
             };
-            let digest = aetheria_rig::intent_feedback::build_scene_digest(&scene);
+            let digest = aetheria_render::intent_feedback::build_scene_digest(&scene);
             let qa_report = evaluate_rig_motion_qa(&scene, Some(12));
             let qa_v2 = evaluate_rig_channel_qa(&scene, Some(12));
             let mut combined_sugg = tol.suggestions.clone();
@@ -503,9 +503,9 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let strip_rel_clone = strip_rel.clone();
             let res = tokio::task::spawn_blocking(move || -> Result<(String, Value, Value, Value, String), String> {
                 let mut scene = RigScene::new(spec, Some(proj_root))?;
-                let digest = aetheria_rig::intent_feedback::build_scene_digest(&scene);
+                let digest = aetheria_render::intent_feedback::build_scene_digest(&scene);
                 let report = evaluate_rig_motion_qa(&scene, None);
-                let gate_report = aetheria_rig::motion_qa::evaluate_rig_qa_gate(&report, None);
+                let gate_report = aetheria_render::motion_qa::evaluate_rig_qa_gate(&report, None);
                 let qa_v2 = evaluate_rig_channel_qa(&scene, None);
                 if let Some(parent) = strip_full.parent() {
                     std::fs::create_dir_all(parent)
@@ -515,7 +515,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 renderer.apply_spec_render_settings(
                     scene.spec.render_profile.as_deref(),
                     scene.spec.painterly_strength,
-                    aetheria_rig::RenderProfile::NprV2,
+                    aetheria_render::RenderProfile::NprV2,
                 );
                 let dur = scene.spec.duration_sec();
                 let png = render_travel_qa_strip_png(&mut scene, &mut renderer, 0.0, dur, 4, 2, 320, 180)?;
@@ -609,8 +609,8 @@ fn forma_write_workspace_file(out_abs: &Path, bytes: &[u8]) -> Result<(), String
     std::fs::write(out_abs, bytes).map_err(|e| e.to_string())
 }
 
-fn forma_parse_dialect(args: &Value) -> aetheria_rig::parametric::forma_bridge::Dialect {
-    use aetheria_rig::parametric::forma_bridge::Dialect;
+fn forma_parse_dialect(args: &Value) -> aetheria_render::parametric::forma_bridge::Dialect {
+    use aetheria_render::parametric::forma_bridge::Dialect;
     match forma_str_arg(args, "dialect")
         .unwrap_or("pipe")
         .to_ascii_lowercase()
@@ -624,7 +624,7 @@ fn forma_parse_dialect(args: &Value) -> aetheria_rig::parametric::forma_bridge::
 /// Loads workspace-relative `assets` (isolated, no `..`, no symlink escape) into the session
 /// so Forma scripts can `load("<rel path>")` without any filesystem import.
 fn forma_load_assets(
-    sess: &mut aetheria_rig::parametric::forma_bridge::FormaSceneSession,
+    sess: &mut aetheria_render::parametric::forma_bridge::FormaSceneSession,
     ws_root: &Path,
     args: &Value,
 ) -> Result<Vec<String>, String> {
@@ -672,13 +672,13 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
 /// Exports the session (part or full scene) to every requested workspace path.
 /// Supports `glb|obj|stl|step|stp|3mf|svg|png|blend`.
 fn forma_export_session_outputs(
-    sess: &mut aetheria_rig::parametric::forma_bridge::FormaSceneSession,
+    sess: &mut aetheria_render::parametric::forma_bridge::FormaSceneSession,
     workspace_dir: &str,
     args: &Value,
     paths: &[String],
     part: Option<&str>,
 ) -> Result<Vec<Value>, Value> {
-    use aetheria_rig::parametric::forma_bridge::ExportTarget;
+    use aetheria_render::parametric::forma_bridge::ExportTarget;
     let single_fmt = if paths.len() == 1 {
         forma_str_arg(args, "outputFormat")
     } else {
@@ -694,8 +694,8 @@ fn forma_export_session_outputs(
     let style_hint = forma_str_arg(args, "style");
     let mut cached_rig: Option<(
         Vec<u8>,
-        aetheria_rig::rigged_glb::RiggedGlbVerification,
-        aetheria_rig::WorldSkeleton,
+        aetheria_render::rigged_glb::RiggedGlbVerification,
+        aetheria_render::WorldSkeleton,
         f32,
     )> = None;
     if auto_rig {
@@ -789,14 +789,14 @@ fn forma_export_session_outputs(
 
 /// `forma_pipe` body shared by persistent workspace sessions and ephemeral (`session:false`) runs.
 fn forma_pipe_on_session(
-    sess: &mut aetheria_rig::parametric::forma_bridge::FormaSceneSession,
+    sess: &mut aetheria_render::parametric::forma_bridge::FormaSceneSession,
     ws_root: &Path,
     workspace_dir: &str,
     args: &Value,
     script: &str,
     persistent: bool,
 ) -> Value {
-    use aetheria_rig::parametric::forma_bridge::InspectQuery;
+    use aetheria_render::parametric::forma_bridge::InspectQuery;
     let assets = match forma_load_assets(sess, ws_root, args) {
         Ok(a) => a,
         Err(e) => return json!({ "ok": false, "errorCode": "FORMA_ASSET_ERROR", "error": e }),
@@ -851,8 +851,8 @@ fn forma_resolve_print_job(
     ws_root: &Path,
     workspace_dir: &str,
     args: &Value,
-) -> Result<aetheria_rig::parametric::forma_bridge::FormaPrintJob, Value> {
-    use aetheria_rig::parametric::forma_bridge::{
+) -> Result<aetheria_render::parametric::forma_bridge::FormaPrintJob, Value> {
+    use aetheria_render::parametric::forma_bridge::{
         with_workspace_forma_session, FormaPrintJob, FormaSceneSession,
     };
     let printer = forma_str_arg(args, "printerId");
@@ -889,7 +889,7 @@ fn forma_resolve_print_job(
 }
 
 fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) -> Value {
-    use aetheria_rig::parametric::forma_bridge::{
+    use aetheria_render::parametric::forma_bridge::{
         forma_inspect_mesh_bytes, forma_inspect_slice_and_uv_bytes, forma_print_profiles,
         forma_process_mesh_bytes, forma_verify_mesh_bytes_against, spec_topic,
         with_workspace_forma_session, FormaSceneSession, InspectQuery, MeshProcessRequest,
@@ -1082,7 +1082,7 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                         Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel }),
                     };
                     let written = if fmt == "blend" {
-                        if let Err(e) = aetheria_rig::parametric::forma_bridge::forma_write_blend_from_glb(&res.bytes, &out_abs) {
+                        if let Err(e) = aetheria_render::parametric::forma_bridge::forma_write_blend_from_glb(&res.bytes, &out_abs) {
                             return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel });
                         }
                         std::fs::metadata(&out_abs).map(|m| m.len() as usize).unwrap_or(0)
@@ -1191,7 +1191,7 @@ mod tests {
 
     #[tokio::test]
     async fn rig_studio_tool_executes_presets_preview_qa_and_blocks_traversal() {
-        let tmp = std::env::temp_dir().join(format!("aetheria_rig_tool_test_{}", now_ms()));
+        let tmp = std::env::temp_dir().join(format!("aetheria_render_tool_test_{}", now_ms()));
         std::fs::create_dir_all(&tmp).expect("mkdir tmp");
         let ws = tmp.to_string_lossy().to_string();
 
@@ -1212,7 +1212,7 @@ mod tests {
         assert!(!clips_str.contains(".bvh"), "LLM view must never expose raw .bvh paths");
 
         // Write valid 9:16 rig-film.json inside temp workspace
-        let mut spec = aetheria_rig::demo_12s_film_spec();
+        let mut spec = aetheria_render::demo_12s_film_spec();
         spec.width = 540;
         spec.height = 960;
         spec.anime_stepped_fps = Some(12);
@@ -1235,7 +1235,7 @@ mod tests {
         assert!(tmp.join("output/rig-qa-strip.png").is_file());
 
         // Unknown clip_id must be rejected cleanly by [PERIKSA]
-        let mut bad_clip_spec = aetheria_rig::demo_12s_film_spec();
+        let mut bad_clip_spec = aetheria_render::demo_12s_film_spec();
         bad_clip_spec.timeline[0].clip_id = Some("wild_unknown_backflip".to_string());
         std::fs::write(tmp.join("bad-clip.json"), serde_json::to_string(&bad_clip_spec).expect("json"))
             .expect("write bad spec");
@@ -1313,18 +1313,18 @@ mod tests {
             assert_eq!(fail_dp["ok"], false);
             assert!(!fail_dp["unknownKeys"].as_array().unwrap().is_empty());
             let mut doc: Value = serde_json::from_str(broken_raw).unwrap();
-            let mut ops: Vec<aetheria_rig::intent_feedback::Rfc6902Op> = Vec::new();
+            let mut ops: Vec<aetheria_render::intent_feedback::Rfc6902Op> = Vec::new();
             for item in fail_dp["unknownKeys"].as_array().unwrap() {
-                if let Ok(p) = serde_json::from_value::<Vec<aetheria_rig::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
+                if let Ok(p) = serde_json::from_value::<Vec<aetheria_render::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
                     ops.extend(p);
                 }
             }
             for item in fail_dp["suggestions"].as_array().unwrap() {
-                if let Ok(p) = serde_json::from_value::<Vec<aetheria_rig::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
+                if let Ok(p) = serde_json::from_value::<Vec<aetheria_render::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
                     ops.extend(p);
                 }
             }
-            aetheria_rig::intent_feedback::apply_rfc6902_patch(&mut doc, &ops).unwrap();
+            aetheria_render::intent_feedback::apply_rfc6902_patch(&mut doc, &ops).unwrap();
             std::fs::write(tmp.join("fixed.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
             let fixed_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "fixed.json" })).await;
             assert_eq!(fixed_dp["ok"], true, "fixed run {pass_idx}: {fixed_dp:?}");

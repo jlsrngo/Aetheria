@@ -1,14 +1,14 @@
-//! Cross-Domain Universal Motion Interpreter (`aetheria-motion` -> `aetheria-rig` & HTML5/`window.AM` Studio).
+//! Cross-Domain Universal Motion Interpreter (`aetheria-motion` -> `aetheria-render` & HTML5/`window.AM` Studio).
 //!
 //! Parses & validates `aetheria.universal-motion/v1` JSON, evaluates frames through
-//! `UniversalMotionRuntime`, routes `Rig`/`Object`/`Camera` to `aetheria-rig` (`RigFilmSpec`),
+//! `UniversalMotionRuntime`, routes `Rig`/`Object`/`Camera` to `aetheria-render` (`RigFilmSpec`),
 //! and compiles `Html2d`/`Svg`/`Text`/`Shape`/`Effects` into synchronized `film.json` + `index.html` + `script/scene1.js`.
 
 use motion_core::{
     composite_runtime_effects_rgba, migrate_universal_motion_json, EffectPrefixCache,
     UniversalDomain, UniversalFrameSnapshot, UniversalMotionDoc, UniversalMotionRuntime,
 };
-use aetheria_rig::universal_motion_to_rig_film;
+use aetheria_render::universal_motion_to_rig_film;
 use axum::{
     extract::Query,
     http::{HeaderMap, StatusCode},

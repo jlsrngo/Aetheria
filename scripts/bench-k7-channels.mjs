@@ -104,7 +104,7 @@ const TASKS = [
 
 async function runBench() {
   fs.mkdirSync(SCRATCH_DIR, { recursive: true });
-  const regJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "core", "aetheria-rig", "control_channels.json"), "utf8"));
+  const regJson = JSON.parse(fs.readFileSync(path.join(REPO_ROOT, "core", "aetheria-render", "control_channels.json"), "utf8"));
   const compactCatalog = regJson.channels.map((c) => ({ id: c.id, u: c.unit, r: [c.min, c.max], d: c.default, wrap: !!c.wrap }));
   // Provide full RIG_API.md to both comparison arms without truncating at 8000 chars (Prompt 23 M3 H10).
   const rigApi = fs.readFileSync(path.join(REPO_ROOT, ".aetheria", "reference", "RIG_API.md"), "utf8");

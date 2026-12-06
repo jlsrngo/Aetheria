@@ -9,7 +9,7 @@ use super::motion_registry::{
     discover_motion_engines, EngineReadiness, MotionCapabilityId, MotionEngineRegistry,
     SpecializedEngineDescriptor,
 };
-use aetheria_rig::intent_feedback::{closest_candidates, levenshtein};
+use aetheria_render::intent_feedback::{closest_candidates, levenshtein};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 

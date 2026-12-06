@@ -172,7 +172,7 @@ impl ChannelRegistry {
             ("object.pitchDeg", ChannelValueType::AngleDeg, UniversalDomain::Object, -180.0, 180.0, 0.0, "deg", true, "transform_scalar"),
             ("object.rollDeg", ChannelValueType::AngleDeg, UniversalDomain::Object, -180.0, 180.0, 0.0, "deg", true, "transform_scalar"),
             ("object.scale", ChannelValueType::Scale, UniversalDomain::Object, 0.01, 50.0, 1.0, "scale", false, "transform_scalar"),
-            // Canonical 33 Rig channels (aligned 1:1 with core/aetheria-rig/control_channels.json)
+            // Canonical 33 Rig channels (aligned 1:1 with core/aetheria-render/control_channels.json)
             ("turnYawDeg", ChannelValueType::AngleDeg, UniversalDomain::Rig, -180.0, 180.0, 0.0, "deg", true, "rig_channel"),
             ("crouch", ChannelValueType::Normalized, UniversalDomain::Rig, 0.0, 1.0, 0.0, "norm", false, "rig_channel"),
             ("leanForward", ChannelValueType::Normalized, UniversalDomain::Rig, -0.6, 1.0, 0.0, "norm", false, "rig_channel"),

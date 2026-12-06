@@ -33,7 +33,7 @@ dependencies = [
 name = "aetheria-engine"
 version = "0.1.0"
 dependencies = [
- "aetheria-rig",
+ "aetheria-render",
  "axum",
  "base64 0.22.1",
  "bytes",
@@ -46,6 +46,8 @@ dependencies = [
  "motion-lang",
  "regex",
  "reqwest 0.12.28",
+ "rig-core",
+ "rig-lang",
  "serde",
  "serde_json",
  "sha2",
@@ -57,7 +59,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "aetheria-rig"
+name = "aetheria-render"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
@@ -72,6 +74,8 @@ dependencies = [
  "naga",
  "pollster",
  "rapier3d",
+ "rig-core",
+ "rig-lang",
  "serde",
  "serde_json",
  "tiny-skia",

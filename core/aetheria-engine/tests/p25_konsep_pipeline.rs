@@ -9,11 +9,11 @@ use aetheria_engine::studio::scene_plan::{
 };
 use aetheria_engine::studio::visual_eval::{evaluate_preview_payload, CorrectionPolicy, EvalVerdict};
 use aetheria_engine::tool::rig_studio::execute_rig_studio;
-use aetheria_rig::intent_feedback::{apply_rfc6902_patch, Rfc6902Op};
-use aetheria_rig::motion_adapter::universal_motion_to_rig_film;
-use aetheria_rig::oklab::srgb_u8_to_oklab;
-use aetheria_rig::world_catalog::PropCatalog;
-use aetheria_rig::{RigFilmSpec, RigRenderer, RigScene};
+use aetheria_render::intent_feedback::{apply_rfc6902_patch, Rfc6902Op};
+use aetheria_render::motion_adapter::universal_motion_to_rig_film;
+use aetheria_render::oklab::srgb_u8_to_oklab;
+use aetheria_render::world_catalog::PropCatalog;
+use aetheria_render::{RigFilmSpec, RigRenderer, RigScene};
 use serde_json::json;
 
 #[test]

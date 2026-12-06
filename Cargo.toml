@@ -2,7 +2,7 @@
 resolver = "2"
 members = [
   "core/aetheria-engine",
-  "core/aetheria-rig",
+  "core/aetheria-render",
   "core/forma-core",
   "core/forma-lang",
   "core/forma-print",

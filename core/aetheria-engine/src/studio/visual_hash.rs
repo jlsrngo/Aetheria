@@ -183,7 +183,7 @@ pub fn compute_visual_fingerprint_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<Vi
 }
 
 pub fn compute_visual_fingerprint_bytes(bytes: &[u8]) -> Option<VisualFingerprint> {
-    let (w, h, rgba) = aetheria_rig::decode_rgba_image(bytes).ok()?;
+    let (w, h, rgba) = aetheria_render::decode_rgba_image(bytes).ok()?;
     compute_visual_fingerprint_rgba(w, h, &rgba)
 }
 

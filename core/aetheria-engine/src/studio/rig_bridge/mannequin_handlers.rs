@@ -1,6 +1,6 @@
 //! HTTP handlers for interactive Mannequin joint projection and isolated `rig-film.json` load/save.
 
-use aetheria_rig::{RigFilmSpec, RigScene};
+use aetheria_render::{RigFilmSpec, RigScene};
 use axum::{extract::Query, http::StatusCode, response::IntoResponse, Json};
 use serde::Deserialize;
 use serde_json::json;
@@ -107,7 +107,7 @@ pub async fn handle_rig_spec_get(Query(q): Query<RigSpecQuery>) -> impl IntoResp
                 .into_response(),
         }
     } else {
-        let mut starter = aetheria_rig::demo_12s_film_spec();
+        let mut starter = aetheria_render::demo_12s_film_spec();
         if let Some(a) = starter.actors.first_mut() {
             a.preset = "mannequin".into();
             a.style_override = None;

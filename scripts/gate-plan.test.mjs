@@ -11,14 +11,14 @@ test("parsePorcelainPaths handles modified, untracked, quoted, and renamed files
     " M apps/src/lib/desktopBridge.ts",
     "?? scripts/gate-plan.mjs",
     'R  "docs/old name.md" -> "docs/new name.md"',
-    "A  core/aetheria-rig/src/stage.rs",
+    "A  core/aetheria-render/src/stage.rs",
   ].join("\n");
 
   assert.deepEqual(parsePorcelainPaths(sample), [
     "apps/src/lib/desktopBridge.ts",
     "scripts/gate-plan.mjs",
     "docs/new name.md",
-    "core/aetheria-rig/src/stage.rs",
+    "core/aetheria-render/src/stage.rs",
   ]);
 });
 
@@ -44,9 +44,9 @@ test("apps-only edits run frontend checks only and skip Rust workspace", () => {
   assert.deepEqual(describePlanSteps(quickPlan), ["typecheck", "vitest"]);
 });
 
-test("rig-only edits test aetheria-rig and check aetheria-engine without full workspace or frontend", () => {
-  const plan = computeChangedPlan(["core/aetheria-rig/src/stage.rs"]);
-  assert.deepEqual(plan.crates, ["aetheria-rig"]);
+test("rig-only edits test aetheria-render and check aetheria-engine without full workspace or frontend", () => {
+  const plan = computeChangedPlan(["core/aetheria-render/src/stage.rs"]);
+  assert.deepEqual(plan.crates, ["aetheria-render"]);
   assert.deepEqual(plan.checkCrates, ["aetheria-engine"]);
   assert.equal(plan.buildEngine, false);
   assert.equal(plan.typecheck, false);
