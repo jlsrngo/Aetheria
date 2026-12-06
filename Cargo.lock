@@ -59,8 +59,9 @@ dependencies = [
 name = "aetheria-motion"
 version = "0.1.0"
 dependencies = [
- "forma-core",
  "glam 0.29.3",
+ "motion-core",
+ "motion-lang",
  "serde",
  "serde_json",
 ]
@@ -2912,6 +2913,27 @@ dependencies = [
  "libc",
  "wasi",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "motion-core"
+version = "0.1.0"
+dependencies = [
+ "forma-core",
+ "glam 0.29.3",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
+name = "motion-lang"
+version = "0.1.0"
+dependencies = [
+ "forma-core",
+ "glam 0.29.3",
+ "motion-core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -12,11 +12,14 @@
 //! 9. Multi-entity SimulationWorld compiled from UniversalMotionDoc JSON + deterministic bake/replay
 //! 10. Forma Core PolyMesh used directly as static TriangleMesh collider & dynamic rigid body
 
-use aetheria_motion::{
-    compose_hierarchy, evaluate_motion_op, parse_universal_doc_to_ir, rigid_body_from_forma_mesh,
-    topo_sort_entities, ClothSim, KinematicChain, KinematicJoint, MotionEntityIr, MotionOpIr,
-    MotionOpKind, PhysicsConstraint, PhysicsWorld, RigidBodyState, SimulationWorld,
+use motion_core::{
+    compose_hierarchy, evaluate_motion_op, rigid_body_from_forma_mesh, ClothSim, KinematicChain,
+    KinematicJoint, PhysicsConstraint, PhysicsWorld, RigidBodyState, SimulationWorld,
     TransformState, UniversalMotionDoc,
+};
+use motion_lang::{
+    eval_universal_motion_doc, parse_universal_doc_to_ir, topo_sort_entities, MotionEntityIr,
+    MotionOpIr, MotionOpKind,
 };
 use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
@@ -362,13 +365,13 @@ fn bench_08_pbd_cloth_simulation() {
 #[test]
 fn bench_09_simulation_world_universal_json_and_deterministic_replay() {
     let t0 = Instant::now();
-    let raw = include_str!("../examples/complex_multidomain.json");
+    let raw = include_str!("../../aetheria-motion/examples/complex_multidomain.json");
     let doc: UniversalMotionDoc = serde_json::from_str(raw).expect("parse complex_multidomain.json");
     let ir = parse_universal_doc_to_ir(&doc).expect("compile UniversalMotionDoc -> MotionIrProgram");
     assert!(!ir.ops.is_empty() && !ir.entities.is_empty());
 
-    let mut w1 = SimulationWorld::from_universal_doc(&doc).expect("build world 1");
-    let mut w2 = SimulationWorld::from_universal_doc(&doc).expect("build world 2");
+    let mut w1 = eval_universal_motion_doc(&doc).expect("build world 1");
+    let mut w2 = eval_universal_motion_doc(&doc).expect("build world 2");
     let n1 = w1.bake(2.0);
     let n2 = w2.bake(2.0);
     assert_eq!(n1, n2);

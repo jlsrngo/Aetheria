@@ -8,6 +8,8 @@ members = [
   "core/forma-lang",
   "core/forma-print",
   "core/forma-wasm",
+  "core/motion-core",
+  "core/motion-lang",
   "src-tauri",
 ]
 

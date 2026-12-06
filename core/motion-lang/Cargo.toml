@@ -1,0 +1,15 @@
+[package]
+name = "motion-lang"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Motion Grammar (GBNF), Parser, Semantic Validator, and Evaluator for Aetheria Motion (mirroring forma-lang)"
+
+[dependencies]
+motion-core = { path = "../motion-core" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+[dev-dependencies]
+forma-core = { path = "../forma-core" }
+glam = { version = "0.29", features = ["serde"] }

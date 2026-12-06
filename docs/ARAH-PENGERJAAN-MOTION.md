@@ -6,21 +6,18 @@ Dokumen ini adalah **sumber kebenaran tunggal dan permanen** untuk pengembangan 
 
 ## 1. Tujuan & Filosofi Arsitektur (Selaras dengan Forma)
 
-AetheriaNexus memiliki **dua kernel inti dengan batas tanggung jawab tegas**:
-- **Forma (`core/forma-core`, `core/forma-lang`):** kernel konstruksi, topologi, dan komputasi geometri 3D.
-- **Aetheria Motion (`core/aetheria-motion`):** kernel konstruksi gerakan, kinematika, dinamika, fisika, constraint, dan simulasi.
+AetheriaNexus memiliki **dua kernel inti dengan struktur folder & crate 1:1 yang seragam**:
+- **Forma:** `core/forma-core/` (kernel geometri) + `core/forma-lang/` (grammar/parser/evaluator) + `grammar/forma_pipe.gbnf`.
+- **Aetheria Motion:** `core/motion-core/` (kernel gerak & fisika) + `core/motion-lang/` (grammar/parser/evaluator) + `grammar/aetheria_motion.gbnf` (dengan `core/aetheria-motion/` sebagai facade re-export agar pemanggil lama tetap kompatibel 100%).
 
 Pemetaan arsitektur setara Forma:
 
-| Konsep Forma | Padanan di Aetheria Motion | Modul (`core/aetheria-motion/src/`) |
+| Konsep Forma | Padanan di Aetheria Motion | Crate / File |
 |---|---|---|
-| Geometry Kernel | Motion Kernel & FK/IK Kinematics | `kernel.rs`, `interpolation.rs` |
-| Geometry Operations | 16 Canonical Motion Operations | `kernel.rs` (`evaluate_motion_op`) |
-| Forma Grammar & Parser | Motion Grammar & Universal JSON Parser | `motion_ir.rs` (`MOTION_GRAMMAR_SPEC`, `parse_universal_doc_to_ir`) |
-| Scene / IR | Motion IR & DAG Topological Planner | `motion_ir.rs` (`MotionIrProgram`, `topo_sort_entities`) |
-| Geometry Solver | Physics Kernel & Constraint Solver | `physics.rs` (`PhysicsWorld`, `ClothSim`) |
-| Execution Pipeline | Simulation World + Fixed-Timestep Bake/Replay | `world.rs` (`SimulationWorld`, `WorldSnapshot`) |
-| Geometry Integration | Forma PolyMesh -> Collider & Rigid Body Bridge | `forma_bridge.rs` (`collider_from_forma_mesh`, `rigid_body_from_forma_mesh`) |
+| `core/forma-core` | Motion & Physics Kernel | `core/motion-core/src/{kernel,physics,world,forma_bridge,interpolation,interaction,overlay,coordinator,runtime}.rs` |
+| `core/forma-lang` | Motion Grammar, Parser & Evaluator | `core/motion-lang/src/lib.rs`, `core/motion-core/src/motion_ir.rs` |
+| `grammar/forma_pipe.gbnf` | Formal Motion GBNF Grammar | `grammar/aetheria_motion.gbnf` |
+| Facade kompatibilitas | Re-export `motion-core` + `motion-lang` | `core/aetheria-motion/src/lib.rs` |
 
 ---
 

@@ -59,10 +59,8 @@ impl Default for SimulationWorld {
 }
 
 impl SimulationWorld {
-    /// Compiles a `UniversalMotionDoc` through the full Motion Grammar -> Parser -> Motion IR ->
-    /// Semantic Analysis pipeline into a live `SimulationWorld`.
-    pub fn from_universal_doc(doc: &UniversalMotionDoc) -> Result<Self, String> {
-        let ir = parse_universal_doc_to_ir(doc)?;
+    /// Constructs a live `SimulationWorld` directly from a compiled `MotionIrProgram`.
+    pub fn from_ir_program(ir: MotionIrProgram) -> Self {
         let mut world = Self {
             fixed_dt: ir.solver.fixed_dt,
             eval_order: ir.eval_order.clone(),
@@ -94,7 +92,14 @@ impl SimulationWorld {
         }
         world.world_states = compose_hierarchy(&world.eval_order, &world.parents, &world.local_states);
         world.program = Some(ir);
-        Ok(world)
+        world
+    }
+
+    /// Compiles a `UniversalMotionDoc` through the full Motion Grammar -> Parser -> Motion IR ->
+    /// Semantic Analysis pipeline into a live `SimulationWorld`.
+    pub fn from_universal_doc(doc: &UniversalMotionDoc) -> Result<Self, String> {
+        let ir = parse_universal_doc_to_ir(doc)?;
+        Ok(Self::from_ir_program(ir))
     }
 
     pub fn add_entity(&mut self, id: impl Into<String>, parent: Option<String>, state: TransformState) {
