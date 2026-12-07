@@ -365,7 +365,7 @@ impl TileImage {
         let total = (width as usize) * (height as usize) * 4;
         if rgba.len() != total {
             return Err(format!(
-                "[PERIKSA] TileImage::from_rgba8: expected {total} bytes, got {}",
+                "[CHECK] TileImage::from_rgba8: expected {total} bytes, got {}",
                 rgba.len()
             ));
         }

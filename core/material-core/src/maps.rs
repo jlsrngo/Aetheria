@@ -430,7 +430,7 @@ pub fn bake_mesh_maps(
     settings: &MeshMapSettings,
 ) -> Result<BakedMeshMaps, String> {
     if low.verts.is_empty() || low.faces.is_empty() {
-        return Err("[PERIKSA] bake_mesh_maps: low-poly mesh is empty".into());
+        return Err("[CHECK] bake_mesh_maps: low-poly mesh is empty".into());
     }
     let res = settings.resolution.clamp(16, 2048);
     let w = res as usize;

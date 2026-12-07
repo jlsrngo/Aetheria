@@ -113,7 +113,7 @@
         },
         "src/enhanced/tangents.rs": {
           "status": "overlay",
-          "sha256": "56459658fba57b6bcc0b86e6d29775bfc81086270c21b6dcf61423cda1320a2f",
+          "sha256": "919dc1be3ad9002a72ace466b6a4447630170e133e56a0f31e206f7d468fe469",
           "reason": "TextureCraft integration Batch 2A (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Quad-aware corner tangents and opposing-shell welded smooth normals."
         },
         "src/enhanced/transfer.rs": {
@@ -123,7 +123,7 @@
         },
         "src/enhanced/uv_gbuffer.rs": {
           "status": "overlay",
-          "sha256": "c12f79bd7658cffcf6e2d5a8e421da3f2d7fc871d674bf452d6893aa36a09dae",
+          "sha256": "4d12419ba33bc52ff2ecb3e0335c7b40100fb40871cfdf0ca8dce23d1e4c2767",
           "reason": "TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors."
         },
         "src/export.rs": {

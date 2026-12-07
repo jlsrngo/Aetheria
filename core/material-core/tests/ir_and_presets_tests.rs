@@ -130,8 +130,8 @@ fn preset_composition_and_validation_reject_cycles_with_periksa() {
     let g: MaterialGraph = serde_json::from_str(cyclic_json).expect("json parse");
     let err = validate_graph(&g, "test.cyclic").expect_err("must reject cycle");
     assert!(
-        err.starts_with("[PERIKSA]"),
-        "err must start with [PERIKSA]: {err}"
+        err.starts_with("[CHECK]"),
+        "err must start with [CHECK]: {err}"
     );
     assert!(CompiledGraph::compile(&g, "test.cyclic").is_err());
 
@@ -140,7 +140,7 @@ fn preset_composition_and_validation_reject_cycles_with_periksa() {
     let err2 = reg
         .compile_ref(&ref_missing, "test.missing", &BTreeMap::new())
         .unwrap_err();
-    assert!(err2.starts_with("[PERIKSA]"));
+    assert!(err2.starts_with("[CHECK]"));
 }
 
 #[test]

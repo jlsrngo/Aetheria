@@ -715,7 +715,7 @@ pub fn bake_smart_material_with_cache(
 ) -> Result<BakedMaterialMaps, String> {
     if def.layers.is_empty() {
         return Err(format!(
-            "[PERIKSA] bake_smart_material: material '{}' has no layers",
+            "[CHECK] bake_smart_material: material '{}' has no layers",
             def.id
         ));
     }
@@ -723,7 +723,7 @@ pub fn bake_smart_material_with_cache(
     let h = maps.height as usize;
     let total = w * h;
     if w == 0 || h == 0 || maps.covered.len() < total {
-        return Err("[PERIKSA] bake_smart_material: invalid map dimensions or coverage mask".into());
+        return Err("[CHECK] bake_smart_material: invalid map dimensions or coverage mask".into());
     }
     let corner_tangents = forma_core::enhanced::uv_gbuffer::compute_corner_tangents(mesh)?;
 
@@ -779,7 +779,7 @@ pub fn bake_smart_material_with_cache(
             } else {
                 let mdef = registry.get_smart_mask(mask_id).ok_or_else(|| {
                     format!(
-                        "[PERIKSA] bake_smart_material: unknown smart mask '{}'",
+                        "[CHECK] bake_smart_material: unknown smart mask '{}'",
                         mask_id
                     )
                 })?;

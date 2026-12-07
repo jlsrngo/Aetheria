@@ -812,13 +812,13 @@ impl ChannelRegistry {
         let id = meta.id.trim();
         if id.is_empty() || id.chars().any(char::is_whitespace) {
             return Err(format!(
-                "[PERIKSA] channel.id '{}' kosong atau mengandung spasi",
+                "[CHECK] channel.id '{}' is empty or contains whitespace",
                 meta.id
             ));
         }
         if meta.unit.trim().is_empty() {
             return Err(format!(
-                "[PERIKSA] channel '{}' unit tidak boleh kosong",
+                "[CHECK] channel '{}' unit cannot be empty",
                 meta.id
             ));
         }
@@ -828,25 +828,25 @@ impl ChannelRegistry {
             || meta.min >= meta.max
         {
             return Err(format!(
-                "[PERIKSA] channel '{}' rentang min/max/default tidak valid",
+                "[CHECK] channel '{}' invalid min/max/default range",
                 meta.id
             ));
         }
         if meta.value_type == ChannelValueType::Scale && meta.min <= 0.0 {
             return Err(format!(
-                "[PERIKSA] channel '{}' tipe Scale harus min > 0 (dapat {})",
+                "[CHECK] channel '{}' type Scale must have min > 0 (got {})",
                 meta.id, meta.min
             ));
         }
         if meta.default < meta.min || meta.default > meta.max {
             return Err(format!(
-                "[PERIKSA] channel '{}' default di luar [min..=max]",
+                "[CHECK] channel '{}' default outside [min..=max]",
                 meta.id
             ));
         }
         if !self.evaluators.contains_key(&meta.evaluator) {
             return Err(format!(
-                "[PERIKSA] channel '{}' evaluator '{}' belum terdaftar",
+                "[CHECK] channel '{}' evaluator '{}' is not registered",
                 meta.id, meta.evaluator
             ));
         }
@@ -861,20 +861,20 @@ impl ChannelRegistry {
     ) -> Result<(), String> {
         if binding.bone.trim().is_empty() {
             return Err(format!(
-                "[PERIKSA] custom channel '{}' bone kosong",
+                "[CHECK] custom channel '{}' bone is empty",
                 binding.id
             ));
         }
         let axis = binding.axis.trim().to_ascii_lowercase();
         if !matches!(axis.as_str(), "pitch" | "yaw" | "roll" | "x" | "y" | "z") {
             return Err(format!(
-                "[PERIKSA] custom channel '{}' axis '{}' harus pitch/yaw/roll",
+                "[CHECK] custom channel '{}' axis '{}' must be pitch/yaw/roll",
                 binding.id, binding.axis
             ));
         }
         if self.channels.contains_key(&binding.id) {
             return Err(format!(
-                "[PERIKSA] custom channel '{}' bentrok dengan channel bawaan",
+                "[CHECK] custom channel '{}' conflicts with a built-in channel",
                 binding.id
             ));
         }
@@ -911,7 +911,7 @@ impl ChannelRegistry {
     pub fn evaluate(&self, id: &str, raw: f32) -> Result<f32, String> {
         let meta = self.channels.get(id).ok_or_else(|| {
             format!(
-                "[PERIKSA] Channel '{}' tidak terdaftar di ChannelRegistry",
+                "[CHECK] Channel '{}' is not registered in ChannelRegistry",
                 id
             )
         })?;
@@ -943,7 +943,7 @@ impl ChannelRegistry {
             }
             if !visiting.insert(id.to_string()) {
                 return Err(format!(
-                    "[PERIKSA] Siklus dependensi channel terdeteksi pada '{}'",
+                    "[CHECK] Channel dependency cycle detected on '{}'",
                     id
                 ));
             }
@@ -951,7 +951,7 @@ impl ChannelRegistry {
                 for dep in &meta.depends_on {
                     if !map.contains_key(dep) {
                         return Err(format!(
-                            "[PERIKSA] Channel '{}' bergantung pada channel tidak dikenal '{}'",
+                            "[CHECK] Channel '{}' depends on unknown channel '{}'",
                             id, dep
                         ));
                     }
@@ -991,7 +991,7 @@ mod tests {
         assert!(reg
             .evaluate("unknown_ch_xyz", 1.0)
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
         assert!(reg.get("shoulderShrugL").is_some());
         assert!(reg.get("svg.drawProgress").is_some());
         assert!(reg.get("text.trackingPx").is_some());
@@ -1063,6 +1063,6 @@ mod tests {
             depends_on: vec!["a_ch".into()],
         })
         .unwrap();
-        assert!(reg.validate_dependencies().unwrap_err().contains("Siklus"));
+        assert!(reg.validate_dependencies().unwrap_err().contains("cycle"));
     }
 }

@@ -349,8 +349,8 @@ fn g5_missing_uv_rejects_with_periksa_and_g9_is_deterministic_with_1024_timing()
     )
     .unwrap_err();
     assert!(
-        err.starts_with("[PERIKSA]"),
-        "expected [PERIKSA] err: {err}"
+        err.starts_with("[CHECK]"),
+        "expected [CHECK] err: {err}"
     );
 
     // G9 determinism + ~40-node 1024^2 timing

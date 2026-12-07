@@ -58,16 +58,16 @@ impl BindingSelector {
     fn validate(&self, path: &str) -> Result<(), String> {
         match self {
             BindingSelector::Tag { tag } if tag.trim().is_empty() => {
-                Err(format!("[PERIKSA] {path}.tag: empty selector value"))
+                Err(format!("[CHECK] {path}.tag: empty selector value"))
             }
             BindingSelector::Group { group } if group.trim().is_empty() => {
-                Err(format!("[PERIKSA] {path}.group: empty selector value"))
+                Err(format!("[CHECK] {path}.group: empty selector value"))
             }
             BindingSelector::MatId { mat_id } if mat_id.trim().is_empty() => {
-                Err(format!("[PERIKSA] {path}.mat_id: empty selector value"))
+                Err(format!("[CHECK] {path}.mat_id: empty selector value"))
             }
             BindingSelector::Part { part } if part.trim().is_empty() => {
-                Err(format!("[PERIKSA] {path}.part: empty selector value"))
+                Err(format!("[CHECK] {path}.part: empty selector value"))
             }
             _ => Ok(()),
         }
@@ -221,11 +221,11 @@ pub struct ResolvedBinding {
     pub compiled: CompiledGraph,
 }
 
-fn ensure_periksa(path: &str, err: String) -> String {
-    if err.trim_start().starts_with("[PERIKSA]") {
+fn ensure_check(path: &str, err: String) -> String {
+    if err.trim_start().starts_with("[CHECK]") {
         err
     } else {
-        format!("[PERIKSA] {path}: {err}")
+        format!("[CHECK] {path}: {err}")
     }
 }
 
@@ -237,26 +237,26 @@ fn explicit_param_keys(mref: &MaterialRef) -> BTreeSet<String> {
 }
 
 /// Parses, validates, compiles, and transactionally commits a JSON `MaterialDocument`.
-/// On any parse or semantic error, `sys` is rolled back untouched and returns `[PERIKSA] <path>: ...`.
+/// On any parse or semantic error, `sys` is rolled back untouched and returns `[CHECK] <path>: ...`.
 pub fn eval_material_doc(
     sys: &mut MaterialSystem,
     registry: &PresetRegistry,
     json_src: &str,
 ) -> Result<MaterialObservation, String> {
     if json_src.trim().is_empty() {
-        return Err("[PERIKSA] doc: empty MaterialDocument input".into());
+        return Err("[CHECK] doc: empty MaterialDocument input".into());
     }
     let doc: MaterialDocument = serde_json::from_str(json_src)
-        .map_err(|e| format!("[PERIKSA] doc.parse: invalid JSON: {e}"))?;
+        .map_err(|e| format!("[CHECK] doc.parse: invalid JSON: {e}"))?;
 
     if doc.version != MATERIAL_IR_VERSION {
         return Err(format!(
-            "[PERIKSA] doc.version: expected {}, got {}",
+            "[CHECK] doc.version: expected {}, got {}",
             MATERIAL_IR_VERSION, doc.version
         ));
     }
     if doc.materials.is_empty() && doc.bindings.is_empty() {
-        return Err("[PERIKSA] doc: document must define materials or bindings".into());
+        return Err("[CHECK] doc: document must define materials or bindings".into());
     }
 
     let mut working = sys.clone();
@@ -265,12 +265,12 @@ pub fn eval_material_doc(
         let path = format!("doc.materials.{id}");
         if id.trim().is_empty() {
             return Err(format!(
-                "[PERIKSA] {path}: material identifier cannot be empty"
+                "[CHECK] {path}: material identifier cannot be empty"
             ));
         }
         let compiled = registry
             .compile_ref(mref, &path, &BTreeMap::new())
-            .map_err(|e| ensure_periksa(&path, e))?;
+            .map_err(|e| ensure_check(&path, e))?;
         // Dry-run one sample to ensure runtime ops and constant expressions evaluate cleanly
         let _probe = compiled.evaluate(&SurfaceSample::default());
         working.materials.insert(id.clone(), mref.clone());
@@ -284,12 +284,12 @@ pub fn eval_material_doc(
             BindingTarget::Name(id) => {
                 if id.trim().is_empty() {
                     return Err(format!(
-                        "[PERIKSA] {path}.material: material identifier cannot be empty"
+                        "[CHECK] {path}.material: material identifier cannot be empty"
                     ));
                 }
                 if !working.compiled.contains_key(id) {
                     return Err(format!(
-                        "[PERIKSA] {path}.material: unknown material '{id}'"
+                        "[CHECK] {path}.material: unknown material '{id}'"
                     ));
                 }
             }
@@ -297,7 +297,7 @@ pub fn eval_material_doc(
                 let mpath = format!("{path}.material");
                 let compiled = registry
                     .compile_ref(mref, &mpath, &BTreeMap::new())
-                    .map_err(|e| ensure_periksa(&mpath, e))?;
+                    .map_err(|e| ensure_check(&mpath, e))?;
                 let _probe = compiled.evaluate(&SurfaceSample::default());
             }
         }
@@ -386,7 +386,7 @@ pub fn resolve_binding(
     let (mat_id, mref, path) = match &rule.material {
         BindingTarget::Name(id) => {
             let mref = sys.materials.get(id).ok_or_else(|| {
-                format!("[PERIKSA] bindings[{idx}].material: unknown material '{id}'")
+                format!("[CHECK] bindings[{idx}].material: unknown material '{id}'")
             })?;
             (id.clone(), mref, format!("materials.{id}"))
         }
@@ -406,7 +406,7 @@ pub fn resolve_binding(
     }
     let graph = registry
         .resolve_ref(mref, &path, &merged_overrides)
-        .map_err(|e| ensure_periksa(&path, e))?;
+        .map_err(|e| ensure_check(&path, e))?;
     validate_graph(&graph, &path)?;
     let compiled = CompiledGraph::compile(&graph, &path)?;
 
@@ -429,7 +429,7 @@ pub fn load_sidecar_material_system(
     }
     let text = std::fs::read_to_string(&sidecar).map_err(|e| {
         format!(
-            "[PERIKSA] sidecar '{}': failed to read: {e}",
+            "[CHECK] sidecar '{}': failed to read: {e}",
             sidecar.display()
         )
     })?;

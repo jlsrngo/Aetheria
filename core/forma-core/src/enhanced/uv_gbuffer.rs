@@ -101,7 +101,7 @@ impl UvGBuffer {
             }
             if !tri.has_uvs {
                 return Err(format!(
-                    "[PERIKSA] UvGBuffer::build_from_view: face {} (tri {ti}) has incomplete UVs",
+                    "[CHECK] UvGBuffer::build_from_view: face {} (tri {ti}) has incomplete UVs",
                     tri.face_idx
                 ));
             }
@@ -130,7 +130,7 @@ impl UvGBuffer {
             }
             if f.uvs.len() != f.verts.len() || f.uvs.is_empty() {
                 return Err(format!(
-                    "[PERIKSA] UvGBuffer::build: face {fi} has incomplete UVs"
+                    "[CHECK] UvGBuffer::build: face {fi} has incomplete UVs"
                 ));
             }
         }

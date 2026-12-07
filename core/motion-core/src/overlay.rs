@@ -212,7 +212,7 @@ impl Default for MotionPersonalitySpec {
 impl MotionPersonalitySpec {
     pub fn validate(&self) -> Result<(), String> {
         if self.id.trim().is_empty() {
-            return Err("[PERIKSA] MotionPersonalitySpec.id wajib diisi".into());
+            return Err("[CHECK] MotionPersonalitySpec.id is required".into());
         }
         let checks = [
             ("cadenceScale", self.cadence_scale, 0.4, 2.2),
@@ -224,7 +224,7 @@ impl MotionPersonalitySpec {
         for (name, v, lo, hi) in checks {
             if !v.is_finite() || v < lo || v > hi {
                 return Err(format!(
-                    "[PERIKSA] MotionPersonalitySpec.{}={} harus dalam [{lo}..={hi}]",
+                    "[CHECK] MotionPersonalitySpec.{}={} must be in [{lo}..={hi}]",
                     name, v
                 ));
             }
@@ -387,6 +387,6 @@ mod tests {
             cadence_scale: 9.0,
             ..confident
         };
-        assert!(bad_p.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(bad_p.validate().unwrap_err().contains("[CHECK]"));
     }
 }

@@ -94,10 +94,10 @@ impl PresetRegistry {
 
     pub fn register_smart_mask_json(&mut self, json_str: &str) -> Result<String, String> {
         let def: SmartMaskDef = serde_json::from_str(json_str)
-            .map_err(|e| format!("[PERIKSA] smart_mask: invalid JSON: {e}"))?;
+            .map_err(|e| format!("[CHECK] smart_mask: invalid JSON: {e}"))?;
         let id = def.id.trim().to_string();
         if id.is_empty() {
-            return Err("[PERIKSA] smart_mask id cannot be empty".into());
+            return Err("[CHECK] smart_mask id cannot be empty".into());
         }
         self.smart_masks.insert(id.clone(), def);
         Ok(id)
@@ -113,10 +113,10 @@ impl PresetRegistry {
 
     pub fn register_smart_material_json(&mut self, json_str: &str) -> Result<String, String> {
         let def: SmartMaterialDef = serde_json::from_str(json_str)
-            .map_err(|e| format!("[PERIKSA] smart_material: invalid JSON: {e}"))?;
+            .map_err(|e| format!("[CHECK] smart_material: invalid JSON: {e}"))?;
         let id = def.id.trim().to_string();
         if id.is_empty() {
-            return Err("[PERIKSA] smart_material id cannot be empty".into());
+            return Err("[CHECK] smart_material id cannot be empty".into());
         }
         self.smart_materials.insert(id.clone(), def);
         Ok(id)
@@ -129,10 +129,10 @@ impl PresetRegistry {
     pub fn register_json_str(&mut self, name: &str, json_str: &str) -> Result<(), String> {
         let trimmed = name.trim();
         if trimmed.is_empty() {
-            return Err("[PERIKSA] preset name cannot be empty".into());
+            return Err("[CHECK] preset name cannot be empty".into());
         }
         let parsed: MaterialRef = serde_json::from_str(json_str)
-            .map_err(|e| format!("[PERIKSA] preset '{trimmed}': invalid JSON: {e}"))?;
+            .map_err(|e| format!("[CHECK] preset '{trimmed}': invalid JSON: {e}"))?;
         // Validate eagerly (inline graph or composition target if already registered)
         if let MaterialRef::Inline(ref g) = parsed {
             crate::ir::validate_graph(g, &format!("presets.{trimmed}"))?;
@@ -159,7 +159,7 @@ impl PresetRegistry {
     ) -> Result<MaterialGraph, String> {
         if depth > 8 {
             return Err(format!(
-                "[PERIKSA] {path}: preset composition recursion depth exceeded 8"
+                "[CHECK] {path}: preset composition recursion depth exceeded 8"
             ));
         }
         let mut graph = match mref {
@@ -168,7 +168,7 @@ impl PresetRegistry {
                 let target = self
                     .presets
                     .get(preset)
-                    .ok_or_else(|| format!("[PERIKSA] {path}.preset: unknown preset '{preset}'"))?;
+                    .ok_or_else(|| format!("[CHECK] {path}.preset: unknown preset '{preset}'"))?;
                 let mut merged = params.clone();
                 for (k, v) in overrides {
                     merged.insert(k.clone(), *v);
@@ -179,7 +179,7 @@ impl PresetRegistry {
         for (k, v) in overrides {
             if !v.is_finite() {
                 return Err(format!(
-                    "[PERIKSA] {path}.params.{k}: non-finite parameter override"
+                    "[CHECK] {path}.params.{k}: non-finite parameter override"
                 ));
             }
             graph.params.insert(k.clone(), *v);

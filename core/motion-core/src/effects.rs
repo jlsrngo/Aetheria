@@ -107,14 +107,14 @@ pub fn validate_effects(effects: &[EffectSpec], owner: &str) -> Result<(), Strin
         let id = eff.id.trim();
         if id.is_empty() || !ids.insert(id) {
             return Err(format!(
-                "[PERIKSA] {}.effects[{}] id kosong atau duplikat '{}'",
+                "[CHECK] {}.effects[{}] empty or duplicate id '{}'",
                 owner, idx, eff.id
             ));
         }
         let k = eff.kind.trim().to_ascii_lowercase();
         if !KNOWN_EFFECT_KINDS.contains(&k.as_str()) {
             return Err(format!(
-                "[PERIKSA] {}.effects[{}].kind='{}' tidak dikenal (valid: [{}])",
+                "[CHECK] {}.effects[{}].kind='{}' is unknown (valid: [{}])",
                 owner,
                 idx,
                 eff.kind,
@@ -124,7 +124,7 @@ pub fn validate_effects(effects: &[EffectSpec], owner: &str) -> Result<(), Strin
         if let Some(span) = eff.t {
             if !span[0].is_finite() || !span[1].is_finite() || span[0] < 0.0 || span[1] <= span[0] {
                 return Err(format!(
-                    "[PERIKSA] {}.effects[{}].t=[{}, {}] tidak valid (harus 0 <= t0 < t1)",
+                    "[CHECK] {}.effects[{}].t=[{}, {}] is invalid (must satisfy 0 <= t0 < t1)",
                     owner, idx, span[0], span[1]
                 ));
             }
@@ -138,7 +138,7 @@ pub fn validate_effects(effects: &[EffectSpec], owner: &str) -> Result<(), Strin
             || eff.radius > 256.0
         {
             return Err(format!(
-                "[PERIKSA] {}.effects[{}] memiliki angka out-of-range atau NaN/Inf",
+                "[CHECK] {}.effects[{}] has out-of-range or NaN/Inf values",
                 owner, idx
             ));
         }

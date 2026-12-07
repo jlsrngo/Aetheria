@@ -2,7 +2,7 @@
 //!
 //! Validates overlapping multi-engine motion claims (`Mocap`, `Locomotion`, `IK`, `Physics`,
 //! `Secondary`, `Facial`, `Camera`, `Html2d`), rejects conflicting simultaneous `Override`
-//! writes without blend rules (`[PERIKSA]`), arbitrates `Carry` vs `Physics` handoffs, and
+//! writes without blend rules (`[CHECK]`), arbitrates `Carry` vs `Physics` handoffs, and
 //! emits a deterministic 8-stage execution schedule.
 
 use crate::interaction::InteractionActionKind;
@@ -147,31 +147,31 @@ pub fn coordinate_motion_claims(
     for c in claims {
         if c.claim_id.trim().is_empty() || c.entity_id.trim().is_empty() {
             return Err(
-                "[PERIKSA] MotionClaim requires non-empty claimId and entityId".to_string(),
+                "[CHECK] MotionClaim requires non-empty claimId and entityId".to_string(),
             );
         }
         if c.joints.is_empty() {
             return Err(format!(
-                "[PERIKSA] MotionClaim '{}' must declare at least one JointGroup",
+                "[CHECK] MotionClaim '{}' must declare at least one JointGroup",
                 c.claim_id
             ));
         }
         if !c.from_t.is_finite() || !c.to_t.is_finite() || c.from_t < 0.0 || c.to_t <= c.from_t {
             return Err(format!(
-                "[PERIKSA] MotionClaim '{}' invalid time interval [{}, {}]",
+                "[CHECK] MotionClaim '{}' invalid time interval [{}, {}]",
                 c.claim_id, c.from_t, c.to_t
             ));
         }
         if !c.weight.is_finite() || c.weight < 0.0 || c.weight > 1.0 {
             return Err(format!(
-                "[PERIKSA] MotionClaim '{}' weight {} must be within [0, 1]",
+                "[CHECK] MotionClaim '{}' weight {} must be within [0, 1]",
                 c.claim_id, c.weight
             ));
         }
         if let Some(bw) = c.blend_window_sec {
             if !bw.is_finite() || bw < 0.0 {
                 return Err(format!(
-                    "[PERIKSA] MotionClaim '{}' blendWindowSec {} must be >= 0",
+                    "[CHECK] MotionClaim '{}' blendWindowSec {} must be >= 0",
                     c.claim_id, bw
                 ));
             }
@@ -203,7 +203,7 @@ pub fn coordinate_motion_claims(
                     || b.blend_window_sec.unwrap_or(0.0) > 1e-4;
                 if !has_blend {
                     return Err(format!(
-                        "[PERIKSA] Conflict on entity '{}' joint '{:?}' in [{:.2}s..{:.2}s]: \
+                        "[CHECK] Conflict on entity '{}' joint '{:?}' in [{:.2}s..{:.2}s]: \
                          claims '{}' ({:?}) and '{}' ({:?}) both request Override without BlendMode::Additive or blendWindowSec",
                         a.entity_id,
                         joint,
@@ -263,7 +263,7 @@ pub fn coordinate_motion_claims(
                 )
             {
                 return Err(format!(
-                    "[PERIKSA] Un-arbitrated PropTransform Override conflict on '{}' between '{}' and '{}'",
+                    "[CHECK] Un-arbitrated PropTransform Override conflict on '{}' between '{}' and '{}'",
                     a.entity_id, a.claim_id, b.claim_id
                 ));
             }
@@ -302,7 +302,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn rejects_overlapping_base_override_without_blend_with_periksa() {
+    fn rejects_overlapping_base_override_without_blend_with_check() {
         let claims = vec![
             MotionClaim {
                 claim_id: "mocap_base".to_string(),
@@ -331,7 +331,7 @@ mod tests {
         ];
         let err =
             coordinate_motion_claims(&claims).expect_err("overlapping base override must fail");
-        assert!(err.starts_with("[PERIKSA]"));
+        assert!(err.starts_with("[CHECK]"));
         assert!(err.contains("LowerBody"));
     }
 

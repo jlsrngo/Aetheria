@@ -179,7 +179,7 @@ pub fn compute_quad_aware_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>
     for (fi, f) in mesh.faces.iter().enumerate() {
         if f.uvs.len() != f.verts.len() || f.uvs.is_empty() {
             return Err(format!(
-                "[PERIKSA] compute_corner_tangents: face {fi} lacks complete UVs ({} != {})",
+                "[CHECK] compute_corner_tangents: face {fi} lacks complete UVs ({} != {})",
                 f.uvs.len(),
                 f.verts.len()
             ));

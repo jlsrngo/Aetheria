@@ -47,7 +47,7 @@ pub fn normalize_keyframes(mut keys: Vec<ScalarKeyframe>) -> Result<Vec<ScalarKe
         .iter()
         .any(|k| !k.t.is_finite() || !k.value.is_finite())
     {
-        return Err("[PERIKSA] Keyframe mengandung waktu atau nilai NaN/Inf".into());
+        return Err("[CHECK] Keyframe contains NaN/Inf time or value".into());
     }
     let mut indexed: Vec<(usize, ScalarKeyframe)> = keys.drain(..).enumerate().collect();
     indexed.sort_by(|(ia, a), (ib, b)| a.t.total_cmp(&b.t).then_with(|| ia.cmp(ib)));
@@ -475,7 +475,7 @@ pub fn tangent_to_yaw_deg(tangent: Vec3, fallback_yaw_deg: f32) -> f32 {
 /// Monotonic piecewise-linear clip retiming map `source_time = f(output_time)` (`gerak/FASE-1`).
 ///
 /// Each knot is `(output_t, source_t)`. Rejects non-finite, negative, duplicate-or-reversing knots
-/// with `[PERIKSA]` so planted foot contacts and temporal landmarks are never silently reversed.
+/// with `[CHECK]` so planted foot contacts and temporal landmarks are never silently reversed.
 pub fn retime_monotonic_time(
     output_t: f32,
     knots: &[(f32, f32)],
@@ -483,30 +483,30 @@ pub fn retime_monotonic_time(
 ) -> Result<f32, String> {
     if !output_t.is_finite() || !duration_out.is_finite() || duration_out <= 0.0 {
         return Err(
-            "[PERIKSA] retime_monotonic_time memerlukan output_t & duration_out finite > 0".into(),
+            "[CHECK] retime_monotonic_time requires finite output_t & duration_out > 0".into(),
         );
     }
     if knots.len() < 2 {
         return Err(
-            "[PERIKSA] retime_monotonic_time memerlukan minimal 2 knot (output_t, source_t)".into(),
+            "[CHECK] retime_monotonic_time requires at least 2 knots (output_t, source_t)".into(),
         );
     }
     for (i, &(ot, st)) in knots.iter().enumerate() {
         if !ot.is_finite() || !st.is_finite() || ot < 0.0 || st < 0.0 {
             return Err(format!(
-                "[PERIKSA] knot[{i}] mengandung waktu negatif atau non-finite"
+                "[CHECK] knot[{i}] contains negative or non-finite time"
             ));
         }
         if i > 0 {
             let (prev_o, prev_s) = knots[i - 1];
             if ot <= prev_o {
                 return Err(format!(
-                    "[PERIKSA] retime output_t harus menaik ketat pada knot[{i}] ({ot} <= {prev_o})"
+                    "[CHECK] retime output_t must be strictly increasing at knot[{i}] ({ot} <= {prev_o})"
                 ));
             }
             if st < prev_s {
                 return Err(format!(
-                    "[PERIKSA] retime source_t tidak boleh mundur/reverse pada knot[{i}] ({st} < {prev_s})"
+                    "[CHECK] retime source_t must not reverse/decrease at knot[{i}] ({st} < {prev_s})"
                 ));
             }
         }
@@ -641,6 +641,6 @@ mod tests {
         assert!((retime_monotonic_time(1.0, &retime_knots, 2.0).unwrap() - 0.5).abs() < 1e-5);
         assert!((retime_monotonic_time(1.5, &retime_knots, 2.0).unwrap() - 1.25).abs() < 1e-5);
         let reverse_err = retime_monotonic_time(0.5, &[(0.0, 1.0), (1.0, 0.5)], 1.0).unwrap_err();
-        assert!(reverse_err.contains("[PERIKSA]"));
+        assert!(reverse_err.contains("[CHECK]"));
     }
 }

@@ -127,7 +127,7 @@ fn g8_grammar_spec_size_and_30_valid_30_invalid_plus_rollback() {
         assert!(obs.binding_count >= 1);
     }
 
-    // 2. 30 invalid documents — each must return Err starting with [PERIKSA]
+    // 2. 30 invalid documents — each must return Err starting with [CHECK]
     let invalid_docs = vec![
         "",
         "   \n  ",
@@ -172,8 +172,8 @@ fn g8_grammar_spec_size_and_30_valid_30_invalid_plus_rollback() {
         let err = eval_material_doc(&mut sys, &reg, bad)
             .expect_err(&format!("invalid doc #{idx} unexpectedly succeeded"));
         assert!(
-            err.contains("[PERIKSA]"),
-            "invalid doc #{idx} error missing [PERIKSA]: {err}"
+            err.contains("[CHECK]"),
+            "invalid doc #{idx} error missing [CHECK]: {err}"
         );
         assert_eq!(
             sys.state_hash(),

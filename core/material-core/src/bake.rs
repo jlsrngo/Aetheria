@@ -128,12 +128,12 @@ pub fn compute_mesh_tangents(
     mesh: &PolyMesh,
 ) -> Result<Vec<Vec<[f32; 4]>>, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
-        return Err(format!("[PERIKSA] bagian {part_name} kosong"));
+        return Err(format!("[CHECK] part {part_name} is empty"));
     }
     for (fi, f) in mesh.faces.iter().enumerate() {
         if f.uvs.len() != f.verts.len() || f.uvs.is_empty() {
             return Err(format!(
-                "[PERIKSA] bagian {part_name} (face {fi}) tidak punya UV; jalankan unwrap Forma"
+                "[CHECK] part {part_name} (face {fi}) has no UVs; run Forma unwrap"
             ));
         }
     }
@@ -182,7 +182,7 @@ pub fn bake_material(
     let corner_tangents = compute_mesh_tangents(part_name, mesh)?;
     if signals.ao.len() != mesh.verts.len() {
         return Err(format!(
-            "[PERIKSA] surface signals vert count ({}) != mesh.verts.len() ({})",
+            "[CHECK] surface signals vert count ({}) != mesh.verts.len() ({})",
             signals.ao.len(),
             mesh.verts.len()
         ));

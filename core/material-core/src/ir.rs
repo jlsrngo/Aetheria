@@ -642,26 +642,26 @@ pub enum MaterialRef {
 pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, String> {
     if graph.version != MATERIAL_IR_VERSION {
         return Err(format!(
-            "[PERIKSA] {path}.version: expected {}, got {}",
+            "[CHECK] {path}.version: expected {}, got {}",
             MATERIAL_IR_VERSION, graph.version
         ));
     }
     for (pname, pval) in &graph.params {
         if !pval.is_finite() {
             return Err(format!(
-                "[PERIKSA] {path}.params.{pname}: non-finite parameter value"
+                "[CHECK] {path}.params.{pname}: non-finite parameter value"
             ));
         }
     }
 
     let check_ref = |inp: &NodeInput, field: &str| -> Result<(), String> {
         if !inp.is_finite() {
-            return Err(format!("[PERIKSA] {path}.{field}: non-finite literal"));
+            return Err(format!("[CHECK] {path}.{field}: non-finite literal"));
         }
         if let Some(id) = inp.referenced_node() {
             if !graph.nodes.contains_key(id) {
                 return Err(format!(
-                    "[PERIKSA] {path}.{field}: unknown node reference '{id}'"
+                    "[CHECK] {path}.{field}: unknown node reference '{id}'"
                 ));
             }
         }
@@ -696,7 +696,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
             if let Some(dep) = inp.referenced_node() {
                 if dep == nid {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: self-referential cycle"
+                        "[CHECK] {path}.nodes.{nid}: self-referential cycle"
                     ));
                 }
                 if let Some(set) = dependents.get_mut(dep) {
@@ -712,7 +712,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
             NodeOp::Param { name } => {
                 if !graph.params.contains_key(name) {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}.name: unknown param '{name}'"
+                        "[CHECK] {path}.nodes.{nid}.name: unknown param '{name}'"
                     ));
                 }
             }
@@ -722,41 +722,41 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
             } => {
                 if tag.as_deref().unwrap_or("").trim().is_empty() {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}.tag: tag_mask requires non-empty tag"
+                        "[CHECK] {path}.nodes.{nid}.tag: tag_mask requires non-empty tag"
                     ));
                 }
             }
             NodeOp::Noise { scale, octaves, .. } => {
                 if !scale.is_finite() || *scale <= 0.0 || *octaves == 0 || *octaves > 8 {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: invalid noise scale/octaves"
+                        "[CHECK] {path}.nodes.{nid}: invalid noise scale/octaves"
                     ));
                 }
             }
             NodeOp::Cells { scale, jitter, .. } => {
                 if !scale.is_finite() || *scale <= 0.0 || !jitter.is_finite() {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: invalid cells parameters"
+                        "[CHECK] {path}.nodes.{nid}: invalid cells parameters"
                     ));
                 }
             }
             NodeOp::Stripes { freq, duty, .. } => {
                 if !freq.is_finite() || *freq <= 0.0 || !duty.is_finite() {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: invalid stripes parameters"
+                        "[CHECK] {path}.nodes.{nid}: invalid stripes parameters"
                     ));
                 }
             }
             NodeOp::Weave { freq_u, freq_v, .. } => {
                 if !freq_u.is_finite() || *freq_u <= 0.0 || !freq_v.is_finite() || *freq_v <= 0.0 {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: invalid weave frequencies"
+                        "[CHECK] {path}.nodes.{nid}: invalid weave frequencies"
                     ));
                 }
             }
             NodeOp::Repeat { period, .. } => {
                 if !period.is_finite() || *period <= 1e-6 {
-                    return Err(format!("[PERIKSA] {path}.nodes.{nid}.period: must be > 0"));
+                    return Err(format!("[CHECK] {path}.nodes.{nid}.period: must be > 0"));
                 }
             }
             NodeOp::Gradient { stops, .. } => {
@@ -766,7 +766,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                         .any(|s| !s.pos.is_finite() || !s.color.is_finite())
                 {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}.stops: need >= 2 finite gradient stops"
+                        "[CHECK] {path}.nodes.{nid}.stops: need >= 2 finite gradient stops"
                     ));
                 }
             }
@@ -782,13 +782,13 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     .all(|v| v.is_finite())
                     || (*in_max - *in_min).abs() < 1e-12
                 {
-                    return Err(format!("[PERIKSA] {path}.nodes.{nid}: invalid remap range"));
+                    return Err(format!("[CHECK] {path}.nodes.{nid}: invalid remap range"));
                 }
             }
             NodeOp::Pow { exp, .. } => {
                 if !exp.is_finite() {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}.exp: non-finite exponent"
+                        "[CHECK] {path}.nodes.{nid}.exp: non-finite exponent"
                     ));
                 }
             }
@@ -801,7 +801,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                 if let SdfShape::Polygon { points } = shape {
                     if points.len() < 3 || !feather.is_finite() {
                         return Err(format!(
-                            "[PERIKSA] {path}.nodes.{nid}: SDF polygon needs >= 3 points"
+                            "[CHECK] {path}.nodes.{nid}: SDF polygon needs >= 3 points"
                         ));
                     }
                 }
@@ -822,7 +822,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                         if let Some(p) = pname {
                             if !graph.params.contains_key(p) {
                                 return Err(format!(
-                                    "[PERIKSA] {path}.nodes.{nid}.{label}: unknown param '{p}'"
+                                    "[CHECK] {path}.nodes.{nid}.{label}: unknown param '{p}'"
                                 ));
                             }
                         }
@@ -832,7 +832,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
             NodeOp::Blend { factor, .. } => {
                 if !factor.is_finite() {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}.factor: non-finite blend factor"
+                        "[CHECK] {path}.nodes.{nid}.factor: non-finite blend factor"
                     ));
                 }
             }
@@ -850,7 +850,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     || *gamma <= 0.0
                     || (*in_high - *in_low).abs() < 1e-6
                 {
-                    return Err(format!("[PERIKSA] {path}.nodes.{nid}: invalid levels range"));
+                    return Err(format!("[CHECK] {path}.nodes.{nid}: invalid levels range"));
                 }
             }
             NodeOp::WearMask {
@@ -866,7 +866,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     || *noise_scale <= 0.0
                 {
                     return Err(format!(
-                        "[PERIKSA] {path}.nodes.{nid}: invalid wear_mask parameters"
+                        "[CHECK] {path}.nodes.{nid}: invalid wear_mask parameters"
                     ));
                 }
             }
@@ -898,7 +898,7 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
 
     if order.len() != graph.nodes.len() {
         return Err(format!(
-            "[PERIKSA] {path}.nodes: cyclic dependency detected"
+            "[CHECK] {path}.nodes: cyclic dependency detected"
         ));
     }
     Ok(order)

@@ -3,7 +3,7 @@
 //! Computes a single `ResolvedWorldTransform` per entity (shared by renderer, camera,
 //! `focusTarget`, and `reachTarget`), resolves semantic anchors (`center`, `top`, `bottom`,
 //! `handle`, custom), supports `grab`/`release`/`attach`/`detach`/`push`/`place`, and rejects
-//! cyclic attachment graphs with `[PERIKSA]`.
+//! cyclic attachment graphs with `[CHECK]`.
 
 use crate::interpolation::Transform3D;
 use glam::{Quat, Vec3};
@@ -142,7 +142,7 @@ impl AttachmentGraph {
         for e in &self.edges {
             if e.child_id == e.parent_id {
                 return Err(format!(
-                    "[PERIKSA] Siklus attachment mandiri pada '{}'",
+                    "[CHECK] Self-attachment cycle on '{}'",
                     e.child_id
                 ));
             }
@@ -168,7 +168,7 @@ impl AttachmentGraph {
             }
             if !visiting.insert(node) {
                 return Err(format!(
-                    "[PERIKSA] Siklus attachment terdeteksi melibatkan '{}'",
+                    "[CHECK] Attachment cycle detected involving '{}'",
                     node
                 ));
             }
@@ -468,7 +468,7 @@ pub fn evaluate_partner_handoff(
         || spec.receiver_actor_id.trim().is_empty()
         || spec.giver_actor_id.trim() == spec.receiver_actor_id.trim()
     {
-        return Err("[PERIKSA] PartnerHandoffSpec membutuhkan dua aktor berbeda".into());
+        return Err("[CHECK] PartnerHandoffSpec requires two distinct actors".into());
     }
     if !t.is_finite()
         || !spec.exchange_t.is_finite()
@@ -478,7 +478,7 @@ pub fn evaluate_partner_handoff(
         || spec.max_contact_gap_m <= 0.0
     {
         return Err(
-            "[PERIKSA] PartnerHandoffSpec memiliki parameter waktu/jarak tidak valid".into(),
+            "[CHECK] PartnerHandoffSpec has invalid timing/distance parameters".into(),
         );
     }
     let gap = giver_hand_pos.distance(receiver_hand_pos);
@@ -645,7 +645,7 @@ mod tests {
         assert!(r2["cup"].attached_to.is_none());
         assert!((r2["cup"].world.pos - Vec3::new(1.5, 0.85, 0.8)).length() < 1e-5);
 
-        // Cycle detection rejects A -> B -> A with [PERIKSA]
+        // Cycle detection rejects A -> B -> A with [CHECK]
         let mut cyclic = AttachmentGraph::default();
         cyclic.add_edge(AttachmentEdge {
             child_id: "a".into(),
@@ -666,7 +666,7 @@ mod tests {
         let err = cyclic
             .validate_acyclic(&["a".into(), "b".into()])
             .unwrap_err();
-        assert!(err.contains("[PERIKSA]") && err.contains("Siklus"));
+        assert!(err.contains("[CHECK]") && err.contains("cycle"));
 
         // Partner handoff synchronizes phase, contact distance, and atomic ownership transfer
         let handoff = PartnerHandoffSpec {
