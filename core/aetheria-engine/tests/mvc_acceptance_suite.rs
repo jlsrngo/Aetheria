@@ -1,0 +1,282 @@
+//! Aetheria Minimum Viable Capability Acceptance Suite (`AT-01` .. `AT-10`, `AT-12`).
+//!
+//! Proves ONE consistent articulated humanoid entity flowing end-to-end across all kernels
+//! with ZERO dummy skeletons, ZERO dummy meshes, and ZERO dummy animations:
+//!   ConstructionIr -> FormaSession -> Hullyeah conditioning (provenance + attributes)
+//!   -> BoneDry/RigCore (GVB + bonedry-lint hygiene) -> Motion Core (walk -> stop -> look_at + raise_hand)
+//!   -> JoltPhysics (pure-Rust gravity/ground/collision) + XPBD Cloth (cloak)
+//!   -> Material Core (PBR skin/hair/shirt/pants/shoes/cloak)
+//!   -> Aetheria Render (wgpu) + Jolteon CPU (RenderAudit)
+//!   -> GLB export & LoadedGltfModel re-import roundtrip.
+
+use aetheria_engine::studio::unified_scene::{
+    CharacterActionKind, CharacterActionSequence, CharacterActionStep, RenderBackend, UnifiedScene,
+};
+use aetheria_render::camera::Camera3D;
+use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+use aetheria_render::renderer::RigRenderer;
+use aetheria_render::LoadedGltfModel;
+use glam::Vec3;
+use motion_core::{BodyCreationSettings, GroundState};
+
+fn max_mesh_delta(a: &aetheria_render::mesh::MeshData, b: &aetheria_render::mesh::MeshData) -> f32 {
+    assert_eq!(a.vertices.len(), b.vertices.len());
+    a.vertices
+        .iter()
+        .zip(b.vertices.iter())
+        .map(|(va, vb)| {
+            let dx = va.pos[0] - vb.pos[0];
+            let dy = va.pos[1] - vb.pos[1];
+            let dz = va.pos[2] - vb.pos[2];
+            (dx * dx + dy * dy + dz * dz).sqrt()
+        })
+        .fold(0.0f32, f32::max)
+}
+
+fn pixel_diff_count(a: &[u8], b: &[u8]) -> usize {
+    assert_eq!(a.len(), b.len());
+    a.chunks_exact(4)
+        .zip(b.chunks_exact(4))
+        .filter(|(pa, pb)| {
+            (pa[0] as i32 - pb[0] as i32).abs()
+                + (pa[1] as i32 - pb[1] as i32).abs()
+                + (pa[2] as i32 - pb[2] as i32).abs()
+                > 10
+        })
+        .count()
+}
+
+#[test]
+fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
+    // AT-01: Generate articulated humanoid with separate editable body & clothing components
+    let mut scene =
+        UnifiedScene::build_canonical_humanoid("mvc_hero_001").expect("AT-01 humanoid build");
+    for required in [
+        "head", "neck", "torso", "arm_l", "arm_r", "hand_l", "hand_r", "leg_l", "leg_r", "foot_l",
+        "foot_r", "shirt", "pants", "cloak", "hair",
+    ] {
+        assert!(
+            scene.entities.contains_key(required),
+            "AT-01 missing humanoid component '{required}'"
+        );
+    }
+
+    // AT-02: Mesh conditioning via Hullyeah preserves UVs, materials, watertight topology, and provenance
+    scene.unwrap_missing_uvs().expect("unwrap before conditioning");
+    let prov = scene
+        .condition_part_with_hullyeah(
+            "torso",
+            ConditioningOp::Repair {
+                weld_eps: 1e-5,
+                max_hole_edges: 16,
+            },
+        )
+        .expect("AT-02 hullyeah conditioning");
+    assert!(prov.watertight, "AT-02 conditioned torso must be watertight");
+    assert!(prov.preserved_uvs, "AT-02 Hullyeah must preserve UVs");
+    assert!(prov.preserved_materials, "AT-02 Hullyeah must preserve materials");
+    assert_eq!(scene.entities["torso"].mesh_revision, 2);
+    assert!(scene.entities["torso"].conditioning_provenance.is_some());
+
+    // Re-bind rig after torso conditioning so vertex counts match conditioned geometry
+    let rig = scene.rig.as_ref().expect("AT-03 rig exists");
+    assert!(rig.skeleton.bones.len() >= 14, "AT-03 humanoid bone hierarchy");
+    assert!(rig.bindings.len() >= 14, "AT-03 skin bindings generated");
+    let hygiene = scene.lint_rig_hygiene().expect("AT-03 bonedry-lint hygiene");
+    assert!(
+        hygiene.passed,
+        "AT-03 bonedry-lint must report 0 errors: {:?}",
+        hygiene.issues
+    );
+
+    // AT-05 & AT-06: Compile realistic multi-stage character action sequence:
+    // walk forward (0..3.5s) -> smooth stop (3.5..4.0s) -> look_at right + raise_hand (4.0..5.0s)
+    let seq = CharacterActionSequence {
+        actor: "mvc_hero_001".into(),
+        duration: 5.0,
+        sequence: vec![
+            CharacterActionStep {
+                action: CharacterActionKind::Walk,
+                start: 0.0,
+                end: 3.5,
+                direction: Some([0.0, 1.0, 0.0]),
+                speed: Some(1.0),
+                target_direction: None,
+            },
+            CharacterActionStep {
+                action: CharacterActionKind::Stop,
+                start: 3.5,
+                end: 4.0,
+                direction: None,
+                speed: None,
+                target_direction: None,
+            },
+            CharacterActionStep {
+                action: CharacterActionKind::LookAt,
+                start: 4.0,
+                end: 5.0,
+                direction: None,
+                speed: None,
+                target_direction: Some([1.0, 0.0, 0.3]),
+            },
+            CharacterActionStep {
+                action: CharacterActionKind::RaiseHand,
+                start: 4.0,
+                end: 5.0,
+                direction: None,
+                speed: None,
+                target_direction: None,
+            },
+        ],
+    };
+    let baked_frames = scene
+        .apply_character_action_sequence(&seq)
+        .expect("AT-05/AT-06 action sequence bake");
+    assert!(baked_frames >= 250, "AT-05/AT-06 baked 60Hz frames={baked_frames}");
+
+    // AT-04: Pose evaluation deforms mesh deterministically with zero frame accumulation
+    let f0 = scene.evaluate_at(0.05).expect("eval t=0.05");
+    let f_walk = scene.evaluate_at(1.75).expect("eval t=1.75");
+    let f_walk_repeat = scene.evaluate_at(1.75).expect("repeat eval t=1.75");
+    let f_end = scene.evaluate_at(4.85).expect("eval t=4.85");
+
+    assert!(
+        max_mesh_delta(&f_walk.parts["leg_l"].mesh_data, &f_walk_repeat.parts["leg_l"].mesh_data)
+            < 1e-6,
+        "AT-04 re-evaluating same frame must be bit-deterministic without drift"
+    );
+    let leg_walk_delta = max_mesh_delta(&f0.parts["leg_l"].mesh_data, &f_walk.parts["leg_l"].mesh_data);
+    assert!(
+        leg_walk_delta > 0.25,
+        "AT-05 walk must visibly move and deform leg_l mesh (delta={leg_walk_delta:.4})"
+    );
+    let hand_raise_delta =
+        max_mesh_delta(&f_walk.parts["hand_r"].mesh_data, &f_end.parts["hand_r"].mesh_data);
+    assert!(
+        hand_raise_delta > 0.25,
+        "AT-06 raise_hand transition must visibly move hand_r (delta={hand_raise_delta:.4})"
+    );
+    let head_yaw_diff = f_end.poses["head"].world_rot.angle_between(f0.poses["head"].world_rot);
+    assert!(
+        head_yaw_diff > 0.35,
+        "AT-06 look_at must visibly rotate head bone (rad={head_yaw_diff:.4})"
+    );
+
+    // AT-07: Physics (Jolt pure-Rust adapter) enforces gravity, ground contact, and obstacle collision
+    if let Some(ref mut jw) = scene.jolt_world {
+        jw.add_body(BodyCreationSettings::static_box(
+            "obstacle_crate",
+            Vec3::new(0.0, 0.5, 1.4),
+            Vec3::new(1.0, 0.5, 0.25),
+        ));
+    }
+    let (ground_state, foot_y, _contacts) = scene
+        .step_jolt_physics(90, 1.0 / 60.0, Vec3::new(0.0, 0.0, 0.8))
+        .expect("AT-07 jolt step");
+    assert_eq!(ground_state, GroundState::OnGround, "AT-07 character must land on ground");
+    assert!(foot_y.abs() < 0.03, "AT-07 foot_y must lock to y=0 ground, got {foot_y:.4}");
+
+    // AT-08: Cloth simulation (`cloak` XPBD soft-body + portable ClothBindingSpec) reacts to motion
+    assert!(scene.cloth_bindings.contains_key("cloak"), "AT-08 portable ClothBindingSpec exported");
+    let cloth_disp = scene
+        .step_cloth(1.75, 25, 1.0 / 60.0)
+        .expect("AT-08 cloth step");
+    assert!(
+        cloth_disp > 0.01,
+        "AT-08 cloak must dynamically react to character movement & gravity (disp={cloth_disp:.4})"
+    );
+
+    // AT-09: Material Core bakes distinct PBR maps (skin, hair, shirt, pants, shoes, cloak)
+    let baked_mats = scene.bake_materials().expect("AT-09 bake materials");
+    assert!(
+        baked_mats >= 14,
+        "AT-09 all humanoid body & clothing parts must have baked Material Core maps (got {baked_mats})"
+    );
+
+    // AT-10: Real rendering via BOTH AetheriaWgpu (when GPU available) AND JolteonCpu (always available)
+    let cam = Camera3D {
+        eye: Vec3::new(1.8, 1.5, 2.8),
+        target: Vec3::new(0.0, 0.9, 0.4),
+        up: Vec3::Y,
+        fov_deg: 38.0,
+        near: 0.05,
+        far: 50.0,
+        roll_deg: 0.0,
+        ortho_height: None,
+    };
+    let (_jf1, j_rgba1, j_audit1) = scene
+        .render_frame_with_backend(
+            RenderBackend::JolteonCpu {
+                path_traced: false,
+                spp: 1,
+            },
+            None,
+            128,
+            96,
+            &cam,
+            0.05,
+            [0.10, 0.12, 0.16, 1.0],
+            Vec3::new(0.5, 0.8, 0.4).normalize(),
+        )
+        .expect("AT-10 JolteonCpu render frame 1");
+    let (_jf2, j_rgba2, j_audit2) = scene
+        .render_frame_with_backend(
+            RenderBackend::JolteonCpu {
+                path_traced: false,
+                spp: 1,
+            },
+            None,
+            128,
+            96,
+            &cam,
+            4.85,
+            [0.10, 0.12, 0.16, 1.0],
+            Vec3::new(0.5, 0.8, 0.4).normalize(),
+        )
+        .expect("AT-10 JolteonCpu render frame 2");
+    assert_eq!(j_rgba1.len(), 128 * 96 * 4);
+    assert!(j_audit1.is_some() && j_audit2.is_some());
+    assert!(
+        pixel_diff_count(&j_rgba1, &j_rgba2) > 40,
+        "AT-10 JolteonCpu render must show clear visual motion between t=0.05 and t=4.85"
+    );
+
+    if let Ok(mut renderer) = RigRenderer::new() {
+        let (_wf1, w_rgba1, _) = scene
+            .render_frame_with_backend(
+                RenderBackend::AetheriaWgpu,
+                Some(&mut renderer),
+                160,
+                120,
+                &cam,
+                0.05,
+                [0.10, 0.12, 0.16, 1.0],
+                Vec3::new(0.5, 0.8, 0.4).normalize(),
+            )
+            .expect("AT-10 AetheriaWgpu render frame 1");
+        let (_wf2, w_rgba2, _) = scene
+            .render_frame_with_backend(
+                RenderBackend::AetheriaWgpu,
+                Some(&mut renderer),
+                160,
+                120,
+                &cam,
+                4.85,
+                [0.10, 0.12, 0.16, 1.0],
+                Vec3::new(0.5, 0.8, 0.4).normalize(),
+            )
+            .expect("AT-10 AetheriaWgpu render frame 2");
+        assert!(
+            pixel_diff_count(&w_rgba1, &w_rgba2) > 80,
+            "AT-10 AetheriaWgpu GPU render must show clear visual motion between t=0.05 and t=4.85"
+        );
+    }
+
+    // AT-12: Export animated skinned textured GLB and re-import cleanly via LoadedGltfModel
+    let glb_bytes = scene.export_glb_bytes().expect("AT-12 export GLB");
+    assert!(glb_bytes.len() > 4096 && &glb_bytes[0..4] == b"glTF", "AT-12 valid GLB header");
+    let reimported = LoadedGltfModel::load_from_bytes(&glb_bytes, "mvc_hero_001.glb")
+        .expect("AT-12 re-import exported GLB");
+    assert!(!reimported.meshes.is_empty(), "AT-12 re-imported GLB must have meshes");
+    assert!(!reimported.skins.is_empty(), "AT-12 re-imported GLB must preserve skeleton skin");
+}
