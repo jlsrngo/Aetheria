@@ -11,20 +11,27 @@
 
 pub mod bake;
 pub mod blend;
+pub mod color_math;
+pub mod colorspace;
 pub mod evaluator;
 pub mod facial_surface;
+pub mod filters;
 pub mod generators;
 pub mod image_buf;
 pub mod invariants;
 pub mod ir;
 pub mod layers;
 pub mod maps;
+pub mod micro_detail;
 pub mod noise3d;
+pub mod pack;
 pub mod paint;
+pub mod pbr_map;
 pub mod presets;
 pub mod procedural;
 pub mod sdf_lighting;
 pub mod strand_tex;
+pub mod tile;
 
 pub use bake::{
     bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams,
@@ -51,8 +58,9 @@ pub use ir::{
     SurfaceShaderMode, ToonOverride, MATERIAL_IR_VERSION,
 };
 pub use layers::{
-    bake_smart_material, evaluate_smart_mask, MaskEffectDef, MaskStepDef, SmartMaskDef,
-    SmartMaterialDef, SmartMaterialLayer,
+    bake_smart_material, bake_smart_material_with_cache, evaluate_smart_mask,
+    evaluate_smart_mask_with_anchors, AnchorStageMap, BelowCache, BelowCacheEntry, MaskEffectDef,
+    MaskStepDef, SmartMaskDef, SmartMaterialDef, SmartMaterialLayer,
 };
 pub use maps::{
     bake_mesh_maps, curvature_from_normal, fix_uv_seams_f32, BakeTracer, BakedMeshMaps,

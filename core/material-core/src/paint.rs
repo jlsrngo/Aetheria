@@ -11,6 +11,9 @@ use forma_core::enhanced::bvh::MeshBvh;
 use forma_core::enhanced::uv_gbuffer::UvGBuffer;
 use forma_core::math::Vec3;
 use forma_core::mesh::PolyMesh;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::f32::consts::TAU;
 
 /// Brush stroke dab parameters operating in linear space.
 #[derive(Debug, Clone, Copy)]
@@ -382,4 +385,544 @@ pub fn commit_paint_onto_maps(canvas: &PaintCanvas, maps: &mut BakedMaterialMaps
         maps.orm.pixels[i * 4 + 3] = 255;
     }
     maps.height_map = Some(hm);
+}
+
+/// Symmetry replication config (mirror planes X/Y/Z and optional radial rotational symmetry around axis).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Symmetry {
+    pub enabled: bool,
+    pub mirror_x: bool,
+    pub mirror_y: bool,
+    pub mirror_z: bool,
+    /// `0..=32` rotational copies around `radial_axis`.
+    pub radial_count: u8,
+    /// `0 = X`, `1 = Y`, `2 = Z`.
+    pub radial_axis: u8,
+    pub angle_span_rad: f32,
+    pub offset: [f32; 3],
+}
+
+impl Default for Symmetry {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            mirror_x: false,
+            mirror_y: false,
+            mirror_z: false,
+            radial_count: 0,
+            radial_axis: 2,
+            angle_span_rad: TAU,
+            offset: [0.0, 0.0, 0.0],
+        }
+    }
+}
+
+impl Symmetry {
+    /// Expands a brush position into symmetry-replicated `(lane_id, world_pos, world_normal)` tuples.
+    /// Mirror passes apply before radial rotation; each symmetry lane receives a unique `u16` lane ID.
+    pub fn expand(&self, p: Vec3, n: Vec3, pivot: Vec3) -> Vec<(u16, Vec3, Vec3)> {
+        let origin = Vec3::new(
+            pivot.x + self.offset[0] as f64,
+            pivot.y + self.offset[1] as f64,
+            pivot.z + self.offset[2] as f64,
+        );
+        if !self.enabled {
+            return vec![(0, p, n)];
+        }
+        let xs: &[f64] = if self.mirror_x { &[1.0, -1.0] } else { &[1.0] };
+        let ys: &[f64] = if self.mirror_y { &[1.0, -1.0] } else { &[1.0] };
+        let zs: &[f64] = if self.mirror_z { &[1.0, -1.0] } else { &[1.0] };
+
+        let rel = p - origin;
+        let mut mirrored = Vec::with_capacity(8);
+        for &sx in xs {
+            for &sy in ys {
+                for &sz in zs {
+                    let mp = origin + Vec3::new(rel.x * sx, rel.y * sy, rel.z * sz);
+                    let mn = Vec3::new(n.x * sx, n.y * sy, n.z * sz);
+                    mirrored.push((mp, mn));
+                }
+            }
+        }
+
+        let rcount = (self.radial_count as usize).clamp(1, 32);
+        let span = self.angle_span_rad as f64;
+        let full_turn = (span - std::f64::consts::TAU).abs() < 1e-3 || span <= 0.0;
+        let mut out = Vec::with_capacity(mirrored.len() * rcount);
+        let mut lane = 0u16;
+        for (mp, mn) in mirrored {
+            let mrel = mp - origin;
+            for ri in 0..rcount {
+                let ang = if rcount == 1 {
+                    0.0
+                } else if full_turn {
+                    (ri as f64) * std::f64::consts::TAU / (rcount as f64)
+                } else {
+                    (ri as f64) * span / ((rcount - 1) as f64)
+                };
+                let (rp, rn) = match self.radial_axis {
+                    0 => (origin + mrel.rotate_x(ang), mn.rotate_x(ang)),
+                    1 => (origin + mrel.rotate_y(ang), mn.rotate_y(ang)),
+                    _ => (origin + mrel.rotate_z(ang), mn.rotate_z(ang)),
+                };
+                out.push((lane, rp, rn));
+                lane = lane.wrapping_add(1);
+            }
+        }
+        out
+    }
+}
+
+/// Stroke spacing, lazy mouse drag radius, and deterministic `pcg3d` jitter settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StrokeConfig {
+    pub spacing: f32,
+    pub lazy_radius: f32,
+    pub jitter_size: f32,
+    pub jitter_flow: f32,
+    pub seed: u32,
+}
+
+impl Default for StrokeConfig {
+    fn default() -> Self {
+        Self {
+            spacing: 0.25,
+            lazy_radius: 0.0,
+            jitter_size: 0.0,
+            jitter_flow: 0.0,
+            seed: 1337,
+        }
+    }
+}
+
+/// Sampled dab along a continuous stroke polyline `(world_pos, size_mul, flow_mul)`.
+#[derive(Debug, Clone, Copy)]
+pub struct StrokeDab {
+    pub pos: Vec3,
+    pub size_mul: f32,
+    pub flow_mul: f32,
+}
+
+#[inline]
+fn pcg_unit(idx: u32, salt: u32) -> f32 {
+    let state = idx
+        .wrapping_mul(747_796_405)
+        .wrapping_add(2_891_336_453)
+        .wrapping_add(salt.wrapping_mul(277_803_737));
+    let word = ((state >> ((state >> 28).wrapping_add(4))) ^ state).wrapping_mul(277_803_737);
+    let r = (word >> 22) ^ word;
+    (r as f32) / (u32::MAX as f32)
+}
+
+/// Samples spaced dabs along `points` with lazy-mouse smoothing and deterministic jitter.
+pub fn sample_stroke_points(points: &[Vec3], base_radius: f32, cfg: &StrokeConfig) -> Vec<StrokeDab> {
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let mut filtered = Vec::with_capacity(points.len());
+    let mut anchor = points[0];
+    filtered.push(anchor);
+    let drag_r = cfg.lazy_radius.max(0.0) as f64;
+    for &p in &points[1..] {
+        if drag_r > 1e-6 {
+            let off = p - anchor;
+            let dist = off.len();
+            if dist > drag_r {
+                anchor += off * (1.0 - drag_r / dist);
+                filtered.push(anchor);
+            }
+        } else {
+            filtered.push(p);
+        }
+    }
+
+    let step = (cfg.spacing.max(0.05) * 2.0 * base_radius.max(1e-4)) as f64;
+    let mut dabs = Vec::new();
+    let mut carry = 0.0f64;
+    let mut dab_idx = 0u32;
+
+    let mut emit = |pos: Vec3| {
+        let j_size = 1.0 + (pcg_unit(dab_idx, cfg.seed) * 2.0 - 1.0) * cfg.jitter_size;
+        let j_flow = 1.0 + (pcg_unit(dab_idx, cfg.seed.wrapping_add(97)) * 2.0 - 1.0) * cfg.jitter_flow;
+        dabs.push(StrokeDab {
+            pos,
+            size_mul: j_size.max(0.05),
+            flow_mul: j_flow.clamp(0.05, 1.0),
+        });
+        dab_idx = dab_idx.wrapping_add(1);
+    };
+
+    emit(filtered[0]);
+    for w in filtered.windows(2) {
+        let a = w[0];
+        let b = w[1];
+        let seg = b - a;
+        let slen = seg.len();
+        if slen < 1e-8 {
+            continue;
+        }
+        let dir = seg / slen;
+        let mut cursor = step - carry;
+        while cursor <= slen {
+            emit(a + dir * cursor);
+            cursor += step;
+        }
+        carry = slen - (cursor - step);
+    }
+    dabs
+}
+
+/// Camera visibility result returned by [`EyeDepth`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VisibilityResult {
+    Visible,
+    Uncertain,
+    Occluded,
+}
+
+/// Software eye-depth z-buffer testing front-facing brush stamp visibility across a 3×3 neighborhood.
+#[derive(Debug, Clone)]
+pub struct EyeDepth {
+    pub width: u32,
+    pub height: u32,
+    pub view_proj: [[f32; 4]; 4],
+    pub eye: Vec3,
+    depths: Vec<f32>,
+}
+
+#[inline]
+fn mul_mat4_pos(m: &[[f32; 4]; 4], p: Vec3) -> [f32; 4] {
+    let x = p.x as f32;
+    let y = p.y as f32;
+    let z = p.z as f32;
+    [
+        m[0][0] * x + m[1][0] * y + m[2][0] * z + m[3][0],
+        m[0][1] * x + m[1][1] * y + m[2][1] * z + m[3][1],
+        m[0][2] * x + m[1][2] * y + m[2][2] * z + m[3][2],
+        m[0][3] * x + m[1][3] * y + m[2][3] * z + m[3][3],
+    ]
+}
+
+impl EyeDepth {
+    /// Rasterizes a software eye-depth map over all mesh triangles using column-major `view_proj`.
+    pub fn build(mesh: &PolyMesh, view_proj: [[f32; 4]; 4], eye: Vec3, width: u32, height: u32) -> Self {
+        let w = width.max(1);
+        let h = height.max(1);
+        let wi = w as usize;
+        let hi = h as usize;
+        let mut depths = vec![f32::MAX; wi * hi];
+        let wf = w as f32;
+        let hf = h as f32;
+
+        for (fi, f) in mesh.faces.iter().enumerate() {
+            if f.verts.len() < 3 || f.verts.iter().any(|&vi| vi >= mesh.verts.len()) {
+                continue;
+            }
+            for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
+                let p0 = mesh.verts[f.verts[c0]];
+                let p1 = mesh.verts[f.verts[c1]];
+                let p2 = mesh.verts[f.verts[c2]];
+                let q0 = mul_mat4_pos(&view_proj, p0);
+                let q1 = mul_mat4_pos(&view_proj, p1);
+                let q2 = mul_mat4_pos(&view_proj, p2);
+                if q0[3] <= 1e-4 || q1[3] <= 1e-4 || q2[3] <= 1e-4 {
+                    continue;
+                }
+                let s0 = [
+                    (q0[0] / q0[3] * 0.5 + 0.5) * wf,
+                    (0.5 - q0[1] / q0[3] * 0.5) * hf,
+                ];
+                let s1 = [
+                    (q1[0] / q1[3] * 0.5 + 0.5) * wf,
+                    (0.5 - q1[1] / q1[3] * 0.5) * hf,
+                ];
+                let s2 = [
+                    (q2[0] / q2[3] * 0.5 + 0.5) * wf,
+                    (0.5 - q2[1] / q2[3] * 0.5) * hf,
+                ];
+                let d0 = (p0 - eye).len() as f32;
+                let d1 = (p1 - eye).len() as f32;
+                let d2 = (p2 - eye).len() as f32;
+
+                let area = (s1[0] - s0[0]) * (s2[1] - s0[1]) - (s2[0] - s0[0]) * (s1[1] - s0[1]);
+                if area.abs() < 1e-4 {
+                    continue;
+                }
+                let min_x = s0[0].min(s1[0]).min(s2[0]).floor().clamp(0.0, wf - 1.0) as usize;
+                let max_x = s0[0].max(s1[0]).max(s2[0]).ceil().clamp(0.0, wf - 1.0) as usize;
+                let min_y = s0[1].min(s1[1]).min(s2[1]).floor().clamp(0.0, hf - 1.0) as usize;
+                let max_y = s0[1].max(s1[1]).max(s2[1]).ceil().clamp(0.0, hf - 1.0) as usize;
+
+                for py in min_y..=max_y {
+                    let cy = py as f32 + 0.5;
+                    for px in min_x..=max_x {
+                        let cx = px as f32 + 0.5;
+                        let b0 = ((s1[0] - cx) * (s2[1] - cy) - (s2[0] - cx) * (s1[1] - cy)) / area;
+                        let b1 = ((s2[0] - cx) * (s0[1] - cy) - (s0[0] - cx) * (s2[1] - cy)) / area;
+                        let b2 = 1.0 - b0 - b1;
+                        if b0 < -1e-3 || b1 < -1e-3 || b2 < -1e-3 {
+                            continue;
+                        }
+                        let depth = d0 * b0 + d1 * b1 + d2 * b2;
+                        let idx = py * wi + px;
+                        if depth < depths[idx] {
+                            depths[idx] = depth;
+                        }
+                    }
+                }
+            }
+        }
+        Self {
+            width: w,
+            height: h,
+            view_proj,
+            eye,
+            depths,
+        }
+    }
+
+    /// Queries 3×3 neighborhood around the projected pixel of `world_pos`.
+    pub fn is_visible(&self, world_pos: Vec3, scene_radius: f32) -> VisibilityResult {
+        let q = mul_mat4_pos(&self.view_proj, world_pos);
+        if q[3] <= 1e-4 {
+            return VisibilityResult::Occluded;
+        }
+        let sx = ((q[0] / q[3] * 0.5 + 0.5) * (self.width as f32)).floor() as isize;
+        let sy = ((0.5 - q[1] / q[3] * 0.5) * (self.height as f32)).floor() as isize;
+        if sx < 0 || sy < 0 || sx >= self.width as isize || sy >= self.height as isize {
+            return VisibilityResult::Occluded;
+        }
+        let d = (world_pos - self.eye).len() as f32;
+        let bias = 0.004 * scene_radius.max(1e-3);
+        let mut near = f32::MAX;
+        let mut far = 0.0f32;
+        let mut has_empty = false;
+        let wi = self.width as isize;
+        let hi = self.height as isize;
+        for oy in -1..=1 {
+            for ox in -1..=1 {
+                let x = sx + ox;
+                let y = sy + oy;
+                if x < 0 || y < 0 || x >= wi || y >= hi {
+                    has_empty = true;
+                    continue;
+                }
+                let sd = self.depths[(y as usize) * (self.width as usize) + (x as usize)];
+                if sd >= f32::MAX * 0.5 {
+                    has_empty = true;
+                } else {
+                    near = near.min(sd);
+                    far = far.max(sd);
+                }
+            }
+        }
+        if near >= f32::MAX * 0.5 {
+            return VisibilityResult::Visible;
+        }
+        if d <= near + bias {
+            VisibilityResult::Visible
+        } else if has_empty || d <= far + bias + far * 0.002 {
+            VisibilityResult::Uncertain
+        } else {
+            VisibilityResult::Occluded
+        }
+    }
+}
+
+/// Screen-space projected image stencil (`NDC` quad).
+#[derive(Debug, Clone)]
+pub struct StencilSpec {
+    pub view_proj: [[f32; 4]; 4],
+    pub center_ndc: [f32; 2],
+    pub half_size_ndc: [f32; 2],
+    pub rotation_rad: f32,
+    pub tile: bool,
+    pub use_color: bool,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl StencilSpec {
+    /// Projects `world_pos` into stencil UV space returning `Some((linear_rgb, alpha))` if inside stencil bounds.
+    pub fn sample_world(&self, world_pos: Vec3) -> Option<([f32; 3], f32)> {
+        if self.width == 0
+            || self.height == 0
+            || self.rgba.len() < (self.width as usize) * (self.height as usize) * 4
+        {
+            return None;
+        }
+        let q = mul_mat4_pos(&self.view_proj, world_pos);
+        if q[3] <= 1e-4 {
+            return None;
+        }
+        let dx = q[0] / q[3] - self.center_ndc[0];
+        let dy = q[1] / q[3] - self.center_ndc[1];
+        let (s, c) = (-self.rotation_rad).sin_cos();
+        let rx = dx * c - dy * s;
+        let ry = dx * s + dy * c;
+        let u_raw = rx / self.half_size_ndc[0].max(1e-4) * 0.5 + 0.5;
+        let v_raw = 0.5 - ry / self.half_size_ndc[1].max(1e-4) * 0.5;
+        let (u, v) = if self.tile {
+            (u_raw.rem_euclid(1.0), v_raw.rem_euclid(1.0))
+        } else if (0.0..=1.0).contains(&u_raw) && (0.0..=1.0).contains(&v_raw) {
+            (u_raw, v_raw)
+        } else {
+            return None;
+        };
+        let px = ((u * (self.width as f32 - 1.0)).round() as usize).min(self.width as usize - 1);
+        let py = ((v * (self.height as f32 - 1.0)).round() as usize).min(self.height as usize - 1);
+        let i = (py * (self.width as usize) + px) * 4;
+        let r = srgb_to_linear(self.rgba[i] as f32 / 255.0);
+        let g = srgb_to_linear(self.rgba[i + 1] as f32 / 255.0);
+        let b = srgb_to_linear(self.rgba[i + 2] as f32 / 255.0);
+        let a = self.rgba[i + 3] as f32 / 255.0;
+        if self.use_color {
+            Some(([r, g, b], a))
+        } else {
+            let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+            Some(([luma, luma, luma], a * luma))
+        }
+    }
+}
+
+/// Pickup brush behavior (`Clone` from offset texel or `Smudge` carrying color along symmetry lanes).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PickupMode {
+    Clone { offset: [i32; 2] },
+    Smudge { strength: f32 },
+}
+
+#[derive(Debug, Clone)]
+struct SmudgeLane {
+    prev_uv: Option<[f32; 2]>,
+    carried: [f32; 3],
+    has_carry: bool,
+}
+
+/// Per-symmetry-lane isolated smudge trail state so mirror copies do not bleed into one another.
+#[derive(Debug, Clone, Default)]
+pub struct SmudgeState {
+    lanes: BTreeMap<u16, SmudgeLane>,
+}
+
+impl SmudgeState {
+    pub fn lane_count(&self) -> usize {
+        self.lanes.len()
+    }
+
+    fn step_lane(&mut self, lane_id: u16, uv: [f32; 2], sampled: [f32; 3], strength: f32) -> [f32; 3] {
+        let s = strength.clamp(0.0, 1.0);
+        let entry = self.lanes.entry(lane_id).or_insert(SmudgeLane {
+            prev_uv: None,
+            carried: sampled,
+            has_carry: false,
+        });
+        let jumped = entry
+            .prev_uv
+            .is_some_and(|p| (p[0] - uv[0]).hypot(p[1] - uv[1]) > 0.35);
+        let out = if !entry.has_carry || jumped {
+            entry.carried = sampled;
+            entry.has_carry = true;
+            sampled
+        } else {
+            let mixed = mix3(sampled, entry.carried, s);
+            entry.carried = mix3(entry.carried, sampled, 1.0 - s * 0.85);
+            mixed
+        };
+        entry.prev_uv = Some(uv);
+        out
+    }
+}
+
+/// Advanced 3D stroke rasterizer supporting [`Symmetry`], [`EyeDepth`] visibility occlusion,
+/// optional [`StencilSpec`] projection, and [`PickupMode`] (`Clone` / isolated-lane `Smudge`).
+#[allow(clippy::too_many_arguments)]
+pub fn rasterize_3d_stroke_advanced(
+    canvas: &mut PaintCanvas,
+    mesh: &PolyMesh,
+    bvh: &MeshBvh,
+    gbuf: &UvGBuffer,
+    stroke_points: &[(Vec3, Vec3)],
+    stamp: &BrushStamp,
+    stroke_cfg: &StrokeConfig,
+    symmetry: &Symmetry,
+    eye_depth: Option<&EyeDepth>,
+    stencil: Option<&StencilSpec>,
+    pickup: Option<(PickupMode, &mut SmudgeState)>,
+) {
+    if stroke_points.is_empty() || canvas.width == 0 || canvas.height == 0 {
+        return;
+    }
+    let bb = mesh.aabb();
+    let pivot = if bb.is_valid() { bb.center() } else { Vec3::ZERO };
+    let scene_r = if bb.is_valid() {
+        (bb.max - bb.min).len() as f32 * 0.5
+    } else {
+        1.0
+    };
+
+    let raw_pts: Vec<Vec3> = stroke_points.iter().map(|&(p, _)| p).collect();
+    let dabs = sample_stroke_points(&raw_pts, stamp.radius, stroke_cfg);
+    let mut pickup_mut = pickup;
+
+    for (di, dab) in dabs.iter().enumerate() {
+        let wn = stroke_points
+            .get(di.min(stroke_points.len() - 1))
+            .map(|x| x.1)
+            .unwrap_or(Vec3::Z);
+        let copies = symmetry.expand(dab.pos, wn, pivot);
+        for (lane_id, wp, copy_n) in copies {
+            if let Some(ed) = eye_depth {
+                if ed.is_visible(wp, scene_r) == VisibilityResult::Occluded {
+                    continue;
+                }
+            }
+            let mut copy_stamp = *stamp;
+            copy_stamp.radius = (stamp.radius * dab.size_mul).max(1e-5);
+            copy_stamp.opacity = (stamp.opacity * dab.flow_mul).clamp(0.0, 1.0);
+
+            if let Some(st) = stencil {
+                if let Some((sc, sa)) = st.sample_world(wp) {
+                    copy_stamp.color = sc;
+                    copy_stamp.opacity = (copy_stamp.opacity * sa).clamp(0.0, 1.0);
+                } else {
+                    continue;
+                }
+            }
+
+            if let Some((mode, ref mut state)) = pickup_mut {
+                if let Some(cp) = bvh.nearest_point(wp, (copy_stamp.radius as f64).powi(2) * 4.0) {
+                    if let Some(tr) = bvh.tri_by_id(cp.tri) {
+                        let w0 = (1.0 - cp.bary[0] - cp.bary[1]).max(0.0) as f32;
+                        let w1 = cp.bary[0].max(0.0) as f32;
+                        let w2 = cp.bary[1].max(0.0) as f32;
+                        let uv = [
+                            tr.uvs[0][0] * w0 + tr.uvs[1][0] * w1 + tr.uvs[2][0] * w2,
+                            tr.uvs[0][1] * w0 + tr.uvs[1][1] * w1 + tr.uvs[2][1] * w2,
+                        ];
+                        let px = (uv[0] * (canvas.width as f32 - 1.0)).round() as i32;
+                        let py = (uv[1] * (canvas.height as f32 - 1.0)).round() as i32;
+                        match mode {
+                            PickupMode::Clone { offset } => {
+                                let sx = (px + offset[0]).clamp(0, canvas.width as i32 - 1) as usize;
+                                let sy = (py + offset[1]).clamp(0, canvas.height as i32 - 1) as usize;
+                                copy_stamp.color =
+                                    canvas.albedo_linear[sy * (canvas.width as usize) + sx];
+                            }
+                            PickupMode::Smudge { strength } => {
+                                let sx = px.clamp(0, canvas.width as i32 - 1) as usize;
+                                let sy = py.clamp(0, canvas.height as i32 - 1) as usize;
+                                let cur = canvas.albedo_linear[sy * (canvas.width as usize) + sx];
+                                copy_stamp.color = state.step_lane(lane_id, uv, cur, strength);
+                            }
+                        }
+                    }
+                }
+            }
+
+            rasterize_3d_stamp(canvas, mesh, bvh, gbuf, wp, copy_n, &copy_stamp);
+        }
+    }
 }
