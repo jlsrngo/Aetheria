@@ -31,6 +31,7 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
 
 * **Documentation index:** [`docs/README.md`](docs/README.md)
 * **Canonical architecture contracts (MUST read before modifying any subsystem):** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) + domain contracts [`docs/FORMA.md`](docs/FORMA.md), [`docs/CONSTRUCTION.md`](docs/CONSTRUCTION.md), [`docs/RIG.md`](docs/RIG.md), [`docs/MOTION.md`](docs/MOTION.md), [`docs/MATERIAL.md`](docs/MATERIAL.md), [`docs/RENDER.md`](docs/RENDER.md), [`docs/STUDIO.md`](docs/STUDIO.md).
+* **Legacy doc pointers (historical audits):** Former `docs/ARAH-PENGERJAAN-{FORMA,MATERIAL,MOTION,RIG,RENDER}.md` filenames were removed and map directly to [`docs/FORMA.md`](docs/FORMA.md), [`docs/MATERIAL.md`](docs/MATERIAL.md), [`docs/MOTION.md`](docs/MOTION.md), [`docs/RIG.md`](docs/RIG.md), and [`docs/RENDER.md`](docs/RENDER.md).
 * **Forma (MANDATORY):** [`docs/FORMA.md`](docs/FORMA.md)
   - All 3D modeling capability improvements (organic modeling, advanced surface construction, Boolean, declarative sculpting, deformation, procedural geometry, topology management) **must** be developed inside the existing `core/forma-core` kernel.
   - **Forbidden** to create an alternative geometry engine, parallel modeling system, separate mesh generator outside Forma, or add a new LLM.

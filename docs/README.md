@@ -26,5 +26,5 @@ These 8 documents are the canonical architecture split. When source code and doc
 
 ## Notes
 
-- `ARAH-PENGERJAAN-*.md` filenames are retained as redirect stubs to the canonical documents above to avoid stale references.
+- Legacy `ARAH-PENGERJAAN-*.md` stubs were removed; historical references in audit reports map directly to `FORMA.md`, `MATERIAL.md`, `MOTION.md`, `RIG.md`, and `RENDER.md` (also noted in `AGENTS.md` §3).
 - Audit/report documents describe evidence at the time written; they do not override the canonical contracts.
