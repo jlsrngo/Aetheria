@@ -45,6 +45,7 @@ pub struct GltfPrimitive {
     pub emissive_texture_idx: Option<usize>,
     pub metallic_factor: f32,
     pub roughness_factor: f32,
+    pub has_explicit_pbr_factors: bool,
     pub double_sided: bool,
     pub alpha_cutout: bool,
     pub alpha_cutoff: f32,
@@ -287,6 +288,13 @@ impl LoadedGltfModel {
                     .map(|info| info.texture().source().index());
                 let metallic_factor = pbr.metallic_factor();
                 let roughness_factor = pbr.roughness_factor();
+                let has_explicit_pbr_factors = mat
+                    .index()
+                    .and_then(|mi| raw_json?.pointer(&format!("/materials/{mi}/pbrMetallicRoughness")))
+                    .and_then(|v| v.as_object())
+                    .is_some_and(|obj| {
+                        obj.contains_key("metallicFactor") || obj.contains_key("roughnessFactor")
+                    });
                 let alpha_cutout = mat.alpha_mode() == gltf::material::AlphaMode::Mask;
                 let alpha_cutoff = if alpha_cutout {
                     mat.alpha_cutoff().unwrap_or(0.5)
@@ -350,6 +358,7 @@ impl LoadedGltfModel {
                     emissive_texture_idx,
                     metallic_factor,
                     roughness_factor,
+                    has_explicit_pbr_factors,
                     double_sided: mat.double_sided(),
                     alpha_cutout,
                     alpha_cutoff,

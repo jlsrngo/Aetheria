@@ -901,3 +901,190 @@ fn gpu_contract_fixes_double_sided_alpha_cutoff_height_surface_mode_and_opacity(
     );
 }
 
+#[test]
+fn batch2c_alpha_blend_mtoon_and_explicit_scalar_pbr_factors_hold() {
+    let mut renderer = RigRenderer::new().expect("headless wgpu renderer");
+    let bg = [0.05f32, 0.06, 0.08, 1.0];
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 0.0, 2.0),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_deg: 40.0,
+        ..Default::default()
+    };
+    let light_dir = Vec3::new(0.55, 0.65, 0.52).normalize();
+
+    let front_quad = MeshData {
+        vertices: vec![
+            Vertex {
+                pos: [-0.5, -0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.5, -0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.5, 0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [-0.5, 0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    let back_red_quad = MeshData {
+        vertices: front_quad
+            .vertices
+            .iter()
+            .map(|v| Vertex {
+                pos: [v.pos[0], v.pos[1], -0.1],
+                ..*v
+            })
+            .collect(),
+        indices: front_quad.indices.clone(),
+    };
+    renderer.upload_mesh(400, &front_quad);
+    renderer.upload_mesh(401, &back_red_quad);
+    renderer.upload_mesh(402, &uv_sphere(0.45, 20, 28));
+
+    let semi_blue = [40u8, 180, 230, 128].repeat(16);
+    let tilted_normal = [210u8, 128, 200, 255].repeat(16);
+    renderer.upload_rgba_texture_with_space(410, 4, 4, &semi_blue, TextureColorSpace::Srgb);
+    renderer.upload_rgba_texture_with_space(411, 4, 4, &tilted_normal, TextureColorSpace::Normal);
+
+    // 1. Alpha-blended MToon textured + untextured over red background in BOTH NprV2 and NprV3
+    let center = ((48 * 96 + 48) * 4) as usize;
+    for profile in [RenderProfile::NprV2, RenderProfile::NprV3] {
+        renderer.set_render_profile(profile);
+        let blended = renderer
+            .render_frame_rgba(
+                96,
+                96,
+                bg,
+                light_dir,
+                &cam,
+                &[
+                    DrawItem {
+                        mesh_key: 401,
+                        kind: DrawKind::ToonNoOutline,
+                        base_color: [0.95, 0.08, 0.08, 1.0],
+                        shadow_color: [0.95, 0.08, 0.08, 1.0],
+                        ..Default::default()
+                    },
+                    DrawItem {
+                        mesh_key: 400,
+                        kind: DrawKind::MToonNoOutline,
+                        texture_key: Some(410),
+                        normal_texture_key: Some(411),
+                        alpha_blend: true,
+                        ..Default::default()
+                    },
+                ],
+            )
+            .expect("render alpha blend mtoon");
+        assert!(
+            blended[center] > 70 && blended[center + 2] > 70,
+            "{profile:?}: alpha_blend MToon must blend over red bg (rgb={:?})",
+            &blended[center..center + 3]
+        );
+
+        let untex_blend = renderer
+            .render_frame_rgba(
+                96,
+                96,
+                bg,
+                light_dir,
+                &cam,
+                &[
+                    DrawItem {
+                        mesh_key: 401,
+                        kind: DrawKind::ToonNoOutline,
+                        base_color: [0.95, 0.08, 0.08, 1.0],
+                        shadow_color: [0.95, 0.08, 0.08, 1.0],
+                        ..Default::default()
+                    },
+                    DrawItem {
+                        mesh_key: 400,
+                        kind: DrawKind::MToonNoOutline,
+                        base_color: [0.1, 0.2, 0.95, 0.5],
+                        shadow_color: [0.1, 0.2, 0.95, 0.5],
+                        alpha_blend: true,
+                        ..Default::default()
+                    },
+                ],
+            )
+            .expect("render untextured alpha blend");
+        assert!(
+            untex_blend[center] > 70 && untex_blend[center + 2] > 70,
+            "{profile:?}: untextured alpha_blend must blend cleanly (rgb={:?})",
+            &untex_blend[center..center + 3]
+        );
+    }
+
+    // 2. Explicit scalar PBR factors without ORM vs omitted glTF defaults
+    renderer.set_render_profile(RenderProfile::NprV2);
+    let img_default = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            light_dir,
+            &cam,
+            &[DrawItem {
+                mesh_key: 402,
+                kind: DrawKind::MToonNoOutline,
+                base_color: [0.7, 0.72, 0.75, 1.0],
+                pbr_factors: [1.0, 1.0, 0.0, 0.0], // has_scalar_pbr = 0.0
+                ..Default::default()
+            }],
+        )
+        .expect("default matte render");
+    let img_shiny = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            light_dir,
+            &cam,
+            &[DrawItem {
+                mesh_key: 402,
+                kind: DrawKind::MToonNoOutline,
+                base_color: [0.7, 0.72, 0.75, 1.0],
+                pbr_factors: [0.15, 0.9, 0.0, 1.0], // explicit shiny metal without ORM
+                ..Default::default()
+            }],
+        )
+        .expect("scalar pbr shiny render");
+    let diff_sum: f64 = img_default
+        .chunks_exact(4)
+        .zip(img_shiny.chunks_exact(4))
+        .map(|(a, b)| {
+            ((a[0] as f64 - b[0] as f64).abs()
+                + (a[1] as f64 - b[1] as f64).abs()
+                + (a[2] as f64 - b[2] as f64).abs())
+                / 3.0
+        })
+        .sum();
+    let mean_diff = diff_sum / (96.0 * 96.0);
+    assert!(
+        mean_diff > 0.25,
+        "explicit scalar PBR metallic/roughness without ORM should add specular highlight (diff={mean_diff:.3})"
+    );
+}
+
+

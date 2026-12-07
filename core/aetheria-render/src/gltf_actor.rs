@@ -1129,8 +1129,8 @@ pub fn emit_gltf_actor_with_profile_and_clip(
         .iter()
         .any(|kw| mat_l.contains(kw));
 
-        let (kind, outline_w) = if prim.alpha_blend && tkey.is_some() {
-            (DrawKind::FacePatch, 0.0)
+        let (kind, outline_w) = if prim.alpha_blend {
+            (DrawKind::MToonNoOutline, 0.0)
         } else if let Some(mtoon_w) = prim.mtoon_outline_width {
             if mtoon_w <= 1e-5 || prim.alpha_cutout || prim.double_sided || is_eye_or_mouth {
                 (DrawKind::MToonNoOutline, 0.0)
@@ -1328,6 +1328,20 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             },
             surface_mode: prim.surface_mode,
             double_sided: prim.double_sided,
+            alpha_blend: prim.alpha_blend,
+            pbr_factors: [
+                prim.roughness_factor,
+                prim.metallic_factor,
+                if prim.alpha_blend { 1.0 } else { 0.0 },
+                if okey.is_none()
+                    && prim.has_explicit_pbr_factors
+                    && prim.mtoon.shade_color.is_none()
+                {
+                    1.0
+                } else {
+                    0.0
+                },
+            ],
             emissive_factor: if ekey.is_some() {
                 if prim.emissive_factor.iter().any(|&v| v > 1e-4) {
                     prim.emissive_factor
@@ -1682,6 +1696,7 @@ mod tests {
                     emissive_texture_idx: None,
                     metallic_factor: 0.0,
                     roughness_factor: 1.0,
+                    has_explicit_pbr_factors: false,
                     base_color: [1.0; 4],
                     double_sided: false,
                     alpha_cutout: false,

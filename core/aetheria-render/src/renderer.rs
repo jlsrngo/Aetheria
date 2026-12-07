@@ -60,6 +60,8 @@ struct ObjectUniform {
     emissive_factor: [f32; 4],
     /// `[has_height, height_scale, alpha_cutoff, surface_mode]`
     extra_material: [f32; 4],
+    /// `[roughness_factor, metallic_factor, alpha_blend_flag, has_scalar_pbr]`
+    pbr_factors: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -112,6 +114,8 @@ pub struct DrawItem {
     pub alpha_cutoff: f32,
     pub surface_mode: u8,
     pub double_sided: bool,
+    pub alpha_blend: bool,
+    pub pbr_factors: [f32; 4],
     pub emissive_factor: [f32; 3],
 }
 
@@ -142,6 +146,8 @@ impl Default for DrawItem {
             alpha_cutoff: -1.0,
             surface_mode: 0,
             double_sided: false,
+            alpha_blend: false,
+            pbr_factors: [1.0, 1.0, 0.0, 0.0],
             emissive_factor: [0.0, 0.0, 0.0],
         }
     }
@@ -180,6 +186,8 @@ pub struct RigRenderer {
     outline_pipeline: wgpu::RenderPipeline,
     toon_pipeline: wgpu::RenderPipeline,
     toon_nocull_pipeline: wgpu::RenderPipeline,
+    toon_blend_pipeline: wgpu::RenderPipeline,
+    toon_blend_nocull_pipeline: wgpu::RenderPipeline,
     face_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
     shadow_25d_pipeline: wgpu::RenderPipeline,
@@ -627,6 +635,53 @@ impl RigRenderer {
                 cache: None,
             });
 
+        let make_toon_blend_pipeline = |label: &str, cull: Option<wgpu::Face>| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some(label),
+                layout: Some(&tex_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &toon_mod,
+                    entry_point: Some("vs_main"),
+                    buffers: &[vertex_layout.clone()],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &toon_mod,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: cull,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            })
+        };
+        let toon_blend_pipeline =
+            make_toon_blend_pipeline("toon-blend-pipeline", Some(wgpu::Face::Back));
+        let toon_blend_nocull_pipeline =
+            make_toon_blend_pipeline("toon-blend-nocull-pipeline", None);
+
         let face_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("face-patch-pipeline"),
             layout: Some(&tex_pipeline_layout),
@@ -895,6 +950,8 @@ impl RigRenderer {
             outline_pipeline,
             toon_pipeline,
             toon_nocull_pipeline,
+            toon_blend_pipeline,
+            toon_blend_nocull_pipeline,
             face_pipeline,
             cutout_pipeline,
             shadow_25d_pipeline,
@@ -1660,6 +1717,12 @@ impl RigRenderer {
                     item.alpha_cutoff,
                     item.surface_mode as f32,
                 ],
+                pbr_factors: [
+                    item.pbr_factors[0],
+                    item.pbr_factors[1],
+                    if item.alpha_blend { 1.0 } else { item.pbr_factors[2] },
+                    item.pbr_factors[3],
+                ],
             };
             let start = i * stride;
             obj_bytes[start..start + obj_size].copy_from_slice(bytemuck::bytes_of(&u));
@@ -1714,10 +1777,12 @@ impl RigRenderer {
             spass.set_pipeline(&self.shadow_depth_pipeline);
             spass.set_bind_group(0, &shadow_frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(
-                    item.kind,
-                    DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
-                ) {
+                if item.alpha_blend
+                    || !matches!(
+                        item.kind,
+                        DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
+                    )
+                {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
@@ -1789,7 +1854,8 @@ impl RigRenderer {
                 });
                 rpass.set_bind_group(0, &frame_bg, &[]);
                 for (i, item) in items.iter().enumerate() {
-                    if item.double_sided != ds
+                    if item.alpha_blend
+                        || item.double_sided != ds
                         || !matches!(
                             item.kind,
                             DrawKind::Toon
@@ -1815,7 +1881,8 @@ impl RigRenderer {
             rpass.set_pipeline(&self.outline_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(item.kind, DrawKind::Toon | DrawKind::MToon)
+                if item.alpha_blend
+                    || !matches!(item.kind, DrawKind::Toon | DrawKind::MToon)
                     || item.outline_width <= 0.0002
                 {
                     continue;
@@ -1858,6 +1925,38 @@ impl RigRenderer {
                     rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     rpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                }
+            }
+
+            // 5b. Alpha-blended Toon / MToon meshes (preserves cel/ORM/normal/emissive shading)
+            for ds in [false, true] {
+                rpass.set_pipeline(if ds {
+                    &self.toon_blend_nocull_pipeline
+                } else {
+                    &self.toon_blend_pipeline
+                });
+                rpass.set_bind_group(0, &frame_bg, &[]);
+                for (i, item) in items.iter().enumerate() {
+                    if !item.alpha_blend
+                        || item.double_sided != ds
+                        || !matches!(
+                            item.kind,
+                            DrawKind::Toon
+                                | DrawKind::ToonNoOutline
+                                | DrawKind::MToon
+                                | DrawKind::MToonNoOutline
+                        )
+                    {
+                        continue;
+                    }
+                    if let Some(gm) = self.meshes.get(&item.mesh_key) {
+                        let tbg = item_bgs[i];
+                        rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                        rpass.set_bind_group(2, tbg, &[]);
+                        rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        rpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                    }
                 }
             }
 

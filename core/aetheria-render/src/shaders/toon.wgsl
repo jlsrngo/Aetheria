@@ -27,6 +27,8 @@ struct ObjectUniform {
     emissive_factor: vec4<f32>,
     // x = has_height, y = height_scale, z = alpha_cutoff, w = surface_mode
     extra_material: vec4<f32>,
+    // x = roughness_factor, y = metallic_factor, z = alpha_blend_flag, w = has_scalar_pbr
+    pbr_factors: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -191,6 +193,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let orm_ao = mix(1.0, tex_orm.r, obj.material_flags.z);
     let orm_rough = clamp(tex_orm.g, 0.04, 1.0);
     let orm_metal = clamp(tex_orm.b, 0.0, 1.0);
+    let is_alpha_blend = obj.pbr_factors.z > 0.5;
+    let has_scalar_pbr = !has_orm && obj.pbr_factors.w > 0.5;
+    let eff_rough = select(orm_rough, clamp(obj.pbr_factors.x, 0.04, 1.0), has_scalar_pbr);
+    let eff_metal = select(orm_metal, clamp(obj.pbr_factors.y, 0.0, 1.0), has_scalar_pbr);
 
     let l = normalize(frame.light_dir.xyz);
     let p_str = frame.light_dir.w;
@@ -208,8 +214,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     if (obj.params.z > 1.5) {
-        // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout)
+        // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout / alpha blend)
         let alpha = tex.a * obj.base_color.a;
+        if (is_alpha_blend && alpha < 0.004) {
+            discard;
+        }
         if (obj.extra_material.z >= 0.0 && alpha < obj.extra_material.z) {
             discard;
         }
@@ -280,13 +289,13 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
                 let ring_y = exp(-pow((n.y - 0.36) / 0.16, 2.0));
                 let angel_spec = smoothstep(0.88, 0.95, ndoth) * ring_y * smoothstep(0.10, 0.45, ndotl);
                 col = clamp(col + (albedo * 0.55 + vec3<f32>(0.18, 0.19, 0.22)) * angel_spec * 0.42, vec3<f32>(0.0), vec3<f32>(1.0));
-            } else if (has_orm && !is_face_sdf && (orm_metal > 0.15 || orm_rough < 0.45)) {
+            } else if ((has_orm || has_scalar_pbr) && !is_face_sdf && (eff_metal > 0.15 || eff_rough < 0.45)) {
                 let h_vec = normalize(l + v);
                 let ndoth = max(dot(n, h_vec), 0.0);
-                let spec_lo = mix(0.76, 0.94, 1.0 - orm_rough);
+                let spec_lo = mix(0.76, 0.94, 1.0 - eff_rough);
                 let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
-                let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), albedo, orm_metal * 0.80);
-                let spec_gain = mix(0.12, 0.55, max(orm_metal, 1.0 - orm_rough));
+                let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), albedo, eff_metal * 0.80);
+                let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
                 col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
             }
         }
@@ -324,7 +333,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let dist = length(frame.camera_pos.xyz - in.world_pos);
         let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
         col = mix(col, frame.fog_color.rgb, fog_f);
-        return vec4<f32>(col, 1.0);
+        let out_alpha = select(1.0, alpha, is_alpha_blend);
+        return vec4<f32>(col, out_alpha);
     }
 
     if (obj.params.z > 0.5) {
@@ -339,6 +349,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     }
 
     // 2-band Ghibli cel shading with soft transition terminator (plus optional painterly brush edge)
+    if (is_alpha_blend && obj.base_color.a < 0.004) {
+        discard;
+    }
     var ndotl = dot(n, l);
     if (p_str > 0.001) {
         let edge_n = brush_noise_3d(in.world_pos * 16.0) - 0.5;
@@ -362,8 +375,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         col = mix(col, min(col * vec3<f32>(1.07, 0.96, 0.91) + vec3<f32>(0.016, 0.005, 0.002), vec3<f32>(1.0)), sss_term * 0.34);
         let h_vec = normalize(l + v);
         let ndoth = max(dot(n, h_vec), 0.0);
-        let spec_ring = smoothstep(0.90, 0.96, ndoth) * smoothstep(0.10, 0.50, ndotl);
-        col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * spec_ring * 0.09, vec3<f32>(0.0), vec3<f32>(1.0));
+        if (has_scalar_pbr && (eff_metal > 0.15 || eff_rough < 0.45)) {
+            let spec_lo = mix(0.76, 0.94, 1.0 - eff_rough);
+            let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
+            let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), b_col, eff_metal * 0.80);
+            let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
+            col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
+        } else {
+            let spec_ring = smoothstep(0.90, 0.96, ndoth) * smoothstep(0.10, 0.50, ndotl);
+            col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * spec_ring * 0.09, vec3<f32>(0.0), vec3<f32>(1.0));
+        }
     }
 
     // Subtle warm top-light highlight on upper-lit crown

@@ -20,6 +20,7 @@ struct ObjectUniform {
     material_flags: vec4<f32>,
     emissive_factor: vec4<f32>,
     extra_material: vec4<f32>,
+    pbr_factors: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;

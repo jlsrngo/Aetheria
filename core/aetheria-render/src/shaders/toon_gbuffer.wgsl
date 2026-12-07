@@ -29,6 +29,7 @@ struct GbObjectUniform {
     material_flags: vec4<f32>,
     emissive_factor: vec4<f32>,
     extra_material: vec4<f32>,
+    pbr_factors: vec4<f32>,
     // x = object_id (u32), y..w reserved
     id_info: vec4<u32>,
 };
@@ -198,6 +199,10 @@ fn fs_main(in: VsOut) -> GBufferOut {
     let orm_ao = mix(1.0, tex_orm.r, obj.material_flags.z);
     let orm_rough = clamp(tex_orm.g, 0.04, 1.0);
     let orm_metal = clamp(tex_orm.b, 0.0, 1.0);
+    let is_alpha_blend = obj.pbr_factors.z > 0.5;
+    let has_scalar_pbr = !has_orm && obj.pbr_factors.w > 0.5;
+    let eff_rough = select(orm_rough, clamp(obj.pbr_factors.x, 0.04, 1.0), has_scalar_pbr);
+    let eff_metal = select(orm_metal, clamp(obj.pbr_factors.y, 0.0, 1.0), has_scalar_pbr);
 
     let l = normalize(frame.light_dir.xyz);
     let p_str = frame.light_dir.w;
@@ -227,6 +232,9 @@ fn fs_main(in: VsOut) -> GBufferOut {
 
     if (use_tex_kind > 1.5) {
         let alpha = tex.a * obj.base_color.a;
+        if (is_alpha_blend && alpha < 0.004) {
+            discard;
+        }
         if (obj.extra_material.z >= 0.0 && alpha < obj.extra_material.z) {
             discard;
         }
@@ -279,13 +287,13 @@ fn fs_main(in: VsOut) -> GBufferOut {
             let ring_y = exp(-pow((n.y - 0.36) / 0.16, 2.0));
             let angel_spec = smoothstep(0.88, 0.95, ndoth) * ring_y * smoothstep(0.10, 0.45, ndotl);
             col = clamp(col + (albedo_lin * 0.55 + vec3<f32>(0.18, 0.19, 0.22)) * angel_spec * 0.42, vec3<f32>(0.0), vec3<f32>(1.0));
-        } else if (has_orm && !is_face_sdf && (orm_metal > 0.15 || orm_rough < 0.45)) {
+        } else if ((has_orm || has_scalar_pbr) && !is_face_sdf && (eff_metal > 0.15 || eff_rough < 0.45)) {
             let h_vec = normalize(l + v);
             let ndoth = max(dot(n, h_vec), 0.0);
-            let spec_lo = mix(0.76, 0.94, 1.0 - orm_rough);
+            let spec_lo = mix(0.76, 0.94, 1.0 - eff_rough);
             let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
-            let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), albedo_lin, orm_metal * 0.80);
-            let spec_gain = mix(0.12, 0.55, max(orm_metal, 1.0 - orm_rough));
+            let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), albedo_lin, eff_metal * 0.80);
+            let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
             col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
         }
         let spec_band = smoothstep(0.76, 0.86, ndotl);
@@ -302,8 +310,8 @@ fn fs_main(in: VsOut) -> GBufferOut {
         let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
         col = mix(col, frame.fog_color.rgb, fog_f);
 
-        out.shaded = vec4<f32>(col, 1.0);
-        out.albedo = vec4<f32>(flat_albedo_srgb, 1.0);
+        out.shaded = vec4<f32>(col, select(1.0, alpha, is_alpha_blend));
+        out.albedo = vec4<f32>(flat_albedo_srgb, select(1.0, alpha, is_alpha_blend));
         out.normal_z = vec4<f32>(vn, norm_z);
         out.object_id = obj.id_info.x;
         return out;
@@ -324,6 +332,9 @@ fn fs_main(in: VsOut) -> GBufferOut {
     }
 
     // Solid Toon G-Buffer shading (matches NprV2 cel + shadows + filmic tone curve)
+    if (is_alpha_blend && obj.base_color.a < 0.004) {
+        discard;
+    }
     var ndotl = dot(n, l);
     if (p_str > 0.001) {
         ndotl = ndotl + (brush_noise_3d(in.world_pos * 16.0) - 0.5) * 0.16 * p_str;
@@ -335,8 +346,18 @@ fn fs_main(in: VsOut) -> GBufferOut {
     if (has_orm) {
         col = col * mix(0.32, 1.0, orm_ao);
     }
-    let spec_band = smoothstep(0.76, 0.84, ndotl);
-    col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.025), vec3<f32>(1.0)), spec_band * 0.45);
+    if (has_scalar_pbr && (eff_metal > 0.15 || eff_rough < 0.45)) {
+        let h_vec = normalize(l + v);
+        let ndoth = max(dot(n, h_vec), 0.0);
+        let spec_lo = mix(0.76, 0.94, 1.0 - eff_rough);
+        let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
+        let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), b_col, eff_metal * 0.80);
+        let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
+        col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
+    } else {
+        let spec_band = smoothstep(0.76, 0.84, ndotl);
+        col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.025), vec3<f32>(1.0)), spec_band * 0.45);
+    }
     let ndotv = max(dot(n, v), 0.0);
     let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.1, 0.45, ndotl) * obj.params.y;
     col = clamp(col + vec3<f32>(0.98, 0.94, 0.86) * rim * 0.35, vec3<f32>(0.0), vec3<f32>(1.0));
