@@ -264,10 +264,14 @@ pub fn dilate_rgba_gutters(tex: &mut TextureRgba, iterations: u32) {
                         }
                     }
                 }
-                if cnt > 0 {
-                    next_pixels[i * 4] = (sum[0] / cnt) as u8;
-                    next_pixels[i * 4 + 1] = (sum[1] / cnt) as u8;
-                    next_pixels[i * 4 + 2] = (sum[2] / cnt) as u8;
+                if let (Some(r), Some(g), Some(b)) = (
+                    sum[0].checked_div(cnt),
+                    sum[1].checked_div(cnt),
+                    sum[2].checked_div(cnt),
+                ) {
+                    next_pixels[i * 4] = r as u8;
+                    next_pixels[i * 4 + 1] = g as u8;
+                    next_pixels[i * 4 + 2] = b as u8;
                     next_occ[i] = true;
                     changed = true;
                 }

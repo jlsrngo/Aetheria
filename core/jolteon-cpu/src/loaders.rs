@@ -970,7 +970,7 @@ fn load_gltf_core<'a>(
                     "spot" => {
                         let spot = lj.get("spot");
                         let inner = spot.and_then(|s| s.get("innerConeAngle")).and_then(|v| v.as_f32()).unwrap_or(0.0);
-                        let outer = spot.and_then(|s| s.get("outerConeAngle")).and_then(|v| v.as_f32()).unwrap_or(0.7854);
+                        let outer = spot.and_then(|s| s.get("outerConeAngle")).and_then(|v| v.as_f32()).unwrap_or(std::f32::consts::FRAC_PI_4);
                         let blend = if outer > 1e-4 { (1.0 - inner / outer).clamp(0.0, 1.0) } else { 0.15 };
                         scene.lights.push(Light::spot(lname, pos, dir, col, intensity, outer * 2.0, blend, 0.05));
                     }

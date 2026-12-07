@@ -67,7 +67,7 @@ pub fn extract_ao_features(
 
     // 2) 4 tilted mid-ring taps (45° off normal, azimuths 0/90/180/270°), sorted for azimuth invariance
     let r_mid = 0.22 * ao_radius;
-    const C45: f64 = 0.7071067811865476;
+    const C45: f64 = std::f64::consts::FRAC_1_SQRT_2;
     let mid_dirs = [
         n_hi * C45 + t * C45,
         n_hi * C45 - t * C45,
@@ -164,7 +164,7 @@ pub fn eval_sdf_ao_fast(
     // 2) 4 tilted mid-ring taps (45° off normal)
     let r_mid = 0.22 * ao_radius;
     let inv_mid = 1.0 / r_mid;
-    let c45 = 0.70710678f32 * r_mid;
+    let c45 = std::f32::consts::FRAC_1_SQRT_2 * r_mid;
     let mnx = px + nx * c45;
     let mny = py + ny * c45;
     let mnz = pz + nz * c45;

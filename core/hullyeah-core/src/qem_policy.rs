@@ -183,7 +183,7 @@ pub fn extract_live_qem_features(
         (e_len / diag * 4.0).clamp(0.0, 1.0),
         ring_area_sqrt,
         (edge_dihed / std::f64::consts::PI).clamp(0.0, 1.0),
-        if edge_dihed > 0.5236 { 1.0 } else { 0.0 },
+        if edge_dihed > std::f64::consts::FRAC_PI_6 { 1.0 } else { 0.0 },
         norm_spread,
         max_tilt.clamp(0.0, 1.0),
         mean_tilt,

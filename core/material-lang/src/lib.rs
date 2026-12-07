@@ -144,6 +144,7 @@ impl<'de> Deserialize<'de> for BindingSelector {
 /// Target material resolved by a [`BindingRule`]: either a named entry in `materials` or an inline [`MaterialRef`].
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)]
 pub enum BindingTarget {
     Name(String),
     Inline(MaterialRef),
