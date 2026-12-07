@@ -10,12 +10,17 @@
 //! - `facial_surface` / `strand_tex` / `sdf_lighting`: Anchored preset adapter & deprecated transitional utilities.
 
 pub mod bake;
+pub mod blend;
 pub mod evaluator;
 pub mod facial_surface;
+pub mod generators;
 pub mod image_buf;
 pub mod invariants;
 pub mod ir;
+pub mod layers;
+pub mod maps;
 pub mod noise3d;
+pub mod paint;
 pub mod presets;
 pub mod procedural;
 pub mod sdf_lighting;
@@ -25,19 +30,38 @@ pub use bake::{
     bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams,
     BakedMaterialMaps,
 };
+pub use blend::{blend1, blend3, lum, mix3, rnm, BlendMode};
 pub use evaluator::{CompiledGraph, EvalResult, SurfaceSample};
 pub use facial_surface::{
     bake_anchored_visage_on_mesh, compile_anchored_visage, synthesize_facial_surface_png,
     synthesize_facial_surface_rgba, FacialExpression, FacialSurfaceParams, FacialSurfaceStyle,
 };
-pub use image_buf::{dilate_rgba_gutters, fbm_2d, worley_2d, TextureGray, TextureRgba};
+pub use generators::{
+    box_blur_scalar_3pass, compute_dripping_field, compute_uv_border_distance, evaluate_generator,
+    sample_projection, GeneratorKind, ProjectionKind, WearInputs, WearParams,
+};
+pub use image_buf::{
+    diffuse_f32_pull_push, diffuse_rgba_pull_push, dilate_gray_gutters, dilate_rgba_gutters,
+    fbm_2d, worley_2d, DilationMap, TextureGray, TextureRgba,
+};
 pub use invariants::{evaluate_material_invariants, MaterialQualityReport};
 pub use ir::{
     validate_graph, AttrKind, CellMode, CoordSpace, GradientStop, MaterialGraph, MaterialRef,
     NodeInput, NodeOp, NoiseKind, OutputSlots, ParamValue, RepeatMode, SdfFrame, SdfShape,
     SurfaceShaderMode, ToonOverride, MATERIAL_IR_VERSION,
 };
+pub use layers::{
+    bake_smart_material, evaluate_smart_mask, MaskEffectDef, MaskStepDef, SmartMaskDef,
+    SmartMaterialDef, SmartMaterialLayer,
+};
+pub use maps::{
+    bake_mesh_maps, curvature_from_normal, fix_uv_seams_f32, BakeTracer, BakedMeshMaps,
+    CpuBakeTracer, MeshMapKind, MeshMapSettings,
+};
 pub use noise3d::{fbm_3d, perlin_noise_3d, value_noise_3d, worley_3d};
+pub use paint::{
+    commit_paint_onto_maps, rasterize_3d_stamp, rasterize_uv_stamp, BrushStamp, PaintCanvas,
+};
 pub use presets::PresetRegistry;
 pub use procedural::{evaluate_swatch_bundle, MaterialBundle};
 #[allow(deprecated)]

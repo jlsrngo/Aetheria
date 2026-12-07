@@ -5,7 +5,11 @@
 
 use crate::evaluator::CompiledGraph;
 use crate::ir::{MaterialGraph, MaterialRef, ParamValue};
+use crate::layers::{SmartMaskDef, SmartMaterialDef};
 use std::collections::BTreeMap;
+
+const BUILTIN_SMART_MASKS_JSON: &str = include_str!("../presets/smart_masks.json");
+const BUILTIN_SMART_MATERIALS_JSON: &str = include_str!("../presets/smart_materials.json");
 
 /// Embedded JSON presets resolved purely as generic data graphs.
 const BUILTIN_PRESETS: &[(&str, &str)] = &[
@@ -43,10 +47,13 @@ const BUILTIN_PRESETS: &[(&str, &str)] = &[
     ("woven_plain", include_str!("../presets/woven_plain.json")),
 ];
 
-/// Deterministic registry of named [`MaterialRef`] presets loaded from JSON data.
+/// Deterministic registry of named [`MaterialRef`] presets, [`SmartMaskDef`]s, and
+/// [`SmartMaterialDef`]s loaded from JSON data.
 #[derive(Debug, Clone, Default)]
 pub struct PresetRegistry {
     presets: BTreeMap<String, MaterialRef>,
+    smart_masks: BTreeMap<String, SmartMaskDef>,
+    smart_materials: BTreeMap<String, SmartMaterialDef>,
 }
 
 impl PresetRegistry {
@@ -60,11 +67,59 @@ impl PresetRegistry {
             reg.register_json_str(name, src)
                 .expect("built-in material preset JSON must be valid");
         }
+        let masks: Vec<SmartMaskDef> = serde_json::from_str(BUILTIN_SMART_MASKS_JSON)
+            .expect("built-in smart_masks.json must be valid");
+        for m in masks {
+            reg.smart_masks.insert(m.id.clone(), m);
+        }
+        let mats: Vec<SmartMaterialDef> = serde_json::from_str(BUILTIN_SMART_MATERIALS_JSON)
+            .expect("built-in smart_materials.json must be valid");
+        for m in mats {
+            reg.smart_materials.insert(m.id.clone(), m);
+        }
         reg
     }
 
     pub fn preset_names(&self) -> Vec<String> {
         self.presets.keys().cloned().collect()
+    }
+
+    pub fn smart_mask_names(&self) -> Vec<String> {
+        self.smart_masks.keys().cloned().collect()
+    }
+
+    pub fn get_smart_mask(&self, id: &str) -> Option<&SmartMaskDef> {
+        self.smart_masks.get(id)
+    }
+
+    pub fn register_smart_mask_json(&mut self, json_str: &str) -> Result<String, String> {
+        let def: SmartMaskDef = serde_json::from_str(json_str)
+            .map_err(|e| format!("[PERIKSA] smart_mask: invalid JSON: {e}"))?;
+        let id = def.id.trim().to_string();
+        if id.is_empty() {
+            return Err("[PERIKSA] smart_mask id cannot be empty".into());
+        }
+        self.smart_masks.insert(id.clone(), def);
+        Ok(id)
+    }
+
+    pub fn smart_material_names(&self) -> Vec<String> {
+        self.smart_materials.keys().cloned().collect()
+    }
+
+    pub fn get_smart_material(&self, id: &str) -> Option<&SmartMaterialDef> {
+        self.smart_materials.get(id)
+    }
+
+    pub fn register_smart_material_json(&mut self, json_str: &str) -> Result<String, String> {
+        let def: SmartMaterialDef = serde_json::from_str(json_str)
+            .map_err(|e| format!("[PERIKSA] smart_material: invalid JSON: {e}"))?;
+        let id = def.id.trim().to_string();
+        if id.is_empty() {
+            return Err("[PERIKSA] smart_material id cannot be empty".into());
+        }
+        self.smart_materials.insert(id.clone(), def);
+        Ok(id)
     }
 
     pub fn contains(&self, name: &str) -> bool {

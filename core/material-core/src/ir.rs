@@ -87,6 +87,10 @@ pub enum AttrKind {
     Ao,
     EdgeWear,
     TagMask,
+    BentNormal,
+    Thickness,
+    WorldNormal,
+    MatId,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -230,6 +234,22 @@ fn default_out_max() -> f32 {
 
 fn default_contrast() -> f32 {
     0.1
+}
+
+fn default_half() -> f32 {
+    0.5
+}
+
+fn default_wear_soft() -> f32 {
+    0.2
+}
+
+fn default_wear_noise() -> f32 {
+    0.35
+}
+
+fn default_wear_scale() -> f32 {
+    6.0
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -432,6 +452,41 @@ pub enum NodeOp {
         #[serde(default = "default_contrast")]
         contrast: f32,
     },
+    Blend {
+        mode: crate::blend::BlendMode,
+        a: NodeInput,
+        b: NodeInput,
+        #[serde(default = "default_out_max")]
+        factor: f32,
+    },
+    Levels {
+        input: NodeInput,
+        #[serde(default)]
+        in_low: f32,
+        #[serde(default = "default_out_max")]
+        in_high: f32,
+        #[serde(default = "default_out_max")]
+        gamma: f32,
+        #[serde(default)]
+        out_low: f32,
+        #[serde(default = "default_out_max")]
+        out_high: f32,
+    },
+    WearMask {
+        kind: crate::generators::GeneratorKind,
+        #[serde(default = "default_half")]
+        level: f32,
+        #[serde(default = "default_wear_soft")]
+        softness: f32,
+        #[serde(default = "default_wear_noise")]
+        noise_amount: f32,
+        #[serde(default = "default_wear_scale")]
+        noise_scale: f32,
+        #[serde(default = "default_seed")]
+        seed: u32,
+        #[serde(default)]
+        invert: bool,
+    },
 }
 
 impl NodeOp {
@@ -460,7 +515,9 @@ impl NodeOp {
             | NodeOp::Smoothstep { input, .. }
             | NodeOp::Pow { input, .. }
             | NodeOp::Invert { input }
-            | NodeOp::Threshold { input, .. } => out.push(input),
+            | NodeOp::Threshold { input, .. }
+            | NodeOp::Levels { input, .. } => out.push(input),
+            NodeOp::WearMask { .. } => {}
             NodeOp::Sdf {
                 fill, background, ..
             } => {
@@ -473,7 +530,8 @@ impl NodeOp {
             | NodeOp::Mul { a, b }
             | NodeOp::Multiply { a, b, .. }
             | NodeOp::Screen { a, b, .. }
-            | NodeOp::Overlay { a, b, .. } => {
+            | NodeOp::Overlay { a, b, .. }
+            | NodeOp::Blend { a, b, .. } => {
                 out.push(a);
                 out.push(b);
             }

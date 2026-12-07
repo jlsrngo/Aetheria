@@ -26,6 +26,9 @@ pub struct SurfaceSample {
     pub curvature: f32,
     pub ao: f32,
     pub edge_wear: f32,
+    pub thickness: f32,
+    pub bent_normal: [f32; 3],
+    pub mat_id: u32,
     pub tags: BTreeSet<String>,
 }
 
@@ -43,6 +46,9 @@ impl Default for SurfaceSample {
             curvature: 0.0,
             ao: 1.0,
             edge_wear: 0.0,
+            thickness: 1.0,
+            bent_normal: [0.0, 0.0, 1.0],
+            mat_id: 0,
             tags: BTreeSet::new(),
         }
     }
@@ -216,6 +222,29 @@ enum CompiledOp {
         height_b: CompiledInput,
         contrast: f32,
     },
+    Blend {
+        mode: crate::blend::BlendMode,
+        a: CompiledInput,
+        b: CompiledInput,
+        factor: f32,
+    },
+    Levels {
+        input: CompiledInput,
+        in_low: f32,
+        in_high: f32,
+        gamma: f32,
+        out_low: f32,
+        out_high: f32,
+    },
+    WearMask {
+        kind: crate::generators::GeneratorKind,
+        level: f32,
+        softness: f32,
+        noise_amount: f32,
+        noise_scale: f32,
+        seed: u32,
+        invert: bool,
+    },
 }
 
 /// Flattened, validated, cycle-free graph ready for fast repeated texel evaluation.
@@ -377,6 +406,10 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
                     .unwrap_or(false);
                 ParamValue::Scalar(if hit { 1.0 } else { 0.0 })
             }
+            AttrKind::BentNormal => ParamValue::Vec3(sample.bent_normal),
+            AttrKind::Thickness => ParamValue::Scalar(sample.thickness),
+            AttrKind::WorldNormal => ParamValue::Vec3(sample.normal),
+            AttrKind::MatId => ParamValue::Scalar(sample.mat_id as f32),
         },
         CompiledOp::Noise {
             kind,
@@ -762,6 +795,57 @@ fn eval_op(op: &CompiledOp, sample: &SurfaceSample, regs: &[ParamValue]) -> Para
                 ca[2] + (cb[2] - ca[2]) * t,
             ])
         }
+        CompiledOp::Blend { mode, a, b, factor } => {
+            let ca = a.eval(regs).as_vec3();
+            let cb = b.eval(regs).as_vec3();
+            let blended = crate::blend::blend3(*mode, ca, cb);
+            ParamValue::Vec3(crate::blend::mix3(ca, blended, factor.clamp(0.0, 1.0)))
+        }
+        CompiledOp::Levels {
+            input,
+            in_low,
+            in_high,
+            gamma,
+            out_low,
+            out_high,
+        } => {
+            let v = input.eval(regs).as_scalar();
+            let denom = (*in_high - *in_low).max(1e-5);
+            let t = ((v - *in_low) / denom).clamp(0.0, 1.0).powf(gamma.max(0.05));
+            ParamValue::Scalar((*out_low + (*out_high - *out_low) * t).clamp(0.0, 1.0))
+        }
+        CompiledOp::WearMask {
+            kind,
+            level,
+            softness,
+            noise_amount,
+            noise_scale,
+            seed,
+            invert,
+        } => {
+            let params = crate::generators::WearParams {
+                level: *level,
+                softness: *softness,
+                noise_amount: *noise_amount,
+                noise_scale: *noise_scale,
+                seed: *seed,
+                invert: *invert,
+                ..Default::default()
+            };
+            let curv_01 = (sample.curvature * 0.5 + 0.5).clamp(0.0, 1.0);
+            let inputs = crate::generators::WearInputs {
+                curvature: curv_01,
+                blurred_curvature: curv_01,
+                ao: sample.ao,
+                thickness: sample.thickness,
+                position: sample.position_obj,
+                world_normal: sample.normal,
+                uv: sample.uv,
+                uv_border_dist: sample.boundary_dist,
+                drip_field: 0.0,
+            };
+            ParamValue::Scalar(crate::generators::evaluate_generator(*kind, &params, &inputs))
+        }
     }
 }
 
@@ -1051,6 +1135,44 @@ impl CompiledGraph {
                     height_a: lower_in(height_a),
                     height_b: lower_in(height_b),
                     contrast: *contrast,
+                },
+                NodeOp::Blend { mode, a, b, factor } => CompiledOp::Blend {
+                    mode: *mode,
+                    a: lower_in(a),
+                    b: lower_in(b),
+                    factor: *factor,
+                },
+                NodeOp::Levels {
+                    input,
+                    in_low,
+                    in_high,
+                    gamma,
+                    out_low,
+                    out_high,
+                } => CompiledOp::Levels {
+                    input: lower_in(input),
+                    in_low: *in_low,
+                    in_high: *in_high,
+                    gamma: *gamma,
+                    out_low: *out_low,
+                    out_high: *out_high,
+                },
+                NodeOp::WearMask {
+                    kind,
+                    level,
+                    softness,
+                    noise_amount,
+                    noise_scale,
+                    seed,
+                    invert,
+                } => CompiledOp::WearMask {
+                    kind: *kind,
+                    level: *level,
+                    softness: *softness,
+                    noise_amount: *noise_amount,
+                    noise_scale: *noise_scale,
+                    seed: *seed,
+                    invert: *invert,
                 },
             };
             ops.push(cop);

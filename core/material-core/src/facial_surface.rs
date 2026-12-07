@@ -74,6 +74,17 @@ fn build_overrides(params: &FacialSurfaceParams) -> BTreeMap<String, ParamValue>
     if let Some(c) = params.lip_color {
         ov.insert("lip_color".into(), ParamValue::Vec3(c));
     }
+    let style_blush = match params.style {
+        FacialSurfaceStyle::StylizedCel => 0.36,
+        FacialSurfaceStyle::Painted => 0.44,
+        FacialSurfaceStyle::SemiRealistic => 0.24,
+    };
+    let style_rough = match params.style {
+        FacialSurfaceStyle::StylizedCel => 0.80,
+        FacialSurfaceStyle::Painted => 0.72,
+        FacialSurfaceStyle::SemiRealistic => 0.58,
+    };
+    ov.insert("roughness".into(), ParamValue::Scalar(style_rough));
     let expr_blush_mul = match params.expression {
         FacialExpression::Shy => Some(1.6),
         FacialExpression::Happy => Some(1.2),
@@ -83,7 +94,9 @@ fn build_overrides(params: &FacialSurfaceParams) -> BTreeMap<String, ParamValue>
     if let Some(bs) = params.blush_strength {
         ov.insert("blush_strength".into(), ParamValue::Scalar(bs));
     } else if let Some(mul) = expr_blush_mul {
-        ov.insert("blush_strength".into(), ParamValue::Scalar(0.36 * mul));
+        ov.insert("blush_strength".into(), ParamValue::Scalar(style_blush * mul));
+    } else {
+        ov.insert("blush_strength".into(), ParamValue::Scalar(style_blush));
     }
     if let Some(p) = params.anchor_point {
         ov.insert("anchor_point".into(), ParamValue::Vec3(p));

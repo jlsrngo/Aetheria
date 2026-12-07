@@ -103,6 +103,21 @@ impl TextureGray {
         }
     }
 
+    #[inline]
+    pub fn get(&self, x: u32, y: u32) -> f32 {
+        let idx = (y as usize) * (self.width as usize) + (x as usize);
+        self.pixels.get(idx).copied().unwrap_or(0) as f32 / 255.0
+    }
+
+    #[inline]
+    pub fn set(&mut self, x: u32, y: u32, val: f32) {
+        if x >= self.width || y >= self.height {
+            return;
+        }
+        let idx = (y as usize) * (self.width as usize) + (x as usize);
+        self.pixels[idx] = clamp_u8(val);
+    }
+
     /// Expands this grayscale mask into an opaque RGBA texture (`[v, v, v, 255]`).
     pub fn to_rgba(&self) -> TextureRgba {
         let mut pixels = Vec::with_capacity(self.pixels.len() * 4);
@@ -114,6 +129,17 @@ impl TextureGray {
             height: self.height,
             pixels,
         }
+    }
+
+    /// Encodes this 8-bit grayscale buffer deterministically into PNG bytes (WASM-safe).
+    pub fn encode_png(&self) -> Result<Vec<u8>, String> {
+        let img: ImageBuffer<image::Luma<u8>, Vec<u8>> =
+            ImageBuffer::from_raw(self.width, self.height, self.pixels.clone())
+                .ok_or_else(|| "TextureGray::encode_png: invalid buffer size".to_string())?;
+        let mut out = Cursor::new(Vec::new());
+        img.write_to(&mut out, ImageFormat::Png)
+            .map_err(|e| format!("TextureGray::encode_png: {e}"))?;
+        Ok(out.into_inner())
     }
 }
 
@@ -226,67 +252,310 @@ pub fn sd_segment_2d(px: f32, py: f32, ax: f32, ay: f32, bx: f32, by: f32) -> f3
     (pax - bax * h).hypot(pay - bay * h)
 }
 
+/// For every texel, stores the source index of the nearest covered texel (`NONE` if unreachable).
+///
+/// Computed in `O(W * H)` via 8-connected multi-source BFS (adapted from TextureCraft
+/// `crates/texel/src/dilate.rs`, MIT OR Apache-2.0) and reused across all maps of a UV layout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DilationMap {
+    pub width: u32,
+    pub height: u32,
+    pub src: Vec<u32>,
+}
+
+impl DilationMap {
+    /// Sentinel indicating no covered source texel reached this pixel.
+    pub const NONE: u32 = u32::MAX;
+
+    /// Builds a dilation map using at most `max_dist` 8-connected Chebyshev steps (`None` = unlimited).
+    pub fn new(covered: &[bool], width: u32, height: u32, max_dist: Option<u32>) -> Self {
+        Self::in_rectangular_blocks(covered, width, height, max_dist, (0, 0))
+    }
+
+    /// Square-block-restricted dilation map (prevents bleeding across UDIM tiles).
+    pub fn in_blocks(
+        covered: &[bool],
+        width: u32,
+        height: u32,
+        max_dist: Option<u32>,
+        block: u32,
+    ) -> Self {
+        Self::in_rectangular_blocks(covered, width, height, max_dist, (block, block))
+    }
+
+    /// Rectangular-block-restricted dilation map (`block == (0, 0)` treats the whole image as one block).
+    pub fn in_rectangular_blocks(
+        covered: &[bool],
+        width: u32,
+        height: u32,
+        max_dist: Option<u32>,
+        block: (u32, u32),
+    ) -> Self {
+        let w = width as usize;
+        let h = height as usize;
+        let n = w.saturating_mul(h);
+        let mut src = vec![Self::NONE; n];
+        if w == 0 || h == 0 {
+            return Self { width, height, src };
+        }
+        let block_size = (
+            if block.0 == 0 { u32::MAX } else { block.0 },
+            if block.1 == 0 { u32::MAX } else { block.1 },
+        );
+        let limit = max_dist.unwrap_or(u32::MAX);
+        if limit == 0 {
+            for (i, (slot, &present)) in src.iter_mut().zip(covered.iter()).enumerate() {
+                if present {
+                    *slot = i as u32;
+                }
+            }
+            return Self { width, height, src };
+        }
+
+        let is_covered = |i: usize| covered.get(i).copied().unwrap_or(false);
+        let mut frontier = Vec::new();
+        for (y, row) in src.chunks_mut(w).enumerate() {
+            let center = y * w;
+            let above = if y % (block_size.1 as usize) == 0 {
+                center
+            } else {
+                center - w
+            };
+            let below = if y + 1 == h || (y + 1) % (block_size.1 as usize) == 0 {
+                center
+            } else {
+                center + w
+            };
+            let full_col = |x: usize| {
+                is_covered(center + x) && is_covered(above + x) && is_covered(below + x)
+            };
+
+            for (block_x, slots) in row.chunks_mut(block_size.0 as usize).enumerate() {
+                let start = block_x * (block_size.0 as usize);
+                let cols = slots.len();
+                let mut left = true;
+                let mut middle = full_col(start);
+                for (offset, slot) in slots.iter_mut().enumerate() {
+                    let x = start + offset;
+                    let right = offset + 1 == cols || full_col(x + 1);
+                    let idx = center + x;
+                    if is_covered(idx) {
+                        *slot = idx as u32;
+                        if !(left && middle && right) {
+                            frontier.push(idx as u32);
+                        }
+                    }
+                    left = middle;
+                    middle = right;
+                }
+            }
+        }
+
+        let mut dist = 0u32;
+        while dist < limit && !frontier.is_empty() {
+            let mut next = Vec::new();
+            for &i in &frontier {
+                let from = src[i as usize];
+                let x = (i as usize % w) as u32;
+                let y = (i as usize / w) as u32;
+                let l = x > 0 && x % block_size.0 != 0;
+                let r = x + 1 < width && (x + 1) % block_size.0 != 0;
+                let u = y > 0 && y % block_size.1 != 0;
+                let d = y + 1 < height && (y + 1) % block_size.1 != 0;
+                let iu = i as usize;
+                let cand = [
+                    (l, iu.wrapping_sub(1)),
+                    (r, iu + 1),
+                    (u, iu.wrapping_sub(w)),
+                    (d, iu + w),
+                    (l && u, iu.wrapping_sub(w + 1)),
+                    (r && u, iu.wrapping_sub(w).wrapping_add(1)),
+                    (l && d, (iu + w).wrapping_sub(1)),
+                    (r && d, iu + w + 1),
+                ];
+                for (ok, j) in cand {
+                    if ok && src[j] == Self::NONE {
+                        src[j] = from;
+                        next.push(j as u32);
+                    }
+                }
+            }
+            frontier = next;
+            dist += 1;
+        }
+        Self { width, height, src }
+    }
+
+    /// Copies all `comps` components from the nearest covered source texel into uncovered texels.
+    pub fn apply<T: Copy>(&self, data: &mut [T], comps: usize) {
+        for (i, &s) in self.src.iter().enumerate() {
+            let s = s as usize;
+            if s == i || s == Self::NONE as usize {
+                continue;
+            }
+            for c in 0..comps {
+                if let Some(&v) = data.get(s * comps + c) {
+                    if let Some(dst) = data.get_mut(i * comps + c) {
+                        *dst = v;
+                    }
+                }
+            }
+        }
+    }
+
+    /// Copies only RGB channels (`[0..3]`) from the source texel into RGBA8 data, leaving alpha untouched.
+    pub fn apply_rgba_rgb_only(&self, rgba: &mut [u8]) {
+        for (i, &s) in self.src.iter().enumerate() {
+            let s = s as usize;
+            if s == i || s == Self::NONE as usize {
+                continue;
+            }
+            if s * 4 + 2 < rgba.len() && i * 4 + 2 < rgba.len() {
+                rgba[i * 4] = rgba[s * 4];
+                rgba[i * 4 + 1] = rgba[s * 4 + 1];
+                rgba[i * 4 + 2] = rgba[s * 4 + 2];
+            }
+        }
+    }
+
+    /// Returns the source texel `(sx, sy)` of `(x, y)` if covered or dilated.
+    pub fn source(&self, x: u32, y: u32) -> Option<(u32, u32)> {
+        if x >= self.width || y >= self.height {
+            return None;
+        }
+        let s = *self.src.get((y * self.width + x) as usize)?;
+        (s != Self::NONE).then(|| (s % self.width, s / self.width))
+    }
+}
+
 /// Dilates RGB colors outward into transparent gutter pixels (`alpha == 0`) by `iterations`
-/// 8-connected passes (Potemkin3D MIT gutter bleed algorithm) to prevent UV mipmap seams.
+/// 8-connected BFS steps (`O(W * H)`) to prevent UV mipmap seams.
 pub fn dilate_rgba_gutters(tex: &mut TextureRgba, iterations: u32) {
     let w = tex.width as usize;
     let h = tex.height as usize;
     if w == 0 || h == 0 || iterations == 0 {
         return;
     }
-    let mut occupied: Vec<bool> = (0..(w * h)).map(|i| tex.pixels[i * 4 + 3] > 0).collect();
-    let mut next_pixels = tex.pixels.clone();
-    let mut next_occ = occupied.clone();
+    let covered: Vec<bool> = (0..(w * h)).map(|i| tex.pixels[i * 4 + 3] > 0).collect();
+    let dmap = DilationMap::new(&covered, tex.width, tex.height, Some(iterations));
+    dmap.apply_rgba_rgb_only(&mut tex.pixels);
+}
 
-    for _ in 0..iterations {
-        let mut changed = false;
-        for y in 0..h {
-            for x in 0..w {
-                let i = y * w + x;
-                if occupied[i] {
+/// Dilates single-channel grayscale values outward from `covered` texels by `iterations` BFS steps.
+pub fn dilate_gray_gutters(tex: &mut TextureGray, covered: &[bool], iterations: u32) {
+    if tex.width == 0 || tex.height == 0 || iterations == 0 {
+        return;
+    }
+    let dmap = DilationMap::new(covered, tex.width, tex.height, Some(iterations));
+    dmap.apply(&mut tex.pixels, 1);
+}
+
+fn fill_pull_push(
+    values: &mut [f32],
+    valid: &[bool],
+    width: usize,
+    height: usize,
+    components: usize,
+) {
+    if width <= 1 && height <= 1 {
+        return;
+    }
+    let small_width = width.div_ceil(2);
+    let small_height = height.div_ceil(2);
+    let mut small = vec![0.0f32; small_width * small_height * components];
+    let mut small_valid = vec![false; small_width * small_height];
+    for (index, covered) in small_valid.iter_mut().enumerate() {
+        let x = (index % small_width) * 2;
+        let y = (index / small_width) * 2;
+        let mut count = 0usize;
+        for child_y in y..(y + 2).min(height) {
+            for child_x in x..(x + 2).min(width) {
+                let child = child_y * width + child_x;
+                if valid.get(child) != Some(&true) {
                     continue;
                 }
-                let mut sum = [0u32; 3];
-                let mut cnt = 0u32;
-                for dy in -1i32..=1 {
-                    let ny = y as i32 + dy;
-                    if ny < 0 || ny >= h as i32 {
-                        continue;
-                    }
-                    for dx in -1i32..=1 {
-                        if dx == 0 && dy == 0 {
-                            continue;
-                        }
-                        let nx = x as i32 + dx;
-                        if nx < 0 || nx >= w as i32 {
-                            continue;
-                        }
-                        let ni = ny as usize * w + nx as usize;
-                        if occupied[ni] {
-                            sum[0] += tex.pixels[ni * 4] as u32;
-                            sum[1] += tex.pixels[ni * 4 + 1] as u32;
-                            sum[2] += tex.pixels[ni * 4 + 2] as u32;
-                            cnt += 1;
-                        }
-                    }
-                }
-                if let (Some(r), Some(g), Some(b)) = (
-                    sum[0].checked_div(cnt),
-                    sum[1].checked_div(cnt),
-                    sum[2].checked_div(cnt),
-                ) {
-                    next_pixels[i * 4] = r as u8;
-                    next_pixels[i * 4 + 1] = g as u8;
-                    next_pixels[i * 4 + 2] = b as u8;
-                    next_occ[i] = true;
-                    changed = true;
+                count += 1;
+                for c in 0..components {
+                    small[index * components + c] += values[child * components + c];
                 }
             }
         }
-        tex.pixels.copy_from_slice(&next_pixels);
-        occupied.copy_from_slice(&next_occ);
-        if !changed {
-            break;
+        *covered = count > 0;
+        if count > 0 {
+            let inv = 1.0 / count as f32;
+            for c in 0..components {
+                small[index * components + c] *= inv;
+            }
+        }
+    }
+    fill_pull_push(&mut small, &small_valid, small_width, small_height, components);
+    for (index, &covered) in valid.iter().enumerate() {
+        if covered {
+            continue;
+        }
+        let x = (index % width) as f32 * 0.5 - 0.25;
+        let y = (index / width) as f32 * 0.5 - 0.25;
+        let fx = x - x.floor();
+        let fy = y - y.floor();
+        let sample = |ox: i32, oy: i32, c: usize| -> f32 {
+            let sx = (x.floor() as i32 + ox).clamp(0, small_width as i32 - 1) as usize;
+            let sy = (y.floor() as i32 + oy).clamp(0, small_height as i32 - 1) as usize;
+            small[(sy * small_width + sx) * components + c]
+        };
+        for c in 0..components {
+            let top = sample(0, 0, c) * (1.0 - fx) + sample(1, 0, c) * fx;
+            let bot = sample(0, 1, c) * (1.0 - fx) + sample(1, 1, c) * fx;
+            values[index * components + c] = top * (1.0 - fy) + bot * fy;
+        }
+    }
+}
+
+/// Multi-resolution hierarchical pull-push diffusion (TextureCraft `diffusion.rs`): smoothly fills
+/// every `!covered` texel across an arbitrary float buffer without hard Voronoi seams.
+pub fn diffuse_f32_pull_push(
+    pixels: &mut [f32],
+    components: usize,
+    width: usize,
+    height: usize,
+    covered: &[bool],
+) {
+    if width == 0 || height == 0 || components == 0 || covered.len() < width * height {
+        return;
+    }
+    if !covered[..width * height].iter().any(|&c| c) {
+        return;
+    }
+    if pixels.len() < width * height * components {
+        return;
+    }
+    fill_pull_push(
+        &mut pixels[..width * height * components],
+        &covered[..width * height],
+        width,
+        height,
+        components,
+    );
+}
+
+/// Applies hierarchical pull-push diffusion across the RGB channels of `tex` outside `covered`.
+pub fn diffuse_rgba_pull_push(tex: &mut TextureRgba, covered: &[bool]) {
+    let w = tex.width as usize;
+    let h = tex.height as usize;
+    if w == 0 || h == 0 || covered.len() < w * h {
+        return;
+    }
+    let mut fbuf = vec![0.0f32; w * h * 3];
+    for i in 0..(w * h) {
+        fbuf[i * 3] = tex.pixels[i * 4] as f32 / 255.0;
+        fbuf[i * 3 + 1] = tex.pixels[i * 4 + 1] as f32 / 255.0;
+        fbuf[i * 3 + 2] = tex.pixels[i * 4 + 2] as f32 / 255.0;
+    }
+    diffuse_f32_pull_push(&mut fbuf, 3, w, h, covered);
+    for i in 0..(w * h) {
+        if !covered[i] {
+            tex.pixels[i * 4] = clamp_u8(fbuf[i * 3]);
+            tex.pixels[i * 4 + 1] = clamp_u8(fbuf[i * 3 + 1]);
+            tex.pixels[i * 4 + 2] = clamp_u8(fbuf[i * 3 + 2]);
         }
     }
 }

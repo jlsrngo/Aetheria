@@ -23,6 +23,10 @@ pub struct MaterialQualityReport {
     pub albedo_hash: String,
     pub normal_hash: String,
     pub orm_hash: String,
+    /// G11: All present optional auxiliary maps match `(width, height)` & expected byte lengths.
+    pub g11_aux_maps_valid: bool,
+    /// G12: Percentage of unit-length texels inside `bent_normal` when present.
+    pub g12_pct_unit_bent_normals: Option<f32>,
 }
 
 fn fnv1a_hex(bytes: &[u8]) -> String {
@@ -241,6 +245,50 @@ pub fn evaluate_material_invariants(
         0.0
     };
 
+    let w = maps.width;
+    let h = maps.height;
+    let gray_ok = |g: &Option<crate::image_buf::TextureGray>| -> bool {
+        match g {
+            None => true,
+            Some(t) => {
+                t.width == w && t.height == h && t.pixels.len() == (w as usize) * (h as usize)
+            }
+        }
+    };
+    let rgba_ok = |r: &Option<TextureRgba>| -> bool {
+        match r {
+            None => true,
+            Some(t) => {
+                t.width == w && t.height == h && t.pixels.len() == (w as usize) * (h as usize) * 4
+            }
+        }
+    };
+    let g11_aux_maps_valid = gray_ok(&maps.height_map)
+        && gray_ok(&maps.ao_map)
+        && gray_ok(&maps.opacity_map)
+        && gray_ok(&maps.thickness_map)
+        && rgba_ok(&maps.bent_normal)
+        && rgba_ok(&maps.position_map)
+        && rgba_ok(&maps.id_map);
+
+    let g12_pct_unit_bent_normals = maps.bent_normal.as_ref().map(|bn| {
+        let mut ok = 0usize;
+        let tot = (bn.width * bn.height) as usize;
+        for y in 0..bn.height {
+            for x in 0..bn.width {
+                let p = bn.get(x, y);
+                let x3 = p[0] * 2.0 - 1.0;
+                let y3 = p[1] * 2.0 - 1.0;
+                let z3 = p[2] * 2.0 - 1.0;
+                let l = (x3 * x3 + y3 * y3 + z3 * z3).sqrt();
+                if (l - 1.0).abs() <= 0.02 {
+                    ok += 1;
+                }
+            }
+        }
+        (ok as f32 / tot.max(1) as f32) * 100.0
+    });
+
     MaterialQualityReport {
         seam_edge_count: seam_edges,
         mean_seam_ratio,
@@ -253,5 +301,7 @@ pub fn evaluate_material_invariants(
         albedo_hash: fnv1a_hex(&maps.albedo.pixels),
         normal_hash: fnv1a_hex(&maps.normal.pixels),
         orm_hash: fnv1a_hex(&maps.orm.pixels),
+        g11_aux_maps_valid,
+        g12_pct_unit_bent_normals,
     }
 }

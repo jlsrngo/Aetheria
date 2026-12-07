@@ -28,10 +28,10 @@ MaterialRef:
 - Preset ref: { "preset": "<name>", "params": { "<k>": number | [r,g,b] } }
 - Inline DAG: { "version": 1, "params": {...}, "nodes": { "<id>": <Op> }, "outputs": { "base_color", "roughness", "metallic", "height", "ao", optional "emissive", "opacity" }, optional "toon": { "shadeShift", "shadeToony", "shadeTint", "rimStrength", "rimPower", "outlineWidth", "surfaceMode": "standard"|"face_sdf"|"anisotropic_strand" }, optional "bake_lighting_into_albedo": false }
 Node ops (default 3D object-space coords):
-- Sources: const{value}, param{name}, attr{attr: position|normal|uv|axis_height|boundary_dist|curvature|ao|edge_wear|tag_mask, tag?, axis?}
-- Fields: noise{kind: value|perlin|worley|ridged, scale, octaves, seed, coord?, space?}, warp{coord?, offset, strength}, gradient{input, stops}, stretch{axis, factor, coord?}
-- Patterns: stripes{freq, duty, phase, softness}, weave{freq_u, freq_v, ratio, amplitude}, cells{scale, jitter, mode: f1|f2_minus_f1|cell_id}, sdf{shape, frame, fill, background?, feather?}, repeat{mode: linear|radial|mirror|along_boundary, count, period}
-- Math/Blend: add|mul|multiply|screen|overlay{a,b,strength?}, mix{a,b,t}, over{bottom,top,alpha}, height_blend{a,b,height_a,height_b,contrast}, remap{input,in_min,in_max,out_min,out_max}, clamp{input,min,max}, smoothstep{input,edge0,edge1}, pow{input,exp}, invert{input}, threshold{input,edge}
+- Sources: const{value}, param{name}, attr{attr: position|normal|uv|axis_height|boundary_dist|curvature|ao|edge_wear|tag_mask|bent_normal|thickness|world_normal|mat_id, tag?}
+- Fields: noise{kind: value|perlin|worley|ridged, scale, octaves, seed, coord?, space?}, warp{coord?, offset, strength, space?}, gradient{input, stops}, stretch{axis, factor, coord?, space?}, wear_mask{kind, level?, softness?, noise_amount?, noise_scale?, seed?, invert?}
+- Patterns: stripes{axis?, freq, duty?, softness?, space?}, weave{freq_u, freq_v, ratio?, depth?, space?}, cells{scale, jitter, seed?, mode: f1|f2_minus_f1|cell_id, space?}, sdf{shape, frame, fill, background?, feather?}, repeat{mode: linear|radial|mirror|along_boundary, period, count?, space?}
+- Math/Blend: add|mul{a,b}, multiply|screen|overlay{a,b,factor?}, blend{mode,a,b,factor?}, mix{a,b,t}, over{bottom,top,alpha}, height_blend{a,b,height_a,height_b,contrast?}, remap{input,in_min,in_max,out_min?,out_max?}, levels{input,in_low?,in_high?,gamma?,out_low?,out_high?}, clamp{input,min?,max?}, smoothstep{input,edge0,edge1}, pow{input,exp}, invert{input}, threshold{input,cutoff,softness?}
 Selectors: "all" | {"tag":"..."} | {"group":"..."} | {"mat_id":"..."} | {"part":"..."}. Exact match only; unbound parts retain solid Forma material."#;
 
 /// Exact predicate selecting target faces or parts without heuristic matching.
@@ -356,7 +356,7 @@ fn selector_matches(
     }
 }
 
-/// Resolves the highest-specificity matching binding (`Tag` > `MatId` > `Part` > `Group` > `All`)
+/// Resolves the highest-specificity matching binding (`Tag` > `Part` > `MatId` > `Group` > `All`)
 /// for `(mesh, part_name, group)` without heuristic substring inspection.
 pub fn resolve_binding(
     sys: &MaterialSystem,

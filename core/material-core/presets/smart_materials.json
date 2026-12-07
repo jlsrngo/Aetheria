@@ -1,0 +1,197 @@
+[
+  {
+    "id": "steel_painted_worn",
+    "label": "Steel Painted Worn",
+    "category": "Metal",
+    "layers": [
+      { "name": "Base Alloy", "base_color": [0.56, 0.57, 0.58], "roughness": 0.32, "metallic": 1.0, "height": 0.48 },
+      { "name": "Top Coat", "base_color": [0.42, 0.06, 0.04], "roughness": 0.45, "metallic": 0.1, "height": 0.55, "height_scale": 0.06, "mask_id": "edge_wear", "mask_invert": true },
+      { "name": "Cavity Dirt", "base_color": [0.09, 0.07, 0.05], "roughness": 0.9, "metallic": 0.0, "mask_id": "dirt_cavities", "opacity": 0.85 }
+    ]
+  },
+  {
+    "id": "steel_painted_rust",
+    "label": "Steel Painted Rust Leaks",
+    "category": "Metal",
+    "layers": [
+      { "name": "Base Alloy", "base_color": [0.56, 0.57, 0.58], "roughness": 0.35, "metallic": 1.0, "height": 0.48 },
+      { "name": "Oxide Rust", "base_color": [0.18, 0.05, 0.02], "base_color_hi": [0.36, 0.13, 0.04], "roughness": 0.85, "metallic": 0.0, "mask_id": "rust_leaks" },
+      { "name": "Enamel Coat", "base_color": [0.62, 0.62, 0.60], "roughness": 0.45, "metallic": 0.05, "height": 0.55, "mask_id": "edge_wear", "mask_invert": true, "opacity": 0.85 }
+    ]
+  },
+  {
+    "id": "military_paint",
+    "label": "Olive Enamel Worn",
+    "category": "Metal",
+    "layers": [
+      { "name": "Steel Core", "base_color": [0.52, 0.53, 0.55], "roughness": 0.34, "metallic": 1.0, "height": 0.46 },
+      { "name": "Olive Enamel", "base_color": [0.07, 0.08, 0.035], "roughness": 0.62, "metallic": 0.05, "height": 0.54, "mask_id": "edge_chipped", "mask_invert": true },
+      { "name": "Field Dust", "base_color": [0.35, 0.30, 0.22], "roughness": 0.92, "metallic": 0.0, "mask_id": "dust_top", "opacity": 0.6 }
+    ]
+  },
+  {
+    "id": "iron_rusted",
+    "label": "Iron Rusted",
+    "category": "Metal",
+    "layers": [
+      { "name": "Raw Iron", "base_color": [0.48, 0.48, 0.50], "roughness": 0.5, "metallic": 1.0, "height": 0.5 },
+      { "name": "Oxide Crust", "base_color": [0.22, 0.07, 0.025], "base_color_hi": [0.42, 0.15, 0.05], "roughness": 0.88, "metallic": 0.0, "height": 0.56, "height_scale": 0.12, "mask_id": "rust_cavities" }
+    ]
+  },
+  {
+    "id": "aluminium_scratched",
+    "label": "Aluminium Scratched",
+    "category": "Metal",
+    "layers": [
+      { "name": "Brushed Alloy", "base_color": [0.913, 0.922, 0.924], "roughness": 0.35, "metallic": 1.0, "height": 0.5 },
+      { "name": "Fine Scratches", "base_color": [0.96, 0.96, 0.97], "roughness": 0.18, "metallic": 1.0, "height": 0.44, "height_scale": 0.05, "mask_id": "edge_scratches" }
+    ]
+  },
+  {
+    "id": "copper_patina",
+    "label": "Copper Oxidized",
+    "category": "Metal",
+    "layers": [
+      { "name": "Copper Base", "base_color": [0.92, 0.58, 0.48], "roughness": 0.28, "metallic": 1.0, "height": 0.5 },
+      { "name": "Verdigris Patina", "base_color": [0.16, 0.45, 0.38], "roughness": 0.82, "metallic": 0.0, "mask_id": "dirt_cavities", "opacity": 0.85 }
+    ]
+  },
+  {
+    "id": "bronze_statue",
+    "label": "Bronze Patina",
+    "category": "Metal",
+    "layers": [
+      { "name": "Cast Bronze", "base_color": [0.68, 0.48, 0.28], "roughness": 0.36, "metallic": 1.0, "height": 0.5 },
+      { "name": "Oxidized Green", "base_color": [0.20, 0.38, 0.30], "roughness": 0.80, "metallic": 0.05, "mask_id": "occluded", "opacity": 0.8 },
+      { "name": "Polished Ridges", "base_color": [0.85, 0.64, 0.36], "roughness": 0.22, "metallic": 1.0, "mask_id": "edges_soft", "opacity": 0.65 }
+    ]
+  },
+  {
+    "id": "brass_tarnished",
+    "label": "Brass Tarnished",
+    "category": "Metal",
+    "layers": [
+      { "name": "Bright Brass", "base_color": [0.91, 0.778, 0.423], "roughness": 0.25, "metallic": 1.0 },
+      { "name": "Dark Tarnish", "base_color": [0.35, 0.28, 0.14], "roughness": 0.68, "metallic": 0.55, "mask_id": "dirt_cavities", "opacity": 0.8 }
+    ]
+  },
+  {
+    "id": "gold_dirty",
+    "label": "Gold Dirty",
+    "category": "Metal",
+    "layers": [
+      { "name": "Pure Gold", "base_color": [1.0, 0.766, 0.336], "roughness": 0.18, "metallic": 1.0 },
+      { "name": "Crevice Grime", "base_color": [0.16, 0.12, 0.06], "roughness": 0.85, "metallic": 0.0, "mask_id": "dirt_cavities", "opacity": 0.75 }
+    ]
+  },
+  {
+    "id": "chrome_smudged",
+    "label": "Chrome Smudged",
+    "category": "Metal",
+    "layers": [
+      { "name": "Mirror Chrome", "base_color": [0.55, 0.556, 0.554], "roughness": 0.06, "metallic": 1.0 },
+      { "name": "Surface Smudges", "base_color": [0.52, 0.52, 0.53], "roughness": 0.38, "metallic": 0.85, "mask_id": "fingerprints", "opacity": 0.65 }
+    ]
+  },
+  {
+    "id": "weathered_grain",
+    "label": "Weathered Grain",
+    "category": "Organic",
+    "layers": [
+      { "name": "Timber Grain", "base_color": [0.28, 0.16, 0.08], "base_color_hi": [0.42, 0.26, 0.14], "roughness": 0.68, "metallic": 0.0, "height": 0.5, "height_scale": 0.08, "noise_scale": 10.0 },
+      { "name": "Silvered Edges", "base_color": [0.48, 0.45, 0.41], "roughness": 0.85, "metallic": 0.0, "mask_id": "edges_soft", "opacity": 0.75 },
+      { "name": "Dark Seams", "base_color": [0.10, 0.07, 0.04], "roughness": 0.92, "metallic": 0.0, "mask_id": "dirt_cavities", "opacity": 0.7 }
+    ]
+  },
+  {
+    "id": "chipped_paint_grain",
+    "label": "Chipped Paint Grain",
+    "category": "Organic",
+    "layers": [
+      { "name": "Raw Grain", "base_color": [0.35, 0.22, 0.11], "roughness": 0.75, "metallic": 0.0, "height": 0.46 },
+      { "name": "Teal Paint", "base_color": [0.05, 0.24, 0.24], "roughness": 0.48, "metallic": 0.0, "height": 0.56, "height_scale": 0.06, "mask_id": "paint_chips", "mask_invert": true }
+    ]
+  },
+  {
+    "id": "concrete_dirty",
+    "label": "Concrete Dirty",
+    "category": "Mineral",
+    "layers": [
+      { "name": "Poured Concrete", "base_color": [0.27, 0.26, 0.25], "base_color_hi": [0.34, 0.33, 0.31], "roughness": 0.9, "metallic": 0.0, "height_scale": 0.07 },
+      { "name": "Streaked Grime", "base_color": [0.10, 0.09, 0.08], "roughness": 0.95, "metallic": 0.0, "mask_id": "dirt_streaks", "opacity": 0.75 }
+    ]
+  },
+  {
+    "id": "brick_mossy",
+    "label": "Baked Clay Mossy",
+    "category": "Mineral",
+    "layers": [
+      { "name": "Kiln Clay", "base_color": [0.28, 0.09, 0.05], "base_color_hi": [0.38, 0.14, 0.07], "roughness": 0.86, "metallic": 0.0, "height_scale": 0.08 },
+      { "name": "Surface Moss", "base_color": [0.08, 0.19, 0.05], "roughness": 0.92, "metallic": 0.0, "mask_id": "moss_top", "opacity": 0.85 }
+    ]
+  },
+  {
+    "id": "plastic_dusty",
+    "label": "Polymer Dusty",
+    "category": "Polymer",
+    "layers": [
+      { "name": "Cobalt Polymer", "base_color": [0.05, 0.20, 0.45], "roughness": 0.36, "metallic": 0.0 },
+      { "name": "Settled Dust", "base_color": [0.46, 0.44, 0.40], "roughness": 0.92, "metallic": 0.0, "mask_id": "dust_top", "opacity": 0.7 }
+    ]
+  },
+  {
+    "id": "plastic_scuffed",
+    "label": "Polymer Scuffed",
+    "category": "Polymer",
+    "layers": [
+      { "name": "Matte Polymer", "base_color": [0.06, 0.06, 0.065], "roughness": 0.45, "metallic": 0.0 },
+      { "name": "Micro Scuffs", "base_color": [0.18, 0.18, 0.19], "roughness": 0.68, "metallic": 0.0, "mask_id": "edge_scratches", "opacity": 0.8 }
+    ]
+  },
+  {
+    "id": "worn_hide",
+    "label": "Worn Hide",
+    "category": "Textile",
+    "layers": [
+      { "name": "Tanned Hide", "base_color": [0.22, 0.12, 0.07], "base_color_hi": [0.28, 0.16, 0.09], "roughness": 0.54, "metallic": 0.0, "height_scale": 0.05 },
+      { "name": "Burnished Edges", "base_color": [0.42, 0.27, 0.16], "roughness": 0.35, "metallic": 0.0, "mask_id": "edges_soft", "opacity": 0.75 },
+      { "name": "Crease Darkening", "base_color": [0.08, 0.04, 0.02], "roughness": 0.75, "metallic": 0.0, "mask_id": "dirt_cavities", "opacity": 0.65 }
+    ]
+  },
+  {
+    "id": "mossy_mineral",
+    "label": "Mossy Mineral",
+    "category": "Mineral",
+    "layers": [
+      { "name": "Granite Base", "base_color": [0.32, 0.31, 0.29], "base_color_hi": [0.42, 0.41, 0.38], "roughness": 0.82, "metallic": 0.0, "height_scale": 0.1 },
+      { "name": "Ground Moss", "base_color": [0.09, 0.21, 0.06], "roughness": 0.94, "metallic": 0.0, "mask_id": "moss_ground", "opacity": 0.85 }
+    ]
+  },
+  {
+    "id": "paint_sun_faded",
+    "label": "Enamel Sun Faded",
+    "category": "Polymer",
+    "layers": [
+      { "name": "Crimson Coat", "base_color": [0.52, 0.05, 0.04], "roughness": 0.35, "metallic": 0.0 },
+      { "name": "UV Bleached Top", "base_color": [0.74, 0.32, 0.28], "roughness": 0.65, "metallic": 0.0, "mask_id": "sun_faded", "opacity": 0.75 }
+    ]
+  },
+  {
+    "id": "steel_water_stained",
+    "label": "Steel Water Stained",
+    "category": "Metal",
+    "layers": [
+      { "name": "Clean Steel", "base_color": [0.56, 0.57, 0.58], "roughness": 0.32, "metallic": 1.0 },
+      { "name": "Mineral Tide Marks", "base_color": [0.34, 0.32, 0.28], "roughness": 0.78, "metallic": 0.2, "mask_id": "water_stains", "opacity": 0.8 }
+    ]
+  },
+  {
+    "id": "plastic_grimy",
+    "label": "Polymer Grimy",
+    "category": "Polymer",
+    "layers": [
+      { "name": "Ivory Shell", "base_color": [0.75, 0.74, 0.70], "roughness": 0.38, "metallic": 0.0 },
+      { "name": "Surface Grime", "base_color": [0.18, 0.16, 0.14], "roughness": 0.86, "metallic": 0.0, "mask_id": "grunge", "opacity": 0.65 }
+    ]
+  }
+]

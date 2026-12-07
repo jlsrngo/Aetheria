@@ -6,12 +6,13 @@
 //! gutter dilation before mipmap generation.
 
 use crate::evaluator::{CompiledGraph, SurfaceSample};
-use crate::image_buf::{clamp_u8, dilate_rgba_gutters, TextureRgba};
+use crate::image_buf::{clamp_u8, DilationMap, TextureGray, TextureRgba};
 use crate::ir::ParamValue;
 use forma_core::enhanced::surface_signals::VertexSurfaceSignals;
+use forma_core::enhanced::uv_gbuffer::compute_corner_tangents;
 use forma_core::math::Vec3;
 use forma_core::mesh::PolyMesh;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct BakeParams {
@@ -45,6 +46,20 @@ pub struct BakedMaterialMaps {
     pub orm: TextureRgba,
     /// Optional sRGB emissive texture.
     pub emissive: Option<TextureRgba>,
+    /// Optional 8-bit linear height/displacement map.
+    pub height_map: Option<TextureGray>,
+    /// Optional 8-bit ambient occlusion map.
+    pub ao_map: Option<TextureGray>,
+    /// Optional 8-bit opacity mask (`alpha`).
+    pub opacity_map: Option<TextureGray>,
+    /// Optional 8-bit thickness map.
+    pub thickness_map: Option<TextureGray>,
+    /// Optional world-space bent normal map (`[0..1]` encoded).
+    pub bent_normal: Option<TextureRgba>,
+    /// Optional bounding-box normalized position map.
+    pub position_map: Option<TextureRgba>,
+    /// Optional material ID color map.
+    pub id_map: Option<TextureRgba>,
     pub width: u32,
     pub height: u32,
     pub target_texels_per_meter: f32,
@@ -122,96 +137,7 @@ pub fn compute_mesh_tangents(
             ));
         }
     }
-
-    let corner_normals = mesh.compute_corner_normals();
-    let quant_uv = |uv: [f32; 2]| -> (i32, i32) {
-        (
-            (uv[0] * 10_000.0).round() as i32,
-            (uv[1] * 10_000.0).round() as i32,
-        )
-    };
-
-    type TangentAccumMap = BTreeMap<(usize, (i32, i32)), ([f32; 3], [f32; 3])>;
-    // Accumulate weighted T and B per (vertex_index, quantized_uv) so chart seams never smear
-    let mut accum: TangentAccumMap = BTreeMap::new();
-
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let tris = mesh.triangulate_face_corners(fi);
-        for [c0, c1, c2] in tris {
-            let p0 = f32_to_arr(mesh.verts[f.verts[c0]]);
-            let p1 = f32_to_arr(mesh.verts[f.verts[c1]]);
-            let p2 = f32_to_arr(mesh.verts[f.verts[c2]]);
-            let u0 = f.uvs[c0];
-            let u1 = f.uvs[c1];
-            let u2 = f.uvs[c2];
-
-            let dp1 = sub_f3(p1, p0);
-            let dp2 = sub_f3(p2, p0);
-            let du1 = u1[0] - u0[0];
-            let dv1 = u1[1] - u0[1];
-            let du2 = u2[0] - u0[0];
-            let dv2 = u2[1] - u0[1];
-            let det = du1 * dv2 - du2 * dv1;
-            if det.abs() < 1e-12 {
-                continue;
-            }
-            let area_w = (cross_f3(dp1, dp2)[0].powi(2)
-                + cross_f3(dp1, dp2)[1].powi(2)
-                + cross_f3(dp1, dp2)[2].powi(2))
-            .sqrt()
-            .max(1e-6);
-            let inv_det = area_w / det;
-            let t_tri = mul_f3(sub_f3(mul_f3(dp1, dv2), mul_f3(dp2, dv1)), inv_det);
-            let b_tri = mul_f3(sub_f3(mul_f3(dp2, du1), mul_f3(dp1, du2)), inv_det);
-
-            for ci in [c0, c1, c2] {
-                let key = (f.verts[ci], quant_uv(f.uvs[ci]));
-                let ent = accum.entry(key).or_insert(([0.0; 3], [0.0; 3]));
-                ent.0 = add_f3(ent.0, t_tri);
-                ent.1 = add_f3(ent.1, b_tri);
-            }
-        }
-    }
-
-    let mut out = Vec::with_capacity(mesh.faces.len());
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let mut fc_t = Vec::with_capacity(f.verts.len());
-        let fn_ = f32_to_arr(mesh.face_normal(fi));
-        for (ci, &vi) in f.verts.iter().enumerate() {
-            let n = corner_normals
-                .get(fi)
-                .and_then(|v| v.get(ci))
-                .copied()
-                .map(f32_to_arr)
-                .map(normalize_f3)
-                .unwrap_or_else(|| normalize_f3(fn_));
-            let key = (vi, quant_uv(f.uvs[ci]));
-            let (t_raw, b_raw) = accum
-                .get(&key)
-                .copied()
-                .unwrap_or(([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]));
-            let t_proj = sub_f3(t_raw, mul_f3(n, dot_f3(n, t_raw)));
-            let t_len = dot_f3(t_proj, t_proj).sqrt();
-            let t = if t_len > 1e-6 {
-                mul_f3(t_proj, 1.0 / t_len)
-            } else {
-                let ref_ax = if n[2].abs() < 0.9 {
-                    [0.0, 0.0, 1.0]
-                } else {
-                    [1.0, 0.0, 0.0]
-                };
-                normalize_f3(cross_f3(ref_ax, n))
-            };
-            let w = if dot_f3(cross_f3(n, t), b_raw) < 0.0 {
-                -1.0f32
-            } else {
-                1.0f32
-            };
-            fc_t.push([t[0], t[1], t[2], w]);
-        }
-        out.push(fc_t);
-    }
-    Ok(out)
+    compute_corner_tangents(mesh)
 }
 
 /// Computes automatic power-of-two texture resolution proportional to world surface area and UV utilization.
@@ -267,12 +193,16 @@ pub fn bake_material(
     let h = res as usize;
     let corner_normals = mesh.compute_corner_normals();
 
-    // Initialize with alpha = 0 so `dilate_rgba_gutters` fills ONLY uncovered gutter pixels
+    // Initialize with alpha = 0 so `DilationMap` fills ONLY uncovered gutter pixels
     let mut albedo = TextureRgba::filled(res, res, [0, 0, 0, 0]);
     let mut normal = TextureRgba::filled(res, res, [128, 128, 255, 0]);
     let mut orm = TextureRgba::filled(res, res, [255, 200, 0, 0]);
+    let mut height_map = TextureGray::filled(res, res, 128);
+    let mut ao_map = TextureGray::filled(res, res, 255);
+    let mut opacity_map = TextureGray::filled(res, res, 255);
     let mut has_emissive = false;
     let mut emissive_buf = TextureRgba::filled(res, res, [0, 0, 0, 0]);
+    let mut covered = vec![false; w * h];
     let mut best_bary_err = vec![f32::INFINITY; w * h];
     let mut final_alpha = vec![255u8; w * h];
 
@@ -305,6 +235,38 @@ pub fn bake_material(
             if den.abs() < 1e-12 {
                 continue;
             }
+
+            // Per-triangle world->UV Jacobian so 4-tap height derivatives perturb UV as well as 3D pos
+            let dp1 = sub_f3(p1, p0);
+            let dp2 = sub_f3(p2, p0);
+            let du1 = u1[0] - u0[0];
+            let dv1 = u1[1] - u0[1];
+            let du2 = u2[0] - u0[0];
+            let dv2 = u2[1] - u0[1];
+            let uv_det = du1 * dv2 - du2 * dv1;
+            let (e_u, e_v, g00, g01, g11, g_det) = if uv_det.abs() > 1e-12 {
+                let eu = mul_f3(sub_f3(mul_f3(dp1, dv2), mul_f3(dp2, dv1)), 1.0 / uv_det);
+                let ev = mul_f3(sub_f3(mul_f3(dp2, du1), mul_f3(dp1, du2)), 1.0 / uv_det);
+                let g00 = dot_f3(eu, eu);
+                let g01 = dot_f3(eu, ev);
+                let g11 = dot_f3(ev, ev);
+                let gdet = g00 * g11 - g01 * g01;
+                (eu, ev, g00, g01, g11, gdet)
+            } else {
+                ([0.0; 3], [0.0; 3], 0.0, 0.0, 0.0, 0.0)
+            };
+            let uv_delta_for_world_step = |step: [f32; 3]| -> [f32; 2] {
+                if g_det.abs() <= 1e-16 {
+                    return [0.0, 0.0];
+                }
+                let r0 = dot_f3(step, e_u);
+                let r1 = dot_f3(step, e_v);
+                let inv = 1.0 / g_det;
+                [
+                    ((g11 * r0 - g01 * r1) * inv).clamp(-0.1, 0.1),
+                    ((-g01 * r0 + g00 * r1) * inv).clamp(-0.1, 0.1),
+                ]
+            };
 
             let n0 = corner_normals
                 .get(fi)
@@ -358,6 +320,7 @@ pub fn bake_material(
                         continue;
                     }
                     best_bary_err[idx] = err;
+                    covered[idx] = true;
 
                     let (cb0, cb1, cb2) = if inside_strict {
                         (b0.max(0.0), b1.max(0.0), b2.max(0.0))
@@ -423,7 +386,11 @@ pub fn bake_material(
                             1.0,
                         ],
                     );
-                    final_alpha[idx] = clamp_u8(ev.opacity);
+                    let a_u8 = clamp_u8(ev.opacity);
+                    final_alpha[idx] = a_u8;
+                    ao_map.pixels[idx] = clamp_u8(ev.ao);
+                    opacity_map.pixels[idx] = a_u8;
+                    height_map.pixels[idx] = clamp_u8(compiled.evaluate_height_into(&sample, &mut regs_h));
 
                     let o_i = idx * 4;
                     orm.pixels[o_i] = clamp_u8(ev.ao);
@@ -447,26 +414,34 @@ pub fn bake_material(
                         emissive_buf.set(px_u, py_u, [0.0, 0.0, 0.0, 1.0]);
                     }
 
-                    // 4-tap 3D tangent-plane finite-difference normal (OpenGL Y+ glTF convention)
-                    // Mutate `sample` in place so there are ZERO heap allocations per texel.
-                    let tp = add_f3(pos, mul_f3(t_ortho, tex_step_m));
+                    // 4-tap 3D + inverse-Jacobian UV finite-difference normal (OpenGL Y+ glTF convention)
+                    let t_step = mul_f3(t_ortho, tex_step_m);
+                    let b_step = mul_f3(b_vec, tex_step_m);
+                    let duv_t = uv_delta_for_world_step(t_step);
+                    let duv_b = uv_delta_for_world_step(b_step);
+
+                    let tp = add_f3(pos, t_step);
                     sample.position_obj = tp;
                     sample.position_world = tp;
+                    sample.uv = [u + duv_t[0], v + duv_t[1]];
                     let h_tp = compiled.evaluate_height_into(&sample, &mut regs_h);
 
-                    let tm = sub_f3(pos, mul_f3(t_ortho, tex_step_m));
+                    let tm = sub_f3(pos, t_step);
                     sample.position_obj = tm;
                     sample.position_world = tm;
+                    sample.uv = [u - duv_t[0], v - duv_t[1]];
                     let h_tm = compiled.evaluate_height_into(&sample, &mut regs_h);
 
-                    let bp = add_f3(pos, mul_f3(b_vec, tex_step_m));
+                    let bp = add_f3(pos, b_step);
                     sample.position_obj = bp;
                     sample.position_world = bp;
+                    sample.uv = [u + duv_b[0], v + duv_b[1]];
                     let h_bp = compiled.evaluate_height_into(&sample, &mut regs_h);
 
-                    let bm = sub_f3(pos, mul_f3(b_vec, tex_step_m));
+                    let bm = sub_f3(pos, b_step);
                     sample.position_obj = bm;
                     sample.position_world = bm;
+                    sample.uv = [u - duv_b[0], v - duv_b[1]];
                     let h_bm = compiled.evaluate_height_into(&sample, &mut regs_h);
 
                     let dh_dt = ((h_tp - h_tm) / (2.0 * tex_step_m)) * params.normal_strength;
@@ -493,11 +468,15 @@ pub fn bake_material(
         .max(1u32.checked_shl(mip_levels.min(4)).unwrap_or(8))
         .min(32);
 
-    dilate_rgba_gutters(&mut albedo, pad);
-    dilate_rgba_gutters(&mut normal, pad);
-    dilate_rgba_gutters(&mut orm, pad);
+    let dmap = DilationMap::new(&covered, res, res, Some(pad));
+    dmap.apply_rgba_rgb_only(&mut albedo.pixels);
+    dmap.apply_rgba_rgb_only(&mut normal.pixels);
+    dmap.apply_rgba_rgb_only(&mut orm.pixels);
+    dmap.apply(&mut height_map.pixels, 1);
+    dmap.apply(&mut ao_map.pixels, 1);
+    dmap.apply(&mut opacity_map.pixels, 1);
     if has_emissive {
-        dilate_rgba_gutters(&mut emissive_buf, pad);
+        dmap.apply_rgba_rgb_only(&mut emissive_buf.pixels);
     }
 
     // Re-normalize every normal map texel (including dilated gutter & default pixels) and seal alphas
@@ -529,6 +508,13 @@ pub fn bake_material(
         normal,
         orm,
         emissive: has_emissive.then_some(emissive_buf),
+        height_map: Some(height_map),
+        ao_map: Some(ao_map),
+        opacity_map: Some(opacity_map),
+        thickness_map: None,
+        bent_normal: None,
+        position_map: None,
+        id_map: None,
         width: res,
         height: res,
         target_texels_per_meter: params.texels_per_meter,

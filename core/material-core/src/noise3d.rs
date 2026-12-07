@@ -119,7 +119,7 @@ pub fn fbm_3d(kind: u8, x: f32, y: f32, z: f32, octaves: u32, seed: u32) -> f32 
     let mut amp = 0.5f32;
     let mut acc = 0.0f32;
     let mut norm = 0.0f32;
-    for o in 0..octaves.clamp(1, 6) {
+    for o in 0..octaves.clamp(1, 8) {
         let s = seed.wrapping_add(o * 131);
         let sample = match kind {
             0 => value_noise_3d(x * freq, y * freq, z * freq, s),
