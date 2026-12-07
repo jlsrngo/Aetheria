@@ -4,6 +4,7 @@
 //! (Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0)
 //! ported onto `forma_core::mesh::PolyMesh`. Pure CPU, deterministic, WASM-safe.
 
+use crate::enhanced::surface_view::SurfaceTriMeshView;
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
 use std::collections::BTreeMap;
@@ -80,113 +81,41 @@ fn quant_pos(p: Vec3, inv_tol: f64) -> (i64, i64, i64) {
 }
 
 /// Computes canonical seam-safe per-face-corner tangents (`[tx, ty, tz, handedness_w]`, OpenGL/glTF handedness)
-/// aligned with `mesh.faces[fi].verts[ci]`.
+/// aligned with `mesh.faces[fi].verts[ci]`, using quad-aware basis reconstruction.
 pub fn compute_corner_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>, String> {
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        if f.uvs.len() != f.verts.len() || f.uvs.is_empty() {
-            return Err(format!(
-                "[PERIKSA] compute_corner_tangents: face {fi} lacks complete UVs ({} != {})",
-                f.uvs.len(),
-                f.verts.len()
-            ));
-        }
-    }
-
-    let corner_normals = mesh.compute_corner_normals();
-    let nv = mesh.verts.len();
-    let mut accum_t: BTreeMap<(usize, (i32, i32)), [f64; 3]> = BTreeMap::new();
-    let mut accum_b: BTreeMap<(usize, (i32, i32)), [f64; 3]> = BTreeMap::new();
-
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
-            let vi = [f.verts[c0], f.verts[c1], f.verts[c2]];
-            if vi[0] >= nv || vi[1] >= nv || vi[2] >= nv {
-                continue;
-            }
-            let p0 = mesh.verts[vi[0]];
-            let p1 = mesh.verts[vi[1]];
-            let p2 = mesh.verts[vi[2]];
-            let u0 = f.uvs[c0];
-            let u1 = f.uvs[c1];
-            let u2 = f.uvs[c2];
-
-            let e1 = p1 - p0;
-            let e2 = p2 - p0;
-            let du1 = (u1[0] - u0[0]) as f64;
-            let dv1 = (u1[1] - u0[1]) as f64;
-            let du2 = (u2[0] - u0[0]) as f64;
-            let dv2 = (u2[1] - u0[1]) as f64;
-            let det = du1 * dv2 - du2 * dv1;
-            if det.abs() < 1e-12 {
-                continue;
-            }
-            let r = 1.0 / det;
-            let t = [
-                (e1.x * dv2 - e2.x * dv1) * r,
-                (e1.y * dv2 - e2.y * dv1) * r,
-                (e1.z * dv2 - e2.z * dv1) * r,
-            ];
-            let b = [
-                (e2.x * du1 - e1.x * du2) * r,
-                (e2.y * du1 - e1.y * du2) * r,
-                (e2.z * du1 - e1.z * du2) * r,
-            ];
-            let area = e1.cross(e2).len().max(1e-8);
-            for (slot, uv) in [(vi[0], u0), (vi[1], u1), (vi[2], u2)] {
-                let key = (slot, quant_uv(uv));
-                let et = accum_t.entry(key).or_insert([0.0; 3]);
-                et[0] += t[0] * area;
-                et[1] += t[1] * area;
-                et[2] += t[2] * area;
-                let eb = accum_b.entry(key).or_insert([0.0; 3]);
-                eb[0] += b[0] * area;
-                eb[1] += b[1] * area;
-                eb[2] += b[2] * area;
-            }
-        }
-    }
-
-    let mut out = Vec::with_capacity(mesh.faces.len());
-    for (fi, f) in mesh.faces.iter().enumerate() {
-        let mut f_tans = Vec::with_capacity(f.verts.len());
-        let fnorm = mesh.face_normal(fi);
-        for ci in 0..f.verts.len() {
-            let vi = f.verts[ci];
-            let key = (vi, quant_uv(f.uvs[ci]));
-            let n_v = corner_normals
-                .get(fi)
-                .and_then(|c| c.get(ci))
-                .copied()
-                .unwrap_or(fnorm)
-                .normalized();
-            let t_raw = accum_t.get(&key).copied().unwrap_or([1.0, 0.0, 0.0]);
-            let b_raw = accum_b.get(&key).copied().unwrap_or([0.0, 1.0, 0.0]);
-            let t_v = Vec3::new(t_raw[0], t_raw[1], t_raw[2]);
-            let mut t_ortho = t_v - n_v * n_v.dot(t_v);
-            if t_ortho.len_sq() < 1e-12 {
-                let fallback = if n_v.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
-                t_ortho = fallback.cross(n_v);
-            }
-            t_ortho = t_ortho.normalized();
-            let b_v = Vec3::new(b_raw[0], b_raw[1], b_raw[2]);
-            let w = if n_v.cross(t_ortho).dot(b_v) < 0.0 {
-                -1.0f32
-            } else {
-                1.0f32
-            };
-            f_tans.push([
-                t_ortho.x as f32,
-                t_ortho.y as f32,
-                t_ortho.z as f32,
-                w,
-            ]);
-        }
-        out.push(f_tans);
-    }
-    Ok(out)
+    crate::enhanced::tangents::compute_quad_aware_tangents(mesh)
 }
 
 impl UvGBuffer {
+    /// Rasterizes a pre-triangulated [`SurfaceTriMeshView`] (`width x height`), optionally
+    /// filtering to triangles with `mat_id == Some(id)`.
+    pub fn build_from_view(
+        view: &SurfaceTriMeshView,
+        mat_filter: Option<u16>,
+        width: u32,
+        height: u32,
+    ) -> Result<Self, String> {
+        for (ti, tri) in view.tris.iter().enumerate() {
+            if mat_filter.is_some() && Some(tri.mat_id) != mat_filter {
+                continue;
+            }
+            if !tri.has_uvs {
+                return Err(format!(
+                    "[PERIKSA] UvGBuffer::build_from_view: face {} (tri {ti}) has incomplete UVs",
+                    tri.face_idx
+                ));
+            }
+        }
+        Self::rasterize_tris(
+            width,
+            height,
+            view.tris.iter().filter(|t| {
+                mat_filter.map(|mf| t.mat_id == mf).unwrap_or(true)
+            }).map(|t| (t.face_idx, t.corners, t.uvs)),
+            view.tris.len(),
+        )
+    }
+
     /// Rasterizes `mesh` UVs (`width x height`), optionally filtering to faces with `mat_id == Some(id)`.
     /// Uses a conservative `-1e-4` inside check plus `0.5` best-barycentric edge snap so UV island borders stay watertight.
     pub fn build(
@@ -195,8 +124,6 @@ impl UvGBuffer {
         width: u32,
         height: u32,
     ) -> Result<Self, String> {
-        let w = width.max(1);
-        let h = height.max(1);
         for (fi, f) in mesh.faces.iter().enumerate() {
             if mat_filter.is_some() && Some(f.mat_id) != mat_filter {
                 continue;
@@ -207,18 +134,7 @@ impl UvGBuffer {
                 ));
             }
         }
-
-        let total = (w as usize) * (h as usize);
-        let mut tri = vec![NO_TRI; total];
-        let mut bary = vec![[0.0f32; 2]; total];
-        let mut covered = vec![false; total];
-        let mut best_err = vec![f32::INFINITY; total];
-        let mut overlaps = 0u32;
-        let mut tri_refs = Vec::with_capacity(mesh.faces.len() * 2);
-
-        let wf = w as f32;
-        let hf = h as f32;
-
+        let mut tris = Vec::with_capacity(mesh.faces.len() * 2);
         for (fi, f) in mesh.faces.iter().enumerate() {
             if let Some(mf) = mat_filter {
                 if f.mat_id != mf {
@@ -226,72 +142,90 @@ impl UvGBuffer {
                 }
             }
             for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
-                let u0 = f.uvs[c0];
-                let u1 = f.uvs[c1];
-                let u2 = f.uvs[c2];
-                if ![u0[0], u0[1], u1[0], u1[1], u2[0], u2[1]]
-                    .iter()
-                    .all(|x| x.is_finite())
-                {
-                    continue;
-                }
-                let raw_min_u = u0[0].min(u1[0]).min(u2[0]);
-                let raw_max_u = u0[0].max(u1[0]).max(u2[0]);
-                let raw_min_v = u0[1].min(u1[1]).min(u2[1]);
-                let raw_max_v = u0[1].max(u1[1]).max(u2[1]);
-                if raw_max_u < 0.0 || raw_min_u > 1.0 || raw_max_v < 0.0 || raw_min_v > 1.0 {
-                    continue;
-                }
-                let den = (u1[1] - u2[1]) * (u0[0] - u2[0]) + (u2[0] - u1[0]) * (u0[1] - u2[1]);
-                if den.abs() < 1e-12 {
-                    continue;
-                }
-                let tri_idx = tri_refs.len() as u32;
-                tri_refs.push(UvTriRef {
-                    face: fi,
-                    corners: [c0, c1, c2],
-                });
+                tris.push((fi, [c0, c1, c2], [f.uvs[c0], f.uvs[c1], f.uvs[c2]]));
+            }
+        }
+        let cap = tris.len();
+        Self::rasterize_tris(width, height, tris.into_iter(), cap)
+    }
 
-                let min_u = raw_min_u.clamp(0.0, 1.0);
-                let max_u = raw_max_u.clamp(0.0, 1.0);
-                let min_v = raw_min_v.clamp(0.0, 1.0);
-                let max_v = raw_max_v.clamp(0.0, 1.0);
+    fn rasterize_tris<I>(width: u32, height: u32, tris: I, capacity_hint: usize) -> Result<Self, String>
+    where
+        I: Iterator<Item = (usize, [usize; 3], [[f32; 2]; 3])>,
+    {
+        let w = width.max(1);
+        let h = height.max(1);
+        let total = (w as usize) * (h as usize);
+        let mut tri = vec![NO_TRI; total];
+        let mut bary = vec![[0.0f32; 2]; total];
+        let mut covered = vec![false; total];
+        let mut best_err = vec![f32::INFINITY; total];
+        let mut overlaps = 0u32;
+        let mut tri_refs = Vec::with_capacity(capacity_hint);
 
-                let px0 = ((min_u * wf).floor() as i32 - 1).max(0) as u32;
-                let px1 = ((max_u * wf).ceil() as i32 + 1).min(w as i32 - 1).max(0) as u32;
-                let py0 = ((min_v * hf).floor() as i32 - 1).max(0) as u32;
-                let py1 = ((max_v * hf).ceil() as i32 + 1).min(h as i32 - 1).max(0) as u32;
+        let wf = w as f32;
+        let hf = h as f32;
 
-                for py in py0..=py1 {
-                    let v = (py as f32 + 0.5) / hf;
-                    for px in px0..=px1 {
-                        let u = (px as f32 + 0.5) / wf;
-                        let b0 = ((u1[1] - u2[1]) * (u - u2[0]) + (u2[0] - u1[0]) * (v - u2[1]))
-                            / den;
-                        let b1 = ((u2[1] - u0[1]) * (u - u2[0]) + (u0[0] - u2[0]) * (v - u2[1]))
-                            / den;
-                        let b2 = 1.0 - b0 - b1;
-                        let min_b = b0.min(b1).min(b2);
-                        if min_b < -0.5 {
-                            continue;
-                        }
-                        let err = if min_b >= -1e-4 { 0.0 } else { -min_b };
-                        let idx = (py as usize) * (w as usize) + (px as usize);
-                        if err == 0.0 && covered[idx] && best_err[idx] == 0.0 {
-                            overlaps = overlaps.saturating_add(1);
-                        }
-                        if err <= best_err[idx] {
-                            let cb0 = b0.clamp(0.0, 1.0);
-                            let cb1 = b1.clamp(0.0, 1.0);
-                            let cb2 = b2.clamp(0.0, 1.0);
-                            let bsum = (cb0 + cb1 + cb2).max(1e-6);
-                            let nb1 = cb1 / bsum;
-                            let nb2 = cb2 / bsum;
-                            best_err[idx] = err;
-                            tri[idx] = tri_idx;
-                            bary[idx] = [nb1, nb2];
-                            covered[idx] = true;
-                        }
+        for (fi, corners, [u0, u1, u2]) in tris {
+            if ![u0[0], u0[1], u1[0], u1[1], u2[0], u2[1]]
+                .iter()
+                .all(|x| x.is_finite())
+            {
+                continue;
+            }
+            let raw_min_u = u0[0].min(u1[0]).min(u2[0]);
+            let raw_max_u = u0[0].max(u1[0]).max(u2[0]);
+            let raw_min_v = u0[1].min(u1[1]).min(u2[1]);
+            let raw_max_v = u0[1].max(u1[1]).max(u2[1]);
+            if raw_max_u < 0.0 || raw_min_u > 1.0 || raw_max_v < 0.0 || raw_min_v > 1.0 {
+                continue;
+            }
+            let den = (u1[1] - u2[1]) * (u0[0] - u2[0]) + (u2[0] - u1[0]) * (u0[1] - u2[1]);
+            if den.abs() < 1e-12 {
+                continue;
+            }
+            let tri_idx = tri_refs.len() as u32;
+            tri_refs.push(UvTriRef { face: fi, corners });
+
+            let min_u = raw_min_u.clamp(0.0, 1.0);
+            let max_u = raw_max_u.clamp(0.0, 1.0);
+            let min_v = raw_min_v.clamp(0.0, 1.0);
+            let max_v = raw_max_v.clamp(0.0, 1.0);
+
+            let px0 = ((min_u * wf).floor() as i32 - 1).max(0) as u32;
+            let px1 = ((max_u * wf).ceil() as i32 + 1).min(w as i32 - 1).max(0) as u32;
+            let py0 = ((min_v * hf).floor() as i32 - 1).max(0) as u32;
+            let py1 = ((max_v * hf).ceil() as i32 + 1).min(h as i32 - 1).max(0) as u32;
+
+            for py in py0..=py1 {
+                let v = (py as f32 + 0.5) / hf;
+                for px in px0..=px1 {
+                    let u = (px as f32 + 0.5) / wf;
+                    let b0 = ((u1[1] - u2[1]) * (u - u2[0]) + (u2[0] - u1[0]) * (v - u2[1]))
+                        / den;
+                    let b1 = ((u2[1] - u0[1]) * (u - u2[0]) + (u0[0] - u2[0]) * (v - u2[1]))
+                        / den;
+                    let b2 = 1.0 - b0 - b1;
+                    let min_b = b0.min(b1).min(b2);
+                    if min_b < -0.5 {
+                        continue;
+                    }
+                    let err = if min_b >= -1e-4 { 0.0 } else { -min_b };
+                    let idx = (py as usize) * (w as usize) + (px as usize);
+                    if err == 0.0 && covered[idx] && best_err[idx] == 0.0 {
+                        overlaps = overlaps.saturating_add(1);
+                    }
+                    if err <= best_err[idx] {
+                        let cb0 = b0.clamp(0.0, 1.0);
+                        let cb1 = b1.clamp(0.0, 1.0);
+                        let cb2 = b2.clamp(0.0, 1.0);
+                        let bsum = (cb0 + cb1 + cb2).max(1e-6);
+                        let nb1 = cb1 / bsum;
+                        let nb2 = cb2 / bsum;
+                        best_err[idx] = err;
+                        tri[idx] = tri_idx;
+                        bary[idx] = [nb1, nb2];
+                        covered[idx] = true;
                     }
                 }
             }

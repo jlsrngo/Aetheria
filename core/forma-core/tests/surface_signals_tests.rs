@@ -376,3 +376,108 @@ fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
     assert_eq!(part.island_count, 1, "split vertices with matching 3D pos + UV must merge");
     let _ = &mut b;
 }
+
+#[test]
+fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors() {
+    use forma_core::enhanced::bvh::MeshBvh;
+    use forma_core::enhanced::surface_view::SurfaceTriMeshView;
+    use forma_core::enhanced::tangents::{
+        compute_quad_aware_tangents, compute_welded_smooth_normals,
+    };
+    use forma_core::enhanced::uv_gbuffer::UvGBuffer;
+    use forma_core::features::{extract_features, extract_features_with_bvh};
+    use forma_core::mesh::{LineageId, Material};
+    use forma_core::primitives::make_cylinder;
+    use forma_core::scene::Scene;
+    use forma_core::selector::{EdgeSelector, FaceSelector};
+    use forma_core::spatial::{classify_contact, classify_contact_with_bvh, clearance, clearance_with_bvh};
+    use forma_core::uv::unwrap_lscm;
+    use std::sync::Arc;
+
+    // 1. MeshBvh NaN vertex guard + point_within_dist_sq + visit_closest_aabb
+    let mut nan_box = make_box(1.0, 1.0, 1.0, 1);
+    nan_box.add_vert(Vec3::new(f64::NAN, 0.0, 0.0));
+    let n_nv = nan_box.verts.len() - 1;
+    nan_box.add_face(vec![0, 1, n_nv], 1, None);
+    let bvh_clean = MeshBvh::build(&nan_box);
+    assert_eq!(bvh_clean.tri_count(), 12, "non-finite face must be skipped cleanly");
+    assert!(bvh_clean.point_within_dist_sq(Vec3::new(0.5, 0.0, 0.0), 1e-8));
+    assert!(!bvh_clean.point_within_dist_sq(Vec3::new(2.0, 0.0, 0.0), 0.1));
+
+    // 2. spatial.rs & features.rs parity using unified MeshBvh
+    let box_a = make_box(1.0, 1.0, 1.0, 1);
+    let mut box_b = make_box(1.0, 1.0, 1.0, 1);
+    box_b.translate(Vec3::new(2.0, 0.0, 0.0));
+    let bvh_a = MeshBvh::build(&box_a);
+    let bvh_b = MeshBvh::build(&box_b);
+    let cl_direct = clearance(&box_a, &box_b);
+    let cl_cached = clearance_with_bvh(&box_a, &box_b, &bvh_a, &bvh_b);
+    assert!((cl_direct.min_distance - 1.0).abs() < 1e-6);
+    assert!((cl_cached.min_distance - cl_direct.min_distance).abs() < 1e-9);
+    assert_eq!(
+        classify_contact(&box_a, &box_b, 0.01).0,
+        classify_contact_with_bvh(&box_a, &box_b, &bvh_a, &bvh_b, 0.01).0
+    );
+    let cyl = make_cylinder(0.4, 1.2, 16, 1);
+    let bvh_cyl = MeshBvh::build(&cyl);
+    let f1 = extract_features(&cyl);
+    let f2 = extract_features_with_bvh(&cyl, Some(&bvh_cyl));
+    assert_eq!(f1.symmetry, f2.symmetry);
+    assert_eq!(f1.wall_thickness.is_some(), f2.wall_thickness.is_some());
+
+    // 3. SurfaceTriMeshView + UvGBuffer::build_from_view parity
+    let mut uv_box = make_box(1.0, 1.0, 1.0, 1);
+    unwrap_lscm(&mut uv_box, 45.0, 0.02).unwrap();
+    let view = SurfaceTriMeshView::from_mesh(&uv_box);
+    assert_eq!(view.tri_count(), 12);
+    let g_mesh = UvGBuffer::build(&uv_box, None, 32, 32).unwrap();
+    let g_view = UvGBuffer::build_from_view(&view, None, 32, 32).unwrap();
+    assert_eq!(g_mesh.covered, g_view.covered);
+    assert_eq!(g_mesh.tri, g_view.tri);
+
+    // 4. Opposing thin-shell welded normals must not cancel to zero + quad-aware tangents
+    let mut shell = PolyMesh::new();
+    let p0 = shell.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    let p1 = shell.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    let p2 = shell.add_vert(Vec3::new(1.0, 1.0, 0.0));
+    let p3 = shell.add_vert(Vec3::new(0.0, 1.0, 0.0));
+    let fa = shell.add_face(vec![p0, p1, p2, p3], 1, None);
+    let fb = shell.add_face(vec![p3, p2, p1, p0], 1, None);
+    shell.faces[fa].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into();
+    shell.faces[fb].uvs = vec![[0.0, 1.0], [1.0, 1.0], [1.0, 0.0], [0.0, 0.0]].into();
+    let smooth = compute_welded_smooth_normals(&shell);
+    assert!(smooth[fa][0].z > 0.99 && smooth[fb][0].z < -0.99);
+    let tans = compute_quad_aware_tangents(&shell).unwrap();
+    assert_eq!(tans.len(), 2);
+    assert!((tans[fa][0][0] - tans[fa][2][0]).abs() < 1e-4);
+
+    // 5. Scene OnceLock BVH & surface_signals caching + invalidation
+    let mut scene = Scene::new();
+    scene.add_box("cube", 1.0, 1.0, 1.0, Vec3::ZERO).unwrap();
+    let bvh_ptr1 = scene.part_bvh("cube").unwrap();
+    let bvh_ptr2 = scene.part_bvh("cube").unwrap();
+    assert!(Arc::ptr_eq(&bvh_ptr1, &bvh_ptr2), "part_bvh should cache via OnceLock");
+    let sig_ptr1 = scene.part_surface_signals("cube").unwrap();
+    let sig_ptr2 = scene.part_surface_signals("cube").unwrap();
+    assert!(Arc::ptr_eq(&sig_ptr1, &sig_ptr2), "part_surface_signals should cache via OnceLock");
+    scene.add_box("cube", 2.0, 2.0, 2.0, Vec3::ZERO).unwrap();
+    let bvh_ptr3 = scene.part_bvh("cube").unwrap();
+    assert!(!Arc::ptr_eq(&bvh_ptr1, &bvh_ptr3), "replacing part must invalidate cached BVH");
+
+    // 6. Extended FaceSelector & EdgeSelector variants
+    uv_box.materials = vec![
+        Material { name: "body".into(), ..Default::default() },
+        Material { name: "trim".into(), ..Default::default() },
+    ];
+    for (fi, f) in uv_box.faces.iter_mut().enumerate() {
+        f.mat_id = if fi < 2 { 1 } else { 0 };
+        f.lineage = LineageId::from(if fi < 2 { 77u64 } else { 88u64 });
+    }
+    assert_eq!(FaceSelector::MatId(1).select(&uv_box).len(), 2);
+    assert_eq!(FaceSelector::MaterialName("trim".into()).select(&uv_box).len(), 2);
+    assert_eq!(FaceSelector::Lineage(77).select(&uv_box).len(), 2);
+    assert!(!FaceSelector::UvIsland(0).select(&uv_box).is_empty());
+    assert!(!FaceSelector::SpatialSphere { center: Vec3::new(0.0, 0.0, 0.5), radius: 0.3 }.select(&uv_box).is_empty());
+    assert!(!FaceSelector::SpatialBox { min: Vec3::new(-0.6, -0.6, 0.4), max: Vec3::new(0.6, 0.6, 0.6) }.select(&uv_box).is_empty());
+    assert!(!EdgeSelector::UvSeam.select(&uv_box).is_empty());
+}

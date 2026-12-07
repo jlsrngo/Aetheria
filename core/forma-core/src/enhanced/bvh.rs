@@ -226,11 +226,25 @@ fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, f64, 
 impl MeshBvh {
     /// Builds a deterministic 12-bin SAH BVH directly from `mesh`.
     pub fn build(mesh: &PolyMesh) -> Self {
-        let corner_normals = mesh.compute_corner_normals();
         let nv = mesh.verts.len();
+        let all_faces_safe = mesh.faces.iter().all(|f| {
+            f.verts.len() >= 3 && f.verts.iter().all(|&vi| vi < nv && mesh.verts[vi].is_finite())
+        });
+        let corner_normals = if all_faces_safe {
+            mesh.compute_corner_normals()
+        } else {
+            Vec::new()
+        };
         let mut tris = Vec::with_capacity(mesh.faces.len() * 2);
 
         for (fi, f) in mesh.faces.iter().enumerate() {
+            if f.verts.len() < 3
+                || f.verts
+                    .iter()
+                    .any(|&vi| vi >= nv || !mesh.verts[vi].is_finite())
+            {
+                continue;
+            }
             let fn_raw = mesh.face_normal(fi);
             for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
                 let i0 = f.verts[c0];
@@ -242,6 +256,9 @@ impl MeshBvh {
                 let p0 = mesh.verts[i0];
                 let p1 = mesh.verts[i1];
                 let p2 = mesh.verts[i2];
+                if !p0.is_finite() || !p1.is_finite() || !p2.is_finite() {
+                    continue;
+                }
                 let cross = (p1 - p0).cross(p2 - p0);
                 if cross.len_sq() < 1e-24 {
                     continue;
@@ -791,4 +808,184 @@ impl MeshBvh {
         }
         out
     }
+
+    /// Collects internal `self.tris` indices whose bounds overlap `[box_min, box_max]` into `out` without allocating.
+    pub fn query_aabb_into(&self, box_min: Vec3, box_max: Vec3, out: &mut Vec<usize>) {
+        out.clear();
+        if self.nodes.is_empty() {
+            return;
+        }
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp];
+            let n = self.nodes[ni];
+            if n.bmax.x < box_min.x
+                || n.bmin.x > box_max.x
+                || n.bmax.y < box_min.y
+                || n.bmin.y > box_max.y
+                || n.bmax.z < box_min.z
+                || n.bmin.z > box_max.z
+            {
+                continue;
+            }
+            if n.count > 0 {
+                for ti in n.first..(n.first + n.count) {
+                    let tr = &self.tris[ti];
+                    if tr.bmax.x >= box_min.x
+                        && tr.bmin.x <= box_max.x
+                        && tr.bmax.y >= box_min.y
+                        && tr.bmin.y <= box_max.y
+                        && tr.bmax.z >= box_min.z
+                        && tr.bmin.z <= box_max.z
+                    {
+                        out.push(ti);
+                    }
+                }
+            } else {
+                if sp < 64 {
+                    stack[sp] = n.first;
+                    sp += 1;
+                }
+                if sp < 64 {
+                    stack[sp] = n.first + 1;
+                    sp += 1;
+                }
+            }
+        }
+    }
+
+    /// Returns `true` immediately if `query` lies within `<= max_dist_sq` squared distance of any triangle.
+    pub fn point_within_dist_sq(&self, query: Vec3, max_dist_sq: f64) -> bool {
+        if self.nodes.is_empty()
+            || point_aabb_dist_sq(query, self.nodes[0].bmin, self.nodes[0].bmax) > max_dist_sq
+        {
+            return false;
+        }
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
+
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp];
+            let n = self.nodes[ni];
+            if point_aabb_dist_sq(query, n.bmin, n.bmax) > max_dist_sq {
+                continue;
+            }
+            if n.count > 0 {
+                for ti in n.first..(n.first + n.count) {
+                    let tr = &self.tris[ti];
+                    if point_aabb_dist_sq(query, tr.bmin, tr.bmax) > max_dist_sq {
+                        continue;
+                    }
+                    let (cp, _, _) =
+                        closest_point_on_triangle(query, tr.verts[0], tr.verts[1], tr.verts[2]);
+                    if (cp - query).len_sq() <= max_dist_sq {
+                        return true;
+                    }
+                }
+            } else {
+                let l = n.first;
+                let r = l + 1;
+                let dl = point_aabb_dist_sq(query, self.nodes[l].bmin, self.nodes[l].bmax);
+                let dr = point_aabb_dist_sq(query, self.nodes[r].bmin, self.nodes[r].bmax);
+                if dl <= dr {
+                    if dr <= max_dist_sq && sp < 64 {
+                        stack[sp] = r;
+                        sp += 1;
+                    }
+                    if dl <= max_dist_sq && sp < 64 {
+                        stack[sp] = l;
+                        sp += 1;
+                    }
+                } else {
+                    if dl <= max_dist_sq && sp < 64 {
+                        stack[sp] = l;
+                        sp += 1;
+                    }
+                    if dr <= max_dist_sq && sp < 64 {
+                        stack[sp] = r;
+                        sp += 1;
+                    }
+                }
+            }
+        }
+        false
+    }
+
+    /// Branch-and-bound traversal against query box `[q_min, q_max]`, pruning nodes whose lower-bound
+    /// squared distance is `>= *best_d2`. Returns `true` immediately when `visit` signals exact contact.
+    pub fn visit_closest_aabb<F>(
+        &self,
+        q_min: Vec3,
+        q_max: Vec3,
+        best_d2: &mut f64,
+        mut visit: F,
+    ) -> bool
+    where
+        F: FnMut(&BvhTri, &mut f64) -> bool,
+    {
+        if self.nodes.is_empty()
+            || aabb_aabb_dist_sq(q_min, q_max, self.nodes[0].bmin, self.nodes[0].bmax) >= *best_d2
+        {
+            return false;
+        }
+        let mut stack = [(0usize, 0.0f64); 64];
+        let mut sp = 1usize;
+
+        while sp > 0 {
+            sp -= 1;
+            let (ni, lb) = stack[sp];
+            if lb >= *best_d2 {
+                continue;
+            }
+            let n = self.nodes[ni];
+            if n.count > 0 {
+                for ti in n.first..(n.first + n.count) {
+                    let tr = &self.tris[ti];
+                    if aabb_aabb_dist_sq(q_min, q_max, tr.bmin, tr.bmax) >= *best_d2 {
+                        continue;
+                    }
+                    if visit(tr, best_d2) {
+                        return true;
+                    }
+                }
+            } else {
+                let l = n.first;
+                let r = l + 1;
+                let dl = aabb_aabb_dist_sq(q_min, q_max, self.nodes[l].bmin, self.nodes[l].bmax);
+                let dr = aabb_aabb_dist_sq(q_min, q_max, self.nodes[r].bmin, self.nodes[r].bmax);
+                if dl <= dr {
+                    if dr < *best_d2 && sp < 64 {
+                        stack[sp] = (r, dr);
+                        sp += 1;
+                    }
+                    if dl < *best_d2 && sp < 64 {
+                        stack[sp] = (l, dl);
+                        sp += 1;
+                    }
+                } else {
+                    if dl < *best_d2 && sp < 64 {
+                        stack[sp] = (l, dl);
+                        sp += 1;
+                    }
+                    if dr < *best_d2 && sp < 64 {
+                        stack[sp] = (r, dr);
+                        sp += 1;
+                    }
+                }
+            }
+        }
+        false
+    }
+}
+
+#[inline]
+fn aabb_aabb_dist_sq(a_min: Vec3, a_max: Vec3, b_min: Vec3, b_max: Vec3) -> f64 {
+    let dx = (a_min.x - b_max.x).max(b_min.x - a_max.x).max(0.0);
+    let dy = (a_min.y - b_max.y).max(b_min.y - a_max.y).max(0.0);
+    let dz = (a_min.z - b_max.z).max(b_min.z - a_max.z).max(0.0);
+    dx * dx + dy * dy + dz * dz
 }

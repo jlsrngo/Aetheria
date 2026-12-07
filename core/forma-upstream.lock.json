@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "4a92575dcb08c2632e01f1497d3b60bb5620e6e598f738296525288e63825154",
+          "sha256": "cda41e2b6ac7a34135c1563af349d1cf7de2acd6a82bb13e9cd2ee49c9fe86ca",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -53,8 +53,8 @@
         },
         "src/enhanced/bvh.rs": {
           "status": "overlay",
-          "sha256": "a2aefcf90b415993d3574fd6d4704ab00a7ce74ab4aa66160ac0303a7b769da6",
-          "reason": "TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb queries."
+          "sha256": "410b5eb0ec9a4b52902d871cb94b025d4fa7ac511c8b528528b943e36ac8ec13",
+          "reason": "TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb/spatial queries."
         },
         "src/enhanced/loft.rs": {
           "status": "overlay",
@@ -63,7 +63,7 @@
         },
         "src/enhanced/mod.rs": {
           "status": "overlay",
-          "sha256": "4e8d983093c4bce60a6c72cac21766a59720adc70bd0c336922475b908580d7d",
+          "sha256": "918eee40900d3513e44a5dbad9b4b2e6dd2ca25991798c95a02606abbe15e5a2",
           "reason": "Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash."
         },
         "src/enhanced/quality.rs": {
@@ -93,8 +93,13 @@
         },
         "src/enhanced/surface_signals.rs": {
           "status": "overlay",
-          "sha256": "eeb248e990f7e277a3f9615d35879ab154be93b9ecd4d024a8aaf8dec539caa6",
-          "reason": "Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, bent_normals, thickness, geodesic boundary_dist, axis_height, convex edge_wear)."
+          "sha256": "21ad62eb844b09d26daf7a2a4b2cb764de9f32c98444dd30b3ec48cca8422bfe",
+          "reason": "Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, Hammersley BVH AO, bent_normals, thickness, geodesic boundary_dist, axis_height, convex edge_wear)."
+        },
+        "src/enhanced/surface_view.rs": {
+          "status": "overlay",
+          "sha256": "e775f7417be2d120c93500ab22a9ea2d3fbd46f6d07f545d318ee5e6eb948b75",
+          "reason": "TextureCraft integration Batch 2A: Pure-CPU read-only triangulated SurfaceTriMeshView for UvGBuffer & baking."
         },
         "src/enhanced/surfaces.rs": {
           "status": "overlay",
@@ -106,6 +111,11 @@
           "sha256": "6e96cc2d9a8f74be6fd9ede5c91ca882533f41aa9df6e08473372764aa9657eb",
           "reason": "Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep."
         },
+        "src/enhanced/tangents.rs": {
+          "status": "overlay",
+          "sha256": "56459658fba57b6bcc0b86e6d29775bfc81086270c21b6dcf61423cda1320a2f",
+          "reason": "TextureCraft integration Batch 2A (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Quad-aware corner tangents and opposing-shell welded smooth normals."
+        },
         "src/enhanced/transfer.rs": {
           "status": "overlay",
           "sha256": "9da02dd377e632a9763f6789901d2922fd875d3360199e1bae23a84f6544ec1c",
@@ -113,7 +123,7 @@
         },
         "src/enhanced/uv_gbuffer.rs": {
           "status": "overlay",
-          "sha256": "78e03924129c9eac8d41319f61e4af182d3491532ae0b5175123ca24f5010468",
+          "sha256": "c12f79bd7658cffcf6e2d5a8e421da3f2d7fc871d674bf452d6893aa36a09dae",
           "reason": "TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors."
         },
         "src/export.rs": {
@@ -121,8 +131,11 @@
           "sha256": "232c6dd7098b48315825761a6ca8dd6fb95cf03fa3462fd5207dad069ce4dd9c"
         },
         "src/features.rs": {
-          "status": "identical",
-          "sha256": "efde18353ce9fb8f9fcf779fbc9fe7bb51bd47f6c3e5466506d782645b9f79da"
+          "status": "patched",
+          "sha256": "7057217466058e83f3c6dee5c67697e78084d4ab54716ad8790b73f5f01e4832",
+          "upstreamSha256": "efde18353ce9fb8f9fcf779fbc9fe7bb51bd47f6c3e5466506d782645b9f79da",
+          "patch": "core/forma-patches/forma-core/src/features.rs.patch",
+          "reason": "Delegate symmetry point-on-surface and wall-thickness raycasts onto enhanced::bvh::MeshBvh."
         },
         "src/import.rs": {
           "status": "identical",
@@ -178,18 +191,24 @@
         },
         "src/scene.rs": {
           "status": "patched",
-          "sha256": "388784cab7917b1374ae4b026bdbb9f66d3abb10f625233a56943c1f6af4039d",
+          "sha256": "289bbd58f29f658be714db34155f78a9dc34278d5934a4752ef4e281767b2ac9",
           "upstreamSha256": "01392d49247ba7b7a4bd06b89c378db927e5e69bcb581e2607331983c6e39367",
           "patch": "core/forma-patches/forma-core/src/scene.rs.patch",
-          "reason": "Add Scene.kernel_profile (default Upstream) and dispatch boolean_parts via boolean_op_profiled."
+          "reason": "Add Scene.kernel_profile, OnceLock part BVH/surface_signals cache, and reuse cached BVHs in clearance/features/lint."
         },
         "src/selector.rs": {
-          "status": "identical",
-          "sha256": "7b1fe0c7d6600de2efae5383a7cd36b56c39f60c9de4d26fe6b3526f51eb7ea4"
+          "status": "patched",
+          "sha256": "aa5469a7039674fe363930bfd45a7be59b5549720c36f4a9fb837cda857b8513",
+          "upstreamSha256": "7b1fe0c7d6600de2efae5383a7cd36b56c39f60c9de4d26fe6b3526f51eb7ea4",
+          "patch": "core/forma-patches/forma-core/src/selector.rs.patch",
+          "reason": "Add additive FaceSelector (MatId, MaterialName, Lineage, UvIsland, SpatialSphere, SpatialBox) and EdgeSelector::UvSeam."
         },
         "src/spatial.rs": {
-          "status": "identical",
-          "sha256": "db64bc130b9c2812121611913024f0ae28c64e5db976d6eb88358b464f047051"
+          "status": "patched",
+          "sha256": "58e0b07111680ff33ce577ddec6675ef9719f27a9655f53a62314c437ca413f0",
+          "upstreamSha256": "db64bc130b9c2812121611913024f0ae28c64e5db976d6eb88358b464f047051",
+          "patch": "core/forma-patches/forma-core/src/spatial.rs.patch",
+          "reason": "Unify spatial clearance & contact queries onto enhanced::bvh::MeshBvh with cached BVH entrypoints."
         },
         "src/units.rs": {
           "status": "identical",
@@ -270,7 +289,7 @@
         },
         "tests/surface_signals_tests.rs": {
           "status": "overlay",
-          "sha256": "b93af655892ba151874a95736cc23cc010d0bfc9186d1517b4e77756fdd325fc",
+          "sha256": "fcebfd0e598fd2c5393af7fad2e8d59cfd69199a7f327b9f766d01a86a020aad",
           "reason": "Prompt 33 M1: G1a AO, G1b edge wear, and G1d curvature verification tests."
         },
         "tests/units_export.rs": {

@@ -2,8 +2,12 @@
 //! automatic topological invariant checks, and a compact (~100-token) LLM observation channel.
 
 use crate::boolean::{BoolOp, OverlapCheck};
+use crate::enhanced::bvh::MeshBvh;
+use crate::enhanced::surface_signals::{
+    compute_surface_signals_with_bvh, SurfaceSignalBudget, VertexSurfaceSignals,
+};
 use crate::export::export_mesh_with_unit;
-use crate::features::{extract_features, MeshFeatures};
+use crate::features::{extract_features_with_bvh, MeshFeatures};
 use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
 use crate::invariants::MeshInvariants;
 use crate::math::Vec3;
@@ -41,6 +45,8 @@ struct CachedPart {
     overlap: OnceLock<OverlapCheck>,
     self_ix: OnceLock<OverlapCheck>,
     features: OnceLock<MeshFeatures>,
+    bvh: OnceLock<Arc<MeshBvh>>,
+    surface_signals: OnceLock<Arc<VertexSurfaceSignals>>,
 }
 
 impl CachedPart {
@@ -64,11 +70,29 @@ impl CachedPart {
             overlap: overlap_cell,
             self_ix: self_ix_cell,
             features: OnceLock::new(),
+            bvh: OnceLock::new(),
+            surface_signals: OnceLock::new(),
         }
     }
 
+    fn bvh(&self) -> &Arc<MeshBvh> {
+        self.bvh.get_or_init(|| Arc::new(MeshBvh::build(&self.mesh)))
+    }
+
     fn features(&self) -> &MeshFeatures {
-        self.features.get_or_init(|| extract_features(&self.mesh))
+        self.features
+            .get_or_init(|| extract_features_with_bvh(&self.mesh, Some(self.bvh().as_ref())))
+    }
+
+    fn surface_signals(&self) -> &Arc<VertexSurfaceSignals> {
+        self.surface_signals.get_or_init(|| {
+            Arc::new(compute_surface_signals_with_bvh(
+                &self.mesh,
+                Vec3::Z,
+                &SurfaceSignalBudget::default(),
+                self.bvh().as_ref(),
+            ))
+        })
     }
 
     fn overlap_check(&self) -> OverlapCheck {
@@ -343,9 +367,38 @@ impl Scene {
     }
 
     pub fn clearance(&self, a: &str, b: &str) -> Result<crate::spatial::ClearanceReport, SceneError> {
-        let ma = self.get_part(a)?;
-        let mb = self.get_part(b)?;
-        Ok(crate::spatial::clearance(ma, mb))
+        let ea = self
+            .parts
+            .get(a)
+            .ok_or_else(|| SceneError::UnknownPart(a.to_string(), self.part_list_str()))?;
+        let eb = self
+            .parts
+            .get(b)
+            .ok_or_else(|| SceneError::UnknownPart(b.to_string(), self.part_list_str()))?;
+        Ok(crate::spatial::clearance_with_bvh(
+            &ea.mesh,
+            &eb.mesh,
+            ea.bvh().as_ref(),
+            eb.bvh().as_ref(),
+        ))
+    }
+
+    /// Return lazily built, cached [`MeshBvh`] for an immutable part.
+    pub fn part_bvh(&self, name: &str) -> Result<Arc<MeshBvh>, SceneError> {
+        let entry = self
+            .parts
+            .get(name)
+            .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))?;
+        Ok(Arc::clone(entry.bvh()))
+    }
+
+    /// Return lazily computed, cached [`VertexSurfaceSignals`] for an immutable part.
+    pub fn part_surface_signals(&self, name: &str) -> Result<Arc<VertexSurfaceSignals>, SceneError> {
+        let entry = self
+            .parts
+            .get(name)
+            .ok_or_else(|| SceneError::UnknownPart(name.to_string(), self.part_list_str()))?;
+        Ok(Arc::clone(entry.surface_signals()))
     }
 
     pub fn section_z(&self, part: &str, z: f64) -> Result<crate::spatial::SectionReport, SceneError> {
@@ -1469,7 +1522,7 @@ impl Scene {
     /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
     pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
         use crate::invariants::{lint_part_invariants, LintFinding, LintReport, LintSeverity};
-        use crate::spatial::{classify_contact, ContactKind, PartContact};
+        use crate::spatial::{classify_contact_with_bvh, ContactKind, PartContact};
 
         let mut findings: Vec<LintFinding> = Vec::new();
         let total_parts = self.parts.len();
@@ -1485,7 +1538,13 @@ impl Scene {
                 for j in (i + 1)..entries.len() {
                     let (na, ea) = entries[i];
                     let (nb, eb) = entries[j];
-                    let (kind, dist) = classify_contact(&ea.mesh, &eb.mesh, opts.grazing_ratio);
+                    let (kind, dist) = classify_contact_with_bvh(
+                        &ea.mesh,
+                        &eb.mesh,
+                        ea.bvh().as_ref(),
+                        eb.bvh().as_ref(),
+                        opts.grazing_ratio,
+                    );
                     if kind != ContactKind::Disjoint {
                         contacts.push(PartContact {
                             a: na.clone(),

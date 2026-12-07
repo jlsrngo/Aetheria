@@ -4,6 +4,7 @@
 //! `.glb`, `.obj`, and `.stl` meshes) so AI agents can query mounting planes, cylindrical
 //! bores/bosses, symmetry, and wall thickness without blind coordinate guesswork.
 
+use crate::enhanced::bvh::MeshBvh;
 use crate::math::{Aabb, Vec3};
 use crate::mesh::PolyMesh;
 use crate::units::Unit;
@@ -788,6 +789,7 @@ fn detect_symmetry(
     face_c: &[Vec3],
     bb: &Aabb,
     diag: f64,
+    bvh: &MeshBvh,
 ) -> [bool; 3] {
     if mesh.verts.is_empty() || !bb.is_valid() {
         return [false; 3];
@@ -813,50 +815,11 @@ fn detect_symmetry(
         }
     }
 
-    let mut tris_cache: Option<Vec<([Vec3; 3], Aabb)>> = None;
-    let point_on_surface = |p: Vec3, cache: &mut Option<Vec<([Vec3; 3], Aabb)>>| -> bool {
-        let tris = cache.get_or_insert_with(|| {
-            let mut out = Vec::with_capacity(mesh.faces.len() * 2);
-            for (fi, &ok) in face_valid.iter().enumerate() {
-                if !ok {
-                    continue;
-                }
-                for [a, b, c] in mesh.triangulate_face(fi) {
-                    let va = mesh.verts[a];
-                    let vb = mesh.verts[b];
-                    let vc = mesh.verts[c];
-                    out.push((
-                        [va, vb, vc],
-                        Aabb {
-                            min: va.min(vb).min(vc),
-                            max: va.max(vb).max(vc),
-                        },
-                    ));
-                }
-            }
-            out
-        });
-        for &(tri, ref tbb) in tris.iter() {
-            if p.x < tbb.min.x - tol
-                || p.x > tbb.max.x + tol
-                || p.y < tbb.min.y - tol
-                || p.y > tbb.max.y + tol
-                || p.z < tbb.min.z - tol
-                || p.z > tbb.max.z + tol
-            {
-                continue;
-            }
-            let q = crate::spatial::closest_pt_on_tri(p, tri[0], tri[1], tri[2]);
-            if (p - q).len_sq() <= tol2 {
-                return true;
-            }
-        }
-        false
-    };
+    let point_on_surface = |p: Vec3| -> bool { bvh.point_within_dist_sq(p, tol2) };
 
     let v_stride = (mesh.verts.len() / 2048).max(1);
     let f_stride = (mesh.faces.len() / 1024).max(1);
-    let mut check_axis = |axis: usize| -> bool {
+    let check_axis = |axis: usize| -> bool {
         let mirror = |v: Vec3| -> Vec3 {
             match axis {
                 0 => Vec3::new(2.0 * center.x - v.x, v.y, v.z),
@@ -892,7 +855,7 @@ fn detect_symmetry(
                     }
                 }
             }
-            if !found && !point_on_surface(mirrored, &mut tris_cache) {
+            if !found && !point_on_surface(mirrored) {
                 misses += 1;
                 if misses > max_misses {
                     return false;
@@ -917,7 +880,7 @@ fn detect_symmetry(
                 continue;
             }
             f_checked += 1;
-            if !point_on_surface(mirror(c), &mut tris_cache) {
+            if !point_on_surface(mirror(c)) {
                 f_misses += 1;
                 if f_misses > max_f_misses {
                     return false;
@@ -930,109 +893,19 @@ fn detect_symmetry(
     [check_axis(0), check_axis(1), check_axis(2)]
 }
 
-struct RayTri {
-    v0: Vec3,
-    e1: Vec3,
-    e2: Vec3,
-    normal: Vec3,
-    aabb: Aabb,
-}
-
-#[inline]
-fn ray_hits_aabb(orig: Vec3, inv_dir: Vec3, aabb: &Aabb, t_max: f64) -> bool {
-    let tx1 = (aabb.min.x - orig.x) * inv_dir.x;
-    let tx2 = (aabb.max.x - orig.x) * inv_dir.x;
-    let mut tmin = tx1.min(tx2);
-    let mut tmax = tx1.max(tx2);
-
-    let ty1 = (aabb.min.y - orig.y) * inv_dir.y;
-    let ty2 = (aabb.max.y - orig.y) * inv_dir.y;
-    tmin = tmin.max(ty1.min(ty2));
-    tmax = tmax.min(ty1.max(ty2));
-
-    let tz1 = (aabb.min.z - orig.z) * inv_dir.z;
-    let tz2 = (aabb.max.z - orig.z) * inv_dir.z;
-    tmin = tmin.max(tz1.min(tz2));
-    tmax = tmax.min(tz1.max(tz2));
-
-    tmax >= tmin.max(0.0) && tmin <= t_max
-}
-
-#[inline]
-fn ray_tri_hit(orig: Vec3, dir: Vec3, tri: &RayTri, t_min: f64, t_max: f64) -> Option<f64> {
-    let pvec = dir.cross(tri.e2);
-    let det = tri.e1.dot(pvec);
-    if det.abs() < 1e-12 {
-        return None;
-    }
-    let inv_det = 1.0 / det;
-    let tvec = orig - tri.v0;
-    let u = tvec.dot(pvec) * inv_det;
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let qvec = tvec.cross(tri.e1);
-    let v = dir.dot(qvec) * inv_det;
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let t = tri.e2.dot(qvec) * inv_det;
-    if t > t_min && t < t_max {
-        Some(t)
-    } else {
-        None
-    }
-}
-
 fn estimate_wall_thickness(
     mesh: &PolyMesh,
-    face_valid: &[bool],
     face_n: &[Vec3],
     face_a: &[f64],
     face_c: &[Vec3],
     total_area: f64,
     diag: f64,
+    bvh: &MeshBvh,
 ) -> Option<WallThicknessReport> {
-    let mut tris: Vec<RayTri> = Vec::with_capacity(mesh.faces.len() * 2);
-    for (fi, &valid) in face_valid.iter().enumerate().take(mesh.faces.len()) {
-        if !valid {
-            continue;
-        }
-        for [a, b, c] in mesh.triangulate_face(fi) {
-            if a >= mesh.verts.len() || b >= mesh.verts.len() || c >= mesh.verts.len() {
-                continue;
-            }
-            let v0 = mesh.verts[a];
-            let v1 = mesh.verts[b];
-            let v2 = mesh.verts[c];
-            if !v0.is_finite() || !v1.is_finite() || !v2.is_finite() {
-                continue;
-            }
-            let e1 = v1 - v0;
-            let e2 = v2 - v0;
-            let n = e1.cross(e2).normalized();
-            if n.len_sq() < 0.5 {
-                continue;
-            }
-            tris.push(RayTri {
-                v0,
-                e1,
-                e2,
-                normal: n,
-                aabb: Aabb {
-                    min: v0.min(v1).min(v2),
-                    max: v0.max(v1).max(v2),
-                },
-            });
-        }
-    }
-    if tris.is_empty() {
+    if bvh.tri_count() == 0 {
         return None;
     }
 
-    // Deterministically pick top large faces + evenly strided faces so both major walls
-    // and thinner ribs/flanges are sampled. Skip tiny boolean slivers when larger faces exist,
-    // falling back to all positive-area faces for finely faceted micro-scale meshes.
     let area_floor = (total_area * 1e-7).max(1e-12);
     let mut valid_faces: Vec<usize> = (0..mesh.faces.len())
         .filter(|&fi| face_a[fi] >= area_floor && face_n[fi].len_sq() > 0.5)
@@ -1047,7 +920,7 @@ fn estimate_wall_thickness(
     }
     valid_faces.sort_by(|&a, &b| face_a[b].total_cmp(&face_a[a]).then_with(|| a.cmp(&b)));
 
-    let max_rays = if tris.len() > 20_000 { 64 } else { 128 };
+    let max_rays = if bvh.tri_count() > 20_000 { 64 } else { 128 };
     let mut sample_faces: Vec<usize> = Vec::with_capacity(max_rays);
     if valid_faces.len() <= max_rays {
         sample_faces = valid_faces;
@@ -1069,25 +942,10 @@ fn estimate_wall_thickness(
         let fn0 = face_n[fi];
         let dir = -fn0;
         let orig = face_c[fi] + dir * eps;
-        let inv_dir = Vec3::new(
-            if dir.x.abs() > 1e-15 { 1.0 / dir.x } else { f64::INFINITY },
-            if dir.y.abs() > 1e-15 { 1.0 / dir.y } else { f64::INFINITY },
-            if dir.z.abs() > 1e-15 { 1.0 / dir.z } else { f64::INFINITY },
-        );
-
-        let mut best_t = f64::INFINITY;
-        let mut best_dot = 0.0;
-        for tri in &tris {
-            if !ray_hits_aabb(orig, inv_dir, &tri.aabb, best_t) {
-                continue;
+        if let Some(hit) = bvh.intersect_closest(orig, dir, eps, f64::INFINITY) {
+            if hit.t.is_finite() && hit.geo_normal.dot(fn0) < -0.5 {
+                distances.push(hit.t + eps);
             }
-            if let Some(t) = ray_tri_hit(orig, dir, tri, eps, best_t) {
-                best_t = t;
-                best_dot = tri.normal.dot(fn0);
-            }
-        }
-        if best_t.is_finite() && best_dot < -0.5 {
-            distances.push(best_t + eps);
         }
     }
 
@@ -1108,6 +966,11 @@ fn estimate_wall_thickness(
 
 /// Compile compact, deterministic geometric facts from `mesh`.
 pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
+    extract_features_with_bvh(mesh, None)
+}
+
+/// Compile compact, deterministic geometric facts from `mesh`, reusing an optional prebuilt [`MeshBvh`].
+pub fn extract_features_with_bvh(mesh: &PolyMesh, bvh: Option<&MeshBvh>) -> MeshFeatures {
     let empty = || MeshFeatures {
         bbox_min: [0.0; 3],
         bbox_max: [0.0; 3],
@@ -1194,9 +1057,17 @@ pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
     });
     planes.truncate(16);
 
-    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &face_c, &bb, diag);
+    let owned_bvh;
+    let bvh_ref = match bvh {
+        Some(existing) => existing,
+        None => {
+            owned_bvh = MeshBvh::build(mesh);
+            &owned_bvh
+        }
+    };
+    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &face_c, &bb, diag, bvh_ref);
     let wall_thickness =
-        estimate_wall_thickness(mesh, &face_valid, &face_n, &face_a, &face_c, total_area, diag);
+        estimate_wall_thickness(mesh, &face_n, &face_a, &face_c, total_area, diag, bvh_ref);
 
     MeshFeatures {
         bbox_min: bb.min.to_array(),

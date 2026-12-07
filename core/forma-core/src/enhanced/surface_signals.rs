@@ -5,12 +5,11 @@
 //! Forma-Pipe, Forma-Lang, or upstream `forma_core` dependencies.
 
 use crate::enhanced::bvh::MeshBvh;
-use crate::enhanced::transfer::thickness_at;
+use crate::enhanced::transfer::{hemisphere_occlusion_and_bent_normal, thickness_at};
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BinaryHeap};
-use std::f64::consts::{PI, TAU};
 
 /// Execution & ray-budget limits for [`compute_surface_signals`].
 #[derive(Debug, Clone, Copy)]
@@ -81,19 +80,26 @@ fn undirected_edge(a: usize, b: usize) -> (usize, usize) {
     if a < b { (a, b) } else { (b, a) }
 }
 
-fn orthonormal_basis(n: Vec3) -> (Vec3, Vec3) {
-    let ref_ax = if n.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
-    let t = n.cross(ref_ax).normalized();
-    let b = n.cross(t).normalized();
-    (t, b)
-}
-
 /// Computes deterministic per-vertex geometry signals (`curvature`, `ao`, `boundary_dist`,
-/// `axis_height`, `edge_wear`) over `mesh`.
+/// `axis_height`, `edge_wear`, `bent_normals`, `thickness`) over `mesh`.
 pub fn compute_surface_signals(
     mesh: &PolyMesh,
     axis: Vec3,
     budget: &SurfaceSignalBudget,
+) -> VertexSurfaceSignals {
+    if mesh.verts.is_empty() || mesh.faces.is_empty() {
+        return VertexSurfaceSignals::default();
+    }
+    let bvh = MeshBvh::build(mesh);
+    compute_surface_signals_with_bvh(mesh, axis, budget, &bvh)
+}
+
+/// Computes deterministic per-vertex geometry signals reusing a prebuilt [`MeshBvh`].
+pub fn compute_surface_signals_with_bvh(
+    mesh: &PolyMesh,
+    axis: Vec3,
+    budget: &SurfaceSignalBudget,
+    bvh: &MeshBvh,
 ) -> VertexSurfaceSignals {
     let nv = mesh.verts.len();
     if nv == 0 || mesh.faces.is_empty() {
@@ -297,7 +303,7 @@ pub fn compute_surface_signals(
         }
     }
 
-    // 4. Deterministic Fibonacci-hemisphere BVH AO within ray budget
+    // 4. Deterministic cosine-weighted Hammersley + Cranley-Patterson BVH AO & bent-normal within ray budget
     let mut eff_samples = budget.ao_samples.max(4);
     let requested_rays = nv.saturating_mul(eff_samples);
     if budget.max_ao_ray_budget > 0 && requested_rays > budget.max_ao_ray_budget {
@@ -308,17 +314,6 @@ pub fn compute_surface_signals(
         ));
     }
 
-    let bvh = MeshBvh::build(mesh);
-    let golden_angle = PI * (3.0 - 5.0f64.sqrt());
-    let mut hemi_dirs = Vec::with_capacity(eff_samples);
-    for k in 0..eff_samples {
-        let z = (k as f64 + 0.5) / eff_samples as f64;
-        let r = (1.0 - z * z).max(0.0).sqrt();
-        let phi = (k as f64 * golden_angle) % TAU;
-        hemi_dirs.push(Vec3::new(r * phi.cos(), r * phi.sin(), z));
-    }
-
-    let eps = diag * 1e-4;
     let max_dist = diag * 0.85;
     let mut ao = vec![1.0f32; nv];
     let mut bent_normals = vec![Vec3::Z; nv];
@@ -328,33 +323,29 @@ pub fn compute_surface_signals(
         thick_samples = (budget.max_ao_ray_budget / nv.max(1)).clamp(1, 16);
     }
     let thick_samples = thick_samples as u32;
+    let ao_rays = eff_samples as u32;
     for i in 0..nv {
         let n = vert_normals[i];
-        let (t, b) = orthonormal_basis(n);
-        let orig = mesh.verts[i] + n * eps;
-        let mut unoccluded = 0usize;
-        let mut bent_acc = Vec3::ZERO;
-        for &d_local in &hemi_dirs {
-            let dir = (t * d_local.x + b * d_local.y + n * d_local.z).normalized();
-            if !bvh.intersect_any(orig, dir, eps, max_dist) {
-                unoccluded += 1;
-                bent_acc += dir;
-            }
-        }
-        ao[i] = (unoccluded as f64 / eff_samples as f64).clamp(0.0, 1.0) as f32;
-        bent_normals[i] = if bent_acc.len_sq() > 1e-12 {
-            bent_acc.normalized()
-        } else {
-            n
-        };
+        let seed = (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let hemi = hemisphere_occlusion_and_bent_normal(
+            bvh,
+            mesh.verts[i],
+            n,
+            n,
+            ao_rays,
+            max_dist,
+            seed,
+        );
+        ao[i] = hemi.ao;
+        bent_normals[i] = hemi.bent_normal;
         thickness[i] = thickness_at(
-            &bvh,
+            bvh,
             mesh.verts[i],
             n,
             n,
             thick_samples,
             max_dist,
-            (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+            seed,
         );
     }
 

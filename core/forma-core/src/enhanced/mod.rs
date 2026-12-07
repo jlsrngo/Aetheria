@@ -12,8 +12,10 @@ pub mod repair;
 pub mod sdf;
 pub mod sheet;
 pub mod surface_signals;
+pub mod surface_view;
 pub mod surfaces;
 pub mod sweep;
+pub mod tangents;
 pub mod transfer;
 pub mod uv_gbuffer;
 

@@ -11,7 +11,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 57 | 27 | 7 | 23 |
+| `forma-core` | 59 | 24 | 10 | 25 |
 | `forma-lang` | 15 | 9 | 2 | 4 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 1 | 1 | 0 |
@@ -20,11 +20,14 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 - `core/forma-patches/forma-core/src/boolean.rs.patch`: Add boolean_op_profiled dispatching Enhanced profile to enhanced::boolean.
 - `core/forma-patches/forma-core/src/deform.rs.patch`: Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth), 3D Perlin FBM noise, and 3D Worley cellular noise deformers (Loverocks MIT).
+- `core/forma-patches/forma-core/src/features.rs.patch`: Delegate symmetry point-on-surface and wall-thickness raycasts onto enhanced::bvh::MeshBvh.
 - `core/forma-patches/forma-core/src/lib.rs.patch`: Expose pub mod verify and pub mod enhanced overlays in forma-core crate root.
 - `core/forma-patches/forma-core/src/ops.rs.patch`: Add repair_mesh, Taubin smooth, and bridge_face_loops topology operators.
 - `core/forma-patches/forma-core/src/primitives.rs.patch`: Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5).
 - `core/forma-patches/forma-core/src/remesh.rs.patch`: Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6).
-- `core/forma-patches/forma-core/src/scene.rs.patch`: Add Scene.kernel_profile (default Upstream) and dispatch boolean_parts via boolean_op_profiled.
+- `core/forma-patches/forma-core/src/scene.rs.patch`: Add Scene.kernel_profile, OnceLock part BVH/surface_signals cache, and reuse cached BVHs in clearance/features/lint.
+- `core/forma-patches/forma-core/src/selector.rs.patch`: Add additive FaceSelector (MatId, MaterialName, Lineage, UvIsland, SpatialSphere, SpatialBox) and EdgeSelector::UvSeam.
+- `core/forma-patches/forma-core/src/spatial.rs.patch`: Unify spatial clearance & contact queries onto enhanced::bvh::MeshBvh with cached BVH entrypoints.
 - `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.
 - `core/forma-patches/forma-lang/src/pipeline.rs.patch`: Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.
 - `core/forma-patches/forma-print/Cargo.toml.patch`: Local patch on forma-print/Cargo.toml
@@ -37,7 +40,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/LICENSE`: Upstream GPL-3.0-or-later LICENSE copied from upstream repository root.
 - `core/forma-core/examples/kernel_quality.rs`: Prompt 31 M0/D9: Forma kernel quality & baseline measurement probe.
 - `core/forma-core/src/enhanced/boolean.rs`: Prompt 31 M5: Deterministic SoS micro-perturbation recovery for overlapping coplanar booleans.
-- `core/forma-core/src/enhanced/bvh.rs`: TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb queries.
+- `core/forma-core/src/enhanced/bvh.rs`: TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb/spatial queries.
 - `core/forma-core/src/enhanced/loft.rs`: Prompt 31 M2: Chord-length C2 cubic spline loft refinement with minimax dihedral allocation.
 - `core/forma-core/src/enhanced/mod.rs`: Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash.
 - `core/forma-core/src/enhanced/quality.rs`: Universal Geometry Engine: Unified deterministic GeometryQualityReport and assembly contact verification.
@@ -45,9 +48,11 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/src/enhanced/repair.rs`: Forma Ecosystem Stage 2A (adapted from Hullyeah MIT/Apache-2.0): Non-manifold fin pruning, pinch-vertex split, Newell ear-clip hole filling, debris pruning, and SPD cotangent-Laplacian fairing.
 - `core/forma-core/src/enhanced/sdf.rs`: Forma Ecosystem Stage 2A (adapted from Loverocks MIT): Generic analytic/procedural f64 SDF field extraction and smooth half-space algebra.
 - `core/forma-core/src/enhanced/sheet.rs`: Prompt 31 M3: Separable bicubic Catmull-Rom sheet refinement with periodic wrap_u.
-- `core/forma-core/src/enhanced/surface_signals.rs`: Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, bent_normals, thickness, geodesic boundary_dist, axis_height, convex edge_wear).
+- `core/forma-core/src/enhanced/surface_signals.rs`: Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, Hammersley BVH AO, bent_normals, thickness, geodesic boundary_dist, axis_height, convex edge_wear).
+- `core/forma-core/src/enhanced/surface_view.rs`: TextureCraft integration Batch 2A: Pure-CPU read-only triangulated SurfaceTriMeshView for UvGBuffer & baking.
 - `core/forma-core/src/enhanced/surfaces.rs`: Universal Geometry Unification Phase 1: Generic watertight capsule, tapered capsule, open surface sheet, conformal spherical patch, topology-frozen dynamic ribbon, analytical UVs, and radial/cavity/halfspace deformers.
 - `core/forma-core/src/enhanced/sweep.rs`: Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.
+- `core/forma-core/src/enhanced/tangents.rs`: TextureCraft integration Batch 2A (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Quad-aware corner tangents and opposing-shell welded smooth normals.
 - `core/forma-core/src/enhanced/transfer.rs`: TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness.
 - `core/forma-core/src/enhanced/uv_gbuffer.rs`: TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors.
 - `core/forma-core/src/verify.rs`: Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python.
