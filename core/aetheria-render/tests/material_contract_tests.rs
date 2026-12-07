@@ -1087,4 +1087,409 @@ fn batch2c_alpha_blend_mtoon_and_explicit_scalar_pbr_factors_hold() {
     );
 }
 
+#[test]
+fn p0_shader_stage_and_pbr_contract_fixes_hold() {
+    use aetheria_render::face_atlas::FaceState;
+    use aetheria_render::gltf_actor::emit_gltf_actor;
+    use aetheria_render::stage::load_static_glb_prop_mesh;
+    use glam::Mat4;
+
+    let mut renderer = RigRenderer::new().expect("headless wgpu renderer");
+    let bg = [0.05f32, 0.06, 0.08, 1.0];
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 0.0, 2.2),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_deg: 45.0,
+        ..Default::default()
+    };
+    let light_dir = Vec3::new(0.0, 0.0, 1.0);
+
+    let mk_quad = |z: f32, rev: bool| MeshData {
+        vertices: vec![
+            Vertex {
+                pos: [-0.6, -0.6, z],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.6, -0.6, z],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.6, 0.6, z],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [-0.6, 0.6, z],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ],
+        indices: if rev {
+            vec![0, 2, 1, 0, 3, 2]
+        } else {
+            vec![0, 1, 2, 0, 2, 3]
+        },
+    };
+
+    // Receiver quad at z=-0.4, small caster quad at z=0.4
+    let receiver = mk_quad(-0.4, false);
+    let mut caster_rev = mk_quad(0.4, true);
+    for v in &mut caster_rev.vertices {
+        v.pos[0] *= 0.35;
+        v.pos[1] *= 0.35;
+    }
+    renderer.upload_mesh(600, &receiver);
+    renderer.upload_mesh(601, &caster_rev);
+
+    // 1. F-02 double-sided shadow + F-01 backface normal flip in both NprV2 and NprV3
+    for profile in [RenderProfile::NprV2, RenderProfile::NprV3] {
+        renderer.set_render_profile(profile);
+        let unlit_back = renderer
+            .render_frame_rgba(
+                96,
+                96,
+                bg,
+                light_dir,
+                &cam,
+                &[DrawItem {
+                    mesh_key: 601,
+                    kind: DrawKind::MToonNoOutline,
+                    base_color: [0.9, 0.85, 0.8, 1.0],
+                    shadow_color: [0.2, 0.15, 0.2, 1.0],
+                    double_sided: true,
+                    ..Default::default()
+                }],
+            )
+            .expect("backface front_facing render");
+        let c = (48 * 96 + 48) * 4;
+        // Backface winding had +Z normal, camera & light are at +Z, so front_facing==false must flip to -Z (dark shadow color)
+        assert!(
+            unlit_back[c] < 130,
+            "{profile:?}: F-01 backface normal must flip toward -Z away from +Z light (r={})",
+            unlit_back[c]
+        );
+    }
+
+    // F-04 cutout shadow + F-06 untextured MASK discard & OPAQUE alpha
+    let mut half_cutout = vec![0u8; 32 * 32 * 4];
+    for y in 0..32 {
+        for x in 0..32 {
+            let a = if x < 16 { 0 } else { 255 };
+            let i = (y * 32 + x) * 4;
+            half_cutout[i..i + 4].copy_from_slice(&[240, 240, 240, a]);
+        }
+    }
+    let dark_tex = [20u8, 20, 20, 255].repeat(16);
+    renderer.upload_rgba_texture_with_space(610, 32, 32, &half_cutout, TextureColorSpace::Srgb);
+    renderer.upload_rgba_texture_with_space(611, 4, 4, &dark_tex, TextureColorSpace::Srgb);
+    renderer.set_render_profile(RenderProfile::NprV2);
+
+    // F-06 untextured MASK must discard when base_color.a < alpha_cutoff
+    let untex_mask_discard = renderer
+        .render_frame_rgba(
+            64,
+            64,
+            bg,
+            light_dir,
+            &cam,
+            &[DrawItem {
+                mesh_key: 600,
+                kind: DrawKind::ToonNoOutline,
+                base_color: [0.9, 0.2, 0.2, 0.2],
+                alpha_cutoff: 0.5,
+                ..Default::default()
+            }],
+        )
+        .expect("untex mask discard");
+    let c64 = (32 * 64 + 32) * 4;
+    assert_eq!(untex_mask_discard[c64 + 3], 255);
+    assert!(untex_mask_discard[c64] < 40, "F-06 untex MASK low alpha must discard to bg");
+
+    // F-04 MASK caster casts shadow only on right side (opaque half), leaving left side (alpha=0) bright!
+    // Also F-02: reverse-wound double_sided caster casts shadow onto receiver when angled light hits it.
+    let mut big_caster = mk_quad(0.4, false);
+    for v in &mut big_caster.vertices {
+        v.pos[0] *= 0.7;
+        v.pos[1] *= 0.7;
+    }
+    renderer.upload_mesh(602, &big_caster);
+    let angled_light = Vec3::new(0.70, 0.0, 0.71).normalize();
+    let mask_shadow = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            angled_light,
+            &cam,
+            &[
+                DrawItem {
+                    mesh_key: 600,
+                    model: Mat4::from_scale(Vec3::new(3.0, 3.0, 1.0)),
+                    kind: DrawKind::ToonNoOutline,
+                    base_color: [0.95, 0.95, 0.95, 1.0],
+                    shadow_color: [0.15, 0.15, 0.2, 1.0],
+                    ..Default::default()
+                },
+                DrawItem {
+                    mesh_key: 602,
+                    model: Mat4::from_translation(Vec3::new(0.8, 0.0, 0.0)),
+                    kind: DrawKind::MToonNoOutline,
+                    texture_key: Some(610),
+                    alpha_cutoff: 0.5,
+                    ..Default::default()
+                },
+            ],
+        )
+        .expect("cutout shadow render");
+    let lit_left = mask_shadow[(48 * 96 + 38) * 4];
+    let shadowed_right = mask_shadow[(48 * 96 + 58) * 4];
+    assert!(
+        lit_left > shadowed_right + 30,
+        "F-04 MASK cutout must let light pass through alpha=0 left half (lit={lit_left}, shad={shadowed_right})"
+    );
+
+    let ds_shadow = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            angled_light,
+            &cam,
+            &[
+                DrawItem {
+                    mesh_key: 600,
+                    model: Mat4::from_scale(Vec3::new(3.0, 3.0, 1.0)),
+                    kind: DrawKind::ToonNoOutline,
+                    base_color: [0.95, 0.95, 0.95, 1.0],
+                    shadow_color: [0.15, 0.15, 0.2, 1.0],
+                    ..Default::default()
+                },
+                DrawItem {
+                    mesh_key: 601,
+                    model: Mat4::from_translation(Vec3::new(0.8, 0.0, 0.0)),
+                    kind: DrawKind::MToonNoOutline,
+                    double_sided: true,
+                    ..Default::default()
+                },
+            ],
+        )
+        .expect("double sided shadow render");
+    let center_ds_shadow = ds_shadow[(48 * 96 + 48) * 4];
+    assert!(
+        center_ds_shadow < lit_left.saturating_sub(25),
+        "F-02 double_sided reverse-wound caster must cast shadow onto receiver (center={center_ds_shadow}, lit={lit_left})"
+    );
+
+    // F-23 uniform emissive_factor on textured quad without emissive_texture
+    let emissive_img = renderer
+        .render_frame_rgba(
+            64,
+            64,
+            bg,
+            light_dir,
+            &cam,
+            &[DrawItem {
+                mesh_key: 600,
+                kind: DrawKind::MToonNoOutline,
+                texture_key: Some(611),
+                emissive_factor: [0.0, 0.9, 0.0],
+                ..Default::default()
+            }],
+        )
+        .expect("F-23 emissive textured");
+    assert!(
+        emissive_img[c64 + 1] > 140 && emissive_img[c64] < 60,
+        "F-23 uniform emissive_factor must light textured quad green: {:?}",
+        &emissive_img[c64..c64 + 4]
+    );
+
+    // F-22 rigged_glb writes linear baseColorFactor and LoadedGltfModel decodes back to sRGB
+    let box_geo = box_mesh([0.2, 0.2, 0.2]);
+    let skel = WorldSkeleton::solve(&SkeletonPose::default(), Default::default(), 1.0);
+    let srgb_in = [0.50, 0.25, 0.10, 1.0];
+    let glb_lin = export_rigged_character_glb_textured(
+        &[RiggedGlbPart {
+            name: "srgb_part",
+            mesh: &box_geo,
+            base_color_rgba: srgb_in,
+            metallic: 0.1,
+            roughness: 0.6,
+            primary_bone: Some("SpineUpper"),
+            emissive_rgb: [0.0; 3],
+            projected: false,
+            back_uv: None,
+            part_texture_png: None,
+            normal_texture_png: None,
+            orm_texture_png: None,
+            emissive_texture_png: None,
+            height_texture_png: None,
+            ao_texture_png: None,
+            opacity_texture_png: None,
+            alpha_cutoff: None,
+            alpha_blend: false,
+            double_sided: false,
+            normal_scale: 1.0,
+            ao_strength: 1.0,
+            allowed_bones: None,
+            mtoon: None,
+        }],
+        &skel,
+        AutoWeightMode::GeodesicVoxel,
+        None,
+    )
+    .expect("F-22 glb export");
+    let j = parse_glb_json(&glb_lin);
+    let bcf0 = j["materials"][0]["pbrMetallicRoughness"]["baseColorFactor"][0]
+        .as_f64()
+        .unwrap();
+    assert!(
+        (bcf0 - 0.214).abs() < 0.02,
+        "F-22 glTF baseColorFactor must be linear (~0.214), got {bcf0}"
+    );
+    let reloaded = LoadedGltfModel::load_from_bytes(&glb_lin, "f22_check").expect("F-22 reload");
+    assert!(
+        (reloaded.meshes[0].primitives[0].base_color[0] - srgb_in[0]).abs() < 0.02,
+        "F-22 loader must recover Display sRGB ({:.3}), got {:.3}",
+        srgb_in[0],
+        reloaded.meshes[0].primitives[0].base_color[0]
+    );
+
+    // F-20 + F-13 synthetic GLB with occlusion-only + rotated non-uniform scale node
+    let positions: [f32; 9] = [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0, 0.0];
+    let normals: [f32; 9] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let uvs: [f32; 6] = [0.0, 0.0, 1.0, 0.0, 0.0, 1.0];
+    let tangents: [f32; 12] = [1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0, 1.0];
+    let indices: [u16; 3] = [0, 1, 2];
+    let occ_png = solid_png(2, 2, [200, 200, 200, 255]);
+    let mut bin = Vec::new();
+    let p_off = bin.len();
+    for v in positions {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let n_off = bin.len();
+    for v in normals {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let u_off = bin.len();
+    for v in uvs {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let t_off = bin.len();
+    for v in tangents {
+        bin.extend_from_slice(&v.to_le_bytes());
+    }
+    let i_off = bin.len();
+    for idx in indices {
+        bin.extend_from_slice(&idx.to_le_bytes());
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let img_off = bin.len();
+    bin.extend_from_slice(&occ_png);
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let gltf_json = serde_json::json!({
+        "asset": { "version": "2.0" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{
+            "mesh": 0,
+            "rotation": [0.0, 0.0, 0.3826834, 0.9238795],
+            "scale": [3.0, 0.5, 1.0]
+        }],
+        "meshes": [{
+            "primitives": [{
+                "attributes": { "POSITION": 0, "NORMAL": 1, "TEXCOORD_0": 2, "TANGENT": 3 },
+                "indices": 4,
+                "material": 0
+            }]
+        }],
+        "materials": [{
+            "pbrMetallicRoughness": { "baseColorFactor": [0.8, 0.8, 0.8, 1.0] },
+            "occlusionTexture": { "index": 0 }
+        }],
+        "textures": [{ "source": 0 }],
+        "images": [{ "bufferView": 5, "mimeType": "image/png" }],
+        "buffers": [{ "byteLength": bin.len() }],
+        "bufferViews": [
+            { "buffer": 0, "byteOffset": p_off, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": n_off, "byteLength": 36 },
+            { "buffer": 0, "byteOffset": u_off, "byteLength": 24 },
+            { "buffer": 0, "byteOffset": t_off, "byteLength": 48 },
+            { "buffer": 0, "byteOffset": i_off, "byteLength": 6 },
+            { "buffer": 0, "byteOffset": img_off, "byteLength": occ_png.len() }
+        ],
+        "accessors": [
+            { "bufferView": 0, "componentType": 5126, "count": 3, "type": "VEC3", "min": [0.0,0.0,0.0], "max": [1.0,1.0,0.0] },
+            { "bufferView": 1, "componentType": 5126, "count": 3, "type": "VEC3" },
+            { "bufferView": 2, "componentType": 5126, "count": 3, "type": "VEC2" },
+            { "bufferView": 3, "componentType": 5126, "count": 3, "type": "VEC4" },
+            { "bufferView": 4, "componentType": 5123, "count": 3, "type": "SCALAR" }
+        ]
+    });
+    let mut jb = serde_json::to_vec(&gltf_json).unwrap();
+    while jb.len() % 4 != 0 {
+        jb.push(b' ');
+    }
+    let total_len = 12 + 8 + jb.len() + 8 + bin.len();
+    let mut syn_glb = Vec::with_capacity(total_len);
+    syn_glb.extend_from_slice(b"glTF");
+    syn_glb.extend_from_slice(&2u32.to_le_bytes());
+    syn_glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+    syn_glb.extend_from_slice(&(jb.len() as u32).to_le_bytes());
+    syn_glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    syn_glb.extend_from_slice(&jb);
+    syn_glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    syn_glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
+    syn_glb.extend_from_slice(&bin);
+
+    let (stage_mesh, _) = load_static_glb_prop_mesh(&syn_glb, "syn_stage.glb").expect("F-13 stage load");
+    for v in &stage_mesh.vertices {
+        let n = Vec3::from_array(v.normal);
+        let t = Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]);
+        assert!(n.dot(t).abs() < 1e-4, "F-13 tangent must be orthogonal to normal");
+        assert!(t.x > 0.7 && t.y > 0.2, "F-13 rotated scaled tangent must follow linear matrix: {t:?}");
+    }
+
+    let ao_model = LoadedGltfModel::load_from_bytes(&syn_glb, "f20_ao.glb").expect("F-20 load");
+    assert!(!ao_model.meshes[0].primitives[0].has_explicit_metallic_factor);
+    let mut items = Vec::new();
+    emit_gltf_actor(
+        "f20",
+        &ao_model,
+        &skel,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        "idle",
+        None,
+        &FaceState::default(),
+        &mut renderer,
+        &mut items,
+    );
+    // Verify AO-only glTF emits ORM texture (`emit_contact_shadows` precedes mesh DrawItems in `items`)
+    let mesh_item = items
+        .iter()
+        .find(|it| matches!(it.kind, DrawKind::MToon | DrawKind::MToonNoOutline))
+        .expect("mesh DrawItem");
+    assert!(mesh_item.orm_texture_key.is_some());
+}
+
 

@@ -507,8 +507,22 @@ pub fn export_rigged_character_glb_textured(
             .opacity_texture_png
             .map(|p| intern_png(&mut embedded_pngs, p));
 
+        let srgb_to_linear = |c: f32| -> f32 {
+            let c = c.clamp(0.0, 1.0);
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let bcf_linear = [
+            srgb_to_linear(part.base_color_rgba[0]),
+            srgb_to_linear(part.base_color_rgba[1]),
+            srgb_to_linear(part.base_color_rgba[2]),
+            part.base_color_rgba[3].clamp(0.0, 1.0),
+        ];
         let mut pbr = json!({
-            "baseColorFactor": if tex_idx.is_some() { [1.0, 1.0, 1.0, 1.0] } else { part.base_color_rgba },
+            "baseColorFactor": if tex_idx.is_some() { [1.0, 1.0, 1.0, 1.0] } else { bcf_linear },
             "metallicFactor": if orm_tex_idx.is_some() { 1.0 } else { part.metallic.clamp(0.0, 1.0) },
             "roughnessFactor": if orm_tex_idx.is_some() { 1.0 } else { part.roughness.clamp(0.04, 1.0) },
         });

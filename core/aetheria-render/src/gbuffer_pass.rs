@@ -279,7 +279,8 @@ impl GbufferPipeline {
                                 cull: Option<wgpu::Face>,
                                 blend_zero: Option<wgpu::BlendState>,
                                 depth_write: bool,
-                                aux_mask: wgpu::ColorWrites| {
+                                aux_mask: wgpu::ColorWrites,
+                                bias: wgpu::DepthBiasState| {
             let mut mrt1 = mrt_targets[1].clone();
             let mut mrt2 = mrt_targets[2].clone();
             let mut mrt3 = mrt_targets[3].clone();
@@ -328,7 +329,7 @@ impl GbufferPipeline {
                     depth_write_enabled: depth_write,
                     depth_compare: wgpu::CompareFunction::LessEqual,
                     stencil: Default::default(),
-                    bias: Default::default(),
+                    bias,
                 }),
                 multisample: wgpu::MultisampleState {
                     count: 1,
@@ -346,6 +347,7 @@ impl GbufferPipeline {
             Some(wgpu::BlendState::REPLACE),
             true,
             wgpu::ColorWrites::ALL,
+            Default::default(),
         );
         let nocull_pipeline = make_gb_pipeline(
             "nprv3-gb-nocull-pipeline",
@@ -353,13 +355,19 @@ impl GbufferPipeline {
             Some(wgpu::BlendState::REPLACE),
             true,
             wgpu::ColorWrites::ALL,
+            Default::default(),
         );
         let alpha_pipeline = make_gb_pipeline(
             "nprv3-gb-alpha-pipeline",
             None,
             Some(wgpu::BlendState::ALPHA_BLENDING),
             false,
-            wgpu::ColorWrites::ALL,
+            wgpu::ColorWrites::empty(),
+            wgpu::DepthBiasState {
+                constant: -2,
+                slope_scale: -1.0,
+                clamp: 0.0,
+            },
         );
         let alpha_mtoon_cull_pipeline = make_gb_pipeline(
             "nprv3-gb-alpha-mtoon-cull-pipeline",
@@ -367,6 +375,7 @@ impl GbufferPipeline {
             Some(wgpu::BlendState::ALPHA_BLENDING),
             false,
             wgpu::ColorWrites::empty(),
+            Default::default(),
         );
         let alpha_mtoon_nocull_pipeline = make_gb_pipeline(
             "nprv3-gb-alpha-mtoon-nocull-pipeline",
@@ -374,6 +383,7 @@ impl GbufferPipeline {
             Some(wgpu::BlendState::ALPHA_BLENDING),
             false,
             wgpu::ColorWrites::empty(),
+            Default::default(),
         );
 
         let outline_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -832,6 +842,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         shadow_depth_pipeline: &wgpu::RenderPipeline,
+        shadow_depth_nocull_pipeline: &wgpu::RenderPipeline,
         shadow_frame_bg: &wgpu::BindGroup,
         shadow_map_view: &wgpu::TextureView,
         shadow_sampler: &wgpu::Sampler,
@@ -1029,22 +1040,34 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
-            spass.set_pipeline(shadow_depth_pipeline);
-            spass.set_bind_group(0, shadow_frame_bg, &[]);
-            for (i, item) in items.iter().enumerate() {
-                if item.alpha_blend
-                    || !matches!(
-                        item.kind,
-                        DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
-                    )
-                {
-                    continue;
-                }
-                if let Some(gm) = meshes.get(&item.mesh_key) {
-                    spass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    spass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                    spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    spass.draw_indexed(0..gm.index_count, 0, 0..1);
+            for ds in [false, true] {
+                spass.set_pipeline(if ds {
+                    shadow_depth_nocull_pipeline
+                } else {
+                    shadow_depth_pipeline
+                });
+                spass.set_bind_group(0, shadow_frame_bg, &[]);
+                for (i, item) in items.iter().enumerate() {
+                    if item.alpha_blend
+                        || item.double_sided != ds
+                        || !matches!(
+                            item.kind,
+                            DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
+                        )
+                    {
+                        continue;
+                    }
+                    if let Some(gm) = meshes.get(&item.mesh_key) {
+                        spass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                        spass.set_bind_group(
+                            2,
+                            item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                            &[],
+                        );
+                        spass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        spass.draw_indexed(0..gm.index_count, 0, 0..1);
+                    }
                 }
             }
         }

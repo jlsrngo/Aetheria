@@ -111,7 +111,8 @@ pub fn height_to_normal_rgba(
                 }
             };
             let nx = -gx * scale;
-            let mut ny = gy * scale;
+            // OpenGL / glTF (+v = +B): matches `bake.rs` `normalize([-dh_dt, -dh_db, 1.0])`.
+            let mut ny = -gy * scale;
             if flip_y {
                 ny = -ny;
             }
@@ -194,4 +195,27 @@ pub fn pack_pbr_channels(
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn height_to_normal_opengl_y_matches_bake_convention() {
+        // Height increases down (+y = +v = +B) and right (+x = +u = +T).
+        let mut h = vec![0.0f32; 9];
+        for y in 0..3 {
+            for x in 0..3 {
+                h[y * 3 + x] = x as f32 * 0.2 + y as f32 * 0.3;
+            }
+        }
+        let gl = height_to_normal_rgba(&h, 3, 3, 2.0, HeightToNormalMethod::Sharp, NormalFormat::OpenGl);
+        let dx = height_to_normal_rgba(&h, 3, 3, 2.0, HeightToNormalMethod::Sharp, NormalFormat::DirectX);
+        let c_gl = gl.get(1, 1);
+        let c_dx = dx.get(1, 1);
+        // OpenGL +T/+B slope tilts normal toward -T (< 0.5) and -B (< 0.5), matching bake_material.
+        assert!(c_gl[0] < 0.5 && c_gl[1] < 0.5, "expected OpenGL -dh/dt,-dh/db < 0.5, got {c_gl:?}");
+        assert!(c_dx[1] > 0.5, "expected DirectX flipped +Y > 0.5, got {c_dx:?}");
+    }
 }

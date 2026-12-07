@@ -4,7 +4,7 @@
 use crate::camera::Camera3D;
 use crate::catalog_meta::{CatalogMeta, StageMetaEntry};
 use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
-use crate::renderer::{DrawItem, DrawKind, RigRenderer};
+use crate::renderer::{DrawItem, DrawKind, RigRenderer, TextureColorSpace};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
 use crate::{
     gltf_model::LoadedGltfModel,
@@ -320,11 +320,77 @@ pub fn build_stage_props_only(
     Ok(())
 }
 
-/// Parses a static binary glTF (`.glb`) file into a merged world-space `MeshData` + optional first base-color RGBA texture.
-pub fn load_static_glb_prop_mesh(
+struct StageGlbPrimBundle {
+    mesh: MeshData,
+    albedo: Option<(u32, u32, Vec<u8>)>,
+    normal: Option<(u32, u32, Vec<u8>)>,
+    orm: Option<(u32, u32, Vec<u8>)>,
+    emissive: Option<(u32, u32, Vec<u8>)>,
+    base_color: [f32; 4],
+    normal_scale: f32,
+    ao_strength: f32,
+    roughness_factor: f32,
+    metallic_factor: f32,
+    has_explicit_pbr_factors: bool,
+    emissive_factor: [f32; 3],
+    double_sided: bool,
+    alpha_cutoff: Option<f32>,
+    alpha_blend: bool,
+}
+
+fn transform_glb_primitive(
+    primitive: &crate::gltf_model::GltfPrimitive,
+    transform: Mat4,
+    normal_transform: Mat3,
+    linear: Mat3,
+) -> MeshData {
+    let flip_handedness = if linear.determinant() < 0.0 { -1.0 } else { 1.0 };
+    let vertices: Vec<Vertex> = primitive
+        .positions
+        .iter()
+        .enumerate()
+        .map(|(i, pos)| {
+            let n_in = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+            let n_vec = (normal_transform * Vec3::from_array(n_in)).normalize_or_zero();
+            let normal = if n_vec.length_squared() > 1e-6 {
+                n_vec
+            } else {
+                Vec3::Y
+            };
+            let t_in = primitive
+                .tangents
+                .get(i)
+                .copied()
+                .unwrap_or([1.0, 0.0, 0.0, 1.0]);
+            // Tangents transform with linear matrix M (NOT inverse-transpose normal_transform),
+            // then orthogonalize against the transformed normal.
+            let t_world = linear * Vec3::new(t_in[0], t_in[1], t_in[2]);
+            let t_orth = (t_world - normal * t_world.dot(normal)).normalize_or_zero();
+            let tangent = if t_orth.length_squared() > 1e-6 {
+                [t_orth.x, t_orth.y, t_orth.z, t_in[3] * flip_handedness]
+            } else {
+                [1.0, 0.0, 0.0, 1.0]
+            };
+            let n_arr = normal.to_array();
+            Vertex {
+                pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
+                normal: n_arr,
+                smooth_normal: n_arr,
+                uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                tangent,
+            }
+        })
+        .collect();
+    MeshData {
+        vertices,
+        indices: primitive.indices.clone(),
+    }
+}
+
+fn load_static_glb_prop_bundles(
     bytes: &[u8],
     reference: &str,
-) -> Result<(MeshData, Option<(u32, u32, Vec<u8>)>), String> {
+) -> Result<Vec<StageGlbPrimBundle>, String> {
     if bytes.get(..4) != Some(&b"glTF"[..]) {
         return Err(format!(
             "Stage prop sdf_mesh '{}' is not a binary GLB file",
@@ -353,15 +419,10 @@ pub fn load_static_glb_prop_mesh(
     }
     let loaded = LoadedGltfModel::load_from_bytes(bytes, reference)
         .map_err(|e| format!("Failed loading Stage prop sdf_mesh '{}': {}", reference, e))?;
-    let tex = loaded
-        .textures
-        .first()
-        .map(|t| (t.width, t.height, t.rgba.clone()));
     let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
-    let mut mesh = MeshData {
-        vertices: Vec::new(),
-        indices: Vec::new(),
-    };
+    let mut total_tris = 0usize;
+    let mut bundles = Vec::new();
+
     for (node_index, node) in loaded.nodes.iter().enumerate() {
         if !scene_nodes.get(node_index).copied().unwrap_or(false) {
             continue;
@@ -380,58 +441,138 @@ pub fn load_static_glb_prop_mesh(
             Mat3::IDENTITY
         };
         for primitive in &gltf_mesh.primitives {
-            let base = mesh.vertices.len() as u32;
-            mesh.vertices
-                .extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
-                    let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-                    let normal = (normal_transform * Vec3::from_array(normal))
-                        .normalize_or_zero()
-                        .to_array();
-                    let tangent_in = primitive
-                        .tangents
-                        .get(i)
-                        .copied()
-                        .unwrap_or([1.0, 0.0, 0.0, 1.0]);
-                    let t3 = (normal_transform
-                        * Vec3::new(tangent_in[0], tangent_in[1], tangent_in[2]))
-                    .normalize_or_zero();
-                    let tangent = if t3.length_squared() > 1e-6 {
-                        [t3.x, t3.y, t3.z, tangent_in[3]]
-                    } else {
-                        [1.0, 0.0, 0.0, 1.0]
-                    };
-                    Vertex {
-                        pos: transform
-                            .transform_point3(Vec3::from_array(*pos))
-                            .to_array(),
-                        normal,
-                        smooth_normal: normal,
-                        uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
-                        tangent,
-                    }
-                }));
-            mesh.indices
-                .extend(primitive.indices.iter().map(|i| base + *i));
-            if mesh.indices.len() / 3 > MAX_SDF_STAGE_TRIANGLES {
+            let mut prim_mesh = transform_glb_primitive(primitive, transform, normal_transform, linear);
+            if prim_mesh.vertices.is_empty()
+                || prim_mesh.indices.is_empty()
+                || prim_mesh.indices.len() % 3 != 0
+                || prim_mesh
+                    .indices
+                    .iter()
+                    .any(|i| *i as usize >= prim_mesh.vertices.len())
+            {
+                continue;
+            }
+            total_tris += prim_mesh.indices.len() / 3;
+            if total_tris > MAX_SDF_STAGE_TRIANGLES {
                 return Err(format!(
                     "Stage prop sdf_mesh '{}' exceeds {} triangle limit",
                     reference, MAX_SDF_STAGE_TRIANGLES
                 ));
             }
+            prim_mesh.compute_welded_smooth_normals();
+            let albedo = primitive
+                .texture_idx
+                .and_then(|ti| loaded.textures.get(ti))
+                .map(|t| (t.width, t.height, t.rgba.clone()));
+            let normal = primitive
+                .normal_texture_idx
+                .and_then(|ti| loaded.textures.get(ti))
+                .map(|t| (t.width, t.height, t.rgba.clone()));
+            let emissive = primitive
+                .emissive_texture_idx
+                .and_then(|ti| loaded.textures.get(ti))
+                .map(|t| (t.width, t.height, t.rgba.clone()));
+            let orm = match (
+                primitive.metallic_roughness_texture_idx,
+                primitive.occlusion_texture_idx,
+            ) {
+                (Some(mri), None) => loaded
+                    .textures
+                    .get(mri)
+                    .map(|t| (t.width, t.height, t.rgba.clone())),
+                (mr_opt, occ_opt) if mr_opt.is_some() || occ_opt.is_some() => {
+                    let mr_tex = mr_opt.and_then(|ti| loaded.textures.get(ti));
+                    let occ_tex = occ_opt.and_then(|ti| loaded.textures.get(ti));
+                    let (w, h) = mr_tex
+                        .or(occ_tex)
+                        .map(|t| (t.width.max(1), t.height.max(1)))
+                        .unwrap_or((1, 1));
+                    let mut packed = vec![0u8; (w * h * 4) as usize];
+                    let rf = primitive.roughness_factor.clamp(0.0, 1.0);
+                    let mf = if mr_opt.is_none() && !primitive.has_explicit_metallic_factor {
+                        0.0
+                    } else {
+                        primitive.metallic_factor.clamp(0.0, 1.0)
+                    };
+                    let def_r = (rf * 255.0).round() as u8;
+                    let def_m = (mf * 255.0).round() as u8;
+                    for y in 0..h {
+                        for x in 0..w {
+                            let dst = ((y * w + x) * 4) as usize;
+                            let ao = occ_tex
+                                .map(|t| {
+                                    let sx = (x * t.width.max(1) / w).min(t.width - 1);
+                                    let sy = (y * t.height.max(1) / h).min(t.height - 1);
+                                    t.rgba[((sy * t.width + sx) * 4) as usize]
+                                })
+                                .unwrap_or(255);
+                            let (rg, mt) = mr_tex
+                                .map(|t| {
+                                    let sx = (x * t.width.max(1) / w).min(t.width - 1);
+                                    let sy = (y * t.height.max(1) / h).min(t.height - 1);
+                                    let b = ((sy * t.width + sx) * 4) as usize;
+                                    (
+                                        ((t.rgba[b + 1] as f32 * rf).round()).clamp(0.0, 255.0) as u8,
+                                        ((t.rgba[b + 2] as f32 * mf).round()).clamp(0.0, 255.0) as u8,
+                                    )
+                                })
+                                .unwrap_or((def_r, def_m));
+                            packed[dst] = ao;
+                            packed[dst + 1] = rg;
+                            packed[dst + 2] = mt;
+                            packed[dst + 3] = 255;
+                        }
+                    }
+                    Some((w, h, packed))
+                }
+                _ => None,
+            };
+            bundles.push(StageGlbPrimBundle {
+                mesh: prim_mesh,
+                albedo,
+                normal,
+                orm,
+                emissive,
+                base_color: primitive.base_color,
+                normal_scale: primitive.normal_scale,
+                ao_strength: primitive.occlusion_strength,
+                roughness_factor: primitive.roughness_factor,
+                metallic_factor: primitive.metallic_factor,
+                has_explicit_pbr_factors: primitive.has_explicit_pbr_factors,
+                emissive_factor: primitive.emissive_factor,
+                double_sided: primitive.double_sided,
+                alpha_cutoff: primitive.alpha_cutout.then_some(primitive.alpha_cutoff),
+                alpha_blend: primitive.alpha_blend,
+            });
         }
     }
-    if mesh.vertices.is_empty()
-        || mesh.indices.is_empty()
-        || mesh.indices.len() % 3 != 0
-        || mesh
-            .indices
-            .iter()
-            .any(|i| *i as usize >= mesh.vertices.len())
-    {
+    if bundles.is_empty() {
         return Err(format!(
             "Stage prop sdf_mesh '{}' contains no valid triangle mesh",
             reference
         ));
+    }
+    Ok(bundles)
+}
+
+/// Parses a static binary glTF (`.glb`) file into a merged world-space `MeshData` + optional base-color RGBA texture.
+pub fn load_static_glb_prop_mesh(
+    bytes: &[u8],
+    reference: &str,
+) -> Result<(MeshData, Option<(u32, u32, Vec<u8>)>), String> {
+    let bundles = load_static_glb_prop_bundles(bytes, reference)?;
+    let mut tex = None;
+    let mut mesh = MeshData {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
+    for b in bundles {
+        if tex.is_none() {
+            tex = b.albedo;
+        }
+        let base = mesh.vertices.len() as u32;
+        mesh.vertices.extend(b.mesh.vertices);
+        mesh.indices.extend(b.mesh.indices.into_iter().map(|i| base + i));
     }
     mesh.compute_welded_smooth_normals();
     Ok((mesh, tex))
@@ -463,75 +604,134 @@ fn append_prop(
     };
 
     if let Some(reference) = prop.kind.strip_prefix("sdf_mesh:") {
-        let mut tex_hasher = DefaultHasher::new();
-        0x5D5F_7E81u64.hash(&mut tex_hasher);
-        reference.hash(&mut tex_hasher);
-        let tex_key = tex_hasher.finish();
+        if let Ok(key) = reference.parse::<u64>() {
+            let default_tint = [0.72, 0.72, 0.76, 1.0];
+            let color = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, default_tint))
+                .unwrap_or(default_tint);
+            out.push(DrawItem {
+                mesh_key: key,
+                model: tf(Vec3::ZERO, Vec3::ONE),
+                base_color: color,
+                shadow_color: color,
+                outline_color: ol,
+                kind: DrawKind::Toon,
+                ..Default::default()
+            });
+            return Ok(());
+        }
 
-        let key = if let Ok(id) = reference.parse::<u64>() {
-            id
-        } else {
-            let mut path_hasher = DefaultHasher::new();
-            reference.hash(&mut path_hasher);
-            let key = path_hasher.finish();
-            if !renderer.has_mesh(key) {
-                let path = crate::scene_assets::resolve_isolated_file(
-                    project_root,
-                    reference,
-                    "Stage prop",
-                    "sdf_mesh",
-                )?;
-                if !path
-                    .extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
-                {
-                    return Err(format!(
-                        "Stage prop sdf_mesh '{}' must reference a .glb file",
-                        reference
-                    ));
-                }
-                let bytes = std::fs::read(&path).map_err(|e| {
-                    format!("Failed reading Stage prop sdf_mesh '{}': {}", reference, e)
-                })?;
-                let (mesh, tex_opt) = load_static_glb_prop_mesh(&bytes, reference)?;
-                if let Some((tw, th, rgba)) = tex_opt {
-                    renderer.upload_rgba_texture(tex_key, tw, th, &rgba);
-                }
-                renderer.upload_mesh(key, &mesh);
+        let path = crate::scene_assets::resolve_isolated_file(
+            project_root,
+            reference,
+            "Stage prop",
+            "sdf_mesh",
+        )?;
+        if !path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+        {
+            return Err(format!(
+                "Stage prop sdf_mesh '{}' must reference a .glb file",
+                reference
+            ));
+        }
+        let bytes = std::fs::read(&path).map_err(|e| {
+            format!("Failed reading Stage prop sdf_mesh '{}': {}", reference, e)
+        })?;
+        let bundles = load_static_glb_prop_bundles(&bytes, reference)?;
+        let mut base_hasher = DefaultHasher::new();
+        0x5D5F_7E81u64.hash(&mut base_hasher);
+        reference.hash(&mut base_hasher);
+        let base_key = base_hasher.finish();
+
+        for (pi, b) in bundles.iter().enumerate() {
+            let salt = (pi as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+            let mkey = base_key ^ salt;
+            let akey = b.albedo.as_ref().map(|_| base_key ^ salt ^ 0xA1B0);
+            let nkey = b.normal.as_ref().map(|_| base_key ^ salt ^ 0xA1B1);
+            let okey = b.orm.as_ref().map(|_| base_key ^ salt ^ 0xA1B2);
+            let ekey = b.emissive.as_ref().map(|_| base_key ^ salt ^ 0xA1B3);
+            if !renderer.has_mesh(mkey) {
+                renderer.upload_mesh(mkey, &b.mesh);
             }
-            key
-        };
-        let bound_tex = renderer.has_texture(tex_key).then_some(tex_key);
-        let default_tint = if bound_tex.is_some() {
-            [1.0, 1.0, 1.0, 1.0]
-        } else {
-            [0.72, 0.72, 0.76, 1.0]
-        };
-        let color = prop
-            .color
-            .as_deref()
-            .map(|c| parse_hex_rgba(c, default_tint))
-            .unwrap_or(default_tint);
-        let shadow_col = if bound_tex.is_some() && prop.color.is_none() {
-            [0.82, 0.80, 0.84, 1.0]
-        } else {
-            color
-        };
-        out.push(DrawItem {
-            mesh_key: key,
-            model: tf(Vec3::ZERO, Vec3::ONE),
-            base_color: color,
-            shadow_color: shadow_col,
-            outline_color: ol,
-            kind: if bound_tex.is_some() {
-                DrawKind::MToon
+            if let (Some(k), Some((tw, th, rgba))) = (akey, b.albedo.as_ref()) {
+                if !renderer.has_texture(k) {
+                    renderer.upload_rgba_texture_with_space(k, *tw, *th, rgba, TextureColorSpace::Srgb);
+                }
+            }
+            if let (Some(k), Some((tw, th, rgba))) = (nkey, b.normal.as_ref()) {
+                if !renderer.has_texture(k) {
+                    renderer.upload_rgba_texture_with_space(k, *tw, *th, rgba, TextureColorSpace::Normal);
+                }
+            }
+            if let (Some(k), Some((tw, th, rgba))) = (okey, b.orm.as_ref()) {
+                if !renderer.has_texture(k) {
+                    renderer.upload_rgba_texture_with_space(k, *tw, *th, rgba, TextureColorSpace::Linear);
+                }
+            }
+            if let (Some(k), Some((tw, th, rgba))) = (ekey, b.emissive.as_ref()) {
+                if !renderer.has_texture(k) {
+                    renderer.upload_rgba_texture_with_space(k, *tw, *th, rgba, TextureColorSpace::Srgb);
+                }
+            }
+            let color = prop
+                .color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, b.base_color))
+                .unwrap_or(b.base_color);
+            let shadow_col = if akey.is_some() && prop.color.is_none() {
+                [0.82, 0.80, 0.84, 1.0]
             } else {
-                DrawKind::Toon
-            },
-            texture_key: bound_tex,
-            ..Default::default()
-        });
+                derive_cel_shadow(color)
+            };
+            out.push(DrawItem {
+                mesh_key: mkey,
+                model: tf(Vec3::ZERO, Vec3::ONE),
+                base_color: color,
+                shadow_color: shadow_col,
+                outline_color: ol,
+                kind: if akey.is_some() {
+                    if b.double_sided || b.alpha_cutoff.is_some() {
+                        DrawKind::MToonNoOutline
+                    } else {
+                        DrawKind::MToon
+                    }
+                } else if b.double_sided {
+                    DrawKind::ToonNoOutline
+                } else {
+                    DrawKind::Toon
+                },
+                texture_key: akey,
+                normal_texture_key: nkey,
+                orm_texture_key: okey,
+                emissive_texture_key: ekey,
+                normal_scale: b.normal_scale,
+                ao_strength: b.ao_strength,
+                alpha_cutoff: b.alpha_cutoff.unwrap_or(-1.0),
+                double_sided: b.double_sided,
+                alpha_blend: b.alpha_blend,
+                pbr_factors: [
+                    b.roughness_factor,
+                    b.metallic_factor,
+                    if b.alpha_blend { 1.0 } else { 0.0 },
+                    if okey.is_none() && b.has_explicit_pbr_factors {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                ],
+                emissive_factor: if ekey.is_some() && !b.emissive_factor.iter().any(|&v| v > 1e-4) {
+                    [1.0, 1.0, 1.0]
+                } else {
+                    b.emissive_factor
+                },
+                ..Default::default()
+            });
+        }
         return Ok(());
     }
     crate::world_catalog::emit_data_prop(prop, base, rot, s, ol, project_root, renderer, out)

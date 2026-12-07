@@ -157,7 +157,7 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
 }
 
 @fragment
-fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
+fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0) vec4<f32> {
     let geom_n = normalize(in.world_normal);
     let is_v2 = frame.camera_pos.w > 1.5;
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
@@ -188,6 +188,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let B = cross(geom_n, T) * in.world_tangent.w;
             n = normalize(T * ts_n.x + B * ts_n.y + geom_n * ts_n.z);
         }
+    }
+    // glTF doubleSided: back faces of Toon / MToon solids light with the reversed shading normal.
+    // (Single-sided pipelines cull back faces, so `front_facing` is always true there.)
+    let flip_backface = !front_facing && (obj.params.z < 0.5 || (obj.params.z > 1.5 && obj.params.z < 2.5));
+    if (flip_backface) {
+        n = -n;
     }
     let has_orm = obj.material_flags.w > 0.5;
     let orm_ao = mix(1.0, tex_orm.r, obj.material_flags.z);
@@ -325,6 +331,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (obj.emissive_factor.w > 0.5) {
             let em_lin = select(linear_to_srgb_vec3(tex_emissive.rgb), tex_emissive.rgb, is_v2);
             col = col + em_lin * obj.emissive_factor.rgb;
+        } else {
+            col = col + select(linear_to_srgb_vec3(obj.emissive_factor.rgb), obj.emissive_factor.rgb, is_v2);
         }
         if (is_v2) {
             col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
@@ -350,6 +358,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // 2-band Ghibli cel shading with soft transition terminator (plus optional painterly brush edge)
     if (is_alpha_blend && obj.base_color.a < 0.004) {
+        discard;
+    }
+    // glTF MASK on untextured draws: honor alphaCutoff against the scalar base alpha.
+    if (obj.extra_material.z >= 0.0 && obj.base_color.a < obj.extra_material.z) {
         discard;
     }
     var ndotl = dot(n, l);
@@ -399,6 +411,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (p_str > 0.001) {
         col = apply_painterly_finish(col, in.world_pos, in.clip_pos.xy, ndotl, p_str);
     }
+    col = col + select(linear_to_srgb_vec3(obj.emissive_factor.rgb), obj.emissive_factor.rgb, is_v2);
     if (is_v2) {
         col = linear_to_srgb_vec3(anime_filmic_tonemap(col));
     }
@@ -408,5 +421,6 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let fog_f = clamp((dist - 10.0) / 36.0, 0.0, 1.0) * obj.params.w;
     col = mix(col, frame.fog_color.rgb, fog_f);
 
-    return vec4<f32>(col, obj.base_color.a);
+    // OPAQUE / MASK surfaces must write full coverage; only BLEND carries scalar alpha.
+    return vec4<f32>(col, select(1.0, obj.base_color.a, is_alpha_blend));
 }

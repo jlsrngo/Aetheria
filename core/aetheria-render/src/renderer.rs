@@ -183,6 +183,7 @@ pub struct RigRenderer {
     queue: wgpu::Queue,
     adapter_summary: String,
     shadow_depth_pipeline: wgpu::RenderPipeline,
+    shadow_depth_nocull_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     toon_pipeline: wgpu::RenderPipeline,
     toon_nocull_pipeline: wgpu::RenderPipeline,
@@ -467,12 +468,12 @@ impl RigRenderer {
         });
         let shadow_depth_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("shadow-depth-pl"),
-            bind_group_layouts: &[&shadow_frame_bgl, &object_bgl],
+            bind_group_layouts: &[&shadow_frame_bgl, &object_bgl, &tex_bgl],
             push_constant_ranges: &[],
         });
-        let shadow_depth_pipeline =
+        let make_shadow_depth_pipeline = |label: &str, cull: Option<wgpu::Face>| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("rig-shadow-depth-pipeline"),
+                label: Some(label),
                 layout: Some(&shadow_depth_layout),
                 vertex: wgpu::VertexState {
                     module: &shadow_depth_mod,
@@ -480,11 +481,16 @@ impl RigRenderer {
                     buffers: &[vertex_layout.clone()],
                     compilation_options: Default::default(),
                 },
-                fragment: None,
+                fragment: Some(wgpu::FragmentState {
+                    module: &shadow_depth_mod,
+                    entry_point: Some("fs_main"),
+                    targets: &[],
+                    compilation_options: Default::default(),
+                }),
                 primitive: wgpu::PrimitiveState {
                     topology: wgpu::PrimitiveTopology::TriangleList,
                     front_face: wgpu::FrontFace::Ccw,
-                    cull_mode: Some(wgpu::Face::Back),
+                    cull_mode: cull,
                     ..Default::default()
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
@@ -501,7 +507,12 @@ impl RigRenderer {
                 multisample: wgpu::MultisampleState::default(),
                 multiview: None,
                 cache: None,
-            });
+            })
+        };
+        let shadow_depth_pipeline =
+            make_shadow_depth_pipeline("rig-shadow-depth-pipeline", Some(wgpu::Face::Back));
+        let shadow_depth_nocull_pipeline =
+            make_shadow_depth_pipeline("rig-shadow-depth-nocull-pipeline", None);
         let tex_pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
             label: Some("toon-pl"),
             bind_group_layouts: &[&frame_bgl, &object_bgl, &tex_bgl],
@@ -947,6 +958,7 @@ impl RigRenderer {
             queue,
             adapter_summary,
             shadow_depth_pipeline,
+            shadow_depth_nocull_pipeline,
             outline_pipeline,
             toon_pipeline,
             toon_nocull_pipeline,
@@ -1580,6 +1592,7 @@ impl RigRenderer {
                 &self.device,
                 &self.queue,
                 &self.shadow_depth_pipeline,
+                &self.shadow_depth_nocull_pipeline,
                 &shadow_frame_bg,
                 &self.shadow_map_view,
                 &self.shadow_sampler,
@@ -1774,22 +1787,30 @@ impl RigRenderer {
                 occlusion_query_set: None,
                 timestamp_writes: None,
             });
-            spass.set_pipeline(&self.shadow_depth_pipeline);
-            spass.set_bind_group(0, &shadow_frame_bg, &[]);
-            for (i, item) in items.iter().enumerate() {
-                if item.alpha_blend
-                    || !matches!(
-                        item.kind,
-                        DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
-                    )
-                {
-                    continue;
-                }
-                if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    spass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    spass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                    spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    spass.draw_indexed(0..gm.index_count, 0, 0..1);
+            for ds in [false, true] {
+                spass.set_pipeline(if ds {
+                    &self.shadow_depth_nocull_pipeline
+                } else {
+                    &self.shadow_depth_pipeline
+                });
+                spass.set_bind_group(0, &shadow_frame_bg, &[]);
+                for (i, item) in items.iter().enumerate() {
+                    if item.alpha_blend
+                        || item.double_sided != ds
+                        || !matches!(
+                            item.kind,
+                            DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
+                        )
+                    {
+                        continue;
+                    }
+                    if let Some(gm) = self.meshes.get(&item.mesh_key) {
+                        spass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                        spass.set_bind_group(2, item_bgs[i], &[]);
+                        spass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        spass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        spass.draw_indexed(0..gm.index_count, 0, 0..1);
+                    }
                 }
             }
         }

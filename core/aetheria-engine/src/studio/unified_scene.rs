@@ -97,15 +97,6 @@ fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
     }
 }
 
-fn srgb_to_linear_channel(c: f32) -> f32 {
-    let c = c.clamp(0.0, 1.0);
-    if c <= 0.04045 {
-        c / 12.92
-    } else {
-        ((c + 0.055) / 1.055).powf(2.4)
-    }
-}
-
 impl UnifiedScene {
     /// Builds a [`UnifiedScene`] directly from a semantic [`ConstructionIr`] using `ConstructionPlanner` + `FormaSession`.
     pub fn from_construction_ir(ir: &ConstructionIr) -> Result<Self, String> {
@@ -385,13 +376,13 @@ impl UnifiedScene {
                     };
                     (Some(a_key), Some(n_key), Some(o_key), e_key, [1.0, 1.0, 1.0, 1.0])
                 } else {
-                    let lin = [
-                        srgb_to_linear_channel(part.base_color[0]),
-                        srgb_to_linear_channel(part.base_color[1]),
-                        srgb_to_linear_channel(part.base_color[2]),
+                    let srgb = [
+                        part.base_color[0].clamp(0.0, 1.0),
+                        part.base_color[1].clamp(0.0, 1.0),
+                        part.base_color[2].clamp(0.0, 1.0),
                         part.base_color[3].clamp(0.0, 1.0),
                     ];
-                    (None, None, None, None, lin)
+                    (None, None, None, None, srgb)
                 };
 
             items.push(DrawItem {

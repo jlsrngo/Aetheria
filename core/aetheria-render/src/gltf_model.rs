@@ -46,6 +46,7 @@ pub struct GltfPrimitive {
     pub metallic_factor: f32,
     pub roughness_factor: f32,
     pub has_explicit_pbr_factors: bool,
+    pub has_explicit_metallic_factor: bool,
     pub double_sided: bool,
     pub alpha_cutout: bool,
     pub alpha_cutoff: f32,
@@ -266,7 +267,22 @@ impl LoadedGltfModel {
 
                 let mat = prim.material();
                 let pbr = mat.pbr_metallic_roughness();
-                let base_color = pbr.base_color_factor();
+                // glTF 2.0 `baseColorFactor` is linear; convert RGB to Display sRGB for DrawItem/shaders.
+                let linear_to_srgb = |c: f32| -> f32 {
+                    let c = c.clamp(0.0, 1.0);
+                    if c <= 0.0031308 {
+                        c * 12.92
+                    } else {
+                        1.055 * c.powf(1.0 / 2.4) - 0.055
+                    }
+                };
+                let bcf = pbr.base_color_factor();
+                let base_color = [
+                    linear_to_srgb(bcf[0]),
+                    linear_to_srgb(bcf[1]),
+                    linear_to_srgb(bcf[2]),
+                    bcf[3].clamp(0.0, 1.0),
+                ];
                 let texture_idx = pbr
                     .base_color_texture()
                     .map(|info| info.texture().source().index());
@@ -288,13 +304,15 @@ impl LoadedGltfModel {
                     .map(|info| info.texture().source().index());
                 let metallic_factor = pbr.metallic_factor();
                 let roughness_factor = pbr.roughness_factor();
-                let has_explicit_pbr_factors = mat
+                let pbr_obj = mat
                     .index()
                     .and_then(|mi| raw_json?.pointer(&format!("/materials/{mi}/pbrMetallicRoughness")))
-                    .and_then(|v| v.as_object())
-                    .is_some_and(|obj| {
-                        obj.contains_key("metallicFactor") || obj.contains_key("roughnessFactor")
-                    });
+                    .and_then(|v| v.as_object());
+                let has_explicit_pbr_factors = pbr_obj.is_some_and(|obj| {
+                    obj.contains_key("metallicFactor") || obj.contains_key("roughnessFactor")
+                });
+                let has_explicit_metallic_factor =
+                    pbr_obj.is_some_and(|obj| obj.contains_key("metallicFactor"));
                 let alpha_cutout = mat.alpha_mode() == gltf::material::AlphaMode::Mask;
                 let alpha_cutoff = if alpha_cutout {
                     mat.alpha_cutoff().unwrap_or(0.5)
@@ -359,6 +377,7 @@ impl LoadedGltfModel {
                     metallic_factor,
                     roughness_factor,
                     has_explicit_pbr_factors,
+                    has_explicit_metallic_factor,
                     double_sided: mat.double_sided(),
                     alpha_cutout,
                     alpha_cutoff,

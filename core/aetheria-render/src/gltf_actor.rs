@@ -731,7 +731,13 @@ pub fn emit_gltf_actor_with_profile_and_clip(
                             .unwrap_or((1, 1));
                         let mut packed = vec![0u8; (w * h * 4) as usize];
                         let rf = prim.roughness_factor.clamp(0.0, 1.0);
-                        let mf = prim.metallic_factor.clamp(0.0, 1.0);
+                        // glTF 2.0 spec defaults omitted `metallicFactor` to 1.0 assuming a metallicRoughnessTexture;
+                        // for AO-only materials without explicit `metallicFactor`, keep matte dielectric (0.0).
+                        let mf = if mr_opt.is_none() && !prim.has_explicit_metallic_factor {
+                            0.0
+                        } else {
+                            prim.metallic_factor.clamp(0.0, 1.0)
+                        };
                         let def_r = (rf * 255.0).round() as u8;
                         let def_m = (mf * 255.0).round() as u8;
                         for y in 0..h {
@@ -1148,16 +1154,7 @@ pub fn emit_gltf_actor_with_profile_and_clip(
         let is_emissive =
             prim.emissive_factor[0] + prim.emissive_factor[1] + prim.emissive_factor[2] > 0.15
                 || mat_l.contains("emit");
-        let base_c = if is_emissive && tkey.is_none() {
-            [
-                (prim.base_color[0] + prim.emissive_factor[0]).clamp(0.0, 1.0),
-                (prim.base_color[1] + prim.emissive_factor[1]).clamp(0.0, 1.0),
-                (prim.base_color[2] + prim.emissive_factor[2]).clamp(0.0, 1.0),
-                prim.base_color[3],
-            ]
-        } else {
-            prim.base_color
-        };
+        let base_c = prim.base_color;
 
         let mat_ovr = prim
             .material_idx
@@ -1694,6 +1691,7 @@ mod tests {
                     metallic_factor: 0.0,
                     roughness_factor: 1.0,
                     has_explicit_pbr_factors: false,
+                    has_explicit_metallic_factor: false,
                     base_color: [1.0; 4],
                     double_sided: false,
                     alpha_cutout: false,
