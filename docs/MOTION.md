@@ -167,6 +167,12 @@ definitions; - operation kinds and kernel behavior; - runtime and
 coordinator flow; - physics and simulation integration; - Rig and Render
 interfaces; - tests, benchmarks, and known gaps.
 
+Current **Implemented** modules & contracts:
+
+- `core/motion-core` (`world.rs`, `kernel.rs`, `motion_ir.rs`, `contract.rs`) + `core/motion-lang` (`SPEC_MOTION_GBNF`, `eval_motion_json`): authoritative causal motion & simulation runtime (`UniversalMotionDoc` -> `MotionIrProgram` -> `SimulationWorld`).
+- `SimulationWorld::step_fixed()` evaluates `self.chains` (`KinematicChain` FK & FABRIK IK via `chain_targets` / `MotionOpKind::Constrain`) and exports chain joint transforms to `WorldSnapshot.transforms` (`F7`).
+- `SimulationWorld::sample_interpolated(t)` provides smooth frame interpolation (`Quat::slerp`, position/scale lerp) and `SimulationWorld::snapshot_to_pose_map(&snap)` bridges evaluated transforms into `RigSystem::apply_bone_poses` inside `UnifiedScene::evaluate_at` and `compositional_kernel::evaluate_compositional_scene`.
+
 ## 14. Governing rule
 
 **Motion owns movement semantics and evaluation over time.** AI

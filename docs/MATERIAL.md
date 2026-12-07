@@ -98,6 +98,12 @@ pipeline; - map types and conventions; - painting and smart-mask
 integrations; - serialization and GLB/sidecar paths; - Render
 integration and regression tests.
 
+Current **Implemented** modules & contracts:
+
+- `core/material-core` (`ir.rs`, `evaluator.rs`, `bake.rs`, `pack.rs`, `presets.rs`) + `core/material-lang` (`SPEC_MATERIAL_GBNF`, `eval_material_doc`, `resolve_binding`, `load_sidecar_material_system`).
+- `core/aetheria-engine/src/studio/unified_scene.rs::UnifiedScene::bake_materials` triggers `forma_core::uv::unwrap_lscm` on missing part UVs and bakes Material Core `albedo`/`normal`/`orm`/`emissive` textures into GPU `RigRenderer` via `DrawItem`; `compositional_kernel.rs` exposes `material_gbnf` and consumes `material_doc` (`F9`).
+- Resolved Material/PBR integration fixes: `F-03` (omit redundant `opacity_png` when `albedo_png` already carries alpha in `character_preview.rs`), `F-05` (alpha blend on untextured low-alpha Forma parts in `character_preview.rs`), `F-10` (support `outputPaths` + `contains_path` check in `rig_studio.rs::forma_resolve_material_system`), `F-11` (sync combined procedural+raytraced AO into `ao_map` & `orm` in `forma_texture_painter.rs`), `F-19` (respect `has_explicit_pbr_factors` alongside MToon `shade_color` in `gltf_actor.rs`), and `F-25` (sRGB->linear fallback `base_color` in `forma_texture_painter.rs`).
+
 ## 10. Governing rule
 
 **Material Core owns material meaning and material processing; Render

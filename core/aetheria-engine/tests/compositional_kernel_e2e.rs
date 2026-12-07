@@ -12,6 +12,7 @@ fn engine_exposes_all_three_formal_gbnf_grammars() {
     assert!(g.forma_gbnf.contains("pipe-op"));
     assert!(g.rig_gbnf.contains("bind_auto"));
     assert!(g.motion_gbnf.contains("follow_path"));
+    assert!(g.material_gbnf.contains("bindings"));
 }
 
 #[test]
@@ -47,6 +48,7 @@ fn engine_evaluates_forma_rig_and_motion_together_for_dragon() {
         forma_script: Some(forma_script.to_string()),
         rig_script: Some(rig_script.to_string()),
         motion_json: Some(motion_json),
+        material_doc: None,
         sample_time_s: Some(0.5),
     };
 
@@ -74,8 +76,48 @@ fn engine_rejects_invalid_rig_script_cleanly() {
         forma_script: None,
         rig_script: Some(r#"ik("bad", tip="missing_bone", chain=2, target=(0, 1, 0))"#.into()),
         motion_json: None,
+        material_doc: None,
         sample_time_s: None,
     };
     let err = evaluate_compositional_scene(&req).expect_err("invalid rig script must error");
     assert!(err.contains("missing_bone"));
+}
+
+#[test]
+fn engine_drives_rig_bones_from_motion_and_bakes_material_doc() {
+    let req = CompositionalSceneRequest {
+        forma_script: Some(r#"
+            limb = cyl(0.10, 1.0, 12) | unwrap()
+        "#.into()),
+        rig_script: Some(r#"
+            bone("root", parent=none, head=(0, 0, -0.5), tail=(0, 0, 0.0))
+            bone("tip", parent="root", head=(0, 0, 0.0), tail=(0, 0, 0.5))
+            bind_auto("limb", bones=["root", "tip"], falloff=2.5)
+        "#.into()),
+        motion_json: Some(serde_json::json!({
+            "schema": "aetheria.universal-motion/v1",
+            "schemaVersion": 1,
+            "fps": 24,
+            "duration": 1.0,
+            "objects": [{ "id": "tip", "domain": "object", "kind": "prop" }],
+            "timeline": [{
+                "id": "rot_tip",
+                "targetId": "tip",
+                "domain": "object",
+                "t": [0.0, 1.0],
+                "action": { "name": "rotate", "params": { "vec": [45.0, 0.0, 0.0] } }
+            }]
+        })),
+        material_doc: Some(serde_json::json!({
+            "version": 1,
+            "materials": {
+                "alloy": { "preset": "anisotropic_alloy", "params": {} }
+            },
+            "bindings": [{ "select": { "part": "limb" }, "material": "alloy" }]
+        })),
+        sample_time_s: Some(0.5),
+    };
+    let resp = evaluate_compositional_scene(&req).expect("4-kernel eval");
+    assert!(resp.motion_applied_bones.contains(&"tip".to_string()));
+    assert_eq!(resp.baked_materials, vec!["limb".to_string()]);
 }

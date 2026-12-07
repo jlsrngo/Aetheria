@@ -139,6 +139,11 @@ quality from the existence of a type, module, or test alone.
 Each document owns the stable contract for its subsystem. Implementation
 paths and API references are maintained as evolving references.
 
+Current cross-kernel orchestration contracts (**Implemented**):
+
+- Pure-CPU transactional geometry sessions live in `core/forma-lang/src/session.rs` (`FormaSession`, `new_sandboxed_forma_scene`, `eval_sandboxed_script`), while `core/aetheria-render/src/parametric/forma_bridge.rs::FormaSceneSession` acts as a thin compatibility wrapper preserving `MeshData` & `forma-print` adapters.
+- Scene entity graphs linking Construction -> Forma -> Rig -> Motion -> Material Core -> Render/GLB without duplicating any domain kernel live in `core/aetheria-engine/src/studio/unified_scene.rs` (`UnifiedScene`, `SceneEntity`, `EvaluatedSceneFrame`) alongside `core/aetheria-engine/src/studio/compositional_kernel.rs` (`evaluate_compositional_scene`).
+
 ## 9. Non-goals
 
 This document does not prescribe: - a permanent programming language or

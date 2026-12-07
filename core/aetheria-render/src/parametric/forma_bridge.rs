@@ -918,20 +918,14 @@ mod full_forma_bridge {
 
 pub use full_forma_bridge::*;
 
-/// Maximum Forma-Pipe/Compact script size (64 KiB) accepted from untrusted LLM inputs.
-pub const MAX_FORMA_SCRIPT_BYTES: usize = 65_536;
-
-/// Canonical sandboxed `forma_core::Scene` constructor for all non-test Aetheria code.
-/// Disables arbitrary filesystem imports (`allow_fs_import = false`).
-pub fn new_sandboxed_forma_scene() -> Scene {
-    let mut scene = Scene::new();
-    scene.kernel_profile = forma_core::KernelProfile::Enhanced;
-    scene.allow_fs_import = false;
-    scene.fs_import_root = None;
-    scene
-}
+pub use forma_lang::session::{new_sandboxed_forma_scene, FormaSession, MAX_FORMA_SCRIPT_BYTES};
 
 /// Transactional modeling session backed by `forma_core::Scene` with copy-on-write rollback.
+///
+/// Thin compatibility wrapper around [`forma_lang::session::FormaSession`]; GPU rendering adapters
+/// (`MeshData` conversion, DFM print handles) stay in `aetheria-render` while pure-CPU session
+/// management lives in `forma-lang::session`.
+#[derive(Clone)]
 pub struct FormaSceneSession {
     pub scene: Scene,
 }
@@ -949,6 +943,16 @@ impl FormaSceneSession {
         }
     }
 
+    pub fn from_forma_session(session: FormaSession) -> Self {
+        Self {
+            scene: session.scene,
+        }
+    }
+
+    pub fn into_forma_session(self) -> FormaSession {
+        FormaSession::from_scene(self.scene)
+    }
+
     /// Safely loads a workspace-relative mesh asset into memory after verifying no `..` traversal
     /// and no symlink escape outside `workspace_root`.
     pub fn insert_workspace_asset(
@@ -956,30 +960,7 @@ impl FormaSceneSession {
         workspace_root: &std::path::Path,
         rel_path: &str,
     ) -> Result<(), String> {
-        let trimmed = rel_path.trim();
-        if trimmed.is_empty()
-            || trimmed.contains("..")
-            || std::path::Path::new(trimmed).is_absolute()
-        {
-            return Err(format!(
-                "[CHECK] asset path '{}' escapes isolated workspace",
-                rel_path
-            ));
-        }
-        let canon_root = std::fs::canonicalize(workspace_root)
-            .map_err(|e| format!("[CHECK] invalid workspace root: {e}"))?;
-        let canon_file = std::fs::canonicalize(workspace_root.join(trimmed))
-            .map_err(|e| format!("[CHECK] cannot resolve asset '{}': {e}", trimmed))?;
-        if !canon_file.starts_with(&canon_root) {
-            return Err(format!(
-                "[CHECK] symlink/path '{}' escapes isolated workspace",
-                rel_path
-            ));
-        }
-        let bytes = std::fs::read(&canon_file)
-            .map_err(|e| format!("[CHECK] failed reading asset '{}': {e}", trimmed))?;
-        self.scene.insert_asset(trimmed, bytes);
-        Ok(())
+        forma_lang::session::insert_workspace_asset_into(&mut self.scene, workspace_root, rel_path)
     }
 
     pub fn insert_mesh(&mut self, name: &str, mesh: &MeshData) -> Result<MeshInvariants, String> {
@@ -1038,36 +1019,7 @@ impl FormaSceneSession {
         code: &str,
         strict: bool,
     ) -> Result<forma_lang::workflow::EvalCritiqueResult, String> {
-        if code.len() > MAX_FORMA_SCRIPT_BYTES {
-            return Err(format!(
-                "[CHECK] Forma script ({} bytes) exceeds 64 KiB sandbox limit ({MAX_FORMA_SCRIPT_BYTES} bytes)",
-                code.len()
-            ));
-        }
-        let tx = self.scene.begin_transaction();
-        let res = match forma_lang::workflow::eval_with_critique(
-            &mut self.scene,
-            dialect,
-            code,
-            strict,
-        ) {
-            Ok(r) => r,
-            Err(e) => {
-                // Persistent sessions must never keep partial state from a failed script.
-                self.scene.abort_transaction(tx);
-                return Err(format!("[CHECK] {e}"));
-            }
-        };
-        let total_tris: usize = res.observation.parts.iter().map(|p| p.1.tris).sum();
-        if total_tris > crate::parametric::generator::MAX_GENERATED_TRIS {
-            self.scene.abort_transaction(tx);
-            return Err(format!(
-                "[CHECK] Forma script output ({total_tris} tris) exceeds MAX_GENERATED_TRIS ({})",
-                crate::parametric::generator::MAX_GENERATED_TRIS
-            ));
-        }
-        self.scene.commit_transaction(tx);
-        Ok(res)
+        forma_lang::session::eval_sandboxed_script(&mut self.scene, dialect, code, strict)
     }
 
     pub fn inspect(&self, query: forma_lang::workflow::InspectQuery<'_>) -> Result<String, String> {
@@ -1103,26 +1055,7 @@ impl FormaSceneSession {
         is_scene: bool,
         out_abs: &std::path::Path,
     ) -> Result<usize, String> {
-        let glb = if is_scene {
-            self.scene
-                .export_scene_glb_bytes(true)
-                .map_err(|e| format!("[CHECK] {e}"))?
-        } else {
-            let mesh = self
-                .scene
-                .merged_mesh(part)
-                .map_err(|e| format!("[CHECK] {e}"))?;
-            self.scene
-                .export_mesh_bytes(&mesh, "glb")
-                .map_err(|e| format!("[CHECK] {e}"))?
-        };
-        forma_core::export::write_blend_from_glb_bytes(&glb, out_abs)
-            .map_err(|e| format!("[CHECK] {e}"))?;
-        self.scene.mark_exported();
-        let len = std::fs::metadata(out_abs)
-            .map_err(|e| format!("[CHECK] .blend not written: {e}"))?
-            .len() as usize;
-        Ok(len)
+        forma_lang::session::export_scene_blend_to_path(&mut self.scene, part, is_scene, out_abs)
     }
 
     /// Snapshot the sandboxed session scene as a `forma-print` input (no filesystem loading).
@@ -1186,17 +1119,7 @@ impl FormaSceneSession {
     where
         F: FnOnce(&mut Scene) -> Result<T, String>,
     {
-        let tx = self.scene.begin_transaction();
-        match f(&mut self.scene) {
-            Ok(v) => {
-                self.scene.commit_transaction(tx);
-                Ok(v)
-            }
-            Err(e) => {
-                self.scene.abort_transaction(tx);
-                Err(e)
-            }
-        }
+        forma_lang::session::run_scene_tx(&mut self.scene, f)
     }
 
     pub fn apply_boolean_tx(

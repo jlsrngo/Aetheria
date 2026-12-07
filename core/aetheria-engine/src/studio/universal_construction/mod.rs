@@ -18,7 +18,7 @@ pub use ir::{
     BooleanOpKind, ComponentNode, ConstructionIr, DeformKind, GeometryIntent, ImageReferenceHints,
     LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind, SemanticConstraint, SpatialRelation,
 };
-pub use planner::{plan_and_build, ConstraintEvalResult, ConstructionBuildResult};
+pub use planner::{plan_and_build, plan_and_build_session, ConstraintEvalResult, ConstructionBuildResult};
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -1333,10 +1333,7 @@ pub fn emit_gltf_actor_with_profile_and_clip(
                 prim.roughness_factor,
                 prim.metallic_factor,
                 if prim.alpha_blend { 1.0 } else { 0.0 },
-                if okey.is_none()
-                    && prim.has_explicit_pbr_factors
-                    && prim.mtoon.shade_color.is_none()
-                {
+                if okey.is_none() && prim.has_explicit_pbr_factors {
                     1.0
                 } else {
                     0.0

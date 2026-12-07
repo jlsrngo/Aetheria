@@ -12,7 +12,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
 | `forma-core` | 63 | 27 | 11 | 25 |
-| `forma-lang` | 19 | 13 | 2 | 4 |
+| `forma-lang` | 20 | 13 | 2 | 5 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 1 | 1 | 0 |
 
@@ -29,7 +29,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-patches/forma-core/src/selector.rs.patch`: Add additive FaceSelector (MatId, MaterialName, Lineage, UvIsland, SpatialSphere, SpatialBox) and EdgeSelector::UvSeam.
 - `core/forma-patches/forma-core/src/spatial.rs.patch`: Unify spatial clearance & contact queries onto enhanced::bvh::MeshBvh with cached BVH entrypoints.
 - `core/forma-patches/forma-core/tests/fuzz_invariants.rs.patch`: Align debug-mode per-chain timeout/limit to 60s so unoptimized Windows cargo test runs all 300 extreme-argument chains including seed 253 (~30s) without false hang.
-- `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.
+- `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod session, pub mod workflow overlays and progressive topic hints for Forma evolution ops.
 - `core/forma-patches/forma-lang/src/pipeline.rs.patch`: Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.
 - `core/forma-patches/forma-print/Cargo.toml.patch`: Drop [[bin]] forma-print entry because Aetheria vendors forma-print as library-only.
 - `core/forma-patches/forma-print/src/lib.rs.patch`: Drop pub mod mcp and gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).
@@ -62,6 +62,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/tests/enhanced_remesh_tests.rs`: Prompt 31 M4: E3a-E3c enhanced dual-contouring remesh verification tests.
 - `core/forma-core/tests/enhanced_sheet_tests.rs`: Prompt 31 M3: E2a-E2c enhanced sheet verification tests.
 - `core/forma-core/tests/surface_signals_tests.rs`: Prompt 33 M1: G1a AO, G1b edge wear, and G1d curvature verification tests.
+- `core/forma-lang/src/session.rs`: Pure-CPU renderer-independent sandboxed FormaSession extracted from aetheria-render.
 - `core/forma-lang/src/workflow.rs`: Pure-Rust in-process workflow adapters (eval_with_critique, inspect_route, tx_dispatch, export/process/inspect) verified against forma-cli/mcp/server.
 - `core/forma-lang/tests/canonical_tasks_and_cegar.rs`: Aetheria integration tests verifying canonical Forma-Pipe tasks and CEGAR workflow loops.
 - `core/forma-lang/tests/kernel_evolution_benchmarks.rs`: Aetheria Forma Kernel Evolution 8-category complex 3D modeling benchmarks.

@@ -101,6 +101,13 @@ control, and constraint types; - binding and deformation
 implementations; - supported skinning algorithms; - bridges to Motion,
 Forma, and Render; - validation assets, tests, and known limitations.
 
+Current **Implemented** modules & contracts:
+
+- `core/rig-core` + `core/rig-lang`: pure-CPU arbitrary compositional rigging (`RigSystem`, `SkeletonDag`, DQS/LBS skinning, IK/aim/driver constraints).
+- `RigSystem::evaluate(&self) -> Result<BTreeMap<String, BoneWorldPose>, String>` (`core/rig-core/src/rig_scene.rs`) is non-mutating and idempotent via transient skeleton cloning (`F1`), with `apply_bone_poses(&mut self, poses)` and `reset_pose(&mut self)` applying external Motion poses.
+- `core/aetheria-render/src/rig_core_bridge.rs`: `build_skinned_mesh_data_with_poses` converts Forma Z-up positions to Aetheria Y-up, preserves split face-corner UVs, and recomputes welded smooth normals & `compute_uv_tangents` (`F12`); `eval_rig_pipe_to_render_meshes` evaluates `rig.evaluate()` once per frame (`F10`); `export_arbitrary_rig_glb_bytes` emits `TEXCOORD_0`, `TANGENT`, and glTF `materials` with sRGB->linear `baseColorFactor` (`F-26`).
+- `core/aetheria-engine/src/studio/character_preview.rs`: `forma_auto_rig_scene_with_groups` wires explicit `ConstructionBuildResult::rig_groups` into bone binding inference.
+
 ## 10. Governing rule
 
 **Rig owns articulation and deformation.** Motion determines how

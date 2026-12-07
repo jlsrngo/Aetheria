@@ -7,6 +7,7 @@
 
 pub mod compact;
 pub mod pipeline;
+pub mod session;
 pub mod workflow;
 
 use forma_core::{Observation, Scene};

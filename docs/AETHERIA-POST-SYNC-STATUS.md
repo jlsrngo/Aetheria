@@ -50,15 +50,15 @@ All items below are **pre-existing issues outside the Forma `v0.4.6` sync** iden
 ### A. Confirmed Bugs (Prioritized)
 
 - **P0 — Rigging & Core Rendering Correctness:**
-  - **`F1`** (`core/rig-core/src/{rig_scene,constraints}.rs`, `core/rig-lang/src/lib.rs`, `core/aetheria-render/src/rig_core_bridge.rs`): `RigSystem::evaluate` mutates `bone.local_rot`/`local_pos` in-place; called inside `rig-lang` and redundantly per part in `rig_core_bridge.rs`, accumulating drivers 2×..N+1×.
+  - **`F1` [RESOLVED]:** `RigSystem::evaluate(&self)` (`core/rig-core/src/rig_scene.rs`) is now non-mutating via transient skeleton cloning, with `apply_bone_poses`/`reset_pose` for external Motion drivers.
   - **`F-01` / `F-02`** (`toon.wgsl`, `toon_gbuffer.wgsl`, `renderer.rs:484`, `gbuffer_pass.rs:1032`): Double-sided backfaces omit `@builtin(front_facing)` normal flip and `shadow_depth_pipeline` hardcodes `Face::Back`.
-  - **`F-03` / `F-04` / `F-05` / `F-06`** (`bake.rs`, `character_preview.rs`, `gltf_actor.rs`, `shadow_depth.wgsl`, `toon*.wgsl`): Double opacity multiplication (`opacity²`), solid shadows on `MASK` materials, dropped `alphaMode: "BLEND"` for untextured Forma parts with `color[3] < 1.0`, skipped `MASK` discard and `OPAQUE` alpha leakage on untextured draws.
+  - **`F-03` / `F-05` [RESOLVED in `character_preview.rs`] & `F-04` / `F-06` [DEFERRED shader]:** Eliminated double opacity multiplication (`F-03`) and dropped `alphaMode: "BLEND"` on untextured low-alpha Forma parts (`F-05`) in `character_preview.rs`; shader-level `F-04` (`shadow_depth.wgsl`) & `F-06` (`toon*.wgsl`) remain open.
   - **`F-07`** (`gbuffer_pass.rs:357-363`, `toon_gbuffer.wgsl:328`): NprV3 `FacePatch` (`alpha_pipeline`) writes `ColorWrites::ALL` to MRT1–3 without depth bias, causing false outline halos.
-  - **`F-10`** (`core/aetheria-engine/src/tool/rig_studio.rs:726-756,790,1429`): `forma_resolve_material_system` ignores `outputPaths`, checks dead `scriptPath`, skips non-`autoRig` exports, and omits `contains_path` re-validation on the derived sidecar path.
-  - **`F-11`** (`forma_texture_painter.rs:175`): `enrich_baked_maps_with_mesh_maps` overwrites combined procedural+raytraced AO with raytraced-only AO.
-  - **`F-12`** (`material-core/src/pack.rs:113` vs `bake.rs:477`): `height_to_normal_rgba` uses inverted Y slope relative to `bake_material` and glTF `+v = +B`.
+  - **`F-10` [RESOLVED]:** `core/aetheria-engine/src/tool/rig_studio.rs::forma_resolve_material_system` now inspects `outputPaths` and enforces `contains_path` validation on derived sidecar paths.
+  - **`F-11` [RESOLVED]:** `core/aetheria-engine/src/studio/forma_texture_painter.rs` now writes the combined `min()` AO value to both `maps.orm.pixels` and `maps.ao_map.pixels`.
+  - **`F-12` (`rig_core_bridge.rs`) [RESOLVED] & `F-12` (`material-core/src/pack.rs:113`) [DEFERRED]:** `rig_core_bridge::build_skinned_mesh_data_with_poses` now preserves UVs, converts Z-up->Y-up, and computes tangents (`compute_uv_tangents`); `pack.rs::height_to_normal_rgba` Y-slope convention remains unchanged.
   - **`F-13`** (`core/aetheria-render/src/stage.rs:354-422`): Stage GLB loader transforms tangents by `normal_transform` (inverse-transpose) and drops PBR textures past `textures[0]`.
-  - **`F-19` / `F-20` / `F-22` / `F-23` / `F-25`** (`gltf_actor.rs`, `gltf_model.rs`, `rigged_glb.rs`, `forma_texture_painter.rs`, `character_preview.rs`, `character_style.rs`): Neutralized scalar PBR factors when `shade_color.is_some()`, AO-only glTF defaulting to `metallicFactor = 1.0`, sRGB vs linear `baseColorFactor` / painter input mismatch, and dropped uniform `emissiveFactor` on textured draws.
+  - **`F-19` / `F-25` [RESOLVED] & `F-20` / `F-22` / `F-23` [OPEN]:** `gltf_actor.rs` now applies explicit scalar PBR factors alongside MToon `shade_color` (`F-19`), and `forma_texture_painter.rs` converts sRGB fallback `base_color` to linear before `ParamValue::Vec3` (`F-25`).
 - **P1/P2 — Surface Modes, Parity & Sorting:**
   - **`F-08` / `F-09` / `F-27`**: Explicit `surfaceMode: "standard"` overridden by name heuristics; `face_sdf` overwrites `mtoon_params.xy` and assumes planar front UVs incompatible with LSCM heads; `anisotropic_fiber.json` lacks `toon.surfaceMode`; dead `paint_procedural_part_texture_png` fallback.
   - **`F-14` / `F-15`**: Unsorted `alpha_blend` Toon/MToon items; NprV3 missing `rim_color`/`rim_lift`, `forehead_lift`, warm SSS terminator, painterly finish, and alpha-blended `CutoutPart`/`Backdrop25d`.
@@ -66,16 +66,16 @@ All items below are **pre-existing issues outside the Forma `v0.4.6` sync** iden
 
 ### B. Incomplete Features & Architectural Debt
 
-- **`F2`** (`aetheria-render/Cargo.toml`, `aetheria-render/src/parametric/forma_bridge.rs`): `FormaSceneSession` and `forma-print` live behind `aetheria-render`, forcing `aetheria-engine` to depend on the GPU renderer for non-GPU Forma/print orchestration.
+- **`F2` [SESSION DECOUPLED; `Cargo.toml` deps frozen]:** Pure-CPU `FormaSession` extracted to `core/forma-lang/src/session.rs` and used directly by `universal_construction/planner.rs` (`plan_and_build_session`), `compositional_kernel.rs`, and `unified_scene.rs`; `FormaSceneSession` in `aetheria-render` now delegates to `forma_lang::session`. Removal of `forma-print`/`motion-lang` `Cargo.toml` dependencies remains deferred while `Cargo.toml` is frozen.
 - **`F3` / `F4` / `F5`**: Zero-runtime-caller vendored crates inside the build graph (`hullyeah-core` test-only, `jolteon-{ir,cpu}` test-only, `jolteon-bvh` & `bonedry-lint` 0 imports); duplicated GVB/CoR/FABRIK/DQS/LBS/inertia math between `rig-core`/`motion-core` and `bonedry-*`.
-- **`F6` / `F7`**: Legacy 22-bone humanoid rigging, spring physics, and 2D texture synthesis remain inside `aetheria-render`; unused `motion-lang` dependency on `aetheria-render`; `SimulationWorld::chains` unused in `motion-core::step_fixed`.
-- **`F8` / `F9` / `F-26`**: `universal_construction` ignores `overall_bounds`, `reference_hints`, and `rig_group`, and retains dead `grammar::compile_ir_to_forma_pipe`; `compositional_kernel` omits `material-lang` and `rig-lang` lacks `bind_gvb`/CoR; `export_arbitrary_rig_glb_bytes` omits materials, UVs, tangents, and textures.
+- **`F6` / `F7` [`F7` RESOLVED]:** Legacy 22-bone humanoid rigging, spring physics, and 2D texture synthesis remain inside `aetheria-render` (compatibility path); `SimulationWorld::step_fixed` now evaluates `KinematicChain` FK/FABRIK chains and exports transforms to `WorldSnapshot.transforms`, alongside `sample_interpolated` & `snapshot_to_pose_map` (`F7`).
+- **`F8` / `F9` / `F-26` [RESOLVED]:** `universal_construction/planner.rs` populates `assembly_bounds` and `rig_groups` (wired into `character_preview::forma_auto_rig_scene_with_groups`) and checks `overall_bounds` + `reference_hints.bilateral_symmetry` (`F8`); `compositional_kernel` integrates `SPEC_MATERIAL_GBNF` + `material_doc` + `apply_bone_poses` and `unified_scene.rs` orchestrates all kernels (`F9`); `export_arbitrary_rig_glb_bytes` emits `TEXCOORD_0`, `TANGENT`, and glTF `materials` (`F-26`).
 - **Sync Scope Deferred Items:** `crates/forma-cad` (STEP AP203/AP214/AP242 import, NURBS/Coons, ISO 286 fits, CNC DFM) remains outside the 4-crate vendor pin; `remesh.rs::sdf_boolean_blend` retains its own 24-pass saddle nudge rather than sharing `MANIFOLD_MASK`.
 
 ### C. Performance Concerns
 
-- **`F10`**: Redundant per-part `rig.evaluate()` calls inside `rig_core_bridge.rs`.
-- **`F11`**: `universal_construction/planner.rs::plan_and_build` constructs every `FlushWith` component twice (throwaway + main session).
+- **`F10` [RESOLVED]:** `rig_core_bridge::eval_rig_pipe_to_render_meshes` now calls `rig.evaluate()` once per frame instead of once per bound part.
+- **`F11` [RESOLVED]:** `universal_construction/planner.rs::plan_and_build_session` now constructs each `FlushWith` component once in-place in `session` before applying `move`/`mat` post-stages.
 - **`F-18` / `F-21`**: `enrich_baked_maps_with_mesh_maps` raytraces 4 auxiliary maps (`thickness`, `bent_normal`, `position`, `id`) per part and discards them prior to GLB export.
 - **Unoptimized Debug Timing (`fuzz_invariants` / `kernel_quality`):** Upstream `f23465d` expanded `chain_primitive` RNG so seed 253 takes ~`29.95s` in unoptimized Windows debug builds (handled cleanly via Aetheria's `60s` debug-only limit patch in `fuzz_invariants.rs`); debug Boolean fuzz runtime increased ~26–29% from `AnalyticSurface` table bookkeeping with identical geometry/topology accuracy.
 

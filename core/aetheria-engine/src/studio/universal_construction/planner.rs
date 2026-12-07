@@ -12,11 +12,13 @@ use crate::studio::universal_construction::grammar::{
 use crate::studio::universal_construction::ir::{
     ConstructionIr, SemanticConstraint, SpatialRelation,
 };
-use aetheria_render::parametric::forma_bridge::{Dialect, FormaSceneSession};
+use aetheria_render::parametric::forma_bridge::FormaSceneSession;
 use forma_core::enhanced::quality::{
     evaluate_assembly_contacts, evaluate_geometry_quality, GeometryQualityReport,
 };
 use forma_core::PolyMesh;
+use forma_lang::session::FormaSession;
+use forma_lang::Dialect;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
@@ -43,6 +45,10 @@ pub struct ConstructionBuildResult {
     pub overall_passed: bool,
     pub total_vertices: usize,
     pub total_faces: usize,
+    #[serde(default)]
+    pub assembly_bounds: [f64; 3],
+    #[serde(default)]
+    pub rig_groups: BTreeMap<String, String>,
 }
 
 fn fmt_num(v: f64) -> String {
@@ -64,12 +70,13 @@ fn part_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
     (mn, mx)
 }
 
-/// Plan, compile, execute transactionally on Forma (`KernelProfile::Enhanced`), and verify quality.
-pub fn plan_and_build(
+/// Plan, compile, execute transactionally on Forma (`KernelProfile::Enhanced`), and verify quality,
+/// returning a renderer-independent [`FormaSession`].
+pub fn plan_and_build_session(
     ir: &ConstructionIr,
-) -> Result<(ConstructionBuildResult, FormaSceneSession), String> {
+) -> Result<(ConstructionBuildResult, FormaSession), String> {
     let order = validate_and_order_ir(ir)?;
-    let mut session = FormaSceneSession::new();
+    let mut session = FormaSession::new();
 
     let mut script_lines: Vec<String> = Vec::new();
     script_lines.push(format!("# Universal Construction Plan: {}", ir.object_id));
@@ -81,10 +88,16 @@ pub fn plan_and_build(
 
     let mut build_order = Vec::with_capacity(order.len());
     let mut part_bboxes: BTreeMap<String, ([f64; 3], [f64; 3])> = BTreeMap::new();
+    let mut rig_groups: BTreeMap<String, String> = BTreeMap::new();
 
     for idx in order {
         let comp = &ir.components[idx];
+        if let Some(ref rg) = comp.rig_group {
+            rig_groups.insert(comp.id.clone(), rg.clone());
+        }
         let mut stages: Vec<String> = Vec::new();
+        let mut flush_evaluated = false;
+        let mut flush_post_stages: Vec<String> = Vec::new();
 
         match &comp.placement {
             SpatialRelation::SymmetricPair { mirror_of, axis } => {
@@ -153,17 +166,24 @@ pub fn plan_and_build(
                         gap,
                         offset,
                     } => {
-                        // Materialize unplaced mesh in a temporary probe session to compute exact flush shift.
+                        // Materialize the unplaced component once directly in `session`, measure its bbox,
+                        // then apply move/material stages in-place without rebuilding geometry twice.
                         let (t_min, t_max) = part_bboxes.get(target).copied().ok_or_else(|| {
                             format!("[CHECK] target '{target}' not yet materialized")
                         })?;
-                        let mut probe = FormaSceneSession::new();
-                        let probe_stmt = format!("probe_mesh = {}", stages.join(" | "));
-                        probe.eval_script(Dialect::Pipe, &probe_stmt, false)?;
-                        let probe_mesh = probe
+                        let unplaced_stmt = format!("{} = {}", comp.id, stages.join(" | "));
+                        session
+                            .eval_script(Dialect::Pipe, &unplaced_stmt, true)
+                            .map_err(|e| {
+                                format!(
+                                    "[CHECK] component '{}' FlushWith pre-placement failed:\n  stmt: {}\n  err: {}",
+                                    comp.id, unplaced_stmt, e
+                                )
+                            })?;
+                        let probe_mesh = session
                             .scene
-                            .get_part("probe_mesh")
-                            .map_err(|e| format!("[CHECK] flush probe failed: {e}"))?;
+                            .get_part(&comp.id)
+                            .map_err(|e| format!("[CHECK] FlushWith built part '{}' missing: {e}", comp.id))?;
                         let (p_min, p_max) = part_bbox(&probe_mesh);
                         let ax_idx = match axis.to_ascii_lowercase().as_str() {
                             "x" => 0,
@@ -196,13 +216,16 @@ pub fn plan_and_build(
                             }
                         }
                         if shift[0].abs() > 1e-6 || shift[1].abs() > 1e-6 || shift[2].abs() > 1e-6 {
-                            stages.push(format!(
+                            let move_stage = format!(
                                 "move({}, {}, {})",
                                 fmt_num(shift[0]),
                                 fmt_num(shift[1]),
                                 fmt_num(shift[2])
-                            ));
+                            );
+                            stages.push(move_stage.clone());
+                            flush_post_stages.push(move_stage);
                         }
+                        flush_evaluated = true;
                     }
                     SpatialRelation::SymmetricPair { .. } => unreachable!(),
                 }
@@ -211,19 +234,37 @@ pub fn plan_and_build(
 
         if let Some(ref mat_key) = comp.material {
             if let Some(mat_spec) = ir.materials.get(mat_key) {
-                stages.push(emit_material_stage(mat_key, mat_spec));
+                let mat_stage = emit_material_stage(mat_key, mat_spec);
+                stages.push(mat_stage.clone());
+                if flush_evaluated {
+                    flush_post_stages.push(mat_stage);
+                }
             }
         }
 
         let stmt = format!("{} = {}", comp.id, stages.join(" | "));
-        session
-            .eval_script(Dialect::Pipe, &stmt, true)
-            .map_err(|e| {
-                format!(
-                    "[CHECK] component '{}' failed Forma evaluation:\n  stmt: {}\n  err: {}",
-                    comp.id, stmt, e
-                )
-            })?;
+        if flush_evaluated {
+            if !flush_post_stages.is_empty() {
+                let post_stmt = format!("{} = {} | {}", comp.id, comp.id, flush_post_stages.join(" | "));
+                session
+                    .eval_script(Dialect::Pipe, &post_stmt, true)
+                    .map_err(|e| {
+                        format!(
+                            "[CHECK] component '{}' FlushWith post-stages failed:\n  stmt: {}\n  err: {}",
+                            comp.id, post_stmt, e
+                        )
+                    })?;
+            }
+        } else {
+            session
+                .eval_script(Dialect::Pipe, &stmt, true)
+                .map_err(|e| {
+                    format!(
+                        "[CHECK] component '{}' failed Forma evaluation:\n  stmt: {}\n  err: {}",
+                        comp.id, stmt, e
+                    )
+                })?;
+        }
         let built = session
             .scene
             .get_part(&comp.id)
@@ -365,6 +406,68 @@ pub fn plan_and_build(
         constraint_results.push(res);
     }
 
+    // Compute global assembly bounds and evaluate optional `overall_bounds` / `reference_hints`.
+    let (global_min, global_max) = if part_bboxes.is_empty() {
+        ([0.0; 3], [0.0; 3])
+    } else {
+        let mut gmn = [f64::INFINITY; 3];
+        let mut gmx = [f64::NEG_INFINITY; 3];
+        for (mn, mx) in part_bboxes.values() {
+            for k in 0..3 {
+                gmn[k] = gmn[k].min(mn[k]);
+                gmx[k] = gmx[k].max(mx[k]);
+            }
+        }
+        (gmn, gmx)
+    };
+    let assembly_bounds = [
+        (global_max[0] - global_min[0]).max(0.0),
+        (global_max[1] - global_min[1]).max(0.0),
+        (global_max[2] - global_min[2]).max(0.0),
+    ];
+
+    if let Some(expected) = ir.overall_bounds {
+        let valid = expected.iter().all(|v| v.is_finite() && *v > 0.0);
+        let ratio_ok = valid
+            && (0..3).all(|k| {
+                let r = assembly_bounds[k] / expected[k].max(1e-9);
+                (0.15..=3.0).contains(&r)
+            });
+        let res = ConstraintEvalResult {
+            kind: "overallBounds".into(),
+            summary: format!(
+                "actual=[{:.3}, {:.3}, {:.3}] expected=[{:.3}, {:.3}, {:.3}]",
+                assembly_bounds[0],
+                assembly_bounds[1],
+                assembly_bounds[2],
+                expected[0],
+                expected[1],
+                expected[2]
+            ),
+            passed: ratio_ok,
+        };
+        if !res.passed {
+            all_constraints_passed = false;
+        }
+        constraint_results.push(res);
+    }
+
+    if let Some(ref hints) = ir.reference_hints {
+        if hints.bilateral_symmetry && !part_bboxes.is_empty() {
+            let x_mid = 0.5 * (global_min[0] + global_max[0]);
+            let sym_ok = x_mid.abs() <= 0.25 * assembly_bounds[0].max(0.1);
+            let res = ConstraintEvalResult {
+                kind: "bilateralSymmetryHint".into(),
+                summary: format!("assembly X midpoint={x_mid:.4} (width={:.4})", assembly_bounds[0]),
+                passed: sym_ok,
+            };
+            if !res.passed {
+                all_constraints_passed = false;
+            }
+            constraint_results.push(res);
+        }
+    }
+
     let overall_passed = all_parts_passed && all_constraints_passed;
     let result = ConstructionBuildResult {
         object_id: ir.object_id.clone(),
@@ -377,6 +480,17 @@ pub fn plan_and_build(
         overall_passed,
         total_vertices,
         total_faces,
+        assembly_bounds,
+        rig_groups,
     };
     Ok((result, session))
+}
+
+/// Plan, compile, execute transactionally on Forma (`KernelProfile::Enhanced`), and wrap in
+/// `FormaSceneSession` for legacy callers.
+pub fn plan_and_build(
+    ir: &ConstructionIr,
+) -> Result<(ConstructionBuildResult, FormaSceneSession), String> {
+    let (res, sess) = plan_and_build_session(ir)?;
+    Ok((res, FormaSceneSession::from_forma_session(sess)))
 }

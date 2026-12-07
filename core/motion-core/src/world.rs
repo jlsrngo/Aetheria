@@ -7,7 +7,7 @@
 
 use crate::contract::UniversalMotionDoc;
 use crate::kernel::{compose_hierarchy, evaluate_motion_op, KinematicChain, TransformState};
-use crate::motion_ir::{parse_universal_doc_to_ir, MotionIrProgram};
+use crate::motion_ir::{parse_universal_doc_to_ir, MotionIrProgram, MotionOpKind};
 use crate::physics::{ClothSim, ContactEvent, PhysicsWorld, RigidBodyState};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -36,6 +36,8 @@ pub struct SimulationWorld {
     pub physics: PhysicsWorld,
     pub cloths: BTreeMap<String, ClothSim>,
     pub chains: BTreeMap<String, KinematicChain>,
+    #[serde(default)]
+    pub chain_targets: BTreeMap<String, Vec3>,
     pub cache: Vec<WorldSnapshot>,
 }
 
@@ -53,6 +55,7 @@ impl Default for SimulationWorld {
             physics: PhysicsWorld::default(),
             cloths: BTreeMap::new(),
             chains: BTreeMap::new(),
+            chain_targets: BTreeMap::new(),
             cache: Vec::new(),
         }
     }
@@ -116,6 +119,14 @@ impl SimulationWorld {
             self.eval_order.push(id_s);
         }
         self.world_states = compose_hierarchy(&self.eval_order, &self.parents, &self.local_states);
+    }
+
+    pub fn add_chain(&mut self, id: impl Into<String>, chain: KinematicChain) {
+        self.chains.insert(id.into(), chain);
+    }
+
+    pub fn set_chain_target(&mut self, chain_id: impl Into<String>, target: Vec3) {
+        self.chain_targets.insert(chain_id.into(), target);
     }
 
     /// Executes one deterministic fixed-timestep tick of Motion Kernel + Physics Kernel + Cloth.
@@ -191,6 +202,66 @@ impl SimulationWorld {
         }
         self.world_states = compose_hierarchy(&self.eval_order, &self.parents, &self.local_states);
 
+        // 5. Evaluate articulated KinematicChains (FK or FABRIK IK) and export joint transforms
+        let active_constrain_targets: BTreeMap<String, Vec3> = self
+            .program
+            .as_ref()
+            .map(|ir| {
+                let mut m = BTreeMap::new();
+                for op in &ir.ops {
+                    if op.op == MotionOpKind::Constrain
+                        && self.sim_time >= op.t_start
+                        && self.sim_time <= op.t_end
+                    {
+                        if let Some(tgt) = op
+                            .secondary_target
+                            .as_ref()
+                            .and_then(|sid| self.world_states.get(sid))
+                            .map(|st| st.pos)
+                            .or_else(|| (op.vec_param.length_squared() > 1e-8).then_some(op.vec_param))
+                        {
+                            m.insert(op.target.clone(), tgt);
+                        }
+                    }
+                }
+                m
+            })
+            .unwrap_or_default();
+
+        for (chain_id, chain) in &mut self.chains {
+            if let Some(root_ws) = self.world_states.get(chain_id) {
+                chain.root_pos = root_ws.pos;
+                chain.root_rot = root_ws.rot;
+            }
+            let ik_target = self
+                .chain_targets
+                .get(chain_id)
+                .copied()
+                .or_else(|| active_constrain_targets.get(chain_id).copied());
+            let pts = if let Some(tgt) = ik_target {
+                chain.solve_ik_fabrik(tgt, 16, 1e-4)
+            } else {
+                chain.solve_fk()
+            };
+            let mut cur_rot = chain.root_rot.normalize();
+            for (ji, joint) in chain.joints.iter().enumerate() {
+                cur_rot = (cur_rot * joint.local_rot.normalize()).normalize();
+                if !joint.name.trim().is_empty() {
+                    let pos = pts.get(ji).copied().unwrap_or(chain.root_pos);
+                    self.world_states.insert(
+                        joint.name.clone(),
+                        TransformState {
+                            pos,
+                            rot: cur_rot,
+                            scale: Vec3::ONE,
+                            linear_vel: Vec3::ZERO,
+                            angular_vel: Vec3::ZERO,
+                        },
+                    );
+                }
+            }
+        }
+
         WorldSnapshot {
             time: self.sim_time,
             step_index: self.step_index,
@@ -201,6 +272,8 @@ impl SimulationWorld {
 
     /// Bakes a deterministic simulation cache from `0..=duration` for instant scrubbing/replay.
     pub fn bake(&mut self, duration: f32) -> usize {
+        self.sim_time = 0.0;
+        self.step_index = 0;
         self.cache.clear();
         let steps = ((duration.max(0.0) / self.fixed_dt).ceil() as usize).clamp(1, 36_000);
         for _ in 0..steps {
@@ -217,6 +290,62 @@ impl SimulationWorld {
         }
         let idx = ((t.max(0.0) / self.fixed_dt).round() as usize).min(self.cache.len() - 1);
         self.cache.get(idx)
+    }
+
+    /// Deterministically interpolates (`lerp` translation/scale/velocity, `slerp` rotation) between
+    /// adjacent fixed-timestep `WorldSnapshot` entries in the baked simulation cache.
+    pub fn sample_interpolated(&self, t: f32) -> Option<WorldSnapshot> {
+        if self.cache.is_empty() {
+            return None;
+        }
+        if self.cache.len() == 1 {
+            return Some(self.cache[0].clone());
+        }
+        let dt = self.fixed_dt.max(1e-5);
+        // cache[i] holds snapshot at time (i + 1) * dt
+        let continuous = (t.max(0.0) / dt - 1.0).clamp(0.0, (self.cache.len() - 1) as f32);
+        let i0 = continuous.floor() as usize;
+        let i1 = (i0 + 1).min(self.cache.len() - 1);
+        let alpha = (continuous - i0 as f32).clamp(0.0, 1.0);
+        let s0 = &self.cache[i0];
+        let s1 = &self.cache[i1];
+        if i0 == i1 || alpha <= 1e-6 {
+            return Some(s0.clone());
+        }
+
+        let mut transforms = BTreeMap::new();
+        for (id, st0) in &s0.transforms {
+            let interpolated = if let Some(st1) = s1.transforms.get(id) {
+                TransformState {
+                    pos: st0.pos.lerp(st1.pos, alpha),
+                    rot: st0.rot.normalize().slerp(st1.rot.normalize(), alpha),
+                    scale: st0.scale.lerp(st1.scale, alpha),
+                    linear_vel: st0.linear_vel.lerp(st1.linear_vel, alpha),
+                    angular_vel: st0.angular_vel.lerp(st1.angular_vel, alpha),
+                }
+            } else {
+                *st0
+            };
+            transforms.insert(id.clone(), interpolated);
+        }
+        for (id, st1) in &s1.transforms {
+            transforms.entry(id.clone()).or_insert(*st1);
+        }
+
+        Some(WorldSnapshot {
+            time: s0.time + (s1.time - s0.time) * alpha,
+            step_index: s0.step_index,
+            transforms,
+            contacts: s0.contacts.clone(),
+        })
+    }
+
+    /// Converts a `WorldSnapshot` into `(local_pos, local_rot)` entries consumable by `rig_core::RigSystem::apply_bone_poses`.
+    pub fn snapshot_to_pose_map(snap: &WorldSnapshot) -> BTreeMap<String, (Vec3, Quat)> {
+        snap.transforms
+            .iter()
+            .map(|(k, st)| (k.clone(), (st.pos, st.rot.normalize())))
+            .collect()
     }
 
     pub fn entity_world_transform(&self, id: &str) -> Option<TransformState> {
@@ -238,5 +367,95 @@ impl SimulationWorld {
             b.linear_vel = Vec3::ZERO;
             b.angular_vel = Vec3::ZERO;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::KinematicJoint;
+
+    #[test]
+    fn step_fixed_evaluates_kinematic_chains_fk_and_ik() {
+        let mut world = SimulationWorld::default();
+        world.add_chain(
+            "arm",
+            KinematicChain {
+                root_pos: Vec3::ZERO,
+                root_rot: Quat::IDENTITY,
+                joints: vec![
+                    KinematicJoint {
+                        name: "upper".into(),
+                        length: 1.0,
+                        local_rot: Quat::IDENTITY,
+                        max_bend_rad: std::f32::consts::PI,
+                    },
+                    KinematicJoint {
+                        name: "fore".into(),
+                        length: 1.0,
+                        local_rot: Quat::from_rotation_z(0.5),
+                        max_bend_rad: std::f32::consts::PI,
+                    },
+                ],
+            },
+        );
+        let snap_fk = world.step_fixed();
+        assert!(snap_fk.transforms.contains_key("upper"));
+        assert!(snap_fk.transforms.contains_key("fore"));
+        assert!(
+            snap_fk.transforms["fore"].rot.angle_between(Quat::IDENTITY) > 0.3,
+            "FK joint rotation should propagate into WorldSnapshot"
+        );
+
+        let target = Vec3::new(1.2, 1.1, 0.0);
+        world.set_chain_target("arm", target);
+        let snap_ik = world.step_fixed();
+        let solved_tip = world.chains["arm"].solve_fk().pop().unwrap();
+        assert!(
+            (solved_tip - target).length() < 1e-2,
+            "IK chain tip should reach target; solved={solved_tip:?}"
+        );
+        assert!(snap_ik.transforms.contains_key("fore"));
+    }
+
+    #[test]
+    fn sample_interpolated_is_continuous_and_deterministic() {
+        let mut world = SimulationWorld::default();
+        world.add_entity("mover", None, TransformState::default());
+        world.fixed_dt = 0.5;
+        let s1 = world.step_fixed();
+        let mut t1 = world.local_states["mover"];
+        t1.pos = Vec3::new(2.0, 0.0, 0.0);
+        t1.rot = Quat::from_rotation_y(std::f32::consts::FRAC_PI_2);
+        world.local_states.insert("mover".into(), t1);
+        let mut w2 = world.clone();
+        world.cache = vec![
+            s1,
+            WorldSnapshot {
+                time: 1.0,
+                step_index: 2,
+                transforms: [("mover".into(), t1)].into_iter().collect(),
+                contacts: vec![],
+            },
+        ];
+        w2.cache = world.cache.clone();
+
+        let mid = world.sample_interpolated(0.75).expect("mid snapshot");
+        let mid2 = w2.sample_interpolated(0.75).expect("repeat mid snapshot");
+        assert!((mid.transforms["mover"].pos.x - 1.0).abs() < 1e-4);
+        assert!((mid.transforms["mover"].pos - mid2.transforms["mover"].pos).length() < 1e-6);
+        let poses = SimulationWorld::snapshot_to_pose_map(&mid);
+        assert!(poses.contains_key("mover"));
+    }
+
+    #[test]
+    fn rebake_resets_sim_time_deterministically() {
+        let mut world = SimulationWorld::default();
+        world.fixed_dt = 0.25;
+        let count1 = world.bake(1.0);
+        let t0_first = world.cache[0].time;
+        let count2 = world.bake(1.0);
+        assert_eq!(count1, count2);
+        assert!((world.cache[0].time - t0_first).abs() < 1e-6);
     }
 }

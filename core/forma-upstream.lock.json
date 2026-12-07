@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "9f70d966960a47d4d0d295992b97c30162b230795883674cad6743763222bbb2",
+          "sha256": "207abb40027f279d3aaa10666985640135c28ebdd3c26f60305213a357364a78",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -333,10 +333,10 @@
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "9c62ce535bea69c33d931344d0bc535fc2a803913040a5fffbd3a4b5ded621ca",
+          "sha256": "db4885065a450d2f12f24d3e851992638832159a143eeea230084505e93ff0a8",
           "upstreamSha256": "ff2b47ab15e1dc7d0218b7d71654e6b41e87557a9bfff4d854069c38ab7c2a00",
           "patch": "core/forma-patches/forma-lang/src/lib.rs.patch",
-          "reason": "Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops."
+          "reason": "Expose pub mod session, pub mod workflow overlays and progressive topic hints for Forma evolution ops."
         },
         "src/pipeline.rs": {
           "status": "patched",
@@ -344,6 +344,11 @@
           "upstreamSha256": "3559c3a945101c4f2e8bf3d416e622cef0eadedb8703e339783baa1450396689",
           "patch": "core/forma-patches/forma-lang/src/pipeline.rs.patch",
           "reason": "Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords."
+        },
+        "src/session.rs": {
+          "status": "overlay",
+          "sha256": "6c61e548bc26e61b271981c1afca8abb2aeae1942af8a942f08bdf4202d3891e",
+          "reason": "Pure-CPU renderer-independent sandboxed FormaSession extracted from aetheria-render."
         },
         "src/workflow.rs": {
           "status": "overlay",

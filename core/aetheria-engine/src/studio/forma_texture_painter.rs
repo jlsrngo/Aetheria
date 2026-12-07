@@ -58,10 +58,22 @@ pub fn bake_part_with_material_system(
     sys: &MaterialSystem,
     registry: &PresetRegistry,
 ) -> Result<Option<(BakedMaterialMaps, Option<ToonOverride>)>, String> {
+    let srgb_to_lin = |c: f32| -> f32 {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
     let mut fallback_overrides = BTreeMap::new();
     fallback_overrides.insert(
         "base_color".to_string(),
-        ParamValue::Vec3([base_rgba[0], base_rgba[1], base_rgba[2]]),
+        ParamValue::Vec3([
+            srgb_to_lin(base_rgba[0]),
+            srgb_to_lin(base_rgba[1]),
+            srgb_to_lin(base_rgba[2]),
+        ]),
     );
     let Some(resolved) = resolve_binding(
         sys,
@@ -165,11 +177,15 @@ pub fn enrich_baked_maps_with_mesh_maps(poly: &PolyMesh, maps: &mut BakedMateria
                 let top = s00 + (s10 - s00) * wx;
                 let bot = s01 + (s11 - s01) * wx;
                 let v = (top + (bot - top) * wy).round().clamp(0.0, 255.0) as u8;
-                upscaled_pixels[y * mw + x] = v;
                 let o_idx = (y * mw + x) * 4;
-                if o_idx < maps.orm.pixels.len() {
-                    maps.orm.pixels[o_idx] = maps.orm.pixels[o_idx].min(v);
-                }
+                let combined = if o_idx < maps.orm.pixels.len() {
+                    let c = maps.orm.pixels[o_idx].min(v);
+                    maps.orm.pixels[o_idx] = c;
+                    c
+                } else {
+                    v
+                };
+                upscaled_pixels[y * mw + x] = combined;
             }
         }
         maps.ao_map = Some(material_core::TextureGray {

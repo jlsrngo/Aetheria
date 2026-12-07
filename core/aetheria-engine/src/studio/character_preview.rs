@@ -194,6 +194,17 @@ pub fn forma_auto_rig_scene_with_materials(
     style_hint: Option<&str>,
     material_sys: Option<&MaterialSystem>,
 ) -> Result<(Vec<u8>, RiggedGlbVerification, WorldSkeleton, f32), String> {
+    forma_auto_rig_scene_with_groups(sess, style_hint, material_sys, None)
+}
+
+/// Like [`forma_auto_rig_scene_with_materials`], plus optional explicit `rig_groups` map
+/// (`part_name -> bone_or_rig_group_hint`) from `ConstructionBuildResult::rig_groups`.
+pub fn forma_auto_rig_scene_with_groups(
+    sess: &FormaSceneSession,
+    style_hint: Option<&str>,
+    material_sys: Option<&MaterialSystem>,
+    rig_groups: Option<&std::collections::BTreeMap<String, String>>,
+) -> Result<(Vec<u8>, RiggedGlbVerification, WorldSkeleton, f32), String> {
     let mut part_names: Vec<String> = sess.scene.part_names();
     part_names.sort();
     if part_names.is_empty() {
@@ -266,7 +277,11 @@ pub fn forma_auto_rig_scene_with_materials(
             min_y = min_y.min(v.pos[1]);
             max_y = max_y.max(v.pos[1]);
         }
-        let (bone, allowed) = infer_bone_binding(name);
+        let rig_hint = rig_groups
+            .and_then(|m| m.get(name.as_str()))
+            .map(String::as_str)
+            .unwrap_or(name.as_str());
+        let (bone, allowed) = infer_bone_binding(rig_hint);
         converted.push((
             name.clone(),
             group,
@@ -352,12 +367,10 @@ pub fn forma_auto_rig_scene_with_materials(
                 }
                 _ => None,
             },
-            opacity_png: if opacity_has_alpha {
-                maps.opacity_map.as_ref().map(|om| om.encode_png()).transpose()?
-            } else {
-                None
-            },
-            opacity_is_blend,
+            // `bake_material` already writes dilated `opacity_map` into `albedo.pixels[i * 4 + 3]` (`albedo.a`).
+            // Keep `opacity_png: None` when `albedo_png` is present to avoid `opacity * opacity` double-attenuation (F-03).
+            opacity_png: None,
+            opacity_is_blend: opacity_has_alpha && opacity_is_blend,
             corner_tangents: Some(maps.corner_tangents),
             toon,
         })
@@ -475,7 +488,7 @@ pub fn forma_auto_rig_scene_with_materials(
                     } else {
                         None
                     },
-                    alpha_blend: maps.opacity_is_blend,
+                    alpha_blend: maps.opacity_is_blend || (maps.albedo_png.is_none() && color[3] < 0.99),
                     double_sided: part_double_sided,
                     normal_scale: 1.0,
                     ao_strength: 1.0,

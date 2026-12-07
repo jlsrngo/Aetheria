@@ -46,6 +46,7 @@ const REGISTERED_OVERLAYS = {
     'LICENSE': 'Upstream GPL-3.0-or-later LICENSE copied from upstream repository root.',
   },
   'forma-lang': {
+    'src/session.rs': 'Pure-CPU renderer-independent sandboxed FormaSession extracted from aetheria-render.',
     'src/workflow.rs': 'Pure-Rust in-process workflow adapters (eval_with_critique, inspect_route, tx_dispatch, export/process/inspect) verified against forma-cli/mcp/server.',
     'tests/canonical_tasks_and_cegar.rs': 'Aetheria integration tests verifying canonical Forma-Pipe tasks and CEGAR workflow loops.',
     'tests/kernel_evolution_benchmarks.rs': 'Aetheria Forma Kernel Evolution 8-category complex 3D modeling benchmarks.',
@@ -65,7 +66,7 @@ const PATCH_REASONS = {
   'forma-core/src/primitives.rs': 'Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5).',
   'forma-core/src/remesh.rs': 'Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6).',
   'forma-core/tests/fuzz_invariants.rs': 'Align debug-mode per-chain timeout/limit to 60s so unoptimized Windows cargo test runs all 300 extreme-argument chains including seed 253 (~30s) without false hang.',
-  'forma-lang/src/lib.rs': 'Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.',
+  'forma-lang/src/lib.rs': 'Expose pub mod session, pub mod workflow overlays and progressive topic hints for Forma evolution ops.',
   'forma-lang/src/pipeline.rs': 'Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.',
   'forma-print/Cargo.toml': 'Drop [[bin]] forma-print entry because Aetheria vendors forma-print as library-only.',
   'forma-print/src/lib.rs': 'Drop pub mod mcp and gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).',

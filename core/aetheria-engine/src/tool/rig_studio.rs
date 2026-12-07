@@ -742,10 +742,28 @@ fn forma_resolve_material_system(
         has_any = true;
     }
     if !has_any {
+        let ws_root = Path::new(workspace_dir);
+        let mut candidates: Vec<&str> = Vec::new();
         for key in ["inputPath", "scriptPath", "outputPath"] {
             if let Some(rel) = forma_str_arg(args, key) {
-                if let Ok(abs) = resolve_isolated_path(workspace_dir, rel) {
-                    if let Some(sidecar) = material_lang::load_sidecar_material_system(&abs, &registry)? {
+                candidates.push(rel);
+            }
+        }
+        if let Some(arr) = args.get("outputPaths").and_then(Value::as_array) {
+            for v in arr {
+                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
+                    candidates.push(s);
+                }
+            }
+        }
+        for rel in candidates {
+            let abs = resolve_isolated_path(workspace_dir, rel)
+                .or_else(|_| resolve_writable_isolated_path(workspace_dir, rel));
+            if let Ok(abs) = abs {
+                if contains_path(ws_root, &abs) {
+                    if let Some(sidecar) =
+                        material_lang::load_sidecar_material_system(&abs, &registry)?
+                    {
                         return Ok(Some(sidecar));
                     }
                 }

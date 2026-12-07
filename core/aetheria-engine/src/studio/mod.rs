@@ -61,6 +61,7 @@ pub mod stage_extractor;
 pub mod styles;
 pub mod subtitles;
 pub mod types;
+pub mod unified_scene;
 pub mod universal_construction;
 pub mod universal_interpreter;
 pub mod visual_eval;

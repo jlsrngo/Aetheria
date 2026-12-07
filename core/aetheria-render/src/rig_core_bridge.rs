@@ -1,103 +1,146 @@
 //! Bridge from Compositional Rig Kernel (`rig-core` + `rig-lang`) and Geometry Kernel (`forma-core`)
 //! into GPU-ready `MeshData` for `aetheria-render` (`wgpu` MToon + inverted-hull outline pipeline).
 
-use crate::mesh::{MeshData, Vertex};
+use crate::mesh::{compute_uv_tangents, MeshData, Vertex};
+use crate::parametric::forma_bridge::z_up_to_y_up;
+use forma_core::math::Vec3 as FVec3;
 use forma_core::PolyMesh;
 use glam::Vec3;
-use rig_core::{evaluate_dqs_skinning, evaluate_lbs_skinning, RigSystem};
+use rig_core::{evaluate_dqs_skinning, evaluate_lbs_skinning, BoneWorldPose, RigSystem};
 use rig_lang::{eval_rig_script_with_meshes, RigObservation};
 use std::collections::BTreeMap;
 
-/// Evaluates `rig` and deforms `mesh` (`part_name`) using volume-preserving DQS (or LBS)
-/// into GPU-ready `MeshData` with recomputed normals and welded smooth outline normals.
-pub fn build_skinned_mesh_data(
+/// Deforms `mesh` (`part_name`) against pre-evaluated `poses` using volume-preserving DQS (or LBS),
+/// converting Forma Z-up positions to Aetheria Y-up and preserving face-corner UVs and recomputed tangents.
+pub fn build_skinned_mesh_data_with_poses(
     mesh: &PolyMesh,
-    rig: &mut RigSystem,
+    rig: &RigSystem,
+    poses: &BTreeMap<String, BoneWorldPose>,
     part_name: &str,
     use_dqs: bool,
 ) -> Result<MeshData, String> {
     let binding = rig
         .bindings
         .get(part_name)
-        .ok_or_else(|| format!("rig_core_bridge: no SkinBinding found for part '{part_name}'"))?
-        .clone();
+        .ok_or_else(|| format!("rig_core_bridge: no SkinBinding found for part '{part_name}'"))?;
 
-    let poses = rig.evaluate()?;
     let deformed = if use_dqs {
-        evaluate_dqs_skinning(mesh, &rig.skeleton, &poses, &binding)?
+        evaluate_dqs_skinning(mesh, &rig.skeleton, poses, binding)?
     } else {
-        evaluate_lbs_skinning(mesh, &poses, &binding)?
+        evaluate_lbs_skinning(mesh, poses, binding)?
     };
+    let deformed_yup: Vec<Vec3> = deformed
+        .iter()
+        .map(|p| Vec3::from_array(z_up_to_y_up(FVec3::new(p.x as f64, p.y as f64, p.z as f64))))
+        .collect();
 
-    // Triangulate all polygon faces (triangle fan) and accumulate smooth vertex normals.
-    let mut indices = Vec::with_capacity(mesh.faces.len() * 6);
-    let mut normal_acc = vec![Vec3::ZERO; deformed.len()];
-
-    for face in &mesh.faces {
-        if face.verts.len() < 3 {
+    // Smooth normal accumulation over source PolyMesh vertex indices so welded corners share normals cleanly.
+    let mut normal_acc = vec![Vec3::ZERO; deformed_yup.len()];
+    let mut face_tris = Vec::with_capacity(mesh.faces.len());
+    let mut est_indices = 0usize;
+    let mut est_corners = 0usize;
+    for fi in 0..mesh.faces.len() {
+        let tris = mesh.triangulate_face_corners(fi);
+        if tris.is_empty() {
+            face_tris.push(Vec::new());
             continue;
         }
-        let i0 = face.verts[0];
-        if i0 >= deformed.len() {
-            continue;
-        }
-        for k in 1..(face.verts.len() - 1) {
-            let i1 = face.verts[k];
-            let i2 = face.verts[k + 1];
-            if i1 >= deformed.len() || i2 >= deformed.len() {
+        let fverts = &mesh.faces[fi].verts;
+        for [c0, c1, c2] in &tris {
+            let (Some(&i0), Some(&i1), Some(&i2)) =
+                (fverts.get(*c0), fverts.get(*c1), fverts.get(*c2))
+            else {
+                continue;
+            };
+            if i0 >= deformed_yup.len() || i1 >= deformed_yup.len() || i2 >= deformed_yup.len() {
                 continue;
             }
-            let p0 = deformed[i0];
-            let p1 = deformed[i1];
-            let p2 = deformed[i2];
-            let fn_vec = (p1 - p0).cross(p2 - p0);
+            let fn_vec = (deformed_yup[i1] - deformed_yup[i0])
+                .cross(deformed_yup[i2] - deformed_yup[i0]);
             if fn_vec.length_squared() > 1e-12 {
                 normal_acc[i0] += fn_vec;
                 normal_acc[i1] += fn_vec;
                 normal_acc[i2] += fn_vec;
             }
-            indices.push(i0 as u32);
-            indices.push(i1 as u32);
-            indices.push(i2 as u32);
         }
+        est_indices += tris.len() * 3;
+        est_corners += fverts.len();
+        face_tris.push(tris);
     }
 
-    let mut vertices = Vec::with_capacity(deformed.len());
-    for (i, pos) in deformed.iter().enumerate() {
-        let n = normal_acc[i].normalize_or_zero();
-        let n = if n.length_squared() > 1e-6 {
-            n
-        } else {
-            Vec3::Y
-        };
-        vertices.push(Vertex {
-            pos: pos.to_array(),
-            normal: n.to_array(),
-            smooth_normal: n.to_array(),
-            uv: [0.0, 0.0],
-            tangent: [1.0, 0.0, 0.0, 1.0],
-        });
+    let mut vertices = Vec::with_capacity(est_corners);
+    let mut indices = Vec::with_capacity(est_indices);
+    for (fi, face) in mesh.faces.iter().enumerate() {
+        let tris = &face_tris[fi];
+        if tris.is_empty() {
+            continue;
+        }
+        let base_idx = vertices.len() as u32;
+        for (ci, &vi) in face.verts.iter().enumerate() {
+            let pos = deformed_yup
+                .get(vi)
+                .copied()
+                .unwrap_or(Vec3::ZERO)
+                .to_array();
+            let n_raw = normal_acc.get(vi).copied().unwrap_or(Vec3::Y).normalize_or_zero();
+            let n = if n_raw.length_squared() > 1e-6 {
+                n_raw
+            } else {
+                Vec3::Y
+            };
+            let uv = face
+                .uvs
+                .get(ci)
+                .copied()
+                .map(|[u, v]| [u as f32, v as f32])
+                .unwrap_or([0.0, 0.0]);
+            vertices.push(Vertex {
+                pos,
+                normal: n.to_array(),
+                smooth_normal: n.to_array(),
+                uv,
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            });
+        }
+        for &[c0, c1, c2] in tris {
+            indices.push(base_idx + c0 as u32);
+            indices.push(base_idx + c1 as u32);
+            indices.push(base_idx + c2 as u32);
+        }
     }
 
     let mut out = MeshData { vertices, indices };
     out.compute_welded_smooth_normals();
+    out.compute_tangents();
     Ok(out)
 }
 
-/// Evaluates a Rig-Pipe script transactionally against `meshes` and builds GPU-ready `MeshData`
-/// for every bound mesh part using volume-preserving DQS.
+/// Evaluates `rig` once and deforms `mesh` (`part_name`) into GPU-ready Y-up `MeshData`
+/// preserving corner UVs, welded smooth outline normals, and recomputed tangents.
+pub fn build_skinned_mesh_data(
+    mesh: &PolyMesh,
+    rig: &mut RigSystem,
+    part_name: &str,
+    use_dqs: bool,
+) -> Result<MeshData, String> {
+    let poses = rig.evaluate()?;
+    build_skinned_mesh_data_with_poses(mesh, rig, &poses, part_name, use_dqs)
+}
+
+/// Evaluates a Rig-Pipe script transactionally against `meshes`, runs `rig.evaluate()` once,
+/// and builds GPU-ready `MeshData` for every bound mesh part using volume-preserving DQS.
 pub fn eval_rig_pipe_to_render_meshes(
     rig: &mut RigSystem,
     rig_script: &str,
     meshes: &BTreeMap<String, PolyMesh>,
 ) -> Result<(RigObservation, BTreeMap<String, MeshData>), String> {
     let obs = eval_rig_script_with_meshes(rig, rig_script, meshes)?;
+    let poses = rig.evaluate()?;
     let mut rendered = BTreeMap::new();
-    let bound_parts: Vec<String> = rig.bindings.keys().cloned().collect();
-    for part in bound_parts {
-        if let Some(poly) = meshes.get(&part) {
-            let md = build_skinned_mesh_data(poly, rig, &part, true)?;
-            rendered.insert(part, md);
+    for part in rig.bindings.keys() {
+        if let Some(poly) = meshes.get(part) {
+            let md = build_skinned_mesh_data_with_poses(poly, rig, &poses, part, true)?;
+            rendered.insert(part.clone(), md);
         }
     }
     Ok((obs, rendered))
@@ -152,8 +195,9 @@ pub fn export_arbitrary_rig_glb_bytes(
         idx
     };
 
-    // Build primitives for every bound mesh part (converting Forma Z-up -> glTF Y-up).
+    // Build primitives and glTF materials for every bound mesh part (converting Forma Z-up -> glTF Y-up).
     let mut primitives: Vec<Value> = Vec::new();
+    let mut gltf_materials: Vec<Value> = Vec::new();
     for (part_name, binding) in &rig.bindings {
         let Some(poly) = meshes.get(part_name) else {
             continue;
@@ -161,12 +205,30 @@ pub fn export_arbitrary_rig_glb_bytes(
         if poly.verts.is_empty() || poly.faces.is_empty() {
             continue;
         }
-        let nv = poly.verts.len();
-        let mut pos_yup: Vec<[f32; 3]> = poly.verts.iter().map(|&v| z_up_to_y_up(v)).collect();
-        let mut nrm_acc = vec![Vec3::ZERO; nv];
+        let pos_yup: Vec<[f32; 3]> = poly.verts.iter().map(|&v| z_up_to_y_up(v)).collect();
+        let mut nrm_acc = vec![Vec3::ZERO; pos_yup.len()];
+        let mut face_tris = Vec::with_capacity(poly.faces.len());
         let mut indices: Vec<u32> = Vec::with_capacity(poly.faces.len() * 6);
+        let mut corner_positions: Vec<[f32; 3]> = Vec::new();
+        let mut corner_uvs: Vec<[f32; 2]> = Vec::new();
+        let mut corner_src_verts: Vec<usize> = Vec::new();
+
         for fi in 0..poly.faces.len() {
-            for [a, b, c] in poly.triangulate_face(fi) {
+            let tris = poly.triangulate_face_corners(fi);
+            if tris.is_empty() {
+                face_tris.push(Vec::new());
+                continue;
+            }
+            let fverts = &poly.faces[fi].verts;
+            for [c0, c1, c2] in &tris {
+                let (Some(&a), Some(&b), Some(&c)) =
+                    (fverts.get(*c0), fverts.get(*c1), fverts.get(*c2))
+                else {
+                    continue;
+                };
+                if a >= pos_yup.len() || b >= pos_yup.len() || c >= pos_yup.len() {
+                    continue;
+                }
                 let pa = Vec3::from_array(pos_yup[a]);
                 let pb = Vec3::from_array(pos_yup[b]);
                 let pc = Vec3::from_array(pos_yup[c]);
@@ -174,39 +236,78 @@ pub fn export_arbitrary_rig_glb_bytes(
                 nrm_acc[a] += fn_;
                 nrm_acc[b] += fn_;
                 nrm_acc[c] += fn_;
-                indices.push(a as u32);
-                indices.push(b as u32);
-                indices.push(c as u32);
+            }
+            face_tris.push(tris);
+        }
+
+        for (fi, face) in poly.faces.iter().enumerate() {
+            let tris = &face_tris[fi];
+            if tris.is_empty() {
+                continue;
+            }
+            let base_idx = corner_positions.len() as u32;
+            for (ci, &vi) in face.verts.iter().enumerate() {
+                corner_positions.push(pos_yup.get(vi).copied().unwrap_or([0.0; 3]));
+                corner_uvs.push(
+                    face.uvs
+                        .get(ci)
+                        .copied()
+                        .map(|[u, v]| [u as f32, v as f32])
+                        .unwrap_or([0.0, 0.0]),
+                );
+                corner_src_verts.push(vi);
+            }
+            for &[c0, c1, c2] in tris {
+                indices.push(base_idx + c0 as u32);
+                indices.push(base_idx + c1 as u32);
+                indices.push(base_idx + c2 as u32);
             }
         }
-        if indices.is_empty() {
+        if indices.is_empty() || corner_positions.is_empty() {
             continue;
         }
 
+        let nv = corner_positions.len();
+        let mut corner_normals: Vec<[f32; 3]> = Vec::with_capacity(nv);
         let mut pmin = [f32::INFINITY; 3];
         let mut pmax = [f32::NEG_INFINITY; 3];
         let mut pos_bytes = Vec::with_capacity(nv * 12);
         let mut nrm_bytes = Vec::with_capacity(nv * 12);
+        let mut uv_bytes = Vec::with_capacity(nv * 8);
         let mut jnt_bytes = Vec::with_capacity(nv * 8);
         let mut wgt_bytes = Vec::with_capacity(nv * 16);
 
-        for vi in 0..nv {
-            let p = pos_yup[vi];
+        for ci in 0..nv {
+            let p = corner_positions[ci];
+            let vi = corner_src_verts[ci];
             for k in 0..3 {
                 pmin[k] = pmin[k].min(p[k]);
                 pmax[k] = pmax[k].max(p[k]);
                 pos_bytes.extend_from_slice(&p[k].to_le_bytes());
             }
-            let n = nrm_acc[vi].normalize_or_zero();
+            let n = nrm_acc.get(vi).copied().unwrap_or(Vec3::Y).normalize_or_zero();
             let n = if n.length_squared() > 1e-6 {
                 n
             } else {
                 Vec3::Y
             };
+            let na = n.to_array();
+            corner_normals.push(na);
             for k in 0..3 {
-                nrm_bytes.extend_from_slice(&n.to_array()[k].to_le_bytes());
+                nrm_bytes.extend_from_slice(&na[k].to_le_bytes());
             }
-            let vw = binding.vertex_weights[vi];
+            let uv = corner_uvs[ci];
+            uv_bytes.extend_from_slice(&uv[0].to_le_bytes());
+            uv_bytes.extend_from_slice(&uv[1].to_le_bytes());
+
+            let vw = binding
+                .vertex_weights
+                .get(vi)
+                .copied()
+                .unwrap_or(rig_core::VertexWeights {
+                    bones: [0; 4],
+                    weights: [1.0, 0.0, 0.0, 0.0],
+                });
             let mut j4 = [0u16; 4];
             let mut w4 = vw.weights;
             let mut wsum = 0.0f32;
@@ -232,11 +333,18 @@ pub fn export_arbitrary_rig_glb_bytes(
                 wgt_bytes.extend_from_slice(&w.to_le_bytes());
             }
         }
+        let corner_tangents =
+            compute_uv_tangents(&corner_positions, &corner_normals, &corner_uvs, &indices);
+        let mut tan_bytes = Vec::with_capacity(nv * 16);
+        for t in &corner_tangents {
+            for f in t {
+                tan_bytes.extend_from_slice(&f.to_le_bytes());
+            }
+        }
         let mut idx_bytes = Vec::with_capacity(indices.len() * 4);
         for i in &indices {
             idx_bytes.extend_from_slice(&i.to_le_bytes());
         }
-        let _ = &mut pos_yup;
 
         let bv_pos = push_view(&pos_bytes, Some(34962));
         let acc_pos = accessors.len();
@@ -256,6 +364,24 @@ pub fn export_arbitrary_rig_glb_bytes(
             "componentType": 5126,
             "count": nv,
             "type": "VEC3"
+        }));
+
+        let bv_uv = push_view(&uv_bytes, Some(34962));
+        let acc_uv = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_uv,
+            "componentType": 5126,
+            "count": nv,
+            "type": "VEC2"
+        }));
+
+        let bv_tan = push_view(&tan_bytes, Some(34962));
+        let acc_tan = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_tan,
+            "componentType": 5126,
+            "count": nv,
+            "type": "VEC4"
         }));
 
         let bv_jnt = push_view(&jnt_bytes, Some(34962));
@@ -285,14 +411,59 @@ pub fn export_arbitrary_rig_glb_bytes(
             "type": "SCALAR"
         }));
 
+        let dom_mat = poly
+            .faces
+            .first()
+            .and_then(|f| poly.materials.get(f.mat_id as usize))
+            .or_else(|| poly.materials.first());
+        let mat_idx = gltf_materials.len();
+        if let Some(m) = dom_mat {
+            let srgb_to_lin = |c: f32| {
+                let c = c.clamp(0.0, 1.0);
+                if c <= 0.040_45 {
+                    c / 12.92
+                } else {
+                    ((c + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            let alpha_mode = if m.color[3] < 0.999 { "BLEND" } else { "OPAQUE" };
+            gltf_materials.push(json!({
+                "name": m.name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [
+                        srgb_to_lin(m.color[0]),
+                        srgb_to_lin(m.color[1]),
+                        srgb_to_lin(m.color[2]),
+                        m.color[3]
+                    ],
+                    "metallicFactor": m.metallic,
+                    "roughnessFactor": m.roughness
+                },
+                "doubleSided": m.double_sided,
+                "alphaMode": alpha_mode
+            }));
+        } else {
+            gltf_materials.push(json!({
+                "name": part_name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [0.8, 0.8, 0.8, 1.0],
+                    "metallicFactor": 0.0,
+                    "roughnessFactor": 0.6
+                }
+            }));
+        }
+
         primitives.push(json!({
             "attributes": {
                 "POSITION": acc_pos,
                 "NORMAL": acc_nrm,
+                "TEXCOORD_0": acc_uv,
+                "TANGENT": acc_tan,
                 "JOINTS_0": acc_jnt,
                 "WEIGHTS_0": acc_wgt
             },
             "indices": acc_idx,
+            "material": mat_idx,
             "mode": 4
         }));
     }
@@ -411,6 +582,7 @@ pub fn export_arbitrary_rig_glb_bytes(
         "scene": 0,
         "scenes": [{ "nodes": scene_nodes }],
         "nodes": nodes,
+        "materials": gltf_materials,
         "meshes": [{ "name": "arbitrary_rig_mesh", "primitives": primitives }],
         "skins": [{
             "name": "arbitrary_rig_skin",
