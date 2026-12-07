@@ -30,7 +30,7 @@ use material_core::{BakedMaterialMaps, PresetRegistry, ToonOverride};
 use material_lang::{eval_material_doc, MaterialSystem};
 use motion_core::{
     BodyCreationSettings, GroundState, JoltCharacterVirtual, JoltPhysicsSystem, JoltRagdoll,
-    PhysicsAdapter, SimulationWorld,
+    PhysicsAdapter, SimulationWorld, XpbdSoftBody, XpbdSoftBodyConfig, XpbdSphereCollider,
 };
 use motion_lang::eval_motion_json;
 use rig_core::{BoneWorldPose, RigHygieneReport, RigSystem};
@@ -45,6 +45,19 @@ use std::collections::BTreeMap;
 pub enum RenderBackend {
     AetheriaWgpu,
     JolteonCpu { path_traced: bool, spp: u32 },
+}
+
+/// Portable cloth attachment specification shared between Rust `motion-core::XpbdSoftBody`
+/// and browser `apps/src/lib/physics/tinyNedoAdapter.ts` (`TinyNedoClothAdapter`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClothBindingSpec {
+    pub entity_id: String,
+    pub parent_bone: String,
+    pub pinned_vertices: Vec<usize>,
+    pub gravity: [f32; 3],
+    pub damping: f32,
+    pub stiffness: f32,
 }
 
 /// Stable entity record inside [`UnifiedScene`] referencing its owning subsystem artifacts.
@@ -101,6 +114,10 @@ pub struct UnifiedScene {
     pub jolt_character: Option<JoltCharacterVirtual>,
     /// Optional Jolt articulated ragdoll bound to rig bones.
     pub jolt_ragdoll: Option<JoltRagdoll>,
+    /// Portable cloth binding specs exported to Studio / `TinyNedoClothAdapter`.
+    pub cloth_bindings: BTreeMap<String, ClothBindingSpec>,
+    /// Native pure-Rust XPBD soft-body instances synchronized with `UnifiedScene` entities.
+    pub active_cloths: BTreeMap<String, XpbdSoftBody>,
 }
 
 fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
@@ -162,6 +179,8 @@ impl UnifiedScene {
             jolt_world: None,
             jolt_character: None,
             jolt_ragdoll: None,
+            cloth_bindings: BTreeMap::new(),
+            active_cloths: BTreeMap::new(),
         })
     }
 
@@ -256,6 +275,119 @@ impl UnifiedScene {
             .map(|c| (c.ground_state, c.foot_y()))
             .unwrap_or((GroundState::InAir, 0.0));
         Ok((gs, fy, contacts))
+    }
+
+    /// Attaches a Forma clothing entity (`cloak`, `shirt`, `skirt`, etc.) to `motion-core::XpbdSoftBody`
+    /// and emits a portable [`ClothBindingSpec`] for Studio's `tinyNeDO` WebGPU adapter.
+    /// Vertices within the top `pin_top_fraction` of Z-height are pinned to `parent_bone`.
+    pub fn attach_cloth_entity(
+        &mut self,
+        entity_id: &str,
+        parent_bone: &str,
+        pin_top_fraction: f32,
+    ) -> Result<ClothBindingSpec, String> {
+        let forma_part = self
+            .entities
+            .get(entity_id)
+            .ok_or_else(|| format!("[CHECK] attach_cloth_entity: unknown entity '{entity_id}'"))?
+            .forma_part
+            .clone();
+        let poly = self.session.get_poly_part(&forma_part)?;
+        let (mn, mx) = poly_bbox(&poly);
+        let z_span = (mx[2] - mn[2]).max(1e-4);
+        let z_thresh = mx[2] - z_span * (pin_top_fraction.clamp(0.05, 0.5) as f64);
+        let mut pinned: Vec<usize> = poly
+            .verts
+            .iter()
+            .enumerate()
+            .filter_map(|(i, v)| if v.z >= z_thresh { Some(i) } else { None })
+            .collect();
+        if pinned.is_empty() && !poly.verts.is_empty() {
+            pinned.push(0);
+        }
+        // Forma meshes are Z-up -> gravity in Forma mesh space acts along -Z.
+        let cfg = XpbdSoftBodyConfig {
+            gravity: [0.0, 0.0, -9.81],
+            substeps: 4,
+            ground_y: -1e4,
+            ..XpbdSoftBodyConfig::default()
+        };
+        let sb = XpbdSoftBody::from_forma_mesh(&poly, &pinned, cfg);
+        let spec = ClothBindingSpec {
+            entity_id: entity_id.to_string(),
+            parent_bone: parent_bone.to_string(),
+            pinned_vertices: pinned,
+            gravity: [0.0, -9.81, 0.0],
+            damping: 0.985,
+            stiffness: 0.85,
+        };
+        self.cloth_bindings.insert(entity_id.to_string(), spec.clone());
+        self.active_cloths.insert(entity_id.to_string(), sb);
+        Ok(spec)
+    }
+
+    /// Steps all attached XPBD cloth entities for `steps` fixed steps (`dt`), tracking their pinned
+    /// parent-bone displacement at `time_s` and returning the max cloth vertex displacement (meters).
+    pub fn step_cloth(&mut self, time_s: f32, steps: usize, dt: f32) -> Result<f32, String> {
+        if self.active_cloths.is_empty() {
+            return Ok(0.0);
+        }
+        let frame = self.evaluate_at(time_s)?;
+        let rest_poses = self
+            .rig
+            .as_ref()
+            .map(|r| r.evaluate())
+            .transpose()?
+            .unwrap_or_default();
+
+        let mut max_disp = 0.0f32;
+        let ids: Vec<String> = self.active_cloths.keys().cloned().collect();
+        for id in ids {
+            let Some(spec) = self.cloth_bindings.get(&id).cloned() else {
+                continue;
+            };
+            let delta = match (frame.poses.get(&spec.parent_bone), rest_poses.get(&spec.parent_bone)) {
+                (Some(cur), Some(rest)) => cur.world_head - rest.world_head,
+                _ => Vec3::ZERO,
+            };
+            let Some(forma_part) = self.entities.get(&id).map(|e| e.forma_part.clone()) else {
+                continue;
+            };
+            let poly = self.session.get_poly_part(&forma_part)?;
+            let Some(sb) = self.active_cloths.get_mut(&id) else {
+                continue;
+            };
+            // Sync pinned vertices with parent bone displacement in Forma Z-up space.
+            for &pi in &spec.pinned_vertices {
+                if pi < poly.verts.len() && pi < sb.positions.len() {
+                    let base = poly.verts[pi];
+                    let target = [
+                        base.x as f32 + delta.x,
+                        base.y as f32 + delta.y,
+                        base.z as f32 + delta.z,
+                    ];
+                    sb.positions[pi] = target;
+                    sb.prev_positions[pi] = target;
+                }
+            }
+            let colliders: Vec<XpbdSphereCollider> = Vec::new();
+            for _ in 0..steps.max(1) {
+                sb.step(dt, &colliders);
+            }
+            for (i, &p) in sb.positions.iter().enumerate() {
+                if i < poly.verts.len() {
+                    let b = poly.verts[i];
+                    let d = ((p[0] - b.x as f32).powi(2)
+                        + (p[1] - b.y as f32).powi(2)
+                        + (p[2] - b.z as f32).powi(2))
+                    .sqrt();
+                    if d > max_disp {
+                        max_disp = d;
+                    }
+                }
+            }
+        }
+        Ok(max_disp)
     }
 
     /// Runs `bonedry-lint` rig track hygiene & skin weight validation on the active `RigSystem`.
@@ -402,7 +534,10 @@ impl UnifiedScene {
                 .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
                 .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55, [0.0; 3]));
 
-            let mesh_data = if let Some(ref rig) = working_rig {
+            let mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
+                let simulated = sb.to_forma_mesh(&poly);
+                poly_mesh_to_mesh_data(&simulated)
+            } else if let Some(ref rig) = working_rig {
                 if rig.bindings.contains_key(&ent.forma_part) {
                     build_skinned_mesh_data_with_poses(rig_mesh_ref(&poly), rig, &poses, &ent.forma_part, true)?
                 } else {
