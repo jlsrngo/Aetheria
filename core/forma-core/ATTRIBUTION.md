@@ -3,16 +3,16 @@
 Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lock.json`.
 
 - **Upstream Repository:** https://github.com/wrong-nebula/forma.git
-- **Pinned Commit SHA:** `5cecae80d791c63d0e9524996b51a3183d6f472c`
-- **Crate Version:** `0.4.2`
+- **Pinned Commit SHA:** `48d3a9879a6b3662c47b7647edee0e91d1ef3d6c`
+- **Crate Version:** `0.4.6`
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`, see [`LICENSE`](./LICENSE))
 
 ## Vendored Crates
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 59 | 24 | 10 | 25 |
-| `forma-lang` | 15 | 9 | 2 | 4 |
+| `forma-core` | 63 | 27 | 11 | 25 |
+| `forma-lang` | 19 | 13 | 2 | 4 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 1 | 1 | 0 |
 
@@ -28,11 +28,12 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-patches/forma-core/src/scene.rs.patch`: Add Scene.kernel_profile, OnceLock part BVH/surface_signals cache, and reuse cached BVHs in clearance/features/lint.
 - `core/forma-patches/forma-core/src/selector.rs.patch`: Add additive FaceSelector (MatId, MaterialName, Lineage, UvIsland, SpatialSphere, SpatialBox) and EdgeSelector::UvSeam.
 - `core/forma-patches/forma-core/src/spatial.rs.patch`: Unify spatial clearance & contact queries onto enhanced::bvh::MeshBvh with cached BVH entrypoints.
+- `core/forma-patches/forma-core/tests/fuzz_invariants.rs.patch`: Align debug-mode per-chain timeout/limit to 60s so unoptimized Windows cargo test runs all 300 extreme-argument chains including seed 253 (~30s) without false hang.
 - `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.
 - `core/forma-patches/forma-lang/src/pipeline.rs.patch`: Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.
-- `core/forma-patches/forma-print/Cargo.toml.patch`: Local patch on forma-print/Cargo.toml
-- `core/forma-patches/forma-print/src/lib.rs.patch`: Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).
-- `core/forma-patches/forma-wasm/src/lib.rs.patch`: Add forma_session_verify_quality and forma_session_set_profile exports on top of upstream WASM FFI.
+- `core/forma-patches/forma-print/Cargo.toml.patch`: Drop [[bin]] forma-print entry because Aetheria vendors forma-print as library-only.
+- `core/forma-patches/forma-print/src/lib.rs.patch`: Drop pub mod mcp and gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).
+- `core/forma-patches/forma-wasm/src/lib.rs.patch`: Add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI.
 
 ## Registered Aetheria Overlays
 

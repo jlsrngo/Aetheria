@@ -1,8 +1,8 @@
 diff --git a/crates/forma-core/src/primitives.rs b/crates/forma-core/src/primitives.rs
-index 6df4711..3186c27 100644
+index ff7e19c..8c0cde1 100644
 --- a/crates/forma-core/src/primitives.rs
 +++ b/crates/forma-core/src/primitives.rs
-@@ -594,6 +594,30 @@ pub fn make_loft_ext(
+@@ -864,6 +864,30 @@ pub fn make_loft_ext(
      align: bool,
      op_id: u32,
  ) -> Result<PolyMesh, String> {
@@ -33,7 +33,7 @@ index 6df4711..3186c27 100644
      if sections.len() < 2 {
          return Err("loft requires at least 2 (z, profile) sections".into());
      }
-@@ -620,6 +644,18 @@ pub fn make_loft_ext(
+@@ -890,6 +914,18 @@ pub fn make_loft_ext(
          rings_2d.push((*z, resampled));
      }
  
@@ -52,7 +52,7 @@ index 6df4711..3186c27 100644
      if thickness > 1e-9 {
          let n_rings = rings_2d.len();
          let outer_pts: Vec<Vec<Vec3>> = rings_2d
-@@ -705,7 +741,7 @@ pub fn make_loft_ext(
+@@ -975,7 +1011,7 @@ pub fn make_loft_ext(
              );
          }
          m.ensure_outward_winding();
@@ -61,7 +61,7 @@ index 6df4711..3186c27 100644
      }
  
      let mut m = PolyMesh::new();
-@@ -737,7 +773,157 @@ pub fn make_loft_ext(
+@@ -1007,7 +1043,157 @@ pub fn make_loft_ext(
          .collect();
      m.add_face(top_f, op_id, Some("top"));
      m.ensure_outward_winding();
@@ -220,7 +220,7 @@ index 6df4711..3186c27 100644
  }
  
  /// Watertight thickened 3D parametric surface sheet built from a `rows x cols` grid of 3D points.
-@@ -749,6 +935,45 @@ pub fn make_sheet(
+@@ -1019,6 +1205,45 @@ pub fn make_sheet(
      thickness: f64,
      wrap_u: bool,
      op_id: u32,

@@ -1,8 +1,8 @@
 diff --git a/crates/forma-core/src/remesh.rs b/crates/forma-core/src/remesh.rs
-index d322992..2a5e517 100644
+index 8a8c191..213c359 100644
 --- a/crates/forma-core/src/remesh.rs
 +++ b/crates/forma-core/src/remesh.rs
-@@ -782,3 +782,497 @@ pub fn bisect_mesh(
+@@ -852,3 +852,497 @@ pub fn bisect_mesh(
  
      boolean_op(mesh, &cutter, BoolOp::Difference, Some("bisect"), op_id)
  }

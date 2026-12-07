@@ -1,8 +1,8 @@
 diff --git a/crates/forma-lang/src/pipeline.rs b/crates/forma-lang/src/pipeline.rs
-index 4629fd9..f81abd7 100644
+index 354b68d..237b00d 100644
 --- a/crates/forma-lang/src/pipeline.rs
 +++ b/crates/forma-lang/src/pipeline.rs
-@@ -408,6 +408,8 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
+@@ -454,6 +454,8 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
          "mirror" => 2,
          "pattern_linear" | "array" | "pattern_radial" | "radial" => 3,
          "decimate" | "lod" | "remesh" | "group" => 1,
@@ -11,7 +11,7 @@ index 4629fd9..f81abd7 100644
          "flat" => 0,
          "smooth" | "unwrap" | "uv" => 2,
          "solidify" | "deform" | "bisect" => 3,
-@@ -438,7 +440,7 @@ const PIPE_OP_NAMES: &[&str] = &[
+@@ -497,7 +499,7 @@ const PIPE_OP_NAMES: &[&str] = &[
      "add", "union", "cut", "sub", "diff", "intersect", "bevel", "shell", "extrude", "inset", "subsurf",
      "subdiv", "move", "translate", "rot", "rotate", "scale", "align_z0", "align", "on", "place_on", "mat", "material",
      "color", "mirror", "pattern_linear", "array", "pattern_radial", "radial", "decimate", "lod", "smooth", "flat",
@@ -20,7 +20,7 @@ index 4629fd9..f81abd7 100644
  ];
  
  /// " — did you mean 'x'?" for the closest known name, plus the full list of accepted names.
-@@ -527,10 +529,10 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
+@@ -586,10 +588,10 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
          "tube" => &["points", "pts", "r", "radius", "segs", "segments", "closed", "rot", "rotate", "at", "center", "z0"],
          "extrude2d" => &["points", "pts", "z0", "z1", "holes", "rot", "rotate", "at", "center"],
          "pipe" | "hollow_cyl" => &["r_out", "ro", "outer", "r", "r_in", "ri", "inner", "h", "height", "len", "length", "segs", "segments", "axis", "rot", "rotate", "at", "center", "z0"],
@@ -33,8 +33,8 @@ index 4629fd9..f81abd7 100644
 +        "sweep" => &["profile", "profiles", "path", "closed", "scale_end", "taper", "scales", "taper_curve", "twist", "twist_deg", "rot", "rotate", "at", "center", "z0"],
          "text3d" | "text" => &["text", "size", "h", "height", "depth", "d", "t", "rot", "rotate", "at", "center", "z0"],
          "gear" => &["teeth", "z", "n", "module", "m", "h", "height", "pressure_angle", "pa", "bore", "bore_r", "rot", "rotate", "at", "center", "z0"],
-         "load" | "import" => &["path", "file", "yup", "rot", "rotate", "at", "center", "z0"],
-@@ -540,7 +542,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
+         "load_scene" | "load_solid" => &["path", "yup"],
+@@ -600,7 +602,7 @@ fn allowed_call_kwargs(name: &str) -> Option<&'static [&'static str]> {
  
  fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
      Some(match op_name {
@@ -43,7 +43,7 @@ index 4629fd9..f81abd7 100644
          "bevel" => &["edges", "w", "width", "r", "radius", "segs", "segments"],
          "shell" => &["t", "thickness", "wall", "open_top"],
          "extrude" => &["faces", "dist", "d"],
-@@ -574,11 +576,13 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
+@@ -634,11 +636,13 @@ fn allowed_pipe_kwargs(op_name: &str) -> Option<&'static [&'static str]> {
          "decimate" | "lod" => &["ratio", "faces", "target_faces"],
          "smooth" => &["angle", "weighted"],
          "solidify" => &["t", "thickness", "offset", "open_top"],
@@ -59,7 +59,7 @@ index 4629fd9..f81abd7 100644
          _ => return None,
      })
  }
-@@ -1637,7 +1641,7 @@ impl<'a> Parser<'a> {
+@@ -1697,7 +1701,7 @@ impl<'a> Parser<'a> {
              | "pattern_linear" | "pattern_radial" | "array" | "radial"
              | "mat" | "material" | "color"
              | "decimate" | "lod" | "smooth" | "flat" | "solidify" | "deform"
@@ -68,7 +68,7 @@ index 4629fd9..f81abd7 100644
                  if pos.is_empty() {
                      return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                  }
-@@ -1834,9 +1838,38 @@ impl<'a> Parser<'a> {
+@@ -1870,9 +1874,38 @@ impl<'a> Parser<'a> {
                      .map(|v| v.as_bool(&ctx))
                      .transpose()?
                      .unwrap_or(true);
@@ -109,7 +109,7 @@ index 4629fd9..f81abd7 100644
              }
              "sheet" => {
                  let rows_val = kw
-@@ -1862,8 +1895,36 @@ impl<'a> Parser<'a> {
+@@ -1898,8 +1931,36 @@ impl<'a> Parser<'a> {
                      .map(|v| v.as_bool(&ctx))
                      .transpose()?
                      .unwrap_or(false);
@@ -148,7 +148,7 @@ index 4629fd9..f81abd7 100644
              }
              "thread" | "helix" => {
                  let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r0", "r"], None)?;
-@@ -1876,25 +1937,84 @@ impl<'a> Parser<'a> {
+@@ -1912,25 +1973,84 @@ impl<'a> Parser<'a> {
                      .map_err(|e| format!("{ctx}: {e}"))?
              }
              "sweep" => {
@@ -243,7 +243,7 @@ index 4629fd9..f81abd7 100644
                  }
              }
              "text3d" | "text" => {
-@@ -2045,6 +2165,17 @@ impl<'a> Parser<'a> {
+@@ -2102,6 +2222,17 @@ impl<'a> Parser<'a> {
                  } else {
                      vec![Vec3::ZERO]
                  };
@@ -261,7 +261,7 @@ index 4629fd9..f81abd7 100644
                  if placements.len() > 1 {
                      let tools: Vec<PolyMesh> = placements
                          .into_iter()
-@@ -2056,15 +2187,31 @@ impl<'a> Parser<'a> {
+@@ -2113,15 +2244,31 @@ impl<'a> Parser<'a> {
                              inst
                          })
                          .collect();
@@ -296,7 +296,7 @@ index 4629fd9..f81abd7 100644
                  }
                  Ok(mesh)
              }
-@@ -2378,6 +2525,45 @@ impl<'a> Parser<'a> {
+@@ -2446,6 +2593,45 @@ impl<'a> Parser<'a> {
                          })?;
                          forma_core::deform::deform_lattice(&mesh, &corners, op_id).map_err(|e| format!("{ctx}: {e}"))
                      }
@@ -340,9 +340,9 @@ index 4629fd9..f81abd7 100644
 +                            .map_err(|e| format!("{ctx}: {e}"))
 +                    }
                      _ => {
-                         let axis = kw.get("axis").or_else(|| pos.get(1))
-                             .and_then(|v| v.as_str(&ctx).ok()).and_then(|s| s.chars().next()).unwrap_or('z');
-@@ -2402,7 +2588,45 @@ impl<'a> Parser<'a> {
+                         let axis = axis_letter(kw.get("axis").or_else(|| pos.get(1)), &ctx)?;
+                         let angle = kw.get("angle").or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(45.0);
+@@ -2469,7 +2655,45 @@ impl<'a> Parser<'a> {
              "remesh" => {
                  let vs = kw.get("voxel_size").or_else(|| kw.get("size")).or_else(|| pos.first())
                      .map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);

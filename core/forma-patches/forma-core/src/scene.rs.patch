@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/scene.rs b/crates/forma-core/src/scene.rs
-index db64a3b..83db21c 100644
+index 1c09486..09f28f6 100644
 --- a/crates/forma-core/src/scene.rs
 +++ b/crates/forma-core/src/scene.rs
 @@ -1,9 +1,13 @@
@@ -12,12 +12,12 @@ index db64a3b..83db21c 100644
 +use crate::enhanced::surface_signals::{
 +    compute_surface_signals_with_bvh, SurfaceSignalBudget, VertexSurfaceSignals,
 +};
- use crate::export::export_mesh_with_unit;
+ use crate::export::{export_mesh_with_name, export_mesh_with_unit, write_named_glb_bytes};
 -use crate::features::{extract_features, MeshFeatures};
 +use crate::features::{extract_features_with_bvh, MeshFeatures};
  use crate::instancing::{GlbSceneOptions, SceneExportNode, Trs};
- use crate::invariants::MeshInvariants;
- use crate::math::Vec3;
+ use crate::invariants::{DisplayVolume, MeshInvariants};
+ use crate::math::{Aabb, Vec3};
 @@ -41,6 +45,8 @@ struct CachedPart {
      overlap: OnceLock<OverlapCheck>,
      self_ix: OnceLock<OverlapCheck>,
@@ -58,7 +58,35 @@ index db64a3b..83db21c 100644
      }
  
      fn overlap_check(&self) -> OverlapCheck {
-@@ -146,6 +170,7 @@ pub struct Scene {
+@@ -106,7 +130,9 @@ struct ContactMesh<'a> {
+     source: &'a PolyMesh,
+     transform: Option<Trs>,
+     bounds: Aabb,
++    cached_bvh: Option<&'a Arc<MeshBvh>>,
+     transformed: std::cell::OnceCell<PolyMesh>,
++    bvh_cell: std::cell::OnceCell<Arc<MeshBvh>>,
+ }
+ 
+ impl ContactMesh<'_> {
+@@ -116,6 +142,17 @@ impl ContactMesh<'_> {
+             None => self.source,
+         }
+     }
++
++    fn bvh(&self) -> &MeshBvh {
++        if self.transform.is_none() {
++            if let Some(cached) = self.cached_bvh {
++                return cached.as_ref();
++            }
++        }
++        self.bvh_cell
++            .get_or_init(|| Arc::new(MeshBvh::build(self.mesh())))
++            .as_ref()
++    }
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -164,6 +201,7 @@ pub struct Scene {
      last_exported_rev: Option<u64>,
      /// Length unit of model coordinates (default metre); declared/converted by unit-aware exporters.
      pub unit: Unit,
@@ -66,7 +94,7 @@ index db64a3b..83db21c 100644
      pub strict_manifold: bool,
      pub allow_fs_import: bool,
      pub fs_import_root: Option<std::path::PathBuf>,
-@@ -177,6 +202,7 @@ impl Scene {
+@@ -205,6 +243,7 @@ impl Scene {
              last_rendered_rev: None,
              last_exported_rev: None,
              unit: Unit::default(),
@@ -74,7 +102,7 @@ index db64a3b..83db21c 100644
              strict_manifold: false,
              allow_fs_import: true,
              fs_import_root: None,
-@@ -341,9 +367,38 @@ impl Scene {
+@@ -396,9 +435,38 @@ impl Scene {
      }
  
      pub fn clearance(&self, a: &str, b: &str) -> Result<crate::spatial::ClearanceReport, SceneError> {
@@ -116,7 +144,15 @@ index db64a3b..83db21c 100644
      }
  
      pub fn section_z(&self, part: &str, z: f64) -> Result<crate::spatial::SectionReport, SceneError> {
-@@ -1106,7 +1161,15 @@ impl Scene {
+@@ -562,6 +630,7 @@ impl Scene {
+         out.query_notes = self.query_notes.clone();
+         out.eval_warnings = self.eval_warnings.clone();
+         out.unit = self.unit;
++        out.kernel_profile = self.kernel_profile;
+ 
+         for node in self.placed_nodes() {
+             let mut mesh = node.world_mesh().into_owned();
+@@ -1209,7 +1278,15 @@ impl Scene {
          let a = Arc::clone(self.get_part(target)?);
          let b = Arc::clone(self.get_part(other)?);
          let op = self.next_op();
@@ -133,7 +169,7 @@ index db64a3b..83db21c 100644
          let inv = self.set_part(target, res)?;
          if !keep_other && target != other {
              self.parts.remove(other);
-@@ -1459,7 +1522,7 @@ impl Scene {
+@@ -1570,7 +1647,7 @@ impl Scene {
      /// Run deterministic Layer A geometric craftsmanship lint & pairwise assembly contact graph.
      pub fn lint(&self, opts: crate::invariants::LintOptions) -> crate::invariants::LintReport {
          use crate::invariants::{lint_part_invariants, LintFinding, LintReport, LintSeverity};
@@ -142,18 +178,40 @@ index db64a3b..83db21c 100644
  
          let mut findings: Vec<LintFinding> = Vec::new();
          let total_parts = self.parts.len();
-@@ -1475,7 +1538,13 @@ impl Scene {
-                 for j in (i + 1)..entries.len() {
-                     let (na, ea) = entries[i];
-                     let (nb, eb) = entries[j];
--                    let (kind, dist) = classify_contact(&ea.mesh, &eb.mesh, opts.grazing_ratio);
-+                    let (kind, dist) = classify_contact_with_bvh(
-+                        &ea.mesh,
-+                        &eb.mesh,
-+                        ea.bvh().as_ref(),
-+                        eb.bvh().as_ref(),
-+                        opts.grazing_ratio,
-+                    );
-                     if kind != ContactKind::Disjoint {
-                         contacts.push(PartContact {
-                             a: na.clone(),
+@@ -1588,7 +1665,9 @@ impl Scene {
+                     min: Vec3::from_array(part.inv.bbox_min),
+                     max: Vec3::from_array(part.inv.bbox_max),
+                 },
++                cached_bvh: Some(part.bvh()),
+                 transformed: Default::default(),
++                bvh_cell: Default::default(),
+             });
+         }
+         for instances in self.instances.values() {
+@@ -1608,7 +1687,9 @@ impl Scene {
+                     source: &inst.mesh,
+                     transform: (!inst.trs.is_identity()).then_some(inst.trs),
+                     bounds,
++                    cached_bvh: None,
+                     transformed: Default::default(),
++                    bvh_cell: Default::default(),
+                 });
+             }
+         }
+@@ -1652,8 +1733,14 @@ impl Scene {
+                 } else {
+                     (b.name, a.name)
+                 };
+-                let (kind, dist) =
+-                    classify_contact(a.mesh(), b.mesh(), opts.grazing_ratio, opts.contact_tolerance);
++                let (kind, dist) = classify_contact_with_bvh(
++                    a.mesh(),
++                    b.mesh(),
++                    a.bvh(),
++                    b.bvh(),
++                    opts.grazing_ratio,
++                    opts.contact_tolerance,
++                );
+                 if kind != ContactKind::Disjoint || opts.report_disjoint {
+                     contacts.push(PartContact {
+                         a: na.into(),

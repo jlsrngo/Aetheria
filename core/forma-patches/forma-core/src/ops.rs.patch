@@ -1,8 +1,8 @@
 diff --git a/crates/forma-core/src/ops.rs b/crates/forma-core/src/ops.rs
-index 30e8246..4c6b073 100644
+index dfc8a97..9e5d27f 100644
 --- a/crates/forma-core/src/ops.rs
 +++ b/crates/forma-core/src/ops.rs
-@@ -2155,3 +2155,314 @@ pub fn decimate_mesh(
+@@ -3048,3 +3048,314 @@ pub fn decimate_mesh(
      out.ensure_outward_winding();
      Ok(out)
  }

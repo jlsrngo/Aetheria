@@ -1,16 +1,16 @@
 diff --git a/crates/forma-core/src/features.rs b/crates/forma-core/src/features.rs
-index 16ec7b1..c0d4096 100644
+index 96e7a68..54248e4 100644
 --- a/crates/forma-core/src/features.rs
 +++ b/crates/forma-core/src/features.rs
-@@ -4,6 +4,7 @@
- //! `.glb`, `.obj`, and `.stl` meshes) so AI agents can query mounting planes, cylindrical
+@@ -5,6 +5,7 @@
  //! bores/bosses, symmetry, and wall thickness without blind coordinate guesswork.
  
+ use crate::analytic::AnalyticSurface;
 +use crate::enhanced::bvh::MeshBvh;
  use crate::math::{Aabb, Vec3};
  use crate::mesh::PolyMesh;
  use crate::units::Unit;
-@@ -788,6 +789,7 @@ fn detect_symmetry(
+@@ -945,6 +946,7 @@ fn detect_symmetry(
      face_c: &[Vec3],
      bb: &Aabb,
      diag: f64,
@@ -18,7 +18,7 @@ index 16ec7b1..c0d4096 100644
  ) -> [bool; 3] {
      if mesh.verts.is_empty() || !bb.is_valid() {
          return [false; 3];
-@@ -813,50 +815,11 @@ fn detect_symmetry(
+@@ -970,50 +972,11 @@ fn detect_symmetry(
          }
      }
  
@@ -71,7 +71,7 @@ index 16ec7b1..c0d4096 100644
          let mirror = |v: Vec3| -> Vec3 {
              match axis {
                  0 => Vec3::new(2.0 * center.x - v.x, v.y, v.z),
-@@ -892,7 +855,7 @@ fn detect_symmetry(
+@@ -1049,7 +1012,7 @@ fn detect_symmetry(
                      }
                  }
              }
@@ -80,7 +80,7 @@ index 16ec7b1..c0d4096 100644
                  misses += 1;
                  if misses > max_misses {
                      return false;
-@@ -917,7 +880,7 @@ fn detect_symmetry(
+@@ -1074,7 +1037,7 @@ fn detect_symmetry(
                  continue;
              }
              f_checked += 1;
@@ -89,7 +89,7 @@ index 16ec7b1..c0d4096 100644
                  f_misses += 1;
                  if f_misses > max_f_misses {
                      return false;
-@@ -930,109 +893,19 @@ fn detect_symmetry(
+@@ -1087,103 +1050,16 @@ fn detect_symmetry(
      [check_axis(0), check_axis(1), check_axis(2)]
  }
  
@@ -195,13 +195,7 @@ index 16ec7b1..c0d4096 100644
          return None;
      }
  
--    // Deterministically pick top large faces + evenly strided faces so both major walls
--    // and thinner ribs/flanges are sampled. Skip tiny boolean slivers when larger faces exist,
--    // falling back to all positive-area faces for finely faceted micro-scale meshes.
-     let area_floor = (total_area * 1e-7).max(1e-12);
-     let mut valid_faces: Vec<usize> = (0..mesh.faces.len())
-         .filter(|&fi| face_a[fi] >= area_floor && face_n[fi].len_sq() > 0.5)
-@@ -1047,7 +920,7 @@ fn estimate_wall_thickness(
+@@ -1204,7 +1080,7 @@ fn estimate_wall_thickness(
      }
      valid_faces.sort_by(|&a, &b| face_a[b].total_cmp(&face_a[a]).then_with(|| a.cmp(&b)));
  
@@ -210,7 +204,7 @@ index 16ec7b1..c0d4096 100644
      let mut sample_faces: Vec<usize> = Vec::with_capacity(max_rays);
      if valid_faces.len() <= max_rays {
          sample_faces = valid_faces;
-@@ -1069,26 +942,11 @@ fn estimate_wall_thickness(
+@@ -1226,25 +1102,10 @@ fn estimate_wall_thickness(
          let fn0 = face_n[fi];
          let dir = -fn0;
          let orig = face_c[fi] + dir * eps;
@@ -225,22 +219,21 @@ index 16ec7b1..c0d4096 100644
 -        for tri in &tris {
 -            if !ray_hits_aabb(orig, inv_dir, &tri.aabb, best_t) {
 -                continue;
--            }
--            if let Some(t) = ray_tri_hit(orig, dir, tri, eps, best_t) {
--                best_t = t;
--                best_dot = tri.normal.dot(fn0);
 +        if let Some(hit) = bvh.intersect_closest(orig, dir, eps, f64::INFINITY) {
 +            if hit.t.is_finite() && hit.geo_normal.dot(fn0) < -0.5 {
 +                distances.push(hit.t + eps);
              }
-         }
+-            if let Some(t) = ray_tri_hit(orig, dir, tri, eps, best_t) {
+-                best_t = t;
+-                best_dot = tri.normal.dot(fn0);
+-            }
+-        }
 -        if best_t.is_finite() && best_dot < -0.5 {
 -            distances.push(best_t + eps);
--        }
+         }
      }
  
-     if distances.is_empty() {
-@@ -1108,6 +966,11 @@ fn estimate_wall_thickness(
+@@ -1265,6 +1126,11 @@ fn estimate_wall_thickness(
  
  /// Compile compact, deterministic geometric facts from `mesh`.
  pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
@@ -252,7 +245,7 @@ index 16ec7b1..c0d4096 100644
      let empty = || MeshFeatures {
          bbox_min: [0.0; 3],
          bbox_max: [0.0; 3],
-@@ -1194,9 +1057,17 @@ pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
+@@ -1355,9 +1221,17 @@ pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
      });
      planes.truncate(16);
  

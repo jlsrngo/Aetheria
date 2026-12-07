@@ -267,7 +267,7 @@ pub fn forma_clearance(a: &MeshData, b: &MeshData) -> ClearanceReport {
 pub fn forma_contact(a: &MeshData, b: &MeshData) -> (ContactKind, f64) {
     let pa = mesh_data_to_poly_mesh(a);
     let pb = mesh_data_to_poly_mesh(b);
-    classify_contact(&pa, &pb, 0.01)
+    classify_contact(&pa, &pb, 0.01, None)
 }
 
 pub fn forma_check_invariants(mesh: &MeshData) -> MeshInvariants {
@@ -1133,6 +1133,7 @@ impl FormaSceneSession {
         Ok(forma_print::LoadedInput {
             source_label: label.to_string(),
             is_forma_source: true,
+            mesh_unit: None,
             geometry: forma_print::LoadedGeometry::Scene(self.scene.clone()),
         })
     }

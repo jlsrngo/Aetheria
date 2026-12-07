@@ -415,8 +415,8 @@ fn batch2a_bvh_unification_surface_view_quad_tangents_scene_cache_and_selectors(
     assert!((cl_direct.min_distance - 1.0).abs() < 1e-6);
     assert!((cl_cached.min_distance - cl_direct.min_distance).abs() < 1e-9);
     assert_eq!(
-        classify_contact(&box_a, &box_b, 0.01).0,
-        classify_contact_with_bvh(&box_a, &box_b, &bvh_a, &bvh_b, 0.01).0
+        classify_contact(&box_a, &box_b, 0.01, None).0,
+        classify_contact_with_bvh(&box_a, &box_b, &bvh_a, &bvh_b, 0.01, None).0
     );
     let cyl = make_cylinder(0.4, 1.2, 16, 1);
     let bvh_cyl = MeshBvh::build(&cyl);

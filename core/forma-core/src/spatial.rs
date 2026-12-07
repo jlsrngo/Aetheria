@@ -13,6 +13,8 @@ use std::f64::consts::PI;
 pub struct ClearanceReport {
     pub min_distance: f64,
     pub intersecting: bool,
+    #[serde(default)]
+    pub flush_contact: bool,
     pub closest_a: [f64; 3],
     pub closest_b: [f64; 3],
     pub aabb_gap: [f64; 3],
@@ -23,6 +25,11 @@ impl ClearanceReport {
         if self.intersecting {
             format!(
                 "clearance({a_name}, {b_name}): INTERSECTING (min_dist=0.0000, aabb_gap=[{:.3},{:.3},{:.3}])",
+                self.aabb_gap[0], self.aabb_gap[1], self.aabb_gap[2]
+            )
+        } else if self.flush_contact {
+            format!(
+                "clearance({a_name}, {b_name}): CONTACT (min_dist=0.0000, aabb_gap=[{:.3},{:.3},{:.3}])",
                 self.aabb_gap[0], self.aabb_gap[1], self.aabb_gap[2]
             )
         } else {
@@ -222,11 +229,13 @@ fn tri_tri_closest(t1: &[Vec3; 3], t2: &[Vec3; 3]) -> (f64, Vec3, Vec3) {
 }
 
 fn point_inside_tris(tris: &[BvhTri], p: Vec3) -> bool {
+    point_inside_triangles(tris.iter().map(|t| t.verts), p)
+}
+
+pub(crate) fn point_inside_triangles(tris: impl Iterator<Item = [Vec3; 3]>, p: Vec3) -> bool {
     let mut sum = 0.0;
-    for t in tris {
-        let a = t.verts[0] - p;
-        let b = t.verts[1] - p;
-        let c = t.verts[2] - p;
+    for [a, b, c] in tris {
+        let (a, b, c) = (a - p, b - p, c - p);
         let la = a.len();
         let lb = b.len();
         let lc = c.len();
@@ -314,7 +323,8 @@ fn has_contained_component(mesh: &PolyMesh, other: &[BvhTri], bounds: &Aabb) -> 
     false
 }
 
-/// Minimum surface distance with contact and solid containment detection reusing cached BVHs.
+/// Minimum surface distance with flush-contact vs. volumetric-intersection detection,
+/// reusing prebuilt [`MeshBvh`] structures, consistent with `classify_contact_with_bvh` (`lint`).
 pub fn clearance_with_bvh(
     a: &PolyMesh,
     b: &PolyMesh,
@@ -334,21 +344,41 @@ pub fn clearance_with_bvh(
     let scale = bba.size().len().max(bbb.size().len()).max(1e-12);
     let contact_eps = (1e-5 * scale).min(1e-5);
     let contact_eps2 = contact_eps * contact_eps;
-    let intersecting = d2 < contact_eps2
-        || (d2.is_finite()
-            && bba.overlaps(&bbb, 0.0)
-            && (has_contained_component(a, tris_b, &bbb)
-                || has_contained_component(b, tris_a, &bba)));
+    let ov_x = bba.max.x.min(bbb.max.x) - bba.min.x.max(bbb.min.x);
+    let ov_y = bba.max.y.min(bbb.max.y) - bba.min.y.max(bbb.min.y);
+    let ov_z = bba.max.z.min(bbb.max.z) - bba.min.z.max(bbb.min.z);
+    let flush_eps = 1e-4 * scale;
+    let aabb_strictly_overlaps = ov_x > flush_eps && ov_y > flush_eps && ov_z > flush_eps;
+    let contained = d2.is_finite()
+        && aabb_strictly_overlaps
+        && (has_contained_component(a, tris_b, &bbb) || has_contained_component(b, tris_a, &bba));
+    let touching = d2 < contact_eps2;
+
+    let (intersecting, flush_contact) = if contained {
+        (true, false)
+    } else if !touching {
+        (false, false)
+    } else if !aabb_strictly_overlaps {
+        // AABBs overlap by <= 1e-4*scale along at least one axis: flush mating contact.
+        (false, true)
+    } else if has_deep_penetration(bvh_a, bvh_b, &bba, &bbb, scale) {
+        (true, false)
+    } else {
+        (false, true)
+    };
+
     ClearanceReport {
-        min_distance: if intersecting { 0.0 } else { d2.sqrt() },
+        min_distance: if intersecting || flush_contact { 0.0 } else { d2.sqrt() },
         intersecting,
+        flush_contact,
         closest_a: pa.to_array(),
         closest_b: pb.to_array(),
         aabb_gap: gap,
     }
 }
 
-/// Minimum surface distance with contact and solid containment detection.
+/// Minimum surface distance with flush-contact vs. volumetric-intersection detection,
+/// consistent with `classify_contact` (`lint`).
 pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
     let bvh_a = MeshBvh::build(a);
     let bvh_b = MeshBvh::build(b);
@@ -441,6 +471,7 @@ fn has_deep_penetration(
         !dst_bvh.point_within_dist_sq(p, min_clear_sq)
     };
 
+    // 1. BVH-accelerated overlap: only test triangle pairs whose AABBs actually touch.
     let mut cands: Vec<usize> = Vec::with_capacity(32);
     for ta in tris_a {
         let ta_bb = Aabb { min: ta.bmin, max: ta.bmax };
@@ -466,6 +497,7 @@ fn has_deep_penetration(
             }
         }
     }
+    // 2. Check whether any inward-nudged face centroid of A is strictly inside B (catches full containment).
     let check_centroids = |src: &[BvhTri], dst_bvh: &MeshBvh, dst_bb: &Aabb| -> bool {
         for t in src {
             let t_bb = Aabb { min: t.bmin, max: t.bmax };
@@ -488,13 +520,16 @@ fn has_deep_penetration(
     check_centroids(tris_a, bvh_b, bbb) || check_centroids(tris_b, bvh_a, bba)
 }
 
-/// Classify pairwise contact between `a` and `b` reusing cached `MeshBvh` acceleration structures.
+/// Classify pairwise contact between `a` and `b` reusing cached [`MeshBvh`] structures,
+/// using scale-invariant grazing ratio (`0 < min_dist < grazing_ratio * pair_diag`, or `abs_tolerance`)
+/// and deep-penetration vs flush-contact disambiguation.
 pub fn classify_contact_with_bvh(
     a: &PolyMesh,
     b: &PolyMesh,
     bvh_a: &MeshBvh,
     bvh_b: &MeshBvh,
     grazing_ratio: f64,
+    abs_tolerance: Option<f64>,
 ) -> (ContactKind, f64) {
     let bba = a.aabb();
     let bbb = b.aabb();
@@ -505,8 +540,9 @@ pub fn classify_contact_with_bvh(
     union_bb.include(bbb.min);
     union_bb.include(bbb.max);
     let scale = union_bb.size().len().max(1e-9);
-    let grazing_max = grazing_ratio * scale;
+    let grazing_max = abs_tolerance.map_or(grazing_ratio * scale, |t| t.max(1e-12));
 
+    // Fast AABB lower bound reject
     let bb_d2 = aabb_dist_sq(&bba, &bbb);
     if bb_d2 > grazing_max * grazing_max {
         return (ContactKind::Disjoint, bb_d2.sqrt());
@@ -520,8 +556,7 @@ pub fn classify_contact_with_bvh(
     let intersecting = d2 < contact_eps * contact_eps
         || (d2.is_finite()
             && bba.overlaps(&bbb, 0.0)
-            && (has_contained_component(a, tris_b, &bbb)
-                || has_contained_component(b, tris_a, &bba)));
+            && (has_contained_component(a, tris_b, &bbb) || has_contained_component(b, tris_a, &bba)));
 
     if !intersecting {
         let min_dist = d2.sqrt();
@@ -531,6 +566,8 @@ pub fn classify_contact_with_bvh(
         return (ContactKind::Disjoint, min_dist);
     }
 
+    // Disambiguate flush mating contact vs volumetric interpenetration:
+    // if AABBs overlap by <= 1e-4*scale along any axis, the parts only touch along a plane.
     let ov_x = bba.max.x.min(bbb.max.x) - bba.min.x.max(bbb.min.x);
     let ov_y = bba.max.y.min(bbb.max.y) - bba.min.y.max(bbb.min.y);
     let ov_z = bba.max.z.min(bbb.max.z) - bba.min.z.max(bbb.min.z);
@@ -547,8 +584,14 @@ pub fn classify_contact_with_bvh(
 }
 
 /// Classify pairwise contact between `a` and `b` using scale-invariant grazing ratio
-/// (`0 < min_dist < grazing_ratio * pair_diag`) and deep-penetration vs flush-contact disambiguation.
-pub fn classify_contact(a: &PolyMesh, b: &PolyMesh, grazing_ratio: f64) -> (ContactKind, f64) {
+/// (`0 < min_dist < grazing_ratio * pair_diag`, or an absolute `abs_tolerance` in model units)
+/// and deep-penetration vs flush-contact disambiguation.
+pub fn classify_contact(
+    a: &PolyMesh,
+    b: &PolyMesh,
+    grazing_ratio: f64,
+    abs_tolerance: Option<f64>,
+) -> (ContactKind, f64) {
     let bba = a.aabb();
     let bbb = b.aabb();
     if !bba.is_valid() || !bbb.is_valid() {
@@ -558,14 +601,14 @@ pub fn classify_contact(a: &PolyMesh, b: &PolyMesh, grazing_ratio: f64) -> (Cont
     union_bb.include(bbb.min);
     union_bb.include(bbb.max);
     let scale = union_bb.size().len().max(1e-9);
-    let grazing_max = grazing_ratio * scale;
+    let grazing_max = abs_tolerance.map_or(grazing_ratio * scale, |t| t.max(1e-12));
     let bb_d2 = aabb_dist_sq(&bba, &bbb);
     if bb_d2 > grazing_max * grazing_max {
         return (ContactKind::Disjoint, bb_d2.sqrt());
     }
     let bvh_a = MeshBvh::build(a);
     let bvh_b = MeshBvh::build(b);
-    classify_contact_with_bvh(a, b, &bvh_a, &bvh_b, grazing_ratio)
+    classify_contact_with_bvh(a, b, &bvh_a, &bvh_b, grazing_ratio, abs_tolerance)
 }
 
 /// Exact 2D horizontal cross-section query at elevation `Z = z`.

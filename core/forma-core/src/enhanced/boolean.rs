@@ -57,9 +57,9 @@ pub fn boolean_op_enhanced(
     for &(shift, s_fac) in &PERTURBS {
         let mut b_nudged = b.clone();
         let d = Vec3::new(shift[0] * scale, shift[1] * scale, shift[2] * scale);
-        for v in &mut b_nudged.verts {
-            *v = center_b + (*v - center_b) * s_fac + d;
-        }
+        b_nudged.translate(Vec3::new(-center_b.x, -center_b.y, -center_b.z));
+        b_nudged.scale(Vec3::new(s_fac, s_fac, s_fac));
+        b_nudged.translate(center_b + d);
         if let Ok(cand) = boolean_op(a, &b_nudged, op, b_name, op_id) {
             if is_clean_solid(&cand) {
                 return Ok(cand);

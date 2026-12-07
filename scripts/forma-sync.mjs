@@ -55,7 +55,6 @@ const REGISTERED_OVERLAYS = {
 
 const PATCH_REASONS = {
   'forma-core/src/lib.rs': 'Expose pub mod verify and pub mod enhanced overlays in forma-core crate root.',
-  'forma-core/src/export.rs': 'Fix unused mut warning in export module (upstreamed in 5cecae8).',
   'forma-core/src/scene.rs': 'Add Scene.kernel_profile, OnceLock part BVH/surface_signals cache, and reuse cached BVHs in clearance/features/lint.',
   'forma-core/src/spatial.rs': 'Unify spatial clearance & contact queries onto enhanced::bvh::MeshBvh with cached BVH entrypoints.',
   'forma-core/src/features.rs': 'Delegate symmetry point-on-surface and wall-thickness raycasts onto enhanced::bvh::MeshBvh.',
@@ -65,10 +64,12 @@ const PATCH_REASONS = {
   'forma-core/src/ops.rs': 'Add repair_mesh, Taubin smooth, and bridge_face_loops topology operators.',
   'forma-core/src/primitives.rs': 'Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5).',
   'forma-core/src/remesh.rs': 'Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6).',
+  'forma-core/tests/fuzz_invariants.rs': 'Align debug-mode per-chain timeout/limit to 60s so unoptimized Windows cargo test runs all 300 extreme-argument chains including seed 253 (~30s) without false hang.',
   'forma-lang/src/lib.rs': 'Expose pub mod workflow overlay and progressive topic hints for Forma evolution ops.',
   'forma-lang/src/pipeline.rs': 'Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.',
-  'forma-print/src/lib.rs': 'Gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).',
-  'forma-wasm/src/lib.rs': 'Add forma_session_verify_quality and forma_session_set_profile exports on top of upstream WASM FFI.',
+  'forma-print/Cargo.toml': 'Drop [[bin]] forma-print entry because Aetheria vendors forma-print as library-only.',
+  'forma-print/src/lib.rs': 'Drop pub mod mcp and gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).',
+  'forma-wasm/src/lib.rs': 'Add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI.',
 };
 
 const LOCK_PATH = path.join(REPO_ROOT, 'core', 'forma-upstream.lock.json');
@@ -222,6 +223,16 @@ function readCrateVersion(crateDir) {
   return m ? m[1] : 'unknown';
 }
 
+function readUpstreamWorkspaceVersion(upstreamDir) {
+  const rootToml = path.join(upstreamDir, 'Cargo.toml');
+  if (!fs.existsSync(rootToml)) return 'unknown';
+  const text = fs.readFileSync(rootToml, 'utf8');
+  const sec = text.match(/\[workspace\.package\][\s\S]*?(?=\n\[|$)/);
+  if (!sec) return 'unknown';
+  const m = sec[0].match(/^\s*version\s*=\s*"([^"]+)"/m);
+  return m ? m[1] : 'unknown';
+}
+
 function renderAttribution(lock) {
   const crateRows = Object.entries(lock.crates)
     .map(([name, info]) => {
@@ -287,7 +298,7 @@ function runUpdate(opts) {
   fs.mkdirSync(PATCHES_ROOT, { recursive: true });
 
   const crates = {};
-  let version = 'unknown';
+  let version = readUpstreamWorkspaceVersion(upstream.dir);
 
   for (const crateName of ALL_UPSTREAM_CRATES) {
     const localCrateDir = path.join(REPO_ROOT, 'core', crateName);

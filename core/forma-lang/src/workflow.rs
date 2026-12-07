@@ -295,7 +295,13 @@ pub fn export_target_bytes(
 
     let mesh = scene.merged_mesh(target.part).map_err(|e| e.to_string())?;
     let inv = MeshInvariants::compute(&mesh);
-    let bytes = scene.export_mesh_bytes(&mesh, &ext)?;
+    let bytes = if ext == "glb" {
+        scene
+            .export_part_glb_bytes(target.part)
+            .map_err(|e| e.to_string())?
+    } else {
+        scene.export_mesh_bytes(&mesh, &ext)?
+    };
     scene.mark_exported();
     Ok((
         format!(
@@ -335,6 +341,12 @@ pub struct MeshProcessResult {
 /// Stateless mesh ingest -> transform/ground -> decimate -> analyze -> export pipeline (`forma-server::handle_process`).
 pub fn process_mesh_bytes(req: MeshProcessRequest<'_>) -> Result<MeshProcessResult, String> {
     let mut mesh = import_mesh_bytes_with_opts(req.bytes, req.input_format, req.yup)?;
+    // glTF positions are always in metres (and `.glb` export converts back to metres), so normalize
+    // `.glb` inputs into `req.output_unit` like `forma-server::handle_process`.
+    let k = req.output_unit.meters_per_unit();
+    if req.input_format.trim().trim_start_matches('.').eq_ignore_ascii_case("glb") && k != 1.0 {
+        mesh.scale(Vec3::new(1.0 / k, 1.0 / k, 1.0 / k));
+    }
     if let Some([sx, sy, sz]) = req.scale {
         if !sx.is_finite()
             || !sy.is_finite()
@@ -395,7 +407,11 @@ pub fn inspect_mesh_bytes(
     name: &str,
     unit: Unit,
 ) -> Result<MeshInspectSummary, String> {
-    let mesh = import_mesh_bytes_with_opts(bytes, input_format, yup)?;
+    let mut mesh = import_mesh_bytes_with_opts(bytes, input_format, yup)?;
+    let k = unit.meters_per_unit();
+    if input_format.trim().trim_start_matches('.').eq_ignore_ascii_case("glb") && k != 1.0 {
+        mesh.scale(Vec3::new(1.0 / k, 1.0 / k, 1.0 / k));
+    }
     let invariants = MeshInvariants::compute(&mesh);
     let features = extract_features(&mesh);
     let summary_text = format!(

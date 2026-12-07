@@ -1,8 +1,8 @@
 diff --git a/crates/forma-core/src/deform.rs b/crates/forma-core/src/deform.rs
-index 263b948..1f4938a 100644
+index 4593ae5..17b1b71 100644
 --- a/crates/forma-core/src/deform.rs
 +++ b/crates/forma-core/src/deform.rs
-@@ -908,7 +908,83 @@ pub fn deform_simple(
+@@ -960,7 +960,83 @@ pub fn deform_simple(
                  }
              }
          }
@@ -87,7 +87,7 @@ index 263b948..1f4938a 100644
      }
  
      out.ensure_outward_winding();
-@@ -1034,3 +1110,331 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
+@@ -1087,3 +1163,331 @@ pub fn deform_lattice(mesh: &PolyMesh, corners: &[Vec3; 8], op_id: u32) -> Resul
      out.ensure_outward_winding();
      Ok(out)
  }
