@@ -6,7 +6,7 @@ This document summarizes the verified architecture, capabilities, remaining pre-
 
 ## 1. Post-Sync Architecture & Provenance State
 
-- **Git Branch & Base Commit:** `main` (`HEAD` = `fa84669ae2451f75b6f43de0bfdafda58a5a166e` with working-tree changes; not yet committed).
+- **Git Branch & Landed Commits:** `main` — Forma `v0.4.6` sync landed in `c0f9589` (from baseline `fa84669`), Phase 8 audit/sync reports in `466a9c4`, and dead-module/orphan-route engine cleanup in `8a5ef3e`.
 - **Forma Upstream Lock (`core/forma-upstream.lock.json`):**
   - Repository: `https://github.com/wrong-nebula/forma.git`
   - Pinned Commit: `48d3a9879a6b3662c47b7647edee0e91d1ef3d6c`
@@ -16,7 +16,7 @@ This document summarizes the verified architecture, capabilities, remaining pre-
 - **Workspace Dependencies (`Cargo.toml`):** **Unchanged** (0 dependencies added or modified across the 21 workspace crates).
 - **LLM Grammar & Contracts Preserved:** `SPEC_PIPE`, `SPEC_COMPACT`, `SPEC_PIPE_GBNF`, and `grammar/forma_pipe.gbnf` remain unchanged (`prompt31_guards` passes).
 - **Kernel Boundaries Preserved:** Forma remains the sole geometry kernel (`core/forma-core`); Construction (`universal_construction`), Rig (`rig-core`, `rig-lang`), Motion (`motion-core`, `motion-lang`), Material (`material-core`, `material-lang`), Render (`aetheria-render`), and Engine (`aetheria-engine`) retain their pre-sync boundaries.
-- **Unrelated Pre-Existing Working Tree Edits Left Untouched:** Pre-existing modifications/deletions inside `core/aetheria-engine/src/...` and untracked `LAPORAN-KODE-ENGINE-TANPA-UI.md` were already present prior to the Forma sync and were kept untouched outside sync scope.
+- **Post-Sync Engine & Workspace Cleanup (`8a5ef3e`):** Pre-existing dead-code/prompt deletions inside `core/aetheria-engine/src` and verified orphan HTTP route pruning landed cleanly in `8a5ef3e` (verified via `cargo check --workspace --tests`, `cargo test -p aetheria-engine`, and `cargo test -p aetheria-desktop`), and the temporary root audit file was removed.
 
 ---
 
@@ -116,8 +116,7 @@ Executed cleanly after all edits (`HEAD=fa84669`, `dirty=ya`, `mode=full`, total
 
 ## 5. Recommended Ordered Next Steps
 
-1. **Commit/review synchronization batch cleanly (when ready):** Stage and review only the Forma `v0.4.6` sync files, `scripts/forma-sync.mjs`, `forma_bridge.rs`, `surface_signals_tests.rs`, and the 3 Phase 8 audit/sync reports separately from unrelated pre-existing `core/aetheria-engine` edits.
-2. **Batch 1 — P0 Render & Material Correctness Fixes:** Resolve `F-01`/`F-02` (double-sided `@builtin(front_facing)` + nocull shadows), `F-03`/`F-04`/`F-05`/`F-06` (opacity/alpha/cutout shadows), `F-07` (NprV3 `FacePatch` MRT mask), `F-10` (sidecar `outputPaths` + `contains_path`), `F-11` (AO overwrite), `F-12` (`height_to_normal_rgba` sign), and `F-19`/`F-20`/`F-22`/`F-23`/`F-25` (GLB PBR factors & sRGB/linear parity).
-3. **Batch 2 — Rig Evaluation Purity (`F1`, `F10`, `F12`):** Refactor `RigSystem::evaluate(&self)` to output an immutable/transient pose buffer evaluated once per frame, fixing driver accumulation and `rig_core_bridge.rs` UV/tangent/Y-up parity.
-4. **Batch 3 — Crate Boundary Cleanup (`F2`–`F7`):** Decouple `FormaSceneSession` + `forma-print` from `aetheria-render`, drop unused `motion-lang`/`jolteon-bvh`/`bonedry-lint` dependencies, and decide whether to promote or remove zero-caller `hullyeah-core` and `jolteon-*` crates.
-5. **Batch 4 — Adopt Remaining v0.4.6 Features:** Wire `ClearanceReport.flush_contact`, `load_scene`/`load_solid`, and `export_part_glb_bytes` into `universal_construction` (`F8`, `F11`) and `rig_studio`, and evaluate whether `crates/forma-cad` (STEP import / NURBS / CNC DFM) is needed for future CAD workflows.
+1. **Batch 1 — P0 Render & Material Correctness Fixes:** Resolve `F-01`/`F-02` (double-sided `@builtin(front_facing)` + nocull shadows), `F-03`/`F-04`/`F-05`/`F-06` (opacity/alpha/cutout shadows), `F-07` (NprV3 `FacePatch` MRT mask), `F-10` (sidecar `outputPaths` + `contains_path`), `F-11` (AO overwrite), `F-12` (`height_to_normal_rgba` sign), and `F-19`/`F-20`/`F-22`/`F-23`/`F-25` (GLB PBR factors & sRGB/linear parity).
+2. **Batch 2 — Rig Evaluation Purity (`F1`, `F10`, `F12`):** Refactor `RigSystem::evaluate(&self)` to output an immutable/transient pose buffer evaluated once per frame, fixing driver accumulation and `rig_core_bridge.rs` UV/tangent/Y-up parity.
+3. **Batch 3 — Crate Boundary Cleanup (`F2`–`F7`):** Decouple `FormaSceneSession` + `forma-print` from `aetheria-render`, drop unused `motion-lang`/`jolteon-bvh`/`bonedry-lint` dependencies, and decide whether to promote or remove zero-caller `hullyeah-core` and `jolteon-*` crates.
+4. **Batch 4 — Adopt Remaining v0.4.6 Features:** Wire `ClearanceReport.flush_contact`, `load_scene`/`load_solid`, and `export_part_glb_bytes` into `universal_construction` (`F8`, `F11`) and `rig_studio`, and evaluate whether `crates/forma-cad` (STEP import / NURBS / CNC DFM) is needed for future CAD workflows.
