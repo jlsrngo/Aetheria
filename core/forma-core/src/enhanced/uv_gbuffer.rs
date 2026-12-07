@@ -6,7 +6,7 @@
 
 use crate::math::Vec3;
 use crate::mesh::{Material, PolyMesh};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Sentinel value stored in [`UvGBuffer::tri`] for uncovered texels.
 pub const NO_TRI: u32 = u32::MAX;
@@ -31,6 +31,10 @@ pub struct UvSeamEdge {
     pub b_tri: usize,
     pub a_uv: [[f32; 2]; 2],
     pub b_uv: [[f32; 2]; 2],
+    /// Third (interior) vertex UV of triangle `a_tri` opposite the seam edge.
+    pub interior_a: [f32; 2],
+    /// Third (interior) vertex UV of triangle `b_tri` opposite the seam edge.
+    pub interior_b: [f32; 2],
 }
 
 /// Connected UV island assignment per triangulated triangle.
@@ -89,12 +93,16 @@ pub fn compute_corner_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>, St
     }
 
     let corner_normals = mesh.compute_corner_normals();
+    let nv = mesh.verts.len();
     let mut accum_t: BTreeMap<(usize, (i32, i32)), [f64; 3]> = BTreeMap::new();
     let mut accum_b: BTreeMap<(usize, (i32, i32)), [f64; 3]> = BTreeMap::new();
 
     for (fi, f) in mesh.faces.iter().enumerate() {
         for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
             let vi = [f.verts[c0], f.verts[c1], f.verts[c2]];
+            if vi[0] >= nv || vi[1] >= nv || vi[2] >= nv {
+                continue;
+            }
             let p0 = mesh.verts[vi[0]];
             let p1 = mesh.verts[vi[1]];
             let p2 = mesh.verts[vi[2]];
@@ -221,6 +229,19 @@ impl UvGBuffer {
                 let u0 = f.uvs[c0];
                 let u1 = f.uvs[c1];
                 let u2 = f.uvs[c2];
+                if ![u0[0], u0[1], u1[0], u1[1], u2[0], u2[1]]
+                    .iter()
+                    .all(|x| x.is_finite())
+                {
+                    continue;
+                }
+                let raw_min_u = u0[0].min(u1[0]).min(u2[0]);
+                let raw_max_u = u0[0].max(u1[0]).max(u2[0]);
+                let raw_min_v = u0[1].min(u1[1]).min(u2[1]);
+                let raw_max_v = u0[1].max(u1[1]).max(u2[1]);
+                if raw_max_u < 0.0 || raw_min_u > 1.0 || raw_max_v < 0.0 || raw_min_v > 1.0 {
+                    continue;
+                }
                 let den = (u1[1] - u2[1]) * (u0[0] - u2[0]) + (u2[0] - u1[0]) * (u0[1] - u2[1]);
                 if den.abs() < 1e-12 {
                     continue;
@@ -231,10 +252,10 @@ impl UvGBuffer {
                     corners: [c0, c1, c2],
                 });
 
-                let min_u = u0[0].min(u1[0]).min(u2[0]).clamp(0.0, 1.0);
-                let max_u = u0[0].max(u1[0]).max(u2[0]).clamp(0.0, 1.0);
-                let min_v = u0[1].min(u1[1]).min(u2[1]).clamp(0.0, 1.0);
-                let max_v = u0[1].max(u1[1]).max(u2[1]).clamp(0.0, 1.0);
+                let min_u = raw_min_u.clamp(0.0, 1.0);
+                let max_u = raw_max_u.clamp(0.0, 1.0);
+                let min_v = raw_min_v.clamp(0.0, 1.0);
+                let max_v = raw_max_v.clamp(0.0, 1.0);
 
                 let px0 = ((min_u * wf).floor() as i32 - 1).max(0) as u32;
                 let px1 = ((max_u * wf).ceil() as i32 + 1).min(w as i32 - 1).max(0) as u32;
@@ -312,9 +333,9 @@ impl UvGBuffer {
         let b1d = b1 as f64;
         let b2d = b2 as f64;
 
-        let p0 = mesh.verts[f.verts[c0]];
-        let p1 = mesh.verts[f.verts[c1]];
-        let p2 = mesh.verts[f.verts[c2]];
+        let p0 = *mesh.verts.get(*f.verts.get(c0)?)?;
+        let p1 = *mesh.verts.get(*f.verts.get(c1)?)?;
+        let p2 = *mesh.verts.get(*f.verts.get(c2)?)?;
         let pos = p0 * b0 + p1 * b1d + p2 * b2d;
 
         let cross = (p1 - p0).cross(p2 - p0);
@@ -404,10 +425,32 @@ impl UvGBuffer {
         let u0 = f.uvs.get(c0).copied().unwrap_or([0.0, 0.0]);
         let u1 = f.uvs.get(c1).copied().unwrap_or([0.0, 0.0]);
         let u2 = f.uvs.get(c2).copied().unwrap_or([0.0, 0.0]);
-        let p0 = mesh.verts[f.verts[c0]];
-        let p1 = mesh.verts[f.verts[c1]];
-        let p2 = mesh.verts[f.verts[c2]];
+        let p0 = *mesh.verts.get(*f.verts.get(c0)?)?;
+        let p1 = *mesh.verts.get(*f.verts.get(c1)?)?;
+        let p2 = *mesh.verts.get(*f.verts.get(c2)?)?;
         Some(([u0, u1, u2], [p0, p1, p2]))
+    }
+
+    /// Returns the triangle corner vertex indices `[v0, v1, v2]` and clamped barycentric weights
+    /// `[b0, b1, b2]` at covered texel `index`.
+    pub fn texel_corners_and_bary(
+        &self,
+        mesh: &PolyMesh,
+        index: usize,
+    ) -> Option<([usize; 3], [f64; 3])> {
+        let tid = *self.tri.get(index)?;
+        if tid == NO_TRI {
+            return None;
+        }
+        let tref = self.tri_refs.get(tid as usize)?;
+        let f = mesh.faces.get(tref.face)?;
+        let [c0, c1, c2] = tref.corners;
+        let v0 = *f.verts.get(c0)?;
+        let v1 = *f.verts.get(c1)?;
+        let v2 = *f.verts.get(c2)?;
+        let [b1, b2] = self.bary[index];
+        let b0 = (1.0 - b1 - b2).clamp(0.0, 1.0) as f64;
+        Some(([v0, v1, v2], [b0, b1 as f64, b2 as f64]))
     }
 }
 
@@ -425,8 +468,10 @@ pub fn extract_uv_seams(mesh: &PolyMesh) -> Vec<UvSeamEdge> {
     struct HalfEdge {
         tri: usize,
         uvs: [[f32; 2]; 2],
+        interior: [f32; 2],
     }
 
+    let nv = mesh.verts.len();
     let mut edges: BTreeMap<EdgeKey, Vec<HalfEdge>> = BTreeMap::new();
     let mut tri_idx = 0usize;
     for (fi, f) in mesh.faces.iter().enumerate() {
@@ -438,16 +483,30 @@ pub fn extract_uv_seams(mesh: &PolyMesh) -> Vec<UvSeamEdge> {
             for e in 0..3 {
                 let ca = cs[e];
                 let cb = cs[(e + 1) % 3];
-                let ka = quant_pos(mesh.verts[f.verts[ca]], inv_tol);
-                let kb = quant_pos(mesh.verts[f.verts[cb]], inv_tol);
+                let cc = cs[(e + 2) % 3];
+                let va = f.verts[ca];
+                let vb = f.verts[cb];
+                if va >= nv || vb >= nv {
+                    continue;
+                }
+                let ka = quant_pos(mesh.verts[va], inv_tol);
+                let kb = quant_pos(mesh.verts[vb], inv_tol);
+                if ka == kb {
+                    continue;
+                }
                 let uva = f.uvs[ca];
                 let uvb = f.uvs[cb];
+                let interior = f.uvs[cc];
                 let (key, uvs) = if ka <= kb {
                     ((ka, kb), [uva, uvb])
                 } else {
                     ((kb, ka), [uvb, uva])
                 };
-                edges.entry(key).or_default().push(HalfEdge { tri: tri_idx, uvs });
+                edges.entry(key).or_default().push(HalfEdge {
+                    tri: tri_idx,
+                    uvs,
+                    interior,
+                });
             }
             tri_idx += 1;
         }
@@ -471,74 +530,90 @@ pub fn extract_uv_seams(mesh: &PolyMesh) -> Vec<UvSeamEdge> {
                 b_tri: b.tri,
                 a_uv: a.uvs,
                 b_uv: b.uvs,
+                interior_a: a.interior,
+                interior_b: b.interior,
             });
         }
     }
     seams
 }
 
-/// Groups triangulated triangles into connected UV islands based on shared `(vertex, quantized_uv)` edges.
+/// Groups triangulated triangles into connected UV islands based on shared `(welded_3d_pos, quantized_uv)` edges.
 pub fn partition_uv_islands(mesh: &PolyMesh) -> UvIslandPartition {
-    let mut tris: Vec<[usize; 3]> = Vec::new();
-    let mut tri_uvs: Vec<[[f32; 2]; 3]> = Vec::new();
+    let bb = mesh.aabb();
+    let diag = if bb.is_valid() {
+        (bb.max - bb.min).len().max(1e-6)
+    } else {
+        1.0
+    };
+    let inv_tol = 1.0 / (diag * 1e-5);
+    let nv = mesh.verts.len();
+
+    type UvCorner = ((i64, i64, i64), (i32, i32));
+    let mut adj_map: BTreeMap<(UvCorner, UvCorner), Vec<usize>> = BTreeMap::new();
+    let mut n = 0usize;
     for (fi, f) in mesh.faces.iter().enumerate() {
         if f.uvs.len() != f.verts.len() {
             continue;
         }
         for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
-            tris.push([f.verts[c0], f.verts[c1], f.verts[c2]]);
-            tri_uvs.push([f.uvs[c0], f.uvs[c1], f.uvs[c2]]);
+            let cs = [c0, c1, c2];
+            let ti = n;
+            n += 1;
+            for e in 0..3 {
+                let ca = cs[e];
+                let cb = cs[(e + 1) % 3];
+                let va = f.verts[ca];
+                let vb = f.verts[cb];
+                if va >= nv || vb >= nv {
+                    continue;
+                }
+                let k0: UvCorner = (quant_pos(mesh.verts[va], inv_tol), quant_uv(f.uvs[ca]));
+                let k1: UvCorner = (quant_pos(mesh.verts[vb], inv_tol), quant_uv(f.uvs[cb]));
+                if k0 == k1 {
+                    continue;
+                }
+                let key = if k0 <= k1 { (k0, k1) } else { (k1, k0) };
+                adj_map.entry(key).or_default().push(ti);
+            }
         }
     }
-    let n = tris.len();
     if n == 0 {
         return UvIslandPartition::default();
     }
 
-    type UvCorner = (usize, (i32, i32));
-    let mut adj_map: BTreeMap<(UvCorner, UvCorner), Vec<usize>> = BTreeMap::new();
-    for ti in 0..n {
-        for e in 0..3 {
-            let e2 = (e + 1) % 3;
-            let k0: UvCorner = (tris[ti][e], quant_uv(tri_uvs[ti][e]));
-            let k1: UvCorner = (tris[ti][e2], quant_uv(tri_uvs[ti][e2]));
-            let key = if k0 <= k1 { (k0, k1) } else { (k1, k0) };
-            adj_map.entry(key).or_default().push(ti);
+    let mut parent: Vec<usize> = (0..n).collect();
+    fn find_root(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
         }
+        x
     }
-
-    let mut nbrs: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
     for group in adj_map.values() {
         if group.len() < 2 {
             continue;
         }
-        for &a in group {
-            for &b in group {
-                if a != b {
-                    nbrs[a].insert(b);
-                }
+        let r0 = find_root(&mut parent, group[0]);
+        for &b in &group[1..] {
+            let rb = find_root(&mut parent, b);
+            if r0 != rb {
+                parent[rb] = r0;
             }
         }
     }
 
-    let mut tri_island = vec![u32::MAX; n];
-    let mut stack = Vec::new();
+    let mut root_to_id: BTreeMap<usize, u32> = BTreeMap::new();
+    let mut tri_island = vec![0u32; n];
     let mut island_id = 0u32;
-    for start in 0..n {
-        if tri_island[start] != u32::MAX {
-            continue;
-        }
-        tri_island[start] = island_id;
-        stack.push(start);
-        while let Some(cur) = stack.pop() {
-            for &nx in &nbrs[cur] {
-                if tri_island[nx] == u32::MAX {
-                    tri_island[nx] = island_id;
-                    stack.push(nx);
-                }
-            }
-        }
-        island_id += 1;
+    for i in 0..n {
+        let r = find_root(&mut parent, i);
+        let id = *root_to_id.entry(r).or_insert_with(|| {
+            let cur = island_id;
+            island_id += 1;
+            cur
+        });
+        tri_island[i] = id;
     }
 
     UvIslandPartition {

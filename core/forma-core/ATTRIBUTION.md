@@ -37,7 +37,7 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/LICENSE`: Upstream GPL-3.0-or-later LICENSE copied from upstream repository root.
 - `core/forma-core/examples/kernel_quality.rs`: Prompt 31 M0/D9: Forma kernel quality & baseline measurement probe.
 - `core/forma-core/src/enhanced/boolean.rs`: Prompt 31 M5: Deterministic SoS micro-perturbation recovery for overlapping coplanar booleans.
-- `core/forma-core/src/enhanced/bvh.rs`: TextureCraft integration P1: Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb queries.
+- `core/forma-core/src/enhanced/bvh.rs`: TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb queries.
 - `core/forma-core/src/enhanced/loft.rs`: Prompt 31 M2: Chord-length C2 cubic spline loft refinement with minimax dihedral allocation.
 - `core/forma-core/src/enhanced/mod.rs`: Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash.
 - `core/forma-core/src/enhanced/quality.rs`: Universal Geometry Engine: Unified deterministic GeometryQualityReport and assembly contact verification.
@@ -48,8 +48,8 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-core/src/enhanced/surface_signals.rs`: Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, bent_normals, thickness, geodesic boundary_dist, axis_height, convex edge_wear).
 - `core/forma-core/src/enhanced/surfaces.rs`: Universal Geometry Unification Phase 1: Generic watertight capsule, tapered capsule, open surface sheet, conformal spherical patch, topology-frozen dynamic ribbon, analytical UVs, and radial/cavity/halfspace deformers.
 - `core/forma-core/src/enhanced/sweep.rs`: Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep.
-- `core/forma-core/src/enhanced/transfer.rs`: TextureCraft integration P1: High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness.
-- `core/forma-core/src/enhanced/uv_gbuffer.rs`: TextureCraft integration P1: Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors.
+- `core/forma-core/src/enhanced/transfer.rs`: TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness.
+- `core/forma-core/src/enhanced/uv_gbuffer.rs`: TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors.
 - `core/forma-core/src/verify.rs`: Pure-Rust geometric verification (Chamfer, IoU, sliceability, UV overlap) ported from Forma bench scripts for native/WASM without Python.
 - `core/forma-core/tests/enhanced_boolean_tests.rs`: Prompt 31 M5: E4 coplanar boolean classification and verification tests.
 - `core/forma-core/tests/enhanced_loft_tests.rs`: Prompt 31 M2: E1a-E1g enhanced loft verification tests.

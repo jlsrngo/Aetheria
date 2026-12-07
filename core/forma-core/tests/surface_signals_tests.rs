@@ -296,3 +296,83 @@ fn enhanced_bvh_uv_gbuffer_transfer_and_signals_work_end_to_end() {
     assert_eq!(sig.thickness.len(), low.verts.len());
     assert!(sig.thickness.iter().all(|&t| t.is_finite() && (0.0..=1.0).contains(&t)));
 }
+
+#[test]
+fn bvh_boundary_slab_transfer_uv_and_thin_cage_reach_hold() {
+    use forma_core::enhanced::bvh::MeshBvh;
+    use forma_core::enhanced::transfer::{cage_reach, nearest_surface, transfer_surface};
+    use forma_core::enhanced::uv_gbuffer::{
+        compute_corner_tangents, partition_uv_islands, UvGBuffer,
+    };
+    use forma_core::uv::unwrap_lscm;
+
+    // 1. Axis-aligned ray lying exactly on bmax.z plane (dir.z == 0) must NOT false-miss.
+    let mut b = make_box(0.4, 0.4, 0.4, 1);
+    let bvh = MeshBvh::build(&b);
+    let hit = bvh
+        .intersect_closest(Vec3::new(-1.0, 0.0, 0.2), Vec3::new(1.0, 0.0, 0.0), 1e-6, 5.0)
+        .expect("boundary plane ray at z=0.2 must hit vertical face of box");
+    assert!((hit.pos.x + 0.2).abs() < 1e-6);
+
+    // 2. High-poly (>100 tris) UV transfer must look up high_bvh.tri_by_id, not BVH-reordered index.
+    let mut low = make_box(0.4, 0.4, 0.4, 1);
+    unwrap_lscm(&mut low, 45.0, 0.02).unwrap();
+    let mut high = make_sphere(0.28, 16, 12, 1);
+    unwrap_lscm(&mut high, 45.0, 0.02).unwrap();
+    let high_bvh = MeshBvh::build(&high);
+    assert!(high_bvh.tri_count() > 100);
+
+    let cn = low.compute_corner_normals();
+    let ct = compute_corner_tangents(&low).unwrap();
+    let gbuf = UvGBuffer::build(&low, None, 32, 32).unwrap();
+    let mut transferred = 0usize;
+    for idx in 0..gbuf.covered.len() {
+        if !gbuf.covered[idx] {
+            continue;
+        }
+        let sp = gbuf.surface(&low, &cn, &ct, idx).unwrap();
+        if let Some(th) = transfer_surface(&high, &high_bvh, &sp, 0.3, 0.3) {
+            let tri_ref = high_bvh.tri_by_id(th.surface.tri).expect("valid tri_by_id");
+            let u_min = tri_ref.uvs.iter().map(|u| u[0]).fold(f32::INFINITY, f32::min);
+            let u_max = tri_ref.uvs.iter().map(|u| u[0]).fold(f32::NEG_INFINITY, f32::max);
+            assert!(
+                th.surface.uv[0] >= u_min - 1e-4 && th.surface.uv[0] <= u_max + 1e-4,
+                "transferred UV {:?} outside source tri UV range [{u_min}, {u_max}]",
+                th.surface.uv
+            );
+            transferred += 1;
+        }
+    }
+    assert!(transferred > 20, "expected >=20 valid high-poly transfers, got {transferred}");
+    let ns = nearest_surface(&high, &high_bvh, Vec3::new(0.0, 0.0, 0.5), 2.0).unwrap();
+    let ns_tri = high_bvh.tri_by_id(ns.tri).unwrap();
+    let ns_umin = ns_tri.uvs.iter().map(|u| u[0]).fold(f32::INFINITY, f32::min);
+    let ns_umax = ns_tri.uvs.iter().map(|u| u[0]).fold(f32::NEG_INFINITY, f32::max);
+    assert!(ns.uv[0] >= ns_umin - 1e-4 && ns.uv[0] <= ns_umax + 1e-4);
+
+    // 3. Thin slab: cage_reach must NOT expand across the far wall (~0.02m) when offset is 0.002m.
+    let thin_low = make_box(1.0, 1.0, 0.02, 1);
+    let thin_high = make_box(1.004, 1.004, 0.024, 1);
+    let thin_bvh = MeshBvh::build(&thin_high);
+    let thin_reach = cage_reach(&thin_low, &thin_high, &thin_bvh);
+    assert!(
+        thin_reach.iter().all(|&r| r < 0.015),
+        "thin slab cage_reach should stay near surface (<0.015m), got {thin_reach:?}"
+    );
+
+    // 4. Split vertices sharing 3D position + UV must merge into a single UV island.
+    let mut split_mesh = PolyMesh::new();
+    let v0 = split_mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    let v1 = split_mesh.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    let v2 = split_mesh.add_vert(Vec3::new(1.0, 1.0, 0.0));
+    let v3 = split_mesh.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    let v4 = split_mesh.add_vert(Vec3::new(1.0, 1.0, 0.0));
+    let v5 = split_mesh.add_vert(Vec3::new(0.0, 1.0, 0.0));
+    let f0 = split_mesh.add_face(vec![v0, v1, v2], 1, None);
+    split_mesh.faces[f0].uvs = vec![[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]].into();
+    let f1 = split_mesh.add_face(vec![v3, v4, v5], 1, None);
+    split_mesh.faces[f1].uvs = vec![[0.0, 0.0], [1.0, 1.0], [0.0, 1.0]].into();
+    let part = partition_uv_islands(&split_mesh);
+    assert_eq!(part.island_count, 1, "split vertices with matching 3D pos + UV must merge");
+    let _ = &mut b;
+}

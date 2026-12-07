@@ -323,7 +323,11 @@ pub fn compute_surface_signals(
     let mut ao = vec![1.0f32; nv];
     let mut bent_normals = vec![Vec3::Z; nv];
     let mut thickness = vec![1.0f32; nv];
-    let thick_samples = (eff_samples / 2).clamp(4, 16) as u32;
+    let mut thick_samples = (eff_samples / 2).clamp(4, 16);
+    if budget.max_ao_ray_budget > 0 && nv.saturating_mul(thick_samples) > budget.max_ao_ray_budget {
+        thick_samples = (budget.max_ao_ray_budget / nv.max(1)).clamp(1, 16);
+    }
+    let thick_samples = thick_samples as u32;
     for i in 0..nv {
         let n = vert_normals[i];
         let (t, b) = orthonormal_basis(n);

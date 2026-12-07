@@ -9,6 +9,7 @@ use crate::mesh::PolyMesh;
 
 const SAH_BINS: usize = 12;
 const LEAF_SIZE: usize = 4;
+const MAX_BVH_DEPTH: usize = 56;
 const TRAVERSAL_COST: f64 = 1.25;
 const EDGE_SLACK: f64 = 1e-9;
 
@@ -67,6 +68,7 @@ struct BvhNode {
 pub struct MeshBvh {
     tris: Vec<BvhTri>,
     nodes: Vec<BvhNode>,
+    orig_to_bvh: Vec<usize>,
 }
 
 #[inline]
@@ -79,13 +81,30 @@ fn axis_val(v: Vec3, axis: usize) -> f64 {
 }
 
 #[inline]
-fn safe_inv(x: f64) -> f64 {
-    if x.abs() > 1e-18 {
-        1.0 / x
-    } else if x >= 0.0 {
-        1e18
+fn slab_axis(orig: f64, dir: f64, inv: f64, bmin: f64, bmax: f64) -> (f64, f64) {
+    if dir == 0.0 {
+        if orig < bmin || orig > bmax {
+            (f64::INFINITY, f64::NEG_INFINITY)
+        } else {
+            (f64::NEG_INFINITY, f64::INFINITY)
+        }
     } else {
-        -1e18
+        let t0 = (bmin - orig) * inv;
+        let t1 = (bmax - orig) * inv;
+        if t0 <= t1 {
+            (t0, t1)
+        } else {
+            (t1, t0)
+        }
+    }
+}
+
+#[inline]
+fn safe_inv(x: f64) -> f64 {
+    if x != 0.0 {
+        1.0 / x
+    } else {
+        0.0
     }
 }
 
@@ -99,22 +118,21 @@ fn aabb_surface_area(bmin: Vec3, bmax: Vec3) -> f64 {
 }
 
 #[inline]
-fn slab_t(orig: Vec3, inv_dir: Vec3, bmin: Vec3, bmax: Vec3, t_min: f64, t_max: f64) -> Option<f64> {
-    let t0x = (bmin.x - orig.x) * inv_dir.x;
-    let t1x = (bmax.x - orig.x) * inv_dir.x;
-    let t0y = (bmin.y - orig.y) * inv_dir.y;
-    let t1y = (bmax.y - orig.y) * inv_dir.y;
-    let t0z = (bmin.z - orig.z) * inv_dir.z;
-    let t1z = (bmax.z - orig.z) * inv_dir.z;
+fn slab_t(
+    orig: Vec3,
+    dir: Vec3,
+    inv_dir: Vec3,
+    bmin: Vec3,
+    bmax: Vec3,
+    t_min: f64,
+    t_max: f64,
+) -> Option<f64> {
+    let (tx0, tx1) = slab_axis(orig.x, dir.x, inv_dir.x, bmin.x, bmax.x);
+    let (ty0, ty1) = slab_axis(orig.y, dir.y, inv_dir.y, bmin.y, bmax.y);
+    let (tz0, tz1) = slab_axis(orig.z, dir.z, inv_dir.z, bmin.z, bmax.z);
 
-    let tmin = t_min
-        .max(t0x.min(t1x))
-        .max(t0y.min(t1y))
-        .max(t0z.min(t1z));
-    let tmax = t_max
-        .min(t0x.max(t1x))
-        .min(t0y.max(t1y))
-        .min(t0z.max(t1z));
+    let tmin = t_min.max(tx0).max(ty0).max(tz0);
+    let tmax = t_max.min(tx1).min(ty1).min(tz1);
     (tmax >= tmin).then_some(tmin)
 }
 
@@ -266,30 +284,36 @@ impl MeshBvh {
             }
         }
 
+        let total = tris.len();
         let mut bvh = Self {
-            nodes: Vec::with_capacity(tris.len().saturating_mul(2).max(1)),
+            nodes: Vec::with_capacity(total.saturating_mul(2).max(1)),
             tris,
+            orig_to_bvh: vec![0; total],
         };
         if !bvh.tris.is_empty() {
-            let total = bvh.tris.len();
             bvh.nodes.push(BvhNode {
                 bmin: Vec3::ZERO,
                 bmax: Vec3::ZERO,
                 first: 0,
                 count: total,
             });
-            bvh.subdivide(0, 0, total);
+            bvh.subdivide(0, 0, total, 0);
+            for (bvh_i, t) in bvh.tris.iter().enumerate() {
+                if t.tri < bvh.orig_to_bvh.len() {
+                    bvh.orig_to_bvh[t.tri] = bvh_i;
+                }
+            }
         }
         bvh
     }
 
-    fn subdivide(&mut self, node_idx: usize, start: usize, end: usize) {
+    fn subdivide(&mut self, node_idx: usize, start: usize, end: usize, depth: usize) {
         let (bmin, bmax, cmin, cmax) = self.bounds_range(start, end);
         self.nodes[node_idx].bmin = bmin;
         self.nodes[node_idx].bmax = bmax;
 
         let count = end - start;
-        if count <= LEAF_SIZE {
+        if count <= LEAF_SIZE || depth >= MAX_BVH_DEPTH {
             self.nodes[node_idx].first = start;
             self.nodes[node_idx].count = count;
             return;
@@ -299,14 +323,14 @@ impl MeshBvh {
         let c_ext = cmax - cmin;
 
         let mut best_cost = count as f64;
-        let mut best_axis = None;
-        let mut best_split_pos = 0.0f64;
+        let mut best_split: Option<(usize, usize, f64, f64)> = None;
 
         for axis in 0..3 {
             let ext = axis_val(c_ext, axis);
             if ext <= 1e-12 {
                 continue;
             }
+            let cmin_a = axis_val(cmin, axis);
             let scale = SAH_BINS as f64 / ext;
             let mut bin_count = [0usize; SAH_BINS];
             let mut bin_min = [Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY); SAH_BINS];
@@ -314,7 +338,7 @@ impl MeshBvh {
                 [Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY); SAH_BINS];
 
             for t in &self.tris[start..end] {
-                let b = (((axis_val(t.centroid, axis) - axis_val(cmin, axis)) * scale) as usize)
+                let b = (((axis_val(t.centroid, axis) - cmin_a) * scale) as usize)
                     .min(SAH_BINS - 1);
                 bin_count[b] += 1;
                 bin_min[b] = bin_min[b].min(t.bmin);
@@ -350,17 +374,18 @@ impl MeshBvh {
                     + (left_cnt[i] as f64 * left_area[i] + racc as f64 * right_area) / parent_area;
                 if cost < best_cost {
                     best_cost = cost;
-                    best_axis = Some(axis);
-                    best_split_pos = axis_val(cmin, axis) + (bi as f64 / SAH_BINS as f64) * ext;
+                    best_split = Some((axis, bi, cmin_a, scale));
                 }
             }
         }
 
-        let mid = if let Some(axis) = best_axis {
+        let mid = if let Some((axis, split_bin, cmin_a, scale)) = best_split {
             let mut i = start;
             let mut j = end;
             while i < j {
-                if axis_val(self.tris[i].centroid, axis) < best_split_pos {
+                let b = (((axis_val(self.tris[i].centroid, axis) - cmin_a) * scale) as usize)
+                    .min(SAH_BINS - 1);
+                if b < split_bin {
                     i += 1;
                 } else {
                     j -= 1;
@@ -368,7 +393,14 @@ impl MeshBvh {
                 }
             }
             if i == start || i == end {
-                start + count / 2
+                let half = count / 2;
+                self.tris[start..end].select_nth_unstable_by(half, |a, b| {
+                    axis_val(a.centroid, axis)
+                        .total_cmp(&axis_val(b.centroid, axis))
+                        .then_with(|| a.face.cmp(&b.face))
+                        .then_with(|| a.tri.cmp(&b.tri))
+                });
+                start + half
             } else {
                 i
             }
@@ -381,13 +413,14 @@ impl MeshBvh {
             } else {
                 2
             };
-            self.tris[start..end].sort_by(|a, b| {
+            let half = count / 2;
+            self.tris[start..end].select_nth_unstable_by(half, |a, b| {
                 axis_val(a.centroid, axis)
                     .total_cmp(&axis_val(b.centroid, axis))
                     .then_with(|| a.face.cmp(&b.face))
                     .then_with(|| a.tri.cmp(&b.tri))
             });
-            start + count / 2
+            start + half
         };
 
         let left_idx = self.nodes.len();
@@ -407,8 +440,8 @@ impl MeshBvh {
         self.nodes[node_idx].first = left_idx;
         self.nodes[node_idx].count = 0;
 
-        self.subdivide(left_idx, start, mid);
-        self.subdivide(right_idx, mid, end);
+        self.subdivide(left_idx, start, mid, depth + 1);
+        self.subdivide(right_idx, mid, end, depth + 1);
     }
 
     fn bounds_range(&self, start: usize, end: usize) -> (Vec3, Vec3, Vec3, Vec3) {
@@ -433,6 +466,12 @@ impl MeshBvh {
     #[inline]
     pub fn tris(&self) -> &[BvhTri] {
         &self.tris
+    }
+
+    /// Returns the triangle whose original pre-BVH index is `orig_tri`.
+    #[inline]
+    pub fn tri_by_id(&self, orig_tri: usize) -> Option<&BvhTri> {
+        self.orig_to_bvh.get(orig_tri).and_then(|&bi| self.tris.get(bi))
     }
 
     pub fn bounds(&self) -> Aabb {
@@ -467,17 +506,21 @@ impl MeshBvh {
             return None;
         }
         let inv_dir = Vec3::new(safe_inv(dir.x), safe_inv(dir.y), safe_inv(dir.z));
-        let mut stack = Vec::with_capacity(64);
-        stack.push(0usize);
+        if slab_t(origin, dir, inv_dir, self.nodes[0].bmin, self.nodes[0].bmax, t_min, t_max)
+            .is_none()
+        {
+            return None;
+        }
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
 
         let mut best_t = t_max;
         let mut best: Option<(usize, f64, f64)> = None;
 
-        while let Some(ni) = stack.pop() {
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp];
             let n = self.nodes[ni];
-            if slab_t(origin, inv_dir, n.bmin, n.bmax, t_min, best_t).is_none() {
-                continue;
-            }
             if n.count > 0 {
                 for ti in n.first..(n.first + n.count) {
                     let tr = &self.tris[ti];
@@ -494,20 +537,58 @@ impl MeshBvh {
             } else {
                 let l = n.first;
                 let r = l + 1;
-                let tl = slab_t(origin, inv_dir, self.nodes[l].bmin, self.nodes[l].bmax, t_min, best_t);
-                let tr = slab_t(origin, inv_dir, self.nodes[r].bmin, self.nodes[r].bmax, t_min, best_t);
+                let tl = slab_t(
+                    origin,
+                    dir,
+                    inv_dir,
+                    self.nodes[l].bmin,
+                    self.nodes[l].bmax,
+                    t_min,
+                    best_t,
+                );
+                let tr = slab_t(
+                    origin,
+                    dir,
+                    inv_dir,
+                    self.nodes[r].bmin,
+                    self.nodes[r].bmax,
+                    t_min,
+                    best_t,
+                );
                 match (tl, tr) {
                     (Some(dl), Some(dr)) => {
                         if dl < dr {
-                            stack.push(r);
-                            stack.push(l);
+                            if sp < 64 {
+                                stack[sp] = r;
+                                sp += 1;
+                            }
+                            if sp < 64 {
+                                stack[sp] = l;
+                                sp += 1;
+                            }
                         } else {
-                            stack.push(l);
-                            stack.push(r);
+                            if sp < 64 {
+                                stack[sp] = l;
+                                sp += 1;
+                            }
+                            if sp < 64 {
+                                stack[sp] = r;
+                                sp += 1;
+                            }
                         }
                     }
-                    (Some(_), None) => stack.push(l),
-                    (None, Some(_)) => stack.push(r),
+                    (Some(_), None) => {
+                        if sp < 64 {
+                            stack[sp] = l;
+                            sp += 1;
+                        }
+                    }
+                    (None, Some(_)) => {
+                        if sp < 64 {
+                            stack[sp] = r;
+                            sp += 1;
+                        }
+                    }
                     (None, None) => {}
                 }
             }
@@ -540,14 +621,18 @@ impl MeshBvh {
             return false;
         }
         let inv_dir = Vec3::new(safe_inv(dir.x), safe_inv(dir.y), safe_inv(dir.z));
-        let mut stack = Vec::with_capacity(64);
-        stack.push(0usize);
+        if slab_t(origin, dir, inv_dir, self.nodes[0].bmin, self.nodes[0].bmax, t_min, t_max)
+            .is_none()
+        {
+            return false;
+        }
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
 
-        while let Some(ni) = stack.pop() {
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp];
             let n = self.nodes[ni];
-            if slab_t(origin, inv_dir, n.bmin, n.bmax, t_min, t_max).is_none() {
-                continue;
-            }
             if n.count > 0 {
                 for ti in n.first..(n.first + n.count) {
                     let tr = &self.tris[ti];
@@ -558,8 +643,22 @@ impl MeshBvh {
                     }
                 }
             } else {
-                stack.push(n.first);
-                stack.push(n.first + 1);
+                let l = n.first;
+                let r = l + 1;
+                if slab_t(origin, dir, inv_dir, self.nodes[l].bmin, self.nodes[l].bmax, t_min, t_max)
+                    .is_some()
+                    && sp < 64
+                {
+                    stack[sp] = l;
+                    sp += 1;
+                }
+                if slab_t(origin, dir, inv_dir, self.nodes[r].bmin, self.nodes[r].bmax, t_min, t_max)
+                    .is_some()
+                    && sp < 64
+                {
+                    stack[sp] = r;
+                    sp += 1;
+                }
             }
         }
         false
@@ -573,19 +672,20 @@ impl MeshBvh {
 
     /// Exact branch-and-bound nearest point on the mesh within `max_dist_sq`.
     pub fn nearest_point(&self, query: Vec3, max_dist_sq: f64) -> Option<ClosestPoint> {
-        if self.nodes.is_empty() {
+        if self.nodes.is_empty()
+            || point_aabb_dist_sq(query, self.nodes[0].bmin, self.nodes[0].bmax) > max_dist_sq
+        {
             return None;
         }
         let mut best_d2 = max_dist_sq;
         let mut best: Option<(usize, f64, f64, Vec3)> = None;
-        let mut stack = Vec::with_capacity(64);
-        stack.push(0usize);
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
 
-        while let Some(ni) = stack.pop() {
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp];
             let n = self.nodes[ni];
-            if point_aabb_dist_sq(query, n.bmin, n.bmax) > best_d2 {
-                continue;
-            }
             if n.count > 0 {
                 for ti in n.first..(n.first + n.count) {
                     let tr = &self.tris[ti];
@@ -603,18 +703,22 @@ impl MeshBvh {
                 let dl = point_aabb_dist_sq(query, self.nodes[l].bmin, self.nodes[l].bmax);
                 let dr = point_aabb_dist_sq(query, self.nodes[r].bmin, self.nodes[r].bmax);
                 if dl <= dr {
-                    if dr <= best_d2 {
-                        stack.push(r);
+                    if dr <= best_d2 && sp < 64 {
+                        stack[sp] = r;
+                        sp += 1;
                     }
-                    if dl <= best_d2 {
-                        stack.push(l);
+                    if dl <= best_d2 && sp < 64 {
+                        stack[sp] = l;
+                        sp += 1;
                     }
                 } else {
-                    if dl <= best_d2 {
-                        stack.push(l);
+                    if dl <= best_d2 && sp < 64 {
+                        stack[sp] = l;
+                        sp += 1;
                     }
-                    if dr <= best_d2 {
-                        stack.push(r);
+                    if dr <= best_d2 && sp < 64 {
+                        stack[sp] = r;
+                        sp += 1;
                     }
                 }
             }
@@ -639,16 +743,18 @@ impl MeshBvh {
         })
     }
 
-    /// Collects internal BVH triangle indices whose bounds overlap `[box_min, box_max]`.
+    /// Collects original pre-BVH triangle indices whose bounds overlap `[box_min, box_max]`.
     pub fn query_aabb(&self, box_min: Vec3, box_max: Vec3) -> Vec<usize> {
         let mut out = Vec::new();
         if self.nodes.is_empty() {
             return out;
         }
-        let mut stack = Vec::with_capacity(64);
-        stack.push(0usize);
+        let mut stack = [0usize; 64];
+        let mut sp = 1usize;
 
-        while let Some(ni) = stack.pop() {
+        while sp > 0 {
+            sp -= 1;
+            let ni = stack[sp];
             let n = self.nodes[ni];
             if n.bmax.x < box_min.x
                 || n.bmin.x > box_max.x
@@ -669,12 +775,18 @@ impl MeshBvh {
                         && tr.bmax.z >= box_min.z
                         && tr.bmin.z <= box_max.z
                     {
-                        out.push(ti);
+                        out.push(tr.tri);
                     }
                 }
             } else {
-                stack.push(n.first);
-                stack.push(n.first + 1);
+                if sp < 64 {
+                    stack[sp] = n.first;
+                    sp += 1;
+                }
+                if sp < 64 {
+                    stack[sp] = n.first + 1;
+                    sp += 1;
+                }
             }
         }
         out

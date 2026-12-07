@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "9c463b78a80c6491a32f98d7331f259dec7d477fb56dcdf4aa7f3fdfb4aa1409",
+          "sha256": "4a92575dcb08c2632e01f1497d3b60bb5620e6e598f738296525288e63825154",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -53,8 +53,8 @@
         },
         "src/enhanced/bvh.rs": {
           "status": "overlay",
-          "sha256": "93aee516b5e2d39cf7c853e410e07830412ba875fc5ab79040ef837827f9cc5c",
-          "reason": "TextureCraft integration P1: Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb queries."
+          "sha256": "a2aefcf90b415993d3574fd6d4704ab00a7ce74ab4aa66160ac0303a7b769da6",
+          "reason": "TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb queries."
         },
         "src/enhanced/loft.rs": {
           "status": "overlay",
@@ -93,7 +93,7 @@
         },
         "src/enhanced/surface_signals.rs": {
           "status": "overlay",
-          "sha256": "4331fa19f486f2fac890b9327f28bf0cb4863d0e31ac5dfd26f649e932a4d5ee",
+          "sha256": "eeb248e990f7e277a3f9615d35879ab154be93b9ecd4d024a8aaf8dec539caa6",
           "reason": "Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, bent_normals, thickness, geodesic boundary_dist, axis_height, convex edge_wear)."
         },
         "src/enhanced/surfaces.rs": {
@@ -108,13 +108,13 @@
         },
         "src/enhanced/transfer.rs": {
           "status": "overlay",
-          "sha256": "c4cf00441a22f84781b9ba1c4513a92dd2e0fc67c775d47307d1d8099897d7a5",
-          "reason": "TextureCraft integration P1: High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness."
+          "sha256": "9da02dd377e632a9763f6789901d2922fd875d3360199e1bae23a84f6544ec1c",
+          "reason": "TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness."
         },
         "src/enhanced/uv_gbuffer.rs": {
           "status": "overlay",
-          "sha256": "e65229f96799ecea91dc5c7c3c0835f73e90f81e804ba6e73debb036b125a845",
-          "reason": "TextureCraft integration P1: Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors."
+          "sha256": "78e03924129c9eac8d41319f61e4af182d3491532ae0b5175123ca24f5010468",
+          "reason": "TextureCraft integration P1 (adapted from TextureCraft, Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors, MIT OR Apache-2.0): Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors."
         },
         "src/export.rs": {
           "status": "identical",
@@ -270,7 +270,7 @@
         },
         "tests/surface_signals_tests.rs": {
           "status": "overlay",
-          "sha256": "1f004bdc19e42c90362b012cc76c8fe512b23543e182c6236313946a21ae6476",
+          "sha256": "b93af655892ba151874a95736cc23cc010d0bfc9186d1517b4e77756fdd325fc",
           "reason": "Prompt 33 M1: G1a AO, G1b edge wear, and G1d curvature verification tests."
         },
         "tests/units_export.rs": {

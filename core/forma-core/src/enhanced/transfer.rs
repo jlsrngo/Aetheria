@@ -120,16 +120,23 @@ pub fn cage_reach(low: &PolyMesh, high: &PolyMesh, high_bvh: &MeshBvh) -> Vec<f6
     for i in 0..nv {
         let p = low.verts[i];
         let n = normals[i];
-        let mut d = 0.0f64;
-        if let Some(h_out) = high_bvh.intersect_closest(p, n, 0.0, max_probe) {
-            d = d.max(h_out.t);
-        }
-        if let Some(h_in) = high_bvh.intersect_closest(p, -n, 0.0, max_probe) {
-            d = d.max(h_in.t);
-        }
-        if d == 0.0 {
-            if let Some(cp) = high_bvh.nearest_point(p, max_probe * max_probe) {
-                d = cp.dist_sq.sqrt();
+        let nearest = high_bvh
+            .nearest_point(p, max_probe * max_probe)
+            .map(|cp| cp.dist_sq.sqrt());
+        let cap = nearest
+            .map(|nd| (4.0 * nd + min_reach).min(max_probe))
+            .unwrap_or(max_probe);
+        let h_out = high_bvh.intersect_closest(p, n, 0.0, cap);
+        let h_in = high_bvh.intersect_closest(p, -n, 0.0, cap);
+        let mut d = match (h_out, h_in) {
+            (Some(a), Some(b)) => a.t.min(b.t),
+            (Some(a), None) => a.t,
+            (None, Some(b)) => b.t,
+            (None, None) => nearest.unwrap_or(0.0),
+        };
+        if let Some(nd) = nearest {
+            if d == 0.0 {
+                d = nd;
             }
         }
         if d > 0.0 {
@@ -199,7 +206,7 @@ pub fn nearest_surface(
     max_dist: f64,
 ) -> Option<SurfacePoint> {
     let cp = high_bvh.nearest_point(point, max_dist * max_dist)?;
-    let tri_ref = high_bvh.tris().get(cp.tri)?;
+    let tri_ref = high_bvh.tri_by_id(cp.tri)?;
     let w = (1.0 - cp.bary[0] - cp.bary[1]).clamp(0.0, 1.0);
     let uv = [
         tri_ref.uvs[0][0] * (w as f32)
@@ -241,7 +248,7 @@ pub fn transfer_surface(
     let hit = high_bvh.intersect_closest_filtered(origin, dir, 0.0, ray_length, |tr| {
         dir.dot(tr.geo_normal) < 0.0
     })?;
-    let tri_ref = high_bvh.tris().get(hit.tri)?;
+    let tri_ref = high_bvh.tri_by_id(hit.tri)?;
     let w = (1.0 - hit.bary[0] - hit.bary[1]).clamp(0.0, 1.0);
     let uv = [
         tri_ref.uvs[0][0] * (w as f32)
@@ -280,7 +287,8 @@ pub fn hemisphere_occlusion_and_bent_normal(
     seed: u64,
 ) -> HemisphereSampleResult {
     let n = normal.normalized();
-    let gn = geo_normal.normalized();
+    let gn_raw = geo_normal.normalized();
+    let gn = if gn_raw.dot(n) < 0.0 { -gn_raw } else { gn_raw };
     let count = rays.max(4);
     let d_max = d_max.max(1e-6);
     let eps = (d_max * 1e-4).clamp(1e-6, 1e-3);
@@ -306,7 +314,7 @@ pub fn hemisphere_occlusion_and_bent_normal(
             continue;
         }
         accepted += 1;
-        let occ = match bvh.intersect_closest(start, dir, eps, d_max) {
+        let occ = match bvh.intersect_closest(start, dir, 1e-9, d_max) {
             Some(h) => {
                 let f = (h.t / d_max).clamp(0.0, 1.0);
                 // Smooth Hermite distance attenuation (`1 - 3f^2 + 2f^3`)
@@ -343,7 +351,8 @@ pub fn thickness_at(
     seed: u64,
 ) -> f32 {
     let n = -normal.normalized();
-    let gn = -geo_normal.normalized();
+    let gn_raw = -geo_normal.normalized();
+    let gn = if gn_raw.dot(n) < 0.0 { -gn_raw } else { gn_raw };
     let count = rays.max(4);
     let d_max = d_max.max(1e-6);
     let eps = (d_max * 1e-4).clamp(1e-6, 1e-3);
@@ -368,7 +377,7 @@ pub fn thickness_at(
             continue;
         }
         accepted += 1;
-        let dist = match bvh.intersect_closest(start, dir, eps, d_max) {
+        let dist = match bvh.intersect_closest(start, dir, 1e-9, d_max) {
             Some(h) => h.t.clamp(0.0, d_max),
             None => d_max,
         };
