@@ -8,9 +8,9 @@ use forma_core::enhanced::surface_signals::{compute_surface_signals, SurfaceSign
 use forma_core::math::Vec3;
 use forma_core::mesh::PolyMesh;
 use material_core::{
-    bake_anchored_visage_on_mesh, bake_material, evaluate_swatch_bundle,
+    bake_anchored_visage_on_mesh, bake_material, bake_mesh_maps, evaluate_swatch_bundle,
     synthesize_facial_surface_png, BakeParams, BakedMaterialMaps, CompiledGraph,
-    FacialSurfaceParams, ParamValue, PresetRegistry, ToonOverride,
+    FacialSurfaceParams, MeshMapKind, MeshMapSettings, ParamValue, PresetRegistry, ToonOverride,
 };
 use material_lang::{resolve_binding, MaterialSystem};
 use std::collections::BTreeMap;
@@ -101,8 +101,83 @@ pub fn bake_part_with_material_system(
         padding: 8,
         normal_strength: 1.0,
     };
-    let maps = bake_material(part_name, poly, &signals, &compiled, &params)?;
+    let mut maps = bake_material(part_name, poly, &signals, &compiled, &params)?;
+    enrich_baked_maps_with_mesh_maps(poly, &mut maps);
     Ok(Some((maps, resolved.graph.toon)))
+}
+
+fn poly_has_complete_uvs(poly: &PolyMesh) -> bool {
+    !poly.faces.is_empty()
+        && poly
+            .faces
+            .iter()
+            .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len())
+}
+
+/// Runs lean CPU raytraced mesh-map baking (`AmbientOcclusion`, `Thickness`, `BentNormal`, `Position`, `Id`)
+/// bounded to <=128px / 8 AO rays and transfers the raytraced channels onto [`BakedMaterialMaps`].
+pub fn enrich_baked_maps_with_mesh_maps(poly: &PolyMesh, maps: &mut BakedMaterialMaps) {
+    if !poly_has_complete_uvs(poly) || maps.width == 0 || maps.height == 0 {
+        return;
+    }
+    let bake_res = maps.width.max(maps.height).min(128).max(16);
+    let mut settings = MeshMapSettings::default();
+    settings.resolution = bake_res;
+    settings.ao_rays = 8;
+    settings.thickness_rays = 6;
+    settings.padding = 4;
+    settings.pull_push_diffusion = false;
+    settings.enabled = vec![
+        MeshMapKind::AmbientOcclusion,
+        MeshMapKind::Thickness,
+        MeshMapKind::BentNormal,
+        MeshMapKind::Position,
+        MeshMapKind::Id,
+    ];
+    let Ok(mesh_maps) = bake_mesh_maps(poly, None, &settings) else {
+        return;
+    };
+    maps.thickness_map = mesh_maps.thickness;
+    maps.bent_normal = mesh_maps.bent_normal;
+    maps.position_map = mesh_maps.position;
+    maps.id_map = mesh_maps.id;
+
+    if let Some(ref rt_ao) = mesh_maps.ao {
+        let mw = maps.width.max(1) as usize;
+        let mh = maps.height.max(1) as usize;
+        let rw = rt_ao.width.max(1);
+        let rh = rt_ao.height.max(1);
+        let mut upscaled_pixels = vec![255u8; mw * mh];
+        for y in 0..mh {
+            let fy = ((y as f32 + 0.5) / mh as f32) * (rh as f32) - 0.5;
+            let y0 = (fy.floor() as isize).clamp(0, rh as isize - 1) as usize;
+            let y1 = (y0 + 1).min(rh as usize - 1);
+            let wy = (fy - fy.floor()).clamp(0.0, 1.0);
+            for x in 0..mw {
+                let fx = ((x as f32 + 0.5) / mw as f32) * (rw as f32) - 0.5;
+                let x0 = (fx.floor() as isize).clamp(0, rw as isize - 1) as usize;
+                let x1 = (x0 + 1).min(rw as usize - 1);
+                let wx = (fx - fx.floor()).clamp(0.0, 1.0);
+                let s00 = rt_ao.pixels[y0 * rw as usize + x0] as f32;
+                let s10 = rt_ao.pixels[y0 * rw as usize + x1] as f32;
+                let s01 = rt_ao.pixels[y1 * rw as usize + x0] as f32;
+                let s11 = rt_ao.pixels[y1 * rw as usize + x1] as f32;
+                let top = s00 + (s10 - s00) * wx;
+                let bot = s01 + (s11 - s01) * wx;
+                let v = (top + (bot - top) * wy).round().clamp(0.0, 255.0) as u8;
+                upscaled_pixels[y * mw + x] = v;
+                let o_idx = (y * mw + x) * 4;
+                if o_idx < maps.orm.pixels.len() {
+                    maps.orm.pixels[o_idx] = maps.orm.pixels[o_idx].min(v);
+                }
+            }
+        }
+        maps.ao_map = Some(material_core::TextureGray {
+            width: maps.width,
+            height: maps.height,
+            pixels: upscaled_pixels,
+        });
+    }
 }
 
 #[allow(deprecated)]
@@ -214,4 +289,49 @@ pub fn paint_procedural_part_texture_png(
     let compiled = reg.compile_preset(preset_name, &overrides).ok()?;
     let bundle = evaluate_swatch_bundle(&compiled, size);
     bundle.albedo.encode_png().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use forma_core::primitives::make_box;
+    use forma_core::uv::unwrap_lscm;
+    use material_lang::eval_material_doc;
+
+    #[test]
+    fn bake_part_with_material_system_populates_raytraced_mesh_maps() {
+        let mut poly = make_box(0.5, 0.5, 0.5, 1);
+        unwrap_lscm(&mut poly, 45.0, 0.02).unwrap();
+        let reg = PresetRegistry::builtin();
+        let mut sys = MaterialSystem::new();
+        eval_material_doc(
+            &mut sys,
+            &reg,
+            r#"{
+                "version": 1,
+                "materials": {
+                    "m": { "preset": "woven_plain" }
+                },
+                "bindings": [
+                    { "select": "all", "material": "m" }
+                ]
+            }"#,
+        )
+        .unwrap();
+        let (maps, _) = bake_part_with_material_system(
+            "skirt",
+            None,
+            &poly,
+            [0.4, 0.5, 0.7, 1.0],
+            &sys,
+            &reg,
+        )
+        .unwrap()
+        .expect("bound part should bake");
+        assert!(maps.thickness_map.is_some());
+        assert!(maps.bent_normal.is_some());
+        assert!(maps.position_map.is_some());
+        assert!(maps.id_map.is_some());
+        assert!(maps.ao_map.is_some());
+    }
 }

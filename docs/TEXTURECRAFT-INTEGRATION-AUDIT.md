@@ -115,6 +115,27 @@ flowchart LR
 - Integrasi yang dilakukan **nyata dan teruji** (bukan hanya dokumentasi): seluruh test baru lulus dan `cargo check --workspace --tests` hijau, tanpa menambah crate TextureCraft sebagai dependency.
 - **Sisa pekerjaan bersifat penyambungan dan penyelesaian**, bukan porting dari nol: hubungkan `bake_mesh_maps` + smart material/paint ke engine, lengkapi opacity/alpha/double-sided, satukan BVH internal, dan tambahkan modul P2/P6 yang belum ada.
 
+### 0.5 Penyelesaian Batch 1 & Batch 2
+
+Pembaruan lanjutan di atas snapshot `fe612af` telah diselesaikan dalam dua batch tanpa menambah dependensi eksternal ataupun menyentuh `Cargo.toml`:
+
+- **Batch 1 (commit `53d6186`, `118ec34`, `b826e63`)**:
+  - `material-core`: memperluas `bake_mesh_maps` (per-vertex differential `per_vertex_face_reach`, pemetaan material ID high→low via nama material, normalisasi height berbasis permukaan/ray saat non-high-poly, dan `Id`/`Position`/mesh maps tambahan), `paint.rs`, serta `layers.rs` & preset smart material/mask.
+  - `aetheria-render` & `aetheria-engine`: menyambungkan `alpha_cutoff`, `double_sided`, `opacity_texture_idx`, serta perbaikan pemisahan `BakedMeshMaps` coverage vs material opacity dan `ATTRIBUTION.md` UTF-8.
+- **Batch 2A (`core/forma-core` & `scripts/forma-sync.mjs`)**:
+  - Menyatukan seluruh query BVH internal `spatial.rs` dan `features.rs` ke `enhanced/bvh.rs::MeshBvh` (plus guard non-finite/OOB face vertex dan query `query_aabb_into` / `point_within_dist_sq` / `visit_closest_aabb`).
+  - Menambahkan `enhanced/surface_view.rs::SurfaceTriMeshView`, `enhanced/tangents.rs` (`compute_welded_smooth_normals` opposing-shell 2-bucket + `compute_quad_aware_tangents` yang dihubungkan ke `uv_gbuffer::compute_corner_tangents`), Hammersley cosine-weighted + Cranley-Patterson + Hermite attenuation di `surface_signals.rs`, cache `OnceLock` `bvh` & `surface_signals` di `Scene::CachedPart`, serta varian selector `FaceSelector::{MatId, MaterialName, Lineage, UvIsland, SpatialSphere, SpatialBox}` dan `EdgeSelector::UvSeam`.
+  - Mendaftarkan overlay dan patch baru di `scripts/forma-sync.mjs`, `core/forma-core/ATTRIBUTION.md`, `core/forma-upstream.lock.json`, serta `core/forma-patches/forma-core/`.
+- **Batch 2B (`core/material-core` & `core/material-lang`)**:
+  - Menambahkan `tile.rs` (`TileImage` 64×64 CoW `u16`), `colorspace.rs` (`ColorSpace` Bradford + 12-bit sRGB LUT), `color_math.rs` (OKLab, perceptual HSL, highpass), `micro_detail.rs` (Sobel/DoG curvature, 16-arah micro-occlusion, 8-radius `CurvatureSizes`, Amanatides-Woo DDA `SeamPadMap`), `filters.rs` (`blur_f32`, `sharpen_f32`, `slope_blur_f32`, `warp_f32`, `bevel_f32`, `histogram_scan_f32`, `hsl_adjust_rgba`), `pbr_map.rs` (`classify_pbr_filename` & `detect_pbr_set`), dan `pack.rs` (`ChannelPackPreset`, `height_to_normal_rgba`, `combine_normals_rnm`, `dither_bayer8_u8`, `pack_pbr_channels`).
+  - Memperluas `layers.rs` (`MaskEffectDef`, `AnchorStageMap`, WASM-safe LRU `BelowCache`, `evaluate_smart_mask_with_anchors`, `bake_smart_material_with_cache`) dan `paint.rs` (`Symmetry`, `StrokeConfig`/`sample_stroke_points`, `EyeDepth`, `StencilSpec`, `PickupMode`, `SmudgeState`, `rasterize_3d_stroke_advanced`).
+- **Batch 2C (`core/aetheria-render` & `core/aetheria-engine`)**:
+  - Menambahkan dukungan `alpha_blend` MToon (`toon_blend_pipeline`/`toon_blend_nocull_pipeline` dan G-buffer `alpha_mtoon_*` tanpa menimpa MRT1–3) sehingga `gltf_actor.rs` tidak lagi mengalihkan `alpha_blend` ke `DrawKind::FacePatch`, serta menyambungkan `pbr_factors` scalar eksplisit ketika tanpa ORM texture (`has_explicit_pbr_factors`).
+  - Menghubungkan `enrich_baked_maps_with_mesh_maps` pada `bake_part_with_material_system` di `forma_texture_painter.rs` (mempopulasikan `thickness_map`, `bent_normal`, `position_map`, `id_map`, dan raytraced `ao_map`) serta menyalurkan `ao_texture_png` dan `alpha_blend` bertahap di `character_preview.rs`.
+- **Non-goal / cakupan tersisa yang disengaja**:
+  - `bake_mesh_maps` tetap single-threaded pure CPU (tanpa `rayon`/`std::thread::spawn`) demi menjaga keamanan WASM dan aturan pembekuan `Cargo.toml`.
+  - UI interaktif Studio 3D painting belum disambungkan pada tahap ini; API stroke/mask 3D sudah tersedia dan teruji di `core/material-core/src/paint.rs` dan `layers.rs`.
+
 ---
 
 ## 1. Pemetaan Kode TextureCraft

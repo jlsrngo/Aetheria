@@ -308,9 +308,11 @@ pub fn forma_auto_rig_scene_with_materials(
         albedo_png: Option<Vec<u8>>,
         normal_png: Option<Vec<u8>>,
         orm_png: Option<Vec<u8>>,
+        ao_png: Option<Vec<u8>>,
         emissive_png: Option<Vec<u8>>,
         height_png: Option<Vec<u8>>,
         opacity_png: Option<Vec<u8>>,
+        opacity_is_blend: bool,
         corner_tangents: Option<Vec<Vec<[f32; 4]>>>,
         toon: Option<material_core::ToonOverride>,
     }
@@ -318,10 +320,26 @@ pub fn forma_auto_rig_scene_with_materials(
     let encode_baked = |maps: material_core::BakedMaterialMaps,
                         toon: Option<material_core::ToonOverride>|
      -> Result<EncodedPartMaps, String> {
+        let opacity_has_alpha = maps
+            .opacity_map
+            .as_ref()
+            .is_some_and(|om| om.pixels.iter().any(|&v| v < 255));
+        let opacity_is_blend = maps
+            .opacity_map
+            .as_ref()
+            .is_some_and(|om| om.pixels.iter().any(|&v| v > 0 && v < 255));
         Ok(EncodedPartMaps {
             albedo_png: Some(maps.albedo.encode_png()?),
             normal_png: Some(maps.normal.encode_png()?),
             orm_png: Some(maps.orm.encode_png()?),
+            ao_png: match maps.ao_map {
+                Some(ref am)
+                    if am.pixels.first().is_some_and(|&f0| am.pixels.iter().any(|&v| v != f0)) =>
+                {
+                    Some(am.encode_png()?)
+                }
+                _ => None,
+            },
             emissive_png: match maps.emissive {
                 Some(em) => Some(em.encode_png()?),
                 None => None,
@@ -334,10 +352,12 @@ pub fn forma_auto_rig_scene_with_materials(
                 }
                 _ => None,
             },
-            opacity_png: match maps.opacity_map {
-                Some(ref om) if om.pixels.iter().any(|&v| v < 255) => Some(om.encode_png()?),
-                _ => None,
+            opacity_png: if opacity_has_alpha {
+                maps.opacity_map.as_ref().map(|om| om.encode_png()).transpose()?
+            } else {
+                None
             },
+            opacity_is_blend,
             corner_tangents: Some(maps.corner_tangents),
             toon,
         })
@@ -361,9 +381,11 @@ pub fn forma_auto_rig_scene_with_materials(
                     albedo_png: None,
                     normal_png: None,
                     orm_png: None,
+                    ao_png: None,
                     emissive_png: None,
                     height_png: None,
                     opacity_png: None,
+                    opacity_is_blend: false,
                     corner_tangents: None,
                     toon: None,
                 },
@@ -377,9 +399,11 @@ pub fn forma_auto_rig_scene_with_materials(
                     ),
                     normal_png: None,
                     orm_png: None,
+                    ao_png: None,
                     emissive_png: None,
                     height_png: None,
                     opacity_png: None,
+                    opacity_is_blend: false,
                     corner_tangents: None,
                     toon: None,
                 },
@@ -444,10 +468,14 @@ pub fn forma_auto_rig_scene_with_materials(
                     orm_texture_png: maps.orm_png.as_deref(),
                     emissive_texture_png: maps.emissive_png.as_deref(),
                     height_texture_png: maps.height_png.as_deref(),
-                    ao_texture_png: None,
+                    ao_texture_png: maps.ao_png.as_deref(),
                     opacity_texture_png: maps.opacity_png.as_deref(),
-                    alpha_cutoff: maps.opacity_png.as_ref().map(|_| 0.5),
-                    alpha_blend: false,
+                    alpha_cutoff: if !maps.opacity_is_blend && maps.opacity_png.is_some() {
+                        Some(0.5)
+                    } else {
+                        None
+                    },
+                    alpha_blend: maps.opacity_is_blend,
                     double_sided: part_double_sided,
                     normal_scale: 1.0,
                     ao_strength: 1.0,
