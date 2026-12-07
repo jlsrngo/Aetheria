@@ -18,7 +18,6 @@ members = [
   "core/material-core",
   "core/motion-core",
   "core/motion-lang",
-  "core/material-core",
   "core/material-lang",
   "core/rig-core",
   "core/rig-lang",

@@ -117,7 +117,7 @@ mod prompt_tests {
 
         let prompt = build_subagent_system_prompt("motion-designer", &dir.to_string_lossy());
         assert!(prompt.contains("/script/three.min.js"));
-        assert!(prompt.contains("preserveDrawingBuffer: true"));
+        assert!(prompt.contains("forma_pipe") && prompt.contains("aetheria-render"));
         assert!(prompt.contains("custom-3d-skill"));
         assert!(prompt.contains("OPTIONAL"));
         assert!(prompt.contains("<am_runtime_api_reference>"));

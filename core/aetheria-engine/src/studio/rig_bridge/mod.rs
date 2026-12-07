@@ -536,10 +536,17 @@ mod tests {
 
     #[test]
     fn fase2_renders_12s_720p_demo_mp4_via_wgpu_ffmpeg_pipe() {
-        let Some(_) = locate_ffmpeg_binary() else {
+        let Some(ff) = locate_ffmpeg_binary() else {
             println!("[fase2_skip] ffmpeg not found");
             return;
         };
+        if !crate::binary_locator::ffmpeg_supports_libx264(&ff) {
+            println!(
+                "[fase2_skip] ffmpeg at {} lacks libx264",
+                ff.display()
+            );
+            return;
+        }
         let out_mp4 = std::env::var("aetheria_render_DEMO_MP4")
             .map(PathBuf::from)
             .unwrap_or_else(|_| {

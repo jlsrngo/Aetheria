@@ -12,7 +12,6 @@ use aetheria_render::{
 };
 use glam::{EulerRot, Quat, Vec3};
 use image::{ImageBuffer, Rgba, RgbaImage};
-use std::collections::HashMap;
 use std::f32::consts::TAU;
 use std::io::Write;
 use std::path::PathBuf;
@@ -267,12 +266,13 @@ fn render_motion_video(
             manual_poses: Vec::new(),
             spring_bones: Vec::new(),
             proportions: Some("anime_hero".into()),
-            sprite_clips: HashMap::new(),
             model_path: Some(fname),
             model_animation: None,
             control_rig_keys: if let Some(mp_str) = markers_file {
-                aetheria_render::MarkerTrack::load_from_file(std::path::Path::new(mp_str))?
-                    .extract_control_rig_keys()
+                let raw = std::fs::read_to_string(mp_str)
+                    .map_err(|e| format!("read markers '{mp_str}': {e}"))?;
+                serde_json::from_str::<Vec<aetheria_render::ControlRigKeyframe>>(&raw)
+                    .map_err(|e| format!("parse control rig keyframes '{mp_str}': {e}"))?
             } else if control_rig_demo {
                 use aetheria_render::{ArmControl, ControlRigKeyframe, ControlRigPose, LegControl};
                 vec![
@@ -494,7 +494,6 @@ fn render_motion_video(
             } else {
                 Vec::new()
             },
-            marker_track_path: None,
             ..Default::default()
         }],
         timeline: if control_rig_demo || markers_file.is_some() {

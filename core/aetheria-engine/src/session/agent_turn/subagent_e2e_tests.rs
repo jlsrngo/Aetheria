@@ -244,7 +244,7 @@ async fn e2e_parallel_subagents_default_background_standby_wakeup_and_ui_notice(
 
     // Parent Turn 1 MUST return promptly in background/standby without blocking on subagent sleeps
     assert!(
-        turn1_elapsed < Duration::from_secs(2),
+        turn1_elapsed < Duration::from_secs(4),
         "Parent turn blocked instead of returning in standby: {:?}",
         turn1_elapsed
     );

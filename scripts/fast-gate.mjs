@@ -47,6 +47,7 @@ const changedMode = args.includes("--changed");
 const allowDirty = args.includes("--allow-dirty");
 const skipBuild = args.includes("--no-build") || args.includes("--quick");
 const dryRun = args.includes("--dry-run");
+const withSocial = args.includes("--with-social") || process.env.AETHERIA_SOCIAL_E2E === "1";
 const baseArg = (() => {
   const eq = args.find((a) => a.startsWith("--base="));
   if (eq) return eq.slice("--base=".length);
@@ -153,7 +154,7 @@ function buildFullPlan() {
     viteBuild: true,
     typecheck: true,
     vitest: true,
-    socialE2e: true,
+    socialE2e: withSocial,
     visualRegression: true,
     skipMotionInVisual: true,
     e2eSpecs: [],
@@ -272,17 +273,21 @@ async function runPlan(plan) {
     if (rustUnitOk && (plan.buildEngine || plan.socialE2e || plan.visualRegression)) {
       fase2.push(
         (async () => {
+          const runSocialE2e = plan.socialE2e && withSocial;
+          if (plan.socialE2e && !withSocial) {
+            console.log(
+              "[fast-gate] Melewati social-e2e (fitur `social` nonaktif pada build default; gunakan --with-social untuk menguji rute sosial).",
+            );
+          }
           if (plan.buildEngine) {
-            const built = await run(
-              "cargo",
-              ["build", "-p", "aetheria-engine", "--bin", "aetheria-engine"],
-              { label: "build-engine" },
-            ).then(record);
+            const buildArgs = ["build", "-p", "aetheria-engine", "--bin", "aetheria-engine"];
+            if (runSocialE2e) buildArgs.push("--features", "social");
+            const built = await run("cargo", buildArgs, { label: "build-engine" }).then(record);
             if (built.code !== 0) return;
           }
 
           const runtimeTasks = [];
-          if (plan.socialE2e) {
+          if (runSocialE2e) {
             runtimeTasks.push(
               (async () => {
                 await run(process.execPath, [socialScript], { label: "social-e2e-1" }).then(record);

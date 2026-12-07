@@ -196,7 +196,37 @@ pub fn locate_ffmpeg_binary() -> Option<PathBuf> {
         fixed.push(PathBuf::from("C:\\ffmpeg\\bin\\ffmpeg.exe"));
     }
 
-    fixed.into_iter().find(|p| p.is_file())
+    fixed.push(user_fallback_dir().join(bin_name));
+
+    let existing: Vec<PathBuf> = fixed.into_iter().filter(|p| p.is_file()).collect();
+    if let Some(capable) = existing.iter().find(|p| ffmpeg_supports_libx264(p)) {
+        return Some(capable.clone());
+    }
+    existing.into_iter().next()
+}
+
+/// Checks whether the FFmpeg binary at `bin` reports `libx264` encoder support.
+pub fn ffmpeg_supports_libx264(bin: &std::path::Path) -> bool {
+    let mut cmd = std::process::Command::new(bin);
+    cmd.args(["-hide_banner", "-encoders"]);
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    match cmd.output() {
+        Ok(out) => {
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            stdout.contains("libx264")
+        }
+        Err(_) => false,
+    }
+}
+
+#[inline]
+fn user_fallback_dir() -> PathBuf {
+    home_dir().join("AppData").join("Local")
 }
 
 fn find_executable_in_path_or_dirs(names: &[&str], extra_dirs: &[PathBuf]) -> Option<PathBuf> {

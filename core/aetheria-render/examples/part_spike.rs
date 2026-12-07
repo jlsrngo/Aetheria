@@ -18,12 +18,62 @@ use aetheria_render::schema::{
     ActorSpec, CameraBeat, RigFilmSpec, StageSpec, StyleOverride, TimelineBeat,
 };
 use aetheria_render::skeleton::WorldSkeleton;
-use aetheria_render::sprite_clip::{detect_corner_key_rgb, soft_matte_key_frame, RgbaFrame};
 use image::{ImageBuffer, Rgba, RgbaImage};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+struct RgbaFrame {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+fn detect_corner_key_rgb(frame: &RgbaFrame) -> [u8; 3] {
+    let w = frame.width.max(1) as usize;
+    let h = frame.height.max(1) as usize;
+    let sample = |x: usize, y: usize| -> [u32; 3] {
+        let i = (y * w + x) * 4;
+        [
+            frame.rgba.get(i).copied().unwrap_or(255) as u32,
+            frame.rgba.get(i + 1).copied().unwrap_or(255) as u32,
+            frame.rgba.get(i + 2).copied().unwrap_or(255) as u32,
+        ]
+    };
+    let corners = [
+        sample(0, 0),
+        sample(w - 1, 0),
+        sample(0, h - 1),
+        sample(w - 1, h - 1),
+    ];
+    let mut sum = [0u32; 3];
+    for c in corners {
+        sum[0] += c[0];
+        sum[1] += c[1];
+        sum[2] += c[2];
+    }
+    [(sum[0] / 4) as u8, (sum[1] / 4) as u8, (sum[2] / 4) as u8]
+}
+
+fn soft_matte_key_frame(frame: &mut RgbaFrame, key_rgb: [u8; 3], tolerance: f32) {
+    let tol = tolerance.max(1e-4);
+    let kr = key_rgb[0] as f32 / 255.0;
+    let kg = key_rgb[1] as f32 / 255.0;
+    let kb = key_rgb[2] as f32 / 255.0;
+    for px in frame.rgba.chunks_exact_mut(4) {
+        let dr = px[0] as f32 / 255.0 - kr;
+        let dg = px[1] as f32 / 255.0 - kg;
+        let db = px[2] as f32 / 255.0 - kb;
+        let dist = ((dr * dr + dg * dg + db * db) / 3.0).sqrt();
+        if dist <= tol * 0.5 {
+            px[3] = 0;
+        } else if dist < tol {
+            let t = ((dist - tol * 0.5) / (tol * 0.5)).clamp(0.0, 1.0);
+            px[3] = ((px[3] as f32) * t).round() as u8;
+        }
+    }
+}
 
 const RENDER_W: u32 = 512;
 const RENDER_H: u32 = 512;
@@ -347,11 +397,9 @@ fn build_aria_baseline_spec(yaw_deg: f32, pal: &PaletteMapping) -> Result<RigFil
             manual_poses: Vec::new(),
             spring_bones: Vec::new(),
             proportions: None,
-            sprite_clips: HashMap::new(),
             model_path: None,
             model_animation: None,
             control_rig_keys: Vec::new(),
-            marker_track_path: None,
             ..Default::default()
         }],
         timeline: vec![TimelineBeat {
