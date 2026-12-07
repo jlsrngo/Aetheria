@@ -197,7 +197,7 @@ pub fn forma_auto_rig_scene_with_materials(
     let mut part_names: Vec<String> = sess.scene.part_names();
     part_names.sort();
     if part_names.is_empty() {
-        return Err("[PERIKSA] forma_auto_rig_scene: scene has no named parts".into());
+        return Err("[CHECK] forma_auto_rig_scene: scene has no named parts".into());
     }
 
     let registry = PresetRegistry::builtin();
@@ -256,7 +256,7 @@ pub fn forma_auto_rig_scene_with_materials(
                 0.015,
                 forma_core::uv_policy::UvPolicy::baseline(),
             )
-            .map_err(|e| format!("[PERIKSA] unwrap Forma gagal pada bagian {name}: {e}"))?;
+            .map_err(|e| format!("[CHECK] Forma unwrap failed on part {name}: {e}"))?;
         }
         let mesh = poly_mesh_to_mesh_data(&conditioned);
         if mesh.vertices.is_empty() || mesh.indices.is_empty() {
@@ -281,7 +281,7 @@ pub fn forma_auto_rig_scene_with_materials(
         conditioned_parts.push(conditioned);
     }
     if converted.is_empty() {
-        return Err("[PERIKSA] forma_auto_rig_scene: all scene parts are empty".into());
+        return Err("[CHECK] forma_auto_rig_scene: all scene parts are empty".into());
     }
 
     // Ground character cleanly at y = 0 if slightly shifted
@@ -505,7 +505,7 @@ pub fn forma_auto_rig_arbitrary_scene(
     let mut part_names = sess.scene.part_names();
     part_names.sort();
     if part_names.is_empty() {
-        return Err("[PERIKSA] forma_auto_rig_arbitrary_scene: scene has no named parts".into());
+        return Err("[CHECK] forma_auto_rig_arbitrary_scene: scene has no named parts".into());
     }
     let mut meshes = std::collections::BTreeMap::new();
     let mut rig = rig_core::RigSystem::new();
@@ -527,7 +527,7 @@ pub fn forma_auto_rig_arbitrary_scene(
         }
     }
     if meshes.is_empty() {
-        return Err("[PERIKSA] forma_auto_rig_arbitrary_scene: all scene parts are empty".into());
+        return Err("[CHECK] forma_auto_rig_arbitrary_scene: all scene parts are empty".into());
     }
     let glb = aetheria_render::rig_core_bridge::export_arbitrary_rig_glb_bytes(&meshes, &rig)?;
     let ver = verify_rigged_glb_bytes(&glb, "forma_arbitrary_rigged.glb")?;
@@ -601,7 +601,7 @@ pub fn render_rigged_character_preview_png_with_options(
             &mut items,
         );
         if items.is_empty() {
-            return Err("[PERIKSA] MToon preview produced no draw items".into());
+            return Err("[CHECK] MToon preview produced no draw items".into());
         }
         let rgba = renderer.render_frame_rgba(panel, panel, bg, light, &cam, &items)?;
         let src_row = (panel * 4) as usize;

@@ -61,10 +61,10 @@ pub struct FilmQcReport {
 /// Parses an uncompressed 16-bit PCM WAV file directly without requiring external processes.
 pub fn analyze_wav_pcm_metrics(wav_path: &Path) -> Result<WavPcmMetrics, String> {
     let bytes = std::fs::read(wav_path)
-        .map_err(|e| format!("Gagal membaca WAV '{}': {e}", wav_path.display()))?;
+        .map_err(|e| format!("Failed to read WAV '{}': {e}", wav_path.display()))?;
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(format!(
-            "Header WAV tidak valid pada '{}'",
+            "Invalid WAV header on '{}'",
             wav_path.display()
         ));
     }
@@ -89,10 +89,10 @@ pub fn analyze_wav_pcm_metrics(wav_path: &Path) -> Result<WavPcmMetrics, String>
         }
         pos = payload_start + chunk_len + (chunk_len % 2);
     }
-    let data = data_slice.ok_or_else(|| "Chunk 'data' tidak ditemukan di WAV".to_string())?;
+    let data = data_slice.ok_or_else(|| "Chunk 'data' not found in WAV".to_string())?;
     let total_samples = data.len() / 2;
     if total_samples == 0 {
-        return Err("Data PCM WAV kosong".to_string());
+        return Err("Empty WAV PCM data".to_string());
     }
 
     let mut peak_linear = 0.0f64;
@@ -131,7 +131,7 @@ pub fn analyze_wav_pcm_metrics(wav_path: &Path) -> Result<WavPcmMetrics, String>
 
 fn check_levels_json_activity(levels_path: &Path) -> Result<bool, String> {
     let raw = std::fs::read_to_string(levels_path)
-        .map_err(|e| format!("Gagal membaca levels.json '{}': {e}", levels_path.display()))?;
+        .map_err(|e| format!("Failed to read levels.json '{}': {e}", levels_path.display()))?;
     let val: Value = serde_json::from_str(&raw)
         .map_err(|e| format!("JSON korup pada '{}': {e}", levels_path.display()))?;
     let peaks = val
@@ -168,7 +168,7 @@ pub fn evaluate_film_qc(
                 shot_id: None,
                 audio_clip_id: None,
                 message: msg,
-                suggested_fix: "Perbaiki referensi atau durasi shot sesuai validator Fase 1."
+                suggested_fix: "Fix shot references or durations according to the Phase 1 validator."
                     .into(),
             });
         }
@@ -186,7 +186,7 @@ pub fn evaluate_film_qc(
                     shot_id: Some(shot.id.clone()),
                     audio_clip_id: None,
                     message: err,
-                    suggested_fix: "Gunakan BlendMode::Additive atau pisahkan window kinematika agar tidak saling Override.".into(),
+                    suggested_fix: "Use BlendMode::Additive or separate kinematic windows to avoid mutual Override conflicts.".into(),
                 });
             }
         }
@@ -228,7 +228,7 @@ pub fn evaluate_film_qc(
                         scene_id: Some(shot.scene_id.clone()),
                         shot_id: Some(shot.id.clone()),
                         audio_clip_id: None,
-                        message: format!("Shot '{}' terdeteksi frame gelap/blank (luma {:.3})", shot.id, sample.mean_luma),
+                        message: format!("Shot '{}' detected dark/blank frame (luma {:.3})", shot.id, sample.mean_luma),
                         suggested_fix: format!("Periksa pencahayaan/script render pada shot '{}', perbaiki lalu render parsial shot itu saja.", shot.id),
                     });
                 } else if sample.frame_delta_luma < 1e-4 && shot.duration_sec >= 1.0 {
@@ -267,7 +267,7 @@ pub fn evaluate_film_qc(
                         shot_id: Some(shot.id.clone()),
                         audio_clip_id: Some(clip.id.clone()),
                         message: format!(
-                            "Dialog '{}' ({:.2}s) melebihi durasi shot '{}' ({:.2}s)",
+                            "Dialogue '{}' ({:.2}s) exceeds shot '{}' duration ({:.2}s)",
                             clip.id, clip_dur, shot.id, shot.duration_sec
                         ),
                         suggested_fix: format!(
@@ -295,7 +295,7 @@ pub fn evaluate_film_qc(
                                 clip.id, metrics.peak_dbfs, metrics.clipping_samples
                             ),
                             suggested_fix: format!(
-                                "Turunkan gainDb klip '{}' minimal -3.0 dB dan normalisasi ulang.",
+                                "Lower gainDb for clip '{}' by at least -3.0 dB and re-normalize.",
                                 clip.id
                             ),
                         });
@@ -341,7 +341,7 @@ pub fn evaluate_film_qc(
                                     scene_id: clip.scene_id.clone(),
                                     shot_id: clip.shot_id.clone(),
                                     audio_clip_id: Some(clip.id.clone()),
-                                    message: format!("Envelope lip-sync '{}' tidak memiliki aktivitas vokal (>0.02)", lp),
+                                    message: format!("Lip-sync envelope '{}' has no vocal activity (>0.02)", lp),
                                     suggested_fix: format!("Re-ekstrak levels.json dari WAV dialog '{}'.", clip.asset_path),
                                 });
                             }
@@ -368,7 +368,7 @@ pub fn evaluate_film_qc(
                         shot_id: Some(pair[1].shot_id.clone()),
                         audio_clip_id: None,
                         message: format!(
-                            "Transisi pada clip '{}' ({} frame) melebihi setengah durasi shot tetangga ({} frame)",
+                            "Transition on clip '{}' ({} frames) exceeds half of adjacent shot duration ({} frames)",
                             pair[1].id, tr.duration_frames, max_tr
                         ),
                         suggested_fix: format!("Kurangi durationFrames transisi '{}' ke <= {max_tr}.", pair[1].id),

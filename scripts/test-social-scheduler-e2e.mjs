@@ -23,7 +23,7 @@ async function main() {
     const hj = await hr.json();
     assert.equal(hj?.healthy, true);
 
-    // 2. Failure path: invalid provider rejected with [PERIKSA]
+    // 2. Failure path: invalid provider rejected with [CHECK]
     const badAcc = await fetch(`${engineUrl}/api/studio/social/accounts`, {
       method: "POST",
       headers,
@@ -31,7 +31,7 @@ async function main() {
     });
     assert.equal(badAcc.status, 400);
     const badTxt = await badAcc.text();
-    assert.ok(badTxt.includes("[PERIKSA]"), `expected [PERIKSA], got: ${badTxt}`);
+    assert.ok(badTxt.includes("[CHECK]"), `expected [CHECK], got: ${badTxt}`);
 
     // 3. Connect social account -> verify masked token preview (never leaks raw secret)
     const secret = "tok_test_e2e_secret_987654321";

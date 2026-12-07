@@ -36,9 +36,9 @@ impl CapabilityAliasCatalog {
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("[PERIKSA] motion_capability_aliases.json tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] invalid motion_capability_aliases.json: {e}"))?;
         if parsed.version != 1 {
-            return Err("[PERIKSA] motion_capability_aliases.json version harus 1".into());
+            return Err("[CHECK] motion_capability_aliases.json version must be 1".into());
         }
         Ok(parsed)
     }
@@ -195,7 +195,7 @@ fn parse_canonical_capability(
     let refs: Vec<&str> = valid_names.iter().map(String::as_str).collect();
     let cand = closest_candidates(&norm, refs, 3);
     Err(format!(
-        "[PERIKSA] capability '{}' tidak dikenal di registry; didYouMean: {:?}",
+        "[CHECK] capability '{}' is unknown in registry; didYouMean: {:?}",
         raw, cand
     ))
 }
@@ -212,7 +212,7 @@ pub fn select_motion_features(
         && intent.scene_plan.is_none()
     {
         return Err(
-            "[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan"
+            "[CHECK] SceneMotionIntent requires summary, capabilities, actions, or scenePlan"
                 .to_string(),
         );
     }
@@ -259,7 +259,7 @@ pub fn select_motion_features_with_catalog(
         && intent.scene_plan.is_none()
     {
         return Err(
-            "[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan"
+            "[CHECK] SceneMotionIntent requires summary, capabilities, actions, or scenePlan"
                 .to_string(),
         );
     }
@@ -346,12 +346,12 @@ pub fn select_motion_features_with_catalog(
                 let cand = closest_candidates(&key, alias_keys.iter().copied(), 3);
                 if cand.first().is_some_and(|c| levenshtein(&key, c) <= 2) {
                     return Err(format!(
-                        "[PERIKSA] action '{}' tidak dikenal; didYouMean: {:?}",
+                        "[CHECK] action '{}' is unknown; didYouMean: {:?}",
                         raw_act, cand
                     ));
                 }
                 unsupported.push(format!(
-                    "action '{}' tidak ada di katalog kemampuan; pilih capabilities[] atau recipe eksplisit",
+                    "action '{}' is not in the capabilities catalog; select capabilities[] or an explicit recipe",
                     raw_act
                 ));
             }
@@ -481,7 +481,7 @@ pub fn select_motion_features_with_catalog(
             &mut unavailable_requests,
         ) {
             unsupported.push(format!(
-                "requestedExternal '{}' tidak tersedia di registry",
+                "requestedExternal '{}' is not available in registry",
                 raw
             ));
         }
@@ -527,7 +527,7 @@ pub fn select_motion_features_with_catalog(
     // Never silently pretend an empty free-text summary succeeded
     if active_caps.is_empty() && unavailable_requests.is_empty() && unsupported.is_empty() {
         unsupported.push(
-            "Tidak ada capabilities[] atau alias action eksplisit pada SceneMotionIntent; pilih capabilities[] lewat discover_capabilities atau gunakan recipe".to_string(),
+            "No capabilities[] or explicit action aliases in SceneMotionIntent; pick capabilities[] via discover_capabilities or use a recipe".to_string(),
         );
     }
 
@@ -752,7 +752,7 @@ mod tests {
             .contains(&MotionCapabilityId::CameraTracking));
         assert!(plan_exp.unsupported.is_empty());
 
-        // 2. >= 25 capability typos -> 100% rejected with [PERIKSA] and >= 90% top-1 didYouMean
+        // 2. >= 25 capability typos -> 100% rejected with [CHECK] and >= 90% top-1 didYouMean
         let typos = [
             ("locomotn", "locomotion"),
             ("locomoton", "locomotion"),
@@ -792,8 +792,8 @@ mod tests {
             )
             .unwrap_err();
             assert!(
-                err.contains("[PERIKSA]"),
-                "missing [PERIKSA] for {bad}: {err}"
+                err.contains("[CHECK]"),
+                "missing [CHECK] for {bad}: {err}"
             );
             if err.contains(&format!("didYouMean: [\"{expected}\"")) {
                 top1_hits += 1;

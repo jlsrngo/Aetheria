@@ -3,7 +3,7 @@
  * Repeatable live E2E test for Chickxel Blueprint Topic 4 (Pilar 3: Union-AABB Camera Fit & Hip-Height Ratio Retargeting):
  *   1. Renders multi-frame jumping+traveling scene under `camera: [{ mode: "union_fit", fitSamples: 24, margin: 0.08 }]` -> valid PNGs at t=0.0 & t=0.5 without clipping
  *   2. Generates a target VRM/GLB + Mixamo-prefixed animated source GLB in `os.tmpdir()`, retargets via `retargetClipPath`, renders preview & short MP4 -> valid H.264 stream
- *   3. Verifies negative paths (`margin: 0.9`, `retargetClipPath: "../bad.glb"`) fail cleanly with HTTP 400 `[PERIKSA]` / isolation error
+ *   3. Verifies negative paths (`margin: 0.9`, `retargetClipPath: "../bad.glb"`) fail cleanly with HTTP 400 `[CHECK]` / isolation error
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -228,7 +228,7 @@ async function main() {
       },
     });
     assert.equal(badMargin.status, 400);
-    assert.ok(String(badMargin.json?.error || "").includes("[PERIKSA]"));
+    assert.ok(String(badMargin.json?.error || "").includes("[CHECK]"));
 
     const badEscape = await req(stack.engineUrl, "/api/studio/rig/preview", {
       method: "POST",

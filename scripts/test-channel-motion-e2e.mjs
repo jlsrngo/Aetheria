@@ -69,7 +69,7 @@ async function main() {
     assert.ok(qaV2?.channels?.some((c) => c.ch === "wristFlickR"), "expected Tier 2 wristFlickR metric in qaV2");
     console.log(`CHANNEL_MOTION_QA_OK: ${qText.length} bytes, qaV2.status=${qaV2.status}`);
 
-    // Failure path: unknown channel via inlineChannelMotion must return loud [PERIKSA] without crash
+    // Failure path: unknown channel via inlineChannelMotion must return loud [CHECK] without crash
     const badSpec = {
       ...baseSpec,
       actors: [{
@@ -85,10 +85,10 @@ async function main() {
     });
     assert.ok(br.status >= 400 && br.status < 500, `expected 4xx on unknown channel, got ${br.status}`);
     const bText = await br.text();
-    assert.ok(bText.includes("[PERIKSA]"), `expected [PERIKSA] in error: ${bText}`);
+    assert.ok(bText.includes("[CHECK]"), `expected [CHECK] in error: ${bText}`);
     console.log("UNKNOWN_CHANNEL_FAILURE_OK:", bText.slice(0, 140));
 
-    // Failure path 2: unknown Tier 2 customChannels bone must also return loud [PERIKSA]
+    // Failure path 2: unknown Tier 2 customChannels bone must also return loud [CHECK]
     const badBoneSpec = {
       ...baseSpec,
       actors: [{
@@ -110,7 +110,7 @@ async function main() {
     });
     assert.ok(b2.status >= 400 && b2.status < 500, `expected 4xx on bad Tier 2 bone, got ${b2.status}`);
     const b2Text = await b2.text();
-    assert.ok(b2Text.includes("[PERIKSA]"), `expected [PERIKSA] in Tier 2 bone error: ${b2Text}`);
+    assert.ok(b2Text.includes("[CHECK]"), `expected [CHECK] in Tier 2 bone error: ${b2Text}`);
     console.log("UNKNOWN_TIER2_BONE_FAILURE_OK:", b2Text.slice(0, 140));
 
     const hr2 = await fetch(`${engineUrl}/api/health`, { headers: { Authorization: authHeader } });

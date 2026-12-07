@@ -119,7 +119,7 @@ async function main() {
     assert.equal(qData?.qaV2?.schema, "aetheria.channel_qa.v1");
     console.log(`UNIFIED_SKIN_QA_OK: status=${qData.qaV2.status}`);
 
-    // 3. Failure path: invalid blueprint bone + out-of-range morph rejected loudly with [PERIKSA]
+    // 3. Failure path: invalid blueprint bone + out-of-range morph rejected loudly with [CHECK]
     const badSpec = {
       ...spec,
       actors: [
@@ -140,7 +140,7 @@ async function main() {
     });
     const bText = await br.text();
     assert.notEqual(br.status, 200, `expected rejection for invalid morphs, got 200: ${bText}`);
-    assert.ok(bText.includes("[PERIKSA]"), `expected [PERIKSA] in rejection, got: ${bText}`);
+    assert.ok(bText.includes("[CHECK]"), `expected [CHECK] in rejection, got: ${bText}`);
     console.log("BLUEPRINT_NEGATIVE_GATE_OK:", bText.slice(0, 180));
   } finally {
     await stack.stop();

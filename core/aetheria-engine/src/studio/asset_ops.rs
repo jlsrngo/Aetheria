@@ -231,11 +231,11 @@ pub fn discover_asset_operations() -> Vec<AssetOperationDescriptor> {
 fn normalize_rel(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim().replace('\\', "/");
     if trimmed.is_empty() {
-        return Err("[PERIKSA] Asset path cannot be empty".to_string());
+        return Err("[CHECK] Asset path cannot be empty".to_string());
     }
     if trimmed.contains("..") || trimmed.starts_with('/') || trimmed.contains(':') {
         return Err(format!(
-            "[PERIKSA] Asset path '{}' must stay relative to the isolated workspace",
+            "[CHECK] Asset path '{}' must stay relative to the isolated workspace",
             raw
         ));
     }
@@ -249,11 +249,11 @@ pub fn validate_asset_pipeline_plan(
     plan: &AssetPipelinePlan,
 ) -> Result<ValidatedAssetPipeline, String> {
     if plan.plan_id.trim().is_empty() {
-        return Err("[PERIKSA] Asset pipeline planId cannot be empty".to_string());
+        return Err("[CHECK] Asset pipeline planId cannot be empty".to_string());
     }
     if plan.steps.is_empty() || plan.steps.len() > MAX_PIPELINE_STEPS {
         return Err(format!(
-            "[PERIKSA] Asset pipeline must contain 1..={} steps",
+            "[CHECK] Asset pipeline must contain 1..={} steps",
             MAX_PIPELINE_STEPS
         ));
     }
@@ -269,11 +269,11 @@ pub fn validate_asset_pipeline_plan(
 
     for step in &plan.steps {
         if step.step_id.trim().is_empty() {
-            return Err("[PERIKSA] Each asset step requires a non-empty stepId".to_string());
+            return Err("[CHECK] Each asset step requires a non-empty stepId".to_string());
         }
         let desc = catalog.get(&step.operation).ok_or_else(|| {
             format!(
-                "[PERIKSA] Unregistered asset operation '{:?}'",
+                "[CHECK] Unregistered asset operation '{:?}'",
                 step.operation
             )
         })?;
@@ -284,14 +284,14 @@ pub fn validate_asset_pipeline_plan(
         let out_abs = workspace_dir.join(&out_norm);
         if !contains_path(workspace_dir, &src_abs) || !contains_path(workspace_dir, &out_abs) {
             return Err(format!(
-                "[PERIKSA] Step '{}' escapes isolated workspace root",
+                "[CHECK] Step '{}' escapes isolated workspace root",
                 step.step_id
             ));
         }
 
         if step.preserve_source && src_norm == out_norm {
             return Err(format!(
-                "[PERIKSA] Step '{}' violates preserveSource: outputRel matches sourceRel ('{}')",
+                "[CHECK] Step '{}' violates preserveSource: outputRel matches sourceRel ('{}')",
                 step.step_id, src_norm
             ));
         }
@@ -299,7 +299,7 @@ pub fn validate_asset_pipeline_plan(
         if let Some(w) = step.max_width {
             if w == 0 || w > MAX_RASTER_DIM {
                 return Err(format!(
-                    "[PERIKSA] Step '{}' maxWidth {} outside [1, {}]",
+                    "[CHECK] Step '{}' maxWidth {} outside [1, {}]",
                     step.step_id, w, MAX_RASTER_DIM
                 ));
             }
@@ -307,7 +307,7 @@ pub fn validate_asset_pipeline_plan(
         if let Some(h) = step.max_height {
             if h == 0 || h > MAX_RASTER_DIM {
                 return Err(format!(
-                    "[PERIKSA] Step '{}' maxHeight {} outside [1, {}]",
+                    "[CHECK] Step '{}' maxHeight {} outside [1, {}]",
                     step.step_id, h, MAX_RASTER_DIM
                 ));
             }
@@ -422,6 +422,6 @@ mod tests {
             }],
         };
         let err2 = validate_asset_pipeline_plan(&ws, &escape).unwrap_err();
-        assert!(err2.contains("[PERIKSA]"), "got: {err2}");
+        assert!(err2.contains("[CHECK]"), "got: {err2}");
     }
 }

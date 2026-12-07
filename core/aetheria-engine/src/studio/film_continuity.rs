@@ -130,7 +130,7 @@ pub fn scaffold_film_project_from_story(
 ) -> Result<LoadedFilmBundle, String> {
     if !crate::paths::contains_path(ws_root, project_dir) {
         return Err(format!(
-            "[PERIKSA] Direktori proyek '{}' harus terisolasi di dalam workspace '{}'",
+            "[CHECK] Project directory '{}' must remain isolated inside workspace '{}'",
             project_dir.display(),
             ws_root.display()
         ));
@@ -442,7 +442,7 @@ pub fn check_film_continuity(bundle: &LoadedFilmBundle) -> ContinuityReport {
                     character_id: None,
                     prop_id: None,
                     message: format!(
-                        "Scene '{}' lighting '{}' berbeda dari Bible location '{}' ('{}')",
+                        "Scene '{}' lighting '{}' differs from Bible location '{}' ('{}')",
                         scene.id, scene.lighting_mood, scene.location_id, env.lighting_mood
                     ),
                 });

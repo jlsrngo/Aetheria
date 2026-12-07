@@ -117,7 +117,7 @@ impl FilmTimelineHistory {
             .cloned()
         else {
             return Err(format!(
-                "[PERIKSA] Checkpoint '{}' tidak ditemukan",
+                "[CHECK] Checkpoint '{}' not found",
                 checkpoint_id
             ));
         };
@@ -149,7 +149,7 @@ pub fn reorder_shot(
         .video_clips
         .iter()
         .position(|c| c.id == clip_id)
-        .ok_or_else(|| format!("[PERIKSA] Video clip '{}' tidak ditemukan", clip_id))?;
+        .ok_or_else(|| format!("[CHECK] Video clip '{}' not found", clip_id))?;
     let clamped = target_index.min(bundle.timeline.video_clips.len().saturating_sub(1));
     history.push_undo_state(&bundle.timeline, &bundle.audio);
     let moved = bundle.timeline.video_clips.remove(from);
@@ -169,7 +169,7 @@ pub fn trim_shot(
 ) -> Result<Vec<FilmTimelineWarning>, String> {
     if next_out_frame <= next_in_frame {
         return Err(format!(
-            "[PERIKSA] outFrame ({next_out_frame}) harus > inFrame ({next_in_frame})"
+            "[CHECK] outFrame ({next_out_frame}) must be > inFrame ({next_in_frame})"
         ));
     }
     let shot_id = bundle
@@ -178,7 +178,7 @@ pub fn trim_shot(
         .iter()
         .find(|c| c.id == clip_id)
         .map(|c| c.shot_id.clone())
-        .ok_or_else(|| format!("[PERIKSA] Video clip '{}' tidak ditemukan", clip_id))?;
+        .ok_or_else(|| format!("[CHECK] Video clip '{}' not found", clip_id))?;
 
     let new_dur_sec =
         f64::from(next_out_frame - next_in_frame) / f64::from(bundle.timeline.fps.max(1));
@@ -191,7 +191,7 @@ pub fn trim_shot(
                     code: "DIALOGUE_OVERRUN".into(),
                     clip_id: ac.id.clone(),
                     message: format!(
-                        "Dialog '{}' ({:.2}s) lebih panjang dari hasil trim shot '{}' ({:.2}s)",
+                        "Dialogue '{}' ({:.2}s) is longer than trimmed shot '{}' ({:.2}s)",
                         ac.id, ac_dur, shot_id, new_dur_sec
                     ),
                 });
@@ -226,12 +226,12 @@ pub fn split_shot(
         .video_clips
         .iter()
         .position(|c| c.id == clip_id)
-        .ok_or_else(|| format!("[PERIKSA] Video clip '{}' tidak ditemukan", clip_id))?;
+        .ok_or_else(|| format!("[CHECK] Video clip '{}' not found", clip_id))?;
     let target = bundle.timeline.video_clips[idx].clone();
     let span = target.out_frame.saturating_sub(target.in_frame);
     if offset_frame_in_clip == 0 || offset_frame_in_clip >= span {
         return Err(format!(
-            "[PERIKSA] Split offset {} harus berada di antara 1..{}",
+            "[CHECK] Split offset {} must be strictly within 1..{}",
             offset_frame_in_clip,
             span.saturating_sub(1)
         ));
@@ -267,7 +267,7 @@ pub fn set_transition(
 ) -> Result<(), String> {
     if !bundle.timeline.video_clips.iter().any(|c| c.id == clip_id) {
         return Err(format!(
-            "[PERIKSA] Video clip '{}' tidak ditemukan",
+            "[CHECK] Video clip '{}' not found",
             clip_id
         ));
     }
@@ -298,7 +298,7 @@ pub fn move_or_trim_audio_clip(
         || next_end_sec <= next_start_sec
     {
         return Err(format!(
-            "[PERIKSA] Rentang klip audio tidak valid: {}..{}",
+            "[CHECK] Invalid audio clip range: {}..{}",
             next_start_sec, next_end_sec
         ));
     }
@@ -308,7 +308,7 @@ pub fn move_or_trim_audio_clip(
         .iter()
         .find(|c| c.id == clip_id)
         .cloned()
-        .ok_or_else(|| format!("[PERIKSA] Audio clip '{}' tidak ditemukan", clip_id))?;
+        .ok_or_else(|| format!("[CHECK] Audio clip '{}' not found", clip_id))?;
 
     if target.track == AudioTrackKind::Dialogue && !target.allow_dialogue_overlap {
         for other in &bundle.audio.clips {
@@ -319,7 +319,7 @@ pub fn move_or_trim_audio_clip(
                 && next_end_sec > other.start_sec + 1e-4
             {
                 return Err(format!(
-                    "[PERIKSA] Overlap dialog dengan '{}' ({:.2}s..{:.2}s)",
+                    "[CHECK] Dialogue overlap with '{}' ({:.2}s..{:.2}s)",
                     other.id, other.start_sec, other.end_sec
                 ));
             }
@@ -462,7 +462,7 @@ fn apply_http_timeline_op(dir: &Path, payload: &TimelineOpPayload) -> axum::resp
             payload.end_sec.unwrap_or(0.0),
         ),
         other => Err(format!(
-            "[PERIKSA] Operasi timeline tidak dikenal: '{other}'"
+            "[CHECK] Unknown timeline operation: '{other}'"
         )),
     };
 

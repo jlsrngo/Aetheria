@@ -181,7 +181,7 @@ fn scenario_2_run_jump_land_with_ballistic_physics() {
         .expect("compile rig film for physics bake");
     assert!(
         rig_spec.stage.props.len() > 0,
-        "props harus terkuatkan sebagai stage.props di RigFilmSpec"
+        "props must be preserved as stage.props in RigFilmSpec"
     );
 }
 
@@ -231,7 +231,7 @@ fn scenario_3_two_actors_interaction_and_handoff() {
         .expect("compile rig film for props integration");
     assert!(
         rig_spec.stage.props.len() > 0,
-        "props harus ada pada stage.props RigFilmSpec"
+        "props must exist in RigFilmSpec stage.props"
     );
 
     let spec = PartnerHandoffSpec {
@@ -399,7 +399,7 @@ fn scenario_6_camera_tracking_follows_character() {
         .expect("compile rig film for camera tracking");
     assert!(
         rig_spec.camera.len() > 0,
-        "cameras harus ada pada RigFilmSpec"
+        "cameras must exist in RigFilmSpec"
     );
 
     let rt = UniversalMotionRuntime::with_builtin_evaluators();
@@ -427,7 +427,7 @@ fn scenario_6_camera_tracking_follows_character() {
 
 #[test]
 fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
-    // Part A: conflicting un-blended Base Overrides must be caught cleanly with `[PERIKSA]`
+    // Part A: conflicting un-blended Base Overrides must be caught cleanly with `[CHECK]`
     let bad = vec![
         MotionClaim {
             claim_id: "c_mocap".into(),
@@ -456,7 +456,7 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
     ];
     assert!(coordinate_motion_claims(&bad)
         .unwrap_err()
-        .starts_with("[PERIKSA]"));
+        .starts_with("[CHECK]"));
 
     // Part B: orchestrating mocap + locomotion + IK + carried physics prop + secondary executes cleanly
     let req = OrchestrateMotionRequest {
@@ -522,7 +522,7 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
         .expect("compile rig film for combined scenario");
     assert!(
         rig_spec.stage.props.len() > 0,
-        "props harus ada pada stage.props RigFilmSpec"
+        "props must exist in RigFilmSpec stage.props"
     );
 }
 

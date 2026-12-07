@@ -121,7 +121,7 @@ pub fn reject_forbidden_plan_fields(val: &Value, path: &str) -> Result<(), Strin
             for (k, v) in map {
                 if FORBIDDEN_PLAN_KEYS.contains(&k.as_str()) {
                     return Err(format!(
-                        "[PERIKSA] Field terlarang '{path}.{k}' tidak diizinkan pada rencana adegan; nyatakan konsep/beat/recipe saja"
+                        "[CHECK] Disallowed field '{path}.{k}' is not permitted in scene plan; specify concepts/beats/recipes only"
                     ));
                 }
                 reject_forbidden_plan_fields(v, &format!("{path}.{k}"))?;
@@ -143,21 +143,21 @@ pub fn compile_scene_plan_to_doc(
     fps: u32,
 ) -> Result<UniversalMotionDoc, String> {
     let raw_plan =
-        serde_json::to_value(plan).map_err(|e| format!("[PERIKSA] scenePlan JSON invalid: {e}"))?;
+        serde_json::to_value(plan).map_err(|e| format!("[CHECK] scenePlan JSON invalid: {e}"))?;
     reject_forbidden_plan_fields(&raw_plan, "scenePlan")?;
 
     if plan.beats.is_empty() && plan.physics.is_none() {
-        return Err("[PERIKSA] scenePlan wajib memiliki minimal 1 beat atau blok physics".into());
+        return Err("[CHECK] scenePlan must contain at least 1 beat or physics block".into());
     }
 
     let mut max_t = 0.0f32;
     for (idx, b) in plan.beats.iter().enumerate() {
         if b.id.trim().is_empty() {
-            return Err(format!("[PERIKSA] scenePlan.beats[{idx}].id wajib diisi"));
+            return Err(format!("[CHECK] scenePlan.beats[{idx}].id is required"));
         }
         if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[0] < 0.0 || b.t[1] <= b.t[0] {
             return Err(format!(
-                "[PERIKSA] scenePlan.beats[{}] ({}) rentang t {:?} tidak valid",
+                "[CHECK] scenePlan.beats[{}] ({}) has invalid time range t {:?}",
                 idx, b.id, b.t
             ));
         }

@@ -153,7 +153,7 @@ fn load_workspace_rig_spec_tolerant(
     let tol = aetheria_render::intent_feedback::inspect_rig_film_raw(&raw_val);
     let spec: RigFilmSpec = serde_json::from_value(tol.normalized_doc.clone()).map_err(|e| {
         (
-            format!("[PERIKSA] Skema '{}' tidak valid: {}", spec_rel, e),
+            format!("[CHECK] Invalid schema '{}': {}", spec_rel, e),
             Some(tol.clone()),
         )
     })?;
@@ -681,7 +681,7 @@ fn forma_load_assets(
         return Ok(Vec::new());
     };
     let arr = raw.as_array().ok_or_else(|| {
-        "[PERIKSA] `assets` must be an array of workspace-relative paths".to_string()
+        "[CHECK] `assets` must be an array of workspace-relative paths".to_string()
     })?;
     let mut loaded = Vec::with_capacity(arr.len());
     for v in arr {
@@ -689,7 +689,7 @@ fn forma_load_assets(
             .as_str()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| "[PERIKSA] `assets` entries must be non-empty strings".to_string())?;
+            .ok_or_else(|| "[CHECK] `assets` entries must be non-empty strings".to_string())?;
         sess.insert_workspace_asset(ws_root, rel)?;
         loaded.push(rel.to_string());
     }
@@ -705,7 +705,7 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
     if let Some(raw) = args.get("outputPaths") {
         let Some(arr) = raw.as_array() else {
             return Err(
-                json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` must be an array" }),
+                json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[CHECK] `outputPaths` must be an array" }),
             );
         };
         for v in arr {
@@ -713,7 +713,7 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
                 Some(s) => paths.push(s.to_string()),
                 None => {
                     return Err(
-                        json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` entries must be non-empty strings" }),
+                        json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[CHECK] `outputPaths` entries must be non-empty strings" }),
                     )
                 }
             }
@@ -733,7 +733,7 @@ fn forma_resolve_material_system(
     if let Some(rel) = forma_str_arg(args, "materialPath") {
         let abs = resolve_isolated_path(workspace_dir, rel)?;
         let src = std::fs::read_to_string(&abs)
-            .map_err(|e| format!("[PERIKSA] failed reading '{}': {e}", rel))?;
+            .map_err(|e| format!("[CHECK] failed reading '{}': {e}", rel))?;
         material_lang::eval_material_doc(&mut sys, &registry, &src)?;
         has_any = true;
     }
@@ -1009,7 +1009,7 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
         // eval (+ out[] + auto-critique) — upstream `forma eval` / MCP `eval` / `POST /v1/eval`.
         "forma_pipe" => {
             let Some(script) = forma_str_arg(args, "script") else {
-                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_pipe requires non-empty `script`" });
+                return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[CHECK] forma_pipe requires non-empty `script`" });
             };
             let persistent = args.get("session").and_then(Value::as_bool).unwrap_or(true);
             if persistent {
@@ -1035,16 +1035,16 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             let res = with_workspace_forma_session(ws_root, |sess| -> Result<String, String> {
                 match op.as_str() {
                     "checkpoint" => sess.tx(TxAction::Checkpoint(
-                        tag.ok_or("[PERIKSA] forma_tx checkpoint requires `tag`")?,
+                        tag.ok_or("[CHECK] forma_tx checkpoint requires `tag`")?,
                     )),
                     "rollback" => sess.tx(TxAction::Rollback(
-                        tag.ok_or("[PERIKSA] forma_tx rollback requires `tag`")?,
+                        tag.ok_or("[CHECK] forma_tx rollback requires `tag`")?,
                     )),
                     "undo" => sess.tx(TxAction::Undo),
                     "reset" => sess.tx(TxAction::Reset),
                     "status" => sess.inspect(InspectQuery::Overview),
                     other => Err(format!(
-                        "[PERIKSA] unknown txAction '{other}' (use checkpoint | rollback | undo | reset | status)"
+                        "[CHECK] unknown txAction '{other}' (use checkpoint | rollback | undo | reset | status)"
                     )),
                 }
             });
@@ -1129,7 +1129,7 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                 return match spec_topic(topic) {
                     Ok(spec) => json!({ "ok": true, "topic": topic, "spec": spec }),
                     Err(e) => {
-                        json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": format!("[PERIKSA] {e}") })
+                        json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": format!("[CHECK] {e}") })
                     }
                 };
             }
@@ -1159,7 +1159,7 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             let paths = match forma_collect_output_paths(args) {
                 Ok(p) if !p.is_empty() => p,
                 Ok(_) => {
-                    return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `outputPath` or `outputPaths`" })
+                    return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[CHECK] forma_export requires `outputPath` or `outputPaths`" })
                 }
                 Err(v) => return v,
             };
@@ -1273,7 +1273,7 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             match with_workspace_forma_session(ws_root, |sess| {
                 if sess.scene.part_names().is_empty() {
                     return Err(
-                        json!({ "ok": false, "errorCode": "FORMA_SESSION_EMPTY", "error": "[PERIKSA] forma_export: workspace Forma session is empty; run `forma_pipe` first or pass `script` / `inputPath`" }),
+                        json!({ "ok": false, "errorCode": "FORMA_SESSION_EMPTY", "error": "[CHECK] forma_export: workspace Forma session is empty; run `forma_pipe` first or pass `script` / `inputPath`" }),
                     );
                 }
                 forma_export_session_outputs(sess, workspace_dir, args, &paths, part)
@@ -1342,10 +1342,10 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                         ext,
                         args.get("orient").and_then(Value::as_bool).unwrap_or(false),
                     ),
-                    None => Err("[PERIKSA] forma_dfm export requires `outputPath`".to_string()),
+                    None => Err("[CHECK] forma_dfm export requires `outputPath`".to_string()),
                 },
                 other => Err(format!(
-                    "[PERIKSA] unknown printOp '{other}' (use check | prep | export | profiles)"
+                    "[CHECK] unknown printOp '{other}' (use check | prep | export | profiles)"
                 )),
             };
             let artifacts = match artifacts {
@@ -1392,7 +1392,7 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
                 return json!({
                     "ok": false,
                     "errorCode": "INVALID_CONSTRUCTION_IR",
-                    "error": format!("[PERIKSA] Invalid ConstructionIr JSON: {e}")
+                    "error": format!("[CHECK] Invalid ConstructionIr JSON: {e}")
                 });
             }
         };
@@ -1448,7 +1448,7 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
             session
                 .scene
                 .export_scene_bytes(&ext)
-                .map_err(|e| format!("[PERIKSA] {e}"))
+                .map_err(|e| format!("[CHECK] {e}"))
         };
         match bytes_res {
             Ok(bytes) => {
@@ -1548,7 +1548,7 @@ mod tests {
         assert_eq!(qa["qaV2"]["schema"], "aetheria.channel_qa.v1");
         assert!(tmp.join("output/rig-qa-strip.png").is_file());
 
-        // Unknown clip_id must be rejected cleanly by [PERIKSA]
+        // Unknown clip_id must be rejected cleanly by [CHECK]
         let mut bad_clip_spec = aetheria_render::demo_12s_film_spec();
         bad_clip_spec.timeline[0].clip_id = Some("wild_unknown_backflip".to_string());
         std::fs::write(
@@ -1562,7 +1562,7 @@ mod tests {
         assert!(bad_clip["error"]
             .as_str()
             .unwrap_or("")
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
 
         // Path traversal must be rejected cleanly
         let bad = execute_rig_studio(
@@ -1594,7 +1594,7 @@ mod tests {
         assert!(bad_topic["error"]
             .as_str()
             .unwrap_or("")
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
 
         for pass_idx in 0..2 {
             // M2 pass + M2 fail
@@ -1620,7 +1620,7 @@ mod tests {
             )
             .await;
             assert_eq!(bad_dp["ok"], false);
-            assert!(bad_dp["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
+            assert!(bad_dp["error"].as_str().unwrap_or("").contains("[CHECK]"));
             assert!(!bad_dp["suggestions"].as_array().unwrap().is_empty());
 
             // M3 fail -> apply RFC 6902 patch -> pass

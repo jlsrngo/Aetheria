@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 /**
  * Live API E2E test for closed motion-clip vocabulary (`motion_library.json`),
- * `[PERIKSA]` validator, `GET /api/studio/rig/clips`, and `TimelineBeat.clip_id`
+ * `[CHECK]` validator, `GET /api/studio/rig/clips`, and `TimelineBeat.clip_id`
  * QA + GPU MP4 render through a real `aetheria-engine` instance.
  *
  * Prerequisite:
@@ -96,7 +96,7 @@ async function main() {
     const outStat = fs.statSync(renderBody.data.outputPath);
     assert(outStat.size > 5000, `Rendered MP4 too small: ${outStat.size} bytes`);
 
-    // 6. Failure path 2: [PERIKSA] rejects unknown clip_id cleanly without crashing engine
+    // 6. Failure path 2: [CHECK] rejects unknown clip_id cleanly without crashing engine
     const badSpec = {
       ...qaSpec,
       timeline: [{ t: [0.0, 1.0], actor: 'a', base: 'walk', clip_id: 'wild_unknown_backflip' }],
@@ -107,7 +107,7 @@ async function main() {
       body: JSON.stringify({ workspaceDir: stack.workspaceDir, spec: badSpec }),
     });
     const badBody = await badRes.json();
-    assert(!badRes.ok && String(badBody?.error || '').includes('[PERIKSA]'), `Expected [PERIKSA] rejection, got ${badRes.status} ${JSON.stringify(badBody)}`);
+    assert(!badRes.ok && String(badBody?.error || '').includes('[CHECK]'), `Expected [CHECK] rejection, got ${badRes.status} ${JSON.stringify(badBody)}`);
 
     // Confirm engine still healthy after error path
     const healthAfter = await (await fetch(`${stack.engineUrl}/api/health`, { headers: authHeaders })).json();

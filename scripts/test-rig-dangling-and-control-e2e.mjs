@@ -396,7 +396,7 @@ async function main() {
       body: { workspaceDir: wsDir, spec: { ...nprSpec, render_profile: "bogus_shader" }, t: 0.2 },
     });
     assert.equal(badProfile.status, 400);
-    assert.ok(String(badProfile.json?.error || "").includes("[PERIKSA]"));
+    assert.ok(String(badProfile.json?.error || "").includes("[CHECK]"));
 
     const badPainterly = await req(stack.engineUrl, "/api/studio/rig/preview", {
       method: "POST",
@@ -404,7 +404,7 @@ async function main() {
       body: { workspaceDir: wsDir, spec: { ...nprSpec, painterly_strength: 5.0 }, t: 0.2 },
     });
     assert.equal(badPainterly.status, 400);
-    assert.ok(String(badPainterly.json?.error || "").includes("[PERIKSA]"));
+    assert.ok(String(badPainterly.json?.error || "").includes("[CHECK]"));
 
     const badPartSet = await req(stack.engineUrl, "/api/studio/rig/preview", {
       method: "POST",

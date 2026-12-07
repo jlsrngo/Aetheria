@@ -72,11 +72,11 @@ export function trimTimelineShot(
   nextOutFrame: number
 ): { timeline: FilmTimelineSchema; warnings: TimelineEditWarning[] } {
   if (nextInFrame < 0 || nextOutFrame <= nextInFrame) {
-    throw new Error(`[PERIKSA] Invalid trim bounds (${nextInFrame}..${nextOutFrame}) for '${clipId}'`);
+    throw new Error(`[CHECK] Invalid trim bounds (${nextInFrame}..${nextOutFrame}) for '${clipId}'`);
   }
   const target = timeline.videoClips.find((c) => c.id === clipId);
   if (!target) {
-    throw new Error(`[PERIKSA] Video clip '${clipId}' not found`);
+    throw new Error(`[CHECK] Video clip '${clipId}' not found`);
   }
   const newDurSec = (nextOutFrame - nextInFrame) / Math.max(1, timeline.fps);
   const warnings: TimelineEditWarning[] = [];
@@ -112,13 +112,13 @@ export function splitTimelineShot(
 ): FilmTimelineSchema {
   const idx = timeline.videoClips.findIndex((c) => c.id === clipId);
   if (idx < 0) {
-    throw new Error(`[PERIKSA] Video clip '${clipId}' not found`);
+    throw new Error(`[CHECK] Video clip '${clipId}' not found`);
   }
   const target = timeline.videoClips[idx];
   const span = target.outFrame - target.inFrame;
   if (offsetFrameInClip <= 0 || offsetFrameInClip >= span) {
     throw new Error(
-      `[PERIKSA] Split offset ${offsetFrameInClip} must be strictly within 1..${span - 1}`
+      `[CHECK] Split offset ${offsetFrameInClip} must be strictly within 1..${span - 1}`
     );
   }
   const splitAbs = target.inFrame + offsetFrameInClip;
@@ -163,18 +163,18 @@ export function moveOrTrimAudioClip(
   nextEndSec: number
 ): AudioArrangementSchema {
   if (!Number.isFinite(nextStartSec) || !Number.isFinite(nextEndSec) || nextStartSec < 0 || nextEndSec <= nextStartSec) {
-    throw new Error(`[PERIKSA] Invalid audio clip range ${nextStartSec}..${nextEndSec}`);
+    throw new Error(`[CHECK] Invalid audio clip range ${nextStartSec}..${nextEndSec}`);
   }
   const target = audio.clips.find((c) => c.id === clipId);
   if (!target) {
-    throw new Error(`[PERIKSA] Audio clip '${clipId}' not found`);
+    throw new Error(`[CHECK] Audio clip '${clipId}' not found`);
   }
   if (target.track === "dialogue" && !target.allowDialogueOverlap) {
     for (const other of audio.clips) {
       if (other.id !== clipId && other.track === "dialogue" && !other.allowDialogueOverlap) {
         if (nextStartSec < other.endSec - 1e-4 && nextEndSec > other.startSec + 1e-4) {
           throw new Error(
-            `[PERIKSA] Dialogue overlap with '${other.id}' (${other.startSec.toFixed(2)}s..${other.endSec.toFixed(2)}s)`
+            `[CHECK] Dialogue overlap with '${other.id}' (${other.startSec.toFixed(2)}s..${other.endSec.toFixed(2)}s)`
           );
         }
       }
@@ -261,7 +261,7 @@ export function restoreTimelineCheckpoint(
 ): FilmTimelineHistory {
   const cp = history.checkpoints.find((c) => c.id === checkpointId);
   if (!cp) {
-    throw new Error(`[PERIKSA] Checkpoint '${checkpointId}' not found`);
+    throw new Error(`[CHECK] Checkpoint '${checkpointId}' not found`);
   }
   return pushTimelineSnapshot(history, cp.snapshot);
 }

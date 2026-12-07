@@ -112,7 +112,7 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
         .map(str::trim)
         .unwrap_or("");
     if prompt.is_empty() {
-        return json!({ "ok": false, "error": "[PERIKSA] generate_image memerlukan `prompt` yang tidak kosong." });
+        return json!({ "ok": false, "error": "[CHECK] generate_image requires a non-empty `prompt`." });
     }
     let out_rel = args
         .get("outputPath")
@@ -121,7 +121,7 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
         .map(str::trim)
         .unwrap_or("");
     if out_rel.is_empty() {
-        return json!({ "ok": false, "error": "[PERIKSA] generate_image memerlukan `outputPath` relatif di dalam workspace." });
+        return json!({ "ok": false, "error": "[CHECK] generate_image requires a relative `outputPath` inside workspace." });
     }
     let preset = args
         .get("preset")
@@ -165,7 +165,7 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
             match tokio::fs::read(&ref_full).await {
                 Ok(bytes) => Some(BASE64_STANDARD.encode(bytes)),
                 Err(e) => {
-                    return json!({ "ok": false, "error": format!("Gagal membaca referenceImagePath '{}': {}", ref_rel, e) })
+                    return json!({ "ok": false, "error": format!("Failed to read referenceImagePath '{}': {}", ref_rel, e) })
                 }
             }
         } else {
@@ -178,7 +178,7 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
     let Some((provider, api_key)) = detect_image_provider_key() else {
         return json!({
             "ok": false,
-            "error": "Provider aktif belum mendukung pembuatan gambar; silakan unggah lembar cut-out langsung atau hubungkan provider Gemini/OpenAI."
+            "error": "Active provider does not support image generation yet; upload a cut-out sheet directly or connect a Gemini/OpenAI provider."
         });
     };
 
@@ -204,14 +204,14 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
                     let img_b64 = v["candidates"][0]["content"]["parts"]
                         .as_array()
                         .and_then(|arr| arr.iter().find_map(|p| p["inlineData"]["data"].as_str()))
-                        .ok_or_else(|| "Gemini tidak mengembalikan data gambar base64".to_string());
+                        .ok_or_else(|| "Gemini returned no base64 image data".to_string());
                     img_b64.and_then(|b| BASE64_STANDARD.decode(b).map_err(|e| e.to_string()))
                 }
                 Ok(resp) => Err(format!(
-                    "Gemini image API gagal dengan HTTP {}",
+                    "Gemini image API failed with HTTP {}",
                     resp.status()
                 )),
-                Err(e) => Err(format!("Gagal menghubungi Gemini image API: {}", e)),
+                Err(e) => Err(format!("Failed to call Gemini image API: {}", e)),
             }
         }
         _ => {
@@ -252,14 +252,14 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
                     let v: Value = resp.json().await.unwrap_or_default();
                     let b64 = v["data"][0]["b64_json"]
                         .as_str()
-                        .ok_or_else(|| "OpenAI tidak mengembalikan b64_json".to_string());
+                        .ok_or_else(|| "OpenAI returned no b64_json".to_string());
                     b64.and_then(|b| BASE64_STANDARD.decode(b).map_err(|e| e.to_string()))
                 }
                 Ok(resp) => Err(format!(
-                    "OpenAI image API gagal dengan HTTP {}",
+                    "OpenAI image API failed with HTTP {}",
                     resp.status()
                 )),
-                Err(e) => Err(format!("Gagal menghubungi OpenAI image API: {}", e)),
+                Err(e) => Err(format!("Failed to call OpenAI image API: {}", e)),
             }
         }
     };
@@ -268,11 +268,11 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
         Ok(bytes) => {
             if let Some(parent) = out_full.parent() {
                 if let Err(e) = tokio::fs::create_dir_all(parent).await {
-                    return json!({ "ok": false, "error": format!("Gagal membuat folder output: {}", e) });
+                    return json!({ "ok": false, "error": format!("Failed to create output folder: {}", e) });
                 }
             }
             if let Err(e) = tokio::fs::write(&out_full, &bytes).await {
-                return json!({ "ok": false, "error": format!("Gagal menyimpan PNG '{}': {}", out_rel, e) });
+                return json!({ "ok": false, "error": format!("Failed to save PNG '{}': {}", out_rel, e) });
             }
             json!({
                 "ok": true,
@@ -329,7 +329,7 @@ mod tests {
         )
         .await;
         assert_eq!(empty["ok"], false);
-        assert!(empty["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
+        assert!(empty["error"].as_str().unwrap_or("").contains("[CHECK]"));
 
         let bad_mode = execute_generate_image(
             &ws,

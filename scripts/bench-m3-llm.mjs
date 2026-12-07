@@ -11,7 +11,7 @@
  *     2. boots (tall leather left/right boots + cuff trim decal)
  *     3. cloak (rigid shoulder cape + embroidered border decal + brooch)
  *     - Condition A (0-round): vocab doc + task prompt -> part_spike validate-render
- *     - Condition B (1-round feedback): feeds [PERIKSA] error or 4-angle validate_sheet.png -> 1 revision -> validate-render
+ *     - Condition B (1-round feedback): feeds [CHECK] error or 4-angle validate_sheet.png -> 1 revision -> validate-render
  *  B) Prompt 21 RIG_API.md Open Authoring (N = 2 tasks x 2 conditions = 4 runs):
  *     1. char_def: custom CharacterDef JSON (<= 6 KiB) validated via live engine /api/studio/rig/qa
  *     2. motion_clip: custom 4s *.motion.json clip (<= 4 KiB) validated + QA via live engine /api/studio/rig/qa
@@ -200,7 +200,7 @@ async function runPartSpikeTask(task, vocabDoc, partSpikeExe) {
     valA = { ok: false, specBytes: Buffer.byteLength(resA.content, 'utf8'), error: `[JSON_PARSE] ${e.message}`, sheetPath: null };
   }
 
-  // Condition B (1-round feedback: [PERIKSA] if failed, or validate_sheet.png visual review if passed)
+  // Condition B (1-round feedback: [CHECK] if failed, or validate_sheet.png visual review if passed)
   let userContentB;
   if (!valA.ok) {
     userContentB =
@@ -285,7 +285,7 @@ async function runRigApiTask(task, rigApiDoc, stack) {
       const clipTxt = JSON.stringify(clipObj, null, 2);
       const clipBytes = Buffer.byteLength(clipTxt, 'utf8');
       if (clipBytes > 4096) {
-        return { ok: false, error: `[PERIKSA] clip ${clipBytes} bytes > 4096`, payloadBytes: clipBytes };
+        return { ok: false, error: `[CHECK] clip ${clipBytes} bytes > 4096`, payloadBytes: clipBytes };
       }
       fs.writeFileSync(path.join(workspaceDir, 'clips', `${tag}.motion.json`), clipTxt);
       payloadSpec = {
@@ -303,7 +303,7 @@ async function runRigApiTask(task, rigApiDoc, stack) {
     const specTxt = JSON.stringify(payloadSpec, null, 2);
     const payloadBytes = Buffer.byteLength(specTxt, 'utf8');
     if (!clipObj && payloadBytes > 6144) {
-      return { ok: false, error: `[PERIKSA] character spec ${payloadBytes} bytes > 6144`, payloadBytes };
+      return { ok: false, error: `[CHECK] character spec ${payloadBytes} bytes > 6144`, payloadBytes };
     }
     const res = await fetch(`${engineUrl}/api/studio/rig/qa`, {
       method: 'POST',

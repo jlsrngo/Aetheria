@@ -24,7 +24,7 @@ fn is_valid_forma_ident(s: &str) -> bool {
 
 fn check_finite(v: f64, ctx: &str) -> Result<(), String> {
     if !v.is_finite() {
-        return Err(format!("[PERIKSA] {ctx}: non-finite number"));
+        return Err(format!("[CHECK] {ctx}: non-finite number"));
     }
     Ok(())
 }
@@ -32,7 +32,7 @@ fn check_finite(v: f64, ctx: &str) -> Result<(), String> {
 fn check_pos(v: f64, ctx: &str) -> Result<(), String> {
     check_finite(v, ctx)?;
     if v <= 1e-6 {
-        return Err(format!("[PERIKSA] {ctx}: must be > 0 (got {v})"));
+        return Err(format!("[CHECK] {ctx}: must be > 0 (got {v})"));
     }
     Ok(())
 }
@@ -54,19 +54,19 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
                 PrimitiveKind::Cone { top_ratio } => {
                     check_finite(*top_ratio, &format!("{ctx}.top_ratio"))?;
                     if *top_ratio < 0.0 || *top_ratio > 10.0 {
-                        return Err(format!("[PERIKSA] {ctx}: cone top_ratio out of [0, 10]"));
+                        return Err(format!("[CHECK] {ctx}: cone top_ratio out of [0, 10]"));
                     }
                 }
                 PrimitiveKind::Torus { minor_ratio } => {
                     check_pos(*minor_ratio, &format!("{ctx}.minor_ratio"))?;
                     if *minor_ratio >= 0.95 {
-                        return Err(format!("[PERIKSA] {ctx}: torus minor_ratio must be < 0.95"));
+                        return Err(format!("[CHECK] {ctx}: torus minor_ratio must be < 0.95"));
                     }
                 }
                 PrimitiveKind::Pipe { inner_ratio } => {
                     check_pos(*inner_ratio, &format!("{ctx}.inner_ratio"))?;
                     if *inner_ratio >= 0.98 {
-                        return Err(format!("[PERIKSA] {ctx}: pipe inner_ratio must be < 0.98"));
+                        return Err(format!("[CHECK] {ctx}: pipe inner_ratio must be < 0.98"));
                     }
                 }
                 PrimitiveKind::Gear {
@@ -75,13 +75,13 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
                     bore_ratio,
                 } => {
                     if *teeth < 6 || *teeth > 120 {
-                        return Err(format!("[PERIKSA] {ctx}: gear teeth must be in 6..=120"));
+                        return Err(format!("[CHECK] {ctx}: gear teeth must be in 6..=120"));
                     }
                     check_pos(*module, &format!("{ctx}.module"))?;
                     check_finite(*bore_ratio, &format!("{ctx}.bore_ratio"))?;
                     if *bore_ratio < 0.0 || *bore_ratio >= 0.85 {
                         return Err(format!(
-                            "[PERIKSA] {ctx}: gear bore_ratio must be in [0, 0.85)"
+                            "[CHECK] {ctx}: gear bore_ratio must be in [0, 0.85)"
                         ));
                     }
                 }
@@ -92,14 +92,14 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
         GeometryIntent::Revolve { profile_2d, .. } => {
             if profile_2d.len() < 3 {
                 return Err(format!(
-                    "[PERIKSA] {ctx}: revolve requires >= 3 profile points"
+                    "[CHECK] {ctx}: revolve requires >= 3 profile points"
                 ));
             }
             for (i, &[r, z]) in profile_2d.iter().enumerate() {
                 check_finite(r, &format!("{ctx}.profile_2d[{i}].r"))?;
                 check_finite(z, &format!("{ctx}.profile_2d[{i}].z"))?;
                 if r < 0.0 {
-                    return Err(format!("[PERIKSA] {ctx}: revolve radius must be >= 0"));
+                    return Err(format!("[CHECK] {ctx}: revolve radius must be >= 0"));
                 }
             }
             Ok(())
@@ -110,12 +110,12 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             ..
         } => {
             if sections.len() < 2 {
-                return Err(format!("[PERIKSA] {ctx}: loft requires >= 2 sections"));
+                return Err(format!("[CHECK] {ctx}: loft requires >= 2 sections"));
             }
             if let Some(t) = thickness {
                 check_finite(*t, &format!("{ctx}.thickness"))?;
                 if *t < 0.0 {
-                    return Err(format!("[PERIKSA] {ctx}: loft thickness must be >= 0"));
+                    return Err(format!("[CHECK] {ctx}: loft thickness must be >= 0"));
                 }
             }
             for (i, sec) in sections.iter().enumerate() {
@@ -131,7 +131,7 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
                         check_finite(*z, &format!("{ctx}.sections[{i}].z"))?;
                         if points.len() < 3 {
                             return Err(format!(
-                                "[PERIKSA] {ctx}.sections[{i}]: polygon requires >= 3 points"
+                                "[CHECK] {ctx}.sections[{i}]: polygon requires >= 3 points"
                             ));
                         }
                         for &[x, y] in points {
@@ -152,7 +152,7 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
         } => {
             if path_3d.len() < 2 || path_3d.len() > 256 {
                 return Err(format!(
-                    "[PERIKSA] {ctx}: sweep path_3d must have 2..=256 points"
+                    "[CHECK] {ctx}: sweep path_3d must have 2..=256 points"
                 ));
             }
             for &[x, y, z] in path_3d {
@@ -163,25 +163,25 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             if let Some(profs) = profiles {
                 if profs.len() < 2 {
                     return Err(format!(
-                        "[PERIKSA] {ctx}: sweep profiles requires >= 2 stations"
+                        "[CHECK] {ctx}: sweep profiles requires >= 2 stations"
                     ));
                 }
                 for p in profs {
                     if p.len() < 3 {
                         return Err(format!(
-                            "[PERIKSA] {ctx}: sweep station profile requires >= 3 points"
+                            "[CHECK] {ctx}: sweep station profile requires >= 3 points"
                         ));
                     }
                 }
             } else if profile_2d.len() < 3 {
                 return Err(format!(
-                    "[PERIKSA] {ctx}: sweep requires >= 3 profile_2d points"
+                    "[CHECK] {ctx}: sweep requires >= 3 profile_2d points"
                 ));
             }
             if let Some(sk) = scales {
                 if sk.len() < 2 {
                     return Err(format!(
-                        "[PERIKSA] {ctx}: sweep scales requires >= 2 keyframes"
+                        "[CHECK] {ctx}: sweep scales requires >= 2 keyframes"
                     ));
                 }
                 for &[u, sc] in sk {
@@ -198,16 +198,16 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
         } => {
             check_pos(*thickness, &format!("{ctx}.thickness"))?;
             if grid_rows.len() < 2 {
-                return Err(format!("[PERIKSA] {ctx}: surfaceSheet requires >= 2 rows"));
+                return Err(format!("[CHECK] {ctx}: surfaceSheet requires >= 2 rows"));
             }
             let cols = grid_rows[0].len();
             if cols < 2 {
-                return Err(format!("[PERIKSA] {ctx}: surfaceSheet requires >= 2 cols"));
+                return Err(format!("[CHECK] {ctx}: surfaceSheet requires >= 2 cols"));
             }
             for (r, row) in grid_rows.iter().enumerate() {
                 if row.len() != cols {
                     return Err(format!(
-                        "[PERIKSA] {ctx}: surfaceSheet row {r} has {} cols (expected {cols})",
+                        "[CHECK] {ctx}: surfaceSheet row {r} has {} cols (expected {cols})",
                         row.len()
                     ));
                 }
@@ -238,25 +238,25 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
 /// Validate a `ConstructionIr` and compute a deterministic topological build order (rejecting cycles).
 pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> {
     if ir.object_id.trim().is_empty() {
-        return Err("[PERIKSA] ConstructionIr.object_id cannot be empty".into());
+        return Err("[CHECK] ConstructionIr.object_id cannot be empty".into());
     }
     if ir.components.is_empty() {
-        return Err("[PERIKSA] ConstructionIr must contain >= 1 component".into());
+        return Err("[CHECK] ConstructionIr must contain >= 1 component".into());
     }
     if !matches!(ir.unit.as_str(), "m" | "cm" | "mm" | "um" | "in" | "ft") {
-        return Err(format!("[PERIKSA] invalid unit '{}'", ir.unit));
+        return Err(format!("[CHECK] invalid unit '{}'", ir.unit));
     }
 
     let mut id_to_idx: BTreeMap<String, usize> = BTreeMap::new();
     for (idx, c) in ir.components.iter().enumerate() {
         if !is_valid_forma_ident(&c.id) {
             return Err(format!(
-                "[PERIKSA] component id '{}' is not a valid Forma-Pipe identifier",
+                "[CHECK] component id '{}' is not a valid Forma-Pipe identifier",
                 c.id
             ));
         }
         if id_to_idx.insert(c.id.clone(), idx).is_some() {
-            return Err(format!("[PERIKSA] duplicate component id '{}'", c.id));
+            return Err(format!("[CHECK] duplicate component id '{}'", c.id));
         }
         validate_geometry_intent(&c.geometry, &format!("component '{}'", c.id))?;
     }
@@ -271,7 +271,7 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
         if let Some(ref p) = c.parent {
             let &pi = id_to_idx.get(p).ok_or_else(|| {
                 format!(
-                    "[PERIKSA] component '{}' references unknown parent '{}'",
+                    "[CHECK] component '{}' references unknown parent '{}'",
                     c.id, p
                 )
             })?;
@@ -287,14 +287,14 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
         if let Some(t) = target_opt {
             let &ti = id_to_idx.get(t).ok_or_else(|| {
                 format!(
-                    "[PERIKSA] component '{}' placement references unknown target '{}'",
+                    "[CHECK] component '{}' placement references unknown target '{}'",
                     c.id, t
                 )
             })?;
             deps.insert(ti);
         }
         if deps.contains(&idx) {
-            return Err(format!("[PERIKSA] component '{}' depends on itself", c.id));
+            return Err(format!("[CHECK] component '{}' depends on itself", c.id));
         }
         for dep in deps {
             adj[dep].push(idx);
@@ -319,7 +319,7 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
         }
     }
     if order.len() != n {
-        return Err("[PERIKSA] cycle detected in component hierarchy/placement DAG".into());
+        return Err("[CHECK] cycle detected in component hierarchy/placement DAG".into());
     }
     Ok(order)
 }

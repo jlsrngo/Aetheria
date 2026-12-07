@@ -253,7 +253,7 @@ pub fn build_adobe_package(
     warnings.push(PreflightItem {
         code: "CSV_VIDEO_UNCONFIRMED".to_string(),
         severity: RuleSeverity::Info,
-        message: "CSV belum terkonfirmasi untuk video; label AI diatur di portal.".to_string(),
+        message: "CSV is unconfirmed for video; AI labeling is set in the portal.".to_string(),
         source: URL_CSV.to_string(),
     });
     if manifest.provenance.ai_declared == Some(true) {

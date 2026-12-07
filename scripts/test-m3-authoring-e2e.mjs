@@ -57,7 +57,7 @@ async function main() {
     assert.ok(qText.length <= 4096, `G6: QA JSON response ${qText.length} bytes > 4096`);
     console.log(`QA_SUCCESS_OK: ${qText.length} bytes`);
 
-    // 4. Failure path: unknown preset -> loud [PERIKSA] error, engine stays healthy
+    // 4. Failure path: unknown preset -> loud [CHECK] error, engine stays healthy
     const badSpec = { ...goodSpec, actors: [{ id: "hero", preset: "alien_unknown_xyz" }] };
     const br = await fetch(`${engineUrl}/api/studio/rig/qa`, {
       method: "POST",
@@ -65,7 +65,7 @@ async function main() {
       body: JSON.stringify({ workspaceDir, spec: badSpec, includeStrip: false }),
     });
     const bText = await br.text();
-    assert.ok(!br.ok && bText.includes("[PERIKSA]"), `expected [PERIKSA] error, got ${br.status}: ${bText}`);
+    assert.ok(!br.ok && bText.includes("[CHECK]"), `expected [CHECK] error, got ${br.status}: ${bText}`);
     console.log("FAILURE_PATH_OK:", bText.slice(0, 140));
 
     // Confirm engine still healthy after failure path

@@ -324,10 +324,10 @@ pub fn compile_universal_motion_to_workspace(
         resolve_active_film_root(&ws).unwrap_or_else(|| ws.join("projects").join("default"))
     };
     if !contains_path(&ws, &proj_dir) {
-        return Err("[PERIKSA] Target project keluar dari isolasi workspace".to_string());
+        return Err("[CHECK] Target project escapes workspace isolation".to_string());
     }
     std::fs::create_dir_all(proj_dir.join("script"))
-        .map_err(|e| format!("Gagal membuat folder script project: {e}"))?;
+        .map_err(|e| format!("Failed to create project script folder: {e}"))?;
 
     let (doc, snapshot_t0) = evaluate_universal_motion_json(raw, 0.0)?;
     let domains = domain_summary(&doc);
@@ -335,7 +335,7 @@ pub fn compile_universal_motion_to_workspace(
     let universal_json_path = proj_dir.join("universal-motion.json");
     let u_bytes = serde_json::to_vec_pretty(&doc).map_err(|e| format!("Serialize error: {e}"))?;
     std::fs::write(&universal_json_path, u_bytes)
-        .map_err(|e| format!("Gagal menulis universal-motion.json: {e}"))?;
+        .map_err(|e| format!("Failed to write universal-motion.json: {e}"))?;
 
     let has_rig_or_3d = !doc.actors.is_empty()
         || doc
@@ -347,7 +347,7 @@ pub fn compile_universal_motion_to_workspace(
         let p = proj_dir.join("rig-film.json");
         let r_bytes = serde_json::to_vec_pretty(&rig_spec)
             .map_err(|e| format!("Serialize rig-film error: {e}"))?;
-        std::fs::write(&p, r_bytes).map_err(|e| format!("Gagal menulis rig-film.json: {e}"))?;
+        std::fs::write(&p, r_bytes).map_err(|e| format!("Failed to write rig-film.json: {e}"))?;
         Some(p.to_string_lossy().to_string())
     } else {
         None
@@ -355,7 +355,7 @@ pub fn compile_universal_motion_to_workspace(
 
     let script_path = proj_dir.join("script").join("scene1.js");
     std::fs::write(&script_path, generate_html2d_scene_js(&doc))
-        .map_err(|e| format!("Gagal menulis script/scene1.js: {e}"))?;
+        .map_err(|e| format!("Failed to write script/scene1.js: {e}"))?;
 
     let w = width.max(320);
     let h = height.max(320);
@@ -375,7 +375,7 @@ pub fn compile_universal_motion_to_workspace(
         &film_json_path,
         serde_json::to_vec_pretty(&film_json).unwrap_or_default(),
     )
-    .map_err(|e| format!("Gagal menulis film.json: {e}"))?;
+    .map_err(|e| format!("Failed to write film.json: {e}"))?;
 
     let index_html_path = proj_dir.join("index.html");
     let meta_json = serde_json::json!({
@@ -410,7 +410,7 @@ window.__ready = true;
 </html>
 "#
     );
-    std::fs::write(&index_html_path, html).map_err(|e| format!("Gagal menulis index.html: {e}"))?;
+    std::fs::write(&index_html_path, html).map_err(|e| format!("Failed to write index.html: {e}"))?;
 
     Ok(CompiledUniversalProject {
         project_dir: proj_dir.to_string_lossy().to_string(),
@@ -484,7 +484,7 @@ pub async fn handle_compile_universal_motion(
         return (
             StatusCode::BAD_REQUEST,
             Json(
-                json!({ "ok": false, "error": "[PERIKSA] workspaceDir aktif diperlukan untuk compile universal motion" }),
+                json!({ "ok": false, "error": "[CHECK] Active workspaceDir is required to compile universal motion" }),
             ),
         );
     }

@@ -88,7 +88,7 @@ pub fn compute_shot_render_hash(
 /// Returns an isolated `.aetheria/render-cache/<shot_id>_<prefix>.mp4` path inside `project_dir`.
 pub fn shot_cache_rel_path(shot_id: &str, hash: &str) -> Result<String, String> {
     if !is_safe_doc_id(shot_id) {
-        return Err(format!("[PERIKSA] shotId cache tidak aman: '{shot_id}'"));
+        return Err(format!("[CHECK] Unsafe cache shotId: '{shot_id}'"));
     }
     let prefix: String = hash.chars().take(16).collect();
     Ok(format!(".aetheria/render-cache/{shot_id}_{prefix}.mp4"))
@@ -104,10 +104,10 @@ pub fn write_shot_cache_artifact(
     let full = resolve_project_doc_path(project_dir, &rel)?;
     if let Some(parent) = full.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Gagal membuat dir cache '{}': {e}", parent.display()))?;
+            .map_err(|e| format!("Failed to create cache dir '{}': {e}", parent.display()))?;
     }
     std::fs::write(&full, bytes)
-        .map_err(|e| format!("Gagal menyimpan cache shot '{}': {e}", full.display()))?;
+        .map_err(|e| format!("Failed to save shot cache '{}': {e}", full.display()))?;
     Ok(full)
 }
 
@@ -176,7 +176,7 @@ pub fn prune_stale_shot_cache(
     }
     let mut removed = 0usize;
     let entries = std::fs::read_dir(&cache_dir)
-        .map_err(|e| format!("Gagal membaca cache dir '{}': {e}", cache_dir.display()))?;
+        .map_err(|e| format!("Failed to read cache dir '{}': {e}", cache_dir.display()))?;
     for entry in entries.flatten() {
         let path = entry.path();
         if path.is_file() {

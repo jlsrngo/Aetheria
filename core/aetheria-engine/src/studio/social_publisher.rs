@@ -181,7 +181,7 @@ pub async fn publish_post_via_adapter(post: &ScheduledPost) -> Result<PublishOut
         ("publer", c)
     } else {
         return Err(format!(
-            "[PERIKSA] Provider '{}' (atau aggregator Buffer/Publer) belum terhubung di vault. Hubungkan akun di menu Analytics terlebih dahulu.",
+            "[CHECK] Provider '{}' (or aggregator Buffer/Publer) is not connected in vault. Connect an account in Analytics first.",
             target_prov
         ));
     };
@@ -210,7 +210,7 @@ pub async fn handle_schedule_publish_now(
             None => {
                 return (
                     StatusCode::NOT_FOUND,
-                    Json(json!({ "error": format!("[PERIKSA] Post '{}' tidak ditemukan di antrean jadwal.", id) })),
+                    Json(json!({ "error": format!("[CHECK] Post '{}' not found in schedule queue.", id) })),
                 )
                     .into_response();
             }
@@ -218,7 +218,7 @@ pub async fn handle_schedule_publish_now(
     } else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "[PERIKSA] publish-now memerlukan `id` atau `post`." })),
+            Json(json!({ "error": "[CHECK] publish-now requires `id` or `post`." })),
         )
             .into_response();
     };
@@ -303,7 +303,7 @@ pub async fn handle_social_analytics_sync(
                     platform: prov.to_string(),
                     source: "local_queue".to_string(),
                     synced: false,
-                    message: format!("Belum ada token API aktif untuk {} atau Metricool; menampilkan status antrean lokal.", prov),
+                    message: format!("No active API token for {} or Metricool; showing local queue status.", prov),
                     queued_count,
                     published_count,
                     failed_count,
@@ -354,7 +354,7 @@ pub async fn handle_social_assist_copy(
     if title.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "[PERIKSA] title wajib diisi untuk asisten caption/hashtag." })),
+            Json(json!({ "error": "[CHECK] title is required for caption/hashtag assistant." })),
         )
             .into_response();
     }

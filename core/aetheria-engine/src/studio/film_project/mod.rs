@@ -87,7 +87,7 @@ pub mod tests {
         let screenplay = StoryScreenplaySchema {
             schema_version: FILM_SCHEMA_VERSION,
             project_id: "mini_film_01".into(),
-            logline: "Dua sahabat bertemu di dermaga sebelum kapal berangkat.".into(),
+            logline: "Two friends meet at the pier before the ship departs.".into(),
             premise: "Perpisahan singkat dengan janji pulang.".into(),
             genre: "Slice of Life".into(),
             tone: "warm".into(),
@@ -385,10 +385,10 @@ pub mod tests {
         assert!(errs.iter().any(|e| e.contains("schemaVersion 99")));
         assert!(errs.iter().any(|e| e.contains("ghost_actor")));
         assert!(errs.iter().any(|e| e.contains("missing_shot")));
-        assert!(errs.iter().any(|e| e.contains("Overlap dialog")));
+        assert!(errs.iter().any(|e| e.contains("dialogue overlap")));
 
         let escape = resolve_project_doc_path(&dir, "../escape.json").unwrap_err();
-        assert!(escape.contains("[PERIKSA]"));
+        assert!(escape.contains("[CHECK]"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

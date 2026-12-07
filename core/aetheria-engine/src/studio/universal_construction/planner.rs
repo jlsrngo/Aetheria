@@ -111,7 +111,7 @@ pub fn plan_and_build(
                     }
                     SpatialRelation::RelativeTo { target, offset } => {
                         let (t_min, t_max) = part_bboxes.get(target).copied().ok_or_else(|| {
-                            format!("[PERIKSA] target '{target}' not yet materialized")
+                            format!("[CHECK] target '{target}' not yet materialized")
                         })?;
                         let tc = [
                             0.5 * (t_min[0] + t_max[0]),
@@ -155,7 +155,7 @@ pub fn plan_and_build(
                     } => {
                         // Materialize unplaced mesh in a temporary probe session to compute exact flush shift.
                         let (t_min, t_max) = part_bboxes.get(target).copied().ok_or_else(|| {
-                            format!("[PERIKSA] target '{target}' not yet materialized")
+                            format!("[CHECK] target '{target}' not yet materialized")
                         })?;
                         let mut probe = FormaSceneSession::new();
                         let probe_stmt = format!("probe_mesh = {}", stages.join(" | "));
@@ -163,7 +163,7 @@ pub fn plan_and_build(
                         let probe_mesh = probe
                             .scene
                             .get_part("probe_mesh")
-                            .map_err(|e| format!("[PERIKSA] flush probe failed: {e}"))?;
+                            .map_err(|e| format!("[CHECK] flush probe failed: {e}"))?;
                         let (p_min, p_max) = part_bbox(&probe_mesh);
                         let ax_idx = match axis.to_ascii_lowercase().as_str() {
                             "x" => 0,
@@ -171,7 +171,7 @@ pub fn plan_and_build(
                             "z" => 2,
                             other => {
                                 return Err(format!(
-                                    "[PERIKSA] FlushWith invalid axis '{other}' (expected x|y|z)"
+                                    "[CHECK] FlushWith invalid axis '{other}' (expected x|y|z)"
                                 ))
                             }
                         };
@@ -191,7 +191,7 @@ pub fn plan_and_build(
                             }
                             other => {
                                 return Err(format!(
-                                    "[PERIKSA] FlushWith invalid side '{other}' (expected min|max)"
+                                    "[CHECK] FlushWith invalid side '{other}' (expected min|max)"
                                 ))
                             }
                         }
@@ -220,14 +220,14 @@ pub fn plan_and_build(
             .eval_script(Dialect::Pipe, &stmt, true)
             .map_err(|e| {
                 format!(
-                    "[PERIKSA] component '{}' failed Forma evaluation:\n  stmt: {}\n  err: {}",
+                    "[CHECK] component '{}' failed Forma evaluation:\n  stmt: {}\n  err: {}",
                     comp.id, stmt, e
                 )
             })?;
         let built = session
             .scene
             .get_part(&comp.id)
-            .map_err(|e| format!("[PERIKSA] built part '{}' missing: {e}", comp.id))?;
+            .map_err(|e| format!("[CHECK] built part '{}' missing: {e}", comp.id))?;
         part_bboxes.insert(comp.id.clone(), part_bbox(&built));
         script_lines.push(stmt);
         build_order.push(comp.id.clone());
@@ -244,7 +244,7 @@ pub fn plan_and_build(
         let mesh_arc = session
             .scene
             .get_part(name)
-            .map_err(|e| format!("[PERIKSA] missing part '{name}': {e}"))?;
+            .map_err(|e| format!("[CHECK] missing part '{name}': {e}"))?;
         let quality = evaluate_geometry_quality(&mesh_arc);
         if !quality.passed {
             all_parts_passed = false;

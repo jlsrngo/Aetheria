@@ -222,7 +222,7 @@ async function main() {
       },
     });
     assert.equal(badHexRes.status, 400);
-    assert.match(badHexRes.buf.toString("utf8"), /\[PERIKSA\]/);
+    assert.match(badHexRes.buf.toString("utf8"), /\[CHECK\]/);
 
     // 4. Failure path: path traversal outside workspace rejected HTTP 400
     const badRes = await req(stack.engineUrl, "/api/studio/rig/cutout-slice", {

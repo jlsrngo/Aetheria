@@ -17,7 +17,7 @@ fn read_json_doc<T: serde::de::DeserializeOwned>(
 ) -> Result<T, String> {
     let full = resolve_project_doc_path(project_dir, rel_path)?;
     let raw = std::fs::read_to_string(&full)
-        .map_err(|e| format!("Gagal membaca '{}': {}", full.display(), e))?;
+        .map_err(|e| format!("Failed to read '{}': {}", full.display(), e))?;
     serde_json::from_str::<T>(&raw).map_err(|e| format!("JSON korup pada '{}': {}", rel_path, e))
 }
 
@@ -29,25 +29,25 @@ fn write_json_atomic<T: serde::Serialize>(
     let target = resolve_project_doc_path(project_dir, rel_path)?;
     if let Some(parent) = target.parent() {
         std::fs::create_dir_all(parent)
-            .map_err(|e| format!("Gagal membuat folder '{}': {}", parent.display(), e))?;
+            .map_err(|e| format!("Failed to create folder '{}': {}", parent.display(), e))?;
     }
     let body = serde_json::to_string_pretty(value)
-        .map_err(|e| format!("Gagal serialisasi '{}': {}", rel_path, e))?;
+        .map_err(|e| format!("Failed to serialize '{}': {}", rel_path, e))?;
     let tmp = target.with_extension("json.tmp");
     std::fs::write(&tmp, body)
-        .map_err(|e| format!("Gagal menulis file sementara '{}': {}", tmp.display(), e))?;
+        .map_err(|e| format!("Failed to write temp file '{}': {}", tmp.display(), e))?;
     if target.exists() {
         let _ = std::fs::remove_file(&target);
     }
     std::fs::rename(&tmp, &target)
-        .map_err(|e| format!("Gagal memindahkan ke '{}': {}", target.display(), e))?;
+        .map_err(|e| format!("Failed to move to '{}': {}", target.display(), e))?;
     Ok(())
 }
 
 /// Validates and persists the structured multi-file film bundle inside `project_dir`.
 pub fn save_film_bundle(project_dir: &Path, bundle: &LoadedFilmBundle) -> Result<(), String> {
     validate_film_bundle(bundle, Some(project_dir))
-        .map_err(|errs| format!("Validasi proyek film gagal:\n- {}", errs.join("\n- ")))?;
+        .map_err(|errs| format!("Film project validation failed:\n- {}", errs.join("\n- ")))?;
 
     write_json_atomic(project_dir, "project.json", &bundle.project)?;
     write_json_atomic(
@@ -97,7 +97,7 @@ pub fn load_or_bridge_legacy_film(project_dir: &Path) -> Result<LoadedFilmBundle
         for sid in &project.scene_ids {
             if !is_safe_doc_id(sid) {
                 return Err(format!(
-                    "[PERIKSA] sceneId tidak aman di project.json: '{sid}'"
+                    "[CHECK] unsafe sceneId in project.json: '{sid}'"
                 ));
             }
             let scene: SceneSchema =
@@ -105,7 +105,7 @@ pub fn load_or_bridge_legacy_film(project_dir: &Path) -> Result<LoadedFilmBundle
             for shid in &scene.shot_ids {
                 if !is_safe_doc_id(shid) {
                     return Err(format!(
-                        "[PERIKSA] shotId tidak aman di scene '{sid}': '{shid}'"
+                        "[CHECK] unsafe shotId in scene '{sid}': '{shid}'"
                     ));
                 }
                 let shot: ShotSchema =
@@ -137,14 +137,14 @@ fn bridge_legacy_film_json(project_dir: &Path) -> Result<LoadedFilmBundle, Strin
     let film_json_path = project_dir.join("film.json");
     if !film_json_path.is_file() && !project_dir.join("index.html").is_file() {
         return Err(format!(
-            "Tidak ditemukan project.json maupun film.json legacy di '{}'",
+            "Neither project.json nor legacy film.json found in '{}'",
             project_dir.display()
         ));
     }
 
     let raw_value: Value = if film_json_path.is_file() {
         let raw = std::fs::read_to_string(&film_json_path)
-            .map_err(|e| format!("Gagal membaca legacy film.json: {e}"))?;
+            .map_err(|e| format!("Failed to read legacy film.json: {e}"))?;
         serde_json::from_str(&raw).unwrap_or(Value::Null)
     } else {
         Value::Null

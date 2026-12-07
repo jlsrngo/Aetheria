@@ -3,7 +3,7 @@
  * Repeatable live E2E test for Chickxel Blueprint Topic 3 (Pilar 2: NprV3 5-Tier G-Buffer Outline + Medoid SSAA):
  *   1. Renders 360-deg turnaround keyframes with `renderProfile: "npr_v3"` vs `"npr_v2"` -> valid distinct PNGs
  *   2. Renders short MP4 under `renderProfile: "npr_v3"` and verifies valid H.264 stream
- *   3. Verifies negative path (`renderProfile: "invalid_v9"`) fails cleanly with `[PERIKSA]` HTTP 400
+ *   3. Verifies negative path (`renderProfile: "invalid_v9"`) fails cleanly with `[CHECK]` HTTP 400
  */
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
@@ -104,7 +104,7 @@ async function main() {
       body: { workspaceDir: wsDir, spec: { ...baseSpec, renderProfile: "invalid_v9" }, t: 0.2 },
     });
     assert.equal(badRes.status, 400);
-    assert.ok(String(badRes.json?.error || "").includes("[PERIKSA]"));
+    assert.ok(String(badRes.json?.error || "").includes("[CHECK]"));
 
     console.log(
       "[NPRV3_GBUFFER_E2E_PASS]",

@@ -90,7 +90,7 @@ function evalCandidate(briefPath, briefJson, candidateRaw, tag) {
   try {
     parsed = JSON.parse(extractJson(candidateRaw));
   } catch (e) {
-    return { ok: false, errors: [`[PERIKSA] Invalid JSON: ${e.message}`], bytes: 0 };
+    return { ok: false, errors: [`[CHECK] Invalid JSON: ${e.message}`], bytes: 0 };
   }
   const timeline = Array.isArray(parsed.timeline)
     ? parsed.timeline
@@ -98,7 +98,7 @@ function evalCandidate(briefPath, briefJson, candidateRaw, tag) {
       ? parsed
       : null;
   if (!timeline) {
-    return { ok: false, errors: ["[PERIKSA] Output JSON must contain a `timeline` array"], bytes: 0 };
+    return { ok: false, errors: ["[CHECK] Output JSON must contain a `timeline` array"], bytes: 0 };
   }
   const fullScene = { ...(briefJson.scene || {}), timeline };
   const candPath = path.join(SCRATCH_DIR, `${tag}.candidate.json`);

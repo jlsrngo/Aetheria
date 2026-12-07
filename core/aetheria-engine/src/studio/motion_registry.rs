@@ -153,13 +153,13 @@ impl MotionEngineRegistry {
     }
 
     /// Resolves a minimal topologically ordered chain of usable engines for the requested capabilities.
-    /// Rejects `Stub` / `Unavailable` requirements with a structured `[PERIKSA]` error.
+    /// Rejects `Stub` / `Unavailable` requirements with a structured `[CHECK]` error.
     pub fn resolve_execution_chain(
         &self,
         required: &[MotionCapabilityId],
     ) -> Result<Vec<SpecializedEngineDescriptor>, String> {
         if required.is_empty() {
-            return Err("[PERIKSA] At least one motion capability must be requested".to_string());
+            return Err("[CHECK] At least one motion capability must be requested".to_string());
         }
 
         let mut chosen_by_id: BTreeMap<String, SpecializedEngineDescriptor> = BTreeMap::new();
@@ -179,7 +179,7 @@ impl MotionEngineRegistry {
                     .map(|c| format!("{:?} ({})", c.readiness, c.notes))
                     .unwrap_or_else(|| "no engine registered".to_string());
                 return Err(format!(
-                    "[PERIKSA] Capability '{:?}' is unavailable: {}",
+                    "[CHECK] Capability '{:?}' is unavailable: {}",
                     cap, status_note
                 ));
             };
@@ -199,7 +199,7 @@ impl MotionEngineRegistry {
             for conflict in &eng.conflicts_with {
                 if selected_caps.contains(conflict) {
                     return Err(format!(
-                        "[PERIKSA] Selected engine '{}' conflicts with capability '{:?}'",
+                        "[CHECK] Selected engine '{}' conflicts with capability '{:?}'",
                         eng.id, conflict
                     ));
                 }
@@ -255,7 +255,7 @@ impl MotionEngineRegistry {
 
         if ordered.len() != chosen_by_id.len() {
             return Err(
-                "[PERIKSA] Cyclic dependency detected among selected motion engines".to_string(),
+                "[CHECK] Cyclic dependency detected among selected motion engines".to_string(),
             );
         }
 
@@ -270,7 +270,7 @@ impl MotionEngineRegistry {
         let mut caps = Vec::with_capacity(names.len());
         for &raw in names {
             let Some(cap) = MotionCapabilityId::from_name(raw) else {
-                return Err(format!("[PERIKSA] Unknown motion capability '{}'", raw));
+                return Err(format!("[CHECK] Unknown motion capability '{}'", raw));
             };
             caps.push(cap);
         }
@@ -584,7 +584,7 @@ mod tests {
         let err = reg
             .resolve_execution_chain(&[MotionCapabilityId::VideoPoseEstimation3d])
             .expect_err("unavailable engine must fail honestly");
-        assert!(err.starts_with("[PERIKSA]"), "unexpected error: {}", err);
+        assert!(err.starts_with("[CHECK]"), "unexpected error: {}", err);
         assert!(err.contains("Unavailable"));
     }
 

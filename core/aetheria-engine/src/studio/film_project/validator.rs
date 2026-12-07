@@ -27,14 +27,14 @@ pub fn resolve_project_doc_path(project_root: &Path, rel_path: &str) -> Result<P
         || Path::new(trimmed).is_absolute()
     {
         return Err(format!(
-            "[PERIKSA] Path dokumen film harus relatif di dalam proyek: '{}'",
+            "[CHECK] Film document path must be relative inside the project: '{}'",
             rel_path
         ));
     }
     let candidate = project_root.join(trimmed);
     if !crate::paths::contains_path(project_root, &candidate) {
         return Err(format!(
-            "[PERIKSA] Path '{}' keluar dari direktori proyek '{}'",
+            "[CHECK] Path '{}' escapes project directory '{}'",
             rel_path,
             project_root.display()
         ));
@@ -45,7 +45,7 @@ pub fn resolve_project_doc_path(project_root: &Path, rel_path: &str) -> Result<P
 pub fn check_schema_version(doc_name: &str, version: u32, errors: &mut Vec<String>) {
     if version != FILM_SCHEMA_VERSION {
         errors.push(format!(
-            "[PERIKSA] {}: schemaVersion {} tidak didukung (harus {})",
+            "[CHECK] {}: unsupported schemaVersion {} (expected {})",
             doc_name, version, FILM_SCHEMA_VERSION
         ));
     }
@@ -99,18 +99,18 @@ fn validate_top_level_headers(
 
     if !is_safe_doc_id(&bundle.project.id) {
         errors.push(format!(
-            "[PERIKSA] project.id tidak valid: '{}'",
+            "[CHECK] invalid project.id: '{}'",
             bundle.project.id
         ));
     }
     if bundle.project.fps == 0 || bundle.project.width == 0 || bundle.project.height == 0 {
-        errors.push("[PERIKSA] project fps/width/height harus > 0".to_string());
+        errors.push("[CHECK] project fps/width/height must be > 0".to_string());
     }
     if bundle.render_config.fps == 0
         || bundle.render_config.width == 0
         || bundle.render_config.height == 0
     {
-        errors.push("[PERIKSA] render.json fps/width/height harus > 0".to_string());
+        errors.push("[CHECK] render.json fps/width/height must be > 0".to_string());
     }
     if let Some(root) = project_root {
         for (label, rel) in [
@@ -136,12 +136,12 @@ fn collect_bible_ids(
     for ch in &bundle.bible.characters {
         if !is_safe_doc_id(&ch.id) {
             errors.push(format!(
-                "[PERIKSA] bible character id tidak aman: '{}'",
+                "[CHECK] unsafe bible character id: '{}'",
                 ch.id
             ));
         } else if !char_ids.insert(ch.id.clone()) {
             errors.push(format!(
-                "[PERIKSA] Duplikat character id di bible.json: '{}'",
+                "[CHECK] Duplicate character id in bible.json: '{}'",
                 ch.id
             ));
         }
@@ -157,7 +157,7 @@ fn collect_bible_ids(
     for prop in &bundle.bible.props {
         if !is_safe_doc_id(&prop.id) || !prop_ids.insert(prop.id.clone()) {
             errors.push(format!(
-                "[PERIKSA] Prop id invalid/duplikat di bible.json: '{}'",
+                "[CHECK] Invalid/duplicate prop id in bible.json: '{}'",
                 prop.id
             ));
         }
@@ -166,7 +166,7 @@ fn collect_bible_ids(
     for env in &bundle.bible.environments {
         if !is_safe_doc_id(&env.id) || !env_ids.insert(env.id.clone()) {
             errors.push(format!(
-                "[PERIKSA] Environment id invalid/duplikat di bible.json: '{}'",
+                "[CHECK] Invalid/duplicate environment id in bible.json: '{}'",
                 env.id
             ));
         }
@@ -189,11 +189,11 @@ fn validate_scenes_and_shots<'a>(
     for sc in &bundle.scenes {
         check_schema_version(&format!("scene {}", sc.id), sc.schema_version, errors);
         if !is_safe_doc_id(&sc.id) || !scene_ids.insert(sc.id.clone()) {
-            errors.push(format!("[PERIKSA] Scene id invalid/duplikat: '{}'", sc.id));
+            errors.push(format!("[CHECK] Invalid/duplicate scene id: '{}'", sc.id));
         }
         if !sc.location_id.is_empty() && !env_ids.is_empty() && !env_ids.contains(&sc.location_id) {
             errors.push(format!(
-                "[PERIKSA] Scene '{}' merujuk locationId '{}' yang tidak ada di bible.json",
+                "[CHECK] Scene '{}' references missing locationId '{}' in bible.json",
                 sc.id, sc.location_id
             ));
         }
@@ -203,24 +203,24 @@ fn validate_scenes_and_shots<'a>(
     for shot in &bundle.shots {
         check_schema_version(&format!("shot {}", shot.id), shot.schema_version, errors);
         if !is_safe_doc_id(&shot.id) || shot_map.insert(shot.id.clone(), shot).is_some() {
-            errors.push(format!("[PERIKSA] Shot id invalid/duplikat: '{}'", shot.id));
+            errors.push(format!("[CHECK] Invalid/duplicate shot id: '{}'", shot.id));
         }
         if !is_safe_doc_id(&shot.scene_id) || !scene_ids.contains(&shot.scene_id) {
             errors.push(format!(
-                "[PERIKSA] Shot '{}' merujuk sceneId '{}' yang tidak terdaftar",
+                "[CHECK] Shot '{}' references unregistered sceneId '{}'",
                 shot.id, shot.scene_id
             ));
         }
         if !shot.duration_sec.is_finite() || shot.duration_sec <= 0.0 {
             errors.push(format!(
-                "[PERIKSA] Shot '{}' durationSec harus > 0 dan finite ({})",
+                "[CHECK] Shot '{}' durationSec must be > 0 and finite ({})",
                 shot.id, shot.duration_sec
             ));
         }
         for cid in &shot.character_ids {
             if !char_ids.contains(cid) {
                 errors.push(format!(
-                    "[PERIKSA] Shot '{}' merujuk characterId '{}' yang belum ada di bible.json",
+                    "[CHECK] Shot '{}' references missing characterId '{}' in bible.json",
                     shot.id, cid
                 ));
             }
@@ -228,7 +228,7 @@ fn validate_scenes_and_shots<'a>(
         for state in &shot.character_states {
             if !char_ids.contains(&state.character_id) {
                 errors.push(format!(
-                    "[PERIKSA] Shot '{}' characterStates merujuk characterId '{}' tidak dikenal",
+                    "[CHECK] Shot '{}' characterStates references unknown characterId '{}'",
                     shot.id, state.character_id
                 ));
             }
@@ -236,7 +236,7 @@ fn validate_scenes_and_shots<'a>(
         for pid in &shot.prop_ids {
             if !prop_ids.is_empty() && !prop_ids.contains(pid) {
                 errors.push(format!(
-                    "[PERIKSA] Shot '{}' merujuk propId '{}' tidak dikenal di bible.json",
+                    "[CHECK] Shot '{}' references unknown propId '{}' in bible.json",
                     shot.id, pid
                 ));
             }
@@ -264,7 +264,7 @@ fn validate_audio_arrangement(
     for clip in &bundle.audio.clips {
         if !is_safe_doc_id(&clip.id) || !clip_ids.insert(clip.id.clone()) {
             errors.push(format!(
-                "[PERIKSA] AudioClip id invalid/duplikat: '{}'",
+                "[CHECK] Invalid/duplicate AudioClip id: '{}'",
                 clip.id
             ));
         }
@@ -274,20 +274,20 @@ fn validate_audio_arrangement(
             || clip.end_sec <= clip.start_sec
         {
             errors.push(format!(
-                "[PERIKSA] AudioClip '{}' rentang waktu tidak valid (start={}, end={})",
+                "[CHECK] AudioClip '{}' invalid time range (start={}, end={})",
                 clip.id, clip.start_sec, clip.end_sec
             ));
         }
         if !clip.in_offset_sec.is_finite() || clip.in_offset_sec < 0.0 {
             errors.push(format!(
-                "[PERIKSA] AudioClip '{}' inOffsetSec harus >= 0",
+                "[CHECK] AudioClip '{}' inOffsetSec must be >= 0",
                 clip.id
             ));
         }
         if let Some(ref sid) = clip.scene_id {
             if !scene_ids.contains(sid) {
                 errors.push(format!(
-                    "[PERIKSA] AudioClip '{}' merujuk sceneId '{}' tidak dikenal",
+                    "[CHECK] AudioClip '{}' references unknown sceneId '{}'",
                     clip.id, sid
                 ));
             }
@@ -295,7 +295,7 @@ fn validate_audio_arrangement(
         if let Some(ref shid) = clip.shot_id {
             if !shot_map.contains_key(shid) {
                 errors.push(format!(
-                    "[PERIKSA] AudioClip '{}' merujuk shotId '{}' tidak dikenal",
+                    "[CHECK] AudioClip '{}' references unknown shotId '{}'",
                     clip.id, shid
                 ));
             }
@@ -303,7 +303,7 @@ fn validate_audio_arrangement(
         if let Some(ref cid) = clip.character_id {
             if !char_ids.contains(cid) {
                 errors.push(format!(
-                    "[PERIKSA] AudioClip '{}' merujuk characterId '{}' tidak dikenal",
+                    "[CHECK] AudioClip '{}' references unknown characterId '{}'",
                     clip.id, cid
                 ));
             }
@@ -332,7 +332,7 @@ fn validate_audio_arrangement(
     for win in dialogue_ranges.windows(2) {
         if win[1].1 < win[0].2 - 1e-4 {
             errors.push(format!(
-                "[PERIKSA] Overlap dialog tak sah antara '{}' (..{:.3}s) dan '{}' ({:.3}s..)",
+                "[CHECK] Illegal dialogue overlap between '{}' (..{:.3}s) and '{}' ({:.3}s..)",
                 win[0].0, win[0].2, win[1].0, win[1].1
             ));
         }
@@ -346,32 +346,32 @@ fn validate_timeline(
     errors: &mut Vec<String>,
 ) {
     if bundle.timeline.fps == 0 {
-        errors.push("[PERIKSA] timeline.fps harus > 0".to_string());
+        errors.push("[CHECK] timeline.fps must be > 0".to_string());
     }
     let mut clip_ids = HashSet::new();
     let mut intervals: Vec<(String, u32, u32)> = Vec::new();
     for vc in &bundle.timeline.video_clips {
         if !is_safe_doc_id(&vc.id) || !clip_ids.insert(vc.id.clone()) {
             errors.push(format!(
-                "[PERIKSA] Timeline clip id invalid/duplikat: '{}'",
+                "[CHECK] Invalid/duplicate timeline clip id: '{}'",
                 vc.id
             ));
         }
         if !scene_ids.contains(&vc.scene_id) {
             errors.push(format!(
-                "[PERIKSA] Timeline clip '{}' merujuk sceneId '{}' tidak terdaftar",
+                "[CHECK] Timeline clip '{}' references unregistered sceneId '{}'",
                 vc.id, vc.scene_id
             ));
         }
         if !shot_map.contains_key(&vc.shot_id) {
             errors.push(format!(
-                "[PERIKSA] Timeline clip '{}' merujuk shotId '{}' tidak terdaftar",
+                "[CHECK] Timeline clip '{}' references unregistered shotId '{}'",
                 vc.id, vc.shot_id
             ));
         }
         if vc.out_frame <= vc.in_frame {
             errors.push(format!(
-                "[PERIKSA] Timeline clip '{}' outFrame ({}) harus > inFrame ({})",
+                "[CHECK] Timeline clip '{}' outFrame ({}) must be > inFrame ({})",
                 vc.id, vc.out_frame, vc.in_frame
             ));
         } else {
@@ -383,7 +383,7 @@ fn validate_timeline(
     for win in intervals.windows(2) {
         if win[1].1 < win[0].2 {
             errors.push(format!(
-                "[PERIKSA] Overlap frame ilegal di track video antara '{}' (..{}) dan '{}' ({}..)",
+                "[CHECK] Illegal frame overlap on video track between '{}' (..{}) and '{}' ({}..)",
                 win[0].0, win[0].2, win[1].0, win[1].1
             ));
         }

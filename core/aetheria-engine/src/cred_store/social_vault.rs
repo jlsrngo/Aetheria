@@ -27,7 +27,7 @@ pub fn normalize_social_provider(raw: &str) -> Result<&'static str, String> {
         "publer" => Ok("publer"),
         "metricool" => Ok("metricool"),
         other => Err(format!(
-            "[PERIKSA] Provider sosial '{}' tidak dikenal (nilai valid: [{}])",
+            "[CHECK] Unknown social provider '{}' (valid values: [{}])",
             other,
             SOCIAL_PROVIDERS.join(", ")
         )),
@@ -126,7 +126,7 @@ pub async fn handle_social_account_connect(
     if token.is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("[PERIKSA] accessToken wajib diisi untuk menghubungkan provider '{}'", prov) })),
+            Json(json!({ "error": format!("[CHECK] accessToken is required to connect provider '{}'", prov) })),
         )
             .into_response();
     }
@@ -202,14 +202,14 @@ pub async fn handle_social_account_refresh(
     let Some(mut entry) = get_social_credential(prov) else {
         return (
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": format!("[PERIKSA] Provider '{}' belum terhubung di vault.", prov) })),
+            Json(json!({ "error": format!("[CHECK] Provider '{}' is not yet connected in vault.", prov) })),
         )
             .into_response();
     };
     let Some(ref_tok) = entry.refresh_token.clone().filter(|s| !s.trim().is_empty()) else {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "error": format!("[PERIKSA] Provider '{}' memakai API key statis tanpa OAuth refreshToken.", prov) })),
+            Json(json!({ "error": format!("[CHECK] Provider '{}' uses a static API key without OAuth refreshToken.", prov) })),
         )
             .into_response();
     };
@@ -220,7 +220,7 @@ pub async fn handle_social_account_refresh(
         _ => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(json!({ "error": format!("[PERIKSA] Provider '{}' tidak mendukung OAuth token refresh.", prov) })),
+                Json(json!({ "error": format!("[CHECK] Provider '{}' does not support OAuth token refresh.", prov) })),
             )
                 .into_response();
         }
@@ -256,7 +256,7 @@ pub async fn handle_social_account_refresh(
             }
             (
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": format!("OAuth refresh {} tidak mengembalikan access_token.", prov) })),
+                Json(json!({ "error": format!("OAuth refresh {} did not return an access_token.", prov) })),
             )
                 .into_response()
         }
@@ -267,7 +267,7 @@ pub async fn handle_social_account_refresh(
             .into_response(),
         Err(e) => (
             StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": format!("Gagal menghubungi endpoint OAuth refresh {}: {}", prov, e) })),
+            Json(json!({ "error": format!("Failed to reach OAuth refresh endpoint {}: {}", prov, e) })),
         )
             .into_response(),
     }
@@ -284,7 +284,7 @@ mod tests {
         assert_eq!(normalize_social_provider("shorts").unwrap(), "youtube");
         assert!(normalize_social_provider("unknown_net")
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
 
         let masked = mask_secret("sk_live_super_secret_token_9912");
         assert!(!masked.contains("super_secret"));

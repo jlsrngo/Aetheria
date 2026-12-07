@@ -313,7 +313,7 @@ impl AdobeProfile {
             AdobeUnknownItem {
                 key: "MOTION_GRAPHICS_RULES_UNKNOWN".to_string(),
                 status: "unknown".to_string(),
-                note: "Halaman Adobe tidak menjelaskan aturan khusus motion graphics. Uji unggah manual 1–2 aset dulu sebelum produksi massal.".to_string(),
+                note: "Adobe documentation does not specify motion-graphics rules. Manually test uploading 1–2 assets before mass production.".to_string(),
                 source_url: URL_TECHNICAL.to_string(),
                 checked_at: CHECKED_AT.to_string(),
                 severity: RuleSeverity::Info,
@@ -321,7 +321,7 @@ impl AdobeProfile {
             AdobeUnknownItem {
                 key: "CSV_VIDEO_UNCONFIRMED".to_string(),
                 status: "unknown".to_string(),
-                note: "CSV belum terkonfirmasi untuk video (contoh .mov ada, tetapi tidak ditegaskan); label AI diatur di portal.".to_string(),
+                note: "CSV is unconfirmed for video (a .mov example exists, but is not guaranteed); AI labeling is set in the portal.".to_string(),
                 source_url: URL_CSV.to_string(),
                 checked_at: CHECKED_AT.to_string(),
                 severity: RuleSeverity::Info,
@@ -329,7 +329,7 @@ impl AdobeProfile {
             AdobeUnknownItem {
                 key: "AI_CODE_ASSISTED_LABELING_UNKNOWN".to_string(),
                 status: "unknown".to_string(),
-                note: "Halaman Adobe tidak mendefinisikan apakah motion graphic yang kodenya ditulis LLM wajib berlabel AI; konfirmasi ke dukungan Adobe.".to_string(),
+                note: "Adobe documentation does not specify whether LLM-authored motion graphics require AI disclosure; confirm with Adobe support.".to_string(),
                 source_url: URL_GEN_AI_CONTENT.to_string(),
                 checked_at: CHECKED_AT.to_string(),
                 severity: RuleSeverity::Info,
@@ -337,7 +337,7 @@ impl AdobeProfile {
             AdobeUnknownItem {
                 key: "SIMILARITY_NUMERIC_THRESHOLD_UNKNOWN".to_string(),
                 status: "unknown".to_string(),
-                note: "Adobe melarang klip yang terlalu mirip tetapi tidak mencantumkan angka ambang PSNR/SSIM.".to_string(),
+                note: "Adobe prohibits near-duplicate clips without publishing PSNR/SSIM threshold numbers.".to_string(),
                 source_url: URL_DISTINCT.to_string(),
                 checked_at: CHECKED_AT.to_string(),
                 severity: RuleSeverity::Info,
@@ -346,7 +346,7 @@ impl AdobeProfile {
 
         Self {
             checked_at: CHECKED_AT.to_string(),
-            motion_graphics_notice: "Halaman Adobe tidak menjelaskan aturan khusus motion graphics. Uji unggah manual 1–2 aset dulu sebelum produksi massal.".to_string(),
+            motion_graphics_notice: "Adobe documentation does not specify motion-graphics rules. Manually test uploading 1–2 assets before mass production.".to_string(),
             ai_portal_checkbox_label: AdobeRule::new(
                 "ai_portal_checkbox_label",
                 "Created using generative AI tools".to_string(),

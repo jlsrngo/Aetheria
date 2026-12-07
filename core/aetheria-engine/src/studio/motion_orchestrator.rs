@@ -633,7 +633,7 @@ pub fn orchestrate_motion(
     let duration = req.duration_sec.unwrap_or(3.0);
     if !duration.is_finite() || !(0.1..=120.0).contains(&duration) {
         return Err(format!(
-            "[PERIKSA] durationSec {} must be within [0.1, 120.0]",
+            "[CHECK] durationSec {} must be within [0.1, 120.0]",
             duration
         ));
     }
@@ -641,7 +641,7 @@ pub fn orchestrate_motion(
     let sample_t = req.sample_t.unwrap_or(0.0);
     if !sample_t.is_finite() || sample_t < 0.0 || sample_t > duration + 1e-4 {
         return Err(format!(
-            "[PERIKSA] sampleT {} must be within [0.0, {}]",
+            "[CHECK] sampleT {} must be within [0.0, {}]",
             sample_t, duration
         ));
     }
@@ -684,7 +684,7 @@ pub fn orchestrate_and_compile_to_workspace(
 ) -> Result<(OrchestratedMotionOutput, CompiledUniversalProject), String> {
     let out = orchestrate_motion(req)?;
     let val = serde_json::to_value(&out.doc)
-        .map_err(|e| format!("[PERIKSA] failed serializing doc: {}", e))?;
+        .map_err(|e| format!("[CHECK] failed serializing doc: {}", e))?;
     let compiled =
         compile_universal_motion_to_workspace(workspace_dir, project, val, width, height)?;
     Ok((out, compiled))

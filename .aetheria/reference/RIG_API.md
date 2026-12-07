@@ -2,9 +2,9 @@
 
 Pure-Rust GPU rigging, biomechanics, physics, and MToon toon renderer (`aetheria-rig`).
 
-## Mulai Cepat Maksud (`timeline[].intent` + Resep Data — Jalur Utama)
+## Intent Quickstart (`timeline[].intent` + Data Recipes — Primary Path)
 
-Untuk permintaan gerak biasa, nyatakan **WHAT** via field beat (`yawTo`, `moveTo`, `focusTarget`, `reachProp`, `reachHand`, `handPose`) dan **`timeline[].intent`** (`<= 4` per beat); mesin menghitung durasi, kurva, IK kaki/tangan, dan anti-kliping:
+For ordinary motion requests, declare **WHAT** via beat fields (`yawTo`, `moveTo`, `focusTarget`, `reachProp`, `reachHand`, `handPose`) and **`timeline[].intent`** (`<= 4` per beat); the engine computes durations, curves, hand/foot IK, and anti-clipping:
 
 ```json
 {
@@ -21,17 +21,17 @@ Untuk permintaan gerak biasa, nyatakan **WHAT** via field beat (`yawTo`, `moveTo
 }
 ```
 
-- **Workflow:** (1) panggil `rig_studio({ action: "describe", topic: "recipes" })` (`topics`: `recipes | channels | semantics | errors | capabilities`, masing-masing `<= 2 KiB`); (2) tulis `rig-film.json`; (3) verifikasi lewat `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` -> baca `digest`, `unknownKeys`, `normalized`, `suggestions[].patch` (RFC 6902), `qaV2`; (4) jalankan `render` setelah `status == "pass"`.
-- **Alur Konsep Universal (`universal_motion`):** (1) `discover_capabilities` -> (2) tulis `intent` (`capabilities[]` + `scenePlan.beats[]`) -> (3) `orchestrate` + `design_preview` (cek gratis sebelum render) -> (4) QC stills -> `render` + `qa` & laporan jujur.
-- **Durasi otomatis:** bila `durationSec` dihilangkan, mesin memakai sisa durasi beat diklem ke rentang resep (dengan peringatan bila pendek).
-- **Aturan tumpukan (`overlay`):** `intent` beat berjalan setelah overlay `actor` dan sebelum `focusTarget`/`reachProp`. Dua `intent` dalam satu beat tak boleh menyentuh `group` tulang sama (`[PERIKSA]`); ID asing gagal eksplisit dengan kandidat terdekat.
+- **Workflow:** (1) call `rig_studio({ action: "describe", topic: "recipes" })` (`topics`: `recipes | channels | semantics | errors | capabilities`, each `<= 2 KiB`); (2) write `rig-film.json`; (3) verify via `rig_studio({ action: "design_preview", specPath: "rig-film.json" })` -> read `digest`, `unknownKeys`, `normalized`, `suggestions[].patch` (RFC 6902), `qaV2`; (4) run `render` once `status == "pass"`.
+- **Universal Concept Flow (`universal_motion`):** (1) `discover_capabilities` -> (2) author `intent` (`capabilities[]` + `scenePlan.beats[]`) -> (3) `orchestrate` + `design_preview` (free pre-render check) -> (4) QC stills -> `render` + `qa` & honest report.
+- **Auto duration:** when `durationSec` is omitted, the engine uses remaining beat duration clamped to the recipe's range (emitting a warning if short).
+- **Stacking rules (`overlay`):** `intent` beats run after `actor` overlays and before `focusTarget`/`reachProp`. Two `intent` entries in one beat cannot touch the same bone `group` (`[CHECK]`); unknown IDs fail explicitly with closest candidates.
 
 ---
 
 **Legacy & Low-Level Reference:**
 4. Export final MP4: `rig_studio({ action: "render", specPath: "rig-film.json", outputName: "<slug>.mp4" })`.
 
-Unknown IDs (preset, hair/module, bone, palette slot, material, ease) always fail loudly with `[PERIKSA]` + valid options (no silent fallback).
+Unknown IDs (preset, hair/module, bone, palette slot, material, ease) always fail loudly with `[CHECK]` + valid options (no silent fallback).
 
 ---
 
@@ -73,15 +73,15 @@ Supports `renderProfile` (`"npr_v3"` | `"npr_v2"` | `"legacy"`), `painterlyStren
 }
 ```
 
-### Limits & Rules (`[PERIKSA]`)
+### Limits & Rules (`[CHECK]`)
 - Dimensions: `64..=3840`, `fps`: `1..=120`. All workspace paths must be relative (no `..` or absolute paths).
 - Custom characters & clips: `actors[].characterDef` (`characters/*.json`) / `inlineCharacterDef` (`CharacterDef`, max `16` primitives, validated against catalog modules), `timeline[].motionClip` (`*.motion.json`), `actors[].modelProfile` (`*.profile.json`), and `actors[].variant` (`GltfVariantSpec` recolors + decals).
 - `controlRigKeys`: strict 1-DOF elbow (`6°..132°`) & knee hinges, torso anti-clipping, grounded 2-Bone Foot IK when `leg.lift <= 0.02`. Ranges (from `control_channels.json` via `describe`): `turnYawDeg` `[-180, 180]` (wrap), `crouch` `[0, 1]`, `jumpHeight` `[0, 2]`, `leanForward` `[-0.6, 1]`, `leanSide`/`chestTwist`/`hipSway` `[-1, 1]`, `headYaw` `[-65, 65]`, `headPitch` `[-38, 38]`, `headRoll` `[-30, 30]`. Also supports `actors[].channelMotionPath` (`*.channel.json`) and `actors[].inlineChannelMotion` (priority: `markerTrackPath` > `channelMotion` > `controlRigKeys` > procedural).
 - `markerTrackPath`: workspace-relative path to `markers.json` produced by `core/ref_extractor/marker_tracker.py` (13 anatomical markers).
 - `partSet` / `inlinePartSet`: up to `24` procedural 3D parts (`box`, `sphere`, `capsule`, `lathe`, `sweep`) anchored to humanoid bones (or VRM joints when `modelPath` is set); supports `"color": "@palette.<slot>"` and `"spring": "hair" | "bowtie" | "secondary"`.
-- Timed Props, Camera Easing & Semantic Targets: `stage.props[].keys` (`t, pos, pathPoints, yaw, scale, ease`) + `attachTo` (`{ actor, bone, offset, fromT, toT }`), `camera[].ease`, `channelMotion.layerMode` & `actors[].controlRigLayerMode` (`"replace" | "overlay"` over walk/clip), and `timeline[].{focusTarget, reachProp, reachHand}`. Cross-refs validated with `[PERIKSA]`.
-- Fisika & Partikel 3D: Gunakan `physics` (`MeshRef` `prop:<id>`), `actors[].clothMeshes` (`pinnedBindings`, `collidersFrom: "anime_humanoid"`, `friction`), dan `emitters[]` (`footstep_dust`, `impact_spark`, `anime_rain`, `sakura_petal`, `stylized_puff`).
-- Generator Parametrik Universal (Forma): `stage.props[].generator` (`ParametricGeneratorSpec`: `family` `building|tree|road|vehicle|furniture|machine|primitive|composite`) serta `rig_studio` aksi `forma_pipe`/`forma_inspect`/`forma_export`/`forma_dfm`.
+- Timed Props, Camera Easing & Semantic Targets: `stage.props[].keys` (`t, pos, pathPoints, yaw, scale, ease`) + `attachTo` (`{ actor, bone, offset, fromT, toT }`), `camera[].ease`, `channelMotion.layerMode` & `actors[].controlRigLayerMode` (`"replace" | "overlay"` over walk/clip), and `timeline[].{focusTarget, reachProp, reachHand}`. Cross-refs validated with `[CHECK]`.
+- 3D Physics & Particles: use `physics` (`MeshRef` `prop:<id>`), `actors[].clothMeshes` (`pinnedBindings`, `collidersFrom: "anime_humanoid"`, `friction`), and `emitters[]` (`footstep_dust`, `impact_spark`, `anime_rain`, `sakura_petal`, `stylized_puff`).
+- Universal Parametric Generator (Forma): `stage.props[].generator` (`ParametricGeneratorSpec`: `family` `building|tree|road|vehicle|furniture|machine|primitive|composite`) plus `rig_studio` actions `forma_pipe`/`forma_inspect`/`forma_export`/`forma_dfm`.
 
 ---
 
@@ -169,7 +169,7 @@ Without a profile, VRM actors animate 100% generically from `humanoid_map` and `
 
 ---
 
-## 6. Gerak Sebagai Angka (`*.channel.json` — Channel Motion)
+## 6. Motion as Numbers (`*.channel.json` — Channel Motion)
 
 Stateless (`<= 16 KiB`, `duration` `0.05..=60s`, `<= 40` tracks, `<= 64` keys, `<= 3` osc per track, `<= 64` events). Call `rig_studio({ action: "describe" })` (`controlChannels`) for all 33 continuous + 4 discrete channels, units (`norm`, `deg`, `m`, `scale`), and numeric anchors (e.g. `armR.raise`: `0.5`=shoulder, `1.0`=overhead; `crouch`: `0`=standing, `1.0`=deep squat; omit `squash.*` to keep auto volume squash). Optional **Tier 2** `customChannels` (`<= 16`): bind extra degree channels directly to any `BoneId` (`bone`, `axis`: `"pitch"|"yaw"|"roll"`, `min`, `max` in `[-180..=180]`, `default`, `wrap`).
 
@@ -211,7 +211,7 @@ Stateless (`<= 16 KiB`, `duration` `0.05..=60s`, `<= 40` tracks, `<= 64` keys, `
 
 Opt-in smooth continuous DQS anime base via `actors[].skinMode: "unified"` + `morphs` (`headRatio`, `cheekFullness`, `chinSharpness`, `jawWidth`, `faceLength`, `shoulderWidth`, `limbSlimness`, `eyeStyle`, `irisColor`, `mouthShape`), OR compose non-humanoid appendages/creatures with `actors[].blueprintPath` / `inlineBlueprint` (validated by `rig_studio` sub-actions `blueprint_validate`, `blueprint_build`, `compare_silhouette`):
 - `skeleton.customChains`: attach procedural chains (`tail`, `ear_L` + `mirrorX: "ear_R"`, `spring`: `"fluffy"|"bouncy"|"cloth"|"stiff"`) to any humanoid bone.
-- **Cut-out 2.5D Auto-Pipeline:** Untuk gambar karakter 2D yang di-paste user: jika karakter utuh -> `generate_image(preset: "cutout_front", referenceImagePath, outputPath: "characters/<slug>/sheet_front.png")`; jika sudah lembar cut-out -> langsung `rig_studio(action: "cutout_slice")` -> baca `parts_grid.png` bernomor -> `rig_studio(action: "cutout_bind")` -> cache `characters/<slug>/cutout-rig.json` untuk dipakai ulang gratis.
+- **Cut-out 2.5D Auto-Pipeline:** for user-pasted 2D character images: if full character -> `generate_image(preset: "cutout_front", referenceImagePath, outputPath: "characters/<slug>/sheet_front.png")`; if already a cut-out sheet -> call `rig_studio(action: "cutout_slice")` -> inspect numbered `parts_grid.png` -> `rig_studio(action: "cutout_bind")` -> caches `characters/<slug>/cutout-rig.json` for free reuse.
 - `parts[].geometry`: `"tube_lathe"` along custom chain, `"extrude"` 2D polygon, `"revolve"` 2D `[r, y]` lathe; OR `vector2d` (`ellipse|capsule|teardrop|star|freehand`); `modifiers`: `subsurf`, `solidify`, `cloth_folds`, `shrinkwrap`, `curve_ribbon`; `warpOverrides` MLS pins + painterly `paint` (`brush_stroke|wash|hatch|stitch|face_preset`).
 
 ```json

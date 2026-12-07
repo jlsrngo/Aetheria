@@ -2,8 +2,8 @@
 /**
  * Repeatable live E2E test for `BLENDER-PARITY-ROADMAP.md` §10.4 (physics_intent contract):
  *   1. Valid declarative physics intent -> non-empty frames & genuine vertical fall under gravity
- *   2. Invalid parameter (`massKg: -1`) -> HTTP 400 with `[PERIKSA]`, engine stays healthy
- *   3. Forbidden manual frame/curve authoring fields (`frames`, `channels`, `manualPoses`) -> HTTP 400 `[PERIKSA]`
+ *   2. Invalid parameter (`massKg: -1`) -> HTTP 400 with `[CHECK]`, engine stays healthy
+ *   3. Forbidden manual frame/curve authoring fields (`frames`, `channels`, `manualPoses`) -> HTTP 400 `[CHECK]`
  */
 import assert from "node:assert/strict";
 import path from "node:path";
@@ -53,14 +53,14 @@ async function main() {
     const yMid = okRes.json.frames[Math.floor(okRes.json.frames.length / 2)]?.bodies?.ball?.position?.[1];
     assert.ok(Number.isFinite(yStart) && Number.isFinite(yMid) && yMid < yStart, `ball must fall (${yStart} -> ${yMid})`);
 
-    // 2. Invalid physical parameter -> rejected [PERIKSA], no crash
+    // 2. Invalid physical parameter -> rejected [CHECK], no crash
     const badRes = await postJson(stack.engineUrl, "/api/studio/physics/intent", stack.authHeader, {
       intent: "drop",
       object: "ball",
       physics: { massKg: -1 },
     });
     assert.equal(badRes.status, 400);
-    assert.match(badRes.text, /\[PERIKSA\]/);
+    assert.match(badRes.text, /\[CHECK\]/);
 
     // 3. Forbidden manual frame/curve authoring fields -> strictly rejected
     for (const field of ["frames", "channels", "manualPoses"]) {
@@ -70,7 +70,7 @@ async function main() {
         [field]: [[0, 0, 0]],
       });
       assert.equal(forbidden.status, 400, `Forbidden field '${field}' must return 400`);
-      assert.match(forbidden.text, /\[PERIKSA\]/, `Forbidden field '${field}' missing [PERIKSA]`);
+      assert.match(forbidden.text, /\[CHECK\]/, `Forbidden field '${field}' missing [CHECK]`);
     }
 
     const health = await fetch(`${stack.engineUrl}/api/health`, {

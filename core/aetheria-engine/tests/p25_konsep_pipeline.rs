@@ -246,12 +246,12 @@ fn u4_physics_connected_moves_prop_deterministically_and_rejects_forbidden_field
         sample_t: None,
         override_doc: None,
     };
-    assert!(orchestrate_motion(bad).unwrap_err().contains("[PERIKSA]"));
+    assert!(orchestrate_motion(bad).unwrap_err().contains("[CHECK]"));
 }
 
 #[test]
 fn u5_and_u6_data_props_reject_unknown_and_3_styles_produce_distinct_renders() {
-    // U5: >= 8 data props + PropCatalog::from_json_str + unknown kind -> [PERIKSA] + distinct sofa vs rocket render
+    // U5: >= 8 data props + PropCatalog::from_json_str + unknown kind -> [CHECK] + distinct sofa vs rocket render
     let cat = PropCatalog::load_embedded();
     assert!(cat.props.len() >= 12);
     let alt = PropCatalog::from_json_str(r##"{"version":1,"props":[{"kind":"custom_totem","parts":[{"shape":"cone","pos":[0,0.5,0],"size":[0.3,1.0,0.3],"defaultColor":"#ff0000"}]}]}"##).unwrap();
@@ -277,8 +277,8 @@ fn u5_and_u6_data_props_reject_unknown_and_3_styles_produce_distinct_renders() {
     );
     let err_unknown = mk_prop_render("unicorn_magic", &mut renderer).unwrap_err();
     assert!(
-        err_unknown.contains("[PERIKSA]"),
-        "unknown prop must fail with [PERIKSA]: {err_unknown}"
+        err_unknown.contains("[CHECK]"),
+        "unknown prop must fail with [CHECK]: {err_unknown}"
     );
 
     // U6: 3 style packs on the exact same plan (changing ONLY style field) produce >= 15% pixel diff & >= 0.08 OKLab diff

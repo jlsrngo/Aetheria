@@ -788,7 +788,7 @@ pub fn build_metadata_txt(
          Keywords ({}): {}\n\
          Category (select in portal): {}\n\
          Generative AI Portal Checkbox: {}\n\
-         Notice: CSV belum terkonfirmasi untuk video; label AI diatur di portal.\n\
+         Notice: CSV is unconfirmed for video; AI labeling is set in the portal.\n\
          Notice: {}\n",
         filename,
         manifest.metadata.title.chars().count(),

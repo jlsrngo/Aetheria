@@ -386,7 +386,7 @@ pub async fn handle_rig_preview(Query(q): Query<RigPreviewQuery>) -> impl IntoRe
         )
             .into_response(),
         Ok(Err(e)) => {
-            let status = if e.contains("[PERIKSA]") || e.contains("escapes isolated workspace") {
+            let status = if e.contains("[CHECK]") || e.contains("escapes isolated workspace") {
                 StatusCode::BAD_REQUEST
             } else {
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -448,7 +448,7 @@ pub async fn handle_rig_preview_post(Json(req): Json<RigPreviewPostRequest>) -> 
         )
             .into_response(),
         Ok(Err(e)) => {
-            let status = if e.contains("[PERIKSA]") || e.contains("escapes isolated workspace") {
+            let status = if e.contains("[CHECK]") || e.contains("escapes isolated workspace") {
                 StatusCode::BAD_REQUEST
             } else {
                 StatusCode::INTERNAL_SERVER_ERROR
@@ -515,7 +515,7 @@ pub async fn handle_rig_render(Json(req): Json<RigRenderRequest>) -> impl IntoRe
     {
         Ok(Ok(res)) => (StatusCode::OK, Json(json!({ "data": res }))).into_response(),
         Ok(Err(e)) => {
-            let status = if e.contains("[PERIKSA]") || e.contains("escapes isolated workspace") {
+            let status = if e.contains("[CHECK]") || e.contains("escapes isolated workspace") {
                 StatusCode::BAD_REQUEST
             } else {
                 StatusCode::INTERNAL_SERVER_ERROR

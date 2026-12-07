@@ -62,41 +62,41 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
         .and_then(Value::as_str)
         .unwrap_or("");
     if target_id.trim().is_empty() {
-        return json!({ "success": false, "error": "[PERIKSA] target_id wajib disediakan" });
+        return json!({ "success": false, "error": "[CHECK] target_id is required" });
     }
     let Some(owners) = (match target {
         "object" => doc.get_mut("objects"),
         "timeline" => doc.get_mut("timeline"),
-        _ => return json!({ "success": false, "error": "[PERIKSA] target harus object atau timeline" }),
+        _ => return json!({ "success": false, "error": "[CHECK] target must be objects or timeline" }),
     }).and_then(Value::as_array_mut) else {
-        return json!({ "success": false, "error": "[PERIKSA] target array tidak ditemukan" });
+        return json!({ "success": false, "error": "[CHECK] target array not found" });
     };
     let Some(owner) = owners
         .iter_mut()
         .find(|owner| owner.get("id").and_then(Value::as_str) == Some(target_id))
     else {
-        return json!({ "success": false, "error": format!("[PERIKSA] target '{}' tidak ditemukan", target_id) });
+        return json!({ "success": false, "error": format!("[CHECK] target '{}' not found", target_id) });
     };
     let Some(owner) = owner.as_object_mut() else {
-        return json!({ "success": false, "error": "[PERIKSA] target object tidak valid" });
+        return json!({ "success": false, "error": "[CHECK] invalid target object" });
     };
     let Some(stack) = owner
         .entry("effects")
         .or_insert_with(|| json!([]))
         .as_array_mut()
     else {
-        return json!({ "success": false, "error": "[PERIKSA] effect stack tidak valid" });
+        return json!({ "success": false, "error": "[CHECK] invalid effect stack" });
     };
     match operation {
         "set" => match arguments.get("effects").and_then(Value::as_array) {
             Some(effects) => *stack = effects.clone(),
             None => {
-                return json!({ "success": false, "error": "[PERIKSA] effects array wajib disediakan untuk set" })
+                return json!({ "success": false, "error": "[CHECK] effects array is required for set" })
             }
         },
         "add" => {
             let Some(effects) = arguments.get("effects").and_then(Value::as_array) else {
-                return json!({ "success": false, "error": "[PERIKSA] effects array wajib disediakan untuk add" });
+                return json!({ "success": false, "error": "[CHECK] effects array is required for add" });
             };
             stack.extend(effects.iter().cloned());
         }
@@ -109,18 +109,18 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
                 .iter()
                 .position(|effect| effect.get("id").and_then(Value::as_str) == Some(id))
             else {
-                return json!({ "success": false, "error": format!("[PERIKSA] effect '{}' tidak ditemukan", id) });
+                return json!({ "success": false, "error": format!("[CHECK] effect '{}' not found", id) });
             };
             if operation == "remove" {
                 stack.remove(index);
             } else if let Some(effect) = arguments.get("effect") {
                 stack[index] = effect.clone();
             } else {
-                return json!({ "success": false, "error": "[PERIKSA] effect object wajib disediakan untuk update" });
+                return json!({ "success": false, "error": "[CHECK] effect object is required for update" });
             }
         }
         _ => {
-            return json!({ "success": false, "error": "[PERIKSA] operation harus set, add, update, remove" })
+            return json!({ "success": false, "error": "[CHECK] operation must be set, add, update, or remove" })
         }
     }
     match motion_core::migrate_universal_motion_json(doc) {
@@ -148,13 +148,13 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
 
     if action == "orchestrate" {
         let Some(intent_val) = arguments.get("intent").cloned() else {
-            return json!({ "success": false, "error": "[PERIKSA] Parameter 'intent' (SceneMotionIntent) wajib untuk action='orchestrate'" });
+            return json!({ "success": false, "error": "[CHECK] Parameter 'intent' (SceneMotionIntent) is required for action='orchestrate'" });
         };
         let intent: crate::studio::feature_selector::SceneMotionIntent =
             match serde_json::from_value(intent_val) {
                 Ok(i) => i,
                 Err(e) => {
-                    return json!({ "success": false, "error": format!("[PERIKSA] Invalid intent: {e}") })
+                    return json!({ "success": false, "error": format!("[CHECK] Invalid intent: {e}") })
                 }
             };
         let req = crate::studio::motion_orchestrator::OrchestrateMotionRequest {
@@ -207,7 +207,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
     }
 
     let Some(doc_val) = arguments.get("doc").cloned() else {
-        return json!({ "success": false, "error": "[PERIKSA] Parameter 'doc' (Universal Motion JSON) wajib disediakan" });
+        return json!({ "success": false, "error": "[CHECK] Parameter 'doc' (Universal Motion JSON) is required" });
     };
 
     match action.as_str() {
@@ -257,7 +257,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
         }
         other => json!({
             "success": false,
-            "error": format!("[PERIKSA] universal_motion action '{}' tidak valid (gunakan validate|evaluate|compile|edit_effects|discover_capabilities|orchestrate)", other)
+            "error": format!("[CHECK] invalid universal_motion action '{}' (use validate|evaluate|compile|edit_effects|discover_capabilities|orchestrate)", other)
         }),
     }
 }

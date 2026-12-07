@@ -1,7 +1,7 @@
 //! Agent tool exposing declarative physics intent simulation (`physics_intent`, Blender G-06).
 //!
 //! Accepts physical parameters only (`intent`, `object`, `physics`, `objects`, `impulses`, `constraints`);
-//! strictly rejects any hand-authored `frames`, `channels`, or `manualPoses` via `[PERIKSA]`.
+//! strictly rejects any hand-authored `frames`, `channels`, or `manualPoses` via `[CHECK]`.
 
 use serde_json::{json, Value};
 
