@@ -2,13 +2,13 @@
 
 Local-first Windows desktop AI animation film studio built with **Tauri v2**, **Rust**, **React 19**, and the **Forma** parametric/organic 3D geometry kernel (`core/forma-core`, `core/forma-lang`).
 
-## Permanent Development Direction (Mandatory)
+## Canonical Architecture (Mandatory)
 
-- **Forma Geometry Kernel Permanent Direction:** [`docs/ARAH-PENGERJAAN-FORMA.md`](docs/ARAH-PENGERJAAN-FORMA.md) — every agent and developer must read this before modifying `core/forma-core` or `core/forma-lang`.
-- **Aetheria Rig Kernel Permanent Direction:** [`docs/ARAH-PENGERJAAN-RIG.md`](docs/ARAH-PENGERJAAN-RIG.md) — compositional arbitrary rigging & skinning kernel (`core/rig-core`, `core/rig-lang`, `grammar/aetheria_rig.gbnf`).
-- **Aetheria Motion Kernel Permanent Direction:** [`docs/ARAH-PENGERJAAN-MOTION.md`](docs/ARAH-PENGERJAAN-MOTION.md) — motion & physics kernel (`core/motion-core`, `core/motion-lang`, `grammar/aetheria_motion.gbnf`).
-- **Project Vision & 9-Stage Pipeline:** [`docs/VISI-DAN-ARAH-PROYEK.md`](docs/VISI-DAN-ARAH-PROYEK.md)
-- **Agent Rules:** [`AGENTS.md`](AGENTS.md)
+- **System contract:** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)
+- **Domain contracts:** [`docs/FORMA.md`](docs/FORMA.md), [`docs/CONSTRUCTION.md`](docs/CONSTRUCTION.md), [`docs/RIG.md`](docs/RIG.md), [`docs/MOTION.md`](docs/MOTION.md), [`docs/MATERIAL.md`](docs/MATERIAL.md), [`docs/RENDER.md`](docs/RENDER.md), [`docs/STUDIO.md`](docs/STUDIO.md)
+- **Project vision & 9-stage pipeline:** [`docs/PROJECT-VISION.md`](docs/PROJECT-VISION.md)
+- **Agent rules:** [`AGENTS.md`](AGENTS.md)
+- **Docs index:** [`docs/README.md`](docs/README.md)
 
 ## Architecture & Core Modules
 

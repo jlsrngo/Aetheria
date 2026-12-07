@@ -1,61 +1,66 @@
 # AGENTS.md
 
-Aturan umum untuk AI agent (dan manusia) pada repo ini (**Windows-first: Tauri v2 + Rust + React + mesin motion HTML5/JS**). Jika aturan bertabrakan dengan kenyataan di kode, **berhenti dan laporkan** — jangan memilih diam-diam dan jangan mengarang isi file yang tidak ada.
+General rules for AI agents (and humans) working in this repository (**Windows-first: Tauri v2 + Rust + React + HTML5/JS motion engine**). If any rule conflicts with the reality in the codebase, **stop and report** — do not make silent choices and do not fabricate contents of files that do not exist.
 
 ---
 
-## 1. Prinsip Umum Kerja
+## 1. General Working Principles
 
-1. **Pikir dulu.** Nyatakan asumsi. Jika ada beberapa tafsir atau ketidaksesuaian dengan setup yang ada, paparkan — jangan memilih diam-diam. Sebutkan solusi yang lebih sederhana bila ada.
-2. **Sederhana & bedah.** Tulis kode minimum yang menyelesaikan masalah. Sentuh hanya yang perlu; jangan refactor atau menghapus kode/komentar/`any` warisan di luar permintaan (laporkan saja). Setiap baris diff harus dapat ditelusuri ke permintaan.
-3. **Berorientasi tujuan & bukti nyata.** Reproduksi bug sebelum memperbaiki; verifikasi kriteria lewat uji nyata (tanpa mock pada lapisan yang diubah) sebelum menyatakan selesai.
-4. **Isolasi Workspace (wajib).** Engine/IDE wajib terisolasi penuh dari `workspace/` pengguna lewat `contains_path` & `resolve_isolated_path`; jangan memuat aset `workspace/` atau `benchmarks/` secara statis ke dalam build engine.
-
----
-
-## 2. Aturan Pengerjaan Efisien (Wajib)
-
-1. **1 tugas = batch terfokus (1–2 topik).** Pecah tugas besar lintas crate/area menjadi sub-topik berurutan yang diuji terarah per sub-topik (`cargo test -p <crate>` + `vitest`), jangan menumpuk perubahan besar sebelum diuji.
-2. **Preflight sebelum gate penuh.** Jalankan `cargo check --workspace --tests` (~15 detik, tanpa linking) sebelum memanggil `npm run test:fast` agar compile error tes lintas crate langsung tertangkap.
-3. **Jangan membuang waktu build/cache:**
-   - **Dilarang** memakai `--release` (`bundle:prepare`, `tauri:build`, `start`, `cargo --release`) untuk dev atau E2E; gunakan `npm run build:engine` / `dev:engine` / `tauri:dev`.
-   - **Bekukan tree** (`core/`, `src-tauri/`, `Cargo.toml`) saat `cargo`/`build:engine` berjalan, dan **jangan jalankan dua perintah Cargo bersamaan** (`target/.cargo-lock`).
-   - **Jangan sentuh `Cargo.toml`** tanpa alasan tugas (menginvalidasi seluruh cache dependensi Rust).
-   - **Hindari cold `git worktree` rebuild** hanya untuk investigasi; periksa riwayat commit (`git show`/`git log`) lebih dulu.
-   - Jalankan `npm run test:fast` (atau `-- --allow-dirty`) cukup **1× di akhir** pada tree beku (plus `node scripts/run-visual-regression.mjs` atau spec Playwright yang relevan).
-4. **Kolaborasi paralel multi-agent (wajib terisolasi):** Jika 2+ agent berjalan bersamaan, tiap agent wajib memakai `git worktree` + branch terpisah dengan kepemilikan file *disjoint* (tanpa overlap, `Cargo.toml` beku), cache Cargo terpisah atau non-bentrok (`target/.cargo-lock`), dan giliran E2E port live (`4196`/`5173`) tidak bersamaan — gabung ke `main` lalu jalankan `npm run test:fast` 1× di akhir.
+1. **Think first.** State assumptions. If there are multiple interpretations or mismatches with the existing setup, surface them — do not choose silently. Mention simpler solutions when available.
+2. **Simple & surgical.** Write the minimum code needed to solve the problem. Touch only what is necessary; do not refactor or delete legacy code/comments/`any` outside the request (just report them). Every diff line must be traceable to the request.
+3. **Goal-oriented & evidence-backed.** Reproduce a bug before fixing it; verify criteria through real tests (without mocking the modified layer) before claiming completion.
+4. **Workspace isolation (mandatory).** The Engine/IDE must remain strictly isolated from the user's `workspace/` via `contains_path` & `resolve_isolated_path`; never statically bundle `workspace/` or `benchmarks/` assets into the engine build.
 
 ---
 
-## 3. Arah Pengerjaan & Rujukan
+## 2. Efficient Execution Rules (Mandatory)
 
-* **Indeks dokumentasi:** [`docs/README.md`](docs/README.md)
-* **Aturan & Arah Pengerjaan Forma Core (WAJIB):** [`docs/ARAH-PENGERJAAN-FORMA.md`](docs/ARAH-PENGERJAAN-FORMA.md)
-  - Semua peningkatan kemampuan pemodelan 3D (organic modeling, advanced surface construction, Boolean, declarative sculpting, deformation, procedural geometry, topology management) **wajib** dikembangkan di dalam kernel `core/forma-core` yang sudah ada.
-  - **Dilarang** membuat geometry engine alternatif, sistem paralel, generator mesh terpisah di luar Forma, atau menambah LLM baru.
-  - Cara komunikasi LLM ↔ Forma, **Forma-Pipe**, **Forma-Lang**, **grammar GBNF**, dan mekanisme eksekusi transaksional **tidak diubah**.
-* **Aturan & Arah Pengerjaan Aetheria Motion (WAJIB):** [`docs/ARAH-PENGERJAAN-MOTION.md`](docs/ARAH-PENGERJAAN-MOTION.md)
-  - `core/motion-core` + `core/motion-lang` adalah Motion & Physics Kernel (Grammar/IR, Motion Kernel, FK/IK, Physics & Constraint Solver, Simulation World), bukan sekadar JSON interpreter/keyframe easing.
-  - Universal Motion JSON & `grammar/aetheria_motion.gbnf` menjadi kontrak komunikasi LLM; renderer tidak menghitung fisika; batas tanggung jawab Forma (geometri) vs Rig (kerangka & skinning) vs Motion (gerak & fisika) wajib dijaga.
-* **Aturan & Arah Pengerjaan Aetheria Rig (WAJIB):** [`docs/ARAH-PENGERJAAN-RIG.md`](docs/ARAH-PENGERJAAN-RIG.md)
-  - `core/rig-core` + `core/rig-lang` + `grammar/aetheria_rig.gbnf` adalah Arbitrary Compositional Rigging & Skinning Kernel (pure CPU, bebas lock-in preset humanoid, transaksional penuh, DQS/LBS langsung ke `forma-core::PolyMesh`).
-  - `core/aetheria-render` tetap sebagai GPU (`wgpu`) character renderer & glTF/VRM runtime; matematika rigging generik tidak boleh dicampur dengan kode GPU.
-* **Aturan & Arah Pengerjaan Aetheria Material (WAJIB):** [`docs/ARAH-PENGERJAAN-MATERIAL.md`](docs/ARAH-PENGERJAAN-MATERIAL.md)
-  - `core/material-core` + `core/material-lang` + `grammar/aetheria_material.gbnf` adalah Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker memakai `forma-core::enhanced::surface_signals`, JSON presets bebas nama objek, dan selektor transaksional).
-* **Aturan & Arah Pengerjaan Aetheria Render (WAJIB):** [`docs/ARAH-PENGERJAAN-RENDER.md`](docs/ARAH-PENGERJAAN-RENDER.md)
-  - `core/aetheria-render` adalah satu-satunya GPU renderer & lookdev multi-style (prioritas #1 **Anime Film Halus ala Genshin**, lalu 3D Stylized & Semi-Realistis) — dilarang menambah renderer kedua atau menghitung fisika/geometri/rigging di dalam renderer.
+1. **1 task = focused batch (1–2 topics).** Split large cross-crate/cross-area tasks into sequential sub-topics verified individually (`cargo test -p <crate>` + `vitest`), rather than piling up broad changes before testing.
+2. **Preflight before full gate.** Run `cargo check --workspace --tests` (~15s, without linking) before calling `npm run test:fast` so cross-crate test compile errors are caught immediately.
+3. **Do not waste build/cache time:**
+   - **Forbidden** to use `--release` (`bundle:prepare`, `tauri:build`, `start`, `cargo --release`) for dev or E2E; use `npm run build:engine` / `dev:engine` / `tauri:dev`.
+   - **Freeze the tree** (`core/`, `src-tauri/`, `Cargo.toml`) while `cargo`/`build:engine` is running, and **never run two Cargo commands concurrently** (`target/.cargo-lock`).
+   - **Do not touch `Cargo.toml`** without a task-specific reason (invalidates the entire Rust dependency cache).
+   - **Avoid cold `git worktree` rebuilds** purely for investigation; inspect commit history (`git show`/`git log`) first.
+   - Run `npm run test:fast` (or `-- --allow-dirty`) **1× at the end** on a frozen tree (plus `node scripts/run-visual-regression.mjs` or the relevant Playwright spec).
+4. **Parallel multi-agent collaboration (mandatory isolation):** When 2+ agents run concurrently, each agent must use a separate `git worktree` + branch with *disjoint* file ownership (no overlap, `Cargo.toml` frozen), separate or non-conflicting Cargo cache (`target/.cargo-lock`), and non-overlapping live E2E port turns (`4196`/`5173`) — merge to `main` then run `npm run test:fast` 1× at the end.
 
 ---
 
-## 4. Laporan Penutup (Format Wajib)
+## 3. Development Direction & References
+
+* **Documentation index:** [`docs/README.md`](docs/README.md)
+* **Canonical architecture contracts (MUST read before modifying any subsystem):** [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) + domain contracts [`docs/FORMA.md`](docs/FORMA.md), [`docs/CONSTRUCTION.md`](docs/CONSTRUCTION.md), [`docs/RIG.md`](docs/RIG.md), [`docs/MOTION.md`](docs/MOTION.md), [`docs/MATERIAL.md`](docs/MATERIAL.md), [`docs/RENDER.md`](docs/RENDER.md), [`docs/STUDIO.md`](docs/STUDIO.md).
+* **Forma (MANDATORY):** [`docs/FORMA.md`](docs/FORMA.md)
+  - All 3D modeling capability improvements (organic modeling, advanced surface construction, Boolean, declarative sculpting, deformation, procedural geometry, topology management) **must** be developed inside the existing `core/forma-core` kernel.
+  - **Forbidden** to create an alternative geometry engine, parallel modeling system, separate mesh generator outside Forma, or add a new LLM.
+  - LLM ↔ Forma communication, **Forma-Pipe**, **Forma-Lang**, **GBNF grammar**, and transactional execution mechanisms remain **unchanged**.
+* **Construction (MANDATORY):** [`docs/CONSTRUCTION.md`](docs/CONSTRUCTION.md)
+  - Construction plans semantic meaning/components/dependencies; Forma executes geometry operations. Forbidden to build a second mesh kernel in Construction.
+* **Motion (MANDATORY):** [`docs/MOTION.md`](docs/MOTION.md)
+  - `core/motion-core` + `core/motion-lang` form the Motion & Physics Kernel (Grammar/IR, Motion Kernel, FK/IK, Physics & Constraint Solver, Simulation World), not a mere JSON keyframe-easing interpreter.
+  - Universal Motion JSON & `grammar/aetheria_motion.gbnf` serve as the LLM communication contract; the renderer does not compute physics; ownership boundaries between Forma (geometry), Rig (skeleton & skinning), and Motion (movement & physics) must be preserved.
+* **Rig (MANDATORY):** [`docs/RIG.md`](docs/RIG.md)
+  - `core/rig-core` + `core/rig-lang` + `grammar/aetheria_rig.gbnf` form the Arbitrary Compositional Rigging & Skinning Kernel (pure CPU, free from humanoid preset lock-in, fully transactional, DQS/LBS directly onto `forma-core::PolyMesh`).
+  - `core/aetheria-render` remains the GPU (`wgpu`) character renderer & glTF/VRM runtime; generic rigging math must not be mixed with GPU code.
+* **Material (MANDATORY):** [`docs/MATERIAL.md`](docs/MATERIAL.md)
+  - `core/material-core` + `core/material-lang` + `grammar/aetheria_material.gbnf` form the Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker using `forma-core::enhanced::surface_signals`, object-noun-free JSON presets, and transactional selectors).
+* **Render (MANDATORY):** [`docs/RENDER.md`](docs/RENDER.md)
+  - `core/aetheria-render` is the sole GPU renderer & multi-style lookdev engine (priority #1 **Smooth Anime Film akin to Genshin**, followed by Stylized 3D & Semi-Realistic) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
+* **Studio (MANDATORY):** [`docs/STUDIO.md`](docs/STUDIO.md)
+  - Studio is the authoring/production environment; it must not become a parallel domain kernel (geometry/rig/motion/material/render).
+
+---
+
+## 4. Closing Report (Mandatory Format)
 
 ```
-Status: Selesai | Selesai sebagian | Terblokir
-Berubah: <1–2 kalimat>
-Diverifikasi: <perintah -> hasil>
-E2E: <skenario -> hasil, commit yang diuji> | tidak berlaku — <alasan>
-Tidak diverifikasi: <apa + alasannya> | tidak ada
-Temuan di luar scope: <jika ada>
+Status: Complete | Partially Complete | Blocked
+Changed: <1–2 sentences>
+Verified: <command -> result>
+E2E: <scenario -> result, tested commit> | not applicable — <reason>
+Not verified: <what + reason> | none
+Out-of-scope findings: <if any>
 ```
 
-`Selesai` hanya boleh dipakai bila seluruh verifikasi yang relevan lulus dan permintaan terpenuhi sepenuhnya. Jika ada gate yang gagal akibat kode pre-existing, buktikan pada baseline sebelumnya, laporkan di *Temuan di luar scope*, dan jangan memperbaikinya diam-diam di luar scope.
+`Complete` may only be used when all relevant verifications pass and the request is fully satisfied. If any gate fails due to pre-existing code, verify it on the prior baseline, report it under *Out-of-scope findings*, and do not silently fix it out of scope.

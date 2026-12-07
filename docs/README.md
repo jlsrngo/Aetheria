@@ -1,12 +1,30 @@
-# Dokumentasi AetheriaNexus
+# Aetheria Documentation
 
-Seluruh dokumentasi lama telah dibersihkan agar repositori fokus pada satu visi dan satu arah pengerjaan.
+This folder contains the canonical architecture contracts and supporting project references for AetheriaNexus.
 
-## Dokumen Aktif
+## Canonical Architecture (read first)
 
-1. [Visi & Arah Final Proyek](VISI-DAN-ARAH-PROYEK.md) — tujuan produk akhir (**Animation Film Editor / Pembuat Film Animasi berbasis LLM**), arsitektur 4 lapisan, dan disiplin urutan pengerjaan (Fase 1 → 3).
-2. [Aturan & Arah Pengerjaan Forma Core](ARAH-PENGERJAAN-FORMA.md) — pedoman permanen pengembangan internal kernel `core/forma-core` + `core/forma-lang` (7 pilar modeling, larangan membuat geometry engine lain/paralel, kontrak Forma-Pipe/Forma-Lang/grammar tetap utuh).
-3. [Aturan & Arah Pengerjaan Aetheria Motion](ARAH-PENGERJAAN-MOTION.md) — pedoman permanen arsitektur kernel-native `core/motion-core` + `core/motion-lang` (Motion Kernel, Motion Grammar/IR, Physics Kernel, Constraint Solver, Simulation World, dan integrasi Forma).
-4. [Aturan & Arah Pengerjaan Aetheria Rig](ARAH-PENGERJAAN-RIG.md) — pedoman permanen kernel rigging komposisional `core/rig-core` + `core/rig-lang` + `grammar/aetheria_rig.gbnf` (arbitrary skeleton DAG bebas preset humanoid, constraints/drivers/IK, dan DQS/LBS skinning langsung ke `forma-core::PolyMesh`).
-5. [Aturan & Arah Pengerjaan Aetheria Render](ARAH-PENGERJAAN-RENDER.md) — pedoman permanen GPU renderer & lookdev multi-style `core/aetheria-render` (prioritas #1 Anime Film Halus ala Genshin Impact, lalu 3D Stylized Pixar/Disney & Semi-Realistis; colored thin outline, warm terminator, hair specular, dan layered anime `face_atlas`).
-6. [Aturan & Arah Pengerjaan Aetheria Material](ARAH-PENGERJAAN-MATERIAL.md) — pedoman permanen Material & Texture Engine generik `core/material-core` + `core/material-lang` + `grammar/aetheria_material.gbnf` (Material IR, baker 3D berbasis `surface_signals` Forma, konvensi ORM/TBN glTF, bebas hardcoded object nouns).
+1. [ARCHITECTURE.md](ARCHITECTURE.md) — system-wide ownership boundaries and integration contract.
+2. [FORMA.md](FORMA.md) — geometry kernel contract (Forma).
+3. [CONSTRUCTION.md](CONSTRUCTION.md) — semantic construction contract.
+4. [RIG.md](RIG.md) — rigging/deformation contract.
+5. [MOTION.md](MOTION.md) — motion/simulation contract.
+6. [MATERIAL.md](MATERIAL.md) — material/texture contract.
+7. [RENDER.md](RENDER.md) — GPU render execution contract.
+8. [STUDIO.md](STUDIO.md) — studio/authoring workflow contract.
+
+These 8 documents are the canonical architecture split. When source code and documentation disagree, record the discrepancy and resolve it through an explicit decision (see [ARCHITECTURE.md](ARCHITECTURE.md)).
+
+## Supporting Project Documents
+
+- [PROJECT-VISION.md](PROJECT-VISION.md) — product vision and 9-stage animation-film pipeline.
+- [FORMA-ECOSYSTEM-AUDIT-REPORT.md](FORMA-ECOSYSTEM-AUDIT-REPORT.md) — ecosystem audit record (evidence/report).
+- [TEXTURECRAFT-INTEGRATION-AUDIT.md](TEXTURECRAFT-INTEGRATION-AUDIT.md) — TextureCraft integration audit/reconciliation record.
+- [UNIVERSAL-GEOMETRY-ENGINE-AUDIT.md](UNIVERSAL-GEOMETRY-ENGINE-AUDIT.md) — universal geometry engine audit record.
+- [UNIVERSAL-GEOMETRY-ENGINE-IMPLEMENTATION-REPORT.md](UNIVERSAL-GEOMETRY-ENGINE-IMPLEMENTATION-REPORT.md) — implementation report.
+- [architecture/universal-parametric-engine/](architecture/universal-parametric-engine/) — parametric-engine implementation notes (non-canonical reference).
+
+## Notes
+
+- `ARAH-PENGERJAAN-*.md` filenames are retained as redirect stubs to the canonical documents above to avoid stale references.
+- Audit/report documents describe evidence at the time written; they do not override the canonical contracts.
