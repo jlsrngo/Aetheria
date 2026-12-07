@@ -29,7 +29,7 @@ impl AlignmentMethod {
             None | Some("feetBottom+bboxCenter") => Ok(Self::FeetBottomBboxCenter),
             Some("feetBottom+medianTorsoX") => Ok(Self::FeetBottomMedianTorsoX),
             Some(other) => Err(format!(
-                "[PERIKSA] alignment '{}' tidak dikenal (nilai valid: [feetBottom+bboxCenter, feetBottom+medianTorsoX])",
+                "[CHECK] unknown alignment '{}' (valid values: [feetBottom+bboxCenter, feetBottom+medianTorsoX])",
                 other
             )),
         }
@@ -302,12 +302,12 @@ pub fn compare_view_pair(
     let (ren_raw, ren_bb) = extract_shadow_safe_mask(ren_rgba, ren_w, ren_h, matte);
     if !ref_raw.iter().any(|&b| b) {
         return Err(format!(
-            "[PERIKSA] Panel referensi '{panel_id}' tidak memiliki foreground"
+            "[CHECK] Reference panel '{panel_id}' has no foreground"
         ));
     }
     if !ren_raw.iter().any(|&b| b) {
         return Err(format!(
-            "[PERIKSA] Render untuk '{panel_id}' tidak memiliki foreground"
+            "[CHECK] Render for '{panel_id}' has no foreground"
         ));
     }
     let ref_cov = compute_soft_coverage(ref_rgba, ref_w, ref_h, &ref_raw);
@@ -511,7 +511,7 @@ pub fn build_blind_comparison_sheet(
     seed: u64,
 ) -> Result<(Vec<u8>, u32, u32, BlindSheetKey), String> {
     if pairs.is_empty() {
-        return Err("[PERIKSA] blind comparison sheet butuh >= 1 pasangan panel".into());
+        return Err("[CHECK] blind comparison sheet requires >= 1 panel pair".into());
     }
     let tile = 256u32;
     let pad = 16u32;

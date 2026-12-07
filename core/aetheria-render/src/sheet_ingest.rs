@@ -113,30 +113,30 @@ pub struct CharacterSheetSidecar {
 
 pub fn decode_sheet_image_checked(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), String> {
     if bytes.is_empty() {
-        return Err("[PERIKSA] Berkas gambar lembar kosong".into());
+        return Err("[CHECK] Sheet image file is empty".into());
     }
     if bytes.len() > MAX_SHEET_BYTES {
         return Err(format!(
-            "[PERIKSA] Ukuran berkas {} byte melebihi batas {MAX_SHEET_BYTES}",
+            "[CHECK] File size {} bytes exceeds limit {MAX_SHEET_BYTES}",
             bytes.len()
         ));
     }
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
-        .map_err(|e| format!("[PERIKSA] Gagal membaca format gambar: {e}"))?;
+        .map_err(|e| format!("[CHECK] Failed to read image format: {e}"))?;
     let (w, h) = reader
         .into_dimensions()
-        .map_err(|e| format!("[PERIKSA] Berkas bukan gambar valid: {e}"))?;
+        .map_err(|e| format!("[CHECK] File is not a valid image: {e}"))?;
     if w < MIN_SHEET_DIM || h < MIN_SHEET_DIM {
-        return Err(format!("[PERIKSA] Dimensi gambar {w}x{h} terlalu kecil (minimal {MIN_SHEET_DIM}x{MIN_SHEET_DIM})"));
+        return Err(format!("[CHECK] Image dimensions {w}x{h} are too small (minimum {MIN_SHEET_DIM}x{MIN_SHEET_DIM})"));
     }
     if (w as u64) * (h as u64) > MAX_SHEET_PIXELS {
         return Err(format!(
-            "[PERIKSA] Resolusi {w}x{h} melebihi batas {MAX_SHEET_PIXELS} piksel"
+            "[CHECK] Resolution {w}x{h} exceeds limit {MAX_SHEET_PIXELS} pixels"
         ));
     }
     let img = image::load_from_memory(bytes)
-        .map_err(|e| format!("[PERIKSA] Gagal decode gambar lembar: {e}"))?
+        .map_err(|e| format!("[CHECK] Failed to decode sheet image: {e}"))?
         .to_rgba8();
     Ok((img.into_raw(), w, h))
 }
@@ -357,7 +357,7 @@ pub fn crop_panel_rgba(
 ) -> Result<(Vec<u8>, u32, u32), String> {
     if box_px[0] > box_px[2] || box_px[1] > box_px[3] || box_px[2] >= w || box_px[3] >= h {
         return Err(format!(
-            "[PERIKSA] Kotak panel {:?} di luar batas gambar {w}x{h}",
+            "[CHECK] Panel box {:?} is outside image bounds {w}x{h}",
             box_px
         ));
     }
@@ -393,7 +393,7 @@ pub fn ingest_character_sheet(
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
     {
-        return Err(format!("[PERIKSA] id karakter '{}' tidak valid", char_id));
+        return Err(format!("[CHECK] Invalid character id '{}'", char_id));
     }
     let (rgba, w, h) = decode_sheet_image_checked(sheet_bytes)?;
     let src_sha = compute_sha256_hex(sheet_bytes);
@@ -402,13 +402,13 @@ pub fn ingest_character_sheet(
     let existing: Option<CharacterSheetSidecar> = if sidecar_path.is_file() {
         let raw = std::fs::read_to_string(&sidecar_path).map_err(|e| {
             format!(
-                "[PERIKSA] Gagal baca sidecar '{}': {e}",
+                "[CHECK] Failed to read sidecar '{}': {e}",
                 sidecar_path.display()
             )
         })?;
         let parsed: CharacterSheetSidecar = serde_json::from_str(&raw).map_err(|e| {
             format!(
-                "[PERIKSA] JSON sidecar '{}' tidak valid: {e}",
+                "[CHECK] Invalid sidecar JSON '{}': {e}",
                 sidecar_path.display()
             )
         })?;
@@ -426,13 +426,13 @@ pub fn ingest_character_sheet(
         _ => detect_sheet_panels(&rgba, w, h, &matte),
     };
     if panels.is_empty() {
-        return Err("[PERIKSA] Tidak ada panel karakter terdeteksi pada lembar".into());
+        return Err("[CHECK] No character panels detected in sheet".into());
     }
 
     let panels_dir = output_dir.join("panels");
     std::fs::create_dir_all(&panels_dir).map_err(|e| {
         format!(
-            "[PERIKSA] Gagal membuat direktori '{}': {e}",
+            "[CHECK] Failed to create directory '{}': {e}",
             panels_dir.display()
         )
     })?;
@@ -453,7 +453,7 @@ pub fn ingest_character_sheet(
                 .collect();
         let rel_crop = format!("panels/{safe_name}.png");
         std::fs::write(output_dir.join(&rel_crop), &png)
-            .map_err(|e| format!("[PERIKSA] Gagal tulis crop '{rel_crop}': {e}"))?;
+            .map_err(|e| format!("[CHECK] Failed to write crop '{rel_crop}': {e}"))?;
         p.crop_path = Some(rel_crop);
         p.crop_sha256 = Some(compute_sha256_hex(&png));
         if p.kind == "view" {
@@ -483,9 +483,9 @@ pub fn ingest_character_sheet(
         },
     };
     let json_txt = serde_json::to_string_pretty(&sidecar)
-        .map_err(|e| format!("[PERIKSA] Gagal serialisasi sheet.json: {e}"))?;
+        .map_err(|e| format!("[CHECK] Failed to serialize sheet.json: {e}"))?;
     std::fs::write(&sidecar_path, json_txt)
-        .map_err(|e| format!("[PERIKSA] Gagal tulis sheet.json: {e}"))?;
+        .map_err(|e| format!("[CHECK] Failed to write sheet.json: {e}"))?;
     Ok(sidecar)
 }
 

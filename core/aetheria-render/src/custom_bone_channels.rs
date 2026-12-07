@@ -98,7 +98,7 @@ pub fn compile_custom_bone_channels(
 ) -> Result<(Vec<CompiledBoneChannel>, HashMap<String, usize>), String> {
     if defs.len() > MAX_CUSTOM_BONE_CHANNELS {
         return Err(format!(
-            "[PERIKSA] channelMotion.customChannels.len()={} melebihi batas {MAX_CUSTOM_BONE_CHANNELS}",
+            "[CHECK] channelMotion.customChannels.len()={} exceeds limit {MAX_CUSTOM_BONE_CHANNELS}",
             defs.len()
         ));
     }
@@ -109,52 +109,52 @@ pub fn compile_custom_bone_channels(
         let id = def.id.trim();
         if id.is_empty() || id.chars().any(char::is_whitespace) {
             return Err(format!(
-                "[PERIKSA] {pfx}.id='{}' tidak boleh kosong atau mengandung spasi",
+                "[CHECK] {pfx}.id='{}' cannot be empty or contain whitespace",
                 def.id
             ));
         }
         if reg.is_discrete(id) || reg.index_of(id).is_ok() {
             return Err(format!(
-                "[PERIKSA] {pfx}.id='{id}' bentrok dengan kanal bawaan Tier 1"
+                "[CHECK] {pfx}.id='{id}' conflicts with built-in Tier 1 channel"
             ));
         }
         if by_id.contains_key(id) {
-            return Err(format!("[PERIKSA] {pfx}.id='{id}' terdefinisi ganda"));
+            return Err(format!("[CHECK] {pfx}.id='{id}' is defined more than once"));
         }
         let bone = BoneId::from_name(&def.bone).ok_or_else(|| {
             format!(
-                "[PERIKSA] {pfx}.bone='{}' tidak dikenal (nilai valid: [{}])",
+                "[CHECK] {pfx}.bone='{}' is unknown (valid values: [{}])",
                 def.bone,
                 valid_bone_names_csv()
             )
         })?;
         let axis = BoneAxis::parse(&def.axis).ok_or_else(|| {
             format!(
-                "[PERIKSA] {pfx}.axis='{}' tidak dikenal (nilai valid: [{}])",
+                "[CHECK] {pfx}.axis='{}' is unknown (valid values: [{}])",
                 def.axis,
                 BoneAxis::valid_names().join(", ")
             )
         })?;
         if !def.min.is_finite() || !def.max.is_finite() || !def.default.is_finite() {
             return Err(format!(
-                "[PERIKSA] {pfx} ('{id}') min/max/default harus finite"
+                "[CHECK] {pfx} ('{id}') min/max/default must be finite"
             ));
         }
         if def.min >= def.max {
             return Err(format!(
-                "[PERIKSA] {pfx} ('{id}') min ({}) harus < max ({})",
+                "[CHECK] {pfx} ('{id}') min ({}) must be < max ({})",
                 def.min, def.max
             ));
         }
         if def.min < -180.0 - 1e-4 || def.max > 180.0 + 1e-4 {
             return Err(format!(
-                "[PERIKSA] {pfx} ('{id}') rentang derajat [{}, {}] di luar [-180, 180]",
+                "[CHECK] {pfx} ('{id}') degree range [{}, {}] outside [-180, 180]",
                 def.min, def.max
             ));
         }
         if def.default < def.min - 1e-5 || def.default > def.max + 1e-5 {
             return Err(format!(
-                "[PERIKSA] {pfx} ('{id}') default ({}) di luar [{}, {}]",
+                "[CHECK] {pfx} ('{id}') default ({}) out of range [{}, {}]",
                 def.default, def.min, def.max
             ));
         }

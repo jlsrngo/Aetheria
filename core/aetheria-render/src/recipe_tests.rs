@@ -200,7 +200,7 @@ fn h7_recipe_compilation_is_deterministic_duration_clamped_and_time_invariant() 
     // Short beat triggers numbered warning and clamps without expanding beat
     let short_out = r.compile(None, 0.3, 0.0, reg).unwrap();
     assert!((short_out.compiled.doc.duration - 0.8).abs() < 1e-5);
-    assert!(!short_out.warnings.is_empty() && short_out.warnings[0].contains("[PERIKSA"));
+    assert!(!short_out.warnings.is_empty() && short_out.warnings[0].contains("[CHECK"));
 
     // Groups check
     let groups: BTreeSet<String> = touched_channel_groups(&out1.compiled, reg);
@@ -230,7 +230,7 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
     use crate::skeleton::{BoneId, WorldSkeleton};
     use std::collections::HashMap;
 
-    // 1. Same-group conflict in one beat -> [PERIKSA] naming group + both recipes
+    // 1. Same-group conflict in one beat -> [CHECK] naming group + both recipes
     let conflict_spec: RigFilmSpec = serde_json::from_value(serde_json::json!({
         "actors": [{ "id": "hero", "preset": "aria" }],
         "timeline": [{
@@ -242,14 +242,14 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
     .unwrap();
     let err = conflict_spec.validate().unwrap_err();
     assert!(
-        err.contains("[PERIKSA]")
+        err.contains("[CHECK]")
             && err.contains("head")
             && err.contains("nod")
             && err.contains("shake_head"),
         "got {err}"
     );
 
-    // 2. Early-return replace conflict -> [PERIKSA]
+    // 2. Early-return replace conflict -> [CHECK]
     let early_spec: RigFilmSpec = serde_json::from_value(serde_json::json!({
         "actors": [{
             "id": "hero", "preset": "aria",
@@ -260,7 +260,7 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
     .unwrap();
     let err_early = early_spec.validate().unwrap_err();
     assert!(
-        err_early.contains("[PERIKSA]") && err_early.contains("controlRigKeys"),
+        err_early.contains("[CHECK]") && err_early.contains("controlRigKeys"),
         "got {err_early}"
     );
 

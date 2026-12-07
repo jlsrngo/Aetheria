@@ -1380,13 +1380,13 @@ impl RigScene {
                             .find(|a| a.id == *actor_id)
                             .ok_or_else(|| {
                                 format!(
-                                    "[PERIKSA] emitter '{}' references unknown actor '{}'",
+                                    "[CHECK] emitter '{}' references unknown actor '{}'",
                                     em.emitter, actor_id
                                 )
                             })?;
                         let b_id = BoneId::from_name(bone).ok_or_else(|| {
                             format!(
-                                "[PERIKSA] emitter '{}' references unknown bone '{}'",
+                                "[CHECK] emitter '{}' references unknown bone '{}'",
                                 em.emitter, bone
                             )
                         })?;

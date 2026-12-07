@@ -226,8 +226,8 @@ fn h8b_identity_typos_across_6_categories_never_silently_fold_and_suggest_candid
             .find(|s| s.code == *code)
             .unwrap_or_else(|| panic!("case {i} missing code {code}; got {:?}", rep.suggestions));
         assert!(
-            hit.message.contains("[PERIKSA]"),
-            "case {i} must emit [PERIKSA]"
+            hit.message.contains("[CHECK]"),
+            "case {i} must emit [CHECK]"
         );
     }
 }
@@ -475,5 +475,5 @@ fn h10_digest_and_describe_topic_budgets_and_no_aesthetic_words() {
     }
     assert!(describe_topic_compact("bogus_topic")
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 }

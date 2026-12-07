@@ -469,8 +469,8 @@ fn k3_adversarial_validator_rejects_28_plus_cases_with_periksa_no_panic() {
     for (name, raw) in &bad_jsons {
         let err = ChannelMotionDoc::from_json_str(raw, reg).expect_err(name);
         assert!(
-            err.contains("[PERIKSA]"),
-            "{name}: missing [PERIKSA] in {err}"
+            err.contains("[CHECK]"),
+            "{name}: missing [CHECK] in {err}"
         );
         if *name == "unknown_ch" {
             assert!(err.contains("turnYawDeg"));
@@ -485,12 +485,12 @@ fn k3_adversarial_validator_rejects_28_plus_cases_with_periksa_no_panic() {
     let big = format!("{{\"version\":1,\"id\":\"big\",\"duration\":2,\"tracks\":[{{\"ch\":\"crouch\",\"keys\":[[0,0]]}}],\"pad\":\"{}\"}}", "x".repeat(17_000));
     assert!(ChannelMotionDoc::from_json_str(&big, reg)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 
     // Over limits via struct validation (NaN, Inf, >40 tracks, >64 keys, >3 osc, >64 events)
     let mut d = ChannelMotionDoc::from_json_str(motion_m1_breath(), reg).unwrap();
     d.tracks[0].keys.as_mut().unwrap()[0].v = f32::NAN;
-    assert!(d.compile(reg).unwrap_err().contains("[PERIKSA]"));
+    assert!(d.compile(reg).unwrap_err().contains("[CHECK]"));
     let mut d = ChannelMotionDoc::from_json_str(motion_m1_breath(), reg).unwrap();
     d.tracks = (0..41)
         .map(|i| aetheria_render::ChannelTrack {
@@ -501,7 +501,7 @@ fn k3_adversarial_validator_rejects_28_plus_cases_with_periksa_no_panic() {
             osc: Vec::new(),
         })
         .collect();
-    assert!(d.compile(reg).unwrap_err().contains("[PERIKSA]"));
+    assert!(d.compile(reg).unwrap_err().contains("[CHECK]"));
     let mut d = ChannelMotionDoc::from_json_str(motion_m1_breath(), reg).unwrap();
     d.tracks[0].keys = Some(
         (0..65)
@@ -512,10 +512,10 @@ fn k3_adversarial_validator_rejects_28_plus_cases_with_periksa_no_panic() {
             })
             .collect(),
     );
-    assert!(d.compile(reg).unwrap_err().contains("[PERIKSA]"));
+    assert!(d.compile(reg).unwrap_err().contains("[CHECK]"));
     let mut d = ChannelMotionDoc::from_json_str(motion_m1_breath(), reg).unwrap();
     d.tracks[0].osc = vec![d.tracks[0].osc[0].clone(); 4];
-    assert!(d.compile(reg).unwrap_err().contains("[PERIKSA]"));
+    assert!(d.compile(reg).unwrap_err().contains("[CHECK]"));
     let mut d = ChannelMotionDoc::from_json_str(motion_m1_breath(), reg).unwrap();
     d.events = (0..65)
         .map(|i| aetheria_render::ChannelEvent {
@@ -524,7 +524,7 @@ fn k3_adversarial_validator_rejects_28_plus_cases_with_periksa_no_panic() {
             value: aetheria_render::EventValue::Bool(true),
         })
         .collect();
-    assert!(d.compile(reg).unwrap_err().contains("[PERIKSA]"));
+    assert!(d.compile(reg).unwrap_err().contains("[CHECK]"));
     // Path traversal on ActorSpec
     let mut spec = aetheria_render::scene::demo_12s_film_spec();
     spec.actors[0].channel_motion_path = Some("../secret.channel.json".into());
@@ -817,7 +817,7 @@ fn tier2_custom_bone_channels_bind_compose_and_reject_bad_inputs() {
         "expected Neck pitch overlay >= 14 deg, got {neck_ang}"
     );
 
-    // Adversarial rejections with [PERIKSA]
+    // Adversarial rejections with [CHECK]
     for bad in [
         r#"{"version":1,"id":"b1","duration":2,"customChannels":[{"id":"wristX","bone":"TailBone","axis":"pitch","min":-20,"max":20}],"tracks":[]}"#,
         r#"{"version":1,"id":"b2","duration":2,"customChannels":[{"id":"wristX","bone":"HandR","axis":"twist4d","min":-20,"max":20}],"tracks":[]}"#,
@@ -825,6 +825,6 @@ fn tier2_custom_bone_channels_bind_compose_and_reject_bad_inputs() {
         r#"{"version":1,"id":"b4","duration":2,"customChannels":[{"id":"wide","bone":"HandR","axis":"pitch","min":-220,"max":220}],"tracks":[]}"#,
     ] {
         let err = ChannelMotionDoc::from_json_str(bad, reg).unwrap_err();
-        assert!(err.contains("[PERIKSA]"), "missing [PERIKSA]: {err}");
+        assert!(err.contains("[CHECK]"), "missing [CHECK]: {err}");
     }
 }

@@ -71,7 +71,7 @@ impl CatalogMeta {
             .find(|s| s.id.eq_ignore_ascii_case(&key))
             .ok_or_else(|| {
                 format!(
-                    "[PERIKSA] stage.preset '{}' tidak dikenal (nilai valid: [{}])",
+                    "[CHECK] unknown stage.preset '{}' (valid values: [{}])",
                     id,
                     self.stage_ids().join(", ")
                 )

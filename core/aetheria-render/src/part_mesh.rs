@@ -63,20 +63,20 @@ pub fn build_part_mesh(spec: &PartSpec, mirror_x: bool) -> Result<MeshData, Stri
         "box" => {
             let sz = spec
                 .size
-                .ok_or_else(|| format!("[PERIKSA] part '{}': size wajib untuk box", spec.id))?;
+                .ok_or_else(|| format!("[CHECK] part '{}': size is required for box", spec.id))?;
             let round = spec.round.unwrap_or(0.0);
             build_forma_rounded_box(sz, round)
         }
         "sphere" => {
             let sz = spec
                 .size
-                .ok_or_else(|| format!("[PERIKSA] part '{}': size wajib untuk sphere", spec.id))?;
+                .ok_or_else(|| format!("[CHECK] part '{}': size is required for sphere", spec.id))?;
             build_forma_ellipsoid(sz, 16, 20)
         }
         "capsule" => {
             let sz = spec
                 .size
-                .ok_or_else(|| format!("[PERIKSA] part '{}': size wajib untuk capsule", spec.id))?;
+                .ok_or_else(|| format!("[CHECK] part '{}': size is required for capsule", spec.id))?;
             // Forma Z-up: rx=X/2, ry=Z_yup/2, length=Y_yup
             make_capsule(
                 (sz[0] * 0.5).abs().max(1e-4) as f64,
@@ -90,7 +90,7 @@ pub fn build_part_mesh(spec: &PartSpec, mirror_x: bool) -> Result<MeshData, Stri
         }
         "lathe" => {
             let prof = spec.profile.as_ref().ok_or_else(|| {
-                format!("[PERIKSA] part '{}': profile wajib untuk lathe", spec.id)
+                format!("[CHECK] part '{}': profile is required for lathe", spec.id)
             })?;
             build_forma_lathe(prof, 24)?
         }
@@ -98,10 +98,10 @@ pub fn build_part_mesh(spec: &PartSpec, mirror_x: bool) -> Result<MeshData, Stri
             let path = spec
                 .path
                 .as_ref()
-                .ok_or_else(|| format!("[PERIKSA] part '{}': path wajib untuk sweep", spec.id))?;
+                .ok_or_else(|| format!("[CHECK] part '{}': path is required for sweep", spec.id))?;
             let radii = spec.radius_profile.as_ref().ok_or_else(|| {
                 format!(
-                    "[PERIKSA] part '{}': radiusProfile wajib untuk sweep",
+                    "[CHECK] part '{}': radiusProfile is required for sweep",
                     spec.id
                 )
             })?;
@@ -109,14 +109,14 @@ pub fn build_part_mesh(spec: &PartSpec, mirror_x: bool) -> Result<MeshData, Stri
         }
         other => {
             return Err(format!(
-                "[PERIKSA] part '{}': prim '{}' tidak dikenal",
+                "[CHECK] part '{}': unknown prim '{}'",
                 spec.id, other
             ));
         }
     };
 
     if spec.modifiers.is_empty() && mirror_x {
-        poly = mirror_mesh(&poly, 'x', false, 3).map_err(|e| format!("[PERIKSA] {e}"))?;
+        poly = mirror_mesh(&poly, 'x', false, 3).map_err(|e| format!("[CHECK] {e}"))?;
         poly.ensure_outward_winding();
     }
 
@@ -126,14 +126,14 @@ pub fn build_part_mesh(spec: &PartSpec, mirror_x: bool) -> Result<MeshData, Stri
         crate::mesh_modifiers::apply_modifiers(&mut mesh, &spec.modifiers, &spec.id)?;
         if mirror_x {
             let p = mesh_data_to_poly_mesh(&mesh);
-            let mirrored = mirror_mesh(&p, 'x', false, 4).map_err(|e| format!("[PERIKSA] {e}"))?;
+            let mirrored = mirror_mesh(&p, 'x', false, 4).map_err(|e| format!("[CHECK] {e}"))?;
             mesh = poly_mesh_to_mesh_data(&mirrored);
         }
     }
 
     if mesh.vertices.len() > MAX_VERTS_PER_PART {
         return Err(format!(
-            "[PERIKSA] part '{}': jumlah vertex {} melebihi batas G3 ({})",
+            "[CHECK] part '{}': vertex count {} exceeds G3 limit ({})",
             spec.id,
             mesh.vertices.len(),
             MAX_VERTS_PER_PART
@@ -174,14 +174,14 @@ fn build_forma_ellipsoid(size: [f32; 3], rings: usize, segs: usize) -> forma_cor
 
 fn build_forma_lathe(profile: &[[f32; 2]], segs: usize) -> Result<forma_core::PolyMesh, String> {
     if profile.len() < 2 {
-        return Err("[PERIKSA] lathe memerlukan >= 2 titik profile".into());
+        return Err("[CHECK] lathe requires >= 2 profile points".into());
     }
     // PartSpec.profile is [y_yup, radius]; Forma make_revolve takes (radius, z_zup)
     let pts: Vec<(f64, f64)> = profile
         .iter()
         .map(|&[y, r]| (r.max(0.0) as f64, y as f64))
         .collect();
-    let mut poly = make_revolve(&pts, segs.max(8), 1).map_err(|e| format!("[PERIKSA] {e}"))?;
+    let mut poly = make_revolve(&pts, segs.max(8), 1).map_err(|e| format!("[CHECK] {e}"))?;
     apply_spherical_uvs(&mut poly);
     Ok(poly)
 }
@@ -193,7 +193,7 @@ fn build_forma_sweep(
     ring_segs: usize,
 ) -> Result<forma_core::PolyMesh, String> {
     if path.len() < 2 || radii.is_empty() {
-        return Err("[PERIKSA] sweep memerlukan >= 2 titik path & radiusProfile".into());
+        return Err("[CHECK] sweep requires >= 2 path & radiusProfile points".into());
     }
     let rail: Vec<FVec3> = path.iter().map(|&p| y_up_to_z_up(p)).collect();
     let segs = ring_segs.clamp(6, 32);
@@ -225,7 +225,7 @@ fn build_forma_sweep(
     }
 
     let mut poly = make_tapered_curve_sweep(&profile_2d, &rail, &scale_keys, 0.0, false, 1)
-        .map_err(|e| format!("[PERIKSA] {e}"))?;
+        .map_err(|e| format!("[CHECK] {e}"))?;
     apply_box_face_uvs(&mut poly);
     Ok(poly)
 }

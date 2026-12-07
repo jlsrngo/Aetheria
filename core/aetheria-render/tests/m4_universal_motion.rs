@@ -233,15 +233,15 @@ fn universal_motion_cases_1_to_14_timed_props_camera_ease_overlay_reach_and_vali
     // Cases 12 & 13: Strict validation rejects missing targetProp, camera.target, focusTarget, NaN manualPose
     let mut bad = base_spec_with_table_and_cup();
     bad.timeline[0].target_prop = Some("nonexistent_chair".into());
-    assert!(bad.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(bad.validate().unwrap_err().contains("[CHECK]"));
 
     let mut bad = base_spec_with_table_and_cup();
     bad.camera[0].target = Some("ghost_actor".into());
-    assert!(bad.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(bad.validate().unwrap_err().contains("[CHECK]"));
 
     let mut bad = base_spec_with_table_and_cup();
     bad.timeline[0].focus_target = Some("unknown_prop".into());
-    assert!(bad.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(bad.validate().unwrap_err().contains("[CHECK]"));
 
     let mut bad = base_spec_with_table_and_cup();
     bad.actors[0]
@@ -251,7 +251,7 @@ fn universal_motion_cases_1_to_14_timed_props_camera_ease_overlay_reach_and_vali
             pelvis: Some([f32::NAN, 0.0, 0.0]),
             ..Default::default()
         });
-    assert!(bad.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(bad.validate().unwrap_err().contains("[CHECK]"));
 }
 
 #[test]
@@ -319,10 +319,10 @@ fn universal_motion_unified_easing_control_rig_overlay_and_billboard_helper() {
     // Validation rejects invalid controlRigLayerMode & NaN controlRigKeys
     let mut bad_mode = ov_spec.clone();
     bad_mode.actors[0].control_rig_layer_mode = Some("blend_unknown".into());
-    assert!(bad_mode.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(bad_mode.validate().unwrap_err().contains("[CHECK]"));
     let mut bad_nan = ov_spec;
     bad_nan.actors[0].control_rig_keys[0].pose.crouch = f32::NAN;
-    assert!(bad_nan.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(bad_nan.validate().unwrap_err().contains("[CHECK]"));
 
     // Phase 4: Shared billboard helper produces normalized rotation for upright & spherical cards
     let r_full = aetheria_render::skin25d::camera_facing_billboard_rot(

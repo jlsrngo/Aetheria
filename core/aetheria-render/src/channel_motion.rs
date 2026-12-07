@@ -144,7 +144,7 @@ impl CompiledRate {
     ) -> Result<Self, String> {
         if !spec.from.is_finite() {
             return Err(format!(
-                "[PERIKSA] tracks[{ti}].rate.from harus angka finite"
+                "[CHECK] tracks[{ti}].rate.from must be finite"
             ));
         }
         validate_tv_series(
@@ -172,7 +172,7 @@ impl CompiledRate {
         let tail_dt = (duration as f64 - *knots_t.last().unwrap()).max(0.0);
         peak_abs = peak_abs.max((prefix.last().unwrap() + knots_r.last().unwrap() * tail_dt).abs());
         if !wrap && peak_abs > (width as f64) * (MAX_RATE_EXCURSION_MULT as f64) {
-            return Err(format!("[PERIKSA] tracks[{ti}].rate |∫r dt| puncak ({peak_abs:.3}) melebihi batas {MAX_RATE_EXCURSION_MULT}x rentang kanal"));
+            return Err(format!("[CHECK] tracks[{ti}].rate peak |∫r dt| ({peak_abs:.3}) exceeds {MAX_RATE_EXCURSION_MULT}x channel range"));
         }
         Ok(Self {
             from: spec.from as f64,
@@ -261,16 +261,16 @@ impl ChannelMotionDoc {
     pub fn load_from_file(path: &Path, reg: &ControlChannels) -> Result<Self, String> {
         let meta = std::fs::metadata(path).map_err(|e| {
             format!(
-                "[PERIKSA] Gagal membaca metadata channel motion {}: {e}",
+                "[CHECK] Failed to read channel motion metadata {}: {e}",
                 path.display()
             )
         })?;
         if meta.len() as usize > MAX_CHANNEL_MOTION_BYTES {
-            return Err(format!("[PERIKSA] Ukuran channel motion {} ({} byte) melebihi batas {MAX_CHANNEL_MOTION_BYTES} byte", path.display(), meta.len()));
+            return Err(format!("[CHECK] Channel motion {} size ({} bytes) exceeds limit {MAX_CHANNEL_MOTION_BYTES} bytes", path.display(), meta.len()));
         }
         let raw = std::fs::read_to_string(path).map_err(|e| {
             format!(
-                "[PERIKSA] Gagal membaca channel motion {}: {e}",
+                "[CHECK] Failed to read channel motion {}: {e}",
                 path.display()
             )
         })?;
@@ -279,14 +279,14 @@ impl ChannelMotionDoc {
 
     pub fn from_json_str(raw: &str, reg: &ControlChannels) -> Result<Self, String> {
         if raw.len() > MAX_CHANNEL_MOTION_BYTES {
-            return Err(format!("[PERIKSA] Ukuran channel motion ({} byte) melebihi batas {MAX_CHANNEL_MOTION_BYTES} byte", raw.len()));
+            return Err(format!("[CHECK] Channel motion size ({} bytes) exceeds limit {MAX_CHANNEL_MOTION_BYTES} bytes", raw.len()));
         }
         let doc: Self = serde_json::from_str(raw).map_err(|e| {
             let msg = e.to_string();
-            if msg.contains("[PERIKSA]") {
+            if msg.contains("[CHECK]") {
                 msg
             } else {
-                format!("[PERIKSA] JSON channel motion tidak valid: {msg}")
+                format!("[CHECK] Invalid channel motion JSON: {msg}")
             }
         })?;
         doc.compile(reg)?;
@@ -296,14 +296,14 @@ impl ChannelMotionDoc {
     pub fn compile(&self, reg: &ControlChannels) -> Result<CompiledChannelMotion, String> {
         if self.version != 1 {
             return Err(format!(
-                "[PERIKSA] channelMotion.version={} tidak didukung (nilai valid: [1])",
+                "[CHECK] channelMotion.version={} is unsupported (valid values: [1])",
                 self.version
             ));
         }
         let id = self.id.trim();
         if id.is_empty() || id.contains("..") || id.contains('/') || id.contains('\\') {
             return Err(format!(
-                "[PERIKSA] channelMotion.id='{}' tidak valid",
+                "[CHECK] channelMotion.id='{}' is invalid",
                 self.id
             ));
         }
@@ -311,24 +311,24 @@ impl ChannelMotionDoc {
             || self.duration < MIN_CHANNEL_MOTION_DURATION
             || self.duration > MAX_CHANNEL_MOTION_DURATION
         {
-            return Err(format!("[PERIKSA] channelMotion.duration={} harus dalam {MIN_CHANNEL_MOTION_DURATION}..={MAX_CHANNEL_MOTION_DURATION}", self.duration));
+            return Err(format!("[CHECK] channelMotion.duration={} must be in {MIN_CHANNEL_MOTION_DURATION}..={MAX_CHANNEL_MOTION_DURATION}", self.duration));
         }
         if self.tracks.len() > MAX_CHANNEL_TRACKS {
             return Err(format!(
-                "[PERIKSA] channelMotion.tracks.len()={} melebihi batas {MAX_CHANNEL_TRACKS}",
+                "[CHECK] channelMotion.tracks.len()={} exceeds limit {MAX_CHANNEL_TRACKS}",
                 self.tracks.len()
             ));
         }
         if self.events.len() > MAX_CHANNEL_EVENTS {
             return Err(format!(
-                "[PERIKSA] channelMotion.events.len()={} melebihi batas {MAX_CHANNEL_EVENTS}",
+                "[CHECK] channelMotion.events.len()={} exceeds limit {MAX_CHANNEL_EVENTS}",
                 self.events.len()
             ));
         }
         if let Some(ref lm) = self.layer_mode {
             let low = lm.trim().to_ascii_lowercase();
             if !low.is_empty() && !matches!(low.as_str(), "replace" | "overlay") {
-                return Err(format!("[PERIKSA] channelMotion.layerMode='{}' tidak valid (nilai valid: [replace, overlay])", lm));
+                return Err(format!("[CHECK] channelMotion.layerMode='{}' is invalid (valid values: [replace, overlay])", lm));
             }
         }
 
@@ -348,7 +348,7 @@ impl ChannelMotionDoc {
             let slot = CHANNEL_ACCESSOR_IDS
                 .iter()
                 .position(|&k| k == ch_def.id)
-                .ok_or_else(|| format!("[PERIKSA] kanal '{}' belum terhubung ke accessor", name))?;
+                .ok_or_else(|| format!("[CHECK] channel '{}' is not wired to an accessor", name))?;
             Ok((
                 ch_def.id.clone(),
                 TrackBinding::Tier1 { slot },
@@ -365,12 +365,12 @@ impl ChannelMotionDoc {
         let mut resolved = Vec::with_capacity(self.tracks.len());
         for (ti, tr) in self.tracks.iter().enumerate() {
             if reg.is_discrete(&tr.ch) {
-                return Err(format!("[PERIKSA] tracks[{ti}].ch='{}' adalah kanal diskret (gunakan 'events', bukan 'tracks')", tr.ch));
+                return Err(format!("[CHECK] tracks[{ti}].ch='{}' is a discrete channel (use 'events', not 'tracks')", tr.ch));
             }
             let (id, binding, bounds) = resolve_bounds(&tr.ch)?;
             if ch_to_track.insert(tr.ch.trim(), ti).is_some() {
                 return Err(format!(
-                    "[PERIKSA] tracks[{ti}].ch='{}' terdefinisi ganda",
+                    "[CHECK] tracks[{ti}].ch='{}' is defined more than once",
                     tr.ch
                 ));
             }
@@ -385,7 +385,7 @@ impl ChannelMotionDoc {
                 + usize::from(tr.rate.is_some())
                 + usize::from(tr.follow.is_some());
             if src_count > 1 {
-                return Err(format!("[PERIKSA] tracks[{ti}] ('{}') hanya boleh memiliki satu sumber dasar (keys, rate, atau follow)", tr.ch));
+                return Err(format!("[CHECK] tracks[{ti}] ('{}') may have only one base source (keys, rate, or follow)", tr.ch));
             }
             let base = if let Some(ref keys) = tr.keys {
                 validate_tv_series(
@@ -398,7 +398,7 @@ impl ChannelMotionDoc {
                 for (ki, k) in keys.iter().enumerate() {
                     if let Some(ref ez) = k.ease {
                         if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
-                            return Err(format!("[PERIKSA] tracks[{ti}].keys[{ki}].ease='{}' tidak dikenal (nilai valid: [{}])", ez, FCURVE_EASE_HINTS.join(", ")));
+                            return Err(format!("[CHECK] tracks[{ti}].keys[{ki}].ease='{}' is unknown (valid values: [{}])", ez, FCURVE_EASE_HINTS.join(", ")));
                         }
                     }
                 }
@@ -414,7 +414,7 @@ impl ChannelMotionDoc {
             } else if let Some(ref fspec) = tr.follow {
                 if reg.is_discrete(&fspec.of) {
                     return Err(format!(
-                        "[PERIKSA] tracks[{ti}].follow.of='{}' adalah kanal diskret",
+                        "[CHECK] tracks[{ti}].follow.of='{}' is a discrete channel",
                         fspec.of
                     ));
                 }
@@ -424,11 +424,11 @@ impl ChannelMotionDoc {
                     || fspec.lag_sec < 0.0
                     || fspec.lag_sec > MAX_FOLLOW_LAG_SEC
                 {
-                    return Err(format!("[PERIKSA] tracks[{ti}].follow.lagSec={} harus dalam 0.0..={MAX_FOLLOW_LAG_SEC}", fspec.lag_sec));
+                    return Err(format!("[CHECK] tracks[{ti}].follow.lagSec={} must be in 0.0..={MAX_FOLLOW_LAG_SEC}", fspec.lag_sec));
                 }
                 if !fspec.gain.is_finite() || fspec.gain.abs() > width {
                     return Err(format!(
-                        "[PERIKSA] tracks[{ti}].follow.gain={} di luar [-{width}, {width}]",
+                        "[CHECK] tracks[{ti}].follow.gain={} out of [-{width}, {width}]",
                         fspec.gain
                     ));
                 }
@@ -444,26 +444,26 @@ impl ChannelMotionDoc {
 
             if tr.osc.len() > MAX_CHANNEL_OSCILLATORS {
                 return Err(format!(
-                    "[PERIKSA] tracks[{ti}].osc.len()={} melebihi batas {MAX_CHANNEL_OSCILLATORS}",
+                    "[CHECK] tracks[{ti}].osc.len()={} exceeds limit {MAX_CHANNEL_OSCILLATORS}",
                     tr.osc.len()
                 ));
             }
             for (oi, osc) in tr.osc.iter().enumerate() {
                 if !osc.amp.is_finite() || osc.amp < 0.0 || osc.amp > width {
                     return Err(format!(
-                        "[PERIKSA] tracks[{ti}].osc[{oi}].amp={} harus dalam 0.0..={width}",
+                        "[CHECK] tracks[{ti}].osc[{oi}].amp={} must be in 0.0..={width}",
                         osc.amp
                     ));
                 }
                 if !osc.hz.is_finite() || osc.hz <= 0.0 || osc.hz > MAX_OSC_HZ {
                     return Err(format!(
-                        "[PERIKSA] tracks[{ti}].osc[{oi}].hz={} harus dalam (0.0..={MAX_OSC_HZ}]",
+                        "[CHECK] tracks[{ti}].osc[{oi}].hz={} must be in (0.0..={MAX_OSC_HZ}]",
                         osc.hz
                     ));
                 }
                 if !osc.phase.is_finite() {
                     return Err(format!(
-                        "[PERIKSA] tracks[{ti}].osc[{oi}].phase harus angka finite"
+                        "[CHECK] tracks[{ti}].osc[{oi}].phase must be finite"
                     ));
                 }
                 if let Some(ref env) = osc.env {
@@ -495,12 +495,12 @@ impl ChannelMotionDoc {
                 depth += 1;
                 if next == start || depth > compiled_tracks.len() {
                     return Err(format!(
-                        "[PERIKSA] Siklus follow terdeteksi mulai dari tracks[{start}] ('{}')",
+                        "[CHECK] Follow cycle detected starting at tracks[{start}] ('{}')",
                         self.tracks[start].ch
                     ));
                 }
                 if depth > MAX_FOLLOW_DEPTH {
-                    return Err(format!("[PERIKSA] Kedalaman follow tracks[{start}] ({depth}) melebihi batas {MAX_FOLLOW_DEPTH}"));
+                    return Err(format!("[CHECK] tracks[{start}] follow depth ({depth}) exceeds limit {MAX_FOLLOW_DEPTH}"));
                 }
                 cur = next;
             }
@@ -510,32 +510,32 @@ impl ChannelMotionDoc {
         for (ei, ev) in self.events.iter().enumerate() {
             if !ev.t.is_finite() || ev.t < 0.0 || ev.t > self.duration + 1e-4 {
                 return Err(format!(
-                    "[PERIKSA] events[{ei}].t={} di luar [0, {}]",
+                    "[CHECK] events[{ei}].t={} out of [0, {}]",
                     ev.t, self.duration
                 ));
             }
             if ei > 0 && ev.t < prev_ev_t {
                 return Err(format!(
-                    "[PERIKSA] events[{ei}].t={} tidak boleh mundur sebelum {prev_ev_t}",
+                    "[CHECK] events[{ei}].t={} cannot go backward before {prev_ev_t}",
                     ev.t
                 ));
             }
             prev_ev_t = ev.t;
             if !reg.is_discrete(&ev.ch) {
                 if reg.index_of(&ev.ch).is_ok() {
-                    return Err(format!("[PERIKSA] events[{ei}].ch='{}' adalah kanal kontinu (gunakan 'tracks', bukan 'events')", ev.ch));
+                    return Err(format!("[CHECK] events[{ei}].ch='{}' is a continuous channel (use 'tracks', not 'events')", ev.ch));
                 }
                 return Err(format!(
-                    "[PERIKSA] events[{ei}].ch='{}' tidak dikenal (nilai valid: [{}])",
+                    "[CHECK] events[{ei}].ch='{}' is unknown (valid values: [{}])",
                     ev.ch,
                     reg.discrete_channels.join(", ")
                 ));
             }
             match (ev.ch.as_str(), &ev.value) {
                 ("lookAtCamera", EventValue::Bool(_)) => {}
-                ("lookAtCamera", _) => return Err(format!("[PERIKSA] events[{ei}] ('lookAtCamera') membutuhkan boolean")),
+                ("lookAtCamera", _) => return Err(format!("[CHECK] events[{ei}] ('lookAtCamera') requires a boolean")),
                 ("handPose" | "handLPose" | "handRPose", EventValue::Str(s)) if HandPose::parse(s).is_some() => {}
-                _ => return Err(format!("[PERIKSA] events[{ei}] ('{}') tidak valid (nilai valid: [relaxed, open, wave, fist, grip, point, peace, clasp])", ev.ch)),
+                _ => return Err(format!("[CHECK] events[{ei}] ('{}') is invalid (valid values: [relaxed, open, wave, fist, grip, point, peace, clasp])", ev.ch)),
             }
         }
         Ok(CompiledChannelMotion {

@@ -83,7 +83,7 @@ impl AnimeMorphSpec {
         for (name, val, lo, hi) in checks {
             if !val.is_finite() || val < lo || val > hi {
                 return Err(format!(
-                    "[PERIKSA] {}.{name} harus dalam rentang [{lo}..={hi}] (dapat {val})",
+                    "[CHECK] {}.{name} must be within [{lo}..={hi}] (got {val})",
                     ctx
                 ));
             }
@@ -606,7 +606,7 @@ mod tests {
     fn unified_anime_rig_builds_deforms_and_rejects_bad_morphs() {
         let mut bad = AnimeMorphSpec::default();
         bad.head_ratio = 3.2;
-        assert!(bad.validate("actor").unwrap_err().contains("[PERIKSA]"));
+        assert!(bad.validate("actor").unwrap_err().contains("[CHECK]"));
 
         let morphs = AnimeMorphSpec {
             head_ratio: 1.05,

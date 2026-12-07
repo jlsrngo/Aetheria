@@ -829,7 +829,7 @@ fn main() {
         }
     }
     let Some(mp) = model_path.filter(|p| p.exists()) else {
-        eprintln!("[PERIKSA] --model <path.vrm|.glb> wajib diisi dan harus ada");
+        eprintln!("[CHECK] --model <path.vrm|.glb> is required and must exist");
         std::process::exit(1);
     };
 

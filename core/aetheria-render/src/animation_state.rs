@@ -99,7 +99,7 @@ pub struct AnimationState {
 fn validate_track_index(track: usize) -> Result<(), String> {
     if track >= MAX_ANIMATION_TRACKS {
         return Err(format!(
-            "[PERIKSA] Track index {track} melebihi batas {MAX_ANIMATION_TRACKS}"
+            "[CHECK] Track index {track} exceeds limit {MAX_ANIMATION_TRACKS}"
         ));
     }
     Ok(())
@@ -108,19 +108,19 @@ fn validate_track_index(track: usize) -> Result<(), String> {
 fn validate_opts(opts: &TrackPlayOptions) -> Result<(), String> {
     if !opts.mix_duration.is_finite() || opts.mix_duration < 0.0 {
         return Err(format!(
-            "[PERIKSA] mixDuration={} tidak valid (harus >= 0.0)",
+            "[CHECK] mixDuration={} is invalid (must be >= 0.0)",
             opts.mix_duration
         ));
     }
     if !opts.alpha.is_finite() || opts.alpha < 0.0 || opts.alpha > 1.0 {
         return Err(format!(
-            "[PERIKSA] track alpha={} harus berada dalam 0.0..=1.0",
+            "[CHECK] track alpha={} must be within 0.0..=1.0",
             opts.alpha
         ));
     }
     if !opts.time_scale.is_finite() || opts.time_scale < 0.0 {
         return Err(format!(
-            "[PERIKSA] timeScale={} harus finite >= 0.0",
+            "[CHECK] timeScale={} must be finite >= 0.0",
             opts.time_scale
         ));
     }
@@ -249,12 +249,12 @@ impl AnimationState {
         clip.validate()?;
         validate_opts(&opts)?;
         if !delay.is_finite() {
-            return Err("[PERIKSA] queue delay harus angka finite".into());
+            return Err("[CHECK] queue delay must be a finite number".into());
         }
         self.ensure_track_slot(track);
         if self.queues[track].len() >= MAX_QUEUE_PER_TRACK {
             return Err(format!(
-                "[PERIKSA] Antrean klip track {track} melebihi batas {MAX_QUEUE_PER_TRACK}"
+                "[CHECK] Track {track} clip queue exceeds limit {MAX_QUEUE_PER_TRACK}"
             ));
         }
         if self.tracks[track].is_none() && self.queues[track].is_empty() && delay <= 0.0 {
@@ -280,7 +280,7 @@ impl AnimationState {
     /// Forward `dt > 0` emits crossed events cleanly once; `dt <= 0` scrubs backward silently.
     pub fn update(&mut self, dt: f32) -> Result<&[AnimationEvent], String> {
         if !dt.is_finite() {
-            return Err("[PERIKSA] AnimationState.update(dt) tidak menerima NaN/Inf".into());
+            return Err("[CHECK] AnimationState.update(dt) does not accept NaN/Inf".into());
         }
         self.events.clear();
         let n = self.tracks.len();
@@ -427,7 +427,7 @@ impl AnimationState {
     /// without firing events (scrub to the same `t_sec` always reproduces identical pose).
     pub fn scrub(&mut self, t_sec: f32) -> Result<(), String> {
         if !t_sec.is_finite() || t_sec < 0.0 {
-            return Err(format!("[PERIKSA] scrub(t={t_sec}) harus >= 0.0"));
+            return Err(format!("[CHECK] scrub(t={t_sec}) must be >= 0.0"));
         }
         self.events.clear();
         for slot in &mut self.tracks {
@@ -687,15 +687,15 @@ mod tests {
                 TrackPlayOptions::default()
             )
             .unwrap_err()
-            .contains("[PERIKSA]"));
-        assert!(st.update(f32::NAN).unwrap_err().contains("[PERIKSA]"));
-        assert!(st.scrub(-0.1).unwrap_err().contains("[PERIKSA]"));
+            .contains("[CHECK]"));
+        assert!(st.update(f32::NAN).unwrap_err().contains("[CHECK]"));
+        assert!(st.scrub(-0.1).unwrap_err().contains("[CHECK]"));
         let mut bad_opts = TrackPlayOptions::default();
         bad_opts.mix_duration = -0.2;
         assert!(st
             .set_animation(0, clip, bad_opts)
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
 
         // Backward event rejected cleanly
         let bad_ev = serde_json::json!({
@@ -705,7 +705,7 @@ mod tests {
         });
         assert!(MotionClipDef::from_json_str(&bad_ev.to_string())
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
     }
 
     #[test]
@@ -913,6 +913,6 @@ mod tests {
         });
         assert!(MotionClipDef::from_json_str(&bad_slot.to_string())
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
     }
 }

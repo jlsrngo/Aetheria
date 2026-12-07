@@ -1,5 +1,5 @@
 //! Closed motion-clip vocabulary (`motion_library.json`), LLM-safe projection
-//! (`id`, `tag`, `durasiDetik` only), and strict `[PERIKSA]` validator rejecting
+//! (`id`, `tag`, `durasiDetik` only), and strict `[CHECK]` validator rejecting
 //! unknown clip IDs, wild tags, or disallowed license sources (L1/L3/L4).
 
 use serde::{Deserialize, Serialize};
@@ -42,14 +42,14 @@ pub struct MotionLibrary {
 impl MotionLibrary {
     pub fn from_json_str(text: &str) -> Result<Self, String> {
         let lib: Self = serde_json::from_str(text)
-            .map_err(|e| format!("[PERIKSA] Gagal parse motion_library.json: {}", e))?;
+            .map_err(|e| format!("[CHECK] Failed to parse motion_library.json: {}", e))?;
         lib.validate_library()?;
         Ok(lib)
     }
 
     pub fn load_from_path(path: &Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("[PERIKSA] Gagal baca '{}': {}", path.display(), e))?;
+            .map_err(|e| format!("[CHECK] Failed to read '{}': {}", path.display(), e))?;
         Self::from_json_str(&text)
     }
 
@@ -66,7 +66,7 @@ impl MotionLibrary {
         let rel = entry.berkas.trim();
         if rel.is_empty() || rel.contains("..") || Path::new(rel).is_absolute() {
             return Err(format!(
-                "[PERIKSA] Path berkas tidak aman untuk klip '{}': '{}'",
+                "[CHECK] Unsafe file path for clip '{}': '{}'",
                 entry.id, rel
             ));
         }
@@ -95,78 +95,78 @@ impl MotionLibrary {
             }
         }
         Err(format!(
-            "[PERIKSA] Berkas klip '{}' ('{}') belum tersedia di cache lokal; jalankan `node scripts/fetch-motion-samples.mjs`",
+            "[CHECK] Clip file '{}' ('{}') is not yet in local cache; run `node scripts/fetch-motion-samples.mjs`",
             entry.id, rel
         ))
     }
 
-    /// `[PERIKSA]` validates schema integrity, L1/L3/L4 source & attribution gates, and closed tags.
+    /// `[CHECK]` validates schema integrity, L1/L3/L4 source & attribution gates, and closed tags.
     pub fn validate_library(&self) -> Result<(), String> {
         if self.allowed_tags.is_empty() {
-            return Err("[PERIKSA] allowedTags tidak boleh kosong".to_string());
+            return Err("[CHECK] allowedTags cannot be empty".to_string());
         }
         let mut allowed: HashSet<&str> = HashSet::new();
         for t in &self.allowed_tags {
             let trimmed = t.trim();
             if trimmed.is_empty() || trimmed != t {
-                return Err(format!("[PERIKSA] Tag izin tidak valid: '{}'", t));
+                return Err(format!("[CHECK] Invalid allowed tag: '{}'", t));
             }
             if !allowed.insert(trimmed) {
-                return Err(format!("[PERIKSA] Tag izin duplikat: '{}'", trimmed));
+                return Err(format!("[CHECK] Duplicate allowed tag: '{}'", trimmed));
             }
         }
         if self.clips.is_empty() {
-            return Err("[PERIKSA] Daftar klip motion_library.json kosong".to_string());
+            return Err("[CHECK] motion_library.json clip list is empty".to_string());
         }
 
         let mut seen_ids: HashSet<&str> = HashSet::new();
         for clip in &self.clips {
             if clip.id.trim().is_empty() || !seen_ids.insert(clip.id.as_str()) {
                 return Err(format!(
-                    "[PERIKSA] ID klip kosong atau duplikat: '{}'",
+                    "[CHECK] Empty or duplicate clip ID: '{}'",
                     clip.id
                 ));
             }
             if !ALLOWED_SOURCES.contains(&clip.sumber.as_str()) {
                 return Err(format!(
-                    "[PERIKSA] Sumber '{}' pada klip '{}' ditolak gerbang L4 (hanya S1/S2/S3)",
+                    "[CHECK] Source '{}' on clip '{}' rejected by L4 gate (only S1/S2/S3)",
                     clip.sumber, clip.id
                 ));
             }
             if clip.lisensi.trim().is_empty() {
-                return Err(format!("[PERIKSA] Lisensi kosong pada klip '{}'", clip.id));
+                return Err(format!("[CHECK] Empty license on clip '{}'", clip.id));
             }
             if (clip.sumber == "S2" || clip.sumber == "S3") && clip.atribusi.trim().is_empty() {
                 return Err(format!(
-                    "[PERIKSA] Atribusi wajib diisi untuk sumber {} pada klip '{}' (gerbang L3)",
+                    "[CHECK] Attribution required for source {} on clip '{}' (L3 gate)",
                     clip.sumber, clip.id
                 ));
             }
             if clip.berkas.trim().is_empty() || clip.berkas.contains("..") {
                 return Err(format!(
-                    "[PERIKSA] Path berkas tidak valid pada klip '{}'",
+                    "[CHECK] Invalid file path on clip '{}'",
                     clip.id
                 ));
             }
             if !clip.durasi_detik.is_finite() || clip.durasi_detik <= 0.0 {
                 return Err(format!(
-                    "[PERIKSA] durasiDetik tidak valid pada klip '{}'",
+                    "[CHECK] Invalid durasiDetik on clip '{}'",
                     clip.id
                 ));
             }
             if !clip.fps.is_finite() || clip.fps <= 0.0 {
-                return Err(format!("[PERIKSA] fps tidak valid pada klip '{}'", clip.id));
+                return Err(format!("[CHECK] Invalid fps on clip '{}'", clip.id));
             }
             if clip.tag.is_empty() {
                 return Err(format!(
-                    "[PERIKSA] Klip '{}' wajib memiliki minimal 1 tag",
+                    "[CHECK] Clip '{}' must have at least 1 tag",
                     clip.id
                 ));
             }
             for t in &clip.tag {
                 if !allowed.contains(t.as_str()) {
                     return Err(format!(
-                        "[PERIKSA] Tag liar '{}' pada klip '{}' tidak ada di allowedTags",
+                        "[CHECK] Wild tag '{}' on clip '{}' not in allowedTags",
                         t, clip.id
                     ));
                 }
@@ -187,7 +187,7 @@ impl MotionLibrary {
             .collect()
     }
 
-    /// `[PERIKSA]` validates an LLM clip selection: rejects unknown IDs, wild tags, or mismatched tags.
+    /// `[CHECK]` validates an LLM clip selection: rejects unknown IDs, wild tags, or mismatched tags.
     pub fn validate_selection(
         &self,
         clip_id: &str,
@@ -197,21 +197,21 @@ impl MotionLibrary {
         for t in requested_tags {
             if !allowed.contains(t.as_str()) {
                 return Err(format!(
-                    "[PERIKSA] Tag liar '{}' ditolak (tidak ada di kosakata tertutup)",
+                    "[CHECK] Wild tag '{}' rejected (not in closed vocabulary)",
                     t
                 ));
             }
         }
         let clip = self.clips.iter().find(|c| c.id == clip_id).ok_or_else(|| {
             format!(
-                "[PERIKSA] ID klip '{}' tidak ada di motion_library.json",
+                "[CHECK] Clip ID '{}' not found in motion_library.json",
                 clip_id
             )
         })?;
         for t in requested_tags {
             if !clip.tag.iter().any(|ct| ct == t) {
                 return Err(format!(
-                    "[PERIKSA] Klip '{}' tidak memiliki tag '{}'",
+                    "[CHECK] Clip '{}' does not have tag '{}'",
                     clip_id, t
                 ));
             }
@@ -228,7 +228,7 @@ mod tests {
     fn shipped_motion_library_json_passes_periksa_and_hides_paths_from_llm() {
         let raw = include_str!("../motion_library.json");
         let lib =
-            MotionLibrary::from_json_str(raw).expect("motion_library.json must pass [PERIKSA]");
+            MotionLibrary::from_json_str(raw).expect("motion_library.json must pass [CHECK]");
         assert!(lib.clips.len() >= 6);
 
         // LLM view exposes strictly id, tag, durasiDetik (no berkas/sumber/atribusi/angles)
@@ -250,13 +250,13 @@ mod tests {
 
         // Unknown ID rejected
         let err_id = lib.validate_selection("nonexistent_flip", &[]).unwrap_err();
-        assert!(err_id.contains("[PERIKSA]"));
+        assert!(err_id.contains("[CHECK]"));
 
         // Wild tag rejected
         let err_tag = lib
             .validate_selection("s2_walk_neutral", &["flying_laser_backflip".to_string()])
             .unwrap_err();
-        assert!(err_tag.contains("[PERIKSA]") && err_tag.contains("Tag liar"));
+        assert!(err_tag.contains("[CHECK]") && err_tag.contains("Wild tag"));
     }
 
     #[test]
@@ -277,7 +277,7 @@ mod tests {
             }]
         }"#;
         let err = MotionLibrary::from_json_str(bad_l4).unwrap_err();
-        assert!(err.contains("gerbang L4"));
+        assert!(err.contains("L4 gate"));
 
         let missing_attr = r#"{
             "allowedTags": ["walk"],
@@ -295,6 +295,6 @@ mod tests {
             }]
         }"#;
         let err2 = MotionLibrary::from_json_str(missing_attr).unwrap_err();
-        assert!(err2.contains("gerbang L3"));
+        assert!(err2.contains("L3 gate"));
     }
 }

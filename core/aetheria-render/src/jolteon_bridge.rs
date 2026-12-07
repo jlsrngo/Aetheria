@@ -23,7 +23,7 @@ pub fn render_forma_scene_offline_cpu(
     let mut scene = Scene::default();
     let loaded = load_scene_bytes(&mut scene, &glb_bytes, "glb", "forma_scene")?;
     if loaded.is_empty() {
-        return Err("[PERIKSA] Jolteon bridge: Forma GLB contained no renderable meshes".into());
+        return Err("[CHECK] Jolteon bridge: Forma GLB contained no renderable meshes".into());
     }
     let bounds = scene.hero_bounds(false, 0);
     let aspect = (width.max(32) as f32) / (height.max(32) as f32);

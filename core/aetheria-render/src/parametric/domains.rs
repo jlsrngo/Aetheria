@@ -86,7 +86,7 @@ fn evaluate_composite_poly_with_base(
                 .get(rid)
                 .ok_or_else(|| {
                     format!(
-                        "[PERIKSA] generator '{}' missing child ref '{}'",
+                        "[CHECK] generator '{}' missing child ref '{}'",
                         spec.id, rid
                     )
                 })?
@@ -117,7 +117,7 @@ fn evaluate_composite_poly_with_base(
             3 => BoolOp::Intersect,
             other => {
                 return Err(format!(
-                    "[PERIKSA] UNSUPPORTED_CAPABILITY: unknown booleanOp {} on '{}'",
+                    "[CHECK] UNSUPPORTED_CAPABILITY: unknown booleanOp {} on '{}'",
                     other, spec.id
                 ));
             }
@@ -125,7 +125,7 @@ fn evaluate_composite_poly_with_base(
         let mut acc = child_polys.remove(0);
         for (idx, p) in child_polys.iter().enumerate() {
             acc = boolean_op(&acc, p, op, None, (idx as u32) + 2)
-                .map_err(|e| format!("[PERIKSA] {e}"))?;
+                .map_err(|e| format!("[CHECK] {e}"))?;
         }
         Ok(acc)
     } else {
@@ -200,7 +200,7 @@ fn build_primitive_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
             let prof = build_profile_2d(spec, d[0], d[2]);
             let height = spec.param("height", d[1]).max(0.01) as f64;
             make_extrude_2d(&prof.as_f64_pairs(), 0.0, height, 1)
-                .map_err(|e| format!("[PERIKSA] {e}"))?
+                .map_err(|e| format!("[CHECK] {e}"))?
         }
         6 => {
             // revolve_profile via forma_core::primitives::make_revolve
@@ -215,7 +215,7 @@ fn build_primitive_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
                 (r_top, h),
                 (0.0, h),
             ];
-            make_revolve(&prof, segs.max(6), 1).map_err(|e| format!("[PERIKSA] {e}"))?
+            make_revolve(&prof, segs.max(6), 1).map_err(|e| format!("[CHECK] {e}"))?
         }
         7 => {
             // sweep_along_path via forma_core::curves::make_sweep_advanced
@@ -237,7 +237,7 @@ fn build_primitive_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
                 .map(|p| y_up_to_z_up(p.to_array()))
                 .collect();
             make_sweep_advanced(&prof.as_f64_pairs(), &path_z, 1.0, 0.0, false, 1)
-                .map_err(|e| format!("[PERIKSA] {e}"))?
+                .map_err(|e| format!("[CHECK] {e}"))?
         }
         8 => {
             // loft_profiles via forma_core::primitives::make_loft
@@ -252,7 +252,7 @@ fn build_primitive_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
                 segs.max(8),
                 1,
             )
-            .map_err(|e| format!("[PERIKSA] {e}"))?
+            .map_err(|e| format!("[CHECK] {e}"))?
         }
         9 => {
             let floor_h = spec.param("floorHeight", 3.0).max(0.5);
@@ -264,7 +264,7 @@ fn build_primitive_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
         }
         other => {
             return Err(format!(
-                "[PERIKSA] UNSUPPORTED_CAPABILITY: unknown shapeKind {} on generator '{}'",
+                "[CHECK] UNSUPPORTED_CAPABILITY: unknown shapeKind {} on generator '{}'",
                 other, spec.id
             ));
         }
@@ -314,7 +314,7 @@ fn build_building_poly(
         16,
         1,
     )
-    .map_err(|e| format!("[PERIKSA] {e}"))?;
+    .map_err(|e| format!("[CHECK] {e}"))?;
     acc.append_mesh(&roof);
 
     ground_poly_at_z0(&mut acc);
@@ -354,7 +354,7 @@ fn build_tree_poly(
         false,
         1,
     )
-    .map_err(|e| format!("[PERIKSA] {e}"))?;
+    .map_err(|e| format!("[CHECK] {e}"))?;
 
     let crown_r = spec.param("crownRadius", h * 0.32).max(0.4) as f64;
     for i in 0..canopy_clusters {
@@ -398,7 +398,7 @@ fn build_road_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, String> {
 
     let mut curb = make_box(0.22, len, thick * 1.8, 1);
     curb.translate(FVec3::new(w * 0.5 + 0.12, 0.0, thick * 0.9));
-    let curb_mir = mirror_mesh(&curb, 'x', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+    let curb_mir = mirror_mesh(&curb, 'x', false, 2).map_err(|e| format!("[CHECK] {e}"))?;
     acc.append_mesh(&curb);
     acc.append_mesh(&curb_mir);
 
@@ -438,15 +438,15 @@ fn build_vehicle_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, String
         (wheel_r * 0.95, 0.11),
         (0.0, 0.11),
     ];
-    let mut wheel_fl = make_revolve(&wheel_profile, 16, 1).map_err(|e| format!("[PERIKSA] {e}"))?;
+    let mut wheel_fl = make_revolve(&wheel_profile, 16, 1).map_err(|e| format!("[CHECK] {e}"))?;
     wheel_fl.rotate_deg(0.0, 90.0, 0.0);
     wheel_fl.translate(FVec3::new(w * 0.46, -(l * 0.32), wheel_r));
 
-    let wheel_fr = mirror_mesh(&wheel_fl, 'x', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+    let wheel_fr = mirror_mesh(&wheel_fl, 'x', false, 2).map_err(|e| format!("[CHECK] {e}"))?;
     let mut front_pair = wheel_fl;
     front_pair.append_mesh(&wheel_fr);
     let rear_pair =
-        mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+        mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[CHECK] {e}"))?;
     acc.append_mesh(&front_pair);
     acc.append_mesh(&rear_pair);
 
@@ -480,11 +480,11 @@ fn build_furniture_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
         -(depth * 0.44 - leg_r),
         leg_h * 0.5,
     ));
-    let leg_x = mirror_mesh(&leg, 'x', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+    let leg_x = mirror_mesh(&leg, 'x', false, 2).map_err(|e| format!("[CHECK] {e}"))?;
     let mut front_pair = leg;
     front_pair.append_mesh(&leg_x);
     let back_pair =
-        mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+        mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[CHECK] {e}"))?;
     acc.append_mesh(&front_pair);
     acc.append_mesh(&back_pair);
 
@@ -519,7 +519,7 @@ fn build_machine_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, String
     // Involute gear directly from Forma primitives::make_gear (zero manual tooth loop)
     let module = (gear_r * 2.0) / (teeth as f64);
     let mut gear = make_gear(teeth, module, 0.14, 20.0, gear_r * 0.28, 1)
-        .map_err(|e| format!("[PERIKSA] {e}"))?;
+        .map_err(|e| format!("[CHECK] {e}"))?;
     gear.translate(FVec3::new(0.0, 0.0, (d[1] * 0.65) as f64));
     acc.append_mesh(&gear);
 

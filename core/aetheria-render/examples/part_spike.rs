@@ -460,14 +460,14 @@ fn save_rgba_png(path: &Path, w: u32, h: u32, rgba: &[u8]) -> Result<Vec<u8>, St
 fn run_baseline(ref_path: &Path) -> Result<(), String> {
     if !ref_path.exists() || !ref_path.is_file() {
         return Err(format!(
-            "[PERIKSA] --ref / REF_IMG tidak ditemukan atau bukan berkas: '{}'",
+            "[CHECK] --ref / REF_IMG not found or not a file: '{}'",
             ref_path.display()
         ));
     }
 
     let dyn_img = image::open(ref_path).map_err(|e| {
         format!(
-            "[PERIKSA] gagal membaca gambar acuan '{}': {}",
+            "[CHECK] failed to read reference image '{}': {}",
             ref_path.display(),
             e
         )
@@ -489,7 +489,7 @@ fn run_baseline(ref_path: &Path) -> Result<(), String> {
         .collect();
     let ref_fg_pixels = ref_mask.iter().filter(|&&b| b).count();
     let ref_bbox = mask_bbox(&ref_mask, rw, rh)
-        .ok_or_else(|| "[PERIKSA] mask latar-depan gambar acuan kosong".to_string())?;
+        .ok_or_else(|| "[CHECK] reference image foreground mask is empty".to_string())?;
 
     let pal = PaletteMapping {
         rule: "5-band vertical bbox dominant OKLab k=3 (hair 0-22%, skin 22-38%, shirt 38-62%, pants 62-82%, shoes 82-100%)".to_string(),
@@ -1332,7 +1332,7 @@ fn run_spike() -> Result<(), String> {
     let m2_summary = M2Summary {
         head_commit: "93ca8e6".to_string(),
         adapter_summary,
-        g6_ref_status: "Terblokir — tidak ada REF_IMG dari owner".to_string(),
+        g6_ref_status: "Blocked — no REF_IMG provided by owner".to_string(),
         g7_baseline_invariance_ok: g7_ok,
         g7_baseline_hashes: g7_hashes,
         g4_walk_120f: g4_combined.ok_or_else(|| "Missing G4 combined result".to_string())?,
@@ -1350,9 +1350,9 @@ fn run_spike() -> Result<(), String> {
 
 fn run_validate_render(spec_path: &Path, out_dir: &Path) -> Result<(), String> {
     let raw = std::fs::read_to_string(spec_path)
-        .map_err(|e| format!("[PERIKSA] gagal membaca '{}': {}", spec_path.display(), e))?;
+        .map_err(|e| format!("[CHECK] failed to read '{}': {}", spec_path.display(), e))?;
     let spec: PartSetSpec = serde_json::from_str(&raw)
-        .map_err(|e| format!("[PERIKSA] JSON PartSetSpec tidak valid: {}", e))?;
+        .map_err(|e| format!("[CHECK] invalid PartSetSpec JSON: {}", e))?;
     let base_dir = spec_path.parent();
     let prepared = prepare_part_set(&spec, &HashMap::new(), base_dir)?;
     let g4 = eval_g4_on_demo_walk(&prepared)?;
@@ -1439,7 +1439,7 @@ fn main() {
                 }
             }
             let Some(spec_str) = spec_arg else {
-                eprintln!("[PERIKSA] --spec <path> wajib untuk mode validate-render");
+                eprintln!("[CHECK] --spec <path> is required for validate-render mode");
                 std::process::exit(1);
             };
             let out_dir = out_arg
@@ -1459,7 +1459,7 @@ fn main() {
             }
             let ref_path_str = ref_arg.or_else(|| std::env::var("REF_IMG").ok());
             let Some(ref_str) = ref_path_str.filter(|s| !s.trim().is_empty()) else {
-                eprintln!("[PERIKSA] --ref <path> atau env REF_IMG wajib diisi untuk mode baseline (M0 Terblokir tanpa berkas acuan owner)");
+                eprintln!("[CHECK] --ref <path> or env REF_IMG is required for baseline mode (M0 Blocked without owner reference file)");
                 std::process::exit(1);
             };
 
@@ -1470,7 +1470,7 @@ fn main() {
         }
         other => {
             eprintln!(
-                "[PERIKSA] mode '{}' tidak dikenal (gunakan 'spike', 'validate-render --spec <path>', 'baseline --ref <path>', atau '--probe-gpu')",
+                "[CHECK] unknown mode '{}' (use 'spike', 'validate-render --spec <path>', 'baseline --ref <path>', or '--probe-gpu')",
                 other
             );
             std::process::exit(1);

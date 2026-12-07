@@ -52,13 +52,13 @@ impl PaletteSlotRules {
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("[PERIKSA] JSON palette_slot_rules tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] invalid palette_slot_rules JSON: {e}"))?;
         if parsed.version != 1
             || parsed.rules.is_empty()
             || parsed.clusters == 0
             || parsed.clusters > 24
         {
-            return Err("[PERIKSA] palette_slot_rules version/clusters/rules tidak valid".into());
+            return Err("[CHECK] invalid palette_slot_rules version/clusters/rules".into());
         }
         Ok(parsed)
     }

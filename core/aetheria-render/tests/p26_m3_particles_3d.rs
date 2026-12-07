@@ -28,10 +28,10 @@ fn f6_closed_form_order_invariance_drag_accuracy_budget_and_presets() {
         assert_eq!(p.schema, "aetheria.emitter/v1");
     }
 
-    // F6(vii): Unknown emitter -> [PERIKSA] + didYouMean, seed determinism
+    // F6(vii): Unknown emitter -> [CHECK] + didYouMean, seed determinism
     let err = load_emitter_preset("footstep_dst").unwrap_err();
     assert!(
-        err.contains("[PERIKSA]") && err.contains("footstep_dust"),
+        err.contains("[CHECK]") && err.contains("footstep_dust"),
         "expected didYouMean footstep_dust, got {err}"
     );
     let dust = load_emitter_preset("footstep_dust").unwrap();
@@ -101,12 +101,12 @@ fn f6_closed_form_order_invariance_drag_accuracy_budget_and_presets() {
     println!("F6_II_WITH_DRAG err={:.7}m (<= 1e-3m)", err_d);
     assert!(err_d <= 1e-3);
 
-    // F6(v): Budget > 4096 -> [PERIKSA]
+    // F6(v): Budget > 4096 -> [CHECK]
     let err_budget =
         evaluate_emitter_particles(rain, Vec3::ZERO, 0.5, 30.0, 1.0, None).unwrap_err();
     assert!(
-        err_budget.contains("[PERIKSA]"),
-        "expected [PERIKSA], got {err_budget}"
+        err_budget.contains("[CHECK]"),
+        "expected [CHECK], got {err_budget}"
     );
 }
 

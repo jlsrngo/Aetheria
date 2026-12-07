@@ -127,15 +127,15 @@ pub fn parse_hex_rgba_u8(raw: &str) -> Result<([u8; 3], u8), String> {
     let byte = |range: std::ops::Range<usize>| -> Result<u8, String> {
         let sub = s
             .get(range)
-            .ok_or_else(|| format!("[PERIKSA] warna hex tidak valid '{}'", raw))?;
+            .ok_or_else(|| format!("[CHECK] invalid hex color '{}'", raw))?;
         u8::from_str_radix(sub, 16)
-            .map_err(|_| format!("[PERIKSA] warna hex tidak valid '{}'", raw))
+            .map_err(|_| format!("[CHECK] invalid hex color '{}'", raw))
     };
     match s.len() {
         6 => Ok(([byte(0..2)?, byte(2..4)?, byte(4..6)?], 255)),
         8 => Ok(([byte(0..2)?, byte(2..4)?, byte(4..6)?], byte(6..8)?)),
         _ => Err(format!(
-            "[PERIKSA] panjang warna hex tidak valid '{}' (gunakan #RRGGBB atau #RRGGBBAA)",
+            "[CHECK] invalid hex color length '{}' (use #RRGGBB or #RRGGBBAA)",
             raw
         )),
     }
@@ -149,7 +149,7 @@ pub fn validate_palette_swap(swap: &PaletteSwapSpec, owner: &str) -> Result<(), 
             .map_err(|err| format!("{} entry[{}].to: {}", owner, idx, err))?;
         if !e.tolerance.is_finite() || !(0.0..=0.5).contains(&e.tolerance) {
             return Err(format!(
-                "[PERIKSA] {} entry[{}].tolerance {} harus dalam 0.0..=0.5",
+                "[CHECK] {} entry[{}].tolerance {} must be in 0.0..=0.5",
                 owner, idx, e.tolerance
             ));
         }
@@ -171,12 +171,12 @@ pub fn validate_part_tree_and_skins(
     for n in nodes {
         let id = n.id.trim();
         if id.is_empty() {
-            return Err("[PERIKSA] PartTreeNode id tidak boleh kosong".to_string());
+            return Err("[CHECK] PartTreeNode id cannot be empty".to_string());
         }
         if !node_map.contains_key(id) {
             node_map.insert(id, n);
         } else {
-            return Err(format!("[PERIKSA] PartTree duplikat id '{}'", id));
+            return Err(format!("[CHECK] PartTree duplicate id '{}'", id));
         }
         if let Some(ref s) = n.slot {
             let st = s.trim();
@@ -199,13 +199,13 @@ pub fn validate_part_tree_and_skins(
             if !pid.is_empty() {
                 if !node_map.contains_key(pid) {
                     return Err(format!(
-                        "[PERIKSA] PartTree node '{}' merujuk parent '{}' yang tidak ada",
+                        "[CHECK] PartTree node '{}' references missing parent '{}'",
                         id, pid
                     ));
                 }
                 if pid == id {
                     return Err(format!(
-                        "[PERIKSA] PartTree node '{}' siklus ke diri sendiri",
+                        "[CHECK] PartTree node '{}' has self-cycle",
                         id
                     ));
                 }
@@ -226,7 +226,7 @@ pub fn validate_part_tree_and_skins(
         visited += 1;
         if depth > MAX_PART_TREE_DEPTH {
             return Err(format!(
-                "[PERIKSA] PartTree node '{}' melebihi kedalaman maksimum {} ({})",
+                "[CHECK] PartTree node '{}' exceeds max depth {} ({})",
                 id, MAX_PART_TREE_DEPTH, depth
             ));
         }
@@ -242,7 +242,7 @@ pub fn validate_part_tree_and_skins(
         }
     }
     if visited != nodes.len() {
-        return Err("[PERIKSA] PartTree mengandung siklus (cycle) parent-child".to_string());
+        return Err("[CHECK] PartTree contains parent-child cycle".to_string());
     }
 
     let mut skin_ids: HashSet<&str> = HashSet::new();
@@ -250,18 +250,18 @@ pub fn validate_part_tree_and_skins(
         let sid = sk.id.trim();
         if sid.is_empty() || !skin_ids.insert(sid) {
             return Err(format!(
-                "[PERIKSA] CutoutSkin id kosong atau duplikat '{}'",
+                "[CHECK] CutoutSkin id empty or duplicate '{}'",
                 sk.id
             ));
         }
         for ov in &sk.overrides {
             let slot = ov.slot.trim();
             if slot.is_empty() {
-                return Err(format!("[PERIKSA] Skin '{}' memiliki slot kosong", sid));
+                return Err(format!("[CHECK] Skin '{}' has empty slot", sid));
             }
             if !declared_slots.is_empty() && !declared_slots.contains(slot) {
                 return Err(format!(
-                    "[PERIKSA] Skin '{}' merujuk slot '{}' yang tidak terdaftar",
+                    "[CHECK] Skin '{}' references unregistered slot '{}'",
                     sid, slot
                 ));
             }
@@ -273,7 +273,7 @@ pub fn validate_part_tree_and_skins(
         let pid = pr.id.trim();
         if pid.is_empty() || !preset_ids.insert(pid) {
             return Err(format!(
-                "[PERIKSA] SkinPreset id kosong atau duplikat '{}'",
+                "[CHECK] SkinPreset id empty or duplicate '{}'",
                 pr.id
             ));
         }
@@ -281,7 +281,7 @@ pub fn validate_part_tree_and_skins(
             let trimmed = sk_ref.trim();
             if !skin_ids.contains(trimmed) {
                 return Err(format!(
-                    "[PERIKSA] SkinPreset '{}' merujuk skin '{}' yang tidak dikenal",
+                    "[CHECK] SkinPreset '{}' references unknown skin '{}'",
                     pid, trimmed
                 ));
             }
@@ -578,7 +578,7 @@ mod tests {
             },
         ];
         let err = validate_part_tree_and_skins(&cyclic, &[], &[], &[]).unwrap_err();
-        assert!(err.contains("[PERIKSA]"), "expected [PERIKSA], got {err}");
+        assert!(err.contains("[CHECK]"), "expected [CHECK], got {err}");
 
         // Chain of depth 9 (> MAX_PART_TREE_DEPTH = 8)
         let deep: Vec<PartTreeNodeSpec> = (0..9)
@@ -596,8 +596,8 @@ mod tests {
             .collect();
         let err_deep = validate_part_tree_and_skins(&deep, &[], &[], &[]).unwrap_err();
         assert!(
-            err_deep.contains("[PERIKSA]"),
-            "expected depth [PERIKSA], got {err_deep}"
+            err_deep.contains("[CHECK]"),
+            "expected depth [CHECK], got {err_deep}"
         );
     }
 

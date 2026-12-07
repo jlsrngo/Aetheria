@@ -1,7 +1,7 @@
 //! Runtime end-to-end wiring tests for Prompt 20 & Prompt 21:
 //! - Workspace `characterDef` / `inlineCharacterDef` + `@palette.<slot>` & `spring` in `PartSpec`
 //! - Workspace `motionClip` (`*.motion.json`) in `TimelineBeat`
-//! - Data-driven `stage.rs` validation (`[PERIKSA]` on unknown stage preset)
+//! - Data-driven `stage.rs` validation (`[CHECK]` on unknown stage preset)
 //! - VRM `modelProfile`, `variant` recolor, and VRM-joint `partSet` in `RigScene`
 //! - G5 4-angle smoke render of the 3 JSON-only characters (`mika_witch`, `kuro_ninja`, `budi_explorer`)
 
@@ -113,8 +113,8 @@ fn runtime_wires_character_def_motion_clip_palette_spring_and_data_stage() {
     let mut bad_stage = demo_12s_film_spec();
     bad_stage.stage.preset = Some("planet_mars".into());
     assert!(
-        bad_stage.validate().unwrap_err().contains("[PERIKSA]"),
-        "unknown stage preset must fail loudly with [PERIKSA]"
+        bad_stage.validate().unwrap_err().contains("[CHECK]"),
+        "unknown stage preset must fail loudly with [CHECK]"
     );
     assert!(validate_stage_preset(&bad_stage.stage).is_err());
 
@@ -131,11 +131,11 @@ fn runtime_wires_character_def_motion_clip_palette_spring_and_data_stage() {
     assert!(RigScene::new(bad_palette, Some(tmp.clone()))
         .err()
         .unwrap()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 
     let mut bad_mc = spec.clone();
     bad_mc.timeline[0].motion_clip = Some("../escape.motion.json".into());
-    assert!(bad_mc.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(bad_mc.validate().unwrap_err().contains("[CHECK]"));
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

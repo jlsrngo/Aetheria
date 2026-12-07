@@ -264,7 +264,7 @@ fn run() -> Result<(), String> {
     let lib_path = repo_root.join("core/aetheria-render/motion_library.json");
     let lib = MotionLibrary::load_from_path(&lib_path)?;
     println!(
-        "[PERIKSA] motion_library.json valid: {} clips, {} allowed tags (LLM view exposes id/tag/durasiDetik only)",
+        "[CHECK] motion_library.json valid: {} clips, {} allowed tags (LLM view exposes id/tag/durasiDetik only)",
         lib.clips.len(),
         lib.allowed_tags.len()
     );
@@ -320,7 +320,7 @@ fn run() -> Result<(), String> {
 
     // 2. Initialize headless GPU renderer (report Terblokir cleanly if unavailable)
     let mut renderer =
-        RigRenderer::new().map_err(|e| format!("Terblokir: tidak ada adapter GPU ({})", e))?;
+        RigRenderer::new().map_err(|e| format!("Blocked: no GPU adapter available ({})", e))?;
     println!("GPU adapter: {}", renderer.adapter_summary());
 
     let out_dir = repo_root.join("scratch/m2_ab_blind");
@@ -407,8 +407,8 @@ fn run() -> Result<(), String> {
     let mut key_entries = Vec::new();
     let mut form_md = String::new();
     form_md.push_str("# Formulir Penilaian A/B Buta (M2 — STOP-2)\n\n");
-    form_md.push_str("Petunjuk: tonton **Opsi 1** dan **Opsi 2** pada setiap pasangan (karakter, kamera, cahaya, kecepatan, dan latar identik), lalu isi kolom **Pilihan (`1` / `2` / `seri`)** dan **Catatan**. Kunci jawaban tersimpan terpisah di `ab_key.json`.\n\n");
-    form_md.push_str("| Pasangan | Adegan | Kamera | Opsi 1 | Opsi 2 | Pilihan (`1` / `2` / `seri`) | Catatan |\n");
+    form_md.push_str("Instructions: watch **Option 1** and **Option 2** for each pair (character, camera, lighting, speed, and background are identical), then fill in the **Choice (`1` / `2` / `tie`)** and **Notes** columns. The answer key is saved separately in `ab_key.json`.\n\n");
+    form_md.push_str("| Pair | Scene | Camera | Option 1 | Option 2 | Choice (`1` / `2` / `tie`) | Notes |\n");
     form_md.push_str("|---|---|---|---|---|---|---|\n");
 
     let mut pair_num = 0usize;

@@ -1,7 +1,7 @@
 //! Data-driven character preset catalog & style resolver backed by `assets/characters/catalog.json`.
 //!
 //! Zero hardcoded preset match arms, zero `HairStyle` enum, and zero silent fallback to a default
-//! identity (Prompt 21 M1 G3/G4: unknown IDs fail loudly with `[PERIKSA]` + list of valid IDs).
+//! identity (Prompt 21 M1 G3/G4: unknown IDs fail loudly with `[CHECK]` + list of valid IDs).
 
 use crate::character_def::{
     parse_glasses_style, resolve_palette_color, CharacterCatalog, CharacterDef, ClothModuleSpec,
@@ -144,7 +144,7 @@ pub fn resolve_character_from_catalog(
             let hair_mod = cat.find_module(hs)?;
             if !hair_mod.category.eq_ignore_ascii_case("hair") {
                 return Err(format!(
-                    "[PERIKSA] hair_style='{}' bukan modul kategori 'hair' (nilai valid: [{}])",
+                    "[CHECK] hair_style='{}' is not a 'hair' category module (valid values: [{}])",
                     hs,
                     cat.valid_module_ids(Some("hair")).join(", ")
                 ));

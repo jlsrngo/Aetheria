@@ -189,21 +189,21 @@ fn t2_scale_invariance_sidecar_precedence_determinism_and_hostile_rejects() {
     assert_eq!(reloaded.panels[0].id, "view.front");
     assert_eq!(reloaded.panels[0].yaw_deg, Some(0.0));
 
-    // Hostile inputs rejected cleanly with [PERIKSA]
+    // Hostile inputs rejected cleanly with [CHECK]
     assert!(decode_sheet_image_checked(&[])
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
     assert!(decode_sheet_image_checked(b"not an image")
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
     let tiny_1x1 = encode_test_png(&[255, 0, 0, 255], 1, 1);
     assert!(decode_sheet_image_checked(&tiny_1x1)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
     assert!(
         ingest_character_sheet(&png_100, "refs/s.png", "../escape", &tmp1, &rules)
             .unwrap_err()
-            .contains("[PERIKSA]")
+            .contains("[CHECK]")
     );
 
     let _ = std::fs::remove_dir_all(&tmp1);

@@ -131,7 +131,7 @@ pub fn compare_silhouettes_with_overlay(
 ) -> Result<(SilhouetteCompareReport, Vec<u8>), String> {
     let n = (w as usize) * (h as usize);
     if w == 0 || h == 0 || ref_rgba.len() < n * 4 || render_rgba.len() < n * 4 {
-        return Err("[PERIKSA] silhouette compare buffer ukuran tidak cocok atau kosong".into());
+        return Err("[CHECK] silhouette compare buffer mismatched size or empty".into());
     }
     let (m_ref, b_ref) = extract_silhouette_mask(ref_rgba, w, h);
     let (m_ren, b_ren) = extract_silhouette_mask(render_rgba, w, h);
@@ -209,7 +209,7 @@ pub fn compare_silhouettes_with_overlay(
 /// Decodes arbitrary PNG/JPEG image bytes into a fixed-size `(w, h)` RGBA8 buffer for silhouette comparison.
 pub fn decode_rgba_image_fit(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     let img = image::load_from_memory(bytes)
-        .map_err(|e| format!("[PERIKSA] Gagal decode gambar referensi/render: {}", e))?;
+        .map_err(|e| format!("[CHECK] failed to decode reference/render image: {}", e))?;
     Ok(img
         .resize_exact(w.max(8), h.max(8), image::imageops::FilterType::Triangle)
         .to_rgba8()

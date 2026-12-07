@@ -44,7 +44,7 @@ pub fn facade_division_poly(
 ) -> Result<PolyMesh, String> {
     if !width.is_finite() || width <= 0.0 || !floor_height.is_finite() || floor_height <= 0.0 {
         return Err(format!(
-            "[PERIKSA] facade_division width ({width}) and floor_height ({floor_height}) must be finite > 0"
+            "[CHECK] facade_division width ({width}) and floor_height ({floor_height}) must be finite > 0"
         ));
     }
     let cols = cols.clamp(1, 24);
@@ -68,7 +68,7 @@ pub fn facade_division_poly(
         MAX_GENERATED_TRIS,
         2,
     )
-    .map_err(|e| format!("[PERIKSA] {e}"))?;
+    .map_err(|e| format!("[CHECK] {e}"))?;
     acc.append_mesh(&v_grid);
 
     // Horizontal transoms via Forma array_linear_bounded (slightly inset depth/thickness so edges never coincide non-manifold)
@@ -85,7 +85,7 @@ pub fn facade_division_poly(
         MAX_GENERATED_TRIS,
         2,
     )
-    .map_err(|e| format!("[PERIKSA] {e}"))?;
+    .map_err(|e| format!("[CHECK] {e}"))?;
     acc.append_mesh(&h_grid);
 
     Ok(acc)
@@ -101,7 +101,7 @@ pub fn facade_division(
 ) -> Result<MeshData, String> {
     facade_division_poly(width, floor_height, cols, floors, mullion_w, mullion_d)
         .map(|p| poly_mesh_to_mesh_data(&p))
-        .map_err(|e| format!("[PERIKSA] facade_division failed: {e}"))
+        .map_err(|e| format!("[CHECK] facade_division failed: {e}"))
 }
 
 pub fn snap_to_floor(mesh: &MeshData, floor_y: f32) -> MeshData {
@@ -320,7 +320,7 @@ pub fn apply_operators(
             }
             other => {
                 return Err(format!(
-                    "[PERIKSA] UNSUPPORTED_CAPABILITY: unknown operator '{}' on '{}'",
+                    "[CHECK] UNSUPPORTED_CAPABILITY: unknown operator '{}' on '{}'",
                     other, id
                 ));
             }

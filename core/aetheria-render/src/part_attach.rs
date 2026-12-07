@@ -95,7 +95,7 @@ fn parse_linear_rgba_with_palette(
             let mut keys: Vec<&str> = palette.keys().map(String::as_str).collect();
             keys.sort();
             format!(
-                "[PERIKSA] {}='{}' merujuk slot palet tak dikenal (tersedia: [{}])",
+                "[CHECK] {}='{}' references unknown palette slot (available: [{}])",
                 field,
                 trimmed,
                 keys.join(", ")
@@ -222,12 +222,12 @@ pub fn prepare_part_set_with_palette(
         } else if let Some(base_dir) = decal_base_dir {
             let full = base_dir.join(&decal.paint);
             let txt = std::fs::read_to_string(&full)
-                .map_err(|e| format!("[PERIKSA] gagal membaca decal '{}': {}", decal.paint, e))?;
+                .map_err(|e| format!("[CHECK] failed to read decal '{}': {}", decal.paint, e))?;
             serde_json::from_str(&txt)
-                .map_err(|e| format!("[PERIKSA] JSON decal '{}' tidak valid: {}", decal.paint, e))?
+                .map_err(|e| format!("[CHECK] invalid decal JSON '{}': {}", decal.paint, e))?
         } else {
             return Err(format!(
-                "[PERIKSA] decal '{}' tidak ditemukan di peta inline maupun direktori dasar",
+                "[CHECK] decal '{}' not found in inline map or base directory",
                 decal.paint
             ));
         };
@@ -248,7 +248,7 @@ pub fn prepare_part_set_with_palette(
 
     for p in &spec.parts {
         let bone = BoneId::from_name(&p.bone)
-            .ok_or_else(|| format!("[PERIKSA] bone '{}' tidak dikenal", p.bone))?;
+            .ok_or_else(|| format!("[CHECK] unknown bone '{}'", p.bone))?;
         let base_color =
             parse_linear_rgba_with_palette(&p.color, palette, &format!("{}.color", p.id))?;
         let texture_key = p
@@ -268,7 +268,7 @@ pub fn prepare_part_set_with_palette(
 
         let (mesh, bounds) = base_meshes
             .remove(&p.id)
-            .ok_or_else(|| format!("[PERIKSA] mesh '{}' hilang", p.id))?;
+            .ok_or_else(|| format!("[CHECK] missing mesh '{}'", p.id))?;
         total_vertices += mesh.vertices.len();
         total_indices += mesh.indices.len();
         let mesh_key = fnv1a_64(bytemuck::cast_slice(&mesh.vertices))
@@ -291,7 +291,7 @@ pub fn prepare_part_set_with_palette(
         // Separate CCW mesh on `mirror_bone` (no negative scale!)
         if let Some(mb_name) = p.mirror_bone.as_deref() {
             let mirror_bone = BoneId::from_name(mb_name)
-                .ok_or_else(|| format!("[PERIKSA] mirrorBone '{}' tidak dikenal", mb_name))?;
+                .ok_or_else(|| format!("[CHECK] unknown mirrorBone '{}'", mb_name))?;
             let m_mesh = build_part_mesh(p, true)?;
             let m_bounds = compute_bounds(&m_mesh);
             total_vertices += m_mesh.vertices.len();
@@ -324,7 +324,7 @@ pub fn prepare_part_set_with_palette(
 
     if total_vertices > MAX_TOTAL_VERTS_PER_CHAR {
         return Err(format!(
-            "[PERIKSA] total vertex karakter {} melebihi batas G3 ({})",
+            "[CHECK] total character vertex count {} exceeds G3 limit ({})",
             total_vertices, MAX_TOTAL_VERTS_PER_CHAR
         ));
     }

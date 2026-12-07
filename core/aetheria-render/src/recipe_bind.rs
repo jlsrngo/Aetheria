@@ -11,58 +11,58 @@ pub(super) fn parse_scalar_bind(v: &Value) -> Result<ScalarBind, String> {
     if let Some(n) = v.as_f64() {
         let f = n as f32;
         if !f.is_finite() {
-            return Err("[PERIKSA] Nilai literal pengikatan harus angka finite".into());
+            return Err("[CHECK] Binding literal value must be a finite number".into());
         }
         return Ok(ScalarBind::Literal(f));
     }
     let Some(obj) = v.as_object() else {
-        return Err("[PERIKSA] Pengikatan skalar harus angka literal atau objek {p/by}".into());
+        return Err("[CHECK] Scalar binding must be a literal number or {p/by} object".into());
     };
     if let Some(by_val) = obj.get("by") {
         reject_nested_binding_keys(obj, &["by", "map"], "{by, map}")?;
         let by = by_val
             .as_str()
-            .ok_or("[PERIKSA] Pengikatan 'by' harus string")?
+            .ok_or("[CHECK] Binding 'by' must be a string")?
             .to_string();
         let map_obj = obj
             .get("map")
             .and_then(Value::as_object)
-            .ok_or("[PERIKSA] Pengikatan {by} wajib punya objek 'map'")?;
+            .ok_or("[CHECK] Binding {by} must contain a 'map' object")?;
         let mut map = BTreeMap::new();
         for (k, mv) in map_obj {
             let num = mv.as_f64().ok_or_else(|| {
-                format!("[PERIKSA] Nilai map['{k}'] pada pengikatan skalar harus literal angka")
+                format!("[CHECK] map['{k}'] value in scalar binding must be a literal number")
             })? as f32;
             if !num.is_finite() {
-                return Err(format!("[PERIKSA] Nilai map['{k}'] harus finite"));
+                return Err(format!("[CHECK] map['{k}'] value must be finite"));
             }
             map.insert(k.clone(), num);
         }
         return Ok(ScalarBind::ChoiceMap { by, map });
     }
     let Some(p_val) = obj.get("p") else {
-        return Err("[PERIKSA] Pengikatan objek harus diawali kunci 'p' atau 'by' (ekspresi arbitrer ditolak)".into());
+        return Err("[CHECK] Object binding must start with key 'p' or 'by' (arbitrary expressions rejected)".into());
     };
     let p = p_val
         .as_str()
-        .ok_or("[PERIKSA] Pengikatan 'p' harus string nama parameter")?
+        .ok_or("[CHECK] Binding 'p' must be a parameter name string")?
         .to_string();
     if let Some(lin_val) = obj.get("lin") {
         reject_nested_binding_keys(obj, &["p", "lin"], "{p, lin}")?;
         let arr = lin_val
             .as_array()
-            .ok_or("[PERIKSA] 'lin' harus array [a, b]")?;
+            .ok_or("[CHECK] 'lin' must be array [a, b]")?;
         if arr.len() != 2 {
-            return Err("[PERIKSA] 'lin' wajib tepat 2 angka [a, b]".into());
+            return Err("[CHECK] 'lin' requires exactly 2 numbers [a, b]".into());
         }
         let a = arr[0]
             .as_f64()
-            .ok_or("[PERIKSA] 'lin[0]' harus literal angka")? as f32;
+            .ok_or("[CHECK] 'lin[0]' must be a literal number")? as f32;
         let b = arr[1]
             .as_f64()
-            .ok_or("[PERIKSA] 'lin[1]' harus literal angka")? as f32;
+            .ok_or("[CHECK] 'lin[1]' must be a literal number")? as f32;
         if !a.is_finite() || !b.is_finite() {
-            return Err("[PERIKSA] 'lin' harus berisi angka finite".into());
+            return Err("[CHECK] 'lin' must contain finite numbers".into());
         }
         return Ok(ScalarBind::ParamLin { p, a, b });
     }
@@ -70,19 +70,19 @@ pub(super) fn parse_scalar_bind(v: &Value) -> Result<ScalarBind, String> {
     let mul = match obj.get("mul") {
         Some(mv) => {
             mv.as_f64()
-                .ok_or("[PERIKSA] 'mul' harus literal angka (bukan ekspresi)")? as f32
+                .ok_or("[CHECK] 'mul' must be a literal number (not an expression)")? as f32
         }
         None => 1.0,
     };
     let add = match obj.get("add") {
         Some(av) => {
             av.as_f64()
-                .ok_or("[PERIKSA] 'add' harus literal angka (bukan ekspresi)")? as f32
+                .ok_or("[CHECK] 'add' must be a literal number (not an expression)")? as f32
         }
         None => 0.0,
     };
     if !mul.is_finite() || !add.is_finite() {
-        return Err("[PERIKSA] 'mul'/'add' harus finite".into());
+        return Err("[CHECK] 'mul'/'add' must be finite".into());
     }
     Ok(ScalarBind::ParamAffine { p, mul, add })
 }
@@ -99,22 +99,22 @@ pub(super) fn parse_string_bind(v: &Value) -> Result<StringBind, String> {
         return Ok(StringBind::Literal(s.to_string()));
     }
     let Some(obj) = v.as_object() else {
-        return Err("[PERIKSA] Pengikatan string harus string literal atau {by, map}".into());
+        return Err("[CHECK] String binding must be a literal string or {by, map}".into());
     };
     reject_nested_binding_keys(obj, &["by", "map"], "{by, map}")?;
     let by = obj
         .get("by")
         .and_then(Value::as_str)
-        .ok_or("[PERIKSA] Pengikatan 'by' harus string")?
+        .ok_or("[CHECK] Binding 'by' must be a string")?
         .to_string();
     let map_obj = obj
         .get("map")
         .and_then(Value::as_object)
-        .ok_or("[PERIKSA] Pengikatan {by} wajib punya objek 'map'")?;
+        .ok_or("[CHECK] Binding {by} must contain a 'map' object")?;
     let mut map = BTreeMap::new();
     for (k, mv) in map_obj {
         let s = mv.as_str().ok_or_else(|| {
-            format!("[PERIKSA] Nilai map['{k}'] pada pengikatan string harus literal string")
+            format!("[CHECK] map['{k}'] value in string binding must be a literal string")
         })?;
         map.insert(k.clone(), s.to_string());
     }
@@ -129,18 +129,18 @@ pub(super) fn parse_event_val_bind(v: &Value) -> Result<EventValBind, String> {
         return Ok(EventValBind::Literal(EventValue::Str(s.to_string())));
     }
     let Some(obj) = v.as_object() else {
-        return Err("[PERIKSA] Nilai event harus bool/string literal atau {by, map}".into());
+        return Err("[CHECK] Event value must be a bool/string literal or {by, map}".into());
     };
     reject_nested_binding_keys(obj, &["by", "map"], "{by, map}")?;
     let by = obj
         .get("by")
         .and_then(Value::as_str)
-        .ok_or("[PERIKSA] Pengikatan 'by' harus string")?
+        .ok_or("[CHECK] Binding 'by' must be a string")?
         .to_string();
     let map_obj = obj
         .get("map")
         .and_then(Value::as_object)
-        .ok_or("[PERIKSA] Pengikatan {by} wajib punya objek 'map'")?;
+        .ok_or("[CHECK] Binding {by} must contain a 'map' object")?;
     let mut map = BTreeMap::new();
     for (k, mv) in map_obj {
         let ev = if let Some(b) = mv.as_bool() {
@@ -149,7 +149,7 @@ pub(super) fn parse_event_val_bind(v: &Value) -> Result<EventValBind, String> {
             EventValue::Str(s.to_string())
         } else {
             return Err(format!(
-                "[PERIKSA] Nilai map['{k}'] event harus bool atau string literal"
+                "[CHECK] Event map['{k}'] value must be a bool or string literal"
             ));
         };
         map.insert(k.clone(), ev);
@@ -161,11 +161,11 @@ impl<'de> Deserialize<'de> for RecipeKeyDef {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = Value::deserialize(d)?;
         let arr = v.as_array().ok_or_else(|| {
-            serde::de::Error::custom("[PERIKSA] Key resep harus tuple [t, v, ease?]")
+            serde::de::Error::custom("[CHECK] Recipe key must be tuple [t, v, ease?]")
         })?;
         if !(2..=3).contains(&arr.len()) {
             return Err(serde::de::Error::custom(
-                "[PERIKSA] Key resep harus punya 2..=3 elemen",
+                "[CHECK] Recipe key must have 2..=3 elements",
             ));
         }
         let t = parse_scalar_bind(&arr[0]).map_err(serde::de::Error::custom)?;
@@ -184,10 +184,10 @@ impl<'de> Deserialize<'de> for RecipeTvDef {
         let v = Value::deserialize(d)?;
         let arr = v
             .as_array()
-            .ok_or_else(|| serde::de::Error::custom("[PERIKSA] Tuple waktu-nilai harus [t, v]"))?;
+            .ok_or_else(|| serde::de::Error::custom("[CHECK] Time-value tuple must be [t, v]"))?;
         if arr.len() != 2 {
             return Err(serde::de::Error::custom(
-                "[PERIKSA] Tuple waktu-nilai harus 2 elemen [t, v]",
+                "[CHECK] Time-value tuple must have 2 elements [t, v]",
             ));
         }
         Ok(Self {
@@ -201,11 +201,11 @@ impl<'de> Deserialize<'de> for RecipeEventDef {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let v = Value::deserialize(d)?;
         let arr = v.as_array().ok_or_else(|| {
-            serde::de::Error::custom("[PERIKSA] Event resep harus tuple [t, ch, val]")
+            serde::de::Error::custom("[CHECK] Recipe event must be tuple [t, ch, val]")
         })?;
         if arr.len() != 3 {
             return Err(serde::de::Error::custom(
-                "[PERIKSA] Event resep harus tepat 3 elemen [t, ch, val]",
+                "[CHECK] Recipe event must have exactly 3 elements [t, ch, val]",
             ));
         }
         Ok(Self {
@@ -251,8 +251,8 @@ impl ScalarBind {
             Self::Literal(_) => Ok(()),
             Self::ParamLin { p, .. } | Self::ParamAffine { p, .. } => match pmap.get(p.as_str()) {
                 Some(RecipeParamDef::Number { .. }) => Ok(()),
-                Some(RecipeParamDef::Choice { .. }) => Err(format!("[PERIKSA] {ctx}: parameter '{p}' bertipe choice, tidak bisa dipakai dalam pengikatan numerik {{p}}")),
-                None => Err(format!("[PERIKSA] {ctx}: parameter '{p}' tidak didefinisikan dalam resep")),
+                Some(RecipeParamDef::Choice { .. }) => Err(format!("[CHECK] {ctx}: parameter '{p}' has choice type, cannot be used in numeric {{p}} binding")),
+                None => Err(format!("[CHECK] {ctx}: parameter '{p}' is not defined in recipe")),
             },
             Self::ChoiceMap { by, map } => validate_choice_map(pmap, by, map.keys().map(String::as_str), ctx),
         }
@@ -326,21 +326,21 @@ pub(super) fn validate_choice_map<'a>(
 ) -> Result<(), String> {
     let Some(RecipeParamDef::Choice { options, .. }) = pmap.get(by) else {
         return Err(format!(
-            "[PERIKSA] {ctx}: parameter choice '{by}' tidak ditemukan atau bukan tipe choice"
+            "[CHECK] {ctx}: choice parameter '{by}' not found or is not a choice type"
         ));
     };
     let actual: HashSet<&str> = keys.collect();
     for opt in options {
         if !actual.contains(opt.as_str()) {
             return Err(format!(
-                "[PERIKSA] {ctx}: map pada '{by}' tidak menutup opsi '{opt}'"
+                "[CHECK] {ctx}: map on '{by}' does not cover option '{opt}'"
             ));
         }
     }
     for k in actual {
         if !options.iter().any(|o| o == k) {
             return Err(format!(
-                "[PERIKSA] {ctx}: map pada '{by}' memuat opsi tak dikenal '{k}'"
+                "[CHECK] {ctx}: map on '{by}' contains unknown option '{k}'"
             ));
         }
     }
@@ -370,15 +370,15 @@ impl RecipeCatalog {
     pub fn from_json_str(raw: &str, reg: &ControlChannels) -> Result<Self, String> {
         let bundle: RecipeBundle = serde_json::from_str(raw).map_err(|e| {
             let msg = e.to_string();
-            if msg.contains("[PERIKSA]") {
+            if msg.contains("[CHECK]") {
                 msg
             } else {
-                format!("[PERIKSA] Gagal parse bundel resep: {msg}")
+                format!("[CHECK] Failed to parse recipe bundle: {msg}")
             }
         })?;
         if bundle.version != 1 {
             return Err(format!(
-                "[PERIKSA] Bundel resep version={} harus 1",
+                "[CHECK] Recipe bundle version={} must be 1",
                 bundle.version
             ));
         }
@@ -386,7 +386,7 @@ impl RecipeCatalog {
         for (i, r) in bundle.recipes.iter().enumerate() {
             r.validate(reg)?;
             if by_id.insert(r.id.clone(), i).is_some() {
-                return Err(format!("[PERIKSA] ID resep ganda '{}' dalam bundel", r.id));
+                return Err(format!("[CHECK] Duplicate recipe ID '{}' in bundle", r.id));
             }
         }
         Ok(Self {
@@ -416,7 +416,7 @@ impl RecipeCatalog {
         self.get(id).ok_or_else(|| {
             let valid = self.ids();
             format!(
-                "[PERIKSA] Resep '{}' tidak dikenal (resep valid: [{}])",
+                "[CHECK] Unknown recipe '{}' (valid recipes: [{}])",
                 id,
                 valid.join(", ")
             )

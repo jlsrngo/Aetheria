@@ -32,7 +32,7 @@ pub enum ModifierSpec {
 pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String> {
     if mods.len() > 4 {
         return Err(format!(
-            "[PERIKSA] {}.modifiers maksimal 4 modifier (dapat {})",
+            "[CHECK] {}.modifiers max 4 modifiers allowed (got {})",
             ctx,
             mods.len()
         ));
@@ -42,7 +42,7 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
             ModifierSpec::Subsurf { level } => {
                 if *level < 1 || *level > 2 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].subsurf.level harus 1..=2 (dapat {})",
+                        "[CHECK] {}.modifiers[{}].subsurf.level must be 1..=2 (got {})",
                         ctx, i, level
                     ));
                 }
@@ -50,7 +50,7 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
             ModifierSpec::Solidify { thickness } => {
                 if !thickness.is_finite() || *thickness < 0.002 || *thickness > 0.05 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].solidify.thickness harus [0.002; 0.05] m",
+                        "[CHECK] {}.modifiers[{}].solidify.thickness must be in [0.002; 0.05] m",
                         ctx, i
                     ));
                 }
@@ -58,13 +58,13 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
             ModifierSpec::ClothFolds { amp, freq } => {
                 if !amp.is_finite() || *amp < 0.0 || *amp > 0.08 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].cloth_folds.amp harus [0; 0.08] m",
+                        "[CHECK] {}.modifiers[{}].cloth_folds.amp must be in [0; 0.08] m",
                         ctx, i
                     ));
                 }
                 if !freq.is_finite() || *freq < 1.0 || *freq > 16.0 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].cloth_folds.freq harus [1; 16]",
+                        "[CHECK] {}.modifiers[{}].cloth_folds.freq must be in [1; 16]",
                         ctx, i
                     ));
                 }
@@ -75,13 +75,13 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
             } => {
                 if !target_radius.is_finite() || *target_radius <= 0.01 || *target_radius > 1.5 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].shrinkwrap.target_radius harus (0.01; 1.5]",
+                        "[CHECK] {}.modifiers[{}].shrinkwrap.target_radius must be in (0.01; 1.5]",
                         ctx, i
                     ));
                 }
                 if !offset.is_finite() || *offset < 0.0 || *offset > 0.25 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].shrinkwrap.offset harus [0; 0.25]",
+                        "[CHECK] {}.modifiers[{}].shrinkwrap.offset must be in [0; 0.25]",
                         ctx, i
                     ));
                 }
@@ -92,13 +92,13 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
             } => {
                 if !width_taper.is_finite() || *width_taper < 0.0 || *width_taper > 0.95 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].curve_ribbon.width_taper harus [0; 0.95]",
+                        "[CHECK] {}.modifiers[{}].curve_ribbon.width_taper must be in [0; 0.95]",
                         ctx, i
                     ));
                 }
                 if !twist_deg.is_finite() || *twist_deg < -180.0 || *twist_deg > 180.0 {
                     return Err(format!(
-                        "[PERIKSA] {}.modifiers[{}].curve_ribbon.twist_deg harus [-180; 180]",
+                        "[CHECK] {}.modifiers[{}].curve_ribbon.twist_deg must be in [-180; 180]",
                         ctx, i
                     ));
                 }
@@ -141,7 +141,7 @@ pub fn apply_modifiers(
         }
         if mesh.vertices.len() > MAX_VERTS_PER_PART {
             return Err(format!(
-                "[PERIKSA] part '{}': modifier menghasilkan {} vertex (> batas G3 {})",
+                "[CHECK] part '{}': modifiers generated {} vertices (> G3 limit {})",
                 part_id,
                 mesh.vertices.len(),
                 MAX_VERTS_PER_PART
@@ -236,12 +236,12 @@ mod tests {
         assert!(
             validate_modifiers(&[ModifierSpec::Subsurf { level: 3 }], "p")
                 .unwrap_err()
-                .contains("[PERIKSA]")
+                .contains("[CHECK]")
         );
         assert!(
             validate_modifiers(&[ModifierSpec::Solidify { thickness: 0.5 }], "p")
                 .unwrap_err()
-                .contains("[PERIKSA]")
+                .contains("[CHECK]")
         );
         assert!(validate_modifiers(
             &[ModifierSpec::ClothFolds {
@@ -251,7 +251,7 @@ mod tests {
             "p"
         )
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
     }
 
     #[test]

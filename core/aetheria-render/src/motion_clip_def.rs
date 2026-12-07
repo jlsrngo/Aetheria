@@ -1,7 +1,7 @@
 //! Data-driven named motion clips (`*.motion.json`) authored by LLM or shipped as JSON data.
 //!
 //! Each clip stores a compact sequence of `ControlRigKeyframe` poses (`<= 4 KiB` for a 4s clip)
-//! validated strictly with `[PERIKSA]` before evaluation (Prompt 21 M2 G2/G4/G7/G8).
+//! validated strictly with `[CHECK]` before evaluation (Prompt 21 M2 G2/G4/G7/G8).
 
 use crate::control_rig::{evaluate_control_rig_pose, ControlRigKeyframe};
 use crate::fcurve::{is_valid_fcurve_ease_name, FCURVE_EASE_HINTS};
@@ -111,33 +111,33 @@ impl MotionClipDef {
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
         let meta = std::fs::metadata(path).map_err(|e| {
             format!(
-                "[PERIKSA] Gagal membaca metadata klip gerak {}: {e}",
+                "[CHECK] Failed to read motion clip metadata {}: {e}",
                 path.display()
             )
         })?;
         if meta.len() as usize > MAX_MOTION_CLIP_BYTES {
             return Err(format!(
-                "[PERIKSA] Ukuran klip gerak {} ({} byte) melebihi batas {} byte",
+                "[CHECK] Motion clip {} size ({} bytes) exceeds limit {} bytes",
                 path.display(),
                 meta.len(),
                 MAX_MOTION_CLIP_BYTES
             ));
         }
         let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("[PERIKSA] Gagal membaca klip gerak {}: {e}", path.display()))?;
+            .map_err(|e| format!("[CHECK] Failed to read motion clip {}: {e}", path.display()))?;
         Self::from_json_str(&raw)
     }
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         if raw.len() > MAX_MOTION_CLIP_BYTES {
             return Err(format!(
-                "[PERIKSA] Ukuran klip gerak ({} byte) melebihi batas {} byte",
+                "[CHECK] Motion clip size ({} bytes) exceeds limit {} bytes",
                 raw.len(),
                 MAX_MOTION_CLIP_BYTES
             ));
         }
         let clip: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("[PERIKSA] JSON klip gerak tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] Invalid motion clip JSON: {e}"))?;
         clip.validate()?;
         Ok(clip)
     }
@@ -145,26 +145,26 @@ impl MotionClipDef {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!(
-                "[PERIKSA] motionClip.version={} tidak didukung (nilai valid: [1])",
+                "[CHECK] motionClip.version={} is unsupported (valid values: [1])",
                 self.version
             ));
         }
         let id = self.id.trim();
         if id.is_empty() || id.contains("..") || id.contains('/') || id.contains('\\') {
-            return Err(format!("[PERIKSA] motionClip.id='{}' tidak valid", self.id));
+            return Err(format!("[CHECK] motionClip.id='{}' is invalid", self.id));
         }
         if !self.duration_sec.is_finite()
             || self.duration_sec <= 0.05
             || self.duration_sec > MAX_MOTION_CLIP_DURATION_SEC
         {
             return Err(format!(
-                "[PERIKSA] motionClip.durationSec={} harus berada dalam (0.05..={})",
+                "[CHECK] motionClip.durationSec={} must be in (0.05..={})",
                 self.duration_sec, MAX_MOTION_CLIP_DURATION_SEC
             ));
         }
         if self.keys.is_empty() || self.keys.len() > MAX_MOTION_CLIP_KEYS {
             return Err(format!(
-                "[PERIKSA] motionClip.keys.len()={} harus berada dalam 1..={}",
+                "[CHECK] motionClip.keys.len()={} must be in 1..={}",
                 self.keys.len(),
                 MAX_MOTION_CLIP_KEYS
             ));
@@ -174,13 +174,13 @@ impl MotionClipDef {
         for (i, k) in self.keys.iter().enumerate() {
             if !k.t.is_finite() || k.t < 0.0 || k.t > self.duration_sec + 1e-3 {
                 return Err(format!(
-                    "[PERIKSA] motionClip.keys[{i}].t={} di luar rentang 0.0..={}",
+                    "[CHECK] motionClip.keys[{i}].t={} outside range 0.0..={}",
                     k.t, self.duration_sec
                 ));
             }
             if k.t <= prev_t {
                 return Err(format!(
-                    "[PERIKSA] motionClip.keys[{i}].t={} harus naik monoton setelah {}",
+                    "[CHECK] motionClip.keys[{i}].t={} must increase monotonically after {}",
                     k.t, prev_t
                 ));
             }
@@ -189,7 +189,7 @@ impl MotionClipDef {
             if let Some(ref ez) = k.ease {
                 if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
                     return Err(format!(
-                        "[PERIKSA] motionClip.keys[{i}].ease='{}' tidak dikenal (contoh valid: [{}])",
+                        "[CHECK] motionClip.keys[{i}].ease='{}' is unknown (valid examples: [{}])",
                         ez,
                         FCURVE_EASE_HINTS.join(", ")
                     ));
@@ -229,12 +229,12 @@ impl MotionClipDef {
             ];
             if scalars.iter().any(|v| !v.is_finite()) {
                 return Err(format!(
-                    "[PERIKSA] motionClip.keys[{i}] mengandung angka NaN/Inf"
+                    "[CHECK] motionClip.keys[{i}] contains NaN/Inf"
                 ));
             }
             if p.turn_yaw_deg.abs() > 360.0 || p.crouch < -0.01 || p.crouch > 1.01 {
                 return Err(format!(
-                    "[PERIKSA] motionClip.keys[{i}] turnYawDeg/crouch di luar rentang valid"
+                    "[CHECK] motionClip.keys[{i}] turnYawDeg/crouch out of valid range"
                 ));
             }
         }
@@ -243,19 +243,19 @@ impl MotionClipDef {
         for (ei, ev) in self.events.iter().enumerate() {
             if !ev.t.is_finite() || ev.t < 0.0 || ev.t > self.duration_sec + 1e-3 {
                 return Err(format!(
-                    "[PERIKSA] motionClip.events[{ei}].t={} di luar rentang 0.0..={}",
+                    "[CHECK] motionClip.events[{ei}].t={} outside range 0.0..={}",
                     ev.t, self.duration_sec
                 ));
             }
             if ev.t < prev_ev_t {
                 return Err(format!(
-                    "[PERIKSA] motionClip.events[{ei}].t={} mundur sebelum {}",
+                    "[CHECK] motionClip.events[{ei}].t={} goes backward before {}",
                     ev.t, prev_ev_t
                 ));
             }
             if ev.name.trim().is_empty() {
                 return Err(format!(
-                    "[PERIKSA] motionClip.events[{ei}].name tidak boleh kosong"
+                    "[CHECK] motionClip.events[{ei}].name cannot be empty"
                 ));
             }
             prev_ev_t = ev.t;
@@ -264,26 +264,26 @@ impl MotionClipDef {
         for (si, st) in self.slot_timelines.iter().enumerate() {
             if st.slot.trim().is_empty() {
                 return Err(format!(
-                    "[PERIKSA] motionClip.slotTimelines[{si}].slot kosong"
+                    "[CHECK] motionClip.slotTimelines[{si}].slot is empty"
                 ));
             }
             let mut pt = -1.0f32;
             for (ki, k) in st.keys.iter().enumerate() {
                 if !k.t.is_finite() || k.t < 0.0 || k.t > self.duration_sec + 1e-3 {
                     return Err(format!(
-                        "[PERIKSA] slotTimelines[{si}].keys[{ki}].t={} di luar durasi",
+                        "[CHECK] slotTimelines[{si}].keys[{ki}].t={} exceeds duration",
                         k.t
                     ));
                 }
                 if k.t < pt {
                     return Err(format!(
-                        "[PERIKSA] slotTimelines[{si}].keys[{ki}].t={} mundur",
+                        "[CHECK] slotTimelines[{si}].keys[{ki}].t={} goes backward",
                         k.t
                     ));
                 }
                 if let Some(ref att) = k.attachment {
                     if att.contains("..") || Path::new(att).is_absolute() {
-                        return Err(format!("[PERIKSA] slotTimelines[{si}].keys[{ki}] attachment '{att}' tidak aman"));
+                        return Err(format!("[CHECK] slotTimelines[{si}].keys[{ki}] attachment '{att}' is unsafe"));
                     }
                 }
                 pt = k.t;
@@ -294,12 +294,12 @@ impl MotionClipDef {
         for (di, dk) in self.draw_order_keys.iter().enumerate() {
             if !dk.t.is_finite() || dk.t < 0.0 || dk.t > self.duration_sec + 1e-3 {
                 return Err(format!(
-                    "[PERIKSA] drawOrderKeys[{di}].t={} di luar durasi",
+                    "[CHECK] drawOrderKeys[{di}].t={} exceeds duration",
                     dk.t
                 ));
             }
             if dk.t < prev_do_t {
-                return Err(format!("[PERIKSA] drawOrderKeys[{di}].t={} mundur", dk.t));
+                return Err(format!("[CHECK] drawOrderKeys[{di}].t={} goes backward", dk.t));
             }
             prev_do_t = dk.t;
         }
@@ -307,20 +307,20 @@ impl MotionClipDef {
         for (fi, df) in self.deform_timelines.iter().enumerate() {
             if df.slot.trim().is_empty() {
                 return Err(format!(
-                    "[PERIKSA] motionClip.deformTimelines[{fi}].slot kosong"
+                    "[CHECK] motionClip.deformTimelines[{fi}].slot is empty"
                 ));
             }
             let mut pt = -1.0f32;
             for (ki, k) in df.keys.iter().enumerate() {
                 if !k.t.is_finite() || k.t < 0.0 || k.t > self.duration_sec + 1e-3 {
                     return Err(format!(
-                        "[PERIKSA] deformTimelines[{fi}].keys[{ki}].t={} di luar durasi",
+                        "[CHECK] deformTimelines[{fi}].keys[{ki}].t={} exceeds duration",
                         k.t
                     ));
                 }
                 if k.t < pt {
                     return Err(format!(
-                        "[PERIKSA] deformTimelines[{fi}].keys[{ki}].t={} mundur",
+                        "[CHECK] deformTimelines[{fi}].keys[{ki}].t={} goes backward",
                         k.t
                     ));
                 }
@@ -329,13 +329,13 @@ impl MotionClipDef {
                     .any(|d| !d[0].is_finite() || !d[1].is_finite())
                 {
                     return Err(format!(
-                        "[PERIKSA] deformTimelines[{fi}].keys[{ki}] berisi NaN/Inf"
+                        "[CHECK] deformTimelines[{fi}].keys[{ki}] contains NaN/Inf"
                     ));
                 }
                 if let Some(ref ez) = k.ease {
                     if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
                         return Err(format!(
-                            "[PERIKSA] deformTimelines[{fi}].keys[{ki}].ease='{ez}' tidak dikenal"
+                            "[CHECK] deformTimelines[{fi}].keys[{ki}].ease='{ez}' is unknown"
                         ));
                     }
                 }
@@ -384,38 +384,38 @@ mod tests {
         let huge = " ".repeat(MAX_MOTION_CLIP_BYTES + 8);
         assert!(MotionClipDef::from_json_str(&huge)
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
         assert!(MotionClipDef::from_json_str("{broken")
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.version = 2;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.id = "".into();
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.id = "../escape".into();
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.duration_sec = 0.0;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.duration_sec = f32::NAN;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.duration_sec = 500.0;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys.clear();
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys = (0..=MAX_MOTION_CLIP_KEYS)
@@ -425,30 +425,30 @@ mod tests {
                 k
             })
             .collect();
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys[2].t = c.keys[1].t;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys[0].t = -0.5;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys[0].t = 9.0;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys[0].ease = Some("elastic_unknown".into());
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys[0].pose.crouch = f32::INFINITY;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
 
         let mut c = valid.clone();
         c.keys[0].pose.turn_yaw_deg = 999.0;
-        assert!(c.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(c.validate().unwrap_err().contains("[CHECK]"));
     }
 }

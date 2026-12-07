@@ -57,7 +57,7 @@ impl NprV3Settings {
             || !(0.0..=1.0).contains(&self.outline_darken)
             || !(2..=8).contains(&self.shade_steps)
         {
-            return Err("[PERIKSA] npr_v3_settings values out of range".to_string());
+            return Err("[CHECK] npr_v3_settings values out of range".to_string());
         }
         Ok(())
     }
@@ -173,7 +173,7 @@ impl RigFilmSpec {
                 )
             {
                 return Err(format!(
-                    "[PERIKSA] render_profile '{}' tidak dikenal (gunakan 'npr_v3', 'npr_v2', atau 'legacy')",
+                    "[CHECK] unknown render_profile '{}' (use 'npr_v3', 'npr_v2', or 'legacy')",
                     prof
                 ));
             }
@@ -184,7 +184,7 @@ impl RigFilmSpec {
         if let Some(ps) = self.painterly_strength {
             if !ps.is_finite() || !(0.0..=1.0).contains(&ps) {
                 return Err(format!(
-                    "[PERIKSA] painterly_strength {} harus dalam 0.0..=1.0",
+                    "[CHECK] painterly_strength {} must be in 0.0..=1.0",
                     ps
                 ));
             }
@@ -228,7 +228,7 @@ impl RigFilmSpec {
                     "" | "mannequin" | "capsule" | "unified" | "unified_anime"
                 ) {
                     return Err(format!(
-                        "[PERIKSA] Actor '{}' skinMode='{}' tidak dikenal (nilai valid: [mannequin, unified])",
+                        "[CHECK] Actor '{}' unknown skinMode='{}' (valid values: [mannequin, unified])",
                         a.id, sm
                     ));
                 }
@@ -252,7 +252,7 @@ impl RigFilmSpec {
             }
             if b.intent.len() > crate::recipe::MAX_INTENTS_PER_BEAT {
                 return Err(format!(
-                    "[PERIKSA] timeline[{bi}].intent memiliki {} entri (batas {})",
+                    "[CHECK] timeline[{bi}].intent has {} entries (limit {})",
                     b.intent.len(),
                     crate::recipe::MAX_INTENTS_PER_BEAT
                 ));
@@ -266,7 +266,7 @@ impl RigFilmSpec {
                             .is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"));
                         if !is_ov {
                             return Err(format!(
-                                "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama inlineChannelMotion mode replace pada aktor '{}' (ubah layerMode menjadi 'overlay')",
+                                "[CHECK] timeline[{bi}].intent is incompatible with inlineChannelMotion replace mode on actor '{}' (change layerMode to 'overlay')",
                                 actor.id
                             ));
                         }
@@ -278,7 +278,7 @@ impl RigFilmSpec {
                             .is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"))
                     {
                         return Err(format!(
-                            "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama controlRigKeys mode replace pada aktor '{}' (atur controlRigLayerMode: 'overlay')",
+                            "[CHECK] timeline[{bi}].intent is incompatible with controlRigKeys replace mode on actor '{}' (set controlRigLayerMode: 'overlay')",
                             actor.id
                         ));
                     }
@@ -292,7 +292,7 @@ impl RigFilmSpec {
                     let s_sec = item.start_sec.unwrap_or(0.0);
                     if !s_sec.is_finite() || s_sec < 0.0 {
                         return Err(format!(
-                            "[PERIKSA] timeline[{bi}].intent[{ii}].startSec={s_sec} harus >= 0"
+                            "[CHECK] timeline[{bi}].intent[{ii}].startSec={s_sec} must be >= 0"
                         ));
                     }
                     let recipe_def = cat.require(item.recipe.trim())?;
@@ -302,7 +302,7 @@ impl RigFilmSpec {
                             used_groups.insert(grp.clone(), recipe_def.id.clone())
                         {
                             return Err(format!(
-                                "[PERIKSA] timeline[{bi}].intent: resep '{prev_recipe}' dan '{}' keduanya menyentuh grup '{grp}' dalam beat yang sama",
+                                "[CHECK] timeline[{bi}].intent: recipes '{prev_recipe}' and '{}' both touch group '{grp}' in the same beat",
                                 recipe_def.id
                             ));
                         }
@@ -313,7 +313,7 @@ impl RigFilmSpec {
                 let trimmed = mc.trim();
                 if trimmed.contains("..") || std::path::Path::new(trimmed).is_absolute() {
                     return Err(format!(
-                        "[PERIKSA] timeline beat motion_clip '{}' escapes isolated workspace",
+                        "[CHECK] timeline beat motion_clip '{}' escapes isolated workspace",
                         trimmed
                     ));
                 }
@@ -322,7 +322,7 @@ impl RigFilmSpec {
                 let trimmed = rc.trim();
                 if trimmed.contains("..") || std::path::Path::new(trimmed).is_absolute() {
                     return Err(format!(
-                        "[PERIKSA] timeline beat retarget_clip_path '{}' escapes isolated workspace",
+                        "[CHECK] timeline beat retarget_clip_path '{}' escapes isolated workspace",
                         trimmed
                     ));
                 }
@@ -347,7 +347,7 @@ impl RigFilmSpec {
             if let Some(m) = cb.margin {
                 if !m.is_finite() || !(0.0..=0.4).contains(&m) {
                     return Err(format!(
-                        "[PERIKSA] CameraBeat margin {} harus dalam 0.0..=0.4",
+                        "[CHECK] CameraBeat margin {} must be in 0.0..=0.4",
                         m
                     ));
                 }
@@ -355,7 +355,7 @@ impl RigFilmSpec {
             if let Some(fs) = cb.fit_samples {
                 if fs == 0 || fs > 256 {
                     return Err(format!(
-                        "[PERIKSA] CameraBeat fit_samples {} harus dalam 1..=256",
+                        "[CHECK] CameraBeat fit_samples {} must be in 1..=256",
                         fs
                     ));
                 }
@@ -363,7 +363,7 @@ impl RigFilmSpec {
         }
         for cm in &self.stage.cloth_meshes {
             if cm.id.trim().is_empty() {
-                return Err("[PERIKSA] stage.clothMeshes entry id cannot be empty".to_string());
+                return Err("[CHECK] stage.clothMeshes entry id cannot be empty".to_string());
             }
         }
         for actor in &self.actors {
@@ -373,7 +373,7 @@ impl RigFilmSpec {
             for cm in &actor.cloth_meshes {
                 if cm.id.trim().is_empty() {
                     return Err(format!(
-                        "[PERIKSA] actor '{}' clothMeshes entry id cannot be empty",
+                        "[CHECK] actor '{}' clothMeshes entry id cannot be empty",
                         actor.id
                     ));
                 }
@@ -793,7 +793,7 @@ pub struct TimelineBeat {
     pub look_at: Option<[f32; 2]>,
     #[serde(default)]
     pub bvh: Option<String>,
-    /// Closed-vocabulary motion clip ID validated via `motion_library.json` (`[PERIKSA]`).
+    /// Closed-vocabulary motion clip ID validated via `motion_library.json` (`[CHECK]`).
     #[serde(default, alias = "clipId")]
     pub clip_id: Option<String>,
     /// Optional workspace-relative path to an open-authoring `*.motion.json` (`MotionClipDef`).

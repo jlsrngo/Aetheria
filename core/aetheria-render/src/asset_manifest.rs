@@ -241,7 +241,7 @@ fn resolve_safe_rel_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, St
     let p = Path::new(rel.trim());
     if rel.trim().is_empty() || p.is_absolute() {
         return Err(format!(
-            "Path '{rel}' harus berupa relative path di dalam workspace."
+            "Path '{rel}' must be a relative path inside the workspace."
         ));
     }
     for comp in p.components() {
@@ -255,7 +255,7 @@ fn resolve_safe_rel_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, St
 
     let root = workspace_root.canonicalize().map_err(|e| {
         format!(
-            "Workspace '{}' tidak dapat di-resolve: {e}",
+            "Workspace '{}' cannot be resolved: {e}",
             workspace_root.display()
         )
     })?;
@@ -269,15 +269,15 @@ fn resolve_safe_rel_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, St
             while !existing.exists() {
                 let name = existing
                     .file_name()
-                    .ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
+                    .ok_or_else(|| format!("Path '{rel}' is invalid."))?;
                 tail.push(name.to_os_string());
                 existing = existing
                     .parent()
-                    .ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
+                    .ok_or_else(|| format!("Path '{rel}' is invalid."))?;
             }
             let mut resolved = existing
                 .canonicalize()
-                .map_err(|e| format!("Path '{rel}' tidak dapat di-resolve: {e}"))?;
+                .map_err(|e| format!("Path '{rel}' cannot be resolved: {e}"))?;
             for name in tail.into_iter().rev() {
                 resolved.push(name);
             }
@@ -309,7 +309,7 @@ pub fn validate_asset_manifest_and_review(
             asset_id: String::new(),
             code: "INVALID_MANIFEST_SCHEMA".into(),
             message: format!(
-                "[PERIKSA] Schema manifest '{}' tidak didukung.",
+                "[CHECK] Unsupported manifest schema '{}'.",
                 manifest.schema
             ),
         });
@@ -319,7 +319,7 @@ pub fn validate_asset_manifest_and_review(
             asset_id: String::new(),
             code: "INVALID_REVIEW_SCHEMA".into(),
             message: format!(
-                "[PERIKSA] Schema review '{}' tidak didukung.",
+                "[CHECK] Unsupported review schema '{}'.",
                 review.schema
             ),
         });
@@ -331,7 +331,7 @@ pub fn validate_asset_manifest_and_review(
                 asset_id: r.asset_id.clone(),
                 code: "DUPLICATE_REVIEW".into(),
                 message: format!(
-                    "[PERIKSA] Duplikat entri review untuk asset '{}'.",
+                    "[CHECK] Duplicate review entry for asset '{}'.",
                     r.asset_id
                 ),
             });
@@ -343,7 +343,7 @@ pub fn validate_asset_manifest_and_review(
             issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "DUPLICATE_ASSET".into(),
-                message: format!("[PERIKSA] Duplikat id asset '{}'.", asset.id),
+                message: format!("[CHECK] Duplicate asset id '{}'.", asset.id),
             });
             continue;
         }
@@ -356,20 +356,20 @@ pub fn validate_asset_manifest_and_review(
             None => issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "MISSING_RUNTIME_PATH".into(),
-                message: format!("[PERIKSA] Asset '{}' berstatus accepted tanpa runtimePath.", asset.id),
+                message: format!("[CHECK] Asset '{}' has status 'accepted' without runtimePath.", asset.id),
             }),
             Some(rel) => match resolve_safe_rel_path(workspace_root, rel) {
                 Err(e) => issues.push(AssetValidationIssue {
                     asset_id: asset.id.clone(),
                     code: "INVALID_RUNTIME_PATH".into(),
-                    message: format!("[PERIKSA] {e}"),
+                    message: format!("[CHECK] {e}"),
                 }),
                 Ok(full) => match std::fs::metadata(&full) {
                     Ok(meta) if meta.is_file() && meta.len() > 0 => {}
                     _ => issues.push(AssetValidationIssue {
                         asset_id: asset.id.clone(),
                         code: "MISSING_RUNTIME_FILE".into(),
-                        message: format!("[PERIKSA] File runtime '{}' untuk asset '{}' tidak ditemukan atau kosong.", rel, asset.id),
+                        message: format!("[CHECK] Runtime file '{}' for asset '{}' not found or empty.", rel, asset.id),
                     }),
                 },
             },
@@ -380,7 +380,7 @@ pub fn validate_asset_manifest_and_review(
             _ => issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "MISSING_PROVENANCE".into(),
-                message: format!("[PERIKSA] Asset '{}' berstatus accepted wajib memiliki provenance (generator & license).", asset.id),
+                message: format!("[CHECK] Asset '{}' with status 'accepted' requires provenance (generator & license).", asset.id),
             }),
         }
 
@@ -388,7 +388,7 @@ pub fn validate_asset_manifest_and_review(
             issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "MISSING_REVIEW".into(),
-                message: format!("[PERIKSA] Asset '{}' berstatus accepted belum memiliki entri review di review.json.", asset.id),
+                message: format!("[CHECK] Asset '{}' has status 'accepted' without a review entry in review.json.", asset.id),
             });
             continue;
         };
@@ -398,7 +398,7 @@ pub fn validate_asset_manifest_and_review(
                 asset_id: asset.id.clone(),
                 code: "UNAPPROVED_REVIEW".into(),
                 message: format!(
-                    "[PERIKSA] Asset '{}' berstatus accepted tetapi verdict review masih '{:?}'.",
+                    "[CHECK] Asset '{}' has status 'accepted' but review verdict is still '{:?}'.",
                     asset.id, rev.verdict
                 ),
             });
@@ -413,7 +413,7 @@ pub fn validate_asset_manifest_and_review(
             issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "MISSING_SOURCE_PATH".into(),
-                message: format!("[PERIKSA] Asset '{}' berstatus accepted wajib memiliki sourcePath agar freshness hash bisa diverifikasi.", asset.id),
+                message: format!("[CHECK] Asset '{}' with status 'accepted' requires sourcePath so freshness hash can be verified.", asset.id),
             });
             continue;
         };
@@ -425,7 +425,7 @@ pub fn validate_asset_manifest_and_review(
                 asset_id: asset.id.clone(),
                 code: "STALE_SOURCE_HASH".into(),
                 message: format!(
-                    "[PERIKSA] sourceHash asset '{}' ('{}') tidak cocok dengan reviewedSourceHash ('{}').",
+                    "[CHECK] Asset '{}' sourceHash ('{}') does not match reviewedSourceHash ('{}').",
                     asset.id, declared_hash, reviewed_hash
                 ),
             });
@@ -436,14 +436,14 @@ pub fn validate_asset_manifest_and_review(
             Err(e) => issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "INVALID_SOURCE_PATH".into(),
-                message: format!("[PERIKSA] {e}"),
+                message: format!("[CHECK] {e}"),
             }),
             Ok(src_full) => match std::fs::read(&src_full) {
                 Err(e) => issues.push(AssetValidationIssue {
                     asset_id: asset.id.clone(),
                     code: "MISSING_SOURCE_FILE".into(),
                     message: format!(
-                        "[PERIKSA] Gagal membaca sourcePath '{}' untuk asset '{}': {e}",
+                        "[CHECK] Failed to read sourcePath '{}' for asset '{}': {e}",
                         src_rel, asset.id
                     ),
                 }),
@@ -455,7 +455,7 @@ pub fn validate_asset_manifest_and_review(
                             asset_id: asset.id.clone(),
                             code: "STALE_SOURCE_HASH".into(),
                             message: format!(
-                                "[PERIKSA] File sumber '{}' berubah (hash aktual {}, review {}); review ulang diperlukan.",
+                                "[CHECK] Source file '{}' changed (actual hash {}, review {}); re-review required.",
                                 src_rel, actual_hash, reviewed_hash
                             ),
                         });

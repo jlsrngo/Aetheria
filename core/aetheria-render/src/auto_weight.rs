@@ -24,7 +24,7 @@ impl AutoWeightMode {
             "heat" | "silhouette_heat" => Ok(Self::Heat),
             "gvb" | "geodesic" | "geodesic_voxel" => Ok(Self::GeodesicVoxel),
             other => Err(format!(
-                "[PERIKSA] autoWeight='{other}' tidak dikenal (nilai valid: [vector_quartic, heat, geodesic_voxel])"
+                "[CHECK] unknown autoWeight='{other}' (valid values: [vector_quartic, heat, geodesic_voxel])"
             )),
         }
     }

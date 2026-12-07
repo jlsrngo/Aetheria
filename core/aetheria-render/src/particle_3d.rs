@@ -119,7 +119,7 @@ pub fn load_emitter_preset(id: &str) -> Result<&'static EmitterSpecV1, String> {
     cands.sort_by_key(|c| c.1);
     let did_you_mean: Vec<&str> = cands.into_iter().take(3).map(|c| c.0).collect();
     Err(format!(
-        "[PERIKSA] Unknown 3D particle emitter '{}' (didYouMean: {:?})",
+        "[CHECK] Unknown 3D particle emitter '{}' (didYouMean: {:?})",
         id, did_you_mean
     ))
 }
@@ -127,21 +127,21 @@ pub fn load_emitter_preset(id: &str) -> Result<&'static EmitterSpecV1, String> {
 pub fn validate_emitter_spec(spec: &EmitterSpecV1) -> Result<(), String> {
     if spec.schema != "aetheria.emitter/v1" {
         return Err(format!(
-            "[PERIKSA] emitter '{}' invalid schema '{}' (expected aetheria.emitter/v1)",
+            "[CHECK] emitter '{}' invalid schema '{}' (expected aetheria.emitter/v1)",
             spec.id, spec.schema
         ));
     }
     if spec.burst_count > MAX_PARTICLES_3D {
         return Err(format!(
-            "[PERIKSA] emitter '{}' burstCount {} exceeds MAX_PARTICLES_3D {}",
+            "[CHECK] emitter '{}' burstCount {} exceeds MAX_PARTICLES_3D {}",
             spec.id, spec.burst_count, MAX_PARTICLES_3D
         ));
     }
     if !spec.rate_hz.is_finite() || spec.rate_hz < 0.0 {
-        return Err(format!("[PERIKSA] emitter '{}' invalid rateHz", spec.id));
+        return Err(format!("[CHECK] emitter '{}' invalid rateHz", spec.id));
     }
     if !spec.drag.is_finite() || spec.drag < 0.0 {
-        return Err(format!("[PERIKSA] emitter '{}' invalid drag", spec.id));
+        return Err(format!("[CHECK] emitter '{}' invalid drag", spec.id));
     }
     Ok(())
 }
@@ -225,7 +225,7 @@ pub fn evaluate_emitter_particles(
 ) -> Result<Vec<Particle3dSample>, String> {
     validate_emitter_spec(spec)?;
     if !intensity.is_finite() || intensity < 0.0 {
-        return Err("[PERIKSA] emitter intensity must be finite >= 0".to_string());
+        return Err("[CHECK] emitter intensity must be finite >= 0".to_string());
     }
     if t_rel < 0.0 || t_rel > duration_sec {
         return Ok(Vec::new());
@@ -241,7 +241,7 @@ pub fn evaluate_emitter_particles(
     let total_budget_check = burst + stream_total;
     if total_budget_check > MAX_PARTICLES_3D {
         return Err(format!(
-            "[PERIKSA] emitter '{}' total particles {} exceeds MAX_PARTICLES_3D {}",
+            "[CHECK] emitter '{}' total particles {} exceeds MAX_PARTICLES_3D {}",
             spec.id, total_budget_check, MAX_PARTICLES_3D
         ));
     }

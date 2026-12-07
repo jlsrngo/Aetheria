@@ -66,7 +66,7 @@ fn validate_manual_pose(ai: usize, mi: usize, m: &ManualPoseKeyframe) -> Result<
         || m.bezier.is_some_and(|b| b.iter().any(|x| !x.is_finite()))
     {
         return Err(format!(
-            "[PERIKSA] actors[{ai}].manualPoses[{mi}] mengandung koordinat/waktu NaN/Inf"
+            "[CHECK] actors[{ai}].manualPoses[{mi}] contains NaN/Inf coordinates/time"
         ));
     }
     Ok(())
@@ -79,7 +79,7 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         let aid = a.id.trim();
         if aid.is_empty() || !actor_ids.insert(aid) {
             return Err(format!(
-                "[PERIKSA] actors[{ai}].id '{}' kosong atau ganda",
+                "[CHECK] actors[{ai}].id '{}' is empty or duplicate",
                 a.id
             ));
         }
@@ -87,7 +87,7 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
             let low = mode.trim().to_ascii_lowercase();
             if !low.is_empty() && !matches!(low.as_str(), "replace" | "overlay") {
                 return Err(format!(
-                    "[PERIKSA] actors[{ai}].controlRigLayerMode='{mode}' tidak valid (nilai valid: [replace, overlay])"
+                    "[CHECK] actors[{ai}].controlRigLayerMode='{mode}' is invalid (valid values: [replace, overlay])"
                 ));
             }
         }
@@ -97,14 +97,14 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         for (ki, ck) in a.control_rig_keys.iter().enumerate() {
             if !ck.t.is_finite() {
                 return Err(format!(
-                    "[PERIKSA] actors[{ai}].controlRigKeys[{ki}].t non-finite"
+                    "[CHECK] actors[{ai}].controlRigKeys[{ki}].t non-finite"
                 ));
             }
             for s in 0..33 {
                 if let Some(v) = ck.pose.get(s) {
                     if !v.is_finite() {
                         return Err(format!(
-                            "[PERIKSA] actors[{ai}].controlRigKeys[{ki}].{} mengandung NaN/Inf",
+                            "[CHECK] actors[{ai}].controlRigKeys[{ki}].{} contains NaN/Inf",
                             CHANNEL_ACCESSOR_IDS[s]
                         ));
                     }
@@ -118,13 +118,13 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         let pid = p.id.trim();
         if pid.is_empty() || !prop_ids.insert(pid) {
             return Err(format!(
-                "[PERIKSA] stage.props[{pi}].id '{}' kosong atau ganda",
+                "[CHECK] stage.props[{pi}].id '{}' is empty or duplicate",
                 p.id
             ));
         }
         if !p.pos.iter().all(|v| v.is_finite()) || !p.yaw.is_finite() || !p.scale.is_finite() {
             return Err(format!(
-                "[PERIKSA] stage.props[{pi}] ('{pid}') mengandung angka non-finite"
+                "[CHECK] stage.props[{pi}] ('{pid}') contains non-finite numbers"
             ));
         }
         let mut prev_t = -1.0f32;
@@ -136,19 +136,19 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
                 || k.scale.is_some_and(|s| !s.is_finite())
             {
                 return Err(format!(
-                    "[PERIKSA] stage.props[{pi}].keys[{ki}] tidak finite/negatif"
+                    "[CHECK] stage.props[{pi}].keys[{ki}] is non-finite or negative"
                 ));
             }
             if k.t <= prev_t {
                 return Err(format!(
-                    "[PERIKSA] stage.props[{pi}].keys[{ki}].t harus naik monoton"
+                    "[CHECK] stage.props[{pi}].keys[{ki}].t must increase monotonically"
                 ));
             }
             prev_t = k.t;
             if let Some(ref ez) = k.ease {
                 if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
                     return Err(format!(
-                        "[PERIKSA] stage.props[{pi}].keys[{ki}].ease='{ez}' tidak dikenal"
+                        "[CHECK] stage.props[{pi}].keys[{ki}].ease='{ez}' is unknown"
                     ));
                 }
             }
@@ -156,13 +156,13 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         if let Some(ref att) = p.attach_to {
             if !actor_ids.contains(att.actor.trim()) {
                 return Err(format!(
-                    "[PERIKSA] stage.props[{pi}].attachTo.actor='{}' tidak ditemukan di actors",
+                    "[CHECK] stage.props[{pi}].attachTo.actor='{}' not found in actors",
                     att.actor
                 ));
             }
             if BoneId::from_name(&att.bone).is_none() {
                 return Err(format!(
-                    "[PERIKSA] stage.props[{pi}].attachTo.bone='{}' bukan nama BoneId valid",
+                    "[CHECK] stage.props[{pi}].attachTo.bone='{}' is not a valid BoneId name",
                     att.bone
                 ));
             }
@@ -172,7 +172,7 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
     for (bi, b) in spec.timeline.iter().enumerate() {
         if !actor_ids.contains(b.actor.trim()) {
             return Err(format!(
-                "[PERIKSA] timeline[{bi}].actor='{}' tidak ditemukan",
+                "[CHECK] timeline[{bi}].actor='{}' not found",
                 b.actor
             ));
         }
@@ -180,21 +180,21 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
             let trimmed = tp.trim();
             if !trimmed.is_empty() && !prop_ids.contains(trimmed) {
                 return Err(format!(
-                    "[PERIKSA] timeline[{bi}].targetProp='{trimmed}' tidak ditemukan"
+                    "[CHECK] timeline[{bi}].targetProp='{trimmed}' not found"
                 ));
             }
         }
         if let Some(ref ft) = b.focus_target {
             let trimmed = ft.trim();
             if !trimmed.is_empty() && !actor_ids.contains(trimmed) && !prop_ids.contains(trimmed) {
-                return Err(format!("[PERIKSA] timeline[{bi}].focusTarget='{trimmed}' tidak ditemukan di actors/props"));
+                return Err(format!("[CHECK] timeline[{bi}].focusTarget='{trimmed}' not found in actors/props"));
             }
         }
         if let Some(ref rp) = b.reach_prop {
             let trimmed = rp.trim();
             if !trimmed.is_empty() && !prop_ids.contains(trimmed) {
                 return Err(format!(
-                    "[PERIKSA] timeline[{bi}].reachProp='{trimmed}' tidak ditemukan di props"
+                    "[CHECK] timeline[{bi}].reachProp='{trimmed}' not found in props"
                 ));
             }
         }
@@ -202,7 +202,7 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
             let low = rh.trim().to_ascii_lowercase();
             if !matches!(low.as_str(), "left" | "right" | "both") {
                 return Err(format!(
-                    "[PERIKSA] timeline[{bi}].reachHand='{rh}' harus left|right|both"
+                    "[CHECK] timeline[{bi}].reachHand='{rh}' must be left|right|both"
                 ));
             }
         }
@@ -210,19 +210,19 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
 
     for (ci, c) in spec.camera.iter().enumerate() {
         if !c.t[0].is_finite() || !c.t[1].is_finite() || c.t[1] < c.t[0] {
-            return Err(format!("[PERIKSA] camera[{ci}].t rentang tidak valid"));
+            return Err(format!("[CHECK] camera[{ci}].t range is invalid"));
         }
         if let Some(ref tid) = c.target {
             let trimmed = tid.trim();
             if !trimmed.is_empty() && !actor_ids.contains(trimmed) && !prop_ids.contains(trimmed) {
                 return Err(format!(
-                    "[PERIKSA] camera[{ci}].target='{trimmed}' tidak ditemukan di actors/props"
+                    "[CHECK] camera[{ci}].target='{trimmed}' not found in actors/props"
                 ));
             }
         }
         if let Some(ref ez) = c.ease {
             if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
-                return Err(format!("[PERIKSA] camera[{ci}].ease='{ez}' tidak dikenal"));
+                return Err(format!("[CHECK] camera[{ci}].ease='{ez}' is unknown"));
             }
         }
     }

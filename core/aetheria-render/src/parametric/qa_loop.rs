@@ -54,7 +54,7 @@ fn push_diag(
     remediation: &str,
 ) {
     if severity == QaSeverity::Error {
-        findings.push(format!("[PERIKSA] {}: {}", code, description));
+        findings.push(format!("[CHECK] {}: {}", code, description));
     }
     diagnostics.push(QaDiagnostic {
         severity,

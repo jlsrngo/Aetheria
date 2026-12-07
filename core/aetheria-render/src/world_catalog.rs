@@ -70,9 +70,9 @@ impl PropCatalog {
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("[PERIKSA] prop_catalog.json tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] invalid prop_catalog.json: {e}"))?;
         if parsed.version != 1 || parsed.props.is_empty() {
-            return Err("[PERIKSA] prop_catalog.json version/props tidak valid".into());
+            return Err("[CHECK] invalid prop_catalog.json version/props".into());
         }
         Ok(parsed)
     }
@@ -149,14 +149,14 @@ impl StylePackSpec {
     pub fn validate(&self) -> Result<(), String> {
         if self.schema.trim() != STYLE_SCHEMA_V1 {
             return Err(format!(
-                "[PERIKSA] style.schema harus '{STYLE_SCHEMA_V1}' (dapat '{}')",
+                "[CHECK] style.schema must be '{STYLE_SCHEMA_V1}' (got '{}')",
                 self.schema
             ));
         }
         if let Some(ps) = self.painterly_strength {
             if !ps.is_finite() || !(0.0..=1.0).contains(&ps) {
                 return Err(format!(
-                    "[PERIKSA] style.painterlyStrength={ps} harus dalam 0..=1"
+                    "[CHECK] style.painterlyStrength={ps} must be in 0..=1"
                 ));
             }
         }
@@ -182,9 +182,9 @@ impl StylePackCatalog {
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let parsed: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("[PERIKSA] style_packs.json tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] invalid style_packs.json: {e}"))?;
         if parsed.version != 1 {
-            return Err("[PERIKSA] style_packs.json version harus 1".into());
+            return Err("[CHECK] style_packs.json version must be 1".into());
         }
         for s in &parsed.styles {
             s.validate()?;
@@ -211,9 +211,9 @@ pub fn resolve_style_pack(
             "style",
         )?;
         let raw = std::fs::read_to_string(&path)
-            .map_err(|e| format!("[PERIKSA] Gagal baca style '{trimmed}': {e}"))?;
+            .map_err(|e| format!("[CHECK] Failed to read style '{trimmed}': {e}"))?;
         let pack: StylePackSpec = serde_json::from_str(&raw)
-            .map_err(|e| format!("[PERIKSA] JSON style '{trimmed}' tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] Invalid style JSON '{trimmed}': {e}"))?;
         pack.validate()?;
         return Ok(pack);
     }
@@ -223,7 +223,7 @@ pub fn resolve_style_pack(
     }
     let valid: Vec<String> = cat.styles.iter().map(|s| s.id.clone()).collect();
     Err(format!(
-        "[PERIKSA] style '{trimmed}' tidak dikenal (valid: {:?})",
+        "[CHECK] Unknown style '{trimmed}' (valid: {:?})",
         valid
     ))
 }
@@ -293,10 +293,10 @@ pub fn emit_data_prop(
             "prop",
         )?;
         let raw = std::fs::read_to_string(&path)
-            .map_err(|e| format!("[PERIKSA] Gagal baca prop '{}': {e}", prop.kind))?;
+            .map_err(|e| format!("[CHECK] Failed to read prop '{}': {e}", prop.kind))?;
         Some(
             serde_json::from_str(&raw)
-                .map_err(|e| format!("[PERIKSA] prop JSON '{}' tidak valid: {e}", prop.kind))?,
+                .map_err(|e| format!("[CHECK] invalid prop JSON '{}': {e}", prop.kind))?,
         )
     } else {
         None
@@ -305,7 +305,7 @@ pub fn emit_data_prop(
     let Some(def) = owned_def else {
         let cands = cat.closest_kinds(&prop.kind, 3);
         return Err(format!(
-            "[PERIKSA] prop kind '{}' tidak dikenal; didYouMean: {:?}",
+            "[CHECK] unknown prop kind '{}'; didYouMean: {:?}",
             prop.kind, cands
         ));
     };

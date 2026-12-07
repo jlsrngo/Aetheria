@@ -87,13 +87,13 @@ fn part7_cycle_depth_and_nan_guards_reject_with_periksa() {
     reg.register(b).unwrap();
     let err = evaluate_generator(&a, &reg).unwrap_err();
     assert!(
-        err.contains("[PERIKSA]"),
-        "expected cycle [PERIKSA], got {err}"
+        err.contains("[CHECK]"),
+        "expected cycle [CHECK], got {err}"
     );
 
     let mut nan_spec = ParametricGeneratorSpec::default();
     nan_spec.params.insert("x".to_string(), f32::NAN);
-    assert!(nan_spec.validate().unwrap_err().contains("[PERIKSA]"));
+    assert!(nan_spec.validate().unwrap_err().contains("[CHECK]"));
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn part8_grammar_operators_and_unknown_op_guard() {
     };
     assert!(apply_operators("test", ext, &[bad_op])
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 }
 
 #[test]
@@ -152,7 +152,7 @@ fn part9_to_13_domains_qa_loop_style_cache_and_scene_render() {
     bad_bldg.params.insert("doorHeight".to_string(), 0.5);
     let bad_m = evaluate_generator(&bad_bldg, &reg).unwrap();
     let bad_qa = lint_parametric_mesh(&bad_bldg, &bad_m, 0.0, false);
-    assert!(!bad_qa.ok && bad_qa.findings[0].contains("[PERIKSA]"));
+    assert!(!bad_qa.ok && bad_qa.findings[0].contains("[CHECK]"));
 
     // Style slot resolution
     let mut slots = BTreeMap::new();

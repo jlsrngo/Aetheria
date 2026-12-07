@@ -109,12 +109,12 @@ impl ParametricGeneratorSpec {
 
     pub fn validate(&self) -> Result<(), String> {
         if self.id.trim().is_empty() {
-            return Err("[PERIKSA] ParametricGeneratorSpec.id cannot be empty".to_string());
+            return Err("[CHECK] ParametricGeneratorSpec.id cannot be empty".to_string());
         }
         if let Some(d) = self.dimensions {
             if !d.iter().all(|v| v.is_finite() && *v > 0.0) {
                 return Err(format!(
-                    "[PERIKSA] generator '{}' dimensions {:?} must be finite > 0",
+                    "[CHECK] generator '{}' dimensions {:?} must be finite > 0",
                     self.id, d
                 ));
             }
@@ -122,21 +122,21 @@ impl ParametricGeneratorSpec {
         for (k, v) in &self.params {
             if !v.is_finite() {
                 return Err(format!(
-                    "[PERIKSA] generator '{}' param '{}' is non-finite",
+                    "[CHECK] generator '{}' param '{}' is non-finite",
                     self.id, k
                 ));
             }
         }
         if self.version == 0 {
             return Err(format!(
-                "[PERIKSA] generator '{}' version must be >= 1",
+                "[CHECK] generator '{}' version must be >= 1",
                 self.id
             ));
         }
         for op in &self.operators {
             if !is_supported_operator_kind(&op.kind) {
                 return Err(format!(
-                    "[PERIKSA] UNSUPPORTED_CAPABILITY: unknown grammar operator '{}' on generator '{}'",
+                    "[CHECK] UNSUPPORTED_CAPABILITY: unknown grammar operator '{}' on generator '{}'",
                     op.kind, self.id
                 ));
             }
@@ -460,7 +460,7 @@ pub fn validate_parametric_op(op: &str) -> Result<(), String> {
         _ => "query `rig_studio` action=`describe` topic=`geometry_ops`",
     };
     Err(format!(
-        "[PERIKSA] UNSUPPORTED_CAPABILITY '{}'; alternative: {}",
+        "[CHECK] UNSUPPORTED_CAPABILITY '{}'; alternative: {}",
         op, alt
     ))
 }
@@ -565,13 +565,13 @@ impl GeneratorRegistry {
         spec.validate()?;
         if depth > MAX_RECURSION_DEPTH {
             return Err(format!(
-                "[PERIKSA] generator '{}' exceeded MAX_RECURSION_DEPTH ({})",
+                "[CHECK] generator '{}' exceeded MAX_RECURSION_DEPTH ({})",
                 spec.id, MAX_RECURSION_DEPTH
             ));
         }
         if !active.insert(spec.id.clone()) {
             return Err(format!(
-                "[PERIKSA] cyclic generator dependency detected on '{}'",
+                "[CHECK] cyclic generator dependency detected on '{}'",
                 spec.id
             ));
         }
@@ -581,7 +581,7 @@ impl GeneratorRegistry {
             } else if let Some(ref rid) = child.ref_id {
                 let target = self.specs.get(rid).ok_or_else(|| {
                     format!(
-                        "[PERIKSA] generator '{}' references unknown child generator '{}'",
+                        "[CHECK] generator '{}' references unknown child generator '{}'",
                         spec.id, rid
                     )
                 })?;
@@ -597,7 +597,7 @@ pub fn enforce_mesh_budget(id: &str, mesh: &MeshData) -> Result<(), String> {
     let tris = mesh.indices.len() / 3;
     if mesh.vertices.len() > MAX_GENERATED_VERTICES || tris > MAX_GENERATED_TRIS {
         return Err(format!(
-            "[PERIKSA] generator '{}' mesh ({} verts, {} tris) exceeds budget ({} / {})",
+            "[CHECK] generator '{}' mesh ({} verts, {} tris) exceeds budget ({} / {})",
             id,
             mesh.vertices.len(),
             tris,

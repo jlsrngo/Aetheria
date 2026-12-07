@@ -27,23 +27,23 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             opacity,
         } => {
             if points.len() < 2 || points.len() > 128 {
-                return Err(format!("[PERIKSA] {prefix}.points harus 2..=128 titik"));
+                return Err(format!("[CHECK] {prefix}.points must have 2..=128 points"));
             }
             if points
                 .iter()
                 .any(|p| !p[0].is_finite() || !p[1].is_finite())
             {
-                return Err(format!("[PERIKSA] {prefix}.points mengandung NaN/Inf"));
+                return Err(format!("[CHECK] {prefix}.points contains NaN/Inf"));
             }
             parse_hex_color(color, &format!("{prefix}.color"))?;
             if !width.is_finite() || *width <= 0.0 || *width > 128.0 {
-                return Err(format!("[PERIKSA] {prefix}.width harus (0; 128]"));
+                return Err(format!("[CHECK] {prefix}.width must be in (0; 128]"));
             }
             if !taper.is_finite() || *taper < 0.0 || *taper > 1.0 {
-                return Err(format!("[PERIKSA] {prefix}.taper harus [0; 1]"));
+                return Err(format!("[CHECK] {prefix}.taper must be in [0; 1]"));
             }
             if !opacity.is_finite() || *opacity < 0.0 || *opacity > 1.0 {
-                return Err(format!("[PERIKSA] {prefix}.opacity harus [0; 1]"));
+                return Err(format!("[CHECK] {prefix}.opacity must be in [0; 1]"));
             }
             Ok(Some(1))
         }
@@ -55,10 +55,10 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             opacity,
         } => {
             if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || *r <= 0.0 || *r > 1024.0 {
-                return Err(format!("[PERIKSA] {prefix} wash cx/cy/r tidak valid"));
+                return Err(format!("[CHECK] {prefix} wash invalid cx/cy/r"));
             }
             if !opacity.is_finite() || *opacity < 0.0 || *opacity > 1.0 {
-                return Err(format!("[PERIKSA] {prefix}.opacity harus [0; 1]"));
+                return Err(format!("[CHECK] {prefix}.opacity must be in [0; 1]"));
             }
             parse_hex_color(color, &format!("{prefix}.color"))?;
             Ok(Some(1))
@@ -75,10 +75,10 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             cross: _,
         } => {
             if !w.is_finite() || !h.is_finite() || *w <= 0.0 || *h <= 0.0 {
-                return Err(format!("[PERIKSA] {prefix}.w/h hatch harus > 0"));
+                return Err(format!("[CHECK] {prefix}.w/h hatch must be > 0"));
             }
             if !spacing.is_finite() || *spacing < 2.0 || *spacing > 256.0 {
-                return Err(format!("[PERIKSA] {prefix}.spacing harus [2; 256]"));
+                return Err(format!("[CHECK] {prefix}.spacing must be in [2; 256]"));
             }
             if !angle_deg.is_finite()
                 || !stroke_w.is_finite()
@@ -86,7 +86,7 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
                 || *stroke_w > 32.0
             {
                 return Err(format!(
-                    "[PERIKSA] {prefix} hatch angle/strokeW tidak valid"
+                    "[CHECK] {prefix} hatch invalid angle/strokeW"
                 ));
             }
             parse_hex_color(color, &format!("{prefix}.color"))?;
@@ -100,14 +100,14 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             stroke_w,
         } => {
             if points.len() < 2 || points.len() > 128 {
-                return Err(format!("[PERIKSA] {prefix}.points stitch harus 2..=128"));
+                return Err(format!("[CHECK] {prefix}.points stitch must be 2..=128"));
             }
             if points
                 .iter()
                 .any(|p| !p[0].is_finite() || !p[1].is_finite())
             {
                 return Err(format!(
-                    "[PERIKSA] {prefix}.points stitch mengandung NaN/Inf"
+                    "[CHECK] {prefix}.points stitch contains NaN/Inf"
                 ));
             }
             if !dash_len.is_finite()
@@ -118,7 +118,7 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
                 || *stroke_w <= 0.0
             {
                 return Err(format!(
-                    "[PERIKSA] {prefix} stitch dashLen/gapLen/strokeW harus > 0.5"
+                    "[CHECK] {prefix} stitch dashLen/gapLen/strokeW must be > 0.5"
                 ));
             }
             parse_hex_color(color, &format!("{prefix}.color"))?;
@@ -134,13 +134,13 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
         } => {
             parse_hex_color(iris_color, &format!("{prefix}.irisColor"))?;
             if !lash_weight.is_finite() || *lash_weight < 0.2 || *lash_weight > 4.0 {
-                return Err(format!("[PERIKSA] {prefix}.lashWeight harus [0.2; 4.0]"));
+                return Err(format!("[CHECK] {prefix}.lashWeight must be in [0.2; 4.0]"));
             }
             if !blush_strength.is_finite() || *blush_strength < 0.0 || *blush_strength > 1.0 {
-                return Err(format!("[PERIKSA] {prefix}.blushStrength harus [0; 1]"));
+                return Err(format!("[CHECK] {prefix}.blushStrength must be in [0; 1]"));
             }
             if !brow_angle.is_finite() || *brow_angle < -35.0 || *brow_angle > 35.0 {
-                return Err(format!("[PERIKSA] {prefix}.browAngle harus [-35; 35] deg"));
+                return Err(format!("[CHECK] {prefix}.browAngle must be in [-35; 35] deg"));
             }
             Ok(Some(1))
         }

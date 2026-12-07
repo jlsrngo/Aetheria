@@ -205,7 +205,7 @@ pub fn export_rigged_character_glb_textured(
         .collect();
     if non_empty.is_empty() {
         return Err(
-            "[PERIKSA] export_rigged_character_glb requires >= 1 non-empty mesh part".into(),
+            "[CHECK] export_rigged_character_glb requires >= 1 non-empty mesh part".into(),
         );
     }
 
@@ -351,7 +351,7 @@ pub fn export_rigged_character_glb_textured(
         }
         if part.part_texture_png.is_some() && !part.projected && !has_mesh_uvs {
             return Err(format!(
-                "[PERIKSA] bagian {} tidak punya UV; jalankan unwrap Forma",
+                "[CHECK] part {} has no UVs; run Forma unwrap",
                 part.name
             ));
         }

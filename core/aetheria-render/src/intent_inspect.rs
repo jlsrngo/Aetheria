@@ -28,7 +28,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
         out.suggestions.push(FeedbackSuggestion {
             code: "INVALID_ROOT".into(),
             path: "/".into(),
-            message: "[PERIKSA] Dokumen harus berupa objek JSON".into(),
+            message: "[CHECK] Document must be a JSON object".into(),
             candidates: vec![],
             patch: None,
         });
@@ -47,7 +47,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
             out.suggestions.push(FeedbackSuggestion {
                 code: "OUT_OF_RANGE".into(),
                 path: "/fps".into(),
-                message: format!("[PERIKSA] fps={fps_v} di luar [1..=120]"),
+                message: format!("[CHECK] fps={fps_v} out of [1..=120]"),
                 candidates: vec![fixed.to_string()],
                 patch: Some(vec![Rfc6902Op {
                     op: "replace".into(),
@@ -94,7 +94,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                 _ => out.suggestions.push(FeedbackSuggestion {
                     code: "MISSING_REQUIRED".into(),
                     path: format!("{ap}/id"),
-                    message: format!("[PERIKSA] {ap}/id wajib diisi"),
+                    message: format!("[CHECK] {ap}/id is required"),
                     candidates: vec![],
                     patch: None,
                 }),
@@ -113,7 +113,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                         code: "UNKNOWN_CHARACTER".into(),
                         path: format!("{ap}/preset"),
                         message: format!(
-                            "[PERIKSA] Karakter '{preset}' tidak dikenal (valid: [{}])",
+                            "[CHECK] Unknown character '{preset}' (valid: [{}])",
                             valid_preset_refs.join(", ")
                         ),
                         candidates: cands,
@@ -151,7 +151,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                             out.suggestions.push(FeedbackSuggestion {
                                 code: "UNKNOWN_SLOT".into(),
                                 path: kp,
-                                message: format!("[PERIKSA] Slot palet '{sk}' tidak dikenal"),
+                                message: format!("[CHECK] Unknown palette slot '{sk}'"),
                                 candidates: cands,
                                 patch,
                             });
@@ -231,7 +231,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                 out.suggestions.push(FeedbackSuggestion {
                     code: "MISSING_REQUIRED".into(),
                     path: format!("{bp}/actor"),
-                    message: format!("[PERIKSA] {bp}/actor wajib diisi"),
+                    message: format!("[CHECK] {bp}/actor is required"),
                     candidates: actor_ids.clone(),
                     patch: None,
                 });
@@ -240,7 +240,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                 None => out.suggestions.push(FeedbackSuggestion {
                     code: "MISSING_REQUIRED".into(),
                     path: format!("{bp}/t"),
-                    message: format!("[PERIKSA] {bp}/t [t0, t1] wajib diisi"),
+                    message: format!("[CHECK] {bp}/t [t0, t1] is required"),
                     candidates: vec![],
                     patch: None,
                 }),
@@ -249,7 +249,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                     out.suggestions.push(FeedbackSuggestion {
                         code: "BAD_TUPLE".into(),
                         path: format!("{bp}/t"),
-                        message: format!("[PERIKSA] {bp}/t harus array [t0, t1]"),
+                        message: format!("[CHECK] {bp}/t must be an array [t0, t1]"),
                         candidates: vec![],
                         patch: Some(vec![Rfc6902Op {
                             op: "replace".into(),
@@ -264,7 +264,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                             out.suggestions.push(FeedbackSuggestion {
                                 code: "NON_MONOTONIC_TIME".into(),
                                 path: format!("{bp}/t"),
-                                message: format!("[PERIKSA] {bp}/t=[{a}, {b}] mundur (t1 < t0)"),
+                                message: format!("[CHECK] {bp}/t=[{a}, {b}] is reversed (t1 < t0)"),
                                 candidates: vec![],
                                 patch: Some(vec![Rfc6902Op {
                                     op: "replace".into(),
@@ -280,7 +280,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                     out.suggestions.push(FeedbackSuggestion {
                         code: "BAD_TUPLE".into(),
                         path: format!("{bp}/t"),
-                        message: format!("[PERIKSA] {bp}/t butuh 2 elemen [t0, t1]"),
+                        message: format!("[CHECK] {bp}/t needs 2 elements [t0, t1]"),
                         candidates: vec![],
                         patch: Some(vec![Rfc6902Op {
                             op: "replace".into(),
@@ -296,7 +296,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                     out.suggestions.push(FeedbackSuggestion {
                         code: "BAD_SHAPE".into(),
                         path: format!("{bp}/intent"),
-                        message: format!("[PERIKSA] {bp}/intent harus array [...]"),
+                        message: format!("[CHECK] {bp}/intent must be an array [...]"),
                         candidates: vec![],
                         patch: Some(vec![Rfc6902Op {
                             op: "replace".into(),
@@ -364,7 +364,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                             code: "UNKNOWN_ID".into(),
                             path: p,
                             message: format!(
-                                "[PERIKSA] {fld}='{val}' tidak dikenal (valid: [{}])",
+                                "[CHECK] Unknown {fld}='{val}' (valid: [{}])",
                                 pool.join(", ")
                             ),
                             candidates: cands,
@@ -392,7 +392,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                         out.suggestions.push(FeedbackSuggestion {
                             code: "MISSING_REQUIRED".into(),
                             path: format!("{ip}/recipe"),
-                            message: format!("[PERIKSA] {ip}/recipe wajib diisi"),
+                            message: format!("[CHECK] {ip}/recipe is required"),
                             candidates: recipe_ids.iter().map(|s| (*s).into()).collect(),
                             patch: None,
                         });
@@ -412,7 +412,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                             code: "UNKNOWN_RECIPE".into(),
                             path: p,
                             message: format!(
-                                "[PERIKSA] Resep '{rname}' tidak dikenal (resep valid: [{}])",
+                                "[CHECK] Unknown recipe '{rname}' (valid recipes: [{}])",
                                 recipe_ids.join(", ")
                             ),
                             candidates: cands,
@@ -446,7 +446,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                                 });
                                 out.unknown_keys.push(FeedbackSuggestion {
                                     code: "UNKNOWN_PARAM".into(), path: pp,
-                                    message: format!("[PERIKSA] Parameter '{pk}' tidak dikenal pada resep '{rname}'"), candidates: cands, patch,
+                                    message: format!("[CHECK] Unknown parameter '{pk}' on recipe '{rname}'"), candidates: cands, patch,
                                 });
                                 continue;
                             };
@@ -468,7 +468,7 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                                                 };
                                                 out.suggestions.push(FeedbackSuggestion {
                                                     code: "PARAM_OUT_OF_RANGE".into(), path: pp.clone(),
-                                                    message: format!("[PERIKSA] Parameter {rname}.{pk}={f} di luar [{min}..={max}]; pakai {fixed:.3}"),
+                                                    message: format!("[CHECK] Parameter {rname}.{pk}={f} out of [{min}..={max}]; use {fixed:.3}"),
                                                     candidates: vec![format!("{fixed:.3}")],
                                                     patch: Some(vec![Rfc6902Op { op: "replace".into(), path: pp, value: Some(json!((fixed * 1000.0).round() / 1000.0)) }]),
                                                 });
@@ -570,7 +570,7 @@ fn inspect_channel_doc_value(
                 out.suggestions.push(FeedbackSuggestion {
                     code: "UNKNOWN_CHANNEL".into(),
                     path: cp,
-                    message: format!("[PERIKSA] Kanal '{ch_name}' tidak dikenal"),
+                    message: format!("[CHECK] Unknown channel '{ch_name}'"),
                     candidates: cands,
                     patch,
                 });
@@ -590,7 +590,7 @@ fn inspect_channel_doc_value(
                             out.suggestions.push(FeedbackSuggestion {
                                 code: "BAD_TUPLE".into(),
                                 path: format!("{tp}/keys/{ki}"),
-                                message: format!("[PERIKSA] {tp}/keys/{ki} harus tuple [t, v]"),
+                                message: format!("[CHECK] {tp}/keys/{ki} must be tuple [t, v]"),
                                 candidates: vec![],
                                 patch: Some(vec![Rfc6902Op {
                                     op: "replace".into(),
@@ -619,7 +619,7 @@ fn inspect_channel_doc_value(
                                     };
                                 out.suggestions.push(FeedbackSuggestion {
                                     code: "VALUE_OUT_OF_RANGE".into(), path: format!("{tp}/keys/{ki}/1"),
-                                    message: format!("[PERIKSA] {ch_name} keys[{ki}]={fv:.3} di luar [{bmin}..={bmax}]; pakai {fixed:.3}"),
+                                    message: format!("[CHECK] {ch_name} keys[{ki}]={fv:.3} out of [{bmin}..={bmax}]; use {fixed:.3}"),
                                     candidates: vec![format!("{fixed:.3}")],
                                     patch: Some(vec![Rfc6902Op { op: "replace".into(), path: format!("{tp}/keys/{ki}/1"), value: Some(json!((fixed * 1000.0).round() / 1000.0)) }]),
                                 });
@@ -645,7 +645,7 @@ fn inspect_channel_doc_value(
                     out.suggestions.push(FeedbackSuggestion {
                         code: "NON_MONOTONIC_KEYS".into(),
                         path: format!("{tp}/keys"),
-                        message: format!("[PERIKSA] Waktu pada {tp}/keys tidak menaik"),
+                        message: format!("[CHECK] Time in {tp}/keys is not strictly increasing"),
                         candidates: vec![],
                         patch: Some(vec![Rfc6902Op {
                             op: "replace".into(),

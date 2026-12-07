@@ -58,7 +58,7 @@ impl GltfVariantSpec {
     pub fn validate(&self, known_materials: &[String]) -> Result<(), String> {
         if self.decals.len() > MAX_DECALS_PER_MODEL {
             return Err(format!(
-                "[PERIKSA] variant.decals.len()={} melebihi batas {}",
+                "[CHECK] variant.decals.len()={} exceeds limit {}",
                 self.decals.len(),
                 MAX_DECALS_PER_MODEL
             ));
@@ -73,14 +73,14 @@ impl GltfVariantSpec {
             let mat = r.material.trim();
             if mat.is_empty() || mat.contains("..") {
                 return Err(format!(
-                    "[PERIKSA] variant.recolors[{i}].material tidak valid"
+                    "[CHECK] variant.recolors[{i}].material is invalid"
                 ));
             }
             if !known_lower.is_empty()
                 && !known_lower.iter().any(|k| k == &mat.to_ascii_lowercase())
             {
                 return Err(format!(
-                    "[PERIKSA] variant.recolors[{i}].material='{}' tidak dikenal (nilai valid: [{}])",
+                    "[CHECK] variant.recolors[{i}].material='{}' is unknown (valid values: [{}])",
                     mat,
                     known_materials.iter().take(20).cloned().collect::<Vec<_>>().join(", ")
                 ));
@@ -95,7 +95,7 @@ impl GltfVariantSpec {
                 || !(0.0..=1.0).contains(&r.tint_strength)
             {
                 return Err(format!(
-                    "[PERIKSA] variant.recolors[{i}] parameter HSV/tint di luar rentang atau NaN/Inf"
+                    "[CHECK] variant.recolors[{i}] HSV/tint parameters out of range or NaN/Inf"
                 ));
             }
         }
@@ -104,7 +104,7 @@ impl GltfVariantSpec {
             let id = d.id.trim();
             if id.is_empty() || !seen_decal_ids.insert(id.to_ascii_lowercase()) {
                 return Err(format!(
-                    "[PERIKSA] variant.decals[{i}].id='{}' kosong atau ganda",
+                    "[CHECK] variant.decals[{i}].id='{}' is empty or duplicate",
                     d.id
                 ));
             }
@@ -113,7 +113,7 @@ impl GltfVariantSpec {
                 && !known_lower.iter().any(|k| k == &mat.to_ascii_lowercase())
             {
                 return Err(format!(
-                    "[PERIKSA] variant.decals[{i}].material='{}' tidak dikenal (nilai valid: [{}])",
+                    "[CHECK] variant.decals[{i}].material='{}' is unknown (valid values: [{}])",
                     mat,
                     known_materials
                         .iter()
@@ -133,7 +133,7 @@ impl GltfVariantSpec {
                 || v0 >= v1
             {
                 return Err(format!(
-                    "[PERIKSA] variant.decals[{i}].uvRect={:?} harus dalam 0..=1 dengan u0<u1, v0<v1",
+                    "[CHECK] variant.decals[{i}].uvRect={:?} must be in 0..=1 with u0<u1, v0<v1",
                     d.uv_rect
                 ));
             }
@@ -188,7 +188,7 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
 pub fn recolor_rgba_copy(src: &GltfTexture, spec: &MaterialRecolorSpec) -> Result<Vec<u8>, String> {
     if src.width > MAX_VARIANT_TEX_DIM || src.height > MAX_VARIANT_TEX_DIM {
         return Err(format!(
-            "[PERIKSA] Ukuran tekstur {}x{} melebihi batas {}x{}",
+            "[CHECK] Texture size {}x{} exceeds limit {}x{}",
             src.width, src.height, MAX_VARIANT_TEX_DIM, MAX_VARIANT_TEX_DIM
         ));
     }
@@ -232,7 +232,7 @@ pub fn composite_decal_onto_rgba(
 ) -> Result<(), String> {
     if dst_w > MAX_VARIANT_TEX_DIM || dst_h > MAX_VARIANT_TEX_DIM {
         return Err(format!(
-            "[PERIKSA] Ukuran tekstur target {}x{} melebihi batas {}x{}",
+            "[CHECK] Target texture size {}x{} exceeds limit {}x{}",
             dst_w, dst_h, MAX_VARIANT_TEX_DIM, MAX_VARIANT_TEX_DIM
         ));
     }
@@ -335,7 +335,7 @@ pub fn measure_proportion_scale_experiment(
     for (name, v) in [("head", head_scale), ("arm", arm_scale), ("leg", leg_scale)] {
         if !v.is_finite() || !(0.90..=1.10).contains(&v) {
             return Err(format!(
-                "[PERIKSA] proportion.{name}={v} di luar batas eksperimen 0.90..=1.10"
+                "[CHECK] proportion.{name}={v} outside experiment range 0.90..=1.10"
             ));
         }
     }
@@ -513,13 +513,13 @@ mod tests {
             recolors: vec![],
             decals: (0..17).map(|i| good_decal(&format!("d{i}"))).collect(),
         };
-        assert!(v.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        assert!(v.validate(&known).unwrap_err().contains("[CHECK]"));
         // 2. duplicate decal id
         let v = GltfVariantSpec {
             recolors: vec![],
             decals: vec![good_decal("dup"), good_decal("dup")],
         };
-        assert!(v.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        assert!(v.validate(&known).unwrap_err().contains("[CHECK]"));
         // 3. unknown decal material
         let mut d = good_decal("x");
         d.material = "UnknownMat".into();
@@ -529,7 +529,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 4. uv_rect out of bounds
         let mut d = good_decal("x");
         d.uv_rect = [-0.1, 0.0, 0.5, 0.5];
@@ -539,7 +539,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 5. uv_rect inverted
         let mut d = good_decal("x");
         d.uv_rect = [0.6, 0.1, 0.4, 0.5];
@@ -549,7 +549,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 6. uv_rect NaN
         let mut d = good_decal("x");
         d.uv_rect = [f32::NAN, 0.1, 0.4, 0.5];
@@ -559,7 +559,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 7. unknown recolor material
         let r = MaterialRecolorSpec {
             material: "Missing".into(),
@@ -575,7 +575,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 8. path traversal in material
         let r = MaterialRecolorSpec {
             material: "../etc".into(),
@@ -591,7 +591,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 9. NaN hue
         let r = MaterialRecolorSpec {
             material: "Tops_01_CLOTH".into(),
@@ -607,7 +607,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 10. Inf sat_scale
         let r = MaterialRecolorSpec {
             material: "Tops_01_CLOTH".into(),
@@ -623,7 +623,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 11. tint_strength > 1
         let r = MaterialRecolorSpec {
             material: "Tops_01_CLOTH".into(),
@@ -639,7 +639,7 @@ mod tests {
         }
         .validate(&known)
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         // 12. oversized texture rejected
         let huge = GltfTexture {
             width: 4096,
@@ -656,7 +656,7 @@ mod tests {
         };
         assert!(recolor_rgba_copy(&huge, &r)
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
     }
 
     #[test]
@@ -700,7 +700,7 @@ pub fn suggest_recolors_from_silhouette(
     target_materials: &[String],
 ) -> Result<Vec<MaterialRecolorSpec>, String> {
     if width == 0 || height == 0 || rgba.len() < (width as usize * height as usize * 4) {
-        return Err("[PERIKSA] Buffer RGBA siluet kosong atau ukurannya tidak cocok".to_string());
+        return Err("[CHECK] Silhouette RGBA buffer is empty or has mismatched size".to_string());
     }
     if target_materials.is_empty() {
         return Ok(Vec::new());
@@ -718,7 +718,7 @@ pub fn suggest_recolors_from_silhouette(
         e.3 += px[2] as u64;
     }
     if bins.is_empty() {
-        return Err("[PERIKSA] Siluet tidak memiliki piksel opak untuk saran palet".to_string());
+        return Err("[CHECK] Silhouette has no opaque pixels for palette suggestion".to_string());
     }
     let mut ranked: Vec<((u8, u8, u8), (u64, u64, u64, u64))> = bins.into_iter().collect();
     ranked.sort_by(|a, b| b.1 .0.cmp(&a.1 .0).then_with(|| a.0.cmp(&b.0)));

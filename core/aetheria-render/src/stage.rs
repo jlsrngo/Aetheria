@@ -32,7 +32,7 @@ fn default_stage_entry() -> &'static StageMetaEntry {
     &CatalogMeta::load_embedded().stages[0]
 }
 
-/// Validates `StageSpec.preset` against `assets/catalog_meta.json` (fails loudly with `[PERIKSA]`).
+/// Validates `StageSpec.preset` against `assets/catalog_meta.json` (fails loudly with `[CHECK]`).
 pub fn validate_stage_preset(spec: &StageSpec) -> Result<(), String> {
     if let Some(ref raw) = spec.preset {
         let trimmed = raw.trim();

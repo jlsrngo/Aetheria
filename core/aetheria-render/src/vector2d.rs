@@ -52,18 +52,18 @@ impl Vector2dSpec {
                 | "ribbon_2d"
         ) {
             return Err(format!(
-                "[PERIKSA] {ctx}.vector2d.shape='{s}' tidak dikenal (valid: ellipse, capsule, teardrop, star, freehand, ribbon)"
+                "[CHECK] Unknown {ctx}.vector2d.shape='{s}' (valid: ellipse, capsule, teardrop, star, freehand, ribbon)"
             ));
         }
         if matches!(s.as_str(), "freehand" | "ribbon" | "ribbon_2d") {
             if self.stroke_points.len() < 2 || self.stroke_points.len() > 64 {
                 return Err(format!(
-                    "[PERIKSA] {ctx}.vector2d.strokePoints harus 2..=64"
+                    "[CHECK] {ctx}.vector2d.strokePoints must have 2..=64 points"
                 ));
             }
             if !self.width.is_finite() || self.width <= 0.002 || self.width > 1.0 {
                 return Err(format!(
-                    "[PERIKSA] {ctx}.vector2d.width harus (0.002..=1.0]"
+                    "[CHECK] {ctx}.vector2d.width must be in (0.002..=1.0]"
                 ));
             }
         } else if !self.size[0].is_finite()
@@ -72,7 +72,7 @@ impl Vector2dSpec {
             || self.size[1] <= 0.005
         {
             return Err(format!(
-                "[PERIKSA] {ctx}.vector2d.size harus positif & finite"
+                "[CHECK] {ctx}.vector2d.size must be positive & finite"
             ));
         }
         Ok(())
@@ -143,7 +143,7 @@ pub fn generate_shape_contour(shape: &str, size: [f32; 2]) -> Result<Vec<Vec2>, 
             Vec2::new(hw * scale * th.cos(), hh * scale * th.sin())
         }).collect()),
         other => Err(format!(
-            "[PERIKSA] vector2d.shape='{other}' tidak dikenal (nilai valid: [ellipse, capsule, teardrop, star, freehand])"
+            "[CHECK] unknown vector2d.shape='{other}' (valid values: [ellipse, capsule, teardrop, star, freehand])"
         )),
     }
 }
@@ -231,7 +231,7 @@ pub fn build_ribbon_2d_mesh(
 ) -> Result<MeshData, String> {
     if stroke_points.len() < 2 || stroke_points.len() > 64 {
         return Err(format!(
-            "[PERIKSA] ribbon_2d.strokePoints.len()={} harus dalam 2..=64",
+            "[CHECK] ribbon_2d.strokePoints.len()={} must be in 2..=64",
             stroke_points.len()
         ));
     }
@@ -239,11 +239,11 @@ pub fn build_ribbon_2d_mesh(
         .iter()
         .any(|p| !p[0].is_finite() || !p[1].is_finite())
     {
-        return Err("[PERIKSA] ribbon_2d.strokePoints mengandung NaN/Inf".into());
+        return Err("[CHECK] ribbon_2d.strokePoints contains NaN/Inf".into());
     }
     if !width.is_finite() || width <= 0.002 || width > 1.0 {
         return Err(format!(
-            "[PERIKSA] ribbon_2d.width={width} harus dalam (0.002..=1.0]"
+            "[CHECK] ribbon_2d.width={width} must be in (0.002..=1.0]"
         ));
     }
 
@@ -314,6 +314,6 @@ mod tests {
         assert!(rib.vertices.len() >= 20 && rib.vertices.iter().all(|v| v.pos[0].is_finite()));
         assert!(generate_shape_contour("bad_shape", [0.1, 0.1])
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
     }
 }

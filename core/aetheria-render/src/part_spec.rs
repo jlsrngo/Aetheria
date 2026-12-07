@@ -80,7 +80,7 @@ fn check_finite_vec3(v: [f32; 3], field: &str) -> Result<(), String> {
     for (i, &c) in v.iter().enumerate() {
         if !c.is_finite() {
             return Err(format!(
-                "[PERIKSA] {}[{}] harus finite (dapat {:?})",
+                "[CHECK] {}[{}] must be finite (got {:?})",
                 field, i, c
             ));
         }
@@ -91,7 +91,7 @@ fn check_finite_vec3(v: [f32; 3], field: &str) -> Result<(), String> {
 pub fn validate_safe_rel_path(rel: &str, field: &str) -> Result<(), String> {
     let trimmed = rel.trim();
     if trimmed.is_empty() {
-        return Err(format!("[PERIKSA] field '{}' kosong", field));
+        return Err(format!("[CHECK] field '{}' is empty", field));
     }
     let p = Path::new(trimmed);
     if p.is_absolute()
@@ -100,7 +100,7 @@ pub fn validate_safe_rel_path(rel: &str, field: &str) -> Result<(), String> {
         || trimmed.contains(':')
     {
         return Err(format!(
-            "[PERIKSA] field '{}' tidak boleh path absolut: '{}'",
+            "[CHECK] field '{}' cannot be an absolute path: '{}'",
             field, trimmed
         ));
     }
@@ -110,7 +110,7 @@ pub fn validate_safe_rel_path(rel: &str, field: &str) -> Result<(), String> {
             Component::ParentDir | Component::RootDir | Component::Prefix(_)
         ) {
             return Err(format!(
-                "[PERIKSA] field '{}' mengandung traversal terlarang: '{}'",
+                "[CHECK] field '{}' contains disallowed traversal: '{}'",
                 field, trimmed
             ));
         }
@@ -121,13 +121,13 @@ pub fn validate_safe_rel_path(rel: &str, field: &str) -> Result<(), String> {
 pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
     if spec.version != 1 {
         return Err(format!(
-            "[PERIKSA] PartSetSpec.version harus 1 (dapat {})",
+            "[CHECK] PartSetSpec.version must be 1 (got {})",
             spec.version
         ));
     }
     if spec.parts.is_empty() || spec.parts.len() > MAX_PARTS_PER_CHAR {
         return Err(format!(
-            "[PERIKSA] parts jumlah {} harus dalam 1..={}",
+            "[CHECK] parts count {} must be in 1..={}",
             spec.parts.len(),
             MAX_PARTS_PER_CHAR
         ));
@@ -137,21 +137,21 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
     for (i, p) in spec.parts.iter().enumerate() {
         let pfx = format!("parts[{}]", i);
         if p.id.trim().is_empty() {
-            return Err(format!("[PERIKSA] {}.id kosong", pfx));
+            return Err(format!("[CHECK] {}.id is empty", pfx));
         }
         if id_map.insert(p.id.as_str(), i).is_some() {
-            return Err(format!("[PERIKSA] {}.id ganda: '{}'", pfx, p.id));
+            return Err(format!("[CHECK] duplicate {}.id: '{}'", pfx, p.id));
         }
         if BoneId::from_name(&p.bone).is_none() {
             return Err(format!(
-                "[PERIKSA] {}.bone tidak dikenal: '{}'",
+                "[CHECK] unknown {}.bone: '{}'",
                 pfx, p.bone
             ));
         }
         if let Some(mb) = p.mirror_bone.as_deref() {
             if BoneId::from_name(mb).is_none() {
                 return Err(format!(
-                    "[PERIKSA] {}.mirrorBone tidak dikenal: '{}'",
+                    "[CHECK] unknown {}.mirrorBone: '{}'",
                     pfx, mb
                 ));
             }
@@ -159,7 +159,7 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
         if let Some(slot) = p.color.trim().strip_prefix("@palette.") {
             if slot.trim().is_empty() {
                 return Err(format!(
-                    "[PERIKSA] {}.color '@palette.' wajib menyebut nama slot",
+                    "[CHECK] {}.color '@palette.' must specify slot name",
                     pfx
                 ));
             }
@@ -170,7 +170,7 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
             let s = sp.trim().to_ascii_lowercase();
             if !s.is_empty() && !matches!(s.as_str(), "hair" | "bowtie" | "secondary" | "none") {
                 return Err(format!(
-                    "[PERIKSA] {}.spring '{}' tidak dikenal (nilai valid: [hair, bowtie, secondary, none])",
+                    "[CHECK] unknown {}.spring '{}' (valid values: [hair, bowtie, secondary, none])",
                     pfx, sp
                 ));
             }
@@ -179,27 +179,27 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
         check_finite_vec3(p.rot_deg, &format!("{}.rotDeg", pfx))?;
         for &c in &p.at {
             if c.abs() > 2.0 {
-                return Err(format!("[PERIKSA] {}.at melebihi ±2.0 m", pfx));
+                return Err(format!("[CHECK] {}.at exceeds ±2.0 m", pfx));
             }
         }
 
         match p.prim.as_str() {
             "box" | "sphere" | "capsule" => {
                 let sz = p.size.ok_or_else(|| {
-                    format!("[PERIKSA] {}.size wajib untuk prim '{}'", pfx, p.prim)
+                    format!("[CHECK] {}.size is required for prim '{}'", pfx, p.prim)
                 })?;
                 check_finite_vec3(sz, &format!("{}.size", pfx))?;
                 for (ai, &d) in sz.iter().enumerate() {
                     if d < MIN_PART_DIM || d > MAX_PART_DIM {
                         return Err(format!(
-                            "[PERIKSA] {}.size[{}] = {} di luar [{}; {}] m",
+                            "[CHECK] {}.size[{}] = {} outside [{}; {}] m",
                             pfx, ai, d, MIN_PART_DIM, MAX_PART_DIM
                         ));
                     }
                 }
                 if let Some(r) = p.round {
                     if !r.is_finite() || r < 0.0 || r > 0.5 {
-                        return Err(format!("[PERIKSA] {}.round harus [0; 0.5]", pfx));
+                        return Err(format!("[CHECK] {}.round must be in [0; 0.5]", pfx));
                     }
                 }
             }
@@ -207,9 +207,9 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
                 let prof = p
                     .profile
                     .as_ref()
-                    .ok_or_else(|| format!("[PERIKSA] {}.profile wajib untuk lathe", pfx))?;
+                    .ok_or_else(|| format!("[CHECK] {}.profile is required for lathe", pfx))?;
                 if prof.len() < 2 || prof.len() > 48 {
-                    return Err(format!("[PERIKSA] {}.profile harus 2..=48 titik", pfx));
+                    return Err(format!("[CHECK] {}.profile must have 2..=48 points", pfx));
                 }
                 for (pi, &[y, r]) in prof.iter().enumerate() {
                     if !y.is_finite()
@@ -219,7 +219,7 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
                         || r > MAX_PART_DIM
                     {
                         return Err(format!(
-                            "[PERIKSA] {}.profile[{}] tidak valid ([{}, {}])",
+                            "[CHECK] {}.profile[{}] is invalid ([{}, {}])",
                             pfx, pi, y, r
                         ));
                     }
@@ -229,16 +229,16 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
                 let path = p
                     .path
                     .as_ref()
-                    .ok_or_else(|| format!("[PERIKSA] {}.path wajib untuk sweep", pfx))?;
+                    .ok_or_else(|| format!("[CHECK] {}.path is required for sweep", pfx))?;
                 let radii = p
                     .radius_profile
                     .as_ref()
-                    .ok_or_else(|| format!("[PERIKSA] {}.radiusProfile wajib untuk sweep", pfx))?;
+                    .ok_or_else(|| format!("[CHECK] {}.radiusProfile is required for sweep", pfx))?;
                 if path.len() < 2 || path.len() > 64 {
-                    return Err(format!("[PERIKSA] {}.path harus 2..=64 titik", pfx));
+                    return Err(format!("[CHECK] {}.path must have 2..=64 points", pfx));
                 }
                 if radii.is_empty() || radii.len() > 64 {
-                    return Err(format!("[PERIKSA] {}.radiusProfile harus 1..=64", pfx));
+                    return Err(format!("[CHECK] {}.radiusProfile must have 1..=64 items", pfx));
                 }
                 for (pi, &pt) in path.iter().enumerate() {
                     check_finite_vec3(pt, &format!("{}.path[{}]", pfx, pi))?;
@@ -247,7 +247,7 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
                         || pt[2].abs() > MAX_PART_DIM
                     {
                         return Err(format!(
-                            "[PERIKSA] {}.path[{}] melebihi ±{} m",
+                            "[CHECK] {}.path[{}] exceeds ±{} m",
                             pfx, pi, MAX_PART_DIM
                         ));
                     }
@@ -255,14 +255,14 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
                 for (ri, &rad) in radii.iter().enumerate() {
                     if !rad.is_finite() || rad < MIN_PART_DIM || rad > MAX_PART_DIM {
                         return Err(format!(
-                            "[PERIKSA] {}.radiusProfile[{}] di luar batas",
+                            "[CHECK] {}.radiusProfile[{}] out of bounds",
                             pfx, ri
                         ));
                     }
                 }
             }
             other => {
-                return Err(format!("[PERIKSA] {}.prim '{}' tidak dikenal", pfx, other));
+                return Err(format!("[CHECK] unknown {}.prim '{}'", pfx, other));
             }
         }
 
@@ -278,12 +278,12 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
     for (i, p) in spec.parts.iter().enumerate() {
         let Some(rel) = &p.rel else { continue };
         if !rel.gap.is_finite() || rel.gap.abs() > 1.0 {
-            return Err(format!("[PERIKSA] parts[{}].rel.gap di luar [-1; 1]", i));
+            return Err(format!("[CHECK] parts[{}].rel.gap outside [-1; 1]", i));
         }
         if let Some(face) = rel.face.as_deref() {
             if !matches!(face, "+x" | "-x" | "+y" | "-y" | "+z" | "-z") {
                 return Err(format!(
-                    "[PERIKSA] parts[{}].rel.face '{}' tidak valid",
+                    "[CHECK] parts[{}].rel.face '{}' is invalid",
                     i, face
                 ));
             }
@@ -299,20 +299,20 @@ pub fn validate_part_set(spec: &PartSetSpec) -> Result<(), String> {
         {
             if !id_map.contains_key(next_id) {
                 return Err(format!(
-                    "[PERIKSA] parts[{}].rel merujuk target tak dikenal '{}'",
+                    "[CHECK] parts[{}].rel references unknown target '{}'",
                     i, next_id
                 ));
             }
             if !visited.insert(next_id) {
                 return Err(format!(
-                    "[PERIKSA] rujukan relasional siklik pada '{}'",
+                    "[CHECK] cyclic relational reference on '{}'",
                     next_id
                 ));
             }
             depth += 1;
             if depth > MAX_REL_DEPTH {
                 return Err(format!(
-                    "[PERIKSA] kedalaman rel melebihi batas {} pada '{}'",
+                    "[CHECK] rel depth exceeds limit {} on '{}'",
                     MAX_REL_DEPTH, p.id
                 ));
             }
@@ -354,14 +354,14 @@ mod tests {
             version: 1,
             parts: vec![valid_box("a", "DragonWing")],
         };
-        assert!(validate_part_set(&s1).unwrap_err().contains("[PERIKSA]"));
+        assert!(validate_part_set(&s1).unwrap_err().contains("[CHECK]"));
 
         // 2. Duplicate id
         let s2 = PartSetSpec {
             version: 1,
             parts: vec![valid_box("a", "Pelvis"), valid_box("a", "Pelvis")],
         };
-        assert!(validate_part_set(&s2).unwrap_err().contains("[PERIKSA]"));
+        assert!(validate_part_set(&s2).unwrap_err().contains("[CHECK]"));
 
         // 3. Cyclic rel
         let mut a = valid_box("a", "Pelvis");
@@ -385,7 +385,7 @@ mod tests {
             parts: vec![a, b]
         })
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 
         // 4. Path traversal in decal
         let mut p_bad = valid_box("p", "Pelvis");
@@ -398,7 +398,7 @@ mod tests {
             parts: vec![p_bad]
         })
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 
         // 5. Absolute path in decal
         let mut p_abs = valid_box("p", "Pelvis");
@@ -411,7 +411,7 @@ mod tests {
             parts: vec![p_abs]
         })
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 
         // 6. Rel depth > 4
         let mut chain = Vec::new();
@@ -433,7 +433,7 @@ mod tests {
             parts: chain
         })
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
 
         // 7. Size <= 0 / > 2.0
         let mut p_zero = valid_box("z", "Pelvis");
@@ -443,7 +443,7 @@ mod tests {
             parts: vec![p_zero]
         })
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
         let mut p_huge = valid_box("h", "Pelvis");
         p_huge.size = Some([3.0, 0.1, 0.1]);
         assert!(validate_part_set(&PartSetSpec {
@@ -451,6 +451,6 @@ mod tests {
             parts: vec![p_huge]
         })
         .unwrap_err()
-        .contains("[PERIKSA]"));
+        .contains("[CHECK]"));
     }
 }

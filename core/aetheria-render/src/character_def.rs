@@ -1,7 +1,7 @@
 //! Data-driven declarative character & module catalog (`assets/characters/catalog.json`).
 //!
 //! Replaces hardcoded hair enums, preset match arms, and accessory flags with validated JSON
-//! definitions (Prompt 21 M1). Unknown IDs fail loudly with `[PERIKSA]` + list of valid values.
+//! definitions (Prompt 21 M1). Unknown IDs fail loudly with `[CHECK]` + list of valid values.
 
 use crate::face_atlas::GlassesStyle;
 use crate::schema::parse_hex_rgba;
@@ -48,17 +48,17 @@ impl SpringParamsSpec {
         ];
         if vals.iter().any(|v| !v.is_finite()) {
             return Err(format!(
-                "[PERIKSA] {ctx}: parameter spring mengandung NaN/Inf"
+                "[CHECK] {ctx}: spring parameters contain NaN/Inf"
             ));
         }
         if !(1.0..=2000.0).contains(&self.stiffness) || !(0.1..=200.0).contains(&self.damping) {
             return Err(format!(
-                "[PERIKSA] {ctx}: stiffness/damping di luar rentang valid"
+                "[CHECK] {ctx}: stiffness/damping out of valid range"
             ));
         }
         if !(0.05..=20.0).contains(&self.mass) || !(0.0..=1.0).contains(&self.max_offset) {
             return Err(format!(
-                "[PERIKSA] {ctx}: mass/maxOffset di luar rentang valid"
+                "[CHECK] {ctx}: mass/maxOffset out of valid range"
             ));
         }
         Ok(())
@@ -184,14 +184,14 @@ impl CharacterDef {
         let id = self.id.trim();
         if id.is_empty() || id.contains("..") || id.contains('/') || id.contains('\\') {
             return Err(format!(
-                "[PERIKSA] CharacterDef.id '{}' tidak valid",
+                "[CHECK] CharacterDef.id '{}' is invalid",
                 self.id
             ));
         }
         let _ = parse_glasses(self.glasses.as_deref())?;
         if self.primitives.len() > MAX_MODULE_PRIMITIVES {
             return Err(format!(
-                "[PERIKSA] character '{}'.primitives ({}) melebihi batas {}",
+                "[CHECK] character '{}'.primitives ({}) exceeds limit {}",
                 self.id,
                 self.primitives.len(),
                 MAX_MODULE_PRIMITIVES
@@ -227,7 +227,7 @@ fn parse_glasses(raw: Option<&str>) -> Result<GlassesStyle, String> {
         "round" => Ok(GlassesStyle::Round),
         "square" => Ok(GlassesStyle::Square),
         other => Err(format!(
-            "[PERIKSA] glasses='{other}' tidak dikenal (nilai valid: [none, round, square])"
+            "[CHECK] unknown glasses='{other}' (valid values: [none, round, square])"
         )),
     }
 }
@@ -244,7 +244,7 @@ pub fn resolve_palette_color(
             valid.sort_unstable();
             valid.truncate(20);
             return Err(format!(
-                "[PERIKSA] {ctx}: slot palet '@{slot}' tidak dikenal (nilai valid: [{}])",
+                "[CHECK] {ctx}: unknown palette slot '@{slot}' (valid values: [{}])",
                 valid.join(", ")
             ));
         };
@@ -254,26 +254,26 @@ pub fn resolve_palette_color(
         return Ok(parse_hex_rgba(trimmed, [0.5, 0.5, 0.5, 1.0]));
     }
     Err(format!(
-        "[PERIKSA] {ctx}: warna '{trimmed}' harus berupa '#RRGGBB' atau '@slot'"
+        "[CHECK] {ctx}: color '{trimmed}' must be '#RRGGBB' or '@slot'"
     ))
 }
 
 fn validate_primitive(p: &ModulePrimitiveSpec, ctx: &str) -> Result<(), String> {
     if !matches!(p.mesh.as_str(), "sphere" | "box" | "limb") {
         return Err(format!(
-            "[PERIKSA] {ctx}.mesh='{}' tidak valid (nilai valid: [sphere, box, limb])",
+            "[CHECK] {ctx}.mesh='{}' is invalid (valid values: [sphere, box, limb])",
             p.mesh
         ));
     }
     if BoneId::from_name(&p.anchor_bone).is_none() {
         return Err(format!(
-            "[PERIKSA] {ctx}.anchorBone='{}' tidak dikenal (contoh valid: Head, Neck, SpineUpper, HandR)",
+            "[CHECK] unknown {ctx}.anchorBone='{}' (valid examples: Head, Neck, SpineUpper, HandR)",
             p.anchor_bone
         ));
     }
     if let Some(ref rb) = p.rot_bone {
         if BoneId::from_name(rb).is_none() {
-            return Err(format!("[PERIKSA] {ctx}.rotBone='{rb}' tidak dikenal"));
+            return Err(format!("[CHECK] unknown {ctx}.rotBone='{rb}'"));
         }
     }
     let floats_ok = p.offset.iter().all(|v| v.is_finite())
@@ -286,7 +286,7 @@ fn validate_primitive(p: &ModulePrimitiveSpec, ctx: &str) -> Result<(), String> 
         && p.spring_weight.is_finite();
     if !floats_ok {
         return Err(format!(
-            "[PERIKSA] {ctx}: parameter numerik mengandung NaN/Inf atau di luar rentang"
+            "[CHECK] {ctx}: numeric parameters contain NaN/Inf or are out of range"
         ));
     }
     Ok(())
@@ -304,13 +304,13 @@ impl CharacterCatalog {
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         if raw.len() > MAX_CHARACTER_DEF_BYTES {
             return Err(format!(
-                "[PERIKSA] Ukuran katalog ({} byte) melebihi batas {} byte",
+                "[CHECK] Catalog size ({} bytes) exceeds limit {} bytes",
                 raw.len(),
                 MAX_CHARACTER_DEF_BYTES
             ));
         }
         let cat: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("[PERIKSA] JSON katalog karakter tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] invalid character catalog JSON: {e}"))?;
         cat.validate()?;
         Ok(cat)
     }
@@ -318,7 +318,7 @@ impl CharacterCatalog {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!(
-                "[PERIKSA] catalog.version={} tidak didukung (nilai valid: [1])",
+                "[CHECK] catalog.version={} is unsupported (valid values: [1])",
                 self.version
             ));
         }
@@ -327,11 +327,11 @@ impl CharacterCatalog {
         for m in &self.modules {
             let id = m.id.trim().to_ascii_lowercase();
             if id.is_empty() || !mod_ids.insert(id.clone()) {
-                return Err(format!("[PERIKSA] Module id '{}' kosong atau ganda", m.id));
+                return Err(format!("[CHECK] Module id '{}' is empty or duplicate", m.id));
             }
             if m.primitives.len() > MAX_MODULE_PRIMITIVES {
                 return Err(format!(
-                    "[PERIKSA] Module '{}' memiliki {} primitif (maks {})",
+                    "[CHECK] Module '{}' has {} primitives (max {})",
                     m.id,
                     m.primitives.len(),
                     MAX_MODULE_PRIMITIVES
@@ -349,7 +349,7 @@ impl CharacterCatalog {
             let id = c.id.trim().to_ascii_lowercase();
             if id.is_empty() || !char_ids.insert(id.clone()) {
                 return Err(format!(
-                    "[PERIKSA] Character id '{}' kosong atau ganda",
+                    "[CHECK] Character id '{}' is empty or duplicate",
                     c.id
                 ));
             }
@@ -360,7 +360,7 @@ impl CharacterCatalog {
         }
         if !char_ids.contains(&self.default_character.to_ascii_lowercase()) {
             return Err(format!(
-                "[PERIKSA] defaultCharacter '{}' tidak ada di daftar characters",
+                "[CHECK] defaultCharacter '{}' not found in characters list",
                 self.default_character
             ));
         }
@@ -380,14 +380,14 @@ impl CharacterCatalog {
     ) -> Result<(), String> {
         if depth > MAX_INCLUDE_DEPTH {
             return Err(format!(
-                "[PERIKSA] Kedalaman include modul '{}' melebihi batas {}",
+                "[CHECK] Module '{}' include depth exceeds limit {}",
                 id, MAX_INCLUDE_DEPTH
             ));
         }
         let key = id.to_ascii_lowercase();
         if !visiting.insert(key.clone()) {
             return Err(format!(
-                "[PERIKSA] Rujukan siklik pada include modul '{id}'"
+                "[CHECK] Rujukan siklik pada include modul '{id}'"
             ));
         }
         let m = self.find_module(id)?;
@@ -425,7 +425,7 @@ impl CharacterCatalog {
             })
             .ok_or_else(|| {
                 format!(
-                    "[PERIKSA] Preset karakter '{}' tidak dikenal (nilai valid: [{}])",
+                    "[CHECK] Unknown character preset '{}' (valid values: [{}])",
                     query,
                     self.valid_character_ids().join(", ")
                 )
@@ -442,7 +442,7 @@ impl CharacterCatalog {
             })
             .ok_or_else(|| {
                 format!(
-                    "[PERIKSA] Modul karakter '{}' tidak dikenal (nilai valid: [{}])",
+                    "[CHECK] Unknown character module '{}' (valid values: [{}])",
                     query,
                     self.valid_module_ids(None).join(", ")
                 )
@@ -458,7 +458,7 @@ impl CharacterCatalog {
     ) -> Result<(), String> {
         if depth > MAX_INCLUDE_DEPTH {
             return Err(format!(
-                "[PERIKSA] Kedalaman include modul melebihi batas {}",
+                "[CHECK] Module include depth exceeds limit {}",
                 MAX_INCLUDE_DEPTH
             ));
         }
@@ -466,7 +466,7 @@ impl CharacterCatalog {
             let key = id.to_ascii_lowercase();
             if !visiting.insert(key.clone()) {
                 return Err(format!(
-                    "[PERIKSA] Rujukan siklik pada include modul '{id}'"
+                    "[CHECK] Cyclic reference in module include '{id}'"
                 ));
             }
             let m = self.find_module(id)?;
@@ -501,50 +501,50 @@ mod tests {
         assert!(cat
             .find_character("alien_unknown")
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
         assert!(cat
             .find_module("laser_wings_unknown")
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
         assert!(parse_glasses_style(Some("monocle"))
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
         let pal = HashMap::from([("hair".into(), "#112233".into())]);
         assert!(resolve_palette_color("@missing", &pal, "test")
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
         assert!(resolve_palette_color("not_a_color", &pal, "test")
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
 
         // G2: adversarial catalog JSONs (size, version, duplicate IDs, cyclic include, depth > 4, bad bone, bad mesh, NaN)
         let huge = " ".repeat(MAX_CHARACTER_DEF_BYTES + 10);
         assert!(CharacterCatalog::from_json_str(&huge)
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
         assert!(CharacterCatalog::from_json_str("{bad json")
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
 
         let mut dup = cat.clone();
         dup.characters.push(dup.characters[0].clone());
-        assert!(dup.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(dup.validate().unwrap_err().contains("[CHECK]"));
 
         let mut dup_m = cat.clone();
         dup_m.modules.push(dup_m.modules[0].clone());
-        assert!(dup_m.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(dup_m.validate().unwrap_err().contains("[CHECK]"));
 
         let mut bad_ver = cat.clone();
         bad_ver.version = 99;
-        assert!(bad_ver.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(bad_ver.validate().unwrap_err().contains("[CHECK]"));
 
         let mut bad_def = cat.clone();
         bad_def.default_character = "ghost".into();
-        assert!(bad_def.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(bad_def.validate().unwrap_err().contains("[CHECK]"));
 
         let mut cyc = cat.clone();
         cyc.modules[0].include = vec![cyc.modules[0].id.clone()];
-        assert!(cyc.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(cyc.validate().unwrap_err().contains("[CHECK]"));
 
         let mut deep = cat.clone();
         deep.modules[0].include = vec!["m1".into()];
@@ -564,27 +564,27 @@ mod tests {
                 primitives: vec![],
             });
         }
-        assert!(deep.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(deep.validate().unwrap_err().contains("[CHECK]"));
 
         let mut bad_bone = cat.clone();
         bad_bone.modules[1].primitives[0].anchor_bone = "TailBone99".into();
-        assert!(bad_bone.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(bad_bone.validate().unwrap_err().contains("[CHECK]"));
 
         let mut bad_mesh = cat.clone();
         bad_mesh.modules[1].primitives[0].mesh = "torus_invalid".into();
-        assert!(bad_mesh.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(bad_mesh.validate().unwrap_err().contains("[CHECK]"));
 
         let mut nan_scale = cat.clone();
         nan_scale.modules[1].primitives[0].scale[0] = f32::NAN;
-        assert!(nan_scale.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(nan_scale.validate().unwrap_err().contains("[CHECK]"));
 
         let mut inf_spring = cat.clone();
         inf_spring.default_hair_spring.stiffness = f32::INFINITY;
-        assert!(inf_spring.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(inf_spring.validate().unwrap_err().contains("[CHECK]"));
 
         let mut too_many_prims = cat.clone();
         let p0 = too_many_prims.modules[1].primitives[0].clone();
         too_many_prims.modules[1].primitives = vec![p0; MAX_MODULE_PRIMITIVES + 1];
-        assert!(too_many_prims.validate().unwrap_err().contains("[PERIKSA]"));
+        assert!(too_many_prims.validate().unwrap_err().contains("[CHECK]"));
     }
 }

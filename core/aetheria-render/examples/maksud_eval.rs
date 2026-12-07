@@ -617,7 +617,7 @@ fn main() {
             Err(e) => {
                 println!(
                     "{}",
-                    serde_json::json!({ "ok": false, "errors": [format!("[PERIKSA] JSON parse: {e}")] })
+                    serde_json::json!({ "ok": false, "errors": [format!("[CHECK] JSON parse: {e}")] })
                 );
                 std::process::exit(1);
             }

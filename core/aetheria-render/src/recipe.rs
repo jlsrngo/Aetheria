@@ -200,7 +200,7 @@ pub(super) fn reject_nested_binding_keys(
 ) -> Result<(), String> {
     for k in obj.keys() {
         if !allowed.contains(&k.as_str()) {
-            return Err(format!("[PERIKSA] Pengikatan {ctx} memiliki kunci tak dikenal '{k}' (hanya 4 bentuk Lampiran A yang diizinkan)"));
+            return Err(format!("[CHECK] Binding {ctx} has unknown key '{k}' (only the 4 Appendix A forms are allowed)"));
         }
     }
     Ok(())
@@ -214,16 +214,16 @@ impl RecipeDef {
     pub fn from_json_str(raw: &str, reg: &ControlChannels) -> Result<Self, String> {
         if raw.len() > MAX_RECIPE_BYTES {
             return Err(format!(
-                "[PERIKSA] Ukuran resep ({} byte) melebihi batas {MAX_RECIPE_BYTES} byte",
+                "[CHECK] Recipe size ({} bytes) exceeds limit {MAX_RECIPE_BYTES} bytes",
                 raw.len()
             ));
         }
         let def: Self = serde_json::from_str(raw).map_err(|e| {
             let msg = e.to_string();
-            if msg.contains("[PERIKSA]") {
+            if msg.contains("[CHECK]") {
                 msg
             } else {
-                format!("[PERIKSA] JSON resep tidak valid: {msg}")
+                format!("[CHECK] Invalid recipe JSON: {msg}")
             }
         })?;
         def.validate(reg)?;
@@ -233,7 +233,7 @@ impl RecipeDef {
     pub fn validate(&self, reg: &ControlChannels) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!(
-                "[PERIKSA] Resep '{}': version={} harus 1",
+                "[CHECK] Recipe '{}': version={} must be 1",
                 self.id, self.version
             ));
         }
@@ -243,25 +243,25 @@ impl RecipeDef {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         {
-            return Err(format!("[PERIKSA] id resep '{}' tidak valid", self.id));
+            return Err(format!("[CHECK] Invalid recipe id '{}'", self.id));
         }
         if self.params.len() > MAX_RECIPE_PARAMS {
             return Err(format!(
-                "[PERIKSA] Resep '{}': jumlah parameter ({}) melebihi batas {MAX_RECIPE_PARAMS}",
+                "[CHECK] Recipe '{}': param count ({}) exceeds limit {MAX_RECIPE_PARAMS}",
                 id,
                 self.params.len()
             ));
         }
         if self.tracks.len() > MAX_RECIPE_TRACKS {
             return Err(format!(
-                "[PERIKSA] Resep '{}': jumlah track ({}) melebihi batas {MAX_RECIPE_TRACKS}",
+                "[CHECK] Recipe '{}': track count ({}) exceeds limit {MAX_RECIPE_TRACKS}",
                 id,
                 self.tracks.len()
             ));
         }
         if self.events.len() > MAX_RECIPE_EVENTS {
             return Err(format!(
-                "[PERIKSA] Resep '{}': jumlah event ({}) melebihi batas {MAX_RECIPE_EVENTS}",
+                "[CHECK] Recipe '{}': event count ({}) exceeds limit {MAX_RECIPE_EVENTS}",
                 id,
                 self.events.len()
             ));
@@ -272,7 +272,7 @@ impl RecipeDef {
             let pname = p.name().trim();
             if pname.is_empty() || pmap.insert(pname, p).is_some() {
                 return Err(format!(
-                    "[PERIKSA] Resep '{id}': parameter '{pname}' kosong atau ganda"
+                    "[CHECK] Recipe '{id}': parameter '{pname}' is empty or duplicate"
                 ));
             }
             match p {
@@ -287,7 +287,7 @@ impl RecipeDef {
                         || *default > *max
                     {
                         return Err(format!(
-                            "[PERIKSA] Resep '{id}'.params['{pname}']: rentang/default tidak valid"
+                            "[CHECK] Recipe '{id}'.params['{pname}']: invalid range/default"
                         ));
                     }
                 }
@@ -299,7 +299,7 @@ impl RecipeDef {
                         || uniq.len() != options.len()
                         || !uniq.contains(default.as_str())
                     {
-                        return Err(format!("[PERIKSA] Resep '{id}'.params['{pname}']: opsi/default choice tidak valid"));
+                        return Err(format!("[CHECK] Recipe '{id}'.params['{pname}']: invalid choice options/default"));
                     }
                 }
             }
@@ -311,7 +311,7 @@ impl RecipeDef {
             for ch in tr.ch.all_values() {
                 if reg.is_discrete(ch) {
                     return Err(format!(
-                        "[PERIKSA] Resep '{id}' tracks[{ti}].ch='{ch}' adalah kanal diskret"
+                        "[CHECK] Recipe '{id}' tracks[{ti}].ch='{ch}' is a discrete channel"
                     ));
                 }
                 reg.index_of(ch)?;
@@ -338,7 +338,7 @@ impl RecipeDef {
                 f.of.validate_against(&pmap, &format!("tracks[{ti}].follow.of"))?;
                 for src in f.of.all_values() {
                     if reg.is_discrete(src) {
-                        return Err(format!("[PERIKSA] Resep '{id}' tracks[{ti}].follow.of='{src}' adalah kanal diskret"));
+                        return Err(format!("[CHECK] Recipe '{id}' tracks[{ti}].follow.of='{src}' is a discrete channel"));
                     }
                     reg.index_of(src)?;
                 }
@@ -377,7 +377,7 @@ impl RecipeDef {
             for ch in ev.ch.all_values() {
                 if !reg.is_discrete(ch) {
                     return Err(format!(
-                        "[PERIKSA] Resep '{id}' events[{ei}].ch='{ch}' bukan kanal diskret"
+                        "[CHECK] Recipe '{id}' events[{ei}].ch='{ch}' is not a discrete channel"
                     ));
                 }
             }
@@ -412,7 +412,7 @@ impl RecipeDef {
                 if !pmap.contains_key(k.as_str()) {
                     let valid: Vec<&str> = self.params.iter().map(RecipeParamDef::name).collect();
                     return Err(format!(
-                        "[PERIKSA] Parameter '{}' tidak dikenal pada resep '{}' (parameter valid: [{}])",
+                        "[CHECK] Unknown parameter '{}' on recipe '{}' (valid parameters: [{}])",
                         k, self.id, valid.join(", ")
                     ));
                 }
@@ -441,7 +441,7 @@ impl RecipeDef {
                             n as f32
                         } else if let Some(s) = v.as_str() {
                             let parsed = s.trim().parse::<f32>().map_err(|_| {
-                                format!("[PERIKSA] Resep '{}'.params['{pname}']='{}' harus angka dalam [{min}..={max}]", self.id, s)
+                                format!("[CHECK] Recipe '{}'.params['{pname}']='{}' must be a number in [{min}..={max}]", self.id, s)
                             })?;
                             normalized.push(format!(
                                 "intent.{}.params.{pname}: \"{}\" -> {}",
@@ -449,12 +449,12 @@ impl RecipeDef {
                             ));
                             parsed
                         } else {
-                            return Err(format!("[PERIKSA] Resep '{}'.params['{pname}'] harus angka dalam [{min}..={max}]", self.id));
+                            return Err(format!("[CHECK] Recipe '{}'.params['{pname}'] must be a number in [{min}..={max}]", self.id));
                         }
                     } else if dur_bound_param == Some(pname) && beat_dur > 0.0 {
                         if avail_dur + 1e-4 < *min {
                             warnings.push(format!(
-                                "[PERIKSA #1] Resep '{}': durasi tersedia beat ({:.2}s) lebih pendek dari minimum '{pname}' ({:.2}s); diklem ke {:.2}s tanpa memperpanjang beat",
+                                "[CHECK #1] Recipe '{}': available beat duration ({:.2}s) is shorter than '{pname}' minimum ({:.2}s); clamped to {:.2}s without extending beat",
                                 self.id, avail_dur, min, min
                             ));
                         }
@@ -464,7 +464,7 @@ impl RecipeDef {
                     };
                     if !val.is_finite() || val < *min || val > *max {
                         return Err(format!(
-                            "[PERIKSA] Resep '{}'.params['{pname}']={} di luar rentang [{min}..={max}]",
+                            "[CHECK] Recipe '{}'.params['{pname}']={} out of range [{min}..={max}]",
                             self.id, val
                         ));
                     }
@@ -477,7 +477,7 @@ impl RecipeDef {
                     let chosen = if let Some(v) = provided {
                         let s = v.as_str().ok_or_else(|| {
                             format!(
-                                "[PERIKSA] Resep '{}'.params['{pname}'] harus string (opsi: [{}])",
+                                "[CHECK] Recipe '{}'.params['{pname}'] must be a string (options: [{}])",
                                 self.id,
                                 options.join(", ")
                             )
@@ -495,7 +495,7 @@ impl RecipeDef {
                             ci.clone()
                         } else {
                             return Err(format!(
-                                "[PERIKSA] Resep '{}'.params['{pname}']='{}' tidak valid (opsi: [{}])",
+                                "[CHECK] Recipe '{}'.params['{pname}']='{}' is invalid (options: [{}])",
                                 self.id, trimmed, options.join(", ")
                             ));
                         }

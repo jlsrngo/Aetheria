@@ -177,33 +177,33 @@ pub fn parse_hex_color(s: &str, field: &str) -> Result<Color, String> {
     let raw = s.trim();
     if !raw.starts_with('#') || (raw.len() != 7 && raw.len() != 9) {
         return Err(format!(
-            "[PERIKSA] field '{}' harus hex #RRGGBB atau #RRGGBBAA (dapat '{}')",
+            "[CHECK] field '{}' must be hex #RRGGBB or #RRGGBBAA (got '{}')",
             field, raw
         ));
     }
     let hex = &raw[1..];
     let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| {
         format!(
-            "[PERIKSA] field '{}' hex merah tidak valid: '{}'",
+            "[CHECK] field '{}' invalid red hex: '{}'",
             field, raw
         )
     })?;
     let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| {
         format!(
-            "[PERIKSA] field '{}' hex hijau tidak valid: '{}'",
+            "[CHECK] field '{}' invalid green hex: '{}'",
             field, raw
         )
     })?;
     let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| {
         format!(
-            "[PERIKSA] field '{}' hex biru tidak valid: '{}'",
+            "[CHECK] field '{}' invalid blue hex: '{}'",
             field, raw
         )
     })?;
     let a = if hex.len() == 8 {
         u8::from_str_radix(&hex[6..8], 16).map_err(|_| {
             format!(
-                "[PERIKSA] field '{}' hex alpha tidak valid: '{}'",
+                "[CHECK] field '{}' invalid alpha hex: '{}'",
                 field, raw
             )
         })?
@@ -216,7 +216,7 @@ pub fn parse_hex_color(s: &str, field: &str) -> Result<Color, String> {
 fn check_coord(v: f32, field: &str) -> Result<(), String> {
     if !v.is_finite() || v < MIN_COORD || v > MAX_COORD {
         return Err(format!(
-            "[PERIKSA] field '{}' di luar batas [{}; {}] atau non-finite (dapat {:?})",
+            "[CHECK] field '{}' out of bounds [{}; {}] or non-finite (got {:?})",
             field, MIN_COORD, MAX_COORD, v
         ));
     }
@@ -226,7 +226,7 @@ fn check_coord(v: f32, field: &str) -> Result<(), String> {
 fn check_pos_dim(v: f32, max_v: f32, field: &str) -> Result<(), String> {
     if !v.is_finite() || v <= 0.0 || v > max_v {
         return Err(format!(
-            "[PERIKSA] field '{}' harus dalam (0; {}] (dapat {:?})",
+            "[CHECK] field '{}' must be in (0; {}] (got {:?})",
             field, max_v, v
         ));
     }
@@ -260,7 +260,7 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             check_pos_dim(*w, MAX_COORD, &format!("{}.w", prefix))?;
             check_pos_dim(*h, MAX_COORD, &format!("{}.h", prefix))?;
             if !radius.is_finite() || *radius < 0.0 || *radius > 512.0 {
-                return Err(format!("[PERIKSA] {}.radius harus [0; 512]", prefix));
+                return Err(format!("[CHECK] {}.radius must be in [0; 512]", prefix));
             }
             if let Some(c) = color {
                 parse_hex_color(c, &format!("{}.color", prefix))?;
@@ -296,7 +296,7 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             stroke,
         } => {
             if points.len() < 3 || points.len() > 128 {
-                return Err(format!("[PERIKSA] {}.points harus 3..=128 titik", prefix));
+                return Err(format!("[CHECK] {}.points must have 3..=128 points", prefix));
             }
             for (pi, &[px, py]) in points.iter().enumerate() {
                 check_coord(px, &format!("{}.points[{}][0]", prefix, pi))?;
@@ -312,14 +312,14 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
         }
         PaintOp::Path { d, fill, stroke } => {
             if d.is_empty() || d.len() > 256 {
-                return Err(format!("[PERIKSA] {}.d harus 1..=256 perintah", prefix));
+                return Err(format!("[CHECK] {}.d must have 1..=256 commands", prefix));
             }
             for (ci, cmd) in d.iter().enumerate() {
                 match cmd {
                     PathCmd::Close([tag]) => {
                         if tag != "Z" && tag != "z" {
                             return Err(format!(
-                                "[PERIKSA] {}.d[{}] tag '{}' tidak dikenal",
+                                "[CHECK] {}.d[{}] unknown tag '{}'",
                                 prefix, ci, tag
                             ));
                         }
@@ -327,7 +327,7 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
                     PathCmd::MoveOrLine((tag, x, y)) => {
                         if tag != "M" && tag != "L" {
                             return Err(format!(
-                                "[PERIKSA] {}.d[{}] tag '{}' harus M atau L",
+                                "[CHECK] {}.d[{}] tag '{}' must be M or L",
                                 prefix, ci, tag
                             ));
                         }
@@ -337,7 +337,7 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
                     PathCmd::Cubic((tag, x1, y1, x2, y2, x, y)) => {
                         if tag != "C" {
                             return Err(format!(
-                                "[PERIKSA] {}.d[{}] tag '{}' harus C",
+                                "[CHECK] {}.d[{}] tag '{}' must be C",
                                 prefix, ci, tag
                             ));
                         }
@@ -368,12 +368,12 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             check_coord(*x1, &format!("{}.x1", prefix))?;
             check_coord(*y1, &format!("{}.y1", prefix))?;
             if stops.len() < 2 || stops.len() > 16 {
-                return Err(format!("[PERIKSA] {}.stops harus 2..=16", prefix));
+                return Err(format!("[CHECK] {}.stops must have 2..=16 stops", prefix));
             }
             for (si, (pos, col)) in stops.iter().enumerate() {
                 if !pos.is_finite() || *pos < 0.0 || *pos > 1.0 {
                     return Err(format!(
-                        "[PERIKSA] {}.stops[{}].pos harus [0; 1]",
+                        "[CHECK] {}.stops[{}].pos must be in [0; 1]",
                         prefix, si
                     ));
                 }
@@ -395,13 +395,13 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
         } => {
             if !allow_repeat {
                 return Err(format!(
-                    "[PERIKSA] {}.repeat bersarang tidak diizinkan",
+                    "[CHECK] nested {}.repeat is not allowed",
                     prefix
                 ));
             }
             if *count == 0 || *count > MAX_REPEAT_COUNT {
                 return Err(format!(
-                    "[PERIKSA] {}.count harus 1..={} (dapat {})",
+                    "[CHECK] {}.count must be 1..={} (got {})",
                     prefix, MAX_REPEAT_COUNT, count
                 ));
             }
@@ -423,20 +423,20 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
 pub fn validate_paint_spec(spec: &PaintSpec) -> Result<(), String> {
     if spec.version != 1 {
         return Err(format!(
-            "[PERIKSA] PaintSpec.version harus 1 (dapat {})",
+            "[CHECK] PaintSpec.version must be 1 (got {})",
             spec.version
         ));
     }
     let [w, h] = spec.size;
     if w == 0 || h == 0 || w > MAX_DECAL_DIM || h > MAX_DECAL_DIM {
         return Err(format!(
-            "[PERIKSA] PaintSpec.size [{}, {}] harus dalam 1..={}",
+            "[CHECK] PaintSpec.size [{}, {}] must be within 1..={}",
             w, h, MAX_DECAL_DIM
         ));
     }
     if spec.ops.is_empty() || spec.ops.len() > MAX_DECAL_OPS {
         return Err(format!(
-            "[PERIKSA] PaintSpec.ops jumlah {} harus dalam 1..={}",
+            "[CHECK] PaintSpec.ops count {} must be within 1..={}",
             spec.ops.len(),
             MAX_DECAL_OPS
         ));
@@ -446,7 +446,7 @@ pub fn validate_paint_spec(spec: &PaintSpec) -> Result<(), String> {
         expanded_ops += validate_op(op, i, true)?;
         if expanded_ops > MAX_DECAL_OPS * 4 {
             return Err(format!(
-                "[PERIKSA] total operasi ter-ekspansi {} melebihi batas {}",
+                "[CHECK] total expanded operations {} exceeds limit {}",
                 expanded_ops,
                 MAX_DECAL_OPS * 4
             ));
@@ -590,7 +590,7 @@ fn execute_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform) -> Result<(), String
                 SpreadMode::Pad,
                 Transform::identity(),
             ) else {
-                return Err("[PERIKSA] grad_linear tidak dapat membuat shader".to_string());
+                return Err("[CHECK] grad_linear failed to create shader".to_string());
             };
             let mut paint = Paint {
                 shader,
@@ -628,7 +628,7 @@ pub fn paint_to_rgba(spec: &PaintSpec) -> Result<Vec<u8>, String> {
     validate_paint_spec(spec)?;
     let [w, h] = spec.size;
     let mut pm =
-        Pixmap::new(w, h).ok_or_else(|| format!("[PERIKSA] gagal alokasi Pixmap {}x{}", w, h))?;
+        Pixmap::new(w, h).ok_or_else(|| format!("[CHECK] failed to allocate Pixmap {}x{}", w, h))?;
     for op in &spec.ops {
         execute_op(&mut pm, op, Transform::identity())?;
     }
@@ -817,7 +817,7 @@ mod tests {
         for (idx, bad) in bad_cases.iter().enumerate() {
             let res = paint_to_rgba(bad);
             assert!(res.is_err(), "G2 case {} must be rejected", idx);
-            assert!(res.unwrap_err().contains("[PERIKSA]"));
+            assert!(res.unwrap_err().contains("[CHECK]"));
         }
     }
 

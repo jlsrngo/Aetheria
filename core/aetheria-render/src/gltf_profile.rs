@@ -66,23 +66,23 @@ impl ModelProfileSpec {
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
         let meta = std::fs::metadata(path).map_err(|e| {
             format!(
-                "[PERIKSA] Gagal membaca metadata profil {}: {e}",
+                "[CHECK] Failed to read profile metadata {}: {e}",
                 path.display()
             )
         })?;
         if meta.len() as usize > MAX_PROFILE_BYTES {
             return Err(format!(
-                "[PERIKSA] Ukuran profil {} ({} byte) melebihi batas {} byte",
+                "[CHECK] Profile {} size ({} bytes) exceeds limit {} bytes",
                 path.display(),
                 meta.len(),
                 MAX_PROFILE_BYTES
             ));
         }
         let raw = std::fs::read_to_string(path)
-            .map_err(|e| format!("[PERIKSA] Gagal membaca profil {}: {e}", path.display()))?;
+            .map_err(|e| format!("[CHECK] Failed to read profile {}: {e}", path.display()))?;
         let spec: Self = serde_json::from_str(&raw).map_err(|e| {
             format!(
-                "[PERIKSA] JSON profil tidak valid ({}): {e}",
+                "[CHECK] Invalid profile JSON ({}): {e}",
                 path.display()
             )
         })?;
@@ -93,20 +93,20 @@ impl ModelProfileSpec {
     pub fn validate(&self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!(
-                "[PERIKSA] modelProfile.version={} tidak didukung (nilai valid: [1])",
+                "[CHECK] modelProfile.version={} is unsupported (valid values: [1])",
                 self.version
             ));
         }
         if self.secondary_nodes.len() > MAX_SECONDARY_RULES {
             return Err(format!(
-                "[PERIKSA] modelProfile.secondaryNodes={} melebihi batas {}",
+                "[CHECK] modelProfile.secondaryNodes={} exceeds limit {}",
                 self.secondary_nodes.len(),
                 MAX_SECONDARY_RULES
             ));
         }
         if self.cloth_material_keywords.len() > MAX_CLOTH_KEYWORDS {
             return Err(format!(
-                "[PERIKSA] modelProfile.clothMaterialKeywords={} melebihi batas {}",
+                "[CHECK] modelProfile.clothMaterialKeywords={} exceeds limit {}",
                 self.cloth_material_keywords.len(),
                 MAX_CLOTH_KEYWORDS
             ));
@@ -114,7 +114,7 @@ impl ModelProfileSpec {
         if let Some([lo, hi]) = self.hem_band {
             if !lo.is_finite() || !hi.is_finite() || lo < 0.0 || hi > 1.0 || lo >= hi {
                 return Err(format!(
-                    "[PERIKSA] modelProfile.hemBand=[{}, {}] harus berada dalam 0.0..=1.0 dengan lo < hi",
+                    "[CHECK] modelProfile.hemBand=[{}, {}] must be in 0.0..=1.0 with lo < hi",
                     lo, hi
                 ));
             }
@@ -122,7 +122,7 @@ impl ModelProfileSpec {
         for (i, r) in self.secondary_nodes.iter().enumerate() {
             if r.pattern.trim().is_empty() {
                 return Err(format!(
-                    "[PERIKSA] modelProfile.secondaryNodes[{}].match tidak boleh kosong",
+                    "[CHECK] modelProfile.secondaryNodes[{}].match cannot be empty",
                     i
                 ));
             }

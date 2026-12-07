@@ -50,46 +50,46 @@ impl serde::Serialize for ChannelEvent {
 pub(crate) fn parse_tv_value(v: &serde_json::Value, ctx: &str) -> Result<TimeValueTuple, String> {
     let arr = v
         .as_array()
-        .ok_or_else(|| format!("[PERIKSA] {ctx}: diharapkan tuple [t, nilai]"))?;
+        .ok_or_else(|| format!("[CHECK] {ctx}: expected tuple [t, value]"))?;
     if arr.len() != 2 {
         return Err(format!(
-            "[PERIKSA] {ctx}: tuple harus 2 elemen [t, v], ada {}",
+            "[CHECK] {ctx}: tuple must have 2 elements [t, v], got {}",
             arr.len()
         ));
     }
     let t = arr[0]
         .as_f64()
-        .ok_or_else(|| format!("[PERIKSA] {ctx}[0] (t): harus angka"))? as f32;
+        .ok_or_else(|| format!("[CHECK] {ctx}[0] (t): must be a number"))? as f32;
     let val = arr[1]
         .as_f64()
-        .ok_or_else(|| format!("[PERIKSA] {ctx}[1] (v): harus angka"))? as f32;
+        .ok_or_else(|| format!("[CHECK] {ctx}[1] (v): must be a number"))? as f32;
     Ok(TimeValueTuple { t, v: val })
 }
 
 fn parse_key_value(v: &serde_json::Value, ti: usize, ki: usize) -> Result<ChannelKey, String> {
     let arr = v.as_array().ok_or_else(|| {
-        format!("[PERIKSA] tracks[{ti}].keys[{ki}]: diharapkan [t, v] atau [t, v, \"ease\"]")
+        format!("[CHECK] tracks[{ti}].keys[{ki}]: expected [t, v] or [t, v, \"ease\"]")
     })?;
     if !(2..=3).contains(&arr.len()) {
         return Err(format!(
-            "[PERIKSA] tracks[{ti}].keys[{ki}]: panjang tuple {} harus 2..=3",
+            "[CHECK] tracks[{ti}].keys[{ki}]: tuple length {} must be 2..=3",
             arr.len()
         ));
     }
     let t = arr[0]
         .as_f64()
-        .ok_or_else(|| format!("[PERIKSA] tracks[{ti}].keys[{ki}][0] (t): harus angka"))?
+        .ok_or_else(|| format!("[CHECK] tracks[{ti}].keys[{ki}][0] (t): must be a number"))?
         as f32;
     let val = arr[1]
         .as_f64()
-        .ok_or_else(|| format!("[PERIKSA] tracks[{ti}].keys[{ki}][1] (v): harus angka"))?
+        .ok_or_else(|| format!("[CHECK] tracks[{ti}].keys[{ki}][1] (v): must be a number"))?
         as f32;
     let ease = if arr.len() == 3 && !arr[2].is_null() {
         Some(
             arr[2]
                 .as_str()
                 .ok_or_else(|| {
-                    format!("[PERIKSA] tracks[{ti}].keys[{ki}][2] (ease): harus string")
+                    format!("[CHECK] tracks[{ti}].keys[{ki}][2] (ease): must be a string")
                 })?
                 .to_string(),
         )
@@ -102,19 +102,19 @@ fn parse_key_value(v: &serde_json::Value, ti: usize, ki: usize) -> Result<Channe
 fn parse_event_value(v: &serde_json::Value, ei: usize) -> Result<ChannelEvent, String> {
     let arr = v
         .as_array()
-        .ok_or_else(|| format!("[PERIKSA] events[{ei}]: diharapkan [t, ch, value]"))?;
+        .ok_or_else(|| format!("[CHECK] events[{ei}]: expected [t, ch, value]"))?;
     if arr.len() != 3 {
         return Err(format!(
-            "[PERIKSA] events[{ei}]: tuple harus 3 elemen [t, ch, value], ada {}",
+            "[CHECK] events[{ei}]: tuple must have 3 elements [t, ch, value], got {}",
             arr.len()
         ));
     }
     let t = arr[0]
         .as_f64()
-        .ok_or_else(|| format!("[PERIKSA] events[{ei}][0] (t): harus angka"))? as f32;
+        .ok_or_else(|| format!("[CHECK] events[{ei}][0] (t): must be a number"))? as f32;
     let ch = arr[1]
         .as_str()
-        .ok_or_else(|| format!("[PERIKSA] events[{ei}][1] (ch): harus string"))?
+        .ok_or_else(|| format!("[CHECK] events[{ei}][1] (ch): must be a string"))?
         .to_string();
     let value = if let Some(b) = arr[2].as_bool() {
         EventValue::Bool(b)
@@ -122,7 +122,7 @@ fn parse_event_value(v: &serde_json::Value, ei: usize) -> Result<ChannelEvent, S
         EventValue::Str(s.to_string())
     } else {
         return Err(format!(
-            "[PERIKSA] events[{ei}][2] (value): harus bool atau string"
+            "[CHECK] events[{ei}][2] (value): must be bool or string"
         ));
     };
     Ok(ChannelEvent { t, ch, value })
@@ -272,28 +272,28 @@ pub(crate) fn validate_tv_series(
 ) -> Result<(), String> {
     if len == 0 || len > MAX_CHANNEL_KEYS {
         return Err(format!(
-            "[PERIKSA] {ctx}.len()={len} harus dalam 1..={MAX_CHANNEL_KEYS}"
+            "[CHECK] {ctx}.len()={len} must be in 1..={MAX_CHANNEL_KEYS}"
         ));
     }
     let mut prev_t = -1.0f32;
     for (i, t, v) in pts {
         if !t.is_finite() || !v.is_finite() {
-            return Err(format!("[PERIKSA] {ctx}[{i}] mengandung angka NaN/Inf"));
+            return Err(format!("[CHECK] {ctx}[{i}] contains NaN/Inf"));
         }
         if t < 0.0 || t > duration + 1e-4 {
             return Err(format!(
-                "[PERIKSA] {ctx}[{i}].t={t} di luar [0, {duration}]"
+                "[CHECK] {ctx}[{i}].t={t} out of [0, {duration}]"
             ));
         }
         if t <= prev_t {
             return Err(format!(
-                "[PERIKSA] {ctx}[{i}].t={t} harus naik monoton setelah {prev_t}"
+                "[CHECK] {ctx}[{i}].t={t} must increase monotonically after {prev_t}"
             ));
         }
         if let Some((lo, hi)) = val_range {
             if v < lo || v > hi {
                 return Err(format!(
-                    "[PERIKSA] {ctx}[{i}].v={v} harus dalam {lo}..={hi}"
+                    "[CHECK] {ctx}[{i}].v={v} must be in {lo}..={hi}"
                 ));
             }
         }

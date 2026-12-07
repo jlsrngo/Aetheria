@@ -57,7 +57,7 @@ impl ControlChannels {
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
         let mut parsed: Self = serde_json::from_str(raw)
-            .map_err(|e| format!("[PERIKSA] JSON control_channels tidak valid: {e}"))?;
+            .map_err(|e| format!("[CHECK] invalid control_channels JSON: {e}"))?;
         parsed.validate_and_index()?;
         Ok(parsed)
     }
@@ -65,12 +65,12 @@ impl ControlChannels {
     pub fn validate_and_index(&mut self) -> Result<(), String> {
         if self.version != 1 {
             return Err(format!(
-                "[PERIKSA] controlChannels.version={} tidak didukung (nilai valid: [1])",
+                "[CHECK] controlChannels.version={} is unsupported (valid values: [1])",
                 self.version
             ));
         }
         if self.channels.is_empty() {
-            return Err("[PERIKSA] controlChannels.channels tidak boleh kosong".to_string());
+            return Err("[CHECK] controlChannels.channels cannot be empty".to_string());
         }
         let mut seen = HashSet::new();
         let mut map = HashMap::with_capacity(self.channels.len());
@@ -78,11 +78,11 @@ impl ControlChannels {
             let pfx = format!("channels[{idx}]");
             let id = ch.id.trim();
             if id.is_empty() || !seen.insert(id.to_string()) {
-                return Err(format!("[PERIKSA] {pfx}.id '{}' kosong atau ganda", ch.id));
+                return Err(format!("[CHECK] {pfx}.id '{}' is empty or duplicate", ch.id));
             }
             if !VALID_UNITS.contains(&ch.unit.as_str()) {
                 return Err(format!(
-                    "[PERIKSA] {pfx} ('{}') unit '{}' tidak valid (nilai valid: [{}])",
+                    "[CHECK] {pfx} ('{}') unit '{}' is invalid (valid values: [{}])",
                     id,
                     ch.unit,
                     VALID_UNITS.join(", ")
@@ -90,7 +90,7 @@ impl ControlChannels {
             }
             if !VALID_GROUPS.contains(&ch.group.as_str()) {
                 return Err(format!(
-                    "[PERIKSA] {pfx} ('{}') group '{}' tidak valid (nilai valid: [{}])",
+                    "[CHECK] {pfx} ('{}') group '{}' is invalid (valid values: [{}])",
                     id,
                     ch.group,
                     VALID_GROUPS.join(", ")
@@ -98,37 +98,37 @@ impl ControlChannels {
             }
             if !ch.min.is_finite() || !ch.max.is_finite() || !ch.default.is_finite() {
                 return Err(format!(
-                    "[PERIKSA] {pfx} ('{id}') min/max/default harus finite"
+                    "[CHECK] {pfx} ('{id}') min/max/default must be finite"
                 ));
             }
             if ch.min >= ch.max {
                 return Err(format!(
-                    "[PERIKSA] {pfx} ('{id}') min ({}) harus < max ({})",
+                    "[CHECK] {pfx} ('{id}') min ({}) must be < max ({})",
                     ch.min, ch.max
                 ));
             }
             if ch.default < ch.min - 1e-6 || ch.default > ch.max + 1e-6 {
                 return Err(format!(
-                    "[PERIKSA] {pfx} ('{id}') default ({}) di luar [{}, {}]",
+                    "[CHECK] {pfx} ('{id}') default ({}) out of range [{}, {}]",
                     ch.default, ch.min, ch.max
                 ));
             }
             if ch.anchors.len() < 2 {
                 return Err(format!(
-                    "[PERIKSA] {pfx} ('{id}') butuh >= 2 jangkar nilai (dapat {})",
+                    "[CHECK] {pfx} ('{id}') requires >= 2 value anchors (got {})",
                     ch.anchors.len()
                 ));
             }
             for (ai, anc) in ch.anchors.iter().enumerate() {
                 if !anc.v.is_finite() || anc.v < ch.min - 1e-5 || anc.v > ch.max + 1e-5 {
                     return Err(format!(
-                        "[PERIKSA] {pfx}.anchors[{ai}].v ({}) untuk '{id}' di luar [{}, {}]",
+                        "[CHECK] {pfx}.anchors[{ai}].v ({}) for '{id}' out of range [{}, {}]",
                         anc.v, ch.min, ch.max
                     ));
                 }
                 if anc.label.trim().is_empty() {
                     return Err(format!(
-                        "[PERIKSA] {pfx}.anchors[{ai}].label untuk '{id}' kosong"
+                        "[CHECK] {pfx}.anchors[{ai}].label for '{id}' is empty"
                     ));
                 }
             }
@@ -150,7 +150,7 @@ impl ControlChannels {
             .take(20)
             .collect();
         Err(format!(
-            "[PERIKSA] Kanal '{}' tidak dikenal (20 dari {} nilai valid: [{}])",
+            "[CHECK] Unknown channel '{}' (20 of {} valid values: [{}])",
             id,
             self.channels.len(),
             valid.join(", ")
@@ -198,9 +198,9 @@ mod tests {
             assert!(reg.channels[idx].anchors.len() >= 2);
             assert!(!reg.channels[idx].unit.is_empty());
         }
-        // Unknown channel must fail loudly with [PERIKSA] + list
+        // Unknown channel must fail loudly with [CHECK] + list
         let err = reg.index_of("wingFlapAngle").unwrap_err();
-        assert!(err.contains("[PERIKSA]"));
+        assert!(err.contains("[CHECK]"));
         assert!(err.contains("turnYawDeg"));
     }
 
@@ -231,7 +231,7 @@ mod tests {
         let bad = r#"{ "version": 1, "channels": [{ "id": "x", "unit": "bogus", "min": 0, "max": 1, "default": 0, "group": "root", "anchors": [{"v":0,"a":1,"label":"a"},{"v":1,"label":"b"}] }] }"#;
         assert!(ControlChannels::from_json_str(bad)
             .unwrap_err()
-            .contains("[PERIKSA]"));
+            .contains("[CHECK]"));
     }
 
     #[test]

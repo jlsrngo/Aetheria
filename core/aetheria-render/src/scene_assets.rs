@@ -92,10 +92,10 @@ pub(crate) fn resolve_actor_styles(
                 "character_def",
             )?;
             let raw = std::fs::read_to_string(&canon)
-                .map_err(|e| format!("[PERIKSA] Gagal baca character_def '{}': {}", rel_def, e))?;
+                .map_err(|e| format!("[CHECK] Failed to read character_def '{}': {}", rel_def, e))?;
             let def: CharacterDef = serde_json::from_str(&raw).map_err(|e| {
                 format!(
-                    "[PERIKSA] JSON character_def '{}' tidak valid: {}",
+                    "[CHECK] Invalid character_def JSON '{}': {}",
                     rel_def, e
                 )
             })?;
@@ -116,7 +116,7 @@ pub(crate) fn preload_scene_assets(
 ) -> Result<SceneAssetCaches, String> {
     let mut bvh_cache = HashMap::new();
 
-    // Validate & preload closed-vocabulary `clip_id` beats via `[PERIKSA]`
+    // Validate & preload closed-vocabulary `clip_id` beats via `[CHECK]`
     let mut loaded_lib: Option<MotionLibrary> = None;
     for beat in &spec.timeline {
         if let Some(ref raw_id) = beat.clip_id {
@@ -130,7 +130,7 @@ pub(crate) fn preload_scene_assets(
                     loaded_lib = Some(MotionLibrary::load_embedded()?);
                     loaded_lib
                         .as_ref()
-                        .ok_or_else(|| "[PERIKSA] Gagal inisialisasi MotionLibrary".to_string())?
+                        .ok_or_else(|| "[CHECK] Failed to initialize MotionLibrary".to_string())?
                 }
             };
             let entry = lib.validate_selection(id, &[])?;
@@ -138,9 +138,9 @@ pub(crate) fn preload_scene_assets(
             if !bvh_cache.contains_key(&cache_key) {
                 let clip_path = MotionLibrary::resolve_clip_file(entry, project_root)?;
                 let txt = std::fs::read_to_string(&clip_path)
-                    .map_err(|e| format!("[PERIKSA] Gagal baca klip '{}': {}", id, e))?;
+                    .map_err(|e| format!("[CHECK] Failed to read clip '{}': {}", id, e))?;
                 let clip = BvhClip::parse(&txt)
-                    .map_err(|e| format!("[PERIKSA] Gagal parse BVH klip '{}': {}", id, e))?;
+                    .map_err(|e| format!("[CHECK] Failed to parse BVH clip '{}': {}", id, e))?;
                 bvh_cache.insert(cache_key, clip);
             }
         }
@@ -249,7 +249,7 @@ pub(crate) fn preload_scene_assets(
             if let Some(ref var_spec) = a.variant {
                 let base = gltf_models_cache
                     .get(rel)
-                    .ok_or_else(|| format!("[PERIKSA] model dasar '{}' tidak ditemukan", rel))?;
+                    .ok_or_else(|| format!("[CHECK] Base model '{}' not found", rel))?;
                 let (variant_model, _) = build_gltf_model_variant(base, &a.id, var_spec)?;
                 gltf_models_cache.insert(format!("{}::actor::{}", rel, a.id), variant_model);
             }
@@ -325,7 +325,7 @@ pub(crate) fn preload_scene_assets(
                 .or_else(|| src_model.animations.first())
                 .ok_or_else(|| {
                     format!(
-                        "[PERIKSA] retarget_clip_path '{}' tidak memiliki animation clip",
+                        "[CHECK] retarget_clip_path '{}' contains no animation clip",
                         clip_rel
                     )
                 })?;
@@ -376,7 +376,7 @@ pub(crate) fn preload_scene_assets(
                     .is_some_and(|c| !c.is_overlay())
                 {
                     return Err(format!(
-                        "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama channelMotionPath mode replace pada aktor '{}' (ubah layerMode menjadi 'overlay')",
+                        "[CHECK] timeline[{bi}].intent is incompatible with channelMotionPath replace mode on actor '{}' (change layerMode to 'overlay')",
                         actor.id
                     ));
                 }
@@ -414,7 +414,7 @@ pub(crate) fn preload_scene_assets(
                 let raw = std::fs::read_to_string(&canon_file)
                     .map_err(|e| format!("Failed reading part_set '{}': {}", rel, e))?;
                 let ps_spec: crate::part_spec::PartSetSpec = serde_json::from_str(&raw)
-                    .map_err(|e| format!("[PERIKSA] Invalid part_set JSON '{}': {}", rel, e))?;
+                    .map_err(|e| format!("[CHECK] Invalid part_set JSON '{}': {}", rel, e))?;
                 let prepared = prepare_part_set_with_palette(
                     &ps_spec,
                     palette,

@@ -257,10 +257,10 @@ fn check_unknown_obj_keys(
                 ]
             });
             let msg = if cands.is_empty() {
-                format!("[PERIKSA] Kunci tak dikenal '{p}'")
+                format!("[CHECK] Unknown key '{p}'")
             } else {
                 format!(
-                    "[PERIKSA] Kunci tak dikenal '{p}' (maksud: {})",
+                    "[CHECK] Unknown key '{p}' (didYouMean: {})",
                     cands.join(", ")
                 )
             };
@@ -308,7 +308,7 @@ fn normalize_closed_str(
             code: "INVALID_VOCAB".into(),
             path: path.into(),
             message: format!(
-                "[PERIKSA] Nilai {field_label} '{trimmed}' tidak dikenal (valid: [{}])",
+                "[CHECK] Unknown {field_label} value '{trimmed}' (valid: [{}])",
                 valid.join(", ")
             ),
             candidates: cands,
@@ -337,14 +337,14 @@ pub fn apply_rfc6902_patch(doc: &mut Value, ops: &[Rfc6902Op]) -> Result<(), Str
     for op in ops {
         let ptr = op.path.trim();
         if !ptr.starts_with('/') {
-            return Err(format!("JSON Pointer tidak valid: '{}'", op.path));
+            return Err(format!("Invalid JSON Pointer: '{}'", op.path));
         }
         let tokens: Vec<String> = ptr[1..]
             .split('/')
             .map(|t| t.replace("~1", "/").replace("~0", "~"))
             .collect();
         if tokens.is_empty() {
-            return Err("Path root tidak didukung".into());
+            return Err("Root path is unsupported".into());
         }
         let (parents, leaf) = tokens.split_at(tokens.len() - 1);
         let mut cur = doc as &mut Value;
@@ -358,7 +358,7 @@ pub fn apply_rfc6902_patch(doc: &mut Value, ops: &[Rfc6902Op]) -> Result<(), Str
                     arr.get_mut(idx)
                         .ok_or_else(|| format!("Indeks {idx} di luar batas"))?
                 }
-                _ => return Err(format!("Parent bukan objek/array sebelum '{tok}'")),
+                _ => return Err(format!("Parent is not an object/array before '{tok}'")),
             };
         }
         let key = &leaf[0];
@@ -409,7 +409,7 @@ pub fn apply_rfc6902_patch(doc: &mut Value, ops: &[Rfc6902Op]) -> Result<(), Str
                 }
                 _ => return Err("Target remove bukan container".into()),
             },
-            other => return Err(format!("Op RFC 6902 tidak didukung: '{other}'")),
+            other => return Err(format!("Unsupported RFC 6902 op: '{other}'")),
         }
     }
     Ok(())
@@ -577,17 +577,17 @@ pub fn describe_topic_compact(topic: &str) -> Result<Value, String> {
         }),
         "errors" => json!({
             "ok": true, "topic": "errors",
-            "policy": ["No silent fallback on unknown IDs ([PERIKSA])", "Closed vocabs normalize into normalized[] without rewriting files", "Apply suggestions[].patch (RFC 6902) directly when present"]
+            "policy": ["No silent fallback on unknown IDs ([CHECK])", "Closed vocabs normalize into normalized[] without rewriting files", "Apply suggestions[].patch (RFC 6902) directly when present"]
         }),
         other => {
             let _ = other;
-            return Err(format!("[PERIKSA] Topik describe '{topic}' tidak dikenal (nilai valid: [recipes, channels, semantics, errors])"));
+            return Err(format!("[CHECK] Unknown describe topic '{topic}' (valid values: [recipes, channels, semantics, errors])"));
         }
     };
     let bytes = serde_json::to_string(&payload).map_or(0, |s| s.len());
     if bytes > MAX_DESCRIBE_TOPIC_BYTES {
         return Err(format!(
-            "[PERIKSA] Topik '{topic}' melebihi batas {MAX_DESCRIBE_TOPIC_BYTES} B ({bytes} B)"
+            "[CHECK] Topic '{topic}' exceeds limit {MAX_DESCRIBE_TOPIC_BYTES} B ({bytes} B)"
         ));
     }
     Ok(payload)
