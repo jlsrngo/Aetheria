@@ -1492,4 +1492,210 @@ fn p0_shader_stage_and_pbr_contract_fixes_hold() {
     assert!(mesh_item.orm_texture_key.is_some());
 }
 
+#[test]
+fn p1_p2_render_and_material_fixes_hold() {
+    use aetheria_render::rigged_glb::RiggedMToonSpec;
+    use aetheria_render::{emit_gltf_actor, FaceState};
+
+    let mut renderer = match RigRenderer::new() {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    renderer.set_render_profile(RenderProfile::NprV2);
+
+    // F-08 & F-09 & F-28: explicit surfaceMode="standard" on "hair_front" is preserved,
+    // face_sdf preserves mtoon_params.xy, and +X normal fallback tangent is non-collinear.
+    let mut px_mesh = MeshData {
+        vertices: vec![
+            Vertex { pos: [0.0, 0.0, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 0.0], tangent: [0.0; 4] },
+            Vertex { pos: [0.0, 0.2, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 0.0], tangent: [0.0; 4] },
+            Vertex { pos: [0.0, 0.0, 0.2], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 0.0], tangent: [0.0; 4] },
+        ],
+        indices: vec![0, 1, 2],
+    };
+    px_mesh.compute_welded_smooth_normals();
+    let skel = WorldSkeleton::solve(&SkeletonPose::default(), Default::default(), 1.0);
+    let glb_modes = export_rigged_character_glb_textured(
+        &[
+            RiggedGlbPart {
+                name: "hair_front",
+                mesh: &px_mesh,
+                base_color_rgba: [0.2, 0.25, 0.6, 1.0],
+                metallic: 0.0,
+                roughness: 0.5,
+                primary_bone: Some("Head"),
+                emissive_rgb: [0.0; 3],
+                part_texture_png: None,
+                normal_texture_png: None,
+                orm_texture_png: None,
+                ao_texture_png: None,
+                emissive_texture_png: None,
+                height_texture_png: None,
+                opacity_texture_png: None,
+                projected: false,
+                back_uv: None,
+                double_sided: false,
+                alpha_cutoff: None,
+                alpha_blend: false,
+                normal_scale: 1.0,
+                ao_strength: 1.0,
+                allowed_bones: None,
+                mtoon: Some(RiggedMToonSpec {
+                    shade_color: [0.1, 0.12, 0.3],
+                    shading_shift: 0.12,
+                    shading_toony: 0.88,
+                    rim_color: [1.0, 0.9, 0.8],
+                    rim_power: 3.0,
+                    rim_lift: 0.1,
+                    outline_width: 0.002,
+                    shade_exact: false,
+                    surface_mode: 0, // explicit standard!
+                }),
+            },
+            RiggedGlbPart {
+                name: "head",
+                mesh: &px_mesh,
+                base_color_rgba: [0.95, 0.82, 0.74, 1.0],
+                metallic: 0.0,
+                roughness: 0.6,
+                primary_bone: Some("Head"),
+                emissive_rgb: [0.0; 3],
+                part_texture_png: None,
+                normal_texture_png: None,
+                orm_texture_png: None,
+                ao_texture_png: None,
+                emissive_texture_png: None,
+                height_texture_png: None,
+                opacity_texture_png: None,
+                projected: false,
+                back_uv: None,
+                double_sided: false,
+                alpha_cutoff: None,
+                alpha_blend: false,
+                normal_scale: 1.0,
+                ao_strength: 1.0,
+                allowed_bones: None,
+                mtoon: Some(RiggedMToonSpec {
+                    shade_color: [0.7, 0.55, 0.50],
+                    shading_shift: 0.17,
+                    shading_toony: 0.83,
+                    rim_color: [1.0, 0.95, 0.9],
+                    rim_power: 4.0,
+                    rim_lift: 0.08,
+                    outline_width: 0.002,
+                    shade_exact: false,
+                    surface_mode: 1, // explicit face_sdf!
+                }),
+            },
+        ],
+        &skel,
+        AutoWeightMode::GeodesicVoxel,
+        None,
+    )
+    .expect("export p1_modes");
+    let loaded = LoadedGltfModel::load_from_bytes(&glb_modes, "p1_modes.glb").expect("load p1_modes");
+    assert_eq!(loaded.meshes[0].primitives.len(), 2);
+    let p_hair = &loaded.meshes[0].primitives[0];
+    let p_head = &loaded.meshes[0].primitives[1];
+    assert!(p_hair.surface_mode_explicit && p_hair.surface_mode == 0, "F-08 explicit standard must roundtrip");
+    assert!(p_head.surface_mode_explicit && p_head.surface_mode == 1, "F-09 explicit face_sdf must roundtrip");
+    for t in &p_hair.tangents {
+        let tv = Vec3::new(t[0], t[1], t[2]);
+        assert!((tv.length() - 1.0).abs() < 1e-3, "F-28 fallback tangent must be unit length: {t:?}");
+        assert!(tv.dot(Vec3::X).abs() < 1e-3, "F-28 fallback tangent must be orthogonal to +X normal: {t:?}");
+    }
+
+    let mut emitted = Vec::new();
+    emit_gltf_actor(
+        "p1_actor",
+        &loaded,
+        &skel,
+        Vec3::ZERO,
+        Vec3::ZERO,
+        0.0,
+        1.0,
+        0.0,
+        0.0,
+        "idle",
+        None,
+        &FaceState::default(),
+        &mut renderer,
+        &mut emitted,
+    );
+    let hair_draw = emitted
+        .iter()
+        .find(|d| matches!(d.kind, DrawKind::MToon | DrawKind::MToonNoOutline) && d.surface_mode == 0)
+        .expect("hair draw item");
+    assert!(
+        (hair_draw.mtoon_params[3] - 1.0).abs() < 1e-4,
+        "F-08 explicit standard on 'hair_front' must stay standard (mode_w=1.0), got {}",
+        hair_draw.mtoon_params[3]
+    );
+    let head_draw = emitted
+        .iter()
+        .find(|d| matches!(d.kind, DrawKind::MToon | DrawKind::MToonNoOutline) && d.surface_mode == 1)
+        .expect("head draw item");
+    assert!((head_draw.mtoon_params[0] - 0.17).abs() < 1e-3, "F-09 face_sdf must preserve shade_shift");
+    assert!((head_draw.mtoon_params[1] - 0.83).abs() < 1e-3, "F-09 face_sdf must preserve shade_toony");
+    assert!(head_draw.head_forward[3] > 0.5, "F-09 face_sdf must activate dedicated head_forward");
+
+    // F-14: back-to-front transparent sorting produces identical pixels regardless of DrawItem input order
+    let mk_quad = |z: f32| MeshData {
+        vertices: vec![
+            Vertex { pos: [-0.6, -0.6, z], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [0.6, -0.6, z], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [0.6, 0.6, z], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex { pos: [-0.6, 0.6, z], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    renderer.upload_mesh(701, &mk_quad(0.25));
+    renderer.upload_mesh(702, &mk_quad(-0.25));
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 0.0, 2.0),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_deg: 40.0,
+        near: 0.05,
+        far: 50.0,
+        roll_deg: 0.0,
+        ortho_height: None,
+    };
+    let item_near = DrawItem {
+        mesh_key: 701,
+        kind: DrawKind::ToonNoOutline,
+        base_color: [0.95, 0.10, 0.10, 0.55],
+        shadow_color: [0.95, 0.10, 0.10, 1.0],
+        alpha_blend: true,
+        double_sided: true,
+        ..Default::default()
+    };
+    let item_far = DrawItem {
+        mesh_key: 702,
+        kind: DrawKind::ToonNoOutline,
+        base_color: [0.10, 0.15, 0.95, 0.55],
+        shadow_color: [0.10, 0.15, 0.95, 1.0],
+        alpha_blend: true,
+        double_sided: false,
+        ..Default::default()
+    };
+    let img_nf = renderer
+        .render_frame_rgba(64, 64, [0.05, 0.05, 0.05, 1.0], Vec3::new(0.0, 0.0, 1.0), &cam, &[item_near.clone(), item_far.clone()])
+        .expect("F-14 near-far");
+    let img_fn = renderer
+        .render_frame_rgba(64, 64, [0.05, 0.05, 0.05, 1.0], Vec3::new(0.0, 0.0, 1.0), &cam, &[item_far.clone(), item_near.clone()])
+        .expect("F-14 far-near");
+    let c = (32 * 64 + 32) * 4;
+    assert_eq!(&img_nf[c..c + 3], &img_fn[c..c + 3], "F-14 alpha_blend sort must make draw order invariant");
+    assert!(img_nf[c] > img_nf[c + 2], "F-14 nearer red quad must blend over farther blue quad: {:?}", &img_nf[c..c + 4]);
+
+    // F-15: NprV3 renders alpha_blend sorted + custom rim cleanly
+    renderer.set_render_profile(RenderProfile::NprV3);
+    let img_v3_nf = renderer
+        .render_frame_rgba(64, 64, [0.05, 0.05, 0.05, 1.0], Vec3::new(0.0, 0.0, 1.0), &cam, &[item_near, item_far])
+        .expect("F-15 NprV3 render");
+    assert!(img_v3_nf[c] > img_v3_nf[c + 2], "F-15 NprV3 must also blend nearer red over farther blue");
+}
+
+
 

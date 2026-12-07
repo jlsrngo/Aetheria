@@ -28,5 +28,8 @@
     "metallic": 0.0,
     "height": "fiber",
     "ao": "a_ao"
+  },
+  "toon": {
+    "surfaceMode": "anisotropic_strand"
   }
 }

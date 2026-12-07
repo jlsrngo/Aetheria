@@ -418,6 +418,112 @@ pub fn resolve_binding(
     }))
 }
 
+/// One resolved per-face material region partitioned by face-level `Tag` / `MatId` / `Part` / `Group` / `All` selectors (F-24).
+#[derive(Debug, Clone)]
+pub struct FaceMaterialRegion {
+    pub material_id: String,
+    pub face_indices: Vec<usize>,
+    pub binding: ResolvedBinding,
+}
+
+fn selector_matches_face(
+    sel: &BindingSelector,
+    mesh: &PolyMesh,
+    face_idx: usize,
+    part_name: Option<&str>,
+    group: Option<&str>,
+) -> bool {
+    let Some(face) = mesh.faces.get(face_idx) else {
+        return false;
+    };
+    match sel {
+        BindingSelector::Tag { tag } => face.has_tag(tag),
+        BindingSelector::MatId { mat_id } => {
+            let slot_match = face.mat_id.to_string() == *mat_id;
+            let name_match = mesh
+                .materials
+                .get(face.mat_id as usize)
+                .map(|m| m.name == *mat_id)
+                .unwrap_or(false);
+            slot_match || name_match
+        }
+        BindingSelector::Part { part } => part_name == Some(part.as_str()),
+        BindingSelector::Group { group: g } => group == Some(g.as_str()),
+        BindingSelector::All => true,
+    }
+}
+
+/// Resolves per-face bindings across `mesh.faces` with specificity `Tag > Part > MatId > Group > All` (F-24).
+/// Returns deterministic regions grouped by matched binding rule, preserving rule order.
+pub fn resolve_face_bindings(
+    sys: &MaterialSystem,
+    registry: &PresetRegistry,
+    mesh: &PolyMesh,
+    part_name: Option<&str>,
+    group: Option<&str>,
+    fallback_overrides: &BTreeMap<String, ParamValue>,
+) -> Result<Vec<FaceMaterialRegion>, String> {
+    let mut by_rule: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for fi in 0..mesh.faces.len() {
+        let mut best: Option<(u8, usize)> = None;
+        for (idx, rule) in sys.bindings.iter().enumerate() {
+            if !selector_matches_face(&rule.select, mesh, fi, part_name, group) {
+                continue;
+            }
+            let spec = selector_specificity(&rule.select);
+            match best {
+                None => best = Some((spec, idx)),
+                Some((b_spec, _)) if spec < b_spec => best = Some((spec, idx)),
+                _ => {}
+            }
+        }
+        if let Some((_, rule_idx)) = best {
+            by_rule.entry(rule_idx).or_default().push(fi);
+        }
+    }
+
+    let mut out = Vec::with_capacity(by_rule.len());
+    for (idx, face_indices) in by_rule {
+        let rule = &sys.bindings[idx];
+        let (mat_id, mref, path) = match &rule.material {
+            BindingTarget::Name(id) => {
+                let mref = sys.materials.get(id).ok_or_else(|| {
+                    format!("[CHECK] bindings[{idx}].material: unknown material '{id}'")
+                })?;
+                (id.clone(), mref, format!("materials.{id}"))
+            }
+            BindingTarget::Inline(mref) => (
+                format!("inline_{idx}"),
+                mref,
+                format!("bindings[{idx}].material"),
+            ),
+        };
+        let explicit = explicit_param_keys(mref);
+        let mut merged_overrides = BTreeMap::new();
+        for (k, v) in fallback_overrides {
+            if !explicit.contains(k) {
+                merged_overrides.insert(k.clone(), *v);
+            }
+        }
+        let graph = registry
+            .resolve_ref(mref, &path, &merged_overrides)
+            .map_err(|e| ensure_check(&path, e))?;
+        validate_graph(&graph, &path)?;
+        let compiled = CompiledGraph::compile(&graph, &path)?;
+        out.push(FaceMaterialRegion {
+            material_id: mat_id.clone(),
+            face_indices,
+            binding: ResolvedBinding {
+                material_id: mat_id,
+                explicit_params: explicit,
+                graph,
+                compiled,
+            },
+        });
+    }
+    Ok(out)
+}
+
 /// Discovers and loads an optional `<fixture>.material.json` sidecar adjacent to a `.forma` path.
 pub fn load_sidecar_material_system(
     forma_path: &std::path::Path,

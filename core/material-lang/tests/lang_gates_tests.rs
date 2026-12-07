@@ -263,4 +263,44 @@ fn sidecar_fixture_material_docs_compile_and_resolve_without_substrings() {
             .expect("resolve unbound")
             .is_none()
     );
+
+    // F-24: per-face Tag/MatId resolution partitions one multi-face mesh into distinct material regions
+    let mut multi = PolyMesh::new();
+    multi.verts.push(Vec3::new(0.0, 0.0, 0.0));
+    multi.verts.push(Vec3::new(1.0, 0.0, 0.0));
+    multi.verts.push(Vec3::new(0.0, 1.0, 0.0));
+    multi.verts.push(Vec3::new(1.0, 1.0, 0.0));
+    multi.materials.push(Material {
+        name: "woven_slot".into(),
+        ..Material::default()
+    });
+    let mut f0 = Face::new([0usize, 1, 2].as_slice(), 1, 1);
+    f0.mat_id = 0;
+    let mut f1 = Face::new([1usize, 3, 2].as_slice(), 1, 1);
+    f1.mat_id = 0;
+    f1.add_tag("accent_tag");
+    multi.faces.push(f0);
+    multi.faces.push(f1);
+
+    let regions = material_lang::resolve_face_bindings(
+        &sys,
+        &reg,
+        &multi,
+        Some("multi_part"),
+        None,
+        &BTreeMap::new(),
+    )
+    .expect("resolve per-face regions");
+    assert_eq!(
+        regions.len(),
+        2,
+        "F-24: expected 2 distinct per-face material regions, got {}",
+        regions.len()
+    );
+    let by_id: BTreeMap<String, Vec<usize>> = regions
+        .into_iter()
+        .map(|r| (r.material_id, r.face_indices))
+        .collect();
+    assert_eq!(by_id.get("m_weave").map(Vec::as_slice), Some(&[0usize][..]));
+    assert_eq!(by_id.get("m_alloy").map(Vec::as_slice), Some(&[1usize][..]));
 }

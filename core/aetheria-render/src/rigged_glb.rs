@@ -386,7 +386,10 @@ pub fn export_rigged_character_glb_textured(
                     if v.tangent[3] < 0.0 { -1.0 } else { 1.0 },
                 ]
             } else {
-                [1.0, 0.0, 0.0, 1.0]
+                let ref_axis = if n_unit.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+                let ft = ref_axis.cross(n_unit).normalize_or_zero();
+                let ft = if ft.length_squared() > 1e-6 { ft } else { Vec3::Z };
+                [ft.x, ft.y, ft.z, 1.0]
             };
             for k in 0..3 {
                 min_p[k] = min_p[k].min(v.pos[k]);
@@ -594,14 +597,12 @@ pub fn export_rigged_character_glb_textured(
             if mt.shade_exact {
                 aetheria_extra.insert("shadeExact".to_string(), json!(true));
             }
-            if mt.surface_mode != 0 {
-                let mode_str = match mt.surface_mode {
-                    1 => "face_sdf",
-                    2 => "anisotropic_strand",
-                    _ => "standard",
-                };
-                aetheria_extra.insert("surfaceMode".to_string(), json!(mode_str));
-            }
+            let mode_str = match mt.surface_mode {
+                1 => "face_sdf",
+                2 => "anisotropic_strand",
+                _ => "standard",
+            };
+            aetheria_extra.insert("surfaceMode".to_string(), json!(mode_str));
         }
         if let Some(hi) = height_tex_idx {
             aetheria_extra.insert("heightTextureIndex".to_string(), json!(hi));

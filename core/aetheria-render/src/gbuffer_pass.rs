@@ -45,6 +45,7 @@ struct GbObjectUniform {
     emissive_factor: [f32; 4],
     extra_material: [f32; 4],
     pbr_factors: [f32; 4],
+    head_forward: [f32; 4],
     id_info: [u32; 4],
 }
 
@@ -919,7 +920,9 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let mut obj_bytes = vec![0u8; items.len().max(1) * stride];
         for (i, item) in items.iter().enumerate() {
             let use_tex =
-                if matches!(item.kind, DrawKind::CutoutPart(_)) && item.texture_key.is_some() {
+                if matches!(item.kind, DrawKind::CutoutPart(_) | DrawKind::Backdrop25d)
+                    && item.texture_key.is_some()
+                {
                     3.0
                 } else if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline)
                     && item.texture_key.is_some()
@@ -997,6 +1000,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     if item.alpha_blend { 1.0 } else { item.pbr_factors[2] },
                     item.pbr_factors[3],
                 ],
+                head_forward: item.head_forward,
                 id_info: [oid, 0, 0, 0],
             };
             let s = i * stride;
@@ -1132,8 +1136,8 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 timestamp_writes: None,
             });
 
-            // 2.5D backdrops first (nocull)
-            gpass.set_pipeline(&self.nocull_pipeline);
+            // 2.5D backdrops first (alpha-blended nocull for NprV3 parity, F-15)
+            gpass.set_pipeline(&self.alpha_mtoon_nocull_pipeline);
             gpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
                 if item.kind != DrawKind::Backdrop25d {
@@ -1187,23 +1191,38 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
             }
 
-            // Double-sided CutoutPart layers
-            gpass.set_pipeline(&self.nocull_pipeline);
-            gpass.set_bind_group(0, &frame_bg, &[]);
-            for (i, item) in items.iter().enumerate() {
-                if !matches!(item.kind, DrawKind::CutoutPart(_)) {
-                    continue;
-                }
-                if let Some(gm) = meshes.get(&item.mesh_key) {
-                    gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    gpass.set_bind_group(
-                        2,
-                        item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
-                        &[],
-                    );
-                    gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                    gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    gpass.draw_indexed(0..gm.index_count, 0, 0..1);
+            // Double-sided CutoutPart layers (alpha-blended, sorted back-to-front by z_order & camera distance, F-15)
+            let mut cutout_indices: Vec<(usize, i32, f32)> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
+                    if let DrawKind::CutoutPart(z_order) = item.kind {
+                        let gm = meshes.get(&item.mesh_key)?;
+                        let world_center = (item.model * gm.center.extend(1.0)).truncate();
+                        let dist2 = world_center.distance_squared(camera.eye);
+                        Some((i, z_order, dist2))
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if !cutout_indices.is_empty() {
+                cutout_indices.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)));
+                gpass.set_pipeline(&self.alpha_mtoon_nocull_pipeline);
+                gpass.set_bind_group(0, &frame_bg, &[]);
+                for (i, _, _) in cutout_indices {
+                    let item = &items[i];
+                    if let Some(gm) = meshes.get(&item.mesh_key) {
+                        gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                        gpass.set_bind_group(
+                            2,
+                            item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                            &[],
+                        );
+                        gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        gpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                    }
                 }
             }
 
@@ -1227,17 +1246,12 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
             }
 
-            // Alpha-blended Toon / MToon layers (keeps MRT1-3 intact under transparent glass/eye overlay)
-            for ds in [false, true] {
-                gpass.set_pipeline(if ds {
-                    &self.alpha_mtoon_nocull_pipeline
-                } else {
-                    &self.alpha_mtoon_cull_pipeline
-                });
-                gpass.set_bind_group(0, &frame_bg, &[]);
-                for (i, item) in items.iter().enumerate() {
+            // Alpha-blended Toon / MToon layers sorted back-to-front (F-14)
+            let mut blend_indices: Vec<(usize, f32)> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
                     if !item.alpha_blend
-                        || item.double_sided != ds
                         || !matches!(
                             item.kind,
                             DrawKind::Toon
@@ -1246,19 +1260,37 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                                 | DrawKind::MToonNoOutline
                         )
                     {
-                        continue;
+                        return None;
                     }
-                    if let Some(gm) = meshes.get(&item.mesh_key) {
-                        gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                        gpass.set_bind_group(
-                            2,
-                            item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
-                            &[],
-                        );
-                        gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                        gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        gpass.draw_indexed(0..gm.index_count, 0, 0..1);
-                    }
+                    let gm = meshes.get(&item.mesh_key)?;
+                    let world_center = (item.model * gm.center.extend(1.0)).truncate();
+                    let dist2 = world_center.distance_squared(camera.eye);
+                    Some((i, dist2))
+                })
+                .collect();
+            blend_indices.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut active_ds: Option<bool> = None;
+            for (i, _) in blend_indices {
+                let item = &items[i];
+                if active_ds != Some(item.double_sided) {
+                    gpass.set_pipeline(if item.double_sided {
+                        &self.alpha_mtoon_nocull_pipeline
+                    } else {
+                        &self.alpha_mtoon_cull_pipeline
+                    });
+                    gpass.set_bind_group(0, &frame_bg, &[]);
+                    active_ds = Some(item.double_sided);
+                }
+                if let Some(gm) = meshes.get(&item.mesh_key) {
+                    gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                    gpass.set_bind_group(
+                        2,
+                        item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                        &[],
+                    );
+                    gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                    gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    gpass.draw_indexed(0..gm.index_count, 0, 0..1);
                 }
             }
         }

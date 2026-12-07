@@ -30,6 +30,7 @@ struct GbObjectUniform {
     emissive_factor: vec4<f32>,
     extra_material: vec4<f32>,
     pbr_factors: vec4<f32>,
+    head_forward: vec4<f32>,
     // x = object_id (u32), y..w reserved
     id_info: vec4<u32>,
 };
@@ -71,15 +72,38 @@ struct GBufferOut {
     @location(3) object_id: u32,
 };
 
+fn normal_matrix_3x3(m: mat4x4<f32>) -> mat3x3<f32> {
+    let c0 = m[0].xyz;
+    let c1 = m[1].xyz;
+    let c2 = m[2].xyz;
+    let r0 = cross(c1, c2);
+    let r1 = cross(c2, c0);
+    let r2 = cross(c0, c1);
+    let det = dot(c0, r0);
+    if (abs(det) < 1e-8) {
+        return mat3x3<f32>(c0, c1, c2);
+    }
+    let s = select(1.0, -1.0, det < 0.0);
+    return mat3x3<f32>(r0 * s, r1 * s, r2 * s);
+}
+
+fn fallback_tangent_from_normal(n: vec3<f32>) -> vec3<f32> {
+    let ref_axis = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.y) < 0.9);
+    let t = cross(ref_axis, n);
+    let l = length(t);
+    return select(vec3<f32>(0.0, 0.0, 1.0), t / max(l, 1e-6), l > 1e-6);
+}
+
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     let wp = obj.model * vec4<f32>(in.pos, 1.0);
-    let n_mat = mat3x3<f32>(
+    let lin_mat = mat3x3<f32>(
         obj.model[0].xyz,
         obj.model[1].xyz,
         obj.model[2].xyz
     );
+    let n_mat = normal_matrix_3x3(obj.model);
     let wn = normalize(n_mat * in.normal);
     let vp = frame.view * wp;
     let v_mat = mat3x3<f32>(
@@ -93,9 +117,13 @@ fn vs_main(in: VsIn) -> VsOut {
     out.view_pos = vp.xyz;
     out.view_normal = normalize(v_mat * wn);
     out.uv = in.uv * obj.uv_transform.xy + obj.uv_transform.zw;
-    let wt = n_mat * in.tangent.xyz;
+    let wt_raw = lin_mat * in.tangent.xyz;
+    let wt = wt_raw - wn * dot(wn, wt_raw);
     let wt_len = length(wt);
-    out.world_tangent = vec4<f32>(select(vec3<f32>(1.0, 0.0, 0.0), wt / max(wt_len, 1e-6), wt_len > 1e-6), in.tangent.w);
+    out.world_tangent = vec4<f32>(
+        select(fallback_tangent_from_normal(wn), wt / max(wt_len, 1e-6), wt_len > 1e-6),
+        in.tangent.w
+    );
     return out;
 }
 
@@ -142,6 +170,17 @@ fn brush_noise_3d(p: vec3<f32>) -> f32 {
     );
 }
 
+fn apply_painterly_finish(col_in: vec3<f32>, world_pos: vec3<f32>, clip_xy: vec2<f32>, ndotl: f32, p_str: f32) -> vec3<f32> {
+    let b1 = brush_noise_3d(world_pos * 14.0);
+    let b2 = brush_noise_3d(world_pos * 34.0 + vec3<f32>(4.1, 7.3, 2.9));
+    let brush = (b1 * 0.65 + b2 * 0.35) - 0.5;
+    let grain = hash31(vec3<f32>(floor(clip_xy * 0.5), 1.0)) - 0.5;
+    let term = exp(-pow((ndotl - 0.10) / 0.22, 2.0));
+    var c = col_in * (1.0 + brush * 0.14 * p_str + grain * 0.045 * p_str);
+    c = mix(c, c * vec3<f32>(1.04, 0.99, 0.93), term * 0.35 * p_str);
+    return clamp(c, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
 fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
     let bias_pos = world_pos + n * 0.008 + l * 0.006;
     let lp = frame.light_view_proj * vec4<f32>(bias_pos, 1.0);
@@ -168,14 +207,16 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
     let geom_n = normalize(in.world_normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     var uv_eff = in.uv;
+    let h_sample = textureSample(height_tex, data_sampler, in.uv).r - 0.5;
     if (obj.extra_material.x > 0.5 && obj.extra_material.y > 0.0) {
-        let h_raw = textureSampleLevel(height_tex, data_sampler, in.uv, 0.0).r - 0.5;
         let t_p = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
         if (length(t_p) > 1e-4) {
             let t_u = normalize(t_p);
             let b_u = cross(geom_n, t_u) * in.world_tangent.w;
-            let parallax = vec2<f32>(dot(v, t_u), dot(v, b_u)) * (h_raw * obj.extra_material.y);
-            uv_eff = in.uv + clamp(parallax, vec2<f32>(-0.04), vec2<f32>(0.04));
+            let h_scale = clamp(obj.extra_material.y, 0.0, 0.08);
+            let max_off = min(h_scale, 0.04);
+            let parallax = vec2<f32>(dot(v, t_u), dot(v, b_u)) * (h_sample * h_scale);
+            uv_eff = in.uv + clamp(parallax, vec2<f32>(-max_off), vec2<f32>(max_off));
         }
     }
     let tex = textureSample(face_tex, face_sampler, uv_eff);
@@ -228,8 +269,8 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
         let lit = abs(dot(n, l));
         let soft_shade = mix(0.95, 1.02, smoothstep(0.0, 0.85, lit));
         let flat_col = clamp(srgb_tex * obj.base_color.rgb, vec3<f32>(0.0), vec3<f32>(1.0));
-        out.shaded = vec4<f32>(clamp(flat_col * soft_shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
-        out.albedo = vec4<f32>(flat_col, 1.0);
+        out.shaded = vec4<f32>(clamp(flat_col * soft_shade, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
+        out.albedo = vec4<f32>(flat_col, alpha);
         out.normal_z = vec4<f32>(vn, norm_z);
         out.object_id = obj.id_info.x;
         return out;
@@ -251,22 +292,29 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
         let is_hair_angel = (obj.mtoon_params.w > 2.5) || (obj.extra_material.w > 1.5);
         var ndotl = dot(n, l);
         if (is_face_sdf) {
-            let f_len = max(length(obj.mtoon_params.xy), 0.001);
-            let head_fwd = vec3<f32>(obj.mtoon_params.x / f_len, 0.0, obj.mtoon_params.y / f_len);
+            let hf_src = select(vec2<f32>(0.0, 1.0), obj.head_forward.xz, obj.head_forward.w > 0.5);
+            let f_len = max(length(hf_src), 0.001);
+            let head_fwd = vec3<f32>(hf_src.x / f_len, 0.0, hf_src.y / f_len);
             let head_right = vec3<f32>(-head_fwd.z, 0.0, head_fwd.x);
             let lx = dot(l, head_right);
             let lz = dot(l, head_fwd);
-            let face_dir_x = clamp((in.uv.x - 0.5) * 2.0, -1.0, 1.0);
-            let nose_env = exp(-pow((in.uv.y - 0.56) / 0.16, 2.0)) * exp(-pow((in.uv.x - 0.50) / 0.09, 2.0));
-            let face_sdf_ndotl = clamp(lz * 0.78 + face_dir_x * lx * 0.68 + (0.38 - abs(face_dir_x) * 0.26) - nose_env * 0.12, -1.0, 1.0);
+            let face_dir_x = clamp(dot(geom_n, head_right), -1.0, 1.0);
+            let front_mask = smoothstep(0.25, 0.85, dot(geom_n, head_fwd));
+            let nose_env = exp(-pow(face_dir_x / 0.18, 2.0)) * exp(-pow((geom_n.y + 0.06) / 0.24, 2.0)) * front_mask;
+            let forehead_lift = smoothstep(0.15, 0.65, geom_n.y) * (1.0 - abs(face_dir_x) * 0.65) * 0.14;
+            let face_sdf_ndotl = clamp(
+                lz * 0.78 + face_dir_x * lx * 0.68 + (0.38 - abs(face_dir_x) * 0.26) - nose_env * 0.12 + forehead_lift,
+                -1.0,
+                1.0
+            );
             ndotl = mix(ndotl, face_sdf_ndotl, 0.90);
         }
         if (p_str > 0.001) {
             ndotl = ndotl + (brush_noise_3d(in.world_pos * 16.0) - 0.5) * 0.16 * p_str;
         }
-        let use_mtoon = ((obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5)) || is_hair_angel;
-        let shade_shift = select(select(0.0, 0.05, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
-        let shade_toony = select(select(0.90, 0.94, is_face_sdf), obj.mtoon_params.y, use_mtoon);
+        let use_mtoon = ((obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5)) || is_hair_angel || is_face_sdf;
+        let shade_shift = select(0.0, clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
+        let shade_toony = select(0.90, obj.mtoon_params.y, use_mtoon);
         let half_w = mix(0.28, 0.050, clamp(shade_toony, 0.0, 1.0));
         let band_lo = clamp(0.07 - shade_shift - half_w, -1.0, 0.98);
         let band_hi = max(band_lo + 0.005, 0.07 - shade_shift + half_w);
@@ -286,6 +334,10 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
         if (has_orm) {
             col = col * mix(0.32, 1.0, orm_ao);
         }
+        // NprV3 parity: Genshin warm subsurface terminator band
+        let sss_term = exp(-pow((ndotl - 0.08) / 0.14, 2.0)) * (1.0 - abs(band * 2.0 - 1.0) * 0.45);
+        let sss_w = select(0.32, 0.44, is_face_sdf);
+        col = mix(col, min(col * vec3<f32>(1.08, 0.96, 0.91) + vec3<f32>(0.020, 0.005, 0.002), vec3<f32>(1.0)), sss_term * sss_w);
         if (is_hair_angel) {
             let h_vec = normalize(l + v);
             let ndoth = max(dot(n, h_vec), 0.0);
@@ -305,8 +357,19 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
         let spec_w = select(0.06, 0.0, is_face_sdf);
         col = mix(col, min(col * 1.08 + vec3<f32>(0.02, 0.018, 0.015), vec3<f32>(1.0)), spec_band * spec_w);
         let ndotv = max(dot(n, v), 0.0);
-        let rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), 3.0) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
-        col = clamp(col + vec3<f32>(1.0, 0.96, 0.90) * rim * 0.36, vec3<f32>(0.0), vec3<f32>(1.0));
+        let rim_pow = select(3.0, max(obj.rim_color.w, 0.5), use_mtoon);
+        let rim_lift = select(0.0, obj.mtoon_params.z, use_mtoon);
+        let rim_rgb_raw = select(vec3<f32>(1.0, 0.96, 0.90), obj.rim_color.rgb, use_mtoon);
+        let rim_rgb = select(rim_rgb_raw, srgb_to_linear_vec3(rim_rgb_raw), use_mtoon);
+        let rim = pow(clamp(1.0 - ndotv + rim_lift, 0.0, 1.0), rim_pow) * smoothstep(-0.15, 0.45, ndotl) * obj.params.y;
+        col = clamp(col + rim_rgb * rim * 0.40, vec3<f32>(0.0), vec3<f32>(1.0));
+        if (p_str > 0.001) {
+            let h_vec = normalize(l + v);
+            let ndoth = max(dot(n, h_vec), 0.0);
+            let anime_sheen = smoothstep(0.84, 0.94, ndoth) * smoothstep(0.0, 0.35, ndotl);
+            col = clamp(col + vec3<f32>(1.0, 0.97, 0.92) * anime_sheen * 0.22 * p_str, vec3<f32>(0.0), vec3<f32>(1.0));
+            col = apply_painterly_finish(col, in.world_pos, in.clip_pos.xy, ndotl, p_str);
+        }
         if (obj.emissive_factor.w > 0.5) {
             col = col + tex_emissive.rgb * obj.emissive_factor.rgb;
         } else {

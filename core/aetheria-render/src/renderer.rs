@@ -62,6 +62,8 @@ struct ObjectUniform {
     extra_material: [f32; 4],
     /// `[roughness_factor, metallic_factor, alpha_blend_flag, has_scalar_pbr]`
     pbr_factors: [f32; 4],
+    /// `[hx, hy, hz, active]` world-space head forward direction for 3D face SDF.
+    head_forward: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -117,6 +119,8 @@ pub struct DrawItem {
     pub alpha_blend: bool,
     pub pbr_factors: [f32; 4],
     pub emissive_factor: [f32; 3],
+    /// `[hx, hy, hz, active]` world-space head forward vector (`active > 0.5` enables 3D face SDF orientation).
+    pub head_forward: [f32; 4],
 }
 
 impl Default for DrawItem {
@@ -149,6 +153,7 @@ impl Default for DrawItem {
             alpha_blend: false,
             pbr_factors: [1.0, 1.0, 0.0, 0.0],
             emissive_factor: [0.0, 0.0, 0.0],
+            head_forward: [0.0, 0.0, 1.0, 0.0],
         }
     }
 }
@@ -157,6 +162,7 @@ pub(crate) struct GpuMesh {
     pub(crate) vbuf: wgpu::Buffer,
     pub(crate) ibuf: wgpu::Buffer,
     pub(crate) index_count: u32,
+    pub(crate) center: Vec3,
 }
 
 struct GpuTexture {
@@ -880,12 +886,13 @@ impl RigRenderer {
         // 1x1 white fallback texture for untextured draws
         let data_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
             label: Some("rig-data-linear-sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            address_mode_w: wgpu::AddressMode::ClampToEdge,
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            address_mode_w: wgpu::AddressMode::Repeat,
             mag_filter: wgpu::FilterMode::Linear,
             min_filter: wgpu::FilterMode::Linear,
             mipmap_filter: wgpu::FilterMode::Linear,
+            anisotropy_clamp: 8,
             ..Default::default()
         });
         let (default_albedo_tex, default_albedo_view, _) = Self::create_texture_with_mips(
@@ -1073,12 +1080,29 @@ impl RigRenderer {
                 contents: bytemuck::cast_slice(&mesh.indices),
                 usage: wgpu::BufferUsages::INDEX,
             });
+        let center = if mesh.vertices.is_empty() {
+            Vec3::ZERO
+        } else {
+            let mut mn = Vec3::splat(f32::INFINITY);
+            let mut mx = Vec3::splat(f32::NEG_INFINITY);
+            for v in &mesh.vertices {
+                let p = Vec3::from_array(v.pos);
+                mn = mn.min(p);
+                mx = mx.max(p);
+            }
+            if mn.is_finite() && mx.is_finite() {
+                (mn + mx) * 0.5
+            } else {
+                Vec3::ZERO
+            }
+        };
         self.meshes.insert(
             key,
             GpuMesh {
                 vbuf,
                 ibuf,
                 index_count: mesh.indices.len() as u32,
+                center,
             },
         );
     }
@@ -1736,6 +1760,7 @@ impl RigRenderer {
                     if item.alpha_blend { 1.0 } else { item.pbr_factors[2] },
                     item.pbr_factors[3],
                 ],
+                head_forward: item.head_forward,
             };
             let start = i * stride;
             obj_bytes[start..start + obj_size].copy_from_slice(bytemuck::bytes_of(&u));
@@ -1949,17 +1974,12 @@ impl RigRenderer {
                 }
             }
 
-            // 5b. Alpha-blended Toon / MToon meshes (preserves cel/ORM/normal/emissive shading)
-            for ds in [false, true] {
-                rpass.set_pipeline(if ds {
-                    &self.toon_blend_nocull_pipeline
-                } else {
-                    &self.toon_blend_pipeline
-                });
-                rpass.set_bind_group(0, &frame_bg, &[]);
-                for (i, item) in items.iter().enumerate() {
+            // 5b. Alpha-blended Toon / MToon meshes sorted back-to-front relative to camera (F-14)
+            let mut blend_indices: Vec<(usize, f32)> = items
+                .iter()
+                .enumerate()
+                .filter_map(|(i, item)| {
                     if !item.alpha_blend
-                        || item.double_sided != ds
                         || !matches!(
                             item.kind,
                             DrawKind::Toon
@@ -1968,16 +1988,34 @@ impl RigRenderer {
                                 | DrawKind::MToonNoOutline
                         )
                     {
-                        continue;
+                        return None;
                     }
-                    if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                        let tbg = item_bgs[i];
-                        rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                        rpass.set_bind_group(2, tbg, &[]);
-                        rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                        rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                        rpass.draw_indexed(0..gm.index_count, 0, 0..1);
-                    }
+                    let gm = self.meshes.get(&item.mesh_key)?;
+                    let world_center = (item.model * gm.center.extend(1.0)).truncate();
+                    let dist2 = world_center.distance_squared(camera.eye);
+                    Some((i, dist2))
+                })
+                .collect();
+            blend_indices.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let mut active_ds: Option<bool> = None;
+            for (i, _) in blend_indices {
+                let item = &items[i];
+                if active_ds != Some(item.double_sided) {
+                    rpass.set_pipeline(if item.double_sided {
+                        &self.toon_blend_nocull_pipeline
+                    } else {
+                        &self.toon_blend_pipeline
+                    });
+                    rpass.set_bind_group(0, &frame_bg, &[]);
+                    active_ds = Some(item.double_sided);
+                }
+                if let Some(gm) = self.meshes.get(&item.mesh_key) {
+                    let tbg = item_bgs[i];
+                    rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                    rpass.set_bind_group(2, tbg, &[]);
+                    rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                    rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                    rpass.draw_indexed(0..gm.index_count, 0, 0..1);
                 }
             }
 

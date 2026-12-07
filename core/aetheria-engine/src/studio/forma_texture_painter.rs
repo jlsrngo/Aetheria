@@ -126,9 +126,19 @@ fn poly_has_complete_uvs(poly: &PolyMesh) -> bool {
             .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len())
 }
 
-/// Runs lean CPU raytraced mesh-map baking (`AmbientOcclusion`, `Thickness`, `BentNormal`, `Position`, `Id`)
-/// bounded to <=128px / 8 AO rays and transfers the raytraced channels onto [`BakedMaterialMaps`].
+/// Runs lean CPU raytraced mesh-map baking bounded to <=128px / 8 AO rays and transfers
+/// raytraced AO onto [`BakedMaterialMaps`]. Auxiliary maps (`Thickness`, `BentNormal`,
+/// `Position`, `Id`) are only raytraced when `include_aux` is true (F-18/F-21).
 pub fn enrich_baked_maps_with_mesh_maps(poly: &PolyMesh, maps: &mut BakedMaterialMaps) {
+    enrich_baked_maps_with_mesh_maps_ext(poly, maps, false);
+}
+
+/// Extended variant of [`enrich_baked_maps_with_mesh_maps`] with explicit opt-in for auxiliary maps.
+pub fn enrich_baked_maps_with_mesh_maps_ext(
+    poly: &PolyMesh,
+    maps: &mut BakedMaterialMaps,
+    include_aux: bool,
+) {
     if !poly_has_complete_uvs(poly) || maps.width == 0 || maps.height == 0 {
         return;
     }
@@ -139,20 +149,26 @@ pub fn enrich_baked_maps_with_mesh_maps(poly: &PolyMesh, maps: &mut BakedMateria
     settings.thickness_rays = 6;
     settings.padding = 4;
     settings.pull_push_diffusion = false;
-    settings.enabled = vec![
-        MeshMapKind::AmbientOcclusion,
-        MeshMapKind::Thickness,
-        MeshMapKind::BentNormal,
-        MeshMapKind::Position,
-        MeshMapKind::Id,
-    ];
+    settings.enabled = if include_aux {
+        vec![
+            MeshMapKind::AmbientOcclusion,
+            MeshMapKind::Thickness,
+            MeshMapKind::BentNormal,
+            MeshMapKind::Position,
+            MeshMapKind::Id,
+        ]
+    } else {
+        vec![MeshMapKind::AmbientOcclusion]
+    };
     let Ok(mesh_maps) = bake_mesh_maps(poly, None, &settings) else {
         return;
     };
-    maps.thickness_map = mesh_maps.thickness;
-    maps.bent_normal = mesh_maps.bent_normal;
-    maps.position_map = mesh_maps.position;
-    maps.id_map = mesh_maps.id;
+    if include_aux {
+        maps.thickness_map = mesh_maps.thickness;
+        maps.bent_normal = mesh_maps.bent_normal;
+        maps.position_map = mesh_maps.position;
+        maps.id_map = mesh_maps.id;
+    }
 
     if let Some(ref rt_ao) = mesh_maps.ao {
         let mw = maps.width.max(1) as usize;

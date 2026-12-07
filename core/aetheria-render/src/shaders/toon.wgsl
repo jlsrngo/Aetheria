@@ -29,6 +29,8 @@ struct ObjectUniform {
     extra_material: vec4<f32>,
     // x = roughness_factor, y = metallic_factor, z = alpha_blend_flag, w = has_scalar_pbr
     pbr_factors: vec4<f32>,
+    // xyz = world-space head forward direction for 3D face SDF, w = 1.0 when active
+    head_forward: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -59,22 +61,50 @@ struct VsOut {
     @location(3) world_tangent: vec4<f32>,
 };
 
+fn normal_matrix_3x3(m: mat4x4<f32>) -> mat3x3<f32> {
+    let c0 = m[0].xyz;
+    let c1 = m[1].xyz;
+    let c2 = m[2].xyz;
+    let r0 = cross(c1, c2);
+    let r1 = cross(c2, c0);
+    let r2 = cross(c0, c1);
+    let det = dot(c0, r0);
+    if (abs(det) < 1e-8) {
+        return mat3x3<f32>(c0, c1, c2);
+    }
+    let s = select(1.0, -1.0, det < 0.0);
+    return mat3x3<f32>(r0 * s, r1 * s, r2 * s);
+}
+
+fn fallback_tangent_from_normal(n: vec3<f32>) -> vec3<f32> {
+    let ref_axis = select(vec3<f32>(1.0, 0.0, 0.0), vec3<f32>(0.0, 1.0, 0.0), abs(n.y) < 0.9);
+    let t = cross(ref_axis, n);
+    let l = length(t);
+    return select(vec3<f32>(0.0, 0.0, 1.0), t / max(l, 1e-6), l > 1e-6);
+}
+
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     let wp = obj.model * vec4<f32>(in.pos, 1.0);
-    let n_mat = mat3x3<f32>(
+    let lin_mat = mat3x3<f32>(
         obj.model[0].xyz,
         obj.model[1].xyz,
         obj.model[2].xyz
     );
+    let n_mat = normal_matrix_3x3(obj.model);
+    let wn = normalize(n_mat * in.normal);
     out.clip_pos = frame.view_proj * wp;
     out.world_pos = wp.xyz;
-    out.world_normal = normalize(n_mat * in.normal);
+    out.world_normal = wn;
     out.uv = in.uv * obj.uv_transform.xy + obj.uv_transform.zw;
-    let wt = n_mat * in.tangent.xyz;
+    let wt_raw = lin_mat * in.tangent.xyz;
+    let wt = wt_raw - wn * dot(wn, wt_raw);
     let wt_len = length(wt);
-    out.world_tangent = vec4<f32>(select(vec3<f32>(1.0, 0.0, 0.0), wt / max(wt_len, 1e-6), wt_len > 1e-6), in.tangent.w);
+    out.world_tangent = vec4<f32>(
+        select(fallback_tangent_from_normal(wn), wt / max(wt_len, 1e-6), wt_len > 1e-6),
+        in.tangent.w
+    );
     return out;
 }
 
@@ -162,14 +192,16 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
     let is_v2 = frame.camera_pos.w > 1.5;
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
     var uv_eff = in.uv;
+    let h_sample = textureSample(height_tex, data_sampler, in.uv).r - 0.5;
     if (is_v2 && obj.extra_material.x > 0.5 && obj.extra_material.y > 0.0) {
-        let h_raw = textureSampleLevel(height_tex, data_sampler, in.uv, 0.0).r - 0.5;
         let t_p = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
         if (length(t_p) > 1e-4) {
             let t_u = normalize(t_p);
             let b_u = cross(geom_n, t_u) * in.world_tangent.w;
-            let parallax = vec2<f32>(dot(v, t_u), dot(v, b_u)) * (h_raw * obj.extra_material.y);
-            uv_eff = in.uv + clamp(parallax, vec2<f32>(-0.04), vec2<f32>(0.04));
+            let h_scale = clamp(obj.extra_material.y, 0.0, 0.08);
+            let max_off = min(h_scale, 0.04);
+            let parallax = vec2<f32>(dot(v, t_u), dot(v, b_u)) * (h_sample * h_scale);
+            uv_eff = in.uv + clamp(parallax, vec2<f32>(-max_off), vec2<f32>(max_off));
         }
     }
     let tex = textureSample(face_tex, face_sampler, uv_eff);
@@ -237,15 +269,18 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
         let is_hair_angel = is_v2 && ((obj.mtoon_params.w > 2.5) || (obj.extra_material.w > 1.5));
         var ndotl = dot(n, l);
         if (is_face_sdf) {
-            // Genshin-style 360° anime face SDF shadow curve: flat bright front light, crisp nose/cheek sweep at 3/4 yaw
-            let f_len = max(length(obj.mtoon_params.xy), 0.001);
-            let head_fwd = vec3<f32>(obj.mtoon_params.x / f_len, 0.0, obj.mtoon_params.y / f_len);
+            // Geometry-invariant 3D anime face SDF shadow curve (works identically on planar & LSCM UVs
+            // without overwriting mtoon_params.xy shadeShift/shadeToony).
+            let hf_src = select(vec2<f32>(0.0, 1.0), obj.head_forward.xz, obj.head_forward.w > 0.5);
+            let f_len = max(length(hf_src), 0.001);
+            let head_fwd = vec3<f32>(hf_src.x / f_len, 0.0, hf_src.y / f_len);
             let head_right = vec3<f32>(-head_fwd.z, 0.0, head_fwd.x);
             let lx = dot(l, head_right);
             let lz = dot(l, head_fwd);
-            let face_dir_x = clamp((in.uv.x - 0.5) * 2.0, -1.0, 1.0);
-            let nose_env = exp(-pow((in.uv.y - 0.56) / 0.16, 2.0)) * exp(-pow((in.uv.x - 0.50) / 0.09, 2.0));
-            let forehead_lift = (1.0 - smoothstep(0.16, 0.42, in.uv.y)) * (1.0 - abs(face_dir_x) * 0.65) * 0.14;
+            let face_dir_x = clamp(dot(geom_n, head_right), -1.0, 1.0);
+            let front_mask = smoothstep(0.25, 0.85, dot(geom_n, head_fwd));
+            let nose_env = exp(-pow(face_dir_x / 0.18, 2.0)) * exp(-pow((geom_n.y + 0.06) / 0.24, 2.0)) * front_mask;
+            let forehead_lift = smoothstep(0.15, 0.65, geom_n.y) * (1.0 - abs(face_dir_x) * 0.65) * 0.14;
             let face_sdf_ndotl = clamp(
                 lz * 0.78 + face_dir_x * lx * 0.68 + (0.38 - abs(face_dir_x) * 0.26) - nose_env * 0.12 + forehead_lift,
                 -1.0,
@@ -257,12 +292,12 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> @location(0)
             let edge_n = brush_noise_3d(in.world_pos * 16.0) - 0.5;
             ndotl = ndotl + edge_n * 0.16 * p_str;
         }
-        let use_mtoon = ((obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5)) || is_hair_angel;
-        let shade_shift = select(select(0.0, 0.05, is_face_sdf), clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
-        let shade_toony = select(select(0.90, 0.94, is_face_sdf), obj.mtoon_params.y, use_mtoon);
+        let use_mtoon = ((obj.mtoon_params.w > 0.5) && (obj.mtoon_params.w < 1.5)) || is_hair_angel || is_face_sdf;
+        let shade_shift = select(0.0, clamp(obj.mtoon_params.x, -0.22, 0.35), use_mtoon);
+        let shade_toony = select(0.90, obj.mtoon_params.y, use_mtoon);
         let half_w = mix(0.28, 0.050, clamp(shade_toony, 0.0, 1.0));
-        let band_lo = select(select(0.02, clamp(0.07 - shade_shift - half_w, -1.0, 0.98), is_face_sdf), clamp(0.07 - shade_shift - half_w, -1.0, 0.98), use_mtoon);
-        let band_hi = select(select(0.12, max(band_lo + 0.005, 0.07 - shade_shift + half_w), is_face_sdf), max(band_lo + 0.005, 0.07 - shade_shift + half_w), use_mtoon);
+        let band_lo = select(0.02, clamp(0.07 - shade_shift - half_w, -1.0, 0.98), use_mtoon);
+        let band_hi = select(0.12, max(band_lo + 0.005, 0.07 - shade_shift + half_w), use_mtoon);
         var band = smoothstep(band_lo, band_hi, ndotl);
         if (is_v2) {
             let shadow_vis = sample_shadow_pcf(in.world_pos, n, l);

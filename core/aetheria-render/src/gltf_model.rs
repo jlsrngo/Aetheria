@@ -52,8 +52,10 @@ pub struct GltfPrimitive {
     pub alpha_cutoff: f32,
     pub alpha_blend: bool,
     pub height_texture_idx: Option<usize>,
+    pub height_scale: f32,
     pub opacity_texture_idx: Option<usize>,
     pub surface_mode: u8,
+    pub surface_mode_explicit: bool,
     pub material_name: String,
     pub material_idx: Option<usize>,
     /// Authored VRM MToon outline width in world meters (`Some(0.0)` = disabled, `None` = non-VRM default).
@@ -334,8 +336,16 @@ impl LoadedGltfModel {
                         .or_else(|| (ti < textures.len()).then_some(ti))
                 };
                 let height_texture_idx = resolve_extra_tex("heightTextureIndex");
+                let height_scale = material_idx
+                    .and_then(|mi| {
+                        raw_json?
+                            .pointer(&format!("/materials/{mi}/extras/aetheria/heightScale"))?
+                            .as_f64()
+                    })
+                    .map(|v| (v as f32).clamp(0.0, 0.03))
+                    .unwrap_or(0.015);
                 let opacity_texture_idx = resolve_extra_tex("opacityTextureIndex");
-                let surface_mode = material_idx
+                let explicit_surface_mode = material_idx
                     .and_then(|mi| {
                         raw_json?
                             .pointer(&format!("/materials/{mi}/extras/aetheria/surfaceMode"))?
@@ -345,8 +355,9 @@ impl LoadedGltfModel {
                         "face_sdf" => 1u8,
                         "anisotropic_strand" => 2u8,
                         _ => 0u8,
-                    })
-                    .unwrap_or(0);
+                    });
+                let surface_mode_explicit = explicit_surface_mode.is_some();
+                let surface_mode = explicit_surface_mode.unwrap_or(0);
                 let mtoon = raw_json
                     .map(|j| parse_mtoon_material_params(j, material_idx, &material_name))
                     .unwrap_or_default();
@@ -383,8 +394,10 @@ impl LoadedGltfModel {
                     alpha_cutoff,
                     alpha_blend,
                     height_texture_idx,
+                    height_scale,
                     opacity_texture_idx,
                     surface_mode,
+                    surface_mode_explicit,
                     material_name,
                     material_idx,
                     mtoon_outline_width,

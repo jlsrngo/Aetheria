@@ -22,6 +22,7 @@ struct ObjectUniform {
     emissive_factor: vec4<f32>,
     extra_material: vec4<f32>,
     pbr_factors: vec4<f32>,
+    head_forward: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -39,15 +40,26 @@ struct VsOut {
     @builtin(position) clip_pos: vec4<f32>,
 };
 
+fn normal_matrix_3x3(m: mat4x4<f32>) -> mat3x3<f32> {
+    let c0 = m[0].xyz;
+    let c1 = m[1].xyz;
+    let c2 = m[2].xyz;
+    let r0 = cross(c1, c2);
+    let r1 = cross(c2, c0);
+    let r2 = cross(c0, c1);
+    let det = dot(c0, r0);
+    if (abs(det) < 1e-8) {
+        return mat3x3<f32>(c0, c1, c2);
+    }
+    let s = select(1.0, -1.0, det < 0.0);
+    return mat3x3<f32>(r0 * s, r1 * s, r2 * s);
+}
+
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     let world_pos = (obj.model * vec4<f32>(in.pos, 1.0)).xyz;
-    let n_mat = mat3x3<f32>(
-        obj.model[0].xyz,
-        obj.model[1].xyz,
-        obj.model[2].xyz
-    );
+    let n_mat = normal_matrix_3x3(obj.model);
     let world_n = normalize(n_mat * in.smooth_normal);
 
     // Distance-aware world extrusion clamped so close-ups never bloat and wide shots stay crisp.

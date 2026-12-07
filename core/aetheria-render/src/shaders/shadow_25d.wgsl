@@ -22,6 +22,7 @@ struct ObjectUniform {
     emissive_factor: vec4<f32>,
     extra_material: vec4<f32>,
     pbr_factors: vec4<f32>,
+    head_forward: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;

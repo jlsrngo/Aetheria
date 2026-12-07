@@ -1257,34 +1257,33 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             ]
         };
 
-        // Route shader mode via explicit `prim.surface_mode` first, then material-name heuristic fallback:
-        // 2.0 = 360° Genshin SDF face shadow (`surface_mode == 1`)
-        // 3.0 = Hair Angel-Ring anisotropic highlight (`surface_mode == 2`)
-        // 1.0 = Standard MToon matte cloth / leather / metal
-        let mtoon_params = match prim.surface_mode {
-            1 => [head_fwd.x, head_fwd.z, prim.mtoon.rim_lift, 2.0],
-            2 => [
-                prim.mtoon.shade_shift,
-                prim.mtoon.shade_toony,
-                prim.mtoon.rim_lift,
-                3.0,
-            ],
-            _ if is_head_face && tkey.is_some() => {
-                [head_fwd.x, head_fwd.z, prim.mtoon.rim_lift, 2.0]
+        // Route shader mode via explicit `prim.surface_mode` first (honoring explicit `standard` = 0, F-08),
+        // falling back to material-name heuristics only when `surfaceMode` was omitted in glTF extras.
+        // Preserve `mtoon_params.xy` (shadeShift / shadeToony) across all modes including `face_sdf` (F-09),
+        // passing `head_fwd` in dedicated `head_forward`.
+        let (mode_w, head_forward) = if prim.surface_mode_explicit {
+            match prim.surface_mode {
+                1 => (2.0, [head_fwd.x, head_fwd.y, head_fwd.z, 1.0]),
+                2 => (3.0, [0.0, 0.0, 1.0, 0.0]),
+                _ => (1.0, [0.0, 0.0, 1.0, 0.0]),
             }
-            _ if is_hair => [
-                prim.mtoon.shade_shift,
-                prim.mtoon.shade_toony,
-                prim.mtoon.rim_lift,
-                3.0,
-            ],
-            _ => [
-                prim.mtoon.shade_shift,
-                prim.mtoon.shade_toony,
-                prim.mtoon.rim_lift,
-                1.0,
-            ],
+        } else {
+            match prim.surface_mode {
+                1 => (2.0, [head_fwd.x, head_fwd.y, head_fwd.z, 1.0]),
+                2 => (3.0, [0.0, 0.0, 1.0, 0.0]),
+                _ if is_head_face && tkey.is_some() => {
+                    (2.0, [head_fwd.x, head_fwd.y, head_fwd.z, 1.0])
+                }
+                _ if is_hair => (3.0, [0.0, 0.0, 1.0, 0.0]),
+                _ => (1.0, [0.0, 0.0, 1.0, 0.0]),
+            }
         };
+        let mtoon_params = [
+            prim.mtoon.shade_shift,
+            prim.mtoon.shade_toony,
+            prim.mtoon.rim_lift,
+            mode_w,
+        ];
 
         out.push(DrawItem {
             mesh_key: mkey,
@@ -1317,7 +1316,11 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             height_texture_key: hkey,
             normal_scale: prim.normal_scale,
             ao_strength: prim.occlusion_strength,
-            height_scale: if hkey.is_some() { 0.015 } else { 0.0 },
+            height_scale: if hkey.is_some() {
+                prim.height_scale
+            } else {
+                0.0
+            },
             alpha_cutoff: if prim.alpha_cutout {
                 prim.alpha_cutoff
             } else {
@@ -1345,6 +1348,7 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             } else {
                 prim.emissive_factor
             },
+            head_forward,
         });
     }
 
@@ -1698,8 +1702,10 @@ mod tests {
                     alpha_cutoff: 0.0,
                     alpha_blend: false,
                     height_texture_idx: None,
+                    height_scale: 0.015,
                     opacity_texture_idx: None,
                     surface_mode: 0,
+                    surface_mode_explicit: false,
                     material_name: "eye_mat".into(),
                     material_idx: Some(0),
                     mtoon_outline_width: Some(0.0),

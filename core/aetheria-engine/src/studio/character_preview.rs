@@ -8,8 +8,7 @@ use crate::studio::character_style::{
     apply_toon_override, build_mtoon_spec_for_part, style_entry, style_light_dir,
 };
 use crate::studio::forma_texture_painter::{
-    bake_part_maps_for_studio, bake_part_with_material_system, paint_procedural_part_texture_png,
-    part_wants_texture,
+    bake_part_maps_for_studio, bake_part_with_material_system, part_wants_texture,
 };
 use aetheria_render::auto_weight::AutoWeightMode;
 use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
@@ -407,9 +406,7 @@ pub fn forma_auto_rig_scene_with_groups(
             match bake_part_maps_for_studio(name, poly, *color, *metallic, *emissive)? {
                 Some(maps) => encode_baked(maps, None)?,
                 None => EncodedPartMaps {
-                    albedo_png: paint_procedural_part_texture_png(
-                        name, *color, *metallic, *emissive,
-                    ),
+                    albedo_png: None,
                     normal_png: None,
                     orm_png: None,
                     ao_png: None,
