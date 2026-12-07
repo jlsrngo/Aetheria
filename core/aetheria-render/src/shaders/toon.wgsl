@@ -159,15 +159,15 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let geom_n = normalize(in.world_normal);
     let is_v2 = frame.camera_pos.w > 1.5;
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
-    let h_raw = textureSampleLevel(height_tex, data_sampler, in.uv, 0.0).r - 0.5;
     var uv_eff = in.uv;
     if (is_v2 && obj.extra_material.x > 0.5 && obj.extra_material.y > 0.0) {
+        let h_raw = textureSampleLevel(height_tex, data_sampler, in.uv, 0.0).r - 0.5;
         let t_p = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
         if (length(t_p) > 1e-4) {
             let t_u = normalize(t_p);
             let b_u = cross(geom_n, t_u) * in.world_tangent.w;
             let parallax = vec2<f32>(dot(v, t_u), dot(v, b_u)) * (h_raw * obj.extra_material.y);
-            uv_eff = clamp(in.uv + parallax, vec2<f32>(0.0), vec2<f32>(1.0));
+            uv_eff = in.uv + clamp(parallax, vec2<f32>(-0.04), vec2<f32>(0.04));
         }
     }
     let tex = textureSample(face_tex, face_sampler, uv_eff);
@@ -210,8 +210,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (obj.params.z > 1.5) {
         // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout)
         let alpha = tex.a * obj.base_color.a;
-        let cutoff = select(0.45, obj.extra_material.z, obj.extra_material.z > 0.0);
-        if (alpha < cutoff) {
+        if (obj.extra_material.z >= 0.0 && alpha < obj.extra_material.z) {
             discard;
         }
         // face_tex is Rgba8UnormSrgb -> tex.rgb is already hardware-decoded linear RGB
@@ -219,8 +218,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let base_rgb = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
         let shadow_mul = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
         let albedo = tex_rgb * base_rgb;
-        let is_face_sdf = is_v2 && (obj.mtoon_params.w > 1.5) && (obj.mtoon_params.w < 2.5);
-        let is_hair_angel = is_v2 && (obj.mtoon_params.w > 2.5);
+        let is_face_sdf = is_v2 && (((obj.mtoon_params.w > 1.5) && (obj.mtoon_params.w < 2.5)) || ((obj.extra_material.w > 0.5) && (obj.extra_material.w < 1.5)));
+        let is_hair_angel = is_v2 && ((obj.mtoon_params.w > 2.5) || (obj.extra_material.w > 1.5));
         var ndotl = dot(n, l);
         if (is_face_sdf) {
             // Genshin-style 360° anime face SDF shadow curve: flat bright front light, crisp nose/cheek sweep at 3/4 yaw

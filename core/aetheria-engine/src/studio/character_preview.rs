@@ -327,12 +327,16 @@ pub fn forma_auto_rig_scene_with_materials(
                 None => None,
             },
             height_png: match maps.height_map {
-                Some(ref hm) => Some(hm.encode_png()?),
-                None => None,
+                Some(ref hm)
+                    if hm.pixels.first().is_some_and(|&f0| hm.pixels.iter().any(|&v| v != f0)) =>
+                {
+                    Some(hm.encode_png()?)
+                }
+                _ => None,
             },
             opacity_png: match maps.opacity_map {
-                Some(ref om) => Some(om.encode_png()?),
-                None => None,
+                Some(ref om) if om.pixels.iter().any(|&v| v < 255) => Some(om.encode_png()?),
+                _ => None,
             },
             corner_tangents: Some(maps.corner_tangents),
             toon,
@@ -406,8 +410,9 @@ pub fn forma_auto_rig_scene_with_materials(
     let rig_parts: Vec<RiggedGlbPart<'_>> = converted
         .iter()
         .zip(part_textures.iter())
+        .zip(conditioned_parts.iter())
         .map(
-            |((name, _, mesh, color, metallic, roughness, emissive, bone, allowed), maps)| {
+            |(((name, _, mesh, color, metallic, roughness, emissive, bone, allowed), maps), poly)| {
                 let mut mtoon = build_mtoon_spec_for_part(
                     name,
                     *color,
@@ -419,6 +424,11 @@ pub fn forma_auto_rig_scene_with_materials(
                 if let Some(ref ovr) = maps.toon {
                     apply_toon_override(&mut mtoon, ovr);
                 }
+                let part_double_sided = poly.faces.iter().any(|f| {
+                    poly.materials
+                        .get(f.mat_id as usize)
+                        .is_some_and(|m| m.double_sided)
+                });
                 RiggedGlbPart {
                     name: name.as_str(),
                     mesh,
@@ -436,9 +446,9 @@ pub fn forma_auto_rig_scene_with_materials(
                     height_texture_png: maps.height_png.as_deref(),
                     ao_texture_png: None,
                     opacity_texture_png: maps.opacity_png.as_deref(),
-                    alpha_cutoff: None,
+                    alpha_cutoff: maps.opacity_png.as_ref().map(|_| 0.5),
                     alpha_blend: false,
-                    double_sided: false,
+                    double_sided: part_double_sided,
                     normal_scale: 1.0,
                     ao_strength: 1.0,
                     allowed_bones: Some(*allowed),

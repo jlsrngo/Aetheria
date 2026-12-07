@@ -46,6 +46,15 @@ fn gltf_linear_tex_key(cache_id: &str, tex_idx: usize) -> u64 {
     h.finish()
 }
 
+fn gltf_albedo_opacity_key(cache_id: &str, albedo_idx: Option<usize>, opacity_idx: usize) -> u64 {
+    let mut h = DefaultHasher::new();
+    0x617F_7E84u64.hash(&mut h);
+    cache_id.hash(&mut h);
+    albedo_idx.hash(&mut h);
+    opacity_idx.hash(&mut h);
+    h.finish()
+}
+
 fn gltf_orm_packed_key(
     cache_id: &str,
     mr_idx: Option<usize>,
@@ -580,19 +589,66 @@ pub fn emit_gltf_actor_with_profile_and_clip(
 ) -> std::collections::HashMap<BoneId, Mat4> {
     for mesh_def in &model.meshes {
         for prim in &mesh_def.primitives {
-            if let Some(ti) = prim.texture_idx {
-                if let Some(tex) = model.textures.get(ti) {
-                    let tk = gltf_tex_key(&model.cache_id, ti);
-                    if !renderer.has_texture(tk) {
-                        renderer.upload_rgba_texture_with_space(
-                            tk,
-                            tex.width,
-                            tex.height,
-                            &tex.rgba,
-                            TextureColorSpace::Srgb,
-                        );
+            match (prim.texture_idx, prim.opacity_texture_idx) {
+                (ti_opt, Some(opi)) => {
+                    if let Some(op_tex) = model.textures.get(opi) {
+                        let tk = gltf_albedo_opacity_key(&model.cache_id, ti_opt, opi);
+                        if !renderer.has_texture(tk) {
+                            let base_tex = ti_opt.and_then(|ti| model.textures.get(ti));
+                            let (w, h) = base_tex
+                                .map(|t| (t.width.max(1), t.height.max(1)))
+                                .unwrap_or((op_tex.width.max(1), op_tex.height.max(1)));
+                            let mut comp = vec![255u8; (w * h * 4) as usize];
+                            for y in 0..h {
+                                for x in 0..w {
+                                    let dst = ((y * w + x) * 4) as usize;
+                                    let (r, g, b, a0) = base_tex
+                                        .map(|bt| {
+                                            let sx = (x * bt.width.max(1) / w).min(bt.width - 1);
+                                            let sy = (y * bt.height.max(1) / h).min(bt.height - 1);
+                                            let si = ((sy * bt.width + sx) * 4) as usize;
+                                            (
+                                                bt.rgba[si],
+                                                bt.rgba[si + 1],
+                                                bt.rgba[si + 2],
+                                                bt.rgba[si + 3],
+                                            )
+                                        })
+                                        .unwrap_or((255, 255, 255, 255));
+                                    let ox = (x * op_tex.width.max(1) / w).min(op_tex.width - 1);
+                                    let oy = (y * op_tex.height.max(1) / h).min(op_tex.height - 1);
+                                    let op_r = op_tex.rgba[((oy * op_tex.width + ox) * 4) as usize];
+                                    comp[dst] = r;
+                                    comp[dst + 1] = g;
+                                    comp[dst + 2] = b;
+                                    comp[dst + 3] = ((a0 as u16 * op_r as u16 + 127) / 255) as u8;
+                                }
+                            }
+                            renderer.upload_rgba_texture_with_space(
+                                tk,
+                                w,
+                                h,
+                                &comp,
+                                TextureColorSpace::Srgb,
+                            );
+                        }
                     }
                 }
+                (Some(ti), None) => {
+                    if let Some(tex) = model.textures.get(ti) {
+                        let tk = gltf_tex_key(&model.cache_id, ti);
+                        if !renderer.has_texture(tk) {
+                            renderer.upload_rgba_texture_with_space(
+                                tk,
+                                tex.width,
+                                tex.height,
+                                &tex.rgba,
+                                TextureColorSpace::Srgb,
+                            );
+                        }
+                    }
+                }
+                (None, None) => {}
             }
             if let Some(ei) = prim.emissive_texture_idx {
                 if let Some(tex) = model.textures.get(ei) {
@@ -617,7 +673,7 @@ pub fn emit_gltf_actor_with_profile_and_clip(
                             tex.width,
                             tex.height,
                             &tex.rgba,
-                            TextureColorSpace::Linear,
+                            TextureColorSpace::Normal,
                         );
                     }
                 }
@@ -1006,7 +1062,11 @@ pub fn emit_gltf_actor_with_profile_and_clip(
         .unwrap_or_else(|| root_model.transform_vector3(Vec3::Z).normalize_or_zero());
 
     for (prim, mkey, component_id) in skinned_prims {
-        let tkey = prim.texture_idx.map(|ti| gltf_tex_key(&model.cache_id, ti));
+        let tkey = match (prim.texture_idx, prim.opacity_texture_idx) {
+            (ti_opt, Some(opi)) => Some(gltf_albedo_opacity_key(&model.cache_id, ti_opt, opi)),
+            (Some(ti), None) => Some(gltf_tex_key(&model.cache_id, ti)),
+            (None, None) => None,
+        };
         let nkey = prim
             .normal_texture_idx
             .map(|ni| gltf_linear_tex_key(&model.cache_id, ni));
@@ -1200,26 +1260,33 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             ]
         };
 
-        // Route shader mode via `mtoon_params.w`:
-        // 2.0 = 360° Genshin SDF face shadow (strictly matte skin, zero plastic specular)
-        // 3.0 = Hair Angel-Ring anisotropic highlight
+        // Route shader mode via explicit `prim.surface_mode` first, then material-name heuristic fallback:
+        // 2.0 = 360° Genshin SDF face shadow (`surface_mode == 1`)
+        // 3.0 = Hair Angel-Ring anisotropic highlight (`surface_mode == 2`)
         // 1.0 = Standard MToon matte cloth / leather / metal
-        let mtoon_params = if is_head_face && tkey.is_some() {
-            [head_fwd.x, head_fwd.z, prim.mtoon.rim_lift, 2.0]
-        } else if is_hair {
-            [
+        let mtoon_params = match prim.surface_mode {
+            1 => [head_fwd.x, head_fwd.z, prim.mtoon.rim_lift, 2.0],
+            2 => [
                 prim.mtoon.shade_shift,
                 prim.mtoon.shade_toony,
                 prim.mtoon.rim_lift,
                 3.0,
-            ]
-        } else {
-            [
+            ],
+            _ if is_head_face && tkey.is_some() => {
+                [head_fwd.x, head_fwd.z, prim.mtoon.rim_lift, 2.0]
+            }
+            _ if is_hair => [
+                prim.mtoon.shade_shift,
+                prim.mtoon.shade_toony,
+                prim.mtoon.rim_lift,
+                3.0,
+            ],
+            _ => [
                 prim.mtoon.shade_shift,
                 prim.mtoon.shade_toony,
                 prim.mtoon.rim_lift,
                 1.0,
-            ]
+            ],
         };
 
         out.push(DrawItem {
@@ -1254,8 +1321,13 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             normal_scale: prim.normal_scale,
             ao_strength: prim.occlusion_strength,
             height_scale: if hkey.is_some() { 0.015 } else { 0.0 },
-            alpha_cutoff: prim.alpha_cutoff,
+            alpha_cutoff: if prim.alpha_cutout {
+                prim.alpha_cutoff
+            } else {
+                -1.0
+            },
             surface_mode: prim.surface_mode,
+            double_sided: prim.double_sided,
             emissive_factor: if ekey.is_some() {
                 if prim.emissive_factor.iter().any(|&v| v > 1e-4) {
                     prim.emissive_factor

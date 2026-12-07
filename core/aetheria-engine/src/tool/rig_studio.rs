@@ -23,7 +23,7 @@ pub fn rig_studio_tool_definition() -> Value {
             "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), and `universal_build` (compile structured `ConstructionIr` -> Construction Grammar -> Construction Planner -> Forma Kernel with full quality & constraint verification)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
-        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
+        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
         "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
         "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/`." },
         "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip." },
@@ -268,6 +268,14 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }
                 if topic.eq_ignore_ascii_case("forma_gbnf") {
                     return json!({ "ok": true, "topic": "forma_gbnf", "gbnf": aetheria_render::parametric::forma_bridge::SPEC_PIPE_GBNF });
+                }
+                if topic.eq_ignore_ascii_case("material") {
+                    return json!({
+                        "ok": true,
+                        "topic": "material",
+                        "spec": material_lang::SPEC_MATERIAL,
+                        "gbnf": material_lang::SPEC_MATERIAL_GBNF
+                    });
                 }
                 if let Ok(forma_doc) = aetheria_render::parametric::forma_bridge::spec_topic(topic)
                 {
@@ -732,6 +740,17 @@ fn forma_resolve_material_system(
     if let Some(doc_json) = forma_str_arg(args, "materialDoc") {
         material_lang::eval_material_doc(&mut sys, &registry, doc_json)?;
         has_any = true;
+    }
+    if !has_any {
+        for key in ["inputPath", "scriptPath", "outputPath"] {
+            if let Some(rel) = forma_str_arg(args, key) {
+                if let Ok(abs) = resolve_isolated_path(workspace_dir, rel) {
+                    if let Some(sidecar) = material_lang::load_sidecar_material_system(&abs, &registry)? {
+                        return Ok(Some(sidecar));
+                    }
+                }
+            }
+        }
     }
     Ok(if has_any { Some(sys) } else { None })
 }

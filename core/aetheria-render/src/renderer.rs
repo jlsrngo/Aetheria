@@ -23,6 +23,7 @@ const SHADOW_MAP_SIZE: u32 = 2048;
 pub enum TextureColorSpace {
     Srgb,
     Linear,
+    Normal,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,6 +111,7 @@ pub struct DrawItem {
     pub height_scale: f32,
     pub alpha_cutoff: f32,
     pub surface_mode: u8,
+    pub double_sided: bool,
     pub emissive_factor: [f32; 3],
 }
 
@@ -137,8 +139,9 @@ impl Default for DrawItem {
             normal_scale: 1.0,
             ao_strength: 1.0,
             height_scale: 0.0,
-            alpha_cutoff: 0.0,
+            alpha_cutoff: -1.0,
             surface_mode: 0,
+            double_sided: false,
             emissive_factor: [0.0, 0.0, 0.0],
         }
     }
@@ -176,6 +179,7 @@ pub struct RigRenderer {
     shadow_depth_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     toon_pipeline: wgpu::RenderPipeline,
+    toon_nocull_pipeline: wgpu::RenderPipeline,
     face_pipeline: wgpu::RenderPipeline,
     cutout_pipeline: wgpu::RenderPipeline,
     shadow_25d_pipeline: wgpu::RenderPipeline,
@@ -581,6 +585,48 @@ impl RigRenderer {
             cache: None,
         });
 
+        let toon_nocull_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("toon-nocull-pipeline"),
+                layout: Some(&tex_pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &toon_mod,
+                    entry_point: Some("vs_main"),
+                    buffers: &[vertex_layout.clone()],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &toon_mod,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: color_format,
+                        blend: Some(wgpu::BlendState::REPLACE),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleList,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: depth_format,
+                    depth_write_enabled: true,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: MSAA_SAMPLES,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            });
+
         let face_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("face-patch-pipeline"),
             layout: Some(&tex_pipeline_layout),
@@ -848,6 +894,7 @@ impl RigRenderer {
             shadow_depth_pipeline,
             outline_pipeline,
             toon_pipeline,
+            toon_nocull_pipeline,
             face_pipeline,
             cutout_pipeline,
             shadow_25d_pipeline,
@@ -1061,6 +1108,27 @@ impl RigRenderer {
                             dst[di + c] = ((sum + 2) / 4) as u8;
                         }
                     }
+                    TextureColorSpace::Normal => {
+                        let mut nx = 0.0f32;
+                        let mut ny = 0.0f32;
+                        let mut nz = 0.0f32;
+                        for &i in &idx {
+                            nx += src[i] as f32 / 255.0 * 2.0 - 1.0;
+                            ny += src[i + 1] as f32 / 255.0 * 2.0 - 1.0;
+                            nz += src[i + 2] as f32 / 255.0 * 2.0 - 1.0;
+                        }
+                        let len = (nx * nx + ny * ny + nz * nz).sqrt();
+                        let (ux, uy, uz) = if len > 1e-4 {
+                            (nx / len, ny / len, nz / len)
+                        } else {
+                            (0.0, 0.0, 1.0)
+                        };
+                        dst[di] = ((ux * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        dst[di + 1] = ((uy * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        dst[di + 2] = ((uz * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let a_sum: u32 = idx.iter().map(|&i| src[i + 3] as u32).sum();
+                        dst[di + 3] = ((a_sum + 2) / 4) as u8;
+                    }
                 }
             }
         }
@@ -1085,7 +1153,7 @@ impl RigRenderer {
         };
         let format = match color_space {
             TextureColorSpace::Srgb => wgpu::TextureFormat::Rgba8UnormSrgb,
-            TextureColorSpace::Linear => wgpu::TextureFormat::Rgba8Unorm,
+            TextureColorSpace::Linear | TextureColorSpace::Normal => wgpu::TextureFormat::Rgba8Unorm,
         };
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("rig-rgba-tex"),
@@ -1713,25 +1781,33 @@ impl RigRenderer {
             }
 
             // 2. Opaque Toon & MToon Anime textured solids (with & without outlines)
-            rpass.set_pipeline(&self.toon_pipeline);
-            rpass.set_bind_group(0, &frame_bg, &[]);
-            for (i, item) in items.iter().enumerate() {
-                if !matches!(
-                    item.kind,
-                    DrawKind::Toon
-                        | DrawKind::ToonNoOutline
-                        | DrawKind::MToon
-                        | DrawKind::MToonNoOutline
-                ) {
-                    continue;
-                }
-                if let Some(gm) = self.meshes.get(&item.mesh_key) {
-                    let tbg = item_bgs[i];
-                    rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    rpass.set_bind_group(2, tbg, &[]);
-                    rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
-                    rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
-                    rpass.draw_indexed(0..gm.index_count, 0, 0..1);
+            for ds in [false, true] {
+                rpass.set_pipeline(if ds {
+                    &self.toon_nocull_pipeline
+                } else {
+                    &self.toon_pipeline
+                });
+                rpass.set_bind_group(0, &frame_bg, &[]);
+                for (i, item) in items.iter().enumerate() {
+                    if item.double_sided != ds
+                        || !matches!(
+                            item.kind,
+                            DrawKind::Toon
+                                | DrawKind::ToonNoOutline
+                                | DrawKind::MToon
+                                | DrawKind::MToonNoOutline
+                        )
+                    {
+                        continue;
+                    }
+                    if let Some(gm) = self.meshes.get(&item.mesh_key) {
+                        let tbg = item_bgs[i];
+                        rpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                        rpass.set_bind_group(2, tbg, &[]);
+                        rpass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        rpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        rpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                    }
                 }
             }
 

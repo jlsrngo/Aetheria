@@ -179,6 +179,7 @@ pub(crate) struct GbufferPipeline {
     resolve_bgl: wgpu::BindGroupLayout,
     solid_pipeline: wgpu::RenderPipeline,
     nocull_pipeline: wgpu::RenderPipeline,
+    alpha_pipeline: wgpu::RenderPipeline,
     outline_pipeline: wgpu::RenderPipeline,
     resolve_pipeline: wgpu::RenderPipeline,
     contact_shadow_pipeline: wgpu::RenderPipeline,
@@ -271,7 +272,20 @@ impl GbufferPipeline {
             }),
         ];
 
-        let make_gb_pipeline = |label: &str, cull: Option<wgpu::Face>| {
+        let make_gb_pipeline = |label: &str,
+                                cull: Option<wgpu::Face>,
+                                blend_zero: Option<wgpu::BlendState>,
+                                depth_write: bool| {
+            let targets_arr = [
+                Some(wgpu::ColorTargetState {
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    blend: blend_zero,
+                    write_mask: wgpu::ColorWrites::ALL,
+                }),
+                mrt_targets[1].clone(),
+                mrt_targets[2].clone(),
+                mrt_targets[3].clone(),
+            ];
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(label),
                 layout: Some(&gb_pl_layout),
@@ -284,7 +298,7 @@ impl GbufferPipeline {
                 fragment: Some(wgpu::FragmentState {
                     module: &gb_shader,
                     entry_point: Some("fs_main"),
-                    targets: &mrt_targets,
+                    targets: &targets_arr,
                     compilation_options: Default::default(),
                 }),
                 primitive: wgpu::PrimitiveState {
@@ -295,8 +309,8 @@ impl GbufferPipeline {
                 },
                 depth_stencil: Some(wgpu::DepthStencilState {
                     format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: true,
-                    depth_compare: wgpu::CompareFunction::Less,
+                    depth_write_enabled: depth_write,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
                     stencil: Default::default(),
                     bias: Default::default(),
                 }),
@@ -310,8 +324,24 @@ impl GbufferPipeline {
             })
         };
 
-        let solid_pipeline = make_gb_pipeline("nprv3-gb-solid-pipeline", Some(wgpu::Face::Back));
-        let nocull_pipeline = make_gb_pipeline("nprv3-gb-nocull-pipeline", None);
+        let solid_pipeline = make_gb_pipeline(
+            "nprv3-gb-solid-pipeline",
+            Some(wgpu::Face::Back),
+            Some(wgpu::BlendState::REPLACE),
+            true,
+        );
+        let nocull_pipeline = make_gb_pipeline(
+            "nprv3-gb-nocull-pipeline",
+            None,
+            Some(wgpu::BlendState::REPLACE),
+            true,
+        );
+        let alpha_pipeline = make_gb_pipeline(
+            "nprv3-gb-alpha-pipeline",
+            None,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
+            false,
+        );
 
         let outline_bgl = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some("nprv3-outline-bgl"),
@@ -443,7 +473,7 @@ impl GbufferPipeline {
             label: Some("nprv3-contact-shadow-shader"),
             source: wgpu::ShaderSource::Wgsl(r#"
 struct Frame { view_proj: mat4x4<f32>, view: mat4x4<f32>, camera_pos: vec4<f32>, light_dir: vec4<f32>, fog_color: vec4<f32>, light_view_proj: mat4x4<f32>, scene_params: vec4<f32> };
-struct Object { model: mat4x4<f32>, base_color: vec4<f32>, shadow_color: vec4<f32>, outline_color: vec4<f32>, params: vec4<f32>, rim_color: vec4<f32>, mtoon_params: vec4<f32>, uv_transform: vec4<f32>, id_info: vec4<u32> };
+struct Object { model: mat4x4<f32>, base_color: vec4<f32>, shadow_color: vec4<f32>, outline_color: vec4<f32>, params: vec4<f32>, rim_color: vec4<f32>, mtoon_params: vec4<f32>, uv_transform: vec4<f32>, material_flags: vec4<f32>, emissive_factor: vec4<f32>, extra_material: vec4<f32>, id_info: vec4<u32> };
 @group(0) @binding(0) var<uniform> frame: Frame;
 @group(1) @binding(0) var<uniform> object: Object;
 struct In { @location(0) pos: vec3<f32>, @location(1) normal: vec3<f32>, @location(2) smooth_normal: vec3<f32>, @location(3) uv: vec2<f32> };
@@ -536,6 +566,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             resolve_bgl,
             solid_pipeline,
             nocull_pipeline,
+            alpha_pipeline,
             outline_pipeline,
             resolve_pipeline,
             contact_shadow_pipeline,
@@ -1056,16 +1087,44 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             }
 
             // Opaque Toon & MToon solids
-            gpass.set_pipeline(&self.solid_pipeline);
+            for ds in [false, true] {
+                gpass.set_pipeline(if ds {
+                    &self.nocull_pipeline
+                } else {
+                    &self.solid_pipeline
+                });
+                gpass.set_bind_group(0, &frame_bg, &[]);
+                for (i, item) in items.iter().enumerate() {
+                    if item.double_sided != ds
+                        || !matches!(
+                            item.kind,
+                            DrawKind::Toon
+                                | DrawKind::ToonNoOutline
+                                | DrawKind::MToon
+                                | DrawKind::MToonNoOutline
+                        )
+                    {
+                        continue;
+                    }
+                    if let Some(gm) = meshes.get(&item.mesh_key) {
+                        gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
+                        gpass.set_bind_group(
+                            2,
+                            item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                            &[],
+                        );
+                        gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
+                        gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
+                        gpass.draw_indexed(0..gm.index_count, 0, 0..1);
+                    }
+                }
+            }
+
+            // Double-sided CutoutPart layers
+            gpass.set_pipeline(&self.nocull_pipeline);
             gpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(
-                    item.kind,
-                    DrawKind::Toon
-                        | DrawKind::ToonNoOutline
-                        | DrawKind::MToon
-                        | DrawKind::MToonNoOutline
-                ) {
+                if !matches!(item.kind, DrawKind::CutoutPart(_)) {
                     continue;
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
@@ -1081,11 +1140,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
             }
 
-            // Double-sided FacePatch & CutoutPart layers
-            gpass.set_pipeline(&self.nocull_pipeline);
+            // Alpha-blended FacePatch layers
+            gpass.set_pipeline(&self.alpha_pipeline);
             gpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(item.kind, DrawKind::FacePatch | DrawKind::CutoutPart(_)) {
+                if item.kind != DrawKind::FacePatch {
                     continue;
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {

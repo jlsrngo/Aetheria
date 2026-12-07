@@ -166,15 +166,15 @@ fn fs_main(in: VsOut) -> GBufferOut {
     var out: GBufferOut;
     let geom_n = normalize(in.world_normal);
     let v = normalize(frame.camera_pos.xyz - in.world_pos);
-    let h_raw = textureSampleLevel(height_tex, data_sampler, in.uv, 0.0).r - 0.5;
     var uv_eff = in.uv;
     if (obj.extra_material.x > 0.5 && obj.extra_material.y > 0.0) {
+        let h_raw = textureSampleLevel(height_tex, data_sampler, in.uv, 0.0).r - 0.5;
         let t_p = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
         if (length(t_p) > 1e-4) {
             let t_u = normalize(t_p);
             let b_u = cross(geom_n, t_u) * in.world_tangent.w;
             let parallax = vec2<f32>(dot(v, t_u), dot(v, b_u)) * (h_raw * obj.extra_material.y);
-            uv_eff = clamp(in.uv + parallax, vec2<f32>(0.0), vec2<f32>(1.0));
+            uv_eff = in.uv + clamp(parallax, vec2<f32>(-0.04), vec2<f32>(0.04));
         }
     }
     let tex = textureSample(face_tex, face_sampler, uv_eff);
@@ -227,16 +227,15 @@ fn fs_main(in: VsOut) -> GBufferOut {
 
     if (use_tex_kind > 1.5) {
         let alpha = tex.a * obj.base_color.a;
-        let cutoff = select(0.45, obj.extra_material.z, obj.extra_material.z > 0.0);
-        if (alpha < cutoff) {
+        if (obj.extra_material.z >= 0.0 && alpha < obj.extra_material.z) {
             discard;
         }
         // face_tex is Rgba8UnormSrgb -> tex.rgb is already hardware-decoded linear RGB
         let albedo_lin = tex.rgb * srgb_to_linear_vec3(obj.base_color.rgb);
         let flat_albedo_srgb = linear_to_srgb_vec3(clamp(albedo_lin, vec3<f32>(0.0), vec3<f32>(1.0)));
         let shadow_mul = srgb_to_linear_vec3(obj.shadow_color.rgb);
-        let is_face_sdf = (obj.mtoon_params.w > 1.5) && (obj.mtoon_params.w < 2.5);
-        let is_hair_angel = obj.mtoon_params.w > 2.5;
+        let is_face_sdf = ((obj.mtoon_params.w > 1.5) && (obj.mtoon_params.w < 2.5)) || ((obj.extra_material.w > 0.5) && (obj.extra_material.w < 1.5));
+        let is_hair_angel = (obj.mtoon_params.w > 2.5) || (obj.extra_material.w > 1.5);
         var ndotl = dot(n, l);
         if (is_face_sdf) {
             let f_len = max(length(obj.mtoon_params.xy), 0.001);
@@ -311,12 +310,13 @@ fn fs_main(in: VsOut) -> GBufferOut {
     }
 
     if (use_tex_kind > 0.5) {
-        if (tex.a < 0.04) {
+        let alpha = tex.a * obj.base_color.a;
+        if (alpha < 0.04) {
             discard;
         }
         let srgb_tex = linear_to_srgb_vec3(tex.rgb);
         let face_shade = mix(0.92, 1.02, smoothstep(-0.35, 0.35, dot(n, l)));
-        out.shaded = vec4<f32>(clamp(srgb_tex * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        out.shaded = vec4<f32>(clamp(srgb_tex * face_shade, vec3<f32>(0.0), vec3<f32>(1.0)), alpha);
         out.albedo = vec4<f32>(clamp(srgb_tex, vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
         out.normal_z = vec4<f32>(vn, norm_z);
         out.object_id = obj.id_info.x;

@@ -479,3 +479,425 @@ fn extended_material_bundle_roundtrip_preserves_g5a_and_aux_maps() {
     assert!(prim.opacity_texture_idx.is_some());
     assert_eq!(prim.surface_mode, 2);
 }
+
+#[test]
+fn gpu_contract_fixes_double_sided_alpha_cutoff_height_surface_mode_and_opacity() {
+    use aetheria_render::face_atlas::FaceState;
+    use aetheria_render::gltf_actor::emit_gltf_actor;
+
+    let mut renderer = RigRenderer::new().expect("headless wgpu renderer");
+    let bg = [0.05f32, 0.06, 0.08, 1.0];
+    let bg_u8 = [13u8, 15, 20];
+    let cam = Camera3D {
+        eye: Vec3::new(0.0, 0.0, 2.0),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_deg: 40.0,
+        ..Default::default()
+    };
+    let light_dir = Vec3::new(0.65, 0.25, 0.70).normalize();
+
+    let count_non_bg = |img: &[u8]| -> usize {
+        img.chunks_exact(4)
+            .filter(|px| {
+                (px[0] as i32 - bg_u8[0] as i32).abs()
+                    + (px[1] as i32 - bg_u8[1] as i32).abs()
+                    + (px[2] as i32 - bg_u8[2] as i32).abs()
+                    > 12
+            })
+            .count()
+    };
+    let mean_diff = |a: &[u8], b: &[u8]| -> f64 {
+        let mut sum = 0.0f64;
+        for (pa, pb) in a.chunks_exact(4).zip(b.chunks_exact(4)) {
+            sum += ((pa[0] as f64 - pb[0] as f64).abs()
+                + (pa[1] as f64 - pb[1] as f64).abs()
+                + (pa[2] as f64 - pb[2] as f64).abs())
+                / 3.0;
+        }
+        sum / (a.len() / 4).max(1) as f64
+    };
+
+    // 1. double_sided backface culling (NprV2 + NprV3)
+    let back_quad = MeshData {
+        vertices: vec![
+            Vertex {
+                pos: [-0.5, -0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.5, -0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.5, 0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [-0.5, 0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+        ],
+        // Reversed winding so faces point away from camera (+Z)
+        indices: vec![0, 2, 1, 0, 3, 2],
+    };
+    let front_quad_tiled = MeshData {
+        vertices: vec![
+            Vertex {
+                uv: [0.0, 2.0],
+                ..back_quad.vertices[0]
+            },
+            Vertex {
+                uv: [2.0, 2.0],
+                ..back_quad.vertices[1]
+            },
+            Vertex {
+                uv: [2.0, 0.0],
+                ..back_quad.vertices[2]
+            },
+            Vertex {
+                uv: [0.0, 0.0],
+                ..back_quad.vertices[3]
+            },
+        ],
+        indices: vec![0, 1, 2, 0, 2, 3],
+    };
+    renderer.upload_mesh(300, &back_quad);
+    renderer.upload_mesh(301, &front_quad_tiled);
+    renderer.upload_mesh(302, &uv_sphere(0.45, 20, 28));
+
+    for profile in [RenderProfile::NprV2, RenderProfile::NprV3] {
+        renderer.set_render_profile(profile);
+        let culled = renderer
+            .render_frame_rgba(
+                96,
+                96,
+                bg,
+                light_dir,
+                &cam,
+                &[DrawItem {
+                    mesh_key: 300,
+                    kind: DrawKind::MToonNoOutline,
+                    base_color: [0.9, 0.3, 0.25, 1.0],
+                    double_sided: false,
+                    ..Default::default()
+                }],
+            )
+            .expect("render culled");
+        assert_eq!(
+            count_non_bg(&culled),
+            0,
+            "{profile:?}: single-sided back-facing mesh must be culled"
+        );
+
+        let drawn = renderer
+            .render_frame_rgba(
+                96,
+                96,
+                bg,
+                light_dir,
+                &cam,
+                &[DrawItem {
+                    mesh_key: 300,
+                    kind: DrawKind::MToonNoOutline,
+                    base_color: [0.9, 0.3, 0.25, 1.0],
+                    double_sided: true,
+                    ..Default::default()
+                }],
+            )
+            .expect("render double sided");
+        assert!(
+            count_non_bg(&drawn) > 400,
+            "{profile:?}: double_sided=true must render back-facing quad"
+        );
+    }
+
+    // 2. alpha_cutoff=-1.0 (OPAQUE) vs 0.5 (MASK)
+    let size = 64u32;
+    let mut split_alpha = vec![0u8; (size * size * 4) as usize];
+    let mut stripe_albedo = vec![0u8; (size * size * 4) as usize];
+    let mut high_height = vec![0u8; (size * size * 4) as usize];
+    for y in 0..size {
+        for x in 0..size {
+            let idx = ((y * size + x) * 4) as usize;
+            let a = if x < size / 2 { 20 } else { 240 };
+            split_alpha[idx..idx + 4].copy_from_slice(&[230, 80, 60, a]);
+            let c = if ((x / 8) + (y / 8)) % 2 == 0 {
+                [230, 210, 180, 255]
+            } else {
+                [45, 75, 120, 255]
+            };
+            stripe_albedo[idx..idx + 4].copy_from_slice(&c);
+            high_height[idx..idx + 4].copy_from_slice(&[255, 255, 255, 255]);
+        }
+    }
+    renderer.upload_rgba_texture_with_space(310, size, size, &split_alpha, TextureColorSpace::Srgb);
+    renderer.upload_rgba_texture_with_space(311, size, size, &stripe_albedo, TextureColorSpace::Srgb);
+    renderer.upload_rgba_texture_with_space(312, size, size, &high_height, TextureColorSpace::Linear);
+
+    renderer.set_render_profile(RenderProfile::NprV2);
+    let opaque_img = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            light_dir,
+            &cam,
+            &[DrawItem {
+                mesh_key: 301,
+                kind: DrawKind::MToonNoOutline,
+                texture_key: Some(310),
+                alpha_cutoff: -1.0,
+                ..Default::default()
+            }],
+        )
+        .expect("render opaque");
+    let mask_img = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            light_dir,
+            &cam,
+            &[DrawItem {
+                mesh_key: 301,
+                kind: DrawKind::MToonNoOutline,
+                texture_key: Some(310),
+                alpha_cutoff: 0.5,
+                ..Default::default()
+            }],
+        )
+        .expect("render masked");
+    let opaque_cnt = count_non_bg(&opaque_img);
+    let mask_cnt = count_non_bg(&mask_img);
+    assert!(
+        opaque_cnt > mask_cnt + 200 && mask_cnt > 200,
+        "alpha_cutoff=-1.0 ({opaque_cnt}) must keep low-alpha texels discarded at 0.5 ({mask_cnt})"
+    );
+
+    // 3. height parallax shifts UV under oblique view and preserves tiled UV > 1.0
+    let oblique_cam = Camera3D {
+        eye: Vec3::new(0.85, 0.35, 1.5),
+        target: Vec3::ZERO,
+        up: Vec3::Y,
+        fov_deg: 40.0,
+        ..Default::default()
+    };
+    let no_parallax = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            light_dir,
+            &oblique_cam,
+            &[DrawItem {
+                mesh_key: 301,
+                kind: DrawKind::MToonNoOutline,
+                texture_key: Some(311),
+                ..Default::default()
+            }],
+        )
+        .expect("render flat");
+    let with_parallax = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            light_dir,
+            &oblique_cam,
+            &[DrawItem {
+                mesh_key: 301,
+                kind: DrawKind::MToonNoOutline,
+                texture_key: Some(311),
+                height_texture_key: Some(312),
+                height_scale: 0.04,
+                ..Default::default()
+            }],
+        )
+        .expect("render parallax");
+    let parallax_delta = mean_diff(&no_parallax, &with_parallax);
+    assert!(
+        parallax_delta > 2.0,
+        "height map parallax produced insufficient shift ({parallax_delta:.2})"
+    );
+
+    // 4. surface_mode (0 standard, 1 face_sdf, 2 hair anisotropic) yields distinct shading
+    let white_raw = [255u8, 255, 255, 255].repeat(8 * 8);
+    renderer.upload_rgba_texture_with_space(314, 8, 8, &white_raw, TextureColorSpace::Srgb);
+    let mode_light = Vec3::new(0.55, 0.65, 0.52).normalize();
+    let mut mode_imgs = Vec::new();
+    for mode in [0u8, 1u8, 2u8] {
+        let img = renderer
+            .render_frame_rgba(
+                96,
+                96,
+                bg,
+                mode_light,
+                &cam,
+                &[DrawItem {
+                    mesh_key: 302,
+                    kind: DrawKind::MToonNoOutline,
+                    texture_key: Some(314),
+                    base_color: [0.85, 0.72, 0.65, 1.0],
+                    shadow_color: [0.45, 0.35, 0.40, 1.0],
+                    mtoon_params: [0.0, 0.9, 0.0, 1.0],
+                    surface_mode: mode,
+                    ..Default::default()
+                }],
+            )
+            .expect("render surface mode");
+        mode_imgs.push(img);
+    }
+    assert!(
+        mean_diff(&mode_imgs[0], &mode_imgs[1]) > 0.25,
+        "surface_mode=1 (face_sdf) must differ from standard shading"
+    );
+    assert!(
+        mean_diff(&mode_imgs[0], &mode_imgs[2]) > 0.25,
+        "surface_mode=2 (anisotropic) must differ from standard shading"
+    );
+
+    // 5. opacity_texture_idx compositing via export_rigged_character_glb_textured + emit_gltf_actor
+    let box_geo = box_mesh([0.22, 0.28, 0.18]);
+    let skel = WorldSkeleton::solve(&SkeletonPose::default(), Default::default(), 1.0);
+    let albedo_png = solid_png(8, 8, [220, 70, 60, 255]);
+    let op_zero_png = solid_png(8, 8, [0, 0, 0, 255]);
+    let op_full_png = solid_png(8, 8, [255, 255, 255, 255]);
+
+    for (tag, op_png, expect_visible) in [
+        ("op_zero", &op_zero_png, false),
+        ("op_full", &op_full_png, true),
+    ] {
+        let glb = export_rigged_character_glb_textured(
+            &[RiggedGlbPart {
+                name: tag,
+                mesh: &box_geo,
+                base_color_rgba: [1.0, 1.0, 1.0, 1.0],
+                metallic: 0.0,
+                roughness: 0.8,
+                primary_bone: Some("SpineUpper"),
+                emissive_rgb: [0.0, 0.0, 0.0],
+                projected: false,
+                back_uv: None,
+                part_texture_png: Some(&albedo_png),
+                normal_texture_png: None,
+                orm_texture_png: None,
+                emissive_texture_png: None,
+                height_texture_png: None,
+                ao_texture_png: None,
+                opacity_texture_png: Some(op_png),
+                alpha_cutoff: Some(0.5),
+                alpha_blend: false,
+                double_sided: true,
+                normal_scale: 1.0,
+                ao_strength: 1.0,
+                allowed_bones: None,
+                mtoon: None,
+            }],
+            &skel,
+            AutoWeightMode::GeodesicVoxel,
+            None,
+        )
+        .expect("export opacity glb");
+        let model = LoadedGltfModel::load_from_bytes(&glb, tag).expect("load opacity glb");
+        let mut items = Vec::new();
+        emit_gltf_actor(
+            tag,
+            &model,
+            &skel,
+            Vec3::ZERO,
+            Vec3::ZERO,
+            0.0,
+            1.0,
+            0.0,
+            0.0,
+            "idle",
+            None,
+            &FaceState::default(),
+            &mut renderer,
+            &mut items,
+        );
+        assert!(
+            items.iter().any(|it| it.alpha_cutoff > 0.4 && it.texture_key.is_some()),
+            "{tag}: emit_gltf_actor should emit cutout textured DrawItem"
+        );
+        let box_cam = Camera3D {
+            eye: Vec3::new(0.0, 0.75, 2.2),
+            target: Vec3::new(0.0, 0.75, 0.0),
+            up: Vec3::Y,
+            fov_deg: 50.0,
+            ..Default::default()
+        };
+        let rendered = renderer
+            .render_frame_rgba(96, 96, bg, light_dir, &box_cam, &items)
+            .expect("render opacity gltf");
+        let vis = count_non_bg(&rendered);
+        if expect_visible {
+            assert!(vis > 150, "{tag}: full opacity should render box pixels (got {vis})");
+        } else {
+            assert_eq!(vis, 0, "{tag}: zero opacity should cutout entire box");
+        }
+    }
+
+    // 6. FacePatch alpha blending in NprV3 G-buffer pass
+    let semi_raw = vec![30u8, 230, 40, 128].repeat(64);
+    renderer.upload_rgba_texture_with_space(313, 8, 8, &semi_raw, TextureColorSpace::Srgb);
+    let solid_red_quad = MeshData {
+        vertices: front_quad_tiled
+            .vertices
+            .iter()
+            .map(|v| Vertex {
+                pos: [v.pos[0], v.pos[1], -0.05],
+                ..*v
+            })
+            .collect(),
+        indices: front_quad_tiled.indices.clone(),
+    };
+    renderer.upload_mesh(303, &solid_red_quad);
+    renderer.set_render_profile(RenderProfile::NprV3);
+    let blended = renderer
+        .render_frame_rgba(
+            96,
+            96,
+            bg,
+            light_dir,
+            &cam,
+            &[
+                DrawItem {
+                    mesh_key: 303,
+                    kind: DrawKind::ToonNoOutline,
+                    base_color: [0.95, 0.1, 0.1, 1.0],
+                    shadow_color: [0.95, 0.1, 0.1, 1.0],
+                    ..Default::default()
+                },
+                DrawItem {
+                    mesh_key: 301,
+                    kind: DrawKind::FacePatch,
+                    texture_key: Some(313),
+                    base_color: [1.0, 1.0, 1.0, 1.0],
+                    shadow_color: [1.0, 1.0, 1.0, 1.0],
+                    ..Default::default()
+                },
+            ],
+        )
+        .expect("render nprv3 facepatch");
+    let center = ((48 * 96 + 48) * 4) as usize;
+    assert!(
+        blended[center] > 70 && blended[center + 1] > 70,
+        "NprV3 FacePatch should alpha-blend red bg with semi-transparent green (rgb={:?})",
+        &blended[center..center + 3]
+    );
+}
+
