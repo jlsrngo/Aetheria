@@ -829,6 +829,47 @@ pub fn validate_graph(graph: &MaterialGraph, path: &str) -> Result<Vec<String>, 
                     }
                 }
             }
+            NodeOp::Blend { factor, .. } => {
+                if !factor.is_finite() {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}.factor: non-finite blend factor"
+                    ));
+                }
+            }
+            NodeOp::Levels {
+                in_low,
+                in_high,
+                gamma,
+                out_low,
+                out_high,
+                ..
+            } => {
+                if ![*in_low, *in_high, *gamma, *out_low, *out_high]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || *gamma <= 0.0
+                    || (*in_high - *in_low).abs() < 1e-6
+                {
+                    return Err(format!("[PERIKSA] {path}.nodes.{nid}: invalid levels range"));
+                }
+            }
+            NodeOp::WearMask {
+                level,
+                softness,
+                noise_amount,
+                noise_scale,
+                ..
+            } => {
+                if ![*level, *softness, *noise_amount, *noise_scale]
+                    .iter()
+                    .all(|v| v.is_finite())
+                    || *noise_scale <= 0.0
+                {
+                    return Err(format!(
+                        "[PERIKSA] {path}.nodes.{nid}: invalid wear_mask parameters"
+                    ));
+                }
+            }
             _ => {}
         }
     }

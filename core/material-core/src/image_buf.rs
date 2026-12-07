@@ -35,6 +35,9 @@ impl TextureRgba {
 
     #[inline]
     pub fn get(&self, x: u32, y: u32) -> [f32; 4] {
+        if x >= self.width || y >= self.height {
+            return [0.0; 4];
+        }
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
         [
             self.pixels[idx] as f32 / 255.0,
@@ -425,6 +428,12 @@ impl DilationMap {
         }
         let s = *self.src.get((y * self.width + x) as usize)?;
         (s != Self::NONE).then(|| (s % self.width, s / self.width))
+    }
+
+    /// Returns `true` if flat texel `idx` is valid (covered or filled by BFS dilation).
+    #[inline]
+    pub fn is_filled(&self, idx: usize) -> bool {
+        self.src.get(idx).copied().is_some_and(|s| s != Self::NONE)
     }
 }
 

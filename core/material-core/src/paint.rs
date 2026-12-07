@@ -52,6 +52,7 @@ pub struct PaintCanvas {
     pub metallic: Vec<f32>,
     pub height_val: Vec<f32>,
     pub covered: Vec<bool>,
+    base_height: Vec<f32>,
 }
 
 #[inline]
@@ -93,6 +94,7 @@ impl PaintCanvas {
             metallic: vec![0.0; total],
             height_val: vec![0.5; total],
             covered: vec![true; total],
+            base_height: vec![0.5; total],
         }
     }
 
@@ -125,6 +127,7 @@ impl PaintCanvas {
             Some(c) if c.len() == total => c.to_vec(),
             _ => vec![true; total],
         };
+        let base_height = height_val.clone();
         Self {
             width: maps.width,
             height: maps.height,
@@ -133,6 +136,7 @@ impl PaintCanvas {
             metallic,
             height_val,
             covered: cov,
+            base_height,
         }
     }
 
@@ -210,15 +214,16 @@ pub fn rasterize_3d_stamp(
     let wn = if world_normal.len_sq() > 1e-12 {
         world_normal.normalized()
     } else {
-        Vec3::Y
+        Vec3::Z
     };
     let mut best_dist = vec![f32::INFINITY; cw * ch];
     let wf = cw as f32;
     let hf = ch as f32;
-    let tris = bvh.tris();
 
     for ti in hits {
-        let tr = &tris[ti];
+        let Some(tr) = bvh.tri_by_id(ti) else {
+            continue;
+        };
         if tr.geo_normal.dot(wn) <= -0.15 {
             continue;
         }
@@ -317,13 +322,63 @@ pub fn commit_paint_onto_maps(canvas: &PaintCanvas, maps: &mut BakedMaterialMaps
         }
     }
 
+    let cw = canvas.width as usize;
+    let ch = canvas.height as usize;
+    let height_changed = canvas
+        .base_height
+        .len()
+        == total
+        && (0..total).any(|i| canvas.covered[i] && (canvas.height_val[i] - canvas.base_height[i]).abs() > 1e-4);
+    if height_changed {
+        let mut orig_normals = Vec::with_capacity(total);
+        for i in 0..total {
+            let x = (i % cw) as u32;
+            let y = (i / cw) as u32;
+            let p = maps.normal.get(x, y);
+            orig_normals.push([p[0], p[1], p[2]]);
+        }
+        for y in 0..ch {
+            for x in 0..cw {
+                let i = y * cw + x;
+                if !canvas.covered[i] {
+                    continue;
+                }
+                let dh = |nx: usize, ny: usize| -> f32 {
+                    let ni = ny * cw + nx;
+                    if canvas.covered[ni] {
+                        canvas.height_val[ni] - canvas.base_height[ni]
+                    } else {
+                        canvas.height_val[i] - canvas.base_height[i]
+                    }
+                };
+                let dx = (dh((x + 1).min(cw - 1), y) - dh(x.saturating_sub(1), y)) * 4.0;
+                let dy = (dh(x, (y + 1).min(ch - 1)) - dh(x, y.saturating_sub(1))) * 4.0;
+                if dx.abs() < 1e-5 && dy.abs() < 1e-5 {
+                    continue;
+                }
+                let len = (dx * dx + dy * dy + 1.0).sqrt();
+                let bump = [
+                    (-dx / len) * 0.5 + 0.5,
+                    (-dy / len) * 0.5 + 0.5,
+                    (1.0 / len) * 0.5 + 0.5,
+                ];
+                let combined = crate::blend::rnm(orig_normals[i], bump);
+                maps.normal.set(x as u32, y as u32, [combined[0], combined[1], combined[2], 1.0]);
+            }
+        }
+    }
+
     let dmap = DilationMap::new(&canvas.covered, canvas.width, canvas.height, Some(8));
     dmap.apply_rgba_rgb_only(&mut maps.albedo.pixels);
+    if height_changed {
+        dmap.apply_rgba_rgb_only(&mut maps.normal.pixels);
+    }
     dmap.apply_rgba_rgb_only(&mut maps.orm.pixels);
     dmap.apply(&mut hm.pixels, 1);
 
     for (i, &a) in saved_alpha.iter().enumerate() {
         maps.albedo.pixels[i * 4 + 3] = a;
+        maps.normal.pixels[i * 4 + 3] = 255;
         maps.orm.pixels[i * 4 + 3] = 255;
     }
     maps.height_map = Some(hm);

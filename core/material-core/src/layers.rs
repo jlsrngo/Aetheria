@@ -154,7 +154,7 @@ pub fn evaluate_smart_mask(def: &SmartMaskDef, maps: &BakedMeshMaps, _mesh: &Pol
     let w = maps.width as usize;
     let h = maps.height as usize;
     let total = w * h;
-    if total == 0 {
+    if total == 0 || maps.covered.len() < total {
         return Vec::new();
     }
 
@@ -338,7 +338,7 @@ fn pos_and_wn_at(maps: &BakedMeshMaps, i: usize) -> ([f32; 3], [f32; 3]) {
             (n.pixels[b + 2] as f32 / 255.0) * 2.0 - 1.0,
         ]
     } else {
-        [0.0, 1.0, 0.0]
+        [0.0, 0.0, 1.0]
     };
     (pos, wn)
 }
@@ -358,6 +358,11 @@ pub fn bake_smart_material(
         ));
     }
     let w = maps.width as usize;
+    let h = maps.height as usize;
+    let total = w * h;
+    if w == 0 || h == 0 || maps.covered.len() < total {
+        return Err("[PERIKSA] bake_smart_material: invalid map dimensions or coverage mask".into());
+    }
     let h = maps.height as usize;
     let total = w * h;
     let corner_tangents = forma_core::enhanced::uv_gbuffer::compute_corner_tangents(mesh)?;
@@ -453,15 +458,26 @@ pub fn bake_smart_material(
             for y in 0..h {
                 for x in 0..w {
                     let i = y * w + x;
+                    if !maps.covered[i] {
+                        continue;
+                    }
                     let m = layer_mask.as_ref().map_or(1.0, |v| v[i]);
                     let weight = (layer.opacity * m).clamp(0.0, 1.0);
                     if weight <= 1e-5 {
                         continue;
                     }
-                    let xp = layer_h[y * w + (x + 1).min(w - 1)];
-                    let xm = layer_h[y * w + x.saturating_sub(1)];
-                    let yp = layer_h[(y + 1).min(h - 1) * w + x];
-                    let ym = layer_h[y.saturating_sub(1) * w + x];
+                    let sample_h = |nx: usize, ny: usize| -> f32 {
+                        let ni = ny * w + nx;
+                        if maps.covered[ni] {
+                            layer_h[ni]
+                        } else {
+                            layer_h[i]
+                        }
+                    };
+                    let xp = sample_h((x + 1).min(w - 1), y);
+                    let xm = sample_h(x.saturating_sub(1), y);
+                    let yp = sample_h(x, (y + 1).min(h - 1));
+                    let ym = sample_h(x, y.saturating_sub(1));
                     let dx = (xp - xm) * 4.0;
                     let dy = (yp - ym) * 4.0;
                     let len = (dx * dx + dy * dy + 1.0).sqrt();
@@ -474,7 +490,16 @@ pub fn bake_smart_material(
                         BlendMode::NormalMapDetail => rnm(normal_acc[i], detail),
                         other => blend3(other, normal_acc[i], detail),
                     };
-                    normal_acc[i] = mix3(normal_acc[i], combined, weight);
+                    let mixed = mix3(normal_acc[i], combined, weight);
+                    let nx = mixed[0] * 2.0 - 1.0;
+                    let ny = mixed[1] * 2.0 - 1.0;
+                    let nz = mixed[2] * 2.0 - 1.0;
+                    let nl = (nx * nx + ny * ny + nz * nz).sqrt();
+                    normal_acc[i] = if nl > 1e-4 {
+                        [nx / nl * 0.5 + 0.5, ny / nl * 0.5 + 0.5, nz / nl * 0.5 + 0.5]
+                    } else {
+                        [0.5, 0.5, 1.0]
+                    };
                 }
             }
         }
@@ -519,7 +544,16 @@ pub fn bake_smart_material(
             } else {
                 normal_acc[i]
             };
-            normal.set(x, y, [base_n[0], base_n[1], base_n[2], 1.0]);
+            let bnx = base_n[0] * 2.0 - 1.0;
+            let bny = base_n[1] * 2.0 - 1.0;
+            let bnz = base_n[2] * 2.0 - 1.0;
+            let bnl = (bnx * bnx + bny * bny + bnz * bnz).sqrt();
+            let norm_n = if bnl > 1e-4 {
+                [bnx / bnl * 0.5 + 0.5, bny / bnl * 0.5 + 0.5, bnz / bnl * 0.5 + 0.5]
+            } else {
+                [0.5, 0.5, 1.0]
+            };
+            normal.set(x, y, [norm_n[0], norm_n[1], norm_n[2], 1.0]);
             let o_i = i * 4;
             orm.pixels[o_i] = ao_v;
             orm.pixels[o_i + 1] = clamp_u8(roughness[i]);

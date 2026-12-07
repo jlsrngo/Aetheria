@@ -20,7 +20,7 @@
     ]
   },
   {
-    "id": "military_paint",
+    "id": "olive_drab_paint",
     "label": "Olive Enamel Worn",
     "category": "Metal",
     "layers": [
@@ -57,7 +57,7 @@
     ]
   },
   {
-    "id": "bronze_statue",
+    "id": "patina_bronze",
     "label": "Bronze Patina",
     "category": "Metal",
     "layers": [
@@ -90,7 +90,7 @@
     "category": "Metal",
     "layers": [
       { "name": "Mirror Chrome", "base_color": [0.55, 0.556, 0.554], "roughness": 0.06, "metallic": 1.0 },
-      { "name": "Surface Smudges", "base_color": [0.52, 0.52, 0.53], "roughness": 0.38, "metallic": 0.85, "mask_id": "fingerprints", "opacity": 0.65 }
+      { "name": "Surface Smudges", "base_color": [0.52, 0.52, 0.53], "roughness": 0.38, "metallic": 0.85, "mask_id": "smudge_prints", "opacity": 0.65 }
     ]
   },
   {
@@ -122,7 +122,7 @@
     ]
   },
   {
-    "id": "brick_mossy",
+    "id": "mossy_masonry",
     "label": "Baked Clay Mossy",
     "category": "Mineral",
     "layers": [

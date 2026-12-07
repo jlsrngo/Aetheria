@@ -378,6 +378,17 @@ pub fn fix_uv_seams_f32(
         (covered.get(idx) == Some(&true)).then_some(idx)
     };
 
+    let nudge_inward = |p: [f32; 2], interior: [f32; 2]| -> [f32; 2] {
+        let dx = (interior[0] - p[0]) * wf;
+        let dy = (interior[1] - p[1]) * hf;
+        let len = dx.hypot(dy);
+        if len > 1e-4 {
+            [p[0] + (dx / len) * (0.75 / wf), p[1] + (dy / len) * (0.75 / hf)]
+        } else {
+            p
+        }
+    };
+
     for s in seams {
         let len_a = ((s.a_uv[1][0] - s.a_uv[0][0]) * wf).hypot((s.a_uv[1][1] - s.a_uv[0][1]) * hf);
         let len_b = ((s.b_uv[1][0] - s.b_uv[0][0]) * wf).hypot((s.b_uv[1][1] - s.b_uv[0][1]) * hf);
@@ -387,15 +398,20 @@ pub fn fix_uv_seams_f32(
             .clamp(1.0, width.max(height) as f32 * 2.0) as usize;
         for step in 0..=steps {
             let t = step as f32 / steps as f32;
-            let ua = [
+            let ua_edge = [
                 s.a_uv[0][0] + (s.a_uv[1][0] - s.a_uv[0][0]) * t,
                 s.a_uv[0][1] + (s.a_uv[1][1] - s.a_uv[0][1]) * t,
             ];
-            let ub = [
+            let ub_edge = [
                 s.b_uv[0][0] + (s.b_uv[1][0] - s.b_uv[0][0]) * t,
                 s.b_uv[0][1] + (s.b_uv[1][1] - s.b_uv[0][1]) * t,
             ];
-            if let (Some(ia), Some(ib)) = (texel(ua[0], ua[1]), texel(ub[0], ub[1])) {
+            let ua = nudge_inward(ua_edge, s.interior_a);
+            let ub = nudge_inward(ub_edge, s.interior_b);
+            if let (Some(ia), Some(ib)) = (
+                texel(ua[0], ua[1]).or_else(|| texel(ua_edge[0], ua_edge[1])),
+                texel(ub[0], ub[1]).or_else(|| texel(ub_edge[0], ub_edge[1])),
+            ) {
                 let va = source[ia];
                 let vb = source[ib];
                 let avg = 0.5 * (va + vb);
@@ -448,16 +464,13 @@ pub fn bake_mesh_maps(
     let need_height = settings.is_enabled(MeshMapKind::Height);
     let need_opacity = settings.is_enabled(MeshMapKind::Opacity);
 
-    let reach = if let Some(hp) = high {
-        per_vertex_face_reach(low, &cage_reach(low, hp, active_bvh))
+    let vertex_reach = if let Some(hp) = high {
+        cage_reach(low, hp, active_bvh)
     } else {
         Vec::new()
     };
-    let max_reach_val = reach
-        .iter()
-        .map(|r| r[0])
-        .fold(diag * 0.02, f64::max)
-        .max(1e-4);
+    let reach = per_vertex_face_reach(low, &vertex_reach);
+    let fallback_reach = diag * 0.02;
 
     let mut wn_f32 = vec![0.5f32; total * 3];
     let mut ts_f32 = vec![0.5f32; total * 3];
@@ -479,19 +492,30 @@ pub fn bake_mesh_maps(
         };
 
         let mut trace_pt = low_pt;
+        let mut transferred_from_high = false;
         if let Some(hp) = high {
+            let interp_reach = gbuf
+                .texel_corners_and_bary(low, i)
+                .map(|([v0, v1, v2], [b0, b1, b2])| {
+                    let r0 = reach.get(v0).map_or(fallback_reach, |r| r[0]);
+                    let r1 = reach.get(v1).map_or(fallback_reach, |r| r[0]);
+                    let r2 = reach.get(v2).map_or(fallback_reach, |r| r[0]);
+                    (r0 * b0 + r1 * b1 + r2 * b2).max(1e-4)
+                })
+                .unwrap_or(fallback_reach);
             let f_reach = if settings.max_frontal > 0.0 {
                 settings.max_frontal
             } else {
-                max_reach_val
+                interp_reach
             };
             let r_reach = if settings.max_rear > 0.0 {
                 settings.max_rear
             } else {
-                max_reach_val
+                interp_reach
             };
             if let Some(hit) = tracer.transfer(hp, &low_pt, f_reach, r_reach) {
                 trace_pt = hit.surface;
+                transferred_from_high = true;
                 if need_height {
                     raw_signed_h[i] = hit.signed_height;
                     max_abs_h = max_abs_h.max(hit.signed_height.abs());
@@ -522,7 +546,12 @@ pub fn bake_mesh_maps(
             pos_f32[i * 3 + 2] = ((p.z - bmin.z) / bsize.z).clamp(0.0, 1.0) as f32;
         }
         if need_id {
-            let mat = low.materials.get(trace_pt.mat_id as usize);
+            let mat_owner = if transferred_from_high {
+                high.unwrap_or(low)
+            } else {
+                low
+            };
+            let mat = mat_owner.materials.get(trace_pt.mat_id as usize);
             let c = material_id_color(trace_pt.mat_id, mat);
             id_rgb[i * 3] = c[0];
             id_rgb[i * 3 + 1] = c[1];
@@ -600,11 +629,12 @@ pub fn bake_mesh_maps(
         res,
         (settings.padding > 0).then_some(settings.padding),
     );
+    let dilated_covered: Vec<bool> = (0..total).map(|i| dmap.is_filled(i)).collect();
 
     let finish_rgb = |mut buf: Vec<f32>, normalize_vec: bool| -> TextureRgba {
         dmap.apply(&mut buf, 3);
         if settings.pull_push_diffusion {
-            diffuse_f32_pull_push(&mut buf, 3, w, h, &gbuf.covered);
+            diffuse_f32_pull_push(&mut buf, 3, w, h, &dilated_covered);
         }
         let mut pixels = vec![0u8; total * 4];
         for i in 0..total {
@@ -639,7 +669,7 @@ pub fn bake_mesh_maps(
     let finish_gray = |mut buf: Vec<f32>| -> TextureGray {
         dmap.apply(&mut buf, 1);
         if settings.pull_push_diffusion {
-            diffuse_f32_pull_push(&mut buf, 1, w, h, &gbuf.covered);
+            diffuse_f32_pull_push(&mut buf, 1, w, h, &dilated_covered);
         }
         TextureGray {
             width: res,

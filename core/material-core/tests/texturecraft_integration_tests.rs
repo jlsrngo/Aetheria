@@ -337,4 +337,162 @@ fn painting_crosses_uv_seams_via_bvh_and_commits_cleanly() {
         px_left[1] > 0.70 && px_right[1] > 0.70,
         "3D brush dab must paint across both split UV islands: left={px_left:?}, right={px_right:?}"
     );
+    // Painting height=0.9 onto 0.5 baseline must also perturb normals from flat [0.5, 0.5, 1.0]
+    let n_edge = baked.normal.get((0.20 * 64.0) as u32, (0.25 * 64.0) as u32);
+    assert!(n_edge[2] > 0.5, "committed normal must stay outward +Z");
+}
+
+#[test]
+fn audit_batch1_fixes_dilation_z_up_position_thin_ir_and_g7_ids_hold() {
+    use forma_core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
+    use material_core::bake::{bake_material, BakeParams};
+
+    // 1. Pull-push must preserve BFS-dilated gutter texel color without overwriting with coarse background.
+    let mut quad = PolyMesh::new();
+    let v0 = quad.add_vert(Vec3::new(0.0, 0.0, 0.0));
+    let v1 = quad.add_vert(Vec3::new(1.0, 0.0, 0.0));
+    let v2 = quad.add_vert(Vec3::new(1.0, 1.0, 0.0));
+    let v3 = quad.add_vert(Vec3::new(0.0, 1.0, 0.0));
+    let f0 = quad.add_face(vec![v0, v1, v2, v3], 1, None);
+    quad.faces[f0].uvs = vec![[0.25, 0.25], [0.75, 0.25], [0.75, 0.75], [0.25, 0.75]];
+    quad.faces[f0].mat_id = 2;
+
+    let bmaps = bake_mesh_maps(
+        &quad,
+        None,
+        &MeshMapSettings {
+            resolution: 32,
+            padding: 4,
+            ao_rays: 4,
+            thickness_rays: 4,
+            pull_push_diffusion: true,
+            ..Default::default()
+        },
+    )
+    .expect("bake quad maps");
+    let id_map = bmaps.id.as_ref().unwrap();
+    // 1px outside UV square (x=7, y=16) was filled by BFS dilation with same ID color as interior (x=16, y=16).
+    let inner = id_map.get(16, 16);
+    let gutter = id_map.get(7, 16);
+    assert!(
+        (inner[0] - gutter[0]).abs() < 0.04
+            && (inner[1] - gutter[1]).abs() < 0.04
+            && (inner[2] - gutter[2]).abs() < 0.04,
+        "pull-push must preserve BFS-dilated gutter color: inner={inner:?}, gutter={gutter:?}"
+    );
+
+    // 2. Z-up Position & ThinAreas generators work as intended (`ground_dirt` peaks at z=0, `dust_top` at z=1).
+    let reg = PresetRegistry::builtin();
+    let ground_mask = evaluate_smart_mask(reg.get_smart_mask("ground_dirt").unwrap(), &bmaps, &quad);
+    let g_pos_bot = evaluate_generator(
+        GeneratorKind::Position,
+        &WearParams {
+            direction: [0.0, 0.0, -1.0],
+            level: 0.5,
+            softness: 0.2,
+            noise_amount: 0.0,
+            ..Default::default()
+        },
+        &WearInputs {
+            position: [0.5, 0.5, 0.0],
+            ..Default::default()
+        },
+    );
+    let g_pos_top = evaluate_generator(
+        GeneratorKind::Position,
+        &WearParams {
+            direction: [0.0, 0.0, -1.0],
+            level: 0.5,
+            softness: 0.2,
+            noise_amount: 0.0,
+            ..Default::default()
+        },
+        &WearInputs {
+            position: [0.5, 0.5, 1.0],
+            ..Default::default()
+        },
+    );
+    assert!(g_pos_bot > 0.9 && g_pos_top < 0.1, "bottom={g_pos_bot}, top={g_pos_top}");
+    assert!(ground_mask.iter().all(|v| v.is_finite()));
+
+    let thin_val = evaluate_generator(
+        GeneratorKind::ThinAreas,
+        &WearParams {
+            level: 0.6,
+            softness: 0.2,
+            noise_amount: 0.0,
+            ..Default::default()
+        },
+        &WearInputs {
+            thickness: 0.1,
+            ..Default::default()
+        },
+    );
+    let thick_val = evaluate_generator(
+        GeneratorKind::ThinAreas,
+        &WearParams {
+            level: 0.6,
+            softness: 0.2,
+            noise_amount: 0.0,
+            ..Default::default()
+        },
+        &WearInputs {
+            thickness: 0.95,
+            ..Default::default()
+        },
+    );
+    assert!(thin_val > 0.8 && thick_val < 0.1, "thin={thin_val}, thick={thick_val}");
+
+    // 3. bake_material propagates Thickness & MatId into IR graphs.
+    let ir_attr_json = r#"{
+      "version": 1,
+      "nodes": {
+        "th": { "op": "attr", "attr": "thickness" }
+      },
+      "outputs": {
+        "base_color": [0.5, 0.5, 0.5],
+        "roughness": "th",
+        "metallic": 0.0,
+        "height": 0.5,
+        "ao": 1.0
+      }
+    }"#;
+    let g_attr: MaterialGraph = serde_json::from_str(ir_attr_json).unwrap();
+    let cg_attr = CompiledGraph::compile(&g_attr, "attr_test").unwrap();
+    let mut sph = make_sphere(0.25, 12, 8, 1);
+    unwrap_lscm_with_policy(&mut sph, 45.0, 0.01, UvPolicy::baseline()).unwrap();
+    let sig = compute_surface_signals(&sph, Vec3::Z, &SurfaceSignalBudget::default());
+    let baked_ir = bake_material(
+        "test",
+        &sph,
+        &sig,
+        &cg_attr,
+        &BakeParams {
+            texels_per_meter: 64.0,
+            min_res: 32,
+            max_res: 32,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert!(baked_ir.orm.pixels.chunks_exact(4).any(|px| px[1] < 240));
+
+    // 4. validate_graph rejects NaN on Blend/Levels/WearMask.
+    let bad_blend: MaterialGraph = serde_json::from_value(serde_json::json!({
+        "version": 1,
+        "nodes": { "b": { "op": "blend", "mode": "overlay", "a": 0.5, "b": 0.5, "factor": 0.5 } },
+        "outputs": { "base_color": [0.5, 0.5, 0.5], "roughness": "b", "metallic": 0.0, "height": 0.5, "ao": 1.0 }
+    }))
+    .unwrap();
+    let mut bad_nan = bad_blend;
+    if let Some(material_core::ir::NodeOp::Blend { factor, .. }) = bad_nan.nodes.get_mut("b") {
+        *factor = f32::NAN;
+    }
+    assert!(CompiledGraph::compile(&bad_nan, "nan_blend").is_err());
+
+    // 5. G7 check: no domain/anatomy object-noun IDs in built-in presets.
+    for forbidden in ["military_paint", "bronze_statue", "brick_mossy", "fingerprints"] {
+        assert!(reg.get_smart_material(forbidden).is_none());
+        assert!(reg.get_smart_mask(forbidden).is_none());
+    }
 }

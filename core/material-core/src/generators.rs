@@ -10,7 +10,7 @@ use crate::noise3d::{fbm_3d, worley_3d};
 use serde::{Deserialize, Serialize};
 use std::f32::consts::PI;
 
-/// 16 domain-agnostic procedural & geometry-driven mask generators.
+/// 17 domain-agnostic procedural & geometry-driven mask generators.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GeneratorKind {
@@ -30,10 +30,11 @@ pub enum GeneratorKind {
     Drip,
     UvBorderDistance,
     Noise,
+    ThinAreas,
 }
 
 impl GeneratorKind {
-    pub const ALL: [GeneratorKind; 16] = [
+    pub const ALL: [GeneratorKind; 17] = [
         GeneratorKind::Curvature,
         GeneratorKind::AmbientOcclusion,
         GeneratorKind::Position,
@@ -50,6 +51,7 @@ impl GeneratorKind {
         GeneratorKind::Drip,
         GeneratorKind::UvBorderDistance,
         GeneratorKind::Noise,
+        GeneratorKind::ThinAreas,
     ];
 }
 
@@ -167,7 +169,7 @@ fn def_one() -> f32 {
     1.0
 }
 fn def_up() -> [f32; 3] {
-    [0.0, 1.0, 0.0]
+    [0.0, 0.0, 1.0]
 }
 fn def_seed() -> u32 {
     17
@@ -185,7 +187,7 @@ impl Default for WearParams {
             ao_occlude: 0.5,
             curvature_weight: 1.0,
             edges_occlude: 0.5,
-            direction: [0.0, 1.0, 0.0],
+            direction: [0.0, 0.0, 1.0],
             invert: false,
             seed: 17,
             projection: ProjectionKind::Triplanar,
@@ -215,7 +217,7 @@ impl Default for WearInputs {
             ao: 1.0,
             thickness: 1.0,
             position: [0.5, 0.5, 0.5],
-            world_normal: [0.0, 1.0, 0.0],
+            world_normal: [0.0, 0.0, 1.0],
             uv: [0.5, 0.5],
             uv_border_dist: 0.0,
             drip_field: 0.0,
@@ -273,15 +275,24 @@ pub fn evaluate_generator(kind: GeneratorKind, params: &WearParams, inputs: &Wea
     let raw = match kind {
         GeneratorKind::Curvature => contrast_balance(inputs.curvature, params.balance, params.contrast),
         GeneratorKind::AmbientOcclusion => {
-            contrast_balance(inputs.ao, params.balance, params.contrast)
+            let val = (inputs.ao + params.noise_amount * 0.25 * grunge).clamp(0.0, 1.0);
+            let leveled = smoothstep(
+                (params.level - params.softness).clamp(0.0, 0.99),
+                (params.level + params.softness).clamp(0.01, 1.0),
+                val,
+            );
+            contrast_balance(leveled, params.balance, params.contrast)
         }
         GeneratorKind::Position => {
-            let proj = ((pos[0] * dir[0] + pos[1] * dir[1] + pos[2] * dir[2])
+            let proj = (((pos[0] - 0.5) * dir[0]
+                + (pos[1] - 0.5) * dir[1]
+                + (pos[2] - 0.5) * dir[2])
+                + 0.5
                 + params.noise_amount * 0.25 * grunge)
                 .clamp(0.0, 1.0);
             smoothstep(
-                (params.level - params.softness).clamp(0.0, 0.99),
-                (params.level + params.softness).clamp(0.01, 1.0),
+                (1.0 - params.level - params.softness).clamp(0.0, 0.99),
+                (1.0 - params.level + params.softness).clamp(0.01, 1.0),
                 proj,
             )
         }
@@ -406,15 +417,23 @@ pub fn evaluate_generator(kind: GeneratorKind, params: &WearParams, inputs: &Wea
         }
         GeneratorKind::Streaks => {
             let s = params.noise_scale.max(1.0);
-            let f = fbm_3d(
-                1,
-                pos[0] * s * 2.5,
-                pos[1] * s * 0.22,
-                pos[2] * s * 2.5,
-                4,
-                params.seed.wrapping_add(211),
+            let f = sample_projection(
+                params.projection,
+                [pos[0] * 2.5, pos[1] * 2.5, pos[2] * 0.22],
+                wn,
+                [inputs.uv[0] * 2.5, inputs.uv[1] * 0.22],
+                s,
+                4.0,
+                |p| fbm_3d(1, p[0], p[1], p[2], 4, params.seed.wrapping_add(211)),
             );
-            contrast_balance(f, params.balance, params.contrast)
+            let combined = (f * 0.7 + inputs.drip_field * 0.3 + params.noise_amount * 0.15 * grunge)
+                .clamp(0.0, 1.0);
+            let leveled = smoothstep(
+                (1.0 - params.level - params.softness).clamp(0.0, 0.99),
+                (1.0 - params.level + params.softness + 0.04).clamp(0.01, 1.0),
+                combined,
+            );
+            contrast_balance(leveled, params.balance, params.contrast)
         }
         GeneratorKind::Drip => {
             let combined = (inputs.drip_field + params.noise_amount * 0.2 * grunge).clamp(0.0, 1.0);
@@ -428,6 +447,15 @@ pub fn evaluate_generator(kind: GeneratorKind, params: &WearParams, inputs: &Wea
             contrast_balance(inputs.uv_border_dist, params.balance, params.contrast)
         }
         GeneratorKind::Noise => contrast_balance(0.5 + 0.5 * grunge, params.balance, params.contrast),
+        GeneratorKind::ThinAreas => {
+            let thin = ((1.0 - inputs.thickness) + params.noise_amount * 0.2 * grunge).clamp(0.0, 1.0);
+            let leveled = smoothstep(
+                (1.0 - params.level - params.softness).clamp(0.0, 0.99),
+                (1.0 - params.level + params.softness + 0.04).clamp(0.01, 1.0),
+                thin,
+            );
+            contrast_balance(leveled, params.balance, params.contrast)
+        }
     };
 
     if params.invert {
@@ -537,36 +565,37 @@ pub fn box_blur_scalar_3pass(values: &mut [f32], width: usize, height: usize, ra
     if width == 0 || height == 0 || radius == 0 || values.len() < width * height {
         return;
     }
-    let r = radius as isize;
     let mut tmp = vec![0.0f32; width * height];
+    let mut row_pref = vec![0.0f64; width + 1];
+    let mut col_pref = vec![0.0f64; height + 1];
     for _ in 0..3 {
-        // Horizontal pass
+        // Horizontal O(W) pass via row prefix sum
         for y in 0..height {
             let row = y * width;
+            row_pref[0] = 0.0;
             for x in 0..width {
-                let mut sum = 0.0f32;
-                let mut cnt = 0.0f32;
-                let x0 = (x as isize - r).max(0) as usize;
-                let x1 = (x as isize + r).min(width as isize - 1) as usize;
-                for kx in x0..=x1 {
-                    sum += values[row + kx];
-                    cnt += 1.0;
-                }
-                tmp[row + x] = sum / cnt.max(1.0);
+                row_pref[x + 1] = row_pref[x] + values[row + x] as f64;
+            }
+            for x in 0..width {
+                let x0 = x.saturating_sub(radius);
+                let x1 = (x + radius).min(width - 1);
+                let sum = row_pref[x1 + 1] - row_pref[x0];
+                let cnt = (x1 - x0 + 1) as f64;
+                tmp[row + x] = (sum / cnt) as f32;
             }
         }
-        // Vertical pass
+        // Vertical O(H) pass via column prefix sum
         for x in 0..width {
+            col_pref[0] = 0.0;
             for y in 0..height {
-                let mut sum = 0.0f32;
-                let mut cnt = 0.0f32;
-                let y0 = (y as isize - r).max(0) as usize;
-                let y1 = (y as isize + r).min(height as isize - 1) as usize;
-                for ky in y0..=y1 {
-                    sum += tmp[ky * width + x];
-                    cnt += 1.0;
-                }
-                values[y * width + x] = sum / cnt.max(1.0);
+                col_pref[y + 1] = col_pref[y] + tmp[y * width + x] as f64;
+            }
+            for y in 0..height {
+                let y0 = y.saturating_sub(radius);
+                let y1 = (y + radius).min(height - 1);
+                let sum = col_pref[y1 + 1] - col_pref[y0];
+                let cnt = (y1 - y0 + 1) as f64;
+                values[y * width + x] = (sum / cnt) as f32;
             }
         }
     }

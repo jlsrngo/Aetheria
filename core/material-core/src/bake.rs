@@ -218,6 +218,7 @@ pub fn bake_material(
         let fnorm = f32_to_arr(mesh.face_normal(fi));
         let mut sample = SurfaceSample {
             tags: face_tags,
+            mat_id: f.mat_id as u32,
             ..SurfaceSample::default()
         };
         for [c0, c1, c2] in mesh.triangulate_face_corners(fi) {
@@ -372,6 +373,33 @@ pub fn bake_material(
                         + signals.edge_wear[vi1] * cb1
                         + signals.edge_wear[vi2] * cb2)
                         .clamp(0.0, 1.0);
+                    sample.thickness = (signals.thickness.get(vi0).copied().unwrap_or(1.0) * cb0
+                        + signals.thickness.get(vi1).copied().unwrap_or(1.0) * cb1
+                        + signals.thickness.get(vi2).copied().unwrap_or(1.0) * cb2)
+                        .clamp(0.0, 1.0);
+                    let bn0 = signals
+                        .bent_normals
+                        .get(vi0)
+                        .copied()
+                        .map(f32_to_arr)
+                        .unwrap_or(n_vec);
+                    let bn1 = signals
+                        .bent_normals
+                        .get(vi1)
+                        .copied()
+                        .map(f32_to_arr)
+                        .unwrap_or(n_vec);
+                    let bn2 = signals
+                        .bent_normals
+                        .get(vi2)
+                        .copied()
+                        .map(f32_to_arr)
+                        .unwrap_or(n_vec);
+                    sample.bent_normal = normalize_f3([
+                        bn0[0] * cb0 + bn1[0] * cb1 + bn2[0] * cb2,
+                        bn0[1] * cb0 + bn1[1] * cb1 + bn2[1] * cb2,
+                        bn0[2] * cb0 + bn1[2] * cb1 + bn2[2] * cb2,
+                    ]);
 
                     let ev = compiled.evaluate_into(&sample, &mut regs);
                     let px_u = px as u32;
@@ -480,7 +508,8 @@ pub fn bake_material(
     }
 
     // Re-normalize every normal map texel (including dilated gutter & default pixels) and seal alphas
-    for (i, &a) in final_alpha.iter().enumerate() {
+    let _ = final_alpha;
+    for (i, &a) in opacity_map.pixels.iter().enumerate() {
         albedo.pixels[i * 4 + 3] = a;
         let n_i = i * 4;
         let nx = (normal.pixels[n_i] as f32 / 255.0) * 2.0 - 1.0;

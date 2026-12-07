@@ -53,25 +53,26 @@ pub struct FacialSurfaceParams {
 
 fn build_overrides(params: &FacialSurfaceParams) -> BTreeMap<String, ParamValue> {
     let mut ov = BTreeMap::new();
-    if let Some(c) = params.base_color {
+    let finite_vec3 = |c: [f32; 3]| c.iter().all(|v| v.is_finite());
+    if let Some(c) = params.base_color.filter(|c| finite_vec3(*c)) {
         ov.insert("base_color".into(), ParamValue::Vec3(c));
     }
-    if let Some(c) = params.iris_color {
+    if let Some(c) = params.iris_color.filter(|c| finite_vec3(*c)) {
         ov.insert("iris_color".into(), ParamValue::Vec3(c));
     }
-    if let Some(c) = params.iris_dark {
+    if let Some(c) = params.iris_dark.filter(|c| finite_vec3(*c)) {
         ov.insert("iris_dark".into(), ParamValue::Vec3(c));
     }
-    if let Some(c) = params.lash_color {
+    if let Some(c) = params.lash_color.filter(|c| finite_vec3(*c)) {
         ov.insert("lash_color".into(), ParamValue::Vec3(c));
     }
-    if let Some(c) = params.brow_color {
+    if let Some(c) = params.brow_color.filter(|c| finite_vec3(*c)) {
         ov.insert("brow_color".into(), ParamValue::Vec3(c));
     }
-    if let Some(c) = params.blush_color {
+    if let Some(c) = params.blush_color.filter(|c| finite_vec3(*c)) {
         ov.insert("blush_color".into(), ParamValue::Vec3(c));
     }
-    if let Some(c) = params.lip_color {
+    if let Some(c) = params.lip_color.filter(|c| finite_vec3(*c)) {
         ov.insert("lip_color".into(), ParamValue::Vec3(c));
     }
     let style_blush = match params.style {
@@ -91,23 +92,23 @@ fn build_overrides(params: &FacialSurfaceParams) -> BTreeMap<String, ParamValue>
         FacialExpression::Serious => Some(0.5),
         _ => None,
     };
-    if let Some(bs) = params.blush_strength {
-        ov.insert("blush_strength".into(), ParamValue::Scalar(bs));
+    if let Some(bs) = params.blush_strength.filter(|v| v.is_finite()) {
+        ov.insert("blush_strength".into(), ParamValue::Scalar(bs.clamp(0.0, 2.0)));
     } else if let Some(mul) = expr_blush_mul {
         ov.insert("blush_strength".into(), ParamValue::Scalar(style_blush * mul));
     } else {
         ov.insert("blush_strength".into(), ParamValue::Scalar(style_blush));
     }
-    if let Some(p) = params.anchor_point {
+    if let Some(p) = params.anchor_point.filter(|c| finite_vec3(*c)) {
         ov.insert("anchor_point".into(), ParamValue::Vec3(p));
     }
-    if let Some(u) = params.anchor_up {
+    if let Some(u) = params.anchor_up.filter(|c| finite_vec3(*c)) {
         ov.insert("anchor_up".into(), ParamValue::Vec3(u));
     }
-    if let Some(n) = params.anchor_normal {
+    if let Some(n) = params.anchor_normal.filter(|c| finite_vec3(*c)) {
         ov.insert("anchor_normal".into(), ParamValue::Vec3(n));
     }
-    if let Some(s) = params.anchor_scale {
+    if let Some(s) = params.anchor_scale.filter(|s| s[0].is_finite() && s[1].is_finite()) {
         ov.insert("anchor_scale".into(), ParamValue::Vec3([s[0], s[1], 1.0]));
     }
     ov
@@ -141,7 +142,10 @@ pub fn bake_anchored_visage_on_mesh(
 
 /// Evaluates `presets/anchored_visage.json` over a flat unit swatch.
 pub fn synthesize_facial_surface_rgba(params: &FacialSurfaceParams, size: u32) -> TextureRgba {
-    let compiled = compile_anchored_visage(params).expect("anchored_visage preset must compile");
+    let compiled = compile_anchored_visage(params).unwrap_or_else(|_| {
+        compile_anchored_visage(&FacialSurfaceParams::default())
+            .expect("default anchored_visage preset must compile")
+    });
     evaluate_swatch_bundle(&compiled, size).albedo
 }
 
