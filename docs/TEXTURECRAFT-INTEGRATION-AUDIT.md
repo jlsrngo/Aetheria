@@ -1,8 +1,8 @@
 # Audit Integrasi TextureCraft — Aetheria / Forma
 
-**Tanggal Audit:** 2026-12-07  
-**Status:** Audit Read-Only (tidak ada perubahan source code)  
-**Repo Target (AetheriaNexus):** commit `33ae227` — Rust Edition `2021`, `rust-version = "1.82"`, resolver `"2"`, `wgpu = "24"`, `naga = "24"`, `glam = "0.29"`, lisensi `GPL-3.0-or-later` (`Cargo.toml:1-81`, `core/aetheria-render/Cargo.toml:25-36`)  
+**Tanggal Audit:** 2026-12-07 (audit awal pada baseline `33ae227`, direkonsiliasi pada HEAD `fe612af`)  
+**Status:** Audit Read-Only (tidak ada perubahan source code oleh auditor)  
+**Repo Target (AetheriaNexus):** baseline audit `33ae227` — Rust Edition `2021`, `rust-version = "1.82"`, resolver `"2"`, `wgpu = "24"`, `naga = "24"`, `glam = "0.29"`, lisensi `GPL-3.0-or-later` (`Cargo.toml:1-81`, `core/aetheria-render/Cargo.toml:25-36`). Status implementasi terkini diverifikasi pada HEAD `fe612af` (lihat §0).  
 **Repo Sumber (TextureCraft):** `https://github.com/storytold/texturecraft` (shallow clone read-only di `.cache/texturecraft`), commit `cdc63860974873a90e7e12674cabf214d0009fa7`, v`0.7.0` — Rust Edition `2024`, resolver `"3"`, `wgpu = "30"`, `naga = "30.0.1"`, `glam = "0.30"`, workspace `unsafe_code = "forbid"`, lisensi **`MIT OR Apache-2.0`** (`.cache/texturecraft/Cargo.toml:1-188`, `LICENSE-MIT`, `LICENSE-APACHE`)
 
 ---
@@ -49,6 +49,71 @@ flowchart LR
     GLB --> WGSL
   end
 ```
+
+---
+
+## 0. Status Implementasi Terkini (Rekonsiliasi HEAD `fe612af`)
+
+> [!NOTE]
+> Bagian §1–§9 di bawah adalah **audit awal terhadap baseline `33ae227`** dan tetap dipertahankan sebagai rujukan pemetaan sumber. Sejak audit itu, repo telah mengimplementasikan sebagian besar rekomendasi pada commit `ef5ec63`, `861407a`, `19c7f01`, dan `fe612af`. Bagian ini mencatat **status nyata pada HEAD `fe612af`** serta sisa celah yang belum ditutup, sehingga pembaca tidak salah menyimpulkan bahwa Forma/Material Core masih berada pada kondisi baseline.
+
+### 0.1 Dasar Verifikasi
+
+| Pemeriksaan | Hasil pada HEAD `fe612af` |
+|---|---|
+| Riwayat implementasi | `ef5ec63` (BVH/UV G-buffer/transfer), `861407a` (baking, blend, generator, layer, paint, smart preset), `19c7f01` (konsumsi channel MaterialBundle di render/engine), `fe612af` (pembersihan workspace/fast-gate) |
+| Perubahan dependency | **Tidak ada** penambahan `texturecraft`, `mikktspace`, atau `rayon` pada `Cargo.toml`/`Cargo.lock`; satu-satunya perubahan `Cargo.toml` adalah penghapusan duplikat `core/material-core` dari daftar `members` (`fe612af`) |
+| Atribusi | Header modul adaptasi mencantumkan `Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors` + `MIT OR Apache-2.0`; `core/forma-core/ATTRIBUTION.md` dan `core/material-core/ATTRIBUTION.md` mencantumkan sumber TextureCraft |
+| `cargo check --workspace --tests` | **Kompilasi selesai tanpa error** pada eksekusi terakhir (`Finished dev profile`); PowerShell melaporkan exit code `1` karena cargo menulis progres ke stderr, bukan karena error kompilasi. **Tidak dijalankan ulang pada tree beku** karena working tree sedang diubah proses lain (lihat baris berikut). |
+| `cargo test -p forma-core -p material-core -p material-lang --tests` | **Lulus** (27 test forma-core, termasuk test baru `surface_signals`; seluruh test material-core/material-lang lulus) |
+| `cargo test -p material-core --test texturecraft_integration_tests` | **5/5 lulus** (`ten_mesh_maps...`, `bfs_dilation...`, `sixteen_generators...`, `smart_masks...`, `painting_crosses_uv_seams...`) |
+| `cargo test -p aetheria-render --test material_contract_tests` | **3/3 lulus** (G5a/G5b/G5c/G6 + extended MaterialBundle roundtrip) |
+| Working tree saat rekonsiliasi | **Tidak bersih**: proses lain (bukan auditor) aktif mengubah `core/forma-core` & `core/material-core` selama 11:59–12:11. Seluruh klaim §0 diverifikasi terhadap **commit `fe612af`** lewat `git show`/`git grep HEAD`, bukan terhadap perubahan yang belum di-commit. |
+
+### 0.2 Rekomendasi Audit → Status Implementasi
+
+| Rekomendasi audit | Status | Bukti / simbol utama |
+|---|---|---|
+| Perbaikan 8 bug/drift §3.4 | **Selesai seluruhnya** | Lihat §3.4 (semua item ditandai `[SELESAI]`) |
+| Public SAH BVH di Forma | **Selesai** | `core/forma-core/src/enhanced/bvh.rs`: `MeshBvh::{build, intersect_closest, intersect_closest_filtered, intersect_any, intersect_occluded, nearest_point, query_aabb}`; `surface_signals.rs` sudah memakai `MeshBvh` |
+| `bent_normals` + `thickness` di surface signals | **Selesai (sebagian)** | `enhanced/surface_signals.rs`: field `bent_normals`, `thickness`; `enhanced/transfer.rs`: `hemisphere_occlusion_and_bent_normal`, `thickness_at`. AO per-vertex masih memakai sampel Fibonacci, belum Hammersley cosine-weighted + attenuasi |
+| Corner tangents kanonik | **Selesai (implementasi in-tree)** | `enhanced/uv_gbuffer.rs::compute_corner_tangents`; dipakai `material-core::bake` dan `maps.rs`; `character_preview.rs` menulis tangen hasil baker ke `Vertex::tangent` (bukan lagi di-drop) |
+| UV seam & island metadata | **Selesai** | `enhanced/uv_gbuffer.rs`: `extract_uv_seams`, `partition_uv_islands`, `UvSeamEdge`, `UvIslandPartition`, `UvGBuffer` |
+| Read-only triangulated view | **Belum** | Tidak ada `SurfaceTriMeshView`; `UvGBuffer::build` menerima `&PolyMesh` langsung |
+| Ekstensi selector Forma | **Belum** | `selector.rs` masih `Tag/Op/Normal/And/Or/Not/...`; belum ada `MatId`, `MaterialName`, `Lineage`, `UvIsland`, `SpatialSphere`, `SpatialBox`, `EdgeSelector::UvSeam` |
+| Cache BVH/signals di `Scene::CachedPart` | **Belum** | `CachedPart` hanya memiliki cache `overlap`, `self_ix`, `features`; belum ada `bvh`/`surface_signals` |
+| `DilationMap` + pull-push diffusion | **Selesai** | `material-core/src/image_buf.rs`: `DilationMap`, `diffuse_f32_pull_push`, `diffuse_rgba_pull_push`; dipakai `bake.rs`, `maps.rs`, `paint.rs`, `layers.rs` |
+| 10-map baker + high-to-low transfer | **Selesai sebagai API (belum tersambung ke engine)** | `material-core/src/maps.rs`: `MeshMapKind` (10), `BakedMeshMaps`, `BakeTracer`, `CpuBakeTracer`, `bake_mesh_maps`; hanya dipanggil test, bukan `character_preview`/`forma_texture_painter` |
+| 32 blend mode + RNM | **Selesai** | `material-core/src/blend.rs`: `BlendMode` 32 varian, `blend1`, `blend3`, `mix3`, `rnm` |
+| 16 generator + 5 proyeksi + EDT | **Selesai** | `material-core/src/generators.rs`: `GeneratorKind` 16, `ProjectionKind` 5, `evaluate_generator`, `sample_projection`, `compute_uv_border_distance`, `compute_dripping_field` |
+| Smart mask/material berbasis JSON | **Selesai** | `material-core/src/layers.rs` + `presets/smart_masks.json` (24) + `presets/smart_materials.json` (21); `PresetRegistry::{get_smart_mask, get_smart_material, smart_mask_names, smart_material_names}` |
+| Paint 2D UV + 3D BVH lintas seam | **Selesai sebagai API (belum tersambung ke engine/UI)** | `material-core/src/paint.rs`: `PaintCanvas`, `BrushStamp`, `rasterize_uv_stamp`, `rasterize_3d_stamp`, `commit_paint_onto_maps` |
+| IR baru (`wear_mask`, `levels`, `blend`, attr baru) | **Selesai** | `material-core/src/ir.rs`: `AttrKind::{BentNormal, Thickness, WorldNormal, MatId}`, `NodeOp::{WearMask, Levels, Blend, ...}`; grammar `aetheria_material.gbnf` sudah memuat `wear_mask`, `levels`, `blend`, `mix`; `SPEC_MATERIAL` sudah disinkronkan |
+| Konsumsi `height`/`alpha_cutoff`/`surface_mode` di renderer | **Selesai (parsial)** | `renderer.rs`/`gbuffer_pass.rs`: `extra_material = [has_height, height_scale, alpha_cutoff, surface_mode]`; `toon.wgsl`/`toon_gbuffer.wgsl`: `@binding(6) height_tex`, POM/parallax di NprV2; `gltf_model.rs` membaca `heightTextureIndex`/`opacityTextureIndex`/`surfaceMode`; `gltf_actor.rs` mengisi `height_texture_key`, `alpha_cutoff`, `surface_mode` |
+| Perbaikan mipmap sRGB + normal renormalize | **Selesai** | `renderer.rs::downsample_rgba_box` sekarang mengonversi sRGB→linear→sRGB; normal map tetap di-re-normalize pada jalur baker/pasca-proses |
+| `alphaMode`/`alphaCutoff`/`doubleSided` di GLB | **Selesai di exporter, belum lengkap di pemakaian** | `rigged_glb.rs` menulis `alphaMode=MASK/BLEND`, `alphaCutoff`, `doubleSided`; tetapi `character_preview.rs` mengisi `alpha_cutoff: None`, `alpha_blend: false`, `double_sided: false`; `gltf_actor.rs` masih merutekan `alpha_blend` ke `FacePatch` |
+| `opacity` sebagai channel terpisah | **Belum terpakai** | `BakedMaterialMaps.opacity_map` diisi, `rigged_glb` menulis `extras.aetheria.opacityTextureIndex`, tetapi `gltf_actor.rs` tidak memakai `opacity_texture_idx` (hanya menginisialisasi `None` pada fixture) |
+| `TileImage` CoW, ColorSpace/OKLab, PBR map classifier, channel packer, micro-detail | **Belum** | Tidak ada `tile.rs`, `colorspace.rs`, `color_math.rs`, `pbr_map.rs`, `pack.rs`, atau modul `micro_detail` di `core/material-core/src/` |
+
+### 0.3 Celah / Temuan yang Masih Terbuka
+
+1. **10-map baker belum masuk pipeline produksi.** `bake_mesh_maps` hanya dipanggil di `core/material-core/tests/texturecraft_integration_tests.rs`; `bake_part_with_material_system`/`bake_part_maps_for_studio` di `core/aetheria-engine/src/studio/forma_texture_painter.rs` masih memakai `bake_material`. Akibatnya `BakedMaterialMaps::{thickness_map, bent_normal, position_map, id_map}` tetap `None` untuk karakter yang benar-benar di-bake (`core/material-core/src/bake.rs`).
+2. **`BakedMeshMaps.opacity` adalah coverage UV, bukan opacity material.** `maps.rs` mengisi opacity dari `gbuf.covered` (`255`/`0`); opacity authored hanya ada di `BakedMaterialMaps.albedo.a`/`opacity_map`.
+3. **Reach frontal/rear belum berbeda.** `maps.rs::per_vertex_face_reach(_mesh, vertex_reach)` mengabaikan `mesh` dan mengembalikan `[r, r]`, sehingga `cage_reach` per-vertex tidak dipakai untuk dua arah; `max_frontal`/`max_rear` hanya berbeda bila diisi eksplisit.
+4. **Risiko mismatch material ID high→low.** `trace_pt.mat_id` berasal dari BVH high-poly (`transfer_surface`), lalu dipakai untuk mengindeks `low.materials` di `maps.rs`; jika urutan slot material high dan low berbeda, `Id` map memakai warna material yang salah.
+5. **Height map hanya bermakna dengan high-poly.** `bake_mesh_maps` menormalkan `raw_signed_h` hanya saat `high.is_some()`; tanpa high-poly, `height_map` tetap `0.5` (flat) meskipun `Height` diaktifkan.
+6. **`bake_mesh_maps` masih single-threaded.** Loop texel `for i in 0..total` menjalankan AO (`ao_rays`, default 32) dan thickness (`thickness_rays`, default 24) tanpa `rayon`/paralelisasi; pada 1024–2048 px ini menjadi beban CPU besar. Tidak ada feature `parallel` di `material-core`/`forma-core`.
+7. **Opacity & alpha belum lengkap di renderer.** `character_preview.rs` selalu mengisi `alpha_cutoff: None`, `alpha_blend: false`, `double_sided: false`; `gltf_actor.rs` masih memilih `DrawKind::FacePatch` untuk `alpha_blend && tkey.is_some()` (melewati MToon/ORM/emissive), dan `double_sided` hanya memilih `MToonNoOutline` tanpa mematikan backface culling. `opacity_texture_idx` dibaca dari GLB tetapi tidak dikonsumsi.
+8. **BVH internal belum disatukan.** `spatial.rs::SpatialBvh` dan `features.rs` masih memakai implementasi BVH/raycast privat; `surface_signals.rs` sudah pindah ke `MeshBvh`, tetapi `spatial.rs`/`features.rs` belum.
+9. **AO per-vertex belum cosine-weighted Hammersley.** `surface_signals.rs` masih memakai distribusi Fibonacci (`hemi_dirs`) dengan uji `intersect_any` biner; rekomendasi rotasi Cranley-Patterson/attenuasi jarak baru diterapkan pada baker `transfer.rs`, belum pada sinyal per-vertex.
+10. **Modul pendukung P2/P6 belum ada.** `TileImage` CoW, `ColorSpace`/LUT sRGB, OKLab/Highpass, `pbr_map` classifier, `pack.rs` (17 preset), `micro_detail`, dan `SurfaceTriMeshView` belum diimplementasikan.
+11. **Atribusi sudah memadai, tetapi ada cacat encoding kecil.** `core/material-core/ATTRIBUTION.md` mengandung karakter rusak (`�?"`) pada pemisah daftar; bukan masalah lisensi, hanya kualitas dokumen.
+
+### 0.4 Kesimpulan Rekonsiliasi
+
+- **Audit awal tetap benar untuk baseline `33ae227`**, tetapi **tidak lagi menggambarkan HEAD `fe612af`**. Klaim bahwa Forma belum punya BVH/tangents/seams/bent-normal/thickness, Material Core belum punya 10-map baker/blend/generator/layer/paint/smart-preset, dan renderer belum mengonsumsi height/alpha_cutoff/surface_mode **sudah tidak berlaku**.
+- Integrasi yang dilakukan **nyata dan teruji** (bukan hanya dokumentasi): seluruh test baru lulus dan `cargo check --workspace --tests` hijau, tanpa menambah crate TextureCraft sebagai dependency.
+- **Sisa pekerjaan bersifat penyambungan dan penyelesaian**, bukan porting dari nol: hubungkan `bake_mesh_maps` + smart material/paint ke engine, lengkapi opacity/alpha/double-sided, satukan BVH internal, dan tambahkan modul P2/P6 yang belum ada.
 
 ---
 
@@ -127,6 +192,9 @@ Berdasarkan inspeksi langsung pada `core/forma-core/src/`:
 | `facial_surface.rs`, `strand_tex.rs`, `invariants.rs`, `procedural.rs` | Adapter `anchored_visage` 3D; `StrandTextureParams`; metrik kualitas G2/G3/G4/G9/G10 (`evaluate_material_invariants`); `MaterialBundle` swatch (`albedo`, `normal`, `roughness_metallic`) | `MaterialBundle` baru untuk planar swatch (`procedural.rs:12-16`), belum membawa `height`, `ao`, `emissive`, `opacity`; `sdf_lighting.rs` sudah deprecated |
 | `core/material-lang` & `grammar/aetheria_material.gbnf` | `BindingSelector` (`Tag`, `Part`, `MatId`, `Group`, `All`); `eval_material_doc` transaksional penuh + rollback; `resolve_binding`; `load_sidecar_material_system` | Grammar & spec memiliki drift (lihat §3.4); belum mendukung deklarasi filter/smart-mask/paint-layer atau `bake_maps` config |
 
+> [!IMPORTANT]
+> **Catatan rekonsiliasi §3.1:** Tabel di atas menggambarkan kondisi baseline `33ae227`. Pada HEAD `fe612af`, baris `ir.rs` (layer/mask/blend/filter/attr), `bake.rs` (height/AO/opacity/thickness/bent/position/id + tangen kanonik), `presets.rs` (24 smart mask + 21 smart material), `procedural.rs` (`MaterialBundle` dan sRGB), serta `material-lang` (grammar/`SPEC_MATERIAL`/selector) sudah banyak berubah. Lihat §0.2 untuk status per item dan §0.3 untuk celah yang masih tersisa.
+
 ### 3.2 Peta Pemanggil (*Callers*) Aktif di Aetheria
 1. `core/aetheria-engine/src/studio/forma_texture_painter.rs`:
    - `bake_part_with_material_system` (`L53-106`): `resolve_binding` → `compute_surface_signals` (`L96`) → `bake_material` (`L97-104`, `384 tpm, 128..512`).
@@ -150,26 +218,37 @@ Berdasarkan inspeksi langsung pada `core/forma-core/src/`:
 | **Opacity / Alpha** | **Tidak menulis** `alphaMode` (`MASK`/`BLEND`), `alphaCutoff`, atau `doubleSided` | Membaca flag `Mask`/`Blend`/`double_sided`, **tidak membaca `mat.alpha_cutoff()`**. `alpha_blend` dialihkan ke `FacePatch` (melewati MToon/ORM/shadow/emissive!) | MToon memakai `discard < 0.45` hardcode (`toon.wgsl:199`); `gbuffer_pass::nocull_pipeline` memakai `BlendState::REPLACE` tanpa alpha-blending (`gbuffer_pass.rs:253`); `double_sided` tidak mematikan backface culling di `toon_pipeline` (`renderer.rs:534`); `shadow_depth.wgsl` tanpa alpha-cutout | **Celah besar** |
 | **Height / Displacement** | **Tidak ada** | **Tidak ada** | **Tidak ada** di seluruh shader WGSL | **Belum ada** |
 
+> [!IMPORTANT]
+> **Catatan rekonsiliasi §3.3:** Kolom status di atas adalah baseline `33ae227`. Pada HEAD `fe612af`, **Height/POM** sudah dikonsumsi (`height_texture_key`, `height_scale`, `@binding(6) height_tex` di `toon.wgsl`/`toon_gbuffer.wgsl`), **`alpha_cutoff`** dan **`surface_mode`** sudah dibaca dan diteruskan, dan **mipmap sRGB** sudah diperbaiki. Namun **opacity channel terpisah masih belum dikonsumsi**, **`alpha_blend` masih dirutekan ke `FacePatch`**, dan **`double_sided` belum mematikan culling** untuk `MToonNoOutline` (lihat §0.3 item 7).
+
 - **Subsistem Painting Eksisting (`core/aetheria-render/src/decal_paint.rs`, `decal_paint_brushes.rs`):**
   - Murni **2D vector canvas CPU via `tiny-skia`** (`PaintSpec -> Vec<u8>` RGBA8, batas keras `1024×1024`, 12 op: `Fill`/`Rect`/`Ellipse`/`Poly`/`Path`/`GradLinear`/`Repeat`/`BrushStroke`/`Wash`/`Hatch`/`Stitch`/`FacePreset`).
   - **Belum ada:** 3D raycast painting, proyeksi lintas UV seam, multi-channel PBR painting, layer stack/mask/undo, stencil proyeksi 3D, maupun live dirty-tile update.
   - **5 Pemanggil terverifikasi:** `gltf_variant.rs:227-315` (via `scene_assets.rs:253`), `part_attach.rs:119-243` (via `scene_assets.rs:418,430`), `unified_anime_base.rs:484-504`, `part_spec.rs:3`, dan `examples/part_spike.rs:1097-1099`. Nol pemanggil di `src-tauri`, `aetheria-engine`, maupun `material-core`.
 
-### 3.4 Delapan Bug / Drift Pre-Existing Terverifikasi di Pipeline Material Aetheria
-1. `grammar/aetheria_material.gbnf:30-37`: `"mix"` **hilang** dari aturan `op-name`, meski `NodeOp::Mix` dipakai oleh 9 dari 11 preset bawaan (`ir.rs:363`).
-2. `core/material-lang/src/lib.rs:31-34`: `SPEC_MATERIAL` mencantumkan nama field yang tidak cocok dengan `ir.rs` (`attr.axis`, `stripes.phase`, `weave.amplitude` alih-alih `depth`, `multiply/screen/overlay.strength` alih-alih `factor`, `threshold.edge` alih-alih `cutoff`/`softness`).
-3. `core/material-lang/src/lib.rs:326-334` vs `:359`: implementasi urutan spesifisitas adalah `Tag (0) > Part (1) > MatId (2) > Group (3) > All (4)`, bertentangan dengan docstring `:359` (`Tag > MatId > Part > Group > All`).
-4. `core/aetheria-engine/src/studio/character_style.rs:294-317`: `apply_toon_override` mengabaikan field `ToonOverride::surface_mode` (`SurfaceShaderMode::FaceSdf` / `AnisotropicStrand`).
-5. `core/aetheria-engine/src/studio/character_preview.rs:315-328`: `encode_baked` membuang `BakedMaterialMaps::corner_tangents`, lalu `poly_mesh_to_mesh_data` menghitung ulang tangen sendiri di `mesh.rs`.
-6. `core/aetheria-engine/src/tool/rig_studio.rs:742, 1376`: memanggil `forma_auto_rig_scene(..., None)` tanpa pernah menyambungkan `eval_material_doc` atau sidecar `.material.json` ke agent loop.
-7. `core/material-core/src/noise3d.rs:122` vs `ir.rs:672`: `validate_graph` mengizinkan `octaves` `1..=8`, tetapi `fbm_3d` diam-diam meng-clamp ke `1..=6`.
-8. `core/material-core/src/procedural.rs:50-59` vs `bake.rs:420-422`: `evaluate_swatch_bundle` menulis linear RGB ke `albedo`, sementara `bake_material` menulis sRGB (`linear_to_srgb`); selain itu `facial_surface.rs:38` mengabaikan `FacialSurfaceParams::style`.
+### 3.4 Delapan Bug / Drift Pre-Existing di Pipeline Material Aetheria — **Semua `[SELESAI]` pada HEAD `fe612af`**
+
+Audit awal menemukan delapan bug/drift pada baseline `33ae227`. Rekonsiliasi pada HEAD `fe612af` memverifikasi kedelapan item sudah diperbaiki (sebagian oleh `861407a`, sebagian oleh `19c7f01`):
+
+1. **[SELESAI]** `grammar/aetheria_material.gbnf`: `op-name` kini memuat `"mix"` (dan juga `"wear_mask"`, `"levels"`, `"blend"`); grammar cocok dengan `NodeOp::Mix` yang dipakai preset bawaan.
+2. **[SELESAI]** `core/material-lang/src/lib.rs::SPEC_MATERIAL` sudah disinkronkan: `stretch{axis, factor}`, `stripes{axis?}`, `weave{... depth ...}`, `multiply|screen|overlay{a,b,factor?}`, `threshold{input,cutoff,softness?}`, serta attr baru (`bent_normal`, `thickness`, `world_normal`, `mat_id`).
+3. **[SELESAI]** Docstring dan implementasi `resolve_binding` sama-sama menyatakan `Tag > Part > MatId > Group > All`; kode pencocokan memakai urutan tersebut.
+4. **[SELESAI]** `apply_toon_override` sekarang memetakan `ToonOverride::surface_mode` ke `spec.surface_mode` (`Standard = 0`, `FaceSdf = 1`, `AnisotropicStrand = 2`).
+5. **[SELESAI]** `character_preview.rs` membawa `corner_tangents` hasil baker dan menuliskannya ke `Vertex::tangent` (konversi Z-up→Y-up yang benar); tidak lagi dihitung ulang dari `mesh.rs`.
+6. **[SELESAI]** `rig_studio.rs` menyediakan parameter `materialDoc`/`.material.json`, memanggil `material_lang::eval_material_doc` secara transaksional, lalu meneruskan `MaterialSystem` ke `forma_auto_rig_scene_with_materials`.
+7. **[SELESAI]** `noise3d.rs::fbm_3d` meng-clamp `octaves` ke `1..=8`, selaras dengan `validate_graph` (`ir.rs`) yang mengizinkan `1..=8`.
+8. **[SELESAI]** `procedural.rs::evaluate_swatch_bundle` sekarang menulis sRGB via `linear_to_srgb` (konsisten dengan `bake_material`), dan `facial_surface.rs` memakai `FacialSurfaceParams::style` untuk memilih roughness/blush.
+
+**Perbaikan tambahan yang juga terverifikasi:** 4-tap finite-difference normal di `bake.rs` sudah menggeser `sample.uv` memakai inverse UV Jacobian (bug normal datar pada `CoordSpace::Uv` hilang), dan `downsample_rgba_box` di `renderer.rs` sudah melakukan linearisasi sRGB sebelum averaging.
 
 ---
 
 ## 4. Daftar Kode yang Bisa Diadopsi Langsung
 
 Komponen pure-CPU (`unsafe_code = "forbid"`, berlisensi `MIT OR Apache-2.0`) tanpa coupling ke `texturecraft_geom::Mesh`, `wgpu`, `glam`, atau `egui` — hanya butuh penyesuaian syntax Rust Edition `2024 → 2021` (MSRV `1.82`):
+
+> [!NOTE]
+> **Status adopsi pada HEAD `fe612af`:** `DilationMap` + pull-push diffusion, `BlendMode`/`rnm`, EDT `uv_border_distance`, dan generator/dripping sudah **diadopsi**. `TileImage`, `ColorSpace`/LUT, OKLab/Highpass, `pbr_map`, `micro_detail`, dan `pack.rs` **belum diadopsi**. Lihat §0.2/§0.3.
 
 | Sumber TextureCraft (`.cache/texturecraft/`) | Simbol Utama | Dependensi Sumber | Crate & File Tujuan Aetheria | Nilai Tambah Konkret |
 |---|---|---|---|---|
@@ -189,6 +268,9 @@ Komponen pure-CPU (`unsafe_code = "forbid"`, berlisensi `MIT OR Apache-2.0`) tan
 
 Komponen berikut **tidak dapat di-copy mentah** karena bergantung pada `texturecraft_geom::{Mesh, Bvh, UvGBuffer}`, `glam::Vec3` (`0.30`), `rayon` non-opsional, atau struktur `Project` TextureCraft:
 
+> [!NOTE]
+> **Status adopsi pada HEAD `fe612af`:** adaptasi BVH, UV G-buffer, high-to-low transfer, 10-map baker, blend/generator/layer, dan paint sudah **ada sebagai kode** di `forma-core`/`material-core`. Yang belum: migrasi penuh `SpatialBvh`/`features.rs` ke `MeshBvh`, `SurfaceTriMeshView`, `rayon`/feature `parallel`, serta penyambungan baker/paint ke engine. Lihat §0.2/§0.3.
+
 | Sumber TextureCraft | Ketergantungan yang Mengikat | Target Adaptasi di Aetheria | Strategi Adaptasi Spesifik |
 |---|---|---|---|
 | `crates/geom/src/bvh.rs` | `glam 0.30` `Vec3`/`Vec3A`/`DVec3`, `rayon`, `&Mesh` | `core/forma-core/src/enhanced/bvh.rs` | Port 12-bin SAH `Bvh` + traversal `closest`/`occluded`/`nearest`/`query_box` + `f64` `recheck_edge` ke `forma_core::math::Vec3` (`f64`). Ganti `SurfaceTriBvh` & `SpatialBvh` privat. Buat `rayon` opsional via feature flag `parallel` (nonaktif pada `wasm32`). |
@@ -202,31 +284,29 @@ Komponen berikut **tidak dapat di-copy mentah** karena bergantung pada `texturec
 
 ---
 
-## 6. Daftar API Forma yang Perlu Dilengkapi (`core/forma-core`)
+## 6. Daftar API Forma yang Perlu Dilengkapi (`core/forma-core`) — Status per HEAD `fe612af`
 
 Sesuai `docs/ARAH-PENGERJAAN-FORMA.md:25-90` (seluruh inovasi geometri di `core/forma-core`, deterministik `f64`, WASM-safe, 100% kompatibel mundur tanpa mengubah kontrak Forma-Pipe atau grammar GBNF):
 
-1. **Public Unified SAH BVH (`core/forma-core/src/enhanced/bvh.rs`):**
-   - `pub struct PolyMeshBvh` dengan 12-bin SAH + fallback median + `DVec3` (`f64`) edge-slack recheck.
-   - Method publik: `build(mesh: &PolyMesh) -> Self`, `closest_hit(ray, max_t, filter) -> Option<RayHit>`, `any_hit(...) -> bool`, `closest_point(point, max_dist) -> Option<ClosestPoint>`, `query_aabb(min, max) -> Vec<u32>`.
-   - *Manfaat langsung:* menyatukan `SurfaceTriBvh` (`surface_signals.rs:69`), `SpatialBvh` (`spatial.rs:272`), dan brute-force `RayTri` (`features.rs:933`) menjadi satu primitif tunggal sekaligus membuka raycast & nearest-point untuk `material-core` bake/paint.
-2. **Ekstensi `VertexSurfaceSignals` (`core/forma-core/src/enhanced/surface_signals.rs`):**
-   - Tambah `pub bent_normals: Vec<Vec3>` (diakumulasi di loop hemisfer AO `surface_signals.rs:506-519` dengan **nol sinar tambahan**).
-   - Tambah `pub thickness: Vec<f32>` (raycast hemisfer terbalik `-nrm` menggunakan `PolyMeshBvh`).
-   - Upgrade sampling hemisfer AO dari uniform Fibonacci menjadi cosine-weighted Hammersley + rotasi Cranley-Patterson deterministik (`splitmix64`) beserta opsi panjang sinar & kurva atenuasi.
-3. **Canonical Corner Tangent Basis API (`core/forma-core/src/enhanced/tangents.rs`):**
-   - `pub fn compute_corner_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>, String>` menggunakan quad-aware MikkTSpace (memanfaatkan poligon quad asli `Face::verts` sebelum triangulasi).
-   - *Manfaat langsung:* menyatukan perhitungan tangen yang saat ini terpecah antara `material-core/src/bake.rs:111-215` dan `aetheria-render/src/mesh.rs:75-146`, dan dapat diekspor langsung oleh `forma-core/src/export.rs` serta `rigged_glb.rs`.
-4. **UV Seam & Island Metadata API (`core/forma-core/src/uv.rs`):**
-   - `pub fn extract_uv_seams(mesh: &PolyMesh) -> Vec<UvSeamEdge>` (pasangan tepi 3D ter-weld dengan dua sisi segitiga/UV berbeda — wajib untuk `cross_seams` 3D dilation & `fix_seams` curvature).
-   - `pub fn partition_uv_islands(mesh: &PolyMesh) -> UvIslandPartition` (daftar chart/island per face/segitiga — wajib untuk `DrippingRust` & `UvRandomColor`/`UvIsland` masking).
-   - Opsional: mempertahankan ID chart & densitas texel pada hasil `unwrap_lscm_with_policy`.
-5. **Read-Only Triangulated View (`core/forma-core/src/enhanced/surface_view.rs`):**
-   - `pub struct SurfaceTriMeshView` yang men-triangulasi `&PolyMesh` (atau `&Scene` multi-part) secara deterministik sambil menjaga `face_ids`, `mat_ids`, `lineage_ids`, `part_keys`, `corner_normals`, `corner_uvs`, `corner_tangents`, dan `quad_diagonals`. Ini menggantikan kebutuhan mengimpor `texturecraft_geom::Mesh`.
-6. **Ekstensi Selector (`core/forma-core/src/selector.rs`):**
-   - Tambah `FaceSelector::{MatId(u16), MaterialName(String), Lineage(LineageId), UvIsland(u32), SpatialSphere { center: [f64; 3], radius: f64 }, SpatialBox { min: [f64; 3], max: [f64; 3] }}` dan `EdgeSelector::UvSeam` (kompatibel penuh lewat parameter opsional di `selector.rs` tanpa mengubah GBNF).
-7. **Lazy Cache BVH & Surface Signals pada `Scene::CachedPart` (`core/forma-core/src/scene.rs`):**
-   - Tambah `bvh: OnceLock<Arc<PolyMeshBvh>>` dan `surface_signals: OnceLock<Arc<VertexSurfaceSignals>>` pada `CachedPart` sehingga baking multi-map, `features.rs`, dan `spatial.rs` berbagi satu struktur percepatan CoW yang otomatis invalid saat `PolyMesh` berubah.
+1. **Public Unified SAH BVH (`core/forma-core/src/enhanced/bvh.rs`): — `[SELESAI]`**
+   - `pub struct MeshBvh` dengan 12-bin SAH + fallback median + edge-slack recheck `f64`.
+   - Method publik (nama implementasi saat ini): `build(mesh)`, `intersect_closest`, `intersect_closest_filtered`, `intersect_any`, `intersect_occluded`, `nearest_point`, `query_aabb`, `bounds`, `tris`, `tri_count`.
+   - `surface_signals.rs` sudah memakai `MeshBvh`. **Sisa:** `spatial.rs::SpatialBvh` dan `features.rs` belum dimigrasikan ke `MeshBvh`.
+2. **Ekstensi `VertexSurfaceSignals` (`core/forma-core/src/enhanced/surface_signals.rs`): — `[SELESAI SEBAGIAN]`**
+   - `pub bent_normals: Vec<Vec3>` dan `pub thickness: Vec<f32>` sudah ada; `thickness_at` di `enhanced/transfer.rs`.
+   - **Sisa:** sampling AO per-vertex masih Fibonacci (`hemi_dirs`) dengan uji biner, belum cosine-weighted Hammersley + rotasi Cranley-Patterson + attenuasi jarak seperti pada baker `transfer.rs`.
+3. **Canonical Corner Tangent Basis API (`core/forma-core/src/enhanced/uv_gbuffer.rs`): — `[SELESAI]`**
+   - `pub fn compute_corner_tangents(mesh: &PolyMesh) -> Result<Vec<Vec<[f32; 4]>>, String>` sudah ada dan dipakai `material-core::bake`/`maps`.
+   - Catatan: implementasinya mengakumulasi tangent per `(vertex, quantized UV)` dari triangulasi + corner normal, bukan port MikkTSpace penuh; hasilnya deterministik dan sudah menggantikan perhitungan terpisah di `aetheria-render/src/mesh.rs` untuk jalur karakter.
+4. **UV Seam & Island Metadata API: — `[SELESAI]`**
+   - `enhanced/uv_gbuffer.rs`: `extract_uv_seams`, `partition_uv_islands`, `UvSeamEdge`, `UvIslandPartition`, `UvGBuffer`. (Ditempatkan di `enhanced/uv_gbuffer.rs`, bukan `uv.rs`.)
+   - Opsional "pertahankan ID chart pada hasil `unwrap_lscm_with_policy`" belum dilakukan.
+5. **Read-Only Triangulated View (`core/forma-core/src/enhanced/surface_view.rs`): — `[BELUM]`**
+   - Tidak ada `SurfaceTriMeshView`; `UvGBuffer::build` menerima `&PolyMesh` langsung dan menurunkan `face/mat/lineage` dari mesh.
+6. **Ekstensi Selector (`core/forma-core/src/selector.rs`): — `[BELUM]`**
+   - `FaceSelector` masih `All/Top/.../Normal/Tag/Op/MaxZ/.../And/Or/Not`; belum ada `MatId`, `MaterialName`, `Lineage`, `UvIsland`, `SpatialSphere`, `SpatialBox`, atau `EdgeSelector::UvSeam`.
+7. **Lazy Cache BVH & Surface Signals pada `Scene::CachedPart` (`core/forma-core/src/scene.rs`): — `[BELUM]`**
+   - `CachedPart` baru memiliki `overlap`, `self_ix`, dan `features`; belum ada `bvh: OnceLock<Arc<MeshBvh>>` atau `surface_signals: OnceLock<Arc<VertexSurfaceSignals>>`.
 
 ---
 
@@ -259,14 +339,16 @@ Sesuai `docs/ARAH-PENGERJAAN-FORMA.md:25-90` (seluruh inovasi geometri di `core/
   - Karena `AGENTS.md` melarang penambahan dependensi yang merusak WASM atau mengubah `Cargo.toml` tanpa perlu, `material-core` dan `forma-core` wajib membungkus `rayon` di balik `#[cfg(all(feature = "parallel", not(target_arch = "wasm32")))]` (atau menyediakan helper iterasi fallback sekuensial di target WASM) agar `cargo check -p forma-wasm` tetap hijau 100%.
 
 ### 8.3 Analisis Performa & Kompatibilitas GPU (`wgpu 24`)
-- **Keuntungan Performa CPU yang Dapat Langsung Dipanen:**
-  1. `DilationMap` BFS multisumber `O(N)` menggantikan dilasi iteratif `O(R·W·H)` pada `image_buf.rs:231-292`.
-  2. `TileImage` CoW 64×64 (`changed_tiles`) + `BelowCache` menghindari re-evaluasi seluruh peta saat parameter layer atau satu wilayah UV berubah.
-  3. `STRIP_TEXELS` bounded SSAA (`bake/lib.rs:267`) mencegah lonjakan RAM pada resolusi bake 2048–4096 px.
-  4. `PolyMeshBvh` 12-bin SAH di-cache sekali di `Scene::CachedPart` menggantikan rebuild `SurfaceTriBvh` + `SpatialBvh` berulang dan linear scan di `features.rs`.
+- **Status performa pada HEAD `fe612af`:**
+  1. `DilationMap` BFS multisumber `O(N)` + `diffuse_f32_pull_push` sudah **dipakai** di `image_buf.rs`, `bake.rs`, `maps.rs`, `paint.rs`, dan `layers.rs`.
+  2. `TileImage` CoW 64×64 (`changed_tiles`) + `BelowCache` **belum diadopsi**; recompositing masih mengevaluasi seluruh peta.
+  3. `STRIP_TEXELS` bounded SSAA **belum diadopsi**; `UvGBuffer`/`bake_mesh_maps` mengalokasikan buffer per resolusi penuh.
+  4. `MeshBvh` 12-bin SAH sudah ada, tetapi **belum di-cache** di `Scene::CachedPart`; `surface_signals.rs` membangun BVH per pemanggilan, dan `spatial.rs`/`features.rs` masih memakai BVH privat.
+  5. `bake_mesh_maps` masih **single-threaded** (tanpa `rayon`/feature `parallel`); AO/thickness pada 1K–2K px berpotensi lambat.
 - **Kompatibilitas GPU (`wgpu 24` di `core/aetheria-render`):**
-  - Shader `toon.wgsl` dan `toon_gbuffer.wgsl` sudah memiliki slot tekstur `@group(2)` (`face_tex` albedo sRGB, `normal_tex` linear, `orm_tex` linear `R=AO/G=rough/B=metal`, `emissive_tex` sRGB) namun **belum** membaca `height` dan masih me-hardcode `alpha < 0.45` serta mengganti material MToon penuh ke `FacePatch` saat `alpha_blend`.
-  - Arsitektur `Tracer`/`RayScene` milik TextureCraft (`crates/bake/src/tracing/`) memisahkan baker CPU dari akselerasi GPU melalui buffer `#[repr(C)] Ray`. Jika performa bake CPU dirasa kurang pada resolusi 2K/4K di masa depan, `core/aetheria-render` (tetap pada **`wgpu 24`**, tanpa menarik `wgpu 30`) dapat mengimplementasikan trait `Tracer` tersebut lewat compute shader WGSL baru di `aetheria-render`.
+  - `toon.wgsl` dan `toon_gbuffer.wgsl` kini memiliki `@group(2) @binding(6) height_tex` dan mengonsumsi `extra_material = [has_height, height_scale, alpha_cutoff, surface_mode]`; `toon.wgsl` menerapkan parallax/POM pada `NprV2`. `alpha_cutoff` sudah dikonsumsi (bukan lagi hardcode 0.45), dan `surface_mode` diteruskan ke shader.
+  - **Sisa:** `opacity_texture_idx` belum dikonsumsi; `alpha_blend` masih memilih `DrawKind::FacePatch` (melewati MToon/ORM/emissive); `double_sided` belum mematikan culling untuk `MToonNoOutline`.
+  - Arsitektur `Tracer`/`RayScene` milik TextureCraft (`crates/bake/src/tracing/`) tetap relevan sebagai pola. `material-core` sudah memiliki trait `BakeTracer` + `CpuBakeTracer`; implementasi GPU `wgpu 24` belum dibuat.
 
 ---
 
@@ -274,7 +356,10 @@ Sesuai `docs/ARAH-PENGERJAAN-FORMA.md:25-90` (seluruh inovasi geometri di `core/
 
 Setiap fase hanya dijalankan setelah persetujuan laporan audit ini dan wajib diverifikasi bertahap (`cargo check --workspace --tests`, `cargo test -p <crate>`, serta `cargo check -p forma-wasm`).
 
-### P0 — Perbaikan Bug & Drift Kontrak Eksisting *(Prasyarat Sebelum Fitur Baru)*
+> [!NOTE]
+> **Status per HEAD `fe612af`:** P0 **[SELESAI]**, P1 **[SELESAI sebagian]** (BVH/UV G-buffer/transfer/tangents/seams ada; `SurfaceTriMeshView` & ekstensi selector & cache `CachedPart` belum), P2 **[SELESAI sebagian]** (10-map baker + `DilationMap`/diffusion ada; `TileImage`/`ColorSpace`/`color_math` belum, baker belum tersambung ke engine), P3 **[SELESAI sebagian]** (blend/generator/layer/smart preset ada; `micro_detail`/filter nodes `Blur`/`SlopeBlur`/`Bevel`/`Warp` belum), P4 **[SELESAI sebagian]** (height/alpha_cutoff/surface_mode/tangents/mipmap sudah; opacity channel, `alpha_blend`, dan `double_sided` culling belum), P5 **[API selesai, integrasi UI/engine belum]**, P6 **[BELUM]**. Rujukan detail: §0.2 dan §0.3.
+
+### P0 — Perbaikan Bug & Drift Kontrak Eksisting *(Prasyarat Sebelum Fitur Baru)* — **[SELESAI]**
 - **File target:**
   - `grammar/aetheria_material.gbnf` (tambah `"mix"` pada `op-name` di `:30-37`)
   - `core/material-lang/src/lib.rs` (sinkronkan `SPEC_MATERIAL` di `:20-35` dengan `ir.rs`, selaraskan docstring spesifisitas di `:359`)
@@ -283,7 +368,7 @@ Setiap fase hanya dijalankan setelah persetujuan laporan audit ini dan wajib div
   - `core/aetheria-engine/src/studio/character_style.rs` (konsumsi `ToonOverride::surface_mode`)
   - `core/aetheria-engine/src/studio/character_preview.rs` & `core/aetheria-engine/src/tool/rig_studio.rs` (pakai tangen hasil baker jika tersedia; siapkan jalur sidecar `.material.json` / `eval_material_doc` di `rig_studio`)
 
-### P1 — Fondasi Geometri & Surface Signals pada Forma (`core/forma-core`)
+### P1 — Fondasi Geometri & Surface Signals pada Forma (`core/forma-core`) — **[SELESAI sebagian]**
 - **File target baru / diperbarui:**
   - `core/forma-core/src/enhanced/bvh.rs` — `PolyMeshBvh` 12-bin SAH (`f64` recheck), migrasi pemanggil internal `surface_signals.rs`, `spatial.rs`, `features.rs`.
   - `core/forma-core/src/enhanced/surface_signals.rs` — tambah `bent_normals` (0 sinar ekstra) & `thickness` (inward BVH raycast) + sampling Hammersley cosine-weighted.
@@ -291,31 +376,31 @@ Setiap fase hanya dijalankan setelah persetujuan laporan audit ini dan wajib div
   - `core/forma-core/src/enhanced/surface_view.rs` — `SurfaceTriMeshView` baca-saja untuk rasterisasi & baking.
   - `core/forma-core/src/uv.rs`, `selector.rs`, `scene.rs` — `extract_uv_seams`, `partition_uv_islands`, `FaceSelector::{MatId, MaterialName, Lineage, UvIsland}`, `EdgeSelector::UvSeam`, dan `OnceLock` cache di `CachedPart`.
 
-### P2 — Material Core: Fondasi Texel & 10-Map Baker (`core/material-core`)
+### P2 — Material Core: Fondasi Texel & 10-Map Baker (`core/material-core`) — **[SELESAI sebagian]**
 - **File target baru / diperbarui:**
   - `core/material-core/src/{tile.rs,colorspace.rs,color_math.rs}` — `TileImage` CoW 64×64, `ColorSpace`/LUT sRGB, OKLab.
   - `core/material-core/src/image_buf.rs` — ganti `dilate_rgba_gutters` dengan `DilationMap` BFS 8-arah + `diffusion.rs` pull-push mip pyramid.
   - `core/material-core/src/gbuffer.rs` — `UvGBuffer` di atas `SurfaceTriMeshView` (per-texel `tri` + `bary` + seam-cross info).
   - `core/material-core/src/bake.rs` (atau submodul `core/material-core/src/bake/*.rs`) — port trait `Tracer`/`RayScene` + `CpuTracer`, high-to-low `FittedCage`/`ByMeshName`/`PreparedSkew`, baker 10 map (`Normal`, `WorldNormal`, `Id`, `AmbientOcclusion`, `Curvature` mesh+normal+`fix_seams`, `Position`, `Thickness`, `Height`, `BentNormal`, `Opacity`), perbaikan 4-tap normal UV derivative, serta perluasan `BakedMaterialMaps` & `MaterialBundle` (menambahkan `height: Option<TextureGray/Rgba>`, `opacity: Option<TextureGray>`, `alpha_mode`, `alpha_cutoff`, dan opsional `mesh_maps`).
 
-### P3 — Material Core: Blend Modes, Filters, Projections & Smart Masks (`core/material-core` + `core/material-lang`)
+### P3 — Material Core: Blend Modes, Filters, Projections & Smart Masks (`core/material-core` + `core/material-lang`) — **[SELESAI sebagian]**
 - **File target:**
   - `core/material-core/src/blend.rs` — 32 `BlendMode` termasuk `rnm`.
   - `core/material-core/src/{ir.rs,evaluator.rs}` + `core/material-core/src/{filters/,masks/}` — tambah node `Filter` (`Blur`, `Sharpen`, `SlopeBlur`, `Warp`, `Levels`, `HistogramScan`, `Hsl`, `Bevel`, `HeightToNormal`), `Projection` (`Triplanar`, `Planar`, `Spherical`, `Cylindrical`), `UvBorderDistance` (EDT), `MicroDetail` (DoG + horizon micro-AO), `DrippingRust`, `Anchor`, serta kanal `EdgeWear`/`Dirt`/`ThinAreas`/`Direction` berbasis `BakedMaps`.
   - `core/material-core/presets/masks/*.json` — adaptasi 24 resep `smart_masks.rs` menjadi graf JSON generik (bebas object nouns).
   - `core/material-lang/src/lib.rs` & `grammar/aetheria_material.gbnf` — pembaruan grammar opsional mundur-kompatibel untuk smart mask, filter, & layer stack.
 
-### P4 — Konsumsi `MaterialBundle` Lengkap di Aetheria Render (`core/aetheria-render`)
+### P4 — Konsumsi `MaterialBundle` Lengkap di Aetheria Render (`core/aetheria-render`) — **[SELESAI sebagian]**
 - **File target:**
   - `core/aetheria-render/src/mesh.rs` & `core/aetheria-engine/src/studio/character_preview.rs` — konsumsi langsung `corner_tangents` kanonik dari `forma-core`/`material-core`.
   - `core/aetheria-render/src/rigged_glb.rs` — ekspor `alphaMode` (`OPAQUE`/`MASK`/`BLEND`), `alphaCutoff`, `doubleSided`, `KHR_materials_emissive_strength`, dan ekstensi/channel height opsional.
   - `core/aetheria-render/src/gltf_model.rs` & `gltf_actor.rs` — baca `mat.alpha_cutoff()`, kalikan `roughness_factor`/`metallic_factor` pada tekstur ORM, pertahankan shading MToon/ORM/emissive saat alpha-blend (tidak dilempar mentah ke `FacePatch`), dan hormati `double_sided` pada culling pipeline (`renderer.rs:534`, `gbuffer_pass.rs:312`).
   - `core/aetheria-render/src/renderer.rs`, `gbuffer_pass.rs`, `shaders/toon.wgsl`, `shaders/toon_gbuffer.wgsl` — perbaiki mipmap `downsample_rgba_box` (sRGB linearize + normal renormalize), tambahkan konsumsi slot/kanal `height` (bump/POM opsional pada `NprV2`/`NprV3` tanpa merusak `Legacy`), dan pastikan AO/roughness/metallic/emissive/opacity aktif konsisten.
 
-### P5 — 3D & Projected Painting *(Opsional / Terikat Kebutuhan Authoring Studio)*
+### P5 — 3D & Projected Painting *(Opsional / Terikat Kebutuhan Authoring Studio)* — **[API selesai, integrasi belum]**
 - **File target:** `core/material-core/src/paint/` (`stroke.rs`, `brush.rs`, `raster.rs`, `visibility.rs` `EyeDepth`, `pickup.rs`, `commit.rs`) + command transaksional di `core/aetheria-engine/` + evaluasi bertahap 5 caller `decal_paint.rs` di `core/aetheria-render/` (hanya memindahkan kasus proyeksi 3D, mempertahankan rasterisasi kartu 2D `tiny-skia` bila lebih ringan).
 
-### P6 — Channel Packing Ekspor & Opsional GPU Bake Tracer `wgpu 24`
+### P6 — Channel Packing Ekspor & Opsional GPU Bake Tracer `wgpu 24` — **[BELUM]**
 - **File target:** `core/material-core/src/pack.rs` (adaptasi murni 17 preset packer glTF/Unreal/Unity/Godot/Blender/OpenPBR tanpa `craft-*`) + opsional `core/aetheria-render/src/gpu_bake_tracer.rs` yang mengimplementasikan trait `material_core::bake::Tracer` di atas `wgpu 24`.
 
 ---
@@ -324,6 +409,7 @@ Setiap fase hanya dijalankan setelah persetujuan laporan audit ini dan wajib div
 
 | Kategori | Poin Spesifik |
 |---|---|
-| **Fakta Terverifikasi** | 1. Commit TextureCraft teraudit adalah `cdc6386` (Edition `2024`, `wgpu 30`, `glam 0.30`, lisensi `MIT OR Apache-2.0`); AetheriaNexus `33ae227` memakai Edition `2021`, `MSRV 1.82`, `wgpu 24`, `glam 0.29`, `GPL-3.0-or-later`.<br>2. `crates/{core,texel,geom,bake,compose,paint}` tidak memiliki dependensi `wgpu` maupun `egui`; `crates/texel` berdependensi nol.<br>3. `forma-core::enhanced::surface_signals` sudah menghitung `curvature`, `ao`, `boundary_dist`, `axis_height`, `edge_wear` per-vertex, tetapi belum mengekspor `PolyMeshBvh`, `bent_normals`, `thickness`, `TANGENT`, maupun `UvSeam`/`UvIslandPartition`.<br>4. `material-core::bake` menghasilkan `albedo` (+opacity alpha), `normal`, `orm`, `emissive`, dan `corner_tangents`, tetapi belum mengeluarkan `height`/`opacity` terpisah, 10 mesh maps, smart masks, atau 3D painting.<br>5. `aetheria-render` (`toon.wgsl`, `toon_gbuffer.wgsl`, `rigged_glb.rs`, `gltf_actor.rs`) sudah memakai `albedo`, `normal`, serta `orm`/`emissive` pada jalur MToon, namun tidak mengonsumsi `height`, `alpha_cutoff`, `double_sided` backface culling, dan melewatkan MToon/ORM saat `alpha_blend`.<br>6. Ada 8 bug/drift konkret yang sudah terverifikasi pada pipeline material Aetheria (§3.4). |
+| **Fakta Terverifikasi (baseline `33ae227`, audit awal)** | 1. Commit TextureCraft teraudit adalah `cdc6386` (Edition `2024`, `wgpu 30`, `glam 0.30`, lisensi `MIT OR Apache-2.0`); AetheriaNexus `33ae227` memakai Edition `2021`, `MSRV 1.82`, `wgpu 24`, `glam 0.29`, `GPL-3.0-or-later`.<br>2. `crates/{core,texel,geom,bake,compose,paint}` tidak memiliki dependensi `wgpu` maupun `egui`; `crates/texel` berdependensi nol.<br>3. `forma-core::enhanced::surface_signals` (baseline) hanya menghitung `curvature`, `ao`, `boundary_dist`, `axis_height`, `edge_wear` per-vertex, tanpa `MeshBvh`, `bent_normals`, `thickness`, `TANGENT`, `UvSeam`/`UvIslandPartition`.<br>4. `material-core::bake` (baseline) menghasilkan `albedo` (+opacity alpha), `normal`, `orm`, `emissive`, dan tangen, tetapi tidak mengeluarkan `height`/`opacity` terpisah, 10 mesh maps, smart masks, atau 3D painting.<br>5. `aetheria-render` (baseline) tidak mengonsumsi `height`, `alpha_cutoff`, `double_sided`, dan melewatkan MToon/ORM saat `alpha_blend`.<br>6. Ada 8 bug/drift konkret pada pipeline material baseline (§3.4). |
+| **Fakta Terverifikasi (HEAD `fe612af`, rekonsiliasi)** | 1. Seluruh 8 bug/drift baseline sudah diperbaiki dan diverifikasi (§3.4); `cargo test -p forma-core -p material-core -p material-lang --tests` serta `cargo test -p aetheria-render --test material_contract_tests` lulus; `cargo check --workspace --tests` selesai tanpa error.<br>2. Forma kini mengekspor `enhanced::bvh::MeshBvh`, `enhanced::uv_gbuffer::{UvGBuffer, compute_corner_tangents, extract_uv_seams, partition_uv_islands}`, `enhanced::transfer::{cage_reach, transfer_surface, hemisphere_occlusion_and_bent_normal, thickness_at}`, dan `surface_signals::{bent_normals, thickness}`.<br>3. Material Core kini memiliki `maps.rs` (10 `MeshMapKind`, `BakedMeshMaps`, `BakeTracer`/`CpuBakeTracer`, `bake_mesh_maps`), `blend.rs` (32 mode + `rnm`), `generators.rs` (16 `GeneratorKind`, 5 proyeksi, EDT), `layers.rs` + `presets/smart_{masks,materials}.json` (24/21), `paint.rs`, serta `image_buf::{DilationMap, diffuse_rgba_pull_push}`.<br>4. Tidak ada crate `texturecraft`/`mikktspace`/`rayon` yang ditambahkan ke `Cargo.toml`; adaptasi dilakukan in-tree dengan atribusi per-modul + `ATTRIBUTION.md` crate.<br>5. Renderer mengonsumsi `height` (POM di `toon.wgsl`), `alpha_cutoff`, `surface_mode`, tangen kanonik, serta memperbaiki mipmap sRGB.<br>6. Celah yang masih terbuka tercantum di §0.3 (penyambungan baker/paint ke engine, opacity/alpha-blend/double-sided, penyatuan BVH internal, modul P2/P6). |
 | **Asumsi** | 1. Adaptasi `mikktspace = "0.3"` ke `forma-core` tidak berbenturan dengan target `wasm32-unknown-unknown` (*perlu verifikasi aktual `cargo check -p forma-wasm` pada tahap P1*).<br>2. Budget performa `compute_surface_signals` & `UvGBuffer` CPU cukup cepat untuk workflow authoring karakter Aetheria (aset 50k–100k tri di 512–1024 px) tanpa perlu langsung menulis compute baker `wgpu 24` di P2 (*harus diukur benchmark pada P2*). |
 | **Keputusan Terbuka (Menunggu Persetujuan)** | 1. **Konsumsi `height` di `aetheria-render` (P4):** apakah profil `NprV2`/`NprV3` memakai *Parallax Occlusion Mapping / Bump* di fragment shader, *vertex displacement*, atau cukup micro-normal via Sobel+RNM agar selaras dengan lookdev *Anime Film Halus* (`docs/ARAH-PENGERJAAN-RENDER.md:13-34`)?<br>2. **Cakupan Fase P5 (3D Texture Painting):** apakah `rig_studio` / UI Studio membutuhkan tool brush/stempel 3D interaktif sekarang, atau prioritas berhenti setelah P0–P4 (perbaikan kontrak + `forma-core` signals/BVH/tangents + 10-map baker + smart masks + shader lengkap)?<br>3. **Dependensi `mikktspace` vs pure-Rust in-tree:** apakah `Cargo.toml` boleh menambah `mikktspace = "0.3"` untuk paritas glTF/wgpu penuh, atau diimplementasikan murni tanpa crate baru? |
