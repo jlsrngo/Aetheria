@@ -622,11 +622,29 @@ pub fn emit_gltf_actor_with_profile_and_clip(
                     }
                 }
             }
+            if let Some(hi) = prim.height_texture_idx {
+                if let Some(tex) = model.textures.get(hi) {
+                    let hk = gltf_linear_tex_key(&model.cache_id, hi);
+                    if !renderer.has_texture(hk) {
+                        renderer.upload_rgba_texture_with_space(
+                            hk,
+                            tex.width,
+                            tex.height,
+                            &tex.rgba,
+                            TextureColorSpace::Linear,
+                        );
+                    }
+                }
+            }
             match (
                 prim.metallic_roughness_texture_idx,
                 prim.occlusion_texture_idx,
             ) {
-                (Some(mi), Some(oi)) if mi == oi => {
+                (Some(mi), Some(oi))
+                    if mi == oi
+                        && (prim.roughness_factor - 1.0).abs() < 1e-4
+                        && (prim.metallic_factor - 1.0).abs() < 1e-4 =>
+                {
                     if let Some(tex) = model.textures.get(mi) {
                         let ok = gltf_linear_tex_key(&model.cache_id, mi);
                         if !renderer.has_texture(ok) {
@@ -656,8 +674,10 @@ pub fn emit_gltf_actor_with_profile_and_clip(
                             .map(|t| (t.width.max(1), t.height.max(1)))
                             .unwrap_or((1, 1));
                         let mut packed = vec![0u8; (w * h * 4) as usize];
-                        let def_r = (prim.roughness_factor.clamp(0.0, 1.0) * 255.0).round() as u8;
-                        let def_m = (prim.metallic_factor.clamp(0.0, 1.0) * 255.0).round() as u8;
+                        let rf = prim.roughness_factor.clamp(0.0, 1.0);
+                        let mf = prim.metallic_factor.clamp(0.0, 1.0);
+                        let def_r = (rf * 255.0).round() as u8;
+                        let def_m = (mf * 255.0).round() as u8;
                         for y in 0..h {
                             for x in 0..w {
                                 let dst = ((y * w + x) * 4) as usize;
@@ -673,7 +693,12 @@ pub fn emit_gltf_actor_with_profile_and_clip(
                                         let sx = (x * t.width.max(1) / w).min(t.width - 1);
                                         let sy = (y * t.height.max(1) / h).min(t.height - 1);
                                         let base = ((sy * t.width + sx) * 4) as usize;
-                                        (t.rgba[base + 1], t.rgba[base + 2])
+                                        (
+                                            ((t.rgba[base + 1] as f32 * rf).round()).clamp(0.0, 255.0)
+                                                as u8,
+                                            ((t.rgba[base + 2] as f32 * mf).round()).clamp(0.0, 255.0)
+                                                as u8,
+                                        )
                                     })
                                     .unwrap_or((def_r, def_m));
                                 packed[dst] = ao;
@@ -989,7 +1014,13 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             prim.metallic_roughness_texture_idx,
             prim.occlusion_texture_idx,
         ) {
-            (Some(mi), Some(oi)) if mi == oi => Some(gltf_linear_tex_key(&model.cache_id, mi)),
+            (Some(mi), Some(oi))
+                if mi == oi
+                    && (prim.roughness_factor - 1.0).abs() < 1e-4
+                    && (prim.metallic_factor - 1.0).abs() < 1e-4 =>
+            {
+                Some(gltf_linear_tex_key(&model.cache_id, mi))
+            }
             (mr_opt, occ_opt) if mr_opt.is_some() || occ_opt.is_some() => {
                 Some(gltf_orm_packed_key(
                     &model.cache_id,
@@ -1004,6 +1035,9 @@ pub fn emit_gltf_actor_with_profile_and_clip(
         let ekey = prim
             .emissive_texture_idx
             .map(|ei| gltf_tex_key(&model.cache_id, ei));
+        let hkey = prim
+            .height_texture_idx
+            .map(|hi| gltf_linear_tex_key(&model.cache_id, hi));
         let mat_l = prim.material_name.to_ascii_lowercase();
         let is_eye_or_mouth = [
             "eye",
@@ -1131,8 +1165,26 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             rim_strength = (rim_strength + 0.18).clamp(0.0, 1.0);
         }
 
-        // Colored adaptive anime outline (warm sepia on skin/face, dark chroma-matched ink on hair/cloth)
-        let adaptive_outline = if is_face_skin {
+        // Colored adaptive anime outline (warm sepia on skin/face, dark chroma-matched ink on hair/cloth).
+        // Textured primitives typically carry a neutral white `baseColorFactor = [1,1,1,1]`, so anchor
+        // them to crisp dark ink rather than washing out into mid-gray `[0.30, 0.27, 0.33]`.
+        let adaptive_outline = if tkey.is_some() {
+            if is_face_skin {
+                [
+                    (base_c[0] * 0.24).clamp(0.12, 0.28),
+                    (base_c[1] * 0.15).clamp(0.08, 0.19),
+                    (base_c[2] * 0.14).clamp(0.07, 0.18),
+                    1.0,
+                ]
+            } else {
+                [
+                    (base_c[0] * 0.14).clamp(0.06, 0.18),
+                    (base_c[1] * 0.10).clamp(0.04, 0.14),
+                    (base_c[2] * 0.12).clamp(0.05, 0.16),
+                    1.0,
+                ]
+            }
+        } else if is_face_skin {
             [
                 (base_c[0] * 0.42).clamp(0.18, 0.46),
                 (base_c[1] * 0.28).clamp(0.12, 0.30),
@@ -1198,8 +1250,12 @@ pub fn emit_gltf_actor_with_profile_and_clip(
             normal_texture_key: nkey,
             orm_texture_key: okey,
             emissive_texture_key: ekey,
+            height_texture_key: hkey,
             normal_scale: prim.normal_scale,
             ao_strength: prim.occlusion_strength,
+            height_scale: if hkey.is_some() { 0.015 } else { 0.0 },
+            alpha_cutoff: prim.alpha_cutoff,
+            surface_mode: prim.surface_mode,
             emissive_factor: if ekey.is_some() {
                 if prim.emissive_factor.iter().any(|&v| v > 1e-4) {
                     prim.emissive_factor
@@ -1557,7 +1613,11 @@ mod tests {
                     base_color: [1.0; 4],
                     double_sided: false,
                     alpha_cutout: false,
+                    alpha_cutoff: 0.0,
                     alpha_blend: false,
+                    height_texture_idx: None,
+                    opacity_texture_idx: None,
+                    surface_mode: 0,
                     material_name: "eye_mat".into(),
                     material_idx: Some(0),
                     mtoon_outline_width: Some(0.0),

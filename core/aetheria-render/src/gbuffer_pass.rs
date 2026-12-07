@@ -43,6 +43,7 @@ struct GbObjectUniform {
     uv_transform: [f32; 4],
     material_flags: [f32; 4],
     emissive_factor: [f32; 4],
+    extra_material: [f32; 4],
     id_info: [u32; 4],
 }
 
@@ -902,6 +903,16 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     } else {
                         0.0
                     },
+                ],
+                extra_material: [
+                    if item.height_texture_key.is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    },
+                    item.height_scale,
+                    item.alpha_cutoff,
+                    item.surface_mode as f32,
                 ],
                 id_info: [oid, 0, 0, 0],
             };

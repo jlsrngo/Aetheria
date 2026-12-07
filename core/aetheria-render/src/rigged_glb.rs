@@ -30,6 +30,8 @@ pub struct RiggedMToonSpec {
     pub rim_lift: f32,
     pub outline_width: f32,
     pub shade_exact: bool,
+    /// `0 = standard`, `1 = face_sdf`, `2 = anisotropic_strand` (mirrors `material_core::SurfaceShaderMode`).
+    pub surface_mode: u8,
 }
 
 #[derive(Debug, Clone)]
@@ -55,6 +57,18 @@ pub struct RiggedGlbPart<'a> {
     pub orm_texture_png: Option<&'a [u8]>,
     /// Optional sRGB emissive texture PNG (`emissiveTexture`).
     pub emissive_texture_png: Option<&'a [u8]>,
+    /// Optional 8-bit linear height/displacement texture PNG (`extras.aetheria.heightTextureIndex`).
+    pub height_texture_png: Option<&'a [u8]>,
+    /// Optional standalone ambient occlusion texture PNG (when omitted, `occlusionTexture` shares ORM).
+    pub ao_texture_png: Option<&'a [u8]>,
+    /// Optional 8-bit opacity mask PNG (`extras.aetheria.opacityTextureIndex`).
+    pub opacity_texture_png: Option<&'a [u8]>,
+    /// Optional glTF `alphaMode = "MASK"` cutoff threshold (`0.0..=1.0`).
+    pub alpha_cutoff: Option<f32>,
+    /// Emit `alphaMode = "BLEND"` when true.
+    pub alpha_blend: bool,
+    /// Emit `doubleSided = true` when true.
+    pub double_sided: bool,
     /// Scalar multiplier for `normalTexture.scale` (default `1.0`).
     pub normal_scale: f32,
     /// Scalar multiplier for `occlusionTexture.strength` (default `1.0`).
@@ -483,6 +497,15 @@ pub fn export_rigged_character_glb_textured(
         let emis_tex_idx: Option<usize> = part
             .emissive_texture_png
             .map(|p| intern_png(&mut embedded_pngs, p));
+        let height_tex_idx: Option<usize> = part
+            .height_texture_png
+            .map(|p| intern_png(&mut embedded_pngs, p));
+        let ao_tex_idx: Option<usize> = part
+            .ao_texture_png
+            .map(|p| intern_png(&mut embedded_pngs, p));
+        let opacity_tex_idx: Option<usize> = part
+            .opacity_texture_png
+            .map(|p| intern_png(&mut embedded_pngs, p));
 
         let mut pbr = json!({
             "baseColorFactor": if tex_idx.is_some() { [1.0, 1.0, 1.0, 1.0] } else { part.base_color_rgba },
@@ -504,13 +527,23 @@ pub fn export_rigged_character_glb_textured(
             };
             mat["normalTexture"] = json!({ "index": ni, "scale": scale });
         }
-        if let Some(oi) = orm_tex_idx {
+        // G5a: keep sharing orm_tex_idx when standalone ao_texture_png is None.
+        if let Some(oi) = ao_tex_idx.or(orm_tex_idx) {
             let strength = if part.ao_strength.is_finite() {
                 part.ao_strength.clamp(0.0, 1.0)
             } else {
                 1.0
             };
             mat["occlusionTexture"] = json!({ "index": oi, "strength": strength });
+        }
+        if part.alpha_blend {
+            mat["alphaMode"] = json!("BLEND");
+        } else if let Some(cut) = part.alpha_cutoff {
+            mat["alphaMode"] = json!("MASK");
+            mat["alphaCutoff"] = json!(cut.clamp(0.0, 1.0));
+        }
+        if part.double_sided {
+            mat["doubleSided"] = json!(true);
         }
         if let Some(ei) = emis_tex_idx {
             mat["emissiveTexture"] = json!({ "index": ei });
@@ -523,6 +556,7 @@ pub fn export_rigged_character_glb_textured(
         } else if part.emissive_rgb.iter().any(|e| *e > 1e-3) {
             mat["emissiveFactor"] = json!(part.emissive_rgb.map(|e| e.clamp(0.0, 1.0)));
         }
+        let mut aetheria_extra = serde_json::Map::new();
         if let Some(ref mt) = part.mtoon {
             uses_mtoon_ext = true;
             let outline_mode = if mt.outline_width <= 1e-5 {
@@ -544,8 +578,25 @@ pub fn export_rigged_character_glb_textured(
                 }
             });
             if mt.shade_exact {
-                mat["extras"] = json!({ "aetheria": { "shadeExact": true } });
+                aetheria_extra.insert("shadeExact".to_string(), json!(true));
             }
+            if mt.surface_mode != 0 {
+                let mode_str = match mt.surface_mode {
+                    1 => "face_sdf",
+                    2 => "anisotropic_strand",
+                    _ => "standard",
+                };
+                aetheria_extra.insert("surfaceMode".to_string(), json!(mode_str));
+            }
+        }
+        if let Some(hi) = height_tex_idx {
+            aetheria_extra.insert("heightTextureIndex".to_string(), json!(hi));
+        }
+        if let Some(opi) = opacity_tex_idx {
+            aetheria_extra.insert("opacityTextureIndex".to_string(), json!(opi));
+        }
+        if !aetheria_extra.is_empty() {
+            mat["extras"] = json!({ "aetheria": Value::Object(aetheria_extra) });
         }
         materials.push(mat);
         primitives.push(json!({
@@ -983,6 +1034,12 @@ mod tests {
                     normal_texture_png: None,
                     orm_texture_png: None,
                     emissive_texture_png: None,
+                    height_texture_png: None,
+                    ao_texture_png: None,
+                    opacity_texture_png: None,
+                    alpha_cutoff: None,
+                    alpha_blend: false,
+                    double_sided: false,
                     normal_scale: 1.0,
                     ao_strength: 1.0,
                     allowed_bones: None,
@@ -1002,6 +1059,12 @@ mod tests {
                     normal_texture_png: None,
                     orm_texture_png: None,
                     emissive_texture_png: None,
+                    height_texture_png: None,
+                    ao_texture_png: None,
+                    opacity_texture_png: None,
+                    alpha_cutoff: None,
+                    alpha_blend: false,
+                    double_sided: false,
                     normal_scale: 1.0,
                     ao_strength: 1.0,
                     allowed_bones: None,
@@ -1021,6 +1084,12 @@ mod tests {
                     normal_texture_png: None,
                     orm_texture_png: None,
                     emissive_texture_png: None,
+                    height_texture_png: None,
+                    ao_texture_png: None,
+                    opacity_texture_png: None,
+                    alpha_cutoff: None,
+                    alpha_blend: false,
+                    double_sided: false,
                     normal_scale: 1.0,
                     ao_strength: 1.0,
                     allowed_bones: None,

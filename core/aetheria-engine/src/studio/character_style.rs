@@ -287,6 +287,7 @@ pub fn build_mtoon_spec_for_part(
         rim_lift: 0.0,
         outline_width: default_outline_width_for_part(part_name),
         shade_exact: true,
+        surface_mode: 0,
     }
 }
 
@@ -313,5 +314,12 @@ pub fn apply_toon_override(spec: &mut RiggedMToonSpec, ovr: &material_core::Toon
     }
     if let Some(ow) = ovr.outline_width {
         spec.outline_width = ow;
+    }
+    if let Some(sm) = ovr.surface_mode {
+        spec.surface_mode = match sm {
+            material_core::SurfaceShaderMode::Standard => 0,
+            material_core::SurfaceShaderMode::FaceSdf => 1,
+            material_core::SurfaceShaderMode::AnisotropicStrand => 2,
+        };
     }
 }

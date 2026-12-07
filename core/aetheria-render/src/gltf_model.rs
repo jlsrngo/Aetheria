@@ -47,7 +47,11 @@ pub struct GltfPrimitive {
     pub roughness_factor: f32,
     pub double_sided: bool,
     pub alpha_cutout: bool,
+    pub alpha_cutoff: f32,
     pub alpha_blend: bool,
+    pub height_texture_idx: Option<usize>,
+    pub opacity_texture_idx: Option<usize>,
+    pub surface_mode: u8,
     pub material_name: String,
     pub material_idx: Option<usize>,
     /// Authored VRM MToon outline width in world meters (`Some(0.0)` = disabled, `None` = non-VRM default).
@@ -284,9 +288,39 @@ impl LoadedGltfModel {
                 let metallic_factor = pbr.metallic_factor();
                 let roughness_factor = pbr.roughness_factor();
                 let alpha_cutout = mat.alpha_mode() == gltf::material::AlphaMode::Mask;
+                let alpha_cutoff = if alpha_cutout {
+                    mat.alpha_cutoff().unwrap_or(0.5)
+                } else {
+                    0.0
+                };
                 let alpha_blend = mat.alpha_mode() == gltf::material::AlphaMode::Blend;
                 let material_name = mat.name().unwrap_or("").to_string();
                 let material_idx = mat.index();
+                let resolve_extra_tex = |key: &str| -> Option<usize> {
+                    let j = raw_json?;
+                    let mi = material_idx?;
+                    let ti = j
+                        .pointer(&format!("/materials/{mi}/extras/aetheria/{key}"))?
+                        .as_u64()? as usize;
+                    j.pointer(&format!("/textures/{ti}/source"))
+                        .and_then(Value::as_u64)
+                        .map(|s| s as usize)
+                        .or_else(|| (ti < textures.len()).then_some(ti))
+                };
+                let height_texture_idx = resolve_extra_tex("heightTextureIndex");
+                let opacity_texture_idx = resolve_extra_tex("opacityTextureIndex");
+                let surface_mode = material_idx
+                    .and_then(|mi| {
+                        raw_json?
+                            .pointer(&format!("/materials/{mi}/extras/aetheria/surfaceMode"))?
+                            .as_str()
+                    })
+                    .map(|s| match s {
+                        "face_sdf" => 1u8,
+                        "anisotropic_strand" => 2u8,
+                        _ => 0u8,
+                    })
+                    .unwrap_or(0);
                 let mtoon = raw_json
                     .map(|j| parse_mtoon_material_params(j, material_idx, &material_name))
                     .unwrap_or_default();
@@ -318,7 +352,11 @@ impl LoadedGltfModel {
                     roughness_factor,
                     double_sided: mat.double_sided(),
                     alpha_cutout,
+                    alpha_cutoff,
                     alpha_blend,
+                    height_texture_idx,
+                    opacity_texture_idx,
+                    surface_mode,
                     material_name,
                     material_idx,
                     mtoon_outline_width,

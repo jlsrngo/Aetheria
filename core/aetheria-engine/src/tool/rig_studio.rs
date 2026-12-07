@@ -98,6 +98,14 @@ pub fn rig_studio_tool_definition() -> Value {
         "style": {
             "type": "string",
             "description": "Optional character proportion preset (`chibi` | `anime` | `hero`) for `forma_pipe(autoRig=true)` or `universal_build(autoRig=true)`."
+        },
+        "materialPath": {
+            "type": "string",
+            "description": "Optional workspace-relative `.material.json` document applied during `autoRig` material baking."
+        },
+        "materialDoc": {
+            "type": "string",
+            "description": "Optional inline `MaterialDocument` JSON string applied during `autoRig` material baking."
         }
     }) {
         props.extend(extra_universal);
@@ -706,6 +714,28 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
     Ok(paths)
 }
 
+/// Resolves an optional workspace `.material.json` or inline `materialDoc` JSON into a transactional `MaterialSystem`.
+fn forma_resolve_material_system(
+    workspace_dir: &str,
+    args: &Value,
+) -> Result<Option<material_lang::MaterialSystem>, String> {
+    let mut sys = material_lang::MaterialSystem::new();
+    let registry = material_core::PresetRegistry::builtin();
+    let mut has_any = false;
+    if let Some(rel) = forma_str_arg(args, "materialPath") {
+        let abs = resolve_isolated_path(workspace_dir, rel)?;
+        let src = std::fs::read_to_string(&abs)
+            .map_err(|e| format!("[PERIKSA] failed reading '{}': {e}", rel))?;
+        material_lang::eval_material_doc(&mut sys, &registry, &src)?;
+        has_any = true;
+    }
+    if let Some(doc_json) = forma_str_arg(args, "materialDoc") {
+        material_lang::eval_material_doc(&mut sys, &registry, doc_json)?;
+        has_any = true;
+    }
+    Ok(if has_any { Some(sys) } else { None })
+}
+
 /// Exports the session (part or full scene) to every requested workspace path.
 /// Supports `glb|obj|stl|step|stp|3mf|svg|png|blend`.
 fn forma_export_session_outputs(
@@ -739,8 +769,14 @@ fn forma_export_session_outputs(
         f32,
     )> = None;
     if auto_rig {
-        let rigged = crate::studio::character_preview::forma_auto_rig_scene(sess, style_hint)
-            .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_AUTORIG_ERROR", "error": e }))?;
+        let mat_sys = forma_resolve_material_system(workspace_dir, args)
+            .map_err(|e| json!({ "ok": false, "errorCode": "MATERIAL_DOC_ERROR", "error": e }))?;
+        let rigged = crate::studio::character_preview::forma_auto_rig_scene_with_materials(
+            sess,
+            style_hint,
+            mat_sys.as_ref(),
+        )
+        .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_AUTORIG_ERROR", "error": e }))?;
         cached_rig = Some(rigged);
     }
 
@@ -1373,7 +1409,17 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
         };
         let bytes_res: Result<Vec<u8>, String> = if auto_rig {
             let style = forma_str_arg(args, "style");
-            crate::studio::character_preview::forma_auto_rig_scene(&session, style).map(|r| r.0)
+            match forma_resolve_material_system(workspace_dir, args) {
+                Ok(mat_sys) => {
+                    crate::studio::character_preview::forma_auto_rig_scene_with_materials(
+                        &session,
+                        style,
+                        mat_sys.as_ref(),
+                    )
+                    .map(|r| r.0)
+                }
+                Err(e) => Err(e),
+            }
         } else {
             let ext = out_abs
                 .extension()

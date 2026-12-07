@@ -49,6 +49,12 @@ fn g5a_and_g5b_glb_contract_roundtrip_and_channel_readers() {
             normal_texture_png: Some(&normal),
             orm_texture_png: Some(&orm),
             emissive_texture_png: Some(&emissive),
+            height_texture_png: None,
+            ao_texture_png: None,
+            opacity_texture_png: None,
+            alpha_cutoff: None,
+            alpha_blend: false,
+            double_sided: false,
             normal_scale: 1.0,
             ao_strength: 1.0,
             allowed_bones: None,
@@ -399,4 +405,77 @@ fn g5c_and_g6_gpu_color_space_and_differential_normal_and_ao() {
             "G6 shape #{shape_idx}: AO map must darken surface cleanly (base={base_luma:.1}, ao={ao_luma:.1})"
         );
     }
+}
+
+#[test]
+fn extended_material_bundle_roundtrip_preserves_g5a_and_aux_maps() {
+    let mesh = box_mesh([0.2, 0.25, 0.15]);
+    let skel = WorldSkeleton::solve(&SkeletonPose::default(), Default::default(), 1.0);
+    let albedo = solid_png(8, 8, [180, 140, 110, 255]);
+    let normal = solid_png(8, 8, [128, 128, 255, 255]);
+    let orm = solid_png(8, 8, [200, 150, 220, 255]);
+    let height = solid_png(8, 8, [180, 180, 180, 255]);
+    let ao = solid_png(8, 8, [190, 190, 190, 255]);
+    let opacity = solid_png(8, 8, [255, 255, 255, 255]);
+
+    let glb = export_rigged_character_glb_textured(
+        &[RiggedGlbPart {
+            name: "extended_part",
+            mesh: &mesh,
+            base_color_rgba: [1.0, 1.0, 1.0, 1.0],
+            metallic: 0.4,
+            roughness: 0.5,
+            primary_bone: Some("SpineUpper"),
+            emissive_rgb: [0.0, 0.0, 0.0],
+            projected: false,
+            back_uv: None,
+            part_texture_png: Some(&albedo),
+            normal_texture_png: Some(&normal),
+            orm_texture_png: Some(&orm),
+            emissive_texture_png: None,
+            height_texture_png: Some(&height),
+            ao_texture_png: Some(&ao),
+            opacity_texture_png: Some(&opacity),
+            alpha_cutoff: Some(0.35),
+            alpha_blend: false,
+            double_sided: true,
+            normal_scale: 1.0,
+            ao_strength: 1.0,
+            allowed_bones: None,
+            mtoon: Some(aetheria_render::rigged_glb::RiggedMToonSpec {
+                shade_color: [0.8, 0.7, 0.75],
+                shading_shift: 0.0,
+                shading_toony: 0.9,
+                rim_color: [1.0, 1.0, 1.0],
+                rim_power: 3.0,
+                rim_lift: 0.0,
+                outline_width: 0.002,
+                shade_exact: true,
+                surface_mode: 2,
+            }),
+        }],
+        &skel,
+        AutoWeightMode::GeodesicVoxel,
+        None,
+    )
+    .expect("export extended glb");
+
+    let j = parse_glb_json(&glb);
+    let mat = &j["materials"][0];
+    assert_eq!(mat["alphaMode"], "MASK");
+    assert_eq!(mat["doubleSided"], true);
+    assert_ne!(
+        mat.pointer("/occlusionTexture/index"),
+        mat.pointer("/pbrMetallicRoughness/metallicRoughnessTexture/index"),
+        "standalone ao_texture_png must bind separately from ORM"
+    );
+
+    let model = LoadedGltfModel::load_from_bytes(&glb, "ext_test").expect("reload extended glb");
+    let prim = &model.meshes[0].primitives[0];
+    assert!(prim.alpha_cutout);
+    assert!((prim.alpha_cutoff - 0.35).abs() < 1e-4);
+    assert!(prim.double_sided);
+    assert!(prim.height_texture_idx.is_some());
+    assert!(prim.opacity_texture_idx.is_some());
+    assert_eq!(prim.surface_mode, 2);
 }

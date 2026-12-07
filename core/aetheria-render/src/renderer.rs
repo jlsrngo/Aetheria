@@ -57,6 +57,8 @@ struct ObjectUniform {
     material_flags: [f32; 4],
     /// `[er, eg, eb, has_emissive]`
     emissive_factor: [f32; 4],
+    /// `[has_height, height_scale, alpha_cutoff, surface_mode]`
+    extra_material: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,8 +104,12 @@ pub struct DrawItem {
     pub normal_texture_key: Option<u64>,
     pub orm_texture_key: Option<u64>,
     pub emissive_texture_key: Option<u64>,
+    pub height_texture_key: Option<u64>,
     pub normal_scale: f32,
     pub ao_strength: f32,
+    pub height_scale: f32,
+    pub alpha_cutoff: f32,
+    pub surface_mode: u8,
     pub emissive_factor: [f32; 3],
 }
 
@@ -127,8 +133,12 @@ impl Default for DrawItem {
             normal_texture_key: None,
             orm_texture_key: None,
             emissive_texture_key: None,
+            height_texture_key: None,
             normal_scale: 1.0,
             ao_strength: 1.0,
+            height_scale: 0.0,
+            alpha_cutoff: 0.0,
+            surface_mode: 0,
             emissive_factor: [0.0, 0.0, 0.0],
         }
     }
@@ -187,12 +197,23 @@ pub struct RigRenderer {
     default_orm_view: wgpu::TextureView,
     _default_emissive_tex: wgpu::Texture,
     default_emissive_view: wgpu::TextureView,
+    _default_height_tex: wgpu::Texture,
+    default_height_view: wgpu::TextureView,
     default_tex_bg_legacy: wgpu::BindGroup,
     default_tex_bg_v2: wgpu::BindGroup,
     meshes: HashMap<u64, GpuMesh>,
     textures: HashMap<u64, GpuTexture>,
-    material_bgs:
-        HashMap<(Option<u64>, Option<u64>, Option<u64>, Option<u64>, bool), wgpu::BindGroup>,
+    material_bgs: HashMap<
+        (
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+            Option<u64>,
+            bool,
+        ),
+        wgpu::BindGroup,
+    >,
     targets: Option<RenderTargets>,
     gbuffer: crate::gbuffer_pass::GbufferPipeline,
     painterly_strength: f32,
@@ -349,6 +370,16 @@ impl RigRenderer {
                     binding: 5,
                     visibility: wgpu::ShaderStages::FRAGMENT,
                     ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
+                    count: None,
+                },
+                wgpu::BindGroupLayoutEntry {
+                    binding: 6,
+                    visibility: wgpu::ShaderStages::FRAGMENT,
+                    ty: wgpu::BindingType::Texture {
+                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                        view_dimension: wgpu::TextureViewDimension::D2,
+                        multisampled: false,
+                    },
                     count: None,
                 },
             ],
@@ -777,6 +808,14 @@ impl RigRenderer {
             &[0, 0, 0, 255],
             TextureColorSpace::Srgb,
         );
+        let (default_height_tex, default_height_view, _) = Self::create_texture_with_mips(
+            &device,
+            &queue,
+            1,
+            1,
+            &[128, 128, 128, 255],
+            TextureColorSpace::Linear,
+        );
         let default_tex_bg_legacy = Self::create_material_bind_group(
             &device,
             &tex_bgl,
@@ -785,6 +824,7 @@ impl RigRenderer {
             &default_normal_view,
             &default_orm_view,
             &default_emissive_view,
+            &default_height_view,
             &data_sampler,
         );
         let default_tex_bg_v2 = Self::create_material_bind_group(
@@ -795,6 +835,7 @@ impl RigRenderer {
             &default_normal_view,
             &default_orm_view,
             &default_emissive_view,
+            &default_height_view,
             &data_sampler,
         );
 
@@ -828,6 +869,8 @@ impl RigRenderer {
             default_orm_view,
             _default_emissive_tex: default_emissive_tex,
             default_emissive_view,
+            _default_height_tex: default_height_tex,
+            default_height_view,
             default_tex_bg_legacy,
             default_tex_bg_v2,
             meshes: HashMap::new(),
@@ -954,6 +997,7 @@ impl RigRenderer {
             &self.default_normal_view,
             &self.default_orm_view,
             &self.default_emissive_view,
+            &self.default_height_view,
             width,
             height,
             rgba,
@@ -963,10 +1007,32 @@ impl RigRenderer {
         self.material_bgs.clear();
     }
 
-    fn downsample_rgba_box(src: &[u8], sw: u32, sh: u32) -> (u32, u32, Vec<u8>) {
+    fn downsample_rgba_box(
+        src: &[u8],
+        sw: u32,
+        sh: u32,
+        color_space: TextureColorSpace,
+    ) -> (u32, u32, Vec<u8>) {
         let dw = (sw / 2).max(1);
         let dh = (sh / 2).max(1);
         let mut dst = vec![0u8; (dw * dh * 4) as usize];
+        let srgb_to_lin = |v: u8| -> f32 {
+            let c = v as f32 / 255.0;
+            if c <= 0.040_45 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let lin_to_srgb = |c: f32| -> u8 {
+            let c = c.clamp(0.0, 1.0);
+            let s = if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            };
+            (s.clamp(0.0, 1.0) * 255.0).round() as u8
+        };
         for y in 0..dh {
             let sy0 = (y * 2).min(sh - 1);
             let sy1 = (sy0 + 1).min(sh - 1);
@@ -980,9 +1046,21 @@ impl RigRenderer {
                     ((sy1 * sw + sx1) * 4) as usize,
                 ];
                 let di = ((y * dw + x) * 4) as usize;
-                for c in 0..4 {
-                    let sum: u32 = idx.iter().map(|&i| src[i + c] as u32).sum();
-                    dst[di + c] = ((sum + 2) / 4) as u8;
+                match color_space {
+                    TextureColorSpace::Srgb => {
+                        for c in 0..3 {
+                            let avg = idx.iter().map(|&i| srgb_to_lin(src[i + c])).sum::<f32>() * 0.25;
+                            dst[di + c] = lin_to_srgb(avg);
+                        }
+                        let a_sum: u32 = idx.iter().map(|&i| src[i + 3] as u32).sum();
+                        dst[di + 3] = ((a_sum + 2) / 4) as u8;
+                    }
+                    TextureColorSpace::Linear => {
+                        for c in 0..4 {
+                            let sum: u32 = idx.iter().map(|&i| src[i + c] as u32).sum();
+                            dst[di + c] = ((sum + 2) / 4) as u8;
+                        }
+                    }
                 }
             }
         }
@@ -1044,7 +1122,8 @@ impl RigRenderer {
                 },
             );
             if level + 1 < mip_levels {
-                let (nw, nh, next_data) = Self::downsample_rgba_box(&cur_data, cur_w, cur_h);
+                let (nw, nh, next_data) =
+                    Self::downsample_rgba_box(&cur_data, cur_w, cur_h, color_space);
                 cur_w = nw;
                 cur_h = nh;
                 cur_data = next_data;
@@ -1063,6 +1142,7 @@ impl RigRenderer {
         normal_view: &wgpu::TextureView,
         orm_view: &wgpu::TextureView,
         emissive_view: &wgpu::TextureView,
+        height_view: &wgpu::TextureView,
         data_sampler: &wgpu::Sampler,
     ) -> wgpu::BindGroup {
         device.create_bind_group(&wgpu::BindGroupDescriptor {
@@ -1093,6 +1173,10 @@ impl RigRenderer {
                     binding: 5,
                     resource: wgpu::BindingResource::Sampler(data_sampler),
                 },
+                wgpu::BindGroupEntry {
+                    binding: 6,
+                    resource: wgpu::BindingResource::TextureView(height_view),
+                },
             ],
         })
     }
@@ -1108,6 +1192,7 @@ impl RigRenderer {
         default_normal_view: &wgpu::TextureView,
         default_orm_view: &wgpu::TextureView,
         default_emissive_view: &wgpu::TextureView,
+        default_height_view: &wgpu::TextureView,
         width: u32,
         height: u32,
         rgba: &[u8],
@@ -1123,6 +1208,7 @@ impl RigRenderer {
             default_normal_view,
             default_orm_view,
             default_emissive_view,
+            default_height_view,
             data_sampler,
         );
         let bind_group_v2 = Self::create_material_bind_group(
@@ -1133,6 +1219,7 @@ impl RigRenderer {
             default_normal_view,
             default_orm_view,
             default_emissive_view,
+            default_height_view,
             data_sampler,
         );
         GpuTexture {
@@ -1230,12 +1317,14 @@ impl RigRenderer {
             if item.normal_texture_key.is_some()
                 || item.orm_texture_key.is_some()
                 || item.emissive_texture_key.is_some()
+                || item.height_texture_key.is_some()
             {
                 let key = (
                     item.texture_key,
                     item.normal_texture_key,
                     item.orm_texture_key,
                     item.emissive_texture_key,
+                    item.height_texture_key,
                     use_v2_samplers,
                 );
                 if !self.material_bgs.contains_key(&key) {
@@ -1259,6 +1348,11 @@ impl RigRenderer {
                         .and_then(|k| self.textures.get(&k))
                         .map(|t| &t.view)
                         .unwrap_or(&self.default_emissive_view);
+                    let h_view = item
+                        .height_texture_key
+                        .and_then(|k| self.textures.get(&k))
+                        .map(|t| &t.view)
+                        .unwrap_or(&self.default_height_view);
                     let a_samp = if use_v2_samplers {
                         &self.sampler_v2
                     } else {
@@ -1272,6 +1366,7 @@ impl RigRenderer {
                         n_view,
                         o_view,
                         e_view,
+                        h_view,
                         &self.data_sampler,
                     );
                     self.material_bgs.insert(key, bg);
@@ -1285,12 +1380,14 @@ impl RigRenderer {
                 if item.normal_texture_key.is_some()
                     || item.orm_texture_key.is_some()
                     || item.emissive_texture_key.is_some()
+                    || item.height_texture_key.is_some()
                 {
                     let key = (
                         item.texture_key,
                         item.normal_texture_key,
                         item.orm_texture_key,
                         item.emissive_texture_key,
+                        item.height_texture_key,
                         use_v2_samplers,
                     );
                     if let Some(bg) = self.material_bgs.get(&key) {
@@ -1463,6 +1560,11 @@ impl RigRenderer {
             } else {
                 0.0
             };
+            let has_h = if item.height_texture_key.is_some() {
+                1.0
+            } else {
+                0.0
+            };
             let u = ObjectUniform {
                 model: item.model.to_cols_array_2d(),
                 base_color: item.base_color,
@@ -1483,6 +1585,12 @@ impl RigRenderer {
                     item.emissive_factor[1],
                     item.emissive_factor[2],
                     has_e,
+                ],
+                extra_material: [
+                    has_h,
+                    item.height_scale,
+                    item.alpha_cutoff,
+                    item.surface_mode as f32,
                 ],
             };
             let start = i * stride;

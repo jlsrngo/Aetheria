@@ -309,6 +309,9 @@ pub fn forma_auto_rig_scene_with_materials(
         normal_png: Option<Vec<u8>>,
         orm_png: Option<Vec<u8>>,
         emissive_png: Option<Vec<u8>>,
+        height_png: Option<Vec<u8>>,
+        opacity_png: Option<Vec<u8>>,
+        corner_tangents: Option<Vec<Vec<[f32; 4]>>>,
         toon: Option<material_core::ToonOverride>,
     }
 
@@ -323,13 +326,22 @@ pub fn forma_auto_rig_scene_with_materials(
                 Some(em) => Some(em.encode_png()?),
                 None => None,
             },
+            height_png: match maps.height_map {
+                Some(ref hm) => Some(hm.encode_png()?),
+                None => None,
+            },
+            opacity_png: match maps.opacity_map {
+                Some(ref om) => Some(om.encode_png()?),
+                None => None,
+            },
+            corner_tangents: Some(maps.corner_tangents),
             toon,
         })
     };
 
     let mut part_textures: Vec<EncodedPartMaps> = Vec::with_capacity(converted.len());
-    for ((name, group, _, color, metallic, _, emissive, _, _), poly) in
-        converted.iter().zip(conditioned_parts.iter())
+    for ((name, group, mesh, color, metallic, _, emissive, _, _), poly) in
+        converted.iter_mut().zip(conditioned_parts.iter())
     {
         let tex = if let Some(sys) = material_sys {
             match bake_part_with_material_system(
@@ -346,6 +358,9 @@ pub fn forma_auto_rig_scene_with_materials(
                     normal_png: None,
                     orm_png: None,
                     emissive_png: None,
+                    height_png: None,
+                    opacity_png: None,
+                    corner_tangents: None,
                     toon: None,
                 },
             }
@@ -359,10 +374,32 @@ pub fn forma_auto_rig_scene_with_materials(
                     normal_png: None,
                     orm_png: None,
                     emissive_png: None,
+                    height_png: None,
+                    opacity_png: None,
+                    corner_tangents: None,
                     toon: None,
                 },
             }
         };
+        if let Some(ref cts) = tex.corner_tangents {
+            let mut v_cursor = 0usize;
+            for (fi, face) in poly.faces.iter().enumerate() {
+                if poly.triangulate_face_corners(fi).is_empty() {
+                    continue;
+                }
+                let face_tans = cts.get(fi);
+                for ci in 0..face.verts.len() {
+                    if let (Some(v), Some(t)) = (
+                        mesh.vertices.get_mut(v_cursor),
+                        face_tans.and_then(|ft| ft.get(ci)),
+                    ) {
+                        // Forma Z-up [tx, ty, tz, w] -> Aetheria Y-up [tx, tz, -ty, w] (proper rotation).
+                        v.tangent = [t[0], t[2], -t[1], t[3]];
+                    }
+                    v_cursor += 1;
+                }
+            }
+        }
         part_textures.push(tex);
     }
 
@@ -396,6 +433,12 @@ pub fn forma_auto_rig_scene_with_materials(
                     normal_texture_png: maps.normal_png.as_deref(),
                     orm_texture_png: maps.orm_png.as_deref(),
                     emissive_texture_png: maps.emissive_png.as_deref(),
+                    height_texture_png: maps.height_png.as_deref(),
+                    ao_texture_png: None,
+                    opacity_texture_png: maps.opacity_png.as_deref(),
+                    alpha_cutoff: None,
+                    alpha_blend: false,
+                    double_sided: false,
                     normal_scale: 1.0,
                     ao_strength: 1.0,
                     allowed_bones: Some(*allowed),

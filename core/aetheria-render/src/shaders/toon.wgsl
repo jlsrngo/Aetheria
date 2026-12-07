@@ -25,6 +25,8 @@ struct ObjectUniform {
     material_flags: vec4<f32>,
     // rgb = emissive factor, w = has_emissive
     emissive_factor: vec4<f32>,
+    // x = has_height, y = height_scale, z = alpha_cutoff, w = surface_mode
+    extra_material: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> frame: FrameUniform;
@@ -37,6 +39,7 @@ struct ObjectUniform {
 @group(2) @binding(3) var orm_tex: texture_2d<f32>;
 @group(2) @binding(4) var emissive_tex: texture_2d<f32>;
 @group(2) @binding(5) var data_sampler: sampler;
+@group(2) @binding(6) var height_tex: texture_2d<f32>;
 
 struct VsIn {
     @location(0) pos: vec3<f32>,
@@ -154,10 +157,23 @@ fn sample_shadow_pcf(world_pos: vec3<f32>, n: vec3<f32>, l: vec3<f32>) -> f32 {
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let geom_n = normalize(in.world_normal);
-    let tex = textureSample(face_tex, face_sampler, in.uv);
-    let tex_normal_s = textureSample(normal_tex, data_sampler, in.uv);
-    let tex_orm = textureSample(orm_tex, data_sampler, in.uv);
-    let tex_emissive = textureSample(emissive_tex, face_sampler, in.uv);
+    let is_v2 = frame.camera_pos.w > 1.5;
+    let v = normalize(frame.camera_pos.xyz - in.world_pos);
+    let h_raw = textureSampleLevel(height_tex, data_sampler, in.uv, 0.0).r - 0.5;
+    var uv_eff = in.uv;
+    if (is_v2 && obj.extra_material.x > 0.5 && obj.extra_material.y > 0.0) {
+        let t_p = in.world_tangent.xyz - geom_n * dot(geom_n, in.world_tangent.xyz);
+        if (length(t_p) > 1e-4) {
+            let t_u = normalize(t_p);
+            let b_u = cross(geom_n, t_u) * in.world_tangent.w;
+            let parallax = vec2<f32>(dot(v, t_u), dot(v, b_u)) * (h_raw * obj.extra_material.y);
+            uv_eff = clamp(in.uv + parallax, vec2<f32>(0.0), vec2<f32>(1.0));
+        }
+    }
+    let tex = textureSample(face_tex, face_sampler, uv_eff);
+    let tex_normal_s = textureSample(normal_tex, data_sampler, uv_eff);
+    let tex_orm = textureSample(orm_tex, data_sampler, uv_eff);
+    let tex_emissive = textureSample(emissive_tex, face_sampler, uv_eff);
 
     var n = geom_n;
     if (obj.material_flags.x > 0.5) {
@@ -177,9 +193,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let orm_metal = clamp(tex_orm.b, 0.0, 1.0);
 
     let l = normalize(frame.light_dir.xyz);
-    let v = normalize(frame.camera_pos.xyz - in.world_pos);
     let p_str = frame.light_dir.w;
-    let is_v2 = frame.camera_pos.w > 1.5;
 
     if (obj.params.z > 2.5) {
         // 2.5D Cut-Out Puppet layer: preserve hand-painted shading & ink outlines, apply layer tint/opacity
@@ -196,7 +210,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (obj.params.z > 1.5) {
         // MToon anime textured cel-shading for .glb / .vrm characters (with alpha cutout)
         let alpha = tex.a * obj.base_color.a;
-        if (alpha < 0.45) {
+        let cutoff = select(0.45, obj.extra_material.z, obj.extra_material.z > 0.0);
+        if (alpha < cutoff) {
             discard;
         }
         // face_tex is Rgba8UnormSrgb -> tex.rgb is already hardware-decoded linear RGB
@@ -338,6 +353,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let b_col = select(obj.base_color.rgb, srgb_to_linear_vec3(obj.base_color.rgb), is_v2);
     let s_col = select(obj.shadow_color.rgb, srgb_to_linear_vec3(obj.shadow_color.rgb), is_v2);
     var col = mix(s_col, b_col, band);
+    if (is_v2 && has_orm) {
+        col = col * mix(0.32, 1.0, orm_ao);
+    }
 
     if (is_v2) {
         // Genshin-style warm subsurface terminator + restrained matte specular highlight
