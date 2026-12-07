@@ -350,7 +350,7 @@ mod tests {
             }"#,
         )
         .unwrap();
-        let (maps, _) = bake_part_with_material_system(
+        let (mut maps, _) = bake_part_with_material_system(
             "skirt",
             None,
             &poly,
@@ -360,6 +360,15 @@ mod tests {
         )
         .unwrap()
         .expect("bound part should bake");
+        // F-18/F-21: Default bake computes raytraced AO (merged into ORM) and skips unused aux maps.
+        assert!(maps.ao_map.is_some());
+        assert!(maps.thickness_map.is_none());
+        assert!(maps.bent_normal.is_none());
+        assert!(maps.position_map.is_none());
+        assert!(maps.id_map.is_none());
+
+        // Opt-in extended bake populates all 5 raytraced mesh maps when requested.
+        enrich_baked_maps_with_mesh_maps_ext(&poly, &mut maps, true);
         assert!(maps.thickness_map.is_some());
         assert!(maps.bent_normal.is_some());
         assert!(maps.position_map.is_some());

@@ -631,7 +631,7 @@ mod tests {
         let build_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(build_json["success"], true);
         let scene_id = build_json["data"]["sceneId"].as_str().unwrap().to_string();
-        assert_eq!(build_json["data"]["entities"].as_array().unwrap().len(), 15);
+        assert_eq!(build_json["data"]["entities"].as_array().unwrap().len(), 17);
         assert!(build_json["data"]["rigHygiene"]["passed"].as_bool().unwrap());
         assert_eq!(build_json["data"]["clothBindings"].as_array().unwrap().len(), 1);
 
@@ -653,7 +653,7 @@ mod tests {
         assert_eq!(st, 200, "evaluate response: {}", String::from_utf8_lossy(&body));
         let eval_json: serde_json::Value = serde_json::from_slice(&body).unwrap();
         assert_eq!(eval_json["success"], true);
-        assert_eq!(eval_json["data"]["partCount"], 15);
+        assert_eq!(eval_json["data"]["partCount"], 17);
         assert!(eval_json["data"]["bonePoses"]["root"].is_object());
         assert!(eval_json["data"]["clothMaxDisplacement"].as_f64().unwrap() > 0.0);
 

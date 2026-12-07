@@ -186,12 +186,18 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         "AT-08 cloak must dynamically react to character movement & gravity (disp={cloth_disp:.4})"
     );
 
-    // AT-09: Material Core bakes distinct PBR maps (skin, hair, shirt, pants, shoes, cloak)
+    // AT-09: Material Core bakes distinct PBR maps (skin, eyes, hair, shirt, pants, shoes, cloak)
     let baked_mats = scene.bake_materials().expect("AT-09 bake materials");
     assert!(
-        baked_mats >= 14,
-        "AT-09 all humanoid body & clothing parts must have baked Material Core maps (got {baked_mats})"
+        baked_mats >= 17,
+        "AT-09 all humanoid body, eyes & clothing parts must have baked Material Core maps (got {baked_mats})"
     );
+    for required_mat_part in ["head", "eye_l", "eye_r", "hair", "shirt", "pants", "foot_l", "cloak"] {
+        assert!(
+            scene.baked_materials.contains_key(required_mat_part),
+            "AT-09 missing baked PBR material on '{required_mat_part}'"
+        );
+    }
 
     // AT-10: Real rendering via BOTH AetheriaWgpu (when GPU available) AND JolteonCpu (always available)
     let cam = Camera3D {

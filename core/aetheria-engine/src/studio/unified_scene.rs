@@ -470,6 +470,36 @@ impl UnifiedScene {
                     "head",
                 ),
                 mk_comp(
+                    "eye_l",
+                    "eye",
+                    Some("head"),
+                    GeometryIntent::Primitive {
+                        primitive: PrimitiveKind::Sphere,
+                        dims: [0.018, 0.018, 0.018],
+                        segments: Some(10),
+                    },
+                    SpatialRelation::Absolute {
+                        position: [-0.036, 0.098, 1.64],
+                    },
+                    "eyes",
+                    "head",
+                ),
+                mk_comp(
+                    "eye_r",
+                    "eye",
+                    Some("head"),
+                    GeometryIntent::Primitive {
+                        primitive: PrimitiveKind::Sphere,
+                        dims: [0.018, 0.018, 0.018],
+                        segments: Some(10),
+                    },
+                    SpatialRelation::Absolute {
+                        position: [0.036, 0.098, 1.64],
+                    },
+                    "eyes",
+                    "head",
+                ),
+                mk_comp(
                     "hair",
                     "hair",
                     Some("head"),
@@ -536,16 +566,19 @@ impl UnifiedScene {
             bind_rigid("hand_r", "arm_r")
             bind_rigid("neck", "neck")
             bind_rigid("head", "head")
+            bind_rigid("eye_l", "head")
+            bind_rigid("eye_r", "head")
             bind_rigid("hair", "head")
             bind_auto("cloak", bones=["chest", "spine"])
         "#;
         scene.set_rig_script(rig_script)?;
 
-        // Material Core PBR assignments for skin, hair, cotton shirt, denim pants, shoes, and cloak
+        // Material Core PBR assignments for skin, eyes, hair, cotton shirt, denim pants, shoes, and cloak
         let mat_doc = r#"{
             "version": 1,
             "materials": {
                 "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.84, 0.56, 0.42] } },
+                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.07, 0.16, 0.34] } },
                 "m_hair": { "preset": "anisotropic_fiber", "params": { "base_color": [0.05, 0.05, 0.07] } },
                 "m_shirt": { "preset": "woven_plain", "params": { "base_color": [0.08, 0.09, 0.12] } },
                 "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.10, 0.22, 0.48] } },
@@ -554,6 +587,8 @@ impl UnifiedScene {
             },
             "bindings": [
                 { "select": { "part": "head" }, "material": "m_skin" },
+                { "select": { "part": "eye_l" }, "material": "m_eyes" },
+                { "select": { "part": "eye_r" }, "material": "m_eyes" },
                 { "select": { "part": "neck" }, "material": "m_skin" },
                 { "select": { "part": "torso" }, "material": "m_skin" },
                 { "select": { "part": "arm_l" }, "material": "m_skin" },
