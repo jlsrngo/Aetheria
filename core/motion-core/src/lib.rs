@@ -9,6 +9,7 @@ pub mod effects;
 pub mod forma_bridge;
 pub mod interaction;
 pub mod interpolation;
+pub mod jolt_physics;
 pub mod kernel;
 pub mod motion_ir;
 pub mod overlay;
@@ -51,6 +52,11 @@ pub use interpolation::{
     is_supported_ease, normalize_keyframes, retime_monotonic_time, sample_arc_length_path,
     sample_time_clamped, slerp_shortest_path, tangent_to_yaw_deg, PathSample, ScalarKeyframe,
     Transform3D,
+};
+pub use jolt_physics::{
+    BodyCreationSettings, BroadPhaseLayer, GroundState, JoltBody, JoltBodyId,
+    JoltCharacterVirtual, JoltConstraint, JoltContactManifold, JoltPhysicsSystem, JoltRagdoll,
+    JoltShape, MotionType, PhysicsAdapter,
 };
 pub use kernel::{
     compose_hierarchy, evaluate_motion_op, KinematicChain, KinematicJoint, TransformState,

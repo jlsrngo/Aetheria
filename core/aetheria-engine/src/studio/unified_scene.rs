@@ -28,7 +28,10 @@ use forma_lang::session::FormaSession;
 use glam::{Mat4, Vec3};
 use material_core::{BakedMaterialMaps, PresetRegistry, ToonOverride};
 use material_lang::{eval_material_doc, MaterialSystem};
-use motion_core::SimulationWorld;
+use motion_core::{
+    BodyCreationSettings, GroundState, JoltCharacterVirtual, JoltPhysicsSystem, JoltRagdoll,
+    PhysicsAdapter, SimulationWorld,
+};
 use motion_lang::eval_motion_json;
 use rig_core::{BoneWorldPose, RigHygieneReport, RigSystem};
 use rig_lang::{eval_rig_script_with_meshes, RigObservation};
@@ -92,6 +95,12 @@ pub struct UnifiedScene {
     pub material_system: Option<MaterialSystem>,
     pub baked_materials: BTreeMap<String, (BakedMaterialMaps, Option<ToonOverride>)>,
     pub construction_result: Option<ConstructionBuildResult>,
+    /// Pure-Rust JoltPhysics world synced behind Motion Core's `PhysicsAdapter` contract.
+    pub jolt_world: Option<JoltPhysicsSystem>,
+    /// Optional Jolt capsule character controller driving ground contact and obstacle response.
+    pub jolt_character: Option<JoltCharacterVirtual>,
+    /// Optional Jolt articulated ragdoll bound to rig bones.
+    pub jolt_ragdoll: Option<JoltRagdoll>,
 }
 
 fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
@@ -150,6 +159,9 @@ impl UnifiedScene {
             material_system: None,
             baked_materials: BTreeMap::new(),
             construction_result: Some(build_res),
+            jolt_world: None,
+            jolt_character: None,
+            jolt_ragdoll: None,
         })
     }
 
@@ -191,6 +203,59 @@ impl UnifiedScene {
             reports.push(self.condition_part_with_hullyeah(&id, op)?);
         }
         Ok(reports)
+    }
+
+    /// Enables the pure-Rust JoltPhysics world with a static ground plane at `ground_y`
+    /// and a capsule `JoltCharacterVirtual` sized to the current scene height.
+    pub fn enable_jolt_ground_physics(&mut self, ground_y: f32) {
+        let mut world = JoltPhysicsSystem::new();
+        world.add_body(BodyCreationSettings::static_plane(
+            "ground_plane",
+            Vec3::Y,
+            ground_y,
+        ));
+        let mut max_z = 1.7f32;
+        for ent in self.entities.values() {
+            max_z = max_z.max(ent.bounds.1[2] as f32);
+        }
+        let half_h = (max_z * 0.35).clamp(0.25, 0.75);
+        let rad = (max_z * 0.14).clamp(0.15, 0.35);
+        let start_y = ground_y + half_h + rad + 0.15;
+        let ch = JoltCharacterVirtual::new(
+            self.object_id.clone(),
+            Vec3::new(0.0, start_y, 0.0),
+            half_h,
+            rad,
+        );
+        self.jolt_world = Some(world);
+        self.jolt_character = Some(ch);
+    }
+
+    /// Steps the attached JoltPhysics world & virtual character controller forward by `steps` fixed steps (`dt`).
+    /// Returns `(ground_state, foot_y, contact_count)`.
+    pub fn step_jolt_physics(
+        &mut self,
+        steps: usize,
+        dt: f32,
+        desired_horizontal_vel: Vec3,
+    ) -> Result<(GroundState, f32, usize), String> {
+        let world = self
+            .jolt_world
+            .as_mut()
+            .ok_or_else(|| "[CHECK] step_jolt_physics: call enable_jolt_ground_physics first".to_string())?;
+        for _ in 0..steps.max(1) {
+            world.step_fixed(dt);
+            if let Some(ref mut ch) = self.jolt_character {
+                ch.update(dt, desired_horizontal_vel, world);
+            }
+        }
+        let contacts = world.contact_count();
+        let (gs, fy) = self
+            .jolt_character
+            .as_ref()
+            .map(|c| (c.ground_state, c.foot_y()))
+            .unwrap_or((GroundState::InAir, 0.0));
+        Ok((gs, fy, contacts))
     }
 
     /// Runs `bonedry-lint` rig track hygiene & skin weight validation on the active `RigSystem`.
