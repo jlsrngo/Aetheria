@@ -13,23 +13,23 @@ pub mod film_audio;
 pub mod film_feedback;
 pub mod film_scaffold;
 pub mod film_state;
+pub mod generate_image;
 pub mod glob;
 pub mod grep;
 pub mod json_repair;
 pub mod json_syntax_helpers;
 pub mod lsp;
 pub mod path_guard;
+pub mod physics_intent_tool;
 pub mod preview_film;
 pub mod profiles;
 pub mod project_context;
 pub mod question;
 pub mod read;
-pub mod physics_intent_tool;
 pub mod reference_management;
 pub mod reference_search;
 pub mod render;
 pub mod render_command;
-pub mod generate_image;
 pub mod rig_studio;
 pub mod sfx;
 pub mod skill_inspector;
@@ -80,7 +80,8 @@ fn check_session_tool_permission(session_id: &str, canonical_tool: &str) -> Opti
             let matches = action == "*"
                 || action == canonical_tool
                 || (action == "edit" && matches!(canonical_tool, "edit" | "patch" | "multiedit"))
-                || (action == "write" && matches!(canonical_tool, "write" | "write_file" | "create_file"));
+                || (action == "write"
+                    && matches!(canonical_tool, "write" | "write_file" | "create_file"));
             if matches {
                 if let Some(eff) = rule.get("effect").and_then(|v| v.as_str()) {
                     decision = Some(eff);
@@ -162,8 +163,13 @@ pub async fn execute_tool_call(
     };
 
     let started_ms = crate::paths::now_ms();
-    let rev_before = crate::session::agent_turn::project_context::compute_workspace_revision(workspace_dir);
-    let scope_label = if session_id == "mcp" { "mcp" } else { "session" };
+    let rev_before =
+        crate::session::agent_turn::project_context::compute_workspace_revision(workspace_dir);
+    let scope_label = if session_id == "mcp" {
+        "mcp"
+    } else {
+        "session"
+    };
 
     let fut = execute_tool_call_inner(
         session_id,
@@ -174,8 +180,7 @@ pub async fn execute_tool_call(
         workspace_dir,
     );
 
-    let unwind_safe_fut =
-        futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fut));
+    let unwind_safe_fut = futures_util::FutureExt::catch_unwind(std::panic::AssertUnwindSafe(fut));
 
     let result = match tokio::time::timeout(
         std::time::Duration::from_secs(timeout_secs),
@@ -275,7 +280,9 @@ async fn execute_tool_call_inner(
         "rig_studio" | "rig_preview" | "rig_qa" | "rig_render" => {
             rig_studio::execute_rig_studio(workspace_dir, arguments).await
         }
-        "universal_motion" => universal_motion_tool::execute_universal_motion(workspace_dir, arguments),
+        "universal_motion" => {
+            universal_motion_tool::execute_universal_motion(workspace_dir, arguments)
+        }
         "physics_intent" => physics_intent_tool::execute_physics_intent(workspace_dir, arguments),
         "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
@@ -290,7 +297,9 @@ async fn execute_tool_call_inner(
         "add_reference" | "get_reference" | "set_reference_info" | "get_style_rules" => {
             reference_management::execute(workspace_dir, name, arguments)
         }
-        "search_references" => reference_search::execute_search_references(workspace_dir, arguments),
+        "search_references" => {
+            reference_search::execute_search_references(workspace_dir, arguments)
+        }
         "plugin_install" | "install_agent_skill" | "install_skill" | "install_plugin" => {
             skill_manager::execute_install_plugin(workspace_dir, arguments).await
         }
@@ -340,8 +349,11 @@ async fn execute_tool_call_inner(
         "manage_operational_tasks" | "manage_tasks" | "update_task_status" | "complete_subtask" => {
             tasks::execute_manage_tasks(session_id, workspace_dir, arguments)
         }
-        "bash" | "shell" | "terminal" => bash::execute_bash(session_id, workspace_dir, arguments).await,
-        "task" | "Task" | "spawn_subagent" | "delegate_task" | "delegate_subagent" | "run_subagent" => {
+        "bash" | "shell" | "terminal" => {
+            bash::execute_bash(session_id, workspace_dir, arguments).await
+        }
+        "task" | "Task" | "spawn_subagent" | "delegate_task" | "delegate_subagent"
+        | "run_subagent" => {
             let fut: std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + '_>> =
                 Box::pin(crate::session::agent_turn::subagent::execute_subagent(
                     session_id,

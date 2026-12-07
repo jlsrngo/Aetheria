@@ -100,12 +100,18 @@ impl std::fmt::Display for TxConflict {
                 expected, actual
             ),
             Self::EntityChanged { id } => write!(f, "TxConflict: entity '{}' changed", id),
-            Self::FileChanged { path } => write!(f, "TxConflict: file '{}' modified outside tx", path),
+            Self::FileChanged { path } => {
+                write!(f, "TxConflict: file '{}' modified outside tx", path)
+            }
             Self::StaleToolContext { tool } => {
                 write!(f, "TxConflict: stale context before running '{}'", tool)
             }
             Self::ConcurrentTurnActive { workspace } => {
-                write!(f, "TxConflict: another AI transaction is active in '{}'", workspace)
+                write!(
+                    f,
+                    "TxConflict: another AI transaction is active in '{}'",
+                    workspace
+                )
             }
         }
     }
@@ -270,7 +276,8 @@ impl AiTurnTransaction {
 
     /// Checks whether the workspace revision stayed compatible with this transaction's progression.
     pub fn check_revision(&self, current_revision: u64) -> Result<(), TxConflict> {
-        if current_revision == self.base_revision || current_revision == self.last_internal_revision {
+        if current_revision == self.base_revision || current_revision == self.last_internal_revision
+        {
             Ok(())
         } else {
             Err(TxConflict::RevisionChanged {
@@ -363,7 +370,13 @@ impl AiTurnTransaction {
     }
 
     /// Records a tool operation inside the open transaction and updates internal revision.
-    pub fn record_operation(&mut self, tool: &str, paths: Vec<String>, succeeded: bool, reversible: bool) {
+    pub fn record_operation(
+        &mut self,
+        tool: &str,
+        paths: Vec<String>,
+        succeeded: bool,
+        reversible: bool,
+    ) {
         let rev_before = self.last_internal_revision;
         let rev_after = compute_workspace_revision(&self.workspace_dir);
         self.last_internal_revision = rev_after;
@@ -394,7 +407,10 @@ impl AiTurnTransaction {
         let failed_ops = self.operations.iter().filter(|o| !o.succeeded).count();
         if failed_ops > 0 && self.policy.rollback_on_failure {
             let mut report = self.rollback(None);
-            report.warnings.push(format!("Auto-rolled back {} failed operation(s)", failed_ops));
+            report.warnings.push(format!(
+                "Auto-rolled back {} failed operation(s)",
+                failed_ops
+            ));
             return report;
         }
 
@@ -499,7 +515,8 @@ impl AiTurnTransaction {
                 if !fcp.existed_before {
                     if target.exists() {
                         if let Err(e) = std::fs::remove_file(&target) {
-                            warnings.push(format!("Failed removing new file '{}': {}", fcp.path, e));
+                            warnings
+                                .push(format!("Failed removing new file '{}': {}", fcp.path, e));
                         } else {
                             rolled_back_ops += 1;
                         }
@@ -522,7 +539,9 @@ impl AiTurnTransaction {
                                 rolled_back_ops += 1;
                             }
                         }
-                        Err(e) => warnings.push(format!("Failed reading backup '{}': {}", b_rel, e)),
+                        Err(e) => {
+                            warnings.push(format!("Failed reading backup '{}': {}", b_rel, e))
+                        }
                     }
                 }
             }
@@ -631,13 +650,10 @@ pub fn undo_last_turn(workspace_dir: &str) -> Result<UndoHistoryEntry, TxError> 
 pub fn redo_last_turn(workspace_dir: &str) -> Result<UndoHistoryEntry, TxError> {
     let ws_root = Path::new(workspace_dir);
     let mut hist = load_history_vec(ws_root);
-    let idx = hist
-        .iter()
-        .position(|e| e.undone)
-        .ok_or_else(|| TxError {
-            code: "NothingToRedo".to_string(),
-            message: "No undone AI turn available to redo".to_string(),
-        })?;
+    let idx = hist.iter().position(|e| e.undone).ok_or_else(|| TxError {
+        code: "NothingToRedo".to_string(),
+        message: "No undone AI turn available to redo".to_string(),
+    })?;
     let entry = hist[idx].clone();
     for fcp in &entry.files {
         let target = resolve_isolated_path(workspace_dir, &fcp.path).map_err(|e| TxError {
@@ -733,7 +749,8 @@ mod tests {
             Err(TxConflict::ConcurrentTurnActive { .. })
         ));
 
-        tx.checkpoint("before", &["film.json"], vec![], false).unwrap();
+        tx.checkpoint("before", &["film.json"], vec![], false)
+            .unwrap();
         // Simulate external modification outside tx
         std::fs::write(ws.join("film.json"), r#"{"title":"UserEdit"}"#).unwrap();
         let live_rev = compute_workspace_revision(&ws_str);
@@ -761,12 +778,16 @@ mod tests {
         std::fs::write(ws.join("a.js"), "step1_done").unwrap();
         tx.record_operation("edit", vec!["a.js".into()], true, true);
 
-        tx.checkpoint("cp2_unsafe", &["a.js"], vec![], false).unwrap();
+        tx.checkpoint("cp2_unsafe", &["a.js"], vec![], false)
+            .unwrap();
         std::fs::write(ws.join("a.js"), "step2_broken").unwrap();
 
         let rep = tx.cancel();
         assert_eq!(rep.kept_checkpoints.len(), 1);
-        assert_eq!(std::fs::read_to_string(ws.join("a.js")).unwrap(), "step1_done");
+        assert_eq!(
+            std::fs::read_to_string(ws.join("a.js")).unwrap(),
+            "step1_done"
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 }

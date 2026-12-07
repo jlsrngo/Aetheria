@@ -94,7 +94,10 @@ pub(crate) fn extract_xml_tool_calls(msg_text: &mut String) -> Vec<Value> {
 
     if !extracted.is_empty() {
         cleaned_text.push_str(&text_bytes[last_idx..]);
-        let mut final_clean = cleaned_text.replace("Calling tools.", "").trim().to_string();
+        let mut final_clean = cleaned_text
+            .replace("Calling tools.", "")
+            .trim()
+            .to_string();
         if final_clean.starts_with('\n') {
             final_clean = final_clean.trim_start().to_string();
         }
@@ -103,4 +106,3 @@ pub(crate) fn extract_xml_tool_calls(msg_text: &mut String) -> Vec<Value> {
 
     extracted
 }
-

@@ -187,7 +187,10 @@ impl CdpWebSocket {
 
         let header_str = String::from_utf8_lossy(&hdr_buf[..header_end]);
         if !header_str.starts_with("HTTP/1.1 101") {
-            return Err(format!("Unexpected CDP WS status: {}", header_str.lines().next().unwrap_or("")));
+            return Err(format!(
+                "Unexpected CDP WS status: {}",
+                header_str.lines().next().unwrap_or("")
+            ));
         }
         let accept_ok = header_str.lines().any(|line| {
             if let Some((k, v)) = line.split_once(':') {
@@ -372,4 +375,3 @@ mod tests {
         assert_eq!(cursor.available(), 0);
     }
 }
-

@@ -59,4 +59,3 @@ pub(crate) async fn handle_prompt_route(
 ) -> Response {
     handle_prompt(axum_path, q, headers, body).await
 }
-

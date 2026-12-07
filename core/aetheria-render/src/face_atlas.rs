@@ -4,7 +4,9 @@
 
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use tiny_skia::{Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform};
+use tiny_skia::{
+    Color, FillRule, LineCap, LineJoin, Paint, PathBuilder, Pixmap, Stroke, Transform,
+};
 
 pub const FACE_TEX_SIZE: u32 = 512;
 
@@ -74,9 +76,9 @@ impl FaceState {
 
 #[derive(Debug, Clone, Copy)]
 struct ExprProfile {
-    eye_mode: u8, // 0=normal, 1=happy-arc, 2=wide, 3=squint, 4=calm-half, 5=sparkle
-    brow_tilt: f32, // + = cheerful/up outer, - = angry/furrowed inner
-    brow_y: f32,    // offset in px
+    eye_mode: u8,     // 0=normal, 1=happy-arc, 2=wide, 3=squint, 4=calm-half, 5=sparkle
+    brow_tilt: f32,   // + = cheerful/up outer, - = angry/furrowed inner
+    brow_y: f32,      // offset in px
     mouth_smile: f32, // -1..+1
     mouth_open_base: f32,
     blush: f32,
@@ -85,30 +87,162 @@ struct ExprProfile {
 /// Maps all 39 supported Indonesian/English expression names into expressive face parameters.
 fn expr_profile(name: &str) -> ExprProfile {
     match name.trim().to_ascii_lowercase().as_str() {
-        "senang" | "happy" | "ramah" | "optimis" => ExprProfile { eye_mode: 0, brow_tilt: 0.25, brow_y: -8.0, mouth_smile: 0.85, mouth_open_base: 0.12, blush: 0.35 },
-        "semangat" | "antusias" | "kagum" | "excited" => ExprProfile { eye_mode: 5, brow_tilt: 0.35, brow_y: -14.0, mouth_smile: 0.95, mouth_open_base: 0.45, blush: 0.45 },
-        "nyengir" | "lucu" | "kocak" | "bangga" => ExprProfile { eye_mode: 1, brow_tilt: 0.2, brow_y: -10.0, mouth_smile: 1.0, mouth_open_base: 0.25, blush: 0.38 },
-        "tenang" | "santuy" | "lega" | "calm" => ExprProfile { eye_mode: 4, brow_tilt: 0.1, brow_y: -4.0, mouth_smile: 0.45, mouth_open_base: 0.0, blush: 0.20 },
-        "kaget" | "syok" | "melongo" | "surprised" => ExprProfile { eye_mode: 2, brow_tilt: 0.45, brow_y: -22.0, mouth_smile: -0.1, mouth_open_base: 0.72, blush: 0.15 },
-        "mikir" | "penasaran" | "bingung" | "ragu" | "thinking" => ExprProfile { eye_mode: 0, brow_tilt: -0.15, brow_y: -6.0, mouth_smile: -0.1, mouth_open_base: 0.05, blush: 0.08 },
-        "marah" | "tegang" | "kritis" | "angry" => ExprProfile { eye_mode: 3, brow_tilt: -0.85, brow_y: 12.0, mouth_smile: -0.75, mouth_open_base: 0.22, blush: 0.12 },
-        "sedih" | "kecewa" | "terharu" | "sad" => ExprProfile { eye_mode: 4, brow_tilt: 0.72, brow_y: 6.0, mouth_smile: -0.70, mouth_open_base: 0.05, blush: 0.25 },
-        "jahil" | "sarkas" | "curiga" | "sombong" => ExprProfile { eye_mode: 3, brow_tilt: -0.35, brow_y: 4.0, mouth_smile: 0.55, mouth_open_base: 0.0, blush: 0.15 },
-        "malu" | "shy" => ExprProfile { eye_mode: 1, brow_tilt: 0.4, brow_y: 2.0, mouth_smile: 0.4, mouth_open_base: 0.0, blush: 0.78 },
-        "ngantuk" | "lelah" | "tired" => ExprProfile { eye_mode: 4, brow_tilt: 0.3, brow_y: 10.0, mouth_smile: -0.2, mouth_open_base: 0.15, blush: 0.1 },
-        "takut" | "panik" | "scared" => ExprProfile { eye_mode: 2, brow_tilt: 0.75, brow_y: -16.0, mouth_smile: -0.65, mouth_open_base: 0.58, blush: 0.05 },
-        "fokus" | "serius" | "yakin" | "focused" => ExprProfile { eye_mode: 0, brow_tilt: -0.45, brow_y: 6.0, mouth_smile: 0.15, mouth_open_base: 0.0, blush: 0.08 },
-        _ => ExprProfile { eye_mode: 0, brow_tilt: 0.05, brow_y: 0.0, mouth_smile: 0.32, mouth_open_base: 0.0, blush: 0.20 },
+        "senang" | "happy" | "ramah" | "optimis" => ExprProfile {
+            eye_mode: 0,
+            brow_tilt: 0.25,
+            brow_y: -8.0,
+            mouth_smile: 0.85,
+            mouth_open_base: 0.12,
+            blush: 0.35,
+        },
+        "semangat" | "antusias" | "kagum" | "excited" => ExprProfile {
+            eye_mode: 5,
+            brow_tilt: 0.35,
+            brow_y: -14.0,
+            mouth_smile: 0.95,
+            mouth_open_base: 0.45,
+            blush: 0.45,
+        },
+        "nyengir" | "lucu" | "kocak" | "bangga" => ExprProfile {
+            eye_mode: 1,
+            brow_tilt: 0.2,
+            brow_y: -10.0,
+            mouth_smile: 1.0,
+            mouth_open_base: 0.25,
+            blush: 0.38,
+        },
+        "tenang" | "santuy" | "lega" | "calm" => ExprProfile {
+            eye_mode: 4,
+            brow_tilt: 0.1,
+            brow_y: -4.0,
+            mouth_smile: 0.45,
+            mouth_open_base: 0.0,
+            blush: 0.20,
+        },
+        "kaget" | "syok" | "melongo" | "surprised" => ExprProfile {
+            eye_mode: 2,
+            brow_tilt: 0.45,
+            brow_y: -22.0,
+            mouth_smile: -0.1,
+            mouth_open_base: 0.72,
+            blush: 0.15,
+        },
+        "mikir" | "penasaran" | "bingung" | "ragu" | "thinking" => ExprProfile {
+            eye_mode: 0,
+            brow_tilt: -0.15,
+            brow_y: -6.0,
+            mouth_smile: -0.1,
+            mouth_open_base: 0.05,
+            blush: 0.08,
+        },
+        "marah" | "tegang" | "kritis" | "angry" => ExprProfile {
+            eye_mode: 3,
+            brow_tilt: -0.85,
+            brow_y: 12.0,
+            mouth_smile: -0.75,
+            mouth_open_base: 0.22,
+            blush: 0.12,
+        },
+        "sedih" | "kecewa" | "terharu" | "sad" => ExprProfile {
+            eye_mode: 4,
+            brow_tilt: 0.72,
+            brow_y: 6.0,
+            mouth_smile: -0.70,
+            mouth_open_base: 0.05,
+            blush: 0.25,
+        },
+        "jahil" | "sarkas" | "curiga" | "sombong" => ExprProfile {
+            eye_mode: 3,
+            brow_tilt: -0.35,
+            brow_y: 4.0,
+            mouth_smile: 0.55,
+            mouth_open_base: 0.0,
+            blush: 0.15,
+        },
+        "malu" | "shy" => ExprProfile {
+            eye_mode: 1,
+            brow_tilt: 0.4,
+            brow_y: 2.0,
+            mouth_smile: 0.4,
+            mouth_open_base: 0.0,
+            blush: 0.78,
+        },
+        "ngantuk" | "lelah" | "tired" => ExprProfile {
+            eye_mode: 4,
+            brow_tilt: 0.3,
+            brow_y: 10.0,
+            mouth_smile: -0.2,
+            mouth_open_base: 0.15,
+            blush: 0.1,
+        },
+        "takut" | "panik" | "scared" => ExprProfile {
+            eye_mode: 2,
+            brow_tilt: 0.75,
+            brow_y: -16.0,
+            mouth_smile: -0.65,
+            mouth_open_base: 0.58,
+            blush: 0.05,
+        },
+        "fokus" | "serius" | "yakin" | "focused" => ExprProfile {
+            eye_mode: 0,
+            brow_tilt: -0.45,
+            brow_y: 6.0,
+            mouth_smile: 0.15,
+            mouth_open_base: 0.0,
+            blush: 0.08,
+        },
+        _ => ExprProfile {
+            eye_mode: 0,
+            brow_tilt: 0.05,
+            brow_y: 0.0,
+            mouth_smile: 0.32,
+            mouth_open_base: 0.0,
+            blush: 0.20,
+        },
     }
 }
 
 pub fn supported_expressions() -> &'static [&'static str] {
     &[
-        "netral", "senang", "tenang", "kaget", "mikir", "marah", "sedih", "semangat", "jahil",
-        "malu", "bingung", "ngantuk", "bangga", "takut", "fokus", "sarkas", "lega", "curiga",
-        "terharu", "kagum", "lelah", "serius", "optimis", "kecewa", "lucu", "panik", "sombong",
-        "ramah", "penasaran", "yakin", "ragu", "kocak", "santuy", "kritis", "antusias", "syok",
-        "nyengir", "melongo", "tegang",
+        "netral",
+        "senang",
+        "tenang",
+        "kaget",
+        "mikir",
+        "marah",
+        "sedih",
+        "semangat",
+        "jahil",
+        "malu",
+        "bingung",
+        "ngantuk",
+        "bangga",
+        "takut",
+        "fokus",
+        "sarkas",
+        "lega",
+        "curiga",
+        "terharu",
+        "kagum",
+        "lelah",
+        "serius",
+        "optimis",
+        "kecewa",
+        "lucu",
+        "panik",
+        "sombong",
+        "ramah",
+        "penasaran",
+        "yakin",
+        "ragu",
+        "kocak",
+        "santuy",
+        "kritis",
+        "antusias",
+        "syok",
+        "nyengir",
+        "melongo",
+        "tegang",
     ]
 }
 
@@ -117,7 +251,13 @@ fn fill_circle(pm: &mut Pixmap, cx: f32, cy: f32, r: f32, color: Color) {
         let mut paint = Paint::default();
         paint.set_color(color);
         paint.anti_alias = true;
-        pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -127,7 +267,13 @@ fn fill_oval(pm: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32, color: Color) 
         let mut paint = Paint::default();
         paint.set_color(color);
         paint.anti_alias = true;
-        pm.fill_path(&path, &paint, FillRule::Winding, Transform::identity(), None);
+        pm.fill_path(
+            &path,
+            &paint,
+            FillRule::Winding,
+            Transform::identity(),
+            None,
+        );
     }
 }
 
@@ -206,11 +352,19 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
             let iris_mid = Color::from_rgba8(62, 112, 206, 255);
             let iris_glow = Color::from_rgba8(152, 214, 255, 255);
             let pupil_col = Color::from_rgba8(18, 20, 44, 255);
-            let crease_col = Color::from_rgba8(state.ink_rgb[0], state.ink_rgb[1], state.ink_rgb[2], 145);
+            let crease_col =
+                Color::from_rgba8(state.ink_rgb[0], state.ink_rgb[1], state.ink_rgb[2], 145);
 
             // Sclera base + soft upper shadow band
             fill_oval(&mut pm, ex, eye_y, rx, ry, white);
-            fill_oval(&mut pm, ex, eye_y - ry * 0.42, rx * 0.92, ry * 0.42, sclera_shadow);
+            fill_oval(
+                &mut pm,
+                ex,
+                eye_y - ry * 0.42,
+                rx * 0.92,
+                ry * 0.42,
+                sclera_shadow,
+            );
 
             // Layered 3-tone anime iris + pupil + luminous lower crescent
             let ir_x = if prof.eye_mode == 2 { 26.0 } else { 32.0 } * open_scale.sqrt();
@@ -218,15 +372,55 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
             let ix = ex + look_x;
             let iy = eye_y + look_y + 2.0;
             fill_oval(&mut pm, ix, iy, ir_x, ir_y, iris_deep);
-            fill_oval(&mut pm, ix, iy + ir_y * 0.08, ir_x * 0.84, ir_y * 0.84, iris_mid);
-            fill_oval(&mut pm, ix, iy + ir_y * 0.34, ir_x * 0.62, ir_y * 0.36, iris_glow);
-            fill_oval(&mut pm, ix, iy - ir_y * 0.04, ir_x * 0.42, ir_y * 0.46, pupil_col);
+            fill_oval(
+                &mut pm,
+                ix,
+                iy + ir_y * 0.08,
+                ir_x * 0.84,
+                ir_y * 0.84,
+                iris_mid,
+            );
+            fill_oval(
+                &mut pm,
+                ix,
+                iy + ir_y * 0.34,
+                ir_x * 0.62,
+                ir_y * 0.36,
+                iris_glow,
+            );
+            fill_oval(
+                &mut pm,
+                ix,
+                iy - ir_y * 0.04,
+                ir_x * 0.42,
+                ir_y * 0.46,
+                pupil_col,
+            );
 
             // Dual crisp anime catchlights (large upper-left + small lower-right sparkle)
-            fill_oval(&mut pm, ix - ir_x * 0.38, iy - ir_y * 0.34, ir_x * 0.30, ir_y * 0.24, white);
-            fill_circle(&mut pm, ix + ir_x * 0.34, iy + ir_y * 0.28, ir_x * 0.14, white);
+            fill_oval(
+                &mut pm,
+                ix - ir_x * 0.38,
+                iy - ir_y * 0.34,
+                ir_x * 0.30,
+                ir_y * 0.24,
+                white,
+            );
+            fill_circle(
+                &mut pm,
+                ix + ir_x * 0.34,
+                iy + ir_y * 0.28,
+                ir_x * 0.14,
+                white,
+            );
             if prof.eye_mode == 5 {
-                fill_circle(&mut pm, ix + ir_x * 0.22, iy - ir_y * 0.42, ir_x * 0.13, white);
+                fill_circle(
+                    &mut pm,
+                    ix + ir_x * 0.22,
+                    iy - ir_y * 0.42,
+                    ir_x * 0.13,
+                    white,
+                );
             }
 
             // Bold tapered upper eyelash (no heavy cartoon black circle around bottom!)
@@ -297,12 +491,28 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
             _ => (30.0 + viseme_open * 22.0, 14.0 + viseme_open * 28.0),
         };
         fill_oval(&mut pm, mx, my + 4.0, rx, ry, mouth_dark);
-        fill_oval(&mut pm, mx, my + 4.0 + ry * 0.42, rx * 0.62, ry * 0.42, tongue_pink);
+        fill_oval(
+            &mut pm,
+            mx,
+            my + 4.0 + ry * 0.42,
+            rx * 0.62,
+            ry * 0.42,
+            tongue_pink,
+        );
         if matches!(state.viseme, Viseme::I | Viseme::E | Viseme::F) {
             // Upper teeth bar for crisp anime talking readability
-            fill_oval(&mut pm, mx, my + 4.0 - ry * 0.52, rx * 0.72, ry * 0.28, white);
+            fill_oval(
+                &mut pm,
+                mx,
+                my + 4.0 - ry * 0.52,
+                rx * 0.72,
+                ry * 0.28,
+                white,
+            );
         }
-        if let Some(rect) = tiny_skia::Rect::from_ltrb(mx - rx, my + 4.0 - ry, mx + rx, my + 4.0 + ry) {
+        if let Some(rect) =
+            tiny_skia::Rect::from_ltrb(mx - rx, my + 4.0 - ry, mx + rx, my + 4.0 + ry)
+        {
             if let Some(oval) = PathBuilder::from_oval(rect) {
                 stroke_path(&mut pm, &oval, 7.5, ink);
             }
@@ -332,7 +542,9 @@ pub fn rasterize_face_rgba(state: &FaceState) -> Vec<u8> {
                     }
                 }
                 GlassesStyle::Square => {
-                    if let Some(r) = tiny_skia::Rect::from_ltrb(ex - 62.0, eye_y - 46.0, ex + 62.0, eye_y + 46.0) {
+                    if let Some(r) =
+                        tiny_skia::Rect::from_ltrb(ex - 62.0, eye_y - 46.0, ex + 62.0, eye_y + 46.0)
+                    {
                         let p = PathBuilder::from_rect(r);
                         let mut lp = Paint::default();
                         lp.set_color(lens_col);
@@ -388,7 +600,12 @@ mod tests {
             let rgba = rasterize_face_rgba(&st);
             assert_eq!(rgba.len(), (FACE_TEX_SIZE * FACE_TEX_SIZE * 4) as usize);
             let opaque_px = rgba.chunks_exact(4).filter(|p| p[3] > 200).count();
-            assert!(opaque_px > 5_000, "expression '{}' drew too few pixels: {}", expr, opaque_px);
+            assert!(
+                opaque_px > 5_000,
+                "expression '{}' drew too few pixels: {}",
+                expr,
+                opaque_px
+            );
         }
     }
 }

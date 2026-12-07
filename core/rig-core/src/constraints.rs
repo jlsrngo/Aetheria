@@ -84,13 +84,16 @@ pub fn evaluate_rig_constraints(
             if let Some(b) = skel.bones.get_mut(bone) {
                 match channel {
                     DriverChannel::RotX => {
-                        b.local_rot = (b.local_rot * Quat::from_rotation_x(v.to_radians())).normalize();
+                        b.local_rot =
+                            (b.local_rot * Quat::from_rotation_x(v.to_radians())).normalize();
                     }
                     DriverChannel::RotY => {
-                        b.local_rot = (b.local_rot * Quat::from_rotation_y(v.to_radians())).normalize();
+                        b.local_rot =
+                            (b.local_rot * Quat::from_rotation_y(v.to_radians())).normalize();
                     }
                     DriverChannel::RotZ => {
-                        b.local_rot = (b.local_rot * Quat::from_rotation_z(v.to_radians())).normalize();
+                        b.local_rot =
+                            (b.local_rot * Quat::from_rotation_z(v.to_radians())).normalize();
                     }
                     DriverChannel::PosX => b.local_pos.x += v,
                     DriverChannel::PosY => b.local_pos.y += v,
@@ -205,7 +208,11 @@ fn solve_fabrik_on_skeleton(
 
     if (eff_target - root).length() >= total_len {
         let dir = (eff_target - root).normalize_or_zero();
-        let d = if dir.length_squared() > 1e-8 { dir } else { Vec3::Z };
+        let d = if dir.length_squared() > 1e-8 {
+            dir
+        } else {
+            Vec3::Z
+        };
         pts[0] = root;
         for i in 0..n {
             pts[i + 1] = pts[i] + d * lengths[i];
@@ -218,13 +225,21 @@ fn solve_fabrik_on_skeleton(
             pts[n] = eff_target;
             for i in (0..n).rev() {
                 let d = (pts[i] - pts[i + 1]).normalize_or_zero();
-                let d = if d.length_squared() > 1e-8 { d } else { Vec3::Z };
+                let d = if d.length_squared() > 1e-8 {
+                    d
+                } else {
+                    Vec3::Z
+                };
                 pts[i] = pts[i + 1] + d * lengths[i];
             }
             pts[0] = root;
             for i in 0..n {
                 let d = (pts[i + 1] - pts[i]).normalize_or_zero();
-                let d = if d.length_squared() > 1e-8 { d } else { Vec3::Z };
+                let d = if d.length_squared() > 1e-8 {
+                    d
+                } else {
+                    Vec3::Z
+                };
                 pts[i + 1] = pts[i] + d * lengths[i];
             }
         }
@@ -238,7 +253,8 @@ fn solve_fabrik_on_skeleton(
                 let to_pole = pole_pt - pts[0];
                 let proj_pole = to_pole - axis * to_pole.dot(axis);
                 if proj_mid.length_squared() > 1e-8 && proj_pole.length_squared() > 1e-8 {
-                    let q_pole = Quat::from_rotation_arc(proj_mid.normalize(), proj_pole.normalize());
+                    let q_pole =
+                        Quat::from_rotation_arc(proj_mid.normalize(), proj_pole.normalize());
                     let p0 = pts[0];
                     for pt in pts.iter_mut().take(n).skip(1) {
                         *pt = p0 + q_pole * (*pt - p0);

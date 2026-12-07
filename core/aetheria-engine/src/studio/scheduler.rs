@@ -24,7 +24,9 @@ pub fn get_scheduled_posts_store() -> &'static RwLock<Vec<ScheduledPost>> {
 }
 
 pub fn save_scheduled_posts() {
-    let posts = get_scheduled_posts_store().read().unwrap_or_else(|e| e.into_inner());
+    let posts = get_scheduled_posts_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
     let file_path = aetheria_dot_dir().join("nexus_scheduled_posts.json");
     if let Ok(json) = serde_json::to_string_pretty(&*posts) {
         let _ = std::fs::write(file_path, json);
@@ -38,7 +40,9 @@ pub fn start_scheduler_daemon() {
             tokio::time::sleep(tokio::time::Duration::from_secs(30)).await;
             let now = now_ms();
             let due_posts: Vec<ScheduledPost> = {
-                let guard = get_scheduled_posts_store().read().unwrap_or_else(|e| e.into_inner());
+                let guard = get_scheduled_posts_store()
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner());
                 let window_ids = super::social_publisher::compute_rolling_push_candidates(
                     &guard,
                     now,
@@ -61,7 +65,9 @@ pub fn start_scheduler_daemon() {
                 let mut log_status = "published";
                 let mut log_err: Option<String> = None;
                 {
-                    let mut guard = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
+                    let mut guard = get_scheduled_posts_store()
+                        .write()
+                        .unwrap_or_else(|e| e.into_inner());
                     if let Some(item) = guard.iter_mut().find(|p| p.id == post.id) {
                         match &res {
                             Ok(_) => {
@@ -90,7 +96,11 @@ pub fn start_scheduler_daemon() {
                 }
                 crate::session::message::emit_event(
                     "global",
-                    if res.is_ok() { "studio.post_published" } else { "studio.post_log" },
+                    if res.is_ok() {
+                        "studio.post_published"
+                    } else {
+                        "studio.post_log"
+                    },
                     json!({
                         "id": post.id,
                         "title": post.title,
@@ -108,9 +118,7 @@ pub fn start_scheduler_daemon() {
     });
 }
 
-pub async fn handle_schedule_post(
-    Json(payload): Json<SchedulePostPayload>,
-) -> impl IntoResponse {
+pub async fn handle_schedule_post(Json(payload): Json<SchedulePostPayload>) -> impl IntoResponse {
     let id = gen_id("post");
     let post = ScheduledPost {
         id: id.clone(),
@@ -128,7 +136,9 @@ pub async fn handle_schedule_post(
     };
 
     {
-        let mut posts = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
+        let mut posts = get_scheduled_posts_store()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         posts.push(post.clone());
     }
     save_scheduled_posts();
@@ -140,17 +150,19 @@ pub async fn handle_schedule_post(
 }
 
 pub async fn handle_schedule_list() -> impl IntoResponse {
-    let posts = get_scheduled_posts_store().read().unwrap_or_else(|e| e.into_inner());
+    let posts = get_scheduled_posts_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner());
     Json(json!({
         "success": true,
         "data": &*posts
     }))
 }
 
-pub async fn handle_schedule_cancel(
-    Json(payload): Json<CancelPostPayload>,
-) -> impl IntoResponse {
-    let mut posts = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
+pub async fn handle_schedule_cancel(Json(payload): Json<CancelPostPayload>) -> impl IntoResponse {
+    let mut posts = get_scheduled_posts_store()
+        .write()
+        .unwrap_or_else(|e| e.into_inner());
     let initial_len = posts.len();
     posts.retain(|p| p.id != payload.id);
     let removed = posts.len() < initial_len;
@@ -163,4 +175,3 @@ pub async fn handle_schedule_cancel(
         "id": payload.id
     }))
 }
-

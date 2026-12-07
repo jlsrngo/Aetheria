@@ -12,7 +12,11 @@ use std::time::Instant;
 fn f6_closed_form_order_invariance_drag_accuracy_budget_and_presets() {
     // F6(vi): All 5 data presets load cleanly
     let ids = available_emitter_ids();
-    assert!(ids.len() >= 5, "expected >= 5 emitter presets, got {:?}", ids);
+    assert!(
+        ids.len() >= 5,
+        "expected >= 5 emitter presets, got {:?}",
+        ids
+    );
     for id in [
         "footstep_dust",
         "impact_spark",
@@ -41,11 +45,14 @@ fn f6_closed_form_order_invariance_drag_accuracy_budget_and_presets() {
     let rain = load_emitter_preset("anime_rain").unwrap();
     let seq: Vec<_> = [0.1f32, 0.3, 0.5, 0.8]
         .iter()
-        .map(|&t| evaluate_emitter_particles(rain, Vec3::new(0.0, 3.0, 0.0), t, 1.5, 1.0, None).unwrap())
+        .map(|&t| {
+            evaluate_emitter_particles(rain, Vec3::new(0.0, 3.0, 0.0), t, 1.5, 1.0, None).unwrap()
+        })
         .collect();
     let rand_order = [0.8f32, 0.1, 0.5, 0.3];
     for (ri, &t) in rand_order.iter().enumerate() {
-        let got = evaluate_emitter_particles(rain, Vec3::new(0.0, 3.0, 0.0), t, 1.5, 1.0, None).unwrap();
+        let got =
+            evaluate_emitter_particles(rain, Vec3::new(0.0, 3.0, 0.0), t, 1.5, 1.0, None).unwrap();
         let seq_idx = match ri {
             0 => 3,
             1 => 0,
@@ -95,8 +102,12 @@ fn f6_closed_form_order_invariance_drag_accuracy_budget_and_presets() {
     assert!(err_d <= 1e-3);
 
     // F6(v): Budget > 4096 -> [PERIKSA]
-    let err_budget = evaluate_emitter_particles(rain, Vec3::ZERO, 0.5, 30.0, 1.0, None).unwrap_err();
-    assert!(err_budget.contains("[PERIKSA]"), "expected [PERIKSA], got {err_budget}");
+    let err_budget =
+        evaluate_emitter_particles(rain, Vec3::ZERO, 0.5, 30.0, 1.0, None).unwrap_err();
+    assert!(
+        err_budget.contains("[PERIKSA]"),
+        "expected [PERIKSA], got {err_budget}"
+    );
 }
 
 #[test]
@@ -121,7 +132,8 @@ fn f6_orbit_projection_occlusion_and_2000_particle_perf_on_owner_gpu() {
     };
 
     let p_world = Vec3::new(0.25, 0.90, -0.15);
-    let samples = evaluate_emitter_particles(&single_particle_spec, p_world, 0.2, 2.0, 1.0, None).unwrap();
+    let samples =
+        evaluate_emitter_particles(&single_particle_spec, p_world, 0.2, 2.0, 1.0, None).unwrap();
 
     // F6(iii): Orbit 0..360 deg step 45 deg at 1280x720 -> projected pixel <= 1 px
     let w = 1280u32;
@@ -198,9 +210,15 @@ fn f6_orbit_projection_occlusion_and_2000_particle_perf_on_owner_gpu() {
         kind: DrawKind::Toon,
         ..Default::default()
     };
-    let hidden_samples =
-        evaluate_emitter_particles(&single_particle_spec, Vec3::new(0.0, 1.0, -1.0), 0.1, 2.0, 1.0, None)
-            .unwrap();
+    let hidden_samples = evaluate_emitter_particles(
+        &single_particle_spec,
+        Vec3::new(0.0, 1.0, -1.0),
+        0.1,
+        2.0,
+        1.0,
+        None,
+    )
+    .unwrap();
     let hidden_mesh = build_billboard_mesh(&hidden_samples, &cam_occ);
     renderer.upload_mesh(7101, &hidden_mesh);
     let hidden_item = DrawItem {
@@ -211,12 +229,29 @@ fn f6_orbit_projection_occlusion_and_2000_particle_perf_on_owner_gpu() {
         ..Default::default()
     };
     let img_without = renderer
-        .render_frame_rgba(320, 240, [0.05, 0.05, 0.06, 1.0], Vec3::Y, &cam_occ, &[blocker_item.clone()])
+        .render_frame_rgba(
+            320,
+            240,
+            [0.05, 0.05, 0.06, 1.0],
+            Vec3::Y,
+            &cam_occ,
+            &[blocker_item.clone()],
+        )
         .unwrap();
     let img_with = renderer
-        .render_frame_rgba(320, 240, [0.05, 0.05, 0.06, 1.0], Vec3::Y, &cam_occ, &[blocker_item, hidden_item])
+        .render_frame_rgba(
+            320,
+            240,
+            [0.05, 0.05, 0.06, 1.0],
+            Vec3::Y,
+            &cam_occ,
+            &[blocker_item, hidden_item],
+        )
         .unwrap();
-    assert_eq!(img_without, img_with, "F6(iv) occluded particle must have 0 pixel diff");
+    assert_eq!(
+        img_without, img_with,
+        "F6(iv) occluded particle must have 0 pixel diff"
+    );
     println!("F6_IV_OCCLUDED_PIXEL_DIFF=0");
 
     // F6(v): 2000 particles render timing report
@@ -225,7 +260,9 @@ fn f6_orbit_projection_occlusion_and_2000_particle_perf_on_owner_gpu() {
     spec_2000.source_shape = EmitterSourceShape::Box {
         half_extents_m: [1.5, 1.0, 1.5],
     };
-    let s2000 = evaluate_emitter_particles(&spec_2000, Vec3::new(0.0, 1.0, 0.0), 0.2, 2.0, 1.0, None).unwrap();
+    let s2000 =
+        evaluate_emitter_particles(&spec_2000, Vec3::new(0.0, 1.0, 0.0), 0.2, 2.0, 1.0, None)
+            .unwrap();
     assert_eq!(s2000.len(), 2000);
     let mut ms_list = Vec::new();
     for f in 0..8u64 {

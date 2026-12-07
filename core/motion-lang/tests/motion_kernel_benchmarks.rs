@@ -12,6 +12,7 @@
 //! 9. Multi-entity SimulationWorld compiled from UniversalMotionDoc JSON + deterministic bake/replay
 //! 10. Forma Core PolyMesh used directly as static TriangleMesh collider & dynamic rigid body
 
+use glam::{Quat, Vec3};
 use motion_core::{
     compose_hierarchy, evaluate_motion_op, rigid_body_from_forma_mesh, ClothSim, KinematicChain,
     KinematicJoint, PhysicsConstraint, PhysicsWorld, RigidBodyState, SimulationWorld,
@@ -21,7 +22,6 @@ use motion_lang::{
     eval_universal_motion_doc, parse_universal_doc_to_ir, topo_sort_entities, MotionEntityIr,
     MotionOpIr, MotionOpKind,
 };
-use glam::{Quat, Vec3};
 use std::collections::BTreeMap;
 use std::time::Instant;
 
@@ -73,7 +73,10 @@ fn bench_01_complex_trajectory_and_all_16_motion_ops() {
         let st = evaluate_motion_op(&op, TransformState::default(), &lookup, 0.5);
         assert!(st.pos.is_finite() && st.rot.is_finite() && st.scale.is_finite());
     }
-    println!("[Bench 01] Complex trajectory + 16 ops: PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "[Bench 01] Complex trajectory + 16 ops: PASS ({:.2} ms)",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
@@ -117,7 +120,10 @@ fn bench_02_quaternion_rotation_and_transform_hierarchy_with_cycle_rejection() {
     let world = compose_hierarchy(&order, &parents, &locals);
     // Root rotated +90 deg around Y maps +Z (0,0,2) -> +X (2,0,0), so world hand pos = (3, 1, 0)
     let hand_pos = world["hand"].pos;
-    assert!((hand_pos - Vec3::new(3.0, 1.0, 0.0)).length() < 1e-4, "got {hand_pos:?}");
+    assert!(
+        (hand_pos - Vec3::new(3.0, 1.0, 0.0)).length() < 1e-4,
+        "got {hand_pos:?}"
+    );
 
     // Verify cyclic parent-child hierarchy is rejected loudly by topo_sort_entities
     let mut cyclic = BTreeMap::new();
@@ -145,8 +151,14 @@ fn bench_02_quaternion_rotation_and_transform_hierarchy_with_cycle_rejection() {
             mass: 1.0,
         },
     );
-    assert!(topo_sort_entities(&cyclic).is_err(), "cyclic hierarchy must be rejected");
-    println!("[Bench 02] Quaternion hierarchy + cycle check: PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
+    assert!(
+        topo_sort_entities(&cyclic).is_err(),
+        "cyclic hierarchy must be rejected"
+    );
+    println!(
+        "[Bench 02] Quaternion hierarchy + cycle check: PASS ({:.2} ms)",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
@@ -187,7 +199,10 @@ fn bench_03_character_fk_and_fabrik_ik_kinematics() {
     assert!(((solved[1] - solved[0]).length() - 0.35).abs() < 1e-4);
     assert!(((solved[2] - solved[1]).length() - 0.32).abs() < 1e-4);
     assert!(((solved[3] - solved[2]).length() - 0.12).abs() < 1e-4);
-    println!("[Bench 03] FK + FABRIK IK (err={err:.6}m): PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "[Bench 03] FK + FABRIK IK (err={err:.6}m): PASS ({:.2} ms)",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
@@ -207,14 +222,20 @@ fn bench_04_rigid_body_gravity_free_fall_and_ground_landing() {
     }
     let y_half = pw.bodies["ball"].pos.y;
     let analytical = 5.0 - 0.5 * 9.81 * 0.25;
-    assert!((y_half - analytical).abs() < 0.05, "free-fall mismatch: sim={y_half} vs {analytical}");
+    assert!(
+        (y_half - analytical).abs() < 0.05,
+        "free-fall mismatch: sim={y_half} vs {analytical}"
+    );
 
     // Continue until ball lands & settles above ground plane (y >= radius - eps)
     for _ in 0..360 {
         pw.step(dt);
     }
     let y_final = pw.bodies["ball"].pos.y;
-    assert!(y_final >= 0.24 && y_final < 1.2, "ball must rest on ground, got y={y_final}");
+    assert!(
+        y_final >= 0.24 && y_final < 1.2,
+        "ball must rest on ground, got y={y_final}"
+    );
     println!("[Bench 04] Gravity free-fall & landing (y_0.5s={y_half:.3} vs {analytical:.3}): PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
 }
 
@@ -248,25 +269,50 @@ fn bench_05_two_rigid_bodies_collision_response() {
     assert!(had_contact, "spheres must collide");
     let va_x = pw.bodies["a"].linear_vel.x;
     let vb_x = pw.bodies["b"].linear_vel.x;
-    assert!(vb_x > 2.2, "stationary sphere B must gain momentum, got vx={vb_x}");
-    assert!(va_x < 0.8, "striker sphere A must lose momentum, got vx={va_x}");
+    assert!(
+        vb_x > 2.2,
+        "stationary sphere B must gain momentum, got vx={vb_x}"
+    );
+    assert!(
+        va_x < 0.8,
+        "striker sphere A must lose momentum, got vx={va_x}"
+    );
     // Total linear momentum conservation (m_a = m_b = 1.0 -> va + vb == 3.0)
-    assert!(((va_x + vb_x) - 3.0).abs() < 0.05, "momentum not conserved: {}", va_x + vb_x);
-    println!("[Bench 05] 2-body collision (va={va_x:.2}, vb={vb_x:.2}, sum={:.2}): PASS ({:.2} ms)", va_x + vb_x, t0.elapsed().as_secs_f64() * 1000.0);
+    assert!(
+        ((va_x + vb_x) - 3.0).abs() < 0.05,
+        "momentum not conserved: {}",
+        va_x + vb_x
+    );
+    println!(
+        "[Bench 05] 2-body collision (va={va_x:.2}, vb={vb_x:.2}, sum={:.2}): PASS ({:.2} ms)",
+        va_x + vb_x,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
 fn bench_06_articulated_joints_ball_hinge_and_fixed() {
     let t0 = Instant::now();
     let mut pw = PhysicsWorld::default();
-    let mut anchor = RigidBodyState::dynamic_box("anchor", Vec3::new(0.0, 3.0, 0.0), Vec3::splat(0.1), 1.0);
+    let mut anchor =
+        RigidBodyState::dynamic_box("anchor", Vec3::new(0.0, 3.0, 0.0), Vec3::splat(0.1), 1.0);
     anchor.is_static = true;
     anchor.inv_mass = 0.0;
     anchor.inv_inertia = Vec3::ZERO;
     pw.add_body(anchor);
 
-    let link1 = RigidBodyState::dynamic_box("link1", Vec3::new(0.5, 3.0, 0.0), Vec3::new(0.25, 0.08, 0.08), 1.0);
-    let link2 = RigidBodyState::dynamic_box("link2", Vec3::new(1.0, 3.0, 0.0), Vec3::new(0.25, 0.08, 0.08), 1.0);
+    let link1 = RigidBodyState::dynamic_box(
+        "link1",
+        Vec3::new(0.5, 3.0, 0.0),
+        Vec3::new(0.25, 0.08, 0.08),
+        1.0,
+    );
+    let link2 = RigidBodyState::dynamic_box(
+        "link2",
+        Vec3::new(1.0, 3.0, 0.0),
+        Vec3::new(0.25, 0.08, 0.08),
+        1.0,
+    );
     let tip = RigidBodyState::dynamic_sphere("tip", Vec3::new(1.3, 3.0, 0.0), 0.1, 0.5);
     pw.add_body(link1);
     pw.add_body(link2);
@@ -304,7 +350,10 @@ fn bench_06_articulated_joints_ball_hinge_and_fixed() {
     // FixedJoint keeps tip locked at local_offset from link2
     let fixed_err = (tp.pos - (l2.pos + l2.rot * Vec3::new(0.3, 0.0, 0.0))).length();
     assert!(fixed_err < 1e-3, "FixedJoint drifted: {fixed_err}");
-    println!("[Bench 06] Ball + Hinge + Fixed joints (fixed_err={fixed_err:.6}): PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "[Bench 06] Ball + Hinge + Fixed joints (fixed_err={fixed_err:.6}): PASS ({:.2} ms)",
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
@@ -316,8 +365,18 @@ fn bench_07_spring_and_rope_simulation() {
     ceiling.inv_mass = 0.0;
     pw.add_body(ceiling);
 
-    pw.add_body(RigidBodyState::dynamic_sphere("spring_bob", Vec3::new(-1.0, 2.5, 0.0), 0.15, 1.0));
-    pw.add_body(RigidBodyState::dynamic_sphere("rope_bob", Vec3::new(1.0, 3.0, 0.0), 0.15, 1.0));
+    pw.add_body(RigidBodyState::dynamic_sphere(
+        "spring_bob",
+        Vec3::new(-1.0, 2.5, 0.0),
+        0.15,
+        1.0,
+    ));
+    pw.add_body(RigidBodyState::dynamic_sphere(
+        "rope_bob",
+        Vec3::new(1.0, 3.0, 0.0),
+        0.15,
+        1.0,
+    ));
 
     pw.add_constraint(PhysicsConstraint::Spring {
         body_a: "ceiling".into(),
@@ -338,8 +397,14 @@ fn bench_07_spring_and_rope_simulation() {
     }
     let rope_dist = (pw.bodies["rope_bob"].pos - pw.bodies["ceiling"].pos).length();
     let spring_y = pw.bodies["spring_bob"].pos.y;
-    assert!(rope_dist <= 1.55, "rope stretched past max length: {rope_dist}");
-    assert!(spring_y > 1.5 && spring_y < 3.8, "spring bob unstable: y={spring_y}");
+    assert!(
+        rope_dist <= 1.55,
+        "rope stretched past max length: {rope_dist}"
+    );
+    assert!(
+        spring_y > 1.5 && spring_y < 3.8,
+        "spring bob unstable: y={spring_y}"
+    );
     println!("[Bench 07] Spring & Rope (rope_dist={rope_dist:.3}<=1.5, spring_y={spring_y:.3}): PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
 }
 
@@ -352,22 +417,38 @@ fn bench_08_pbd_cloth_simulation() {
     for _ in 0..120 {
         cloth.step(1.0 / 60.0, Vec3::new(0.0, -9.81, 0.0), 6);
     }
-    assert!((cloth.positions[0] - pin0).length() < 1e-6, "pin 0 must stay fixed");
-    assert!((cloth.positions[7] - pin1).length() < 1e-6, "pin 1 must stay fixed");
+    assert!(
+        (cloth.positions[0] - pin0).length() < 1e-6,
+        "pin 0 must stay fixed"
+    );
+    assert!(
+        (cloth.positions[7] - pin1).length() < 1e-6,
+        "pin 1 must stay fixed"
+    );
     let bottom_mid = cloth.positions[7 * 8 + 4];
-    assert!(bottom_mid.y < 1.8 && bottom_mid.y >= 0.0, "cloth must drape naturally: y={}", bottom_mid.y);
+    assert!(
+        bottom_mid.y < 1.8 && bottom_mid.y >= 0.0,
+        "cloth must drape naturally: y={}",
+        bottom_mid.y
+    );
     for p in &cloth.positions {
         assert!(p.is_finite() && p.y >= 0.0);
     }
-    println!("[Bench 08] PBD Cloth 8x8 drape (bottom_y={:.3}m): PASS ({:.2} ms)", bottom_mid.y, t0.elapsed().as_secs_f64() * 1000.0);
+    println!(
+        "[Bench 08] PBD Cloth 8x8 drape (bottom_y={:.3}m): PASS ({:.2} ms)",
+        bottom_mid.y,
+        t0.elapsed().as_secs_f64() * 1000.0
+    );
 }
 
 #[test]
 fn bench_09_simulation_world_universal_json_and_deterministic_replay() {
     let t0 = Instant::now();
     let raw = include_str!("../examples/complex_multidomain.json");
-    let doc: UniversalMotionDoc = serde_json::from_str(raw).expect("parse complex_multidomain.json");
-    let ir = parse_universal_doc_to_ir(&doc).expect("compile UniversalMotionDoc -> MotionIrProgram");
+    let doc: UniversalMotionDoc =
+        serde_json::from_str(raw).expect("parse complex_multidomain.json");
+    let ir =
+        parse_universal_doc_to_ir(&doc).expect("compile UniversalMotionDoc -> MotionIrProgram");
     assert!(!ir.ops.is_empty() && !ir.entities.is_empty());
 
     let mut w1 = eval_universal_motion_doc(&doc).expect("build world 1");
@@ -380,7 +461,10 @@ fn bench_09_simulation_world_universal_json_and_deterministic_replay() {
     assert_eq!(s1.transforms.len(), s2.transforms.len());
     for (k, v1) in &s1.transforms {
         let v2 = &s2.transforms[k];
-        assert!((v1.pos - v2.pos).length() < 1e-7, "non-deterministic replay on {k}");
+        assert!(
+            (v1.pos - v2.pos).length() < 1e-7,
+            "non-deterministic replay on {k}"
+        );
     }
     println!("[Bench 09] UniversalMotionDoc -> IR -> SimulationWorld deterministic bake ({n1} frames): PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
 }
@@ -391,30 +475,63 @@ fn bench_10_forma_core_mesh_as_collider_and_rigid_body() {
     // 1. Construct a 3D ramp/platform directly with Forma Core
     let mut ramp_mesh = forma_core::primitives::make_box(4.0, 0.3, 4.0, 1);
     ramp_mesh.rotate_deg(0.0, 0.0, 12.0); // tilted 12 deg so a ball rolls off!
-    let ramp_body = rigid_body_from_forma_mesh("forma_ramp", &ramp_mesh, 2000.0, Vec3::new(0.0, 1.0, 0.0), true)
-        .expect("build static TriangleMesh collider from Forma PolyMesh");
+    let ramp_body = rigid_body_from_forma_mesh(
+        "forma_ramp",
+        &ramp_mesh,
+        2000.0,
+        Vec3::new(0.0, 1.0, 0.0),
+        true,
+    )
+    .expect("build static TriangleMesh collider from Forma PolyMesh");
 
     // 2. Construct a dynamic Forma box rigid body (mass derived from density * Forma volume)
     let crate_mesh = forma_core::primitives::make_box(0.5, 0.5, 0.5, 2);
-    let crate_body = rigid_body_from_forma_mesh("forma_crate", &crate_mesh, 800.0, Vec3::new(2.5, 3.0, 0.0), false)
-        .expect("build dynamic rigid body from Forma PolyMesh");
-    assert!((crate_body.mass - 100.0).abs() < 1.0, "expected ~100kg (800 * 0.125m^3), got {}", crate_body.mass);
+    let crate_body = rigid_body_from_forma_mesh(
+        "forma_crate",
+        &crate_mesh,
+        800.0,
+        Vec3::new(2.5, 3.0, 0.0),
+        false,
+    )
+    .expect("build dynamic rigid body from Forma PolyMesh");
+    assert!(
+        (crate_body.mass - 100.0).abs() < 1.0,
+        "expected ~100kg (800 * 0.125m^3), got {}",
+        crate_body.mass
+    );
 
     let mut world = SimulationWorld::default();
-    world.physics.add_body(RigidBodyState::static_plane("ground", Vec3::Y, 0.0));
+    world
+        .physics
+        .add_body(RigidBodyState::static_plane("ground", Vec3::Y, 0.0));
     world.physics.add_body(ramp_body);
     world.physics.add_body(crate_body);
-    world.physics.add_body(RigidBodyState::dynamic_sphere("ball", Vec3::new(0.0, 2.5, 0.0), 0.25, 1.5));
+    world.physics.add_body(RigidBodyState::dynamic_sphere(
+        "ball",
+        Vec3::new(0.0, 2.5, 0.0),
+        0.25,
+        1.5,
+    ));
 
     let mut hit_forma_ramp = false;
     for _ in 0..180 {
         let snap = world.step_fixed();
-        if snap.contacts.iter().any(|c| c.body_a == "forma_ramp" || c.body_b == "forma_ramp") {
+        if snap
+            .contacts
+            .iter()
+            .any(|c| c.body_a == "forma_ramp" || c.body_b == "forma_ramp")
+        {
             hit_forma_ramp = true;
         }
     }
-    assert!(hit_forma_ramp, "ball must collide against Forma TriangleMesh ramp collider");
+    assert!(
+        hit_forma_ramp,
+        "ball must collide against Forma TriangleMesh ramp collider"
+    );
     let crate_y = world.physics.bodies["forma_crate"].pos.y;
-    assert!(crate_y >= 0.2 && crate_y < 1.0, "Forma dynamic crate must fall & land on ground, got y={crate_y}");
+    assert!(
+        crate_y >= 0.2 && crate_y < 1.0,
+        "Forma dynamic crate must fall & land on ground, got y={crate_y}"
+    );
     println!("[Bench 10] Forma PolyMesh -> TriangleMesh collider & dynamic rigid body (crate_y={crate_y:.3}): PASS ({:.2} ms)", t0.elapsed().as_secs_f64() * 1000.0);
 }

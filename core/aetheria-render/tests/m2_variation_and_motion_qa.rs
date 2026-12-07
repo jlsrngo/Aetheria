@@ -61,7 +61,15 @@ fn m2_vrm_joint_delta_g4_proportion_experiment_and_blind_variant_sheet() {
         let mut pose = SkeletonPose::default();
         pose.pelvis_offset = Vec3::new(0.0, (t * 6.0).sin() * 0.03, 0.0);
         let skel = WorldSkeleton::solve(&pose, props, 1.0);
-        let jm = compute_vrm_humanoid_joint_matrices(&base_model, &node_t, &node_r, &node_s, Vec3::ZERO, 0.0, 1.0);
+        let jm = compute_vrm_humanoid_joint_matrices(
+            &base_model,
+            &node_t,
+            &node_r,
+            &node_s,
+            Vec3::ZERO,
+            0.0,
+            1.0,
+        );
         if let Some(head_m) = jm.get(&BoneId::Head) {
             let vrm_head = head_m.w_axis.truncate();
             let rig_head = skel.bone_pos(BoneId::Head);
@@ -70,7 +78,8 @@ fn m2_vrm_joint_delta_g4_proportion_experiment_and_blind_variant_sheet() {
         joint_frames.push(jm);
     }
 
-    let prepared_hat = prepare_part_set(&sample_hat_part_set(), &HashMap::new(), None).expect("build hat");
+    let prepared_hat =
+        prepare_part_set(&sample_hat_part_set(), &HashMap::new(), None).expect("build hat");
     let g4 = prepared_hat.evaluate_g4_on_vrm_joints(&joint_frames, 1.0);
     assert!(g4.passed, "G4 on VRM joints must pass <= 1cm, got {:?}", g4);
     println!(
@@ -79,13 +88,18 @@ fn m2_vrm_joint_delta_g4_proportion_experiment_and_blind_variant_sheet() {
     );
 
     // 2. Measure ±10% proportion scaling experiment (measurement only — M2.4)
-    let prop_hi = measure_proportion_scale_experiment(&base_model, 1.10, 1.10, 1.10).expect("prop +10%");
-    let prop_lo = measure_proportion_scale_experiment(&base_model, 0.90, 0.90, 0.90).expect("prop -10%");
+    let prop_hi =
+        measure_proportion_scale_experiment(&base_model, 1.10, 1.10, 1.10).expect("prop +10%");
+    let prop_lo =
+        measure_proportion_scale_experiment(&base_model, 0.90, 0.90, 0.90).expect("prop -10%");
     assert_eq!(prop_hi.nan_vertices, 0);
     assert_eq!(prop_lo.nan_vertices, 0);
     println!(
         "M2_PROPORTION_EXP: +10%(nan={}, maxDisp={:.4}m) | -10%(nan={}, maxDisp={:.4}m)",
-        prop_hi.nan_vertices, prop_hi.max_vertex_displacement_m, prop_lo.nan_vertices, prop_lo.max_vertex_displacement_m
+        prop_hi.nan_vertices,
+        prop_hi.max_vertex_displacement_m,
+        prop_lo.nan_vertices,
+        prop_lo.max_vertex_displacement_m
     );
 
     // 3. Build deterministic CPU variant (recolor Tops_01_CLOTH + Hair_00_HAIR + UV badge decal)
@@ -126,9 +140,13 @@ fn m2_vrm_joint_delta_g4_proportion_experiment_and_blind_variant_sheet() {
             },
         }],
     };
-    let (var_a, hashes_a) = build_gltf_model_variant(&base_model, "v1", &var_spec).expect("variant a");
+    let (var_a, hashes_a) =
+        build_gltf_model_variant(&base_model, "v1", &var_spec).expect("variant a");
     let (_, hashes_b) = build_gltf_model_variant(&base_model, "v1", &var_spec).expect("variant b");
-    assert_eq!(hashes_a, hashes_b, "G1 variant RGBA hashes must be deterministic");
+    assert_eq!(
+        hashes_a, hashes_b,
+        "G1 variant RGBA hashes must be deterministic"
+    );
     println!("M2_G1_VARIANT_HASHES: {:?}", hashes_a);
 
     // 4. Render blind comparison sheets (base vs recolored+decaled+hat variant) if GPU available
@@ -152,25 +170,57 @@ fn m2_vrm_joint_delta_g4_proportion_experiment_and_blind_variant_sheet() {
         ..Default::default()
     };
     let light_dir = Vec3::new(0.55, 0.78, 0.55).normalize();
-    let face = FaceState { expr: "neutral".into(), viseme: Viseme::Rest, ..Default::default() };
+    let face = FaceState {
+        expr: "neutral".into(),
+        viseme: Viseme::Rest,
+        ..Default::default()
+    };
     let mut pose = SkeletonPose::default();
     pose.set_rot(BoneId::UpperArmL, Quat::from_rotation_z(-1.05));
     pose.set_rot(BoneId::UpperArmR, Quat::from_rotation_z(1.05));
     let skel = WorldSkeleton::solve(&pose, props, 1.0);
 
-    let render_4angle = |model: &LoadedGltfModel, with_hat: bool, ren: &mut RigRenderer| -> RgbaImage {
+    let render_4angle = |model: &LoadedGltfModel,
+                         with_hat: bool,
+                         ren: &mut RigRenderer|
+     -> RgbaImage {
         let mut sheet = RgbaImage::from_pixel(360 * 4, 540, Rgba([235, 229, 207, 255]));
         for (idx, &yaw) in [0.0f32, 45.0, 90.0, 180.0].iter().enumerate() {
             let mut items = Vec::new();
-            emit_gltf_actor("m2_actor", model, &skel, Vec3::ZERO, Vec3::ZERO, yaw, 1.0, 0.0, 0.0, "idle", None, &face, ren, &mut items);
+            emit_gltf_actor(
+                "m2_actor",
+                model,
+                &skel,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                yaw,
+                1.0,
+                0.0,
+                0.0,
+                "idle",
+                None,
+                &face,
+                ren,
+                &mut items,
+            );
             if with_hat {
                 let nt: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_t).collect();
                 let nr: Vec<Quat> = model.nodes.iter().map(|n| n.rest_r).collect();
                 let ns: Vec<Vec3> = model.nodes.iter().map(|n| n.rest_s).collect();
-                let jm = compute_vrm_humanoid_joint_matrices(model, &nt, &nr, &ns, Vec3::ZERO, yaw, 1.0);
+                let jm =
+                    compute_vrm_humanoid_joint_matrices(model, &nt, &nr, &ns, Vec3::ZERO, yaw, 1.0);
                 prepared_hat.emit_draw_items_on_joints(&jm, 1.0, ren, &mut items);
             }
-            let rgba = ren.render_frame_rgba(360, 540, [0.875, 0.835, 0.695, 1.0], light_dir, &cam, &items).expect("render");
+            let rgba = ren
+                .render_frame_rgba(
+                    360,
+                    540,
+                    [0.875, 0.835, 0.695, 1.0],
+                    light_dir,
+                    &cam,
+                    &items,
+                )
+                .expect("render");
             let tile: RgbaImage = ImageBuffer::from_raw(360, 540, rgba).unwrap();
             image::imageops::overlay(&mut sheet, &tile, (idx as u32 * 360) as i64, 0);
         }

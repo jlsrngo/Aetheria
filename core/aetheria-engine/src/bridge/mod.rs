@@ -38,7 +38,11 @@ pub const LOCAL_CLI_BRIDGE_PORT: u16 = 20288;
 /// Origin guard: Blocks arbitrary browser websites from making cross-site calls to the local bridge.
 /// CLI tools (Cursor IDE, Claude Code, curl, scripts) don't send an Origin header and are allowed.
 async fn origin_guard_middleware(req: Request, next: Next) -> Response {
-    if let Some(origin) = req.headers().get(header::ORIGIN).and_then(|v| v.to_str().ok()) {
+    if let Some(origin) = req
+        .headers()
+        .get(header::ORIGIN)
+        .and_then(|v| v.to_str().ok())
+    {
         let allowed = origin == "http://localhost"
             || origin == "https://localhost"
             || origin.starts_with("http://127.0.0.1:")
@@ -124,7 +128,10 @@ pub async fn start_bridge_server(preferred_port: u16) -> Result<u16, String> {
     let app = Router::new()
         .route("/health", get(routes::handle_health))
         .route("/v1/models", get(routes::handle_models))
-        .route("/v1/chat/completions", post(routes::handle_chat_completions))
+        .route(
+            "/v1/chat/completions",
+            post(routes::handle_chat_completions),
+        )
         .layer(middleware::from_fn(origin_guard_middleware));
 
     tokio::spawn(async move {

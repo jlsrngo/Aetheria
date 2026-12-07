@@ -159,7 +159,9 @@ pub fn run_mcp_stdio_bridge(workspace_override: Option<String>, scope: McpScope)
             scope,
             &mut session_id,
         )) {
-            if let Ok(compact) = serde_json::from_str::<Value>(&resp_line).and_then(|v| serde_json::to_string(&v)) {
+            if let Ok(compact) =
+                serde_json::from_str::<Value>(&resp_line).and_then(|v| serde_json::to_string(&v))
+            {
                 let _ = writeln!(out_lock, "{}", compact);
             } else {
                 let _ = writeln!(out_lock, "{}", resp_line);

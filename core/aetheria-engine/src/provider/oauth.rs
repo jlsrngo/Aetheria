@@ -230,7 +230,8 @@ pub async fn handle_oauth_callback(
             .await
         {
             if let Ok(token_data) = res.json::<Value>().await {
-                if let Some(access_token) = token_data.get("access_token").and_then(|v| v.as_str()) {
+                if let Some(access_token) = token_data.get("access_token").and_then(|v| v.as_str())
+                {
                     if let Ok(user_res) = client
                         .get("https://www.googleapis.com/oauth2/v2/userinfo")
                         .bearer_auth(access_token)
@@ -253,7 +254,11 @@ pub async fn handle_oauth_callback(
                                 .and_then(|v| v.as_str())
                                 .unwrap_or("")
                                 .to_string();
-                            profile_result = Some(OAuthProfile { email, name, avatar });
+                            profile_result = Some(OAuthProfile {
+                                email,
+                                name,
+                                avatar,
+                            });
                         }
                     }
                 }
@@ -274,7 +279,8 @@ pub async fn handle_oauth_callback(
             .await
         {
             if let Ok(token_data) = res.json::<Value>().await {
-                if let Some(access_token) = token_data.get("access_token").and_then(|v| v.as_str()) {
+                if let Some(access_token) = token_data.get("access_token").and_then(|v| v.as_str())
+                {
                     if let Ok(user_res) = client
                         .get("https://api.github.com/user")
                         .header("User-Agent", "Aetheria-Engine")
@@ -311,7 +317,9 @@ pub async fn handle_oauth_callback(
                                 {
                                     if let Ok(emails) = emails_res.json::<Vec<Value>>().await {
                                         if let Some(primary) = emails.iter().find(|e| {
-                                            e.get("primary").and_then(|v| v.as_bool()).unwrap_or(false)
+                                            e.get("primary")
+                                                .and_then(|v| v.as_bool())
+                                                .unwrap_or(false)
                                         }) {
                                             email = primary
                                                 .get("email")
@@ -323,7 +331,11 @@ pub async fn handle_oauth_callback(
                                 }
                             }
 
-                            profile_result = Some(OAuthProfile { email, name, avatar });
+                            profile_result = Some(OAuthProfile {
+                                email,
+                                name,
+                                avatar,
+                            });
                         }
                     }
                 }

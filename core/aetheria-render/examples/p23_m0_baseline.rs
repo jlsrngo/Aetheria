@@ -25,7 +25,11 @@ use std::f32::consts::PI;
 fn world_mats_of(nodes: &[GltfNode]) -> Vec<Mat4> {
     let mut mats = vec![Mat4::IDENTITY; nodes.len()];
     for i in 0..nodes.len() {
-        let local = Mat4::from_scale_rotation_translation(nodes[i].rest_s, nodes[i].rest_r, nodes[i].rest_t);
+        let local = Mat4::from_scale_rotation_translation(
+            nodes[i].rest_s,
+            nodes[i].rest_r,
+            nodes[i].rest_t,
+        );
         mats[i] = match nodes[i].parent {
             Some(p) => mats[p] * local,
             None => local,
@@ -176,16 +180,66 @@ fn check_h4_turns() {
 fn check_h5_spring() {
     println!("\n=== M0(b) H5: VRM Spring Preview (Random 32) vs Sequential (30fps) ===");
     let nodes = vec![
-        GltfNode { name: "Head".into(), parent: None, rest_t: Vec3::new(0.0, 1.5, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-        GltfNode { name: "Hair1".into(), parent: Some(0), rest_t: Vec3::new(0.0, -0.05, -0.10), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-        GltfNode { name: "Hair2".into(), parent: Some(1), rest_t: Vec3::new(0.0, -0.14, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-        GltfNode { name: "HairEnd".into(), parent: Some(2), rest_t: Vec3::new(0.0, -0.14, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+        GltfNode {
+            name: "Head".into(),
+            parent: None,
+            rest_t: Vec3::new(0.0, 1.5, 0.0),
+            rest_r: Quat::IDENTITY,
+            rest_s: Vec3::ONE,
+            mesh_idx: None,
+            skin_idx: None,
+        },
+        GltfNode {
+            name: "Hair1".into(),
+            parent: Some(0),
+            rest_t: Vec3::new(0.0, -0.05, -0.10),
+            rest_r: Quat::IDENTITY,
+            rest_s: Vec3::ONE,
+            mesh_idx: None,
+            skin_idx: None,
+        },
+        GltfNode {
+            name: "Hair2".into(),
+            parent: Some(1),
+            rest_t: Vec3::new(0.0, -0.14, 0.0),
+            rest_r: Quat::IDENTITY,
+            rest_s: Vec3::ONE,
+            mesh_idx: None,
+            skin_idx: None,
+        },
+        GltfNode {
+            name: "HairEnd".into(),
+            parent: Some(2),
+            rest_t: Vec3::new(0.0, -0.14, 0.0),
+            rest_r: Quat::IDENTITY,
+            rest_s: Vec3::ONE,
+            mesh_idx: None,
+            skin_idx: None,
+        },
     ];
     let chains = vec![VrmSpringChain {
         name: "hair".into(),
         joints: vec![
-            VrmSpringJoint { node_idx: 1, stiffness: 0.45, gravity_power: 0.35, gravity_dir: Vec3::NEG_Y, drag_force: 0.35, hit_radius: 0.02, bone_length: 0.14, rest_local_dir: Vec3::NEG_Y },
-            VrmSpringJoint { node_idx: 2, stiffness: 0.45, gravity_power: 0.35, gravity_dir: Vec3::NEG_Y, drag_force: 0.35, hit_radius: 0.02, bone_length: 0.14, rest_local_dir: Vec3::NEG_Y },
+            VrmSpringJoint {
+                node_idx: 1,
+                stiffness: 0.45,
+                gravity_power: 0.35,
+                gravity_dir: Vec3::NEG_Y,
+                drag_force: 0.35,
+                hit_radius: 0.02,
+                bone_length: 0.14,
+                rest_local_dir: Vec3::NEG_Y,
+            },
+            VrmSpringJoint {
+                node_idx: 2,
+                stiffness: 0.45,
+                gravity_power: 0.35,
+                gravity_dir: Vec3::NEG_Y,
+                drag_force: 0.35,
+                hit_radius: 0.02,
+                bone_length: 0.14,
+                rest_local_dir: Vec3::NEG_Y,
+            },
         ],
         colliders: Vec::new(),
     }];
@@ -194,7 +248,11 @@ fn check_h5_spring() {
         let mut r = vec![Quat::IDENTITY; nodes.len()];
         let mut t_vecs = nodes.iter().map(|n| n.rest_t).collect::<Vec<_>>();
         // Simulate actor horizontal acceleration bump around t=0.8..1.6s
-        let vx = if (0.5..=2.0).contains(&t) { (t * 4.5).sin() * 1.4 } else { 0.0 };
+        let vx = if (0.5..=2.0).contains(&t) {
+            (t * 4.5).sin() * 1.4
+        } else {
+            0.0
+        };
         let vel = Vec3::new(vx, 0.0, 0.0);
         t_vecs[0].x += (t * 2.0).sin() * 0.25;
         let (base_mats, _) = (world_mats_of(&nodes), ());
@@ -227,13 +285,26 @@ fn check_h5_spring() {
         let idx = (rng as usize) % seq_tips.len();
         let (t, seq_p) = seq_tips[idx];
         let mut r = vec![Quat::IDENTITY; nodes.len()];
-        let vx = if (0.5..=2.0).contains(&t) { (t * 4.5).sin() * 1.4 } else { 0.0 };
+        let vx = if (0.5..=2.0).contains(&t) {
+            (t * 4.5).sin() * 1.4
+        } else {
+            0.0
+        };
         let base_mats = world_mats_of(&nodes);
-        apply_vrm_spring_bones(&chains, &nodes, &base_mats, Vec3::new(vx, 0.0, 0.0), t, &mut r);
+        apply_vrm_spring_bones(
+            &chains,
+            &nodes,
+            &base_mats,
+            Vec3::new(vx, 0.0, 0.0),
+            t,
+            &mut r,
+        );
         let mut posed = nodes.clone();
         for i in 0..posed.len() {
             posed[i].rest_r = r[i];
-            if i == 0 { posed[i].rest_t.x += (t * 2.0).sin() * 0.25; }
+            if i == 0 {
+                posed[i].rest_t.x += (t * 2.0).sin() * 0.25;
+            }
         }
         let wmats = world_mats_of(&posed);
         let stat_p = wmats[3].w_axis.truncate();
@@ -301,7 +372,13 @@ fn check_h7_joy_dance() {
     let props = RigProportions::anime_hero();
     let mut data_len = [0.0f32; 5]; // Head, HandL, HandR, FootL, FootR
     let mut prev = None::<[Vec3; 5]>;
-    let tracked = [BoneId::Head, BoneId::HandL, BoneId::HandR, BoneId::FootL, BoneId::FootR];
+    let tracked = [
+        BoneId::Head,
+        BoneId::HandL,
+        BoneId::HandR,
+        BoneId::FootL,
+        BoneId::FootR,
+    ];
     for i in 0..=180 {
         let t = i as f32 / 30.0;
         let pose = clip.sample_pose(t, Vec3::ZERO, 0.0, props, 1.0);
@@ -334,19 +411,72 @@ fn check_h7_joy_dance() {
             let wag = (t * 7.4).sin();
             let wag_f = (t * 7.4 - 0.58).sin();
             let wag_h = (t * 7.4 - 1.05).sin();
-            pose.pelvis_offset = Vec3::new(-0.042 + 0.024 * bounce, -0.065 * (-bounce).max(0.0) - 0.020, 0.008);
-            pose.set_rot(BoneId::Head, Quat::from_euler(glam::EulerRot::YXZ, 0.08 * (u * PI).sin(), -0.04 + 0.06 * bounce, wag * 0.05));
-            pose.set_rot(BoneId::UpperArmL, Quat::from_euler(glam::EulerRot::XYZ, -1.26 - 0.12 * bounce.max(0.0), 0.34, -0.52 - wag * 0.15));
-            pose.set_rot(BoneId::ForeArmL, Quat::from_euler(glam::EulerRot::XYZ, -0.96, 0.0, -0.28 - wag_f * 0.38));
-            pose.set_rot(BoneId::HandL, Quat::from_euler(glam::EulerRot::XYZ, -0.12, 0.0, -wag_h * 0.42));
-            pose.set_rot(BoneId::UpperArmR, Quat::from_euler(glam::EulerRot::XYZ, 0.08 + 0.28 * bounce, -0.12, 0.56 + 0.24 * bounce.max(0.0)));
+            pose.pelvis_offset = Vec3::new(
+                -0.042 + 0.024 * bounce,
+                -0.065 * (-bounce).max(0.0) - 0.020,
+                0.008,
+            );
+            pose.set_rot(
+                BoneId::Head,
+                Quat::from_euler(
+                    glam::EulerRot::YXZ,
+                    0.08 * (u * PI).sin(),
+                    -0.04 + 0.06 * bounce,
+                    wag * 0.05,
+                ),
+            );
+            pose.set_rot(
+                BoneId::UpperArmL,
+                Quat::from_euler(
+                    glam::EulerRot::XYZ,
+                    -1.26 - 0.12 * bounce.max(0.0),
+                    0.34,
+                    -0.52 - wag * 0.15,
+                ),
+            );
+            pose.set_rot(
+                BoneId::ForeArmL,
+                Quat::from_euler(glam::EulerRot::XYZ, -0.96, 0.0, -0.28 - wag_f * 0.38),
+            );
+            pose.set_rot(
+                BoneId::HandL,
+                Quat::from_euler(glam::EulerRot::XYZ, -0.12, 0.0, -wag_h * 0.42),
+            );
+            pose.set_rot(
+                BoneId::UpperArmR,
+                Quat::from_euler(
+                    glam::EulerRot::XYZ,
+                    0.08 + 0.28 * bounce,
+                    -0.12,
+                    0.56 + 0.24 * bounce.max(0.0),
+                ),
+            );
         } else if (2.15..=3.75).contains(&t) {
             let u = (t - 2.15) / 1.60;
             let pump = (u * std::f32::consts::TAU * 2.0).sin();
             pose.pelvis_offset = Vec3::new(0.0, -0.035 - 0.030 * (-pump).max(0.0), 0.0);
-            pose.set_rot(BoneId::Head, Quat::from_euler(glam::EulerRot::XYZ, -0.04 + 0.08 * pump, 0.0, 0.0));
-            pose.set_rot(BoneId::UpperArmL, Quat::from_euler(glam::EulerRot::XYZ, -0.98 - 0.36 * pump.max(0.0), 0.34, -0.44 - 0.24 * pump.max(0.0)));
-            pose.set_rot(BoneId::UpperArmR, Quat::from_euler(glam::EulerRot::XYZ, -0.30 + 0.48 * pump, -0.16, 0.68 + 0.32 * pump.max(0.0)));
+            pose.set_rot(
+                BoneId::Head,
+                Quat::from_euler(glam::EulerRot::XYZ, -0.04 + 0.08 * pump, 0.0, 0.0),
+            );
+            pose.set_rot(
+                BoneId::UpperArmL,
+                Quat::from_euler(
+                    glam::EulerRot::XYZ,
+                    -0.98 - 0.36 * pump.max(0.0),
+                    0.34,
+                    -0.44 - 0.24 * pump.max(0.0),
+                ),
+            );
+            pose.set_rot(
+                BoneId::UpperArmR,
+                Quat::from_euler(
+                    glam::EulerRot::XYZ,
+                    -0.30 + 0.48 * pump,
+                    -0.16,
+                    0.68 + 0.32 * pump.max(0.0),
+                ),
+            );
         }
         let sk = WorldSkeleton::solve(&pose, props, 1.0);
         let cur = [

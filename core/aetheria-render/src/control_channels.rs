@@ -97,7 +97,9 @@ impl ControlChannels {
                 ));
             }
             if !ch.min.is_finite() || !ch.max.is_finite() || !ch.default.is_finite() {
-                return Err(format!("[PERIKSA] {pfx} ('{id}') min/max/default harus finite"));
+                return Err(format!(
+                    "[PERIKSA] {pfx} ('{id}') min/max/default harus finite"
+                ));
             }
             if ch.min >= ch.max {
                 return Err(format!(
@@ -227,7 +229,9 @@ mod tests {
     #[test]
     fn k4_rejects_invalid_registry_inputs_loudly() {
         let bad = r#"{ "version": 1, "channels": [{ "id": "x", "unit": "bogus", "min": 0, "max": 1, "default": 0, "group": "root", "anchors": [{"v":0,"a":1,"label":"a"},{"v":1,"label":"b"}] }] }"#;
-        assert!(ControlChannels::from_json_str(bad).unwrap_err().contains("[PERIKSA]"));
+        assert!(ControlChannels::from_json_str(bad)
+            .unwrap_err()
+            .contains("[PERIKSA]"));
     }
 
     #[test]
@@ -236,7 +240,9 @@ mod tests {
         let meta = crate::catalog_meta::CatalogMeta::load_embedded();
         assert!(!meta.control_rig_ranges.is_empty());
         for (id, bounds) in &meta.control_rig_ranges {
-            let ri = reg.index_of(id).expect("catalog_meta range key exists in registry");
+            let ri = reg
+                .index_of(id)
+                .expect("catalog_meta range key exists in registry");
             let ch = reg.get(ri).expect("valid channel");
             assert!(
                 (bounds[0] - ch.min).abs() < 1e-5 && (bounds[1] - ch.max).abs() < 1e-5,
@@ -252,12 +258,19 @@ mod tests {
         let rig_reg = ControlChannels::load_embedded();
         let universal = motion_core::ChannelRegistry::with_builtin_domains();
         for ch in &rig_reg.channels {
-            let meta = universal
-                .get(&ch.id)
-                .unwrap_or_else(|| panic!("Channel '{}' missing in motion_core::ChannelRegistry", ch.id));
+            let meta = universal.get(&ch.id).unwrap_or_else(|| {
+                panic!(
+                    "Channel '{}' missing in motion_core::ChannelRegistry",
+                    ch.id
+                )
+            });
             assert!((meta.min - ch.min).abs() < 1e-5, "min drift on {}", ch.id);
             assert!((meta.max - ch.max).abs() < 1e-5, "max drift on {}", ch.id);
-            assert!((meta.default - ch.default).abs() < 1e-5, "default drift on {}", ch.id);
+            assert!(
+                (meta.default - ch.default).abs() < 1e-5,
+                "default drift on {}",
+                ch.id
+            );
             assert_eq!(meta.wrap, ch.wrap, "wrap drift on {}", ch.id);
         }
     }

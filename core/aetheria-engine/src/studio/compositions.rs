@@ -80,8 +80,7 @@ pub async fn handle_update_default_props(
     let mut found = false;
     for item in store.iter_mut() {
         if item.id == payload.composition_id {
-            if let (Some(dest), Some(src)) =
-                (item.props.as_object_mut(), payload.props.as_object())
+            if let (Some(dest), Some(src)) = (item.props.as_object_mut(), payload.props.as_object())
             {
                 for (k, v) in src {
                     dest.insert(k.clone(), v.clone());

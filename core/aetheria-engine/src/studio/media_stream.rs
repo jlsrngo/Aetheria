@@ -20,10 +20,7 @@ pub fn resolve_stream_video_target(
     path: Option<&str>,
     file: Option<&str>,
 ) -> Result<PathBuf, (StatusCode, &'static str)> {
-    let ws = workspace.ok_or((
-        StatusCode::FORBIDDEN,
-        "No active project workspace is open",
-    ))?;
+    let ws = workspace.ok_or((StatusCode::FORBIDDEN, "No active project workspace is open"))?;
 
     if let Some(p) = path.map(str::trim).filter(|s| !s.is_empty()) {
         let candidate = Path::new(p);
@@ -60,7 +57,10 @@ pub fn resolve_stream_video_target(
         return Ok(joined);
     }
 
-    Err((StatusCode::BAD_REQUEST, "Missing file or path query parameter"))
+    Err((
+        StatusCode::BAD_REQUEST,
+        "Missing file or path query parameter",
+    ))
 }
 
 /// GET /api/studio/stream-video?file=linus-torvalds-preview.mp4
@@ -126,7 +126,9 @@ pub(crate) async fn serve_ranged_file(
     if let Some(range) = range_header {
         match parse_http_byte_range(range, file_size) {
             Ok((start, raw_end)) => {
-                let end = raw_end.min(start.saturating_add(MAX_STREAM_CHUNK_BYTES - 1)).min(file_size.saturating_sub(1));
+                let end = raw_end
+                    .min(start.saturating_add(MAX_STREAM_CHUNK_BYTES - 1))
+                    .min(file_size.saturating_sub(1));
                 let length = end - start + 1;
                 if file.seek(std::io::SeekFrom::Start(start)).await.is_ok() {
                     let mut chunk = vec![0u8; length as usize];
@@ -231,7 +233,8 @@ mod tests {
         let ws = std::env::temp_dir().join("aetheria_stream_test_ws");
         let _ = std::fs::create_dir_all(ws.join("output"));
 
-        let err_rel = resolve_stream_video_target(Some(&ws), Some("../../secret.mp4"), None).unwrap_err();
+        let err_rel =
+            resolve_stream_video_target(Some(&ws), Some("../../secret.mp4"), None).unwrap_err();
         assert_eq!(err_rel.0, StatusCode::FORBIDDEN);
 
         #[cfg(windows)]
@@ -241,7 +244,8 @@ mod tests {
         let err_abs = resolve_stream_video_target(Some(&ws), Some(outside_abs), None).unwrap_err();
         assert_eq!(err_abs.0, StatusCode::FORBIDDEN);
 
-        let err_file = resolve_stream_video_target(Some(&ws), None, Some("../secret.mp4")).unwrap_err();
+        let err_file =
+            resolve_stream_video_target(Some(&ws), None, Some("../secret.mp4")).unwrap_err();
         assert_eq!(err_file.0, StatusCode::FORBIDDEN);
 
         let ok_rel = resolve_stream_video_target(Some(&ws), None, Some("demo.mp4")).unwrap();
@@ -269,4 +273,3 @@ mod tests {
         assert!(parse_http_byte_range("bytes=500-400", 1000).is_err());
     }
 }
-

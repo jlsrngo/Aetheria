@@ -68,4 +68,3 @@ pub fn save_plugin_registry(ws: &Path, reg: &PluginRegistry) {
         let _ = std::fs::write(&reg_file, json_str);
     }
 }
-

@@ -69,7 +69,10 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
                     ));
                 }
             }
-            ModifierSpec::Shrinkwrap { target_radius, offset } => {
+            ModifierSpec::Shrinkwrap {
+                target_radius,
+                offset,
+            } => {
                 if !target_radius.is_finite() || *target_radius <= 0.01 || *target_radius > 1.5 {
                     return Err(format!(
                         "[PERIKSA] {}.modifiers[{}].shrinkwrap.target_radius harus (0.01; 1.5]",
@@ -83,7 +86,10 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
                     ));
                 }
             }
-            ModifierSpec::CurveRibbon { width_taper, twist_deg } => {
+            ModifierSpec::CurveRibbon {
+                width_taper,
+                twist_deg,
+            } => {
                 if !width_taper.is_finite() || *width_taper < 0.0 || *width_taper > 0.95 {
                     return Err(format!(
                         "[PERIKSA] {}.modifiers[{}].curve_ribbon.width_taper harus [0; 0.95]",
@@ -103,7 +109,11 @@ pub fn validate_modifiers(mods: &[ModifierSpec], ctx: &str) -> Result<(), String
 }
 
 /// Applies a validated modifier stack sequentially, enforcing G3 vertex budget after every step.
-pub fn apply_modifiers(mesh: &mut MeshData, mods: &[ModifierSpec], part_id: &str) -> Result<(), String> {
+pub fn apply_modifiers(
+    mesh: &mut MeshData,
+    mods: &[ModifierSpec],
+    part_id: &str,
+) -> Result<(), String> {
     validate_modifiers(mods, part_id)?;
     for m in mods {
         match m {
@@ -116,10 +126,16 @@ pub fn apply_modifiers(mesh: &mut MeshData, mods: &[ModifierSpec], part_id: &str
             ModifierSpec::ClothFolds { amp, freq } => {
                 *mesh = forma_cloth_folds_mesh(mesh, *amp, *freq)?;
             }
-            ModifierSpec::Shrinkwrap { target_radius, offset } => {
+            ModifierSpec::Shrinkwrap {
+                target_radius,
+                offset,
+            } => {
                 *mesh = forma_radial_shrinkwrap_mesh(mesh, *target_radius, *offset)?;
             }
-            ModifierSpec::CurveRibbon { width_taper, twist_deg } => {
+            ModifierSpec::CurveRibbon {
+                width_taper,
+                twist_deg,
+            } => {
                 *mesh = forma_curve_ribbon_mesh(mesh, *width_taper, *twist_deg)?;
             }
         }
@@ -200,7 +216,10 @@ mod tests {
         let mut m2 = sample_box_mesh();
         let mods = vec![
             ModifierSpec::Subsurf { level: 2 },
-            ModifierSpec::ClothFolds { amp: 0.01, freq: 4.0 },
+            ModifierSpec::ClothFolds {
+                amp: 0.01,
+                freq: 4.0,
+            },
         ];
         apply_modifiers(&mut m1, &mods, "test").expect("mods 1");
         apply_modifiers(&mut m2, &mods, "test").expect("mods 2");
@@ -214,15 +233,25 @@ mod tests {
 
     #[test]
     fn g2_rejects_out_of_range_modifiers() {
-        assert!(validate_modifiers(&[ModifierSpec::Subsurf { level: 3 }], "p")
-            .unwrap_err()
-            .contains("[PERIKSA]"));
-        assert!(validate_modifiers(&[ModifierSpec::Solidify { thickness: 0.5 }], "p")
-            .unwrap_err()
-            .contains("[PERIKSA]"));
-        assert!(validate_modifiers(&[ModifierSpec::ClothFolds { amp: 0.5, freq: 4.0 }], "p")
-            .unwrap_err()
-            .contains("[PERIKSA]"));
+        assert!(
+            validate_modifiers(&[ModifierSpec::Subsurf { level: 3 }], "p")
+                .unwrap_err()
+                .contains("[PERIKSA]")
+        );
+        assert!(
+            validate_modifiers(&[ModifierSpec::Solidify { thickness: 0.5 }], "p")
+                .unwrap_err()
+                .contains("[PERIKSA]")
+        );
+        assert!(validate_modifiers(
+            &[ModifierSpec::ClothFolds {
+                amp: 0.5,
+                freq: 4.0
+            }],
+            "p"
+        )
+        .unwrap_err()
+        .contains("[PERIKSA]"));
     }
 
     #[test]
@@ -260,6 +289,9 @@ mod tests {
             assert_eq!(a.pos, b.pos);
         }
         let inv = crate::parametric::forma_bridge::forma_check_invariants(&m1);
-        assert!(inv.watertight, "Forma shrinkwrap + curve_ribbon must remain watertight");
+        assert!(
+            inv.watertight,
+            "Forma shrinkwrap + curve_ribbon must remain watertight"
+        );
     }
 }

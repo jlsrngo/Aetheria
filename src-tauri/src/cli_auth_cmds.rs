@@ -104,7 +104,9 @@ pub async fn tauri_cli_status() -> Result<serde_json::Value, String> {
     });
 
     let claude_c = creds.get("claude");
-    let claude_signed_in = claude_c.map(|c| !c.access_token.is_empty()).unwrap_or(false);
+    let claude_signed_in = claude_c
+        .map(|c| !c.access_token.is_empty())
+        .unwrap_or(false);
     let claude_slot = serde_json::json!({
         "installed": true,
         "version": "2.1.202",
@@ -183,4 +185,3 @@ pub async fn tauri_cli_status() -> Result<serde_json::Value, String> {
         }
     }))
 }
-

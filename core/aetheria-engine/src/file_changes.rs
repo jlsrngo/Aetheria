@@ -109,7 +109,9 @@ pub(crate) fn normalize_rel_file(base_dir: &Path, raw: &str) -> String {
     } else {
         raw_norm.as_str()
     };
-    rel.trim_start_matches("./").trim_start_matches('/').to_string()
+    rel.trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string()
 }
 
 pub fn remove_document_change(file: &str) {
@@ -193,7 +195,10 @@ pub(crate) async fn handle_status(
 
         let is_legacy_empty_new = if bf.exists() {
             bf.metadata().map(|m| m.len() == 0).unwrap_or(false)
-                && current_file.metadata().map(|m| m.len() > 0).unwrap_or(false)
+                && current_file
+                    .metadata()
+                    .map(|m| m.len() > 0)
+                    .unwrap_or(false)
         } else {
             false
         };
@@ -266,7 +271,9 @@ pub(crate) async fn handle_status(
             } else {
                 "modified"
             };
-            items.push(change_item(&rel_norm, &file_name, status, before, after, *ts));
+            items.push(change_item(
+                &rel_norm, &file_name, status, before, after, *ts,
+            ));
         }
     }
 
@@ -331,7 +338,10 @@ pub(crate) async fn handle_revert(
     // Case 1: Newly created file — reverting deletes the file from the working tree
     let is_empty_baseline = is_valid_baseline
         && baseline_file.exists()
-        && baseline_file.metadata().map(|m| m.len() == 0).unwrap_or(false);
+        && baseline_file
+            .metadata()
+            .map(|m| m.len() == 0)
+            .unwrap_or(false);
     if is_valid_baseline && (new_marker.exists() || is_empty_baseline) {
         if contains_path(&base_dir, &target_file) && target_file.exists() {
             let _ = std::fs::remove_file(&target_file);
@@ -450,4 +460,3 @@ pub(crate) async fn handle_accept(
 
     Json(json!({ "success": true, "path": file_rel })).into_response()
 }
-

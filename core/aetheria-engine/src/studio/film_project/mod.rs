@@ -295,10 +295,26 @@ pub mod tests {
                 },
             ],
             audio_tracks: vec![
-                TimelineAudioTrackState { track: AudioTrackKind::Dialogue, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Music, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Ambient, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Sfx, muted: false, solo: false },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Dialogue,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Music,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Ambient,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Sfx,
+                    muted: false,
+                    solo: false,
+                },
             ],
             revision: 1,
             updated_at: now.clone(),
@@ -399,7 +415,10 @@ pub mod tests {
         assert_eq!(bridged.scenes.len(), 2);
         assert_eq!(bridged.shots.len(), 2);
         assert!(!dir.join("project.json").exists());
-        assert_eq!(std::fs::read_to_string(dir.join("film.json")).unwrap(), legacy_text);
+        assert_eq!(
+            std::fs::read_to_string(dir.join("film.json")).unwrap(),
+            legacy_text
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

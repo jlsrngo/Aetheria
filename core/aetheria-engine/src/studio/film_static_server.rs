@@ -30,7 +30,11 @@ pub fn pick_ephemeral_port() -> Result<u16, String> {
 
 async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str) -> Response {
     let clean = rel_raw.trim().trim_start_matches('/').replace('\\', "/");
-    let target_rel = if clean.is_empty() { "index.html" } else { clean.as_str() };
+    let target_rel = if clean.is_empty() {
+        "index.html"
+    } else {
+        clean.as_str()
+    };
     if target_rel.contains("..") || target_rel.contains('\0') {
         return (StatusCode::BAD_REQUEST, "Invalid path").into_response();
     }
@@ -49,7 +53,11 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
             Err(err) => {
                 return (
                     StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("Failed reading index.html '{}': {}", index_path.display(), err),
+                    format!(
+                        "Failed reading index.html '{}': {}",
+                        index_path.display(),
+                        err
+                    ),
                 )
                     .into_response();
             }
@@ -119,7 +127,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     // Built-in engine runtime helpers & bundled SFX fallback
     if super::builtin_runtime::is_builtin_three_path(target_rel) {
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             super::builtin_runtime::THREE_MIN_JS,
         )
             .into_response();
@@ -128,7 +139,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_motion_path(target_rel) {
         let code = super::builtin_runtime::resolve_motion_runtime_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -137,7 +151,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_post_path(target_rel) {
         let code = super::builtin_runtime::resolve_post_runtime_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -146,7 +163,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_stage_path(target_rel) {
         let code = super::builtin_runtime::resolve_stage_runtime_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -155,7 +175,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_tracks_path(target_rel) {
         let code = super::builtin_runtime::resolve_tracks_runtime_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -164,7 +187,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_behaviors_path(target_rel) {
         let code = super::builtin_runtime::resolve_behaviors_runtime_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -173,7 +199,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_shapes_text_path(target_rel) {
         let code = super::builtin_runtime::resolve_shapes_text_runtime_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -182,7 +211,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_story_core_path(target_rel) {
         let code = super::builtin_runtime::resolve_story_core_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -191,7 +223,10 @@ async fn serve_static_film_file(film_root: &Path, ws_root: &Path, rel_raw: &str)
     if super::builtin_runtime::is_builtin_story_camera_path(target_rel) {
         let code = super::builtin_runtime::resolve_story_camera_code(&project_root());
         return (
-            [(header::CONTENT_TYPE, "application/javascript; charset=utf-8")],
+            [(
+                header::CONTENT_TYPE,
+                "application/javascript; charset=utf-8",
+            )],
             code,
         )
             .into_response();
@@ -240,7 +275,10 @@ pub async fn start_ephemeral_film_server(
     let http_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .map_err(|e| format!("Failed binding temporary film HTTP server: {}", e))?;
-    let http_port = http_listener.local_addr().map_err(|e| e.to_string())?.port();
+    let http_port = http_listener
+        .local_addr()
+        .map_err(|e| e.to_string())?
+        .port();
     let state = (Arc::new(film_root), Arc::new(ws_root));
     let app = Router::new()
         .route("/", get(handle_root_file))
@@ -281,7 +319,11 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aetheria_static_200_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.html"), "<html><head></head><body>Hi</body></html>").unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            "<html><head></head><body>Hi</body></html>",
+        )
+        .unwrap();
 
         let (port, _guard) = start_ephemeral_film_server(dir.clone(), dir.clone())
             .await
@@ -306,7 +348,8 @@ mod tests {
 
     #[tokio::test]
     async fn workspace_img_fallback_serves_img_across_nested_project_and_blocks_ref() {
-        let ws = std::env::temp_dir().join(format!("aetheria_static_ws_img_{}", std::process::id()));
+        let ws =
+            std::env::temp_dir().join(format!("aetheria_static_ws_img_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&ws);
         let proj = ws.join("projects").join("demo");
         std::fs::create_dir_all(&proj).unwrap();
@@ -333,4 +376,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&ws);
     }
 }
-

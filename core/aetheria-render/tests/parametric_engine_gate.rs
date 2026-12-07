@@ -1,12 +1,12 @@
 use aetheria_render::parametric::cache::{clear_parametric_cache, get_or_generate_mesh};
 use aetheria_render::parametric::domains::evaluate_generator;
-use aetheria_render::parametric::generator::{
-    ChildGeneratorRef, GeneratorRegistry, OperatorSpec, ParametricFamily, ParametricGeneratorSpec,
-};
 use aetheria_render::parametric::forma_bridge::{
     forma_extrude_profile, forma_loft_profiles, forma_mirror_mesh, forma_prim_torus,
-    forma_repeat_grid, forma_revolve_profile, forma_subsurf_catmull_clark,
-    forma_sweep_along_path, sample_catmull_rom, Profile2d,
+    forma_repeat_grid, forma_revolve_profile, forma_subsurf_catmull_clark, forma_sweep_along_path,
+    sample_catmull_rom, Profile2d,
+};
+use aetheria_render::parametric::generator::{
+    ChildGeneratorRef, GeneratorRegistry, OperatorSpec, ParametricFamily, ParametricGeneratorSpec,
 };
 use aetheria_render::parametric::grammar::{apply_operators, facade_division};
 use aetheria_render::parametric::qa_loop::lint_parametric_mesh;
@@ -27,13 +27,27 @@ fn part6_forma_ops_produce_valid_watertight_meshes() {
     let rev = forma_revolve_profile(&[(0.2, 0.0), (0.4, 0.5), (0.15, 1.0)], 12).unwrap();
     assert!(!rev.vertices.is_empty() && !rev.indices.is_empty());
 
-    let path = sample_catmull_rom(&[Vec3::ZERO, Vec3::new(0.4, 1.0, 0.0), Vec3::new(0.0, 2.0, 0.4)], 4);
+    let path = sample_catmull_rom(
+        &[
+            Vec3::ZERO,
+            Vec3::new(0.4, 1.0, 0.0),
+            Vec3::new(0.0, 2.0, 0.4),
+        ],
+        4,
+    );
     let sw = forma_sweep_along_path(&Profile2d::circle(0.12, 8), &path, true).unwrap();
     assert!(!sw.vertices.is_empty() && !sw.indices.is_empty());
 
     let p0 = Profile2d::rect(1.0, 1.0);
     let p1 = Profile2d::rect(0.4, 0.4);
-    let loft = forma_loft_profiles(&[(&p0, Mat4::IDENTITY), (&p1, Mat4::from_translation(Vec3::Y))], true).unwrap();
+    let loft = forma_loft_profiles(
+        &[
+            (&p0, Mat4::IDENTITY),
+            (&p1, Mat4::from_translation(Vec3::Y)),
+        ],
+        true,
+    )
+    .unwrap();
     assert!(!loft.vertices.is_empty());
 
     let torus = forma_prim_torus(0.5, 0.12, 16, 8);
@@ -72,7 +86,10 @@ fn part7_cycle_depth_and_nan_guards_reject_with_periksa() {
     reg.register(a.clone()).unwrap();
     reg.register(b).unwrap();
     let err = evaluate_generator(&a, &reg).unwrap_err();
-    assert!(err.contains("[PERIKSA]"), "expected cycle [PERIKSA], got {err}");
+    assert!(
+        err.contains("[PERIKSA]"),
+        "expected cycle [PERIKSA], got {err}"
+    );
 
     let mut nan_spec = ParametricGeneratorSpec::default();
     nan_spec.params.insert("x".to_string(), f32::NAN);
@@ -182,6 +199,8 @@ fn part9_to_13_domains_qa_loop_style_cache_and_scene_render() {
     }];
     let mut scene = RigScene::new(film, None).expect("RigScene");
     let mut renderer = RigRenderer::new().expect("RigRenderer");
-    let rgba = scene.render_frame_rgba(&mut renderer, 0.0, 160, 120).expect("render");
+    let rgba = scene
+        .render_frame_rgba(&mut renderer, 0.0, 160, 120)
+        .expect("render");
     assert_eq!(rgba.len(), 160 * 120 * 4);
 }

@@ -74,8 +74,16 @@ impl WorldAabb {
     }
 
     pub fn corners(&self) -> [Vec3; 8] {
-        let a = if self.is_valid() { self.min } else { Vec3::ZERO };
-        let b = if self.is_valid() { self.max } else { Vec3::new(0.5, 1.7, 0.5) };
+        let a = if self.is_valid() {
+            self.min
+        } else {
+            Vec3::ZERO
+        };
+        let b = if self.is_valid() {
+            self.max
+        } else {
+            Vec3::new(0.5, 1.7, 0.5)
+        };
         [
             Vec3::new(a.x, a.y, a.z),
             Vec3::new(b.x, a.y, a.z),
@@ -107,9 +115,12 @@ pub fn accumulate_skeleton_aabb(
         let radius = match bid {
             BoneId::Head => 0.22 * s * height_mul,
             BoneId::Pelvis | BoneId::SpineLower | BoneId::SpineUpper => 0.17 * s * height_mul,
-            BoneId::HandL | BoneId::HandR | BoneId::FootL | BoneId::FootR | BoneId::ToeL | BoneId::ToeR => {
-                0.09 * s * height_mul
-            }
+            BoneId::HandL
+            | BoneId::HandR
+            | BoneId::FootL
+            | BoneId::FootR
+            | BoneId::ToeL
+            | BoneId::ToeR => 0.09 * s * height_mul,
             _ => 0.12 * s * height_mul,
         };
         aabb.include_sphere(pos, radius);
@@ -249,7 +260,11 @@ mod tests {
         for step in 0..=12 {
             let u = step as f32 / 12.0;
             let mut pose = SkeletonPose::default();
-            pose.root_pos = Vec3::new(-1.2 + 2.4 * u, (u * std::f32::consts::PI).sin() * 0.65, 0.4 * (u - 0.5));
+            pose.root_pos = Vec3::new(
+                -1.2 + 2.4 * u,
+                (u * std::f32::consts::PI).sin() * 0.65,
+                0.4 * (u - 0.5),
+            );
             let skel = WorldSkeleton::solve(&pose, RigProportions::anime_hero(), 1.0);
             accumulate_skeleton_aabb(&skel, 1.0, None, &mut aabb);
         }

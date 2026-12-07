@@ -86,29 +86,28 @@ pub(crate) async fn handle_opencode_request(
         .build()
         .unwrap_or_default();
 
-    let resp = match client
-        .post("https://opencode.ai/zen/v1/chat/completions")
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
-        .header("Authorization", format!("Bearer {}", token))
-        .header("User-Agent", "opencode/1.18.31")
-        .header("x-opencode-client", "desktop")
-        .header("x-opencode-project", "global")
-        .header("x-opencode-session", ses_id)
-        .header("x-opencode-request", msg_id)
-        .json(&body)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return (
+    let resp =
+        match client
+            .post("https://opencode.ai/zen/v1/chat/completions")
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .header("Authorization", format!("Bearer {}", token))
+            .header("User-Agent", "opencode/1.18.31")
+            .header("x-opencode-client", "desktop")
+            .header("x-opencode-project", "global")
+            .header("x-opencode-session", ses_id)
+            .header("x-opencode-request", msg_id)
+            .json(&body)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return (
                 StatusCode::BAD_GATEWAY,
                 Json(json!({ "error": { "message": format!("OpenCode upstream error: {}", e) } })),
             )
-                .into_response()
-        }
-    };
+                .into_response(),
+        };
 
     if !resp.status().is_success() {
         let st = resp.status();
@@ -150,7 +149,8 @@ pub(crate) async fn handle_opencode_request(
                     }
                     if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
                         for tc in tcs {
-                            let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                            let idx =
+                                tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
                             let entry = tool_map.entry(idx).or_insert_with(|| {
                                 tool_order.push(idx);
                                 (String::new(), String::new(), String::new())
@@ -160,7 +160,8 @@ pub(crate) async fn handle_opencode_request(
                                     entry.0 = id.to_string();
                                 }
                             }
-                            if let Some(name) = tc.pointer("/function/name").and_then(|v| v.as_str())
+                            if let Some(name) =
+                                tc.pointer("/function/name").and_then(|v| v.as_str())
                             {
                                 if !name.is_empty() {
                                     entry.1.push_str(name);
@@ -206,4 +207,3 @@ pub(crate) async fn handle_opencode_request(
         make_completion_response(model, full_text, tool_calls)
     }
 }
-

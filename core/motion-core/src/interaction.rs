@@ -22,7 +22,12 @@ pub enum AnchorKind {
 
 impl AnchorKind {
     pub fn parse(raw: Option<&str>) -> Self {
-        match raw.map(str::trim).unwrap_or("center").to_ascii_lowercase().as_str() {
+        match raw
+            .map(str::trim)
+            .unwrap_or("center")
+            .to_ascii_lowercase()
+            .as_str()
+        {
             "" | "center" => Self::Center,
             "top" => Self::Top,
             "bottom" => Self::Bottom,
@@ -88,7 +93,10 @@ pub struct ResolvedWorldTransform {
 
 impl ResolvedWorldTransform {
     pub fn anchor_world_pos(&self, name: Option<&str>) -> Vec3 {
-        let key = name.map(str::trim).filter(|s| !s.is_empty()).unwrap_or("center");
+        let key = name
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("center");
         self.anchors_world
             .get(key)
             .copied()
@@ -176,7 +184,13 @@ impl AttachmentGraph {
         }
 
         for id in all_entities {
-            visit(id.as_str(), &parents_of, &mut visiting, &mut visited, &mut order)?;
+            visit(
+                id.as_str(),
+                &parents_of,
+                &mut visiting,
+                &mut visited,
+                &mut order,
+            )?;
         }
         Ok(order)
     }
@@ -245,8 +259,10 @@ impl AttachmentGraph {
         sorted_ids.sort();
         let mut eff_graph = self.clone();
         for ev in interactions {
-            if matches!(ev.action, InteractionActionKind::Grab | InteractionActionKind::Attach)
-                && t >= ev.from_t
+            if matches!(
+                ev.action,
+                InteractionActionKind::Grab | InteractionActionKind::Attach
+            ) && t >= ev.from_t
                 && ev.to_t.is_none_or(|to| t <= to)
             {
                 eff_graph.add_edge(AttachmentEdge {
@@ -261,7 +277,8 @@ impl AttachmentGraph {
         }
         let order = eff_graph.validate_acyclic(&sorted_ids)?;
 
-        let mut resolved: HashMap<String, ResolvedWorldTransform> = HashMap::with_capacity(order.len());
+        let mut resolved: HashMap<String, ResolvedWorldTransform> =
+            HashMap::with_capacity(order.len());
         let empty_map = HashMap::new();
 
         for id in &order {
@@ -271,7 +288,11 @@ impl AttachmentGraph {
             let obj_ext = half_extents.get(id).copied().unwrap_or(Vec3::splat(0.1));
 
             // 1. Apply active static attachment edge if within [from_t, to_t], or preserve release end pose if > to_t
-            if let Some(edge) = self.edges.iter().find(|e| e.child_id == *id && e.from_t.is_none_or(|f| t >= f)) {
+            if let Some(edge) = self
+                .edges
+                .iter()
+                .find(|e| e.child_id == *id && e.from_t.is_none_or(|f| t >= f))
+            {
                 let in_win = edge.to_t.is_none_or(|to| t <= to);
                 if in_win {
                     if let Some(parent_res) = resolved.get(&edge.parent_id) {
@@ -318,7 +339,8 @@ impl AttachmentGraph {
                     InteractionActionKind::Grab | InteractionActionKind::Attach => {
                         if in_window {
                             if let Some(actor_res) = resolved.get(&ev.actor_id) {
-                                let hand_pos = actor_res.anchor_world_pos(ev.hand_bone.as_deref().or(Some("top")));
+                                let hand_pos = actor_res
+                                    .anchor_world_pos(ev.hand_bone.as_deref().or(Some("top")));
                                 tr.rot = actor_res.world.rot;
                                 tr.pos = hand_pos - tr.rot * obj_local_anchor;
                                 attached_to = Some(ev.actor_id.clone());
@@ -455,7 +477,9 @@ pub fn evaluate_partner_handoff(
         || !spec.max_contact_gap_m.is_finite()
         || spec.max_contact_gap_m <= 0.0
     {
-        return Err("[PERIKSA] PartnerHandoffSpec memiliki parameter waktu/jarak tidak valid".into());
+        return Err(
+            "[PERIKSA] PartnerHandoffSpec memiliki parameter waktu/jarak tidak valid".into(),
+        );
     }
     let gap = giver_hand_pos.distance(receiver_hand_pos);
     let half_w = spec.window_sec * 0.5;
@@ -490,8 +514,20 @@ mod tests {
     #[test]
     fn resolves_grab_carry_place_release_anchors_and_rejects_cycles() {
         let mut locals = HashMap::new();
-        locals.insert("hero".into(), Transform3D { pos: Vec3::new(1.0, 0.0, 0.5), ..Default::default() });
-        locals.insert("cup".into(), Transform3D { pos: Vec3::new(0.2, 0.8, 0.4), ..Default::default() });
+        locals.insert(
+            "hero".into(),
+            Transform3D {
+                pos: Vec3::new(1.0, 0.0, 0.5),
+                ..Default::default()
+            },
+        );
+        locals.insert(
+            "cup".into(),
+            Transform3D {
+                pos: Vec3::new(0.2, 0.8, 0.4),
+                ..Default::default()
+            },
+        );
 
         let mut custom = HashMap::new();
         let mut hero_anchors = HashMap::new();
@@ -530,14 +566,21 @@ mod tests {
 
         let graph = AttachmentGraph::default();
         // Before grab (t=0.5): cup stays at rest pos
-        let r0 = graph.resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 0.5).unwrap();
+        let r0 = graph
+            .resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 0.5)
+            .unwrap();
         assert!((r0["cup"].world.pos - Vec3::new(0.2, 0.8, 0.4)).length() < 1e-5);
         assert!(r0["cup"].attached_to.is_none());
 
         // During grab (t=1.5): cup's "handle" anchor aligns onto hero HandR world anchor
-        let r1 = graph.resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 1.5).unwrap();
+        let r1 = graph
+            .resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 1.5)
+            .unwrap();
         assert_eq!(r1["cup"].attached_to.as_deref(), Some("hero"));
-        assert!((r1["cup"].anchor_world_pos(Some("handle")) - Vec3::new(1.25, 1.0, 0.7)).length() < 1e-5);
+        assert!(
+            (r1["cup"].anchor_world_pos(Some("handle")) - Vec3::new(1.25, 1.0, 0.7)).length()
+                < 1e-5
+        );
 
         // Release without target_pos MUST keep object at its final carried pose (not snap back to t=0 rest pose!)
         let moving_interactions = vec![
@@ -569,13 +612,26 @@ mod tests {
         let ids: Vec<String> = vec!["hero".into(), "cup".into()];
         let sampler = |id: &str, tau: f32| -> Transform3D {
             if id == "hero" {
-                Transform3D { pos: Vec3::new(tau * 2.0, 0.0, 0.5), ..Default::default() }
+                Transform3D {
+                    pos: Vec3::new(tau * 2.0, 0.0, 0.5),
+                    ..Default::default()
+                }
             } else {
-                Transform3D { pos: Vec3::new(0.2, 0.8, 0.4), ..Default::default() }
+                Transform3D {
+                    pos: Vec3::new(0.2, 0.8, 0.4),
+                    ..Default::default()
+                }
             }
         };
         let r_rel = graph
-            .resolve_world_transforms_with_sampler(&ids, &sampler, &custom, &HashMap::new(), &moving_interactions, 2.5)
+            .resolve_world_transforms_with_sampler(
+                &ids,
+                &sampler,
+                &custom,
+                &HashMap::new(),
+                &moving_interactions,
+                2.5,
+            )
             .unwrap();
         assert!(r_rel["cup"].attached_to.is_none());
         // Hero moved to x=3.0 at t=1.5 release, plus HandR(0.25) - cup handle(0.06) = 3.19
@@ -583,15 +639,33 @@ mod tests {
         assert!(r_rel["cup"].world.pos.x > 3.0);
 
         // After place (t=3.0): cup sits at target_pos detached
-        let r2 = graph.resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 3.0).unwrap();
+        let r2 = graph
+            .resolve_world_transforms(&locals, &custom, &HashMap::new(), &interactions, 3.0)
+            .unwrap();
         assert!(r2["cup"].attached_to.is_none());
         assert!((r2["cup"].world.pos - Vec3::new(1.5, 0.85, 0.8)).length() < 1e-5);
 
         // Cycle detection rejects A -> B -> A with [PERIKSA]
         let mut cyclic = AttachmentGraph::default();
-        cyclic.add_edge(AttachmentEdge { child_id: "a".into(), parent_id: "b".into(), anchor: None, offset: Vec3::ZERO, from_t: None, to_t: None });
-        cyclic.add_edge(AttachmentEdge { child_id: "b".into(), parent_id: "a".into(), anchor: None, offset: Vec3::ZERO, from_t: None, to_t: None });
-        let err = cyclic.validate_acyclic(&["a".into(), "b".into()]).unwrap_err();
+        cyclic.add_edge(AttachmentEdge {
+            child_id: "a".into(),
+            parent_id: "b".into(),
+            anchor: None,
+            offset: Vec3::ZERO,
+            from_t: None,
+            to_t: None,
+        });
+        cyclic.add_edge(AttachmentEdge {
+            child_id: "b".into(),
+            parent_id: "a".into(),
+            anchor: None,
+            offset: Vec3::ZERO,
+            from_t: None,
+            to_t: None,
+        });
+        let err = cyclic
+            .validate_acyclic(&["a".into(), "b".into()])
+            .unwrap_err();
         assert!(err.contains("[PERIKSA]") && err.contains("Siklus"));
 
         // Partner handoff synchronizes phase, contact distance, and atomic ownership transfer
@@ -604,16 +678,24 @@ mod tests {
             window_sec: 0.4,
             max_contact_gap_m: 0.15,
         };
-        let s_before = evaluate_partner_handoff(&handoff, Vec3::ZERO, Vec3::new(0.4, 0.0, 0.0), 1.0).unwrap();
+        let s_before =
+            evaluate_partner_handoff(&handoff, Vec3::ZERO, Vec3::new(0.4, 0.0, 0.0), 1.0).unwrap();
         assert_eq!(s_before.phase, HandoffPhase::Approach);
         assert_eq!(s_before.owner_actor_id, "aria");
 
-        let s_ex = evaluate_partner_handoff(&handoff, Vec3::new(0.5, 1.0, 0.0), Vec3::new(0.58, 1.0, 0.0), 2.0).unwrap();
+        let s_ex = evaluate_partner_handoff(
+            &handoff,
+            Vec3::new(0.5, 1.0, 0.0),
+            Vec3::new(0.58, 1.0, 0.0),
+            2.0,
+        )
+        .unwrap();
         assert_eq!(s_ex.phase, HandoffPhase::Exchange);
         assert_eq!(s_ex.owner_actor_id, "kai");
         assert!(s_ex.within_tolerance);
 
-        let s_far = evaluate_partner_handoff(&handoff, Vec3::ZERO, Vec3::new(1.5, 0.0, 0.0), 2.0).unwrap();
+        let s_far =
+            evaluate_partner_handoff(&handoff, Vec3::ZERO, Vec3::new(1.5, 0.0, 0.0), 2.0).unwrap();
         assert!(!s_far.within_tolerance);
     }
 }

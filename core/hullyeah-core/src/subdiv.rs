@@ -6,10 +6,10 @@
 //! then performs `levels` rounds of 1-to-4 Loop subdivision while preserving watertightness,
 //! open boundaries, optional sharp creases, UVs, vertex colors, materials, and named parts.
 
-use std::collections::HashMap;
-use std::f64::consts::PI;
 use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
+use std::collections::HashMap;
+use std::f64::consts::PI;
 
 /// Configuration for `subdivide_loop`.
 #[derive(Debug, Clone, Copy)]
@@ -53,7 +53,11 @@ pub struct SubdivReport {
 
 #[inline]
 fn edge_key(a: usize, b: usize) -> (usize, usize) {
-    if a < b { (a, b) } else { (b, a) }
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 /// Exact Loop (1987) subdivision weight `beta(n)` for interior vertex of valence `n`.
@@ -98,19 +102,25 @@ fn analyze_topology(mesh: &Mesh, crease_cos: Option<f64>) -> SubdivTopo {
         HashMap::with_capacity(mesh.tris.len() * 2);
 
     for (fi, &t) in mesh.tris.iter().enumerate() {
-        let n = (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]).norm();
+        let n = (mesh.verts[t[1]] - mesh.verts[t[0]])
+            .cross(mesh.verts[t[2]] - mesh.verts[t[0]])
+            .norm();
         for (a, b, opp) in [(t[0], t[1], t[2]), (t[1], t[2], t[0]), (t[2], t[0], t[1])] {
             if a == b {
                 continue;
             }
-            edge_faces.entry(edge_key(a, b)).or_default().push((fi, n, opp));
+            edge_faces
+                .entry(edge_key(a, b))
+                .or_default()
+                .push((fi, n, opp));
         }
     }
 
     let mut nbrs: Vec<Vec<usize>> = vec![Vec::new(); n_v];
     let mut crease_nbrs: Vec<Vec<usize>> = vec![Vec::new(); n_v];
     let mut non_manifold_v = vec![false; n_v];
-    let mut edges: HashMap<(usize, usize), (bool, Vec<usize>)> = HashMap::with_capacity(edge_faces.len());
+    let mut edges: HashMap<(usize, usize), (bool, Vec<usize>)> =
+        HashMap::with_capacity(edge_faces.len());
 
     for (&(u, v), inc) in &edge_faces {
         nbrs[u].push(v);
@@ -148,7 +158,11 @@ fn analyze_topology(mesh: &Mesh, crease_cos: Option<f64>) -> SubdivTopo {
         }
     }
 
-    SubdivTopo { nbrs, vert_kind, edges }
+    SubdivTopo {
+        nbrs,
+        vert_kind,
+        edges,
+    }
 }
 
 /// Evaluate exact Loop limit surface position `L(p)` at vertex `vi`.
@@ -175,7 +189,11 @@ fn eval_limit_pos(p: &[Vec3], topo: &SubdivTopo, vi: usize) -> Vec3 {
 
 /// Solve `L(P*) = V` via Gauss-Seidel Weighted Progressive Interpolation (Deng & Ma 2012)
 /// so the Loop limit surface interpolates original vertices `V` without shrinkage.
-fn solve_compensated_control_points(orig: &[Vec3], topo: &SubdivTopo, iters: usize) -> (Vec<Vec3>, f64) {
+fn solve_compensated_control_points(
+    orig: &[Vec3],
+    topo: &SubdivTopo,
+    iters: usize,
+) -> (Vec<Vec3>, f64) {
     let n_v = orig.len();
     let mut ctrl = orig.to_vec();
 
@@ -186,7 +204,11 @@ fn solve_compensated_control_points(orig: &[Vec3], topo: &SubdivTopo, iters: usi
         if ns.is_empty() {
             continue;
         }
-        let avg_l: f64 = ns.iter().map(|&nb| (orig[nb] - orig[vi]).len()).sum::<f64>() / ns.len() as f64;
+        let avg_l: f64 = ns
+            .iter()
+            .map(|&nb| (orig[nb] - orig[vi]).len())
+            .sum::<f64>()
+            / ns.len() as f64;
         max_disp[vi] = (avg_l * 2.5).max(1e-6);
     }
 
@@ -305,9 +327,21 @@ fn loop_subdivide_once(mesh: &mut Mesh, crease_cos: Option<f64>) {
     //    `[a, mab, mca]`, `[mab, b, mbc]`, `[mca, mbc, c]`, `[mab, mbc, mca]`
     let old_f_cnt = mesh.tris.len();
     let mut new_tris: Vec<[usize; 3]> = Vec::with_capacity(old_f_cnt * 4);
-    let mut new_uvs: Vec<[Vec2; 3]> = if keep_uvs { Vec::with_capacity(old_f_cnt * 4) } else { Vec::new() };
-    let mut new_mats: Vec<u16> = if keep_mats { Vec::with_capacity(old_f_cnt * 4) } else { Vec::new() };
-    let mut new_parts: Vec<u16> = if keep_parts { Vec::with_capacity(old_f_cnt * 4) } else { Vec::new() };
+    let mut new_uvs: Vec<[Vec2; 3]> = if keep_uvs {
+        Vec::with_capacity(old_f_cnt * 4)
+    } else {
+        Vec::new()
+    };
+    let mut new_mats: Vec<u16> = if keep_mats {
+        Vec::with_capacity(old_f_cnt * 4)
+    } else {
+        Vec::new()
+    };
+    let mut new_parts: Vec<u16> = if keep_parts {
+        Vec::with_capacity(old_f_cnt * 4)
+    } else {
+        Vec::new()
+    };
 
     for (fi, &t) in mesh.tris.iter().enumerate() {
         let [a, b, c] = t;
@@ -380,7 +414,9 @@ pub fn subdivide_loop(mesh: &mut Mesh, opts: SubdivOptions) -> SubdivReport {
 
     let orig_verts = mesh.verts.clone();
     let orig_v_cnt = orig_verts.len();
-    let crease_cos = opts.crease_angle_deg.map(|deg| deg.clamp(1.0, 179.0).to_radians().cos());
+    let crease_cos = opts
+        .crease_angle_deg
+        .map(|deg| deg.clamp(1.0, 179.0).to_radians().cos());
 
     // Step 1: Shrinkage compensation (invert Loop limit weights before subdivision, Kiln Sec. 3.1).
     let limit_residual = if opts.compensate {

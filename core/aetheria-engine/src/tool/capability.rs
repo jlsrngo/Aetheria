@@ -87,11 +87,28 @@ pub enum ToolValidationError {
     UnknownTool(String),
     MissingParam(String),
     UnknownField(String),
-    InvalidType { field: String, expected: String },
-    InvalidEnum { field: String, value: String },
-    OutOfRange { field: String, min: f64, max: f64 },
-    LengthOutOfRange { field: String, min: usize, max: usize },
-    UnknownEntity { kind: String, id: String },
+    InvalidType {
+        field: String,
+        expected: String,
+    },
+    InvalidEnum {
+        field: String,
+        value: String,
+    },
+    OutOfRange {
+        field: String,
+        min: f64,
+        max: f64,
+    },
+    LengthOutOfRange {
+        field: String,
+        min: usize,
+        max: usize,
+    },
+    UnknownEntity {
+        kind: String,
+        id: String,
+    },
     PreconditionFailed(String),
     PermissionDenied(String),
     DomainMismatch(String),
@@ -128,13 +145,25 @@ impl std::fmt::Display for ToolValidationError {
                 write!(f, "InvalidEnum: field '{}' rejected value {}", field, value)
             }
             Self::OutOfRange { field, min, max } => {
-                write!(f, "OutOfRange: '{}' must be within [{}, {}]", field, min, max)
+                write!(
+                    f,
+                    "OutOfRange: '{}' must be within [{}, {}]",
+                    field, min, max
+                )
             }
             Self::LengthOutOfRange { field, min, max } => {
-                write!(f, "LengthOutOfRange: '{}' length must be within [{}, {}]", field, min, max)
+                write!(
+                    f,
+                    "LengthOutOfRange: '{}' length must be within [{}, {}]",
+                    field, min, max
+                )
             }
             Self::UnknownEntity { kind, id } => {
-                write!(f, "UnknownEntity: {} '{}' not found in project context", kind, id)
+                write!(
+                    f,
+                    "UnknownEntity: {} '{}' not found in project context",
+                    kind, id
+                )
             }
             Self::PreconditionFailed(msg) => write!(f, "PreconditionFailed: {}", msg),
             Self::PermissionDenied(msg) => write!(f, "PermissionDenied: {}", msg),
@@ -210,10 +239,25 @@ pub struct ToolAudit {
     pub error: Option<String>,
 }
 
-fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondition>, Vec<SideEffect>, bool, bool) {
+fn classify_tool_meta(
+    name: &str,
+) -> (
+    ToolDomain,
+    Vec<Permission>,
+    Vec<Precondition>,
+    Vec<SideEffect>,
+    bool,
+    bool,
+) {
     match name {
-        "get_project_context" | "get_reference" | "get_style_rules" | "visual_search"
-        | "search_references" | "read_filmstrip" | "inspect_ref_frame" | "sample_ref_region" => (
+        "get_project_context"
+        | "get_reference"
+        | "get_style_rules"
+        | "visual_search"
+        | "search_references"
+        | "read_filmstrip"
+        | "inspect_ref_frame"
+        | "sample_ref_region" => (
             ToolDomain::Context,
             vec![Permission::ReadProjectAsset],
             vec![],
@@ -257,7 +301,10 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             ToolDomain::Scene,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::WritesWorkspaceFiles, SideEffect::GeneratesAssets],
+            vec![
+                SideEffect::WritesWorkspaceFiles,
+                SideEffect::GeneratesAssets,
+            ],
             false,
             false,
         ),
@@ -265,7 +312,10 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             ToolDomain::Rig,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::WritesWorkspaceFiles, SideEffect::GeneratesAssets],
+            vec![
+                SideEffect::WritesWorkspaceFiles,
+                SideEffect::GeneratesAssets,
+            ],
             true,
             true,
         ),
@@ -273,15 +323,26 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             ToolDomain::Audio,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::WritesWorkspaceFiles, SideEffect::GeneratesAssets],
+            vec![
+                SideEffect::WritesWorkspaceFiles,
+                SideEffect::GeneratesAssets,
+            ],
             false,
             true,
         ),
-        "generate_image" | "image_to_3d" | "fetch_web_image" | "add_reference" | "set_reference_info" | "extract_video_reference" => (
+        "generate_image"
+        | "image_to_3d"
+        | "fetch_web_image"
+        | "add_reference"
+        | "set_reference_info"
+        | "extract_video_reference" => (
             ToolDomain::Reference,
             vec![Permission::ModifySceneAnimationCamera],
             vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::GeneratesAssets, SideEffect::WritesWorkspaceFiles],
+            vec![
+                SideEffect::GeneratesAssets,
+                SideEffect::WritesWorkspaceFiles,
+            ],
             true,
             true,
         ),
@@ -329,7 +390,10 @@ fn classify_tool_meta(name: &str) -> (ToolDomain, Vec<Permission>, Vec<Precondit
             ToolDomain::System,
             vec![Permission::ShellNetwork],
             vec![],
-            vec![SideEffect::WritesWorkspaceFiles, SideEffect::SpawnsSubprocess],
+            vec![
+                SideEffect::WritesWorkspaceFiles,
+                SideEffect::SpawnsSubprocess,
+            ],
             false,
             true,
         ),
@@ -381,8 +445,14 @@ pub fn capability_catalog() -> Vec<ToolCapability> {
                 .unwrap_or("")
                 .to_string();
             let input_schema = func.get("parameters").cloned().unwrap_or_else(|| json!({}));
-            let (domain, required_permissions, preconditions, side_effects, reversible, cancellable) =
-                classify_tool_meta(&name);
+            let (
+                domain,
+                required_permissions,
+                preconditions,
+                side_effects,
+                reversible,
+                cancellable,
+            ) = classify_tool_meta(&name);
             Some(ToolCapability {
                 id: format!("tool.{}", name),
                 name,
@@ -549,9 +619,7 @@ fn validate_schema_value(
             .get("maxItems")
             .and_then(Value::as_u64)
             .map(|n| n as usize);
-        if min_items.is_some_and(|m| arr.len() < m)
-            || max_items.is_some_and(|m| arr.len() > m)
-        {
+        if min_items.is_some_and(|m| arr.len() < m) || max_items.is_some_and(|m| arr.len() > m) {
             return Err(ToolValidationError::LengthOutOfRange {
                 field: field.to_string(),
                 min: min_items.unwrap_or(0),
@@ -580,11 +648,7 @@ fn validate_schema_value(
                 }
             }
         }
-        if schema
-            .get("additionalProperties")
-            .and_then(Value::as_bool)
-            == Some(false)
-        {
+        if schema.get("additionalProperties").and_then(Value::as_bool) == Some(false) {
             for key in obj.keys() {
                 if !props.is_some_and(|p| p.contains_key(key)) {
                     return Err(ToolValidationError::UnknownField(format!("{field}.{key}")));
@@ -600,26 +664,38 @@ fn validate_tool_args_and_preconditions(
     args: &Value,
     context: &ProjectContextSnapshot,
 ) -> Result<(), ToolValidationError> {
-    if capability.preconditions.contains(&Precondition::ActiveProjectOpen) && !context.project.open {
+    if capability
+        .preconditions
+        .contains(&Precondition::ActiveProjectOpen)
+        && !context.project.open
+    {
         return Err(ToolValidationError::PreconditionFailed(format!(
             "Tool '{}' requires an active open workspace project",
             capability.name
         )));
     }
 
-    let args_obj = args.as_object().ok_or_else(|| ToolValidationError::InvalidType {
-        field: "$".to_string(),
-        expected: "object".to_string(),
-    })?;
+    let args_obj = args
+        .as_object()
+        .ok_or_else(|| ToolValidationError::InvalidType {
+            field: "$".to_string(),
+            expected: "object".to_string(),
+        })?;
 
-    if let Some(required) = capability.input_schema.get("required").and_then(Value::as_array) {
+    if let Some(required) = capability
+        .input_schema
+        .get("required")
+        .and_then(Value::as_array)
+    {
         for req_val in required {
             if let Some(req_key) = req_val.as_str() {
                 let aliases = alias_keys_for(req_key);
                 let present = if aliases.is_empty() {
                     args_obj.get(req_key).is_some_and(|v| !v.is_null())
                 } else {
-                    aliases.iter().any(|k| args_obj.get(*k).is_some_and(|v| !v.is_null()))
+                    aliases
+                        .iter()
+                        .any(|k| args_obj.get(*k).is_some_and(|v| !v.is_null()))
                 };
                 if !present {
                     return Err(ToolValidationError::MissingParam(req_key.to_string()));
@@ -655,7 +731,11 @@ fn validate_tool_args_and_preconditions(
         }
     }
 
-    if let Some(props) = capability.input_schema.get("properties").and_then(Value::as_object) {
+    if let Some(props) = capability
+        .input_schema
+        .get("properties")
+        .and_then(Value::as_object)
+    {
         for (prop_name, prop_schema) in props {
             if let Some(arg_val) = args_obj.get(prop_name) {
                 validate_schema_value(prop_name, prop_schema, arg_val)?;
@@ -693,7 +773,11 @@ pub fn validate_tool_call(
     context: &ProjectContextSnapshot,
     scope: McpScope,
 ) -> Result<(), ToolValidationError> {
-    if !is_tool_allowed_in_role(scope.as_str(), &capability.name, scope == McpScope::StudioRender) {
+    if !is_tool_allowed_in_role(
+        scope.as_str(),
+        &capability.name,
+        scope == McpScope::StudioRender,
+    ) {
         return Err(ToolValidationError::PermissionDenied(format!(
             "Tool '{}' is blocked under MCP scope '{}'",
             capability.name,
@@ -722,7 +806,9 @@ pub fn validate_tool_call_for_profile(
     context: &ProjectContextSnapshot,
     profile: crate::tool::profiles::ToolProfile,
 ) -> Result<(), ToolValidationError> {
-    if let Err(reason) = crate::tool::profiles::check_tool_allowed_runtime(profile, &capability.name) {
+    if let Err(reason) =
+        crate::tool::profiles::check_tool_allowed_runtime(profile, &capability.name)
+    {
         return Err(ToolValidationError::PermissionDenied(reason));
     }
     validate_tool_args_and_preconditions(capability, args, context)
@@ -755,7 +841,12 @@ pub fn normalize_tool_result(
         "diffPath",
         "previewPath",
     ] {
-        if let Some(path) = raw.get(key).and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(path) = raw
+            .get(key)
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             if !changed.iter().any(|c: &ChangeRecord| c.path == path) {
                 changed.push(ChangeRecord {
                     path: path.to_string(),
@@ -801,7 +892,10 @@ pub fn normalize_tool_result(
         .and_then(Value::as_str)
         .unwrap_or(if ok { "" } else { "tool.error" });
     let retryable = error_type == "tool.timeout"
-        || raw.get("retryable").and_then(Value::as_bool).unwrap_or(false);
+        || raw
+            .get("retryable")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
 
     ToolResult {
         ok,
@@ -920,18 +1014,52 @@ pub fn builtin_skill_manifests() -> Vec<SkillManifest> {
 
 fn domain_keywords(domain: SkillDomain) -> &'static [&'static str] {
     match domain {
-        SkillDomain::Character => &["character", "karakter", "rig", "walk", "run", "pose", "locomotion", "ik"],
-        SkillDomain::Object => &["object", "objek", "prop", "grab", "attach", "carry", "release"],
-        SkillDomain::Camera => &["camera", "kamera", "frame", "zoom", "pan", "shot", "orbit", "closeup"],
+        SkillDomain::Character => &[
+            "character",
+            "karakter",
+            "rig",
+            "walk",
+            "run",
+            "pose",
+            "locomotion",
+            "ik",
+        ],
+        SkillDomain::Object => &[
+            "object", "objek", "prop", "grab", "attach", "carry", "release",
+        ],
+        SkillDomain::Camera => &[
+            "camera", "kamera", "frame", "zoom", "pan", "shot", "orbit", "closeup",
+        ],
         SkillDomain::MotionGraphics => &[
-            "html", "scene", "motion", "title", "typography", "svg", "video", "intro", "timeline",
-            "beat", "sync", "audio", "sfx", "voice", "voiceover",
+            "html",
+            "scene",
+            "motion",
+            "title",
+            "typography",
+            "svg",
+            "video",
+            "intro",
+            "timeline",
+            "beat",
+            "sync",
+            "audio",
+            "sfx",
+            "voice",
+            "voiceover",
         ],
         SkillDomain::Vfx => &[
-            "vfx", "effect", "efek", "glow", "outline", "npr", "blur", "pivot", "shader",
-            "gambar", "image", "foto", "wind", "angin", "tertiup", "pixel", "pixelate", "sprite", "cutout",
+            "vfx", "effect", "efek", "glow", "outline", "npr", "blur", "pivot", "shader", "gambar",
+            "image", "foto", "wind", "angin", "tertiup", "pixel", "pixelate", "sprite", "cutout",
         ],
-        SkillDomain::Composition => &["reference", "referensi", "style", "layout", "komposisi", "lighting", "color"],
+        SkillDomain::Composition => &[
+            "reference",
+            "referensi",
+            "style",
+            "layout",
+            "komposisi",
+            "lighting",
+            "color",
+        ],
     }
 }
 
@@ -1134,12 +1262,20 @@ mod tests {
         let closed_ctx = build_project_context("Z:/no_such_dir_xyz");
 
         let write_cap = caps.iter().find(|c| c.name == "write").unwrap();
-        let ctx_cap = caps.iter().find(|c| c.name == "get_project_context").unwrap();
+        let ctx_cap = caps
+            .iter()
+            .find(|c| c.name == "get_project_context")
+            .unwrap();
         let render_cap = caps.iter().find(|c| c.name == "render_video").unwrap();
 
         // Scope denial
         assert!(matches!(
-            validate_tool_call(write_cap, &json!({"filePath": "a.txt", "content": "x"}), &open_ctx, McpScope::ReadOnly),
+            validate_tool_call(
+                write_cap,
+                &json!({"filePath": "a.txt", "content": "x"}),
+                &open_ctx,
+                McpScope::ReadOnly
+            ),
             Err(ToolValidationError::PermissionDenied(_))
         ));
         assert!(matches!(
@@ -1149,13 +1285,23 @@ mod tests {
 
         // Precondition failure
         assert!(matches!(
-            validate_tool_call(write_cap, &json!({"filePath": "a.txt", "content": "x"}), &closed_ctx, McpScope::StudioAuthor),
+            validate_tool_call(
+                write_cap,
+                &json!({"filePath": "a.txt", "content": "x"}),
+                &closed_ctx,
+                McpScope::StudioAuthor
+            ),
             Err(ToolValidationError::PreconditionFailed(_))
         ));
 
         // MissingParam
         assert!(matches!(
-            validate_tool_call(write_cap, &json!({"content": "x"}), &open_ctx, McpScope::StudioAuthor),
+            validate_tool_call(
+                write_cap,
+                &json!({"content": "x"}),
+                &open_ctx,
+                McpScope::StudioAuthor
+            ),
             Err(ToolValidationError::MissingParam(_))
         ));
 
@@ -1218,12 +1364,14 @@ mod tests {
     fn normalize_result_never_lies_and_audit_log_persists() {
         let ws = std::env::temp_dir().join(format!("cap_audit_{}", gen_id("a")));
         std::fs::create_dir_all(&ws).unwrap();
-        let partial_err = json!({ "ok": false, "code": "INVALID_INPUT", "error": "disk full", "path": "a.js" });
+        let partial_err =
+            json!({ "ok": false, "code": "INVALID_INPUT", "error": "disk full", "path": "a.js" });
         let norm = normalize_tool_result("write", "op1", &partial_err, 5);
         assert!(!norm.ok);
         assert_eq!(norm.changed.len(), 1);
         assert_eq!(norm.error.as_ref().unwrap().code, "INVALID_INPUT");
-        let mesh_ok = json!({ "ok": true, "outputPath": "out/mesh.glb", "warning": "geometry-only" });
+        let mesh_ok =
+            json!({ "ok": true, "outputPath": "out/mesh.glb", "warning": "geometry-only" });
         let norm_mesh = normalize_tool_result("mesh_process", "op2", &mesh_ok, 6);
         assert!(norm_mesh.ok);
         assert_eq!(norm_mesh.changed.len(), 1);

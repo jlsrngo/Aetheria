@@ -31,7 +31,14 @@ pub fn derive_session_title(prompt: &str) -> String {
         .replace("__", "")
         .replace("`", "")
         .trim_start_matches(|c: char| {
-            c == '#' || c == '*' || c == '-' || c == '>' || c == '`' || c == '@' || c == ':' || c.is_whitespace()
+            c == '#'
+                || c == '*'
+                || c == '-'
+                || c == '>'
+                || c == '`'
+                || c == '@'
+                || c == ':'
+                || c.is_whitespace()
         })
         .trim_end_matches(|c: char| c == '*' || c == '`' || c.is_whitespace())
         .trim()
@@ -70,14 +77,17 @@ mod tests {
             "Kinetic Typography Intro Q3 2026"
         );
         assert_eq!(
-            derive_session_title("Please update all Sequence layer start frames inside the active composition"),
+            derive_session_title(
+                "Please update all Sequence layer start frames inside the active composition"
+            ),
             "Please update all Sequence layer star..."
         );
         assert_eq!(
-            derive_session_title("Execute Playbook: **Render NexusVideoComposition.tsx to export/short.mp4**"),
+            derive_session_title(
+                "Execute Playbook: **Render NexusVideoComposition.tsx to export/short.mp4**"
+            ),
             "Render NexusVideoComposition.tsx to e..."
         );
         assert_eq!(derive_session_title("   "), "New Session");
     }
 }
-

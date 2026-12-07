@@ -3,10 +3,10 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::schema::{
-    AssetBibleSchema, AudioArrangementSchema, AudioClipSpec, AudioTrackKind,
-    CameraDirectionSchema, FilmProjectSchema, FilmTimelineSchema, LoadedFilmBundle,
-    RenderConfigSchema, SceneSchema, ShotSchema, StoryScreenplaySchema, TimelineAudioTrackState,
-    TimelineVideoClip, FILM_SCHEMA_VERSION,
+    AssetBibleSchema, AudioArrangementSchema, AudioClipSpec, AudioTrackKind, CameraDirectionSchema,
+    FilmProjectSchema, FilmTimelineSchema, LoadedFilmBundle, RenderConfigSchema, SceneSchema,
+    ShotSchema, StoryScreenplaySchema, TimelineAudioTrackState, TimelineVideoClip,
+    FILM_SCHEMA_VERSION,
 };
 use super::validator::{is_safe_doc_id, resolve_project_doc_path, validate_film_bundle};
 
@@ -18,8 +18,7 @@ fn read_json_doc<T: serde::de::DeserializeOwned>(
     let full = resolve_project_doc_path(project_dir, rel_path)?;
     let raw = std::fs::read_to_string(&full)
         .map_err(|e| format!("Gagal membaca '{}': {}", full.display(), e))?;
-    serde_json::from_str::<T>(&raw)
-        .map_err(|e| format!("JSON korup pada '{}': {}", rel_path, e))
+    serde_json::from_str::<T>(&raw).map_err(|e| format!("JSON korup pada '{}': {}", rel_path, e))
 }
 
 fn write_json_atomic<T: serde::Serialize>(
@@ -58,7 +57,11 @@ pub fn save_film_bundle(project_dir: &Path, bundle: &LoadedFilmBundle) -> Result
     )?;
     write_json_atomic(project_dir, &bundle.project.active_bible, &bundle.bible)?;
     write_json_atomic(project_dir, &bundle.project.active_audio, &bundle.audio)?;
-    write_json_atomic(project_dir, &bundle.project.active_timeline, &bundle.timeline)?;
+    write_json_atomic(
+        project_dir,
+        &bundle.project.active_timeline,
+        &bundle.timeline,
+    )?;
     write_json_atomic(
         project_dir,
         &bundle.project.active_render_config,
@@ -93,12 +96,17 @@ pub fn load_or_bridge_legacy_film(project_dir: &Path) -> Result<LoadedFilmBundle
         let mut shots = Vec::new();
         for sid in &project.scene_ids {
             if !is_safe_doc_id(sid) {
-                return Err(format!("[PERIKSA] sceneId tidak aman di project.json: '{sid}'"));
+                return Err(format!(
+                    "[PERIKSA] sceneId tidak aman di project.json: '{sid}'"
+                ));
             }
-            let scene: SceneSchema = read_json_doc(project_dir, &format!("scenes/{sid}/scene.json"))?;
+            let scene: SceneSchema =
+                read_json_doc(project_dir, &format!("scenes/{sid}/scene.json"))?;
             for shid in &scene.shot_ids {
                 if !is_safe_doc_id(shid) {
-                    return Err(format!("[PERIKSA] shotId tidak aman di scene '{sid}': '{shid}'"));
+                    return Err(format!(
+                        "[PERIKSA] shotId tidak aman di scene '{sid}': '{shid}'"
+                    ));
                 }
                 let shot: ShotSchema =
                     read_json_doc(project_dir, &format!("scenes/{sid}/shots/{shid}.json"))?;
@@ -118,8 +126,7 @@ pub fn load_or_bridge_legacy_film(project_dir: &Path) -> Result<LoadedFilmBundle
             render_config,
             bridged_from_legacy: false,
         };
-        validate_film_bundle(&bundle, Some(project_dir))
-            .map_err(|errs| errs.join("; "))?;
+        validate_film_bundle(&bundle, Some(project_dir)).map_err(|errs| errs.join("; "))?;
         return Ok(bundle);
     }
 
@@ -253,10 +260,7 @@ fn bridge_legacy_film_json(project_dir: &Path) -> Result<LoadedFilmBundle, Strin
             motion_ref: None,
             universal_motion: None,
             selected_engines: Vec::new(),
-            html_scene_script: item
-                .get("src")
-                .and_then(Value::as_str)
-                .map(str::to_string),
+            html_scene_script: item.get("src").and_then(Value::as_str).map(str::to_string),
             dialogue_cues: Vec::new(),
             sfx_cues: Vec::new(),
             render_cache_hash: None,
@@ -283,8 +287,14 @@ fn bridge_legacy_film_json(project_dir: &Path) -> Result<LoadedFilmBundle, Strin
                     shot_id: Some(shot_id),
                     character_id: None,
                     asset_path: vo.to_string(),
-                    words_path: item.get("wordsPath").and_then(Value::as_str).map(str::to_string),
-                    levels_path: item.get("levelsPath").and_then(Value::as_str).map(str::to_string),
+                    words_path: item
+                        .get("wordsPath")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    levels_path: item
+                        .get("levelsPath")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
                     start_sec: cursor_sec,
                     end_sec: cursor_sec + dur_sec,
                     in_offset_sec: 0.0,
@@ -367,10 +377,26 @@ fn bridge_legacy_film_json(project_dir: &Path) -> Result<LoadedFilmBundle, Strin
             fps,
             video_clips,
             audio_tracks: vec![
-                TimelineAudioTrackState { track: AudioTrackKind::Dialogue, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Music, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Ambient, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Sfx, muted: false, solo: false },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Dialogue,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Music,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Ambient,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Sfx,
+                    muted: false,
+                    solo: false,
+                },
             ],
             revision: 1,
             updated_at: now.clone(),
@@ -393,8 +419,7 @@ fn bridge_legacy_film_json(project_dir: &Path) -> Result<LoadedFilmBundle, Strin
         },
         bridged_from_legacy: true,
     };
-    validate_film_bundle(&bundle, Some(project_dir))
-        .map_err(|errs| errs.join("; "))?;
+    validate_film_bundle(&bundle, Some(project_dir)).map_err(|errs| errs.join("; "))?;
     Ok(bundle)
 }
 

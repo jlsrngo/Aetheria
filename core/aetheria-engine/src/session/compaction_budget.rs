@@ -115,7 +115,10 @@ pub fn compute_output_limit(model_limit: ModelContextLimit, estimated_input_toke
 pub fn total_tokens_from_usage_json(tokens: &Value) -> Option<usize> {
     let input = tokens.get("input").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let output = tokens.get("output").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-    let reasoning = tokens.get("reasoning").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+    let reasoning = tokens
+        .get("reasoning")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(0) as usize;
     let cache_read = tokens
         .pointer("/cache/read")
         .and_then(|v| v.as_u64())
@@ -137,11 +140,7 @@ pub fn total_tokens_from_recorded(usage: &RecordedUsage) -> Option<usize> {
     if prompt_side == 0 {
         return None;
     }
-    Some(
-        prompt_side as usize
-            + usage.tokens.output as usize
-            + usage.tokens.reasoning as usize,
-    )
+    Some(prompt_side as usize + usage.tokens.output as usize + usage.tokens.reasoning as usize)
 }
 
 /// Computes `(cycle_start_tokens, current_total_tokens)` for pre-turn inspection of stored
@@ -252,7 +251,9 @@ mod tests {
         let ceiling = calculate_ceiling(128_000);
         assert!(!should_trigger_background_precompute(1_050, 1_000, ceiling));
         assert!(should_trigger_background_precompute(75_050, 1_000, ceiling));
-        assert!(!should_trigger_background_precompute(115_100, 1_000, ceiling));
+        assert!(!should_trigger_background_precompute(
+            115_100, 1_000, ceiling
+        ));
     }
 
     #[test]
@@ -281,7 +282,8 @@ mod tests {
         assert_eq!(custom_limit.output, 32_000);
         assert_eq!(compute_output_limit(custom_limit, 10_000), 32_000);
 
-        let gemini_limit = resolve_model_context_limit(&cfg, "antigravity", "gemini-3.8-flash-high");
+        let gemini_limit =
+            resolve_model_context_limit(&cfg, "antigravity", "gemini-3.8-flash-high");
         assert_eq!(gemini_limit.context, 1_000_000);
         assert_eq!(gemini_limit.output, 65_536);
         assert_eq!(compute_output_limit(gemini_limit, 25_000), 65_536);
@@ -313,4 +315,3 @@ mod tests {
         assert_eq!(total, 51_500);
     }
 }
-

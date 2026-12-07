@@ -44,7 +44,11 @@ pub fn detect_gpu_telemetry_once() -> GpuTelemetry {
                 Some(raw_text)
             };
 
-            if text.contains("nvidia") || text.contains("geforce") || text.contains("rtx") || text.contains("gtx") {
+            if text.contains("nvidia")
+                || text.contains("geforce")
+                || text.contains("rtx")
+                || text.contains("gtx")
+            {
                 encoder = "h264_nvenc".to_string();
                 vendor = "NVIDIA".to_string();
                 name = match detected_label {
@@ -104,7 +108,9 @@ pub async fn handle_gpu_telemetry() -> impl IntoResponse {
     }
 
     let telemetry = tokio::task::spawn_blocking(|| {
-        GPU_TELEMETRY_CACHE.get_or_init(detect_gpu_telemetry_once).clone()
+        GPU_TELEMETRY_CACHE
+            .get_or_init(detect_gpu_telemetry_once)
+            .clone()
     })
     .await
     .unwrap_or_else(|_| detect_gpu_telemetry_once());
@@ -120,4 +126,3 @@ pub async fn handle_gpu_telemetry() -> impl IntoResponse {
         "memoryMb": telemetry.memory_mb
     }))
 }
-

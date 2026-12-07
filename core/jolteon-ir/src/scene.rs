@@ -48,16 +48,21 @@ impl Mesh {
             return;
         }
         // Box/triplanar fallback UVs so materials always have deterministic UVs
-        self.uvs = self.positions.iter().enumerate().map(|(i, &p)| {
-            let n = self.normals.get(i).copied().unwrap_or(Vec3::Z).abs();
-            if n.z >= n.x && n.z >= n.y {
-                Vec2::new(p.x, p.y)
-            } else if n.x >= n.y {
-                Vec2::new(p.y, p.z)
-            } else {
-                Vec2::new(p.x, p.z)
-            }
-        }).collect();
+        self.uvs = self
+            .positions
+            .iter()
+            .enumerate()
+            .map(|(i, &p)| {
+                let n = self.normals.get(i).copied().unwrap_or(Vec3::Z).abs();
+                if n.z >= n.x && n.z >= n.y {
+                    Vec2::new(p.x, p.y)
+                } else if n.x >= n.y {
+                    Vec2::new(p.y, p.z)
+                } else {
+                    Vec2::new(p.x, p.z)
+                }
+            })
+            .collect();
     }
 
     pub fn ensure_tangents(&mut self) {
@@ -82,23 +87,35 @@ impl Mesh {
                 let r = 1.0 / det;
                 let sdir = (e1 * dv2 - e2 * dv1) * r;
                 let tdir = (e2 * du1 - e1 * du2) * r;
-                tan1[i0] += sdir; tan1[i1] += sdir; tan1[i2] += sdir;
-                tan2[i0] += tdir; tan2[i1] += tdir; tan2[i2] += tdir;
+                tan1[i0] += sdir;
+                tan1[i1] += sdir;
+                tan1[i2] += sdir;
+                tan2[i0] += tdir;
+                tan2[i1] += tdir;
+                tan2[i2] += tdir;
             }
         }
-        self.tangents = (0..n_verts).map(|i| {
-            let n = self.normals[i];
-            let t = tan1[i];
-            let ortho = (t - n * n.dot(t)).try_normalize().unwrap_or_else(|| {
-                let up = if n.z.abs() < 0.999 { Vec3::Z } else { Vec3::X };
-                up.cross(n).normalize()
-            });
-            let w = if n.cross(t).dot(tan2[i]) < 0.0 { -1.0 } else { 1.0 };
-            [ortho.x, ortho.y, ortho.z, w]
-        }).collect();
+        self.tangents = (0..n_verts)
+            .map(|i| {
+                let n = self.normals[i];
+                let t = tan1[i];
+                let ortho = (t - n * n.dot(t)).try_normalize().unwrap_or_else(|| {
+                    let up = if n.z.abs() < 0.999 { Vec3::Z } else { Vec3::X };
+                    up.cross(n).normalize()
+                });
+                let w = if n.cross(t).dot(tan2[i]) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
+                [ortho.x, ortho.y, ortho.z, w]
+            })
+            .collect();
     }
 
-    pub fn tri_count(&self) -> usize { self.indices.len() }
+    pub fn tri_count(&self) -> usize {
+        self.indices.len()
+    }
 }
 
 /// Scene object instance referencing a `Mesh`.
@@ -195,7 +212,11 @@ impl Camera {
     /// Compute orthonormal camera basis `(right, up, forward)` in Z-up world space.
     pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
         let forward = (self.target - self.pos).normalize();
-        let up_ref = if forward.dot(self.up).abs() > 0.999 { Vec3::Y } else { self.up };
+        let up_ref = if forward.dot(self.up).abs() > 0.999 {
+            Vec3::Y
+        } else {
+            self.up
+        };
         let right = forward.cross(up_ref).normalize();
         let up = right.cross(forward).normalize();
         (right, up, forward)
@@ -211,18 +232,17 @@ impl Camera {
 
     /// Position camera to frame a world-space AABB at given azimuth/elevation (deg) and fill factor.
     pub fn frame_aabb(&mut self, bounds: Aabb, fill: f32, az_deg: f32, el_deg: f32, aspect: f32) {
-        if !bounds.is_valid() { return; }
+        if !bounds.is_valid() {
+            return;
+        }
         let center = bounds.center();
         let ext = bounds.extent();
         let radius = (ext.len() * 0.5).max(0.01);
         let az = az_deg * (PI / 180.0);
         let el = el_deg * (PI / 180.0);
         // Convention: az=0 sits on -Y looking toward +Y (standard Blender front view), +az orbits CCW around +Z.
-        let dir_from_target = Vec3::new(
-            az.sin() * el.cos(),
-            -az.cos() * el.cos(),
-            el.sin(),
-        ).normalize();
+        let dir_from_target =
+            Vec3::new(az.sin() * el.cos(), -az.cos() * el.cos(), el.sin()).normalize();
         let half_fov_y = (self.fov_y_deg * 0.5 * PI / 180.0).max(0.05);
         let half_fov_x = (half_fov_y.tan() * aspect.max(0.1)).atan();
         let min_half_fov = half_fov_y.min(half_fov_x);
@@ -239,7 +259,9 @@ impl Camera {
         let (right, up, forward) = self.basis();
         let rel = p - self.pos;
         let z = rel.dot(forward);
-        if z <= self.z_near { return None; }
+        if z <= self.z_near {
+            return None;
+        }
         let x = rel.dot(right);
         let y = rel.dot(up);
         match self.projection {
@@ -263,11 +285,26 @@ impl Camera {
 
 #[derive(Clone, Copy, Debug)]
 pub enum LightKind {
-    AreaRect { size_x: f32, size_y: f32, spread_rad: f32 },
-    AreaDisk { radius: f32, spread_rad: f32 },
-    Sun { angular_diameter_rad: f32 },
-    Point { radius: f32 },
-    Spot { radius: f32, outer_angle_rad: f32, blend: f32 },
+    AreaRect {
+        size_x: f32,
+        size_y: f32,
+        spread_rad: f32,
+    },
+    AreaDisk {
+        radius: f32,
+        spread_rad: f32,
+    },
+    Sun {
+        angular_diameter_rad: f32,
+    },
+    Point {
+        radius: f32,
+    },
+    Spot {
+        radius: f32,
+        outer_angle_rad: f32,
+        blend: f32,
+    },
 }
 
 /// Physical light using exact Cycles photometric normalization.
@@ -286,12 +323,24 @@ pub struct Light {
 }
 
 impl Light {
-    pub fn area_rect(name: impl Into<String>, pos: Vec3, target: Vec3, size_x: f32, size_y: f32, color: Vec3, power: f32) -> Self {
+    pub fn area_rect(
+        name: impl Into<String>,
+        pos: Vec3,
+        target: Vec3,
+        size_x: f32,
+        size_y: f32,
+        color: Vec3,
+        power: f32,
+    ) -> Self {
         let dir = (target - pos).normalize();
         let up = if dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         Self {
             name: name.into(),
-            kind: LightKind::AreaRect { size_x: size_x.max(0.01), size_y: size_y.max(0.01), spread_rad: PI },
+            kind: LightKind::AreaRect {
+                size_x: size_x.max(0.01),
+                size_y: size_y.max(0.01),
+                spread_rad: PI,
+            },
             pos,
             dir,
             up,
@@ -300,12 +349,22 @@ impl Light {
         }
     }
 
-    pub fn area_disk(name: impl Into<String>, pos: Vec3, target: Vec3, radius: f32, color: Vec3, power: f32) -> Self {
+    pub fn area_disk(
+        name: impl Into<String>,
+        pos: Vec3,
+        target: Vec3,
+        radius: f32,
+        color: Vec3,
+        power: f32,
+    ) -> Self {
         let dir = (target - pos).normalize();
         let up = if dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         Self {
             name: name.into(),
-            kind: LightKind::AreaDisk { radius: radius.max(0.005), spread_rad: PI },
+            kind: LightKind::AreaDisk {
+                radius: radius.max(0.005),
+                spread_rad: PI,
+            },
             pos,
             dir,
             up,
@@ -314,10 +373,18 @@ impl Light {
         }
     }
 
-    pub fn sun(name: impl Into<String>, dir_to_sun: Vec3, color: Vec3, irradiance: f32, angle_deg: f32) -> Self {
+    pub fn sun(
+        name: impl Into<String>,
+        dir_to_sun: Vec3,
+        color: Vec3,
+        irradiance: f32,
+        angle_deg: f32,
+    ) -> Self {
         Self {
             name: name.into(),
-            kind: LightKind::Sun { angular_diameter_rad: (angle_deg.max(0.05)) * PI / 180.0 },
+            kind: LightKind::Sun {
+                angular_diameter_rad: (angle_deg.max(0.05)) * PI / 180.0,
+            },
             pos: Vec3::ZERO,
             dir: (-dir_to_sun).normalize(),
             up: Vec3::Z,
@@ -329,7 +396,9 @@ impl Light {
     pub fn point(name: impl Into<String>, pos: Vec3, color: Vec3, power: f32, radius: f32) -> Self {
         Self {
             name: name.into(),
-            kind: LightKind::Point { radius: radius.max(0.0) },
+            kind: LightKind::Point {
+                radius: radius.max(0.0),
+            },
             pos,
             dir: Vec3::new(0.0, 0.0, -1.0),
             up: Vec3::Y,
@@ -368,7 +437,11 @@ impl Light {
     /// Build orthonormal `(right, up, normal_out)` for an area light (shines along `normal_out = self.dir`).
     pub fn area_frame(&self) -> (Vec3, Vec3, Vec3) {
         let n = self.dir.normalize();
-        let ref_up = if n.dot(self.up).abs() > 0.99 { Vec3::Y } else { self.up };
+        let ref_up = if n.dot(self.up).abs() > 0.99 {
+            Vec3::Y
+        } else {
+            self.up
+        };
         let right = n.cross(ref_up).normalize();
         let up = right.cross(n).normalize();
         (right, up, n)
@@ -377,10 +450,16 @@ impl Light {
     /// Physical surface radiance (W/sr/m²) for Area lights or flux proxy for importance weighting.
     pub fn radiance(&self) -> Vec3 {
         match self.kind {
-            LightKind::AreaRect { size_x, size_y, .. } => self.color * (self.power / (size_x * size_y * PI).max(1e-6)),
-            LightKind::AreaDisk { radius, .. } => self.color * (self.power / (PI * radius * radius * PI).max(1e-6)),
+            LightKind::AreaRect { size_x, size_y, .. } => {
+                self.color * (self.power / (size_x * size_y * PI).max(1e-6))
+            }
+            LightKind::AreaDisk { radius, .. } => {
+                self.color * (self.power / (PI * radius * radius * PI).max(1e-6))
+            }
             LightKind::Sun { .. } => self.color * self.power,
-            LightKind::Point { .. } | LightKind::Spot { .. } => self.color * (self.power / (4.0 * PI)),
+            LightKind::Point { .. } | LightKind::Spot { .. } => {
+                self.color * (self.power / (4.0 * PI))
+            }
         }
     }
 }
@@ -437,7 +516,9 @@ impl ToneMapper {
         match s.to_ascii_lowercase().as_str() {
             "agx" => Some(Self::Agx),
             "agx_punchy" | "agx-punchy" | "punchy" => Some(Self::AgxPunchy),
-            "agx_high_contrast" | "agx-high-contrast" | "high_contrast" => Some(Self::AgxHighContrast),
+            "agx_high_contrast" | "agx-high-contrast" | "high_contrast" => {
+                Some(Self::AgxHighContrast)
+            }
             "pbr_neutral" | "pbr-neutral" | "neutral" | "khronos" => Some(Self::PbrNeutral),
             "aces" | "aces_fitted" => Some(Self::AcesFitted),
             "standard" | "srgb" | "none" => Some(Self::Standard),
@@ -603,17 +684,27 @@ impl Scene {
     pub fn hero_bounds(&self, include_hulls: bool, lod_level: u8) -> Aabb {
         let mut b = Aabb::EMPTY;
         for obj in &self.objects {
-            if !obj.visible || !obj.is_hero { continue; }
-            if obj.is_collision_hull && !include_hulls { continue; }
-            if obj.lod_level != lod_level { continue; }
+            if !obj.visible || !obj.is_hero {
+                continue;
+            }
+            if obj.is_collision_hull && !include_hulls {
+                continue;
+            }
+            if obj.lod_level != lod_level {
+                continue;
+            }
             if let Some(m) = self.meshes.get(obj.mesh_idx) {
                 b.grow_aabb(m.bounds.transform(obj.transform));
             }
         }
         if !b.is_valid() {
             for obj in &self.objects {
-                if !obj.visible { continue; }
-                if obj.is_collision_hull && !include_hulls { continue; }
+                if !obj.visible {
+                    continue;
+                }
+                if obj.is_collision_hull && !include_hulls {
+                    continue;
+                }
                 if let Some(m) = self.meshes.get(obj.mesh_idx) {
                     b.grow_aabb(m.bounds.transform(obj.transform));
                 }
@@ -623,8 +714,12 @@ impl Scene {
     }
 
     pub fn object_bounds(&self, obj_idx: usize) -> Aabb {
-        let Some(obj) = self.objects.get(obj_idx) else { return Aabb::EMPTY; };
-        let Some(m) = self.meshes.get(obj.mesh_idx) else { return Aabb::EMPTY; };
+        let Some(obj) = self.objects.get(obj_idx) else {
+            return Aabb::EMPTY;
+        };
+        let Some(m) = self.meshes.get(obj.mesh_idx) else {
+            return Aabb::EMPTY;
+        };
         m.bounds.transform(obj.transform)
     }
 

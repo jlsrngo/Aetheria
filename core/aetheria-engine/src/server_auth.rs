@@ -178,8 +178,7 @@ pub fn read_persisted_credentials() -> Option<(String, String)> {
 
 pub fn read_persisted_auth_header() -> Option<String> {
     let (user, pass) = read_persisted_credentials()?;
-    let encoded =
-        base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", user, pass));
+    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", user, pass));
     Some(format!("Basic {}", encoded))
 }
 
@@ -276,8 +275,7 @@ mod tests {
     #[test]
     fn test_constant_time_auth_verification() {
         let expected = ("aetheria".to_string(), "secret-token-123".to_string());
-        let encoded =
-            base64::engine::general_purpose::STANDARD.encode("aetheria:secret-token-123");
+        let encoded = base64::engine::general_purpose::STANDARD.encode("aetheria:secret-token-123");
         assert!(verify_basic_auth_header(
             &format!("Basic {}", encoded),
             &expected
@@ -290,8 +288,8 @@ mod tests {
             &expected
         ));
         assert!(!verify_basic_auth_header("Bearer xyz", &expected));
-        let token_b64 = base64::engine::general_purpose::URL_SAFE_NO_PAD
-            .encode("aetheria:secret-token-123");
+        let token_b64 =
+            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode("aetheria:secret-token-123");
         assert!(verify_query_token(&token_b64, &expected));
         // Percent-encoded standard base64 ending in '=' (%3D) or containing '+'/'/' (%2B/%2F)
         assert!(verify_query_token(

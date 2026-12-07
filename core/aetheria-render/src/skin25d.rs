@@ -298,7 +298,9 @@ pub fn build_skinned_attachment_mesh_with_pivot(
             let u_raw = ix as f32 / cols as f32;
             let lx = (u_raw - pu_eff) * full_w;
             let p_rest = anchor_rest + Vec3::new(lx, ly, 0.0);
-            row.push(crate::parametric::forma_bridge::y_up_to_z_up(p_rest.to_array()));
+            row.push(crate::parametric::forma_bridge::y_up_to_z_up(
+                p_rest.to_array(),
+            ));
         }
         grid.push(row);
     }
@@ -412,11 +414,16 @@ fn lerp_vertex(a: &Vertex, b: &Vertex, t: f32) -> Vertex {
     };
     Vertex {
         pos: l3(a.pos, b.pos),
-        normal: Vec3::from_array(l3(a.normal, b.normal)).normalize_or_zero().to_array(),
+        normal: Vec3::from_array(l3(a.normal, b.normal))
+            .normalize_or_zero()
+            .to_array(),
         smooth_normal: Vec3::from_array(l3(a.smooth_normal, b.smooth_normal))
             .normalize_or_zero()
             .to_array(),
-        uv: [a.uv[0] + (b.uv[0] - a.uv[0]) * t, a.uv[1] + (b.uv[1] - a.uv[1]) * t],
+        uv: [
+            a.uv[0] + (b.uv[0] - a.uv[0]) * t,
+            a.uv[1] + (b.uv[1] - a.uv[1]) * t,
+        ],
         tangent: [
             a.tangent[0] + (b.tangent[0] - a.tangent[0]) * t,
             a.tangent[1] + (b.tangent[1] - a.tangent[1]) * t,
@@ -477,7 +484,8 @@ fn emit_convex_fan(out: &mut MeshData, poly: &[Vertex]) {
     let base = out.vertices.len() as u32;
     out.vertices.extend_from_slice(poly);
     for k in 1..(poly.len() - 1) {
-        out.indices.extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
+        out.indices
+            .extend_from_slice(&[base, base + k as u32, base + k as u32 + 1]);
     }
 }
 
@@ -633,7 +641,11 @@ mod tests {
             let w = compute_auto_weights(Vec3::new(0.04, y, 0.0), &segs);
             assert!(!w.is_empty() && w.len() <= MAX_INFLUENCES);
             let sum: f32 = w.iter().map(|i| i.weight).sum();
-            assert!((sum - 1.0).abs() < 1e-4, "weights must sum to 1, got {}", sum);
+            assert!(
+                (sum - 1.0).abs() < 1e-4,
+                "weights must sum to 1, got {}",
+                sum
+            );
         }
     }
 
@@ -647,13 +659,18 @@ mod tests {
         let bent_skel = WorldSkeleton::solve(&bent_pose, props, 1.0);
 
         let bones = [BoneId::UpperArmR, BoneId::ForeArmR];
-        let rest_mesh = build_skinned_attachment_mesh(&rest_skel, &bones, [0.16, 0.44], Vec3::ZERO, 4, 8);
-        let bent_mesh = build_skinned_attachment_mesh(&bent_skel, &bones, [0.16, 0.44], Vec3::ZERO, 4, 8);
+        let rest_mesh =
+            build_skinned_attachment_mesh(&rest_skel, &bones, [0.16, 0.44], Vec3::ZERO, 4, 8);
+        let bent_mesh =
+            build_skinned_attachment_mesh(&bent_skel, &bones, [0.16, 0.44], Vec3::ZERO, 4, 8);
 
         assert_eq!(rest_mesh.vertices.len(), 45);
         let top_rest = Vec3::from_array(rest_mesh.vertices[2].pos);
         let top_bent = Vec3::from_array(bent_mesh.vertices[2].pos);
-        assert!(top_rest.distance(top_bent) < 0.02, "shoulder vertices should stay anchored");
+        assert!(
+            top_rest.distance(top_bent) < 0.02,
+            "shoulder vertices should stay anchored"
+        );
 
         // Elbow mid-row width across X should NOT collapse even at 155° bend (LBS would shrink toward 0)
         let mid_row = 4 * 5;
@@ -667,7 +684,8 @@ mod tests {
         );
 
         // Verify antipodal negation of a quaternion gives identical DQS output
-        let dq_pos = DualQuat::from_rot_translation(Quat::from_rotation_x(2.8), Vec3::new(0.1, 0.2, 0.3));
+        let dq_pos =
+            DualQuat::from_rot_translation(Quat::from_rotation_x(2.8), Vec3::new(0.1, 0.2, 0.3));
         let mut dq_neg = dq_pos;
         dq_neg.rot = -dq_neg.rot;
         dq_neg.dual = dq_neg.dual.map(|v| -v);
@@ -681,7 +699,10 @@ mod tests {
         acc2.add_weighted(&dq_neg, 0.5);
         let (p1, _) = acc1.transform_point_and_normal(Vec3::new(0.1, 0.0, 0.0), Vec3::Z);
         let (p2, _) = acc2.transform_point_and_normal(Vec3::new(0.1, 0.0, 0.0), Vec3::Z);
-        assert!(p1.distance(p2) < 1e-5, "antipodal hemisphere check must be sign-invariant");
+        assert!(
+            p1.distance(p2) < 1e-5,
+            "antipodal hemisphere check must be sign-invariant"
+        );
 
         // Verify mirror_x with off-center pivot preserves anchor alignment & mirrors around joint X
         let m_normal = build_skinned_attachment_mesh_with_pivot(
@@ -710,8 +731,16 @@ mod tests {
         let row_pivot = 0; // check near top row column alignment
         let n_col1_x = m_normal.vertices[row_pivot * 5 + 1].pos[0];
         let m_col3_x = m_mirror.vertices[row_pivot * 5 + 3].pos[0];
-        assert!((n_col1_x - sh_x).abs() < 1e-4, "normal pivot x must equal shoulder: {}", n_col1_x);
-        assert!((m_col3_x - sh_x).abs() < 1e-4, "mirrored pivot x must equal shoulder: {}", m_col3_x);
+        assert!(
+            (n_col1_x - sh_x).abs() < 1e-4,
+            "normal pivot x must equal shoulder: {}",
+            n_col1_x
+        );
+        assert!(
+            (m_col3_x - sh_x).abs() < 1e-4,
+            "mirrored pivot x must equal shoulder: {}",
+            m_col3_x
+        );
     }
 
     #[test]
@@ -747,7 +776,13 @@ mod tests {
         let inv_clipped = clip_mesh_by_convex_polygon_with_mode(&quad, &clip_poly, true, true);
         let a_in = tri_area_2d(&clipped);
         let a_out = tri_area_2d(&inv_clipped);
-        assert!((a_in - 0.25).abs() < 1e-4, "expected 0.25 UV inside, got {a_in}");
-        assert!((a_out - 0.75).abs() < 1e-4, "expected 0.75 UV outside, got {a_out}");
+        assert!(
+            (a_in - 0.25).abs() < 1e-4,
+            "expected 0.25 UV inside, got {a_in}"
+        );
+        assert!(
+            (a_out - 0.75).abs() < 1e-4,
+            "expected 0.75 UV outside, got {a_out}"
+        );
     }
 }

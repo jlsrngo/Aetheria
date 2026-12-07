@@ -1,9 +1,7 @@
 //! Head, neck, ears, curved 2D face patch (or mannequin joint guides),
 //! hairstyle/hijab silhouettes, and bowtie emitter for built-in 3D toon characters.
 
-use crate::character::{
-    toon_item, MESH_BOX_UNIT, MESH_FACE_PATCH, MESH_LIMB_UNIT, MESH_SPHERE,
-};
+use crate::character::{toon_item, MESH_BOX_UNIT, MESH_FACE_PATCH, MESH_LIMB_UNIT, MESH_SPHERE};
 use crate::character_def::resolve_palette_color;
 use crate::character_presets::CharacterStyle;
 use crate::renderer::{DrawItem, DrawKind};
@@ -117,7 +115,15 @@ pub(crate) fn append_head_and_hair(
     }
 
     // 4. Data-driven character module primitives (hair, hats, neckwear) with deterministic spring offsets
-    emit_module_primitives(skel, style, hair_spring_offset, bowtie_spring_offset, root_fwd, false, out);
+    emit_module_primitives(
+        skel,
+        style,
+        hair_spring_offset,
+        bowtie_spring_offset,
+        root_fwd,
+        false,
+        out,
+    );
 }
 
 /// Emits data-driven module primitives anchored to hands (`HandL`/`HandR`), called after limb emission.
@@ -145,7 +151,9 @@ fn emit_module_primitives(
     let head_r = skel.props.head_radius * s;
 
     for prim in &style.module_primitives {
-        let Some(anchor_bid) = BoneId::from_name(&prim.anchor_bone) else { continue };
+        let Some(anchor_bid) = BoneId::from_name(&prim.anchor_bone) else {
+            continue;
+        };
         let is_hand = matches!(anchor_bid, BoneId::HandL | BoneId::HandR);
         if is_hand != hands_only {
             continue;
@@ -186,11 +194,17 @@ fn emit_module_primitives(
             let seg_off = prim
                 .segment_offset
                 .as_ref()
-                .map(|so| (base_rot * Vec3::from_array(so.dir_local)).normalize_or_zero() * (so.dist * s))
+                .map(|so| {
+                    (base_rot * Vec3::from_array(so.dir_local)).normalize_or_zero() * (so.dist * s)
+                })
                 .unwrap_or(Vec3::ZERO);
             let pos = anchor_pos + spring_vec + base_rot * local_off + seg_off;
             let sc = if prim.scale_mode.as_deref() == Some("headRadius") {
-                Vec3::new(prim.scale[0] * head_r, prim.scale[1] * head_r, prim.scale[2] * head_r)
+                Vec3::new(
+                    prim.scale[0] * head_r,
+                    prim.scale[1] * head_r,
+                    prim.scale[2] * head_r,
+                )
             } else {
                 Vec3::new(prim.scale[0] * s, prim.scale[1] * s, prim.scale[2] * s)
             };
@@ -203,6 +217,12 @@ fn emit_module_primitives(
             Mat4::from_scale_rotation_translation(sc, base_rot * extra_rot, pos)
         };
 
-        out.push(toon_item(mesh_key, model_mat, color, ol, ow * prim.outline_scale));
+        out.push(toon_item(
+            mesh_key,
+            model_mat,
+            color,
+            ol,
+            ow * prim.outline_scale,
+        ));
     }
 }

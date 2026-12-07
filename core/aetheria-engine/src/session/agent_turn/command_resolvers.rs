@@ -50,7 +50,14 @@ fn compact_scene_entry(sc: &serde_json::Value, max_regions: usize) -> serde_json
         }
         if let Some(pal) = layout.get("palette").and_then(serde_json::Value::as_object) {
             let mut pal_out = serde_json::Map::new();
-            for key in ["bgHex", "surfaceHex", "textHex", "accentHex", "secondaryAccentHex", "isDark"] {
+            for key in [
+                "bgHex",
+                "surfaceHex",
+                "textHex",
+                "accentHex",
+                "secondaryAccentHex",
+                "isDark",
+            ] {
                 if let Some(v) = pal.get(key) {
                     pal_out.insert(key.to_string(), v.clone());
                 }
@@ -76,7 +83,9 @@ fn compact_scene_entry(sc: &serde_json::Value, max_regions: usize) -> serde_json
                             return r.clone();
                         };
                         let mut ro_out = serde_json::Map::new();
-                        for key in ["kind", "zone", "text", "x", "y", "w", "h", "fillHex", "motion"] {
+                        for key in [
+                            "kind", "zone", "text", "x", "y", "w", "h", "fillHex", "motion",
+                        ] {
                             if let Some(v) = ro.get(key) {
                                 ro_out.insert(key.to_string(), v.clone());
                             }
@@ -84,7 +93,10 @@ fn compact_scene_entry(sc: &serde_json::Value, max_regions: usize) -> serde_json
                         serde_json::Value::Object(ro_out)
                     })
                     .collect();
-                ly_out.insert("regions".to_string(), serde_json::Value::Array(compact_regs));
+                ly_out.insert(
+                    "regions".to_string(),
+                    serde_json::Value::Array(compact_regs),
+                );
             }
         }
         out.insert("layout".to_string(), serde_json::Value::Object(ly_out));
@@ -137,7 +149,10 @@ pub(crate) fn summarize_style_json_compact(raw: &str, max_chars: usize) -> Strin
                 .iter()
                 .map(|s| compact_scene_entry(s, region_limit))
                 .collect();
-            compact.insert("scenes".to_string(), serde_json::Value::Array(compact_scenes));
+            compact.insert(
+                "scenes".to_string(),
+                serde_json::Value::Array(compact_scenes),
+            );
         }
         compact.insert("compactedForContext".to_string(), serde_json::json!(true));
         if let Ok(serialized) = serde_json::to_string_pretty(&serde_json::Value::Object(compact)) {
@@ -156,17 +171,28 @@ pub fn resolve_reference_report(workspace_dir: &str) -> Option<String> {
 }
 
 /// Injects active video reference context adapted cleanly for read-only planning questions vs build turns.
-pub fn resolve_reference_report_for_prompt(workspace_dir: &str, prompt_text: &str) -> Option<String> {
+pub fn resolve_reference_report_for_prompt(
+    workspace_dir: &str,
+    prompt_text: &str,
+) -> Option<String> {
     let ws_path = Path::new(workspace_dir);
     let report_candidates = [
         ws_path.join("ref").join("ref_report.md"),
         ws_path.join("ref").join("extracted").join("ref_report.md"),
-        ws_path.join("workspace").join("ref").join("extracted").join("ref_report.md"),
+        ws_path
+            .join("workspace")
+            .join("ref")
+            .join("extracted")
+            .join("ref_report.md"),
     ];
     let style_candidates = [
         ws_path.join("ref").join("extracted").join("style.json"),
         ws_path.join("ref").join("style.json"),
-        ws_path.join("workspace").join("ref").join("extracted").join("style.json"),
+        ws_path
+            .join("workspace")
+            .join("ref")
+            .join("extracted")
+            .join("style.json"),
     ];
 
     let target_report = report_candidates.into_iter().find(|p| p.exists());
@@ -239,7 +265,8 @@ pub fn resolve_mentioned_files(workspace_dir: &str, prompt_text: &str) -> Vec<St
     let mut out = Vec::new();
     for word in prompt_text.split_whitespace() {
         if let Some(m) = word.strip_prefix('@') {
-            let clean_m = m.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-');
+            let clean_m =
+                m.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-');
             if !clean_m.is_empty() {
                 let candidate = Path::new(workspace_dir).join(clean_m);
                 if candidate.is_file() {
@@ -247,7 +274,8 @@ pub fn resolve_mentioned_files(workspace_dir: &str, prompt_text: &str) -> Vec<St
                         let snippet: String = content.chars().take(8000).collect();
                         out.push(format!(
                             "[Explicitly Mentioned Workspace File: {}]:\n\"\"\"\n{}\n\"\"\"",
-                            clean_m, snippet.trim()
+                            clean_m,
+                            snippet.trim()
                         ));
                     } else {
                         out.push(format!(
@@ -267,7 +295,10 @@ pub fn resolve_motioncraft_style_command(workspace_dir: &str, prompt_text: &str)
 }
 
 /// Read-only variant for subagents inside an already-started turn (reuses active project subfolder).
-pub fn resolve_motioncraft_style_readonly(workspace_dir: &str, prompt_text: &str) -> Option<String> {
+pub fn resolve_motioncraft_style_readonly(
+    workspace_dir: &str,
+    prompt_text: &str,
+) -> Option<String> {
     resolve_dynamic_style_or_skill_command_inner(workspace_dir, prompt_text, false)
 }
 
@@ -346,7 +377,8 @@ fn seed_skill_kit_scripts(workspace_dir: &str, skill_dir: &Path) -> Vec<String> 
     // Also seed `examples/kit.json` into project root when present (enables plug-and-play custom declarative kits)
     let kit_manifest_src = skill_dir.join("examples").join("kit.json");
     if kit_manifest_src.is_file() {
-        if let Ok(dest) = crate::tool::path_guard::resolve_isolated_path(workspace_dir, "kit.json") {
+        if let Ok(dest) = crate::tool::path_guard::resolve_isolated_path(workspace_dir, "kit.json")
+        {
             if !dest.exists() {
                 if let Some(parent) = dest.parent() {
                     let _ = std::fs::create_dir_all(parent);
@@ -382,7 +414,9 @@ fn seed_skill_kit_scripts(workspace_dir: &str, skill_dir: &Path) -> Vec<String> 
                     continue;
                 }
                 let rel = format!("img/{fname}");
-                if let Ok(dest) = crate::tool::path_guard::resolve_isolated_path(workspace_dir, &rel) {
+                if let Ok(dest) =
+                    crate::tool::path_guard::resolve_isolated_path(workspace_dir, &rel)
+                {
                     if !dest.exists() {
                         if let Some(parent) = dest.parent() {
                             let _ = std::fs::create_dir_all(parent);
@@ -398,7 +432,10 @@ fn seed_skill_kit_scripts(workspace_dir: &str, skill_dir: &Path) -> Vec<String> 
 }
 
 /// Dynamically detects and resolves style or design skill slash commands from `.aetheria/skills/*`.
-pub fn resolve_dynamic_style_or_skill_command(workspace_dir: &str, prompt_text: &str) -> Option<String> {
+pub fn resolve_dynamic_style_or_skill_command(
+    workspace_dir: &str,
+    prompt_text: &str,
+) -> Option<String> {
     resolve_dynamic_style_or_skill_command_inner(workspace_dir, prompt_text, true)
 }
 
@@ -438,73 +475,79 @@ fn resolve_dynamic_style_or_skill_command_inner(
 
     for tag in &slash_tags {
         for aetheria_skills_dir in &skill_roots {
-        if aetheria_skills_dir.is_dir() {
-            if let Ok(entries) = std::fs::read_dir(&aetheria_skills_dir) {
-                for entry in entries.flatten() {
-                    let path = entry.path();
-                    if path.is_dir() {
-                        let name = path
-                            .file_name()
-                            .and_then(|n| n.to_str())
-                            .unwrap_or("")
-                            .to_lowercase();
-                        let is_match = name == *tag || (tag.len() >= 3 && name.contains(tag));
+            if aetheria_skills_dir.is_dir() {
+                if let Ok(entries) = std::fs::read_dir(&aetheria_skills_dir) {
+                    for entry in entries.flatten() {
+                        let path = entry.path();
+                        if path.is_dir() {
+                            let name = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("")
+                                .to_lowercase();
+                            let is_match = name == *tag || (tag.len() >= 3 && name.contains(tag));
 
-                        if is_match {
-                            let use_legacy_skill = std::env::var("AETHERIA_CLAY_STORY_MODE")
-                                .map(|v| v.trim().eq_ignore_ascii_case("legacy"))
-                                .unwrap_or(false);
-                            let skill_md = if use_legacy_skill {
-                                std::env::var("AETHERIA_LEGACY_SKILL_MD_PATH")
-                                    .ok()
-                                    .and_then(|p| std::fs::read_to_string(p).ok())
-                                    .unwrap_or_else(|| {
-                                        std::fs::read_to_string(path.join("SKILL.md"))
-                                            .unwrap_or_default()
-                                    })
-                            } else {
-                                std::fs::read_to_string(path.join("SKILL.md"))
-                                    .or_else(|_| std::fs::read_to_string(path.join("style.md")))
-                                    .or_else(|_| std::fs::read_to_string(path.join("README.md")))
-                                    .unwrap_or_default()
-                            };
-                            let tokens_json = std::fs::read_to_string(path.join("tokens.json"))
-                                .unwrap_or_default();
-                            let brief_content = std::fs::read_to_string(path.join("REMOTION_BRIEF.md"))
-                                .or_else(|_| std::fs::read_to_string(path.join("brief.md")))
-                                .unwrap_or_default();
-                            let brief_section = if !brief_content.is_empty() {
-                                format!("\n\nEXACT MOTION SKILL SPECIFICATIONS:\n{brief_content}\n")
-                            } else {
-                                String::new()
-                            };
-                            let examples_section = collect_skill_examples(&path);
-                            let active_project = if !workspace_dir.trim().is_empty() {
-                                if create_project {
-                                    crate::studio::project_registry::ensure_project_for_prompt(
-                                        Path::new(workspace_dir),
-                                        prompt_text,
-                                    )
-                                    .ok()
+                            if is_match {
+                                let use_legacy_skill = std::env::var("AETHERIA_CLAY_STORY_MODE")
+                                    .map(|v| v.trim().eq_ignore_ascii_case("legacy"))
+                                    .unwrap_or(false);
+                                let skill_md = if use_legacy_skill {
+                                    std::env::var("AETHERIA_LEGACY_SKILL_MD_PATH")
+                                        .ok()
+                                        .and_then(|p| std::fs::read_to_string(p).ok())
+                                        .unwrap_or_else(|| {
+                                            std::fs::read_to_string(path.join("SKILL.md"))
+                                                .unwrap_or_default()
+                                        })
                                 } else {
-                                    let state = crate::studio::project_registry::list_studio_projects(
-                                        Path::new(workspace_dir),
-                                    );
-                                    state.active_project.and_then(|slug| {
-                                        state.projects.into_iter().find(|p| p.id == slug)
-                                    })
-                                }
-                            } else {
-                                None
-                            };
-                            let (seed_target_dir, project_rel_prefix, project_note) =
-                                match active_project.as_ref() {
-                                    Some(proj) => {
-                                        let full = Path::new(workspace_dir)
-                                            .join(&proj.relative_path)
-                                            .to_string_lossy()
-                                            .to_string();
-                                        let note = format!(
+                                    std::fs::read_to_string(path.join("SKILL.md"))
+                                        .or_else(|_| std::fs::read_to_string(path.join("style.md")))
+                                        .or_else(|_| {
+                                            std::fs::read_to_string(path.join("README.md"))
+                                        })
+                                        .unwrap_or_default()
+                                };
+                                let tokens_json = std::fs::read_to_string(path.join("tokens.json"))
+                                    .unwrap_or_default();
+                                let brief_content =
+                                    std::fs::read_to_string(path.join("REMOTION_BRIEF.md"))
+                                        .or_else(|_| std::fs::read_to_string(path.join("brief.md")))
+                                        .unwrap_or_default();
+                                let brief_section = if !brief_content.is_empty() {
+                                    format!(
+                                        "\n\nEXACT MOTION SKILL SPECIFICATIONS:\n{brief_content}\n"
+                                    )
+                                } else {
+                                    String::new()
+                                };
+                                let examples_section = collect_skill_examples(&path);
+                                let active_project = if !workspace_dir.trim().is_empty() {
+                                    if create_project {
+                                        crate::studio::project_registry::ensure_project_for_prompt(
+                                            Path::new(workspace_dir),
+                                            prompt_text,
+                                        )
+                                        .ok()
+                                    } else {
+                                        let state =
+                                            crate::studio::project_registry::list_studio_projects(
+                                                Path::new(workspace_dir),
+                                            );
+                                        state.active_project.and_then(|slug| {
+                                            state.projects.into_iter().find(|p| p.id == slug)
+                                        })
+                                    }
+                                } else {
+                                    None
+                                };
+                                let (seed_target_dir, project_rel_prefix, project_note) =
+                                    match active_project.as_ref() {
+                                        Some(proj) => {
+                                            let full = Path::new(workspace_dir)
+                                                .join(&proj.relative_path)
+                                                .to_string_lossy()
+                                                .to_string();
+                                            let note = format!(
                                             "\nACTIVE VIDEO PROJECT SUBFOLDER: {rel}/ (Title: \"{title}\")\n\
                                             - Write ALL scene and audio files inside `{rel}/` (e.g. `{rel}/film.json`, `{rel}/script/scene1.js`..`sceneN.js`, `{rel}/audio/scene1.wav`, `{rel}/audio/scene1.words.json`, `{rel}/audio/sfx_*.json`).\n\
                                             - When running `film_scaffold`, `{rel}/index.html` and relative `script/...` / `audio/...` URLs are managed automatically by the harness.\n\
@@ -512,104 +555,106 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                             rel = proj.relative_path,
                                             title = proj.title
                                         );
-                                        (full, format!("{}/", proj.relative_path), note)
-                                    }
-                                    None => (
-                                        workspace_dir.to_string(),
-                                        String::new(),
-                                        String::new(),
-                                    ),
-                                };
+                                            (full, format!("{}/", proj.relative_path), note)
+                                        }
+                                        None => (
+                                            workspace_dir.to_string(),
+                                            String::new(),
+                                            String::new(),
+                                        ),
+                                    };
 
-                            let seeded_kits = seed_skill_kit_scripts(&seed_target_dir, &path);
-                            let seeded_note = if seeded_kits.is_empty() {
-                                String::new()
-                            } else {
-                                let prefixed: Vec<String> = seeded_kits
-                                    .iter()
-                                    .map(|k| format!("{}{}", project_rel_prefix, k))
-                                    .collect();
-                                format!(
+                                let seeded_kits = seed_skill_kit_scripts(&seed_target_dir, &path);
+                                let seeded_note = if seeded_kits.is_empty() {
+                                    String::new()
+                                } else {
+                                    let prefixed: Vec<String> = seeded_kits
+                                        .iter()
+                                        .map(|k| format!("{}{}", project_rel_prefix, k))
+                                        .collect();
+                                    format!(
                                     "\nSEEDED KIT FILES ALREADY IN PROJECT (DO NOT OVERWRITE OR READ IN FULL; USE EXPORTED APIs PER SKILL.md): {}\n",
                                     prefixed.join(", ")
                                 )
-                            };
+                                };
 
-                            let mut skill_refs_and_galleries: Vec<String> = Vec::new();
-                            for sub in ["references", "assets"] {
-                                let sub_dir = path.join(sub);
-                                if let Ok(rd) = std::fs::read_dir(&sub_dir) {
-                                    let mut names: Vec<String> = rd
-                                        .flatten()
-                                        .filter(|e| e.path().is_file())
-                                        .filter_map(|e| {
-                                            e.file_name()
-                                                .to_str()
-                                                .filter(|n| {
-                                                    let l = n.to_ascii_lowercase();
-                                                    l.ends_with(".md")
-                                                        || l.ends_with(".png")
-                                                        || l.ends_with(".jpg")
-                                                })
-                                                .map(|n| format!("{}/{}/{}", path.display(), sub, n).replace('\\', "/"))
-                                        })
-                                        .collect();
-                                    names.sort();
-                                    skill_refs_and_galleries.extend(names);
+                                let mut skill_refs_and_galleries: Vec<String> = Vec::new();
+                                for sub in ["references", "assets"] {
+                                    let sub_dir = path.join(sub);
+                                    if let Ok(rd) = std::fs::read_dir(&sub_dir) {
+                                        let mut names: Vec<String> = rd
+                                            .flatten()
+                                            .filter(|e| e.path().is_file())
+                                            .filter_map(|e| {
+                                                e.file_name()
+                                                    .to_str()
+                                                    .filter(|n| {
+                                                        let l = n.to_ascii_lowercase();
+                                                        l.ends_with(".md")
+                                                            || l.ends_with(".png")
+                                                            || l.ends_with(".jpg")
+                                                    })
+                                                    .map(|n| {
+                                                        format!("{}/{}/{}", path.display(), sub, n)
+                                                            .replace('\\', "/")
+                                                    })
+                                            })
+                                            .collect();
+                                        names.sort();
+                                        skill_refs_and_galleries.extend(names);
+                                    }
                                 }
-                            }
-                            let refs_gallery_note = if skill_refs_and_galleries.is_empty() {
-                                String::new()
-                            } else {
-                                format!(
+                                let refs_gallery_note = if skill_refs_and_galleries.is_empty() {
+                                    String::new()
+                                } else {
+                                    format!(
                                     "\nSKILL REFERENCES & CHARACTER GALLERIES (read on demand via `read` tool): {}\n",
                                     skill_refs_and_galleries.join(", ")
                                 )
-                            };
+                                };
 
-                            let has_story_kit = path
-                                .join("examples")
-                                .join("script")
-                                .join("story-runtime.js")
-                                .is_file()
-                                && path
+                                let has_story_kit = path
                                     .join("examples")
-                                    .join("story.example.json")
+                                    .join("script")
+                                    .join("story-runtime.js")
                                     .is_file()
-                                && !std::env::var("AETHERIA_CLAY_STORY_MODE")
-                                    .map(|v| v.trim().eq_ignore_ascii_case("legacy"))
-                                    .unwrap_or(false);
-                            let has_custom_stage_kit = !seeded_kits.is_empty()
-                                || path.join("examples").join("index.html").is_file();
-                            let is_2d_collage_kit = path
-                                .join("examples")
-                                .join("script")
-                                .join("collage-kit.js")
-                                .is_file();
-                            let is_2d_keynote_kit = path
-                                .join("examples")
-                                .join("script")
-                                .join("keynote-kit.js")
-                                .is_file();
-                            let scaffold_three_flag = if is_2d_collage_kit || is_2d_keynote_kit {
-                                "false"
-                            } else {
-                                "true"
-                            };
-                            let kit_glob_hint = if is_2d_collage_kit {
-                                "script/collage-*.js or script/story-runtime.js".to_string()
-                            } else if is_2d_keynote_kit {
-                                "script/keynote-*.js or script/story-runtime.js".to_string()
-                            } else {
-                                "script/clay-*.js or script/story-runtime.js".to_string()
-                            };
-                            let microstock_override =
-                                crate::studio::microstock::build_microstock_hard_override_block(
-                                    workspace_dir,
-                                );
-                            let rules_block = if let Some(ref ms_override) = microstock_override {
-                                if has_story_kit {
-                                    format!(
+                                    && path.join("examples").join("story.example.json").is_file()
+                                    && !std::env::var("AETHERIA_CLAY_STORY_MODE")
+                                        .map(|v| v.trim().eq_ignore_ascii_case("legacy"))
+                                        .unwrap_or(false);
+                                let has_custom_stage_kit = !seeded_kits.is_empty()
+                                    || path.join("examples").join("index.html").is_file();
+                                let is_2d_collage_kit = path
+                                    .join("examples")
+                                    .join("script")
+                                    .join("collage-kit.js")
+                                    .is_file();
+                                let is_2d_keynote_kit = path
+                                    .join("examples")
+                                    .join("script")
+                                    .join("keynote-kit.js")
+                                    .is_file();
+                                let scaffold_three_flag = if is_2d_collage_kit || is_2d_keynote_kit
+                                {
+                                    "false"
+                                } else {
+                                    "true"
+                                };
+                                let kit_glob_hint = if is_2d_collage_kit {
+                                    "script/collage-*.js or script/story-runtime.js".to_string()
+                                } else if is_2d_keynote_kit {
+                                    "script/keynote-*.js or script/story-runtime.js".to_string()
+                                } else {
+                                    "script/clay-*.js or script/story-runtime.js".to_string()
+                                };
+                                let microstock_override =
+                                    crate::studio::microstock::build_microstock_hard_override_block(
+                                        workspace_dir,
+                                    );
+                                let rules_block = if let Some(ref ms_override) = microstock_override
+                                {
+                                    if has_story_kit {
+                                        format!(
                                         "MANDATORY RULES FOR THIS GENERATION (DECLARATIVE STORY KIT — MICROSTOCK MODE 'M' LOCKED):\n\
                                         1. Write ONLY `{project_rel_prefix}story.json` (<= 150 lines) matching `SKILL.md` with `captions: {{ \"enabled\": false }}` and the locked Microstock canvas dimensions. Do NOT hand-write `index.html` or `script/scene*.js` and DO NOT overwrite seeded {kit_glob_hint}.\n\
                                         2. DO NOT call `film_audio`, `audio-director`, `voicebox_speak`, or `generate_smart_sfx` (Adobe Stock requires silent `-an` streams).\n\
@@ -617,8 +662,8 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                         4. Update `{project_rel_prefix}microstock/manifest.json` metadata.\n\n\
                                         {ms_override}"
                                     )
-                                } else if has_custom_stage_kit {
-                                    format!(
+                                    } else if has_custom_stage_kit {
+                                        format!(
                                         "MANDATORY RULES FOR THIS GENERATION (MICROSTOCK MODE 'M' LOCKED):\n\
                                         1. Delegate modular scene scripts (`{project_rel_prefix}script/scene1.js`..`sceneN.js`) + `{project_rel_prefix}index.html` (`manageIndexHtml: false` with `examples/index.html` dual-canvas template) to `task(subagent_type: \"motion-designer\")`. DO NOT call `audio-director`, `voicebox_speak`, or `generate_smart_sfx` (Adobe Stock requires silent `-an` streams).\n\
                                         2. Pass the active skill path (`{path_display}`) and target project subfolder (`{project_rel_prefix}`) to `motion-designer`, keeping ONLY its 3D Three.js + `ClayKit` / lighting / pastel material aesthetic adapted cleanly to the locked Microstock canvas dimensions.\n\
@@ -627,8 +672,8 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                         {ms_override}",
                                         path_display = path.display()
                                     )
-                                } else {
-                                    format!(
+                                    } else {
+                                        format!(
                                         "MANDATORY RULES FOR THIS GENERATION (MICROSTOCK MODE 'M' LOCKED):\n\
                                         1. Call `film_scaffold` FIRST so `{project_rel_prefix}film.json` and `{project_rel_prefix}index.html` use the locked Microstock dimensions; delegate `script/scene1.js`..`sceneN.js` to `task(subagent_type: \"motion-designer\")`.\n\
                                         2. DO NOT call `audio-director`, `voicebox_speak`, or `generate_smart_sfx` (Adobe Stock requires silent `-an` streams).\n\
@@ -636,17 +681,17 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                         {ms_override}",
                                         path_display = path.display()
                                     )
-                                }
-                            } else if has_story_kit {
-                                format!(
+                                    }
+                                } else if has_story_kit {
+                                    format!(
                                     "MANDATORY RULES FOR THIS GENERATION (DECLARATIVE STORY KIT — SINGLE SOURCE OF TRUTH):\n\
                                     1. Generate narrated voiceover/SFX directly via `film_audio` from the coordinator so shot durations derive cleanly from WAV (or omit audio if silent).\n\
                                     2. Write `{project_rel_prefix}story.json` (<= 150 lines) matching `SKILL.md` + `story.example.json` (or delegate solely `story.json` creation to `motion-designer`). Do NOT hand-write `index.html` or `script/scene*.js` (unless a specific shot truly requires `shots[].custom: \"script/sceneK.js\"`), and DO NOT overwrite seeded {kit_glob_hint}.\n\
                                     3. Call `film_scaffold(..., {{ storyMode: true, useThree: {scaffold_three_flag} }})` to generate managed `{project_rel_prefix}index.html` and validate `storyLint` (0 errors required).\n\
                                     4. Call `capture_film_preview` to render `.aetheria/preview/contact_sheet.jpg` (3 frames per shot: start, mid, end) and verify `storyQa.failedShots` & `storyQa.directorWarnings` (`[CHECK]`); apply at most 1 targeted correction pass if any shot fails framing or lint."
                                 )
-                            } else if has_custom_stage_kit {
-                                format!(
+                                } else if has_custom_stage_kit {
+                                    format!(
                                     "MANDATORY RULES FOR THIS GENERATION:\n\
                                     1. Generate narrated voiceover/SFX directly via `film_audio` from the coordinator (or optional `task(subagent_type: \"audio-director\")`) and delegate modular per-scene scripts (`{project_rel_prefix}script/scene1.js`..`sceneN.js`) + custom stage `{project_rel_prefix}index.html` (`manageIndexHtml: false`) to `task(subagent_type: \"motion-designer\")`.\n\
                                     2. Pass the active skill path (`{path_display}`), target project subfolder (`{project_rel_prefix}`), and `examples/` kit instructions directly in your prompt to `motion-designer`. Preserve the skill's dual-canvas Three.js + `ClayKit` (`#stage-webgl` with `preserveDrawingBuffer: true` + `#stage-hud`) and Neobrutalism `AM.drawSubtitles` architecture rather than falling back to plain 2D Canvas.\n\
@@ -654,8 +699,8 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                     4. Strictly apply the skill's tokens, camera movement rules, and motion curves (`AM.spring`, `AM.anticipation`, `AM.stagger`).",
                                     path_display = path.display()
                                 )
-                            } else {
-                                format!(
+                                } else {
+                                    format!(
                                     "MANDATORY RULES FOR THIS GENERATION:\n\
                                     1. Generate narrated voiceover/SFX directly via `film_audio` from the coordinator (or optional `task(subagent_type: \"audio-director\")`) so durations derive cleanly from WAV, and delegate modular per-scene scripts (`{project_rel_prefix}script/scene1.js`..`sceneN.js`) to `task(subagent_type: \"motion-designer\")`.\n\
                                     2. Call `film_scaffold` FIRST to generate `{project_rel_prefix}film.json`, managed `{project_rel_prefix}index.html`, and `{project_rel_prefix}script/scene1.js`..`sceneN.js` stubs — do NOT hand-write `index.html`.\n\
@@ -663,10 +708,10 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                     4. Follow the skill's design tokens, palette, typography, motion curves (`AM.spring`, `AM.anticipation`, `AM.stagger`), and signature Do's & Don'ts.",
                                     path_display = path.display()
                                 )
-                            };
+                                };
 
-                            return Some(format!(
-                                "[Active Motion Skill Triggered: /{name}]:\n\"\"\"\n\
+                                return Some(format!(
+                                    "[Active Motion Skill Triggered: /{name}]:\n\"\"\"\n\
                                 SKILL DIRECTIVES (from {path_display}/SKILL.md):\n{skill_md}\n\n\
                                 DESIGN TOKENS (from {path_display}/tokens.json):\n{tokens_json}\n\
                                 {brief_section}\
@@ -676,13 +721,13 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                 {refs_gallery_note}\
                                 \"\"\"\n\
                                 {rules_block}",
-                                path_display = path.display()
-                            ));
+                                    path_display = path.display()
+                                ));
+                            }
                         }
                     }
                 }
             }
-        }
         }
     }
 
@@ -697,9 +742,14 @@ pub fn resolve_voice_preset_command(prompt_text: &str) -> Option<String> {
         let t = token.trim();
         if let Some(rest) = t.strip_prefix('/') {
             let lower = rest.to_lowercase();
-            if let Some(s) = lower.strip_prefix("audio:").or_else(|| lower.strip_prefix("audio="))
-                .or_else(|| lower.strip_prefix("voice:")).or_else(|| lower.strip_prefix("voice="))
-                .or_else(|| lower.strip_prefix("preset:")).or_else(|| lower.strip_prefix("preset=")) {
+            if let Some(s) = lower
+                .strip_prefix("audio:")
+                .or_else(|| lower.strip_prefix("audio="))
+                .or_else(|| lower.strip_prefix("voice:"))
+                .or_else(|| lower.strip_prefix("voice="))
+                .or_else(|| lower.strip_prefix("preset:"))
+                .or_else(|| lower.strip_prefix("preset="))
+            {
                 let clean = s.trim_matches(|c: char| !c.is_alphanumeric() && c != '-' && c != '_');
                 if !clean.is_empty() {
                     requested_style = Some(clean.to_string());
@@ -711,7 +761,11 @@ pub fn resolve_voice_preset_command(prompt_text: &str) -> Option<String> {
 
     let style_key = requested_style?;
     let root = crate::paths::project_root();
-    let presets_path = root.join("core").join("voicebox").join("presets").join("presets.json");
+    let presets_path = root
+        .join("core")
+        .join("voicebox")
+        .join("presets")
+        .join("presets.json");
     if !presets_path.is_file() {
         return None;
     }
@@ -727,9 +781,18 @@ pub fn resolve_voice_preset_command(prompt_text: &str) -> Option<String> {
     };
 
     if let Some(style_data) = styles_obj.get(effective_key) {
-        let label = style_data.get("label").and_then(|v| v.as_str()).unwrap_or(effective_key);
-        let instruction = style_data.get("controlInstruction").and_then(|v| v.as_str()).unwrap_or("");
-        let cfg = style_data.get("cfgValue").and_then(|v| v.as_f64()).unwrap_or(1.48);
+        let label = style_data
+            .get("label")
+            .and_then(|v| v.as_str())
+            .unwrap_or(effective_key);
+        let instruction = style_data
+            .get("controlInstruction")
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
+        let cfg = style_data
+            .get("cfgValue")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(1.48);
 
         return Some(format!(
             "[Active Voicebox Audio Preset Directive: /audio:{effective_key}]:\n\"\"\"\n\
@@ -810,7 +873,11 @@ fn collect_skill_examples(skill_dir: &Path) -> String {
                     stack.push(p);
                 } else if p.is_file() {
                     if use_legacy {
-                        let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+                        let fname = p
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .unwrap_or("")
+                            .to_ascii_lowercase();
                         if matches!(
                             fname.as_str(),
                             "clay-assets.js"
@@ -861,7 +928,10 @@ fn collect_skill_examples(skill_dir: &Path) -> String {
     if out.is_empty() {
         String::new()
     } else {
-        format!("\nREFERENCE EXAMPLE KIT (from {}/examples):\n{out}", skill_dir.display())
+        format!(
+            "\nREFERENCE EXAMPLE KIT (from {}/examples):\n{out}",
+            skill_dir.display()
+        )
     }
 }
 
@@ -878,12 +948,24 @@ mod tests {
                 .unwrap_or_default()
                 .as_nanos()
         ));
-        let skill_dir = dir.join(".aetheria").join("skills").join("mg-soft-clay-story");
+        let skill_dir = dir
+            .join(".aetheria")
+            .join("skills")
+            .join("mg-soft-clay-story");
         let _ = std::fs::create_dir_all(skill_dir.join("examples").join("script"));
-        let _ = std::fs::write(skill_dir.join("SKILL.md"), "# Soft Clay Story\nUse clay shading.");
-        let _ = std::fs::write(skill_dir.join("tokens.json"), r##"{"palette":{"bg":"#F4EFEA"}}"##);
         let _ = std::fs::write(
-            skill_dir.join("examples").join("script").join("clay-kit.js"),
+            skill_dir.join("SKILL.md"),
+            "# Soft Clay Story\nUse clay shading.",
+        );
+        let _ = std::fs::write(
+            skill_dir.join("tokens.json"),
+            r##"{"palette":{"bg":"#F4EFEA"}}"##,
+        );
+        let _ = std::fs::write(
+            skill_dir
+                .join("examples")
+                .join("script")
+                .join("clay-kit.js"),
             "window.ClayKit = { version: 1 };",
         );
 
@@ -948,7 +1030,10 @@ mod tests {
             "scenes": scenes,
         }))
         .unwrap();
-        assert!(raw.chars().count() > 8000, "test fixture should exceed 6000 chars");
+        assert!(
+            raw.chars().count() > 8000,
+            "test fixture should exceed 6000 chars"
+        );
 
         let compact = summarize_style_json_compact(&raw, 7000);
         let parsed: serde_json::Value =
@@ -958,4 +1043,3 @@ mod tests {
         assert_eq!(parsed_scenes[11]["id"], "scene_12");
     }
 }
-

@@ -126,13 +126,20 @@ fn load_audio_mix_config(film_root: &Path) -> AudioMixConfig {
         return cfg;
     };
     if let Some(mix) = val.get("audioMix").and_then(|v| v.as_object()) {
-        if let Some(vol) = mix.get("musicVolume").and_then(|v| v.as_f64()).filter(|v| v.is_finite()) {
+        if let Some(vol) = mix
+            .get("musicVolume")
+            .and_then(|v| v.as_f64())
+            .filter(|v| v.is_finite())
+        {
             cfg.music_volume = vol.clamp(0.02, 1.0);
         }
         if let Some(d) = mix.get("duck").and_then(|v| v.as_bool()) {
             cfg.duck = d;
         }
-        cfg.loudnorm = mix.get("loudnorm").and_then(|v| v.as_bool()).unwrap_or(true);
+        cfg.loudnorm = mix
+            .get("loudnorm")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(true);
     }
     if let Some(scenes) = val.get("scenes").and_then(|v| v.as_array()) {
         for sc in scenes {
@@ -141,7 +148,8 @@ fn load_audio_mix_config(film_root: &Path) -> AudioMixConfig {
                 sc.get("bgm").and_then(|v| v.as_str()),
             ) {
                 if !bgm.trim().is_empty() {
-                    cfg.bgm_by_scene.insert(id.to_string(), bgm.trim().to_string());
+                    cfg.bgm_by_scene
+                        .insert(id.to_string(), bgm.trim().to_string());
                 }
             }
         }
@@ -215,7 +223,14 @@ pub fn build_ffmpeg_command_with_events(
 
             if let Some(ref audio_rel) = scene.audio {
                 if let Some(audio_path) = find_scene_audio_file(film_root, ws_root, audio_rel) {
-                    active_audios.push((audio_path, delay_ms, trim_start, max_dur, 1.0, AudioBus::Vo));
+                    active_audios.push((
+                        audio_path,
+                        delay_ms,
+                        trim_start,
+                        max_dur,
+                        1.0,
+                        AudioBus::Vo,
+                    ));
                 }
             }
             if let Some(bgm_rel) = mix_cfg.bgm_by_scene.get(&scene.id) {
@@ -233,7 +248,14 @@ pub fn build_ffmpeg_command_with_events(
             if !has_events_sfx {
                 if let Some(ref sfx_rel) = scene.sfx {
                     if let Some(sfx_path) = find_scene_audio_file(film_root, ws_root, sfx_rel) {
-                        active_audios.push((sfx_path, delay_ms, trim_start, max_dur, 0.45, AudioBus::Sfx));
+                        active_audios.push((
+                            sfx_path,
+                            delay_ms,
+                            trim_start,
+                            max_dur,
+                            0.45,
+                            AudioBus::Sfx,
+                        ));
                     }
                 }
             }
@@ -256,7 +278,8 @@ pub fn build_ffmpeg_command_with_events(
     let arrangement_path = film_root.join("audio").join("arrangement.json");
     if arrangement_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&arrangement_path) {
-            if let Ok(arr) = serde_json::from_str::<super::film_project::AudioArrangementSchema>(&raw)
+            if let Ok(arr) =
+                serde_json::from_str::<super::film_project::AudioArrangementSchema>(&raw)
             {
                 for clip in &arr.clips {
                     if clip.end_sec <= start_sec || clip.start_sec >= end_sec {
@@ -268,7 +291,8 @@ pub fn build_ffmpeg_command_with_events(
                         if asset_path.is_file() {
                             let clip_start = clip.start_sec.max(start_sec);
                             let clip_end = clip.end_sec.min(end_sec);
-                            let delay_ms = ((clip_start - start_sec) * 1000.0).round().max(0.0) as u64;
+                            let delay_ms =
+                                ((clip_start - start_sec) * 1000.0).round().max(0.0) as u64;
                             let trim_start =
                                 (clip.in_offset_sec + (clip_start - clip.start_sec)).max(0.0);
                             let max_dur = (clip_end - clip_start).max(0.05);
@@ -279,9 +303,8 @@ pub fn build_ffmpeg_command_with_events(
                                 super::film_project::AudioTrackKind::Ambient => AudioBus::Ambient,
                                 super::film_project::AudioTrackKind::Sfx => AudioBus::Sfx,
                             };
-                            active_audios.push((
-                                asset_path, delay_ms, trim_start, max_dur, gain_lin, bus,
-                            ));
+                            active_audios
+                                .push((asset_path, delay_ms, trim_start, max_dur, gain_lin, bus));
                         }
                     }
                 }
@@ -302,7 +325,8 @@ pub fn build_ffmpeg_command_with_events(
         let mut sfx_labels = Vec::new();
         let mut all_labels = Vec::with_capacity(active_audios.len());
 
-        for (idx, (_, delay_ms, trim_start, max_dur, vol, bus)) in active_audios.iter().enumerate() {
+        for (idx, (_, delay_ms, trim_start, max_dur, vol, bus)) in active_audios.iter().enumerate()
+        {
             let input_idx = idx + 1;
             let label = format!("[a{}]", idx);
             let vol_filter = if (*vol - 1.0).abs() > 0.01 {
@@ -381,17 +405,7 @@ pub fn build_ffmpeg_command_with_events(
         }
         cmd.args(["-filter_complex", &filter_parts.join(";")])
             .args([
-                "-map",
-                "0:v",
-                "-map",
-                "[aout]",
-                "-c:a",
-                "aac",
-                "-ar",
-                "48000",
-                "-ac",
-                "2",
-                "-b:a",
+                "-map", "0:v", "-map", "[aout]", "-c:a", "aac", "-ar", "48000", "-ac", "2", "-b:a",
                 "192k",
             ]);
     } else {
@@ -612,7 +626,9 @@ mod tests {
             .collect();
         assert!(args.contains(&"-an".to_string()));
         assert!(args.contains(&"-loop".to_string()));
-        assert!(args.iter().any(|a| a.contains("palettegen") && a.contains("paletteuse")));
+        assert!(args
+            .iter()
+            .any(|a| a.contains("palettegen") && a.contains("paletteuse")));
         assert!(!args.contains(&"libx264".to_string()));
     }
 
@@ -710,7 +726,8 @@ mod tests {
             .any(|a| a.contains("[1:a]atrim=start=0.0000:duration=3.0000")));
 
         // Verify sidechaincompress ducking + loudnorm filtergraph when film.json carries audioMix + scene bgm
-        let tmp2 = std::env::temp_dir().join(format!("aetheria_ffmpeg_duck_{}", crate::paths::now_ms()));
+        let tmp2 =
+            std::env::temp_dir().join(format!("aetheria_ffmpeg_duck_{}", crate::paths::now_ms()));
         let _ = std::fs::remove_dir_all(&tmp2);
         std::fs::create_dir_all(tmp2.join("audio")).unwrap();
         std::fs::write(tmp2.join("audio/s1.wav"), b"RIFF").unwrap();
@@ -741,14 +758,27 @@ mod tests {
             .collect();
         let fc2 = args2.join(" ");
         let _ = std::fs::remove_dir_all(&tmp2);
-        assert!(fc2.contains("sidechaincompress="), "expected ducking filter: {}", fc2);
-        assert!(fc2.contains("loudnorm=I=-16"), "expected loudnorm filter: {}", fc2);
-        assert!(fc2.contains("aresample=48000"), "expected uniform 48kHz resample: {}", fc2);
+        assert!(
+            fc2.contains("sidechaincompress="),
+            "expected ducking filter: {}",
+            fc2
+        );
+        assert!(
+            fc2.contains("loudnorm=I=-16"),
+            "expected loudnorm filter: {}",
+            fc2
+        );
+        assert!(
+            fc2.contains("aresample=48000"),
+            "expected uniform 48kHz resample: {}",
+            fc2
+        );
     }
 
     #[test]
     fn runtime_events_sfx_replaces_generic_scene_sfx_track() {
-        let tmp = std::env::temp_dir().join(format!("aetheria_events_sfx_{}", crate::paths::now_ms()));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_events_sfx_{}", crate::paths::now_ms()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("audio")).unwrap();
         std::fs::write(tmp.join("audio/s1.wav"), b"RIFF").unwrap();
@@ -779,8 +809,16 @@ mod tests {
         let joined = args.join(" ");
         let _ = std::fs::remove_dir_all(&tmp);
 
-        assert!(joined.contains("events_sfx.wav"), "expected runtime events SFX wav input: {}", joined);
-        assert!(!joined.contains("sfx_s1.wav"), "generic per-scene SFX should be skipped when runtime events SFX exists: {}", joined);
+        assert!(
+            joined.contains("events_sfx.wav"),
+            "expected runtime events SFX wav input: {}",
+            joined
+        );
+        assert!(
+            !joined.contains("sfx_s1.wav"),
+            "generic per-scene SFX should be skipped when runtime events SFX exists: {}",
+            joined
+        );
     }
 
     #[tokio::test]
@@ -811,13 +849,10 @@ mod tests {
             .spawn()
             .expect("spawn stderr producer");
         let drain_task = spawn_stderr_drain(child.stderr.take());
-        let status = tokio::time::timeout(
-            std::time::Duration::from_secs(10),
-            child.wait(),
-        )
-        .await
-        .expect("child should not deadlock on full stderr pipe")
-        .expect("wait status");
+        let status = tokio::time::timeout(std::time::Duration::from_secs(10), child.wait())
+            .await
+            .expect("child should not deadlock on full stderr pipe")
+            .expect("wait status");
         assert!(status.success());
         let drained = drain_task.await.expect("drain join");
         assert!(!drained.is_empty());
@@ -883,4 +918,3 @@ mod tests {
         assert!(joined.contains("sidechaincompress="));
     }
 }
-

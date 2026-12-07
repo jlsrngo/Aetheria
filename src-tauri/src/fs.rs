@@ -83,15 +83,23 @@ pub fn list_project_files(directory: String) -> Result<Vec<ProjectFileEntry>, St
     for item in read_dir.flatten() {
         let path = item.path();
         let name = item.file_name().to_string_lossy().to_string();
-        
+
         // Skip hidden dotfiles and node_modules / target directories for efficiency
         if name.starts_with('.') || name == "node_modules" || name == "target" {
             continue;
         }
 
         let is_dir = path.is_dir();
-        let size = if is_dir { 0 } else { item.metadata().map(|m| m.len()).unwrap_or(0) };
-        let extension = path.extension().unwrap_or_default().to_string_lossy().to_string();
+        let size = if is_dir {
+            0
+        } else {
+            item.metadata().map(|m| m.len()).unwrap_or(0)
+        };
+        let extension = path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_string();
 
         entries.push(ProjectFileEntry {
             name,
@@ -120,10 +128,15 @@ pub fn read_project_file(directory: String, relative_path: String) -> Result<Str
 }
 
 #[tauri::command]
-pub fn write_project_file(directory: String, relative_path: String, content: String) -> Result<usize, String> {
+pub fn write_project_file(
+    directory: String,
+    relative_path: String,
+    content: String,
+) -> Result<usize, String> {
     let safe_path = resolve_safe_path(&directory, &relative_path)?;
     if let Some(parent) = safe_path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("Failed to create parent directory: {}", e))?;
+        fs::create_dir_all(parent)
+            .map_err(|e| format!("Failed to create parent directory: {}", e))?;
     }
     fs::write(&safe_path, &content).map_err(|e| format!("Failed to write file: {}", e))?;
     Ok(content.len())
@@ -135,10 +148,13 @@ mod tests {
 
     #[test]
     fn test_list_and_safe_path() {
-        let current_dir = std::env::current_dir().unwrap().to_string_lossy().to_string();
+        let current_dir = std::env::current_dir()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
         let files = list_project_files(current_dir.clone()).unwrap();
         assert!(!files.is_empty());
-        
+
         // Test traversal protection (existing and nonexistent multi-level parent)
         assert!(read_project_file(current_dir.clone(), "../../escaped.txt".to_string()).is_err());
         assert!(write_project_file(

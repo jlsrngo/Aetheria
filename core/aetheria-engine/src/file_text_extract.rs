@@ -70,4 +70,3 @@ pub fn extract_diffable_text_from_bytes(file_path: &Path, bytes: &[u8]) -> Strin
 
     String::from_utf8_lossy(bytes).replace("\r\n", "\n")
 }
-

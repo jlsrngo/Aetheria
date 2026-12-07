@@ -161,7 +161,11 @@ pub fn evaluate_motion_op(
             }
         }
         MotionOpKind::Align => {
-            if let Some(target_state) = op.secondary_target.as_ref().and_then(|id| world_lookup.get(id)) {
+            if let Some(target_state) = op
+                .secondary_target
+                .as_ref()
+                .and_then(|id| world_lookup.get(id))
+            {
                 out.rot = base.rot.slerp(target_state.rot, u * w);
             }
         }
@@ -172,7 +176,11 @@ pub fn evaluate_motion_op(
                 .and_then(|id| world_lookup.get(id))
                 .map(|s| s.pos)
                 .unwrap_or(op.vec_param);
-            let radius = op.scalar_params.get("radius").copied().unwrap_or_else(|| (base.pos - center).length().max(1.0));
+            let radius = op
+                .scalar_params
+                .get("radius")
+                .copied()
+                .unwrap_or_else(|| (base.pos - center).length().max(1.0));
             let turns = op.scalar_params.get("turns").copied().unwrap_or(1.0);
             let angle = std::f32::consts::TAU * turns * u;
             let orbit_pos = center + Vec3::new(angle.cos() * radius, 0.0, angle.sin() * radius);
@@ -180,14 +188,24 @@ pub fn evaluate_motion_op(
         }
         MotionOpKind::Bounce => {
             let height = op.scalar_params.get("height").copied().unwrap_or(1.0);
-            let bounces = op.scalar_params.get("bounces").copied().unwrap_or(2.0).max(1.0);
+            let bounces = op
+                .scalar_params
+                .get("bounces")
+                .copied()
+                .unwrap_or(2.0)
+                .max(1.0);
             let decay = (-2.2 * raw_u).exp();
             let y_off = (std::f32::consts::PI * bounces * raw_u).sin().abs() * height * decay;
             out.pos.y += y_off * w;
         }
         MotionOpKind::Spring => {
             let freq = op.scalar_params.get("freq").copied().unwrap_or(2.5);
-            let damping = op.scalar_params.get("damping").copied().unwrap_or(0.35).clamp(0.05, 2.0);
+            let damping = op
+                .scalar_params
+                .get("damping")
+                .copied()
+                .unwrap_or(0.35)
+                .clamp(0.05, 2.0);
             let omega = std::f32::consts::TAU * freq;
             let decay = (-damping * omega * (t - op.t_start)).exp();
             let osc = (omega * (t - op.t_start)).cos() * decay;
@@ -206,13 +224,18 @@ pub fn evaluate_motion_op(
             out.pos += axis * (phase.sin() * amp * w);
         }
         MotionOpKind::Deform => {
-            let squash = op.scalar_params.get("squash").copied().unwrap_or(0.2) * (std::f32::consts::PI * u).sin();
+            let squash = op.scalar_params.get("squash").copied().unwrap_or(0.2)
+                * (std::f32::consts::PI * u).sin();
             let sy = (1.0 - squash).clamp(0.4, 2.0);
             let sxz = (1.0 / sy.sqrt()).clamp(0.5, 2.0);
             out.scale = base.scale * Vec3::new(sxz, sy, sxz);
         }
         MotionOpKind::Attach => {
-            if let Some(parent_state) = op.secondary_target.as_ref().and_then(|id| world_lookup.get(id)) {
+            if let Some(parent_state) = op
+                .secondary_target
+                .as_ref()
+                .and_then(|id| world_lookup.get(id))
+            {
                 out.pos = parent_state.pos + parent_state.rot * op.vec_param;
                 out.rot = parent_state.rot;
             }
@@ -221,19 +244,36 @@ pub fn evaluate_motion_op(
             // Detach preserves current world transform (handled by world hierarchy graph)
         }
         MotionOpKind::Blend => {
-            if let Some(other) = op.secondary_target.as_ref().and_then(|id| world_lookup.get(id)) {
+            if let Some(other) = op
+                .secondary_target
+                .as_ref()
+                .and_then(|id| world_lookup.get(id))
+            {
                 out.pos = base.pos.lerp(other.pos, u * w);
                 out.rot = base.rot.slerp(other.rot, u * w);
                 out.scale = base.scale.lerp(other.scale, u * w);
             }
         }
         MotionOpKind::Retime => {
-            let speed = op.scalar_params.get("speed").copied().unwrap_or(1.0).max(0.05);
+            let speed = op
+                .scalar_params
+                .get("speed")
+                .copied()
+                .unwrap_or(1.0)
+                .max(0.05);
             out.linear_vel *= speed;
         }
         MotionOpKind::Constrain => {
-            let min_y = op.scalar_params.get("min_y").copied().unwrap_or(f32::NEG_INFINITY);
-            let max_y = op.scalar_params.get("max_y").copied().unwrap_or(f32::INFINITY);
+            let min_y = op
+                .scalar_params
+                .get("min_y")
+                .copied()
+                .unwrap_or(f32::NEG_INFINITY);
+            let max_y = op
+                .scalar_params
+                .get("max_y")
+                .copied()
+                .unwrap_or(f32::INFINITY);
             out.pos.y = out.pos.y.clamp(min_y, max_y);
         }
     }
@@ -292,7 +332,11 @@ impl KinematicChain {
 
         if (target - root).length() >= total_len {
             let dir = (target - root).normalize_or_zero();
-            let d = if dir.length_squared() > 1e-8 { dir } else { Vec3::Y };
+            let d = if dir.length_squared() > 1e-8 {
+                dir
+            } else {
+                Vec3::Y
+            };
             pts[0] = root;
             for i in 0..n {
                 pts[i + 1] = pts[i] + d * lengths[i];
@@ -306,7 +350,11 @@ impl KinematicChain {
                 pts[n] = target;
                 for i in (0..n).rev() {
                     let dir = (pts[i] - pts[i + 1]).normalize_or_zero();
-                    let d = if dir.length_squared() > 1e-8 { dir } else { Vec3::Y };
+                    let d = if dir.length_squared() > 1e-8 {
+                        dir
+                    } else {
+                        Vec3::Y
+                    };
                     pts[i] = pts[i + 1] + d * lengths[i];
                 }
                 // Forward pass: re-anchor root and enforce bend angle limits

@@ -199,7 +199,9 @@ pub async fn execute_voicebox(workspace_dir: &str, arguments: &Value) -> Value {
     let resolved_lexicon = if let Some(lex_raw) = lexicon_arg {
         match crate::tool::path_guard::resolve_isolated_path(workspace_dir, lex_raw) {
             Ok(p) => Some(p),
-            Err(e) => return json!({ "success": false, "error": format!("Invalid lexicon path: {}", e) }),
+            Err(e) => {
+                return json!({ "success": false, "error": format!("Invalid lexicon path: {}", e) })
+            }
         }
     } else {
         None
@@ -208,7 +210,9 @@ pub async fn execute_voicebox(workspace_dir: &str, arguments: &Value) -> Value {
     let resolved_ref_audio = if let Some(ref_raw) = ref_audio_opt {
         match crate::tool::path_guard::resolve_isolated_path(workspace_dir, ref_raw) {
             Ok(p) => Some(p),
-            Err(e) => return json!({ "success": false, "error": format!("Invalid refAudio path: {}", e) }),
+            Err(e) => {
+                return json!({ "success": false, "error": format!("Invalid refAudio path: {}", e) })
+            }
         }
     } else {
         None
@@ -230,8 +234,14 @@ pub async fn execute_voicebox(workspace_dir: &str, arguments: &Value) -> Value {
     );
 
     // Fast Cache Hit: Only reuse existing WAV if BOTH text and synthesis parameters match!
-    let force_regen = arguments.get("force").and_then(|v| v.as_bool()).unwrap_or(false)
-        || arguments.get("resetVoiceLock").and_then(|v| v.as_bool()).unwrap_or(false);
+    let force_regen = arguments
+        .get("force")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+        || arguments
+            .get("resetVoiceLock")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false);
     let cache_meta_path = target_out.with_extension("cache.json");
     if !force_regen && is_voicebox_cache_hit(&target_out, &cache_meta_path, text, &cache_sig) {
         sync_audio_inside_workspace(&ws, &target_out);
@@ -243,7 +253,10 @@ pub async fn execute_voicebox(workspace_dir: &str, arguments: &Value) -> Value {
         });
     }
 
-    let script_path = root.join("core").join("voicebox").join("voicebox_engine.py");
+    let script_path = root
+        .join("core")
+        .join("voicebox")
+        .join("voicebox_engine.py");
 
     let mut cmd = Command::new("python");
     crate::paths::configure_hidden_tokio_command(&mut cmd);
@@ -294,7 +307,11 @@ pub async fn execute_voicebox(workspace_dir: &str, arguments: &Value) -> Value {
         cmd.arg("--pitch").arg(p);
     }
 
-    if arguments.get("resetVoiceLock").and_then(|v| v.as_bool()).unwrap_or(false) {
+    if arguments
+        .get("resetVoiceLock")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false)
+    {
         cmd.arg("--reset-voice-lock");
     }
 

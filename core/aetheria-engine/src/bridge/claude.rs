@@ -227,10 +227,7 @@ pub(crate) async fn handle_claude_request(body: Value, model: &str, is_stream: b
         }
         if !mapped_tools.is_empty() {
             if let Some(last_tool) = mapped_tools.last_mut().and_then(|v| v.as_object_mut()) {
-                last_tool.insert(
-                    "cache_control".to_string(),
-                    json!({ "type": "ephemeral" }),
-                );
+                last_tool.insert("cache_control".to_string(), json!({ "type": "ephemeral" }));
             }
             payload["tools"] = Value::Array(mapped_tools);
             if let Some(tc) = body.get("tool_choice").and_then(|v| v.as_str()) {

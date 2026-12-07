@@ -78,7 +78,10 @@ impl XpbdBody {
 
     #[inline]
     fn link_dir_to_com_local(&self, d_link: Vec3) -> Vec3 {
-        self.link_to_com.inverse_rigid().transform_dir(d_link).normalize_or_zero()
+        self.link_to_com
+            .inverse_rigid()
+            .transform_dir(d_link)
+            .normalize_or_zero()
     }
 
     /// Compute `v^T * I_world^-1 * v` in diagonal principal-axis space (3-float multiply).
@@ -205,7 +208,11 @@ impl XpbdSolver {
             joint_rt.push(rt);
         }
 
-        Self { bodies, joint_rt, config }
+        Self {
+            bodies,
+            joint_rt,
+            config,
+        }
     }
 
     pub fn set_link_poses(&mut self, rig: &RigGraph, link_poses: &[Transform]) {
@@ -220,7 +227,10 @@ impl XpbdSolver {
     }
 
     pub fn link_world_transforms(&self) -> Vec<Transform> {
-        self.bodies.iter().map(|b| b.link_world_transform()).collect()
+        self.bodies
+            .iter()
+            .map(|b| b.link_world_transform())
+            .collect()
     }
 
     pub fn joint_angle(&self, id: JointId) -> f64 {
@@ -305,8 +315,10 @@ impl XpbdSolver {
 
         let r1xn = r1_w.cross(n);
         let r2xn = r2_w.cross(n);
-        let w1 = self.bodies[b1.0].inv_mass + self.bodies[b1.0].generalized_inv_inertia_scalar(r1xn);
-        let w2 = self.bodies[b2.0].inv_mass + self.bodies[b2.0].generalized_inv_inertia_scalar(r2xn);
+        let w1 =
+            self.bodies[b1.0].inv_mass + self.bodies[b1.0].generalized_inv_inertia_scalar(r1xn);
+        let w2 =
+            self.bodies[b2.0].inv_mass + self.bodies[b2.0].generalized_inv_inertia_scalar(r2xn);
 
         let alpha_tilde = compliance / (h * h);
         let denom = w1 + w2 + alpha_tilde;
@@ -513,7 +525,8 @@ impl XpbdSolver {
                                     &self.bodies[j.child.0],
                                     &self.joint_rt[ji],
                                 );
-                                let d2 = wrap_pi(wrapped_now - self.joint_rt[ji].prev_wrapped_angle);
+                                let d2 =
+                                    wrap_pi(wrapped_now - self.joint_rt[ji].prev_wrapped_angle);
                                 self.joint_rt[ji].unwrapped_angle += d2;
                                 self.joint_rt[ji].prev_wrapped_angle = wrapped_now;
                                 let err = clamped_target - self.joint_rt[ji].unwrapped_angle;
@@ -641,7 +654,10 @@ impl XpbdSolver {
                                 );
                             }
                         }
-                        JointKind::Ball { swing_limit, twist_limit } => {
+                        JointKind::Ball {
+                            swing_limit,
+                            twist_limit,
+                        } => {
                             let p1 = self.bodies[j.parent.0].pos
                                 + self.bodies[j.parent.0].quat.rotate_vec3(rt.r_parent_com);
                             let p2 = self.bodies[j.child.0].pos
@@ -685,13 +701,11 @@ impl XpbdSolver {
                             if let Some((t_lo, t_hi)) = *twist_limit {
                                 let bisector = (a1 + a2).normalize_or_zero();
                                 if bisector.length_sq() > 0.5 {
-                                    let b1 = self.bodies[j.parent.0]
-                                        .quat
-                                        .rotate_vec3(rt.ref_parent_com);
+                                    let b1 =
+                                        self.bodies[j.parent.0].quat.rotate_vec3(rt.ref_parent_com);
                                     let b1 = (b1 - bisector * b1.dot(bisector)).normalize_or_zero();
-                                    let b2 = self.bodies[j.child.0]
-                                        .quat
-                                        .rotate_vec3(rt.ref_child_com);
+                                    let b2 =
+                                        self.bodies[j.child.0].quat.rotate_vec3(rt.ref_child_com);
                                     let b2 = (b2 - bisector * b2.dot(bisector)).normalize_or_zero();
                                     let twist = b1.cross(b2).dot(bisector).atan2(b1.dot(b2));
                                     if twist < t_lo {
@@ -778,7 +792,14 @@ impl XpbdSolver {
                             let qa_target = qb.mul(rel_rot.conjugate()).normalize();
                             let dq = qa_target.mul(qa.conjugate()).log_so3();
                             let mut ang_lam = 0.0;
-                            self.project_angular(*link_a, *link_b, dq, *compliance, h, &mut ang_lam);
+                            self.project_angular(
+                                *link_a,
+                                *link_b,
+                                dq,
+                                *compliance,
+                                h,
+                                &mut ang_lam,
+                            );
                         }
                         EqualityConstraint::GearCouple {
                             master_joint,
@@ -833,8 +854,8 @@ impl XpbdSolver {
 
                 // (c) Hydraulic pistons: enforce stroke distance limits between base & target anchors
                 for (pi, piston) in rig.pistons.iter().enumerate() {
-                    let rb = self.bodies[piston.base_link.0]
-                        .link_point_to_com_local(piston.base_anchor);
+                    let rb =
+                        self.bodies[piston.base_link.0].link_point_to_com_local(piston.base_anchor);
                     let rt_pt = self.bodies[piston.target_link.0]
                         .link_point_to_com_local(piston.target_anchor);
                     let pb = self.bodies[piston.base_link.0].pos
@@ -942,8 +963,20 @@ impl XpbdSolver {
         }
         for eq in &rig.equalities {
             match eq {
-                EqualityConstraint::Connect { link_a, anchor_a, link_b, anchor_b, .. }
-                | EqualityConstraint::Weld { link_a, anchor_a, link_b, anchor_b, .. } => {
+                EqualityConstraint::Connect {
+                    link_a,
+                    anchor_a,
+                    link_b,
+                    anchor_b,
+                    ..
+                }
+                | EqualityConstraint::Weld {
+                    link_a,
+                    anchor_a,
+                    link_b,
+                    anchor_b,
+                    ..
+                } => {
                     let pa = self.bodies[link_a.0]
                         .link_world_transform()
                         .transform_point(*anchor_a);

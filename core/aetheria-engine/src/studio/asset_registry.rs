@@ -195,7 +195,18 @@ pub(crate) fn parse_jpeg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
         }
         let is_sof = matches!(
             marker,
-            0xC0 | 0xC1 | 0xC2 | 0xC3 | 0xC5 | 0xC6 | 0xC7 | 0xC9 | 0xCA | 0xCB | 0xCD | 0xCE | 0xCF
+            0xC0 | 0xC1
+                | 0xC2
+                | 0xC3
+                | 0xC5
+                | 0xC6
+                | 0xC7
+                | 0xC9
+                | 0xCA
+                | 0xCB
+                | 0xCD
+                | 0xCE
+                | 0xCF
         );
         if is_sof && seg_len >= 7 {
             let h = u16::from_be_bytes([bytes[i + 3], bytes[i + 4]]) as u32;
@@ -232,7 +243,9 @@ pub(crate) fn parse_webp_header(bytes: &[u8]) -> Option<(u32, u32, bool)> {
             let has_alpha = (b3 & 0x10) != 0;
             Some((w, h, has_alpha))
         }
-        b"VP8 " if bytes.len() >= 30 && bytes[23] == 0x9D && bytes[24] == 0x01 && bytes[25] == 0x2A => {
+        b"VP8 "
+            if bytes.len() >= 30 && bytes[23] == 0x9D && bytes[24] == 0x01 && bytes[25] == 0x2A =>
+        {
             let w = (u16::from_le_bytes([bytes[26], bytes[27]]) & 0x3FFF) as u32;
             let h = (u16::from_le_bytes([bytes[28], bytes[29]]) & 0x3FFF) as u32;
             Some((w, h, false))
@@ -268,11 +281,11 @@ fn parse_svg_numeric(raw: &str) -> Option<f64> {
     if trimmed.ends_with('%') {
         return None;
     }
-    let cleaned = trimmed
-        .trim_end_matches("px")
-        .trim_end_matches("pt")
-        .trim();
-    cleaned.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+    let cleaned = trimmed.trim_end_matches("px").trim_end_matches("pt").trim();
+    cleaned
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v > 0.0)
 }
 
 /// Parses root `<svg ...>` dimensions from `viewBox` or `width`/`height`.
@@ -290,7 +303,10 @@ pub(crate) fn parse_svg_dimensions(bytes: &[u8]) -> Option<(u32, u32)> {
             .filter_map(|s| s.parse::<f64>().ok())
             .collect();
         if nums.len() == 4 && nums[2] > 0.0 && nums[3] > 0.0 {
-            return Some((nums[2].round().max(1.0) as u32, nums[3].round().max(1.0) as u32));
+            return Some((
+                nums[2].round().max(1.0) as u32,
+                nums[3].round().max(1.0) as u32,
+            ));
         }
     }
 
@@ -351,7 +367,8 @@ pub fn inspect_asset_file(
             }
         } else {
             valid = false;
-            warnings.push("Invalid SVG: missing <svg> root or valid viewBox/width/height.".to_string());
+            warnings
+                .push("Invalid SVG: missing <svg> root or valid viewBox/width/height.".to_string());
         }
     } else if ext == "glb" || ext == "gltf" {
         kind = "model3d".to_string();
@@ -421,7 +438,10 @@ pub fn inspect_asset_file(
     }
 
     let alpha_bbox = hints.alpha_bbox.clone().filter(|b| {
-        b.w > 0 && b.h > 0 && (width == 0 || b.x + b.w <= width) && (height == 0 || b.y + b.h <= height)
+        b.w > 0
+            && b.h > 0
+            && (width == 0 || b.x + b.w <= width)
+            && (height == 0 || b.y + b.h <= height)
     });
 
     let aspect_ratio = if height > 0 {
@@ -552,12 +572,17 @@ pub fn sync_project_assets(film_root: &Path) -> Result<AssetManifest, String> {
                 .and_then(|e| e.to_str())
                 .unwrap_or("")
                 .to_ascii_lowercase();
-            if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "svg" | "glb" | "gltf") {
+            if !matches!(
+                ext.as_str(),
+                "png" | "jpg" | "jpeg" | "webp" | "svg" | "glb" | "gltf"
+            ) {
                 continue;
             }
             if let Some(name) = path.file_name().and_then(|s| s.to_str()) {
                 let rel = format!("img/{}", name);
-                if let Ok(rec) = inspect_asset_file(film_root, &rel, &AssetRegistrationHints::default()) {
+                if let Ok(rec) =
+                    inspect_asset_file(film_root, &rel, &AssetRegistrationHints::default())
+                {
                     upsert_asset_record(&mut manifest, rec);
                 }
             }
@@ -624,7 +649,9 @@ pub async fn handle_asset_registry(
         ),
         Err(err) => (
             axum::http::StatusCode::INTERNAL_SERVER_ERROR,
-            axum::Json(serde_json::json!({ "error": format!("Asset registry task failed: {}", err) })),
+            axum::Json(
+                serde_json::json!({ "error": format!("Asset registry task failed: {}", err) }),
+            ),
         ),
     }
 }
@@ -710,7 +737,11 @@ mod tests {
         std::fs::write(dir.join("img").join("brain.png"), &png_bytes).unwrap();
         let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 80"><circle cx="60" cy="40" r="30" fill="#ff5500"/></svg>"##;
         std::fs::write(dir.join("img").join("badge.svg"), svg).unwrap();
-        std::fs::write(dir.join("img").join("broken.png"), b"<html>not a png</html>").unwrap();
+        std::fs::write(
+            dir.join("img").join("broken.png"),
+            b"<html>not a png</html>",
+        )
+        .unwrap();
 
         let rec_png = register_project_asset(
             &dir,
@@ -749,8 +780,9 @@ mod tests {
         );
         assert_eq!(rec_png.pivot, [0.5, 0.55]);
 
-        let rec_svg = register_project_asset(&dir, "img/badge.svg", &AssetRegistrationHints::default())
-            .expect("register svg");
+        let rec_svg =
+            register_project_asset(&dir, "img/badge.svg", &AssetRegistrationHints::default())
+                .expect("register svg");
         assert_eq!(rec_svg.id, "badge");
         assert_eq!(rec_svg.kind, "svg");
         assert_eq!(rec_svg.width, 120);
@@ -765,7 +797,10 @@ mod tests {
         assert!(!rec_broken.warnings.is_empty());
 
         // Path traversal must be rejected
-        assert!(register_project_asset(&dir, "../outside.png", &AssetRegistrationHints::default()).is_err());
+        assert!(
+            register_project_asset(&dir, "../outside.png", &AssetRegistrationHints::default())
+                .is_err()
+        );
 
         // Manifest persisted cleanly with all 3 records and cache lookup works
         let loaded = load_asset_manifest(&dir);
@@ -777,8 +812,9 @@ mod tests {
         );
 
         // Re-registering same path updates in place without duplicating ID
-        let updated = register_project_asset(&dir, "img/brain.png", &AssetRegistrationHints::default())
-            .expect("update png");
+        let updated =
+            register_project_asset(&dir, "img/brain.png", &AssetRegistrationHints::default())
+                .expect("update png");
         assert_eq!(updated.id, "brain");
         assert_eq!(load_asset_manifest(&dir).assets.len(), 3);
 

@@ -114,15 +114,14 @@ pub(crate) fn resolve_subagent_reasoning_effort_with_fallback(
     let variant = fallback_variant
         .map(str::trim)
         .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("default"))?;
-    let explicitly_disabled = super::runner::find_model_config(cfg, provider_id, model_id)
-        .and_then(|m| {
+    let explicitly_disabled =
+        super::runner::find_model_config(cfg, provider_id, model_id).and_then(|m| {
             m.get("reasoning")
                 .or_else(|| m.pointer("/capabilities/reasoning"))
                 .and_then(Value::as_bool)
-        })
-        == Some(false)
-        || super::runner::local_bridge_supports_reasoning_effort(provider_id, model_id)
-            == Some(false);
+        }) == Some(false)
+            || super::runner::local_bridge_supports_reasoning_effort(provider_id, model_id)
+                == Some(false);
     if explicitly_disabled {
         None
     } else {
@@ -171,7 +170,11 @@ pub(crate) fn resolve_parent_model_ref_with_variant(
     (provider_id, model_id, variant)
 }
 
-fn resolve_provider_endpoint_and_key(cfg: &Value, provider_id: &str, bridge_url: &str) -> (String, String) {
+fn resolve_provider_endpoint_and_key(
+    cfg: &Value,
+    provider_id: &str,
+    bridge_url: &str,
+) -> (String, String) {
     if provider_id == "antigravity" || provider_id == "local-cli" {
         return (bridge_url.to_string(), "local-cli-bridge".to_string());
     }
@@ -213,7 +216,13 @@ fn parse_model_spec(cfg: &Value, spec: &str, fallback_provider: &str) -> Option<
                 || cfg.pointer(&format!("/providers/{}", p)).is_some()
                 || matches!(
                     p,
-                    "local-cli" | "antigravity" | "kenari" | "openai" | "anthropic" | "google" | "parity"
+                    "local-cli"
+                        | "antigravity"
+                        | "kenari"
+                        | "openai"
+                        | "anthropic"
+                        | "google"
+                        | "parity"
                 )
                 || p.starts_with("parity");
             if is_known_provider {
@@ -400,16 +409,30 @@ mod tests {
             }
         });
 
-        assert_eq!(resolve_subagent_max_tokens(&cfg, "motion-designer", "local-cli", "gemini-2.5-flash"), 12288);
-        assert_eq!(resolve_subagent_max_tokens(&cfg, "qa-verifier", "local-cli", "gemini-2.5-flash"), 6144);
-        assert_eq!(resolve_subagent_max_tokens(&cfg, "explore", "local-cli", "gemini-2.5-flash"), DEFAULT_SUBAGENT_MAX_TOKENS);
+        assert_eq!(
+            resolve_subagent_max_tokens(&cfg, "motion-designer", "local-cli", "gemini-2.5-flash"),
+            12288
+        );
+        assert_eq!(
+            resolve_subagent_max_tokens(&cfg, "qa-verifier", "local-cli", "gemini-2.5-flash"),
+            6144
+        );
+        assert_eq!(
+            resolve_subagent_max_tokens(&cfg, "explore", "local-cli", "gemini-2.5-flash"),
+            DEFAULT_SUBAGENT_MAX_TOKENS
+        );
 
         // Unconfigured motion-designer uses measured 12288 on high-output models and clamps safely to model.limit.output.
         let bare_cfg = json!({
             "provider": cfg["provider"].clone()
         });
         assert_eq!(
-            resolve_subagent_max_tokens(&bare_cfg, "motion-designer", "local-cli", "gemini-2.5-flash"),
+            resolve_subagent_max_tokens(
+                &bare_cfg,
+                "motion-designer",
+                "local-cli",
+                "gemini-2.5-flash"
+            ),
             DEFAULT_MOTION_DESIGNER_MAX_TOKENS
         );
         assert_eq!(
@@ -419,21 +442,38 @@ mod tests {
 
         // Unconfigured role leaves global defaults completely untouched.
         assert_eq!(
-            resolve_subagent_reasoning_effort(&cfg, "audio-director", "local-cli", "gemini-2.5-flash"),
+            resolve_subagent_reasoning_effort(
+                &cfg,
+                "audio-director",
+                "local-cli",
+                "gemini-2.5-flash"
+            ),
             None
         );
         // Supported Gemini bridge model & custom reasoning model apply per-role setting.
         assert_eq!(
-            resolve_subagent_reasoning_effort(&cfg, "motion-designer", "local-cli", "gemini-2.5-flash").as_deref(),
+            resolve_subagent_reasoning_effort(
+                &cfg,
+                "motion-designer",
+                "local-cli",
+                "gemini-2.5-flash"
+            )
+            .as_deref(),
             Some("low")
         );
         assert_eq!(
-            resolve_subagent_reasoning_effort(&cfg, "qa-verifier", "custom-openai", "reasoner-pro").as_deref(),
+            resolve_subagent_reasoning_effort(&cfg, "qa-verifier", "custom-openai", "reasoner-pro")
+                .as_deref(),
             Some("none")
         );
         // Unsupported model/provider ignores setting cleanly.
         assert_eq!(
-            resolve_subagent_reasoning_effort(&cfg, "motion-designer", "custom-openai", "plain-chat"),
+            resolve_subagent_reasoning_effort(
+                &cfg,
+                "motion-designer",
+                "custom-openai",
+                "plain-chat"
+            ),
             None
         );
         assert_eq!(
@@ -471,4 +511,3 @@ mod tests {
         });
     }
 }
-

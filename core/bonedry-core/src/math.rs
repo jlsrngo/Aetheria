@@ -9,11 +9,31 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
-    pub const ONE: Self = Self { x: 1.0, y: 1.0, z: 1.0 };
-    pub const X: Self = Self { x: 1.0, y: 0.0, z: 0.0 };
-    pub const Y: Self = Self { x: 0.0, y: 1.0, z: 0.0 };
-    pub const Z: Self = Self { x: 0.0, y: 0.0, z: 1.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const ONE: Self = Self {
+        x: 1.0,
+        y: 1.0,
+        z: 1.0,
+    };
+    pub const X: Self = Self {
+        x: 1.0,
+        y: 0.0,
+        z: 0.0,
+    };
+    pub const Y: Self = Self {
+        x: 0.0,
+        y: 1.0,
+        z: 0.0,
+    };
+    pub const Z: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 1.0,
+    };
 
     #[inline]
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
@@ -27,7 +47,11 @@ impl Vec3 {
 
     #[inline]
     pub fn from_array(a: [f64; 3]) -> Self {
-        Self { x: a[0], y: a[1], z: a[2] }
+        Self {
+            x: a[0],
+            y: a[1],
+            z: a[2],
+        }
     }
 
     #[inline]
@@ -104,12 +128,20 @@ impl Vec3 {
 
     #[inline]
     pub fn abs(self) -> Self {
-        Self { x: self.x.abs(), y: self.y.abs(), z: self.z.abs() }
+        Self {
+            x: self.x.abs(),
+            y: self.y.abs(),
+            z: self.z.abs(),
+        }
     }
 
     #[inline]
     pub fn comp_mul(self, rhs: Self) -> Self {
-        Self { x: self.x * rhs.x, y: self.y * rhs.y, z: self.z * rhs.z }
+        Self {
+            x: self.x * rhs.x,
+            y: self.y * rhs.y,
+            z: self.z * rhs.z,
+        }
     }
 
     #[inline]
@@ -132,7 +164,11 @@ impl Add for Vec3 {
     type Output = Self;
     #[inline]
     fn add(self, rhs: Self) -> Self {
-        Self { x: self.x + rhs.x, y: self.y + rhs.y, z: self.z + rhs.z }
+        Self {
+            x: self.x + rhs.x,
+            y: self.y + rhs.y,
+            z: self.z + rhs.z,
+        }
     }
 }
 
@@ -149,7 +185,11 @@ impl Sub for Vec3 {
     type Output = Self;
     #[inline]
     fn sub(self, rhs: Self) -> Self {
-        Self { x: self.x - rhs.x, y: self.y - rhs.y, z: self.z - rhs.z }
+        Self {
+            x: self.x - rhs.x,
+            y: self.y - rhs.y,
+            z: self.z - rhs.z,
+        }
     }
 }
 
@@ -166,7 +206,11 @@ impl Mul<f64> for Vec3 {
     type Output = Self;
     #[inline]
     fn mul(self, rhs: f64) -> Self {
-        Self { x: self.x * rhs, y: self.y * rhs, z: self.z * rhs }
+        Self {
+            x: self.x * rhs,
+            y: self.y * rhs,
+            z: self.z * rhs,
+        }
     }
 }
 
@@ -174,7 +218,11 @@ impl Mul<Vec3> for f64 {
     type Output = Vec3;
     #[inline]
     fn mul(self, rhs: Vec3) -> Vec3 {
-        Vec3 { x: self * rhs.x, y: self * rhs.y, z: self * rhs.z }
+        Vec3 {
+            x: self * rhs.x,
+            y: self * rhs.y,
+            z: self * rhs.z,
+        }
     }
 }
 
@@ -192,7 +240,11 @@ impl Div<f64> for Vec3 {
     #[inline]
     fn div(self, rhs: f64) -> Self {
         let inv = 1.0 / rhs;
-        Self { x: self.x * inv, y: self.y * inv, z: self.z * inv }
+        Self {
+            x: self.x * inv,
+            y: self.y * inv,
+            z: self.z * inv,
+        }
     }
 }
 
@@ -200,7 +252,11 @@ impl Neg for Vec3 {
     type Output = Self;
     #[inline]
     fn neg(self) -> Self {
-        Self { x: -self.x, y: -self.y, z: -self.z }
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+        }
     }
 }
 
@@ -220,7 +276,12 @@ impl Default for Quat {
 }
 
 impl Quat {
-    pub const IDENTITY: Self = Self { x: 0.0, y: 0.0, z: 0.0, w: 1.0 };
+    pub const IDENTITY: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+        w: 1.0,
+    };
 
     #[inline]
     pub const fn from_xyzw(x: f64, y: f64, z: f64, w: f64) -> Self {
@@ -271,7 +332,12 @@ impl Quat {
     pub fn normalize(self) -> Self {
         let n = self.norm();
         if n > 1e-15 {
-            Self { x: self.x / n, y: self.y / n, z: self.z / n, w: self.w / n }
+            Self {
+                x: self.x / n,
+                y: self.y / n,
+                z: self.z / n,
+                w: self.w / n,
+            }
         } else {
             Self::IDENTITY
         }
@@ -279,7 +345,12 @@ impl Quat {
 
     #[inline]
     pub fn conjugate(self) -> Self {
-        Self { x: -self.x, y: -self.y, z: -self.z, w: self.w }
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+            w: self.w,
+        }
     }
 
     #[inline]
@@ -299,7 +370,12 @@ impl Quat {
 
     #[inline]
     pub fn neg_sign(self) -> Self {
-        Self { x: -self.x, y: -self.y, z: -self.z, w: -self.w }
+        Self {
+            x: -self.x,
+            y: -self.y,
+            z: -self.z,
+            w: -self.w,
+        }
     }
 
     #[inline]
@@ -323,7 +399,13 @@ impl Quat {
         }
         let half = 0.5 * angle_rad;
         let (s, c) = half.sin_cos();
-        Self { x: n.x * s, y: n.y * s, z: n.z * s, w: c }.normalize()
+        Self {
+            x: n.x * s,
+            y: n.y * s,
+            z: n.z * s,
+            w: c,
+        }
+        .normalize()
     }
 
     pub fn from_euler_xyz(rx: f64, ry: f64, rz: f64) -> Self {
@@ -345,7 +427,13 @@ impl Quat {
             return Self::from_axis_angle(ortho, std::f64::consts::PI);
         }
         let c = a.cross(b);
-        Self { x: c.x, y: c.y, z: c.z, w: 1.0 + d }.normalize()
+        Self {
+            x: c.x,
+            y: c.y,
+            z: c.z,
+            w: 1.0 + d,
+        }
+        .normalize()
     }
 
     #[inline]
@@ -423,11 +511,23 @@ impl Quat {
     pub fn exp_so3(v: Vec3) -> Self {
         let angle = v.length();
         if angle < 1e-12 {
-            Self { x: 0.5 * v.x, y: 0.5 * v.y, z: 0.5 * v.z, w: 1.0 }.normalize()
+            Self {
+                x: 0.5 * v.x,
+                y: 0.5 * v.y,
+                z: 0.5 * v.z,
+                w: 1.0,
+            }
+            .normalize()
         } else {
             let half = 0.5 * angle;
             let s = half.sin() / angle;
-            Self { x: v.x * s, y: v.y * s, z: v.z * s, w: half.cos() }.normalize()
+            Self {
+                x: v.x * s,
+                y: v.y * s,
+                z: v.z * s,
+                w: half.cos(),
+            }
+            .normalize()
         }
     }
 
@@ -436,7 +536,12 @@ impl Quat {
         let u = axis.normalize_or_zero();
         let v = self.vec();
         let proj = u * v.dot(u);
-        let twist = Self { x: proj.x, y: proj.y, z: proj.z, w: self.w };
+        let twist = Self {
+            x: proj.x,
+            y: proj.y,
+            z: proj.z,
+            w: self.w,
+        };
         let twist = if twist.norm_sq() < 1e-16 {
             Self::IDENTITY
         } else {
@@ -506,7 +611,11 @@ impl Quat {
             }
         };
         let q = q.normalize();
-        if q.w < 0.0 { q.neg_sign() } else { q }
+        if q.w < 0.0 {
+            q.neg_sign()
+        } else {
+            q
+        }
     }
 }
 
@@ -523,8 +632,12 @@ impl Default for Mat3 {
 }
 
 impl Mat3 {
-    pub const ZERO: Self = Self { cols: [Vec3::ZERO, Vec3::ZERO, Vec3::ZERO] };
-    pub const IDENTITY: Self = Self { cols: [Vec3::X, Vec3::Y, Vec3::Z] };
+    pub const ZERO: Self = Self {
+        cols: [Vec3::ZERO, Vec3::ZERO, Vec3::ZERO],
+    };
+    pub const IDENTITY: Self = Self {
+        cols: [Vec3::X, Vec3::Y, Vec3::Z],
+    };
 
     #[inline]
     pub const fn from_cols(c0: Vec3, c1: Vec3, c2: Vec3) -> Self {
@@ -717,12 +830,20 @@ impl Transform {
 
     #[inline]
     pub const fn from_pos(pos: Vec3) -> Self {
-        Self { pos, rot: Quat::IDENTITY, scale: Vec3::ONE }
+        Self {
+            pos,
+            rot: Quat::IDENTITY,
+            scale: Vec3::ONE,
+        }
     }
 
     #[inline]
     pub const fn from_pos_rot(pos: Vec3, rot: Quat) -> Self {
-        Self { pos, rot, scale: Vec3::ONE }
+        Self {
+            pos,
+            rot,
+            scale: Vec3::ONE,
+        }
     }
 
     #[inline]
@@ -748,12 +869,28 @@ impl Transform {
     pub fn inverse_rigid(&self) -> Self {
         let inv_rot = self.rot.conjugate();
         let inv_scale = Vec3::new(
-            if self.scale.x.abs() > 1e-12 { 1.0 / self.scale.x } else { 1.0 },
-            if self.scale.y.abs() > 1e-12 { 1.0 / self.scale.y } else { 1.0 },
-            if self.scale.z.abs() > 1e-12 { 1.0 / self.scale.z } else { 1.0 },
+            if self.scale.x.abs() > 1e-12 {
+                1.0 / self.scale.x
+            } else {
+                1.0
+            },
+            if self.scale.y.abs() > 1e-12 {
+                1.0 / self.scale.y
+            } else {
+                1.0
+            },
+            if self.scale.z.abs() > 1e-12 {
+                1.0 / self.scale.z
+            } else {
+                1.0
+            },
         );
         let inv_pos = inv_rot.rotate_vec3(-self.pos).comp_mul(inv_scale);
-        Self { pos: inv_pos, rot: inv_rot, scale: inv_scale }
+        Self {
+            pos: inv_pos,
+            rot: inv_rot,
+            scale: inv_scale,
+        }
     }
 
     pub fn lerp_slerp(&self, other: &Self, t: f64) -> Self {
@@ -810,7 +947,10 @@ impl Aabb {
     #[inline]
     pub fn expand_scalar(&self, margin: f64) -> Self {
         let m = Vec3::splat(margin);
-        Self { min: self.min - m, max: self.max + m }
+        Self {
+            min: self.min - m,
+            max: self.max + m,
+        }
     }
 
     #[inline]
@@ -856,7 +996,11 @@ impl Aabb {
 
     #[inline]
     pub fn extents(&self) -> Vec3 {
-        if self.is_empty() { Vec3::ZERO } else { self.max - self.min }
+        if self.is_empty() {
+            Vec3::ZERO
+        } else {
+            self.max - self.min
+        }
     }
 
     #[inline]
@@ -903,7 +1047,11 @@ pub struct ThinSvd {
 
 impl DMat {
     pub fn zeros(rows: usize, cols: usize) -> Self {
-        Self { rows, cols, data: vec![0.0; rows * cols] }
+        Self {
+            rows,
+            cols,
+            data: vec![0.0; rows * cols],
+        }
     }
 
     pub fn identity(n: usize) -> Self {
@@ -968,8 +1116,17 @@ impl DMat {
     pub fn sub(&self, rhs: &Self) -> Self {
         assert_eq!(self.rows, rhs.rows);
         assert_eq!(self.cols, rhs.cols);
-        let data = self.data.iter().zip(&rhs.data).map(|(a, b)| a - b).collect();
-        Self { rows: self.rows, cols: self.cols, data }
+        let data = self
+            .data
+            .iter()
+            .zip(&rhs.data)
+            .map(|(a, b)| a - b)
+            .collect();
+        Self {
+            rows: self.rows,
+            cols: self.cols,
+            data,
+        }
     }
 
     /// Thin SVD via one-sided Jacobi rotations (handles both `m >= n` and `m < n`).
@@ -984,7 +1141,11 @@ impl DMat {
         if self.rows < self.cols {
             let t = self.transpose();
             let svd_t = t.svd_thin_tall();
-            return ThinSvd { u: svd_t.v, s: svd_t.s, v: svd_t.u };
+            return ThinSvd {
+                u: svd_t.v,
+                s: svd_t.s,
+                v: svd_t.u,
+            };
         }
         self.svd_thin_tall()
     }
@@ -1082,7 +1243,11 @@ impl DMat {
             }
         }
 
-        ThinSvd { u: u_sorted, s: s_sorted, v: v_sorted }
+        ThinSvd {
+            u: u_sorted,
+            s: s_sorted,
+            v: v_sorted,
+        }
     }
 
     /// Damped pseudoinverse `J^# = V * diag(s / (s^2 + lambda^2)) * U^T` (size `n x m`).
@@ -1093,7 +1258,11 @@ impl DMat {
         let mut scaled_v = DMat::zeros(self.cols, r);
         for k in 0..r {
             let s = svd.s[k];
-            let factor = if s > 1e-12 || l2 > 0.0 { s / (s * s + l2) } else { 0.0 };
+            let factor = if s > 1e-12 || l2 > 0.0 {
+                s / (s * s + l2)
+            } else {
+                0.0
+            };
             for i in 0..self.cols {
                 scaled_v.set(i, k, svd.v.get(i, k) * factor);
             }
@@ -1123,7 +1292,9 @@ mod tests {
         );
         let (evals, r) = m.jacobi_eigen_symmetric(10);
         assert!((r.det() - 1.0).abs() < 1e-12);
-        let recon = r.mul_mat3(&Mat3::from_diagonal(evals)).mul_mat3(&r.transpose());
+        let recon = r
+            .mul_mat3(&Mat3::from_diagonal(evals))
+            .mul_mat3(&r.transpose());
         for i in 0..3 {
             for j in 0..3 {
                 assert!((m.get(i, j) - recon.get(i, j)).abs() < 1e-12);
@@ -1135,9 +1306,7 @@ mod tests {
     fn thin_svd_reconstructs_wide_and_tall() {
         let mut a = DMat::zeros(3, 5);
         let vals = [
-            1.0, 2.0, 0.0, -1.0, 0.5,
-            0.0, 1.5, 3.0, 2.0, -0.5,
-            -2.0, 0.5, 1.0, 0.0, 4.0,
+            1.0, 2.0, 0.0, -1.0, 0.5, 0.0, 1.5, 3.0, 2.0, -0.5, -2.0, 0.5, 1.0, 0.0, 4.0,
         ];
         for (idx, &v) in vals.iter().enumerate() {
             a.data[idx] = v;

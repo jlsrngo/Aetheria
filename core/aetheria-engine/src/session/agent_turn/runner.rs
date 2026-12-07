@@ -29,13 +29,14 @@ use serde_json::{json, Value};
 
 use super::context::{
     assemble_static_system_prompt_for_turn, render_turn_context_and_skills_blocks,
-    resolve_mentioned_files, resolve_motioncraft_style_command, resolve_reference_report_for_prompt,
-    resolve_voice_preset_command,
+    resolve_mentioned_files, resolve_motioncraft_style_command,
+    resolve_reference_report_for_prompt, resolve_voice_preset_command,
 };
 use super::step_http::{execute_step_and_stream, StepHttpContext, StepStreamOutcome};
 use super::tool_batch::execute_tool_batch;
 use super::turn_finalize::{
-    finalize_agent_turn, finalize_execution_failure, finalize_failed_turn, finalize_interrupted_turn,
+    finalize_agent_turn, finalize_execution_failure, finalize_failed_turn,
+    finalize_interrupted_turn,
 };
 use super::vision::{
     find_ffmpeg_bin, process_attached_files, process_attached_files_and_blueprints,
@@ -62,7 +63,10 @@ impl TurnTxGuard {
             // turn-level failures or interrupts trigger `cancel()` on Drop.
             t.policy.rollback_on_failure = false;
         }
-        Self { tx, succeeded: false }
+        Self {
+            tx,
+            succeeded: false,
+        }
     }
 
     fn mark_succeeded(&mut self) {
@@ -268,8 +272,8 @@ pub async fn run_agent_turn(
     crate::session::session::set_active_run(session_id, true);
     let _run_guard = ActiveRunGuard(session_id);
     let has_document_tools = should_attach_document_tools(prompt_text, history);
-    let mut tx_guard = TurnTxGuard::new(
-        if !workspace_dir.trim().is_empty() && has_document_tools {
+    let mut tx_guard =
+        TurnTxGuard::new(if !workspace_dir.trim().is_empty() && has_document_tools {
             super::transaction::AiTurnTransaction::begin(
                 workspace_dir,
                 &assistant_msg_id,
@@ -278,8 +282,7 @@ pub async fn run_agent_turn(
             .ok()
         } else {
             None
-        },
-    );
+        });
 
     crate::session::coordinator::begin_session_turn(session_id);
     crate::session::job_registry::start_job(
@@ -331,8 +334,10 @@ pub async fn run_agent_turn(
         crate::tool::profiles::ToolProfile::GeneralChat
     };
     let tools_def = if should_attach_document_tools(prompt_text, history) {
-        let profile_tools =
-            crate::tool::profiles::filter_tools_for_profile(active_profile, build_tool_definitions());
+        let profile_tools = crate::tool::profiles::filter_tools_for_profile(
+            active_profile,
+            build_tool_definitions(),
+        );
         crate::tool::profiles::filter_tools_for_model(&current_model_id, profile_tools)
     } else {
         Vec::new()
@@ -413,11 +418,14 @@ pub async fn run_agent_turn(
     while step < max_loop_steps {
         if crate::paths::now_ms().saturating_sub(started_ms) >= MAX_TURN_WALL_CLOCK_MS {
             reached_max_steps = true;
-            final_text = "Turn wall-clock time budget (30m) reached; finalizing cleanly.".to_string();
+            final_text =
+                "Turn wall-clock time budget (30m) reached; finalizing cleanly.".to_string();
             final_text_streamed = true;
             break;
         }
-        let step_limit_reached = configured_steps.map(|limit| step + 1 >= limit).unwrap_or(false);
+        let step_limit_reached = configured_steps
+            .map(|limit| step + 1 >= limit)
+            .unwrap_or(false);
         if let Some(reason) = crate::session::coordinator::is_session_interrupted(session_id) {
             crate::paths::log_engine(
                 "ai",
@@ -790,8 +798,10 @@ pub async fn run_agent_turn(
                 &mut chat_messages,
             );
         }
-        let strict_budget =
-            std::env::var("AETHERIA_STRICT_BUDGET_NUDGE").ok().as_deref() == Some("1");
+        let strict_budget = std::env::var("AETHERIA_STRICT_BUDGET_NUDGE")
+            .ok()
+            .as_deref()
+            == Some("1");
         if strict_budget && batch_had_ref_probe && !batch.all_blocked {
             ref_probe_batches_done += 1;
             if ref_probe_batches_done >= 1 {
@@ -949,8 +959,8 @@ fn resolve_session_system_prompt(
     let frozen_hit = if !is_greeting && !workspace_dir.trim().is_empty() {
         crate::session::session::with_store(|store| {
             let sess = store.sessions.get(session_id)?;
-            let matches_ws = sess.get("frozenSystemWorkspace").and_then(Value::as_str)
-                == Some(workspace_dir);
+            let matches_ws =
+                sess.get("frozenSystemWorkspace").and_then(Value::as_str) == Some(workspace_dir);
             let matches_model =
                 sess.get("frozenSystemModel").and_then(Value::as_str) == Some(model_id);
             if matches_ws && matches_model {
@@ -1075,7 +1085,8 @@ async fn prepare_initial_chat_messages(
         );
     }
 
-    let history_supports_vision = model_supports_vision_from_config(Some(cfg), provider_id, model_id);
+    let history_supports_vision =
+        model_supports_vision_from_config(Some(cfg), provider_id, model_id);
     let mut chat_messages = super::history::build_chat_messages_with_options(
         &effective_history,
         &sys_prompt,
@@ -1102,20 +1113,18 @@ async fn prepare_initial_chat_messages(
         if let Some(audio_ctx) = resolve_voice_preset_command(prompt_text) {
             extra_context.push(audio_ctx);
         }
-        let has_media_attachments = files
-            .and_then(|f| f.as_array())
-            .is_some_and(|arr| {
-                arr.iter().any(|item| {
-                    let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
-                    let uri = item
-                        .get("uri")
-                        .or_else(|| item.get("url"))
-                        .and_then(|v| v.as_str())
-                        .unwrap_or("");
-                    let mime = item.get("mime").and_then(|v| v.as_str()).unwrap_or("");
-                    !super::vision::is_text_or_code_attachment(name, uri, mime)
-                })
-            });
+        let has_media_attachments = files.and_then(|f| f.as_array()).is_some_and(|arr| {
+            arr.iter().any(|item| {
+                let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                let uri = item
+                    .get("uri")
+                    .or_else(|| item.get("url"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                let mime = item.get("mime").and_then(|v| v.as_str()).unwrap_or("");
+                !super::vision::is_text_or_code_attachment(name, uri, mime)
+            })
+        });
         let wants_reference = lower_prompt.contains("/ref")
             || lower_prompt.contains("reference")
             || lower_prompt.contains("referensi")
@@ -1142,7 +1151,8 @@ async fn prepare_initial_chat_messages(
             _ => false,
         });
         if wants_reference && !already_injected_ref_report {
-            if let Some(ref_report) = resolve_reference_report_for_prompt(workspace_dir, prompt_text)
+            if let Some(ref_report) =
+                resolve_reference_report_for_prompt(workspace_dir, prompt_text)
             {
                 extra_context.push(ref_report);
             }
@@ -1267,7 +1277,8 @@ async fn build_user_message_from_preextracted_with_vision_fallback(
     image_urls: Vec<String>,
 ) -> Value {
     let mut has_caption = false;
-    if !image_urls.is_empty() && !model_supports_vision_from_config(Some(cfg), provider_id, model_id)
+    if !image_urls.is_empty()
+        && !model_supports_vision_from_config(Some(cfg), provider_id, model_id)
     {
         if let Some((vision_model, caption)) =
             super::vision_caption::describe_images_with_available_vision_model(&image_urls).await
@@ -1290,7 +1301,11 @@ async fn build_user_message_from_preextracted_with_vision_fallback(
     )
 }
 
-pub(crate) fn find_model_config<'a>(cfg: &'a Value, provider_id: &str, model_id: &str) -> Option<&'a Value> {
+pub(crate) fn find_model_config<'a>(
+    cfg: &'a Value,
+    provider_id: &str,
+    model_id: &str,
+) -> Option<&'a Value> {
     if !provider_id.is_empty() {
         if let Some(m) = cfg
             .pointer("/provider")
@@ -1304,10 +1319,9 @@ pub(crate) fn find_model_config<'a>(cfg: &'a Value, provider_id: &str, model_id:
     cfg.pointer("/provider")
         .and_then(|p| p.as_object())
         .and_then(|providers| {
-            providers.values().find_map(|p| {
-                p.get("models")
-                    .and_then(|ms| ms.get(model_id))
-            })
+            providers
+                .values()
+                .find_map(|p| p.get("models").and_then(|ms| ms.get(model_id)))
         })
 }
 
@@ -1370,7 +1384,10 @@ pub(crate) fn model_supports_vision_from_config(
         || has_openai_reasoning_vision
 }
 
-pub(crate) fn local_bridge_supports_reasoning_effort(provider_id: &str, model_id: &str) -> Option<bool> {
+pub(crate) fn local_bridge_supports_reasoning_effort(
+    provider_id: &str,
+    model_id: &str,
+) -> Option<bool> {
     let p = provider_id.trim().to_ascii_lowercase();
     let m = model_id.trim().to_ascii_lowercase();
     let uses_bridge = matches!(
@@ -1380,7 +1397,11 @@ pub(crate) fn local_bridge_supports_reasoning_effort(provider_id: &str, model_id
     if !uses_bridge && !m.starts_with("kiro/") && !m.starts_with("opencode/") {
         return None;
     }
-    if m.starts_with("kiro/") || m.starts_with("opencode/") || m == "big-pickle" || m.ends_with("-free") {
+    if m.starts_with("kiro/")
+        || m.starts_with("opencode/")
+        || m == "big-pickle"
+        || m.ends_with("-free")
+    {
         return Some(false);
     }
     if m.starts_with("gemini-") {
@@ -1421,9 +1442,17 @@ pub(crate) fn model_supports_reasoning_from_config(
         return v;
     }
     let lower = model_id.trim().to_ascii_lowercase();
-    ["o1", "o3", "o4", "gpt-5", "gemini-2.5", "gemini-3", "deepseek-r"]
-        .iter()
-        .any(|prefix| lower.contains(prefix))
+    [
+        "o1",
+        "o3",
+        "o4",
+        "gpt-5",
+        "gemini-2.5",
+        "gemini-3",
+        "deepseek-r",
+    ]
+    .iter()
+    .any(|prefix| lower.contains(prefix))
 }
 
 /// Resolves the effective `reasoning_effort` for a turn, preferring an explicit
@@ -1435,13 +1464,11 @@ pub(crate) fn resolve_session_reasoning_effort(
     provider_id: &str,
     model_id: &str,
 ) -> Option<String> {
-    let explicitly_disabled = find_model_config(cfg, provider_id, model_id)
-        .and_then(|m| {
-            m.get("reasoning")
-                .or_else(|| m.pointer("/capabilities/reasoning"))
-                .and_then(Value::as_bool)
-        })
-        == Some(false)
+    let explicitly_disabled = find_model_config(cfg, provider_id, model_id).and_then(|m| {
+        m.get("reasoning")
+            .or_else(|| m.pointer("/capabilities/reasoning"))
+            .and_then(Value::as_bool)
+    }) == Some(false)
         || local_bridge_supports_reasoning_effort(provider_id, model_id) == Some(false);
     if explicitly_disabled {
         return None;
@@ -1531,9 +1558,22 @@ async fn resolve_provider_connection(
     });
 
     let request_timeout_ms = cfg
-        .pointer(&format!("/provider/{}/options/timeout", current_provider_id))
-        .or_else(|| cfg.pointer(&format!("/providers/{}/options/timeout", current_provider_id)))
-        .or_else(|| cfg.pointer(&format!("/providers/{}/settings/timeout", current_provider_id)))
+        .pointer(&format!(
+            "/provider/{}/options/timeout",
+            current_provider_id
+        ))
+        .or_else(|| {
+            cfg.pointer(&format!(
+                "/providers/{}/options/timeout",
+                current_provider_id
+            ))
+        })
+        .or_else(|| {
+            cfg.pointer(&format!(
+                "/providers/{}/settings/timeout",
+                current_provider_id
+            ))
+        })
         .and_then(|v| v.as_u64())
         .filter(|&ms| ms >= 50)
         .unwrap_or(180_000);
@@ -1553,7 +1593,10 @@ async fn resolve_provider_connection(
     }
 }
 
-fn resolve_agent_step_budget(cfg: &Value, session_agent_id: Option<&str>) -> (Option<usize>, usize) {
+fn resolve_agent_step_budget(
+    cfg: &Value,
+    session_agent_id: Option<&str>,
+) -> (Option<usize>, usize) {
     let configured_steps = session_agent_id.and_then(|agent_id| {
         cfg.pointer(&format!("/agent/{}/steps", agent_id))
             .or_else(|| cfg.pointer(&format!("/agent/{}/maxSteps", agent_id)))
@@ -1670,10 +1713,7 @@ async fn maybe_compact_in_turn(
     } else if policy.context_limit > 0
         && (est_tokens > policy.context_limit.saturating_mul(95) / 100
             || (!policy.auto_enabled
-                && crate::session::compaction::should_compact(
-                    chat_messages,
-                    policy.context_limit,
-                )))
+                && crate::session::compaction::should_compact(chat_messages, policy.context_limit)))
     {
         *chat_messages = crate::session::compaction::emergency_compact_messages(chat_messages);
     }
@@ -1742,11 +1782,7 @@ fn inject_pending_steers(
     }
 }
 
-fn emit_step_started_event(
-    target: &TurnTarget<'_>,
-    step: usize,
-    is_greeting: bool,
-) {
+fn emit_step_started_event(target: &TurnTarget<'_>, step: usize, is_greeting: bool) {
     emit_event(
         target.workspace_dir,
         "session.next.step.started",
@@ -1838,10 +1874,7 @@ fn extract_inline_think_and_xml(
     (msg, msg_text, step_parts, tool_calls)
 }
 
-async fn emit_unknown_finish_retry(
-    target: &TurnTarget<'_>,
-    unknown_finish_retries: usize,
-) {
+async fn emit_unknown_finish_retry(target: &TurnTarget<'_>, unknown_finish_retries: usize) {
     emit_session_error(
         target.workspace_dir,
         target.session_id,
@@ -1877,8 +1910,11 @@ fn maybe_spawn_background_precompute(
         return;
     }
     if let Some(total_step_tokens) = step_usage.and_then(total_tokens_from_recorded) {
-        if should_trigger_background_precompute(total_step_tokens, cycle_start_tokens, policy.ceiling)
-        {
+        if should_trigger_background_precompute(
+            total_step_tokens,
+            cycle_start_tokens,
+            policy.ceiling,
+        ) {
             let mut bg_msgs = chat_messages.to_vec();
             bg_msgs.push(msg.clone());
             spawn_background_precompute(
@@ -1998,8 +2034,7 @@ fn handle_no_tool_calls(
         return NoToolCallAction::Continue;
     }
 
-    let has_pending_subagents =
-        super::kiro_standby::pending_subagent_count(target.session_id) > 0;
+    let has_pending_subagents = super::kiro_standby::pending_subagent_count(target.session_id) > 0;
 
     if !has_pending_subagents
         && step_finish == FinishReason::Stop
@@ -2016,7 +2051,8 @@ fn handle_no_tool_calls(
         return NoToolCallAction::Continue;
     }
 
-    let latest_fidelity_hint = super::subagent::extract_latest_fidelity_refinement_hint(content_parts);
+    let latest_fidelity_hint =
+        super::subagent::extract_latest_fidelity_refinement_hint(content_parts);
     let max_verify_retries = if latest_fidelity_hint.is_some() { 2 } else { 1 };
     if !has_pending_subagents
         && matches!(
@@ -2084,16 +2120,8 @@ mod tests {
             "google",
             "gemini-2.5-flash"
         ));
-        assert!(model_supports_vision_from_config(
-            None,
-            "zai",
-            "GLM-4.6V"
-        ));
-        assert!(model_supports_vision_from_config(
-            None,
-            "openai",
-            "gpt-5"
-        ));
+        assert!(model_supports_vision_from_config(None, "zai", "GLM-4.6V"));
+        assert!(model_supports_vision_from_config(None, "openai", "gpt-5"));
         assert!(model_supports_vision_from_config(
             None,
             "moonshot",
@@ -2146,7 +2174,10 @@ mod tests {
             vec![],
             vec!["data:image/png;base64,AAAA".to_string()],
         );
-        let text = msg.get("content").and_then(|v| v.as_str()).expect("string content");
+        let text = msg
+            .get("content")
+            .and_then(|v| v.as_str())
+            .expect("string content");
         assert!(text.contains("codemode"));
         assert!(text.contains("5 dominant hex colors"));
         assert!(text.contains("brightness"));
@@ -2158,7 +2189,11 @@ mod tests {
     fn main_coordinator_tools_delegate_audio_synthesis_to_subagent() {
         let names: Vec<String> = build_main_coordinator_tools()
             .into_iter()
-            .filter_map(|t| t.pointer("/function/name").and_then(|v| v.as_str()).map(String::from))
+            .filter_map(|t| {
+                t.pointer("/function/name")
+                    .and_then(|v| v.as_str())
+                    .map(String::from)
+            })
             .collect();
         assert!(!names.iter().any(|n| n == "voicebox_speak"));
         assert!(!names.iter().any(|n| n == "generate_smart_sfx"));
@@ -2178,16 +2213,37 @@ mod tests {
     #[test]
     fn kiro_auto_is_vision_capable_while_text_only_models_are_not() {
         let cfg = json!({});
-        assert!(model_supports_vision_from_config(Some(&cfg), "local-cli", "kiro/auto"));
-        assert!(model_supports_vision_from_config(Some(&cfg), "kiro", "auto"));
-        assert!(model_supports_vision_from_config(Some(&cfg), "local-cli", "kiro/claude-sonnet-4.5"));
-        assert!(!model_supports_vision_from_config(Some(&cfg), "local-cli", "kiro/deepseek-3.2"));
-        assert!(!model_supports_vision_from_config(Some(&cfg), "local-cli", "kiro/glm-5"));
+        assert!(model_supports_vision_from_config(
+            Some(&cfg),
+            "local-cli",
+            "kiro/auto"
+        ));
+        assert!(model_supports_vision_from_config(
+            Some(&cfg),
+            "kiro",
+            "auto"
+        ));
+        assert!(model_supports_vision_from_config(
+            Some(&cfg),
+            "local-cli",
+            "kiro/claude-sonnet-4.5"
+        ));
+        assert!(!model_supports_vision_from_config(
+            Some(&cfg),
+            "local-cli",
+            "kiro/deepseek-3.2"
+        ));
+        assert!(!model_supports_vision_from_config(
+            Some(&cfg),
+            "local-cli",
+            "kiro/glm-5"
+        ));
     }
 
     #[test]
     fn pending_background_subagent_skips_stub_completion_blocker_for_clean_standby() {
-        let dir = std::env::temp_dir().join(format!("aetheria_runner_standby_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_runner_standby_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -2221,10 +2277,9 @@ mod tests {
         let mut msgs = Vec::new();
 
         {
-            let _guard =
-                crate::session::agent_turn::kiro_standby::register_subagent_pending(
-                    "ses_standby_test",
-                );
+            let _guard = crate::session::agent_turn::kiro_standby::register_subagent_pending(
+                "ses_standby_test",
+            );
             let act = handle_no_tool_calls(
                 &target,
                 "local-cli",
@@ -2278,10 +2333,16 @@ mod tests {
     #[test]
     fn opencode_parity_unlimited_steps_and_session_variant_reasoning() {
         let cfg = json!({});
-        assert_eq!(resolve_agent_step_budget(&cfg, Some("default")), (None, usize::MAX));
+        assert_eq!(
+            resolve_agent_step_budget(&cfg, Some("default")),
+            (None, usize::MAX)
+        );
 
         let capped_cfg = json!({ "agent": { "default": { "steps": 12 } } });
-        assert_eq!(resolve_agent_step_budget(&capped_cfg, Some("default")), (Some(12), 12));
+        assert_eq!(
+            resolve_agent_step_budget(&capped_cfg, Some("default")),
+            (Some(12), 12)
+        );
 
         let sid = format!("ses_variant_test_{}", crate::paths::now_ms());
         crate::session::session::with_store(|store| {
@@ -2415,13 +2476,29 @@ mod tests {
             store.sessions.insert(sid.clone(), json!({ "id": sid }));
         });
 
-        let p1 = resolve_session_system_prompt(&sid, &ws, "animate hero motion scene", "gemini-2.5-flash", false);
+        let p1 = resolve_session_system_prompt(
+            &sid,
+            &ws,
+            "animate hero motion scene",
+            "gemini-2.5-flash",
+            false,
+        );
         assert!(p1.contains("<project_context"));
         assert!(p1.contains("motion-graphics/composition"));
 
         // Mutate workspace + change prompt domain on turn 2 inside same session
-        std::fs::write(dir.join("script/intro.js"), "/* v2 updated motion script */").unwrap();
-        let p2 = resolve_session_system_prompt(&sid, &ws, "adjust camera framing closeup", "gemini-2.5-flash", false);
+        std::fs::write(
+            dir.join("script/intro.js"),
+            "/* v2 updated motion script */",
+        )
+        .unwrap();
+        let p2 = resolve_session_system_prompt(
+            &sid,
+            &ws,
+            "adjust camera framing closeup",
+            "gemini-2.5-flash",
+            false,
+        );
         assert!(p2.contains("<project_context"));
         assert_ne!(p1, p2);
 
@@ -2442,8 +2519,10 @@ mod tests {
 
         // Aborted/failed turn drops guard without `mark_succeeded()` -> rolls back unsafe checkpoint
         {
-            let mut tx = super::super::transaction::AiTurnTransaction::begin(&ws, "t_fail", "Fail").unwrap();
-            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false).unwrap();
+            let mut tx =
+                super::super::transaction::AiTurnTransaction::begin(&ws, "t_fail", "Fail").unwrap();
+            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false)
+                .unwrap();
             std::fs::write(&target, "broken edit").unwrap();
             let _guard = TurnTxGuard::new(Some(tx));
         }
@@ -2451,8 +2530,10 @@ mod tests {
 
         // Completed turn calls `mark_succeeded()` -> commits & supports tx_undo
         {
-            let mut tx = super::super::transaction::AiTurnTransaction::begin(&ws, "t_ok", "OK").unwrap();
-            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false).unwrap();
+            let mut tx =
+                super::super::transaction::AiTurnTransaction::begin(&ws, "t_ok", "OK").unwrap();
+            tx.checkpoint("pre", &["src/Scene.html"], Vec::new(), false)
+                .unwrap();
             std::fs::write(&target, "good edit").unwrap();
             let mut guard = TurnTxGuard::new(Some(tx));
             guard.mark_succeeded();

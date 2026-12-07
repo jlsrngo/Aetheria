@@ -342,7 +342,11 @@ impl ControlRigPose {
             shoulder_shrug_l: l(self.shoulder_shrug_l, other.shoulder_shrug_l),
             shoulder_shrug_r: l(self.shoulder_shrug_r, other.shoulder_shrug_r),
             squash_stretch: ss,
-            look_at_camera: if w >= 0.5 { other.look_at_camera } else { self.look_at_camera },
+            look_at_camera: if w >= 0.5 {
+                other.look_at_camera
+            } else {
+                self.look_at_camera
+            },
         }
     }
 }
@@ -454,7 +458,11 @@ pub(crate) fn compute_turn_step_foot(
     let abs_u = u.abs();
     let base_bin = abs_u.floor();
     let frac = abs_u - base_bin;
-    let (win_a, win_b) = if is_left { (0.03f32, 0.47f32) } else { (0.53f32, 0.97f32) };
+    let (win_a, win_b) = if is_left {
+        (0.03f32, 0.47f32)
+    } else {
+        (0.53f32, 0.97f32)
+    };
 
     let (step_bin, lift, locked) = if frac < win_a {
         (base_bin, 0.0, true)
@@ -463,9 +471,17 @@ pub(crate) fn compute_turn_step_foot(
     } else {
         let p = ((frac - win_a) / (win_b - win_a)).clamp(0.0, 1.0);
         let smooth = p * p * (3.0 - 2.0 * p);
-        (base_bin + smooth, TURN_STEP_LIFT_M * (p * std::f32::consts::PI).sin(), false)
+        (
+            base_bin + smooth,
+            TURN_STEP_LIFT_M * (p * std::f32::consts::PI).sin(),
+            false,
+        )
     };
-    (base_yaw_rad + sign * step_bin * TURN_STEP_YAW_RAD, lift, locked)
+    (
+        base_yaw_rad + sign * step_bin * TURN_STEP_YAW_RAD,
+        lift,
+        locked,
+    )
 }
 
 /// Solves a single sanitized `ControlRigPose` directly into a grounded `SkeletonPose`
@@ -489,7 +505,8 @@ pub fn solve_control_rig_pose(
     let hip_sway_x = p.hip_sway * (0.11 * s);
 
     let mut pose = SkeletonPose::default();
-    pose.root_pos = anchor_pos + rot_y * Vec3::new(hip_sway_x, 0.0, 0.0) + Vec3::new(0.0, jump_y, 0.0);
+    pose.root_pos =
+        anchor_pos + rot_y * Vec3::new(hip_sway_x, 0.0, 0.0) + Vec3::new(0.0, jump_y, 0.0);
     pose.root_yaw_rad = yaw_rad;
     pose.pelvis_offset = Vec3::new(0.0, -crouch_drop / s, 0.0);
     pose.squash_stretch = if let Some([sx, sy, sz]) = p.squash_stretch {
@@ -506,7 +523,10 @@ pub fn solve_control_rig_pose(
     let lean_f = p.lean_forward * 0.58;
     let lean_s = p.lean_side * 0.36;
     let twist = p.chest_twist * 0.72;
-    pose.set_rot(BoneId::Pelvis, Quat::from_euler(EulerRot::YXZ, twist * 0.18, lean_f * 0.22, 0.0));
+    pose.set_rot(
+        BoneId::Pelvis,
+        Quat::from_euler(EulerRot::YXZ, twist * 0.18, lean_f * 0.22, 0.0),
+    );
     pose.set_rot(
         BoneId::SpineLower,
         Quat::from_euler(EulerRot::YXZ, twist * 0.42, lean_f * 0.42, lean_s * 0.45),
@@ -536,10 +556,20 @@ pub fn solve_control_rig_pose(
 
     // Clavicle shoulder shrug (Left -X lifts on -Z roll; Right +X lifts on +Z roll)
     if p.shoulder_shrug_l.abs() > 1e-4 {
-        pose.set_euler(BoneId::ClavicleL, -p.shoulder_shrug_l.max(0.0) * 0.08, 0.0, -p.shoulder_shrug_l * 0.32);
+        pose.set_euler(
+            BoneId::ClavicleL,
+            -p.shoulder_shrug_l.max(0.0) * 0.08,
+            0.0,
+            -p.shoulder_shrug_l * 0.32,
+        );
     }
     if p.shoulder_shrug_r.abs() > 1e-4 {
-        pose.set_euler(BoneId::ClavicleR, -p.shoulder_shrug_r.max(0.0) * 0.08, 0.0, p.shoulder_shrug_r * 0.32);
+        pose.set_euler(
+            BoneId::ClavicleR,
+            -p.shoulder_shrug_r.max(0.0) * 0.08,
+            0.0,
+            p.shoulder_shrug_r * 0.32,
+        );
     }
 
     // Arms: strict 1-DOF anatomical elbows + torso anti-clipping
@@ -555,7 +585,8 @@ pub fn solve_control_rig_pose(
     let stance_half_w = props.hip_half_width * s * 1.15;
     let is_airborne = p.jump_height > 0.015;
     let turn_yaw_rad = p.turn_yaw_deg.to_radians();
-    let use_step_pivot = !is_airborne && p.leg_l.lift <= 0.02 && p.leg_r.lift <= 0.02 && turn_yaw_rad.abs() > 0.005;
+    let use_step_pivot =
+        !is_airborne && p.leg_l.lift <= 0.02 && p.leg_r.lift <= 0.02 && turn_yaw_rad.abs() > 0.005;
     let build_foot_ik = |ctrl: LegControl, is_left: bool, sign: f32| -> FootIkTarget {
         let (eff_yaw, step_lift, step_locked) = if use_step_pivot {
             compute_turn_step_foot(base_yaw_rad, turn_yaw_rad, is_left)
@@ -565,13 +596,23 @@ pub fn solve_control_rig_pose(
         let eff_rot = Quat::from_rotation_y(eff_yaw);
         let local_x = sign * (stance_half_w + ctrl.out * (0.36 * s));
         let local_z = ctrl.forward * (0.44 * s);
-        let air_tuck = if is_airborne { (p.jump_height * 0.16).min(0.14) * s } else { 0.0 };
+        let air_tuck = if is_airborne {
+            (p.jump_height * 0.16).min(0.14) * s
+        } else {
+            0.0
+        };
         let local_y = ankle_h + jump_y + air_tuck + (ctrl.lift * (0.46 * s)).max(step_lift * s);
         FootIkTarget {
             world_pos: anchor_pos + eff_rot * Vec3::new(local_x, local_y, local_z),
             ground_locked: step_locked,
             foot_yaw_rad: eff_yaw + sign * ctrl.turn_deg.to_radians(),
-            foot_pitch_rad: if step_locked { 0.0 } else if is_airborne { -0.22 } else { (ctrl.lift * 0.25).max(step_lift * 2.2) },
+            foot_pitch_rad: if step_locked {
+                0.0
+            } else if is_airborne {
+                -0.22
+            } else {
+                (ctrl.lift * 0.25).max(step_lift * 2.2)
+            },
         }
     };
     pose.foot_ik_l = Some(build_foot_ik(p.leg_l, true, -1.0));
@@ -611,7 +652,11 @@ pub fn sample_control_rig_meta(
     for w in sorted.windows(2) {
         if t >= w[0].t && t <= w[1].t {
             let mid = 0.5 * (w[0].t + w[1].t);
-            let look = if t >= mid { w[1].pose.look_at_camera } else { w[0].pose.look_at_camera };
+            let look = if t >= mid {
+                w[1].pose.look_at_camera
+            } else {
+                w[0].pose.look_at_camera
+            };
             let active = w[0];
             return (
                 look,
@@ -644,10 +689,32 @@ mod tests {
                 head_yaw: 300.0,
                 head_pitch: -300.0,
                 head_roll: 200.0,
-                arm_l: ArmControl { raise: 9.0, forward: 9.0, out: -9.0, bend: -5.0, twist: 9.0 },
-                arm_r: ArmControl { raise: -9.0, forward: -9.0, out: 9.0, bend: 9.0, twist: -9.0 },
-                leg_l: LegControl { forward: 9.0, out: -9.0, lift: -5.0, turn_deg: 999.0 },
-                leg_r: LegControl { forward: -9.0, out: 9.0, lift: 9.0, turn_deg: -999.0 },
+                arm_l: ArmControl {
+                    raise: 9.0,
+                    forward: 9.0,
+                    out: -9.0,
+                    bend: -5.0,
+                    twist: 9.0,
+                },
+                arm_r: ArmControl {
+                    raise: -9.0,
+                    forward: -9.0,
+                    out: 9.0,
+                    bend: 9.0,
+                    twist: -9.0,
+                },
+                leg_l: LegControl {
+                    forward: 9.0,
+                    out: -9.0,
+                    lift: -5.0,
+                    turn_deg: 999.0,
+                },
+                leg_r: LegControl {
+                    forward: -9.0,
+                    out: 9.0,
+                    lift: 9.0,
+                    turn_deg: -999.0,
+                },
                 ..Default::default()
             },
             ..Default::default()
@@ -657,7 +724,10 @@ mod tests {
         let skel = WorldSkeleton::solve(&pose, props, 1.0);
         for bi in 0..crate::skeleton::BONE_COUNT {
             let p = skel.world_pos[bi];
-            assert!(p.is_finite(), "bone {bi} produced non-finite position: {p:?}");
+            assert!(
+                p.is_finite(),
+                "bone {bi} produced non-finite position: {p:?}"
+            );
         }
         // Left foot has lift clamped to 0 -> must be grounded near ankle height
         assert!(skel.bone_pos(BoneId::FootL).y <= props.ankle_height + 0.03);
@@ -680,7 +750,12 @@ mod tests {
                 pose: ControlRigPose {
                     turn_yaw_deg: 90.0,
                     crouch: 0.75,
-                    arm_l: ArmControl { raise: 0.9, out: 0.3, bend: 0.5, ..Default::default() },
+                    arm_l: ArmControl {
+                        raise: 0.9,
+                        out: 0.3,
+                        bend: 0.5,
+                        ..Default::default()
+                    },
                     ..Default::default()
                 },
                 ..Default::default()
@@ -699,21 +774,19 @@ mod tests {
 
     #[test]
     fn control_rig_jump_height_shrug_hands_and_squash_stretch_work() {
-        let keys = vec![
-            ControlRigKeyframe {
-                t: 0.0,
-                hand_pose: Some("peace".into()),
-                pose: ControlRigPose {
-                    shoulder_shrug_l: 0.9,
-                    shoulder_shrug_r: -0.5,
-                    jump_height: 0.45,
-                    squash_stretch: Some([0.92, 1.12, 0.92]),
-                    look_at_camera: true,
-                    ..Default::default()
-                },
+        let keys = vec![ControlRigKeyframe {
+            t: 0.0,
+            hand_pose: Some("peace".into()),
+            pose: ControlRigPose {
+                shoulder_shrug_l: 0.9,
+                shoulder_shrug_r: -0.5,
+                jump_height: 0.45,
+                squash_stretch: Some([0.92, 1.12, 0.92]),
+                look_at_camera: true,
                 ..Default::default()
             },
-        ];
+            ..Default::default()
+        }];
         let props = RigProportions::anime_hero();
         let pose = evaluate_control_rig_pose(&keys, 0.0, Vec3::ZERO, 0.0, props, 1.0);
         assert!((pose.root_pos.y - 0.45).abs() < 1e-4);
@@ -738,9 +811,21 @@ mod tests {
             };
             let ss = p.squash_stretch.map(|[sx, sy, sz]| {
                 [
-                    if sx.is_finite() { sx.clamp(0.78, 1.28) } else { 1.0 },
-                    if sy.is_finite() { sy.clamp(0.78, 1.28) } else { 1.0 },
-                    if sz.is_finite() { sz.clamp(0.78, 1.28) } else { 1.0 },
+                    if sx.is_finite() {
+                        sx.clamp(0.78, 1.28)
+                    } else {
+                        1.0
+                    },
+                    if sy.is_finite() {
+                        sy.clamp(0.78, 1.28)
+                    } else {
+                        1.0
+                    },
+                    if sz.is_finite() {
+                        sz.clamp(0.78, 1.28)
+                    } else {
+                        1.0
+                    },
                 ]
             });
             ControlRigPose {

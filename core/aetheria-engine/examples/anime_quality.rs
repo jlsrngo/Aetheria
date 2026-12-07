@@ -8,8 +8,6 @@
 use aetheria_engine::studio::character_preview::{
     forma_auto_rig_scene_with_materials, render_rigged_character_preview_png,
 };
-use material_core::PresetRegistry;
-use material_lang::load_sidecar_material_system;
 use aetheria_engine::studio::forma_texture_painter::paint_procedural_part_texture_png;
 use aetheria_render::oklab::{hue_diff_deg, linear_rgb_to_oklab, srgb_u8_to_oklab};
 use aetheria_render::parametric::forma_bridge::{
@@ -21,6 +19,8 @@ use aetheria_render::{
     FaceState, LoadedGltfModel, MeshData, RigRenderer,
 };
 use glam::{Mat4, Vec3, Vec4};
+use material_core::PresetRegistry;
+use material_lang::load_sidecar_material_system;
 use serde_json::{json, Value};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -67,7 +67,15 @@ fn project_pt(vp: Mat4, p: Vec3, w: u32, h: u32) -> Option<(i32, i32)> {
     Some((x, y))
 }
 
-fn avg_luma_roi(rgba: &[u8], w: u32, h: u32, cx: i32, cy: i32, rad: i32, bg: [u8; 3]) -> Option<f32> {
+fn avg_luma_roi(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    cx: i32,
+    cy: i32,
+    rad: i32,
+    bg: [u8; 3],
+) -> Option<f32> {
     let mut sum = 0.0f32;
     let mut cnt = 0u32;
     for y in (cy - rad).max(0)..=(cy + rad).min(h as i32 - 1) {
@@ -164,7 +172,8 @@ fn measure_cloak_metrics(cloak: &MeshData) -> Value {
     }
     let n_std = if norm_angles.len() >= 2 {
         let m = norm_angles.iter().sum::<f32>() / norm_angles.len() as f32;
-        (norm_angles.iter().map(|a| (a - m) * (a - m)).sum::<f32>() / norm_angles.len() as f32).sqrt()
+        (norm_angles.iter().map(|a| (a - m) * (a - m)).sum::<f32>() / norm_angles.len() as f32)
+            .sqrt()
     } else {
         0.0
     };
@@ -257,15 +266,21 @@ fn evaluate_fixture(
         .count();
     let shade_exact_count = mats
         .iter()
-        .filter(|m| m.pointer("/extras/aetheria/shadeExact").and_then(Value::as_bool) == Some(true))
+        .filter(|m| {
+            m.pointer("/extras/aetheria/shadeExact")
+                .and_then(Value::as_bool)
+                == Some(true)
+        })
         .count();
     let mut min_l_ratio = f32::INFINITY;
     let mut max_l_ratio = 0.0f32;
     let mut min_hue_diff = f32::INFINITY;
     for m in &mats {
         if let (Some(bc), Some(sc)) = (
-            m.pointer("/pbrMetallicRoughness/baseColorFactor").and_then(Value::as_array),
-            m.pointer("/extensions/VRMC_materials_mtoon/shadeColorFactor").and_then(Value::as_array),
+            m.pointer("/pbrMetallicRoughness/baseColorFactor")
+                .and_then(Value::as_array),
+            m.pointer("/extensions/VRMC_materials_mtoon/shadeColorFactor")
+                .and_then(Value::as_array),
         ) {
             if bc.len() >= 3 && sc.len() >= 3 {
                 let bl = linear_rgb_to_oklab(
@@ -292,11 +307,15 @@ fn evaluate_fixture(
     // Geometry checks Q3, Q4, Q6
     let part_names = sess.scene.part_names();
     let get_mesh = |n: &str| -> Option<MeshData> {
-        sess.scene.get_part(n).ok().map(|p| poly_mesh_to_mesh_data(p))
+        sess.scene
+            .get_part(n)
+            .ok()
+            .map(|p| poly_mesh_to_mesh_data(p))
     };
     let head_jaw_ratio = get_mesh("head").map(|m| measure_head_jaw_ratio(&m));
     let has_neck = part_names.iter().any(|p| p == "neck");
-    let has_ears = part_names.iter().any(|p| p == "ear_l") && part_names.iter().any(|p| p == "ear_r");
+    let has_ears =
+        part_names.iter().any(|p| p == "ear_l") && part_names.iter().any(|p| p == "ear_r");
     let has_face_decal = mats.iter().any(|m| {
         let name = m.get("name").and_then(Value::as_str);
         let has_base_tex = m
@@ -322,7 +341,13 @@ fn evaluate_fixture(
     let mut gpu_metrics = Value::Null;
     if gpu_available {
         let t0 = Instant::now();
-        let _sheet3 = render_rigged_character_preview_png(&glb, &rest_skel, total_h, 512, &[0.0, 35.0, 160.0])?;
+        let _sheet3 = render_rigged_character_preview_png(
+            &glb,
+            &rest_skel,
+            total_h,
+            512,
+            &[0.0, 35.0, 160.0],
+        )?;
         preview_ms = t0.elapsed().as_secs_f64() * 1000.0;
 
         let model = LoadedGltfModel::load_from_bytes(&glb, name)?;
@@ -357,8 +382,20 @@ fn evaluate_fixture(
         for (idx, &yaw) in yaws.iter().enumerate() {
             let mut items = Vec::new();
             emit_gltf_actor(
-                name, &model, &rest_skel, Vec3::ZERO, Vec3::ZERO, yaw, 1.0, 0.0, 0.0, "idle",
-                None, &face, &mut renderer, &mut items,
+                name,
+                &model,
+                &rest_skel,
+                Vec3::ZERO,
+                Vec3::ZERO,
+                yaw,
+                1.0,
+                0.0,
+                0.0,
+                "idle",
+                None,
+                &face,
+                &mut renderer,
+                &mut items,
             );
             let rgba = renderer.render_frame_rgba(panel, panel, bg_f, light, &cam, &items)?;
             let png = encode_rgba_png(panel, panel, rgba.clone())?;
@@ -386,7 +423,8 @@ fn evaluate_fixture(
             let src_row_len = (panel * 4) as usize;
             for y in 0..panel as usize {
                 let d = y * dst_row_len + idx * src_row_len;
-                sheet_buf[d..d + src_row_len].copy_from_slice(&rgba[y * src_row_len..(y + 1) * src_row_len]);
+                sheet_buf[d..d + src_row_len]
+                    .copy_from_slice(&rgba[y * src_row_len..(y + 1) * src_row_len]);
             }
         }
         let sheets_dir = out_dir.join("sheets");
@@ -474,7 +512,11 @@ fn main() -> Result<(), String> {
         }
     });
 
-    let report_path = bench_dir.join(if phase == "before" { "baseline.json" } else { "report.json" });
+    let report_path = bench_dir.join(if phase == "before" {
+        "baseline.json"
+    } else {
+        "report.json"
+    });
     std::fs::write(&report_path, serde_json::to_string_pretty(&report).unwrap())
         .map_err(|e| e.to_string())?;
     println!("{}", serde_json::to_string_pretty(&report).unwrap());

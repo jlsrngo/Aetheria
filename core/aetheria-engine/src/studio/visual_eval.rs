@@ -135,7 +135,9 @@ fn sha256_short(input: &str) -> String {
     d[..8].iter().map(|b| format!("{:02x}", b)).collect()
 }
 
-fn extract_captured_frames(raw: &Value) -> (Vec<CapturedFrameMeta>, std::collections::HashSet<String>) {
+fn extract_captured_frames(
+    raw: &Value,
+) -> (Vec<CapturedFrameMeta>, std::collections::HashSet<String>) {
     let raw_frames = raw
         .get("savedFiles")
         .and_then(Value::as_array)
@@ -143,7 +145,10 @@ fn extract_captured_frames(raw: &Value) -> (Vec<CapturedFrameMeta>, std::collect
         .or_else(|| raw.get("captured").and_then(Value::as_array))
         .cloned()
         .unwrap_or_default();
-    let workspace_dir = raw.get("workspaceDir").and_then(Value::as_str).unwrap_or("");
+    let workspace_dir = raw
+        .get("workspaceDir")
+        .and_then(Value::as_str)
+        .unwrap_or("");
 
     let mut frames = Vec::new();
     let mut unique_digests = std::collections::HashSet::new();
@@ -181,7 +186,10 @@ fn extract_captured_frames(raw: &Value) -> (Vec<CapturedFrameMeta>, std::collect
                     .map(|b| {
                         let mut h = Sha256::new();
                         h.update(&b);
-                        h.finalize()[..8].iter().map(|x| format!("{:02x}", x)).collect()
+                        h.finalize()[..8]
+                            .iter()
+                            .map(|x| format!("{:02x}", x))
+                            .collect()
                     })
                     .unwrap_or_else(|_| sha256_short(&path))
             } else {
@@ -224,12 +232,20 @@ pub fn evaluate_preview_payload(
                 method: EvalMethod::Runtime,
                 score: Some(0.0),
                 passed: Some(false),
-                evidence: vec![raw.get("error").and_then(Value::as_str).unwrap_or("No captured frames").to_string()],
-                note: "Capture failed or returned zero frames; never pass empty capture.".to_string(),
+                evidence: vec![raw
+                    .get("error")
+                    .and_then(Value::as_str)
+                    .unwrap_or("No captured frames")
+                    .to_string()],
+                note: "Capture failed or returned zero frames; never pass empty capture."
+                    .to_string(),
             }],
             overall: 0.0,
             verdict: EvalVerdict::Fail,
-            correction_hint: Some("Fix render/runtime failure so preview captures at least 2 distinct frames.".to_string()),
+            correction_hint: Some(
+                "Fix render/runtime failure so preview captures at least 2 distinct frames."
+                    .to_string(),
+            ),
             patches: Vec::new(),
         };
     }
@@ -272,7 +288,11 @@ pub fn evaluate_preview_payload(
                     score: Some(if pass { 1.0 } else { 0.0 }),
                     passed: Some(pass),
                     evidence: vec![format!("runtimeErrorsCount={}", runtime_err_count)],
-                    note: if pass { "Zero browser console/runtime errors".into() } else { format!("{} runtime error(s) detected", runtime_err_count) },
+                    note: if pass {
+                        "Zero browser console/runtime errors".into()
+                    } else {
+                        format!("{} runtime error(s) detected", runtime_err_count)
+                    },
                 });
             }
             "render.non_identical_frames" => {
@@ -282,8 +302,16 @@ pub fn evaluate_preview_payload(
                     method,
                     score: Some(if pass { 1.0 } else { 0.0 }),
                     passed: Some(pass),
-                    evidence: vec![format!("uniqueDigests={}/{}", unique_digests.len(), frames.len())],
-                    note: if pass { "Captured frames show visual change across timestamps".into() } else { "All captured frames appear identical / frozen".into() },
+                    evidence: vec![format!(
+                        "uniqueDigests={}/{}",
+                        unique_digests.len(),
+                        frames.len()
+                    )],
+                    note: if pass {
+                        "Captured frames show visual change across timestamps".into()
+                    } else {
+                        "All captured frames appear identical / frozen".into()
+                    },
                 });
             }
             "style.reference_similarity" => {
@@ -309,8 +337,15 @@ pub fn evaluate_preview_payload(
                 }
             }
             "pose.foot_contact" => {
-                let drift = raw.pointer("/qa/actors/0/ikFootDriftMaxM").or_else(|| raw.pointer("/metrics/footDriftM")).and_then(Value::as_f64);
-                let pen = raw.pointer("/qa/actors/0/groundPenetrationMaxM").or_else(|| raw.pointer("/metrics/groundPenetrationM")).and_then(Value::as_f64).unwrap_or(0.0);
+                let drift = raw
+                    .pointer("/qa/actors/0/ikFootDriftMaxM")
+                    .or_else(|| raw.pointer("/metrics/footDriftM"))
+                    .and_then(Value::as_f64);
+                let pen = raw
+                    .pointer("/qa/actors/0/groundPenetrationMaxM")
+                    .or_else(|| raw.pointer("/metrics/groundPenetrationM"))
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
                 if let Some(d) = drift {
                     let pass = d <= 0.015 && pen <= 0.010;
                     let score = (1.0 - (d / 0.030)).clamp(0.0, 1.0);
@@ -323,7 +358,11 @@ pub fn evaluate_preview_payload(
                         score: Some(score),
                         passed: Some(pass),
                         evidence: vec![format!("footDriftM={d:.4}, groundPenM={pen:.4}")],
-                        note: if pass { "Foot contact within <=15mm drift".into() } else { format!("Foot slip {d:.4}m / penetration {pen:.4}m on beat[0]") },
+                        note: if pass {
+                            "Foot contact within <=15mm drift".into()
+                        } else {
+                            format!("Foot slip {d:.4}m / penetration {pen:.4}m on beat[0]")
+                        },
                     });
                 } else {
                     criteria.push(CriterionResult {
@@ -332,13 +371,22 @@ pub fn evaluate_preview_payload(
                         score: None,
                         passed: None,
                         evidence: vec![],
-                        note: "unmeasured: supply qa.actors[0].ikFootDriftMaxM or metrics.footDriftM".into(),
+                        note:
+                            "unmeasured: supply qa.actors[0].ikFootDriftMaxM or metrics.footDriftM"
+                                .into(),
                     });
                 }
             }
             "motion.continuity" => {
-                let jump = raw.pointer("/qa/actors/0/seamJumpRatio").or_else(|| raw.pointer("/metrics/seamJumpRatio")).and_then(Value::as_f64);
-                let clamps = raw.pointer("/qa/actors/0/ikClampFrames").or_else(|| raw.pointer("/metrics/ikClampFrames")).and_then(Value::as_u64).unwrap_or(0);
+                let jump = raw
+                    .pointer("/qa/actors/0/seamJumpRatio")
+                    .or_else(|| raw.pointer("/metrics/seamJumpRatio"))
+                    .and_then(Value::as_f64);
+                let clamps = raw
+                    .pointer("/qa/actors/0/ikClampFrames")
+                    .or_else(|| raw.pointer("/metrics/ikClampFrames"))
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0);
                 if let Some(j) = jump {
                     let pass = j <= 4.0 && clamps == 0;
                     let score = (1.0 - ((j - 1.0).max(0.0) / 6.0)).clamp(0.0, 1.0);
@@ -351,7 +399,11 @@ pub fn evaluate_preview_payload(
                         score: Some(score),
                         passed: Some(pass),
                         evidence: vec![format!("seamJumpRatio={j:.2}, ikClampFrames={clamps}")],
-                        note: if pass { "Motion continuity smooth".into() } else { format!("Seam jump {j:.2}x / clamps={clamps} on beat[0]") },
+                        note: if pass {
+                            "Motion continuity smooth".into()
+                        } else {
+                            format!("Seam jump {j:.2}x / clamps={clamps} on beat[0]")
+                        },
                     });
                 } else {
                     criteria.push(CriterionResult {
@@ -360,15 +412,29 @@ pub fn evaluate_preview_payload(
                         score: None,
                         passed: None,
                         evidence: vec![],
-                        note: "unmeasured: supply qa.actors[0].seamJumpRatio or metrics.seamJumpRatio".into(),
+                        note:
+                            "unmeasured: supply qa.actors[0].seamJumpRatio or metrics.seamJumpRatio"
+                                .into(),
                     });
                 }
             }
             "camera.framing" | "camera.subject_visible" => {
-                if let Some(arr) = raw.pointer("/metrics/subjectNdcBounds").and_then(Value::as_array).filter(|a| a.len() == 4) {
+                if let Some(arr) = raw
+                    .pointer("/metrics/subjectNdcBounds")
+                    .and_then(Value::as_array)
+                    .filter(|a| a.len() == 4)
+                {
                     let b: Vec<f64> = arr.iter().filter_map(Value::as_f64).collect();
-                    let in_bounds = b.len() == 4 && b[0] >= -0.95 && b[1] <= 0.95 && b[2] >= -0.95 && b[3] <= 0.95;
-                    let jump_ok = raw.pointer("/metrics/cameraJumpDeg").and_then(Value::as_f64).unwrap_or(0.0) <= 15.0;
+                    let in_bounds = b.len() == 4
+                        && b[0] >= -0.95
+                        && b[1] <= 0.95
+                        && b[2] >= -0.95
+                        && b[3] <= 0.95;
+                    let jump_ok = raw
+                        .pointer("/metrics/cameraJumpDeg")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.0)
+                        <= 15.0;
                     let pass = in_bounds && jump_ok;
                     if !pass {
                         patches.push(serde_json::json!({ "op": "replace", "path": "/scenePlan/camera/fov", "value": 44.0 }));
@@ -379,11 +445,25 @@ pub fn evaluate_preview_payload(
                         score: Some(if pass { 1.0 } else { 0.2 }),
                         passed: Some(pass),
                         evidence: vec![format!("ndcBounds={b:?}")],
-                        note: if pass { "Subject framed cleanly in camera".into() } else { "Subject clipped or camera jump > 15deg".into() },
+                        note: if pass {
+                            "Subject framed cleanly in camera".into()
+                        } else {
+                            "Subject clipped or camera jump > 15deg".into()
+                        },
                     });
-                } else if let Some(sc) = raw.pointer(&format!("/visionScores/{cid}")).and_then(Value::as_f64) {
+                } else if let Some(sc) = raw
+                    .pointer(&format!("/visionScores/{cid}"))
+                    .and_then(Value::as_f64)
+                {
                     let pass = sc >= policy.overall_threshold;
-                    criteria.push(CriterionResult { id: cid.to_string(), method, score: Some(sc), passed: Some(pass), evidence: vec!["visionScores".into()], note: format!("Vision score={sc:.2}") });
+                    criteria.push(CriterionResult {
+                        id: cid.to_string(),
+                        method,
+                        score: Some(sc),
+                        passed: Some(pass),
+                        evidence: vec!["visionScores".into()],
+                        note: format!("Vision score={sc:.2}"),
+                    });
                 } else {
                     criteria.push(CriterionResult {
                         id: cid.to_string(),
@@ -396,7 +476,10 @@ pub fn evaluate_preview_payload(
                 }
             }
             "object.transform_consistency" => {
-                if let Some(col_d) = raw.pointer("/metrics/propCollisionDepthM").and_then(Value::as_f64) {
+                if let Some(col_d) = raw
+                    .pointer("/metrics/propCollisionDepthM")
+                    .and_then(Value::as_f64)
+                {
                     let pass = col_d <= 0.02;
                     if !pass {
                         patches.push(serde_json::json!({ "op": "replace", "path": "/scenePlan/props/0/pos", "value": [0.8, 0.0, 0.0] }));
@@ -407,16 +490,37 @@ pub fn evaluate_preview_payload(
                         score: Some(if pass { 1.0 } else { 0.25 }),
                         passed: Some(pass),
                         evidence: vec![format!("propCollisionDepthM={col_d:.4}")],
-                        note: if pass { "No prop collision overlap".into() } else { format!("Prop collision depth {col_d:.3}m") },
+                        note: if pass {
+                            "No prop collision overlap".into()
+                        } else {
+                            format!("Prop collision depth {col_d:.3}m")
+                        },
                     });
                 } else {
-                    criteria.push(CriterionResult { id: cid.to_string(), method, score: None, passed: None, evidence: vec![], note: "unmeasured: supply metrics.propCollisionDepthM".into() });
+                    criteria.push(CriterionResult {
+                        id: cid.to_string(),
+                        method,
+                        score: None,
+                        passed: None,
+                        evidence: vec![],
+                        note: "unmeasured: supply metrics.propCollisionDepthM".into(),
+                    });
                 }
             }
             _ => {
-                if let Some(sc) = raw.pointer(&format!("/visionScores/{cid}")).and_then(Value::as_f64) {
+                if let Some(sc) = raw
+                    .pointer(&format!("/visionScores/{cid}"))
+                    .and_then(Value::as_f64)
+                {
                     let pass = sc >= policy.overall_threshold;
-                    criteria.push(CriterionResult { id: cid.to_string(), method, score: Some(sc), passed: Some(pass), evidence: vec!["visionScores".into()], note: format!("Vision score={sc:.2}") });
+                    criteria.push(CriterionResult {
+                        id: cid.to_string(),
+                        method,
+                        score: Some(sc),
+                        passed: Some(pass),
+                        evidence: vec!["visionScores".into()],
+                        note: format!("Vision score={sc:.2}"),
+                    });
                 } else {
                     let _ = vision_available;
                     criteria.push(CriterionResult {
@@ -425,7 +529,8 @@ pub fn evaluate_preview_payload(
                         score: None,
                         passed: None,
                         evidence: frames.iter().take(2).map(|f| f.path.clone()).collect(),
-                        note: "unmeasured: Requires targeted metric or explicit visionScores.".to_string(),
+                        note: "unmeasured: Requires targeted metric or explicit visionScores."
+                            .to_string(),
                     });
                 }
             }

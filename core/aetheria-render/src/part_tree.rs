@@ -204,7 +204,10 @@ pub fn validate_part_tree_and_skins(
                     ));
                 }
                 if pid == id {
-                    return Err(format!("[PERIKSA] PartTree node '{}' siklus ke diri sendiri", id));
+                    return Err(format!(
+                        "[PERIKSA] PartTree node '{}' siklus ke diri sendiri",
+                        id
+                    ));
                 }
                 children.entry(pid).or_default().push(id);
                 *indegree.entry(id).or_insert(0) += 1;
@@ -246,7 +249,10 @@ pub fn validate_part_tree_and_skins(
     for sk in skins {
         let sid = sk.id.trim();
         if sid.is_empty() || !skin_ids.insert(sid) {
-            return Err(format!("[PERIKSA] CutoutSkin id kosong atau duplikat '{}'", sk.id));
+            return Err(format!(
+                "[PERIKSA] CutoutSkin id kosong atau duplikat '{}'",
+                sk.id
+            ));
         }
         for ov in &sk.overrides {
             let slot = ov.slot.trim();
@@ -266,7 +272,10 @@ pub fn validate_part_tree_and_skins(
     for pr in presets {
         let pid = pr.id.trim();
         if pid.is_empty() || !preset_ids.insert(pid) {
-            return Err(format!("[PERIKSA] SkinPreset id kosong atau duplikat '{}'", pr.id));
+            return Err(format!(
+                "[PERIKSA] SkinPreset id kosong atau duplikat '{}'",
+                pr.id
+            ));
         }
         for sk_ref in &pr.skins {
             let trimmed = sk_ref.trim();
@@ -530,7 +539,12 @@ pub fn resolve_skin_preset_and_swap<'a>(
     if let Some(sw) = override_swap {
         merged_entries.extend(sw.entries.clone());
     }
-    (slot_overrides, PaletteSwapSpec { entries: merged_entries })
+    (
+        slot_overrides,
+        PaletteSwapSpec {
+            entries: merged_entries,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -541,14 +555,26 @@ mod tests {
     fn part_tree_rejects_cycles_and_excess_depth_with_periksa() {
         let cyclic = vec![
             PartTreeNodeSpec {
-                id: "a".into(), parent: Some("b".into()), slot: None, bone: None,
-                local_offset: [0.0; 3], local_rot_deg: [0.0; 3], local_scale: [1.0; 3],
-                z_order: 0, visible: true,
+                id: "a".into(),
+                parent: Some("b".into()),
+                slot: None,
+                bone: None,
+                local_offset: [0.0; 3],
+                local_rot_deg: [0.0; 3],
+                local_scale: [1.0; 3],
+                z_order: 0,
+                visible: true,
             },
             PartTreeNodeSpec {
-                id: "b".into(), parent: Some("a".into()), slot: None, bone: None,
-                local_offset: [0.0; 3], local_rot_deg: [0.0; 3], local_scale: [1.0; 3],
-                z_order: 0, visible: true,
+                id: "b".into(),
+                parent: Some("a".into()),
+                slot: None,
+                bone: None,
+                local_offset: [0.0; 3],
+                local_rot_deg: [0.0; 3],
+                local_scale: [1.0; 3],
+                z_order: 0,
+                visible: true,
             },
         ];
         let err = validate_part_tree_and_skins(&cyclic, &[], &[], &[]).unwrap_err();
@@ -569,7 +595,10 @@ mod tests {
             })
             .collect();
         let err_deep = validate_part_tree_and_skins(&deep, &[], &[], &[]).unwrap_err();
-        assert!(err_deep.contains("[PERIKSA]"), "expected depth [PERIKSA], got {err_deep}");
+        assert!(
+            err_deep.contains("[PERIKSA]"),
+            "expected depth [PERIKSA], got {err_deep}"
+        );
     }
 
     #[test]
@@ -579,30 +608,54 @@ mod tests {
         // Pixel 2: slightly darker shaded red #cc0000 (within tolerance 0.14, tests preserve_luma)
         // Pixel 3: #00ff00 (green -> erased with #00000000)
         let mut rgba = vec![
-            0xff, 0x00, 0x00, 255,
-            0x00, 0x00, 0xff, 255,
-            0xcc, 0x00, 0x00, 255,
-            0x00, 0xff, 0x00, 255,
+            0xff, 0x00, 0x00, 255, 0x00, 0x00, 0xff, 255, 0xcc, 0x00, 0x00, 255, 0x00, 0xff, 0x00,
+            255,
         ];
         let swap = PaletteSwapSpec {
             entries: vec![
                 // Cross-swap red <-> blue simultaneously (must NOT chain into all-red or all-blue!)
-                PaletteSwapEntry { from: "#ff0000".into(), to: "#0000ff".into(), tolerance: 0.14, preserve_luma: true },
-                PaletteSwapEntry { from: "#0000ff".into(), to: "#ff0000".into(), tolerance: 0.05, preserve_luma: false },
-                PaletteSwapEntry { from: "#00ff00".into(), to: "#00000000".into(), tolerance: 0.04, preserve_luma: false },
+                PaletteSwapEntry {
+                    from: "#ff0000".into(),
+                    to: "#0000ff".into(),
+                    tolerance: 0.14,
+                    preserve_luma: true,
+                },
+                PaletteSwapEntry {
+                    from: "#0000ff".into(),
+                    to: "#ff0000".into(),
+                    tolerance: 0.05,
+                    preserve_luma: false,
+                },
+                PaletteSwapEntry {
+                    from: "#00ff00".into(),
+                    to: "#00000000".into(),
+                    tolerance: 0.04,
+                    preserve_luma: false,
+                },
             ],
         };
         let changed = apply_palette_swap_rgba(&mut rgba, &swap);
         assert_eq!(changed, 4);
 
         // Pixel 0 (was pure red) -> became blue-dominant (NOT chained back to red!)
-        assert!(rgba[2] > 200 && rgba[0] < 40, "expected blue at px0, got {:?}", &rgba[0..4]);
+        assert!(
+            rgba[2] > 200 && rgba[0] < 40,
+            "expected blue at px0, got {:?}",
+            &rgba[0..4]
+        );
         // Pixel 1 (was pure blue) -> became red-dominant
-        assert!(rgba[4] > 200 && rgba[6] < 40, "expected red at px1, got {:?}", &rgba[4..8]);
+        assert!(
+            rgba[4] > 200 && rgba[6] < 40,
+            "expected red at px1, got {:?}",
+            &rgba[4..8]
+        );
         // Pixel 2 (darker red shadow) -> blue shadow darker than Pixel 0 blue thanks to preserve_luma!
         let l0 = srgb_u8_to_oklab([rgba[0], rgba[1], rgba[2]]).l;
         let l2 = srgb_u8_to_oklab([rgba[8], rgba[9], rgba[10]]).l;
-        assert!(l2 < l0 - 0.03, "preserve_luma should keep shaded pixel darker: l2={l2:.3} l0={l0:.3}");
+        assert!(
+            l2 < l0 - 0.03,
+            "preserve_luma should keep shaded pixel darker: l2={l2:.3} l0={l0:.3}"
+        );
         assert!(rgba[10] > rgba[8] + 60, "px2 should stay in blue hue");
         // Pixel 3 (green) -> erased alpha = 0
         assert_eq!(&rgba[12..16], &[0, 0, 0, 0]);

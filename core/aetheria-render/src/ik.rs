@@ -23,7 +23,11 @@ pub fn rotation_from_limb_axis(dir: Vec3, hint_z: Vec3, down_axis: bool) -> Quat
     }
     let mut z_axis = hint_z - y_axis * hint_z.dot(y_axis);
     if z_axis.length_squared() < 1e-6 {
-        let fallback = if y_axis.z.abs() < 0.9 { Vec3::Z } else { Vec3::X };
+        let fallback = if y_axis.z.abs() < 0.9 {
+            Vec3::Z
+        } else {
+            Vec3::X
+        };
         z_axis = fallback - y_axis * fallback.dot(y_axis);
     }
     z_axis = z_axis.normalize();
@@ -187,7 +191,8 @@ pub fn solve_ccd_ik_chain(
                 pitch = pitch.clamp(lim.min_pitch, lim.max_pitch);
                 yaw = yaw.clamp(lim.min_yaw, lim.max_yaw);
             }
-            local_rots[i] = Quat::from_euler(glam::EulerRot::YXZ, yaw, pitch, roll * 0.25).normalize();
+            local_rots[i] =
+                Quat::from_euler(glam::EulerRot::YXZ, yaw, pitch, roll * 0.25).normalize();
             fk(&local_rots, &mut positions);
         }
     }
@@ -243,7 +248,11 @@ mod tests {
         let target = Vec3::new(0.18, 0.48, 0.24);
         let (rots, positions) = solve_ccd_ik_chain(Vec3::ZERO, &offsets, &limits, target, 24);
         let err = positions[3].distance(target);
-        assert!(err < 0.015, "expected CCD tip error < 15mm, got {:.4}m", err);
+        assert!(
+            err < 0.015,
+            "expected CCD tip error < 15mm, got {:.4}m",
+            err
+        );
         for (r, lim) in rots.iter().zip(limits.iter()) {
             let (yaw, pitch, _) = r.to_euler(glam::EulerRot::YXZ);
             assert!(pitch >= lim.min_pitch - 1e-3 && pitch <= lim.max_pitch + 1e-3);

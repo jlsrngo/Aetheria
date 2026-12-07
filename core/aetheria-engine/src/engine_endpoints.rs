@@ -81,9 +81,7 @@ pub async fn handle_fallback(req: Request) -> Response {
                 .timeout(Duration::from_secs(60))
                 .build()
                 .unwrap_or_default();
-            if let Ok(body_bytes) =
-                axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await
-            {
+            if let Ok(body_bytes) = axum::body::to_bytes(req.into_body(), 16 * 1024 * 1024).await {
                 let req_method = reqwest::Method::from_bytes(method.as_str().as_bytes())
                     .unwrap_or(reqwest::Method::GET);
                 if let Ok(r) = client
@@ -119,8 +117,7 @@ mod tests {
 
     #[tokio::test]
     async fn local_dispatch_reaches_router_without_socket() {
-        let (unauth_status, _, _) =
-            handle_local_request("GET", "/api/health", vec![], None).await;
+        let (unauth_status, _, _) = handle_local_request("GET", "/api/health", vec![], None).await;
         assert_eq!(unauth_status, 401);
 
         let (status, _, body) =
@@ -243,4 +240,3 @@ mod tests {
             .starts_with("data:audio/wav;base64,"));
     }
 }
-

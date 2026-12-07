@@ -15,7 +15,9 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 pub use super::watcher_classifier::classify_document;
-use super::watcher_classifier::{is_internal_deliverable, is_supported_document_ext, DetectedDocument};
+use super::watcher_classifier::{
+    is_internal_deliverable, is_supported_document_ext, DetectedDocument,
+};
 
 #[derive(Debug, Default, Clone)]
 struct DirectoryWatchEntry {
@@ -57,11 +59,7 @@ fn list_candidate_files(workspace_dir: &str) -> Vec<(String, String, u64)> {
             continue;
         }
         let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-        results.push((
-            name.to_string(),
-            path.to_string_lossy().to_string(),
-            size,
-        ));
+        results.push((name.to_string(), path.to_string_lossy().to_string(), size));
     }
     results.sort_by(|a, b| a.0.cmp(&b.0));
     results
@@ -95,7 +93,8 @@ pub fn scan_workspace_directory(workspace_dir: &str, detect_all_on_first_scan: b
         let entry = reg.entry(norm_dir.clone()).or_default();
 
         // Prune pending documents that were deleted from disk
-        let current_names: HashSet<String> = current_files.iter().map(|(n, _, _)| n.clone()).collect();
+        let current_names: HashSet<String> =
+            current_files.iter().map(|(n, _, _)| n.clone()).collect();
         entry
             .pending_detected
             .retain(|doc| current_names.contains(&doc.filename));
@@ -215,7 +214,11 @@ mod tests {
 
         // 2. Drop 3 new administrative files + 1 internal deliverable
         std::fs::write(temp_dir.join("INV-2026-881.pdf"), "Vendor Invoice PDF").unwrap();
-        std::fs::write(temp_dir.join("bank_statement_october.pdf"), "Bank Statement").unwrap();
+        std::fs::write(
+            temp_dir.join("bank_statement_october.pdf"),
+            "Bank Statement",
+        )
+        .unwrap();
         std::fs::write(temp_dir.join("pos_receipt_shift1.jpg"), "Receipt Image").unwrap();
         std::fs::write(
             temp_dir.join("reconciliation_audit_report.xlsx"),
@@ -238,10 +241,8 @@ mod tests {
         assert!(categories.contains(&"RECEIPT"));
 
         // 4. Acknowledge 1 specific file
-        let ack_one = acknowledge_detected_documents(
-            &dir_str,
-            Some(vec!["INV-2026-881.pdf".to_string()]),
-        );
+        let ack_one =
+            acknowledge_detected_documents(&dir_str, Some(vec!["INV-2026-881.pdf".to_string()]));
         assert_eq!(ack_one["remainingPending"].as_u64().unwrap_or(99), 2);
 
         // 5. Acknowledge all remaining files

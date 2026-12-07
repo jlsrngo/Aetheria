@@ -49,24 +49,57 @@ fn measure_entry(name: &str, params: &str, m: &MeshData) -> GoldenEntry {
 fn capture_m0_golden_geometry_baseline() {
     let mut entries = Vec::new();
     for (r, rings, segs) in [(0.5f32, 8u32, 12u32), (1.0, 12, 16), (0.25, 6, 8)] {
-        entries.push(measure_entry("mesh::uv_sphere", &format!("r={r},rings={rings},segs={segs}"), &uv_sphere(r, rings, segs)));
+        entries.push(measure_entry(
+            "mesh::uv_sphere",
+            &format!("r={r},rings={rings},segs={segs}"),
+            &uv_sphere(r, rings, segs),
+        ));
     }
     for (r, h, segs) in [(0.15f32, 0.6f32, 10u32), (0.25, 1.2, 16), (0.1, 0.4, 8)] {
-        entries.push(measure_entry("mesh::capsule", &format!("r={r},h={h},segs={segs}"), &capsule(r, h, segs, 4, true)));
+        entries.push(measure_entry(
+            "mesh::capsule",
+            &format!("r={r},h={h},segs={segs}"),
+            &capsule(r, h, segs, 4, true),
+        ));
     }
-    for (rb, rt, h, segs) in [(0.2f32, 0.1f32, 0.8f32, 10u32), (0.3, 0.15, 1.0, 16), (0.1, 0.05, 0.5, 8)] {
-        entries.push(measure_entry("mesh::tapered_limb", &format!("rb={rb},rt={rt},h={h},segs={segs}"), &tapered_limb(rb, rt, h, segs)));
+    for (rb, rt, h, segs) in [
+        (0.2f32, 0.1f32, 0.8f32, 10u32),
+        (0.3, 0.15, 1.0, 16),
+        (0.1, 0.05, 0.5, 8),
+    ] {
+        entries.push(measure_entry(
+            "mesh::tapered_limb",
+            &format!("rb={rb},rt={rt},h={h},segs={segs}"),
+            &tapered_limb(rb, rt, h, segs),
+        ));
     }
     for (hx, hy, hz) in [(0.5f32, 0.5f32, 0.5f32), (1.0, 0.4, 0.6), (0.2, 1.2, 0.3)] {
-        entries.push(measure_entry("mesh::box_mesh", &format!("hx={hx},hy={hy},hz={hz}"), &box_mesh([hx, hy, hz])));
+        entries.push(measure_entry(
+            "mesh::box_mesh",
+            &format!("hx={hx},hy={hy},hz={hz}"),
+            &box_mesh([hx, hy, hz]),
+        ));
     }
     let cube = box_mesh([0.5, 0.5, 0.5]);
     let mut sub_cube = cube.clone();
     apply_modifiers(&mut sub_cube, &[ModifierSpec::Subsurf { level: 1 }], "cube").unwrap();
-    entries.push(measure_entry("mesh_modifiers::subsurf_forma", "level=1", &sub_cube));
+    entries.push(measure_entry(
+        "mesh_modifiers::subsurf_forma",
+        "level=1",
+        &sub_cube,
+    ));
     let mut sol_cube = cube;
-    apply_modifiers(&mut sol_cube, &[ModifierSpec::Solidify { thickness: 0.05 }], "cube").unwrap();
-    entries.push(measure_entry("mesh_modifiers::solidify_forma", "t=0.05", &sol_cube));
+    apply_modifiers(
+        &mut sol_cube,
+        &[ModifierSpec::Solidify { thickness: 0.05 }],
+        "cube",
+    )
+    .unwrap();
+    entries.push(measure_entry(
+        "mesh_modifiers::solidify_forma",
+        "t=0.05",
+        &sol_cube,
+    ));
     let contour = vec![
         Vec2::new(0.0, 0.0),
         Vec2::new(1.0, 0.0),
@@ -74,7 +107,11 @@ fn capture_m0_golden_geometry_baseline() {
         Vec2::new(0.0, 0.6),
     ];
     for d in [0.1f32, 0.25, 0.5] {
-        entries.push(measure_entry("vector2d::extrude_contour_plate", &format!("d={d}"), &extrude_contour_plate(&contour, d)));
+        entries.push(measure_entry(
+            "vector2d::extrude_contour_plate",
+            &format!("d={d}"),
+            &extrude_contour_plate(&contour, d),
+        ));
     }
 
     // Character build median 20-run timing
@@ -90,13 +127,24 @@ fn capture_m0_golden_geometry_baseline() {
     let median_char_ms = times_ms[10];
 
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .parent().unwrap().parent().unwrap()
+        .parent()
+        .unwrap()
+        .parent()
+        .unwrap()
         .join("benchmarks/forma-100/baseline");
     std::fs::create_dir_all(&out_dir).unwrap();
     let doc = serde_json::json!({
         "entries": entries,
         "standardCharacterBuildMedianMs": median_char_ms,
     });
-    std::fs::write(out_dir.join("golden-generators.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
-    println!("GOLDEN_CAPTURED entries={} median_char_ms={:.3}", doc["entries"].as_array().unwrap().len(), median_char_ms);
+    std::fs::write(
+        out_dir.join("golden-generators.json"),
+        serde_json::to_string_pretty(&doc).unwrap(),
+    )
+    .unwrap();
+    println!(
+        "GOLDEN_CAPTURED entries={} median_char_ms={:.3}",
+        doc["entries"].as_array().unwrap().len(),
+        median_char_ms
+    );
 }

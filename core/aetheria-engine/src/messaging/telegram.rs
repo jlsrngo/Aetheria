@@ -288,10 +288,7 @@ pub async fn handle_telegram_message(client: &reqwest::Client, token: &str, msg:
     };
 
     let _ = client
-        .post(format!(
-            "https://api.telegram.org/bot{}/sendMessage",
-            token
-        ))
+        .post(format!("https://api.telegram.org/bot{}/sendMessage", token))
         .json(&json!({
             "chat_id": chat_id,
             "text": reply_text

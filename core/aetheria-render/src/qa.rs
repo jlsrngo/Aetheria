@@ -164,7 +164,11 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
                 (true, pose.foot_ik_l, BoneId::ThighL, BoneId::FootL),
                 (false, pose.foot_ik_r, BoneId::ThighR, BoneId::FootR),
             ] {
-                let prev_slot = if is_left { &mut prev_l_planted } else { &mut prev_r_planted };
+                let prev_slot = if is_left {
+                    &mut prev_l_planted
+                } else {
+                    &mut prev_r_planted
+                };
                 let (pen, slide_opt, clamped, locked) = step_foot_ik_kinematics(
                     &skel,
                     target_opt,
@@ -223,8 +227,10 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
                 && tl.local_t > 0.30
             {
                 let fwd = (skel.bone_rot(BoneId::Root) * Vec3::Z).normalize();
-                let foot_diff = (skel.bone_pos(BoneId::FootL) - skel.bone_pos(BoneId::FootR)).dot(fwd);
-                let hand_diff = (skel.bone_pos(BoneId::HandR) - skel.bone_pos(BoneId::HandL)).dot(fwd);
+                let foot_diff =
+                    (skel.bone_pos(BoneId::FootL) - skel.bone_pos(BoneId::FootR)).dot(fwd);
+                let hand_diff =
+                    (skel.bone_pos(BoneId::HandR) - skel.bone_pos(BoneId::HandL)).dot(fwd);
                 if foot_diff.abs() > 0.16 * scale {
                     walk_contra_samples += 1;
                     if foot_diff * hand_diff < -0.02 {
@@ -263,7 +269,8 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
             1.0
         };
 
-        let contralateral_ok = walk_contra_samples == 0 || (walk_contra_bad * 4 < walk_contra_samples);
+        let contralateral_ok =
+            walk_contra_samples == 0 || (walk_contra_bad * 4 < walk_contra_samples);
 
         let mut status = "pass";
         let mut issues = Vec::new();
@@ -302,7 +309,10 @@ pub fn evaluate_rig_motion_qa(scene: &RigScene, sample_fps: Option<u32>) -> RigQ
             ));
         } else if clamp_frames > 0 {
             status = worst_status(status, "warn");
-            issues.push(format!("ik_clamp: {} frames near max limb extension", clamp_frames));
+            issues.push(format!(
+                "ik_clamp: {} frames near max limb extension",
+                clamp_frames
+            ));
         }
         if !contralateral_ok {
             status = worst_status(status, "fail");
@@ -569,10 +579,18 @@ mod tests {
                     t
                 );
             }
-            let hl = skel.bone_pos(BoneId::ThighL).distance(skel.bone_pos(BoneId::ShinL));
-            let sl = skel.bone_pos(BoneId::ShinL).distance(skel.bone_pos(BoneId::FootL));
-            let hr = skel.bone_pos(BoneId::ThighR).distance(skel.bone_pos(BoneId::ShinR));
-            let sr = skel.bone_pos(BoneId::ShinR).distance(skel.bone_pos(BoneId::FootR));
+            let hl = skel
+                .bone_pos(BoneId::ThighL)
+                .distance(skel.bone_pos(BoneId::ShinL));
+            let sl = skel
+                .bone_pos(BoneId::ShinL)
+                .distance(skel.bone_pos(BoneId::FootL));
+            let hr = skel
+                .bone_pos(BoneId::ThighR)
+                .distance(skel.bone_pos(BoneId::ShinR));
+            let sr = skel
+                .bone_pos(BoneId::ShinR)
+                .distance(skel.bone_pos(BoneId::FootR));
             assert!(
                 (hl - a_props.thigh_len).abs() < 0.005 && (sl - a_props.shin_len).abs() < 0.005,
                 "left leg bone collapse at f={} t={:.3}: ({:.4}, {:.4})",
@@ -591,7 +609,11 @@ mod tests {
             );
         }
         let report = evaluate_rig_motion_qa(&scene, Some(30));
-        assert_eq!(report.status, "pass", "issues: {:?}", report.actors[0].issues);
+        assert_eq!(
+            report.status, "pass",
+            "issues: {:?}",
+            report.actors[0].issues
+        );
         assert!(
             report.actors[0].seam_jump_ratio <= 6.5,
             "expected smooth joy_dance without seam jump, got {:.2}x",

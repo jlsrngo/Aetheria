@@ -23,7 +23,7 @@ use forma_core::ops::{
 };
 use forma_core::scene::{Scene, SceneTransaction};
 use forma_core::selector::{EdgeSelector, FaceSelector};
-use forma_core::spatial::{clearance, classify_contact, ClearanceReport, ContactKind};
+use forma_core::spatial::{classify_contact, clearance, ClearanceReport, ContactKind};
 
 #[inline]
 pub fn y_up_to_z_up(p: [f32; 3]) -> FVec3 {
@@ -129,9 +129,8 @@ pub fn forma_bevel(
     }
     let sel = EdgeSelector::parse_simple(selector).map_err(|e| format!("[PERIKSA] {e}"))?;
     let poly = mesh_data_to_poly_mesh(mesh);
-    let (res, _warn) =
-        bevel_edges_with_warning(&poly, &sel, width, segments.clamp(1, 8), 2)
-            .map_err(|e| format!("[PERIKSA] {e}"))?;
+    let (res, _warn) = bevel_edges_with_warning(&poly, &sel, width, segments.clamp(1, 8), 2)
+        .map_err(|e| format!("[PERIKSA] {e}"))?;
     Ok(poly_mesh_to_mesh_data(&res))
 }
 
@@ -141,13 +140,11 @@ pub fn forma_shell(mesh: &MeshData, thickness: f64, open_top: bool) -> Result<Me
     Ok(poly_mesh_to_mesh_data(&res))
 }
 
-pub fn forma_extrude_faces(
-    mesh: &MeshData,
-    selector: &str,
-    dist: f64,
-) -> Result<MeshData, String> {
+pub fn forma_extrude_faces(mesh: &MeshData, selector: &str, dist: f64) -> Result<MeshData, String> {
     if !dist.is_finite() || dist.abs() <= 1e-7 {
-        return Err(format!("[PERIKSA] extrude dist must be non-zero finite (got {dist})"));
+        return Err(format!(
+            "[PERIKSA] extrude dist must be non-zero finite (got {dist})"
+        ));
     }
     let sel = FaceSelector::parse_simple(selector).map_err(|e| format!("[PERIKSA] {e}"))?;
     let poly = mesh_data_to_poly_mesh(mesh);
@@ -295,8 +292,8 @@ mod full_forma_bridge {
     use forma_core::remesh::remesh_voxel;
     use forma_core::render::{render_blueprint_svg_string_with_unit, render_quad_png_bytes};
     use forma_core::uv::{unwrap_lscm, UvStats};
-    pub use forma_core::{MeshFeatures, Unit};
     use forma_core::PolyMesh;
+    pub use forma_core::{MeshFeatures, Unit};
     pub use forma_lang::workflow::{
         eval_with_critique, inspect_mesh_bytes, process_mesh_bytes, EvalCritiqueResult,
         ExportTarget, InspectQuery, MeshInspectSummary, MeshProcessRequest, MeshProcessResult,
@@ -521,8 +518,8 @@ mod full_forma_bridge {
             return Err("[PERIKSA] solidify_mesh requires non-empty mesh".into());
         }
         let poly = mesh_data_to_poly_mesh(mesh);
-        let res =
-            solidify_mesh(&poly, thickness, offset, open_top, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+        let res = solidify_mesh(&poly, thickness, offset, open_top, 2)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
         Ok(poly_mesh_to_mesh_data(&res))
     }
 
@@ -558,7 +555,8 @@ mod full_forma_bridge {
             return Err("[PERIKSA] uv_unwrap requires non-empty mesh".into());
         }
         let mut poly = mesh_data_to_poly_mesh(mesh);
-        let stats = unwrap_lscm(&mut poly, angle_deg, margin).map_err(|e| format!("[PERIKSA] {e}"))?;
+        let stats =
+            unwrap_lscm(&mut poly, angle_deg, margin).map_err(|e| format!("[PERIKSA] {e}"))?;
         Ok((poly_mesh_to_mesh_data(&poly), stats))
     }
 
@@ -582,14 +580,16 @@ mod full_forma_bridge {
                 .map_err(|e| format!("[PERIKSA] {e}")),
             "3mf" => {
                 let pid = printer_id.unwrap_or(DEFAULT_PRINTER_ID);
-                let printer = get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
+                let printer =
+                    get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
                 let material = default_material_for_printer(printer);
                 let opts = Export3mfOptions {
                     scale_to_mm: unit.meters_per_unit() * 1000.0,
                     include_thumbnail: false,
                     ..Default::default()
                 };
-                export_3mf_bytes(&poly, printer, material, &opts).map_err(|e| format!("[PERIKSA] {e}"))
+                export_3mf_bytes(&poly, printer, material, &opts)
+                    .map_err(|e| format!("[PERIKSA] {e}"))
             }
             other => export_mesh_bytes_with_unit(&poly, other, unit)
                 .map_err(|e| format!("[PERIKSA] {e}")),
@@ -623,7 +623,8 @@ mod full_forma_bridge {
         material_id: Option<&str>,
     ) -> Result<DfmReport, String> {
         let pid = printer_id.unwrap_or(DEFAULT_PRINTER_ID);
-        let printer = get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
+        let printer =
+            get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
         let material = if let Some(mid) = material_id {
             get_material(mid).ok_or_else(|| format!("[PERIKSA] unknown material '{mid}'"))?
         } else {
@@ -693,7 +694,9 @@ mod full_forma_bridge {
         verify_uv_layout(&poly)
     }
 
-    pub fn forma_process_mesh_bytes(req: MeshProcessRequest<'_>) -> Result<MeshProcessResult, String> {
+    pub fn forma_process_mesh_bytes(
+        req: MeshProcessRequest<'_>,
+    ) -> Result<MeshProcessResult, String> {
         process_mesh_bytes(req).map_err(|e| format!("[PERIKSA] {e}"))
     }
 
@@ -701,7 +704,13 @@ mod full_forma_bridge {
         script: &str,
         dialect: Dialect,
         strict: bool,
-    ) -> Result<(crate::parametric::forma_bridge::FormaSceneSession, EvalCritiqueResult), String> {
+    ) -> Result<
+        (
+            crate::parametric::forma_bridge::FormaSceneSession,
+            EvalCritiqueResult,
+        ),
+        String,
+    > {
         let mut session = crate::parametric::forma_bridge::FormaSceneSession::new();
         let res = eval_with_critique(&mut session.scene, dialect, script, strict)
             .map_err(|e| format!("[PERIKSA] {e}"))?;
@@ -781,7 +790,10 @@ mod full_forma_bridge {
         Ok(poly_mesh_to_mesh_data(&poly))
     }
 
-    pub fn forma_revolve_profile(profile_ry: &[(f32, f32)], segs: usize) -> Result<MeshData, String> {
+    pub fn forma_revolve_profile(
+        profile_ry: &[(f32, f32)],
+        segs: usize,
+    ) -> Result<MeshData, String> {
         let pts: Vec<(f64, f64)> = profile_ry
             .iter()
             .map(|&(r, y)| (r.max(0.0) as f64, y as f64))
@@ -849,7 +861,11 @@ mod full_forma_bridge {
     }
 
     /// Deterministic organic cloth-fold displacement via Forma Core's 3D procedural noise deformer.
-    pub fn forma_cloth_folds_mesh(mesh: &MeshData, amp: f32, freq: f32) -> Result<MeshData, String> {
+    pub fn forma_cloth_folds_mesh(
+        mesh: &MeshData,
+        amp: f32,
+        freq: f32,
+    ) -> Result<MeshData, String> {
         if amp <= 1e-6 {
             return Ok(mesh.clone());
         }
@@ -880,8 +896,9 @@ mod full_forma_bridge {
                 .map_err(|e| format!("[PERIKSA] {e}"))?;
         }
         if twist_deg.abs() > 1e-6 {
-            poly = forma_core::deform::deform_simple(&poly, "twist", 'z', twist_deg as f64, 1.0, 2, 2)
-                .map_err(|e| format!("[PERIKSA] {e}"))?;
+            poly =
+                forma_core::deform::deform_simple(&poly, "twist", 'z', twist_deg as f64, 1.0, 2, 2)
+                    .map_err(|e| format!("[PERIKSA] {e}"))?;
         }
         Ok(poly_mesh_to_mesh_data(&poly))
     }
@@ -1028,7 +1045,12 @@ impl FormaSceneSession {
             ));
         }
         let tx = self.scene.begin_transaction();
-        let res = match forma_lang::workflow::eval_with_critique(&mut self.scene, dialect, code, strict) {
+        let res = match forma_lang::workflow::eval_with_critique(
+            &mut self.scene,
+            dialect,
+            code,
+            strict,
+        ) {
             Ok(r) => r,
             Err(e) => {
                 // Persistent sessions must never keep partial state from a failed script.
@@ -1049,10 +1071,14 @@ impl FormaSceneSession {
     }
 
     pub fn inspect(&self, query: forma_lang::workflow::InspectQuery<'_>) -> Result<String, String> {
-        forma_lang::workflow::inspect_route(&self.scene, query).map_err(|e| format!("[PERIKSA] {e}"))
+        forma_lang::workflow::inspect_route(&self.scene, query)
+            .map_err(|e| format!("[PERIKSA] {e}"))
     }
 
-    pub fn features(&self, part: Option<&str>) -> Result<(&str, &forma_core::MeshFeatures), String> {
+    pub fn features(
+        &self,
+        part: Option<&str>,
+    ) -> Result<(&str, &forma_core::MeshFeatures), String> {
         self.scene
             .features(part)
             .map_err(|e| format!("[PERIKSA] {e}"))
@@ -1262,8 +1288,8 @@ fn forma_print_profiles_for(
     String,
 > {
     let pid = printer_id.unwrap_or(forma_print::DEFAULT_PRINTER_ID);
-    let printer =
-        forma_print::get_printer(pid).ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
+    let printer = forma_print::get_printer(pid)
+        .ok_or_else(|| format!("[PERIKSA] unknown printer '{pid}'"))?;
     let material = match material_id {
         Some(mid) => forma_print::get_material(mid)
             .ok_or_else(|| format!("[PERIKSA] unknown material '{mid}'"))?,
@@ -1310,8 +1336,8 @@ impl FormaPrintJob {
         printer_id: Option<&str>,
         material_id: Option<&str>,
     ) -> Result<Self, String> {
-        let loaded =
-            forma_print::load_mesh_bytes(bytes, ext, label).map_err(|e| format!("[PERIKSA] {e}"))?;
+        let loaded = forma_print::load_mesh_bytes(bytes, ext, label)
+            .map_err(|e| format!("[PERIKSA] {e}"))?;
         Self::resolve(loaded, unit, scale, printer_id, material_id)
     }
 
@@ -1327,9 +1353,11 @@ impl FormaPrintJob {
 
     /// `print_check`: 9-check DFM audit + optional diagnostic heatmap PNG.
     pub fn check(&self, heatmap_size: Option<usize>) -> Result<FormaPrintArtifacts, String> {
-        let report = self
-            .loaded_mm
-            .audit(self.printer, self.material, &forma_print::DfmOptions::default());
+        let report = self.loaded_mm.audit(
+            self.printer,
+            self.material,
+            &forma_print::DfmOptions::default(),
+        );
         let heatmap_png = match heatmap_size {
             Some(sz) => Some(
                 self.loaded_mm
@@ -1354,7 +1382,11 @@ impl FormaPrintJob {
     ) -> Result<FormaPrintArtifacts, String> {
         let (oriented, mut orient_res) = self
             .loaded_mm
-            .auto_orient_mm(self.printer, self.material, &forma_print::DfmOptions::default())
+            .auto_orient_mm(
+                self.printer,
+                self.material,
+                &forma_print::DfmOptions::default(),
+            )
             .map_err(|e| format!("[PERIKSA] {e}"))?;
         let output_bytes = match out_ext {
             Some(ext) => {
@@ -1397,7 +1429,11 @@ impl FormaPrintJob {
     pub fn export(&self, ext: &str, orient: bool) -> Result<FormaPrintArtifacts, String> {
         let target = if orient {
             self.loaded_mm
-                .auto_orient_mm(self.printer, self.material, &forma_print::DfmOptions::default())
+                .auto_orient_mm(
+                    self.printer,
+                    self.material,
+                    &forma_print::DfmOptions::default(),
+                )
                 .map_err(|e| format!("[PERIKSA] {e}"))?
                 .0
         } else {

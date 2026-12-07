@@ -69,8 +69,11 @@ fn find_first_url_with_ext(html: &str, prefixes: &[&str], exts: &[&str]) -> Opti
 }
 
 pub(crate) fn select_best_pinterest_mp4_url(html: &str) -> Option<String> {
-    let candidates =
-        collect_urls_with_ext(html, &["https://v1.pinimg.com/", "https://v.pinimg.com/"], &[".mp4"]);
+    let candidates = collect_urls_with_ext(
+        html,
+        &["https://v1.pinimg.com/", "https://v.pinimg.com/"],
+        &[".mp4"],
+    );
     let mut best: Option<(i32, String)> = None;
 
     for url in candidates {
@@ -104,7 +107,10 @@ pub(crate) fn select_best_pinterest_mp4_url(html: &str) -> Option<String> {
             score += 20;
         }
 
-        if best.as_ref().is_none_or(|(best_score, _)| score > *best_score) {
+        if best
+            .as_ref()
+            .is_none_or(|(best_score, _)| score > *best_score)
+        {
             best = Some((score, url));
         }
     }
@@ -354,7 +360,10 @@ pub(crate) async fn extract_compact_contact_sheet_ffmpeg(
     if bytes.is_empty() {
         return None;
     }
-    Some(format!("data:image/jpeg;base64,{}", BASE64_STANDARD.encode(&bytes)))
+    Some(format!(
+        "data:image/jpeg;base64,{}",
+        BASE64_STANDARD.encode(&bytes)
+    ))
 }
 
 fn parse_ffmpeg_duration_stderr(stderr: &str) -> Option<f64> {
@@ -389,7 +398,11 @@ pub(crate) fn probe_video_duration_secs(ffmpeg_bin: &Path, video_path: &Path) ->
 }
 
 fn probe_video_dimensions_sync(ffmpeg_bin: &Path, video_path: &Path) -> Option<(u32, u32)> {
-    let ffprobe_name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+    let ffprobe_name = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    };
     let ffprobe_path = ffmpeg_bin
         .parent()
         .map(|p| p.join(ffprobe_name))
@@ -449,7 +462,9 @@ pub async fn process_social_links(
     let mut image_urls = Vec::new();
 
     for word in prompt_text.split_whitespace() {
-        let clean_url = word.trim_matches(|c: char| c == '(' || c == ')' || c == '<' || c == '>' || c == '"' || c == '\'');
+        let clean_url = word.trim_matches(|c: char| {
+            c == '(' || c == ')' || c == '<' || c == '>' || c == '"' || c == '\''
+        });
         if clean_url.contains("tiktok.com/") {
             if let Ok(resp) = reqwest::Client::new()
                 .get("https://www.tikwm.com/api/")
@@ -468,8 +483,9 @@ pub async fn process_social_links(
                         .unwrap_or("creator");
                     let play_url = data.get("play").and_then(|v| v.as_str()).unwrap_or("");
 
-                    let ref_dir = crate::tool::path_guard::resolve_isolated_path(workspace_dir, "ref")
-                        .unwrap_or_else(|_| Path::new(workspace_dir).join("ref"));
+                    let ref_dir =
+                        crate::tool::path_guard::resolve_isolated_path(workspace_dir, "ref")
+                            .unwrap_or_else(|_| Path::new(workspace_dir).join("ref"));
                     let _ = std::fs::create_dir_all(&ref_dir);
                     let mp4_path = ref_dir.join("ref_tiktok.mp4");
                     let sheet_path = ref_dir.join("ref_tiktok_contact_sheet.jpg");
@@ -481,9 +497,12 @@ pub async fn process_social_links(
                     if !play_url.is_empty() {
                         if let Ok(vid_resp) = reqwest::get(play_url).await {
                             if let Ok(vid_bytes) = vid_resp.bytes().await {
-                                if !vid_bytes.is_empty() && std::fs::write(&mp4_path, &vid_bytes).is_ok() {
+                                if !vid_bytes.is_empty()
+                                    && std::fs::write(&mp4_path, &vid_bytes).is_ok()
+                                {
                                     has_mp4 = true;
-                                    let (d, dims) = probe_video_meta_async(ffmpeg_bin, &mp4_path).await;
+                                    let (d, dims) =
+                                        probe_video_meta_async(ffmpeg_bin, &mp4_path).await;
                                     if d > 0.4 {
                                         probed_dur = d;
                                     }
@@ -885,4 +904,3 @@ mod tests {
         );
     }
 }
-

@@ -15,7 +15,10 @@ pub fn resolve_workspace_root(explicit: Option<&str>) -> Result<PathBuf, String>
             .ok_or_else(|| "No active workspace configured".to_string())?
     };
     if !cand.is_dir() {
-        return Err(format!("Workspace directory does not exist: {}", cand.display()));
+        return Err(format!(
+            "Workspace directory does not exist: {}",
+            cand.display()
+        ));
     }
     Ok(cand)
 }
@@ -59,7 +62,13 @@ pub fn gen_id(prefix: &str) -> String {
     let ms = now_ms();
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let pid = std::process::id();
-    format!("{}_{:x}{:04x}{:04x}", prefix, ms, pid & 0xffff, seq & 0xffff)
+    format!(
+        "{}_{:x}{:04x}{:04x}",
+        prefix,
+        ms,
+        pid & 0xffff,
+        seq & 0xffff
+    )
 }
 
 pub fn home_dir() -> PathBuf {
@@ -150,8 +159,12 @@ pub fn project_root() -> PathBuf {
     candidates
         .into_iter()
         .find(|dir| {
-            dir.join("core").join("aetheria-engine").join("Cargo.toml").is_file()
-                || (dir.join("apps").join("package.json").is_file() && dir.join("Cargo.toml").is_file())
+            dir.join("core")
+                .join("aetheria-engine")
+                .join("Cargo.toml")
+                .is_file()
+                || (dir.join("apps").join("package.json").is_file()
+                    && dir.join("Cargo.toml").is_file())
                 || dir.join("apps").join("public").is_dir()
         })
         .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
@@ -264,7 +277,12 @@ mod tests {
         let parent_escape = base.join("..").join("secret.txt");
         assert!(!contains_path(&base, &parent_escape));
 
-        let nested_escape = base.join("sub").join("..").join("..").join("etc").join("passwd");
+        let nested_escape = base
+            .join("sub")
+            .join("..")
+            .join("..")
+            .join("etc")
+            .join("passwd");
         assert!(!contains_path(&base, &nested_escape));
     }
 
@@ -301,7 +319,10 @@ mod tests {
     fn test_project_root_finds_engine_root() {
         let root = project_root();
         assert!(
-            root.join("core").join("aetheria-engine").join("Cargo.toml").is_file()
+            root.join("core")
+                .join("aetheria-engine")
+                .join("Cargo.toml")
+                .is_file()
                 || root.join("apps").join("package.json").is_file(),
             "project_root() returned {} which does not look like the engine repo root",
             root.display()
@@ -311,7 +332,11 @@ mod tests {
     #[test]
     fn test_render_cache_dir_exists() {
         let dir = render_cache_dir();
-        assert!(dir.is_dir(), "render_cache_dir() returned {} which is not a directory", dir.display());
+        assert!(
+            dir.is_dir(),
+            "render_cache_dir() returned {} which is not a directory",
+            dir.display()
+        );
         assert!(dir.ends_with(Path::new("AetheriaNexus").join("bundle")));
     }
 }
@@ -322,7 +347,11 @@ pub fn log_engine(category: &str, message: &str) {
     println!("{}", line);
     let _ = std::io::stdout().flush();
     let log_file = aetheria_dot_dir().join("engine.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(log_file) {
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(log_file)
+    {
         let _ = writeln!(f, "{}", line);
     }
 }

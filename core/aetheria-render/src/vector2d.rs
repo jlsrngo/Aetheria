@@ -24,28 +24,56 @@ pub struct Vector2dSpec {
     pub width: f32,
 }
 
-fn default_shape() -> String { "ellipse".to_string() }
-fn default_vec_size() -> [f32; 2] { [0.16, 0.24] }
-fn default_true() -> bool { true }
-fn default_width() -> f32 { 0.06 }
+fn default_shape() -> String {
+    "ellipse".to_string()
+}
+fn default_vec_size() -> [f32; 2] {
+    [0.16, 0.24]
+}
+fn default_true() -> bool {
+    true
+}
+fn default_width() -> f32 {
+    0.06
+}
 
 impl Vector2dSpec {
     pub fn validate(&self, ctx: &str) -> Result<(), String> {
         let s = self.shape.trim().to_ascii_lowercase();
-        if !matches!(s.as_str(), "ellipse" | "circle" | "capsule" | "teardrop" | "star" | "freehand" | "ribbon" | "ribbon_2d") {
+        if !matches!(
+            s.as_str(),
+            "ellipse"
+                | "circle"
+                | "capsule"
+                | "teardrop"
+                | "star"
+                | "freehand"
+                | "ribbon"
+                | "ribbon_2d"
+        ) {
             return Err(format!(
                 "[PERIKSA] {ctx}.vector2d.shape='{s}' tidak dikenal (valid: ellipse, capsule, teardrop, star, freehand, ribbon)"
             ));
         }
         if matches!(s.as_str(), "freehand" | "ribbon" | "ribbon_2d") {
             if self.stroke_points.len() < 2 || self.stroke_points.len() > 64 {
-                return Err(format!("[PERIKSA] {ctx}.vector2d.strokePoints harus 2..=64"));
+                return Err(format!(
+                    "[PERIKSA] {ctx}.vector2d.strokePoints harus 2..=64"
+                ));
             }
             if !self.width.is_finite() || self.width <= 0.002 || self.width > 1.0 {
-                return Err(format!("[PERIKSA] {ctx}.vector2d.width harus (0.002..=1.0]"));
+                return Err(format!(
+                    "[PERIKSA] {ctx}.vector2d.width harus (0.002..=1.0]"
+                ));
             }
-        } else if !self.size[0].is_finite() || !self.size[1].is_finite() || self.size[0] <= 0.005 || self.size[1] <= 0.005 {
-            return Err(format!("[PERIKSA] {ctx}.vector2d.size harus positif & finite"));
+        } else if !self.size[0].is_finite()
+            || !self.size[1].is_finite()
+            || self.size[0] <= 0.005
+            || self.size[1] <= 0.005
+        {
+            return Err(format!(
+                "[PERIKSA] {ctx}.vector2d.size harus positif & finite"
+            ));
         }
         Ok(())
     }
@@ -123,7 +151,10 @@ pub fn generate_shape_contour(shape: &str, size: [f32; 2]) -> Result<Vec<Vec2>, 
 /// Builds a double-sided front+back polygon mesh from a 2D closed contour (`z = +-half_thick`).
 pub fn extrude_contour_plate(contour: &[Vec2], half_thick: f32) -> MeshData {
     if contour.len() < 3 {
-        return MeshData { vertices: Vec::new(), indices: Vec::new() };
+        return MeshData {
+            vertices: Vec::new(),
+            indices: Vec::new(),
+        };
     }
     let mut min_p = Vec2::splat(f32::INFINITY);
     let mut max_p = Vec2::splat(f32::NEG_INFINITY);
@@ -142,13 +173,37 @@ pub fn extrude_contour_plate(contour: &[Vec2], half_thick: f32) -> MeshData {
 
     // Front +Z fan (center = 0, ring = 1..=n) and Back -Z fan (center = n+1, ring = n+2..=2n+1)
     let to_uv = |p: Vec2| [(p.x - min_p.x) / span.x, 1.0 - (p.y - min_p.y) / span.y];
-    vertices.push(Vertex { pos: [center.x, center.y, half_thick], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: to_uv(center), tangent: [1.0, 0.0, 0.0, 1.0] });
+    vertices.push(Vertex {
+        pos: [center.x, center.y, half_thick],
+        normal: [0.0, 0.0, 1.0],
+        smooth_normal: [0.0, 0.0, 1.0],
+        uv: to_uv(center),
+        tangent: [1.0, 0.0, 0.0, 1.0],
+    });
     for &p in contour {
-        vertices.push(Vertex { pos: [p.x, p.y, half_thick], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: to_uv(p), tangent: [1.0, 0.0, 0.0, 1.0] });
+        vertices.push(Vertex {
+            pos: [p.x, p.y, half_thick],
+            normal: [0.0, 0.0, 1.0],
+            smooth_normal: [0.0, 0.0, 1.0],
+            uv: to_uv(p),
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        });
     }
-    vertices.push(Vertex { pos: [center.x, center.y, -half_thick], normal: [0.0, 0.0, -1.0], smooth_normal: [0.0, 0.0, -1.0], uv: to_uv(center), tangent: [-1.0, 0.0, 0.0, 1.0] });
+    vertices.push(Vertex {
+        pos: [center.x, center.y, -half_thick],
+        normal: [0.0, 0.0, -1.0],
+        smooth_normal: [0.0, 0.0, -1.0],
+        uv: to_uv(center),
+        tangent: [-1.0, 0.0, 0.0, 1.0],
+    });
     for &p in contour {
-        vertices.push(Vertex { pos: [p.x, p.y, -half_thick], normal: [0.0, 0.0, -1.0], smooth_normal: [0.0, 0.0, -1.0], uv: to_uv(p), tangent: [-1.0, 0.0, 0.0, 1.0] });
+        vertices.push(Vertex {
+            pos: [p.x, p.y, -half_thick],
+            normal: [0.0, 0.0, -1.0],
+            smooth_normal: [0.0, 0.0, -1.0],
+            uv: to_uv(p),
+            tangent: [-1.0, 0.0, 0.0, 1.0],
+        });
     }
 
     for i in 0..n {
@@ -169,22 +224,35 @@ pub fn extrude_contour_plate(contour: &[Vec2], half_thick: f32) -> MeshData {
 }
 
 /// Builds a double-sided smooth ribbon mesh along 2D stroke points with width `w`.
-pub fn build_ribbon_2d_mesh(stroke_points: &[[f32; 2]], width: f32, smooth: bool) -> Result<MeshData, String> {
+pub fn build_ribbon_2d_mesh(
+    stroke_points: &[[f32; 2]],
+    width: f32,
+    smooth: bool,
+) -> Result<MeshData, String> {
     if stroke_points.len() < 2 || stroke_points.len() > 64 {
         return Err(format!(
             "[PERIKSA] ribbon_2d.strokePoints.len()={} harus dalam 2..=64",
             stroke_points.len()
         ));
     }
-    if stroke_points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+    if stroke_points
+        .iter()
+        .any(|p| !p[0].is_finite() || !p[1].is_finite())
+    {
         return Err("[PERIKSA] ribbon_2d.strokePoints mengandung NaN/Inf".into());
     }
     if !width.is_finite() || width <= 0.002 || width > 1.0 {
-        return Err(format!("[PERIKSA] ribbon_2d.width={width} harus dalam (0.002..=1.0]"));
+        return Err(format!(
+            "[PERIKSA] ribbon_2d.width={width} harus dalam (0.002..=1.0]"
+        ));
     }
 
     let raw: Vec<Vec2> = stroke_points.iter().map(|&p| Vec2::from_array(p)).collect();
-    let pts = if smooth { smooth_polyline_2d(&raw, 4) } else { raw };
+    let pts = if smooth {
+        smooth_polyline_2d(&raw, 4)
+    } else {
+        raw
+    };
     let hw = width * 0.5;
     let mut vertices = Vec::with_capacity(pts.len() * 2);
     let mut indices = Vec::with_capacity(pts.len().saturating_sub(1) * 6);
@@ -193,13 +261,29 @@ pub fn build_ribbon_2d_mesh(stroke_points: &[[f32; 2]], width: f32, smooth: bool
         let prev = pts[i.saturating_sub(1)];
         let next = pts[(i + 1).min(pts.len() - 1)];
         let dir = (next - prev).normalize_or_zero();
-        let perp = if dir.length_squared() > 1e-6 { Vec2::new(-dir.y, dir.x) } else { Vec2::X };
+        let perp = if dir.length_squared() > 1e-6 {
+            Vec2::new(-dir.y, dir.x)
+        } else {
+            Vec2::X
+        };
         let v = i as f32 / (pts.len() - 1).max(1) as f32;
         let taper = (1.0 - 0.25 * v).max(0.2);
         let l = p - perp * hw * taper;
         let r = p + perp * hw * taper;
-        vertices.push(Vertex { pos: [l.x, l.y, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: Vec3::Z.to_array(), uv: [0.0, v], tangent: [1.0, 0.0, 0.0, 1.0] });
-        vertices.push(Vertex { pos: [r.x, r.y, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: Vec3::Z.to_array(), uv: [1.0, v], tangent: [1.0, 0.0, 0.0, 1.0] });
+        vertices.push(Vertex {
+            pos: [l.x, l.y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            smooth_normal: Vec3::Z.to_array(),
+            uv: [0.0, v],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        });
+        vertices.push(Vertex {
+            pos: [r.x, r.y, 0.0],
+            normal: [0.0, 0.0, 1.0],
+            smooth_normal: Vec3::Z.to_array(),
+            uv: [1.0, v],
+            tangent: [1.0, 0.0, 0.0, 1.0],
+        });
     }
     for i in 0..(pts.len().saturating_sub(1) as u32) {
         let a = i * 2;
@@ -221,8 +305,15 @@ mod tests {
             let m = extrude_contour_plate(&c, 0.015);
             assert!(m.vertices.len() > 10 && m.indices.len() > 24);
         }
-        let rib = build_ribbon_2d_mesh(&[[0.0, 0.0], [0.18, -0.1], [0.35, -0.28], [0.45, -0.42]], 0.08, true).unwrap();
+        let rib = build_ribbon_2d_mesh(
+            &[[0.0, 0.0], [0.18, -0.1], [0.35, -0.28], [0.45, -0.42]],
+            0.08,
+            true,
+        )
+        .unwrap();
         assert!(rib.vertices.len() >= 20 && rib.vertices.iter().all(|v| v.pos[0].is_finite()));
-        assert!(generate_shape_contour("bad_shape", [0.1, 0.1]).unwrap_err().contains("[PERIKSA]"));
+        assert!(generate_shape_contour("bad_shape", [0.1, 0.1])
+            .unwrap_err()
+            .contains("[PERIKSA]"));
     }
 }

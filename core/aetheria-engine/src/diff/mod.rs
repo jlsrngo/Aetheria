@@ -12,4 +12,3 @@ pub fn router() -> Router {
         .route("/api/desktop/line-diff", post(line_diff::handle_line_diff))
         .route("/api/diff/line", post(line_diff::handle_line_diff))
 }
-

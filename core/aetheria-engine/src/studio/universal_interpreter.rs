@@ -4,16 +4,16 @@
 //! `UniversalMotionRuntime`, routes `Rig`/`Object`/`Camera` to `aetheria-render` (`RigFilmSpec`),
 //! and compiles `Html2d`/`Svg`/`Text`/`Shape`/`Effects` into synchronized `film.json` + `index.html` + `script/scene1.js`.
 
-use motion_core::{
-    composite_runtime_effects_rgba, migrate_universal_motion_json, EffectPrefixCache,
-    UniversalDomain, UniversalFrameSnapshot, UniversalMotionDoc, UniversalMotionRuntime,
-};
 use aetheria_render::universal_motion_to_rig_film;
 use axum::{
     extract::Query,
     http::{HeaderMap, StatusCode},
     response::IntoResponse,
     Json,
+};
+use motion_core::{
+    composite_runtime_effects_rgba, migrate_universal_motion_json, EffectPrefixCache,
+    UniversalDomain, UniversalFrameSnapshot, UniversalMotionDoc, UniversalMotionRuntime,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -77,7 +77,10 @@ pub fn domain_summary(doc: &UniversalMotionDoc) -> Vec<String> {
     ] {
         let present = match d {
             UniversalDomain::Camera => !doc.cameras.is_empty(),
-            _ => doc.objects.iter().any(|o| o.domain == d) || doc.timeline.iter().any(|t| t.domain == d),
+            _ => {
+                doc.objects.iter().any(|o| o.domain == d)
+                    || doc.timeline.iter().any(|t| t.domain == d)
+            }
         };
         if present {
             let s = serde_json::to_value(d)
@@ -94,7 +97,10 @@ pub fn domain_summary(doc: &UniversalMotionDoc) -> Vec<String> {
 
 /// Validates (migrating v0 if needed) and evaluates one frame via `UniversalMotionRuntime`
 /// plus optional CPU `Effects` preview buffer verification.
-pub fn evaluate_universal_motion_json(raw: Value, t: f32) -> Result<(UniversalMotionDoc, UniversalFrameSnapshot), String> {
+pub fn evaluate_universal_motion_json(
+    raw: Value,
+    t: f32,
+) -> Result<(UniversalMotionDoc, UniversalFrameSnapshot), String> {
     let doc = migrate_universal_motion_json(raw)?;
     let rt = UniversalMotionRuntime::with_builtin_evaluators();
     let mut cache = EffectPrefixCache::default();
@@ -119,7 +125,11 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
     for o in &doc.objects {
         match o.domain {
             UniversalDomain::Html2d => {
-                let label = o.metadata.get("text").and_then(Value::as_str).unwrap_or(&o.id);
+                let label = o
+                    .metadata
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&o.id);
                 html_nodes.push(format!(
                     r###"<div id="dom_{id}" data-domain="html2d" style="position:absolute;left:50%;top:50%;padding:12px 20px;border-radius:12px;background:rgba(15,23,42,0.82);color:#f8fafc;font:600 22px/1.2 sans-serif;transform:translate(-50%,-50%);will-change:transform,opacity,filter;">{label}</div>"###,
                     id = o.id,
@@ -127,7 +137,11 @@ fn generate_html2d_scene_js(doc: &UniversalMotionDoc) -> String {
                 ));
             }
             UniversalDomain::Text => {
-                let label = o.metadata.get("text").and_then(Value::as_str).unwrap_or(&o.kind);
+                let label = o
+                    .metadata
+                    .get("text")
+                    .and_then(Value::as_str)
+                    .unwrap_or(&o.kind);
                 html_nodes.push(format!(
                     r###"<div id="dom_{id}" data-domain="text" style="position:absolute;left:50%;top:18%;color:#ffffff;font:800 42px/1.1 sans-serif;text-shadow:0 4px 18px rgba(0,0,0,0.45);transform:translate(-50%,-50%);will-change:transform,opacity;">{label}</div>"###,
                     id = o.id,
@@ -324,7 +338,10 @@ pub fn compile_universal_motion_to_workspace(
         .map_err(|e| format!("Gagal menulis universal-motion.json: {e}"))?;
 
     let has_rig_or_3d = !doc.actors.is_empty()
-        || doc.objects.iter().any(|o| o.domain == UniversalDomain::Object);
+        || doc
+            .objects
+            .iter()
+            .any(|o| o.domain == UniversalDomain::Object);
     let rig_film_path = if has_rig_or_3d {
         let rig_spec = universal_motion_to_rig_film(&doc, width.max(320), height.max(320))?;
         let p = proj_dir.join("rig-film.json");
@@ -393,8 +410,7 @@ window.__ready = true;
 </html>
 "#
     );
-    std::fs::write(&index_html_path, html)
-        .map_err(|e| format!("Gagal menulis index.html: {e}"))?;
+    std::fs::write(&index_html_path, html).map_err(|e| format!("Gagal menulis index.html: {e}"))?;
 
     Ok(CompiledUniversalProject {
         project_dir: proj_dir.to_string_lossy().to_string(),
@@ -460,12 +476,16 @@ pub async fn handle_compile_universal_motion(
     let ws = req
         .workspace_dir
         .clone()
-        .or_else(|| resolve_active_dir_from_request(&q, &headers).map(|p| p.to_string_lossy().to_string()))
+        .or_else(|| {
+            resolve_active_dir_from_request(&q, &headers).map(|p| p.to_string_lossy().to_string())
+        })
         .unwrap_or_default();
     if ws.trim().is_empty() {
         return (
             StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": "[PERIKSA] workspaceDir aktif diperlukan untuk compile universal motion" })),
+            Json(
+                json!({ "ok": false, "error": "[PERIKSA] workspaceDir aktif diperlukan untuk compile universal motion" }),
+            ),
         );
     }
     let proj = req.project.clone();
@@ -512,7 +532,10 @@ mod tests {
             1280,
         )
         .expect("compile multi-domain doc");
-        assert!(res.rig_film_path.as_ref().is_some_and(|p| PathBuf::from(p).exists()));
+        assert!(res
+            .rig_film_path
+            .as_ref()
+            .is_some_and(|p| PathBuf::from(p).exists()));
         assert!(PathBuf::from(&res.film_json_path).exists());
         assert!(PathBuf::from(&res.index_html_path).exists());
         assert!(PathBuf::from(&res.script_path).exists());
@@ -521,7 +544,10 @@ mod tests {
         assert!(html_txt.contains("window.__filmMeta"));
         assert!(html_txt.contains("window.__ready = true;"));
         let js_txt = std::fs::read_to_string(&res.script_path).unwrap();
-        assert!(js_txt.contains("data-domain=\"effects\"") || !res.active_domains.contains(&"effects".to_string()));
+        assert!(
+            js_txt.contains("data-domain=\"effects\"")
+                || !res.active_domains.contains(&"effects".to_string())
+        );
         assert!(res.active_domains.contains(&"rig".to_string()));
         assert!(res.active_domains.contains(&"html2d".to_string()));
         assert!(res.active_domains.contains(&"svg".to_string()));

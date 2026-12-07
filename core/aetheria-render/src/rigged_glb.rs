@@ -190,7 +190,9 @@ pub fn export_rigged_character_glb_textured(
         .filter(|p| !p.mesh.vertices.is_empty() && !p.mesh.indices.is_empty())
         .collect();
     if non_empty.is_empty() {
-        return Err("[PERIKSA] export_rigged_character_glb requires >= 1 non-empty mesh part".into());
+        return Err(
+            "[PERIKSA] export_rigged_character_glb requires >= 1 non-empty mesh part".into(),
+        );
     }
 
     let bone_segments = skeleton_bone_segments(skel);
@@ -354,12 +356,21 @@ pub fn export_rigged_character_glb_textured(
 
         for (vi, v) in part.mesh.vertices.iter().enumerate() {
             let n = Vec3::from_array(v.normal).normalize_or_zero();
-            let n_arr = if n.length_squared() > 1e-6 { n.to_array() } else { [0.0, 1.0, 0.0] };
+            let n_arr = if n.length_squared() > 1e-6 {
+                n.to_array()
+            } else {
+                [0.0, 1.0, 0.0]
+            };
             let n_unit = Vec3::from_array(n_arr);
             let t_raw = Vec3::new(v.tangent[0], v.tangent[1], v.tangent[2]);
             let t_ortho = (t_raw - n_unit * n_unit.dot(t_raw)).normalize_or_zero();
             let t_arr = if t_ortho.length_squared() > 1e-6 {
-                [t_ortho.x, t_ortho.y, t_ortho.z, if v.tangent[3] < 0.0 { -1.0 } else { 1.0 }]
+                [
+                    t_ortho.x,
+                    t_ortho.y,
+                    t_ortho.z,
+                    if v.tangent[3] < 0.0 { -1.0 } else { 1.0 },
+                ]
             } else {
                 [1.0, 0.0, 0.0, 1.0]
             };
@@ -376,8 +387,7 @@ pub fn export_rigged_character_glb_textured(
                 if part.projected {
                     // Front-hemisphere planar face UV projection: preserve eyes, nose, cheeks, AND
                     // downward-sloping mouth/chin while mapping only the true rear hemisphere to `back_uv`.
-                    let is_back_hemisphere =
-                        v.pos[2] < lcz - 0.015 * lspan_z || n_arr[2] < -0.35;
+                    let is_back_hemisphere = v.pos[2] < lcz - 0.015 * lspan_z || n_arr[2] < -0.35;
                     if let Some(buv) = part.back_uv.filter(|_| is_back_hemisphere) {
                         buv
                     } else {
@@ -409,7 +419,10 @@ pub fn export_rigged_character_glb_textured(
                 if let Some(infs) = weights.get(vi) {
                     for (slot, inf) in infs.iter().take(4).enumerate() {
                         let real_bi = match subset_map.as_ref() {
-                            Some(m) => m.get(inf.bone_idx).copied().unwrap_or(fallback_bone as usize),
+                            Some(m) => m
+                                .get(inf.bone_idx)
+                                .copied()
+                                .unwrap_or(fallback_bone as usize),
                             None => inf.bone_idx,
                         };
                         j4[slot] = (real_bi.min(BONE_COUNT - 1)) as u16;
@@ -445,7 +458,14 @@ pub fn export_rigged_character_glb_textured(
         let acc_uv = add_bv_acc(&uv_bytes, 5126, vcount, "VEC2", None, None);
         let acc_jnt = add_bv_acc(&joint_bytes, 5123, vcount, "VEC4", None, None);
         let acc_wgt = add_bv_acc(&weight_bytes, 5126, vcount, "VEC4", None, None);
-        let acc_idx = add_bv_acc(&idx_bytes, 5125, part.mesh.indices.len(), "SCALAR", None, None);
+        let acc_idx = add_bv_acc(
+            &idx_bytes,
+            5125,
+            part.mesh.indices.len(),
+            "SCALAR",
+            None,
+            None,
+        );
 
         let tex_idx: Option<usize> = if let Some(png) = part.part_texture_png {
             Some(intern_png(&mut embedded_pngs, png))
@@ -477,11 +497,19 @@ pub fn export_rigged_character_glb_textured(
         }
         let mut mat = json!({ "name": part.name, "pbrMetallicRoughness": pbr });
         if let Some(ni) = norm_tex_idx {
-            let scale = if part.normal_scale.is_finite() { part.normal_scale.max(0.0) } else { 1.0 };
+            let scale = if part.normal_scale.is_finite() {
+                part.normal_scale.max(0.0)
+            } else {
+                1.0
+            };
             mat["normalTexture"] = json!({ "index": ni, "scale": scale });
         }
         if let Some(oi) = orm_tex_idx {
-            let strength = if part.ao_strength.is_finite() { part.ao_strength.clamp(0.0, 1.0) } else { 1.0 };
+            let strength = if part.ao_strength.is_finite() {
+                part.ao_strength.clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
             mat["occlusionTexture"] = json!({ "index": oi, "strength": strength });
         }
         if let Some(ei) = emis_tex_idx {
@@ -497,7 +525,11 @@ pub fn export_rigged_character_glb_textured(
         }
         if let Some(ref mt) = part.mtoon {
             uses_mtoon_ext = true;
-            let outline_mode = if mt.outline_width <= 1e-5 { "none" } else { "worldCoordinates" };
+            let outline_mode = if mt.outline_width <= 1e-5 {
+                "none"
+            } else {
+                "worldCoordinates"
+            };
             mat["extensions"] = json!({
                 "VRMC_materials_mtoon": {
                     "specVersion": "1.0",
@@ -536,7 +568,14 @@ pub fn export_rigged_character_glb_textured(
     for t in key_times {
         time_bytes.extend_from_slice(&t.to_le_bytes());
     }
-    let acc_time = add_bv_acc(&time_bytes, 5126, key_times.len(), "SCALAR", None, Some((0.0, 1.5)));
+    let acc_time = add_bv_acc(
+        &time_bytes,
+        5126,
+        key_times.len(),
+        "SCALAR",
+        None,
+        Some((0.0, 1.5)),
+    );
 
     let animated_bones: [(BoneId, [Quat; 4]); 4] = [
         (
@@ -759,7 +798,10 @@ fn sample_clip_node_trs(model: &LoadedGltfModel, t: f32) -> (Vec<Vec3>, Vec<Quat
 
 /// Re-imports an exported `.glb` byte buffer using `LoadedGltfModel::load_from_bytes` and verifies
 /// skins, inverse bind matrices, normalized weights, animation playback, and real mesh deformation.
-pub fn verify_rigged_glb_bytes(glb_bytes: &[u8], label: &str) -> Result<RiggedGlbVerification, String> {
+pub fn verify_rigged_glb_bytes(
+    glb_bytes: &[u8],
+    label: &str,
+) -> Result<RiggedGlbVerification, String> {
     let model = LoadedGltfModel::load_from_bytes(glb_bytes, label)?;
     let mesh_count = model.meshes.len();
     let primitive_count: usize = model.meshes.iter().map(|m| m.primitives.len()).sum();
@@ -994,8 +1036,13 @@ mod tests {
         )
         .expect("export rigged glb");
 
-        let model = LoadedGltfModel::load_from_bytes(&glb, "unit_textured.glb").expect("load textured");
-        assert_eq!(model.textures.len(), 1, "projected PNG texture must be embedded");
+        let model =
+            LoadedGltfModel::load_from_bytes(&glb, "unit_textured.glb").expect("load textured");
+        assert_eq!(
+            model.textures.len(),
+            1,
+            "projected PNG texture must be embedded"
+        );
 
         let ver = verify_rigged_glb_bytes(&glb, "unit_test_rigged.glb").expect("re-import glb");
         assert!(ver.passed, "rigged GLB verification failed: {ver:?}");

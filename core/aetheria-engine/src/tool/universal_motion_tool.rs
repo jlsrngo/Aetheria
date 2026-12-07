@@ -49,9 +49,18 @@ pub fn universal_motion_tool_definition() -> Value {
 }
 
 fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
-    let target = arguments.get("target").and_then(Value::as_str).unwrap_or("");
-    let target_id = arguments.get("target_id").and_then(Value::as_str).unwrap_or("");
-    let operation = arguments.get("operation").and_then(Value::as_str).unwrap_or("");
+    let target = arguments
+        .get("target")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let target_id = arguments
+        .get("target_id")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let operation = arguments
+        .get("operation")
+        .and_then(Value::as_str)
+        .unwrap_or("");
     if target_id.trim().is_empty() {
         return json!({ "success": false, "error": "[PERIKSA] target_id wajib disediakan" });
     }
@@ -62,19 +71,28 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
     }).and_then(Value::as_array_mut) else {
         return json!({ "success": false, "error": "[PERIKSA] target array tidak ditemukan" });
     };
-    let Some(owner) = owners.iter_mut().find(|owner| owner.get("id").and_then(Value::as_str) == Some(target_id)) else {
+    let Some(owner) = owners
+        .iter_mut()
+        .find(|owner| owner.get("id").and_then(Value::as_str) == Some(target_id))
+    else {
         return json!({ "success": false, "error": format!("[PERIKSA] target '{}' tidak ditemukan", target_id) });
     };
     let Some(owner) = owner.as_object_mut() else {
         return json!({ "success": false, "error": "[PERIKSA] target object tidak valid" });
     };
-    let Some(stack) = owner.entry("effects").or_insert_with(|| json!([])).as_array_mut() else {
+    let Some(stack) = owner
+        .entry("effects")
+        .or_insert_with(|| json!([]))
+        .as_array_mut()
+    else {
         return json!({ "success": false, "error": "[PERIKSA] effect stack tidak valid" });
     };
     match operation {
         "set" => match arguments.get("effects").and_then(Value::as_array) {
             Some(effects) => *stack = effects.clone(),
-            None => return json!({ "success": false, "error": "[PERIKSA] effects array wajib disediakan untuk set" }),
+            None => {
+                return json!({ "success": false, "error": "[PERIKSA] effects array wajib disediakan untuk set" })
+            }
         },
         "add" => {
             let Some(effects) = arguments.get("effects").and_then(Value::as_array) else {
@@ -83,8 +101,14 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
             stack.extend(effects.iter().cloned());
         }
         "update" | "remove" => {
-            let id = arguments.get("effect_id").and_then(Value::as_str).unwrap_or("");
-            let Some(index) = stack.iter().position(|effect| effect.get("id").and_then(Value::as_str) == Some(id)) else {
+            let id = arguments
+                .get("effect_id")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let Some(index) = stack
+                .iter()
+                .position(|effect| effect.get("id").and_then(Value::as_str) == Some(id))
+            else {
                 return json!({ "success": false, "error": format!("[PERIKSA] effect '{}' tidak ditemukan", id) });
             };
             if operation == "remove" {
@@ -95,10 +119,14 @@ fn edit_effect_stack(mut doc: Value, arguments: &Value) -> Value {
                 return json!({ "success": false, "error": "[PERIKSA] effect object wajib disediakan untuk update" });
             }
         }
-        _ => return json!({ "success": false, "error": "[PERIKSA] operation harus set, add, update, remove" }),
+        _ => {
+            return json!({ "success": false, "error": "[PERIKSA] operation harus set, add, update, remove" })
+        }
     }
     match motion_core::migrate_universal_motion_json(doc) {
-        Ok(doc) => json!({ "success": true, "doc": serde_json::to_value(doc).unwrap_or(Value::Null) }),
+        Ok(doc) => {
+            json!({ "success": true, "doc": serde_json::to_value(doc).unwrap_or(Value::Null) })
+        }
         Err(error) => json!({ "success": false, "error": error }),
     }
 }
@@ -122,22 +150,40 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
         let Some(intent_val) = arguments.get("intent").cloned() else {
             return json!({ "success": false, "error": "[PERIKSA] Parameter 'intent' (SceneMotionIntent) wajib untuk action='orchestrate'" });
         };
-        let intent: crate::studio::feature_selector::SceneMotionIntent = match serde_json::from_value(intent_val) {
-            Ok(i) => i,
-            Err(e) => return json!({ "success": false, "error": format!("[PERIKSA] Invalid intent: {e}") }),
-        };
+        let intent: crate::studio::feature_selector::SceneMotionIntent =
+            match serde_json::from_value(intent_val) {
+                Ok(i) => i,
+                Err(e) => {
+                    return json!({ "success": false, "error": format!("[PERIKSA] Invalid intent: {e}") })
+                }
+            };
         let req = crate::studio::motion_orchestrator::OrchestrateMotionRequest {
             intent,
-            duration_sec: arguments.get("durationSec").and_then(Value::as_f64).map(|v| v as f32),
-            fps: arguments.get("fps").and_then(Value::as_u64).map(|v| v as u32),
+            duration_sec: arguments
+                .get("durationSec")
+                .and_then(Value::as_f64)
+                .map(|v| v as f32),
+            fps: arguments
+                .get("fps")
+                .and_then(Value::as_u64)
+                .map(|v| v as u32),
             sample_t: arguments.get("t").and_then(Value::as_f64).map(|v| v as f32),
             override_doc: arguments.get("doc").cloned(),
         };
-        let should_compile = arguments.get("compile").and_then(Value::as_bool).unwrap_or(false);
+        let should_compile = arguments
+            .get("compile")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
         return if should_compile {
             let project = arguments.get("project").and_then(Value::as_str);
-            let width = arguments.get("width").and_then(Value::as_u64).unwrap_or(1080) as u32;
-            let height = arguments.get("height").and_then(Value::as_u64).unwrap_or(1920) as u32;
+            let width = arguments
+                .get("width")
+                .and_then(Value::as_u64)
+                .unwrap_or(1080) as u32;
+            let height = arguments
+                .get("height")
+                .and_then(Value::as_u64)
+                .unwrap_or(1920) as u32;
             match crate::studio::motion_orchestrator::orchestrate_and_compile_to_workspace(
                 workspace_dir,
                 project,
@@ -190,8 +236,14 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
         }
         "compile" => {
             let project = arguments.get("project").and_then(Value::as_str);
-            let width = arguments.get("width").and_then(Value::as_u64).unwrap_or(1080) as u32;
-            let height = arguments.get("height").and_then(Value::as_u64).unwrap_or(1920) as u32;
+            let width = arguments
+                .get("width")
+                .and_then(Value::as_u64)
+                .unwrap_or(1080) as u32;
+            let height = arguments
+                .get("height")
+                .and_then(Value::as_u64)
+                .unwrap_or(1920) as u32;
             match crate::studio::universal_interpreter::compile_universal_motion_to_workspace(
                 workspace_dir,
                 project,

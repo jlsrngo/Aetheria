@@ -195,7 +195,9 @@ fn normalize_asset_ref(raw: Option<String>) -> Option<String> {
 fn resolve_target_film_dir(ws_root: &Path, title: &str) -> Result<PathBuf, String> {
     let projects_root = ws_root.join(PROJECTS_DIR_NAME);
     if let Some(active) = resolve_active_project_or_film_root(ws_root) {
-        if active != ws_root && active.starts_with(&projects_root) && contains_path(ws_root, &active)
+        if active != ws_root
+            && active.starts_with(&projects_root)
+            && contains_path(ws_root, &active)
         {
             return Ok(active);
         }
@@ -244,8 +246,10 @@ pub(crate) fn render_managed_index_html(
         script_tags.push_str(&format!("  <script src=\"/{}\"></script>\n", sc.script));
     }
 
-    let scenes_json = serde_json::to_string_pretty(&manifest.scenes).unwrap_or_else(|_| "[]".into());
-    let title_json = serde_json::to_string(&manifest.title).unwrap_or_else(|_| "\"Motion Film\"".into());
+    let scenes_json =
+        serde_json::to_string_pretty(&manifest.scenes).unwrap_or_else(|_| "[]".into());
+    let title_json =
+        serde_json::to_string(&manifest.title).unwrap_or_else(|_| "\"Motion Film\"".into());
     let bg_json = serde_json::to_string(safe_bg).unwrap_or_else(|_| "\"#0f1115\"".into());
     let webgl_canvas_tag = if manifest.use_three {
         format!(
@@ -537,7 +541,8 @@ pub(crate) fn render_hybrid_starter_index_html(
     };
     let scenes_json =
         serde_json::to_string_pretty(&manifest.scenes).unwrap_or_else(|_| "[]".into());
-    let title_json = serde_json::to_string(&manifest.title).unwrap_or_else(|_| "\"Motion Film\"".into());
+    let title_json =
+        serde_json::to_string(&manifest.title).unwrap_or_else(|_| "\"Motion Film\"".into());
 
     format!(
         r##"<!DOCTYPE html>
@@ -694,7 +699,12 @@ pub(crate) fn render_hybrid_starter_index_html(
     )
 }
 
-fn render_scene_stub(scene: &FilmManifestScene, width: u32, height: u32, background: &str) -> String {
+fn render_scene_stub(
+    scene: &FilmManifestScene,
+    width: u32,
+    height: u32,
+    background: &str,
+) -> String {
     let id_json = serde_json::to_string(&scene.id).unwrap_or_else(|_| "\"scene1\"".into());
     let accent_json = serde_json::to_string(&scene.accent).unwrap_or_else(|_| "\"#f59e0b\"".into());
     let bg_json = serde_json::to_string(background).unwrap_or_else(|_| "\"#0f1115\"".into());
@@ -806,7 +816,10 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
     }
 
     let lock = active_microstock_lock(workspace_dir);
-    let preset = arguments.get("preset").and_then(|v| v.as_str()).unwrap_or("");
+    let preset = arguments
+        .get("preset")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
     let (preset_w, preset_h) = match preset {
         "landscape" => (Some(1920u32), Some(1080u32)),
         "4k" => (Some(3840u32), Some(2160u32)),
@@ -814,9 +827,20 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
         _ => (None, None),
     };
 
-    let req_w = arguments.get("width").and_then(|v| v.as_u64()).map(|v| v as u32).or(preset_w);
-    let req_h = arguments.get("height").and_then(|v| v.as_u64()).map(|v| v as u32).or(preset_h);
-    let req_fps = arguments.get("fps").and_then(|v| v.as_u64()).map(|v| v as u32);
+    let req_w = arguments
+        .get("width")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32)
+        .or(preset_w);
+    let req_h = arguments
+        .get("height")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32)
+        .or(preset_h);
+    let req_fps = arguments
+        .get("fps")
+        .and_then(|v| v.as_u64())
+        .map(|v| v as u32);
 
     let ref_defaults = read_reference_canvas_defaults(ws_root);
     let allow_ar_mismatch = arguments
@@ -885,7 +909,10 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
         .filter(|s| !s.is_empty());
     let background_omitted = explicit_background.is_none();
     let background = explicit_background.unwrap_or("#0f1115").to_string();
-    let use_three = arguments.get("useThree").and_then(|v| v.as_bool()).unwrap_or(false);
+    let use_three = arguments
+        .get("useThree")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let manage_index = arguments
         .get("manageIndexHtml")
         .and_then(|v| v.as_bool())
@@ -993,7 +1020,8 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
                 None
             }
         });
-        let words = normalize_asset_ref(parsed.words).or_else(|| prev.and_then(|p| p.words.clone()));
+        let words =
+            normalize_asset_ref(parsed.words).or_else(|| prev.and_then(|p| p.words.clone()));
 
         if lock.is_some() && (audio.is_some() || sfx.is_some()) {
             return json!({
@@ -1125,7 +1153,11 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
         }
     }
 
-    if effective_manage_index && index_path.is_file() && !film_json_path.is_file() && !overwrite_index {
+    if effective_manage_index
+        && index_path.is_file()
+        && !film_json_path.is_file()
+        && !overwrite_index
+    {
         return json!({
             "ok": false,
             "code": "UNMANAGED_INDEX_HTML_EXISTS",
@@ -1153,7 +1185,9 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
 
     let manifest_str = match serde_json::to_string_pretty(&manifest) {
         Ok(s) => s,
-        Err(e) => return json!({ "ok": false, "error": format!("Serialize film.json error: {}", e) }),
+        Err(e) => {
+            return json!({ "ok": false, "error": format!("Serialize film.json error: {}", e) })
+        }
     };
     if let Err(e) = std::fs::write(&film_json_path, &manifest_str) {
         return json!({
@@ -1195,7 +1229,12 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
     if story_path.is_file() {
         if let Ok(raw_s) = std::fs::read_to_string(&story_path) {
             if let Ok(sv) = serde_json::from_str::<Value>(&raw_s) {
-                if let Some(r) = sv.get("renderer").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(r) = sv
+                    .get("renderer")
+                    .and_then(Value::as_str)
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     story_renderer = r.to_string();
                 }
                 if let Some(shots) = sv.get("shots").and_then(Value::as_array) {
@@ -1291,7 +1330,8 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
     }
 
     let meta = inspect_workspace_film(&index_path);
-    let scene_progress = super::film_state::collect_film_scene_progress(&film_dir).map(|p| p.to_json());
+    let scene_progress =
+        super::film_state::collect_film_scene_progress(&film_dir).map(|p| p.to_json());
     let mut result = json!({
         "ok": true,
         "filmRoot": film_root_rel,
@@ -1380,7 +1420,8 @@ mod tests {
         assert!(s1_path.is_file());
 
         // Customize scene1.js body and re-run scaffold with updated duration -> body must stay intact
-        let custom_s1 = "window.AM.registerScene(\"scene1_globe\", function(ctx){ /* CUSTOM_ANIM */ });";
+        let custom_s1 =
+            "window.AM.registerScene(\"scene1_globe\", function(ctx){ /* CUSTOM_ANIM */ });";
         std::fs::write(&s1_path, custom_s1).unwrap();
 
         let rerun = execute_film_scaffold(
@@ -1410,7 +1451,8 @@ mod tests {
 
     #[test]
     fn film_scaffold_respects_legacy_unmanaged_index_and_escape_hatch() {
-        let dir = std::env::temp_dir().join(format!("aetheria_scaffold_legacy_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_scaffold_legacy_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let proj = create_studio_project(&dir, "Legacy Custom").unwrap();
@@ -1428,7 +1470,9 @@ mod tests {
         );
         assert_eq!(refused["ok"], false);
         assert_eq!(refused["code"], "UNMANAGED_INDEX_HTML_EXISTS");
-        assert!(std::fs::read_to_string(&legacy_html).unwrap().contains("hand-written stage"));
+        assert!(std::fs::read_to_string(&legacy_html)
+            .unwrap()
+            .contains("hand-written stage"));
 
         let escape = execute_film_scaffold(
             "ses_1",
@@ -1440,15 +1484,22 @@ mod tests {
             }),
         );
         assert_eq!(escape["ok"], true);
-        assert!(std::fs::read_to_string(&legacy_html).unwrap().contains("hand-written stage"));
-        assert!(dir.join("projects").join(&proj.id).join("film.json").is_file());
+        assert!(std::fs::read_to_string(&legacy_html)
+            .unwrap()
+            .contains("hand-written stage"));
+        assert!(dir
+            .join("projects")
+            .join(&proj.id)
+            .join("film.json")
+            .is_file());
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn film_scaffold_derives_duration_from_words_or_wav_and_rejects_short_or_missing() {
-        let dir = std::env::temp_dir().join(format!("aetheria_scaffold_dur_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_scaffold_dur_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let proj = create_studio_project(&dir, "Derived Duration").unwrap();
         let proj_dir = dir.join("projects").join(&proj.id);
@@ -1571,7 +1622,11 @@ mod tests {
         );
         assert_eq!(res_warn["ok"], true);
         let warn_str = res_warn["warnings"].to_string();
-        assert!(warn_str.contains("useThree: true"), "expected useThree warning, got {}", warn_str);
+        assert!(
+            warn_str.contains("useThree: true"),
+            "expected useThree warning, got {}",
+            warn_str
+        );
 
         let res_ok = execute_film_scaffold(
             "ses_3d",
@@ -1584,14 +1639,20 @@ mod tests {
             }),
         );
         assert_eq!(res_ok["ok"], true);
-        assert_eq!(res_ok["warnings"].as_array().map(|a| a.len()).unwrap_or(99), 0);
+        assert_eq!(
+            res_ok["warnings"].as_array().map(|a| a.len()).unwrap_or(99),
+            0
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn film_scaffold_inherits_reference_dimensions_and_rejects_aspect_mismatch() {
-        let dir = std::env::temp_dir().join(format!("aetheria_scaffold_ref_ar_{}", crate::paths::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "aetheria_scaffold_ref_ar_{}",
+            crate::paths::now_ms()
+        ));
         let extracted = dir.join("ref").join("extracted");
         std::fs::create_dir_all(&extracted).unwrap();
         std::fs::write(
@@ -1640,7 +1701,10 @@ mod tests {
 
     #[test]
     fn film_scaffold_hybrid_stage_writes_starter_html_without_scene_stubs() {
-        let dir = std::env::temp_dir().join(format!("aetheria_scaffold_hybrid_{}", crate::paths::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "aetheria_scaffold_hybrid_{}",
+            crate::paths::now_ms()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ws = dir.to_string_lossy().to_string();
@@ -1678,7 +1742,10 @@ mod tests {
 
     #[test]
     fn render_managed_index_html_guards_canvas_save_stack_leak() {
-        let dir = std::env::temp_dir().join(format!("aetheria_scaffold_stack_{}", crate::paths::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "aetheria_scaffold_stack_{}",
+            crate::paths::now_ms()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ws = dir.to_string_lossy().to_string();
@@ -1704,7 +1771,10 @@ mod tests {
 
     #[test]
     fn film_scaffold_preserves_transition_metadata_without_auto_ghost_dissolve() {
-        let dir = std::env::temp_dir().join(format!("aetheria_scaffold_softcut_{}", crate::paths::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "aetheria_scaffold_softcut_{}",
+            crate::paths::now_ms()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ws = dir.to_string_lossy().to_string();
@@ -1734,7 +1804,10 @@ mod tests {
 
     #[test]
     fn film_scaffold_preserves_30fps_transition_bridge_and_camera_track() {
-        let dir = std::env::temp_dir().join(format!("aetheria_scaffold_bridge_{}", crate::paths::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "aetheria_scaffold_bridge_{}",
+            crate::paths::now_ms()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ws = dir.to_string_lossy().to_string();

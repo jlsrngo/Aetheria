@@ -136,4 +136,3 @@ pub fn get_active_session_info(target_dir: Option<&str>) -> Option<(String, Stri
 
     candidate.map(|(sid, dir, _)| (sid, dir))
 }
-

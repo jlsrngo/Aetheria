@@ -78,7 +78,12 @@ impl FilmSceneProgress {
     pub fn unfinished_scenes(&self) -> Vec<(String, String, &'static str)> {
         self.scenes
             .iter()
-            .filter(|s| matches!(s.status, SceneProgressStatus::Missing | SceneProgressStatus::Stub))
+            .filter(|s| {
+                matches!(
+                    s.status,
+                    SceneProgressStatus::Missing | SceneProgressStatus::Stub
+                )
+            })
             .map(|s| (s.id.clone(), s.script.clone(), s.status.as_str()))
             .collect()
     }
@@ -158,7 +163,9 @@ fn collect_scene_specs(film_dir: &Path) -> Option<Vec<(String, String)>> {
     let manifest_path = film_dir.join("film.json");
     if contains_path(film_dir, &manifest_path) && manifest_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-            if let Ok(manifest) = serde_json::from_str::<super::film_scaffold::FilmManifestJson>(&raw) {
+            if let Ok(manifest) =
+                serde_json::from_str::<super::film_scaffold::FilmManifestJson>(&raw)
+            {
                 if manifest.stage_mode.as_deref() == Some("hybrid") {
                     return Some(vec![("hybrid_stage".to_string(), "index.html".to_string())]);
                 }
@@ -346,11 +353,13 @@ pub fn collect_film_scene_progress(film_dir: &Path) -> Option<FilmSceneProgress>
         }
     };
 
-    let index_unchanged = marker.as_ref().map(|m| match (&m.index_sha256, &current_index_sha) {
-        (Some(recorded), Some(current)) => recorded == current,
-        (None, _) => true,
-        (Some(_), None) => false,
-    });
+    let index_unchanged = marker
+        .as_ref()
+        .map(|m| match (&m.index_sha256, &current_index_sha) {
+            (Some(recorded), Some(current)) => recorded == current,
+            (None, _) => true,
+            (Some(_), None) => false,
+        });
 
     let mut entries = Vec::with_capacity(specs.len());
     let mut missing = 0usize;
@@ -441,7 +450,9 @@ pub fn resolve_film_dir_from_target(workspace_dir: &str, target: &Path) -> Optio
     None
 }
 
-pub fn collect_active_film_scene_progress(workspace_dir: &str) -> Option<(PathBuf, FilmSceneProgress)> {
+pub fn collect_active_film_scene_progress(
+    workspace_dir: &str,
+) -> Option<(PathBuf, FilmSceneProgress)> {
     if workspace_dir.trim().is_empty() {
         return None;
     }
@@ -452,7 +463,8 @@ pub fn collect_active_film_scene_progress(workspace_dir: &str) -> Option<(PathBu
             }
         }
     }
-    if let Ok(manifest_path) = super::path_guard::resolve_isolated_path(workspace_dir, "film.json") {
+    if let Ok(manifest_path) = super::path_guard::resolve_isolated_path(workspace_dir, "film.json")
+    {
         if manifest_path.is_file() {
             if let Some(film_dir) = manifest_path.parent() {
                 if let Some(prog) = collect_film_scene_progress(film_dir) {
@@ -478,7 +490,10 @@ pub fn collect_film_completion_blockers(workspace_dir: &str) -> Vec<String> {
     }
 
     for sc in &progress.scenes {
-        if matches!(sc.status, SceneProgressStatus::Missing | SceneProgressStatus::Stub) {
+        if matches!(
+            sc.status,
+            SceneProgressStatus::Missing | SceneProgressStatus::Stub
+        ) {
             continue;
         }
         let script_path = film_dir.join(&sc.script);
@@ -557,7 +572,8 @@ mod tests {
 
     #[test]
     fn scene_progress_tracks_stub_drafted_previewed_and_stale_re_edits_on_disk() {
-        let root = std::env::temp_dir().join(format!("aetheria_f5_state_{}", crate::paths::now_ms()));
+        let root =
+            std::env::temp_dir().join(format!("aetheria_f5_state_{}", crate::paths::now_ms()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let ws_str = root.to_string_lossy().to_string();
@@ -622,7 +638,9 @@ mod tests {
 
         // Completion blockers report scene2 stub cleanly
         let blockers = collect_film_completion_blockers(&ws_str);
-        assert!(blockers.iter().any(|b| b.contains("scene2_body") && b.contains("stub")));
+        assert!(blockers
+            .iter()
+            .any(|b| b.contains("scene2_body") && b.contains("stub")));
 
         // Narrated scene without SFX track is flagged by completion gate until SFX exists
         std::fs::write(
@@ -631,7 +649,11 @@ mod tests {
         )
         .unwrap();
         std::fs::create_dir_all(film_dir.join("audio")).unwrap();
-        std::fs::write(film_dir.join("audio").join("scene1_hook.wav"), b"RIFF0000WAVE").unwrap();
+        std::fs::write(
+            film_dir.join("audio").join("scene1_hook.wav"),
+            b"RIFF0000WAVE",
+        )
+        .unwrap();
         let manifest_no_sfx = json!({
             "schemaVersion": 1,
             "manageIndexHtml": true,
@@ -646,27 +668,46 @@ mod tests {
                 { "id": "scene2_body", "title": "S2", "script": "script/scene2.js", "start": 2.5, "duration": 2.5, "audio": null, "sfx": null, "words": null, "accent": "#f59e0b" }
             ]
         });
-        std::fs::write(film_dir.join("film.json"), serde_json::to_string_pretty(&manifest_no_sfx).unwrap()).unwrap();
+        std::fs::write(
+            film_dir.join("film.json"),
+            serde_json::to_string_pretty(&manifest_no_sfx).unwrap(),
+        )
+        .unwrap();
         let sfx_blockers = collect_film_completion_blockers(&ws_str);
         assert!(
-            sfx_blockers.iter().any(|b| b.contains("scene1_hook") && b.contains("audio/sfx_scene1_hook.wav")),
+            sfx_blockers
+                .iter()
+                .any(|b| b.contains("scene1_hook") && b.contains("audio/sfx_scene1_hook.wav")),
             "expected missing SFX blocker, got {:?}",
             sfx_blockers
         );
 
-        std::fs::write(film_dir.join("audio").join("sfx_scene1_hook.wav"), b"RIFF0000WAVE").unwrap();
+        std::fs::write(
+            film_dir.join("audio").join("sfx_scene1_hook.wav"),
+            b"RIFF0000WAVE",
+        )
+        .unwrap();
         let mut manifest_with_sfx = manifest_no_sfx;
         manifest_with_sfx["scenes"][0]["sfx"] = json!("audio/sfx_scene1_hook.wav");
-        std::fs::write(film_dir.join("film.json"), serde_json::to_string_pretty(&manifest_with_sfx).unwrap()).unwrap();
+        std::fs::write(
+            film_dir.join("film.json"),
+            serde_json::to_string_pretty(&manifest_with_sfx).unwrap(),
+        )
+        .unwrap();
         let clean_blockers = collect_film_completion_blockers(&ws_str);
-        assert!(clean_blockers.is_empty(), "expected zero blockers once SFX is attached, got {:?}", clean_blockers);
+        assert!(
+            clean_blockers.is_empty(),
+            "expected zero blockers once SFX is attached, got {:?}",
+            clean_blockers
+        );
 
         let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]
     fn hybrid_stage_tracks_stub_drafted_previewed_and_stale_re_edits_on_disk() {
-        let root = std::env::temp_dir().join(format!("aetheria_hybrid_state_{}", crate::paths::now_ms()));
+        let root =
+            std::env::temp_dir().join(format!("aetheria_hybrid_state_{}", crate::paths::now_ms()));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         let ws_str = root.to_string_lossy().to_string();
@@ -690,7 +731,9 @@ mod tests {
         assert_eq!(p_stub.previewed, 0);
 
         let blockers_stub = collect_film_completion_blockers(&ws_str);
-        assert!(blockers_stub.iter().any(|b| b.contains("hybrid_stage") && b.contains("stub")));
+        assert!(blockers_stub
+            .iter()
+            .any(|b| b.contains("hybrid_stage") && b.contains("stub")));
 
         std::fs::write(
             film_dir.join("index.html"),
@@ -721,7 +764,10 @@ mod tests {
 
     #[test]
     fn standalone_index_with_empty_script_dir_does_not_report_missing_scene_scripts() {
-        let root = std::env::temp_dir().join(format!("aetheria_standalone_dir_{}", crate::paths::now_ms()));
+        let root = std::env::temp_dir().join(format!(
+            "aetheria_standalone_dir_{}",
+            crate::paths::now_ms()
+        ));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(root.join("script")).unwrap();
         std::fs::write(

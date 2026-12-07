@@ -53,10 +53,21 @@ fn browser_candidate_paths(program_files: &[PathBuf], local_app_dirs: &[PathBuf]
     let mut candidates = Vec::new();
     for (vendor, product, exe) in browsers {
         for root in program_files {
-            candidates.push(root.join(vendor).join(product).join("Application").join(exe));
+            candidates.push(
+                root.join(vendor)
+                    .join(product)
+                    .join("Application")
+                    .join(exe),
+            );
         }
         for local in local_app_dirs {
-            candidates.push(local.join(vendor).join(product).join("Application").join(exe));
+            candidates.push(
+                local
+                    .join(vendor)
+                    .join(product)
+                    .join("Application")
+                    .join(exe),
+            );
         }
     }
     candidates
@@ -104,7 +115,11 @@ pub fn locate_ffmpeg_binary() -> Option<PathBuf> {
         }
     }
 
-    let bin_name = if cfg!(windows) { "ffmpeg.exe" } else { "ffmpeg" };
+    let bin_name = if cfg!(windows) {
+        "ffmpeg.exe"
+    } else {
+        "ffmpeg"
+    };
     if let Some(path_os) = std::env::var_os("PATH") {
         for dir in std::env::split_paths(&path_os) {
             let candidate = dir.join(bin_name);
@@ -123,7 +138,13 @@ pub fn locate_ffmpeg_binary() -> Option<PathBuf> {
 
     if cfg!(windows) {
         for local in windows_local_appdata_dirs() {
-            fixed.push(local.join("Microsoft").join("WinGet").join("Links").join("ffmpeg.exe"));
+            fixed.push(
+                local
+                    .join("Microsoft")
+                    .join("WinGet")
+                    .join("Links")
+                    .join("ffmpeg.exe"),
+            );
             let winget_pkgs = local.join("Microsoft").join("WinGet").join("Packages");
             if let Ok(pkgs) = std::fs::read_dir(&winget_pkgs) {
                 for pkg in pkgs.flatten() {
@@ -260,7 +281,11 @@ pub fn locate_ytdlp_binary() -> Option<PathBuf> {
     };
     find_executable_in_path_or_dirs(
         names,
-        &[aetheria_dot_dir().join("bin"), root.join("bin"), root.clone()],
+        &[
+            aetheria_dot_dir().join("bin"),
+            root.join("bin"),
+            root.clone(),
+        ],
     )
 }
 
@@ -279,12 +304,16 @@ mod tests {
         let chrome_local_idx = paths
             .iter()
             .position(|p| {
-                p == &PathBuf::from("C:\\Users\\Test\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe")
+                p == &PathBuf::from(
+                    "C:\\Users\\Test\\AppData\\Local\\Google\\Chrome\\Application\\chrome.exe",
+                )
             })
             .expect("chrome local path");
         let edge_pf_idx = paths
             .iter()
-            .position(|p| p == &PathBuf::from("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"))
+            .position(|p| {
+                p == &PathBuf::from("C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe")
+            })
             .expect("edge pf path");
         assert!(chrome_local_idx < edge_pf_idx);
     }
@@ -300,4 +329,3 @@ mod tests {
         }
     }
 }
-

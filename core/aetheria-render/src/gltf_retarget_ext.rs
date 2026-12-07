@@ -12,18 +12,17 @@ use crate::skeleton::{BoneId, WorldSkeleton};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
 /// Rotates VRM `leftEye` / `rightEye` nodes from normalized `FaceState.look` in parent-local rest frame.
-pub(crate) fn apply_eye_bone_look(
-    model: &LoadedGltfModel,
-    face: &FaceState,
-    node_r: &mut [Quat],
-) {
+pub(crate) fn apply_eye_bone_look(model: &LoadedGltfModel, face: &FaceState, node_r: &mut [Quat]) {
     let lx = face.look[0].clamp(-1.0, 1.0);
     let ly = face.look[1].clamp(-1.0, 1.0);
     if lx.abs() <= 1e-4 && ly.abs() <= 1e-4 {
         return;
     }
     let delta_world = Quat::from_euler(EulerRot::YXZ, lx * 0.22, -ly * 0.14, 0.0);
-    for eye_ni in [model.left_eye_node, model.right_eye_node].into_iter().flatten() {
+    for eye_ni in [model.left_eye_node, model.right_eye_node]
+        .into_iter()
+        .flatten()
+    {
         if eye_ni >= node_r.len() || eye_ni >= model.nodes.len() {
             continue;
         }
@@ -67,7 +66,11 @@ pub(crate) fn resolve_finger_curl_and_splay(
     if is_robo {
         let wave = (global_t * 2.1 - finger_idx * 0.48).sin();
         let grip = 0.48 + wave * 0.36;
-        let splay = if is_proximal { splay_dir * (0.35 - wave * 0.55) } else { 0.0 };
+        let splay = if is_proximal {
+            splay_dir * (0.35 - wave * 0.55)
+        } else {
+            0.0
+        };
         return ((grip * seg_mul).clamp(0.05, 1.18), splay);
     }
 
@@ -79,11 +82,18 @@ pub(crate) fn resolve_finger_curl_and_splay(
         let (fingers, (t_abd, t_prox, t_dist)) = finger_profile(hand_pose);
         let (curl, raw_splay) = if nm.contains("thumb") {
             let base = if is_proximal { t_prox } else { t_dist };
-            (base + ripple * 0.03, if is_proximal { t_abd * 0.35 } else { 0.0 })
+            (
+                base + ripple * 0.03,
+                if is_proximal { t_abd * 0.35 } else { 0.0 },
+            )
         } else {
             let idx = (finger_idx as usize).saturating_sub(1).min(3);
             let fa = fingers[idx];
-            let base = if is_proximal { fa.curl_prox } else { fa.curl_dist };
+            let base = if is_proximal {
+                fa.curl_prox
+            } else {
+                fa.curl_dist
+            };
             let sign = if is_left { 1.0 } else { -1.0 };
             (
                 (base * 0.86 * seg_mul) + ripple * 0.025,
@@ -100,8 +110,7 @@ pub(crate) fn resolve_finger_curl_and_splay(
     };
     let joy_t = global_t % 6.0;
     let joy_fist = is_joy_dance && (2.15..3.75).contains(&joy_t);
-    let joy_open_wave =
-        is_joy_dance && is_left && ((0.95..2.15).contains(&joy_t) || joy_t >= 3.75);
+    let joy_open_wave = is_joy_dance && is_left && ((0.95..2.15).contains(&joy_t) || joy_t >= 3.75);
     let (target_curl, open_amt) = if joy_fist {
         let fist_base = if nm.contains("thumb") { 0.85 } else { 1.18 };
         (fist_base + ripple * 0.05, 0.0f32)
@@ -166,11 +175,15 @@ pub(crate) fn apply_profile_chain_ccd_ik<F>(
     }
 
     let is_joy = action_name.eq_ignore_ascii_case("joy_dance");
-    let phase = if is_joy { global_t * 4.6 } else { global_t * 1.85 };
+    let phase = if is_joy {
+        global_t * 4.6
+    } else {
+        global_t * 1.85
+    };
     let reach_amp = if is_joy { 0.085 } else { 0.032 };
-    let hand_l_raise =
-        ((skel.bone_pos(BoneId::HandL).y - skel.bone_pos(BoneId::UpperArmL).y) + 0.05)
-            .clamp(0.0, 0.45);
+    let hand_l_raise = ((skel.bone_pos(BoneId::HandL).y - skel.bone_pos(BoneId::UpperArmL).y)
+        + 0.05)
+        .clamp(0.0, 0.45);
     let target = p2
         + Vec3::new(
             phase.cos() * reach_amp,

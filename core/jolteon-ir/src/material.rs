@@ -112,17 +112,37 @@ impl Default for OpenPbrParams {
 
 impl OpenPbrParams {
     pub fn recompute_flags(&mut self) {
-        let mut f = self.flags & (LOBE_THIN_WALLED | LOBE_UNLIT | LOBE_ALPHA_MASK | LOBE_ALPHA_BLEND | LOBE_DOUBLE_SIDED);
-        if self.base_metalness > 1e-4 { f |= LOBE_METAL; }
-        if self.transmission_weight > 1e-4 || self.diffuse_transmission_weight > 1e-4 { f |= LOBE_TRANSMISSION; }
-        if self.coat_weight > 1e-4 { f |= LOBE_COAT; }
-        if self.fuzz_weight > 1e-4 { f |= LOBE_FUZZ; }
-        if self.thin_film_weight > 1e-4 { f |= LOBE_THIN_FILM; }
-        if self.sss_weight > 1e-4 { f |= LOBE_SSS; }
-        if self.emission_luminance > 1e-5 && Vec3::from_array(self.emission_color).max_elem() > 1e-5 {
+        let mut f = self.flags
+            & (LOBE_THIN_WALLED
+                | LOBE_UNLIT
+                | LOBE_ALPHA_MASK
+                | LOBE_ALPHA_BLEND
+                | LOBE_DOUBLE_SIDED);
+        if self.base_metalness > 1e-4 {
+            f |= LOBE_METAL;
+        }
+        if self.transmission_weight > 1e-4 || self.diffuse_transmission_weight > 1e-4 {
+            f |= LOBE_TRANSMISSION;
+        }
+        if self.coat_weight > 1e-4 {
+            f |= LOBE_COAT;
+        }
+        if self.fuzz_weight > 1e-4 {
+            f |= LOBE_FUZZ;
+        }
+        if self.thin_film_weight > 1e-4 {
+            f |= LOBE_THIN_FILM;
+        }
+        if self.sss_weight > 1e-4 {
+            f |= LOBE_SSS;
+        }
+        if self.emission_luminance > 1e-5 && Vec3::from_array(self.emission_color).max_elem() > 1e-5
+        {
             f |= LOBE_EMISSION;
         }
-        if self.specular_anisotropy.abs() > 1e-3 { f |= LOBE_ANISO; }
+        if self.specular_anisotropy.abs() > 1e-3 {
+            f |= LOBE_ANISO;
+        }
         self.flags = f;
     }
 }
@@ -168,7 +188,11 @@ pub struct UvTransform {
 
 impl Default for UvTransform {
     fn default() -> Self {
-        Self { offset: [0.0, 0.0], scale: [1.0, 1.0], rotation: 0.0 }
+        Self {
+            offset: [0.0, 0.0],
+            scale: [1.0, 1.0],
+            rotation: 0.0,
+        }
     }
 }
 
@@ -179,7 +203,10 @@ impl UvTransform {
         let v = uv[1] * self.scale[1];
         if self.rotation.abs() > 1e-6 {
             let (s, c) = self.rotation.sin_cos();
-            [u * c - v * s + self.offset[0], u * s + v * c + self.offset[1]]
+            [
+                u * c - v * s + self.offset[0],
+                u * s + v * c + self.offset[1],
+            ]
         } else {
             [u + self.offset[0], v + self.offset[1]]
         }

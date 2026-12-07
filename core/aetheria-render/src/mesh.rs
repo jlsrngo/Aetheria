@@ -116,17 +116,29 @@ pub fn compute_uv_tangents(
                 .get(i)
                 .map(|&a| Vec3::from_array(a).normalize_or_zero())
                 .unwrap_or(Vec3::Y);
-            let n = if n.length_squared() > 1e-6 { n } else { Vec3::Y };
+            let n = if n.length_squared() > 1e-6 {
+                n
+            } else {
+                Vec3::Y
+            };
             let t_raw = t_acc[i];
             let mut t = t_raw - n * n.dot(t_raw);
             if t.length_squared() > 1e-10 {
                 t = t.normalize();
-                let w = if n.cross(t).dot(b_acc[i]) < 0.0 { -1.0 } else { 1.0 };
+                let w = if n.cross(t).dot(b_acc[i]) < 0.0 {
+                    -1.0
+                } else {
+                    1.0
+                };
                 [t.x, t.y, t.z, w]
             } else {
                 let ref_axis = if n.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
                 let ft = ref_axis.cross(n).normalize_or_zero();
-                let ft = if ft.length_squared() > 1e-6 { ft } else { Vec3::X };
+                let ft = if ft.length_squared() > 1e-6 {
+                    ft
+                } else {
+                    Vec3::X
+                };
                 [ft.x, ft.y, ft.z, 1.0]
             }
         })
@@ -146,7 +158,13 @@ pub fn uv_sphere(r: f32, rings: u32, segs: u32) -> MeshData {
 }
 
 /// Generates a vertical capsule along `+Y` via `forma_core::enhanced::surfaces::make_capsule`.
-pub fn capsule(radius: f32, total_length: f32, segs: u32, hemi_rings: u32, centered: bool) -> MeshData {
+pub fn capsule(
+    radius: f32,
+    total_length: f32,
+    segs: u32,
+    hemi_rings: u32,
+    centered: bool,
+) -> MeshData {
     let r = radius.abs().max(1e-4) as f64;
     let poly = forma_core::enhanced::surfaces::make_capsule(
         r,

@@ -99,8 +99,16 @@ mod tests {
         };
         let a = evaluate_stateless_spring(0.65, 24.0, SpringParams::DEFAULT_SECONDARY, 12, anchor);
         let b = evaluate_stateless_spring(0.65, 24.0, SpringParams::DEFAULT_SECONDARY, 12, anchor);
-        assert_eq!(a.to_array(), b.to_array(), "stateless spring must be bit-for-bit identical");
-        assert!(a.length() > 0.002, "expected non-zero spring lag during motion, got {:?}", a);
+        assert_eq!(
+            a.to_array(),
+            b.to_array(),
+            "stateless spring must be bit-for-bit identical"
+        );
+        assert!(
+            a.length() > 0.002,
+            "expected non-zero spring lag during motion, got {:?}",
+            a
+        );
         assert!(a.length() <= SpringParams::DEFAULT_SECONDARY.max_offset + 1e-5);
     }
 }

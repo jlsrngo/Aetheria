@@ -20,7 +20,11 @@ pub struct AtlasImage {
 }
 
 #[derive(Debug, Clone, Copy)]
-struct Skyline { x: u32, y: u32, width: u32 }
+struct Skyline {
+    x: u32,
+    y: u32,
+    width: u32,
+}
 
 /// Packs images in input order, adding transparent padding around each image.
 pub struct AtlasPacker {
@@ -34,13 +38,22 @@ impl AtlasPacker {
         if images.is_empty() || self.max_size == 0 {
             return Err("Atlas requires images and nonzero maximum size".into());
         }
-        let pad = self.padding.checked_mul(2).ok_or("Atlas padding too large")?;
-        let mut skyline = vec![Skyline { x: 0, y: 0, width: self.max_size }];
+        let pad = self
+            .padding
+            .checked_mul(2)
+            .ok_or("Atlas padding too large")?;
+        let mut skyline = vec![Skyline {
+            x: 0,
+            y: 0,
+            width: self.max_size,
+        }];
         let mut placed = Vec::with_capacity(images.len());
         let (mut used_w, mut used_h) = (0, 0);
 
         for (w, h, pixels) in images {
-            let expected = (*w as usize).checked_mul(*h as usize).and_then(|n| n.checked_mul(4));
+            let expected = (*w as usize)
+                .checked_mul(*h as usize)
+                .and_then(|n| n.checked_mul(4));
             if *w == 0 || *h == 0 || expected != Some(pixels.len()) {
                 return Err("Invalid RGBA image dimensions/data".into());
             }
@@ -53,11 +66,15 @@ impl AtlasPacker {
             let mut best: Option<(usize, u32, u32)> = None;
             for i in 0..skyline.len() {
                 let x = skyline[i].x;
-                if x + pw > self.max_size { continue; }
+                if x + pw > self.max_size {
+                    continue;
+                }
                 let (mut width_left, mut y, mut j) = (pw, skyline[i].y, i);
                 while width_left > 0 && j < skyline.len() {
                     y = y.max(skyline[j].y);
-                    if y + ph > self.max_size { break; }
+                    if y + ph > self.max_size {
+                        break;
+                    }
                     width_left = width_left.saturating_sub(skyline[j].width);
                     j += 1;
                 }
@@ -66,13 +83,23 @@ impl AtlasPacker {
                 }
             }
             let (idx, y, x) = best.ok_or("Atlas maximum size cannot fit all images")?;
-            skyline.insert(idx, Skyline { x, y: y + ph, width: pw });
+            skyline.insert(
+                idx,
+                Skyline {
+                    x,
+                    y: y + ph,
+                    width: pw,
+                },
+            );
             let i = idx + 1;
             while i < skyline.len() {
-                if skyline[i].x >= x + pw { break; }
+                if skyline[i].x >= x + pw {
+                    break;
+                }
                 let overlap = x + pw - skyline[i].x;
-                if overlap >= skyline[i].width { skyline.remove(i); }
-                else {
+                if overlap >= skyline[i].width {
+                    skyline.remove(i);
+                } else {
                     skyline[i].x += overlap;
                     skyline[i].width -= overlap;
                     break;
@@ -83,14 +110,18 @@ impl AtlasPacker {
                 if skyline[i].y == skyline[i + 1].y {
                     skyline[i].width += skyline[i + 1].width;
                     skyline.remove(i + 1);
-                } else { i += 1; }
+                } else {
+                    i += 1;
+                }
             }
             used_w = used_w.max(x + pw);
             used_h = used_h.max(y + ph);
             placed.push((x + self.padding, y + self.padding));
         }
 
-        let byte_len = (used_w as usize).checked_mul(used_h as usize).and_then(|n| n.checked_mul(4))
+        let byte_len = (used_w as usize)
+            .checked_mul(used_h as usize)
+            .and_then(|n| n.checked_mul(4))
             .ok_or("Atlas dimensions overflow")?;
         let mut rgba = vec![0; byte_len];
         let mut rects = Vec::with_capacity(images.len());
@@ -108,7 +139,12 @@ impl AtlasPacker {
                 height: *h as f32 / used_h as f32,
             });
         }
-        Ok(AtlasImage { width: used_w, height: used_h, rgba, rects })
+        Ok(AtlasImage {
+            width: used_w,
+            height: used_h,
+            rgba,
+            rects,
+        })
     }
 
     /// Packs images and dilates opaque UV island borders into transparent gutter pixels
@@ -151,13 +187,25 @@ mod tests {
             (2, 4, vec![22; 32]),
             (2, 2, vec![33; 16]),
         ];
-        let atlas = AtlasPacker { max_size: 16, padding: 1 }.pack(&images).unwrap();
+        let atlas = AtlasPacker {
+            max_size: 16,
+            padding: 1,
+        }
+        .pack(&images)
+        .unwrap();
         assert_eq!(atlas.rects.len(), images.len());
-        assert_eq!(atlas.rgba.len(), atlas.width as usize * atlas.height as usize * 4);
+        assert_eq!(
+            atlas.rgba.len(),
+            atlas.width as usize * atlas.height as usize * 4
+        );
         for (i, a) in atlas.rects.iter().enumerate() {
             for b in &atlas.rects[i + 1..] {
-                assert!(a.x + a.width <= b.x || b.x + b.width <= a.x
-                    || a.y + a.height <= b.y || b.y + b.height <= a.y);
+                assert!(
+                    a.x + a.width <= b.x
+                        || b.x + b.width <= a.x
+                        || a.y + a.height <= b.y
+                        || b.y + b.height <= a.y
+                );
             }
         }
         for (i, (w, h, _)) in images.iter().enumerate() {
@@ -168,19 +216,31 @@ mod tests {
 
     #[test]
     fn rejects_invalid_input_and_oversized_images() {
-        assert!(AtlasPacker { max_size: 8, padding: 0 }.pack(&[(1, 1, vec![])]).is_err());
-        assert!(AtlasPacker { max_size: 8, padding: 1 }.pack(&[(8, 8, vec![0; 256])]).is_err());
+        assert!(AtlasPacker {
+            max_size: 8,
+            padding: 0
+        }
+        .pack(&[(1, 1, vec![])])
+        .is_err());
+        assert!(AtlasPacker {
+            max_size: 8,
+            padding: 1
+        }
+        .pack(&[(8, 8, vec![0; 256])])
+        .is_err());
     }
 
     #[test]
     fn pack_with_bleed_dilates_rgb_into_transparent_gutters() {
         let red_2x2 = vec![
-            220, 40, 30, 255, 220, 40, 30, 255,
-            220, 40, 30, 255, 220, 40, 30, 255,
+            220, 40, 30, 255, 220, 40, 30, 255, 220, 40, 30, 255, 220, 40, 30, 255,
         ];
-        let atlas = AtlasPacker { max_size: 8, padding: 1 }
-            .pack_with_bleed(&[(2, 2, red_2x2)])
-            .unwrap();
+        let atlas = AtlasPacker {
+            max_size: 8,
+            padding: 1,
+        }
+        .pack_with_bleed(&[(2, 2, red_2x2)])
+        .unwrap();
         // Corner (0, 0) is a gutter pixel touching the 2x2 opaque tile at (1, 1): RGB bled, alpha 0
         assert_eq!(&atlas.rgba[0..4], &[220, 40, 30, 0]);
     }

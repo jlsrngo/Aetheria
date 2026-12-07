@@ -7,7 +7,9 @@ use aetheria_engine::studio::scene_plan::{
     extract_scene_plan_from_doc, ScenePlanActor, ScenePlanBeat, ScenePlanCamera, ScenePlanProp,
     ScenePlanSpec,
 };
-use aetheria_engine::studio::visual_eval::{evaluate_preview_payload, CorrectionPolicy, EvalVerdict};
+use aetheria_engine::studio::visual_eval::{
+    evaluate_preview_payload, CorrectionPolicy, EvalVerdict,
+};
 use aetheria_engine::tool::rig_studio::execute_rig_studio;
 use aetheria_render::intent_feedback::{apply_rfc6902_patch, Rfc6902Op};
 use aetheria_render::motion_adapter::universal_motion_to_rig_film;
@@ -25,9 +27,18 @@ fn u3_20_scene_plans_lossless_roundtrip_and_zero_hardcoded_orchestrator_defaults
     ))
     .expect("read motion_orchestrator.rs");
     let non_test = src.split("#[cfg(test)]").next().unwrap_or(&src);
-    assert!(!non_test.contains("\"aria\""), "U3 violation: hardcoded aria in orchestrator");
-    assert!(!non_test.contains("1.45"), "U3 violation: hardcoded camera pos in orchestrator");
-    assert!(!non_test.contains("38.0"), "U3 violation: hardcoded fov in orchestrator");
+    assert!(
+        !non_test.contains("\"aria\""),
+        "U3 violation: hardcoded aria in orchestrator"
+    );
+    assert!(
+        !non_test.contains("1.45"),
+        "U3 violation: hardcoded camera pos in orchestrator"
+    );
+    assert!(
+        !non_test.contains("38.0"),
+        "U3 violation: hardcoded fov in orchestrator"
+    );
 
     // 2. Test >= 20 diverse scene plans (>= 3 beats, >= 6 two-actor, >= 5 physics) for 0-diff round-trip
     for i in 0..20 {
@@ -35,7 +46,11 @@ fn u3_20_scene_plans_lossless_roundtrip_and_zero_hardcoded_orchestrator_defaults
         let with_phys = (7..13).contains(&i);
         let mut actors = vec![ScenePlanActor {
             id: format!("hero_{i}"),
-            preset: Some(if i % 2 == 0 { "aria".into() } else { "kazu".into() }),
+            preset: Some(if i % 2 == 0 {
+                "aria".into()
+            } else {
+                "kazu".into()
+            }),
             pos: Some([i as f32 * 0.1, 0.0, 0.0]),
             yaw: Some(15.0),
             ..Default::default()
@@ -64,14 +79,20 @@ fn u3_20_scene_plans_lossless_roundtrip_and_zero_hardcoded_orchestrator_defaults
                 t: [1.5, 3.0],
                 actor: actors[0].id.clone(),
                 base: Some("idle".into()),
-                intent: vec![json!({ "recipe": "wave", "params": { "side": "right", "intensity": 0.7 } })],
+                intent: vec![
+                    json!({ "recipe": "wave", "params": { "side": "right", "intensity": 0.7 } }),
+                ],
                 expression: Some("semangat".into()),
                 ..Default::default()
             },
             ScenePlanBeat {
                 id: format!("b3_{i}"),
                 t: [3.0, 4.5],
-                actor: if two_actors { actors[1].id.clone() } else { actors[0].id.clone() },
+                actor: if two_actors {
+                    actors[1].id.clone()
+                } else {
+                    actors[0].id.clone()
+                },
                 base: Some("idle".into()),
                 yaw_to: Some(90.0),
                 ..Default::default()
@@ -104,7 +125,11 @@ fn u3_20_scene_plans_lossless_roundtrip_and_zero_hardcoded_orchestrator_defaults
             intent: SceneMotionIntent {
                 summary: format!("plan {i}"),
                 capabilities: if with_phys {
-                    vec!["locomotion".into(), "rigid_body_physics".into(), "camera_tracking".into()]
+                    vec![
+                        "locomotion".into(),
+                        "rigid_body_physics".into(),
+                        "camera_tracking".into(),
+                    ]
                 } else {
                     vec!["locomotion".into(), "camera_tracking".into()]
                 },
@@ -121,7 +146,10 @@ fn u3_20_scene_plans_lossless_roundtrip_and_zero_hardcoded_orchestrator_defaults
         assert_eq!(extracted.actors, plan.actors, "actor roundtrip diff at {i}");
         assert_eq!(extracted.beats, plan.beats, "beat roundtrip diff at {i}");
         assert_eq!(extracted.props, plan.props, "prop roundtrip diff at {i}");
-        assert_eq!(extracted.physics, plan.physics, "physics roundtrip diff at {i}");
+        assert_eq!(
+            extracted.physics, plan.physics,
+            "physics roundtrip diff at {i}"
+        );
 
         // Also ensure universal_motion_to_rig_film preserves beats + recipes + physics
         let film = universal_motion_to_rig_film(&out.doc, 320, 320).expect("adapt film");
@@ -137,9 +165,24 @@ fn u3_20_scene_plans_lossless_roundtrip_and_zero_hardcoded_orchestrator_defaults
 #[test]
 fn u4_physics_connected_moves_prop_deterministically_and_rejects_forbidden_fields() {
     let plan = ScenePlanSpec {
-        actors: vec![ScenePlanActor { id: "h".into(), preset: Some("aria".into()), ..Default::default() }],
-        props: vec![ScenePlanProp { id: "drop_ball".into(), kind: "sphere".into(), pos: Some([0.0, 2.5, 0.0]), ..Default::default() }],
-        beats: vec![ScenePlanBeat { id: "b1".into(), t: [0.0, 2.0], actor: "h".into(), base: Some("idle".into()), ..Default::default() }],
+        actors: vec![ScenePlanActor {
+            id: "h".into(),
+            preset: Some("aria".into()),
+            ..Default::default()
+        }],
+        props: vec![ScenePlanProp {
+            id: "drop_ball".into(),
+            kind: "sphere".into(),
+            pos: Some([0.0, 2.5, 0.0]),
+            ..Default::default()
+        }],
+        beats: vec![ScenePlanBeat {
+            id: "b1".into(),
+            t: [0.0, 2.0],
+            actor: "h".into(),
+            base: Some("idle".into()),
+            ..Default::default()
+        }],
         physics: Some(json!({
             "intent": "drop",
             "durationSec": 2.0,
@@ -163,7 +206,11 @@ fn u4_physics_connected_moves_prop_deterministically_and_rejects_forbidden_field
     let out2 = orchestrate_motion(req).expect("orchestrate 2");
     let film1 = universal_motion_to_rig_film(&out1.doc, 128, 128).expect("film1");
     let film2 = universal_motion_to_rig_film(&out2.doc, 128, 128).expect("film2");
-    assert_eq!(serde_json::to_vec(&film1).unwrap(), serde_json::to_vec(&film2).unwrap(), "film adaptation deterministic 2x");
+    assert_eq!(
+        serde_json::to_vec(&film1).unwrap(),
+        serde_json::to_vec(&film2).unwrap(),
+        "film adaptation deterministic 2x"
+    );
     // Physics simulation is now evaluated via `motion-core::physics` through `physics_bridge`
     let phys_out = aetheria_engine::studio::physics_bridge::evaluate_intent_with_shared_cache(
         serde_json::json!({"intent": "drop", "height": 2.0, "durationSec": 0.6, "fps": 30.0}),
@@ -172,7 +219,10 @@ fn u4_physics_connected_moves_prop_deterministically_and_rejects_forbidden_field
     let frames = phys_out["frames"].as_array().expect("frames array");
     let y0 = frames.first().unwrap()["pos"][1].as_f64().unwrap();
     let y1 = frames.last().unwrap()["pos"][1].as_f64().unwrap();
-    assert!((y0 - y1).abs() > 0.2, "ball must fall under gravity: {y0} -> {y1}");
+    assert!(
+        (y0 - y1).abs() > 0.2,
+        "ball must fall under gravity: {y0} -> {y1}"
+    );
 
     // Forbidden fields rejected
     let bad = OrchestrateMotionRequest {
@@ -221,9 +271,15 @@ fn u5_and_u6_data_props_reject_unknown_and_3_styles_produce_distinct_renders() {
     };
     let sofa = mk_prop_render("sofa", &mut renderer).expect("sofa");
     let rocket = mk_prop_render("rocket", &mut renderer).expect("rocket");
-    assert_ne!(sofa, rocket, "sofa and rocket must render distinct geometry");
+    assert_ne!(
+        sofa, rocket,
+        "sofa and rocket must render distinct geometry"
+    );
     let err_unknown = mk_prop_render("unicorn_magic", &mut renderer).unwrap_err();
-    assert!(err_unknown.contains("[PERIKSA]"), "unknown prop must fail with [PERIKSA]: {err_unknown}");
+    assert!(
+        err_unknown.contains("[PERIKSA]"),
+        "unknown prop must fail with [PERIKSA]: {err_unknown}"
+    );
 
     // U6: 3 style packs on the exact same plan (changing ONLY style field) produce >= 15% pixel diff & >= 0.08 OKLab diff
     let render_style = |style_id: &str, ren: &mut RigRenderer| -> Vec<u8> {
@@ -233,15 +289,21 @@ fn u5_and_u6_data_props_reject_unknown_and_3_styles_produce_distinct_renders() {
             "actors": [{ "id": "hero", "preset": "aria" }],
             "timeline": [{ "t": [0.0, 1.0], "actor": "hero", "base": "idle" }],
             "camera": [{ "t": [0.0, 1.0], "mode": "track", "target": "hero", "dist": 2.4 }]
-        })).unwrap();
+        }))
+        .unwrap();
         let mut sc = RigScene::new(spec, None).expect("style scene");
-        sc.render_frame_rgba(ren, 0.0, 160, 160).expect("render style")
+        sc.render_frame_rgba(ren, 0.0, 160, 160)
+            .expect("render style")
     };
     let s1 = render_style("cel_bold", &mut renderer);
     let s2 = render_style("watercolor_soft", &mut renderer);
     let s3 = render_style("flat_graphic", &mut renderer);
 
-    for (name, a, b) in [("cel vs watercolor", &s1, &s2), ("cel vs flat", &s1, &s3), ("watercolor vs flat", &s2, &s3)] {
+    for (name, a, b) in [
+        ("cel vs watercolor", &s1, &s2),
+        ("cel vs flat", &s1, &s3),
+        ("watercolor vs flat", &s2, &s3),
+    ] {
         let px_cnt = a.len() / 4;
         let mut diff_px = 0usize;
         let mut sum_de = 0.0f64;
@@ -250,7 +312,8 @@ fn u5_and_u6_data_props_reject_unknown_and_3_styles_produce_distinct_renders() {
             let pb = [b[i * 4], b[i * 4 + 1], b[i * 4 + 2]];
             let la = srgb_u8_to_oklab(pa);
             let lb = srgb_u8_to_oklab(pb);
-            let de = ((la.l - lb.l).powi(2) + (la.a - lb.a).powi(2) + (la.b - lb.b).powi(2)).sqrt() as f64;
+            let de = ((la.l - lb.l).powi(2) + (la.a - lb.a).powi(2) + (la.b - lb.b).powi(2)).sqrt()
+                as f64;
             sum_de += de;
             if de > 0.03 {
                 diff_px += 1;
@@ -260,7 +323,10 @@ fn u5_and_u6_data_props_reject_unknown_and_3_styles_produce_distinct_renders() {
         let mean_de = sum_de / px_cnt as f64;
         println!("U6_STYLE {name}: diff_ratio={ratio:.3}, mean_oklab_dE={mean_de:.3}");
         assert!(ratio >= 0.15, "U6 {name} diff ratio {ratio:.3} < 0.15");
-        assert!(mean_de >= 0.08, "U6 {name} mean OKLab dE {mean_de:.3} < 0.08");
+        assert!(
+            mean_de >= 0.08,
+            "U6 {name} mean OKLab dE {mean_de:.3} < 0.08"
+        );
     }
 }
 
@@ -270,10 +336,13 @@ async fn u7_u8_u9_honest_judge_plan_patches_and_compact_describe() {
 
     // U7.1: unmeasured criteria NEVER return Pass even when vision_available=true
     let unmeasured = evaluate_preview_payload(
-        "t", "n", 1,
+        "t",
+        "n",
+        1,
         &json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a.png", "b.png"], "allFramesIdentical": false }),
         &[IntentDomain::Character, IntentDomain::Camera],
-        &pol, true,
+        &pol,
+        true,
     );
     assert_eq!(unmeasured.verdict, EvalVerdict::Uncertain);
 
@@ -287,15 +356,42 @@ async fn u7_u8_u9_honest_judge_plan_patches_and_compact_describe() {
     });
     for i in 0..10 {
         let defect = match i % 4 {
-            0 => json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "footDriftM": 0.08, "seamJumpRatio": 1.2, "subjectNdcBounds": [-0.5, 0.5, -0.8, 0.8] } }),
-            1 => json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "footDriftM": 0.002, "seamJumpRatio": 8.5, "subjectNdcBounds": [-0.5, 0.5, -0.8, 0.8] } }),
-            2 => json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "footDriftM": 0.002, "seamJumpRatio": 1.2, "subjectNdcBounds": [-1.2, 0.5, -0.8, 0.8] } }),
-            _ => json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "propCollisionDepthM": 0.12 } }),
+            0 => {
+                json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "footDriftM": 0.08, "seamJumpRatio": 1.2, "subjectNdcBounds": [-0.5, 0.5, -0.8, 0.8] } })
+            }
+            1 => {
+                json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "footDriftM": 0.002, "seamJumpRatio": 8.5, "subjectNdcBounds": [-0.5, 0.5, -0.8, 0.8] } })
+            }
+            2 => {
+                json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "footDriftM": 0.002, "seamJumpRatio": 1.2, "subjectNdcBounds": [-1.2, 0.5, -0.8, 0.8] } })
+            }
+            _ => {
+                json!({ "ok": true, "runtimeErrorsCount": 0, "savedFiles": ["a", "b"], "allFramesIdentical": false, "metrics": { "propCollisionDepthM": 0.12 } })
+            }
         };
-        let ev = evaluate_preview_payload("t", "n", 1, &defect, &[IntentDomain::Character, IntentDomain::Camera, IntentDomain::Object], &pol, true);
+        let ev = evaluate_preview_payload(
+            "t",
+            "n",
+            1,
+            &defect,
+            &[
+                IntentDomain::Character,
+                IntentDomain::Camera,
+                IntentDomain::Object,
+            ],
+            &pol,
+            true,
+        );
         assert_eq!(ev.verdict, EvalVerdict::Fail, "defect {i} must fail");
-        assert!(!ev.patches.is_empty(), "defect {i} must emit RFC 6902 patch");
-        let ops: Vec<Rfc6902Op> = ev.patches.iter().map(|p| serde_json::from_value(p.clone()).unwrap()).collect();
+        assert!(
+            !ev.patches.is_empty(),
+            "defect {i} must emit RFC 6902 patch"
+        );
+        let ops: Vec<Rfc6902Op> = ev
+            .patches
+            .iter()
+            .map(|p| serde_json::from_value(p.clone()).unwrap())
+            .collect();
         apply_rfc6902_patch(&mut plan_doc, &ops).expect("apply RFC 6902 patch to scenePlan");
 
         // Clean counterpart must pass
@@ -304,14 +400,42 @@ async fn u7_u8_u9_honest_judge_plan_patches_and_compact_describe() {
             "metrics": { "footDriftM": 0.002, "seamJumpRatio": 1.4, "subjectNdcBounds": [-0.4, 0.4, -0.7, 0.7], "propCollisionDepthM": 0.0 },
             "visionScores": { "object.attachment": 1.0 }
         });
-        let ev_clean = evaluate_preview_payload("t", "n", 1, &clean, &[IntentDomain::Character, IntentDomain::Camera, IntentDomain::Object], &pol, true);
-        assert_eq!(ev_clean.verdict, EvalVerdict::Pass, "clean fixture {i} must pass");
+        let ev_clean = evaluate_preview_payload(
+            "t",
+            "n",
+            1,
+            &clean,
+            &[
+                IntentDomain::Character,
+                IntentDomain::Camera,
+                IntentDomain::Object,
+            ],
+            &pol,
+            true,
+        );
+        assert_eq!(
+            ev_clean.verdict,
+            EvalVerdict::Pass,
+            "clean fixture {i} must pass"
+        );
     }
 
     // U9: compact describe topics <= 2 KiB
-    for topic in ["capabilities", "styles", "props", "plan", "recipes", "channels", "semantics", "errors"] {
+    for topic in [
+        "capabilities",
+        "styles",
+        "props",
+        "plan",
+        "recipes",
+        "channels",
+        "semantics",
+        "errors",
+    ] {
         let resp = execute_rig_studio(".", &json!({ "action": "describe", "topic": topic })).await;
         assert_eq!(resp["ok"], true, "describe {topic}: {resp}");
-        assert!(resp.to_string().len() <= 2048, "describe {topic} exceeded 2 KiB");
+        assert!(
+            resp.to_string().len() <= 2048,
+            "describe {topic} exceeded 2 KiB"
+        );
     }
 }

@@ -282,7 +282,9 @@ pub(crate) fn score_commons_filename(
         score += if wants_realistic { 2 } else { 6 };
     }
     if wants_realistic {
-        for good in ["3d", "render", "model", "photo", "real", "lateral", "view", "isolated", "cutout"] {
+        for good in [
+            "3d", "render", "model", "photo", "real", "lateral", "view", "isolated", "cutout",
+        ] {
             if title_lower.contains(good) {
                 score += 6;
             }
@@ -304,7 +306,10 @@ pub(crate) fn score_commons_filename(
                 score -= 18;
             }
         }
-    } else if title_lower.contains("3d") || title_lower.contains("render") || title_lower.contains("model") {
+    } else if title_lower.contains("3d")
+        || title_lower.contains("render")
+        || title_lower.contains("model")
+    {
         score += 3;
     }
     for noise in [
@@ -420,7 +425,9 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
     };
 
     let client = reqwest::Client::builder()
-        .user_agent("AetheriaNexus/1.0 (https://github.com/jlsrngo/AetheriaNexus; studio@aetheria.ai)")
+        .user_agent(
+            "AetheriaNexus/1.0 (https://github.com/jlsrngo/AetheriaNexus; studio@aetheria.ai)",
+        )
         .timeout(std::time::Duration::from_secs(15))
         .build()
         .unwrap_or_default();
@@ -452,7 +459,19 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                 let keywords: Vec<String> = q
                     .to_ascii_lowercase()
                     .split(|c: char| !c.is_ascii_alphanumeric())
-                    .filter(|w| w.len() >= 3 && !matches!(*w, "png" | "jpg" | "transparent" | "isolated" | "icon" | "background" | "white"))
+                    .filter(|w| {
+                        w.len() >= 3
+                            && !matches!(
+                                *w,
+                                "png"
+                                    | "jpg"
+                                    | "transparent"
+                                    | "isolated"
+                                    | "icon"
+                                    | "background"
+                                    | "white"
+                            )
+                    })
                     .map(str::to_string)
                     .collect();
                 // CRITICAL: `gsrnamespace=6` restricts Wikimedia Commons search strictly to `File:` pages!
@@ -462,12 +481,12 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                 );
                 if let Ok(resp) = client.get(&commons_api).send().await {
                     if let Ok(data) = resp.json::<Value>().await {
-                        if let Some(pages) = data.pointer("/query/pages").and_then(|v| v.as_object()) {
+                        if let Some(pages) =
+                            data.pointer("/query/pages").and_then(|v| v.as_object())
+                        {
                             for (_id, page) in pages {
-                                let raw_title = page
-                                    .get("title")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("");
+                                let raw_title =
+                                    page.get("title").and_then(Value::as_str).unwrap_or("");
                                 let title = raw_title.to_ascii_lowercase();
                                 if title.ends_with(".svg")
                                     || title.ends_with(".tif")
@@ -480,13 +499,17 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                                 {
                                     continue;
                                 }
-                                let score = score_commons_filename(&title, &keywords, prefer_png, wants_realistic);
-                                if let Some(arr) = page.get("imageinfo").and_then(|v| v.as_array()) {
+                                let score = score_commons_filename(
+                                    &title,
+                                    &keywords,
+                                    prefer_png,
+                                    wants_realistic,
+                                );
+                                if let Some(arr) = page.get("imageinfo").and_then(|v| v.as_array())
+                                {
                                     for info in arr {
-                                        let mime = info
-                                            .get("mime")
-                                            .and_then(Value::as_str)
-                                            .unwrap_or("");
+                                        let mime =
+                                            info.get("mime").and_then(Value::as_str).unwrap_or("");
                                         if !mime.is_empty()
                                             && !mime.starts_with("image/png")
                                             && !mime.starts_with("image/jpeg")
@@ -499,7 +522,11 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                                             .or_else(|| info.get("url"))
                                             .and_then(|v| v.as_str())
                                         {
-                                            scored.push((score, raw_title.to_string(), u.to_string()));
+                                            scored.push((
+                                                score,
+                                                raw_title.to_string(),
+                                                u.to_string(),
+                                            ));
                                         }
                                     }
                                 }
@@ -522,18 +549,27 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                 );
                 if let Ok(resp) = client.get(&wp_api).send().await {
                     if let Ok(data) = resp.json::<Value>().await {
-                        if let Some(pages) = data.pointer("/query/pages").and_then(|v| v.as_object()) {
+                        if let Some(pages) =
+                            data.pointer("/query/pages").and_then(|v| v.as_object())
+                        {
                             for (_id, page) in pages {
                                 let title = page
                                     .get("title")
                                     .and_then(Value::as_str)
                                     .unwrap_or("wikipedia")
                                     .to_string();
-                                if let Some(thumb) = page.pointer("/thumbnail/source").and_then(|v| v.as_str()) {
+                                if let Some(thumb) =
+                                    page.pointer("/thumbnail/source").and_then(|v| v.as_str())
+                                {
                                     urls.push((title.clone(), thumb.to_string()));
                                 }
-                                if let Some(orig) = page.pointer("/original/source").and_then(|v| v.as_str()) {
-                                    if !orig.ends_with(".svg") && !orig.ends_with(".tif") && !orig.ends_with(".pdf") {
+                                if let Some(orig) =
+                                    page.pointer("/original/source").and_then(|v| v.as_str())
+                                {
+                                    if !orig.ends_with(".svg")
+                                        && !orig.ends_with(".tif")
+                                        && !orig.ends_with(".pdf")
+                                    {
                                         urls.push((title, orig.to_string()));
                                     }
                                 }
@@ -579,10 +615,7 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
             }
         };
 
-        fn push_unique_cands(
-            candidates: &mut Vec<(String, String)>,
-            hits: Vec<(String, String)>,
-        ) {
+        fn push_unique_cands(candidates: &mut Vec<(String, String)>, hits: Vec<(String, String)>) {
             for (t, u) in hits {
                 if !candidates.iter().any(|(_, existing)| existing == &u) {
                     candidates.push((t, u));
@@ -600,16 +633,19 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                         commons_scored_all.push(item);
                     }
                 }
-                let has_clean_commons = commons_scored_all
-                    .iter()
-                    .any(|(sc, t, _)| *sc > 0 && (!wants_realistic || !is_labeled_or_diagram_title(&t.to_ascii_lowercase())));
+                let has_clean_commons = commons_scored_all.iter().any(|(sc, t, _)| {
+                    *sc > 0
+                        && (!wants_realistic
+                            || !is_labeled_or_diagram_title(&t.to_ascii_lowercase()))
+                });
                 if has_clean_commons && commons_scored_all.len() >= 6 {
                     break;
                 }
             }
-            let has_clean_commons = commons_scored_all
-                .iter()
-                .any(|(sc, t, _)| *sc > 0 && (!wants_realistic || !is_labeled_or_diagram_title(&t.to_ascii_lowercase())));
+            let has_clean_commons = commons_scored_all.iter().any(|(sc, t, _)| {
+                *sc > 0
+                    && (!wants_realistic || !is_labeled_or_diagram_title(&t.to_ascii_lowercase()))
+            });
             let mut openverse_hits: Vec<(String, String)> = Vec::new();
             if !has_clean_commons {
                 if let Some(sq) = search_queries.first() {
@@ -618,7 +654,11 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
             }
             push_unique_cands(
                 &mut candidates,
-                merge_commons_and_openverse_candidates(commons_scored_all, openverse_hits, wants_realistic),
+                merge_commons_and_openverse_candidates(
+                    commons_scored_all,
+                    openverse_hits,
+                    wants_realistic,
+                ),
             );
             if candidates.is_empty() {
                 for sq in &search_queries {
@@ -646,9 +686,11 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                         break;
                     }
                 }
-                let has_clean_commons = commons_scored_all
-                    .iter()
-                    .any(|(sc, t, _)| *sc > 0 && (!wants_realistic || !is_labeled_or_diagram_title(&t.to_ascii_lowercase())));
+                let has_clean_commons = commons_scored_all.iter().any(|(sc, t, _)| {
+                    *sc > 0
+                        && (!wants_realistic
+                            || !is_labeled_or_diagram_title(&t.to_ascii_lowercase()))
+                });
                 let openverse_hits = if !has_clean_commons {
                     if let Some(sq) = search_queries.first() {
                         fetch_openverse(sq.clone()).await
@@ -660,7 +702,11 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                 };
                 push_unique_cands(
                     &mut candidates,
-                    merge_commons_and_openverse_candidates(commons_scored_all, openverse_hits, wants_realistic),
+                    merge_commons_and_openverse_candidates(
+                        commons_scored_all,
+                        openverse_hits,
+                        wants_realistic,
+                    ),
                 );
             }
         }
@@ -715,7 +761,8 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                         target_sat,
                     )
                     .await;
-                    let is_valid_raster = meta.width.is_some_and(|w| w > 0) && meta.height.is_some_and(|h| h > 0);
+                    let is_valid_raster =
+                        meta.width.is_some_and(|w| w > 0) && meta.height.is_some_and(|h| h > 0);
                     if !is_valid_raster {
                         let _ = tokio::fs::remove_file(&target_out).await;
                         continue;
@@ -729,7 +776,10 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                     let film_root_for_reg = target_out
                         .parent()
                         .and_then(|p| {
-                            if p.file_name().and_then(|n| n.to_str()).is_some_and(|n| n.eq_ignore_ascii_case("img")) {
+                            if p.file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| n.eq_ignore_ascii_case("img"))
+                            {
                                 p.parent().map(std::path::Path::to_path_buf)
                             } else {
                                 Some(p.to_path_buf())
@@ -745,7 +795,11 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                         alpha_bbox: meta.alpha_bbox.clone(),
                         pivot: None,
                         source: Some(img_url.clone()),
-                        query: if query.is_empty() { None } else { Some(query.to_string()) },
+                        query: if query.is_empty() {
+                            None
+                        } else {
+                            Some(query.to_string())
+                        },
                         mean_hex: meta.mean_hex.clone(),
                         mean_luma: meta.mean_luma,
                         mean_sat: meta.mean_sat,
@@ -764,17 +818,20 @@ pub async fn execute_fetch_web_image(workspace_dir: &str, arguments: &Value) -> 
                     let asset_id = registered
                         .as_ref()
                         .map(|r| r.id.clone())
-                        .unwrap_or_else(|| crate::studio::asset_registry::derive_asset_id(&asset_rel));
-                    let asset_kind = registered
-                        .as_ref()
-                        .map(|r| r.kind.clone())
                         .unwrap_or_else(|| {
-                            if meta.background_removed || meta.has_alpha {
-                                "raster_cutout".to_string()
-                            } else {
-                                "raster".to_string()
-                            }
+                            crate::studio::asset_registry::derive_asset_id(&asset_rel)
                         });
+                    let asset_kind =
+                        registered
+                            .as_ref()
+                            .map(|r| r.kind.clone())
+                            .unwrap_or_else(|| {
+                                if meta.background_removed || meta.has_alpha {
+                                    "raster_cutout".to_string()
+                                } else {
+                                    "raster".to_string()
+                                }
+                            });
 
                     let resp_val = json!({
                         "success": true,
@@ -1060,10 +1117,7 @@ print(json.dumps({
                     sat_p90: v.get("satP90").and_then(Value::as_f64),
                     mean_luma: v.get("meanLuma").and_then(Value::as_f64),
                     mean_sat: v.get("meanSat").and_then(Value::as_f64),
-                    mean_hex: v
-                        .get("meanHex")
-                        .and_then(Value::as_str)
-                        .map(str::to_string),
+                    mean_hex: v.get("meanHex").and_then(Value::as_str).map(str::to_string),
                     tone_adjusted: v
                         .get("toneAdjusted")
                         .and_then(Value::as_bool)
@@ -1090,7 +1144,8 @@ mod tests {
             ]
         );
 
-        let target_qs = build_image_search_queries("archery target bullseye png transparent background");
+        let target_qs =
+            build_image_search_queries("archery target bullseye png transparent background");
         assert_eq!(target_qs[0], "archery target bullseye");
         assert_eq!(target_qs[1], "archery target");
 
@@ -1112,19 +1167,48 @@ mod tests {
     #[test]
     fn score_commons_filename_prefers_realistic_over_flat_bioart() {
         let kws = vec!["human".to_string(), "brain".to_string()];
-        let bioart = score_commons_filename("file:brain lateral (nih bioart 60).png", &kws, true, true);
-        let real_3d = score_commons_filename("file:human brain lateral 3d model.png", &kws, true, true);
-        assert!(real_3d > bioart, "expected real_3d ({real_3d}) > bioart ({bioart})");
+        let bioart =
+            score_commons_filename("file:brain lateral (nih bioart 60).png", &kws, true, true);
+        let real_3d =
+            score_commons_filename("file:human brain lateral 3d model.png", &kws, true, true);
+        assert!(
+            real_3d > bioart,
+            "expected real_3d ({real_3d}) > bioart ({bioart})"
+        );
 
-        let clean_photo = score_commons_filename("file:human brain lateral view.jpg", &kws, true, true);
-        let labeled_desc = score_commons_filename("file:human brain lateral view description.jpg", &kws, true, true);
-        let printed_3d = score_commons_filename("file:3d printing brain with support.jpg", &kws, true, true);
-        let bw_sketch = score_commons_filename("file:lateral view of human brain (black and white).jpg", &kws, true, true);
+        let clean_photo =
+            score_commons_filename("file:human brain lateral view.jpg", &kws, true, true);
+        let labeled_desc = score_commons_filename(
+            "file:human brain lateral view description.jpg",
+            &kws,
+            true,
+            true,
+        );
+        let printed_3d =
+            score_commons_filename("file:3d printing brain with support.jpg", &kws, true, true);
+        let bw_sketch = score_commons_filename(
+            "file:lateral view of human brain (black and white).jpg",
+            &kws,
+            true,
+            true,
+        );
         let infographic = score_commons_filename("file:brain lateralization.png", &kws, true, true);
-        assert!(clean_photo > labeled_desc, "clean_photo ({clean_photo}) must beat labeled_desc ({labeled_desc})");
-        assert!(clean_photo > printed_3d, "clean_photo ({clean_photo}) must beat printed_3d ({printed_3d})");
-        assert!(clean_photo > bw_sketch, "clean_photo ({clean_photo}) must beat bw_sketch ({bw_sketch})");
-        assert!(clean_photo > infographic, "clean_photo ({clean_photo}) must beat infographic ({infographic})");
+        assert!(
+            clean_photo > labeled_desc,
+            "clean_photo ({clean_photo}) must beat labeled_desc ({labeled_desc})"
+        );
+        assert!(
+            clean_photo > printed_3d,
+            "clean_photo ({clean_photo}) must beat printed_3d ({printed_3d})"
+        );
+        assert!(
+            clean_photo > bw_sketch,
+            "clean_photo ({clean_photo}) must beat bw_sketch ({bw_sketch})"
+        );
+        assert!(
+            clean_photo > infographic,
+            "clean_photo ({clean_photo}) must beat infographic ({infographic})"
+        );
     }
 
     #[test]
@@ -1161,7 +1245,8 @@ mod tests {
 
     #[tokio::test]
     async fn postprocess_grabcut_removes_solid_background_and_trims_margins() {
-        let tmp = std::env::temp_dir().join(format!("aetheria_grabcut_{}.png", crate::paths::now_ms()));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_grabcut_{}.png", crate::paths::now_ms()));
         let python = crate::paths::locate_python_binary();
         let mk = tokio::process::Command::new(&python)
             .arg("-c")
@@ -1176,23 +1261,50 @@ mod tests {
             .output()
             .await
             .expect("create synthetic studio test image");
-        assert!(mk.status.success(), "python failed creating synthetic image");
+        assert!(
+            mk.status.success(),
+            "python failed creating synthetic image"
+        );
 
         let meta = postprocess_downloaded_image(&tmp, true, None, None).await;
-        assert!(meta.has_alpha, "expected GrabCut cutout to produce alpha channel");
+        assert!(
+            meta.has_alpha,
+            "expected GrabCut cutout to produce alpha channel"
+        );
         assert!(meta.background_removed, "expected backgroundRemoved=true");
-        assert!(meta.sat_p90.unwrap_or(0.0) >= 15.0, "expected colored synthetic object sat_p90 >= 15, got {:?}", meta.sat_p90);
-        assert!(meta.mean_luma.unwrap_or(0.0) > 100.0, "expected mean_luma reported, got {:?}", meta.mean_luma);
-        assert!(meta.mean_hex.as_deref().is_some_and(|h| h.starts_with('#')), "expected mean_hex, got {:?}", meta.mean_hex);
+        assert!(
+            meta.sat_p90.unwrap_or(0.0) >= 15.0,
+            "expected colored synthetic object sat_p90 >= 15, got {:?}",
+            meta.sat_p90
+        );
+        assert!(
+            meta.mean_luma.unwrap_or(0.0) > 100.0,
+            "expected mean_luma reported, got {:?}",
+            meta.mean_luma
+        );
+        assert!(
+            meta.mean_hex.as_deref().is_some_and(|h| h.starts_with('#')),
+            "expected mean_hex, got {:?}",
+            meta.mean_hex
+        );
         let w = meta.width.expect("width");
         let h = meta.height.expect("height");
-        assert!(w < 230 && w > 120, "expected auto-trimmed width around ~172px, got {w}");
-        assert!(h < 190 && h > 90, "expected auto-trimmed height around ~128px, got {h}");
+        assert!(
+            w < 230 && w > 120,
+            "expected auto-trimmed width around ~172px, got {w}"
+        );
+        assert!(
+            h < 190 && h > 90,
+            "expected auto-trimmed height around ~128px, got {h}"
+        );
 
         // Now verify optional LAB luma / HSV sat tone grading shifts the cutout toward target tone
         let graded = postprocess_downloaded_image(&tmp, false, Some(135.0), Some(14.0)).await;
         let _ = std::fs::remove_file(&tmp);
-        assert!(graded.tone_adjusted, "expected toneAdjusted=true when targets differ");
+        assert!(
+            graded.tone_adjusted,
+            "expected toneAdjusted=true when targets differ"
+        );
         assert!(
             graded.mean_luma.unwrap_or(255.0) < meta.mean_luma.unwrap_or(0.0) - 20.0,
             "expected toned luma ({:?}) noticeably darker than original ({:?})",
@@ -1206,4 +1318,3 @@ mod tests {
         );
     }
 }
-

@@ -1,7 +1,9 @@
 //! U-28: Isolated Social & Aggregator Credential Vault (`tiktok`, `youtube`, `instagram`,
 //! `buffer`, `publer`, `metricool`) backed by `cred_store` with strict secret masking.
 
-use crate::cred_store::{get_credential, load_store_from_disk, remove_credential, set_credential, CredentialEntry};
+use crate::cred_store::{
+    get_credential, load_store_from_disk, remove_credential, set_credential, CredentialEntry,
+};
 use crate::paths::now_iso;
 use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
@@ -87,7 +89,10 @@ pub fn list_social_account_summaries() -> Vec<SocialAccountSummary> {
                     provider: prov.to_string(),
                     connected: !entry.access_token.trim().is_empty(),
                     handle: entry.account_id.clone().unwrap_or_default(),
-                    auth_method: entry.account_info.clone().unwrap_or_else(|| "api_key".to_string()),
+                    auth_method: entry
+                        .account_info
+                        .clone()
+                        .unwrap_or_else(|| "api_key".to_string()),
                     token_preview: mask_secret(&entry.access_token),
                     updated_at: entry.updated_at.clone(),
                 }
@@ -130,7 +135,13 @@ pub async fn handle_social_account_connect(
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| if s.starts_with('@') { s.to_string() } else { format!("@{}", s) })
+        .map(|s| {
+            if s.starts_with('@') {
+                s.to_string()
+            } else {
+                format!("@{}", s)
+            }
+        })
         .unwrap_or_else(|| format!("@{}", prov));
     let auth_method = payload
         .auth_method
@@ -165,7 +176,9 @@ pub async fn handle_social_account_connect(
     (StatusCode::OK, Json(json!({ "data": summary }))).into_response()
 }
 
-pub async fn handle_social_account_revoke(AxumPath(provider): AxumPath<String>) -> impl IntoResponse {
+pub async fn handle_social_account_revoke(
+    AxumPath(provider): AxumPath<String>,
+) -> impl IntoResponse {
     let prov = match normalize_social_provider(&provider) {
         Ok(p) => p,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -179,7 +192,9 @@ pub async fn handle_social_account_revoke(AxumPath(provider): AxumPath<String>) 
         .into_response()
 }
 
-pub async fn handle_social_account_refresh(AxumPath(provider): AxumPath<String>) -> impl IntoResponse {
+pub async fn handle_social_account_refresh(
+    AxumPath(provider): AxumPath<String>,
+) -> impl IntoResponse {
     let prov = match normalize_social_provider(&provider) {
         Ok(p) => p,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
@@ -215,7 +230,10 @@ pub async fn handle_social_account_refresh(AxumPath(provider): AxumPath<String>)
         ("grant_type", "refresh_token"),
         ("refresh_token", ref_tok.as_str()),
         ("client_id", entry.client_id.as_deref().unwrap_or("")),
-        ("client_secret", entry.client_secret.as_deref().unwrap_or("")),
+        (
+            "client_secret",
+            entry.client_secret.as_deref().unwrap_or(""),
+        ),
     ];
     match client.post(token_url).form(&form).send().await {
         Ok(resp) if resp.status().is_success() => {
@@ -264,7 +282,9 @@ mod tests {
         assert_eq!(normalize_social_provider("TikTok (P0)").unwrap(), "tiktok");
         assert_eq!(normalize_social_provider("reels").unwrap(), "instagram");
         assert_eq!(normalize_social_provider("shorts").unwrap(), "youtube");
-        assert!(normalize_social_provider("unknown_net").unwrap_err().contains("[PERIKSA]"));
+        assert!(normalize_social_provider("unknown_net")
+            .unwrap_err()
+            .contains("[PERIKSA]"));
 
         let masked = mask_secret("sk_live_super_secret_token_9912");
         assert!(!masked.contains("super_secret"));

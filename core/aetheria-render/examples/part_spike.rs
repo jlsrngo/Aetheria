@@ -417,8 +417,13 @@ fn run_baseline(ref_path: &Path) -> Result<(), String> {
         ));
     }
 
-    let dyn_img = image::open(ref_path)
-        .map_err(|e| format!("[PERIKSA] gagal membaca gambar acuan '{}': {}", ref_path.display(), e))?;
+    let dyn_img = image::open(ref_path).map_err(|e| {
+        format!(
+            "[PERIKSA] gagal membaca gambar acuan '{}': {}",
+            ref_path.display(),
+            e
+        )
+    })?;
     let ref_rgba_img = dyn_img.to_rgba8();
     let (rw, rh) = ref_rgba_img.dimensions();
     let mut ref_frame = RgbaFrame {
@@ -498,7 +503,11 @@ fn run_baseline(ref_path: &Path) -> Result<(), String> {
                 if fg {
                     if seen % step == 0 {
                         let p = i * 4;
-                        front_render_samples.push(rgb_u8_to_oklab([rgba[p], rgba[p + 1], rgba[p + 2]]));
+                        front_render_samples.push(rgb_u8_to_oklab([
+                            rgba[p],
+                            rgba[p + 1],
+                            rgba[p + 2],
+                        ]));
                     }
                     seen += 1;
                 }
@@ -700,12 +709,7 @@ fn build_m1_decals() -> HashMap<String, PaintSpec> {
                     dx: 64.0,
                     dy: 0.0,
                     op_ref: Box::new(PaintOp::Poly {
-                        points: vec![
-                            [32.0, 432.0],
-                            [54.0, 450.0],
-                            [32.0, 468.0],
-                            [10.0, 450.0],
-                        ],
+                        points: vec![[32.0, 432.0], [54.0, 450.0], [32.0, 468.0], [10.0, 450.0]],
                         color: Some("#e8dec8".into()),
                         stroke: stroke("#d4a243", 3.0),
                     }),
@@ -1048,7 +1052,9 @@ fn count_changed_pixels(a: &[u8], b: &[u8]) -> usize {
         .count()
 }
 
-fn eval_g4_on_demo_walk(prepared: &aetheria_render::part_attach::PreparedPartSet) -> Result<G4WalkMetrics, String> {
+fn eval_g4_on_demo_walk(
+    prepared: &aetheria_render::part_attach::PreparedPartSet,
+) -> Result<G4WalkMetrics, String> {
     let film = demo_12s_film_spec();
     let scene = RigScene::new(film, None)?;
     let actor = &scene.spec.actors[0];
@@ -1142,8 +1148,14 @@ fn run_spike() -> Result<(), String> {
         let mut scene_a = RigScene::new(film.clone(), None)?;
         let mut scene_b = RigScene::new(film, None)?;
         let rgba_orig = scene_a.render_frame_rgba(&mut renderer, 0.0, tile_w, tile_h)?;
-        let rgba_noop =
-            scene_b.render_frame_rgba_with_hook(&mut renderer, 0.0, tile_w, tile_h, None, |_, _, _, _| {})?;
+        let rgba_noop = scene_b.render_frame_rgba_with_hook(
+            &mut renderer,
+            0.0,
+            tile_w,
+            tile_h,
+            None,
+            |_, _, _, _| {},
+        )?;
         let h_orig = fnv1a_64_hex(&rgba_orig);
         let h_noop = fnv1a_64_hex(&rgba_noop);
         if h_orig != h_noop {
@@ -1162,10 +1174,34 @@ fn run_spike() -> Result<(), String> {
     combined_parts.extend(build_cloak_rigid_parts());
 
     let target_specs: Vec<(&str, PartSetSpec)> = vec![
-        ("satchel", PartSetSpec { version: 1, parts: build_satchel_parts() }),
-        ("boots", PartSetSpec { version: 1, parts: build_boots_parts() }),
-        ("cloak_rigid", PartSetSpec { version: 1, parts: build_cloak_rigid_parts() }),
-        ("combined", PartSetSpec { version: 1, parts: combined_parts }),
+        (
+            "satchel",
+            PartSetSpec {
+                version: 1,
+                parts: build_satchel_parts(),
+            },
+        ),
+        (
+            "boots",
+            PartSetSpec {
+                version: 1,
+                parts: build_boots_parts(),
+            },
+        ),
+        (
+            "cloak_rigid",
+            PartSetSpec {
+                version: 1,
+                parts: build_cloak_rigid_parts(),
+            },
+        ),
+        (
+            "combined",
+            PartSetSpec {
+                version: 1,
+                parts: combined_parts,
+            },
+        ),
     ];
 
     let mut target_reports = Vec::new();

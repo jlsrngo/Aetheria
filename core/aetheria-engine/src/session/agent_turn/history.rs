@@ -86,8 +86,12 @@ pub(crate) fn collect_unresolved_failures_with_buckets(
         if p.get("type").and_then(Value::as_str) != Some("tool") {
             continue;
         }
-        if p.pointer("/state/structured/syntaxError").and_then(Value::as_bool) == Some(true)
-            || p.pointer("/state/structured/blocked").and_then(Value::as_bool) == Some(true)
+        if p.pointer("/state/structured/syntaxError")
+            .and_then(Value::as_bool)
+            == Some(true)
+            || p.pointer("/state/structured/blocked")
+                .and_then(Value::as_bool)
+                == Some(true)
         {
             continue;
         }
@@ -210,10 +214,15 @@ pub(crate) fn turn_touched_film_build(parts: &[Value]) -> bool {
 }
 
 /// Shared fact-based completion blocker check combining unresolved tool errors with on-disk film state.
-pub(crate) fn collect_turn_completion_blockers(parts: &[Value], workspace_dir: &str) -> Vec<String> {
+pub(crate) fn collect_turn_completion_blockers(
+    parts: &[Value],
+    workspace_dir: &str,
+) -> Vec<String> {
     let mut blockers = collect_unresolved_mutating_or_verify_failures(parts);
     if !workspace_dir.trim().is_empty() && turn_touched_film_build(parts) {
-        blockers.extend(crate::tool::film_state::collect_film_completion_blockers(workspace_dir));
+        blockers.extend(crate::tool::film_state::collect_film_completion_blockers(
+            workspace_dir,
+        ));
     }
     blockers
 }
@@ -259,7 +268,7 @@ pub(crate) fn build_historical_turn_warning(msg: &Value, unresolved: &[String]) 
 /// Hysteresis image byte & count cap constants (mirrors OpenCode `model-request.ts:225-253`
 /// plus count-based pruning so compact JPEGs never silently accumulate to 180k+ visual tokens).
 pub const IMAGE_BUDGET_TRIGGER_BYTES: usize = 25 * 1024 * 1024; // 25 MiB
-pub const IMAGE_BUDGET_TARGET_BYTES: usize = 15 * 1024 * 1024;  // 15 MiB
+pub const IMAGE_BUDGET_TARGET_BYTES: usize = 15 * 1024 * 1024; // 15 MiB
 pub const IMAGE_BUDGET_MAX_COUNT: usize = 16;
 pub const IMAGE_BUDGET_TARGET_COUNT: usize = 14;
 
@@ -457,8 +466,7 @@ pub fn bound_inline_images_with_count_and_bytes(
                 kept.push_back((msg_idx, part_idx, img_len));
                 kept_bytes += img_len;
                 if kept_bytes > trigger_bytes || kept.len() > max_count {
-                    while (kept_bytes > target_bytes || kept.len() > target_count)
-                        && kept.len() > 1
+                    while (kept_bytes > target_bytes || kept.len() > target_count) && kept.len() > 1
                     {
                         if let Some((old_m, old_p, old_len)) = kept.pop_front() {
                             kept_bytes = kept_bytes.saturating_sub(old_len);
@@ -529,8 +537,10 @@ pub fn build_chat_messages_with_options(
     // do not keep carrying stale `[UNRESOLVED TOOL ERRORS IN TURN]` warnings on turn i.
     let mut latest_resolved_turn_by_bucket: std::collections::HashMap<(String, String), usize> =
         std::collections::HashMap::new();
-    let mut cross_turn_failed_subagent_buckets: std::collections::HashMap<String, Vec<(String, String)>> =
-        std::collections::HashMap::new();
+    let mut cross_turn_failed_subagent_buckets: std::collections::HashMap<
+        String,
+        Vec<(String, String)>,
+    > = std::collections::HashMap::new();
     for (idx, m) in active_history.iter().enumerate() {
         if m.get("type").and_then(|v| v.as_str()) != Some("assistant") {
             continue;
@@ -615,7 +625,10 @@ pub fn build_chat_messages_with_options(
             let text_att_cap = HISTORICAL_TEXT_ATTACHMENT_CAP;
             if let Some(arr) = m.get("files").and_then(|v| v.as_array()) {
                 for f in arr {
-                    let fname = f.get("name").and_then(|v| v.as_str()).unwrap_or("attached_file");
+                    let fname = f
+                        .get("name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("attached_file");
                     let uri = f
                         .get("uri")
                         .or_else(|| f.get("url"))
@@ -745,10 +758,15 @@ pub fn build_chat_messages_with_options(
                     } else if ptype == "tool" {
                         let cid = p.get("id").and_then(|v| v.as_str()).unwrap_or("call_0");
                         let fn_name = p.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
-                        let input_val = p.pointer("/state/input").cloned().unwrap_or_else(|| json!({}));
+                        let input_val = p
+                            .pointer("/state/input")
+                            .cloned()
+                            .unwrap_or_else(|| json!({}));
                         let out_str_raw = p
                             .pointer("/state/structured")
-                            .map(|v| crate::tool::truncator::format_tool_result_for_model(fn_name, v))
+                            .map(|v| {
+                                crate::tool::truncator::format_tool_result_for_model(fn_name, v)
+                            })
                             .filter(|s| !s.is_empty())
                             .or_else(|| {
                                 p.pointer("/state/content/0/text")
@@ -757,15 +775,18 @@ pub fn build_chat_messages_with_options(
                             })
                             .unwrap_or_else(|| "{}".to_string());
                         let out_str: String = if out_str_raw.len() > HISTORICAL_TOOL_OUTPUT_CAP {
-                            let mut truncated: String =
-                                out_str_raw.chars().take(HISTORICAL_TOOL_OUTPUT_CAP).collect();
+                            let mut truncated: String = out_str_raw
+                                .chars()
+                                .take(HISTORICAL_TOOL_OUTPUT_CAP)
+                                .collect();
                             truncated.push_str("...[truncated historical output]");
                             truncated
                         } else {
                             out_str_raw
                         };
 
-                        let args_raw = serde_json::to_string(&input_val).unwrap_or_else(|_| "{}".to_string());
+                        let args_raw =
+                            serde_json::to_string(&input_val).unwrap_or_else(|_| "{}".to_string());
                         let mut tc_obj = json!({
                             "id": cid,
                             "type": "function",
@@ -878,7 +899,12 @@ mod tests {
         })];
 
         let msgs = build_chat_messages(&hist, "sys");
-        let last = msgs.last().unwrap().get("content").and_then(Value::as_str).unwrap();
+        let last = msgs
+            .last()
+            .unwrap()
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap();
         assert!(last.contains("FAILED TURN (provider.auth: 401 invalid key)"));
         assert!(last.contains("UNRESOLVED TOOL ERRORS IN TURN"));
     }
@@ -917,7 +943,10 @@ mod tests {
         // Non-vision model strips historical image_url
         let msgs_txt = build_chat_messages_with_options(&hist, "sys", false);
         assert!(msgs_txt[1]["content"].is_string());
-        assert!(msgs_txt[1]["content"].as_str().unwrap().contains("omitted for text-only"));
+        assert!(msgs_txt[1]["content"]
+            .as_str()
+            .unwrap()
+            .contains("omitted for text-only"));
 
         // Multi-step boundaries preserved (2 separate tool_calls assistant msgs, NOT collapsed into 1)
         let tool_call_msgs: Vec<&Value> = msgs_txt
@@ -1030,7 +1059,9 @@ mod tests {
         let unresolved0 = collect_unresolved_mutating_or_verify_failures(turn0_parts);
         assert_eq!(unresolved0.len(), 2);
         assert!(unresolved0.iter().any(|s| s.contains("script/scene1.js")));
-        assert!(unresolved0.iter().any(|s| s.contains("task(subagent:motion-designer:fix scene1)")));
+        assert!(unresolved0
+            .iter()
+            .any(|s| s.contains("task(subagent:motion-designer:fix scene1)")));
 
         // Cross-turn resolution suppresses resolved script/scene1.js on turn 0, while leaving unresolved task warning.
         let msgs = build_chat_messages(&hist, "sys");
@@ -1188,7 +1219,11 @@ mod tests {
         let mut msgs = vec![ref_msg.clone(), prev_round1, prev_round2];
         let removed = bound_inline_images(&mut msgs);
         assert_eq!(removed, 2, "old preview round images must be pruned");
-        assert_eq!(count_active_inline_images(&msgs), 2, "ref keyframe + latest preview kept");
+        assert_eq!(
+            count_active_inline_images(&msgs),
+            2,
+            "ref keyframe + latest preview kept"
+        );
         assert!(msgs[0].pointer("/content/1/image_url/url").is_some());
         assert!(msgs[2].pointer("/content/1/image_url/url").is_some());
         assert!(msgs[1]
@@ -1212,7 +1247,10 @@ mod tests {
             .collect();
         let count_removed = bound_inline_images(&mut many);
         assert_eq!(count_removed, 3);
-        assert_eq!(count_active_inline_images(&many), IMAGE_BUDGET_TARGET_COUNT + 1);
+        assert_eq!(
+            count_active_inline_images(&many),
+            IMAGE_BUDGET_TARGET_COUNT + 1
+        );
 
         // Appending 2 more images crosses 16 again (17 > 16) and prunes cleanly down to 14.
         for i in 18..20 {
@@ -1317,4 +1355,3 @@ mod tests {
         assert_eq!(step_msg["reasoning"], json!("thinking step"));
     }
 }
-

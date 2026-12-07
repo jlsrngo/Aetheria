@@ -277,7 +277,15 @@ fn collect_revision_targets(dir: &Path, out: &mut Vec<PathBuf>, depth: usize) {
         let name = entry.file_name().to_string_lossy().to_string();
         if matches!(
             name.as_str(),
-            "node_modules" | ".git" | "target" | "output" | "tx" | "baseline" | "snapshots" | "sessions" | "cache"
+            "node_modules"
+                | ".git"
+                | "target"
+                | "output"
+                | "tx"
+                | "baseline"
+                | "snapshots"
+                | "sessions"
+                | "cache"
         ) {
             continue;
         }
@@ -339,10 +347,21 @@ pub fn compute_workspace_revision(workspace_dir: &str) -> u64 {
     val.max(1)
 }
 
-fn inspect_rig_files(ws_root: &Path, film_dir: &Path, revision: u64, diagnostics: &mut Vec<ContextDiagnostic>, evidence: &mut Vec<ContextEvidence>) -> Vec<RigContext> {
+fn inspect_rig_files(
+    ws_root: &Path,
+    film_dir: &Path,
+    revision: u64,
+    diagnostics: &mut Vec<ContextDiagnostic>,
+    evidence: &mut Vec<ContextEvidence>,
+) -> Vec<RigContext> {
     let mut candidates = Vec::new();
     for dir in [ws_root, film_dir] {
-        for rel in ["rig-film.json", "rig.json", ".aetheria/rig-film.json", ".aetheria/rig.json"] {
+        for rel in [
+            "rig-film.json",
+            "rig.json",
+            ".aetheria/rig-film.json",
+            ".aetheria/rig.json",
+        ] {
             let p = dir.join(rel);
             if p.is_file() && contains_path(ws_root, &p) && !candidates.contains(&p) {
                 candidates.push(p);
@@ -361,14 +380,22 @@ fn inspect_rig_files(ws_root: &Path, film_dir: &Path, revision: u64, diagnostics
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         {
             Some(v) => {
-                let actors = v.get("actors").and_then(Value::as_array).map(|a| a.len()).unwrap_or(0);
+                let actors = v
+                    .get("actors")
+                    .and_then(Value::as_array)
+                    .map(|a| a.len())
+                    .unwrap_or(0);
                 let has_skeleton = v
                     .get("actors")
                     .and_then(Value::as_array)
                     .map(|arr| {
                         arr.iter().any(|actor| {
                             actor.get("skeleton").is_some()
-                                || actor.get("modelPath").and_then(Value::as_str).map(|s| !s.is_empty()).unwrap_or(false)
+                                || actor
+                                    .get("modelPath")
+                                    .and_then(Value::as_str)
+                                    .map(|s| !s.is_empty())
+                                    .unwrap_or(false)
                                 || actor.get("rigBlueprint").is_some()
                         })
                     })
@@ -522,7 +549,11 @@ fn read_references_summary(ws_root: &Path) -> ReferenceContextSummary {
     } else {
         Vec::new()
     };
-    let style_rules_present = ws_root.join("ref").join("extracted").join("style.json").is_file();
+    let style_rules_present = ws_root
+        .join("ref")
+        .join("extracted")
+        .join("style.json")
+        .is_file();
     ReferenceContextSummary {
         count: names.len(),
         style_rules_present,
@@ -582,13 +613,18 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     let ws_root = Path::new(trimmed);
     let revision = compute_workspace_revision(trimmed);
     let projects_state = list_studio_projects(ws_root);
-    let active_film_dir = resolve_active_film_root(ws_root).unwrap_or_else(|| ws_root.to_path_buf());
+    let active_film_dir =
+        resolve_active_film_root(ws_root).unwrap_or_else(|| ws_root.to_path_buf());
     let active_film_rel = active_film_dir
         .strip_prefix(ws_root)
         .ok()
         .map(|p| {
             let s = p.to_string_lossy().replace('\\', "/");
-            if s.is_empty() { ".".to_string() } else { s }
+            if s.is_empty() {
+                ".".to_string()
+            } else {
+                s
+            }
         })
         .unwrap_or_else(|| ".".to_string());
 
@@ -624,7 +660,8 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
         diagnostics.push(ContextDiagnostic {
             code: "missingHtmlStage".to_string(),
             severity: "warning".to_string(),
-            message: "film.json found but index.html is missing in the active film folder.".to_string(),
+            message: "film.json found but index.html is missing in the active film folder."
+                .to_string(),
             source: Some(active_film_rel.clone()),
         });
     }
@@ -684,7 +721,10 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
                 diagnostics.push(ContextDiagnostic {
                     code: "missingAsset".to_string(),
                     severity: "warning".to_string(),
-                    message: format!("Scene '{}' script '{}' is missing on disk.", pe.id, pe.script),
+                    message: format!(
+                        "Scene '{}' script '{}' is missing on disk.",
+                        pe.id, pe.script
+                    ),
                     source: Some(pe.script.clone()),
                 });
             }
@@ -753,7 +793,13 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     }
 
     let (width, height, fps, duration_sec, total_frames) = match &meta {
-        Some(m) => (m.width.max(16), m.height.max(16), m.fps.max(1), m.duration, m.total_frames),
+        Some(m) => (
+            m.width.max(16),
+            m.height.max(16),
+            m.fps.max(1),
+            m.duration,
+            m.total_frames,
+        ),
         None => (1080, 1920, 30, 0.0, 0),
     };
     let ratio = if width == 1920 && height == 1080 {
@@ -767,7 +813,13 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     }
     .to_string();
 
-    let rigs = inspect_rig_files(ws_root, &active_film_dir, revision, &mut diagnostics, &mut evidence);
+    let rigs = inspect_rig_files(
+        ws_root,
+        &active_film_dir,
+        revision,
+        &mut diagnostics,
+        &mut evidence,
+    );
     let assets = collect_assets_summary(ws_root, &active_film_dir);
     let references = read_references_summary(ws_root);
 
@@ -786,7 +838,11 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
         .and_then(|aid| projects_state.projects.iter().find(|p| p.id == aid));
     let proj_name = active_proj
         .map(|p| p.title.clone())
-        .or_else(|| meta.as_ref().map(|m| m.title.clone()).filter(|t| !t.is_empty()))
+        .or_else(|| {
+            meta.as_ref()
+                .map(|m| m.title.clone())
+                .filter(|t| !t.is_empty())
+        })
         .or_else(|| {
             ws_root
                 .file_name()
@@ -830,7 +886,11 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
             dirty_snapshot_count,
             edit_scope_note: format!("Scoped to active workspace '{}'", active_film_rel),
         },
-        camera: CameraContext { width, height, ratio },
+        camera: CameraContext {
+            width,
+            height,
+            ratio,
+        },
         scenes: scenes.clone(),
         rigs,
         timeline: TimelineContext {
@@ -851,7 +911,11 @@ pub fn infer_domains_for_query(query: &ContextQuery) -> BTreeSet<ContextDomain> 
     let mut set: BTreeSet<ContextDomain> = query.domains.iter().copied().collect();
     if set.is_empty() {
         let joined = query.prompt_keywords.join(" ").to_ascii_lowercase();
-        if joined.contains("rig") || joined.contains("karakter") || joined.contains("character") || joined.contains("pose") {
+        if joined.contains("rig")
+            || joined.contains("karakter")
+            || joined.contains("character")
+            || joined.contains("pose")
+        {
             set.insert(ContextDomain::Rig);
             set.insert(ContextDomain::Timeline);
             set.insert(ContextDomain::Scene);
@@ -877,7 +941,11 @@ pub fn infer_domains_for_query(query: &ContextQuery) -> BTreeSet<ContextDomain> 
             set.insert(ContextDomain::Assets);
             set.insert(ContextDomain::Rig);
         }
-        if joined.contains("motion") || joined.contains("effect") || joined.contains("scene") || joined.contains("timeline") {
+        if joined.contains("motion")
+            || joined.contains("effect")
+            || joined.contains("scene")
+            || joined.contains("timeline")
+        {
             set.insert(ContextDomain::Scene);
             set.insert(ContextDomain::Timeline);
             set.insert(ContextDomain::Assets);
@@ -1114,7 +1182,11 @@ mod tests {
             r#"{"title":"Demo","scenes":[{"id":"scene1","script":"script/scene1.js"}]}"#,
         )
         .unwrap();
-        std::fs::write(ws.join("script/scene1.js"), "/* custom animation */ console.log(1);").unwrap();
+        std::fs::write(
+            ws.join("script/scene1.js"),
+            "/* custom animation */ console.log(1);",
+        )
+        .unwrap();
 
         let snap1 = build_project_context(&ws.to_string_lossy());
         assert!(snap1.project.open);
@@ -1125,7 +1197,12 @@ mod tests {
             ContextFreshness::Fresh
         );
         assert!(matches!(
-            validate_freshness(&snap1, &ws.to_string_lossy(), None, &["nonexistent".to_string()]),
+            validate_freshness(
+                &snap1,
+                &ws.to_string_lossy(),
+                None,
+                &["nonexistent".to_string()]
+            ),
             ContextFreshness::InvalidReference { .. }
         ));
 

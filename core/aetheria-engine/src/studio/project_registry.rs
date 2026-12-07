@@ -336,10 +336,12 @@ pub fn extract_video_title_from_prompt(prompt: &str) -> Option<String> {
         if is_url_only_or_reference_intro_line(&lower) {
             continue;
         }
-        if !lower.starts_with("format:") && !lower.starts_with("musik") && !lower.starts_with("detik")
+        if !lower.starts_with("format:")
+            && !lower.starts_with("musik")
+            && !lower.starts_with("detik")
         {
-            let unquoted = cleaned_line
-                .trim_matches(|c| c == '"' || c == '\'' || c == '“' || c == '”');
+            let unquoted =
+                cleaned_line.trim_matches(|c| c == '"' || c == '\'' || c == '“' || c == '”');
             if !unquoted.is_empty() {
                 return Some(unquoted.chars().take(80).collect());
             }
@@ -449,13 +451,17 @@ pub fn list_studio_projects(ws_root: &Path) -> StudioProjectsState {
             }
         }
     }
-    projects.sort_by(|a, b| b.updated_at_ms.cmp(&a.updated_at_ms).then_with(|| a.id.cmp(&b.id)));
+    projects.sort_by(|a, b| {
+        b.updated_at_ms
+            .cmp(&a.updated_at_ms)
+            .then_with(|| a.id.cmp(&b.id))
+    });
 
     let has_root_legacy_film = ws_root.join("index.html").is_file()
         || ws_root.join("workspace").join("index.html").is_file();
 
-    let mut active_project = read_active_project_slug(ws_root)
-        .filter(|slug| projects.iter().any(|p| p.id == *slug));
+    let mut active_project =
+        read_active_project_slug(ws_root).filter(|slug| projects.iter().any(|p| p.id == *slug));
     if active_project.is_none() {
         active_project = projects
             .iter()
@@ -530,7 +536,11 @@ pub fn create_studio_project(ws_root: &Path, title: &str) -> Result<StudioProjec
             for sub in ["script", "audio", "output"] {
                 let sub_path = resolve_isolated_path(&ws_str, &format!("{}/{}", rel, sub))?;
                 std::fs::create_dir_all(&sub_path).map_err(|e| {
-                    format!("Failed creating project subfolder '{}': {}", sub_path.display(), e)
+                    format!(
+                        "Failed creating project subfolder '{}': {}",
+                        sub_path.display(),
+                        e
+                    )
                 })?;
             }
             write_active_project_slug(ws_root, Some(&slug))?;
@@ -547,7 +557,10 @@ pub fn create_studio_project(ws_root: &Path, title: &str) -> Result<StudioProjec
 /// Ensures an isolated project subfolder exists for a new video/storyboard prompt and selects it.
 /// Reuses the current active project for restyle/revision prompts (without explicit `Storyboard:` /
 /// `Judul:` / `Title:`), or reuses an empty project with matching slug, or creates a new subfolder.
-pub fn ensure_project_for_prompt(ws_root: &Path, prompt: &str) -> Result<StudioProjectInfo, String> {
+pub fn ensure_project_for_prompt(
+    ws_root: &Path,
+    prompt: &str,
+) -> Result<StudioProjectInfo, String> {
     let ws_str = ws_root.to_string_lossy();
     if is_revision_or_style_adjustment_prompt(prompt) {
         if let Some(active_slug) = read_active_project_slug(ws_root) {
@@ -590,7 +603,11 @@ pub fn ensure_project_for_prompt(ws_root: &Path, prompt: &str) -> Result<StudioP
         for sub in ["script", "audio", "output"] {
             let sub_path = resolve_isolated_path(&ws_str, &format!("{}/{}", rel, sub))?;
             std::fs::create_dir_all(&sub_path).map_err(|e| {
-                format!("Failed creating project subfolder '{}': {}", sub_path.display(), e)
+                format!(
+                    "Failed creating project subfolder '{}': {}",
+                    sub_path.display(),
+                    e
+                )
             })?;
         }
         write_active_project_slug(ws_root, Some(&base_slug))?;
@@ -608,11 +625,15 @@ pub fn ensure_project_for_prompt(ws_root: &Path, prompt: &str) -> Result<StudioP
 }
 
 fn clear_microstock_lock_for_project(ws_root: &Path, project_dir: &Path) {
-    let _ = crate::studio::microstock::manifest::save_workspace_mode(ws_root, false, "1920x1080", 30);
-    if let Ok(mut manifest) = crate::studio::microstock::manifest::load_manifest(ws_root, project_dir) {
+    let _ =
+        crate::studio::microstock::manifest::save_workspace_mode(ws_root, false, "1920x1080", 30);
+    if let Ok(mut manifest) =
+        crate::studio::microstock::manifest::load_manifest(ws_root, project_dir)
+    {
         if manifest.enabled {
             manifest.enabled = false;
-            let _ = crate::studio::microstock::manifest::save_manifest(ws_root, project_dir, &manifest);
+            let _ =
+                crate::studio::microstock::manifest::save_manifest(ws_root, project_dir, &manifest);
         }
     }
 }
@@ -645,7 +666,11 @@ pub fn ensure_project_for_uploaded_file(
         for sub in ["script", "audio", "output"] {
             let sub_path = resolve_isolated_path(&ws_str, &format!("{}/{}", rel, sub))?;
             std::fs::create_dir_all(&sub_path).map_err(|e| {
-                format!("Failed creating project subfolder '{}': {}", sub_path.display(), e)
+                format!(
+                    "Failed creating project subfolder '{}': {}",
+                    sub_path.display(),
+                    e
+                )
             })?;
         }
         write_active_project_slug(ws_root, Some(&base_slug))?;
@@ -848,8 +873,15 @@ mod tests {
         // Delete p1; p2 must remain intact and become active
         let next = delete_studio_project(&ws, "mayat-yang-menipu-hitler").unwrap();
         assert_eq!(next.as_deref(), Some("video-kedua"));
-        assert!(!ws.join("projects").join("mayat-yang-menipu-hitler").exists());
-        assert!(ws.join("projects").join("video-kedua").join("index.html").is_file());
+        assert!(!ws
+            .join("projects")
+            .join("mayat-yang-menipu-hitler")
+            .exists());
+        assert!(ws
+            .join("projects")
+            .join("video-kedua")
+            .join("index.html")
+            .is_file());
 
         // Path traversal must be rejected
         assert!(delete_studio_project(&ws, "../outside").is_err());
@@ -941,7 +973,8 @@ mod tests {
         ms_manifest.enabled = true;
         ms_manifest.preset = "3840x2160".to_string();
         crate::studio::microstock::manifest::save_manifest(&ws, &old_dir, &ms_manifest).unwrap();
-        crate::studio::microstock::manifest::save_workspace_mode(&ws, true, "3840x2160", 30).unwrap();
+        crate::studio::microstock::manifest::save_workspace_mode(&ws, true, "3840x2160", 30)
+            .unwrap();
 
         let prompt = "ini contohnya https://pin.it/3L9k7puLg\n\nBuatkan video profil produk tentang \"Aetheria (ArunakiNexus)\" untuk format TikTok / Reels (9:16, 1080x1920, 30fps, durasi sekitar 30–35 detik).\n\nScene 1 — Hook\nScene 2 — Solusi dan kartu fitur yang rapi dengan rasio portrait.";
         assert!(!is_revision_or_style_adjustment_prompt(prompt));

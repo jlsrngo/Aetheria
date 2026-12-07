@@ -5,10 +5,7 @@ use serde_json::{json, Value};
 /// (OpenCode `api.url` / `request.body.apiKey` or modern `options.baseURL` / `options.apiKey`).
 /// Pure generic normalizer — zero hardcoded provider names.
 pub fn normalize_provider_entry(pid: &str, raw_val: &Value) -> Value {
-    let name = raw_val
-        .get("name")
-        .and_then(|v| v.as_str())
-        .unwrap_or(pid);
+    let name = raw_val.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
 
     let base_url = raw_val
         .pointer("/options/baseURL")
@@ -23,10 +20,7 @@ pub fn normalize_provider_entry(pid: &str, raw_val: &Value) -> Value {
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    let models = raw_val
-        .get("models")
-        .cloned()
-        .unwrap_or_else(|| json!({}));
+    let models = raw_val.get("models").cloned().unwrap_or_else(|| json!({}));
 
     let priority = raw_val
         .get("priority")
@@ -122,8 +116,16 @@ pub fn read_aetheria_config() -> Value {
         home_dir().join(".aetheria").join("config.json"),
         aetheria_config_dir().join("Aetheria.json.bak-before-kiro-repair"),
         aetheria_config_dir().join("aetheria.json.1791962635988.avmp.tmp"),
-        home_dir().join(".aetheria").join("scratch").join(".aetheria").join("config.json"),
-        home_dir().join(".aetheria").join("scratch").join(".aetheria").join("aetheria.json"),
+        home_dir()
+            .join(".aetheria")
+            .join("scratch")
+            .join(".aetheria")
+            .join("config.json"),
+        home_dir()
+            .join(".aetheria")
+            .join("scratch")
+            .join(".aetheria")
+            .join("aetheria.json"),
         std::path::PathBuf::from(".aetheria").join("aetheria.json"),
         std::path::PathBuf::from(".aetheria").join("config.json"),
     ];
@@ -147,7 +149,9 @@ pub fn read_aetheria_config() -> Value {
                         }
                         let existing_key = val
                             .pointer(&format!("/provider/{}/options/apiKey", pid))
-                            .or_else(|| val.pointer(&format!("/provider/{}/request/body/apiKey", pid)))
+                            .or_else(|| {
+                                val.pointer(&format!("/provider/{}/request/body/apiKey", pid))
+                            })
                             .and_then(|v| v.as_str())
                             .unwrap_or("");
 
@@ -170,7 +174,8 @@ pub fn read_aetheria_config() -> Value {
     }
 
     // Ensure default free cloud provider (Kenari Cloud) is available if missing
-    let has_kenari = val.pointer("/provider/kenari").is_some() || val.pointer("/providers/kenari").is_some();
+    let has_kenari =
+        val.pointer("/provider/kenari").is_some() || val.pointer("/providers/kenari").is_some();
     if !has_kenari {
         val["provider"]["kenari"] = json!({
             "name": "Kenari Cloud",
@@ -244,9 +249,24 @@ mod tests {
             }
         });
         let norm_modern = normalize_provider_entry("custom", &modern);
-        assert_eq!(norm_modern.pointer("/options/apiKey").and_then(|v| v.as_str()), Some("sk-123456"));
-        assert_eq!(norm_modern.pointer("/options/baseURL").and_then(|v| v.as_str()), Some("https://api.custom.com/v1"));
-        assert_eq!(norm_modern.pointer("/request/body/apiKey").and_then(|v| v.as_str()), Some("sk-123456"));
+        assert_eq!(
+            norm_modern
+                .pointer("/options/apiKey")
+                .and_then(|v| v.as_str()),
+            Some("sk-123456")
+        );
+        assert_eq!(
+            norm_modern
+                .pointer("/options/baseURL")
+                .and_then(|v| v.as_str()),
+            Some("https://api.custom.com/v1")
+        );
+        assert_eq!(
+            norm_modern
+                .pointer("/request/body/apiKey")
+                .and_then(|v| v.as_str()),
+            Some("sk-123456")
+        );
 
         // OpenCode / DB schema
         let opencode_style = json!({
@@ -261,19 +281,40 @@ mod tests {
             }
         });
         let norm_legacy = normalize_provider_entry("legacy", &opencode_style);
-        assert_eq!(norm_legacy.pointer("/options/apiKey").and_then(|v| v.as_str()), Some("kn-legacy-token"));
-        assert_eq!(norm_legacy.pointer("/options/baseURL").and_then(|v| v.as_str()), Some("https://kenari.id/v1"));
-        assert_eq!(norm_legacy.pointer("/request/body/apiKey").and_then(|v| v.as_str()), Some("kn-legacy-token"));
+        assert_eq!(
+            norm_legacy
+                .pointer("/options/apiKey")
+                .and_then(|v| v.as_str()),
+            Some("kn-legacy-token")
+        );
+        assert_eq!(
+            norm_legacy
+                .pointer("/options/baseURL")
+                .and_then(|v| v.as_str()),
+            Some("https://kenari.id/v1")
+        );
+        assert_eq!(
+            norm_legacy
+                .pointer("/request/body/apiKey")
+                .and_then(|v| v.as_str()),
+            Some("kn-legacy-token")
+        );
     }
 
     #[test]
     fn test_read_aetheria_config_discovers_db_providers() {
         let cfg = read_aetheria_config();
-        let providers_obj = cfg.get("provider").or_else(|| cfg.get("providers")).and_then(|v| v.as_object());
+        let providers_obj = cfg
+            .get("provider")
+            .or_else(|| cfg.get("providers"))
+            .and_then(|v| v.as_object());
         assert!(providers_obj.is_some());
         let map = providers_obj.unwrap();
         if map.contains_key("kenari") {
-            let key = map["kenari"].pointer("/options/apiKey").and_then(|v| v.as_str()).unwrap_or("");
+            let key = map["kenari"]
+                .pointer("/options/apiKey")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             assert!(!key.is_empty(), "API key must not be empty");
         }
     }
@@ -285,4 +326,3 @@ pub fn write_aetheria_config(cfg: &Value) {
         let _ = std::fs::write(p, raw);
     }
 }
-

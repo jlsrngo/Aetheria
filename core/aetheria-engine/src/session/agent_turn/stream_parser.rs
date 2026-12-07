@@ -144,9 +144,9 @@ pub fn parse_completion_body_with_usage(
                 if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
                     for tc in tcs {
                         let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
-                        let entry = tool_calls_map.entry(idx).or_insert_with(|| {
-                            (String::new(), String::new(), String::new(), None)
-                        });
+                        let entry = tool_calls_map
+                            .entry(idx)
+                            .or_insert_with(|| (String::new(), String::new(), String::new(), None));
                         if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                             if !id.is_empty() {
                                 entry.0 = id.to_string();
@@ -207,4 +207,3 @@ pub fn parse_completion_body_with_usage(
     let preview: String = trimmed.chars().take(200).collect();
     Err(format!("Unrecognized LLM response format: {}", preview))
 }
-

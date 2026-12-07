@@ -243,6 +243,10 @@ pub async fn handle_local_request(
                 .unwrap_or_default();
             (status, headers, bytes)
         }
-        Err(e) => (500, vec![], format!("Engine dispatch failed: {e}").into_bytes()),
+        Err(e) => (
+            500,
+            vec![],
+            format!("Engine dispatch failed: {e}").into_bytes(),
+        ),
     }
 }

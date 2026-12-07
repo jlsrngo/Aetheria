@@ -53,8 +53,14 @@ impl BakedEnv {
             } => {
                 let (w, h) = (128, 64);
                 let pix = synthesize_ms_sky(
-                    w, h, *sun_elevation_deg, *sun_azimuth_deg,
-                    *air_density, *dust_density, *ozone_density, *altitude_m,
+                    w,
+                    h,
+                    *sun_elevation_deg,
+                    *sun_azimuth_deg,
+                    *air_density,
+                    *dust_density,
+                    *ozone_density,
+                    *altitude_m,
                 );
                 (w, h, pix)
             }
@@ -101,7 +107,9 @@ impl BakedEnv {
             }
             if row_sum > 0.0 {
                 let inv = 1.0 / row_sum;
-                for x in 0..width { cond_cdf[y * width + x] *= inv; }
+                for x in 0..width {
+                    cond_cdf[y * width + x] *= inv;
+                }
                 cond_cdf[y * width + width - 1] = 1.0;
             }
             total_weight += row_sum;
@@ -109,7 +117,9 @@ impl BakedEnv {
         }
         if total_weight > 0.0 {
             let inv = 1.0 / total_weight;
-            for r in &mut row_cdf { *r *= inv; }
+            for r in &mut row_cdf {
+                *r *= inv;
+            }
             row_cdf[height - 1] = 1.0;
         }
 
@@ -203,7 +213,10 @@ impl BakedEnv {
             let d = crate::sampler::sample_uniform_sphere(u);
             return (d, Vec3::ZERO, 1.0 / (4.0 * PI));
         }
-        let y = self.row_cdf.partition_point(|&v| v < u.y).min(self.height - 1);
+        let y = self
+            .row_cdf
+            .partition_point(|&v| v < u.y)
+            .min(self.height - 1);
         let row = &self.cond_cdf[y * self.width..(y + 1) * self.width];
         let x = row.partition_point(|&v| v < u.x).min(self.width - 1);
 
@@ -220,14 +233,17 @@ impl BakedEnv {
     }
 
     pub fn pdf_dir(&self, dir: Vec3) -> f32 {
-        if self.total_weight <= 0.0 { return 1.0 / (4.0 * PI); }
+        if self.total_weight <= 0.0 {
+            return 1.0 / (4.0 * PI);
+        }
         let d = dir.normalize();
         let phi = (d.y.atan2(d.x) + self.rotation_rad).rem_euclid(TAU);
         let theta = d.z.clamp(-1.0, 1.0).acos();
         let x = ((phi / TAU) * self.width as f32) as usize % self.width;
         let y = ((theta * INV_PI) * self.height as f32).min((self.height - 1) as f32) as usize;
         let lum = self.pixels[y * self.width + x].luminance().max(1e-5);
-        ((lum / self.total_weight) * ((self.width * self.height) as f32 / (2.0 * PI * PI))).max(1e-6)
+        ((lum / self.total_weight) * ((self.width * self.height) as f32 / (2.0 * PI * PI)))
+            .max(1e-6)
     }
 }
 
@@ -239,7 +255,13 @@ fn sample_equirect(pix: &[Vec3], w: usize, h: usize, u: f32, v: f32) -> Vec3 {
     let flx = fx.floor();
     let fly = fy.floor();
     let ix0 = flx as i32;
-    let x0 = if ix0 < 0 { w - 1 } else if (ix0 as usize) >= w { 0 } else { ix0 as usize };
+    let x0 = if ix0 < 0 {
+        w - 1
+    } else if (ix0 as usize) >= w {
+        0
+    } else {
+        ix0 as usize
+    };
     let x1 = if x0 + 1 < w { x0 + 1 } else { 0 };
     let y0 = (fly as i32).clamp(0, h as i32 - 1) as usize;
     let y1 = (y0 + 1).min(h - 1);
@@ -254,7 +276,12 @@ fn sample_equirect(pix: &[Vec3], w: usize, h: usize, u: f32, v: f32) -> Vec3 {
 
 /// Procedural studio HDRI synthesizer (0 KB bundled assets, <1 ms on CPU).
 fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<Vec3>) {
-    struct Softbox { dir: Vec3, half_ang: f32, power: f32, color: Vec3 }
+    struct Softbox {
+        dir: Vec3,
+        half_ang: f32,
+        power: f32,
+        color: Vec3,
+    }
     let (zenith, horizon, ground, boxes): (Vec3, Vec3, Vec3, Vec<Softbox>) = match style {
         // 1: Studio 3-Point (Key + Fill + Cool Rim)
         1 => (
@@ -262,9 +289,24 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
             Vec3::new(0.16, 0.17, 0.19),
             Vec3::new(0.07, 0.07, 0.08),
             vec![
-                Softbox { dir: Vec3::new(0.65, -0.55, 0.52).normalize(), half_ang: 0.34, power: 6.5, color: kelvin_to_rgb(5600.0) },
-                Softbox { dir: Vec3::new(-0.75, -0.40, 0.52).normalize(), half_ang: 0.45, power: 2.2, color: kelvin_to_rgb(6500.0) },
-                Softbox { dir: Vec3::new(-0.35, 0.85, 0.38).normalize(), half_ang: 0.28, power: 5.0, color: kelvin_to_rgb(7800.0) },
+                Softbox {
+                    dir: Vec3::new(0.65, -0.55, 0.52).normalize(),
+                    half_ang: 0.34,
+                    power: 6.5,
+                    color: kelvin_to_rgb(5600.0),
+                },
+                Softbox {
+                    dir: Vec3::new(-0.75, -0.40, 0.52).normalize(),
+                    half_ang: 0.45,
+                    power: 2.2,
+                    color: kelvin_to_rgb(6500.0),
+                },
+                Softbox {
+                    dir: Vec3::new(-0.35, 0.85, 0.38).normalize(),
+                    half_ang: 0.28,
+                    power: 5.0,
+                    color: kelvin_to_rgb(7800.0),
+                },
             ],
         ),
         // 2: Product Dark Rim (dramatic dark studio with crisp overhead & side strips)
@@ -273,9 +315,24 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
             Vec3::new(0.03, 0.03, 0.04),
             Vec3::new(0.015, 0.015, 0.02),
             vec![
-                Softbox { dir: Vec3::new(0.0, 0.1, 0.99).normalize(), half_ang: 0.25, power: 9.0, color: Vec3::new(1.0, 0.99, 0.96) },
-                Softbox { dir: Vec3::new(0.85, 0.45, 0.25).normalize(), half_ang: 0.22, power: 7.5, color: kelvin_to_rgb(5200.0) },
-                Softbox { dir: Vec3::new(-0.85, 0.45, 0.25).normalize(), half_ang: 0.22, power: 6.5, color: kelvin_to_rgb(7600.0) },
+                Softbox {
+                    dir: Vec3::new(0.0, 0.1, 0.99).normalize(),
+                    half_ang: 0.25,
+                    power: 9.0,
+                    color: Vec3::new(1.0, 0.99, 0.96),
+                },
+                Softbox {
+                    dir: Vec3::new(0.85, 0.45, 0.25).normalize(),
+                    half_ang: 0.22,
+                    power: 7.5,
+                    color: kelvin_to_rgb(5200.0),
+                },
+                Softbox {
+                    dir: Vec3::new(-0.85, 0.45, 0.25).normalize(),
+                    half_ang: 0.22,
+                    power: 6.5,
+                    color: kelvin_to_rgb(7600.0),
+                },
             ],
         ),
         // 3: Architectural Overcast
@@ -283,9 +340,12 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
             Vec3::new(0.75, 0.82, 0.92),
             Vec3::new(0.95, 0.96, 0.98),
             Vec3::new(0.18, 0.18, 0.17),
-            vec![
-                Softbox { dir: Vec3::new(0.2, -0.3, 0.93).normalize(), half_ang: 0.65, power: 1.8, color: Vec3::ONE },
-            ],
+            vec![Softbox {
+                dir: Vec3::new(0.2, -0.3, 0.93).normalize(),
+                half_ang: 0.65,
+                power: 1.8,
+                color: Vec3::ONE,
+            }],
         ),
         // 0: Studio Soft (neutral balanced CAD/product softbox dome)
         _ => (
@@ -293,9 +353,24 @@ fn synthesize_studio_hdri(w: usize, h: usize, style: u32) -> (usize, usize, Vec<
             Vec3::new(0.24, 0.25, 0.27),
             Vec3::new(0.10, 0.10, 0.11),
             vec![
-                Softbox { dir: Vec3::new(0.55, -0.50, 0.67).normalize(), half_ang: 0.42, power: 4.8, color: kelvin_to_rgb(5800.0) },
-                Softbox { dir: Vec3::new(-0.65, -0.35, 0.67).normalize(), half_ang: 0.50, power: 2.0, color: kelvin_to_rgb(6800.0) },
-                Softbox { dir: Vec3::new(0.0, 0.85, 0.52).normalize(), half_ang: 0.36, power: 3.0, color: kelvin_to_rgb(7400.0) },
+                Softbox {
+                    dir: Vec3::new(0.55, -0.50, 0.67).normalize(),
+                    half_ang: 0.42,
+                    power: 4.8,
+                    color: kelvin_to_rgb(5800.0),
+                },
+                Softbox {
+                    dir: Vec3::new(-0.65, -0.35, 0.67).normalize(),
+                    half_ang: 0.50,
+                    power: 2.0,
+                    color: kelvin_to_rgb(6800.0),
+                },
+                Softbox {
+                    dir: Vec3::new(0.0, 0.85, 0.52).normalize(),
+                    half_ang: 0.36,
+                    power: 3.0,
+                    color: kelvin_to_rgb(7400.0),
+                },
             ],
         ),
     };
@@ -365,7 +440,9 @@ fn synthesize_ms_sky(
             }
             // Optical airmass (Kasten-Young approximation)
             let view_m = 1.0 / (d.z + 0.15 * (d.z * 57.3 + 3.885).max(0.1).powf(-1.253));
-            let sun_m = 1.0 / (sun_dir.z.max(0.0) + 0.15 * (sun_dir.z.max(0.0) * 57.3 + 3.885).max(0.1).powf(-1.253));
+            let sun_m = 1.0
+                / (sun_dir.z.max(0.0)
+                    + 0.15 * (sun_dir.z.max(0.0) * 57.3 + 3.885).max(0.1).powf(-1.253));
             let opt_r_v = beta_r * (view_m * 10.0);
             let opt_m_v = beta_m * (view_m * 4.0);
             let opt_o_v = beta_o * (view_m * 12.0);
@@ -376,7 +453,8 @@ fn synthesize_ms_sky(
 
             let cos_g = d.dot(sun_dir).clamp(-1.0, 1.0);
             let phase_r = (3.0 / (16.0 * PI)) * (1.0 + cos_g * cos_g);
-            let phase_m = (1.0 / (4.0 * PI)) * ((1.0 - g_mie * g_mie) / (1.0 + g_mie * g_mie - 2.0 * g_mie * cos_g).powf(1.5));
+            let phase_m = (1.0 / (4.0 * PI))
+                * ((1.0 - g_mie * g_mie) / (1.0 + g_mie * g_mie - 2.0 * g_mie * cos_g).powf(1.5));
 
             let scatter_1 = (beta_r * phase_r * 10.0 + beta_m * phase_m * 4.0)
                 * (Vec3::ONE - trans_v)
@@ -384,7 +462,10 @@ fn synthesize_ms_sky(
                 * sun_intensity;
 
             // Multiple-scattering isotropic fill (keeps shadows & twilight naturally lit)
-            let ms_fill = (beta_r * 14.0 + beta_m * 3.0) * (Vec3::ONE - trans_v) * (0.35 + 0.65 * sun_dir.z.max(0.0)) * 2.4;
+            let ms_fill = (beta_r * 14.0 + beta_m * 3.0)
+                * (Vec3::ONE - trans_v)
+                * (0.35 + 0.65 * sun_dir.z.max(0.0))
+                * 2.4;
 
             // Smooth analytical solar disc (kept moderate to avoid fireflies)
             let sun_disc = if cos_g > 0.9994 {
@@ -444,7 +525,13 @@ fn bake_specular_mips(w: usize, h: usize, base: &[Vec3]) -> Vec<(usize, usize, V
                     for dx in -1i32..=1 {
                         let sx = ((x as i32 * 2 + dx).rem_euclid(cw as i32)) as usize;
                         let sy = (y as i32 * 2 + dy).clamp(0, ch as i32 - 1) as usize;
-                        let kw = if dx == 0 && dy == 0 { 4.0 } else if dx == 0 || dy == 0 { 2.0 } else { 1.0 };
+                        let kw = if dx == 0 && dy == 0 {
+                            4.0
+                        } else if dx == 0 || dy == 0 {
+                            2.0
+                        } else {
+                            1.0
+                        };
                         sum += prev[sy * cw + sx] * kw;
                         wsum += kw;
                     }
@@ -463,11 +550,17 @@ fn bake_specular_mips(w: usize, h: usize, base: &[Vec3]) -> Vec<(usize, usize, V
 pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> {
     let mut pos = 0usize;
     let read_line = |pos: &mut usize| -> Option<&[u8]> {
-        if *pos >= bytes.len() { return None; }
+        if *pos >= bytes.len() {
+            return None;
+        }
         let start = *pos;
-        while *pos < bytes.len() && bytes[*pos] != b'\n' { *pos += 1; }
+        while *pos < bytes.len() && bytes[*pos] != b'\n' {
+            *pos += 1;
+        }
         let end = *pos;
-        if *pos < bytes.len() { *pos += 1; }
+        if *pos < bytes.len() {
+            *pos += 1;
+        }
         Some(&bytes[start..end])
     };
 
@@ -476,7 +569,10 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
     let mut header_exposure = 1.0f32;
     while let Some(line) = read_line(&mut pos) {
         let s = std::str::from_utf8(line).unwrap_or("").trim();
-        if s.is_empty() { found_blank = true; break; }
+        if s.is_empty() {
+            found_blank = true;
+            break;
+        }
         if let Some(rest) = s.strip_prefix("EXPOSURE=") {
             if let Ok(v) = rest.trim().parse::<f32>() {
                 if v > 1e-6 && v.is_finite() {
@@ -485,13 +581,17 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
             }
         }
     }
-    if !found_blank { return Err("hdr: missing blank header separator".into()); }
+    if !found_blank {
+        return Err("hdr: missing blank header separator".into());
+    }
     let inv_hdr_exp = 1.0 / header_exposure;
 
     let res_line = std::str::from_utf8(read_line(&mut pos).ok_or("hdr: missing resolution")?)
         .map_err(|_| "hdr: invalid utf8 resolution")?;
     let parts: Vec<&str> = res_line.split_whitespace().collect();
-    if parts.len() < 4 { return Err(format!("hdr: bad resolution line '{res_line}'")); }
+    if parts.len() < 4 {
+        return Err(format!("hdr: bad resolution line '{res_line}'"));
+    }
     let flip_y = parts[0] == "+Y";
     let height: usize = parts[1].parse().map_err(|_| "hdr: bad height")?;
     let flip_x = parts[2] == "-X";
@@ -504,29 +604,47 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
     let mut scan = vec![[0u8; 4]; width];
 
     for y in 0..height {
-        if pos + 4 > bytes.len() { return Err("hdr: unexpected EOF".into()); }
-        let is_new_rle = width >= 8 && width <= 0x7FFF
-            && bytes[pos] == 2 && bytes[pos + 1] == 2
+        if pos + 4 > bytes.len() {
+            return Err("hdr: unexpected EOF".into());
+        }
+        let is_new_rle = width >= 8
+            && width <= 0x7FFF
+            && bytes[pos] == 2
+            && bytes[pos + 1] == 2
             && ((bytes[pos + 2] as usize) << 8 | bytes[pos + 3] as usize) == width;
         if is_new_rle {
             pos += 4;
             for ch in 0..4 {
                 let mut x = 0usize;
                 while x < width {
-                    if pos >= bytes.len() { return Err("hdr: truncated RLE".into()); }
-                    let code = bytes[pos]; pos += 1;
+                    if pos >= bytes.len() {
+                        return Err("hdr: truncated RLE".into());
+                    }
+                    let code = bytes[pos];
+                    pos += 1;
                     if code > 128 {
                         let run = (code - 128) as usize;
-                        if pos >= bytes.len() { return Err("hdr: truncated RLE run".into()); }
-                        let val = bytes[pos]; pos += 1;
+                        if pos >= bytes.len() {
+                            return Err("hdr: truncated RLE run".into());
+                        }
+                        let val = bytes[pos];
+                        pos += 1;
                         for _ in 0..run {
-                            if x < width { scan[x][ch] = val; x += 1; }
+                            if x < width {
+                                scan[x][ch] = val;
+                                x += 1;
+                            }
                         }
                     } else {
                         let run = code as usize;
                         for _ in 0..run {
-                            if pos >= bytes.len() { return Err("hdr: truncated RLE raw".into()); }
-                            if x < width { scan[x][ch] = bytes[pos]; x += 1; }
+                            if pos >= bytes.len() {
+                                return Err("hdr: truncated RLE raw".into());
+                            }
+                            if x < width {
+                                scan[x][ch] = bytes[pos];
+                                x += 1;
+                            }
                             pos += 1;
                         }
                     }
@@ -537,14 +655,19 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
             let mut x = 0usize;
             let mut rshift = 0u32;
             while x < width {
-                if pos + 4 > bytes.len() { return Err("hdr: truncated scanline".into()); }
+                if pos + 4 > bytes.len() {
+                    return Err("hdr: truncated scanline".into());
+                }
                 let px = [bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]];
                 pos += 4;
                 if px[0] == 1 && px[1] == 1 && px[2] == 1 && x > 0 {
                     let count = (px[3] as usize) << rshift;
                     let prev = scan[x - 1];
                     for _ in 0..count {
-                        if x < width { scan[x] = prev; x += 1; }
+                        if x < width {
+                            scan[x] = prev;
+                            x += 1;
+                        }
                     }
                     rshift += 8;
                 } else {
@@ -572,12 +695,18 @@ pub fn load_radiance_hdr(name: &str, bytes: &[u8]) -> Result<Texture2D, String> 
         }
     }
 
-    Ok(Texture2D::from_rgba32f(name, width as u32, height as u32, rgba32f))
+    Ok(Texture2D::from_rgba32f(
+        name,
+        width as u32,
+        height as u32,
+        rgba32f,
+    ))
 }
 
 /// Encode linear HDR RGB pixels into standard Radiance `.hdr` (RGBE) bytes.
 pub fn encode_radiance_hdr(width: u32, height: u32, pixels: &[Vec3]) -> Vec<u8> {
-    let mut out = format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n").into_bytes();
+    let mut out =
+        format!("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y {height} +X {width}\n").into_bytes();
     out.reserve((width * height * 4) as usize);
     for c in pixels.iter().take((width * height) as usize) {
         let r = c.x.max(0.0);

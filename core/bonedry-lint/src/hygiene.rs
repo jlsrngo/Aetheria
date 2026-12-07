@@ -39,7 +39,10 @@ pub fn check_track_hygiene(clip: &Clip) -> LintReport {
                 report.push(LintIssue {
                     severity: LintSeverity::Error,
                     code: "NAN_OR_INF".into(),
-                    message: format!("non-finite position on link '{}' at frame {i}", tr.link_name),
+                    message: format!(
+                        "non-finite position on link '{}' at frame {i}",
+                        tr.link_name
+                    ),
                     time_range: clip.times.get(i).map(|&t| (t, t)),
                     links: vec![tr.link_name.clone()],
                     contact_point: None,
@@ -55,7 +58,10 @@ pub fn check_track_hygiene(clip: &Clip) -> LintReport {
                 report.push(LintIssue {
                     severity: LintSeverity::Error,
                     code: "NAN_OR_INF".into(),
-                    message: format!("non-finite quaternion on link '{}' at frame {i}", tr.link_name),
+                    message: format!(
+                        "non-finite quaternion on link '{}' at frame {i}",
+                        tr.link_name
+                    ),
                     time_range: clip.times.get(i).map(|&t| (t, t)),
                     links: vec![tr.link_name.clone()],
                     contact_point: None,

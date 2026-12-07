@@ -66,11 +66,7 @@ pub fn tasks_tool_definition() -> Value {
     })
 }
 
-pub fn execute_manage_tasks(
-    _session_id: &str,
-    workspace_dir: &str,
-    arguments: &Value,
-) -> Value {
+pub fn execute_manage_tasks(_session_id: &str, workspace_dir: &str, arguments: &Value) -> Value {
     let action = arguments
         .get("action")
         .and_then(|v| v.as_str())
@@ -280,9 +276,11 @@ fn complete_subtask_action(
             }
 
             let all_done = !subtasks.is_empty()
-                && subtasks
-                    .iter()
-                    .all(|st| st.get("completed").and_then(|v| v.as_bool()).unwrap_or(false));
+                && subtasks.iter().all(|st| {
+                    st.get("completed")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false)
+                });
             if all_done {
                 task["columnId"] = json!("done");
             } else if let Some(col) = target_column {
@@ -425,11 +423,7 @@ fn update_task_action(
     })
 }
 
-fn delete_task_action(
-    workspace_dir: &str,
-    tasks: &mut Vec<Value>,
-    task_query: &str,
-) -> Value {
+fn delete_task_action(workspace_dir: &str, tasks: &mut Vec<Value>, task_query: &str) -> Value {
     let initial_len = tasks.len();
     let mut removed_title = String::new();
 

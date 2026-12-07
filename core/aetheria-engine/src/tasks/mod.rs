@@ -22,7 +22,10 @@ use std::collections::HashMap;
 pub fn router() -> Router {
     Router::new()
         .route("/api/tasks", get(handle_get_tasks).post(handle_save_tasks))
-        .route("/api/desktop/tasks", get(handle_get_tasks).post(handle_save_tasks))
+        .route(
+            "/api/desktop/tasks",
+            get(handle_get_tasks).post(handle_save_tasks),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -132,4 +135,3 @@ pub async fn handle_save_tasks(
             .into_response(),
     }
 }
-

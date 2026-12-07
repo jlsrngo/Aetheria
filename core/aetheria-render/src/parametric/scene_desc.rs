@@ -43,11 +43,13 @@ pub fn emit_parametric_prop_draw_items(
         let c = parse_hex_rgba(hex, fallback);
         (c, derive_cel_shadow(c))
     } else if !gen.material_slots.is_empty() {
-        let slot_key = ["primary", "base", "wall", "metal", "wood", "foliage", "road"]
-            .into_iter()
-            .find(|k| gen.material_slots.contains_key(*k))
-            .or_else(|| gen.material_slots.keys().next().map(String::as_str))
-            .unwrap_or("base");
+        let slot_key = [
+            "primary", "base", "wall", "metal", "wood", "foliage", "road",
+        ]
+        .into_iter()
+        .find(|k| gen.material_slots.contains_key(*k))
+        .or_else(|| gen.material_slots.keys().next().map(String::as_str))
+        .unwrap_or("base");
         style.resolve_slot_colors(slot_key, fallback)
     } else {
         (fallback, derive_cel_shadow(fallback))

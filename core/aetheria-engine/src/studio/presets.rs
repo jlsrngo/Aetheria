@@ -5,7 +5,6 @@
 //! - POST `/api/studio/voice-presets/save`   — Add or update a voice preset (and optional base64 WAV sample)
 //! - POST `/api/studio/voice-presets/test`   — Synthesize a live preview sample with custom tuning (no LLM)
 
-
 use axum::{response::IntoResponse, Json};
 use base64::Engine as _;
 use serde::Deserialize;
@@ -281,7 +280,9 @@ pub async fn handle_save_voice_preset(
         }
     });
     let fb_rate = payload.fallback_rate.unwrap_or_else(|| "+10%".to_string());
-    let fb_pitch = payload.fallback_pitch.unwrap_or_else(|| "+14Hz".to_string());
+    let fb_pitch = payload
+        .fallback_pitch
+        .unwrap_or_else(|| "+14Hz".to_string());
 
     let preset_obj = json!({
         "id": preset_id,
@@ -352,7 +353,10 @@ pub async fn handle_test_voice_preset(
     }
 
     let root = crate::paths::project_root();
-    let out_file = std::env::temp_dir().join(format!("aetheria_preset_preview_{}.wav", crate::paths::now_ms()));
+    let out_file = std::env::temp_dir().join(format!(
+        "aetheria_preset_preview_{}.wav",
+        crate::paths::now_ms()
+    ));
 
     if let Some(cfg) = payload.cfg_value {
         let json_path = presets_json_path();
@@ -360,9 +364,8 @@ pub async fn handle_test_voice_preset(
             if let Ok(mut root_val) = serde_json::from_str::<Value>(&raw) {
                 let base_id = payload.voice.split(':').next().unwrap_or(&payload.voice);
                 let style_key = payload.style.as_deref().unwrap_or("default");
-                if let Some(preset_obj) = root_val
-                    .get_mut("presets")
-                    .and_then(|p| p.get_mut(base_id))
+                if let Some(preset_obj) =
+                    root_val.get_mut("presets").and_then(|p| p.get_mut(base_id))
                 {
                     preset_obj["cfgValue"] = json!(cfg);
                     if let Some(st_obj) = preset_obj
@@ -380,7 +383,10 @@ pub async fn handle_test_voice_preset(
         }
     }
 
-    let script_path = root.join("core").join("voicebox").join("voicebox_engine.py");
+    let script_path = root
+        .join("core")
+        .join("voicebox")
+        .join("voicebox_engine.py");
     let mut cmd = Command::new("python");
     crate::paths::configure_hidden_tokio_command(&mut cmd);
     cmd.arg(&script_path)
@@ -452,8 +458,14 @@ mod tests {
         assert!(sanitize_sample_filename(Some("../evil.wav"), "p1").is_err());
         assert!(sanitize_sample_filename(Some("dir/evil.wav"), "p1").is_err());
         assert!(sanitize_sample_filename(Some("dir\\evil.wav"), "p1").is_err());
-        assert_eq!(sanitize_sample_filename(Some("voice_sample.wav"), "p1").unwrap(), "voice_sample.wav");
-        assert_eq!(sanitize_sample_filename(Some("voice_sample.mp3"), "p1").unwrap(), "p1.wav");
+        assert_eq!(
+            sanitize_sample_filename(Some("voice_sample.wav"), "p1").unwrap(),
+            "voice_sample.wav"
+        );
+        assert_eq!(
+            sanitize_sample_filename(Some("voice_sample.mp3"), "p1").unwrap(),
+            "p1.wav"
+        );
         assert_eq!(sanitize_sample_filename(None, "p1").unwrap(), "p1.wav");
     }
 }

@@ -164,8 +164,10 @@ pub fn apply_angular_springs<F>(
                     BoneId::Head | BoneId::Neck | BoneId::SpineUpper | BoneId::SpineLower => -1.0,
                     _ => 1.0,
                 };
-                let drive_x = (dir_sign * local_acc.z / bone_len).clamp(-35.0, 35.0) * cfg.gain * weight;
-                let drive_z = (-dir_sign * local_acc.x / bone_len).clamp(-35.0, 35.0) * cfg.gain * weight;
+                let drive_x =
+                    (dir_sign * local_acc.z / bone_len).clamp(-35.0, 35.0) * cfg.gain * weight;
+                let drive_z =
+                    (-dir_sign * local_acc.x / bone_len).clamp(-35.0, 35.0) * cfg.gain * weight;
 
                 let w = omega(cfg.strength);
                 let z = zeta(cfg.damping);
@@ -245,11 +247,22 @@ mod tests {
         apply_angular_springs(&mut p2, 0.36, 24.0, props, 1.0, &cfg, &sample);
 
         // 1. Exact bit-determinism across random seeks
-        assert_eq!(p1.local_rot[BoneId::Head.idx()], p2.local_rot[BoneId::Head.idx()]);
+        assert_eq!(
+            p1.local_rot[BoneId::Head.idx()],
+            p2.local_rot[BoneId::Head.idx()]
+        );
 
         // 2. Non-zero follow-through deflection right after sudden deceleration
         let angle = p1.local_rot[BoneId::Head.idx()].angle_between(Quat::IDENTITY);
-        assert!(angle > 0.005, "expected visible angular follow-through, got {:.5}", angle);
-        assert!(angle <= 0.225, "expected swing clamped to max_swing_rad, got {:.5}", angle);
+        assert!(
+            angle > 0.005,
+            "expected visible angular follow-through, got {:.5}",
+            angle
+        );
+        assert!(
+            angle <= 0.225,
+            "expected swing clamped to max_swing_rad, got {:.5}",
+            angle
+        );
     }
 }

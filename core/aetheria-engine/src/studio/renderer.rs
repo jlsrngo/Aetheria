@@ -85,7 +85,9 @@ pub async fn handle_render_media(
     };
 
     {
-        let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+        let mut jobs = get_render_jobs_store()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         jobs.insert(render_id.clone(), job);
     }
 
@@ -107,13 +109,17 @@ pub async fn handle_render_media(
         let result = render_active_html_film(
             params,
             move |total, _msg| {
-                let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+                let mut jobs = get_render_jobs_store()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(j) = jobs.get_mut(&rid_status) {
                     j.total_frames = total;
                 }
             },
             move |rendered, total, percent| {
-                let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+                let mut jobs = get_render_jobs_store()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(j) = jobs.get_mut(&rid_progress) {
                     j.percent = percent;
                     j.rendered_frames = rendered;
@@ -136,7 +142,9 @@ pub async fn handle_render_media(
 
         match result {
             Ok(done) => {
-                let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+                let mut jobs = get_render_jobs_store()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(j) = jobs.get_mut(&rid) {
                     j.percent = 100;
                     j.rendered_frames = done.total_frames;
@@ -154,7 +162,9 @@ pub async fn handle_render_media(
                 );
             }
             Err(err_msg) => {
-                let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+                let mut jobs = get_render_jobs_store()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(j) = jobs.get_mut(&rid) {
                     j.status = "error".to_string();
                     j.error = Some(err_msg.clone());

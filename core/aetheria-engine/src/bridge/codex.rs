@@ -31,7 +31,10 @@ fn build_codex_user_content(content: Option<&Value>) -> Vec<Value> {
                     continue;
                 }
                 let item_type = item.get("type").and_then(|v| v.as_str()).unwrap_or("");
-                if item_type == "image_url" || item_type == "input_image" || item.get("image_url").is_some() {
+                if item_type == "image_url"
+                    || item_type == "input_image"
+                    || item.get("image_url").is_some()
+                {
                     let raw_url = item
                         .pointer("/image_url/url")
                         .or_else(|| item.get("image_url"))
@@ -299,10 +302,7 @@ pub(crate) async fn handle_codex_request(body: Value, model: &str, is_stream: bo
                             .or_else(|| item.get("id"))
                             .and_then(|v| v.as_str())
                             .unwrap_or("call_0");
-                        let name = item
-                            .get("name")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("tool");
+                        let name = item.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
                         let args = item
                             .get("arguments")
                             .and_then(|v| v.as_str())
@@ -352,4 +352,3 @@ mod tests {
         assert_eq!(mapped[2]["image_url"], "data:image/png;base64,AAAA");
     }
 }
-

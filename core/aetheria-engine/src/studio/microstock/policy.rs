@@ -4,7 +4,9 @@ use super::adobe_profile::{
     AdobeProfile, RuleSeverity, URL_BEST_PRACTICES, URL_CSV, URL_GEN_AI_CONTENT, URL_LEGAL,
     URL_REFUSAL, URL_SUBMIT_VIDEOS, URL_TECHNICAL, URL_TITLES_KEYWORDS,
 };
-use super::manifest::{MicrostockLicenseEntry, MicrostockManifest, MicrostockMetadata, PreflightItem};
+use super::manifest::{
+    MicrostockLicenseEntry, MicrostockManifest, MicrostockMetadata, PreflightItem,
+};
 use crate::studio::builtin_runtime::is_vendor_script_name;
 use crate::studio::film_inspector::inspect_workspace_film;
 use std::collections::HashSet;
@@ -61,7 +63,13 @@ pub fn build_compliant_filename(slug: &str, preset_id: &str, codec: &str) -> Str
 }
 
 /// Rough pre-render file size estimate in MB to guard the 3900 MB Adobe Stock cap.
-pub fn estimate_render_size_mb(width: u32, height: u32, fps: u32, duration_sec: f64, codec: &str) -> f64 {
+pub fn estimate_render_size_mb(
+    width: u32,
+    height: u32,
+    fps: u32,
+    duration_sec: f64,
+    codec: &str,
+) -> f64 {
     let pixels_per_sec = (width as f64) * (height as f64) * (fps.max(1) as f64);
     // Approximate bits per pixel: ProRes 422 HQ ~1.1 bpp, H.264 CRF 15 ~0.14 bpp
     let bpp = if codec.eq_ignore_ascii_case("prores") {
@@ -133,7 +141,9 @@ pub fn evaluate_pre_render_gates(
             None
         }
     } else {
-        profile.find_preset(&req.preset_id).map(|p| (p.width, p.height))
+        profile
+            .find_preset(&req.preset_id)
+            .map(|p| (p.width, p.height))
     };
 
     let (target_w, target_h) = match resolved_dims {
@@ -175,17 +185,15 @@ pub fn evaluate_pre_render_gates(
             items.push(PreflightItem {
                 code: "CONTAINER_NOT_ALLOWED".to_string(),
                 severity: RuleSeverity::Fail,
-                message: format!(
-                    "Filename '{}' must use .mp4 or .mov container.",
-                    trimmed
-                ),
+                message: format!("Filename '{}' must use .mp4 or .mov container.", trimmed),
                 source: URL_TECHNICAL.to_string(),
             });
         }
     }
 
     // 6. Rough file size estimate (> 3900 MB)
-    let est_mb = estimate_render_size_mb(target_w, target_h, req.fps, req.duration_sec, &codec_norm);
+    let est_mb =
+        estimate_render_size_mb(target_w, target_h, req.fps, req.duration_sec, &codec_norm);
     if est_mb > (profile.max_file_size_mb.value as f64) {
         items.push(PreflightItem {
             code: "FILE_TOO_LARGE".to_string(),
@@ -264,7 +272,10 @@ pub fn evaluate_pre_render_gates(
                 source: URL_TECHNICAL.to_string(),
             });
         }
-        if meta.scenes.iter().any(|s| s.audio.is_some() || s.sfx.is_some())
+        if meta
+            .scenes
+            .iter()
+            .any(|s| s.audio.is_some() || s.sfx.is_some())
             || has_files_in_dir(&project_dir.join("audio"))
         {
             items.push(PreflightItem {
@@ -461,7 +472,11 @@ fn has_visible_html_body_text(html: &str) -> bool {
     let mut body = html[body_start..body_end].to_string();
 
     // Strip <script>...</script>, <style>...</style>, and <!--...-->
-    for (open, close) in [("<script", "</script>"), ("<style", "</style>"), ("<!--", "-->")] {
+    for (open, close) in [
+        ("<script", "</script>"),
+        ("<style", "</style>"),
+        ("<!--", "-->"),
+    ] {
         loop {
             let low = body.to_ascii_lowercase();
             let Some(s) = low.find(open) else { break };
@@ -828,7 +843,9 @@ mod tests {
 
         let mut fifty_kw = valid.clone();
         fifty_kw.keywords = (0..50).map(|i| format!("kw{i}")).collect();
-        assert!(!validate_metadata_and_filename(&profile, &fifty_kw, "golden-1080p.mp4").is_empty());
+        assert!(
+            !validate_metadata_and_filename(&profile, &fifty_kw, "golden-1080p.mp4").is_empty()
+        );
 
         // Duplicate keyword -> METADATA_INVALID
         let mut dup_kw = valid.clone();

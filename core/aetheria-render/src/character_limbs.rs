@@ -84,8 +84,20 @@ pub(crate) fn append_arms_and_legs(
 
     // 1. Arms + articulated 5-finger hands
     for (uarm, farm, hand, side_sign, h_pose) in [
-        (BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL, -1.0f32, hand_pose_l),
-        (BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR, 1.0f32, hand_pose_r),
+        (
+            BoneId::UpperArmL,
+            BoneId::ForeArmL,
+            BoneId::HandL,
+            -1.0f32,
+            hand_pose_l,
+        ),
+        (
+            BoneId::UpperArmR,
+            BoneId::ForeArmR,
+            BoneId::HandR,
+            1.0f32,
+            hand_pose_r,
+        ),
     ] {
         let p_sh = skel.bone_pos(uarm);
         let p_el = skel.bone_pos(farm);
@@ -93,14 +105,22 @@ pub(crate) fn append_arms_and_legs(
         if !style.is_mannequin {
             out.push(toon_item(
                 MESH_SPHERE,
-                Mat4::from_scale_rotation_translation(Vec3::splat(0.046 * s), skel.bone_rot(uarm), p_sh),
+                Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.046 * s),
+                    skel.bone_rot(uarm),
+                    p_sh,
+                ),
                 style.shirt,
                 ol,
                 ow * 0.25,
             ));
             out.push(toon_item(
                 MESH_SPHERE,
-                Mat4::from_scale_rotation_translation(Vec3::splat(0.040 * s), skel.bone_rot(farm), p_el),
+                Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.040 * s),
+                    skel.bone_rot(farm),
+                    p_el,
+                ),
                 style.shirt,
                 ol,
                 ow * 0.25,
@@ -156,7 +176,11 @@ pub(crate) fn append_arms_and_legs(
         ));
         out.push(toon_item(
             MESH_SPHERE,
-            Mat4::from_scale_rotation_translation(Vec3::splat(0.056 * s), skel.bone_rot(shin), p_knee),
+            Mat4::from_scale_rotation_translation(
+                Vec3::splat(0.056 * s),
+                skel.bone_rot(shin),
+                p_knee,
+            ),
             style.pants,
             ol,
             ow * 0.20,

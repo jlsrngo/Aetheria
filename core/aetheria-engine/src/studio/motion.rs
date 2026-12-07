@@ -130,10 +130,11 @@ pub async fn handle_film_bundle(
     let raw_html_disk = std::fs::read_to_string(&path).unwrap_or_default();
     let ordered = collect_ordered_script_files(&path);
 
-    let has_three_lib = ordered
-        .iter()
-        .any(|(name, _, _)| name.eq_ignore_ascii_case("three.min.js") || name.eq_ignore_ascii_case("three.js"));
-    let needs_three = !has_three_lib && super::builtin_runtime::uses_three_runtime(&raw_html_disk, &ordered);
+    let has_three_lib = ordered.iter().any(|(name, _, _)| {
+        name.eq_ignore_ascii_case("three.min.js") || name.eq_ignore_ascii_case("three.js")
+    });
+    let needs_three =
+        !has_three_lib && super::builtin_runtime::uses_three_runtime(&raw_html_disk, &ordered);
     let raw_html = if needs_three || has_three_lib {
         super::builtin_runtime::rewrite_three_cdn_tags(&raw_html_disk, None)
     } else {
@@ -185,14 +186,18 @@ pub async fn handle_film_bundle(
         scripts.push(FilmScriptAsset {
             name: "aetheria-behaviors.js".to_string(),
             relative_path: "script/aetheria-behaviors.js".to_string(),
-            code: super::builtin_runtime::resolve_behaviors_runtime_code(&crate::paths::project_root()),
+            code: super::builtin_runtime::resolve_behaviors_runtime_code(
+                &crate::paths::project_root(),
+            ),
         });
     }
     if !has_shapes_text_lib {
         scripts.push(FilmScriptAsset {
             name: "aetheria-shapes-text.js".to_string(),
             relative_path: "script/aetheria-shapes-text.js".to_string(),
-            code: super::builtin_runtime::resolve_shapes_text_runtime_code(&crate::paths::project_root()),
+            code: super::builtin_runtime::resolve_shapes_text_runtime_code(
+                &crate::paths::project_root(),
+            ),
         });
     }
     if !has_stage_lib {
@@ -280,22 +285,30 @@ pub async fn handle_film_html(
     );
     let mut injected = String::new();
     if !html.contains("aetheria-post.js") {
-        injected.push_str("<script src=\"/api/studio/ws-asset/script/aetheria-post.js\"></script>\n");
+        injected
+            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-post.js\"></script>\n");
     }
     if !html.contains("aetheria-tracks.js") {
-        injected.push_str("<script src=\"/api/studio/ws-asset/script/aetheria-tracks.js\"></script>\n");
+        injected
+            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-tracks.js\"></script>\n");
     }
     if !html.contains("aetheria-behaviors.js") {
-        injected.push_str("<script src=\"/api/studio/ws-asset/script/aetheria-behaviors.js\"></script>\n");
+        injected.push_str(
+            "<script src=\"/api/studio/ws-asset/script/aetheria-behaviors.js\"></script>\n",
+        );
     }
     if !html.contains("aetheria-shapes-text.js") {
-        injected.push_str("<script src=\"/api/studio/ws-asset/script/aetheria-shapes-text.js\"></script>\n");
+        injected.push_str(
+            "<script src=\"/api/studio/ws-asset/script/aetheria-shapes-text.js\"></script>\n",
+        );
     }
     if !html.contains("aetheria-stage.js") {
-        injected.push_str("<script src=\"/api/studio/ws-asset/script/aetheria-stage.js\"></script>\n");
+        injected
+            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-stage.js\"></script>\n");
     }
     if !html.contains("aetheria-motion.js") {
-        injected.push_str("<script src=\"/api/studio/ws-asset/script/aetheria-motion.js\"></script>\n");
+        injected
+            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-motion.js\"></script>\n");
     }
     if !injected.is_empty() {
         if let Some(head_idx) = html.find("</head>") {

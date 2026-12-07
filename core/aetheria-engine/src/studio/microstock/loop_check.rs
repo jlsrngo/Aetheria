@@ -95,13 +95,20 @@ pub fn compare_images_psnr_ssim(
     Ok(parse_ffmpeg_psnr_ssim_stderr(&stderr))
 }
 
-async fn capture_png_at_time(cdp: &mut CdpWebSocket, t_sec: f64, dest: &Path) -> Result<(), String> {
+async fn capture_png_at_time(
+    cdp: &mut CdpWebSocket,
+    t_sec: f64,
+    dest: &Path,
+) -> Result<(), String> {
     let expr = format!(
         "(() => {{ window.renderAt({:.6}); return new Promise(r => requestAnimationFrame(() => r(true))); }})()",
         t_sec
     );
     let _ = cdp
-        .call("Runtime.evaluate", json!({ "expression": expr, "awaitPromise": true }))
+        .call(
+            "Runtime.evaluate",
+            json!({ "expression": expr, "awaitPromise": true }),
+        )
         .await?;
     let shot = cdp
         .call("Page.captureScreenshot", json!({ "format": "png" }))
@@ -159,7 +166,9 @@ pub async fn check_project_loop_continuity(
         .await?;
 
     let target_url = format!("http://127.0.0.1:{}/index.html", http_port);
-    let _ = cdp.call("Page.navigate", json!({ "url": target_url })).await?;
+    let _ = cdp
+        .call("Page.navigate", json!({ "url": target_url }))
+        .await?;
 
     // Wait for window.renderAt
     for _ in 0..60 {

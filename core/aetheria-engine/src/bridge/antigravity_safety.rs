@@ -143,12 +143,10 @@ pub(crate) fn sanitize_antigravity_system_prompt(input: &str) -> String {
         }
         kept_lines.push(line);
     }
-    let cleaned = kept_lines
-        .join("\n")
-        .replace(
-            "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
-            "",
-        );
+    let cleaned = kept_lines.join("\n").replace(
+        "You are a Claude agent, built on Anthropic's Claude Agent SDK.",
+        "",
+    );
     replace_case_insensitive_opencode(&cleaned)
         .trim()
         .to_string()
@@ -243,7 +241,11 @@ pub(crate) fn cloak_history_tool_name(
         return orig_name.to_string();
     }
     let max_base = 64 - AG_TOOL_SUFFIX.len();
-    format!("{}{}", sanitize_function_name(orig_name, max_base), AG_TOOL_SUFFIX)
+    format!(
+        "{}{}",
+        sanitize_function_name(orig_name, max_base),
+        AG_TOOL_SUFFIX
+    )
 }
 
 pub(crate) fn uncloak_tool_name(
@@ -377,15 +379,12 @@ pub(crate) async fn acquire_antigravity_turn_slot(
         return Err(err);
     }
 
-    let permit = concurrency_semaphore()
-        .acquire_owned()
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::SERVICE_UNAVAILABLE,
-                format!("Antigravity concurrency limiter unavailable: {}", e),
-            )
-        })?;
+    let permit = concurrency_semaphore().acquire_owned().await.map_err(|e| {
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            format!("Antigravity concurrency limiter unavailable: {}", e),
+        )
+    })?;
 
     if let Some(err) = check_active_cooldown(account_key) {
         return Err(err);
@@ -439,7 +438,10 @@ mod tests {
             Some("read_file_ide")
         );
         assert_eq!(
-            cloaked.orig_to_cloaked.get("run_command").map(String::as_str),
+            cloaked
+                .orig_to_cloaked
+                .get("run_command")
+                .map(String::as_str),
             Some("run_command")
         );
         assert_eq!(
@@ -462,7 +464,9 @@ mod tests {
     fn sanitize_system_prompt_strips_billing_header_and_opencode_branding() {
         let raw = "x-anthropic-billing-header: foo=bar\nYou are a Claude agent, built on Anthropic's Claude Agent SDK.\nPowered by OpenCode and opencode.";
         let cleaned = sanitize_antigravity_system_prompt(raw);
-        assert!(!cleaned.to_ascii_lowercase().contains("x-anthropic-billing-header"));
+        assert!(!cleaned
+            .to_ascii_lowercase()
+            .contains("x-anthropic-billing-header"));
         assert!(!cleaned.contains("Claude Agent SDK"));
         assert_eq!(cleaned, "Powered by Antigravity and antigravity.");
     }

@@ -5,11 +5,11 @@
 //! locks every interface seam edge on `∂(K, U)` (`IC% = 100%`), applies damped smoothing in `R`,
 //! and performs crease/UV-preserving Botsch–Kobbelt remeshing + BVH projection strictly inside `U`.
 
-use std::collections::{HashMap, HashSet};
 use crate::bvh::TriBvh;
 use crate::math::{Vec2, Vec3};
 use crate::mesh::Mesh;
 use crate::repair::fill_holes;
+use std::collections::{HashMap, HashSet};
 
 /// Cos(35°) threshold for sharp crease feature preservation during local remeshing.
 const CREASE_COS: f64 = 0.819152;
@@ -106,7 +106,11 @@ pub struct LocalRemeshReport {
 
 #[inline]
 fn edge_key(a: usize, b: usize) -> (usize, usize) {
-    if a < b { (a, b) } else { (b, a) }
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 #[inline]
@@ -159,7 +163,12 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     let pre_fill_tris = mesh.tris.len();
 
     // Optional hole capping before seeding when targeting holes or auto-defects.
-    if opts.fill_open_holes && matches!(opts.selection, LocalSelection::AutoDefects | LocalSelection::Holes) {
+    if opts.fill_open_holes
+        && matches!(
+            opts.selection,
+            LocalSelection::AutoDefects | LocalSelection::Holes
+        )
+    {
         let filled = fill_holes(mesh, opts.max_hole_edges.max(3));
         holes_filled = filled;
         // If mesh had UVs before fill_holes, fill_holes cleared or didn't extend them — keep consistent.
@@ -244,7 +253,12 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         }
         LocalSelection::Box { min, max } => {
             let in_box = |p: Vec3| -> bool {
-                p.x >= min.x && p.x <= max.x && p.y >= min.y && p.y <= max.y && p.z >= min.z && p.z <= max.z
+                p.x >= min.x
+                    && p.x <= max.x
+                    && p.y >= min.y
+                    && p.y <= max.y
+                    && p.z >= min.z
+                    && p.z <= max.z
             };
             for (ti, &t) in mesh.tris.iter().enumerate() {
                 let a = mesh.verts[t[0]];
@@ -352,7 +366,8 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     // Record exact expected interface seam edges `(min, max) -> (k_tri_idx, k_directed_edge_u_lt_v)`
     // so we can lock them and verify exact Kiln `IC%` after local remeshing!
     let mut seam_edges: HashMap<(usize, usize), (usize, bool)> = HashMap::new();
-    let mut edge_inc: HashMap<(usize, usize), Vec<(usize, bool)>> = HashMap::with_capacity(f_cnt * 2);
+    let mut edge_inc: HashMap<(usize, usize), Vec<(usize, bool)>> =
+        HashMap::with_capacity(f_cnt * 2);
     for (ti, &t) in mesh.tris.iter().enumerate() {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             let k = edge_key(a, b);
@@ -457,10 +472,19 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     // Step 4: Region-locked Botsch–Kobbelt iterations strictly inside U!
     let iters = opts.iters.clamp(1, 10);
     let smooth_lambda = opts.smooth.clamp(0.0, 0.85);
-    let tri_cap = (mesh.tris.len() + (f_in_u.iter().filter(|&&b| b).count() * 6).max(64)).min(mesh.tris.len() * 4 + 256);
+    let tri_cap = (mesh.tris.len() + (f_in_u.iter().filter(|&&b| b).count() * 6).max(64))
+        .min(mesh.tris.len() * 4 + 256);
 
     for _ in 0..iters {
-        local_split_long_edges(mesh, &mut f_in_u, &mut v_locked, &mut v_is_seam, &mut v_untangle, hi_len, tri_cap);
+        local_split_long_edges(
+            mesh,
+            &mut f_in_u,
+            &mut v_locked,
+            &mut v_is_seam,
+            &mut v_untangle,
+            hi_len,
+            tri_cap,
+        );
         local_collapse_short_edges(mesh, &mut f_in_u, &v_locked, lo_len);
         local_flip_for_valence(mesh, &f_in_u);
         local_smooth_and_project(
@@ -479,13 +503,17 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
     let interface_completeness_pct = if interface_edges == 0 {
         100.0
     } else {
-        let mut post_edge_inc: HashMap<(usize, usize), Vec<(usize, bool, bool)>> = HashMap::with_capacity(mesh.tris.len() * 2);
+        let mut post_edge_inc: HashMap<(usize, usize), Vec<(usize, bool, bool)>> =
+            HashMap::with_capacity(mesh.tris.len() * 2);
         for (ti, &t) in mesh.tris.iter().enumerate() {
             let in_u_flag = f_in_u[ti];
             for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
                 let k = edge_key(a, b);
                 if seam_edges.contains_key(&k) {
-                    post_edge_inc.entry(k).or_default().push((ti, a < b, in_u_flag));
+                    post_edge_inc
+                        .entry(k)
+                        .or_default()
+                        .push((ti, a < b, in_u_flag));
                 }
             }
         }
@@ -493,8 +521,14 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
         for (&ek, &(_orig_k_tri, orig_k_fwd)) in &seam_edges {
             if let Some(inc) = post_edge_inc.get(&ek) {
                 if inc.len() == 2 {
-                    let k_cnt = inc.iter().filter(|&&(_, fwd, u)| !u && fwd == orig_k_fwd).count();
-                    let u_cnt = inc.iter().filter(|&&(_, fwd, u)| u && fwd != orig_k_fwd).count();
+                    let k_cnt = inc
+                        .iter()
+                        .filter(|&&(_, fwd, u)| !u && fwd == orig_k_fwd)
+                        .count();
+                    let u_cnt = inc
+                        .iter()
+                        .filter(|&&(_, fwd, u)| u && fwd != orig_k_fwd)
+                        .count();
                     if k_cnt == 1 && u_cnt == 1 {
                         complete += 1;
                     }
@@ -548,7 +582,8 @@ pub fn local_remesh(mesh: &mut Mesh, opts: &LocalRemeshOptions) -> LocalRemeshRe
 }
 
 fn mark_boundary_and_nm_faces(mesh: &Mesh, mark: &mut [bool]) {
-    let mut edge_tris: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(mesh.tris.len() * 2);
+    let mut edge_tris: HashMap<(usize, usize), Vec<usize>> =
+        HashMap::with_capacity(mesh.tris.len() * 2);
     for (ti, &t) in mesh.tris.iter().enumerate() {
         for (a, b) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             edge_tris.entry(edge_key(a, b)).or_default().push(ti);
@@ -580,7 +615,8 @@ fn local_split_long_edges(
     tri_cap: usize,
 ) {
     let max_len_sq = max_len * max_len;
-    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(mesh.tris.len() * 2);
+    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> =
+        HashMap::with_capacity(mesh.tris.len() * 2);
     for (fi, &t) in mesh.tris.iter().enumerate() {
         if !f_in_u[fi] {
             continue;
@@ -609,7 +645,11 @@ fn local_split_long_edges(
                 return None;
             }
             let d2 = (mesh.verts[v] - mesh.verts[u]).len_sq();
-            if d2 > max_len_sq { Some(((u, v), d2)) } else { None }
+            if d2 > max_len_sq {
+                Some(((u, v), d2))
+            } else {
+                None
+            }
         })
         .collect();
     long_edges.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -628,7 +668,9 @@ fn local_split_long_edges(
         if mesh.tris.len() + additions.len() >= tri_cap {
             break;
         }
-        let Some(fs) = edge_faces.get(&(u, v)) else { continue };
+        let Some(fs) = edge_faces.get(&(u, v)) else {
+            continue;
+        };
         if fs.len() != 2 || !f_in_u[fs[0]] || !f_in_u[fs[1]] {
             continue;
         }
@@ -639,28 +681,36 @@ fn local_split_long_edges(
         }
 
         let mid_idx = mesh.verts.len();
-        let split_tri = |t: [usize; 3], uv_opt: Option<[Vec2; 3]>| -> Option<([usize; 3], [usize; 3], Option<([Vec2; 3], [Vec2; 3])>)> {
-            for k in 0..3 {
-                let k1 = (k + 1) % 3;
-                let k2 = (k + 2) % 3;
-                let a = t[k];
-                let b = t[k1];
-                let c = t[k2];
-                if edge_key(a, b) == (u, v) {
-                    let uv_split = uv_opt.map(|uv| {
-                        let um = Vec2::new(0.5 * (uv[k].x + uv[k1].x), 0.5 * (uv[k].y + uv[k1].y));
-                        ([uv[k], um, uv[k2]], [um, uv[k1], uv[k2]])
-                    });
-                    return Some(([a, mid_idx, c], [mid_idx, b, c], uv_split));
+        let split_tri =
+            |t: [usize; 3],
+             uv_opt: Option<[Vec2; 3]>|
+             -> Option<([usize; 3], [usize; 3], Option<([Vec2; 3], [Vec2; 3])>)> {
+                for k in 0..3 {
+                    let k1 = (k + 1) % 3;
+                    let k2 = (k + 2) % 3;
+                    let a = t[k];
+                    let b = t[k1];
+                    let c = t[k2];
+                    if edge_key(a, b) == (u, v) {
+                        let uv_split = uv_opt.map(|uv| {
+                            let um =
+                                Vec2::new(0.5 * (uv[k].x + uv[k1].x), 0.5 * (uv[k].y + uv[k1].y));
+                            ([uv[k], um, uv[k2]], [um, uv[k1], uv[k2]])
+                        });
+                        return Some(([a, mid_idx, c], [mid_idx, b, c], uv_split));
+                    }
                 }
-            }
-            None
-        };
+                None
+            };
 
         let uv0 = if keep_uvs { Some(mesh.uvs[f0]) } else { None };
         let uv1 = if keep_uvs { Some(mesh.uvs[f1]) } else { None };
-        let Some((t0a, t0b, uvs0)) = split_tri(mesh.tris[f0], uv0) else { continue };
-        let Some((t1a, t1b, uvs1)) = split_tri(mesh.tris[f1], uv1) else { continue };
+        let Some((t0a, t0b, uvs0)) = split_tri(mesh.tris[f0], uv0) else {
+            continue;
+        };
+        let Some((t1a, t1b, uvs1)) = split_tri(mesh.tris[f1], uv1) else {
+            continue;
+        };
 
         let mid_pos = (mesh.verts[u] + mesh.verts[v]) * 0.5;
         mesh.verts.push(mid_pos);
@@ -802,13 +852,17 @@ fn local_collapse_short_edges(
         let mut nu: HashSet<usize> = HashSet::new();
         for &fi in &fu {
             for &x in &mesh.tris[fi] {
-                if x != u { nu.insert(x); }
+                if x != u {
+                    nu.insert(x);
+                }
             }
         }
         let mut nv: HashSet<usize> = HashSet::new();
         for &fi in &fv {
             for &x in &mesh.tris[fi] {
-                if x != v { nv.insert(x); }
+                if x != v {
+                    nv.insert(x);
+                }
             }
         }
         let common: Vec<usize> = nu.intersection(&nv).copied().collect();
@@ -821,7 +875,9 @@ fn local_collapse_short_edges(
             for &fi in &v_faces[w] {
                 if f_alive[fi] {
                     for &x in &mesh.tris[fi] {
-                        if x != w { nbrs.insert(x); }
+                        if x != w {
+                            nbrs.insert(x);
+                        }
                     }
                 }
             }
@@ -846,10 +902,23 @@ fn local_collapse_short_edges(
                 continue;
             }
             let t = mesh.tris[fi];
-            let old_n = (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
-            let p0 = if t[0] == u || t[0] == v { target_pos } else { mesh.verts[t[0]] };
-            let p1 = if t[1] == u || t[1] == v { target_pos } else { mesh.verts[t[1]] };
-            let p2 = if t[2] == u || t[2] == v { target_pos } else { mesh.verts[t[2]] };
+            let old_n =
+                (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
+            let p0 = if t[0] == u || t[0] == v {
+                target_pos
+            } else {
+                mesh.verts[t[0]]
+            };
+            let p1 = if t[1] == u || t[1] == v {
+                target_pos
+            } else {
+                mesh.verts[t[1]]
+            };
+            let p2 = if t[2] == u || t[2] == v {
+                target_pos
+            } else {
+                mesh.verts[t[2]]
+            };
             let new_n = (p1 - p0).cross(p2 - p0);
             let o2 = old_n.len_sq();
             let n2 = new_n.len_sq();
@@ -892,7 +961,9 @@ fn local_collapse_short_edges(
         }
         if keep_uvs && !pin_u {
             for &fi in &fu {
-                if !f_alive[fi] { continue; }
+                if !f_alive[fi] {
+                    continue;
+                }
                 for k in 0..3 {
                     if mesh.tris[fi][k] == u {
                         mesh.uvs[fi][k] = new_uv;
@@ -901,7 +972,9 @@ fn local_collapse_short_edges(
             }
         }
         for &fi in &fv {
-            if !f_alive[fi] { continue; }
+            if !f_alive[fi] {
+                continue;
+            }
             for k in 0..3 {
                 if mesh.tris[fi][k] == v {
                     mesh.tris[fi][k] = u;
@@ -918,24 +991,48 @@ fn local_collapse_short_edges(
     // Compact dead faces while preserving exact order of all K faces!
     let mut new_tris = Vec::with_capacity(mesh.tris.len());
     let mut new_in_u = Vec::with_capacity(mesh.tris.len());
-    let mut new_uvs = if keep_uvs { Vec::with_capacity(mesh.uvs.len()) } else { Vec::new() };
-    let mut new_mats = if keep_mats { Vec::with_capacity(mesh.tri_mat.len()) } else { Vec::new() };
-    let mut new_parts = if keep_parts { Vec::with_capacity(mesh.tri_part.len()) } else { Vec::new() };
+    let mut new_uvs = if keep_uvs {
+        Vec::with_capacity(mesh.uvs.len())
+    } else {
+        Vec::new()
+    };
+    let mut new_mats = if keep_mats {
+        Vec::with_capacity(mesh.tri_mat.len())
+    } else {
+        Vec::new()
+    };
+    let mut new_parts = if keep_parts {
+        Vec::with_capacity(mesh.tri_part.len())
+    } else {
+        Vec::new()
+    };
 
     for i in 0..mesh.tris.len() {
         if f_alive[i] {
             new_tris.push(mesh.tris[i]);
             new_in_u.push(f_in_u[i]);
-            if keep_uvs { new_uvs.push(mesh.uvs[i]); }
-            if keep_mats { new_mats.push(mesh.tri_mat[i]); }
-            if keep_parts { new_parts.push(mesh.tri_part[i]); }
+            if keep_uvs {
+                new_uvs.push(mesh.uvs[i]);
+            }
+            if keep_mats {
+                new_mats.push(mesh.tri_mat[i]);
+            }
+            if keep_parts {
+                new_parts.push(mesh.tri_part[i]);
+            }
         }
     }
     mesh.tris = new_tris;
     *f_in_u = new_in_u;
-    if keep_uvs { mesh.uvs = new_uvs; }
-    if keep_mats { mesh.tri_mat = new_mats; }
-    if keep_parts { mesh.tri_part = new_parts; }
+    if keep_uvs {
+        mesh.uvs = new_uvs;
+    }
+    if keep_mats {
+        mesh.tri_mat = new_mats;
+    }
+    if keep_parts {
+        mesh.tri_part = new_parts;
+    }
 }
 
 fn first_vert_uv(mesh: &Mesh, v: usize, faces: &[usize]) -> Vec2 {
@@ -977,7 +1074,8 @@ fn local_flip_for_valence(mesh: &mut Mesh, f_in_u: &[bool]) {
     let keep_parts = mesh.has_parts();
     let n_v = mesh.verts.len();
     let mut deg: Vec<isize> = vec![0; n_v];
-    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(mesh.tris.len() * 2);
+    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> =
+        HashMap::with_capacity(mesh.tris.len() * 2);
 
     for (fi, &t) in mesh.tris.iter().enumerate() {
         for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -1005,8 +1103,12 @@ fn local_flip_for_valence(mesh: &mut Mesh, f_in_u: &[bool]) {
     let mut added_edges: HashSet<(usize, usize)> = HashSet::new();
 
     for (u, v) in keys {
-        let Some(fs) = edge_faces.get(&(u, v)) else { continue };
-        if fs.len() != 2 { continue; }
+        let Some(fs) = edge_faces.get(&(u, v)) else {
+            continue;
+        };
+        if fs.len() != 2 {
+            continue;
+        }
         let f0 = fs[0];
         let f1 = fs[1];
         if !f_in_u[f0] || !f_in_u[f1] || touched[f0] || touched[f1] {
@@ -1030,8 +1132,12 @@ fn local_flip_for_valence(mesh: &mut Mesh, f_in_u: &[bool]) {
             }
             None
         };
-        let Some((a0, b0, c0, ka0, kb0, kc0)) = find_opp(t0) else { continue };
-        let Some((a1, b1, c1, ka1, kb1, kc1)) = find_opp(t1) else { continue };
+        let Some((a0, b0, c0, ka0, kb0, kc0)) = find_opp(t0) else {
+            continue;
+        };
+        let Some((a1, b1, c1, ka1, kb1, kc1)) = find_opp(t1) else {
+            continue;
+        };
         if !(a0 == b1 && b0 == a1) || c0 == c1 {
             continue;
         }
@@ -1048,8 +1154,10 @@ fn local_flip_for_valence(mesh: &mut Mesh, f_in_u: &[bool]) {
             }
         }
 
-        let dev_before = (deg[a0] - 6).abs() + (deg[b0] - 6).abs() + (deg[c0] - 6).abs() + (deg[c1] - 6).abs();
-        let dev_after = (deg[a0] - 7).abs() + (deg[b0] - 7).abs() + (deg[c0] - 5).abs() + (deg[c1] - 5).abs();
+        let dev_before =
+            (deg[a0] - 6).abs() + (deg[b0] - 6).abs() + (deg[c0] - 6).abs() + (deg[c1] - 6).abs();
+        let dev_after =
+            (deg[a0] - 7).abs() + (deg[b0] - 7).abs() + (deg[c0] - 5).abs() + (deg[c1] - 5).abs();
         if dev_after >= dev_before {
             continue;
         }
@@ -1111,7 +1219,8 @@ fn local_smooth_and_project(
     let mut v_tris: Vec<Vec<usize>> = vec![Vec::new(); n_v];
     let mut v_norms = vec![Vec3::ZERO; n_v];
     let mut v_in_band = vec![false; n_v];
-    let mut edge_faces: HashMap<(usize, usize), Vec<Vec3>> = HashMap::with_capacity(mesh.tris.len());
+    let mut edge_faces: HashMap<(usize, usize), Vec<Vec3>> =
+        HashMap::with_capacity(mesh.tris.len());
 
     for (fi, &t) in mesh.tris.iter().enumerate() {
         if !f_in_u[fi] {
@@ -1190,7 +1299,11 @@ fn local_smooth_and_project(
                 // Full 3D Laplacian fairing for self-intersection untangling (do not re-pin to bad fold!).
                 mesh.verts[vi] + disp * eff_lambda
             } else {
-                let n = if v_norms[vi].len_sq() > 1e-18 { v_norms[vi].norm() } else { Vec3::ZERO };
+                let n = if v_norms[vi].len_sq() > 1e-18 {
+                    v_norms[vi].norm()
+                } else {
+                    Vec3::ZERO
+                };
                 let tang = disp - n * disp.dot(n);
                 let raw = mesh.verts[vi] + tang * eff_lambda;
                 if let Some(bvh) = ref_bvh {
@@ -1207,7 +1320,8 @@ fn local_smooth_and_project(
         let mut reject = false;
         for &fi in &v_tris[vi] {
             let t = mesh.tris[fi];
-            let old_n = (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
+            let old_n =
+                (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
             let p0 = if t[0] == vi { cand } else { mesh.verts[t[0]] };
             let p1 = if t[1] == vi { cand } else { mesh.verts[t[1]] };
             let p2 = if t[2] == vi { cand } else { mesh.verts[t[2]] };

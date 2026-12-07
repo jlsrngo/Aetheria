@@ -29,11 +29,7 @@ pub fn is_conversational_message(msg: &Value) -> bool {
         return false;
     }
 
-    if msg
-        .pointer("/info/summary")
-        .and_then(|v| v.as_bool())
-        == Some(true)
-    {
+    if msg.pointer("/info/summary").and_then(|v| v.as_bool()) == Some(true) {
         return false;
     }
 
@@ -150,11 +146,21 @@ mod tests {
 
     #[test]
     fn filters_non_conversational_messages() {
-        assert!(!is_conversational_message(&json!({ "type": "system", "text": "init" })));
-        assert!(!is_conversational_message(&json!({ "type": "compaction", "text": "compact" })));
-        assert!(!is_conversational_message(&json!({ "agent": "compaction", "text": "compact" })));
-        assert!(!is_conversational_message(&json!({ "summary": true, "text": "sum" })));
-        assert!(is_conversational_message(&json!({ "role": "user", "text": "Hello AetheriaNexus" })));
+        assert!(!is_conversational_message(
+            &json!({ "type": "system", "text": "init" })
+        ));
+        assert!(!is_conversational_message(
+            &json!({ "type": "compaction", "text": "compact" })
+        ));
+        assert!(!is_conversational_message(
+            &json!({ "agent": "compaction", "text": "compact" })
+        ));
+        assert!(!is_conversational_message(
+            &json!({ "summary": true, "text": "sum" })
+        ));
+        assert!(is_conversational_message(
+            &json!({ "role": "user", "text": "Hello AetheriaNexus" })
+        ));
     }
 
     #[test]
@@ -173,7 +179,10 @@ mod tests {
 
         let (count, preview) = compute_session_stats(Some(&msgs));
         assert_eq!(count, 2);
-        assert_eq!(preview, "Updated the Sequence layers in NexusVideoComposition.tsx");
+        assert_eq!(
+            preview,
+            "Updated the Sequence layers in NexusVideoComposition.tsx"
+        );
     }
 
     #[test]
@@ -183,4 +192,3 @@ mod tests {
         assert_eq!(count, 0);
     }
 }
-

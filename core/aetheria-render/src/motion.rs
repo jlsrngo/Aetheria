@@ -136,14 +136,21 @@ pub fn evaluate_actor_timeline(
                 let s = sample_arc_length_path(start_pos, wps, end_pos, p);
                 (s.pos, Some(s.tangent), s.total_length)
             } else {
-                (start_pos.lerp(end_pos, p), None, start_pos.distance(end_pos))
+                (
+                    start_pos.lerp(end_pos, p),
+                    None,
+                    start_pos.distance(end_pos),
+                )
             };
             let orient_path = beat
                 .orient_to_path
                 .unwrap_or(has_curve && beat.yaw_to.is_none());
             let yaw_deg = if beat.base == "stand_then_turn_360" {
                 // First 26% stand up smoothly at start_yaw, then spin cleanly with wind-up & settle
-                let spin_p = eval_ease(Some("in_out_cubic"), ((raw_p - 0.26) / 0.74).clamp(0.0, 1.0));
+                let spin_p = eval_ease(
+                    Some("in_out_cubic"),
+                    ((raw_p - 0.26) / 0.74).clamp(0.0, 1.0),
+                );
                 start_yaw + (end_yaw - start_yaw) * spin_p
             } else if orient_path {
                 if let Some(tan) = path_tangent {

@@ -56,7 +56,9 @@ pub fn build_catalog() -> (Vec<Value>, Vec<Value>) {
                 .unwrap_or_default();
 
             let cli_target = match pid.as_str() {
-                "antigravity" | "antigravity-local" | "gemini" | "gemini-cli" => Some("antigravity"),
+                "antigravity" | "antigravity-local" | "gemini" | "gemini-cli" => {
+                    Some("antigravity")
+                }
                 "claude" | "claude-code" | "claude-cli" => Some("claude"),
                 "codex" | "codex-cli" => Some("codex"),
                 "kiro" | "kiro-cli" => Some("kiro"),
@@ -271,8 +273,16 @@ pub fn resolve_model_cost_tiers(
     model_id: &str,
 ) -> Vec<crate::session::usage::CostTier> {
     let cost_val = cfg
-        .pointer(&format!("/provider/{}/models/{}/cost", provider_id, model_id))
-        .or_else(|| cfg.pointer(&format!("/providers/{}/models/{}/cost", provider_id, model_id)));
+        .pointer(&format!(
+            "/provider/{}/models/{}/cost",
+            provider_id, model_id
+        ))
+        .or_else(|| {
+            cfg.pointer(&format!(
+                "/providers/{}/models/{}/cost",
+                provider_id, model_id
+            ))
+        });
     crate::session::usage::parse_cost_tiers(cost_val)
 }
 
@@ -297,7 +307,10 @@ mod tests {
             .find(|p| p.get("id").and_then(|v| v.as_str()) == Some("kenari"))
         {
             let key = kenari.get("apiKey").and_then(|v| v.as_str()).unwrap_or("");
-            assert!(!key.is_empty(), "Kenari API key must not be empty if present");
+            assert!(
+                !key.is_empty(),
+                "Kenari API key must not be empty if present"
+            );
         }
     }
 }

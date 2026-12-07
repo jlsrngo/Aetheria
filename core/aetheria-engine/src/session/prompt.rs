@@ -21,7 +21,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-static SESSION_LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> = OnceLock::new();
+static SESSION_LOCKS: OnceLock<Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>> =
+    OnceLock::new();
 
 pub fn get_session_lock(session_id: &str) -> Arc<tokio::sync::Mutex<()>> {
     let map = SESSION_LOCKS.get_or_init(|| Mutex::new(HashMap::new()));
@@ -90,7 +91,10 @@ pub async fn handle_prompt(
         .or_else(|| body.get("files"))
         .cloned();
 
-    let sess_model_val = session.get("model").cloned().unwrap_or_else(default_model_ref);
+    let sess_model_val = session
+        .get("model")
+        .cloned()
+        .unwrap_or_else(default_model_ref);
     let body_model_val = body
         .get("model")
         .or_else(|| body.pointer("/prompt/model"))
@@ -239,7 +243,10 @@ pub async fn handle_prompt(
     );
     crate::paths::log_engine(
         "chat",
-        &format!("🎯 Routing request to Model: '{}' (Provider: '{}')", model_id, provider_id),
+        &format!(
+            "🎯 Routing request to Model: '{}' (Provider: '{}')",
+            model_id, provider_id
+        ),
     );
 
     let files_c = files_val.clone();
@@ -337,21 +344,20 @@ pub fn wake_parent_session_after_background(parent_session_id: &str, workspace_d
         let lock = get_session_lock(&sid);
         let _turn_guard = lock.lock().await;
 
-        let next_prompt = if let Some(item) =
-            crate::session::coordinator::pop_next_queued_input(&sid)
-        {
-            item.text
-        } else {
-            let steers = crate::session::coordinator::drain_pending_steers(&sid);
-            if steers.is_empty() {
-                return;
-            }
-            steers
-                .into_iter()
-                .map(|s| s.text)
-                .collect::<Vec<_>>()
-                .join("\n\n")
-        };
+        let next_prompt =
+            if let Some(item) = crate::session::coordinator::pop_next_queued_input(&sid) {
+                item.text
+            } else {
+                let steers = crate::session::coordinator::drain_pending_steers(&sid);
+                if steers.is_empty() {
+                    return;
+                }
+                steers
+                    .into_iter()
+                    .map(|s| s.text)
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            };
 
         let (provider_id, model_id, history, resolved_ws) = with_store(|store| {
             let sess = store.sessions.get(&sid);
@@ -370,7 +376,10 @@ pub fn wake_parent_session_after_background(parent_session_id: &str, workspace_d
                 .unwrap_or("kiro/auto")
                 .to_string();
             let sws = sess
-                .and_then(|s| s.pointer("/location/directory").or_else(|| s.get("directory")))
+                .and_then(|s| {
+                    s.pointer("/location/directory")
+                        .or_else(|| s.get("directory"))
+                })
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string())
                 .filter(|s| !s.is_empty())
@@ -436,10 +445,7 @@ pub fn wake_session_inbox_on_startup(session_id: &str) {
                     false,
                 );
             };
-            let m = sess
-                .get("model")
-                .cloned()
-                .unwrap_or_else(default_model_ref);
+            let m = sess.get("model").cloned().unwrap_or_else(default_model_ref);
             let pid = m
                 .get("providerID")
                 .and_then(|v| v.as_str())
@@ -487,7 +493,9 @@ pub fn wake_session_inbox_on_startup(session_id: &str) {
 
 /// Resumes an interrupted compaction after an engine crash/restart (`K54`): emits
 /// `session.compaction.failed` (`compaction.interrupted`), re-runs compaction, and resumes the turn.
-pub fn wake_session_compaction_on_startup(recovery: crate::session::restart::PendingCompactionRecovery) {
+pub fn wake_session_compaction_on_startup(
+    recovery: crate::session::restart::PendingCompactionRecovery,
+) {
     tokio::spawn(async move {
         wait_for_sse_subscriber_or_delay().await;
         let lock = get_session_lock(&recovery.session_id);
@@ -502,10 +510,7 @@ pub fn wake_session_compaction_on_startup(recovery: crate::session::restart::Pen
                     false,
                 );
             };
-            let m = sess
-                .get("model")
-                .cloned()
-                .unwrap_or_else(default_model_ref);
+            let m = sess.get("model").cloned().unwrap_or_else(default_model_ref);
             let pid = m
                 .get("providerID")
                 .and_then(|v| v.as_str())
@@ -605,7 +610,8 @@ pub fn wake_session_compaction_on_startup(recovery: crate::session::restart::Pen
             return;
         }
 
-        let continuation_prompt = crate::session::restart::CONTINUE_AFTER_SERVER_RESTART.to_string();
+        let continuation_prompt =
+            crate::session::restart::CONTINUE_AFTER_SERVER_RESTART.to_string();
         let history = with_store(|store| {
             let h = store
                 .messages
@@ -640,13 +646,16 @@ pub fn wake_session_compaction_on_startup(recovery: crate::session::restart::Pen
 }
 
 /// Resumes a session turn that was interrupted mid-execution or mid-tool by an engine shutdown/crash (`K41`, `K55`).
-pub fn wake_interrupted_turn_on_startup(recovery: crate::session::restart::InterruptedTurnRecovery) {
+pub fn wake_interrupted_turn_on_startup(
+    recovery: crate::session::restart::InterruptedTurnRecovery,
+) {
     tokio::spawn(async move {
         wait_for_sse_subscriber_or_delay().await;
         let lock = get_session_lock(&recovery.session_id);
         let _turn_guard = lock.lock().await;
 
-        let continuation_prompt = crate::session::restart::CONTINUE_AFTER_SERVER_RESTART.to_string();
+        let continuation_prompt =
+            crate::session::restart::CONTINUE_AFTER_SERVER_RESTART.to_string();
         let (provider_id, model_id, history, resolved_ws, exists) = with_store(|store| {
             let Some(sess) = store.sessions.get(&recovery.session_id) else {
                 return (
@@ -657,10 +666,7 @@ pub fn wake_interrupted_turn_on_startup(recovery: crate::session::restart::Inter
                     false,
                 );
             };
-            let m = sess
-                .get("model")
-                .cloned()
-                .unwrap_or_else(default_model_ref);
+            let m = sess.get("model").cloned().unwrap_or_else(default_model_ref);
             let pid = m
                 .get("providerID")
                 .and_then(|v| v.as_str())
@@ -681,7 +687,11 @@ pub fn wake_interrupted_turn_on_startup(recovery: crate::session::restart::Inter
                     .filter(|s| !s.is_empty())
                     .unwrap_or_else(|| crate::paths::project_root().to_string_lossy().to_string())
             };
-            let hist = store.messages.get(&recovery.session_id).cloned().unwrap_or_default();
+            let hist = store
+                .messages
+                .get(&recovery.session_id)
+                .cloned()
+                .unwrap_or_default();
             store
                 .messages
                 .entry(recovery.session_id.clone())

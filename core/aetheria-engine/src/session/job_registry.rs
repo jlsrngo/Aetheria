@@ -279,9 +279,7 @@ pub fn list_session_jobs(session_id: &str) -> Vec<JobRecord> {
     let mut out: Vec<JobRecord> = guard
         .jobs
         .values()
-        .filter(|j| {
-            j.session_id == session_id || j.child_session_id.as_deref() == Some(session_id)
-        })
+        .filter(|j| j.session_id == session_id || j.child_session_id.as_deref() == Some(session_id))
         .cloned()
         .collect();
     out.sort_by_key(|j| j.created_at);
@@ -341,17 +339,32 @@ mod tests {
 
         set_job_standby(j_sub, true);
         let jobs = list_session_jobs("sess_parent_camel");
-        let found = jobs.iter().find(|j| j.id == j_sub).expect("subagent job exists");
+        let found = jobs
+            .iter()
+            .find(|j| j.id == j_sub)
+            .expect("subagent job exists");
         assert!(found.standby);
 
         let serialized = serde_json::to_value(found).expect("serialize job");
-        assert_eq!(serialized.get("childSessionId").and_then(|v| v.as_str()), Some("sub_child_camel_1"));
-        assert_eq!(serialized.get("subagentType").and_then(|v| v.as_str()), Some("audio-director"));
-        assert_eq!(serialized.get("standby").and_then(|v| v.as_bool()), Some(true));
+        assert_eq!(
+            serialized.get("childSessionId").and_then(|v| v.as_str()),
+            Some("sub_child_camel_1")
+        );
+        assert_eq!(
+            serialized.get("subagentType").and_then(|v| v.as_str()),
+            Some("audio-director")
+        );
+        assert_eq!(
+            serialized.get("standby").and_then(|v| v.as_bool()),
+            Some(true)
+        );
 
         settle_job_completed(j_sub, Some("Done".to_string()));
         let settled = list_session_jobs("sess_parent_camel");
-        let after = settled.iter().find(|j| j.id == j_sub).expect("settled job exists");
+        let after = settled
+            .iter()
+            .find(|j| j.id == j_sub)
+            .expect("settled job exists");
         assert!(!after.standby);
     }
 }

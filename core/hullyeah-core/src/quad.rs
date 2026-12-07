@@ -128,7 +128,11 @@ pub fn quadrify_retopo(mesh: &mut Mesh, opts: QuadOptions) -> QuadReport {
     let field = if opts.retopo {
         let cf = compute_cross_field(mesh, opts.max_angle_deg, opts.preserve_uvs);
         retopo_align_triangles(mesh, &ref_bvh, &cf, opts.max_angle_deg, opts.preserve_uvs);
-        Some(compute_cross_field(mesh, opts.max_angle_deg, opts.preserve_uvs))
+        Some(compute_cross_field(
+            mesh,
+            opts.max_angle_deg,
+            opts.preserve_uvs,
+        ))
     } else {
         None
     };
@@ -302,7 +306,11 @@ fn quadrify_mesh_with_field(
         let mut chosen_w = candidates[best_ei].weight;
         for k in 0..deg[best_v] as usize {
             let (w, ei) = adj[best_v][k];
-            if w != u && partner[w] == NONE && active_deg[w] == 1 && candidates[ei].weight > chosen_w {
+            if w != u
+                && partner[w] == NONE
+                && active_deg[w] == 1
+                && candidates[ei].weight > chosen_w
+            {
                 chosen_u = w;
                 chosen_ei = ei;
                 chosen_w = candidates[ei].weight;
@@ -412,7 +420,12 @@ fn quadrify_mesh_with_field(
 }
 
 #[inline]
-fn first_edge_weight(u: usize, adj: &[[(usize, usize); 3]], deg: &[u8], cands: &[CandidateEdge]) -> f64 {
+fn first_edge_weight(
+    u: usize,
+    adj: &[[(usize, usize); 3]],
+    deg: &[u8],
+    cands: &[CandidateEdge],
+) -> f64 {
     if deg[u] > 0 {
         cands[adj[u][0].1].weight
     } else {
@@ -541,7 +554,11 @@ fn evaluate_candidate(
 
     // Distortion score in [0, ~4.0]: strongly prioritizes rectangularity & planarity while
     // keeping weight = 10.0 - distortion strictly > 5.0 so cardinality dominates tie-breaks.
-    let angle_dev = corner_angles_deg.iter().map(|&a| (a - 90.0).abs()).sum::<f64>() * 0.25;
+    let angle_dev = corner_angles_deg
+        .iter()
+        .map(|&a| (a - 90.0).abs())
+        .sum::<f64>()
+        * 0.25;
     let angle_pen = (angle_dev / 90.0).clamp(0.0, 1.0);
     let dih_pen = (dihedral_deg / max_angle_deg.max(1.0)).clamp(0.0, 1.0);
 
@@ -573,7 +590,12 @@ fn evaluate_candidate(
         0.0
     };
 
-    let distortion = 1.6 * angle_pen + 1.2 * dih_pen + 0.6 * sym_pen + 0.4 * diag_pen + 0.2 * aspect_pen + 0.8 * field_pen;
+    let distortion = 1.6 * angle_pen
+        + 1.2 * dih_pen
+        + 0.6 * sym_pen
+        + 0.4 * diag_pen
+        + 0.2 * aspect_pen
+        + 0.8 * field_pen;
     let weight = (10.0 - distortion).max(1.0);
 
     let quad = QuadFace {
@@ -585,8 +607,16 @@ fn evaluate_candidate(
             (t0, kb as u8),
             (t0, kc as u8),
         ],
-        mat: if has_mats { Some(mesh.tri_mat[t0]) } else { None },
-        part: if has_parts { Some(mesh.tri_part[t0]) } else { None },
+        mat: if has_mats {
+            Some(mesh.tri_mat[t0])
+        } else {
+            None
+        },
+        part: if has_parts {
+            Some(mesh.tri_part[t0])
+        } else {
+            None
+        },
     };
 
     Some(CandidateEdge {
@@ -810,10 +840,18 @@ fn optimize_matching(
 }
 
 /// Count non-manifold edges (undirected edges shared by > 2 faces) on the resulting mixed quad/tri mesh.
-fn count_polygon_non_manifold(quads: &[QuadFace], residual_tris: &[usize], tris: &[[usize; 3]]) -> usize {
+fn count_polygon_non_manifold(
+    quads: &[QuadFace],
+    residual_tris: &[usize],
+    tris: &[[usize; 3]],
+) -> usize {
     let mut edges: Vec<u64> = Vec::with_capacity(quads.len() * 4 + residual_tris.len() * 3);
     let mut push_edge = |u: usize, v: usize| {
-        let (lo, hi) = if u < v { (u as u64, v as u64) } else { (v as u64, u as u64) };
+        let (lo, hi) = if u < v {
+            (u as u64, v as u64)
+        } else {
+            (v as u64, u as u64)
+        };
         edges.push((lo << 32) | hi);
     };
     for q in quads {
@@ -873,7 +911,11 @@ pub fn quad_uvs_continuous(mesh: &Mesh, q: &QuadFace) -> bool {
 
 #[inline]
 fn edge_key_u64(u: usize, v: usize) -> u64 {
-    let (lo, hi) = if u < v { (u as u64, v as u64) } else { (v as u64, u as u64) };
+    let (lo, hi) = if u < v {
+        (u as u64, v as u64)
+    } else {
+        (v as u64, u as u64)
+    };
     (lo << 32) | hi
 }
 
@@ -895,10 +937,18 @@ fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bool) -> Vec<
         v_norms[t[0]] = v_norms[t[0]] + cr;
         v_norms[t[1]] = v_norms[t[1]] + cr;
         v_norms[t[2]] = v_norms[t[2]] + cr;
-        f_norms.push(if cr.len_sq() > 1e-18 { cr.norm() } else { Vec3::new(0.0, 0.0, 1.0) });
+        f_norms.push(if cr.len_sq() > 1e-18 {
+            cr.norm()
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        });
     }
     for n in &mut v_norms {
-        *n = if n.len_sq() > 1e-18 { n.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+        *n = if n.len_sq() > 1e-18 {
+            n.norm()
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        };
     }
 
     // 2) Build undirected edge adjacency & detect hard feature/seam/boundary constraints
@@ -923,7 +973,11 @@ fn compute_cross_field(mesh: &Mesh, crease_deg: f64, preserve_uvs: bool) -> Vec<
     let mut basis_t1 = Vec::with_capacity(nv);
     let mut basis_t2 = Vec::with_capacity(nv);
     for &n in &v_norms {
-        let up = if n.z.abs() < 0.9 { Vec3::new(0.0, 0.0, 1.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let up = if n.z.abs() < 0.9 {
+            Vec3::new(0.0, 0.0, 1.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
         let t1 = up.cross(n).norm();
         let t2 = n.cross(t1).norm();
         basis_t1.push(t1);
@@ -1074,12 +1128,20 @@ fn best_rosy4_rep(d: Vec3, ref_u: Vec3, ref_v: Vec3) -> Vec3 {
     let du = d.dot(ref_u);
     let dv = d.dot(ref_v);
     if du.abs() >= dv.abs() {
-        if du >= 0.0 { d } else { d * -1.0 }
+        if du >= 0.0 {
+            d
+        } else {
+            d * -1.0
+        }
     } else {
         // Rotate d by ±90° in tangent plane around `ref_u x ref_v` so it aligns with `ref_u`
         let n = ref_u.cross(ref_v);
         let rot90 = n.cross(d);
-        if rot90.dot(ref_u) >= 0.0 { rot90 } else { rot90 * -1.0 }
+        if rot90.dot(ref_u) >= 0.0 {
+            rot90
+        } else {
+            rot90 * -1.0
+        }
     }
 }
 
@@ -1196,11 +1258,15 @@ fn retopo_align_triangles(
             }
             let tri0 = mesh.tris[t0];
             let tri1 = mesh.tris[t1];
-            let Some((ka, kb, kc)) = find_directed_edge(tri0, u, v) else { continue };
+            let Some((ka, kb, kc)) = find_directed_edge(tri0, u, v) else {
+                continue;
+            };
             let a = tri0[ka];
             let b = tri0[kb];
             let c = tri0[kc];
-            let Some((kb1, ka1, kd)) = find_exact_directed_edge(tri1, b, a) else { continue };
+            let Some((kb1, ka1, kd)) = find_exact_directed_edge(tri1, b, a) else {
+                continue;
+            };
             let d = tri1[kd];
             if c == d || edge_cnt.contains_key(&edge_key_u64(c, d)) {
                 continue;
@@ -1231,17 +1297,39 @@ fn retopo_align_triangles(
 
             // Combined score: prefer flipping when the new diagonal (c, d) is MORE diagonal to the
             // cross-field (so surrounding edges stay 0°/90°!) or improves valence regularity!
-            let val_old = (val[a] - 6).pow(2) + (val[b] - 6).pow(2) + (val[c] - 6).pow(2) + (val[d] - 6).pow(2);
-            let val_new = (val[a] - 7).pow(2) + (val[b] - 7).pow(2) + (val[c] - 5).pow(2) + (val[d] - 5).pow(2);
+            let val_old = (val[a] - 6).pow(2)
+                + (val[b] - 6).pow(2)
+                + (val[c] - 6).pow(2)
+                + (val[d] - 6).pow(2);
+            let val_new = (val[a] - 7).pow(2)
+                + (val[b] - 7).pow(2)
+                + (val[c] - 5).pow(2)
+                + (val[d] - 5).pow(2);
             let diag_old = edge_diag_score(&mesh.verts, a, b);
             let diag_new = edge_diag_score(&mesh.verts, c, d);
 
             let gain = (diag_new - diag_old) * 2.0 + (val_old - val_new) as f64 * 0.25;
             if gain > 0.12 {
-                let uv_a = if has_uvs { mesh.uvs[t0][ka] } else { Vec2::ZERO };
-                let uv_b = if has_uvs { mesh.uvs[t0][kb] } else { Vec2::ZERO };
-                let uv_c = if has_uvs { mesh.uvs[t0][kc] } else { Vec2::ZERO };
-                let uv_d = if has_uvs { mesh.uvs[t1][kd] } else { Vec2::ZERO };
+                let uv_a = if has_uvs {
+                    mesh.uvs[t0][ka]
+                } else {
+                    Vec2::ZERO
+                };
+                let uv_b = if has_uvs {
+                    mesh.uvs[t0][kb]
+                } else {
+                    Vec2::ZERO
+                };
+                let uv_c = if has_uvs {
+                    mesh.uvs[t0][kc]
+                } else {
+                    Vec2::ZERO
+                };
+                let uv_d = if has_uvs {
+                    mesh.uvs[t1][kd]
+                } else {
+                    Vec2::ZERO
+                };
                 let _ = (ka1, kb1);
 
                 mesh.tris[t0] = [c, a, d];
@@ -1288,7 +1376,8 @@ fn retopo_align_triangles(
             let mut ok = true;
             for &ti in &v_tris[vi] {
                 let t = mesh.tris[ti];
-                let n_old = (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
+                let n_old = (mesh.verts[t[1]] - mesh.verts[t[0]])
+                    .cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
                 let lo = n_old.len();
                 let p0 = if t[0] == vi { cand } else { mesh.verts[t[0]] };
                 let p1 = if t[1] == vi { cand } else { mesh.verts[t[1]] };
@@ -1311,7 +1400,11 @@ fn retopo_align_triangles(
 fn tri_unit_normal(verts: &[Vec3], t: [usize; 3]) -> Vec3 {
     let n = (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]);
     let l = n.len();
-    if l > 1e-14 { n / l } else { Vec3::new(0.0, 0.0, 1.0) }
+    if l > 1e-14 {
+        n / l
+    } else {
+        Vec3::new(0.0, 0.0, 1.0)
+    }
 }
 
 /// Surface-projected midpoint quad subdivision: splits every quad into 4 quads and every residual
@@ -1327,37 +1420,52 @@ fn subdivide_to_all_quads(mesh: &mut Mesh, ref_bvh: &TriBvh, qr: &QuadReport) ->
     let mut new_colors = mesh.colors.clone();
     let mut edge_mid = fx_map::<u64, usize>(mesh.tris.len() * 2);
 
-    let mut get_edge_mid = |u: usize, v: usize, verts: &mut Vec<Vec3>, colors: &mut Vec<[f32; 4]>| -> usize {
-        let key = edge_key_u64(u, v);
-        if let Some(&idx) = edge_mid.get(&key) {
-            return idx;
-        }
-        let mid_raw = (verts[u] + verts[v]) * 0.5;
-        let mid_p = ref_bvh
-            .closest_point(mid_raw)
-            .map(|(q, _, _, _)| mid_raw + (q - mid_raw) * 0.5)
-            .unwrap_or(mid_raw);
-        let idx = verts.len();
-        verts.push(mid_p);
-        if has_colors {
-            let c0 = colors[u];
-            let c1 = colors[v];
-            colors.push([
-                0.5 * (c0[0] + c1[0]),
-                0.5 * (c0[1] + c1[1]),
-                0.5 * (c0[2] + c1[2]),
-                0.5 * (c0[3] + c1[3]),
-            ]);
-        }
-        edge_mid.insert(key, idx);
-        idx
-    };
+    let mut get_edge_mid =
+        |u: usize, v: usize, verts: &mut Vec<Vec3>, colors: &mut Vec<[f32; 4]>| -> usize {
+            let key = edge_key_u64(u, v);
+            if let Some(&idx) = edge_mid.get(&key) {
+                return idx;
+            }
+            let mid_raw = (verts[u] + verts[v]) * 0.5;
+            let mid_p = ref_bvh
+                .closest_point(mid_raw)
+                .map(|(q, _, _, _)| mid_raw + (q - mid_raw) * 0.5)
+                .unwrap_or(mid_raw);
+            let idx = verts.len();
+            verts.push(mid_p);
+            if has_colors {
+                let c0 = colors[u];
+                let c1 = colors[v];
+                colors.push([
+                    0.5 * (c0[0] + c1[0]),
+                    0.5 * (c0[1] + c1[1]),
+                    0.5 * (c0[2] + c1[2]),
+                    0.5 * (c0[3] + c1[3]),
+                ]);
+            }
+            edge_mid.insert(key, idx);
+            idx
+        };
 
-    let mut out_tris: Vec<[usize; 3]> = Vec::with_capacity(qr.quads.len() * 8 + qr.residual_tris.len() * 6);
-    let mut out_uvs: Vec<[Vec2; 3]> = if has_uvs { Vec::with_capacity(out_tris.capacity()) } else { Vec::new() };
-    let mut out_mats: Vec<u16> = if has_mats { Vec::with_capacity(out_tris.capacity()) } else { Vec::new() };
-    let mut out_parts: Vec<u16> = if has_parts { Vec::with_capacity(out_tris.capacity()) } else { Vec::new() };
-    let mut out_quads: Vec<QuadFace> = Vec::with_capacity(qr.quads.len() * 4 + qr.residual_tris.len() * 3);
+    let mut out_tris: Vec<[usize; 3]> =
+        Vec::with_capacity(qr.quads.len() * 8 + qr.residual_tris.len() * 6);
+    let mut out_uvs: Vec<[Vec2; 3]> = if has_uvs {
+        Vec::with_capacity(out_tris.capacity())
+    } else {
+        Vec::new()
+    };
+    let mut out_mats: Vec<u16> = if has_mats {
+        Vec::with_capacity(out_tris.capacity())
+    } else {
+        Vec::new()
+    };
+    let mut out_parts: Vec<u16> = if has_parts {
+        Vec::with_capacity(out_tris.capacity())
+    } else {
+        Vec::new()
+    };
+    let mut out_quads: Vec<QuadFace> =
+        Vec::with_capacity(qr.quads.len() * 4 + qr.residual_tris.len() * 3);
 
     let mut emit_quad = |qv: [usize; 4], quv: [Vec2; 4], mat: Option<u16>, part: Option<u16>| {
         let t0_idx = out_tris.len();
@@ -1404,7 +1512,9 @@ fn subdivide_to_all_quads(mesh: &mut Mesh, ref_bvh: &TriBvh, qr: &QuadReport) ->
         if has_colors {
             let mut col = [0.0f32; 4];
             for &vi in &[v0, v1, v2, v3] {
-                for k in 0..4 { col[k] += new_colors[vi][k] * 0.25; }
+                for k in 0..4 {
+                    col[k] += new_colors[vi][k] * 0.25;
+                }
             }
             new_colors.push(col);
         }
@@ -1451,11 +1561,17 @@ fn subdivide_to_all_quads(mesh: &mut Mesh, ref_bvh: &TriBvh, qr: &QuadReport) ->
         if has_colors {
             let mut col = [0.0f32; 4];
             for &vi in &[v0, v1, v2] {
-                for k in 0..4 { col[k] += new_colors[vi][k] / 3.0; }
+                for k in 0..4 {
+                    col[k] += new_colors[vi][k] / 3.0;
+                }
             }
             new_colors.push(col);
         }
-        let uvs = if has_uvs { mesh.uvs[ti] } else { [Vec2::ZERO; 3] };
+        let uvs = if has_uvs {
+            mesh.uvs[ti]
+        } else {
+            [Vec2::ZERO; 3]
+        };
         let uv_mid = |a: Vec2, b: Vec2| Vec2::new(0.5 * (a.x + b.x), 0.5 * (a.y + b.y));
         let u01 = uv_mid(uvs[0], uvs[1]);
         let u12 = uv_mid(uvs[1], uvs[2]);
@@ -1464,8 +1580,16 @@ fn subdivide_to_all_quads(mesh: &mut Mesh, ref_bvh: &TriBvh, qr: &QuadReport) ->
             (uvs[0].x + uvs[1].x + uvs[2].x) / 3.0,
             (uvs[0].y + uvs[1].y + uvs[2].y) / 3.0,
         );
-        let mat = if has_mats { Some(mesh.tri_mat[ti]) } else { None };
-        let part = if has_parts { Some(mesh.tri_part[ti]) } else { None };
+        let mat = if has_mats {
+            Some(mesh.tri_mat[ti])
+        } else {
+            None
+        };
+        let part = if has_parts {
+            Some(mesh.tri_part[ti])
+        } else {
+            None
+        };
 
         emit_quad([v0, m01, vc, m20], [uvs[0], u01, uc, u20], mat, part);
         emit_quad([m01, v1, m12, vc], [u01, uvs[1], u12, uc], mat, part);
@@ -1474,17 +1598,30 @@ fn subdivide_to_all_quads(mesh: &mut Mesh, ref_bvh: &TriBvh, qr: &QuadReport) ->
 
     mesh.verts = new_verts;
     mesh.tris = out_tris;
-    if has_uvs { mesh.uvs = out_uvs; }
-    if has_colors { mesh.colors = new_colors; }
-    if has_mats { mesh.tri_mat = out_mats; }
-    if has_parts { mesh.tri_part = out_parts; }
+    if has_uvs {
+        mesh.uvs = out_uvs;
+    }
+    if has_colors {
+        mesh.colors = new_colors;
+    }
+    if has_mats {
+        mesh.tri_mat = out_mats;
+    }
+    if has_parts {
+        mesh.tri_part = out_parts;
+    }
 
     // Compute exact quad quality metrics on the 100% all-quad result
     let mut angle_dev_sum = 0.0_f64;
     let mut angle_outliers = 0usize;
     let mut dih_sum = 0.0_f64;
     for q in &out_quads {
-        let pts = [mesh.verts[q.verts[0]], mesh.verts[q.verts[1]], mesh.verts[q.verts[2]], mesh.verts[q.verts[3]]];
+        let pts = [
+            mesh.verts[q.verts[0]],
+            mesh.verts[q.verts[1]],
+            mesh.verts[q.verts[2]],
+            mesh.verts[q.verts[3]],
+        ];
         for k in 0..4 {
             let u = pts[(k + 1) & 3] - pts[k];
             let v = pts[(k + 3) & 3] - pts[k];
@@ -1511,9 +1648,21 @@ fn subdivide_to_all_quads(mesh: &mut Mesh, ref_bvh: &TriBvh, qr: &QuadReport) ->
         source_tris: mesh.tris.len(),
         quad_tri_ratio: if q_cnt > 0 { 1.0 } else { 0.0 },
         quad_face_ratio: if q_cnt > 0 { 1.0 } else { 0.0 },
-        mean_angle_dev_deg: if q_cnt > 0 { angle_dev_sum / (4 * q_cnt) as f64 } else { 0.0 },
-        angle_outliers_pct: if q_cnt > 0 { 100.0 * angle_outliers as f64 / (4 * q_cnt) as f64 } else { 0.0 },
-        mean_dihedral_deg: if q_cnt > 0 { dih_sum / q_cnt as f64 } else { 0.0 },
+        mean_angle_dev_deg: if q_cnt > 0 {
+            angle_dev_sum / (4 * q_cnt) as f64
+        } else {
+            0.0
+        },
+        angle_outliers_pct: if q_cnt > 0 {
+            100.0 * angle_outliers as f64 / (4 * q_cnt) as f64
+        } else {
+            0.0
+        },
+        mean_dihedral_deg: if q_cnt > 0 {
+            dih_sum / q_cnt as f64
+        } else {
+            0.0
+        },
         non_manifold_edges: nm,
     }
 }

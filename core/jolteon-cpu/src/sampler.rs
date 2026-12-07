@@ -81,7 +81,11 @@ impl ZSobolSampler {
     #[inline(always)]
     pub fn new(px: u32, py: u32, sample_idx: u32, log2_spp: u32, seed: u32) -> Self {
         let morton_idx = (morton2d(px, py) << log2_spp) | sample_idx;
-        Self { morton_idx, dim: 0, seed }
+        Self {
+            morton_idx,
+            dim: 0,
+            seed,
+        }
     }
 
     #[inline(always)]
@@ -91,9 +95,15 @@ impl ZSobolSampler {
         // Burley (2020) / pbrt-v4 ZSobol 1D: Owen-permute the Morton sample index per dimension
         // (preserving exact dyadic 1D strata for every power-of-2 spp), then apply Van der Corput
         // bit-reversal + independent output Owen scramble.
-        let s_idx = owen_scramble(self.morton_idx, hash_u32(self.seed ^ d.wrapping_mul(0x9e37_79b9)));
+        let s_idx = owen_scramble(
+            self.morton_idx,
+            hash_u32(self.seed ^ d.wrapping_mul(0x9e37_79b9)),
+        );
         let raw = sobol_1d(s_idx, 0);
-        let scrambled = owen_scramble(raw, hash_u32(self.seed ^ (d.wrapping_add(1)).wrapping_mul(0x85eb_ca6b)));
+        let scrambled = owen_scramble(
+            raw,
+            hash_u32(self.seed ^ (d.wrapping_add(1)).wrapping_mul(0x85eb_ca6b)),
+        );
         ((scrambled >> 8) as f32) * (1.0 / 16_777_216.0)
     }
 
@@ -133,7 +143,9 @@ pub fn vogel_disk_sample(idx: u32, count: u32, phi: f32) -> Vec2 {
 pub fn concentric_disk(u: Vec2) -> Vec2 {
     let sx = 2.0 * u.x - 1.0;
     let sy = 2.0 * u.y - 1.0;
-    if sx == 0.0 && sy == 0.0 { return Vec2::ZERO; }
+    if sx == 0.0 && sy == 0.0 {
+        return Vec2::ZERO;
+    }
     let (r, theta) = if sx.abs() > sy.abs() {
         (sx, (PI * 0.25) * (sy / sx))
     } else {
@@ -164,10 +176,14 @@ pub fn parallel_for_chunks<F>(count: usize, f: F)
 where
     F: Fn(usize) + Sync,
 {
-    if count == 0 { return; }
+    if count == 0 {
+        return;
+    }
     #[cfg(target_arch = "wasm32")]
     {
-        for i in 0..count { f(i); }
+        for i in 0..count {
+            f(i);
+        }
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -177,7 +193,9 @@ where
             .unwrap_or(1)
             .min(count);
         if threads <= 1 {
-            for i in 0..count { f(i); }
+            for i in 0..count {
+                f(i);
+            }
             return;
         }
         #[repr(align(64))]
@@ -186,7 +204,9 @@ where
         let batch = (count / (threads * 8)).clamp(1, 16);
         let work = || loop {
             let start = next.0.fetch_add(batch, Ordering::Relaxed);
-            if start >= count { break; }
+            if start >= count {
+                break;
+            }
             let end = (start + batch).min(count);
             for idx in start..end {
                 f(idx);

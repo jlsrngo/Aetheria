@@ -1,7 +1,9 @@
 //! Data-driven character style table (`character_style.json`, Prompt 30 D2) and shared
 //! material-class classifier used by both `forma_texture_painter` and `character_preview`.
 
-use aetheria_render::oklab::{clamp_oklab_to_gamut, linear_rgb_to_oklab, oklab_to_linear_rgb, Oklab};
+use aetheria_render::oklab::{
+    clamp_oklab_to_gamut, linear_rgb_to_oklab, oklab_to_linear_rgb, Oklab,
+};
 use aetheria_render::rigged_glb::RiggedMToonSpec;
 use glam::Vec3;
 use serde::Deserialize;
@@ -101,7 +103,11 @@ pub fn style_light_dir(style: Option<&str>) -> Vec3 {
 
 /// Single shared material-class classifier used by both `forma_texture_painter` and `character_preview`.
 #[deprecated(note = "compatibility fallback for scenarios without Material IR (B6)")]
-pub fn classify_material_class(part_name: &str, metallic: f32, emissive: [f32; 3]) -> MaterialClass {
+pub fn classify_material_class(
+    part_name: &str,
+    metallic: f32,
+    emissive: [f32; 3],
+) -> MaterialClass {
     if emissive.iter().any(|e| *e > 0.05) {
         return MaterialClass::Solid;
     }
@@ -121,10 +127,20 @@ pub fn classify_material_class(part_name: &str, metallic: f32, emissive: [f32; 3
     {
         return MaterialClass::Solid;
     }
-    if n.contains("gold") || n.contains("steel") || n.contains("metal") || n.contains("brooch") || n.contains("blade") {
+    if n.contains("gold")
+        || n.contains("steel")
+        || n.contains("metal")
+        || n.contains("brooch")
+        || n.contains("blade")
+    {
         return MaterialClass::Metal;
     }
-    if n.contains("hair") || n.contains("bang") || n.contains("curl") || n.contains("ahoge") || n.contains("braid") {
+    if n.contains("hair")
+        || n.contains("bang")
+        || n.contains("curl")
+        || n.contains("ahoge")
+        || n.contains("braid")
+    {
         MaterialClass::Hair
     } else if n.contains("skirt")
         || n.contains("sleeve")
@@ -166,9 +182,25 @@ pub fn classify_material_class(part_name: &str, metallic: f32, emissive: [f32; 3
 /// Exact legacy outline width defaults (D3 / Q1c) so adding `VRMC_materials_mtoon` preserves all outlines.
 pub fn default_outline_width_for_part(part_name: &str) -> f32 {
     let n = part_name.to_ascii_lowercase();
-    let no_outline = ["eye", "iris", "lash", "brow", "mouth", "teeth", "tongue", "highlight", "blush", "cheek", "tear", "sclera", "cornea", "lip", "face_decal"]
-        .iter()
-        .any(|k| n.contains(k));
+    let no_outline = [
+        "eye",
+        "iris",
+        "lash",
+        "brow",
+        "mouth",
+        "teeth",
+        "tongue",
+        "highlight",
+        "blush",
+        "cheek",
+        "tear",
+        "sclera",
+        "cornea",
+        "lip",
+        "face_decal",
+    ]
+    .iter()
+    .any(|k| n.contains(k));
     if no_outline {
         0.0
     } else if n.contains("face") || n.contains("head") || n.contains("skin") {
@@ -208,8 +240,16 @@ pub fn build_mtoon_spec_for_part(
     // Ensure non-metal achromatic parts still get a gentle cool/warm hue tint >= 4 deg
     let base_chroma = base_lab.chroma();
     let (sa, sb) = if base_chroma < 0.015 && class != MaterialClass::Metal {
-        let tint_a = if class == MaterialClass::Skin { 0.020 } else { -0.012 };
-        let tint_b = if class == MaterialClass::Skin { 0.012 } else { -0.022 };
+        let tint_a = if class == MaterialClass::Skin {
+            0.020
+        } else {
+            -0.012
+        };
+        let tint_b = if class == MaterialClass::Skin {
+            0.012
+        } else {
+            -0.022
+        };
         (tint_a, tint_b)
     } else {
         (rot_a * spec.shade_chroma, rot_b * spec.shade_chroma)

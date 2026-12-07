@@ -225,4 +225,3 @@ pub struct GenerateScriptPayload {
     pub theme_color: Option<String>,
     pub auto_register: Option<bool>,
 }
-

@@ -213,7 +213,10 @@ pub fn bind_forma_mesh_geodesic_voxel(
             let id = vidx(gx, gy, gz);
             if solid[id] && dists[id] > 0.0 {
                 dists[id] = 0.0;
-                heap.push(HeapItem { dist: 0.0, voxel: id });
+                heap.push(HeapItem {
+                    dist: 0.0,
+                    voxel: id,
+                });
                 seeded += 1;
             }
         }
@@ -229,7 +232,8 @@ pub fn bind_forma_mesh_geodesic_voxel(
                         if !solid[id] {
                             continue;
                         }
-                        let c = origin + Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5) * h;
+                        let c =
+                            origin + Vec3::new(x as f32 + 0.5, y as f32 + 0.5, z as f32 + 0.5) * h;
                         let d = (c - mid).length();
                         if d < best_d {
                             best_d = d;
@@ -275,7 +279,10 @@ pub fn bind_forma_mesh_geodesic_voxel(
                 let nd = dist + step_len;
                 if nd < dists[nid] {
                     dists[nid] = nd;
-                    heap.push(HeapItem { dist: nd, voxel: nid });
+                    heap.push(HeapItem {
+                        dist: nd,
+                        voxel: nid,
+                    });
                 }
             }
         }
@@ -626,14 +633,28 @@ mod tests {
         }
 
         let mut skel = RigSkeleton::new();
-        skel.add_bone(RigBone::new("leg_l", None, Vec3::new(-0.14, 0.0, 0.05), Vec3::new(-0.14, 0.0, 0.75)))
-            .unwrap();
-        skel.add_bone(RigBone::new("leg_r", None, Vec3::new(0.14, 0.0, 0.05), Vec3::new(0.14, 0.0, 0.75)))
-            .unwrap();
+        skel.add_bone(RigBone::new(
+            "leg_l",
+            None,
+            Vec3::new(-0.14, 0.0, 0.05),
+            Vec3::new(-0.14, 0.0, 0.75),
+        ))
+        .unwrap();
+        skel.add_bone(RigBone::new(
+            "leg_r",
+            None,
+            Vec3::new(0.14, 0.0, 0.05),
+            Vec3::new(0.14, 0.0, 0.75),
+        ))
+        .unwrap();
 
         let binding = bind_forma_mesh_geodesic_voxel("legs", &combined, &skel, None, 24, 3.0)
             .expect("GVB bind");
-        let idx_l = binding.bone_names.iter().position(|n| n == "leg_l").unwrap();
+        let idx_l = binding
+            .bone_names
+            .iter()
+            .position(|n| n == "leg_l")
+            .unwrap();
         // Every vertex on the left leg shell must be 100% bound to leg_l (zero bleed from leg_r across the air gap!)
         for vi in 0..base_n {
             let vw = binding.vertex_weights[vi];
@@ -651,8 +672,13 @@ mod tests {
         let mut cyl = make_cylinder(0.12, 1.0, 16, 1);
         cyl.translate(FVec3::new(0.0, 0.0, 0.5));
         let mut skel = RigSkeleton::new();
-        skel.add_bone(RigBone::new("b0", None, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.5)))
-            .unwrap();
+        skel.add_bone(RigBone::new(
+            "b0",
+            None,
+            Vec3::new(0.0, 0.0, 0.0),
+            Vec3::new(0.0, 0.0, 0.5),
+        ))
+        .unwrap();
         skel.add_bone(RigBone::new(
             "b1",
             Some("b0".to_string()),

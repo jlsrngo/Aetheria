@@ -218,7 +218,8 @@ impl XpbdSoftBody {
                 }
             }
             for vi in 0..nv {
-                if inv_mass[vi] > 0.0 && best_anchor[vi] != usize::MAX && best_dist[vi].is_finite() {
+                if inv_mass[vi] > 0.0 && best_anchor[vi] != usize::MAX && best_dist[vi].is_finite()
+                {
                     let direct = (Vec3::from_array(positions[vi])
                         - Vec3::from_array(positions[best_anchor[vi]]))
                     .length();
@@ -646,21 +647,34 @@ pub fn apply_pose_driven_cloth_folds_to_buffers(
         let hy = (p.y * h_inv).clamp(0.0, 1.0);
         let is_left = p.x >= 0.0;
 
-        let kb = if is_left { params.knee_l_bend } else { params.knee_r_bend };
-        let hb = if is_left { params.hip_l_bend } else { params.hip_r_bend };
+        let kb = if is_left {
+            params.knee_l_bend
+        } else {
+            params.knee_r_bend
+        };
+        let hb = if is_left {
+            params.hip_l_bend
+        } else {
+            params.hip_r_bend
+        };
         let knee_zone = ((hy - 0.16) / 0.06).clamp(0.0, 1.0) * ((0.45 - hy) / 0.06).clamp(0.0, 1.0);
         let knee_amt = (kb * 0.90 + hb * 0.35).clamp(0.0, 1.0) * knee_zone;
 
         let belt_guard = 1.0 - (((0.025 - (hy - 0.56).abs()) / 0.025).clamp(0.0, 1.0) * 0.85);
-        let torso_zone =
-            ((hy - 0.45) / 0.05).clamp(0.0, 1.0) * ((0.76 - hy) / 0.06).clamp(0.0, 1.0) * belt_guard;
+        let torso_zone = ((hy - 0.45) / 0.05).clamp(0.0, 1.0)
+            * ((0.76 - hy) / 0.06).clamp(0.0, 1.0)
+            * belt_guard;
         let torso_amt = (params.waist_bend * 0.75
             + 0.45 * (params.hip_l_bend + params.hip_r_bend) * 0.5
             + 0.18)
             .clamp(0.0, 1.0)
             * torso_zone;
 
-        let eb = if is_left { params.elbow_l_bend } else { params.elbow_r_bend };
+        let eb = if is_left {
+            params.elbow_l_bend
+        } else {
+            params.elbow_r_bend
+        };
         let arm_zone =
             ((p.x.abs() - 0.14) / 0.05).clamp(0.0, 1.0) * ((hy - 0.55) / 0.05).clamp(0.0, 1.0);
         let arm_amt = eb * arm_zone;
@@ -771,11 +785,17 @@ mod tests {
             assert!(pos[1] >= -1e-4, "vertex {i} penetrated ground");
             let d_sph = (Vec3::from_array(*pos) - Vec3::from_array(collider.center)).length();
             if sb1.inv_mass[i] > 0.0 {
-                assert!(d_sph >= collider.radius - 1e-3, "vertex {i} penetrated sphere: {d_sph}");
+                assert!(
+                    d_sph >= collider.radius - 1e-3,
+                    "vertex {i} penetrated sphere: {d_sph}"
+                );
                 max_drop = max_drop.max(1.2 - pos[1]);
             }
         }
-        assert!(max_drop > 0.15, "cloth failed to drape under gravity: max_drop={max_drop}");
+        assert!(
+            max_drop > 0.15,
+            "cloth failed to drape under gravity: max_drop={max_drop}"
+        );
 
         // 3. Round-trip cleanly back to Forma PolyMesh
         let draped = sb1.to_forma_mesh(&sheet);

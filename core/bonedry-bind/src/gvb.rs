@@ -108,7 +108,12 @@ pub fn bind_geodesic_voxel(
         )
     };
     let cell_center = |ix: usize, iy: usize, iz: usize| -> Vec3 {
-        origin + Vec3::new((ix as f64 + 0.5) * pitch, (iy as f64 + 0.5) * pitch, (iz as f64 + 0.5) * pitch)
+        origin
+            + Vec3::new(
+                (ix as f64 + 0.5) * pitch,
+                (iy as f64 + 0.5) * pitch,
+                (iz as f64 + 0.5) * pitch,
+            )
     };
 
     // State: 0 = Unknown (will become Interior), 1 = Boundary, 2 = Exterior
@@ -254,7 +259,10 @@ pub fn bind_geodesic_voxel(
                 let v = cid as usize;
                 if dist_buf[v] > 0.0 {
                     dist_buf[v] = 0.0;
-                    heap.push(HeapEntry { dist: 0.0, voxel: v as u32 });
+                    heap.push(HeapEntry {
+                        dist: 0.0,
+                        voxel: v as u32,
+                    });
                     seeded = true;
                 }
             }
@@ -274,10 +282,17 @@ pub fn bind_geodesic_voxel(
             }
             let snap_d = best_d2.sqrt();
             dist_buf[best_v] = snap_d;
-            heap.push(HeapEntry { dist: snap_d, voxel: best_v as u32 });
+            heap.push(HeapEntry {
+                dist: snap_d,
+                voxel: best_v as u32,
+            });
         }
 
-        while let Some(HeapEntry { dist: d_cur, voxel: v_u32 }) = heap.pop() {
+        while let Some(HeapEntry {
+            dist: d_cur,
+            voxel: v_u32,
+        }) = heap.pop()
+        {
             let v = v_u32 as usize;
             if d_cur > dist_buf[v] + 1e-12 {
                 continue;
@@ -294,13 +309,17 @@ pub fn bind_geodesic_voxel(
                     && (ny_i as usize) < ny
                     && (nz_i as usize) < nz
                 {
-                    let cid = grid_to_compact[cell_idx(nx_i as usize, ny_i as usize, nz_i as usize)];
+                    let cid =
+                        grid_to_compact[cell_idx(nx_i as usize, ny_i as usize, nz_i as usize)];
                     if cid >= 0 {
                         let nb = cid as usize;
                         let nd = d_cur + step;
                         if nd < dist_buf[nb] {
                             dist_buf[nb] = nd;
-                            heap.push(HeapEntry { dist: nd, voxel: nb as u32 });
+                            heap.push(HeapEntry {
+                                dist: nd,
+                                voxel: nb as u32,
+                            });
                         }
                     }
                 }
@@ -332,7 +351,12 @@ pub fn bind_geodesic_voxel(
 
     let inverse_bind_transforms: Vec<Transform> = joint_links
         .iter()
-        .map(|&lid| rig.links[lid.0].rest_world.inverse_rigid().compose(&mesh_rest_world))
+        .map(|&lid| {
+            rig.links[lid.0]
+                .rest_world
+                .inverse_rigid()
+                .compose(&mesh_rest_world)
+        })
         .collect();
 
     let mut skinned = SkinnedMesh {

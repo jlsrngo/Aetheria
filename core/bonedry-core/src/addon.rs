@@ -50,7 +50,9 @@ impl LintReport {
     }
 
     pub fn has_errors(&self) -> bool {
-        self.issues.iter().any(|i| i.severity == LintSeverity::Error)
+        self.issues
+            .iter()
+            .any(|i| i.severity == LintSeverity::Error)
     }
 
     pub fn push(&mut self, issue: LintIssue) {

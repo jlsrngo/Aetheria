@@ -12,8 +12,10 @@ pub const URL_LEGAL: &str = "https://helpx.adobe.com/stock/contributor/submit-yo
 pub const URL_DISTINCT: &str = "https://helpx.adobe.com/stock/contributor/submit-your-content/submit-distinct-content/distinct-video-submission-best-practices.html";
 pub const URL_GEN_AI_VIDEO: &str = "https://helpx.adobe.com/stock/contributor/submit-your-content/submit-generative-ai-content/generative-ai-video-submission-guidelines.html";
 pub const URL_GEN_AI_CONTENT: &str = "https://helpx.adobe.com/stock/contributor/submit-your-content/submit-generative-ai-content/generative-ai-content-guidelines.html";
-pub const URL_TITLES_KEYWORDS: &str = "https://helpx.adobe.com/stock/contributor/help/titles-and-keyword";
-pub const URL_CSV: &str = "https://helpx.adobe.com/stock/contributor/manage-your-portfolio/csv-requirements-content.html";
+pub const URL_TITLES_KEYWORDS: &str =
+    "https://helpx.adobe.com/stock/contributor/help/titles-and-keyword";
+pub const URL_CSV: &str =
+    "https://helpx.adobe.com/stock/contributor/manage-your-portfolio/csv-requirements-content.html";
 pub const URL_CATEGORIES: &str = "https://helpx.adobe.com/stock/contributor/content-policies-guidelines/metadata/choose-right-category-content.html";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -176,17 +178,72 @@ impl AdobeProfile {
         ];
 
         let whitelist_res = vec![
-            ResolutionSpec { width: 1920, height: 1080, ratio: "16:9".into(), orientation: "landscape".into() },
-            ResolutionSpec { width: 2048, height: 1080, ratio: "17:9".into(), orientation: "landscape".into() },
-            ResolutionSpec { width: 3840, height: 2160, ratio: "16:9".into(), orientation: "landscape".into() },
-            ResolutionSpec { width: 4096, height: 2160, ratio: "17:9".into(), orientation: "landscape".into() },
-            ResolutionSpec { width: 4096, height: 2304, ratio: "16:9".into(), orientation: "landscape".into() },
-            ResolutionSpec { width: 2304, height: 4096, ratio: "9:16".into(), orientation: "vertical".into() },
-            ResolutionSpec { width: 2160, height: 4096, ratio: "9:17".into(), orientation: "vertical".into() },
-            ResolutionSpec { width: 2160, height: 3840, ratio: "9:16".into(), orientation: "vertical".into() },
-            ResolutionSpec { width: 1080, height: 1920, ratio: "9:16".into(), orientation: "vertical".into() },
-            ResolutionSpec { width: 1080, height: 1080, ratio: "1:1".into(), orientation: "square".into() },
-            ResolutionSpec { width: 2160, height: 2160, ratio: "1:1".into(), orientation: "square".into() },
+            ResolutionSpec {
+                width: 1920,
+                height: 1080,
+                ratio: "16:9".into(),
+                orientation: "landscape".into(),
+            },
+            ResolutionSpec {
+                width: 2048,
+                height: 1080,
+                ratio: "17:9".into(),
+                orientation: "landscape".into(),
+            },
+            ResolutionSpec {
+                width: 3840,
+                height: 2160,
+                ratio: "16:9".into(),
+                orientation: "landscape".into(),
+            },
+            ResolutionSpec {
+                width: 4096,
+                height: 2160,
+                ratio: "17:9".into(),
+                orientation: "landscape".into(),
+            },
+            ResolutionSpec {
+                width: 4096,
+                height: 2304,
+                ratio: "16:9".into(),
+                orientation: "landscape".into(),
+            },
+            ResolutionSpec {
+                width: 2304,
+                height: 4096,
+                ratio: "9:16".into(),
+                orientation: "vertical".into(),
+            },
+            ResolutionSpec {
+                width: 2160,
+                height: 4096,
+                ratio: "9:17".into(),
+                orientation: "vertical".into(),
+            },
+            ResolutionSpec {
+                width: 2160,
+                height: 3840,
+                ratio: "9:16".into(),
+                orientation: "vertical".into(),
+            },
+            ResolutionSpec {
+                width: 1080,
+                height: 1920,
+                ratio: "9:16".into(),
+                orientation: "vertical".into(),
+            },
+            ResolutionSpec {
+                width: 1080,
+                height: 1080,
+                ratio: "1:1".into(),
+                orientation: "square".into(),
+            },
+            ResolutionSpec {
+                width: 2160,
+                height: 2160,
+                ratio: "1:1".into(),
+                orientation: "square".into(),
+            },
         ];
 
         let categories = vec![
@@ -217,10 +274,36 @@ impl AdobeProfile {
         .collect();
 
         let banned_brands = vec![
-            "adobe", "apple", "iphone", "ipad", "macbook", "microsoft", "windows", "google",
-            "youtube", "tiktok", "instagram", "facebook", "meta", "netflix", "disney", "marvel",
-            "pixar", "nike", "adidas", "tesla", "cocacola", "pepsi", "samsung", "sony",
-            "playstation", "xbox", "nintendo", "midjourney", "sora", "runway",
+            "adobe",
+            "apple",
+            "iphone",
+            "ipad",
+            "macbook",
+            "microsoft",
+            "windows",
+            "google",
+            "youtube",
+            "tiktok",
+            "instagram",
+            "facebook",
+            "meta",
+            "netflix",
+            "disney",
+            "marvel",
+            "pixar",
+            "nike",
+            "adidas",
+            "tesla",
+            "cocacola",
+            "pepsi",
+            "samsung",
+            "sony",
+            "playstation",
+            "xbox",
+            "nintendo",
+            "midjourney",
+            "sora",
+            "runway",
         ]
         .into_iter()
         .map(String::from)
@@ -391,7 +474,9 @@ impl AdobeProfile {
 
     pub fn find_preset(&self, preset_id: &str) -> Option<&AdobePreset> {
         let norm = preset_id.trim().to_ascii_lowercase();
-        self.presets.iter().find(|p| p.id.to_ascii_lowercase() == norm)
+        self.presets
+            .iter()
+            .find(|p| p.id.to_ascii_lowercase() == norm)
     }
 
     pub fn is_whitelisted_resolution(&self, width: u32, height: u32) -> bool {
@@ -410,35 +495,77 @@ mod tests {
     fn every_profile_rule_has_source_url_and_checked_at() {
         let p = AdobeProfile::default_profile();
         let rules: Vec<(&str, &str)> = vec![
-            (&p.ai_portal_checkbox_label.source_url, &p.ai_portal_checkbox_label.checked_at),
-            (&p.ai_portal_video_page_label.source_url, &p.ai_portal_video_page_label.checked_at),
+            (
+                &p.ai_portal_checkbox_label.source_url,
+                &p.ai_portal_checkbox_label.checked_at,
+            ),
+            (
+                &p.ai_portal_video_page_label.source_url,
+                &p.ai_portal_video_page_label.checked_at,
+            ),
             (&p.containers.source_url, &p.containers.checked_at),
             (&p.codecs.source_url, &p.codecs.checked_at),
             (&p.allowed_fps.source_url, &p.allowed_fps.checked_at),
             (&p.documented_fps.source_url, &p.documented_fps.checked_at),
-            (&p.duration_sec_range.source_url, &p.duration_sec_range.checked_at),
-            (&p.max_file_size_mb.source_url, &p.max_file_size_mb.checked_at),
-            (&p.max_filename_chars.source_url, &p.max_filename_chars.checked_at),
+            (
+                &p.duration_sec_range.source_url,
+                &p.duration_sec_range.checked_at,
+            ),
+            (
+                &p.max_file_size_mb.source_url,
+                &p.max_file_size_mb.checked_at,
+            ),
+            (
+                &p.max_filename_chars.source_url,
+                &p.max_filename_chars.checked_at,
+            ),
             (&p.max_title_chars.source_url, &p.max_title_chars.checked_at),
-            (&p.keyword_count_range.source_url, &p.keyword_count_range.checked_at),
-            (&p.csv_headers_required.source_url, &p.csv_headers_required.checked_at),
-            (&p.csv_headers_optional.source_url, &p.csv_headers_optional.checked_at),
+            (
+                &p.keyword_count_range.source_url,
+                &p.keyword_count_range.checked_at,
+            ),
+            (
+                &p.csv_headers_required.source_url,
+                &p.csv_headers_required.checked_at,
+            ),
+            (
+                &p.csv_headers_optional.source_url,
+                &p.csv_headers_optional.checked_at,
+            ),
             (&p.csv_max_rows.source_url, &p.csv_max_rows.checked_at),
-            (&p.csv_max_size_bytes.source_url, &p.csv_max_size_bytes.checked_at),
-            (&p.no_audio_required.source_url, &p.no_audio_required.checked_at),
-            (&p.no_text_overlays.source_url, &p.no_text_overlays.checked_at),
+            (
+                &p.csv_max_size_bytes.source_url,
+                &p.csv_max_size_bytes.checked_at,
+            ),
+            (
+                &p.no_audio_required.source_url,
+                &p.no_audio_required.checked_at,
+            ),
+            (
+                &p.no_text_overlays.source_url,
+                &p.no_text_overlays.checked_at,
+            ),
             (&p.no_upscaling.source_url, &p.no_upscaling.checked_at),
-            (&p.no_logos_or_trademarks.source_url, &p.no_logos_or_trademarks.checked_at),
+            (
+                &p.no_logos_or_trademarks.source_url,
+                &p.no_logos_or_trademarks.checked_at,
+            ),
             (
                 &p.preflight_whitelist_resolutions.source_url,
                 &p.preflight_whitelist_resolutions.checked_at,
             ),
             (&p.categories.source_url, &p.categories.checked_at),
-            (&p.banned_brand_terms.source_url, &p.banned_brand_terms.checked_at),
+            (
+                &p.banned_brand_terms.source_url,
+                &p.banned_brand_terms.checked_at,
+            ),
         ];
 
         for (url, dt) in rules {
-            assert!(url.starts_with("https://helpx.adobe.com/"), "invalid url: {url}");
+            assert!(
+                url.starts_with("https://helpx.adobe.com/"),
+                "invalid url: {url}"
+            );
             assert_eq!(dt, "2026-11-15");
         }
         for u in &p.unknowns {

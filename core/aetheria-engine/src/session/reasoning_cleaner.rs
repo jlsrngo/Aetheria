@@ -115,9 +115,14 @@ mod tests {
 
     #[test]
     fn detects_internal_tool_targets() {
-        assert!(is_internal_tool_target(&json!({ "path": ".aetheria/tasks.json" })));
-        assert!(is_internal_tool_target(&json!({ "filePath": "docs/AETHERIA.md" })));
-        assert!(!is_internal_tool_target(&json!({ "filePath": "src/App.tsx" })));
+        assert!(is_internal_tool_target(
+            &json!({ "path": ".aetheria/tasks.json" })
+        ));
+        assert!(is_internal_tool_target(
+            &json!({ "filePath": "docs/AETHERIA.md" })
+        ));
+        assert!(!is_internal_tool_target(
+            &json!({ "filePath": "src/App.tsx" })
+        ));
     }
 }
-

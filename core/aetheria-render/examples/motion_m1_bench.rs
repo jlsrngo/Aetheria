@@ -51,10 +51,20 @@ fn median_f32(vals: &[f32]) -> f32 {
     let mut s = vals.to_vec();
     s.sort_by(|a, b| a.total_cmp(b));
     let mid = s.len() / 2;
-    if s.len() % 2 == 1 { s[mid] } else { 0.5 * (s[mid - 1] + s[mid]) }
+    if s.len() % 2 == 1 {
+        s[mid]
+    } else {
+        0.5 * (s[mid - 1] + s[mid])
+    }
 }
 
-fn evaluate_stream<F>(t_start: f32, t_end: f32, fps: u32, props: RigProportions, mut sample_fn: F) -> BenchMetrics
+fn evaluate_stream<F>(
+    t_start: f32,
+    t_end: f32,
+    fps: u32,
+    props: RigProportions,
+    mut sample_fn: F,
+) -> BenchMetrics
 where
     F: FnMut(f32) -> SkeletonPose,
 {
@@ -115,7 +125,12 @@ where
         kl_cnt += 1;
 
         if have_prev {
-            root_path_xz += Vec3::new(pose.root_pos.x - prev_root.x, 0.0, pose.root_pos.z - prev_root.z).length();
+            root_path_xz += Vec3::new(
+                pose.root_pos.x - prev_root.x,
+                0.0,
+                pose.root_pos.z - prev_root.z,
+            )
+            .length();
             let vl = Vec3::new(fl.x - prev_fl.x, 0.0, fl.z - prev_fl.z).length() / dt;
             let vr = Vec3::new(fr.x - prev_fr.x, 0.0, fr.z - prev_fr.z).length() / dt;
             min_foot_speeds.push(vl.min(vr));
@@ -153,9 +168,19 @@ where
         0.0
     };
     let ankle_ref = props.ankle_height;
-    let lower_ankle_min_m = if lower_min.is_finite() { lower_min } else { 0.0 };
-    let lower_ankle_max_m = if lower_max.is_finite() { lower_max } else { 0.0 };
-    let lower_ankle_max_dev_m = (lower_ankle_min_m - ankle_ref).abs().max((lower_ankle_max_m - ankle_ref).abs());
+    let lower_ankle_min_m = if lower_min.is_finite() {
+        lower_min
+    } else {
+        0.0
+    };
+    let lower_ankle_max_m = if lower_max.is_finite() {
+        lower_max
+    } else {
+        0.0
+    };
+    let lower_ankle_max_dev_m = (lower_ankle_min_m - ankle_ref)
+        .abs()
+        .max((lower_ankle_max_m - ankle_ref).abs());
 
     BenchMetrics {
         fps,
@@ -168,9 +193,17 @@ where
         lower_ankle_max_m,
         lower_ankle_max_dev_m,
         knee_l_min_deg: if kl_min.is_finite() { kl_min } else { 0.0 },
-        knee_l_mean_deg: if kl_cnt > 0 { kl_sum / kl_cnt as f32 } else { 0.0 },
+        knee_l_mean_deg: if kl_cnt > 0 {
+            kl_sum / kl_cnt as f32
+        } else {
+            0.0
+        },
         knee_l_max_deg: if kl_max.is_finite() { kl_max } else { 0.0 },
-        knee_l_lt5_frac: if kl_cnt > 0 { kl_lt5 as f32 / kl_cnt as f32 } else { 0.0 },
+        knee_l_lt5_frac: if kl_cnt > 0 {
+            kl_lt5 as f32 / kl_cnt as f32
+        } else {
+            0.0
+        },
         knee_delta_max_deg,
         knee_delta_median_deg,
         knee_continuity_ratio,
@@ -180,7 +213,12 @@ where
 
 /// Finds the straightest `window_frames`-long sub-window inside `[lo..=hi]` of a BVH clip
 /// (maximizing straightness `net_xz / path_xz` while requiring real walking travel).
-fn find_straight_walk_window(clip: &BvhClip, lo: usize, hi: usize, window_frames: usize) -> (usize, usize) {
+fn find_straight_walk_window(
+    clip: &BvhClip,
+    lo: usize,
+    hi: usize,
+    window_frames: usize,
+) -> (usize, usize) {
     let hi = hi.min(clip.frames.len().saturating_sub(1));
     let lo = lo.min(hi);
     if hi <= lo + window_frames {
@@ -231,7 +269,9 @@ fn find_straight_walk_window(clip: &BvhClip, lo: usize, hi: usize, window_frames
     best
 }
 
-fn parse_frame_cuts(csv_path: &Path) -> Result<HashMap<String, (usize, usize, usize, usize)>, String> {
+fn parse_frame_cuts(
+    csv_path: &Path,
+) -> Result<HashMap<String, (usize, usize, usize, usize)>, String> {
     let text = std::fs::read_to_string(csv_path)
         .map_err(|e| format!("Failed to read '{}': {}", csv_path.display(), e))?;
     let mut out = HashMap::new();
@@ -249,13 +289,23 @@ fn parse_frame_cuts(csv_path: &Path) -> Result<HashMap<String, (usize, usize, us
     Ok(out)
 }
 
-fn print_report(label: &str, range_note: &str, m30: &BenchMetrics, m240: &BenchMetrics, is_idle: bool) {
+fn print_report(
+    label: &str,
+    range_note: &str,
+    m30: &BenchMetrics,
+    m240: &BenchMetrics,
+    is_idle: bool,
+) {
     let pass_lock = is_idle || m30.foot_lock_ratio <= 0.05;
     let pass_still = m30.still_foot_share >= 0.90;
     let pass_ankle = m30.lower_ankle_max_dev_m <= 0.01 && m240.lower_ankle_max_dev_m <= 0.01;
     let pass_cont = is_idle || m240.knee_continuity_ratio <= 4.0;
     let pass_exp = m30.explosions == 0 && m240.explosions == 0;
-    let verdict = if pass_lock && pass_still && pass_ankle && pass_cont && pass_exp { "PASS" } else { "FAIL" };
+    let verdict = if pass_lock && pass_still && pass_ankle && pass_cont && pass_exp {
+        "PASS"
+    } else {
+        "FAIL"
+    };
 
     println!("=== {} [{}] ({}) ===", label, verdict, range_note);
     for m in [m30, m240] {
@@ -269,20 +319,38 @@ fn print_report(label: &str, range_note: &str, m30: &BenchMetrics, m240: &BenchM
     }
 }
 
-fn bench_bvh(label: &str, path: &Path, slice: Option<(usize, usize)>, is_idle: bool, props: RigProportions) -> Result<(), String> {
+fn bench_bvh(
+    label: &str,
+    path: &Path,
+    slice: Option<(usize, usize)>,
+    is_idle: bool,
+    props: RigProportions,
+) -> Result<(), String> {
     let txt = std::fs::read_to_string(path)
         .map_err(|e| format!("Failed to read '{}': {}", path.display(), e))?;
     let full = BvhClip::parse(&txt)?;
     let (clip, note) = match slice {
-        Some((s, e)) => (full.slice_frames(s, e)?, format!("frames {}..={} ({:.2}s)", s, e, (e - s) as f32 * full.frame_time)),
+        Some((s, e)) => (
+            full.slice_frames(s, e)?,
+            format!(
+                "frames {}..={} ({:.2}s)",
+                s,
+                e,
+                (e - s) as f32 * full.frame_time
+            ),
+        ),
         None => {
             let d = full.duration_sec();
             (full, format!("full auto-trimmed ({:.2}s)", d))
         }
     };
     let dur = clip.duration_sec();
-    let m30 = evaluate_stream(0.0, dur, 30, props, |t| clip.sample_pose_grounded(t, Vec3::ZERO, 0.0, props, 1.0));
-    let m240 = evaluate_stream(0.0, dur, 240, props, |t| clip.sample_pose_grounded(t, Vec3::ZERO, 0.0, props, 1.0));
+    let m30 = evaluate_stream(0.0, dur, 30, props, |t| {
+        clip.sample_pose_grounded(t, Vec3::ZERO, 0.0, props, 1.0)
+    });
+    let m240 = evaluate_stream(0.0, dur, 240, props, |t| {
+        clip.sample_pose_grounded(t, Vec3::ZERO, 0.0, props, 1.0)
+    });
     print_report(label, &note, &m30, &m240, is_idle);
     Ok(())
 }
@@ -316,7 +384,13 @@ fn run() -> Result<(), String> {
         let st = evaluate_actor_timeline(&actor, std::slice::from_ref(&beat), &empty_props, t);
         build_procedural_pose(&st, props, 1.0, t)
     });
-    print_report("BASELINE_PROCEDURAL (walk 1.15 m/s)", "t=1.0..13.0s", &base30, &base240, false);
+    print_report(
+        "BASELINE_PROCEDURAL (walk 1.15 m/s)",
+        "t=1.0..13.0s",
+        &base30,
+        &base240,
+        false,
+    );
 
     // 2. S2 — 100STYLE (using Frame_Cuts.csv + deterministic straight-walk 4s window)
     let cuts = parse_frame_cuts(&cache_dir.join("s2/Frame_Cuts.csv"))?;
@@ -330,21 +404,43 @@ fn run() -> Result<(), String> {
         let txt = std::fs::read_to_string(&p)
             .map_err(|e| format!("Failed to read '{}': {}", p.display(), e))?;
         let full = BvhClip::parse(&txt)?;
-        let &(fw_s, fw_e, id_s, id_e) = cuts.get(style)
+        let &(fw_s, fw_e, id_s, id_e) = cuts
+            .get(style)
             .ok_or_else(|| format!("Style '{}' missing in Frame_Cuts.csv", style))?;
         let (s, e) = if is_idle {
             (id_s, (id_s + 240).min(id_e))
         } else {
             find_straight_walk_window(&full, fw_s, fw_e, 240)
         };
-        let label = format!("S2_{}", file.trim_start_matches("s2/").trim_end_matches(".bvh"));
+        let label = format!(
+            "S2_{}",
+            file.trim_start_matches("s2/").trim_end_matches(".bvh")
+        );
         bench_bvh(&label, &p, Some((s, e)), is_idle, props)?;
     }
 
     // 3. S3 — CMU cgspeed 2010 (walk, standing idle, brisk walk)
-    bench_bvh("S3_07_01_walk", &cache_dir.join("s3/07_01.bvh"), None, false, props)?;
-    bench_bvh("S3_77_02_standing", &cache_dir.join("s3/77_02.bvh"), Some((1, 481)), true, props)?;
-    bench_bvh("S3_07_12_brisk_walk", &cache_dir.join("s3/07_12.bvh"), None, false, props)?;
+    bench_bvh(
+        "S3_07_01_walk",
+        &cache_dir.join("s3/07_01.bvh"),
+        None,
+        false,
+        props,
+    )?;
+    bench_bvh(
+        "S3_77_02_standing",
+        &cache_dir.join("s3/77_02.bvh"),
+        Some((1, 481)),
+        true,
+        props,
+    )?;
+    bench_bvh(
+        "S3_07_12_brisk_walk",
+        &cache_dir.join("s3/07_12.bvh"),
+        None,
+        false,
+        props,
+    )?;
 
     Ok(())
 }

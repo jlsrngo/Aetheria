@@ -300,9 +300,7 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
-                {
+                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
                     i += 1;
                 }
                 let s = std::str::from_utf8(&bytes[start..i])
@@ -414,9 +412,17 @@ impl Parser {
             if !matches!(self.bump(), Tok::RParen) {
                 return Err(format!("expected ')' closing call to '{name}'"));
             }
-            Ok(CallExpr { name, is_bare_ident: false, args })
+            Ok(CallExpr {
+                name,
+                is_bare_ident: false,
+                args,
+            })
         } else {
-            Ok(CallExpr { name, is_bare_ident: true, args: Vec::new() })
+            Ok(CallExpr {
+                name,
+                is_bare_ident: true,
+                args: Vec::new(),
+            })
         }
     }
 
@@ -427,7 +433,10 @@ impl Parser {
                 self.bump();
                 self.skip_nls();
                 let value = self.parse_value()?;
-                return Ok(Arg { key: Some(k), value });
+                return Ok(Arg {
+                    key: Some(k),
+                    value,
+                });
             }
         }
         let value = self.parse_value()?;

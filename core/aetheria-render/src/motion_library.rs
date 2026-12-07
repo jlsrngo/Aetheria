@@ -122,7 +122,10 @@ impl MotionLibrary {
         let mut seen_ids: HashSet<&str> = HashSet::new();
         for clip in &self.clips {
             if clip.id.trim().is_empty() || !seen_ids.insert(clip.id.as_str()) {
-                return Err(format!("[PERIKSA] ID klip kosong atau duplikat: '{}'", clip.id));
+                return Err(format!(
+                    "[PERIKSA] ID klip kosong atau duplikat: '{}'",
+                    clip.id
+                ));
             }
             if !ALLOWED_SOURCES.contains(&clip.sumber.as_str()) {
                 return Err(format!(
@@ -140,16 +143,25 @@ impl MotionLibrary {
                 ));
             }
             if clip.berkas.trim().is_empty() || clip.berkas.contains("..") {
-                return Err(format!("[PERIKSA] Path berkas tidak valid pada klip '{}'", clip.id));
+                return Err(format!(
+                    "[PERIKSA] Path berkas tidak valid pada klip '{}'",
+                    clip.id
+                ));
             }
             if !clip.durasi_detik.is_finite() || clip.durasi_detik <= 0.0 {
-                return Err(format!("[PERIKSA] durasiDetik tidak valid pada klip '{}'", clip.id));
+                return Err(format!(
+                    "[PERIKSA] durasiDetik tidak valid pada klip '{}'",
+                    clip.id
+                ));
             }
             if !clip.fps.is_finite() || clip.fps <= 0.0 {
                 return Err(format!("[PERIKSA] fps tidak valid pada klip '{}'", clip.id));
             }
             if clip.tag.is_empty() {
-                return Err(format!("[PERIKSA] Klip '{}' wajib memiliki minimal 1 tag", clip.id));
+                return Err(format!(
+                    "[PERIKSA] Klip '{}' wajib memiliki minimal 1 tag",
+                    clip.id
+                ));
             }
             for t in &clip.tag {
                 if !allowed.contains(t.as_str()) {
@@ -190,11 +202,12 @@ impl MotionLibrary {
                 ));
             }
         }
-        let clip = self
-            .clips
-            .iter()
-            .find(|c| c.id == clip_id)
-            .ok_or_else(|| format!("[PERIKSA] ID klip '{}' tidak ada di motion_library.json", clip_id))?;
+        let clip = self.clips.iter().find(|c| c.id == clip_id).ok_or_else(|| {
+            format!(
+                "[PERIKSA] ID klip '{}' tidak ada di motion_library.json",
+                clip_id
+            )
+        })?;
         for t in requested_tags {
             if !clip.tag.iter().any(|ct| ct == t) {
                 return Err(format!(
@@ -214,7 +227,8 @@ mod tests {
     #[test]
     fn shipped_motion_library_json_passes_periksa_and_hides_paths_from_llm() {
         let raw = include_str!("../motion_library.json");
-        let lib = MotionLibrary::from_json_str(raw).expect("motion_library.json must pass [PERIKSA]");
+        let lib =
+            MotionLibrary::from_json_str(raw).expect("motion_library.json must pass [PERIKSA]");
         assert!(lib.clips.len() >= 6);
 
         // LLM view exposes strictly id, tag, durasiDetik (no berkas/sumber/atribusi/angles)
@@ -227,7 +241,10 @@ mod tests {
 
         // Valid selection succeeds
         let picked = lib
-            .validate_selection("s2_walk_neutral", &["walk".to_string(), "neutral".to_string()])
+            .validate_selection(
+                "s2_walk_neutral",
+                &["walk".to_string(), "neutral".to_string()],
+            )
             .expect("valid selection");
         assert_eq!(picked.sumber, "S2");
 

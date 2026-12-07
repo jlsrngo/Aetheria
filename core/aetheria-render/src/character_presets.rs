@@ -68,9 +68,21 @@ pub fn list_character_presets() -> Vec<CharacterPresetInfo> {
                 description: c.description.clone(),
                 hair_style: hair_id,
                 default_glasses: glasses_on,
-                shirt_hex: c.palette.get("shirt").cloned().unwrap_or_else(|| "#888888".into()),
-                pants_hex: c.palette.get("pants").cloned().unwrap_or_else(|| "#444444".into()),
-                hair_hex: c.palette.get("hair").cloned().unwrap_or_else(|| "#222222".into()),
+                shirt_hex: c
+                    .palette
+                    .get("shirt")
+                    .cloned()
+                    .unwrap_or_else(|| "#888888".into()),
+                pants_hex: c
+                    .palette
+                    .get("pants")
+                    .cloned()
+                    .unwrap_or_else(|| "#444444".into()),
+                hair_hex: c
+                    .palette
+                    .get("hair")
+                    .cloned()
+                    .unwrap_or_else(|| "#222222".into()),
             }
         })
         .collect()
@@ -96,12 +108,24 @@ pub fn resolve_character_from_catalog(
         for (k, v) in &o.palette {
             palette.insert(k.clone(), v.clone());
         }
-        if let Some(ref s) = o.skin { palette.insert("skin".into(), s.clone()); }
-        if let Some(ref s) = o.hair { palette.insert("hair".into(), s.clone()); }
-        if let Some(ref s) = o.shirt { palette.insert("shirt".into(), s.clone()); }
-        if let Some(ref s) = o.pants { palette.insert("pants".into(), s.clone()); }
-        if let Some(ref s) = o.shoes { palette.insert("shoes".into(), s.clone()); }
-        if let Some(ref s) = o.outline { palette.insert("outline".into(), s.clone()); }
+        if let Some(ref s) = o.skin {
+            palette.insert("skin".into(), s.clone());
+        }
+        if let Some(ref s) = o.hair {
+            palette.insert("hair".into(), s.clone());
+        }
+        if let Some(ref s) = o.shirt {
+            palette.insert("shirt".into(), s.clone());
+        }
+        if let Some(ref s) = o.pants {
+            palette.insert("pants".into(), s.clone());
+        }
+        if let Some(ref s) = o.shoes {
+            palette.insert("shoes".into(), s.clone());
+        }
+        if let Some(ref s) = o.outline {
+            palette.insert("outline".into(), s.clone());
+        }
         if let Some(ref s) = o.bowtie {
             palette.insert("bowtie".into(), s.clone());
             if !include_ids.iter().any(|m| m.eq_ignore_ascii_case("bowtie")) {
@@ -109,7 +133,11 @@ pub fn resolve_character_from_catalog(
             }
         }
         if let Some(g) = o.glasses {
-            glasses = if g { GlassesStyle::Round } else { GlassesStyle::None };
+            glasses = if g {
+                GlassesStyle::Round
+            } else {
+                GlassesStyle::None
+            };
         }
         if let Some(ref hs) = o.hair_style {
             // Validate hair module ID loudly via catalog (no silent ignore!)
@@ -164,14 +192,15 @@ pub fn resolve_character_from_catalog(
 
     // Validate all primitive colors against the resolved palette
     for (i, p) in module_primitives.iter().enumerate() {
-        let _ = resolve_palette_color(&p.color, &palette, &format!("character '{}'.primitives[{i}]", def.id))?;
+        let _ = resolve_palette_color(
+            &p.color,
+            &palette,
+            &format!("character '{}'.primitives[{i}]", def.id),
+        )?;
     }
 
     let slot = |k: &str, fb: [f32; 4]| -> [f32; 4] {
-        palette
-            .get(k)
-            .map(|h| parse_hex_rgba(h, fb))
-            .unwrap_or(fb)
+        palette.get(k).map(|h| parse_hex_rgba(h, fb)).unwrap_or(fb)
     };
 
     Ok(CharacterStyle {

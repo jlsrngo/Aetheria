@@ -105,7 +105,12 @@ mod tests {
         diag.sort_by(|a, b| a.total_cmp(b));
         exp.sort_by(|a, b| a.total_cmp(b));
         for k in 0..3 {
-            assert!((diag[k] - exp[k]).abs() < 1e-4, "I[{k}] got={} exp={}", diag[k], exp[k]);
+            assert!(
+                (diag[k] - exp[k]).abs() < 1e-4,
+                "I[{k}] got={} exp={}",
+                diag[k],
+                exp[k]
+            );
         }
     }
 
@@ -118,7 +123,8 @@ mod tests {
             Vec3::new(0.0, 1.5, 0.0),
         ];
         let target = Vec3::new(0.6, 1.1, 0.2);
-        let (solved, err, reachable) = solve_cone_limited_fabrik_chain(&chain, target, Some(75.0), 40);
+        let (solved, err, reachable) =
+            solve_cone_limited_fabrik_chain(&chain, target, Some(75.0), 40);
         assert!(reachable);
         assert!(err < 1e-3, "FABRIK err={err}");
         assert!((solved[3] - target).length() < 1e-3);

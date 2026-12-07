@@ -7,10 +7,10 @@ use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use tokio::process::Command;
 
+pub use super::skill_inspector::validate_motion_graphics_domain;
 use super::skill_inspector::{
     copy_dir_all, inspect_plugin_directory, link_plugin_skills_to_workspace,
 };
-pub use super::skill_inspector::validate_motion_graphics_domain;
 pub use super::skill_registry::{
     load_plugin_registry, save_plugin_registry, InstalledPluginRecord, PluginRegistry,
     PluginRuleEntry, PluginSkillEntry,
@@ -219,7 +219,11 @@ pub async fn execute_install_plugin(workspace_dir: &str, arguments: &Value) -> V
             Ok(output) if output.status.success() => {
                 let mut rev_cmd = Command::new("git");
                 crate::paths::configure_hidden_tokio_command(&mut rev_cmd);
-                rev_cmd.arg("-C").arg(&target_dir).arg("rev-parse").arg("HEAD");
+                rev_cmd
+                    .arg("-C")
+                    .arg(&target_dir)
+                    .arg("rev-parse")
+                    .arg("HEAD");
                 let commit_hash = rev_cmd.output().await.ok().and_then(|o| {
                     if o.status.success() {
                         Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
@@ -282,7 +286,10 @@ pub fn execute_toggle_plugin(workspace_dir: &str, arguments: &Value) -> Value {
         Some(s) if !s.trim().is_empty() => s.trim(),
         _ => return json!({ "error": "plugin_toggle requires 'id'." }),
     };
-    let enabled = arguments.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+    let enabled = arguments
+        .get("enabled")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let ws = resolve_workspace(workspace_dir);
 
     let mut reg = load_plugin_registry(&ws);
@@ -328,7 +335,11 @@ pub async fn execute_update_plugin(workspace_dir: &str, arguments: &Value) -> Va
         Ok(out) if out.status.success() => {
             let mut rev_cmd = Command::new("git");
             crate::paths::configure_hidden_tokio_command(&mut rev_cmd);
-            rev_cmd.arg("-C").arg(&plugin_dir).arg("rev-parse").arg("HEAD");
+            rev_cmd
+                .arg("-C")
+                .arg(&plugin_dir)
+                .arg("rev-parse")
+                .arg("HEAD");
             let commit_hash = rev_cmd.output().await.ok().and_then(|o| {
                 if o.status.success() {
                     Some(String::from_utf8_lossy(&o.stdout).trim().to_string())

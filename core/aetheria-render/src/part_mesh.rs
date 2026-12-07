@@ -89,10 +89,9 @@ pub fn build_part_mesh(spec: &PartSpec, mirror_x: bool) -> Result<MeshData, Stri
             )
         }
         "lathe" => {
-            let prof = spec
-                .profile
-                .as_ref()
-                .ok_or_else(|| format!("[PERIKSA] part '{}': profile wajib untuk lathe", spec.id))?;
+            let prof = spec.profile.as_ref().ok_or_else(|| {
+                format!("[PERIKSA] part '{}': profile wajib untuk lathe", spec.id)
+            })?;
             build_forma_lathe(prof, 24)?
         }
         "sweep" => {
@@ -101,7 +100,10 @@ pub fn build_part_mesh(spec: &PartSpec, mirror_x: bool) -> Result<MeshData, Stri
                 .as_ref()
                 .ok_or_else(|| format!("[PERIKSA] part '{}': path wajib untuk sweep", spec.id))?;
             let radii = spec.radius_profile.as_ref().ok_or_else(|| {
-                format!("[PERIKSA] part '{}': radiusProfile wajib untuk sweep", spec.id)
+                format!(
+                    "[PERIKSA] part '{}': radiusProfile wajib untuk sweep",
+                    spec.id
+                )
             })?;
             build_forma_sweep(path, radii, spec.size, 14)?
         }
@@ -195,16 +197,17 @@ fn build_forma_sweep(
     }
     let rail: Vec<FVec3> = path.iter().map(|&p| y_up_to_z_up(p)).collect();
     let segs = ring_segs.clamp(6, 32);
-    let aspect = size_scale.map(|s| {
-        let m = s[0].abs().max(s[2].abs()).max(1e-4);
-        ((s[0].abs() / m).max(0.15) as f64, (s[2].abs() / m).max(0.15) as f64)
-    }).unwrap_or((1.0, 1.0));
+    let aspect = size_scale
+        .map(|s| {
+            let m = s[0].abs().max(s[2].abs()).max(1e-4);
+            (
+                (s[0].abs() / m).max(0.15) as f64,
+                (s[2].abs() / m).max(0.15) as f64,
+            )
+        })
+        .unwrap_or((1.0, 1.0));
 
-    let max_r = radii
-        .iter()
-        .copied()
-        .fold(0.005f32, f32::max)
-        .max(0.005) as f64;
+    let max_r = radii.iter().copied().fold(0.005f32, f32::max).max(0.005) as f64;
     let profile_2d: Vec<(f64, f64)> = (0..segs)
         .map(|i| {
             let th = (i as f64 / segs as f64) * TAU;

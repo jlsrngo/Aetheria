@@ -37,7 +37,12 @@ pub fn extract_canvas_title(content: &str) -> String {
             .filter(|c| !c.is_empty())
             .collect();
         if !cells.is_empty() {
-            let sample = cells.iter().take(2).copied().collect::<Vec<&str>>().join(" / ");
+            let sample = cells
+                .iter()
+                .take(2)
+                .copied()
+                .collect::<Vec<&str>>()
+                .join(" / ");
             return format!("Table: {}", sample);
         }
         return "Data Table".to_string();
@@ -80,7 +85,13 @@ pub fn extract_canvas_content(text: &str) -> Option<String> {
     }
 
     // 2. Fenced codeblock ```canvas, ```deliverable, etc.
-    let tags = ["```canvas", "```deliverable", "```document", "```table", "```csv"];
+    let tags = [
+        "```canvas",
+        "```deliverable",
+        "```document",
+        "```table",
+        "```csv",
+    ];
     for tag in tags {
         if let Some(start) = lower.find(tag) {
             let after_tag = start + tag.len();
@@ -105,7 +116,12 @@ pub fn extract_canvas_content(text: &str) -> Option<String> {
     while i + 1 < lines.len() {
         let l1 = lines[i].trim();
         let l2 = lines[i + 1].trim();
-        if l1.starts_with('|') && l1.ends_with('|') && l2.starts_with('|') && l2.ends_with('|') && is_markdown_table_divider(l2) {
+        if l1.starts_with('|')
+            && l1.ends_with('|')
+            && l2.starts_with('|')
+            && l2.ends_with('|')
+            && is_markdown_table_divider(l2)
+        {
             if first_table_start.is_none() {
                 let mut p = i as isize - 1;
                 while p >= 0 && lines[p as usize].trim().is_empty() {
@@ -118,7 +134,10 @@ pub fn extract_canvas_content(text: &str) -> Option<String> {
                 }
             }
             let mut j = i + 2;
-            while j < lines.len() && lines[j].trim().starts_with('|') && lines[j].trim().ends_with('|') {
+            while j < lines.len()
+                && lines[j].trim().starts_with('|')
+                && lines[j].trim().ends_with('|')
+            {
                 j += 1;
             }
             last_table_end = Some(j);
@@ -163,7 +182,11 @@ pub fn extract_session_canvases(messages: &[Value]) -> (Option<String>, Vec<Valu
     let mut latest_canvas_text: Option<String> = None;
 
     for msg in messages.iter().rev() {
-        let role = msg.get("role").or_else(|| msg.get("type")).and_then(|v| v.as_str()).unwrap_or("");
+        let role = msg
+            .get("role")
+            .or_else(|| msg.get("type"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if role != "assistant" {
             continue;
         }
@@ -247,4 +270,3 @@ mod tests {
         assert!(title.contains("Table: Item / Qty"));
     }
 }
-

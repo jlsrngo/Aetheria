@@ -4,8 +4,8 @@
 //! (`layerMode: "overlay"`) using the existing Channel Motion validator & solver.
 
 use crate::channel_motion::{
-    ChannelEvent, ChannelFollowSpec, ChannelKey, ChannelMotionDoc, ChannelOscSpec,
-    ChannelRateSpec, ChannelTrack, CompiledChannelMotion, EventValue, TimeValueTuple,
+    ChannelEvent, ChannelFollowSpec, ChannelKey, ChannelMotionDoc, ChannelOscSpec, ChannelRateSpec,
+    ChannelTrack, CompiledChannelMotion, EventValue, TimeValueTuple,
 };
 use crate::control_channels::ControlChannels;
 use serde::{Deserialize, Serialize};
@@ -50,21 +50,38 @@ impl RecipeParamDef {
 #[derive(Debug, Clone, PartialEq)]
 pub enum ScalarBind {
     Literal(f32),
-    ParamLin { p: String, a: f32, b: f32 },
-    ParamAffine { p: String, mul: f32, add: f32 },
-    ChoiceMap { by: String, map: BTreeMap<String, f32> },
+    ParamLin {
+        p: String,
+        a: f32,
+        b: f32,
+    },
+    ParamAffine {
+        p: String,
+        mul: f32,
+        add: f32,
+    },
+    ChoiceMap {
+        by: String,
+        map: BTreeMap<String, f32>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum StringBind {
     Literal(String),
-    ChoiceMap { by: String, map: BTreeMap<String, String> },
+    ChoiceMap {
+        by: String,
+        map: BTreeMap<String, String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum EventValBind {
     Literal(EventValue),
-    ChoiceMap { by: String, map: BTreeMap<String, EventValue> },
+    ChoiceMap {
+        by: String,
+        map: BTreeMap<String, EventValue>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -176,7 +193,11 @@ pub(super) enum ResolvedParam {
 
 // --- Binding deserialization, evaluation & catalog live in `recipe_bind.rs` ---
 
-pub(super) fn reject_nested_binding_keys(obj: &Map<String, Value>, allowed: &[&str], ctx: &str) -> Result<(), String> {
+pub(super) fn reject_nested_binding_keys(
+    obj: &Map<String, Value>,
+    allowed: &[&str],
+    ctx: &str,
+) -> Result<(), String> {
     for k in obj.keys() {
         if !allowed.contains(&k.as_str()) {
             return Err(format!("[PERIKSA] Pengikatan {ctx} memiliki kunci tak dikenal '{k}' (hanya 4 bentuk Lampiran A yang diizinkan)"));
@@ -192,11 +213,18 @@ pub use recipe_bind::touched_channel_groups;
 impl RecipeDef {
     pub fn from_json_str(raw: &str, reg: &ControlChannels) -> Result<Self, String> {
         if raw.len() > MAX_RECIPE_BYTES {
-            return Err(format!("[PERIKSA] Ukuran resep ({} byte) melebihi batas {MAX_RECIPE_BYTES} byte", raw.len()));
+            return Err(format!(
+                "[PERIKSA] Ukuran resep ({} byte) melebihi batas {MAX_RECIPE_BYTES} byte",
+                raw.len()
+            ));
         }
         let def: Self = serde_json::from_str(raw).map_err(|e| {
             let msg = e.to_string();
-            if msg.contains("[PERIKSA]") { msg } else { format!("[PERIKSA] JSON resep tidak valid: {msg}") }
+            if msg.contains("[PERIKSA]") {
+                msg
+            } else {
+                format!("[PERIKSA] JSON resep tidak valid: {msg}")
+            }
         })?;
         def.validate(reg)?;
         Ok(def)
@@ -204,37 +232,73 @@ impl RecipeDef {
 
     pub fn validate(&self, reg: &ControlChannels) -> Result<(), String> {
         if self.version != 1 {
-            return Err(format!("[PERIKSA] Resep '{}': version={} harus 1", self.id, self.version));
+            return Err(format!(
+                "[PERIKSA] Resep '{}': version={} harus 1",
+                self.id, self.version
+            ));
         }
         let id = self.id.trim();
-        if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+        if id.is_empty()
+            || !id
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+        {
             return Err(format!("[PERIKSA] id resep '{}' tidak valid", self.id));
         }
         if self.params.len() > MAX_RECIPE_PARAMS {
-            return Err(format!("[PERIKSA] Resep '{}': jumlah parameter ({}) melebihi batas {MAX_RECIPE_PARAMS}", id, self.params.len()));
+            return Err(format!(
+                "[PERIKSA] Resep '{}': jumlah parameter ({}) melebihi batas {MAX_RECIPE_PARAMS}",
+                id,
+                self.params.len()
+            ));
         }
         if self.tracks.len() > MAX_RECIPE_TRACKS {
-            return Err(format!("[PERIKSA] Resep '{}': jumlah track ({}) melebihi batas {MAX_RECIPE_TRACKS}", id, self.tracks.len()));
+            return Err(format!(
+                "[PERIKSA] Resep '{}': jumlah track ({}) melebihi batas {MAX_RECIPE_TRACKS}",
+                id,
+                self.tracks.len()
+            ));
         }
         if self.events.len() > MAX_RECIPE_EVENTS {
-            return Err(format!("[PERIKSA] Resep '{}': jumlah event ({}) melebihi batas {MAX_RECIPE_EVENTS}", id, self.events.len()));
+            return Err(format!(
+                "[PERIKSA] Resep '{}': jumlah event ({}) melebihi batas {MAX_RECIPE_EVENTS}",
+                id,
+                self.events.len()
+            ));
         }
 
         let mut pmap: HashMap<&str, &RecipeParamDef> = HashMap::with_capacity(self.params.len());
         for p in &self.params {
             let pname = p.name().trim();
             if pname.is_empty() || pmap.insert(pname, p).is_some() {
-                return Err(format!("[PERIKSA] Resep '{id}': parameter '{pname}' kosong atau ganda"));
+                return Err(format!(
+                    "[PERIKSA] Resep '{id}': parameter '{pname}' kosong atau ganda"
+                ));
             }
             match p {
-                RecipeParamDef::Number { min, max, default, .. } => {
-                    if !min.is_finite() || !max.is_finite() || !default.is_finite() || min > max || *default < *min || *default > *max {
-                        return Err(format!("[PERIKSA] Resep '{id}'.params['{pname}']: rentang/default tidak valid"));
+                RecipeParamDef::Number {
+                    min, max, default, ..
+                } => {
+                    if !min.is_finite()
+                        || !max.is_finite()
+                        || !default.is_finite()
+                        || min > max
+                        || *default < *min
+                        || *default > *max
+                    {
+                        return Err(format!(
+                            "[PERIKSA] Resep '{id}'.params['{pname}']: rentang/default tidak valid"
+                        ));
                     }
                 }
-                RecipeParamDef::Choice { options, default, .. } => {
+                RecipeParamDef::Choice {
+                    options, default, ..
+                } => {
                     let uniq: HashSet<&str> = options.iter().map(String::as_str).collect();
-                    if options.is_empty() || uniq.len() != options.len() || !uniq.contains(default.as_str()) {
+                    if options.is_empty()
+                        || uniq.len() != options.len()
+                        || !uniq.contains(default.as_str())
+                    {
                         return Err(format!("[PERIKSA] Resep '{id}'.params['{pname}']: opsi/default choice tidak valid"));
                     }
                 }
@@ -246,7 +310,9 @@ impl RecipeDef {
             tr.ch.validate_against(&pmap, &format!("tracks[{ti}].ch"))?;
             for ch in tr.ch.all_values() {
                 if reg.is_discrete(ch) {
-                    return Err(format!("[PERIKSA] Resep '{id}' tracks[{ti}].ch='{ch}' adalah kanal diskret"));
+                    return Err(format!(
+                        "[PERIKSA] Resep '{id}' tracks[{ti}].ch='{ch}' adalah kanal diskret"
+                    ));
                 }
                 reg.index_of(ch)?;
             }
@@ -276,17 +342,31 @@ impl RecipeDef {
                     }
                     reg.index_of(src)?;
                 }
-                if let Some(ref l) = f.lag_sec { l.validate_against(&pmap, &format!("tracks[{ti}].follow.lagSec"))?; }
-                if let Some(ref g) = f.gain { g.validate_against(&pmap, &format!("tracks[{ti}].follow.gain"))?; }
+                if let Some(ref l) = f.lag_sec {
+                    l.validate_against(&pmap, &format!("tracks[{ti}].follow.lagSec"))?;
+                }
+                if let Some(ref g) = f.gain {
+                    g.validate_against(&pmap, &format!("tracks[{ti}].follow.gain"))?;
+                }
             }
             for (oi, osc) in tr.osc.iter().enumerate() {
-                osc.amp.validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].amp"))?;
-                osc.hz.validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].hz"))?;
-                if let Some(ref ph) = osc.phase { ph.validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].phase"))?; }
+                osc.amp
+                    .validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].amp"))?;
+                osc.hz
+                    .validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].hz"))?;
+                if let Some(ref ph) = osc.phase {
+                    ph.validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].phase"))?;
+                }
                 if let Some(ref env) = osc.env {
                     for (ei, pt) in env.iter().enumerate() {
-                        pt.t.validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].env[{ei}][0]"))?;
-                        pt.v.validate_against(&pmap, &format!("tracks[{ti}].osc[{oi}].env[{ei}][1]"))?;
+                        pt.t.validate_against(
+                            &pmap,
+                            &format!("tracks[{ti}].osc[{oi}].env[{ei}][0]"),
+                        )?;
+                        pt.v.validate_against(
+                            &pmap,
+                            &format!("tracks[{ti}].osc[{oi}].env[{ei}][1]"),
+                        )?;
                     }
                 }
             }
@@ -296,10 +376,13 @@ impl RecipeDef {
             ev.ch.validate_against(&pmap, &format!("events[{ei}][1]"))?;
             for ch in ev.ch.all_values() {
                 if !reg.is_discrete(ch) {
-                    return Err(format!("[PERIKSA] Resep '{id}' events[{ei}].ch='{ch}' bukan kanal diskret"));
+                    return Err(format!(
+                        "[PERIKSA] Resep '{id}' events[{ei}].ch='{ch}' bukan kanal diskret"
+                    ));
                 }
             }
-            ev.value.validate_against(&pmap, &format!("events[{ei}][2]"))?;
+            ev.value
+                .validate_against(&pmap, &format!("events[{ei}][2]"))?;
         }
         // Compile with defaults to catch cycles, time monotonicity, and value-range issues up front
         let def_dur = match &self.duration {
@@ -350,7 +433,9 @@ impl RecipeDef {
             let pname = p.name();
             let provided = raw_params.and_then(|m| m.get(pname));
             match p {
-                RecipeParamDef::Number { min, max, default, .. } => {
+                RecipeParamDef::Number {
+                    min, max, default, ..
+                } => {
                     let val = if let Some(v) = provided {
                         if let Some(n) = v.as_f64() {
                             n as f32
@@ -358,7 +443,10 @@ impl RecipeDef {
                             let parsed = s.trim().parse::<f32>().map_err(|_| {
                                 format!("[PERIKSA] Resep '{}'.params['{pname}']='{}' harus angka dalam [{min}..={max}]", self.id, s)
                             })?;
-                            normalized.push(format!("intent.{}.params.{pname}: \"{}\" -> {}", self.id, s, parsed));
+                            normalized.push(format!(
+                                "intent.{}.params.{pname}: \"{}\" -> {}",
+                                self.id, s, parsed
+                            ));
                             parsed
                         } else {
                             return Err(format!("[PERIKSA] Resep '{}'.params['{pname}'] harus angka dalam [{min}..={max}]", self.id));
@@ -383,16 +471,27 @@ impl RecipeDef {
                     env.insert(pname, ResolvedParam::Num(val, *min, *max));
                     resolved_params.insert(pname.to_string(), Value::from(val));
                 }
-                RecipeParamDef::Choice { options, default, .. } => {
+                RecipeParamDef::Choice {
+                    options, default, ..
+                } => {
                     let chosen = if let Some(v) = provided {
                         let s = v.as_str().ok_or_else(|| {
-                            format!("[PERIKSA] Resep '{}'.params['{pname}'] harus string (opsi: [{}])", self.id, options.join(", "))
+                            format!(
+                                "[PERIKSA] Resep '{}'.params['{pname}'] harus string (opsi: [{}])",
+                                self.id,
+                                options.join(", ")
+                            )
                         })?;
                         let trimmed = s.trim();
                         if let Some(exact) = options.iter().find(|o| o.as_str() == trimmed) {
                             exact.clone()
-                        } else if let Some(ci) = options.iter().find(|o| o.eq_ignore_ascii_case(trimmed)) {
-                            normalized.push(format!("intent.{}.params.{pname}: \"{}\" -> \"{}\"", self.id, trimmed, ci));
+                        } else if let Some(ci) =
+                            options.iter().find(|o| o.eq_ignore_ascii_case(trimmed))
+                        {
+                            normalized.push(format!(
+                                "intent.{}.params.{pname}: \"{}\" -> \"{}\"",
+                                self.id, trimmed, ci
+                            ));
                             ci.clone()
                         } else {
                             return Err(format!(
@@ -417,12 +516,23 @@ impl RecipeDef {
                 ch: tr.ch.eval(&env),
                 keys: tr.keys.as_ref().map(|ks| {
                     ks.iter()
-                        .map(|k| ChannelKey { t: k.t.eval(&env), v: k.v.eval(&env), ease: k.ease.as_ref().map(|e| e.eval(&env)) })
+                        .map(|k| ChannelKey {
+                            t: k.t.eval(&env),
+                            v: k.v.eval(&env),
+                            ease: k.ease.as_ref().map(|e| e.eval(&env)),
+                        })
                         .collect()
                 }),
                 rate: tr.rate.as_ref().map(|r| ChannelRateSpec {
                     from: r.from.as_ref().map_or(0.0, |f| f.eval(&env)),
-                    keys: r.keys.iter().map(|kv| TimeValueTuple { t: kv.t.eval(&env), v: kv.v.eval(&env) }).collect(),
+                    keys: r
+                        .keys
+                        .iter()
+                        .map(|kv| TimeValueTuple {
+                            t: kv.t.eval(&env),
+                            v: kv.v.eval(&env),
+                        })
+                        .collect(),
                 }),
                 follow: tr.follow.as_ref().map(|f| ChannelFollowSpec {
                     of: f.of.eval(&env),
@@ -436,7 +546,14 @@ impl RecipeDef {
                         amp: o.amp.eval(&env),
                         hz: o.hz.eval(&env),
                         phase: o.phase.as_ref().map_or(0.0, |p| p.eval(&env)),
-                        env: o.env.as_ref().map(|ev| ev.iter().map(|pt| TimeValueTuple { t: pt.t.eval(&env), v: pt.v.eval(&env) }).collect()),
+                        env: o.env.as_ref().map(|ev| {
+                            ev.iter()
+                                .map(|pt| TimeValueTuple {
+                                    t: pt.t.eval(&env),
+                                    v: pt.v.eval(&env),
+                                })
+                                .collect()
+                        }),
                     })
                     .collect(),
             })
@@ -463,7 +580,12 @@ impl RecipeDef {
             events,
         };
         let compiled = doc.compile(reg)?;
-        Ok(CompiledRecipeOutcome { compiled, resolved_params, normalized, warnings })
+        Ok(CompiledRecipeOutcome {
+            compiled,
+            resolved_params,
+            normalized,
+            warnings,
+        })
     }
 }
 

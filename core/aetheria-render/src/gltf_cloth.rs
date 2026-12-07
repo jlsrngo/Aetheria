@@ -48,14 +48,15 @@ impl ClothFoldState {
 pub(crate) fn is_cloth_material(mat_name: &str, profile: Option<&ModelProfileSpec>) -> bool {
     let m = mat_name.to_ascii_lowercase();
     let excluded = [
-        "metal", "belt", "buckle", "plastic", "glass", "eye", "hair", "body", "skin", "face", "shoe",
+        "metal", "belt", "buckle", "plastic", "glass", "eye", "hair", "body", "skin", "face",
+        "shoe",
     ];
     if excluded.iter().any(|k| m.contains(k)) {
         return false;
     }
     let generic_cloth = [
-        "cloth", "shirt", "pant", "skirt", "coat", "dress", "tunic", "jacket", "hoodie",
-        "uniform", "fabric", "tops", "bottoms", "sleeve",
+        "cloth", "shirt", "pant", "skirt", "coat", "dress", "tunic", "jacket", "hoodie", "uniform",
+        "fabric", "tops", "bottoms", "sleeve",
     ];
     if generic_cloth.iter().any(|k| m.contains(k)) {
         return true;
@@ -140,7 +141,11 @@ pub(crate) fn apply_pose_driven_cloth_folds(
         hem_band,
     };
     motion_core::apply_pose_driven_cloth_folds_to_buffers(&mut positions, &mut normals, &params);
-    for (v, (p, n)) in mesh.vertices.iter_mut().zip(positions.into_iter().zip(normals)) {
+    for (v, (p, n)) in mesh
+        .vertices
+        .iter_mut()
+        .zip(positions.into_iter().zip(normals))
+    {
         v.pos = p;
         v.normal = n;
     }

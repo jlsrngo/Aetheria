@@ -4,8 +4,8 @@
 
 use aetheria_render::{
     evaluate_rig_channel_qa, evaluate_rig_motion_qa, list_character_presets,
-    render_travel_qa_strip_png, supported_expressions, CatalogMeta,
-    CharacterCatalog, ControlChannels, MotionLibrary, RigFilmSpec, RigRenderer, RigScene,
+    render_travel_qa_strip_png, supported_expressions, CatalogMeta, CharacterCatalog,
+    ControlChannels, MotionLibrary, RigFilmSpec, RigRenderer, RigScene,
 };
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -119,25 +119,45 @@ pub fn rig_studio_tool_definition() -> Value {
 fn load_workspace_rig_spec_tolerant(
     ws_dir: &str,
     spec_rel: &str,
-) -> Result<(RigFilmSpec, PathBuf, aetheria_render::intent_feedback::TolerantInspection), (String, Option<aetheria_render::intent_feedback::TolerantInspection>)> {
+) -> Result<
+    (
+        RigFilmSpec,
+        PathBuf,
+        aetheria_render::intent_feedback::TolerantInspection,
+    ),
+    (
+        String,
+        Option<aetheria_render::intent_feedback::TolerantInspection>,
+    ),
+> {
     let ws_root = Path::new(ws_dir);
     let full = resolve_isolated_path(ws_dir, spec_rel).map_err(|e| (e, None))?;
     if !contains_path(ws_root, &full) {
-        return Err((format!("specPath '{}' escapes isolated workspace", spec_rel), None));
+        return Err((
+            format!("specPath '{}' escapes isolated workspace", spec_rel),
+            None,
+        ));
     }
     let raw = std::fs::read_to_string(&full)
         .map_err(|e| (format!("Failed reading '{}': {}", spec_rel, e), None))?;
     let raw_val: Value = serde_json::from_str(&raw)
         .map_err(|e| (format!("Invalid JSON in '{}': {}", spec_rel, e), None))?;
     let tol = aetheria_render::intent_feedback::inspect_rig_film_raw(&raw_val);
-    let spec: RigFilmSpec = serde_json::from_value(tol.normalized_doc.clone())
-        .map_err(|e| (format!("[PERIKSA] Skema '{}' tidak valid: {}", spec_rel, e), Some(tol.clone())))?;
+    let spec: RigFilmSpec = serde_json::from_value(tol.normalized_doc.clone()).map_err(|e| {
+        (
+            format!("[PERIKSA] Skema '{}' tidak valid: {}", spec_rel, e),
+            Some(tol.clone()),
+        )
+    })?;
     spec.validate().map_err(|e| (e, Some(tol.clone())))?;
     let proj_root = full.parent().unwrap_or(ws_root).to_path_buf();
     Ok((spec, proj_root, tol))
 }
 
-fn attach_tolerant_feedback(resp: &mut Value, tol: &aetheria_render::intent_feedback::TolerantInspection) {
+fn attach_tolerant_feedback(
+    resp: &mut Value,
+    tol: &aetheria_render::intent_feedback::TolerantInspection,
+) {
     if !tol.unknown_keys.is_empty() {
         resp["unknownKeys"] = json!(tol.unknown_keys);
     }
@@ -150,7 +170,10 @@ fn load_workspace_rig_spec(ws_dir: &str, spec_rel: &str) -> Result<(RigFilmSpec,
     let ws_root = Path::new(ws_dir);
     let full = resolve_isolated_path(ws_dir, spec_rel)?;
     if !contains_path(ws_root, &full) {
-        return Err(format!("specPath '{}' escapes isolated workspace", spec_rel));
+        return Err(format!(
+            "specPath '{}' escapes isolated workspace",
+            spec_rel
+        ));
     }
     let raw = std::fs::read_to_string(&full)
         .map_err(|e| format!("Failed reading '{}': {}", spec_rel, e))?;
@@ -191,13 +214,23 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
 
     match action.as_str() {
         "describe" => {
-            if let Some(topic) = args.get("topic").and_then(Value::as_str).map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(topic) = args
+                .get("topic")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 if topic.eq_ignore_ascii_case("capabilities") {
-                    return crate::studio::motion_registry::discover_motion_engines().describe_capabilities_compact();
+                    return crate::studio::motion_registry::discover_motion_engines()
+                        .describe_capabilities_compact();
                 }
                 if topic.eq_ignore_ascii_case("styles") {
-                    let styles: Vec<String> = aetheria_render::world_catalog::StylePackCatalog::load_embedded()
-                        .styles.into_iter().map(|s| s.id).collect();
+                    let styles: Vec<String> =
+                        aetheria_render::world_catalog::StylePackCatalog::load_embedded()
+                            .styles
+                            .into_iter()
+                            .map(|s| s.id)
+                            .collect();
                     return json!({ "ok": true, "topic": "styles", "schema": "aetheria.style/v1", "usage": "Set RigFilmSpec.style or scenePlan.style to an id or *.style.json path", "styles": styles });
                 }
                 if topic.eq_ignore_ascii_case("props") {
@@ -228,7 +261,8 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 if topic.eq_ignore_ascii_case("forma_gbnf") {
                     return json!({ "ok": true, "topic": "forma_gbnf", "gbnf": aetheria_render::parametric::forma_bridge::SPEC_PIPE_GBNF });
                 }
-                if let Ok(forma_doc) = aetheria_render::parametric::forma_bridge::spec_topic(topic) {
+                if let Ok(forma_doc) = aetheria_render::parametric::forma_bridge::spec_topic(topic)
+                {
                     return json!({ "ok": true, "topic": topic, "spec": forma_doc });
                 }
                 return match aetheria_render::intent_feedback::describe_topic_compact(topic) {
@@ -285,19 +319,20 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             })
         }
         "design_preview" => {
-            let (spec, proj_root, tol) = match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
-                Ok(v) => v,
-                Err((e, tol_opt)) => {
-                    let mut err_resp = json!({ "ok": false, "error": e });
-                    if let Some(ref t) = tol_opt {
-                        attach_tolerant_feedback(&mut err_resp, t);
-                        if !t.suggestions.is_empty() {
-                            err_resp["suggestions"] = json!(t.suggestions);
+            let (spec, proj_root, tol) =
+                match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
+                    Ok(v) => v,
+                    Err((e, tol_opt)) => {
+                        let mut err_resp = json!({ "ok": false, "error": e });
+                        if let Some(ref t) = tol_opt {
+                            attach_tolerant_feedback(&mut err_resp, t);
+                            if !t.suggestions.is_empty() {
+                                err_resp["suggestions"] = json!(t.suggestions);
+                            }
                         }
+                        return err_resp;
                     }
-                    return err_resp;
-                }
-            };
+                };
             let scene = match RigScene::new(spec.clone(), Some(proj_root.clone())) {
                 Ok(s) => s,
                 Err(e) => {
@@ -337,7 +372,13 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 let ts = [0.0f32, (dur * 0.5).min(dur), (dur * 0.9).min(dur)];
                 let mut b64s = Vec::new();
                 for t in ts {
-                    if let Ok(png) = render_rig_preview_png_sync(spec.clone(), Some(proj_root.clone()), t, 360, 640) {
+                    if let Ok(png) = render_rig_preview_png_sync(
+                        spec.clone(),
+                        Some(proj_root.clone()),
+                        t,
+                        360,
+                        640,
+                    ) {
                         b64s.push(json!({
                             "t": t,
                             "dataUrl": format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png))
@@ -381,27 +422,35 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 Ok(p) => p,
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
-            let res = tokio::task::spawn_blocking(move || -> Result<(Vec<Value>, Vec<Value>, Vec<String>), String> {
-                std::fs::create_dir_all(&out_dir)
-                    .map_err(|e| format!("Failed creating rig preview dir: {}", e))?;
-                let mut imgs = Vec::new();
-                let mut labels = Vec::new();
-                let mut files = Vec::new();
-                for (i, t) in times.into_iter().enumerate() {
-                    let png = render_rig_preview_png_sync(spec.clone(), Some(proj_root.clone()), t, w, h)?;
-                    let fname = format!("rig_preview_{}.png", i);
-                    let fpath = out_dir.join(&fname);
-                    std::fs::write(&fpath, &png)
-                        .map_err(|e| format!("Failed writing preview PNG: {}", e))?;
-                    imgs.push(Value::String(format!(
-                        "data:image/png;base64,{}",
-                        BASE64_STANDARD.encode(&png)
-                    )));
-                    labels.push(json!(format!("{} @ t={:.2}s ({}x{})", fname, t, w, h)));
-                    files.push(format!(".aetheria/rig-preview/{}", fname));
-                }
-                Ok((imgs, labels, files))
-            })
+            let res = tokio::task::spawn_blocking(
+                move || -> Result<(Vec<Value>, Vec<Value>, Vec<String>), String> {
+                    std::fs::create_dir_all(&out_dir)
+                        .map_err(|e| format!("Failed creating rig preview dir: {}", e))?;
+                    let mut imgs = Vec::new();
+                    let mut labels = Vec::new();
+                    let mut files = Vec::new();
+                    for (i, t) in times.into_iter().enumerate() {
+                        let png = render_rig_preview_png_sync(
+                            spec.clone(),
+                            Some(proj_root.clone()),
+                            t,
+                            w,
+                            h,
+                        )?;
+                        let fname = format!("rig_preview_{}.png", i);
+                        let fpath = out_dir.join(&fname);
+                        std::fs::write(&fpath, &png)
+                            .map_err(|e| format!("Failed writing preview PNG: {}", e))?;
+                        imgs.push(Value::String(format!(
+                            "data:image/png;base64,{}",
+                            BASE64_STANDARD.encode(&png)
+                        )));
+                        labels.push(json!(format!("{} @ t={:.2}s ({}x{})", fname, t, w, h)));
+                        files.push(format!(".aetheria/rig-preview/{}", fname));
+                    }
+                    Ok((imgs, labels, files))
+                },
+            )
             .await;
 
             match res {
@@ -416,23 +465,26 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     "_vision_image_labels": labels,
                 }),
                 Ok(Err(e)) => json!({ "ok": false, "error": e }),
-                Err(e) => json!({ "ok": false, "error": format!("Rig preview worker failed: {}", e) }),
+                Err(e) => {
+                    json!({ "ok": false, "error": format!("Rig preview worker failed: {}", e) })
+                }
             }
         }
         "qa" => {
-            let (spec, proj_root, tol) = match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
-                Ok(v) => v,
-                Err((e, tol_opt)) => {
-                    let mut err_resp = json!({ "ok": false, "error": e });
-                    if let Some(ref t) = tol_opt {
-                        attach_tolerant_feedback(&mut err_resp, t);
-                        if !t.suggestions.is_empty() {
-                            err_resp["suggestions"] = json!(t.suggestions);
+            let (spec, proj_root, tol) =
+                match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
+                    Ok(v) => v,
+                    Err((e, tol_opt)) => {
+                        let mut err_resp = json!({ "ok": false, "error": e });
+                        if let Some(ref t) = tol_opt {
+                            attach_tolerant_feedback(&mut err_resp, t);
+                            if !t.suggestions.is_empty() {
+                                err_resp["suggestions"] = json!(t.suggestions);
+                            }
                         }
+                        return err_resp;
                     }
-                    return err_resp;
-                }
-            };
+                };
             let strip_rel = args
                 .get("writeStripPath")
                 .or_else(|| args.get("write_strip_path"))
@@ -444,36 +496,52 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let ws_root = Path::new(workspace_dir);
             let strip_full = match resolve_isolated_path(workspace_dir, &strip_rel) {
                 Ok(p) if contains_path(ws_root, &p) => p,
-                Ok(_) => return json!({ "ok": false, "error": "writeStripPath escapes isolated workspace" }),
+                Ok(_) => {
+                    return json!({ "ok": false, "error": "writeStripPath escapes isolated workspace" })
+                }
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
             let strip_rel_clone = strip_rel.clone();
-            let res = tokio::task::spawn_blocking(move || -> Result<(String, Value, Value, Value, String), String> {
-                let mut scene = RigScene::new(spec, Some(proj_root))?;
-                let digest = aetheria_render::intent_feedback::build_scene_digest(&scene);
-                let report = evaluate_rig_motion_qa(&scene, None);
-                let gate_report = aetheria_render::motion_qa::evaluate_rig_qa_gate(&report, None);
-                let qa_v2 = evaluate_rig_channel_qa(&scene, None);
-                if let Some(parent) = strip_full.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed creating QA strip dir: {}", e))?;
-                }
-                let mut renderer = RigRenderer::new()?;
-                renderer.apply_spec_render_settings(
-                    scene.spec.render_profile.as_deref(),
-                    scene.spec.painterly_strength,
-                    aetheria_render::RenderProfile::NprV2,
-                );
-                let dur = scene.spec.duration_sec();
-                let png = render_travel_qa_strip_png(&mut scene, &mut renderer, 0.0, dur, 4, 2, 320, 180)?;
-                std::fs::write(&strip_full, &png)
-                    .map_err(|e| format!("Failed writing QA strip '{}': {}", strip_rel_clone, e))?;
-                let data_url = format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
-                let report_val = serde_json::to_value(report).map_err(|e| e.to_string())?;
-                let gate_val = serde_json::to_value(gate_report).map_err(|e| e.to_string())?;
-                let qa_v2_val = serde_json::to_value(qa_v2).map_err(|e| e.to_string())?;
-                Ok((digest, report_val, gate_val, qa_v2_val, data_url))
-            })
+            let res = tokio::task::spawn_blocking(
+                move || -> Result<(String, Value, Value, Value, String), String> {
+                    let mut scene = RigScene::new(spec, Some(proj_root))?;
+                    let digest = aetheria_render::intent_feedback::build_scene_digest(&scene);
+                    let report = evaluate_rig_motion_qa(&scene, None);
+                    let gate_report =
+                        aetheria_render::motion_qa::evaluate_rig_qa_gate(&report, None);
+                    let qa_v2 = evaluate_rig_channel_qa(&scene, None);
+                    if let Some(parent) = strip_full.parent() {
+                        std::fs::create_dir_all(parent)
+                            .map_err(|e| format!("Failed creating QA strip dir: {}", e))?;
+                    }
+                    let mut renderer = RigRenderer::new()?;
+                    renderer.apply_spec_render_settings(
+                        scene.spec.render_profile.as_deref(),
+                        scene.spec.painterly_strength,
+                        aetheria_render::RenderProfile::NprV2,
+                    );
+                    let dur = scene.spec.duration_sec();
+                    let png = render_travel_qa_strip_png(
+                        &mut scene,
+                        &mut renderer,
+                        0.0,
+                        dur,
+                        4,
+                        2,
+                        320,
+                        180,
+                    )?;
+                    std::fs::write(&strip_full, &png).map_err(|e| {
+                        format!("Failed writing QA strip '{}': {}", strip_rel_clone, e)
+                    })?;
+                    let data_url =
+                        format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
+                    let report_val = serde_json::to_value(report).map_err(|e| e.to_string())?;
+                    let gate_val = serde_json::to_value(gate_report).map_err(|e| e.to_string())?;
+                    let qa_v2_val = serde_json::to_value(qa_v2).map_err(|e| e.to_string())?;
+                    Ok((digest, report_val, gate_val, qa_v2_val, data_url))
+                },
+            )
             .await;
 
             match res {
@@ -514,22 +582,39 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 .and_then(Value::as_str)
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
-                .map(|s| if s.ends_with(".mp4") { s.to_string() } else { format!("{}.mp4", s) })
+                .map(|s| {
+                    if s.ends_with(".mp4") {
+                        s.to_string()
+                    } else {
+                        format!("{}.mp4", s)
+                    }
+                })
                 .unwrap_or_else(|| format!("rig-{}.mp4", now_ms()));
             let ws_root = Path::new(workspace_dir);
-            let out_full = match resolve_isolated_path(workspace_dir, &format!("output/{}", out_name)) {
+            let out_full = match resolve_isolated_path(
+                workspace_dir,
+                &format!("output/{}", out_name),
+            ) {
                 Ok(p) if contains_path(ws_root, &p) => p,
-                Ok(_) => return json!({ "ok": false, "error": "outputName escapes isolated workspace" }),
+                Ok(_) => {
+                    return json!({ "ok": false, "error": "outputName escapes isolated workspace" })
+                }
                 Err(e) => return json!({ "ok": false, "error": e }),
             };
-            match tokio::task::spawn_blocking(move || render_rig_film_mp4_sync(spec, Some(proj_root), &out_full)).await {
+            match tokio::task::spawn_blocking(move || {
+                render_rig_film_mp4_sync(spec, Some(proj_root), &out_full)
+            })
+            .await
+            {
                 Ok(Ok(r)) => json!({
                     "ok": true,
                     "result": r,
                     "output": format!("Rendered {} ({}x{} @ {}fps, {} frames in {}ms).", out_name, r.width, r.height, r.fps, r.total_frames, r.render_ms),
                 }),
                 Ok(Err(e)) => json!({ "ok": false, "error": e }),
-                Err(e) => json!({ "ok": false, "error": format!("Rig render worker failed: {}", e) }),
+                Err(e) => {
+                    json!({ "ok": false, "error": format!("Rig render worker failed: {}", e) })
+                }
             }
         }
         "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" | "forma_dfm" => {
@@ -579,9 +664,9 @@ fn forma_load_assets(
     let Some(raw) = args.get("assets") else {
         return Ok(Vec::new());
     };
-    let arr = raw
-        .as_array()
-        .ok_or_else(|| "[PERIKSA] `assets` must be an array of workspace-relative paths".to_string())?;
+    let arr = raw.as_array().ok_or_else(|| {
+        "[PERIKSA] `assets` must be an array of workspace-relative paths".to_string()
+    })?;
     let mut loaded = Vec::with_capacity(arr.len());
     for v in arr {
         let rel = v
@@ -603,13 +688,17 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
     }
     if let Some(raw) = args.get("outputPaths") {
         let Some(arr) = raw.as_array() else {
-            return Err(json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` must be an array" }));
+            return Err(
+                json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` must be an array" }),
+            );
         };
         for v in arr {
             match v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
                 Some(s) => paths.push(s.to_string()),
                 None => {
-                    return Err(json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` entries must be non-empty strings" }))
+                    return Err(
+                        json!({ "ok": false, "errorCode": "INVALID_ARGUMENT", "error": "[PERIKSA] `outputPaths` entries must be non-empty strings" }),
+                    )
                 }
             }
         }
@@ -638,7 +727,10 @@ fn forma_export_session_outputs(
         .get("scene")
         .and_then(Value::as_bool)
         .unwrap_or(part.is_none() && sess.scene.part_names().len() > 1);
-    let auto_rig = args.get("autoRig").and_then(Value::as_bool).unwrap_or(false);
+    let auto_rig = args
+        .get("autoRig")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let style_hint = forma_str_arg(args, "style");
     let mut cached_rig: Option<(
         Vec<u8>,
@@ -684,13 +776,15 @@ fn forma_export_session_outputs(
         }
         if auto_rig && fmt == "png" && view.eq_ignore_ascii_case("mtoon") {
             if let Some((ref glb_bytes, _, ref rest_skel, total_h)) = cached_rig {
-                if let Ok(png_bytes) = crate::studio::character_preview::render_rigged_character_preview_png(
-                    glb_bytes,
-                    rest_skel,
-                    total_h,
-                    (size as u32).clamp(256, 1024),
-                    &[0.0, 35.0, 160.0],
-                ) {
+                if let Ok(png_bytes) =
+                    crate::studio::character_preview::render_rigged_character_preview_png(
+                        glb_bytes,
+                        rest_skel,
+                        total_h,
+                        (size as u32).clamp(256, 1024),
+                        &[0.0, 35.0, 160.0],
+                    )
+                {
                     forma_write_workspace_file(&out_abs, &png_bytes).map_err(|e| {
                         json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel })
                     })?;
@@ -709,7 +803,9 @@ fn forma_export_session_outputs(
             let n = sess
                 .export_blend_to_path(part, is_scene, &out_abs)
                 .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel }))?;
-            out.push(json!({ "outputPath": rel, "format": "blend", "bytes": n, "scene": is_scene }));
+            out.push(
+                json!({ "outputPath": rel, "format": "blend", "bytes": n, "scene": is_scene }),
+            );
             continue;
         }
         let (msg, bytes, note) = sess
@@ -721,8 +817,9 @@ fn forma_export_session_outputs(
                 view,
             })
             .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel }))?;
-        forma_write_workspace_file(&out_abs, &bytes)
-            .map_err(|e| json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel }))?;
+        forma_write_workspace_file(&out_abs, &bytes).map_err(
+            |e| json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel }),
+        )?;
         out.push(json!({
             "outputPath": rel,
             "format": fmt,
@@ -753,7 +850,9 @@ fn forma_pipe_on_session(
     let strict = args.get("strict").and_then(Value::as_bool).unwrap_or(true);
     let res = match sess.eval_script(dialect, script, strict) {
         Ok(r) => r,
-        Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e, "session": persistent }),
+        Err(e) => {
+            return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e, "session": persistent })
+        }
     };
     let target_part = forma_str_arg(args, "part");
     let inspect_part = target_part
@@ -863,7 +962,9 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                     forma_pipe_on_session(sess, ws_root, workspace_dir, args, script, true)
                 }) {
                     Ok(v) => v,
-                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e }),
+                    Err(e) => {
+                        json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e })
+                    }
                 }
             } else {
                 let mut sess = FormaSceneSession::new();
@@ -872,7 +973,9 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
         }
         // tx checkpoint/rollback/undo/reset/status — upstream MCP `tx`.
         "forma_tx" => {
-            let op = forma_str_arg(args, "txAction").unwrap_or("status").to_ascii_lowercase();
+            let op = forma_str_arg(args, "txAction")
+                .unwrap_or("status")
+                .to_ascii_lowercase();
             let tag = forma_str_arg(args, "tag");
             let res = with_workspace_forma_session(ws_root, |sess| -> Result<String, String> {
                 match op.as_str() {
@@ -901,35 +1004,57 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             if let Some(in_rel) = forma_str_arg(args, "inputPath") {
                 let full = match resolve_isolated_path(workspace_dir, in_rel) {
                     Ok(p) => p,
-                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                    Err(e) => {
+                        return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e })
+                    }
                 };
                 let bytes = match std::fs::read(&full) {
                     Ok(b) => b,
-                    Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+                    Err(e) => {
+                        return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) })
+                    }
                 };
                 let ext = full.extension().and_then(|s| s.to_str()).unwrap_or("glb");
                 let rep = match forma_inspect_mesh_bytes(&bytes, ext, None, in_rel, unit) {
                     Ok(r) => r,
-                    Err(e) => return json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": e }),
+                    Err(e) => {
+                        return json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": e })
+                    }
                 };
-                let (sliceability, uv_audit) = match forma_inspect_slice_and_uv_bytes(&bytes, ext, None, 16) {
-                    Ok((s, u)) => (json!(s), json!(u)),
-                    Err(e) => (json!({ "error": e }), Value::Null),
-                };
+                let (sliceability, uv_audit) =
+                    match forma_inspect_slice_and_uv_bytes(&bytes, ext, None, 16) {
+                        Ok((s, u)) => (json!(s), json!(u)),
+                        Err(e) => (json!({ "error": e }), Value::Null),
+                    };
                 let verification = match forma_str_arg(args, "referencePath") {
                     Some(ref_rel) => {
                         let ref_abs = match resolve_isolated_path(workspace_dir, ref_rel) {
                             Ok(p) => p,
-                            Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                            Err(e) => {
+                                return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e })
+                            }
                         };
                         let ref_bytes = match std::fs::read(&ref_abs) {
                             Ok(b) => b,
-                            Err(e) => return json!({ "ok": false, "error": format!("Failed reading reference '{}': {e}", ref_rel) }),
+                            Err(e) => {
+                                return json!({ "ok": false, "error": format!("Failed reading reference '{}': {e}", ref_rel) })
+                            }
                         };
-                        let ref_ext = ref_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
-                        match forma_verify_mesh_bytes_against(&bytes, ext, &ref_bytes, ref_ext, &VerifyOptions::default()) {
+                        let ref_ext = ref_abs
+                            .extension()
+                            .and_then(|s| s.to_str())
+                            .unwrap_or("glb");
+                        match forma_verify_mesh_bytes_against(
+                            &bytes,
+                            ext,
+                            &ref_bytes,
+                            ref_ext,
+                            &VerifyOptions::default(),
+                        ) {
                             Ok(v) => json!(v),
-                            Err(e) => return json!({ "ok": false, "errorCode": "FORMA_VERIFY_ERROR", "error": e }),
+                            Err(e) => {
+                                return json!({ "ok": false, "errorCode": "FORMA_VERIFY_ERROR", "error": e })
+                            }
                         }
                     }
                     None => Value::Null,
@@ -948,7 +1073,9 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             if let Some(topic) = forma_str_arg(args, "topic") {
                 return match spec_topic(topic) {
                     Ok(spec) => json!({ "ok": true, "topic": topic, "spec": spec }),
-                    Err(e) => json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": format!("[PERIKSA] {e}") }),
+                    Err(e) => {
+                        json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "error": format!("[PERIKSA] {e}") })
+                    }
                 };
             }
             let lint = args.get("lint").and_then(Value::as_bool).unwrap_or(false);
@@ -964,15 +1091,21 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             })
             .unwrap_or_else(|e| ("session", Err(e)));
             match res {
-                Ok(text) => json!({ "ok": true, "query": query_name, "part": part, "summary": text }),
-                Err(e) => json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "query": query_name, "error": e }),
+                Ok(text) => {
+                    json!({ "ok": true, "query": query_name, "part": part, "summary": text })
+                }
+                Err(e) => {
+                    json!({ "ok": false, "errorCode": "FORMA_INSPECT_ERROR", "query": query_name, "error": e })
+                }
             }
         }
         // export: `script` (ephemeral) | `inputPath` (stateless process) | persistent session (default).
         "forma_export" => {
             let paths = match forma_collect_output_paths(args) {
                 Ok(p) if !p.is_empty() => p,
-                Ok(_) => return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `outputPath` or `outputPaths`" }),
+                Ok(_) => {
+                    return json!({ "ok": false, "errorCode": "MISSING_ARGUMENT", "error": "[PERIKSA] forma_export requires `outputPath` or `outputPaths`" })
+                }
                 Err(v) => return v,
             };
             let part = forma_str_arg(args, "part");
@@ -985,8 +1118,16 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                 if let Err(e) = sess.eval_script(forma_parse_dialect(args), script, false) {
                     return json!({ "ok": false, "errorCode": "FORMA_EVAL_ERROR", "error": e });
                 }
-                return match forma_export_session_outputs(&mut sess, workspace_dir, args, &paths, part) {
-                    Ok(exports) => json!({ "ok": true, "source": "script", "outputPath": paths.first(), "exports": exports }),
+                return match forma_export_session_outputs(
+                    &mut sess,
+                    workspace_dir,
+                    args,
+                    &paths,
+                    part,
+                ) {
+                    Ok(exports) => {
+                        json!({ "ok": true, "source": "script", "outputPath": paths.first(), "exports": exports })
+                    }
                     Err(v) => v,
                 };
             }
@@ -994,24 +1135,39 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             if let Some(in_rel) = forma_str_arg(args, "inputPath") {
                 let in_abs = match resolve_isolated_path(workspace_dir, in_rel) {
                     Ok(p) => p,
-                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                    Err(e) => {
+                        return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e })
+                    }
                 };
                 let in_bytes = match std::fs::read(&in_abs) {
                     Ok(b) => b,
-                    Err(e) => return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) }),
+                    Err(e) => {
+                        return json!({ "ok": false, "error": format!("Failed reading '{}': {e}", in_rel) })
+                    }
                 };
                 let in_fmt = in_abs.extension().and_then(|s| s.to_str()).unwrap_or("glb");
                 let size = args.get("size").and_then(Value::as_u64).unwrap_or(256) as usize;
-                let single_fmt = if paths.len() == 1 { forma_str_arg(args, "outputFormat") } else { None };
+                let single_fmt = if paths.len() == 1 {
+                    forma_str_arg(args, "outputFormat")
+                } else {
+                    None
+                };
                 let mut exports = Vec::with_capacity(paths.len());
                 for rel in &paths {
                     let out_abs = match resolve_writable_isolated_path(workspace_dir, rel) {
                         Ok(p) => p,
-                        Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e, "outputPath": rel }),
+                        Err(e) => {
+                            return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e, "outputPath": rel })
+                        }
                     };
                     let fmt = single_fmt
                         .map(str::to_ascii_lowercase)
-                        .or_else(|| out_abs.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase))
+                        .or_else(|| {
+                            out_abs
+                                .extension()
+                                .and_then(|s| s.to_str())
+                                .map(str::to_ascii_lowercase)
+                        })
                         .unwrap_or_else(|| "glb".to_string());
                     let process_fmt = if fmt == "blend" { "glb" } else { fmt.as_str() };
                     let res = match forma_process_mesh_bytes(MeshProcessRequest {
@@ -1020,20 +1176,34 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                         output_format: process_fmt,
                         yup: args.get("yup").and_then(Value::as_bool),
                         scale: None,
-                        center_z0: args.get("centerZ0").and_then(Value::as_bool).unwrap_or(false),
+                        center_z0: args
+                            .get("centerZ0")
+                            .and_then(Value::as_bool)
+                            .unwrap_or(false),
                         decimate_ratio: args.get("decimate").and_then(Value::as_f64),
-                        target_faces: args.get("targetFaces").and_then(Value::as_u64).map(|n| n as usize),
+                        target_faces: args
+                            .get("targetFaces")
+                            .and_then(Value::as_u64)
+                            .map(|n| n as usize),
                         preview_size: size,
                         output_unit: unit,
                     }) {
                         Ok(r) => r,
-                        Err(e) => return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel }),
+                        Err(e) => {
+                            return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel })
+                        }
                     };
                     let written = if fmt == "blend" {
-                        if let Err(e) = aetheria_render::parametric::forma_bridge::forma_write_blend_from_glb(&res.bytes, &out_abs) {
+                        if let Err(e) =
+                            aetheria_render::parametric::forma_bridge::forma_write_blend_from_glb(
+                                &res.bytes, &out_abs,
+                            )
+                        {
                             return json!({ "ok": false, "errorCode": "FORMA_EXPORT_ERROR", "error": e, "outputPath": rel });
                         }
-                        std::fs::metadata(&out_abs).map(|m| m.len() as usize).unwrap_or(0)
+                        std::fs::metadata(&out_abs)
+                            .map(|m| m.len() as usize)
+                            .unwrap_or(0)
                     } else {
                         if let Err(e) = forma_write_workspace_file(&out_abs, &res.bytes) {
                             return json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel });
@@ -1047,18 +1217,24 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
 
             match with_workspace_forma_session(ws_root, |sess| {
                 if sess.scene.part_names().is_empty() {
-                    return Err(json!({ "ok": false, "errorCode": "FORMA_SESSION_EMPTY", "error": "[PERIKSA] forma_export: workspace Forma session is empty; run `forma_pipe` first or pass `script` / `inputPath`" }));
+                    return Err(
+                        json!({ "ok": false, "errorCode": "FORMA_SESSION_EMPTY", "error": "[PERIKSA] forma_export: workspace Forma session is empty; run `forma_pipe` first or pass `script` / `inputPath`" }),
+                    );
                 }
                 forma_export_session_outputs(sess, workspace_dir, args, &paths, part)
             }) {
-                Ok(Ok(exports)) => json!({ "ok": true, "source": "session", "outputPath": paths.first(), "exports": exports }),
+                Ok(Ok(exports)) => {
+                    json!({ "ok": true, "source": "session", "outputPath": paths.first(), "exports": exports })
+                }
                 Ok(Err(v)) => v,
                 Err(e) => json!({ "ok": false, "errorCode": "FORMA_SESSION_ERROR", "error": e }),
             }
         }
         // forma-print: `printOp` = check (default) | prep (auto-orient) | export (3mf/step/...) | profiles.
         "forma_dfm" => {
-            let op = forma_str_arg(args, "printOp").unwrap_or("check").to_ascii_lowercase();
+            let op = forma_str_arg(args, "printOp")
+                .unwrap_or("check")
+                .to_ascii_lowercase();
             if op == "profiles" {
                 return match forma_print_profiles(forma_str_arg(args, "tech")) {
                     Ok(v) => json!({ "ok": true, "printOp": "profiles", "profiles": v }),
@@ -1069,7 +1245,9 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             let heatmap_abs = match heatmap_rel {
                 Some(rel) => match resolve_writable_isolated_path(workspace_dir, rel) {
                     Ok(p) => Some(p),
-                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                    Err(e) => {
+                        return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e })
+                    }
                 },
                 None => None,
             };
@@ -1080,14 +1258,20 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             let out_abs = match out_rel {
                 Some(rel) => match resolve_writable_isolated_path(workspace_dir, rel) {
                     Ok(p) => Some(p),
-                    Err(e) => return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e }),
+                    Err(e) => {
+                        return json!({ "ok": false, "errorCode": "PATH_ISOLATION_ERROR", "error": e })
+                    }
                 },
                 None => None,
             };
             let out_ext = out_abs.as_ref().map(|p| {
                 forma_str_arg(args, "outputFormat")
                     .map(str::to_ascii_lowercase)
-                    .or_else(|| p.extension().and_then(|s| s.to_str()).map(str::to_ascii_lowercase))
+                    .or_else(|| {
+                        p.extension()
+                            .and_then(|s| s.to_str())
+                            .map(str::to_ascii_lowercase)
+                    })
                     .unwrap_or_else(|| "3mf".to_string())
             });
 
@@ -1099,7 +1283,10 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
                 "check" => job.check(heatmap_size),
                 "prep" | "orient" => job.prep(out_ext.as_deref(), heatmap_size),
                 "export" => match out_ext.as_deref() {
-                    Some(ext) => job.export(ext, args.get("orient").and_then(Value::as_bool).unwrap_or(false)),
+                    Some(ext) => job.export(
+                        ext,
+                        args.get("orient").and_then(Value::as_bool).unwrap_or(false),
+                    ),
                     None => Err("[PERIKSA] forma_dfm export requires `outputPath`".to_string()),
                 },
                 other => Err(format!(
@@ -1108,7 +1295,9 @@ fn execute_forma_studio_action(workspace_dir: &str, action: &str, args: &Value) 
             };
             let artifacts = match artifacts {
                 Ok(a) => a,
-                Err(e) => return json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "printOp": op, "error": e }),
+                Err(e) => {
+                    return json!({ "ok": false, "errorCode": "FORMA_DFM_ERROR", "printOp": op, "error": e })
+                }
             };
             if let (Some(abs), Some(bytes)) = (out_abs.as_ref(), artifacts.output_bytes.as_ref()) {
                 if let Err(e) = forma_write_workspace_file(abs, bytes) {
@@ -1164,7 +1353,10 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
         }
     };
 
-    let auto_rig = args.get("autoRig").and_then(Value::as_bool).unwrap_or(false);
+    let auto_rig = args
+        .get("autoRig")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     let mut exported_path: Option<String> = None;
     let mut exported_bytes: usize = 0;
 
@@ -1236,32 +1428,50 @@ mod tests {
 
         let presets = execute_rig_studio(&ws, &json!({ "action": "presets" })).await;
         assert_eq!(presets["ok"], true);
-        assert!(presets["characters"].as_array().is_some_and(|a| a.len() >= 8));
-        assert!(presets["fcurvePresets"].as_array().is_some_and(|a| a.len() >= 6));
+        assert!(presets["characters"]
+            .as_array()
+            .is_some_and(|a| a.len() >= 8));
+        assert!(presets["fcurvePresets"]
+            .as_array()
+            .is_some_and(|a| a.len() >= 6));
 
         let desc = execute_rig_studio(&ws, &json!({ "action": "describe" })).await;
         assert_eq!(desc["ok"], true);
-        assert_eq!(desc["controlChannels"]["channels"].as_array().map(|a| a.len()), Some(33));
+        assert_eq!(
+            desc["controlChannels"]["channels"]
+                .as_array()
+                .map(|a| a.len()),
+            Some(33)
+        );
         assert_eq!(desc["controlRigRanges"]["jumpHeight"], json!([0.0, 2.0]));
 
         let clips = execute_rig_studio(&ws, &json!({ "action": "list_clips" })).await;
         assert_eq!(clips["ok"], true);
         assert!(clips["clips"].as_array().is_some_and(|a| a.len() >= 7));
         let clips_str = clips.to_string();
-        assert!(!clips_str.contains(".bvh"), "LLM view must never expose raw .bvh paths");
+        assert!(
+            !clips_str.contains(".bvh"),
+            "LLM view must never expose raw .bvh paths"
+        );
 
         // Write valid 9:16 rig-film.json inside temp workspace
         let mut spec = aetheria_render::demo_12s_film_spec();
         spec.width = 540;
         spec.height = 960;
         spec.anime_stepped_fps = Some(12);
-        std::fs::write(tmp.join("rig-film.json"), serde_json::to_string_pretty(&spec).expect("json"))
-            .expect("write spec");
+        std::fs::write(
+            tmp.join("rig-film.json"),
+            serde_json::to_string_pretty(&spec).expect("json"),
+        )
+        .expect("write spec");
 
-        let prev = execute_rig_studio(&ws, &json!({ "action": "preview", "timestamps": [0.5] })).await;
+        let prev =
+            execute_rig_studio(&ws, &json!({ "action": "preview", "timestamps": [0.5] })).await;
         assert_eq!(prev["ok"], true, "preview failed: {:?}", prev);
         assert_eq!(prev["_vision_images"].as_array().map(|a| a.len()), Some(1));
-        assert!(tmp.join(".aetheria/rig-preview/rig_preview_0.png").is_file());
+        assert!(tmp
+            .join(".aetheria/rig-preview/rig_preview_0.png")
+            .is_file());
 
         let dp = execute_rig_studio(&ws, &json!({ "action": "design_preview" })).await;
         assert_eq!(dp["ok"], true);
@@ -1276,14 +1486,25 @@ mod tests {
         // Unknown clip_id must be rejected cleanly by [PERIKSA]
         let mut bad_clip_spec = aetheria_render::demo_12s_film_spec();
         bad_clip_spec.timeline[0].clip_id = Some("wild_unknown_backflip".to_string());
-        std::fs::write(tmp.join("bad-clip.json"), serde_json::to_string(&bad_clip_spec).expect("json"))
-            .expect("write bad spec");
-        let bad_clip = execute_rig_studio(&ws, &json!({ "action": "qa", "specPath": "bad-clip.json" })).await;
+        std::fs::write(
+            tmp.join("bad-clip.json"),
+            serde_json::to_string(&bad_clip_spec).expect("json"),
+        )
+        .expect("write bad spec");
+        let bad_clip =
+            execute_rig_studio(&ws, &json!({ "action": "qa", "specPath": "bad-clip.json" })).await;
         assert_eq!(bad_clip["ok"], false);
-        assert!(bad_clip["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
+        assert!(bad_clip["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("[PERIKSA]"));
 
         // Path traversal must be rejected cleanly
-        let bad = execute_rig_studio(&ws, &json!({ "action": "preview", "specPath": "../../outside.json" })).await;
+        let bad = execute_rig_studio(
+            &ws,
+            &json!({ "action": "preview", "specPath": "../../outside.json" }),
+        )
+        .await;
         assert_eq!(bad["ok"], false);
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1297,13 +1518,18 @@ mod tests {
         let ws = tmp.to_string_lossy().to_string();
 
         for topic in ["recipes", "channels", "semantics", "errors"] {
-            let td = execute_rig_studio(&ws, &json!({ "action": "describe", "topic": topic })).await;
+            let td =
+                execute_rig_studio(&ws, &json!({ "action": "describe", "topic": topic })).await;
             assert_eq!(td["ok"], true, "topic {topic} failed: {td:?}");
             assert!(td.to_string().len() <= 2048, "topic {topic} exceeded 2 KiB");
         }
-        let bad_topic = execute_rig_studio(&ws, &json!({ "action": "describe", "topic": "nope" })).await;
+        let bad_topic =
+            execute_rig_studio(&ws, &json!({ "action": "describe", "topic": "nope" })).await;
         assert_eq!(bad_topic["ok"], false);
-        assert!(bad_topic["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
+        assert!(bad_topic["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("[PERIKSA]"));
 
         for pass_idx in 0..2 {
             // M2 pass + M2 fail
@@ -1311,7 +1537,11 @@ mod tests {
                 tmp.join("ok-wave.json"),
                 r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","intent":[{"recipe":"wave","params":{"side":"right","intensity":0.7}}]}]}"#,
             ).unwrap();
-            let ok_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "ok-wave.json" })).await;
+            let ok_dp = execute_rig_studio(
+                &ws,
+                &json!({ "action": "design_preview", "specPath": "ok-wave.json" }),
+            )
+            .await;
             assert_eq!(ok_dp["ok"], true, "run {pass_idx}: {ok_dp:?}");
             assert!(ok_dp["digest"].as_str().unwrap_or("").contains("wave("));
 
@@ -1319,7 +1549,11 @@ mod tests {
                 tmp.join("bad-param.json"),
                 r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","intent":[{"recipe":"wave","params":{"intensity":9.0}}]}]}"#,
             ).unwrap();
-            let bad_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "bad-param.json" })).await;
+            let bad_dp = execute_rig_studio(
+                &ws,
+                &json!({ "action": "design_preview", "specPath": "bad-param.json" }),
+            )
+            .await;
             assert_eq!(bad_dp["ok"], false);
             assert!(bad_dp["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
             assert!(!bad_dp["suggestions"].as_array().unwrap().is_empty());
@@ -1327,26 +1561,47 @@ mod tests {
             // M3 fail -> apply RFC 6902 patch -> pass
             let broken_raw = r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","yawTO":45.0,"intent":[{"recipe":"wve"}]}]}"#;
             std::fs::write(tmp.join("typo.json"), broken_raw).unwrap();
-            let fail_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "typo.json" })).await;
+            let fail_dp = execute_rig_studio(
+                &ws,
+                &json!({ "action": "design_preview", "specPath": "typo.json" }),
+            )
+            .await;
             assert_eq!(fail_dp["ok"], false);
             assert!(!fail_dp["unknownKeys"].as_array().unwrap().is_empty());
             let mut doc: Value = serde_json::from_str(broken_raw).unwrap();
             let mut ops: Vec<aetheria_render::intent_feedback::Rfc6902Op> = Vec::new();
             for item in fail_dp["unknownKeys"].as_array().unwrap() {
-                if let Ok(p) = serde_json::from_value::<Vec<aetheria_render::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
+                if let Ok(p) = serde_json::from_value::<
+                    Vec<aetheria_render::intent_feedback::Rfc6902Op>,
+                >(item["patch"].clone())
+                {
                     ops.extend(p);
                 }
             }
             for item in fail_dp["suggestions"].as_array().unwrap() {
-                if let Ok(p) = serde_json::from_value::<Vec<aetheria_render::intent_feedback::Rfc6902Op>>(item["patch"].clone()) {
+                if let Ok(p) = serde_json::from_value::<
+                    Vec<aetheria_render::intent_feedback::Rfc6902Op>,
+                >(item["patch"].clone())
+                {
                     ops.extend(p);
                 }
             }
             aetheria_render::intent_feedback::apply_rfc6902_patch(&mut doc, &ops).unwrap();
-            std::fs::write(tmp.join("fixed.json"), serde_json::to_string_pretty(&doc).unwrap()).unwrap();
-            let fixed_dp = execute_rig_studio(&ws, &json!({ "action": "design_preview", "specPath": "fixed.json" })).await;
+            std::fs::write(
+                tmp.join("fixed.json"),
+                serde_json::to_string_pretty(&doc).unwrap(),
+            )
+            .unwrap();
+            let fixed_dp = execute_rig_studio(
+                &ws,
+                &json!({ "action": "design_preview", "specPath": "fixed.json" }),
+            )
+            .await;
             assert_eq!(fixed_dp["ok"], true, "fixed run {pass_idx}: {fixed_dp:?}");
-            assert!(fixed_dp["digest"].as_str().unwrap_or("").contains("yawTo=45deg"));
+            assert!(fixed_dp["digest"]
+                .as_str()
+                .unwrap_or("")
+                .contains("yawTo=45deg"));
         }
 
         let _ = std::fs::remove_dir_all(&tmp);

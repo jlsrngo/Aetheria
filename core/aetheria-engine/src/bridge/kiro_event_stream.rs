@@ -131,4 +131,3 @@ pub(crate) fn parse_kiro_event_stream(buf: &[u8]) -> (String, Vec<Value>) {
 
     (full_text, tool_calls)
 }
-

@@ -87,7 +87,11 @@ pub fn levenshtein(a: &str, b: &str) -> usize {
     prev[bv.len()]
 }
 
-pub fn closest_candidates<'a>(query: &str, valid: impl IntoIterator<Item = &'a str>, limit: usize) -> Vec<String> {
+pub fn closest_candidates<'a>(
+    query: &str,
+    valid: impl IntoIterator<Item = &'a str>,
+    limit: usize,
+) -> Vec<String> {
     let q_low = query.to_ascii_lowercase();
     let mut scored: Vec<(usize, usize, &str)> = valid
         .into_iter()
@@ -108,7 +112,10 @@ pub fn closest_candidates<'a>(query: &str, valid: impl IntoIterator<Item = &'a s
 }
 
 /// Derives allowed JSON keys directly via `serde_json::to_value` of the actual Rust struct.
-pub fn derive_struct_keys<T: Serialize>(sample: &T, extra_populated_aliases: &[&str]) -> BTreeSet<String> {
+pub fn derive_struct_keys<T: Serialize>(
+    sample: &T,
+    extra_populated_aliases: &[&str],
+) -> BTreeSet<String> {
     let mut keys = BTreeSet::new();
     if let Ok(Value::Object(map)) = serde_json::to_value(sample) {
         for k in map.keys() {
@@ -157,13 +164,32 @@ impl SchemaKeyTables {
         let ch_tr = ChannelTrack {
             ch: String::new(),
             keys: Some(vec![]),
-            rate: Some(ChannelRateSpec { from: 0.0, keys: vec![] }),
-            follow: Some(ChannelFollowSpec { of: String::new(), lag_sec: 0.0, gain: 1.0 }),
+            rate: Some(ChannelRateSpec {
+                from: 0.0,
+                keys: vec![],
+            }),
+            follow: Some(ChannelFollowSpec {
+                of: String::new(),
+                lag_sec: 0.0,
+                gain: 1.0,
+            }),
             osc: vec![],
         };
-        let ch_rate = ChannelRateSpec { from: 0.0, keys: vec![] };
-        let ch_follow = ChannelFollowSpec { of: String::new(), lag_sec: 0.0, gain: 1.0 };
-        let ch_osc = ChannelOscSpec { amp: 0.0, hz: 1.0, phase: 0.0, env: Some(vec![]) };
+        let ch_rate = ChannelRateSpec {
+            from: 0.0,
+            keys: vec![],
+        };
+        let ch_follow = ChannelFollowSpec {
+            of: String::new(),
+            lag_sec: 0.0,
+            gain: 1.0,
+        };
+        let ch_osc = ChannelOscSpec {
+            amp: 0.0,
+            hz: 1.0,
+            phase: 0.0,
+            env: Some(vec![]),
+        };
 
         let sample_film = RigFilmSpec {
             anime_stepped_fps: Some(12),
@@ -192,7 +218,10 @@ impl SchemaKeyTables {
             control_rig_key: derive_struct_keys(&ControlRigKeyframe::default(), &[]),
             arm_ctrl: derive_struct_keys(&ArmControl::default(), &[]),
             leg_ctrl: derive_struct_keys(&LegControl::default(), &[]),
-            channel_doc: derive_struct_keys(&ch_doc, &["loop", "layerMode", "customChannels", "custom_channels"]),
+            channel_doc: derive_struct_keys(
+                &ch_doc,
+                &["loop", "layerMode", "customChannels", "custom_channels"],
+            ),
             channel_track: derive_struct_keys(&ch_tr, &[]),
             channel_rate: derive_struct_keys(&ch_rate, &[]),
             channel_follow: derive_struct_keys(&ch_follow, &["lag_sec"]),
@@ -215,14 +244,25 @@ fn check_unknown_obj_keys(
             let patch = cands.first().map(|best| {
                 let good_p = format!("{base_path}/{best}");
                 vec![
-                    Rfc6902Op { op: "add".into(), path: good_p, value: Some(v.clone()) },
-                    Rfc6902Op { op: "remove".into(), path: p.clone(), value: None },
+                    Rfc6902Op {
+                        op: "add".into(),
+                        path: good_p,
+                        value: Some(v.clone()),
+                    },
+                    Rfc6902Op {
+                        op: "remove".into(),
+                        path: p.clone(),
+                        value: None,
+                    },
                 ]
             });
             let msg = if cands.is_empty() {
                 format!("[PERIKSA] Kunci tak dikenal '{p}'")
             } else {
-                format!("[PERIKSA] Kunci tak dikenal '{p}' (maksud: {})", cands.join(", "))
+                format!(
+                    "[PERIKSA] Kunci tak dikenal '{p}' (maksud: {})",
+                    cands.join(", ")
+                )
             };
             out_unknown.push(FeedbackSuggestion {
                 code: "UNKNOWN_KEY".into(),
@@ -257,11 +297,20 @@ fn normalize_closed_str(
         *slot = Value::String(exact_ci.to_string());
     } else {
         let cands = closest_candidates(trimmed, valid.iter().copied(), 3);
-        let patch = cands.first().map(|b| vec![Rfc6902Op { op: "replace".into(), path: path.into(), value: Some(Value::String(b.clone())) }]);
+        let patch = cands.first().map(|b| {
+            vec![Rfc6902Op {
+                op: "replace".into(),
+                path: path.into(),
+                value: Some(Value::String(b.clone())),
+            }]
+        });
         suggestions.push(FeedbackSuggestion {
             code: "INVALID_VOCAB".into(),
             path: path.into(),
-            message: format!("[PERIKSA] Nilai {field_label} '{trimmed}' tidak dikenal (valid: [{}])", valid.join(", ")),
+            message: format!(
+                "[PERIKSA] Nilai {field_label} '{trimmed}' tidak dikenal (valid: [{}])",
+                valid.join(", ")
+            ),
             candidates: cands,
             patch,
         });
@@ -290,7 +339,10 @@ pub fn apply_rfc6902_patch(doc: &mut Value, ops: &[Rfc6902Op]) -> Result<(), Str
         if !ptr.starts_with('/') {
             return Err(format!("JSON Pointer tidak valid: '{}'", op.path));
         }
-        let tokens: Vec<String> = ptr[1..].split('/').map(|t| t.replace("~1", "/").replace("~0", "~")).collect();
+        let tokens: Vec<String> = ptr[1..]
+            .split('/')
+            .map(|t| t.replace("~1", "/").replace("~0", "~"))
+            .collect();
         if tokens.is_empty() {
             return Err("Path root tidak didukung".into());
         }
@@ -300,8 +352,11 @@ pub fn apply_rfc6902_patch(doc: &mut Value, ops: &[Rfc6902Op]) -> Result<(), Str
             cur = match cur {
                 Value::Object(m) => m.entry(tok.clone()).or_insert_with(|| json!({})),
                 Value::Array(arr) => {
-                    let idx: usize = tok.parse().map_err(|_| format!("Indeks array invalid '{}'", tok))?;
-                    arr.get_mut(idx).ok_or_else(|| format!("Indeks {idx} di luar batas"))?
+                    let idx: usize = tok
+                        .parse()
+                        .map_err(|_| format!("Indeks array invalid '{}'", tok))?;
+                    arr.get_mut(idx)
+                        .ok_or_else(|| format!("Indeks {idx} di luar batas"))?
                 }
                 _ => return Err(format!("Parent bukan objek/array sebelum '{tok}'")),
             };
@@ -329,18 +384,28 @@ pub fn apply_rfc6902_patch(doc: &mut Value, ops: &[Rfc6902Op]) -> Result<(), Str
                     if key == "-" {
                         arr.push(val);
                     } else {
-                        let idx: usize = key.parse().map_err(|_| format!("Indeks add invalid '{key}'"))?;
-                        if idx > arr.len() { return Err("Indeks add di luar batas".into()); }
+                        let idx: usize = key
+                            .parse()
+                            .map_err(|_| format!("Indeks add invalid '{key}'"))?;
+                        if idx > arr.len() {
+                            return Err("Indeks add di luar batas".into());
+                        }
                         arr.insert(idx, val);
                     }
                 }
                 _ => return Err("Target add bukan container".into()),
             },
             "remove" => match cur {
-                Value::Object(m) => { m.remove(key); }
+                Value::Object(m) => {
+                    m.remove(key);
+                }
                 Value::Array(arr) => {
-                    let idx: usize = key.parse().map_err(|_| format!("Indeks remove invalid '{key}'"))?;
-                    if idx < arr.len() { arr.remove(idx); }
+                    let idx: usize = key
+                        .parse()
+                        .map_err(|_| format!("Indeks remove invalid '{key}'"))?;
+                    if idx < arr.len() {
+                        arr.remove(idx);
+                    }
                 }
                 _ => return Err("Target remove bukan container".into()),
             },
@@ -360,21 +425,46 @@ pub fn build_scene_digest(scene: &RigScene) -> String {
     let reg = ControlChannels::load_embedded();
     let recipes = RecipeCatalog::load_embedded();
     let mut lines: Vec<String> = Vec::new();
-    lines.push(format!("scene dur={:.2}s fps={} actors={}", scene.spec.duration_sec(), scene.spec.fps, scene.spec.actors.len()));
+    lines.push(format!(
+        "scene dur={:.2}s fps={} actors={}",
+        scene.spec.duration_sec(),
+        scene.spec.fps,
+        scene.spec.actors.len()
+    ));
     for (bi, beat) in scene.spec.timeline.iter().enumerate() {
         let dur = (beat.t[1] - beat.t[0]).max(0.0);
-        let mut head = format!("beat[{bi}] {:.2}..{:.2}s {}", beat.t[0], beat.t[1], beat.actor);
-        if let Some(ref yto) = beat.yaw_to { head.push_str(&format!(" yawTo={yto:.0}deg")); }
-        if let Some(ref mt) = beat.move_to { head.push_str(&format!(" moveTo=[{:.2},{:.2},{:.2}]", mt[0], mt[1], mt[2])); }
-        if let Some(ref ft) = beat.focus_target { head.push_str(&format!(" focus={ft}")); }
-        if let Some(ref rp) = beat.reach_prop { head.push_str(&format!(" reach={rp}({})", beat.reach_hand.as_deref().unwrap_or("right"))); }
-        if let Some(ref mc) = beat.motion_clip { head.push_str(&format!(" clip={mc}")); }
+        let mut head = format!(
+            "beat[{bi}] {:.2}..{:.2}s {}",
+            beat.t[0], beat.t[1], beat.actor
+        );
+        if let Some(ref yto) = beat.yaw_to {
+            head.push_str(&format!(" yawTo={yto:.0}deg"));
+        }
+        if let Some(ref mt) = beat.move_to {
+            head.push_str(&format!(" moveTo=[{:.2},{:.2},{:.2}]", mt[0], mt[1], mt[2]));
+        }
+        if let Some(ref ft) = beat.focus_target {
+            head.push_str(&format!(" focus={ft}"));
+        }
+        if let Some(ref rp) = beat.reach_prop {
+            head.push_str(&format!(
+                " reach={rp}({})",
+                beat.reach_hand.as_deref().unwrap_or("right")
+            ));
+        }
+        if let Some(ref mc) = beat.motion_clip {
+            head.push_str(&format!(" clip={mc}"));
+        }
         lines.push(head);
         for item in &beat.intent {
             let start = item.start_sec.unwrap_or(0.0);
             if let Some(rdef) = recipes.get(item.recipe.trim()) {
                 if let Ok(outcome) = rdef.compile(item.params.as_ref(), dur, start, reg) {
-                    let pstr: Vec<String> = outcome.resolved_params.iter().map(|(k, v)| format!("{k}={v}")).collect();
+                    let pstr: Vec<String> = outcome
+                        .resolved_params
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect();
                     let mut peaks = Vec::new();
                     for ti in 0..outcome.compiled.track_count() {
                         let (cid, _, _, _) = outcome.compiled.track_meta(ti);
@@ -387,21 +477,39 @@ pub fn build_scene_digest(scene: &RigScene) -> String {
                         }
                         if let Ok(ri) = reg.index_of(cid) {
                             if let Some(ch) = reg.get(ri) {
-                                let peak = if (max_v - ch.default).abs() >= (min_v - ch.default).abs() { max_v } else { min_v };
+                                let peak =
+                                    if (max_v - ch.default).abs() >= (min_v - ch.default).abs() {
+                                        max_v
+                                    } else {
+                                        min_v
+                                    };
                                 if (peak - ch.default).abs() > 1e-3 {
-                                    let anchor_lbl = ch.anchors.iter()
-                                        .min_by(|a, b| (a.v - peak).abs().total_cmp(&(b.v - peak).abs()))
+                                    let anchor_lbl = ch
+                                        .anchors
+                                        .iter()
+                                        .min_by(|a, b| {
+                                            (a.v - peak).abs().total_cmp(&(b.v - peak).abs())
+                                        })
                                         .map(|a| a.label.as_str())
                                         .unwrap_or("-");
                                     peaks.push(format!("{cid}={peak:.2}({anchor_lbl})"));
                                 }
                             }
                         }
-                        if peaks.len() >= 3 { break; }
+                        if peaks.len() >= 3 {
+                            break;
+                        }
                     }
                     let w0 = beat.t[0] + start;
                     let w1 = (w0 + outcome.compiled.doc.duration).min(beat.t[1]);
-                    lines.push(format!("  {}({}) [{:.2}..{:.2}s] {}", rdef.id, pstr.join(","), w0, w1, peaks.join("; ")));
+                    lines.push(format!(
+                        "  {}({}) [{:.2}..{:.2}s] {}",
+                        rdef.id,
+                        pstr.join(","),
+                        w0,
+                        w1,
+                        peaks.join("; ")
+                    ));
                 }
             }
         }
@@ -423,20 +531,42 @@ pub fn describe_topic_compact(topic: &str) -> Result<Value, String> {
     let payload = match t.as_str() {
         "recipes" => {
             let cat = RecipeCatalog::load_embedded();
-            let list: Vec<Value> = cat.recipes.iter().map(|r| {
-                let ps: Vec<String> = r.params.iter().map(|p| match p {
-                    crate::recipe::RecipeParamDef::Number { name, min, max, default, .. } => format!("{name}({min}..{max}={default})"),
-                    crate::recipe::RecipeParamDef::Choice { name, options, default, .. } => format!("{name}:{}={default}", options.join("|")),
-                }).collect();
-                json!({ "id": r.id, "params": ps })
-            }).collect();
+            let list: Vec<Value> = cat
+                .recipes
+                .iter()
+                .map(|r| {
+                    let ps: Vec<String> = r
+                        .params
+                        .iter()
+                        .map(|p| match p {
+                            crate::recipe::RecipeParamDef::Number {
+                                name,
+                                min,
+                                max,
+                                default,
+                                ..
+                            } => format!("{name}({min}..{max}={default})"),
+                            crate::recipe::RecipeParamDef::Choice {
+                                name,
+                                options,
+                                default,
+                                ..
+                            } => format!("{name}:{}={default}", options.join("|")),
+                        })
+                        .collect();
+                    json!({ "id": r.id, "params": ps })
+                })
+                .collect();
             json!({ "ok": true, "topic": "recipes", "usage": "timeline[].intent: [{ recipe, params?, startSec? }]", "recipes": list })
         }
         "channels" => {
             let reg = ControlChannels::load_embedded();
             let mut by_grp: BTreeMap<&str, Vec<String>> = BTreeMap::new();
             for ch in &reg.channels {
-                by_grp.entry(ch.group.as_str()).or_default().push(format!("{}[{}..{}{}]", ch.id, ch.min, ch.max, ch.unit));
+                by_grp
+                    .entry(ch.group.as_str())
+                    .or_default()
+                    .push(format!("{}[{}..{}{}]", ch.id, ch.min, ch.max, ch.unit));
             }
             json!({ "ok": true, "topic": "channels", "groups": by_grp, "discrete": &reg.discrete_channels })
         }
@@ -456,7 +586,9 @@ pub fn describe_topic_compact(topic: &str) -> Result<Value, String> {
     };
     let bytes = serde_json::to_string(&payload).map_or(0, |s| s.len());
     if bytes > MAX_DESCRIBE_TOPIC_BYTES {
-        return Err(format!("[PERIKSA] Topik '{topic}' melebihi batas {MAX_DESCRIBE_TOPIC_BYTES} B ({bytes} B)"));
+        return Err(format!(
+            "[PERIKSA] Topik '{topic}' melebihi batas {MAX_DESCRIBE_TOPIC_BYTES} B ({bytes} B)"
+        ));
     }
     Ok(payload)
 }

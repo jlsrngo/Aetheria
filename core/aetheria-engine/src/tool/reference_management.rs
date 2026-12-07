@@ -131,7 +131,14 @@ pub(crate) fn analyze_reference_bytes(bytes: &[u8], record: &mut ReferenceRecord
             .palette_top64
             .iter()
             .take(12)
-            .map(|c| format!("#{:02X}{:02X}{:02X}", (c >> 16) & 0xff, (c >> 8) & 0xff, c & 0xff))
+            .map(|c| {
+                format!(
+                    "#{:02X}{:02X}{:02X}",
+                    (c >> 16) & 0xff,
+                    (c >> 8) & 0xff,
+                    c & 0xff
+                )
+            })
             .collect();
     }
 }
@@ -215,7 +222,10 @@ fn add_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     };
 
     let content_hash = compute_sha256_hex(&bytes);
-    if let Some(existing) = records.iter().find(|r| !r.hash.is_empty() && r.hash == content_hash) {
+    if let Some(existing) = records
+        .iter()
+        .find(|r| !r.hash.is_empty() && r.hash == content_hash)
+    {
         return json!({"ok":true,"deduplicated":true,"reference":existing});
     }
 
@@ -357,7 +367,11 @@ fn get_reference(workspace_dir: &str, root: &Path, args: &Value) -> Value {
                 _ => None,
             };
             if let Some(m) = mime {
-                vision_images.push(format!("data:{};base64,{}", m, BASE64_STANDARD.encode(&bytes)));
+                vision_images.push(format!(
+                    "data:{};base64,{}",
+                    m,
+                    BASE64_STANDARD.encode(&bytes)
+                ));
                 vision_labels.push(reference.name.clone());
             }
         }
@@ -427,11 +441,7 @@ fn set_reference_info(workspace_dir: &str, root: &Path, args: &Value) -> Value {
     {
         records[pos].kind = kind;
     }
-    if let Some(style) = args
-        .get("style")
-        .and_then(Value::as_str)
-        .map(str::trim)
-    {
+    if let Some(style) = args.get("style").and_then(Value::as_str).map(str::trim) {
         records[pos].style = (!style.is_empty()).then(|| style.to_string());
     }
     let updated = records[pos].clone();
@@ -442,7 +452,10 @@ fn set_reference_info(workspace_dir: &str, root: &Path, args: &Value) -> Value {
 }
 
 /// Automatically scans `.aetheria/references/` for newly dropped images not yet recorded in the index.
-pub(crate) fn rescan_workspace_references(workspace_dir: &str, ws_root: &Path) -> Result<Vec<ReferenceRecord>, String> {
+pub(crate) fn rescan_workspace_references(
+    workspace_dir: &str,
+    ws_root: &Path,
+) -> Result<Vec<ReferenceRecord>, String> {
     let index_path = isolated_storage_path(workspace_dir, ws_root, REFERENCE_INDEX_PATH)?;
     let refs_dir = isolated_storage_path(workspace_dir, ws_root, ".aetheria/references")?;
     let mut records = read_records(&index_path)?;
@@ -465,7 +478,10 @@ pub(crate) fn rescan_workspace_references(workspace_dir: &str, ws_root: &Path) -
             .and_then(|s| s.to_str())
             .unwrap_or("")
             .to_ascii_lowercase();
-        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg") {
+        if !matches!(
+            ext.as_str(),
+            "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg"
+        ) {
             continue;
         }
         let rel = format!(
@@ -482,10 +498,16 @@ pub(crate) fn rescan_workspace_references(workspace_dir: &str, ws_root: &Path) -
             continue;
         }
         let content_hash = compute_sha256_hex(&bytes);
-        if records.iter().any(|r| !r.hash.is_empty() && r.hash == content_hash) {
+        if records
+            .iter()
+            .any(|r| !r.hash.is_empty() && r.hash == content_hash)
+        {
             continue;
         }
-        let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("Reference");
+        let stem = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("Reference");
         let name = stem.replace(['_', '-'], " ");
         let kind = infer_reference_kind(&name, &rel, &[]);
         let mut rec = ReferenceRecord {
@@ -520,7 +542,11 @@ pub(crate) fn rescan_workspace_references(workspace_dir: &str, ws_root: &Path) -
     Ok(records)
 }
 
-pub(crate) fn isolated_storage_path(workspace_dir: &str, root: &Path, relative: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn isolated_storage_path(
+    workspace_dir: &str,
+    root: &Path,
+    relative: &str,
+) -> Result<std::path::PathBuf, String> {
     let path = resolve_isolated_path(workspace_dir, relative)?;
     if !crate::paths::contains_path(root, &path) {
         return Err("Reference storage must remain inside the active workspace".to_string());
@@ -557,8 +583,8 @@ pub(crate) fn read_records(path: &Path) -> Result<Vec<ReferenceRecord>, String> 
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(format!("Could not read reference index: {error}")),
     };
-    let parsed: StoredIndexFormat =
-        serde_json::from_slice(&bytes).map_err(|error| format!("Reference index is invalid: {error}"))?;
+    let parsed: StoredIndexFormat = serde_json::from_slice(&bytes)
+        .map_err(|error| format!("Reference index is invalid: {error}"))?;
     let mut records = match parsed {
         StoredIndexFormat::LegacyArray(arr) => arr,
         StoredIndexFormat::Versioned { records, .. } => records,
@@ -604,7 +630,9 @@ mod tests {
         let fetched = execute(&ws, "get_reference", &json!({"id":id}));
         assert_eq!(fetched["reference"]["name"], "Sample");
         assert_eq!(fetched["reference"]["kind"], "character");
-        assert!(fetched["_vision_images"].as_array().is_some_and(|a| !a.is_empty()));
+        assert!(fetched["_vision_images"]
+            .as_array()
+            .is_some_and(|a| !a.is_empty()));
 
         let updated = execute(
             &ws,

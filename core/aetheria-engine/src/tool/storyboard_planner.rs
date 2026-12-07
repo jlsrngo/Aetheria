@@ -35,10 +35,7 @@ pub(crate) fn match_word_start_sec(words: &[Value], keyword: &str) -> Option<f64
     None
 }
 
-pub(crate) fn load_and_validate_storyboard(
-    ws: &Path,
-    arguments: &Value,
-) -> Result<Value, Value> {
+pub(crate) fn load_and_validate_storyboard(ws: &Path, arguments: &Value) -> Result<Value, Value> {
     let sb_val: Value = if let Some(inline) = arguments.get("storyboard").filter(|v| v.is_object())
     {
         inline.clone()
@@ -49,10 +46,13 @@ pub(crate) fn load_and_validate_storyboard(
             ws.join(rel)
         };
         match std::fs::read_to_string(&p) {
-            Ok(raw) => serde_json::from_str(&raw)
-                .map_err(|e| json!({ "error": format!("Invalid JSON in {}: {}", p.display(), e) }))?,
+            Ok(raw) => serde_json::from_str(&raw).map_err(
+                |e| json!({ "error": format!("Invalid JSON in {}: {}", p.display(), e) }),
+            )?,
             Err(e) => {
-                return Err(json!({ "error": format!("Failed to read storyboard {}: {}", p.display(), e) }))
+                return Err(
+                    json!({ "error": format!("Failed to read storyboard {}: {}", p.display(), e) }),
+                )
             }
         }
     } else {
@@ -266,4 +266,3 @@ pub(crate) async fn resolve_storyboard_timings(
         total_frames,
     })
 }
-

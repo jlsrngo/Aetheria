@@ -113,7 +113,12 @@ async fn handle_create(
     let mut store = load(&dir);
     let id = format!("node-{}", store.next_id);
     store.next_id += 1;
-    let s = |k: &str, d: &str| body.get(k).and_then(|v| v.as_str()).unwrap_or(d).to_string();
+    let s = |k: &str, d: &str| {
+        body.get(k)
+            .and_then(|v| v.as_str())
+            .unwrap_or(d)
+            .to_string()
+    };
     let node = json!({
         "id": id,
         "title": s("title", "Untitled"),
@@ -196,8 +201,14 @@ async fn handle_update_pos(
     let Some(node) = store.nodes.iter_mut().find(|n| id_of(n) == id) else {
         return not_found("Node not found");
     };
-    node["positionX"] = json!(body.get("positionX").and_then(|v| v.as_f64()).unwrap_or(0.0));
-    node["positionY"] = json!(body.get("positionY").and_then(|v| v.as_f64()).unwrap_or(0.0));
+    node["positionX"] = json!(body
+        .get("positionX")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0));
+    node["positionY"] = json!(body
+        .get("positionY")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0));
     let updated = node.clone();
     save(&dir, &store);
     Json(json!({ "data": updated })).into_response()

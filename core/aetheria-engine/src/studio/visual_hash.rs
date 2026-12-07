@@ -19,7 +19,8 @@ struct CachedVisualFingerprint {
     fingerprint: VisualFingerprint,
 }
 
-static VISUAL_HASH_CACHE: OnceLock<Mutex<HashMap<String, CachedVisualFingerprint>>> = OnceLock::new();
+static VISUAL_HASH_CACHE: OnceLock<Mutex<HashMap<String, CachedVisualFingerprint>>> =
+    OnceLock::new();
 
 fn visual_fingerprint_for_path(path: &Path, workspace_root: &Path) -> Option<VisualFingerprint> {
     if has_benchmarks_component(path) {
@@ -34,7 +35,12 @@ fn visual_fingerprint_for_path(path: &Path, workspace_root: &Path) -> Option<Vis
         return None;
     }
     let metadata = std::fs::metadata(&canonical).ok()?;
-    let modified_ns = metadata.modified().ok()?.duration_since(UNIX_EPOCH).ok()?.as_nanos();
+    let modified_ns = metadata
+        .modified()
+        .ok()?
+        .duration_since(UNIX_EPOCH)
+        .ok()?
+        .as_nanos();
     let key = canonical.to_string_lossy().to_lowercase();
     let cache_path = workspace_root.join(".aetheria/visual-hash-cache.json");
     if !contains_path(&canonical_workspace, &cache_path) {
@@ -42,13 +48,23 @@ fn visual_fingerprint_for_path(path: &Path, workspace_root: &Path) -> Option<Vis
     }
     let cache = VISUAL_HASH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     let mut entries = cache.lock().ok()?;
-    if let Some(entry) = entries.get(&key).filter(|entry| entry.modified_ns == modified_ns) {
+    if let Some(entry) = entries
+        .get(&key)
+        .filter(|entry| entry.modified_ns == modified_ns)
+    {
         return Some(entry.fingerprint.clone());
     }
     if let Some(entry) = std::fs::read(&cache_path)
         .ok()
-        .and_then(|bytes| serde_json::from_slice::<HashMap<String, CachedVisualFingerprint>>(&bytes).ok())
-        .and_then(|entries| entries.into_iter().find(|(cached_key, entry)| cached_key == &key && entry.modified_ns == modified_ns).map(|(_, entry)| entry))
+        .and_then(|bytes| {
+            serde_json::from_slice::<HashMap<String, CachedVisualFingerprint>>(&bytes).ok()
+        })
+        .and_then(|entries| {
+            entries
+                .into_iter()
+                .find(|(cached_key, entry)| cached_key == &key && entry.modified_ns == modified_ns)
+                .map(|(_, entry)| entry)
+        })
     {
         let fingerprint = entry.fingerprint.clone();
         entries.insert(key, entry);
@@ -56,14 +72,22 @@ fn visual_fingerprint_for_path(path: &Path, workspace_root: &Path) -> Option<Vis
     }
     let bytes = std::fs::read(&canonical).ok()?;
     let fingerprint = compute_visual_fingerprint_bytes(&bytes)?;
-    entries.insert(key, CachedVisualFingerprint { modified_ns, fingerprint: fingerprint.clone() });
+    entries.insert(
+        key,
+        CachedVisualFingerprint {
+            modified_ns,
+            fingerprint: fingerprint.clone(),
+        },
+    );
     let workspace_entries: HashMap<_, _> = entries
         .iter()
         .filter(|(cached_path, _)| contains_path(&canonical_workspace, Path::new(cached_path)))
         .collect();
     if let Ok(serialized) = serde_json::to_vec(&workspace_entries) {
         if let Some(parent) = cache_path.parent() {
-            if std::fs::create_dir_all(parent).is_ok() && contains_path(&canonical_workspace, &cache_path) {
+            if std::fs::create_dir_all(parent).is_ok()
+                && contains_path(&canonical_workspace, &cache_path)
+            {
                 let _ = std::fs::write(&cache_path, serialized);
             }
         }
@@ -147,10 +171,14 @@ pub fn compute_visual_fingerprint_rgba(w: u32, h: u32, rgba: &[u8]) -> Option<Vi
     let mut hash_words = [0u64; 4];
     for cy in 0..16usize {
         let y0 = by0 + (cy * bh) / 16;
-        let y1 = (by0 + ((cy + 1) * bh).div_ceil(16)).min(by0 + bh).max(y0 + 1);
+        let y1 = (by0 + ((cy + 1) * bh).div_ceil(16))
+            .min(by0 + bh)
+            .max(y0 + 1);
         for cx in 0..16usize {
             let x0 = bx0 + (cx * bw) / 16;
-            let x1 = (bx0 + ((cx + 1) * bw).div_ceil(16)).min(bx0 + bw).max(x0 + 1);
+            let x1 = (bx0 + ((cx + 1) * bw).div_ceil(16))
+                .min(bx0 + bw)
+                .max(x0 + 1);
             let mut total = 0usize;
             let mut opq = 0usize;
             for py in y0..y1 {
@@ -214,7 +242,11 @@ pub fn silhouette_distance(a: &[u64; 4], aspect_a: f64, b: &[u64; 4], aspect_b: 
 
 fn one_way_palette_dist(x: &[u32], y: &[u32]) -> f64 {
     if x.is_empty() || y.is_empty() {
-        return if x.is_empty() && y.is_empty() { 0.0 } else { 1.0 };
+        return if x.is_empty() && y.is_empty() {
+            0.0
+        } else {
+            1.0
+        };
     }
     let max_rgb_dist = (3.0f64 * 255.0 * 255.0).sqrt();
     let mut acc = 0.0f64;
@@ -238,10 +270,7 @@ pub fn bidirectional_palette_distance(pal_a: &[u32], pal_b: &[u32]) -> f64 {
     0.5 * (one_way_palette_dist(pal_a, pal_b) + one_way_palette_dist(pal_b, pal_a))
 }
 
-pub fn visual_similarity(
-    a: &VisualFingerprint,
-    b: &VisualFingerprint,
-) -> (f64, f64, f64) {
+pub fn visual_similarity(a: &VisualFingerprint, b: &VisualFingerprint) -> (f64, f64, f64) {
     let d_sil = silhouette_distance(&a.hash_words, a.aspect, &b.hash_words, b.aspect);
     let d_pal = bidirectional_palette_distance(&a.palette_top64, &b.palette_top64);
     let sim = (1.0 - 0.5 * (d_pal + d_sil)).clamp(0.0, 1.0);
@@ -249,8 +278,11 @@ pub fn visual_similarity(
 }
 
 fn has_benchmarks_component(p: &Path) -> bool {
-    p.components()
-        .any(|c| c.as_os_str().to_string_lossy().eq_ignore_ascii_case("benchmarks"))
+    p.components().any(|c| {
+        c.as_os_str()
+            .to_string_lossy()
+            .eq_ignore_ascii_case("benchmarks")
+    })
 }
 
 fn collect_raster_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -268,7 +300,10 @@ fn collect_raster_files(dir: &Path, out: &mut Vec<PathBuf>) {
         if p.is_dir() {
             collect_raster_files(&p, out);
         } else if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-            if matches!(ext.to_ascii_lowercase().as_str(), "png" | "jpg" | "jpeg" | "webp") {
+            if matches!(
+                ext.to_ascii_lowercase().as_str(),
+                "png" | "jpg" | "jpeg" | "webp"
+            ) {
                 out.push(p);
             }
         }
@@ -283,7 +318,13 @@ fn tokenize_text(s: &str) -> Vec<String> {
         .collect()
 }
 
-fn simple_bm25(query_terms: &[String], doc_tokens: &[String], avg_len: f64, doc_freqs: &HashMap<String, usize>, total_docs: usize) -> f64 {
+fn simple_bm25(
+    query_terms: &[String],
+    doc_tokens: &[String],
+    avg_len: f64,
+    doc_freqs: &HashMap<String, usize>,
+    total_docs: usize,
+) -> f64 {
     if query_terms.is_empty() || doc_tokens.is_empty() {
         return 0.0;
     }
@@ -325,12 +366,19 @@ pub fn search_visual_references(
         let canon_ws = workspace_root
             .canonicalize()
             .unwrap_or_else(|_| workspace_root.to_path_buf());
-        if !contains_path(&canon_ws, &canon) && !contains_path(&project_root().join(".aetheria"), &canon) {
-            return Err("Query image path escapes isolated workspace/skills directories".to_string());
+        if !contains_path(&canon_ws, &canon)
+            && !contains_path(&project_root().join(".aetheria"), &canon)
+        {
+            return Err(
+                "Query image path escapes isolated workspace/skills directories".to_string(),
+            );
         }
-        Some(visual_fingerprint_for_path(&canon, workspace_root).ok_or_else(|| {
-            "Query image has no opaque pixels, unsupported format, or unreadable metadata".to_string()
-        })?)
+        Some(
+            visual_fingerprint_for_path(&canon, workspace_root).ok_or_else(|| {
+                "Query image has no opaque pixels, unsupported format, or unreadable metadata"
+                    .to_string()
+            })?,
+        )
     } else {
         None
     };
@@ -341,7 +389,10 @@ pub fn search_visual_references(
     // 1. Pre-hashed records in workspace assets.json
     let manifest = load_asset_manifest(workspace_root);
     for rec in &manifest.assets {
-        if let (Some(ref hhex), false) = (&rec.visual_hash_256, has_benchmarks_component(Path::new(&rec.path))) {
+        if let (Some(ref hhex), false) = (
+            &rec.visual_hash_256,
+            has_benchmarks_component(Path::new(&rec.path)),
+        ) {
             if let Some(words) = parse_hash_hex(hhex) {
                 let abs = workspace_root.join(&rec.path);
                 if contains_path(workspace_root, &abs) {
@@ -370,7 +421,10 @@ pub fn search_visual_references(
 
     // 2. Scan workspace ref/extracted/frames & img/
     let mut scan_roots: Vec<(PathBuf, &str)> = vec![
-        (workspace_root.join("ref").join("extracted").join("frames"), "workspace:ref_frames"),
+        (
+            workspace_root.join("ref").join("extracted").join("frames"),
+            "workspace:ref_frames",
+        ),
         (workspace_root.join("img"), "workspace:img"),
     ];
     let skills_root = project_root().join(".aetheria").join("skills");
@@ -397,9 +451,15 @@ pub fn search_visual_references(
             }
             if let Some(fp) = visual_fingerprint_for_path(&f, workspace_root) {
                 let display_rel = if source_tag.starts_with("workspace") {
-                    f.strip_prefix(workspace_root).unwrap_or(&f).to_string_lossy().replace('\\', "/")
+                    f.strip_prefix(workspace_root)
+                        .unwrap_or(&f)
+                        .to_string_lossy()
+                        .replace('\\', "/")
                 } else {
-                    f.strip_prefix(&project_root()).unwrap_or(&f).to_string_lossy().replace('\\', "/")
+                    f.strip_prefix(&project_root())
+                        .unwrap_or(&f)
+                        .to_string_lossy()
+                        .replace('\\', "/")
                 };
                 seen_paths.insert(f);
                 candidates.push((display_rel.clone(), source_tag.to_string(), fp, display_rel));
@@ -408,7 +468,8 @@ pub fn search_visual_references(
     }
 
     let query_terms = query_text.map(tokenize_text).unwrap_or_default();
-    let doc_token_lists: Vec<Vec<String>> = candidates.iter().map(|c| tokenize_text(&c.3)).collect();
+    let doc_token_lists: Vec<Vec<String>> =
+        candidates.iter().map(|c| tokenize_text(&c.3)).collect();
     let total_docs = doc_token_lists.len().max(1);
     let avg_len = doc_token_lists.iter().map(|d| d.len() as f64).sum::<f64>() / (total_docs as f64);
     let mut doc_freqs: HashMap<String, usize> = HashMap::new();
@@ -487,14 +548,20 @@ mod tests {
         let fp_a = mk_box(64, 64, 4, 4, 24, 24, [240, 30, 30, 255]);
         let fp_b = mk_box(64, 64, 30, 30, 50, 50, [240, 30, 30, 255]);
         let (sim_ab, d_sil_ab, d_pal_ab) = visual_similarity(&fp_a, &fp_b);
-        assert!(sim_ab > 0.99, "translation-invariant tight bbox expected ~1.0, got {sim_ab}");
+        assert!(
+            sim_ab > 0.99,
+            "translation-invariant tight bbox expected ~1.0, got {sim_ab}"
+        );
         assert!(d_sil_ab < 1e-6);
         assert!(d_pal_ab < 1e-6);
 
         // Tall cyan bar C differs strongly in both shape/aspect and palette
         let fp_c = mk_box(64, 64, 20, 4, 28, 60, [20, 220, 240, 255]);
         let (sim_ac, _, _) = visual_similarity(&fp_a, &fp_c);
-        assert!(sim_ac < sim_ab - 0.25, "different silhouette+palette expected much lower score: sim_ac={sim_ac}");
+        assert!(
+            sim_ac < sim_ab - 0.25,
+            "different silhouette+palette expected much lower score: sim_ac={sim_ac}"
+        );
     }
 
     #[test]
@@ -508,7 +575,11 @@ mod tests {
         }
         let fp = compute_visual_fingerprint_rgba(32, 32, &rgba).unwrap();
         assert_eq!(parse_hash_hex(&fp.hash_hex), Some(fp.hash_words));
-        assert!(has_benchmarks_component(Path::new("foo/benchmarks/frame.png")));
-        assert!(!has_benchmarks_component(Path::new("workspace/img/hero.png")));
+        assert!(has_benchmarks_component(Path::new(
+            "foo/benchmarks/frame.png"
+        )));
+        assert!(!has_benchmarks_component(Path::new(
+            "workspace/img/hero.png"
+        )));
     }
 }

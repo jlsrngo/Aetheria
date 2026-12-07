@@ -73,7 +73,9 @@ fn build_preview_vision_images_with_labels(
         // Attach the unified side-by-side comparison strip (Ref | Preview | Diff Heatmap)
         // or chronological REF-vs-RENDER motion strip cleanly.
         vision_images.push(Value::String(strip_url));
-        vision_labels.push(json!(comparison_strip_label.unwrap_or("comparison_strip.jpg (Ref | Preview | Diff Heatmap)")));
+        vision_labels.push(json!(
+            comparison_strip_label.unwrap_or("comparison_strip.jpg (Ref | Preview | Diff Heatmap)")
+        ));
         if let Some(beat_strip_path) = reference_comparison
             .and_then(|c| c.get("primarySceneBeatStripPath"))
             .and_then(Value::as_str)
@@ -95,14 +97,20 @@ fn build_preview_vision_images_with_labels(
     } else {
         for f in frames {
             vision_images.push(Value::String(f.data_url.clone()));
-            vision_labels.push(json!(format!("{} @ t={:.2}s", f.saved_rel_path, f.timestamp)));
+            vision_labels.push(json!(format!(
+                "{} @ t={:.2}s",
+                f.saved_rel_path, f.timestamp
+            )));
         }
         attached_full_res = true;
     }
     if include_full_res_frames && !attached_full_res {
         for f in frames {
             vision_images.push(Value::String(f.data_url.clone()));
-            vision_labels.push(json!(format!("{} @ t={:.2}s", f.saved_rel_path, f.timestamp)));
+            vision_labels.push(json!(format!(
+                "{} @ t={:.2}s",
+                f.saved_rel_path, f.timestamp
+            )));
         }
     }
     (vision_images, vision_labels)
@@ -138,9 +146,19 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
         if let Some(ms) = motion_strip_req {
             let mut s0 = ms.get("startSec").and_then(Value::as_f64);
             let mut s1 = ms.get("endSec").and_then(Value::as_f64);
-            let sc_idx = ms.get("sceneIndex").and_then(Value::as_u64).map(|n| n as usize);
-            let film_meta_opt = crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir))
-                .map(|hp| (hp.clone(), crate::studio::film_inspector::inspect_workspace_film(&hp)));
+            let sc_idx = ms
+                .get("sceneIndex")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize);
+            let film_meta_opt = crate::studio::motion::resolve_active_html_film_path(Some(
+                workspace_dir,
+            ))
+            .map(|hp| {
+                (
+                    hp.clone(),
+                    crate::studio::film_inspector::inspect_workspace_film(&hp),
+                )
+            });
             if s0.is_none() || s1.is_none() {
                 if let Some(idx_1based) = sc_idx {
                     if let Some((ref hp, ref meta)) = film_meta_opt {
@@ -148,12 +166,19 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                             s0 = s0.or(Some(sc.start));
                             s1 = s1.or(Some(sc.start + sc.duration));
                         } else if let Some(fr) = hp.parent() {
-                            let st_p = std::path::Path::new(workspace_dir).join("ref").join("extracted").join("style.json");
+                            let st_p = std::path::Path::new(workspace_dir)
+                                .join("ref")
+                                .join("extracted")
+                                .join("style.json");
                             let st_p2 = fr.join("ref").join("extracted").join("style.json");
                             let chosen = if st_p.is_file() { st_p } else { st_p2 };
                             if let Ok(raw) = std::fs::read_to_string(chosen) {
                                 if let Ok(v) = serde_json::from_str::<Value>(&raw) {
-                                    if let Some(sc) = v.get("scenes").and_then(Value::as_array).and_then(|arr| arr.get(idx_1based.saturating_sub(1))) {
+                                    if let Some(sc) = v
+                                        .get("scenes")
+                                        .and_then(Value::as_array)
+                                        .and_then(|arr| arr.get(idx_1based.saturating_sub(1)))
+                                    {
                                         s0 = s0.or(sc.get("start").and_then(Value::as_f64));
                                         s1 = s1.or(sc.get("end").and_then(Value::as_f64));
                                     }
@@ -163,17 +188,34 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                     }
                 }
             }
-            let total_d = film_meta_opt.as_ref().map(|(_, m)| m.duration).unwrap_or(5.0).max(0.5);
+            let total_d = film_meta_opt
+                .as_ref()
+                .map(|(_, m)| m.duration)
+                .unwrap_or(5.0)
+                .max(0.5);
             let start_sec = s0.unwrap_or(0.0).clamp(0.0, (total_d - 0.1).max(0.0));
-            let end_sec = s1.unwrap_or((start_sec + 3.0).min(total_d)).clamp(start_sec + 0.08, total_d);
-            let n = ms.get("frames").and_then(Value::as_u64).unwrap_or(10).clamp(4, 10) as usize;
+            let end_sec = s1
+                .unwrap_or((start_sec + 3.0).min(total_d))
+                .clamp(start_sec + 0.08, total_d);
+            let n = ms
+                .get("frames")
+                .and_then(Value::as_u64)
+                .unwrap_or(10)
+                .clamp(4, 10) as usize;
             let max_end = (end_sec - 0.03).max(start_sec);
             for i in 0..n {
-                let ratio = if n <= 1 { 0.0 } else { i as f64 / (n - 1) as f64 };
-                timestamps.push(((start_sec + (max_end - start_sec) * ratio) * 1000.0).round() / 1000.0);
+                let ratio = if n <= 1 {
+                    0.0
+                } else {
+                    i as f64 / (n - 1) as f64
+                };
+                timestamps
+                    .push(((start_sec + (max_end - start_sec) * ratio) * 1000.0).round() / 1000.0);
             }
         }
-    } else if motion_strip_req.is_none() && arguments.get("motionStrip").and_then(Value::as_bool) == Some(true) {
+    } else if motion_strip_req.is_none()
+        && arguments.get("motionStrip").and_then(Value::as_bool) == Some(true)
+    {
         motion_strip_req = None;
     }
     let build_motion_strip = motion_strip_req.is_some()
@@ -190,7 +232,9 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
             })
             .unwrap_or_default();
         if !target_scenes.is_empty() {
-            if let Some(html_path) = crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir)) {
+            if let Some(html_path) =
+                crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir))
+            {
                 if let Some(film_root) = html_path.parent() {
                     let _ = (workspace_dir, film_root, &target_scenes, &html_path);
                 }
@@ -204,16 +248,12 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
         .get("passThreshold")
         .and_then(|v| v.as_f64())
         .map(|t| t.clamp(0.65, 0.99));
-    let visual_inspect_only = arguments
-        .get("visualInspectOnly")
-        .and_then(|v| v.as_bool());
+    let visual_inspect_only = arguments.get("visualInspectOnly").and_then(|v| v.as_bool());
     let include_full_res_frames = arguments
         .get("includeFullResFrames")
         .and_then(|v| v.as_bool());
 
-    let apply_motion_blur = arguments
-        .get("applyMotionBlur")
-        .and_then(|v| v.as_bool());
+    let apply_motion_blur = arguments.get("applyMotionBlur").and_then(|v| v.as_bool());
     let frames_per_shot = arguments
         .get("framesPerShot")
         .and_then(|v| v.as_u64())
@@ -325,8 +365,14 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                         .map(|w| format!(" Target worst scenes: {w}."))
                         .unwrap_or_default();
                     let reg_note = if regressed {
-                        let prev = cmp.get("previousOverall").and_then(Value::as_f64).unwrap_or(0.0);
-                        let cur = cmp.get("overallFidelity").and_then(Value::as_f64).unwrap_or(0.0);
+                        let prev = cmp
+                            .get("previousOverall")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0);
+                        let cur = cmp
+                            .get("overallFidelity")
+                            .and_then(Value::as_f64)
+                            .unwrap_or(0.0);
                         format!(" REGRESSION DETECTED ({prev:.3} -> {cur:.3}): revert ineffective patch before continuing.")
                     } else {
                         String::new()
@@ -367,10 +413,10 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                 res.identical_frames_warning.as_deref(),
                 motion_warning_owned.as_deref(),
             ]
-                .into_iter()
-                .flatten()
-                .map(|s| format!(" {}", s))
-                .collect();
+            .into_iter()
+            .flatten()
+            .map(|s| format!(" {}", s))
+            .collect();
             let has_runtime_errors = !res.runtime_errors.is_empty();
             // Standalone/hybrid HTML films (e.g. re-themed showreels) treat `compareToReference: true`
             // as advisory visual diagnostics unless the caller explicitly sets `passThreshold`.
@@ -549,7 +595,9 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                     );
                 }
             }
-            if let Some((_, progress)) = super::film_state::collect_active_film_scene_progress(workspace_dir) {
+            if let Some((_, progress)) =
+                super::film_state::collect_active_film_scene_progress(workspace_dir)
+            {
                 result["sceneProgress"] = progress.to_json();
                 let unfinished = progress.unfinished_scenes();
                 if !unfinished.is_empty() {
@@ -561,7 +609,11 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                         " Unfinished scenes remain on disk: {}. Implement every stub/missing scene and re-run capture_film_preview before finishing.",
                         list.join(", ")
                     );
-                    if let Some(prev_out) = result.get("output").and_then(Value::as_str).map(str::to_string) {
+                    if let Some(prev_out) = result
+                        .get("output")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                    {
                         result["output"] = json!(format!("{}{}", prev_out, note));
                     }
                 }

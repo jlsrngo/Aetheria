@@ -69,7 +69,8 @@ pub fn discover_workspace_plugin_rules_for_turn(workspace_dir: &str, prompt_text
     rendered
 }
 
-const EMBEDDED_AM_API_REFERENCE: &str = include_str!("../../../../../.aetheria/reference/AM_API.md");
+const EMBEDDED_AM_API_REFERENCE: &str =
+    include_str!("../../../../../.aetheria/reference/AM_API.md");
 
 /// Returns the `window.AM` runtime reference document for video / motion-designer turns.
 pub fn load_am_api_reference(workspace_dir: &str) -> String {
@@ -117,7 +118,9 @@ pub fn should_inject_am_api_reference(
         return true;
     }
     if !workspace_dir.trim().is_empty() {
-        if let Some(html_path) = crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir)) {
+        if let Some(html_path) =
+            crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir))
+        {
             if let Ok(html) = std::fs::read_to_string(&html_path) {
                 if html.to_ascii_lowercase().contains("aetheria-motion.js") {
                     return true;
@@ -211,11 +214,18 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
         .iter()
         .map(|n| {
             n.get("title").and_then(|v| v.as_str()).unwrap_or("").len()
-                + n.get("content").and_then(|v| v.as_str()).unwrap_or("").len()
+                + n.get("content")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .len()
         })
         .sum();
     let (mut kn_body, kn_kept, kn_total, kn_reduced) =
-        super::dynamic_context::filter_and_cap_knowledge(&active_kn, prompt_text, caps.knowledge_chars);
+        super::dynamic_context::filter_and_cap_knowledge(
+            &active_kn,
+            prompt_text,
+            caps.knowledge_chars,
+        );
     if kn_reduced && kn_total > 0 {
         crate::paths::log_engine(
             "context",
@@ -236,7 +246,11 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
         .map(|e| e.name.len() + e.description.len() + e.path.len() + 14)
         .sum();
     let (mut skills_block, sk_kept, sk_total, sk_reduced) =
-        super::dynamic_context::filter_and_cap_skills(&skill_entries, prompt_text, caps.skills_chars);
+        super::dynamic_context::filter_and_cap_skills(
+            &skill_entries,
+            prompt_text,
+            caps.skills_chars,
+        );
     if sk_reduced && sk_total > 0 {
         crate::paths::log_engine(
             "context",
@@ -256,11 +270,12 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
         .iter()
         .map(|r| r.plugin_name.len() + r.rule_name.len() + r.content.len() + 16)
         .sum();
-    let (mut rules_block, rl_kept, rl_reduced) = super::dynamic_context::filter_and_cap_plugin_rules(
-        &rule_entries,
-        prompt_text,
-        caps.plugin_rules_chars,
-    );
+    let (mut rules_block, rl_kept, rl_reduced) =
+        super::dynamic_context::filter_and_cap_plugin_rules(
+            &rule_entries,
+            prompt_text,
+            caps.plugin_rules_chars,
+        );
     if rl_reduced && !rule_entries.is_empty() {
         crate::paths::log_engine(
             "context",
@@ -351,10 +366,7 @@ pub fn render_turn_context_and_skills_blocks(workspace_dir: &str, prompt_text: &
                 &super::project_context::ContextQuery {
                     domains: Vec::new(),
                     entity_ids: Vec::new(),
-                    prompt_keywords: prompt_text
-                        .split_whitespace()
-                        .map(str::to_string)
-                        .collect(),
+                    prompt_keywords: prompt_text.split_whitespace().map(str::to_string).collect(),
                     max_tokens: Some(400),
                 },
             );

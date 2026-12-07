@@ -38,7 +38,10 @@ fn normalize_rel_target(workspace_dir: &str, raw: &str) -> Option<String> {
         .ok()
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|| trimmed.trim_start_matches("./").replace('\\', "/"));
-    let clean = rel.trim_start_matches("./").trim_start_matches('/').to_string();
+    let clean = rel
+        .trim_start_matches("./")
+        .trim_start_matches('/')
+        .to_string();
     (!clean.is_empty()).then_some(clean)
 }
 
@@ -75,7 +78,12 @@ fn collect_mutation_targets_for_batch(workspace_dir: &str, calls: &[PreparedCall
                     .unwrap_or("");
                 for line in patch.lines() {
                     let t = line.trim();
-                    for prefix in ["*** Add File:", "*** Update File:", "*** Delete File:", "*** Move to:"] {
+                    for prefix in [
+                        "*** Add File:",
+                        "*** Update File:",
+                        "*** Delete File:",
+                        "*** Move to:",
+                    ] {
                         if let Some(rest) = t.strip_prefix(prefix) {
                             if let Some(rel) = normalize_rel_target(workspace_dir, rest) {
                                 targets.insert(rel);
@@ -91,7 +99,8 @@ fn collect_mutation_targets_for_batch(workspace_dir: &str, calls: &[PreparedCall
                     }
                 }
             }
-            "film_scaffold" | "film_audio" | "universal_motion" | "physics_intent" | "rig_studio" => {
+            "film_scaffold" | "film_audio" | "universal_motion" | "physics_intent"
+            | "rig_studio" => {
                 for manifest in ["film.json", "index.html", "rig-film.json", "rig.json"] {
                     if std::path::Path::new(workspace_dir).join(manifest).is_file() {
                         targets.insert(manifest.to_string());
@@ -155,7 +164,10 @@ pub(crate) async fn execute_tool_batch(
         let tool_start = now_ms();
         crate::paths::log_engine(
             "tool",
-            &format!("🔧 Executing tool '{}' with input: {}", display_name, args_str),
+            &format!(
+                "🔧 Executing tool '{}' with input: {}",
+                display_name, args_str
+            ),
         );
 
         let policy_error = if tools_disabled || syntax_error.is_some() {
@@ -235,9 +247,15 @@ pub(crate) async fn execute_tool_batch(
         } else if let Some(err_msg) = &pc.policy_error {
             crate::paths::log_engine(
                 "tool",
-                &format!("🛑 Tool '{}' blocked by active profile: {}", pc.fn_name, err_msg),
+                &format!(
+                    "🛑 Tool '{}' blocked by active profile: {}",
+                    pc.fn_name, err_msg
+                ),
             );
-            (json!({ "ok": false, "error": err_msg, "blocked": true }), true)
+            (
+                json!({ "ok": false, "error": err_msg, "blocked": true }),
+                true,
+            )
         } else if let Some(warning) = &pc.loop_warning {
             crate::paths::log_engine(
                 "tool",
@@ -302,7 +320,8 @@ pub(crate) async fn execute_tool_batch(
     } else {
         futures_util::future::join_all(futures_vec).await
     };
-    let mut was_interrupted = crate::session::coordinator::is_session_interrupted(session_id).is_some();
+    let mut was_interrupted =
+        crate::session::coordinator::is_session_interrupted(session_id).is_some();
     let all_blocked = !results.is_empty()
         && results
             .iter()
@@ -316,9 +335,11 @@ pub(crate) async fn execute_tool_batch(
         let args_val = pc.args_val;
         let tool_start = pc.tool_start;
         if pc.loop_warning.is_none() && !tools_disabled {
-            if let Some(intervention) =
-                doom_loop_detector.record_outcome(&fn_name, &args_val, is_failed || pc.syntax_error.is_some())
-            {
+            if let Some(intervention) = doom_loop_detector.record_outcome(
+                &fn_name,
+                &args_val,
+                is_failed || pc.syntax_error.is_some(),
+            ) {
                 if let Some(obj) = tool_out.as_object_mut() {
                     obj.insert("harnessIntervention".to_string(), json!(intervention));
                 }
@@ -327,7 +348,11 @@ pub(crate) async fn execute_tool_batch(
         if tool_out.get("aborted").and_then(|v| v.as_bool()) == Some(true) {
             was_interrupted = true;
         }
-        if !tools_disabled && pc.syntax_error.is_none() && pc.policy_error.is_none() && pc.loop_warning.is_none() {
+        if !tools_disabled
+            && pc.syntax_error.is_none()
+            && pc.policy_error.is_none()
+            && pc.loop_warning.is_none()
+        {
             if let Some(ref mut turn_tx) = tx {
                 let cap_meta = caps.iter().find(|c| c.name == fn_name);
                 let norm = crate::tool::capability::normalize_tool_result(
@@ -513,13 +538,19 @@ mod tests {
         .await;
 
         assert_eq!(msgs_vision.len(), 2);
-        assert_eq!(msgs_vision[0].get("role").and_then(|v| v.as_str()), Some("tool"));
+        assert_eq!(
+            msgs_vision[0].get("role").and_then(|v| v.as_str()),
+            Some("tool")
+        );
         assert!(!msgs_vision[0]
             .get("content")
             .and_then(|v| v.as_str())
             .unwrap_or("")
             .contains("_vision_images"));
-        assert_eq!(msgs_vision[1].get("role").and_then(|v| v.as_str()), Some("user"));
+        assert_eq!(
+            msgs_vision[1].get("role").and_then(|v| v.as_str()),
+            Some("user")
+        );
         let img_url = msgs_vision[1]
             .pointer("/content/1/image_url/url")
             .and_then(|v| v.as_str())
@@ -545,17 +576,18 @@ mod tests {
         .await;
 
         assert_eq!(msgs_text_only.len(), 1);
-        assert_eq!(msgs_text_only[0].get("role").and_then(|v| v.as_str()), Some("tool"));
+        assert_eq!(
+            msgs_text_only[0].get("role").and_then(|v| v.as_str()),
+            Some("tool")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn tool_batch_validates_contracts_and_checkpoints_turn_transaction_for_undo() {
-        let dir = std::env::temp_dir().join(format!(
-            "aetheria_tb_tx_val_{}",
-            crate::paths::gen_id("tb")
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_tb_tx_val_{}", crate::paths::gen_id("tb")));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("src")).unwrap();
         let target = dir.join("src/Scene.html");
@@ -623,13 +655,16 @@ mod tests {
         .await;
         let rep = tx.commit();
         assert!(rep.committed);
-        assert!(std::fs::read_to_string(&target).unwrap().contains("Updated"));
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("Updated"));
 
         let undone = crate::session::agent_turn::transaction::undo_last_turn(&ws).unwrap();
         assert_eq!(undone.turn_id, "turn_tb_1");
-        assert!(std::fs::read_to_string(&target).unwrap().contains("Original"));
+        assert!(std::fs::read_to_string(&target)
+            .unwrap()
+            .contains("Original"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

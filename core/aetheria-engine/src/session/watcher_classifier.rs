@@ -36,7 +36,19 @@ const INTERNAL_DELIVERABLES: &[&str] = &[
 pub(crate) fn is_supported_document_ext(ext: &str) -> bool {
     matches!(
         ext,
-        "pdf" | "xlsx" | "xls" | "csv" | "docx" | "doc" | "pptx" | "txt" | "md" | "png" | "jpg" | "jpeg" | "webp"
+        "pdf"
+            | "xlsx"
+            | "xls"
+            | "csv"
+            | "docx"
+            | "doc"
+            | "pptx"
+            | "txt"
+            | "md"
+            | "png"
+            | "jpg"
+            | "jpeg"
+            | "webp"
     )
 }
 
@@ -126,4 +138,3 @@ pub fn classify_document(filename: &str, full_path: &str, size_bytes: u64) -> De
         suggested_playbook_id: suggested_playbook_id.to_string(),
     }
 }
-

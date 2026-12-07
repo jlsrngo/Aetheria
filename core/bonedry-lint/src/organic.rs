@@ -6,7 +6,11 @@ use bonedry_core::{Clip, LintIssue, LintReport, LintSeverity, RigGraph};
 /// - Travel-cancelled `FOOT_SLIDE` and `FLOOR_PENETRATION`
 /// - `SKIN_WEIGHT_SUM` normalization check
 /// - `SKIN_COLLAPSE` candy-wrapper triangle pinch detector across deformed poses
-pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &LintConfig) -> LintReport {
+pub fn check_organic_and_skinning(
+    rig: &RigGraph,
+    clip: Option<&Clip>,
+    cfg: &LintConfig,
+) -> LintReport {
     let mut report = LintReport::default();
 
     // 1. Skin weight normalization check (static bind check)
@@ -97,7 +101,11 @@ pub fn check_organic_and_skinning(rig: &RigGraph, clip: Option<&Clip>, cfg: &Lin
                     }
 
                     // Stance detection: both endpoints grounded & vertical speed small
-                    if p0.z <= stance_z_max && p1.z <= stance_z_max && z_mid <= stance_z_max && vz <= 0.15 {
+                    if p0.z <= stance_z_max
+                        && p1.z <= stance_z_max
+                        && z_mid <= stance_z_max
+                        && vz <= 0.15
+                    {
                         let vx = (p1.x - p0.x) / dt;
                         let vy = (p1.y - p0.y) / dt;
                         // Cancel declared forward travel speed for in-place walk cycles

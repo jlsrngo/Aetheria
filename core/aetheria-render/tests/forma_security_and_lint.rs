@@ -18,7 +18,10 @@ fn repo_root() -> PathBuf {
 #[test]
 fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
     let mut sess = FormaSceneSession::new();
-    assert!(!sess.scene.allow_fs_import, "sandbox must disable fs import");
+    assert!(
+        !sess.scene.allow_fs_import,
+        "sandbox must disable fs import"
+    );
 
     // Arbitrary OS/relative file loads must be rejected
     for bad in [
@@ -50,10 +53,16 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
     let _ = std::fs::remove_dir_all(&tmp);
 
     // > 64 KiB script must be rejected
-    let huge = format!("b = box(1,1,1)\n{}", "# pad\n".repeat(MAX_FORMA_SCRIPT_BYTES / 5));
+    let huge = format!(
+        "b = box(1,1,1)\n{}",
+        "# pad\n".repeat(MAX_FORMA_SCRIPT_BYTES / 5)
+    );
     assert!(huge.len() > MAX_FORMA_SCRIPT_BYTES);
     let err_sz = sess.eval_script(Dialect::Pipe, &huge, true).unwrap_err();
-    assert!(err_sz.contains("64 KiB"), "expected 64 KiB limit error, got: {err_sz}");
+    assert!(
+        err_sz.contains("64 KiB"),
+        "expected 64 KiB limit error, got: {err_sz}"
+    );
 
     // > MAX_GENERATED_TRIS must be rejected cleanly
     let mut sess_tri = FormaSceneSession::new();
@@ -105,14 +114,23 @@ fn g3_no_unsandboxed_scene_new_and_no_deleted_modeler_refs() {
             if p.is_dir() {
                 stack.push(p);
             } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
-                let rel = p.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
+                let rel = p
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/");
                 let text = std::fs::read_to_string(&p).unwrap();
                 for (ln, line) in text.lines().enumerate() {
-                    if line.contains("Scene::new()") && rel != "core/aetheria-render/src/parametric/forma_bridge.rs" {
+                    if line.contains("Scene::new()")
+                        && rel != "core/aetheria-render/src/parametric/forma_bridge.rs"
+                    {
                         scene_new_sites.push(format!("{rel}:{}", ln + 1));
                     }
                     for tok in forbidden {
-                        if line.contains(tok) && !line.contains("!unconf[\"error\"]") && !line.contains("removed visual_hull") {
+                        if line.contains(tok)
+                            && !line.contains("!unconf[\"error\"]")
+                            && !line.contains("removed visual_hull")
+                        {
                             bad_refs.push(format!("{rel}:{}: {tok}", ln + 1));
                         }
                     }
@@ -120,8 +138,16 @@ fn g3_no_unsandboxed_scene_new_and_no_deleted_modeler_refs() {
             }
         }
     }
-    assert!(scene_new_sites.is_empty(), "unsandboxed Scene::new() found: {:?}", scene_new_sites);
-    assert!(bad_refs.is_empty(), "deleted modeler refs found: {:?}", bad_refs);
+    assert!(
+        scene_new_sites.is_empty(),
+        "unsandboxed Scene::new() found: {:?}",
+        scene_new_sites
+    );
+    assert!(
+        bad_refs.is_empty(),
+        "deleted modeler refs found: {:?}",
+        bad_refs
+    );
     assert!(!Path::new(&root.join("scripts/test-rig-cutout-e2e.mjs")).exists());
     assert!(!Path::new(&root.join("scripts/test-part-tree-skin-e2e.mjs")).exists());
     assert!(!Path::new(&root.join("scripts/blender/rig_visual_hull_template.py")).exists());

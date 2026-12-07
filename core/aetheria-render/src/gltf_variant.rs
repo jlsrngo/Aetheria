@@ -72,9 +72,13 @@ impl GltfVariantSpec {
         for (i, r) in self.recolors.iter().enumerate() {
             let mat = r.material.trim();
             if mat.is_empty() || mat.contains("..") {
-                return Err(format!("[PERIKSA] variant.recolors[{i}].material tidak valid"));
+                return Err(format!(
+                    "[PERIKSA] variant.recolors[{i}].material tidak valid"
+                ));
             }
-            if !known_lower.is_empty() && !known_lower.iter().any(|k| k == &mat.to_ascii_lowercase()) {
+            if !known_lower.is_empty()
+                && !known_lower.iter().any(|k| k == &mat.to_ascii_lowercase())
+            {
                 return Err(format!(
                     "[PERIKSA] variant.recolors[{i}].material='{}' tidak dikenal (nilai valid: [{}])",
                     mat,
@@ -105,11 +109,18 @@ impl GltfVariantSpec {
                 ));
             }
             let mat = d.material.trim();
-            if !known_lower.is_empty() && !known_lower.iter().any(|k| k == &mat.to_ascii_lowercase()) {
+            if !known_lower.is_empty()
+                && !known_lower.iter().any(|k| k == &mat.to_ascii_lowercase())
+            {
                 return Err(format!(
                     "[PERIKSA] variant.decals[{i}].material='{}' tidak dikenal (nilai valid: [{}])",
                     mat,
-                    known_materials.iter().take(20).cloned().collect::<Vec<_>>().join(", ")
+                    known_materials
+                        .iter()
+                        .take(20)
+                        .cloned()
+                        .collect::<Vec<_>>()
+                        .join(", ")
                 ));
             }
             let [u0, v0, u1, v1] = d.uv_rect;
@@ -166,7 +177,11 @@ fn hsv_to_rgb(h: f32, s: f32, v: f32) -> (f32, f32, f32) {
     } else {
         (c, 0.0, x)
     };
-    ((r1 + m).clamp(0.0, 1.0), (g1 + m).clamp(0.0, 1.0), (b1 + m).clamp(0.0, 1.0))
+    (
+        (r1 + m).clamp(0.0, 1.0),
+        (g1 + m).clamp(0.0, 1.0),
+        (b1 + m).clamp(0.0, 1.0),
+    )
 }
 
 /// Applies deterministic CPU HSV + tint recolor onto a copied RGBA8 buffer.
@@ -248,8 +263,10 @@ pub fn composite_decal_onto_rgba(
             let di = (y * dst_w as usize + x) * 4;
             let inv = 1.0 - sa;
             dst_rgba[di] = (src_rgba[si] as f32 * sa + dst_rgba[di] as f32 * inv).round() as u8;
-            dst_rgba[di + 1] = (src_rgba[si + 1] as f32 * sa + dst_rgba[di + 1] as f32 * inv).round() as u8;
-            dst_rgba[di + 2] = (src_rgba[si + 2] as f32 * sa + dst_rgba[di + 2] as f32 * inv).round() as u8;
+            dst_rgba[di + 1] =
+                (src_rgba[si + 1] as f32 * sa + dst_rgba[di + 1] as f32 * inv).round() as u8;
+            dst_rgba[di + 2] =
+                (src_rgba[si + 2] as f32 * sa + dst_rgba[di + 2] as f32 * inv).round() as u8;
             dst_rgba[di + 3] = dst_rgba[di + 3].max(src_rgba[si + 3]);
         }
     }
@@ -348,22 +365,44 @@ pub fn measure_proportion_scale_experiment(
     let mut max_disp = 0.0f32;
     for (ni, node) in model.nodes.iter().enumerate() {
         let Some(mi) = node.mesh_idx else { continue };
-        let Some(mesh_def) = model.meshes.get(mi) else { continue };
-        let mats_base: Option<Vec<glam::Mat4>> = node.skin_idx.and_then(|si| model.skins.get(si)).map(|s| {
-            s.joints.iter().enumerate().map(|(ji, &jn)| {
-                wm_base[jn] * s.inverse_bind_matrices.get(ji).copied().unwrap_or(glam::Mat4::IDENTITY)
-            }).collect()
-        });
-        let mats_mod: Option<Vec<glam::Mat4>> = node.skin_idx.and_then(|si| model.skins.get(si)).map(|s| {
-            s.joints.iter().enumerate().map(|(ji, &jn)| {
-                wm_mod[jn] * s.inverse_bind_matrices.get(ji).copied().unwrap_or(glam::Mat4::IDENTITY)
-            }).collect()
-        });
+        let Some(mesh_def) = model.meshes.get(mi) else {
+            continue;
+        };
+        let mats_base: Option<Vec<glam::Mat4>> =
+            node.skin_idx.and_then(|si| model.skins.get(si)).map(|s| {
+                s.joints
+                    .iter()
+                    .enumerate()
+                    .map(|(ji, &jn)| {
+                        wm_base[jn]
+                            * s.inverse_bind_matrices
+                                .get(ji)
+                                .copied()
+                                .unwrap_or(glam::Mat4::IDENTITY)
+                    })
+                    .collect()
+            });
+        let mats_mod: Option<Vec<glam::Mat4>> =
+            node.skin_idx.and_then(|si| model.skins.get(si)).map(|s| {
+                s.joints
+                    .iter()
+                    .enumerate()
+                    .map(|(ji, &jn)| {
+                        wm_mod[jn]
+                            * s.inverse_bind_matrices
+                                .get(ji)
+                                .copied()
+                                .unwrap_or(glam::Mat4::IDENTITY)
+                    })
+                    .collect()
+            });
         for prim in &mesh_def.primitives {
             for i in 0..prim.positions.len() {
                 let p = Vec3::from_array(prim.positions[i]);
                 let eval = |mats: Option<&[glam::Mat4]>, nm: glam::Mat4| -> Vec3 {
-                    if let (Some(ms), Some(&js), Some(&ws)) = (mats, prim.joints.get(i), prim.weights.get(i)) {
+                    if let (Some(ms), Some(&js), Some(&ws)) =
+                        (mats, prim.joints.get(i), prim.weights.get(i))
+                    {
                         let mut acc = Vec3::ZERO;
                         let mut wt = 0.0;
                         for k in 0..4 {
@@ -372,7 +411,11 @@ pub fn measure_proportion_scale_experiment(
                                 wt += ws[k];
                             }
                         }
-                        if wt > 1e-4 { acc / wt } else { nm.transform_point3(p) }
+                        if wt > 1e-4 {
+                            acc / wt
+                        } else {
+                            nm.transform_point3(p)
+                        }
                     } else {
                         nm.transform_point3(p)
                     }
@@ -443,13 +486,21 @@ mod tests {
 
         let mut buf_b = recolor_rgba_copy(&tex, &recolor).expect("recolor b");
         composite_decal_onto_rgba(&mut buf_b, 2048, 2048, &decal).expect("decal b");
-        assert_eq!(fnv1a_64(&buf_a), fnv1a_64(&buf_b), "G1 CPU hash must be identical");
+        assert_eq!(
+            fnv1a_64(&buf_a),
+            fnv1a_64(&buf_b),
+            "G1 CPU hash must be identical"
+        );
     }
 
     #[test]
     fn g2_variant_validator_rejects_12_adversarial_inputs() {
         let known = vec!["Tops_01_CLOTH".to_string(), "Hair_00_HAIR".to_string()];
-        let good_paint = PaintSpec { version: 1, size: [64, 64], ops: vec![] };
+        let good_paint = PaintSpec {
+            version: 1,
+            size: [64, 64],
+            ops: vec![],
+        };
         let good_decal = |id: &str| MaterialDecalSpec {
             id: id.into(),
             material: "Tops_01_CLOTH".into(),
@@ -458,42 +509,154 @@ mod tests {
         };
 
         // 1. > 16 decals
-        let v = GltfVariantSpec { recolors: vec![], decals: (0..17).map(|i| good_decal(&format!("d{i}"))).collect() };
+        let v = GltfVariantSpec {
+            recolors: vec![],
+            decals: (0..17).map(|i| good_decal(&format!("d{i}"))).collect(),
+        };
         assert!(v.validate(&known).unwrap_err().contains("[PERIKSA]"));
         // 2. duplicate decal id
-        let v = GltfVariantSpec { recolors: vec![], decals: vec![good_decal("dup"), good_decal("dup")] };
+        let v = GltfVariantSpec {
+            recolors: vec![],
+            decals: vec![good_decal("dup"), good_decal("dup")],
+        };
         assert!(v.validate(&known).unwrap_err().contains("[PERIKSA]"));
         // 3. unknown decal material
-        let mut d = good_decal("x"); d.material = "UnknownMat".into();
-        assert!(GltfVariantSpec { recolors: vec![], decals: vec![d] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let mut d = good_decal("x");
+        d.material = "UnknownMat".into();
+        assert!(GltfVariantSpec {
+            recolors: vec![],
+            decals: vec![d]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 4. uv_rect out of bounds
-        let mut d = good_decal("x"); d.uv_rect = [-0.1, 0.0, 0.5, 0.5];
-        assert!(GltfVariantSpec { recolors: vec![], decals: vec![d] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let mut d = good_decal("x");
+        d.uv_rect = [-0.1, 0.0, 0.5, 0.5];
+        assert!(GltfVariantSpec {
+            recolors: vec![],
+            decals: vec![d]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 5. uv_rect inverted
-        let mut d = good_decal("x"); d.uv_rect = [0.6, 0.1, 0.4, 0.5];
-        assert!(GltfVariantSpec { recolors: vec![], decals: vec![d] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let mut d = good_decal("x");
+        d.uv_rect = [0.6, 0.1, 0.4, 0.5];
+        assert!(GltfVariantSpec {
+            recolors: vec![],
+            decals: vec![d]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 6. uv_rect NaN
-        let mut d = good_decal("x"); d.uv_rect = [f32::NAN, 0.1, 0.4, 0.5];
-        assert!(GltfVariantSpec { recolors: vec![], decals: vec![d] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let mut d = good_decal("x");
+        d.uv_rect = [f32::NAN, 0.1, 0.4, 0.5];
+        assert!(GltfVariantSpec {
+            recolors: vec![],
+            decals: vec![d]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 7. unknown recolor material
-        let r = MaterialRecolorSpec { material: "Missing".into(), hue_shift_deg: 0.0, sat_scale: 1.0, val_scale: 1.0, tint_hex: None, tint_strength: 0.0 };
-        assert!(GltfVariantSpec { recolors: vec![r], decals: vec![] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let r = MaterialRecolorSpec {
+            material: "Missing".into(),
+            hue_shift_deg: 0.0,
+            sat_scale: 1.0,
+            val_scale: 1.0,
+            tint_hex: None,
+            tint_strength: 0.0,
+        };
+        assert!(GltfVariantSpec {
+            recolors: vec![r],
+            decals: vec![]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 8. path traversal in material
-        let r = MaterialRecolorSpec { material: "../etc".into(), hue_shift_deg: 0.0, sat_scale: 1.0, val_scale: 1.0, tint_hex: None, tint_strength: 0.0 };
-        assert!(GltfVariantSpec { recolors: vec![r], decals: vec![] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let r = MaterialRecolorSpec {
+            material: "../etc".into(),
+            hue_shift_deg: 0.0,
+            sat_scale: 1.0,
+            val_scale: 1.0,
+            tint_hex: None,
+            tint_strength: 0.0,
+        };
+        assert!(GltfVariantSpec {
+            recolors: vec![r],
+            decals: vec![]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 9. NaN hue
-        let r = MaterialRecolorSpec { material: "Tops_01_CLOTH".into(), hue_shift_deg: f32::NAN, sat_scale: 1.0, val_scale: 1.0, tint_hex: None, tint_strength: 0.0 };
-        assert!(GltfVariantSpec { recolors: vec![r], decals: vec![] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let r = MaterialRecolorSpec {
+            material: "Tops_01_CLOTH".into(),
+            hue_shift_deg: f32::NAN,
+            sat_scale: 1.0,
+            val_scale: 1.0,
+            tint_hex: None,
+            tint_strength: 0.0,
+        };
+        assert!(GltfVariantSpec {
+            recolors: vec![r],
+            decals: vec![]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 10. Inf sat_scale
-        let r = MaterialRecolorSpec { material: "Tops_01_CLOTH".into(), hue_shift_deg: 0.0, sat_scale: f32::INFINITY, val_scale: 1.0, tint_hex: None, tint_strength: 0.0 };
-        assert!(GltfVariantSpec { recolors: vec![r], decals: vec![] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let r = MaterialRecolorSpec {
+            material: "Tops_01_CLOTH".into(),
+            hue_shift_deg: 0.0,
+            sat_scale: f32::INFINITY,
+            val_scale: 1.0,
+            tint_hex: None,
+            tint_strength: 0.0,
+        };
+        assert!(GltfVariantSpec {
+            recolors: vec![r],
+            decals: vec![]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 11. tint_strength > 1
-        let r = MaterialRecolorSpec { material: "Tops_01_CLOTH".into(), hue_shift_deg: 0.0, sat_scale: 1.0, val_scale: 1.0, tint_hex: None, tint_strength: 1.5 };
-        assert!(GltfVariantSpec { recolors: vec![r], decals: vec![] }.validate(&known).unwrap_err().contains("[PERIKSA]"));
+        let r = MaterialRecolorSpec {
+            material: "Tops_01_CLOTH".into(),
+            hue_shift_deg: 0.0,
+            sat_scale: 1.0,
+            val_scale: 1.0,
+            tint_hex: None,
+            tint_strength: 1.5,
+        };
+        assert!(GltfVariantSpec {
+            recolors: vec![r],
+            decals: vec![]
+        }
+        .validate(&known)
+        .unwrap_err()
+        .contains("[PERIKSA]"));
         // 12. oversized texture rejected
-        let huge = GltfTexture { width: 4096, height: 4096, rgba: vec![] };
-        let r = MaterialRecolorSpec { material: "Tops_01_CLOTH".into(), hue_shift_deg: 0.0, sat_scale: 1.0, val_scale: 1.0, tint_hex: None, tint_strength: 0.0 };
-        assert!(recolor_rgba_copy(&huge, &r).unwrap_err().contains("[PERIKSA]"));
+        let huge = GltfTexture {
+            width: 4096,
+            height: 4096,
+            rgba: vec![],
+        };
+        let r = MaterialRecolorSpec {
+            material: "Tops_01_CLOTH".into(),
+            hue_shift_deg: 0.0,
+            sat_scale: 1.0,
+            val_scale: 1.0,
+            tint_hex: None,
+            tint_strength: 0.0,
+        };
+        assert!(recolor_rgba_copy(&huge, &r)
+            .unwrap_err()
+            .contains("[PERIKSA]"));
     }
 
     #[test]
@@ -504,9 +667,15 @@ mod tests {
             for x in 0..8 {
                 let i = (y * 8 + x) * 4;
                 if y < 4 {
-                    rgba[i] = 0x20; rgba[i + 1] = 0x40; rgba[i + 2] = 0xd0; rgba[i + 3] = 255;
+                    rgba[i] = 0x20;
+                    rgba[i + 1] = 0x40;
+                    rgba[i + 2] = 0xd0;
+                    rgba[i + 3] = 255;
                 } else {
-                    rgba[i] = 0xe0; rgba[i + 1] = 0xa0; rgba[i + 2] = 0x20; rgba[i + 3] = 255;
+                    rgba[i] = 0xe0;
+                    rgba[i + 1] = 0xa0;
+                    rgba[i + 2] = 0x20;
+                    rgba[i + 3] = 255;
                 }
             }
         }

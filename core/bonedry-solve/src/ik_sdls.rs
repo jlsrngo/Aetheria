@@ -156,7 +156,11 @@ pub fn solve_sdls_ik(
 
             // Clamp step error per effector to keep linear approximation well-behaved.
             let w = target.weight.max(1e-6);
-            let clamped = if dist > 0.5 { err_v * (0.5 / dist) } else { err_v } * w;
+            let clamped = if dist > 0.5 {
+                err_v * (0.5 / dist)
+            } else {
+                err_v
+            } * w;
             e[3 * ell] = clamped.x;
             e[3 * ell + 1] = clamped.y;
             e[3 * ell + 2] = clamped.z;
@@ -247,7 +251,11 @@ pub fn solve_sdls_ik(
                 }
                 m_i /= sigma_i;
 
-                let ratio = if m_i > 1e-12 { (n_i / m_i).min(1.0) } else { 1.0 };
+                let ratio = if m_i > 1e-12 {
+                    (n_i / m_i).min(1.0)
+                } else {
+                    1.0
+                };
                 let gamma_i = ratio * config.gamma_max;
 
                 let mut phi_i = vec![0.0; n];
@@ -317,8 +325,14 @@ pub fn solve_sdls_ik(
                     continue;
                 }
                 match rig.joints[jid.0].kind {
-                    JointKind::Hinge { range: Some((lo, hi)), .. }
-                    | JointKind::Slider { range: Some((lo, hi)), .. } => {
+                    JointKind::Hinge {
+                        range: Some((lo, hi)),
+                        ..
+                    }
+                    | JointKind::Slider {
+                        range: Some((lo, hi)),
+                        ..
+                    } => {
                         if (q[jid.0] <= lo + 1e-7 && dq_total[col] < -1e-9)
                             || (q[jid.0] >= hi - 1e-7 && dq_total[col] > 1e-9)
                         {
@@ -351,8 +365,14 @@ pub fn solve_sdls_ik(
         for (col, &jid) in active_joints.iter().enumerate() {
             q[jid.0] += dq_total[col];
             match rig.joints[jid.0].kind {
-                JointKind::Hinge { range: Some((lo, hi)), .. }
-                | JointKind::Slider { range: Some((lo, hi)), .. } => {
+                JointKind::Hinge {
+                    range: Some((lo, hi)),
+                    ..
+                }
+                | JointKind::Slider {
+                    range: Some((lo, hi)),
+                    ..
+                } => {
                     q[jid.0] = q[jid.0].clamp(lo, hi);
                 }
                 _ => {}

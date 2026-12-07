@@ -139,7 +139,10 @@ impl MotionEngineRegistry {
     }
 
     /// Finds engines that provide a given capability and returns the highest-readiness match first.
-    pub fn find_for_capability(&self, cap: MotionCapabilityId) -> Vec<&SpecializedEngineDescriptor> {
+    pub fn find_for_capability(
+        &self,
+        cap: MotionCapabilityId,
+    ) -> Vec<&SpecializedEngineDescriptor> {
         let mut matches: Vec<&SpecializedEngineDescriptor> = self
             .engines
             .iter()
@@ -168,10 +171,7 @@ impl MotionEngineRegistry {
                 continue;
             }
             let candidates = self.find_for_capability(cap);
-            let usable = candidates
-                .iter()
-                .copied()
-                .find(|e| e.readiness.is_usable());
+            let usable = candidates.iter().copied().find(|e| e.readiness.is_usable());
 
             let Some(engine) = usable else {
                 let status_note = candidates
@@ -254,7 +254,9 @@ impl MotionEngineRegistry {
         }
 
         if ordered.len() != chosen_by_id.len() {
-            return Err("[PERIKSA] Cyclic dependency detected among selected motion engines".to_string());
+            return Err(
+                "[PERIKSA] Cyclic dependency detected among selected motion engines".to_string(),
+            );
         }
 
         Ok(ordered)
@@ -268,10 +270,7 @@ impl MotionEngineRegistry {
         let mut caps = Vec::with_capacity(names.len());
         for &raw in names {
             let Some(cap) = MotionCapabilityId::from_name(raw) else {
-                return Err(format!(
-                    "[PERIKSA] Unknown motion capability '{}'",
-                    raw
-                ));
+                return Err(format!("[PERIKSA] Unknown motion capability '{}'", raw));
             };
             caps.push(cap);
         }
@@ -542,7 +541,10 @@ pub fn describe_physics_topic() -> String {
     for eng in reg.engines {
         if matches!(
             eng.id.as_str(),
-            "engine.physics_rapier" | "engine.cloth_sim" | "engine.particles_3d" | "engine.vrm_spring"
+            "engine.physics_rapier"
+                | "engine.cloth_sim"
+                | "engine.particles_3d"
+                | "engine.vrm_spring"
         ) {
             lines.push(format!("- {} [{:?}]: {}", eng.id, eng.readiness, eng.notes));
         }
@@ -565,9 +567,15 @@ mod tests {
         assert!(ids.contains(&"engine.ik"));
         assert!(ids.contains(&"engine.physics_rapier"));
         assert!(ids.contains(&"engine.facial_lipsync"));
-        let loco_idx = ids.iter().position(|&id| id == "engine.locomotion").unwrap();
+        let loco_idx = ids
+            .iter()
+            .position(|&id| id == "engine.locomotion")
+            .unwrap();
         let ik_idx = ids.iter().position(|&id| id == "engine.ik").unwrap();
-        assert!(loco_idx < ik_idx, "dependency locomotion must execute before ik");
+        assert!(
+            loco_idx < ik_idx,
+            "dependency locomotion must execute before ik"
+        );
     }
 
     #[test]
@@ -585,20 +593,42 @@ mod tests {
         let reg = discover_motion_engines();
         assert!(reg.engines().len() >= 11);
         for eng in reg.engines() {
-            assert!(!eng.provides_capabilities.is_empty(), "empty caps on {}", eng.id);
-            assert!(!eng.ownership_targets.is_empty(), "empty ownership on {}", eng.id);
-            assert!(!eng.adapter_entrypoint.is_empty(), "empty entrypoint on {}", eng.id);
+            assert!(
+                !eng.provides_capabilities.is_empty(),
+                "empty caps on {}",
+                eng.id
+            );
+            assert!(
+                !eng.ownership_targets.is_empty(),
+                "empty ownership on {}",
+                eng.id
+            );
+            assert!(
+                !eng.adapter_entrypoint.is_empty(),
+                "empty entrypoint on {}",
+                eng.id
+            );
         }
     }
 
     #[test]
     fn p26_f8_registry_capabilities_and_describe_physics_under_2kib() {
         let reg = discover_motion_engines();
-        assert!(!reg.find_for_capability(MotionCapabilityId::StaticMeshCollision).is_empty());
-        assert!(!reg.find_for_capability(MotionCapabilityId::BoneCollidedCloth).is_empty());
-        assert!(!reg.find_for_capability(MotionCapabilityId::ParticleEmitter3d).is_empty());
+        assert!(!reg
+            .find_for_capability(MotionCapabilityId::StaticMeshCollision)
+            .is_empty());
+        assert!(!reg
+            .find_for_capability(MotionCapabilityId::BoneCollidedCloth)
+            .is_empty());
+        assert!(!reg
+            .find_for_capability(MotionCapabilityId::ParticleEmitter3d)
+            .is_empty());
         let desc = describe_physics_topic();
-        assert!(desc.len() <= 2048, "describe_physics_topic {} bytes > 2048", desc.len());
+        assert!(
+            desc.len() <= 2048,
+            "describe_physics_topic {} bytes > 2048",
+            desc.len()
+        );
         assert!(desc.contains("footstep_dust"));
     }
 }

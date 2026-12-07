@@ -47,7 +47,16 @@ pub fn evaluate_swatch_bundle(compiled: &CompiledGraph, size: u32) -> MaterialBu
                 tags: Default::default(),
             };
             let res = compiled.evaluate(&sample);
-            albedo.set(x, y, [res.base_color[0], res.base_color[1], res.base_color[2], res.opacity]);
+            albedo.set(
+                x,
+                y,
+                [
+                    res.base_color[0],
+                    res.base_color[1],
+                    res.base_color[2],
+                    res.opacity,
+                ],
+            );
 
             let rm_idx = ((y as usize) * w + (x as usize)) * 4;
             rm.pixels[rm_idx] = clamp_u8(res.ao);
@@ -68,8 +77,10 @@ pub fn evaluate_swatch_bundle(compiled: &CompiledGraph, size: u32) -> MaterialBu
             sym.position_obj[1] += step;
             sym.position_world[1] += step;
 
-            let dh_dt = (compiled.evaluate_height(&sxp) - compiled.evaluate_height(&sxm)) / (2.0 * step);
-            let dh_db = (compiled.evaluate_height(&syp) - compiled.evaluate_height(&sym)) / (2.0 * step);
+            let dh_dt =
+                (compiled.evaluate_height(&sxp) - compiled.evaluate_height(&sxm)) / (2.0 * step);
+            let dh_db =
+                (compiled.evaluate_height(&syp) - compiled.evaluate_height(&sym)) / (2.0 * step);
             let len = (dh_dt * dh_dt + dh_db * dh_db + 1.0).sqrt().max(1e-6);
             normal.set(
                 x,

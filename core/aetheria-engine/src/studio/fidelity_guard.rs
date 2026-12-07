@@ -71,7 +71,10 @@ fn check_source_for_cheat_patterns(rel_path: &str, text: &str, violations: &mut 
         }
     }
 
-    if lower.contains("<video") || lower.contains("createelement('video')") || lower.contains("createelement(\"video\")") {
+    if lower.contains("<video")
+        || lower.contains("createelement('video')")
+        || lower.contains("createelement(\"video\")")
+    {
         violations.push(format!(
             "{rel_path}: <video> element replay is forbidden; reconstruct motion deterministically via Canvas/SVG/WebGL + window.renderAt(t)"
         ));
@@ -137,7 +140,14 @@ pub fn validate_film_anti_cheat(film_root: &Path) -> AntiCheatReport {
                 let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
                 if matches!(
                     name.to_ascii_lowercase().as_str(),
-                    "aetheria-motion.js" | "aetheria-post.js" | "aetheria-stage.js" | "aetheria-tracks.js" | "aetheria-behaviors.js" | "aetheria-shapes-text.js" | "story-camera.js" | "three.min.js"
+                    "aetheria-motion.js"
+                        | "aetheria-post.js"
+                        | "aetheria-stage.js"
+                        | "aetheria-tracks.js"
+                        | "aetheria-behaviors.js"
+                        | "aetheria-shapes-text.js"
+                        | "story-camera.js"
+                        | "three.min.js"
                 ) {
                     continue;
                 }
@@ -245,8 +255,7 @@ pub fn reconcile_per_scene_snapshots_and_rollback(
             }
             let sid = k.trim_start_matches(&prefix);
             if !evaluated_scenes.is_empty()
-                && parse_scene_number_from_id(sid)
-                    .is_some_and(|n| !evaluated_scenes.contains(&n))
+                && parse_scene_number_from_id(sid).is_some_and(|n| !evaluated_scenes.contains(&n))
             {
                 continue;
             }
@@ -342,10 +351,7 @@ pub fn record_fidelity_score(project_key: &str, overall: f64) -> FidelityHistory
 
 /// Maps comparison `worstFrames` to exact scene IDs and script paths from `film.json` / `style.json`
 /// so refinement prompts target only low-scoring scenes rather than rewriting the whole project.
-pub fn build_target_worst_scenes(
-    film_root: &Path,
-    comparison: &Value,
-) -> Vec<Value> {
+pub fn build_target_worst_scenes(film_root: &Path, comparison: &Value) -> Vec<Value> {
     let source_frames: Vec<&Value> = comparison
         .get("perFrame")
         .and_then(Value::as_array)
@@ -383,7 +389,10 @@ pub fn build_target_worst_scenes(
     // Rank weakness combining combinedScore, edge deficit, and structural/text flags so dark-backdrop scenes
     // with spilled containers, clipped text, wrong active words, or wrong bbox scale/position always surface.
     let weakness_rank = |f: &Value| -> f64 {
-        let comb = f.get("combinedScore").and_then(Value::as_f64).unwrap_or(0.5);
+        let comb = f
+            .get("combinedScore")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.5);
         let edge_penalty = match f.get("edgeSimilarity").and_then(Value::as_f64) {
             Some(e) if e < 0.35 => (0.35 - e) * 0.65,
             _ => 0.0,
@@ -408,7 +417,10 @@ pub fn build_target_worst_scenes(
         HashMap::new();
     for wf in &source_frames {
         let ts = wf.get("timestamp").and_then(Value::as_f64).unwrap_or(0.0);
-        let hint_scene_id = wf.get("sceneId").and_then(Value::as_str).map(str::to_string);
+        let hint_scene_id = wf
+            .get("sceneId")
+            .and_then(Value::as_str)
+            .map(str::to_string);
         let matched = manifest_scenes
             .iter()
             .find(|(id, _, s, e)| {
@@ -420,9 +432,7 @@ pub fn build_target_worst_scenes(
             Some((id, script, _, _)) => (Some(id), Some(script)),
             None => (hint_scene_id, None),
         };
-        let dedup_key = scene_id
-            .clone()
-            .unwrap_or_else(|| format!("t={:.2}", ts));
+        let dedup_key = scene_id.clone().unwrap_or_else(|| format!("t={:.2}", ts));
         let rank = weakness_rank(wf);
         let replace = match best_per_scene.get(&dedup_key) {
             Some((prev_rank, _, _, _)) => rank < *prev_rank,
@@ -542,7 +552,9 @@ pub fn build_target_worst_scenes(
             }
         }
         if ssim_v.is_some_and(|s| s < 0.78) && diag_hints.is_empty() {
-            diag_hints.push("structural layout drift (inspect comparison_strip Diff Heatmap)".to_string());
+            diag_hints.push(
+                "structural layout drift (inspect comparison_strip Diff Heatmap)".to_string(),
+            );
         }
 
         out.push(json!({
@@ -584,7 +596,8 @@ mod tests {
 
     #[test]
     fn anti_cheat_blocks_ref_replay_video_tag_and_excess_rasters() {
-        let ws = std::env::temp_dir().join(format!("aetheria_anticheat_{}", crate::paths::now_ms()));
+        let ws =
+            std::env::temp_dir().join(format!("aetheria_anticheat_{}", crate::paths::now_ms()));
         let script_dir = ws.join("script");
         let img_dir = ws.join("images");
         std::fs::create_dir_all(&script_dir).unwrap();
@@ -616,7 +629,10 @@ mod tests {
         assert_eq!(dirty.raster_asset_count, 13);
         assert!(dirty.violations.iter().any(|v| v.contains("ref/ref_")));
         assert!(dirty.violations.iter().any(|v| v.contains("<video>")));
-        assert!(dirty.violations.iter().any(|v| v.contains("13 raster image assets")));
+        assert!(dirty
+            .violations
+            .iter()
+            .any(|v| v.contains("13 raster image assets")));
 
         let _ = std::fs::remove_dir_all(&ws);
     }
@@ -692,7 +708,8 @@ mod tests {
         let rb1 = reconcile_per_scene_snapshots_and_rollback(&ws, true, &cmp_pass1);
         assert!(rb1.is_empty());
 
-        let broken_code = "window.AM.registerScene('s1_hook', function(ctx){ /* regressed v2 */ });";
+        let broken_code =
+            "window.AM.registerScene('s1_hook', function(ctx){ /* regressed v2 */ });";
         std::fs::write(&s1_path, broken_code).unwrap();
         let cmp_pass2 = json!({
             "sceneScores": {
@@ -725,8 +742,10 @@ mod tests {
             })();\n";
         std::fs::write(&s12_path, stub_12).unwrap();
 
-        let real_1 = "window.AM.registerScene('scene1_hook', function(ctx,t){ ctx.fillRect(0,0,10,10); });";
-        let real_2 = "window.AM.registerScene('scene2_ctx', function(ctx,t){ ctx.fillRect(0,0,20,20); });";
+        let real_1 =
+            "window.AM.registerScene('scene1_hook', function(ctx,t){ ctx.fillRect(0,0,10,10); });";
+        let real_2 =
+            "window.AM.registerScene('scene2_ctx', function(ctx,t){ ctx.fillRect(0,0,20,20); });";
         std::fs::write(&s1_path, real_1).unwrap();
         std::fs::write(&s2_path, real_2).unwrap();
 
@@ -748,12 +767,17 @@ mod tests {
             }
         });
         let rb_stub = reconcile_per_scene_snapshots_and_rollback(&ws, true, &cmp_12_low);
-        assert!(rb_stub.is_empty(), "must never roll back authored code to scaffold stub");
+        assert!(
+            rb_stub.is_empty(),
+            "must never roll back authored code to scaffold stub"
+        );
         assert_eq!(std::fs::read_to_string(&s12_path).unwrap(), authored_12);
 
         // Concurrent scene edit safety: runtime error during Scene 1 evaluation must NOT clobber modified Scene 2.
-        let broken_1 = "window.AM.registerScene('scene1_hook', function(ctx,t){ throw new Error('s1'); });";
-        let newer_2 = "window.AM.registerScene('scene2_ctx', function(ctx,t){ ctx.fillRect(5,5,40,40); });";
+        let broken_1 =
+            "window.AM.registerScene('scene1_hook', function(ctx,t){ throw new Error('s1'); });";
+        let newer_2 =
+            "window.AM.registerScene('scene2_ctx', function(ctx,t){ ctx.fillRect(5,5,40,40); });";
         std::fs::write(&s1_path, broken_1).unwrap();
         std::fs::write(&s2_path, newer_2).unwrap();
 

@@ -53,7 +53,12 @@ pub struct PlanStateError {
 
 /// Enforces valid PlanState transitions so illegal transitions are explicit errors.
 pub fn transition_plan_state(from: PlanState, to: PlanState) -> Result<PlanState, PlanStateError> {
-    if matches!(to, PlanState::Failed | PlanState::Cancelled) && !matches!(from, PlanState::Completed | PlanState::Failed | PlanState::Cancelled) {
+    if matches!(to, PlanState::Failed | PlanState::Cancelled)
+        && !matches!(
+            from,
+            PlanState::Completed | PlanState::Failed | PlanState::Cancelled
+        )
+    {
         return Ok(to);
     }
     let allowed = matches!(
@@ -119,18 +124,23 @@ impl PlanExecutor {
 
     /// Transitions Analyzing -> Planning -> (WaitingForClarification | Validating -> Executing).
     pub fn prepare(&mut self) -> Result<Vec<Vec<String>>, String> {
-        self.transition(PlanState::Planning).map_err(|e| e.message)?;
+        self.transition(PlanState::Planning)
+            .map_err(|e| e.message)?;
         if self.plan.intent.ambiguities.iter().any(|a| a.blocking) {
             self.transition(PlanState::WaitingForClarification)
                 .map_err(|e| e.message)?;
-            return Err("Blocking ambiguity requires user clarification before execution".to_string());
+            return Err(
+                "Blocking ambiguity requires user clarification before execution".to_string(),
+            );
         }
-        self.transition(PlanState::Validating).map_err(|e| e.message)?;
+        self.transition(PlanState::Validating)
+            .map_err(|e| e.message)?;
         let waves = validate_task_plan(&self.plan).map_err(|e| {
             let _ = self.transition(PlanState::Failed);
             e.to_string()
         })?;
-        self.transition(PlanState::Executing).map_err(|e| e.message)?;
+        self.transition(PlanState::Executing)
+            .map_err(|e| e.message)?;
         Ok(waves)
     }
 
@@ -226,7 +236,10 @@ impl PlanExecutor {
         ) {
             return Err(FailureInfo {
                 node_id: "state".to_string(),
-                message: format!("Plan is {:?}; refusing to execute further nodes", self.state),
+                message: format!(
+                    "Plan is {:?}; refusing to execute further nodes",
+                    self.state
+                ),
                 retryable: false,
             });
         }
@@ -259,14 +272,9 @@ impl PlanExecutor {
             };
 
             let rev = tx.as_ref().map(|t| t.last_internal_revision).unwrap_or(0);
-            let norm = normalize_tool_result(
-                node.tool.as_deref().unwrap_or("noop"),
-                &node.id,
-                &out,
-                rev,
-            );
-            let changed_paths: Vec<String> =
-                norm.changed.iter().map(|c| c.path.clone()).collect();
+            let norm =
+                normalize_tool_result(node.tool.as_deref().unwrap_or("noop"), &node.id, &out, rev);
+            let changed_paths: Vec<String> = norm.changed.iter().map(|c| c.path.clone()).collect();
             if let Some(ref mut t) = tx {
                 t.record_operation(
                     node.tool.as_deref().unwrap_or("noop"),
@@ -376,7 +384,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn executor_runs_dag_recovers_downstream_without_repeating_successes_and_enforces_budget() {
+    async fn executor_runs_dag_recovers_downstream_without_repeating_successes_and_enforces_budget()
+    {
         let ws = std::env::temp_dir().join(format!("plan_exec_{}", gen_id("pe")));
         std::fs::create_dir_all(&ws).unwrap();
         std::fs::write(
@@ -427,7 +436,10 @@ mod tests {
         assert_eq!(err.node_id, "must_fail_read");
         assert!(err.retryable);
         let rev = exec.revise(&err);
-        assert_eq!(rev.affected_downstream, vec!["downstream_after_fail".to_string()]);
+        assert_eq!(
+            rev.affected_downstream,
+            vec!["downstream_after_fail".to_string()]
+        );
         // Completed node `inspect_context` was NOT cleared!
         assert!(exec.completed.contains("inspect_context"));
 
@@ -486,9 +498,10 @@ mod tests {
             exec.artifacts.get("write_note"),
             Some(&vec!["notes.txt".to_string()])
         );
-        let tasks: Value =
-            serde_json::from_str(&std::fs::read_to_string(ws.join(".aetheria/tasks.json")).unwrap())
-                .unwrap();
+        let tasks: Value = serde_json::from_str(
+            &std::fs::read_to_string(ws.join(".aetheria/tasks.json")).unwrap(),
+        )
+        .unwrap();
         let note = tasks
             .as_array()
             .unwrap()
@@ -499,9 +512,10 @@ mod tests {
 
         exec.cancel(&ws_str, None);
         assert_eq!(exec.state, PlanState::Cancelled);
-        let tasks: Value =
-            serde_json::from_str(&std::fs::read_to_string(ws.join(".aetheria/tasks.json")).unwrap())
-                .unwrap();
+        let tasks: Value = serde_json::from_str(
+            &std::fs::read_to_string(ws.join(".aetheria/tasks.json")).unwrap(),
+        )
+        .unwrap();
         assert_eq!(tasks[0]["status"], "done");
         let err = exec.step_wave("s", &ws_str, None).await.unwrap_err();
         assert_eq!(err.node_id, "state");

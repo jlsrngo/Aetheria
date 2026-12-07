@@ -37,11 +37,13 @@ pub fn validate_external_url(raw_url: &str) -> Result<String, String> {
     if raw_url.chars().any(|c| c.is_control() || c.is_whitespace()) {
         return Err("Invalid URL: whitespace and control characters are not allowed".to_string());
     }
-    let parsed = reqwest::Url::parse(raw_url)
-        .map_err(|e| format!("Invalid URL: {}", e))?;
+    let parsed = reqwest::Url::parse(raw_url).map_err(|e| format!("Invalid URL: {}", e))?;
     let scheme = parsed.scheme();
     if scheme != "http" && scheme != "https" {
-        return Err(format!("Unsupported URL scheme '{}': only http/https allowed", scheme));
+        return Err(format!(
+            "Unsupported URL scheme '{}': only http/https allowed",
+            scheme
+        ));
     }
     if parsed.host_str().is_none_or(|h| h.is_empty()) {
         return Err("Invalid URL: missing host".to_string());
@@ -168,7 +170,9 @@ pub fn locate_web_dist() -> Option<PathBuf> {
         candidates.push(cwd.join("apps/desktop/web"));
     }
 
-    candidates.into_iter().find(|p| p.join("index.html").exists())
+    candidates
+        .into_iter()
+        .find(|p| p.join("index.html").exists())
 }
 
 pub fn try_serve_static_asset(uri_path: &str) -> Option<Response> {
@@ -219,7 +223,8 @@ pub async fn handle_desktop_notify(Json(payload): Json<Value>) -> impl IntoRespo
     tokio::task::spawn_blocking(move || {
         #[cfg(windows)]
         {
-            const AETHERIA_ICON_BYTES: &[u8] = include_bytes!("../../../../src-tauri/icons/128x128.png");
+            const AETHERIA_ICON_BYTES: &[u8] =
+                include_bytes!("../../../../src-tauri/icons/128x128.png");
             let icon_path = std::env::var("LOCALAPPDATA")
                 .map(std::path::PathBuf::from)
                 .unwrap_or_else(|_| std::env::temp_dir())
@@ -298,19 +303,29 @@ pub async fn handle_check_updates() -> impl IntoResponse {
         Ok(resp) => {
             if resp.status().is_success() {
                 if let Ok(rel) = resp.json::<Value>().await {
-                    let tag = rel.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    let tag = rel
+                        .get("tag_name")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .trim();
                     let latest_version = tag.trim_start_matches('v');
-                    let release_url = rel.get("html_url").and_then(|v| v.as_str()).unwrap_or("https://github.com/jlsrngo/Aetheria/releases");
+                    let release_url = rel
+                        .get("html_url")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("https://github.com/jlsrngo/Aetheria/releases");
                     let release_notes = rel.get("body").and_then(|v| v.as_str()).unwrap_or("");
 
-                    let has_update = !latest_version.is_empty() && latest_version != current_version;
+                    let has_update =
+                        !latest_version.is_empty() && latest_version != current_version;
 
                     let mut download_url = release_url.to_string();
                     if let Some(assets) = rel.get("assets").and_then(|a| a.as_array()) {
                         for asset in assets {
                             if let Some(name) = asset.get("name").and_then(|n| n.as_str()) {
                                 if name.ends_with(".exe") || name.ends_with(".msi") {
-                                    if let Some(dl) = asset.get("browser_download_url").and_then(|u| u.as_str()) {
+                                    if let Some(dl) =
+                                        asset.get("browser_download_url").and_then(|u| u.as_str())
+                                    {
                                         download_url = dl.to_string();
                                         break;
                                     }
@@ -391,4 +406,3 @@ mod tests {
         }
     }
 }
-

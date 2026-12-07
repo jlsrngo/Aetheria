@@ -6,7 +6,10 @@ use crate::catalog_meta::{CatalogMeta, StageMetaEntry};
 use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
-use crate::{gltf_model::LoadedGltfModel, mesh::{MeshData, Vertex}};
+use crate::{
+    gltf_model::LoadedGltfModel,
+    mesh::{MeshData, Vertex},
+};
 use glam::{Mat3, Mat4, Quat, Vec3};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -86,9 +89,21 @@ fn generate_procedural_ghibli_backdrop(is_sunset: bool, width: u32, height: u32)
         for x in 0..width {
             let u = x as f32 / (width - 1).max(1) as f32;
             // Sky gradient
-            let mut r = if is_sunset { 0.70 + 0.26 * v } else { 0.62 + 0.30 * v };
-            let mut g = if is_sunset { 0.84 + 0.08 * v } else { 0.82 + 0.14 * v };
-            let mut b = if is_sunset { 0.96 - 0.12 * v } else { 0.97 - 0.05 * v };
+            let mut r = if is_sunset {
+                0.70 + 0.26 * v
+            } else {
+                0.62 + 0.30 * v
+            };
+            let mut g = if is_sunset {
+                0.84 + 0.08 * v
+            } else {
+                0.82 + 0.14 * v
+            };
+            let mut b = if is_sunset {
+                0.96 - 0.12 * v
+            } else {
+                0.97 - 0.05 * v
+            };
 
             // Fluffy cumulus clouds (upper sky)
             let cloud_wave = (u * 9.5).sin() * 0.045 + (u * 21.0 + 1.2).cos() * 0.02;
@@ -311,7 +326,10 @@ pub fn load_static_glb_prop_mesh(
     reference: &str,
 ) -> Result<(MeshData, Option<(u32, u32, Vec<u8>)>), String> {
     if bytes.get(..4) != Some(&b"glTF"[..]) {
-        return Err(format!("Stage prop sdf_mesh '{}' is not a binary GLB file", reference));
+        return Err(format!(
+            "Stage prop sdf_mesh '{}' is not a binary GLB file",
+            reference
+        ));
     }
     let gltf = gltf::Gltf::from_slice(bytes)
         .map_err(|e| format!("Failed parsing Stage prop sdf_mesh '{}': {}", reference, e))?;
@@ -324,7 +342,9 @@ pub fn load_static_glb_prop_mesh(
     let mut pending: Vec<_> = scene.nodes().collect();
     while let Some(node) = pending.pop() {
         let index = node.index();
-        let Some(included) = scene_nodes.get_mut(index) else { continue };
+        let Some(included) = scene_nodes.get_mut(index) else {
+            continue;
+        };
         if *included {
             continue;
         }
@@ -338,13 +358,20 @@ pub fn load_static_glb_prop_mesh(
         .first()
         .map(|t| (t.width, t.height, t.rgba.clone()));
     let (world, _) = crate::gltf_model::compute_rest_world_transforms(&loaded.nodes);
-    let mut mesh = MeshData { vertices: Vec::new(), indices: Vec::new() };
+    let mut mesh = MeshData {
+        vertices: Vec::new(),
+        indices: Vec::new(),
+    };
     for (node_index, node) in loaded.nodes.iter().enumerate() {
         if !scene_nodes.get(node_index).copied().unwrap_or(false) {
             continue;
         }
-        let Some(mesh_index) = node.mesh_idx else { continue };
-        let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else { continue };
+        let Some(mesh_index) = node.mesh_idx else {
+            continue;
+        };
+        let Some(gltf_mesh) = loaded.meshes.get(mesh_index) else {
+            continue;
+        };
         let transform = world.get(node_index).copied().unwrap_or(Mat4::IDENTITY);
         let linear = Mat3::from_mat4(transform);
         let normal_transform = if linear.determinant().abs() > 1e-8 {
@@ -354,25 +381,37 @@ pub fn load_static_glb_prop_mesh(
         };
         for primitive in &gltf_mesh.primitives {
             let base = mesh.vertices.len() as u32;
-            mesh.vertices.extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
-                let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
-                let normal = (normal_transform * Vec3::from_array(normal)).normalize_or_zero().to_array();
-                let tangent_in = primitive.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
-                let t3 = (normal_transform * Vec3::new(tangent_in[0], tangent_in[1], tangent_in[2])).normalize_or_zero();
-                let tangent = if t3.length_squared() > 1e-6 {
-                    [t3.x, t3.y, t3.z, tangent_in[3]]
-                } else {
-                    [1.0, 0.0, 0.0, 1.0]
-                };
-                Vertex {
-                    pos: transform.transform_point3(Vec3::from_array(*pos)).to_array(),
-                    normal,
-                    smooth_normal: normal,
-                    uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
-                    tangent,
-                }
-            }));
-            mesh.indices.extend(primitive.indices.iter().map(|i| base + *i));
+            mesh.vertices
+                .extend(primitive.positions.iter().enumerate().map(|(i, pos)| {
+                    let normal = primitive.normals.get(i).copied().unwrap_or([0.0, 1.0, 0.0]);
+                    let normal = (normal_transform * Vec3::from_array(normal))
+                        .normalize_or_zero()
+                        .to_array();
+                    let tangent_in = primitive
+                        .tangents
+                        .get(i)
+                        .copied()
+                        .unwrap_or([1.0, 0.0, 0.0, 1.0]);
+                    let t3 = (normal_transform
+                        * Vec3::new(tangent_in[0], tangent_in[1], tangent_in[2]))
+                    .normalize_or_zero();
+                    let tangent = if t3.length_squared() > 1e-6 {
+                        [t3.x, t3.y, t3.z, tangent_in[3]]
+                    } else {
+                        [1.0, 0.0, 0.0, 1.0]
+                    };
+                    Vertex {
+                        pos: transform
+                            .transform_point3(Vec3::from_array(*pos))
+                            .to_array(),
+                        normal,
+                        smooth_normal: normal,
+                        uv: primitive.uvs.get(i).copied().unwrap_or([0.0; 2]),
+                        tangent,
+                    }
+                }));
+            mesh.indices
+                .extend(primitive.indices.iter().map(|i| base + *i));
             if mesh.indices.len() / 3 > MAX_SDF_STAGE_TRIANGLES {
                 return Err(format!(
                     "Stage prop sdf_mesh '{}' exceeds {} triangle limit",
@@ -384,9 +423,15 @@ pub fn load_static_glb_prop_mesh(
     if mesh.vertices.is_empty()
         || mesh.indices.is_empty()
         || mesh.indices.len() % 3 != 0
-        || mesh.indices.iter().any(|i| *i as usize >= mesh.vertices.len())
+        || mesh
+            .indices
+            .iter()
+            .any(|i| *i as usize >= mesh.vertices.len())
     {
-        return Err(format!("Stage prop sdf_mesh '{}' contains no valid triangle mesh", reference));
+        return Err(format!(
+            "Stage prop sdf_mesh '{}' contains no valid triangle mesh",
+            reference
+        ));
     }
     mesh.compute_welded_smooth_normals();
     Ok((mesh, tex))
@@ -431,13 +476,24 @@ fn append_prop(
             let key = path_hasher.finish();
             if !renderer.has_mesh(key) {
                 let path = crate::scene_assets::resolve_isolated_file(
-                    project_root, reference, "Stage prop", "sdf_mesh",
+                    project_root,
+                    reference,
+                    "Stage prop",
+                    "sdf_mesh",
                 )?;
-                if !path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("glb")) {
-                    return Err(format!("Stage prop sdf_mesh '{}' must reference a .glb file", reference));
+                if !path
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| e.eq_ignore_ascii_case("glb"))
+                {
+                    return Err(format!(
+                        "Stage prop sdf_mesh '{}' must reference a .glb file",
+                        reference
+                    ));
                 }
-                let bytes = std::fs::read(&path)
-                    .map_err(|e| format!("Failed reading Stage prop sdf_mesh '{}': {}", reference, e))?;
+                let bytes = std::fs::read(&path).map_err(|e| {
+                    format!("Failed reading Stage prop sdf_mesh '{}': {}", reference, e)
+                })?;
                 let (mesh, tex_opt) = load_static_glb_prop_mesh(&bytes, reference)?;
                 if let Some((tw, th, rgba)) = tex_opt {
                     renderer.upload_rgba_texture(tex_key, tw, th, &rgba);
@@ -447,8 +503,16 @@ fn append_prop(
             key
         };
         let bound_tex = renderer.has_texture(tex_key).then_some(tex_key);
-        let default_tint = if bound_tex.is_some() { [1.0, 1.0, 1.0, 1.0] } else { [0.72, 0.72, 0.76, 1.0] };
-        let color = prop.color.as_deref().map(|c| parse_hex_rgba(c, default_tint)).unwrap_or(default_tint);
+        let default_tint = if bound_tex.is_some() {
+            [1.0, 1.0, 1.0, 1.0]
+        } else {
+            [0.72, 0.72, 0.76, 1.0]
+        };
+        let color = prop
+            .color
+            .as_deref()
+            .map(|c| parse_hex_rgba(c, default_tint))
+            .unwrap_or(default_tint);
         let shadow_col = if bound_tex.is_some() && prop.color.is_none() {
             [0.82, 0.80, 0.84, 1.0]
         } else {
@@ -460,7 +524,11 @@ fn append_prop(
             base_color: color,
             shadow_color: shadow_col,
             outline_color: ol,
-            kind: if bound_tex.is_some() { DrawKind::MToon } else { DrawKind::Toon },
+            kind: if bound_tex.is_some() {
+                DrawKind::MToon
+            } else {
+                DrawKind::Toon
+            },
             texture_key: bound_tex,
             ..Default::default()
         });

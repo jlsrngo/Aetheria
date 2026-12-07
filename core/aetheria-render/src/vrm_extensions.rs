@@ -106,8 +106,12 @@ fn read_vec2_arr(v: &Value, default: [f32; 2]) -> [f32; 2] {
     v.as_array()
         .map(|a| {
             [
-                a.first().and_then(Value::as_f64).unwrap_or(default[0] as f64) as f32,
-                a.get(1).and_then(Value::as_f64).unwrap_or(default[1] as f64) as f32,
+                a.first()
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[0] as f64) as f32,
+                a.get(1)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[1] as f64) as f32,
             ]
         })
         .unwrap_or(default)
@@ -117,9 +121,18 @@ fn read_vec3_arr(v: &Value, default: [f32; 3]) -> [f32; 3] {
     v.as_array()
         .map(|a| {
             [
-                (a.first().and_then(Value::as_f64).unwrap_or(default[0] as f64) as f32).clamp(0.0, 2.0),
-                (a.get(1).and_then(Value::as_f64).unwrap_or(default[1] as f64) as f32).clamp(0.0, 2.0),
-                (a.get(2).and_then(Value::as_f64).unwrap_or(default[2] as f64) as f32).clamp(0.0, 2.0),
+                (a.first()
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[0] as f64) as f32)
+                    .clamp(0.0, 2.0),
+                (a.get(1)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[1] as f64) as f32)
+                    .clamp(0.0, 2.0),
+                (a.get(2)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[2] as f64) as f32)
+                    .clamp(0.0, 2.0),
             ]
         })
         .unwrap_or(default)
@@ -129,10 +142,22 @@ fn read_vec4_arr(v: &Value, default: [f32; 4]) -> [f32; 4] {
     v.as_array()
         .map(|a| {
             [
-                (a.first().and_then(Value::as_f64).unwrap_or(default[0] as f64) as f32).clamp(0.0, 2.0),
-                (a.get(1).and_then(Value::as_f64).unwrap_or(default[1] as f64) as f32).clamp(0.0, 2.0),
-                (a.get(2).and_then(Value::as_f64).unwrap_or(default[2] as f64) as f32).clamp(0.0, 2.0),
-                (a.get(3).and_then(Value::as_f64).unwrap_or(default[3] as f64) as f32).clamp(0.0, 1.0),
+                (a.first()
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[0] as f64) as f32)
+                    .clamp(0.0, 2.0),
+                (a.get(1)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[1] as f64) as f32)
+                    .clamp(0.0, 2.0),
+                (a.get(2)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[2] as f64) as f32)
+                    .clamp(0.0, 2.0),
+                (a.get(3)
+                    .and_then(Value::as_f64)
+                    .unwrap_or(default[3] as f64) as f32)
+                    .clamp(0.0, 1.0),
             ]
         })
         .unwrap_or(default)
@@ -158,38 +183,65 @@ pub fn parse_mtoon_material_params(
             "/materials/{}/pbrMetallicRoughness/baseColorTexture/extensions/KHR_texture_transform",
             idx
         )) {
-            let s = tt.get("scale").map(|v| read_vec2_arr(v, [1.0, 1.0])).unwrap_or([1.0, 1.0]);
-            let o = tt.get("offset").map(|v| read_vec2_arr(v, [0.0, 0.0])).unwrap_or([0.0, 0.0]);
+            let s = tt
+                .get("scale")
+                .map(|v| read_vec2_arr(v, [1.0, 1.0]))
+                .unwrap_or([1.0, 1.0]);
+            let o = tt
+                .get("offset")
+                .map(|v| read_vec2_arr(v, [0.0, 0.0]))
+                .unwrap_or([0.0, 0.0]);
             out.uv_transform = [s[0], s[1], o[0], o[1]];
         }
 
         // VRM 1.0: VRMC_materials_mtoon
-        if let Some(mt) = raw_json.pointer(&format!("/materials/{}/extensions/VRMC_materials_mtoon", idx)) {
+        if let Some(mt) = raw_json.pointer(&format!(
+            "/materials/{}/extensions/VRMC_materials_mtoon",
+            idx
+        )) {
             out.shade_exact = raw_json
                 .pointer(&format!("/materials/{}/extras/aetheria/shadeExact", idx))
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
-            let mode = mt.get("outlineWidthMode").and_then(Value::as_str).unwrap_or("none");
+            let mode = mt
+                .get("outlineWidthMode")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
             out.outline_width = if mode == "none" {
                 Some(0.0)
             } else {
-                let factor = mt.get("outlineWidthFactor").and_then(Value::as_f64).unwrap_or(0.0012) as f32;
+                let factor = mt
+                    .get("outlineWidthFactor")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0012) as f32;
                 Some(factor.clamp(0.0, 0.015))
             };
             if let Some(sc) = mt.get("shadeColorFactor") {
                 let c = read_vec3_arr(sc, [0.82, 0.78, 0.86]);
-                out.shade_color = Some([c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0), 1.0]);
+                out.shade_color = Some([
+                    c[0].clamp(0.0, 1.0),
+                    c[1].clamp(0.0, 1.0),
+                    c[2].clamp(0.0, 1.0),
+                    1.0,
+                ]);
             }
             if let Some(rc) = mt.get("parametricRimColorFactor") {
                 let c = read_vec3_arr(rc, [1.0, 0.96, 0.90]);
-                out.rim_color = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)];
+                out.rim_color = [
+                    c[0].clamp(0.0, 1.0),
+                    c[1].clamp(0.0, 1.0),
+                    c[2].clamp(0.0, 1.0),
+                ];
                 let peak = out.rim_color[0].max(out.rim_color[1]).max(out.rim_color[2]);
                 out.rim_strength = (peak * 0.72).clamp(0.0, 1.0);
             }
             if let Some(rl) = mt.get("parametricRimLiftFactor").and_then(Value::as_f64) {
                 out.rim_lift = (rl as f32).clamp(-0.5, 1.0);
             }
-            if let Some(rp) = mt.get("parametricRimFresnelPowerFactor").and_then(Value::as_f64) {
+            if let Some(rp) = mt
+                .get("parametricRimFresnelPowerFactor")
+                .and_then(Value::as_f64)
+            {
                 out.rim_power = (rp as f32).clamp(0.5, 20.0);
             }
             if let Some(ss) = mt.get("shadingShiftFactor").and_then(Value::as_f64) {
@@ -206,18 +258,27 @@ pub fn parse_mtoon_material_params(
     }
 
     // VRM 0.x: extensions.VRM.materialProperties
-    if let Some(props) = raw_json.pointer("/extensions/VRM/materialProperties").and_then(Value::as_array) {
+    if let Some(props) = raw_json
+        .pointer("/extensions/VRM/materialProperties")
+        .and_then(Value::as_array)
+    {
         let matched = props
             .iter()
             .find(|mp| mp.get("name").and_then(Value::as_str) == Some(mat_name))
             .or_else(|| mat_idx.and_then(|idx| props.get(idx)));
         if let Some(mp) = matched {
             if let Some(fp) = mp.get("floatProperties") {
-                let mode = fp.get("_OutlineWidthMode").and_then(Value::as_f64).unwrap_or(0.0);
+                let mode = fp
+                    .get("_OutlineWidthMode")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
                 out.outline_width = if mode < 0.5 {
                     Some(0.0)
                 } else {
-                    let w_cm = fp.get("_OutlineWidth").and_then(Value::as_f64).unwrap_or(0.15) as f32;
+                    let w_cm = fp
+                        .get("_OutlineWidth")
+                        .and_then(Value::as_f64)
+                        .unwrap_or(0.15) as f32;
                     Some((w_cm * 0.005).clamp(0.0, 0.015))
                 };
                 if let Some(v) = fp.get("_RimLift").and_then(Value::as_f64) {
@@ -236,11 +297,20 @@ pub fn parse_mtoon_material_params(
             if let Some(vp) = mp.get("vectorProperties") {
                 if let Some(sc) = vp.get("_ShadeColor") {
                     let c = read_vec4_arr(sc, [0.82, 0.78, 0.86, 1.0]);
-                    out.shade_color = Some([c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0), 1.0]);
+                    out.shade_color = Some([
+                        c[0].clamp(0.0, 1.0),
+                        c[1].clamp(0.0, 1.0),
+                        c[2].clamp(0.0, 1.0),
+                        1.0,
+                    ]);
                 }
                 if let Some(rc) = vp.get("_RimColor") {
                     let c = read_vec4_arr(rc, [1.0, 0.96, 0.90, 1.0]);
-                    out.rim_color = [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)];
+                    out.rim_color = [
+                        c[0].clamp(0.0, 1.0),
+                        c[1].clamp(0.0, 1.0),
+                        c[2].clamp(0.0, 1.0),
+                    ];
                     let peak = out.rim_color[0].max(out.rim_color[1]).max(out.rim_color[2]);
                     out.rim_strength = (peak * 0.72).clamp(0.0, 1.0);
                 }
@@ -257,16 +327,31 @@ pub fn parse_mtoon_material_params(
 }
 
 /// Locates VRM / Mixamo / Rigify left & right eye bone node indices without polluting 22-bone `BoneId`.
-pub fn find_vrm_eye_nodes(nodes: &[GltfNode], raw_json: Option<&Value>) -> (Option<usize>, Option<usize>) {
+pub fn find_vrm_eye_nodes(
+    nodes: &[GltfNode],
+    raw_json: Option<&Value>,
+) -> (Option<usize>, Option<usize>) {
     let mut left_eye = None;
     let mut right_eye = None;
 
     if let Some(arr) = raw_json.and_then(|v| {
-        v.get("extensions")?.get("VRM")?.get("humanoid")?.get("humanBones")?.as_array()
+        v.get("extensions")?
+            .get("VRM")?
+            .get("humanoid")?
+            .get("humanBones")?
+            .as_array()
     }) {
         for entry in arr {
-            let b = entry.get("bone").and_then(Value::as_str).unwrap_or("").trim().to_ascii_lowercase();
-            let ni = entry.get("node").and_then(Value::as_u64).map(|x| x as usize);
+            let b = entry
+                .get("bone")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let ni = entry
+                .get("node")
+                .and_then(Value::as_u64)
+                .map(|x| x as usize);
             if let Some(idx) = ni.filter(|&i| i < nodes.len()) {
                 match b.as_str() {
                     "lefteye" if left_eye.is_none() => left_eye = Some(idx),
@@ -278,7 +363,11 @@ pub fn find_vrm_eye_nodes(nodes: &[GltfNode], raw_json: Option<&Value>) -> (Opti
     }
 
     if let Some(obj) = raw_json.and_then(|v| {
-        v.get("extensions")?.get("VRMC_vrm")?.get("humanoid")?.get("humanBones")?.as_object()
+        v.get("extensions")?
+            .get("VRMC_vrm")?
+            .get("humanoid")?
+            .get("humanBones")?
+            .as_object()
     }) {
         for (b, val) in obj {
             let bl = b.trim().to_ascii_lowercase();
@@ -325,8 +414,12 @@ fn parse_vrm1_expr_entry(name: String, val: &Value) -> VrmExpression {
     let mut morph_binds = Vec::new();
     if let Some(arr) = val.get("morphTargetBinds").and_then(Value::as_array) {
         for b in arr {
-            let Some(ni) = b.get("node").and_then(Value::as_u64) else { continue };
-            let Some(idx) = b.get("index").and_then(Value::as_u64) else { continue };
+            let Some(ni) = b.get("node").and_then(Value::as_u64) else {
+                continue;
+            };
+            let Some(idx) = b.get("index").and_then(Value::as_u64) else {
+                continue;
+            };
             let w = b.get("weight").and_then(Value::as_f64).unwrap_or(1.0) as f32;
             morph_binds.push(VrmMorphBind {
                 node_idx: Some(ni as usize),
@@ -339,9 +432,17 @@ fn parse_vrm1_expr_entry(name: String, val: &Value) -> VrmExpression {
     let mut texture_transform_binds = Vec::new();
     if let Some(arr) = val.get("textureTransformBinds").and_then(Value::as_array) {
         for b in arr {
-            let Some(mi) = b.get("material").and_then(Value::as_u64) else { continue };
-            let scale = b.get("scale").map(|v| read_vec2_arr(v, [1.0, 1.0])).unwrap_or([1.0, 1.0]);
-            let offset = b.get("offset").map(|v| read_vec2_arr(v, [0.0, 0.0])).unwrap_or([0.0, 0.0]);
+            let Some(mi) = b.get("material").and_then(Value::as_u64) else {
+                continue;
+            };
+            let scale = b
+                .get("scale")
+                .map(|v| read_vec2_arr(v, [1.0, 1.0]))
+                .unwrap_or([1.0, 1.0]);
+            let offset = b
+                .get("offset")
+                .map(|v| read_vec2_arr(v, [0.0, 0.0]))
+                .unwrap_or([0.0, 0.0]);
             texture_transform_binds.push(VrmTextureTransformBind {
                 material_idx: mi as usize,
                 scale,
@@ -352,11 +453,20 @@ fn parse_vrm1_expr_entry(name: String, val: &Value) -> VrmExpression {
     let mut material_color_binds = Vec::new();
     if let Some(arr) = val.get("materialColorBinds").and_then(Value::as_array) {
         for b in arr {
-            let Some(mi) = b.get("material").and_then(Value::as_u64) else { continue };
-            let Some(bt) = b.get("type").and_then(Value::as_str).and_then(parse_color_bind_type) else {
+            let Some(mi) = b.get("material").and_then(Value::as_u64) else {
                 continue;
             };
-            let tv = b.get("targetValue").map(|v| read_vec4_arr(v, [1.0, 1.0, 1.0, 1.0])).unwrap_or([1.0; 4]);
+            let Some(bt) = b
+                .get("type")
+                .and_then(Value::as_str)
+                .and_then(parse_color_bind_type)
+            else {
+                continue;
+            };
+            let tv = b
+                .get("targetValue")
+                .map(|v| read_vec4_arr(v, [1.0, 1.0, 1.0, 1.0]))
+                .unwrap_or([1.0; 4]);
             material_color_binds.push(VrmMaterialColorBind {
                 material_idx: Some(mi as usize),
                 material_name: None,
@@ -391,9 +501,16 @@ pub fn parse_vrm_expressions(raw_json: Option<&Value>) -> Vec<VrmExpression> {
     }
 
     // VRM 0.x: extensions.VRM.blendShapeMaster.blendShapeGroups
-    if let Some(groups) = root.pointer("/extensions/VRM/blendShapeMaster/blendShapeGroups").and_then(Value::as_array) {
+    if let Some(groups) = root
+        .pointer("/extensions/VRM/blendShapeMaster/blendShapeGroups")
+        .and_then(Value::as_array)
+    {
         for g in groups {
-            let preset = g.get("presetName").and_then(Value::as_str).unwrap_or("").trim();
+            let preset = g
+                .get("presetName")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim();
             let raw_name = if !preset.is_empty() && !preset.eq_ignore_ascii_case("unknown") {
                 preset
             } else {
@@ -406,9 +523,15 @@ pub fn parse_vrm_expressions(raw_json: Option<&Value>) -> Vec<VrmExpression> {
             let mut morph_binds = Vec::new();
             if let Some(binds) = g.get("binds").and_then(Value::as_array) {
                 for b in binds {
-                    let Some(mesh_idx) = b.get("mesh").and_then(Value::as_u64) else { continue };
-                    let Some(index) = b.get("index").and_then(Value::as_u64) else { continue };
-                    let w = (b.get("weight").and_then(Value::as_f64).unwrap_or(100.0) as f32 / 100.0).clamp(0.0, 1.0);
+                    let Some(mesh_idx) = b.get("mesh").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    let Some(index) = b.get("index").and_then(Value::as_u64) else {
+                        continue;
+                    };
+                    let w = (b.get("weight").and_then(Value::as_f64).unwrap_or(100.0) as f32
+                        / 100.0)
+                        .clamp(0.0, 1.0);
                     morph_binds.push(VrmMorphBind {
                         node_idx: None,
                         mesh_idx: Some(mesh_idx as usize),
@@ -420,11 +543,20 @@ pub fn parse_vrm_expressions(raw_json: Option<&Value>) -> Vec<VrmExpression> {
             let mut material_color_binds = Vec::new();
             if let Some(mvs) = g.get("materialValues").and_then(Value::as_array) {
                 for mv in mvs {
-                    let Some(mname) = mv.get("materialName").and_then(Value::as_str) else { continue };
-                    let Some(bt) = mv.get("propertyName").and_then(Value::as_str).and_then(parse_color_bind_type) else {
+                    let Some(mname) = mv.get("materialName").and_then(Value::as_str) else {
                         continue;
                     };
-                    let tv = mv.get("targetValue").map(|v| read_vec4_arr(v, [1.0, 1.0, 1.0, 1.0])).unwrap_or([1.0; 4]);
+                    let Some(bt) = mv
+                        .get("propertyName")
+                        .and_then(Value::as_str)
+                        .and_then(parse_color_bind_type)
+                    else {
+                        continue;
+                    };
+                    let tv = mv
+                        .get("targetValue")
+                        .map(|v| read_vec4_arr(v, [1.0, 1.0, 1.0, 1.0]))
+                        .unwrap_or([1.0; 4]);
                     material_color_binds.push(VrmMaterialColorBind {
                         material_idx: None,
                         material_name: Some(mname.to_ascii_lowercase()),
@@ -445,7 +577,12 @@ pub fn parse_vrm_expressions(raw_json: Option<&Value>) -> Vec<VrmExpression> {
     out
 }
 
-fn expression_weight_for_state(name: &str, face: &FaceState, global_t: f32, action_name: &str) -> f32 {
+fn expression_weight_for_state(
+    name: &str,
+    face: &FaceState,
+    global_t: f32,
+    action_name: &str,
+) -> f32 {
     let mo = face.mouth_open.clamp(0.0, 1.0);
     let expr = face.expr.trim().to_ascii_lowercase();
     let is_joy_dance = action_name.eq_ignore_ascii_case("joy_dance");
@@ -458,33 +595,106 @@ fn expression_weight_for_state(name: &str, face: &FaceState, global_t: f32, acti
         let beat3 = ((jt - 2.0) / 0.16).clamp(0.0, 1.0) * ((3.9 - jt) / 0.16).clamp(0.0, 1.0);
         match name {
             "happy" | "joy" => return (0.45 + beat2 * 0.45).clamp(0.0, 1.0),
-            "blink" | "blinkleft" | "blinkright" => return (beat3 * 0.9 + face.blink).clamp(0.0, 1.0),
+            "blink" | "blinkleft" | "blinkright" => {
+                return (beat3 * 0.9 + face.blink).clamp(0.0, 1.0)
+            }
             "aa" | "a" => return (0.35 + (global_t * 6.8).sin().abs() * 0.45).clamp(0.0, 0.9),
             _ => {}
         }
     }
 
     match name {
-        "aa" | "a" => if face.viseme == Viseme::A { mo.max(0.15) } else { 0.0 },
-        "ih" | "i" => if face.viseme == Viseme::I { mo.max(0.15) } else { 0.0 },
-        "ou" | "u" => if face.viseme == Viseme::U { mo.max(0.15) } else { 0.0 },
-        "ee" | "e" => if face.viseme == Viseme::E { mo.max(0.15) } else { 0.0 },
-        "oh" | "o" => if face.viseme == Viseme::O { mo.max(0.15) } else { 0.0 },
+        "aa" | "a" => {
+            if face.viseme == Viseme::A {
+                mo.max(0.15)
+            } else {
+                0.0
+            }
+        }
+        "ih" | "i" => {
+            if face.viseme == Viseme::I {
+                mo.max(0.15)
+            } else {
+                0.0
+            }
+        }
+        "ou" | "u" => {
+            if face.viseme == Viseme::U {
+                mo.max(0.15)
+            } else {
+                0.0
+            }
+        }
+        "ee" | "e" => {
+            if face.viseme == Viseme::E {
+                mo.max(0.15)
+            } else {
+                0.0
+            }
+        }
+        "oh" | "o" => {
+            if face.viseme == Viseme::O {
+                mo.max(0.15)
+            } else {
+                0.0
+            }
+        }
         "blink" | "blinkleft" | "blinkright" | "blink_l" | "blink_r" => face.blink.clamp(0.0, 1.0),
-        "happy" | "joy" | "fun" => if matches!(expr.as_str(), "senang" | "semangat" | "happy" | "joy") { 0.85 } else { 0.0 },
-        "angry" => if matches!(expr.as_str(), "marah" | "angry") { 0.85 } else { 0.0 },
-        "sad" | "sorrow" => if matches!(expr.as_str(), "sedih" | "sad") { 0.85 } else { 0.0 },
-        "relaxed" => if matches!(expr.as_str(), "santai" | "relaxed" | "calm") { 0.80 } else { 0.0 },
-        "surprised" | "shock" => if matches!(expr.as_str(), "kaget" | "surprised" | "shock") { 0.85 } else { 0.0 },
+        "happy" | "joy" | "fun" => {
+            if matches!(expr.as_str(), "senang" | "semangat" | "happy" | "joy") {
+                0.85
+            } else {
+                0.0
+            }
+        }
+        "angry" => {
+            if matches!(expr.as_str(), "marah" | "angry") {
+                0.85
+            } else {
+                0.0
+            }
+        }
+        "sad" | "sorrow" => {
+            if matches!(expr.as_str(), "sedih" | "sad") {
+                0.85
+            } else {
+                0.0
+            }
+        }
+        "relaxed" => {
+            if matches!(expr.as_str(), "santai" | "relaxed" | "calm") {
+                0.80
+            } else {
+                0.0
+            }
+        }
+        "surprised" | "shock" => {
+            if matches!(expr.as_str(), "kaget" | "surprised" | "shock") {
+                0.85
+            } else {
+                0.0
+            }
+        }
         "lookleft" => (-look_x).max(0.0),
         "lookright" => look_x.max(0.0),
         "lookup" => look_y.max(0.0),
         "lookdown" => (-look_y).max(0.0),
-        other => if other == expr { 0.90 } else { 0.0 },
+        other => {
+            if other == expr {
+                0.90
+            } else {
+                0.0
+            }
+        }
     }
 }
 
-fn merge_color_override(slot: &mut EvaluatedMaterialOverrides, bt: VrmMaterialColorType, tv: [f32; 4], w: f32) {
+fn merge_color_override(
+    slot: &mut EvaluatedMaterialOverrides,
+    bt: VrmMaterialColorType,
+    tv: [f32; 4],
+    w: f32,
+) {
     let blend3 = |cur: Option<[f32; 3]>| {
         let base = cur.unwrap_or([1.0, 1.0, 1.0]);
         [
@@ -506,7 +716,9 @@ fn merge_color_override(slot: &mut EvaluatedMaterialOverrides, bt: VrmMaterialCo
         VrmMaterialColorType::Color => slot.base_color = Some(blend4(slot.base_color)),
         VrmMaterialColorType::ShadeColor => slot.shade_color = Some(blend4(slot.shade_color)),
         VrmMaterialColorType::RimColor => slot.rim_color = Some(blend3(slot.rim_color)),
-        VrmMaterialColorType::EmissionColor => slot.emissive_color = Some(blend3(slot.emissive_color)),
+        VrmMaterialColorType::EmissionColor => {
+            slot.emissive_color = Some(blend3(slot.emissive_color))
+        }
         VrmMaterialColorType::OutlineColor => slot.outline_color = Some(blend4(slot.outline_color)),
     }
 }
@@ -530,7 +742,8 @@ pub fn evaluate_vrm_expressions(
         }
         for mb in &expr.morph_binds {
             let mesh_idx_opt = mb.mesh_idx.or_else(|| {
-                mb.node_idx.and_then(|ni| nodes.get(ni).and_then(|n| n.mesh_idx))
+                mb.node_idx
+                    .and_then(|ni| nodes.get(ni).and_then(|n| n.mesh_idx))
             });
             if let Some(mesh_idx) = mesh_idx_opt {
                 let entry = res.morph_weights.entry((mesh_idx, mb.index)).or_insert(0.0);
@@ -538,10 +751,7 @@ pub fn evaluate_vrm_expressions(
             }
         }
         for tb in &expr.texture_transform_binds {
-            let entry = res
-                .by_material_idx
-                .entry(tb.material_idx)
-                .or_default();
+            let entry = res.by_material_idx.entry(tb.material_idx).or_default();
             let cur = entry.uv_transform.get_or_insert([1.0, 1.0, 0.0, 0.0]);
             cur[0] += (tb.scale[0] - 1.0) * w;
             cur[1] += (tb.scale[1] - 1.0) * w;

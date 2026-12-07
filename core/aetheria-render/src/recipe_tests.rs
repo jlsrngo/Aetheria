@@ -12,15 +12,27 @@ fn embedded_bundle_matches_individual_recipe_files() {
     let mut files: Vec<_> = std::fs::read_dir(&dir)
         .expect("read assets/recipes")
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().extension().and_then(|s| s.to_str()) == Some("json") && e.file_name().to_string_lossy().ends_with(".recipe.json"))
+        .filter(|e| {
+            e.path().extension().and_then(|s| s.to_str()) == Some("json")
+                && e.file_name().to_string_lossy().ends_with(".recipe.json")
+        })
         .collect();
     files.sort_by_key(|e| e.file_name());
     let cat = RecipeCatalog::load_embedded();
-    assert_eq!(cat.recipes.len(), files.len(), "bundle.json out of sync with *.recipe.json files");
+    assert_eq!(
+        cat.recipes.len(),
+        files.len(),
+        "bundle.json out of sync with *.recipe.json files"
+    );
     for (idx, entry) in files.iter().enumerate() {
         let raw = std::fs::read_to_string(entry.path()).expect("read recipe file");
         let parsed = RecipeDef::from_json_str(&raw, reg).expect("valid embedded recipe");
-        assert_eq!(parsed, cat.recipes[idx], "mismatch for {:?}", entry.file_name());
+        assert_eq!(
+            parsed,
+            cat.recipes[idx],
+            "mismatch for {:?}",
+            entry.file_name()
+        );
     }
 }
 
@@ -37,15 +49,24 @@ fn h2a_no_recipe_param_or_channel_literals_in_non_test_recipe_rust() {
     for (fname, src) in srcs {
         for r in &cat.recipes {
             let needle = format!("\"{}\"", r.id);
-            assert!(!src.contains(&needle), "H2a violated: recipe literal {needle} in {fname}");
+            assert!(
+                !src.contains(&needle),
+                "H2a violated: recipe literal {needle} in {fname}"
+            );
             for p in &r.params {
                 let pn = format!("\"{}\"", p.name());
-                assert!(!src.contains(&pn), "H2a violated: param literal {pn} in {fname}");
+                assert!(
+                    !src.contains(&pn),
+                    "H2a violated: param literal {pn} in {fname}"
+                );
             }
         }
         for ch in &reg.channels {
             let cn = format!("\"{}\"", ch.id);
-            assert!(!src.contains(&cn), "H2a violated: channel literal {cn} in {fname}");
+            assert!(
+                !src.contains(&cn),
+                "H2a violated: channel literal {cn} in {fname}"
+            );
         }
     }
 }
@@ -67,25 +88,62 @@ fn h2b_alternative_recipe_catalog_loads_via_from_json_str_and_changes_pose() {
       }]
     }"#;
     let alt_cat = RecipeCatalog::from_json_str(alt_json, reg).expect("load alt catalog");
-    assert!(RecipeCatalog::load_embedded().get("custom_salute").is_none());
-    let compiled = alt_cat.require("custom_salute").unwrap().compile(None, 1.2, 0.0, reg).unwrap().compiled;
+    assert!(RecipeCatalog::load_embedded()
+        .get("custom_salute")
+        .is_none());
+    let compiled = alt_cat
+        .require("custom_salute")
+        .unwrap()
+        .compile(None, 1.2, 0.0, reg)
+        .unwrap()
+        .compiled;
     let (rig_pose, _) = compiled.sample_with_meta(reg, 0.6);
     let pose = solve_control_rig_pose(rig_pose, Vec3::ZERO, 0.0, RigProportions::anime_hero(), 1.0);
-    let idle = solve_control_rig_pose(ControlRigPose::default(), Vec3::ZERO, 0.0, RigProportions::anime_hero(), 1.0);
-    assert!(pose.local_rot[crate::skeleton::BoneId::UpperArmL.idx()].angle_between(idle.local_rot[crate::skeleton::BoneId::UpperArmL.idx()]) > 0.5);
+    let idle = solve_control_rig_pose(
+        ControlRigPose::default(),
+        Vec3::ZERO,
+        0.0,
+        RigProportions::anime_hero(),
+        1.0,
+    );
+    assert!(
+        pose.local_rot[crate::skeleton::BoneId::UpperArmL.idx()]
+            .angle_between(idle.local_rot[crate::skeleton::BoneId::UpperArmL.idx()])
+            > 0.5
+    );
 }
 
 #[test]
 fn h2c_rejects_25_plus_hostile_malformed_recipes_without_panic() {
     let reg = ControlChannels::load_embedded();
     let filler = "x".repeat(4200);
-    let big_recipe = format!(r#"{{"version":1,"id":"too_big","doc":"{filler}","params":[],"duration":1.0,"tracks":[]}}"#);
-    let many_params: Vec<String> = (0..9).map(|i| format!(r#"{{"name":"p{i}","type":"number","min":0,"max":1,"default":0.5}}"#)).collect();
-    let params_over = format!(r#"{{"version":1,"id":"p_over","params":[{}],"duration":1.0,"tracks":[]}}"#, many_params.join(","));
-    let many_tracks: Vec<String> = reg.channels.iter().take(13).map(|c| format!(r#"{{"ch":"{}","keys":[[0,0]]}}"#, c.id)).collect();
-    let tracks_over = format!(r#"{{"version":1,"id":"t_over","params":[],"duration":1.0,"tracks":[{}]}}"#, many_tracks.join(","));
-    let many_events: Vec<String> = (0..17).map(|i| format!(r#"[{},"handLPose","open"]"#, i as f32 * 0.1)).collect();
-    let events_over = format!(r#"{{"version":1,"id":"e_over","params":[],"duration":3.0,"tracks":[],"events":[{}]}}"#, many_events.join(","));
+    let big_recipe = format!(
+        r#"{{"version":1,"id":"too_big","doc":"{filler}","params":[],"duration":1.0,"tracks":[]}}"#
+    );
+    let many_params: Vec<String> = (0..9)
+        .map(|i| format!(r#"{{"name":"p{i}","type":"number","min":0,"max":1,"default":0.5}}"#))
+        .collect();
+    let params_over = format!(
+        r#"{{"version":1,"id":"p_over","params":[{}],"duration":1.0,"tracks":[]}}"#,
+        many_params.join(",")
+    );
+    let many_tracks: Vec<String> = reg
+        .channels
+        .iter()
+        .take(13)
+        .map(|c| format!(r#"{{"ch":"{}","keys":[[0,0]]}}"#, c.id))
+        .collect();
+    let tracks_over = format!(
+        r#"{{"version":1,"id":"t_over","params":[],"duration":1.0,"tracks":[{}]}}"#,
+        many_tracks.join(",")
+    );
+    let many_events: Vec<String> = (0..17)
+        .map(|i| format!(r#"[{},"handLPose","open"]"#, i as f32 * 0.1))
+        .collect();
+    let events_over = format!(
+        r#"{{"version":1,"id":"e_over","params":[],"duration":3.0,"tracks":[],"events":[{}]}}"#,
+        many_events.join(",")
+    );
 
     let hostiles: Vec<(&str, String)> = vec![
         ("oversize_4k", big_recipe),
@@ -119,7 +177,10 @@ fn h2c_rejects_25_plus_hostile_malformed_recipes_without_panic() {
     let mut rejected = 0usize;
     for (label, raw) in &hostiles {
         let res = RecipeDef::from_json_str(raw, reg);
-        assert!(res.is_err(), "hostile case '{label}' was expected to fail validation!");
+        assert!(
+            res.is_err(),
+            "hostile case '{label}' was expected to fail validation!"
+        );
         rejected += 1;
     }
     assert_eq!(rejected, hostiles.len());
@@ -180,7 +241,13 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
     }))
     .unwrap();
     let err = conflict_spec.validate().unwrap_err();
-    assert!(err.contains("[PERIKSA]") && err.contains("head") && err.contains("nod") && err.contains("shake_head"), "got {err}");
+    assert!(
+        err.contains("[PERIKSA]")
+            && err.contains("head")
+            && err.contains("nod")
+            && err.contains("shake_head"),
+        "got {err}"
+    );
 
     // 2. Early-return replace conflict -> [PERIKSA]
     let early_spec: RigFilmSpec = serde_json::from_value(serde_json::json!({
@@ -192,7 +259,10 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
     }))
     .unwrap();
     let err_early = early_spec.validate().unwrap_err();
-    assert!(err_early.contains("[PERIKSA]") && err_early.contains("controlRigKeys"), "got {err_early}");
+    assert!(
+        err_early.contains("[PERIKSA]") && err_early.contains("controlRigKeys"),
+        "got {err_early}"
+    );
 
     // 3. Beat intent overrides actor-level overlay on shared armR group while preserving torso crouch
     let prio_spec: RigFilmSpec = serde_json::from_value(serde_json::json!({
@@ -218,21 +288,32 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
     let props = scene.actor_props(&scene.spec.actors[0]);
     let (_, pose) = scene.eval_actor_pose_public(&scene.spec.actors[0], &pmap, 1.0);
     let skel = WorldSkeleton::solve(&pose, props, scene.spec.actors[0].scale);
-    assert!(skel.bone_pos(BoneId::HandR).y > skel.bone_pos(BoneId::Head).y, "beat intent must win over actor armR");
-    assert!(pose.pelvis_offset.y < -0.08, "actor overlay crouch must remain active");
+    assert!(
+        skel.bone_pos(BoneId::HandR).y > skel.bone_pos(BoneId::Head).y,
+        "beat intent must win over actor armR"
+    );
+    assert!(
+        pose.pelvis_offset.y < -0.08,
+        "actor overlay crouch must remain active"
+    );
 
     // 4. timeline[].motionClip accepts *.channel.json
     let tmp = std::env::temp_dir().join("p23_m2_channel_clip_test");
     let _ = std::fs::remove_dir_all(&tmp);
     std::fs::create_dir_all(&tmp).unwrap();
-    std::fs::write(tmp.join("hop.channel.json"), r#"{
+    std::fs::write(
+        tmp.join("hop.channel.json"),
+        r#"{
         "version": 1, "id": "hop", "duration": 1.5,
         "tracks": [{ "ch": "jumpHeight", "keys": [[0.0, 0.0], [0.75, 0.5], [1.5, 0.0]] }]
-    }"#).unwrap();
+    }"#,
+    )
+    .unwrap();
     let clip_spec: RigFilmSpec = serde_json::from_value(serde_json::json!({
         "actors": [{ "id": "hero", "preset": "aria" }],
         "timeline": [{ "t": [0.0, 1.5], "actor": "hero", "motionClip": "hop.channel.json" }]
-    })).unwrap();
+    }))
+    .unwrap();
     let clip_scene = RigScene::new(clip_spec, Some(tmp.clone())).expect("channel.json motionClip");
     let (_, hop_pose) = clip_scene.eval_actor_pose_public(&clip_scene.spec.actors[0], &pmap, 0.75);
     assert!(hop_pose.root_pos.y > 0.35);
@@ -242,12 +323,19 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
     let joy_spec: RigFilmSpec = serde_json::from_value(serde_json::json!({
         "actors": [{ "id": "hero", "preset": "aria" }],
         "timeline": [{ "t": [0.0, 6.0], "actor": "hero", "intent": [{ "recipe": "joy_dance" }] }]
-    })).unwrap();
+    }))
+    .unwrap();
     let joy_scene = RigScene::new(joy_spec, None).expect("joy_dance scene");
     let jp = joy_scene.actor_props(&joy_scene.spec.actors[0]);
     let mut path_m = 0.0f32;
     let mut prev: Option<[glam::Vec3; 5]> = None;
-    let effs = [BoneId::Head, BoneId::HandL, BoneId::HandR, BoneId::FootL, BoneId::FootR];
+    let effs = [
+        BoneId::Head,
+        BoneId::HandL,
+        BoneId::HandR,
+        BoneId::FootL,
+        BoneId::FootR,
+    ];
     for f in 0..=180 {
         let t = f as f32 / 30.0;
         let (_, p) = joy_scene.eval_actor_pose_public(&joy_scene.spec.actors[0], &pmap, t);
@@ -261,9 +349,16 @@ fn m2_beat_intent_conflict_priority_channel_clip_and_joy_dance_richness() {
         prev = Some(cur);
     }
     let joy_def = RecipeCatalog::load_embedded().require("joy_dance").unwrap();
-    let osc_count = joy_def.tracks.iter().filter(|tr| !tr.osc.is_empty()).count();
+    let osc_count = joy_def
+        .tracks
+        .iter()
+        .filter(|tr| !tr.osc.is_empty())
+        .count();
     let recipe_bytes = include_str!("../assets/recipes/joy_dance.recipe.json").len();
     println!("H7_JOY_DANCE_REPORT: recipe_bytes={recipe_bytes}, osc_tracks={osc_count}, path_6s_m={path_m:.3}");
     assert!(osc_count >= 5);
-    assert!(path_m >= 12.0, "joy_dance trajectory {path_m:.3}m should match/exceed 856c8ee richness");
+    assert!(
+        path_m >= 12.0,
+        "joy_dance trajectory {path_m:.3}m should match/exceed 856c8ee richness"
+    );
 }

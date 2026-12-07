@@ -1,7 +1,9 @@
 use aetheria_render::auto_weight::AutoWeightMode;
 use aetheria_render::gltf_model::LoadedGltfModel;
 use aetheria_render::mesh::{box_mesh, uv_sphere, MeshData, Vertex};
-use aetheria_render::renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace};
+use aetheria_render::renderer::{
+    DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace,
+};
 use aetheria_render::rigged_glb::{export_rigged_character_glb_textured, RiggedGlbPart};
 use aetheria_render::skeleton::{SkeletonPose, WorldSkeleton};
 use aetheria_render::{encode_rgba_png, Camera3D};
@@ -60,7 +62,10 @@ fn g5a_and_g5b_glb_contract_roundtrip_and_channel_readers() {
 
     let j = parse_glb_json(&glb);
     let mat = &j["materials"][0];
-    assert!(mat.get("normalTexture").is_some(), "missing normalTexture in GLB");
+    assert!(
+        mat.get("normalTexture").is_some(),
+        "missing normalTexture in GLB"
+    );
     assert!(
         mat.get("occlusionTexture").is_some(),
         "missing occlusionTexture in GLB"
@@ -86,11 +91,18 @@ fn g5a_and_g5b_glb_contract_roundtrip_and_channel_readers() {
         "missing TANGENT attribute on primitive"
     );
 
-    let model = LoadedGltfModel::load_from_bytes(&glb, "g5a_test").expect("reload multi-channel glb");
+    let model =
+        LoadedGltfModel::load_from_bytes(&glb, "g5a_test").expect("reload multi-channel glb");
     let prim = &model.meshes[0].primitives[0];
     assert_eq!(prim.tangents.len(), prim.positions.len());
-    assert!(prim.texture_idx.is_some(), "loader dropped baseColorTexture");
-    assert!(prim.normal_texture_idx.is_some(), "loader dropped normalTexture");
+    assert!(
+        prim.texture_idx.is_some(),
+        "loader dropped baseColorTexture"
+    );
+    assert!(
+        prim.normal_texture_idx.is_some(),
+        "loader dropped normalTexture"
+    );
     assert!(
         prim.metallic_roughness_texture_idx.is_some(),
         "loader dropped metallicRoughnessTexture"
@@ -148,7 +160,10 @@ fn g5a_and_g5b_glb_contract_roundtrip_and_channel_readers() {
             "orm_metal",
             "world_tangent",
         ] {
-            assert!(shader.contains(token), "shader missing active reader {token}");
+            assert!(
+                shader.contains(token),
+                "shader missing active reader {token}"
+            );
         }
     }
 }
@@ -181,10 +196,22 @@ fn masked_mean_luma(rgba: &[u8], bg: [u8; 3]) -> (f32, usize, f32, f32) {
         }
     }
     (
-        if count > 0 { (sum / count as f64) as f32 } else { 0.0 },
+        if count > 0 {
+            (sum / count as f64) as f32
+        } else {
+            0.0
+        },
         count,
-        if left_cnt > 0 { (left_sum / left_cnt as f64) as f32 } else { 0.0 },
-        if right_cnt > 0 { (right_sum / right_cnt as f64) as f32 } else { 0.0 },
+        if left_cnt > 0 {
+            (left_sum / left_cnt as f64) as f32
+        } else {
+            0.0
+        },
+        if right_cnt > 0 {
+            (right_sum / right_cnt as f64) as f32
+        } else {
+            0.0
+        },
     )
 }
 
@@ -203,18 +230,54 @@ fn g5c_and_g6_gpu_color_space_and_differential_normal_and_ao() {
     renderer.upload_rgba_texture_with_space(11, 4, 4, &tex_albedo, TextureColorSpace::Srgb);
     renderer.upload_rgba_texture_with_space(12, 4, 4, &tex_data, TextureColorSpace::Linear);
     renderer.upload_rgba_texture_with_space(13, 4, 4, &tex_data, TextureColorSpace::Linear);
-    assert_eq!(renderer.texture_format(10), Some(wgpu::TextureFormat::Rgba8UnormSrgb));
-    assert_eq!(renderer.texture_format(11), Some(wgpu::TextureFormat::Rgba8UnormSrgb));
-    assert_eq!(renderer.texture_format(12), Some(wgpu::TextureFormat::Rgba8Unorm));
-    assert_eq!(renderer.texture_format(13), Some(wgpu::TextureFormat::Rgba8Unorm));
+    assert_eq!(
+        renderer.texture_format(10),
+        Some(wgpu::TextureFormat::Rgba8UnormSrgb)
+    );
+    assert_eq!(
+        renderer.texture_format(11),
+        Some(wgpu::TextureFormat::Rgba8UnormSrgb)
+    );
+    assert_eq!(
+        renderer.texture_format(12),
+        Some(wgpu::TextureFormat::Rgba8Unorm)
+    );
+    assert_eq!(
+        renderer.texture_format(13),
+        Some(wgpu::TextureFormat::Rgba8Unorm)
+    );
 
     // Shape 1: front-facing planar quad + Sphere; compare with vs without Normal Map under +X grazing light
     let quad = MeshData {
         vertices: vec![
-            Vertex { pos: [-0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
-            Vertex { pos: [ 0.5, -0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
-            Vertex { pos: [ 0.5,  0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
-            Vertex { pos: [-0.5,  0.5, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex {
+                pos: [-0.5, -0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.5, -0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 1.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [0.5, 0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [1.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [-0.5, 0.5, 0.0],
+                normal: [0.0, 0.0, 1.0],
+                smooth_normal: [0.0, 0.0, 1.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
         ],
         indices: vec![0, 1, 2, 0, 2, 3],
     };
@@ -246,8 +309,20 @@ fn g5c_and_g6_gpu_color_space_and_differential_normal_and_ao() {
         }
     }
     renderer.upload_rgba_texture_with_space(200, size, size, &flat_gray, TextureColorSpace::Srgb);
-    renderer.upload_rgba_texture_with_space(201, size, size, &normal_rgba, TextureColorSpace::Linear);
-    renderer.upload_rgba_texture_with_space(202, size, size, &orm_occluded, TextureColorSpace::Linear);
+    renderer.upload_rgba_texture_with_space(
+        201,
+        size,
+        size,
+        &normal_rgba,
+        TextureColorSpace::Linear,
+    );
+    renderer.upload_rgba_texture_with_space(
+        202,
+        size,
+        size,
+        &orm_occluded,
+        TextureColorSpace::Linear,
+    );
 
     let cam = Camera3D {
         eye: Vec3::new(0.0, 0.0, 2.0),

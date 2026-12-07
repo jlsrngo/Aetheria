@@ -6,11 +6,11 @@
 //! with zero external dependencies, zero per-query stack memset (`MaybeUninit`), single-`u32`
 //! packed child descriptors, and division-free sign-XOR 4-wide Möller–Trumbore.
 
-use std::mem::MaybeUninit;
-use std::sync::atomic::{AtomicBool, Ordering};
 use crate::math::{Aabb, Vec3};
 use crate::mesh::Mesh;
 use crate::parallel::par_ranges;
+use std::mem::MaybeUninit;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 const LEAF_BIT: u32 = 0x8000_0000;
 const EMPTY_CHILD: u32 = u32::MAX;
@@ -59,7 +59,11 @@ impl FastStackDist {
     fn new(root: StackItem) -> Self {
         let mut buf: [MaybeUninit<StackItem>; 64] = unsafe { MaybeUninit::uninit().assume_init() };
         buf[0].write(root);
-        Self { buf, len: 1, overflow: Vec::new() }
+        Self {
+            buf,
+            len: 1,
+            overflow: Vec::new(),
+        }
     }
 
     #[inline(always)]
@@ -98,7 +102,11 @@ impl FastStackU32 {
     fn new(root: u32) -> Self {
         let mut buf: [MaybeUninit<u32>; 64] = unsafe { MaybeUninit::uninit().assume_init() };
         buf[0].write(root);
-        Self { buf, len: 1, overflow: Vec::new() }
+        Self {
+            buf,
+            len: 1,
+            overflow: Vec::new(),
+        }
     }
 
     #[inline(always)]
@@ -568,13 +576,7 @@ fn aabb4_overlaps(node: &Bvh4Node, bmin: [f32; 3], bmax: [f32; 3]) -> u32 {
 /// early-exits immediately if all 4 lanes fail the `u` barycentric test.
 #[cfg(target_arch = "aarch64")]
 #[inline(always)]
-fn tri4_any_hit(
-    pkt: &TriPacket4,
-    orig: [f32; 3],
-    dir: [f32; 3],
-    t_min: f32,
-    t_max: f32,
-) -> bool {
+fn tri4_any_hit(pkt: &TriPacket4, orig: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32) -> bool {
     use std::arch::aarch64::*;
     unsafe {
         let dx = vdupq_n_f32(dir[0]);
@@ -606,7 +608,10 @@ fn tri4_any_hit(
         let eps_d = vmulq_f32(abs_det, vdupq_n_f32(1e-6));
         let u_lo = vnegq_f32(eps_d);
         let u_hi = vaddq_f32(abs_det, eps_d);
-        let ok_u = vandq_u32(valid_det, vandq_u32(vcgeq_f32(u_num, u_lo), vcleq_f32(u_num, u_hi)));
+        let ok_u = vandq_u32(
+            valid_det,
+            vandq_u32(vcgeq_f32(u_num, u_lo), vcleq_f32(u_num, u_hi)),
+        );
         if vmaxvq_u32(ok_u) == 0 {
             return false;
         }
@@ -619,7 +624,10 @@ fn tri4_any_hit(
         let v_num = vreinterpretq_f32_u32(veorq_u32(vreinterpretq_u32_f32(v_raw), sign));
         let ok_uv = vandq_u32(
             ok_u,
-            vandq_u32(vcgeq_f32(v_num, u_lo), vcleq_f32(vaddq_f32(u_num, v_num), u_hi)),
+            vandq_u32(
+                vcgeq_f32(v_num, u_lo),
+                vcleq_f32(vaddq_f32(u_num, v_num), u_hi),
+            ),
         );
         if vmaxvq_u32(ok_uv) == 0 {
             return false;
@@ -637,13 +645,7 @@ fn tri4_any_hit(
 
 #[cfg(target_arch = "x86_64")]
 #[inline(always)]
-fn tri4_any_hit(
-    pkt: &TriPacket4,
-    orig: [f32; 3],
-    dir: [f32; 3],
-    t_min: f32,
-    t_max: f32,
-) -> bool {
+fn tri4_any_hit(pkt: &TriPacket4, orig: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32) -> bool {
     use std::arch::x86_64::*;
     unsafe {
         let dx = _mm_set1_ps(dir[0]);
@@ -661,7 +663,10 @@ fn tri4_any_hit(
         let hy = _mm_sub_ps(_mm_mul_ps(dz, e2x), _mm_mul_ps(dx, e2z));
         let hz = _mm_sub_ps(_mm_mul_ps(dx, e2y), _mm_mul_ps(dy, e2x));
 
-        let det = _mm_add_ps(_mm_add_ps(_mm_mul_ps(e1x, hx), _mm_mul_ps(e1y, hy)), _mm_mul_ps(e1z, hz));
+        let det = _mm_add_ps(
+            _mm_add_ps(_mm_mul_ps(e1x, hx), _mm_mul_ps(e1y, hy)),
+            _mm_mul_ps(e1z, hz),
+        );
         let sign_bit = _mm_castsi128_ps(_mm_set1_epi32(i32::MIN));
         let sign = _mm_and_ps(det, sign_bit);
         let abs_det = _mm_xor_ps(det, sign);
@@ -672,13 +677,19 @@ fn tri4_any_hit(
         let sz = _mm_sub_ps(_mm_set1_ps(orig[2]), _mm_load_ps(pkt.v0z.as_ptr()));
 
         let u_num = _mm_xor_ps(
-            _mm_add_ps(_mm_add_ps(_mm_mul_ps(sx, hx), _mm_mul_ps(sy, hy)), _mm_mul_ps(sz, hz)),
+            _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(sx, hx), _mm_mul_ps(sy, hy)),
+                _mm_mul_ps(sz, hz),
+            ),
             sign,
         );
         let eps_d = _mm_mul_ps(abs_det, _mm_set1_ps(1e-6));
         let u_lo = _mm_sub_ps(_mm_setzero_ps(), eps_d);
         let u_hi = _mm_add_ps(abs_det, eps_d);
-        let ok_u = _mm_and_ps(valid_det, _mm_and_ps(_mm_cmpge_ps(u_num, u_lo), _mm_cmple_ps(u_num, u_hi)));
+        let ok_u = _mm_and_ps(
+            valid_det,
+            _mm_and_ps(_mm_cmpge_ps(u_num, u_lo), _mm_cmple_ps(u_num, u_hi)),
+        );
         if _mm_movemask_ps(ok_u) == 0 {
             return false;
         }
@@ -688,19 +699,28 @@ fn tri4_any_hit(
         let qz = _mm_sub_ps(_mm_mul_ps(sx, e1y), _mm_mul_ps(sy, e1x));
 
         let v_num = _mm_xor_ps(
-            _mm_add_ps(_mm_add_ps(_mm_mul_ps(dx, qx), _mm_mul_ps(dy, qy)), _mm_mul_ps(dz, qz)),
+            _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(dx, qx), _mm_mul_ps(dy, qy)),
+                _mm_mul_ps(dz, qz),
+            ),
             sign,
         );
         let ok_uv = _mm_and_ps(
             ok_u,
-            _mm_and_ps(_mm_cmpge_ps(v_num, u_lo), _mm_cmple_ps(_mm_add_ps(u_num, v_num), u_hi)),
+            _mm_and_ps(
+                _mm_cmpge_ps(v_num, u_lo),
+                _mm_cmple_ps(_mm_add_ps(u_num, v_num), u_hi),
+            ),
         );
         if _mm_movemask_ps(ok_uv) == 0 {
             return false;
         }
 
         let t_num = _mm_xor_ps(
-            _mm_add_ps(_mm_add_ps(_mm_mul_ps(e2x, qx), _mm_mul_ps(e2y, qy)), _mm_mul_ps(e2z, qz)),
+            _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(e2x, qx), _mm_mul_ps(e2y, qy)),
+                _mm_mul_ps(e2z, qz),
+            ),
             sign,
         );
         let ok_t = _mm_and_ps(
@@ -713,13 +733,7 @@ fn tri4_any_hit(
 
 #[cfg(not(any(target_arch = "aarch64", target_arch = "x86_64")))]
 #[inline(always)]
-fn tri4_any_hit(
-    pkt: &TriPacket4,
-    orig: [f32; 3],
-    dir: [f32; 3],
-    t_min: f32,
-    t_max: f32,
-) -> bool {
+fn tri4_any_hit(pkt: &TriPacket4, orig: [f32; 3], dir: [f32; 3], t_min: f32, t_max: f32) -> bool {
     for i in 0..pkt.lane_count as usize {
         let hx = dir[1] * pkt.e2z[i] - dir[2] * pkt.e2y[i];
         let hy = dir[2] * pkt.e2x[i] - dir[0] * pkt.e2z[i];
@@ -800,7 +814,10 @@ fn tri4_closest_hit(
         let eps_d = vmulq_f32(abs_det, vdupq_n_f32(1e-6));
         let u_lo = vnegq_f32(eps_d);
         let u_hi = vaddq_f32(abs_det, eps_d);
-        let ok_u = vandq_u32(valid_det, vandq_u32(vcgeq_f32(u_num, u_lo), vcleq_f32(u_num, u_hi)));
+        let ok_u = vandq_u32(
+            valid_det,
+            vandq_u32(vcgeq_f32(u_num, u_lo), vcleq_f32(u_num, u_hi)),
+        );
         if vmaxvq_u32(ok_u) == 0 {
             return;
         }
@@ -815,7 +832,10 @@ fn tri4_closest_hit(
         ));
         let ok_uv = vandq_u32(
             ok_u,
-            vandq_u32(vcgeq_f32(v_num, u_lo), vcleq_f32(vaddq_f32(u_num, v_num), u_hi)),
+            vandq_u32(
+                vcgeq_f32(v_num, u_lo),
+                vcleq_f32(vaddq_f32(u_num, v_num), u_hi),
+            ),
         );
         if vmaxvq_u32(ok_uv) == 0 {
             return;
@@ -890,7 +910,10 @@ fn tri4_closest_hit(
         let hy = _mm_sub_ps(_mm_mul_ps(dz, e2x), _mm_mul_ps(dx, e2z));
         let hz = _mm_sub_ps(_mm_mul_ps(dx, e2y), _mm_mul_ps(dy, e2x));
 
-        let det = _mm_add_ps(_mm_add_ps(_mm_mul_ps(e1x, hx), _mm_mul_ps(e1y, hy)), _mm_mul_ps(e1z, hz));
+        let det = _mm_add_ps(
+            _mm_add_ps(_mm_mul_ps(e1x, hx), _mm_mul_ps(e1y, hy)),
+            _mm_mul_ps(e1z, hz),
+        );
         let sign_bit = _mm_castsi128_ps(_mm_set1_epi32(i32::MIN));
         let sign = _mm_and_ps(det, sign_bit);
         let abs_det = _mm_xor_ps(det, sign);
@@ -901,13 +924,19 @@ fn tri4_closest_hit(
         let sz = _mm_sub_ps(_mm_set1_ps(orig[2]), _mm_load_ps(pkt.v0z.as_ptr()));
 
         let u_num = _mm_xor_ps(
-            _mm_add_ps(_mm_add_ps(_mm_mul_ps(sx, hx), _mm_mul_ps(sy, hy)), _mm_mul_ps(sz, hz)),
+            _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(sx, hx), _mm_mul_ps(sy, hy)),
+                _mm_mul_ps(sz, hz),
+            ),
             sign,
         );
         let eps_d = _mm_mul_ps(abs_det, _mm_set1_ps(1e-6));
         let u_lo = _mm_sub_ps(_mm_setzero_ps(), eps_d);
         let u_hi = _mm_add_ps(abs_det, eps_d);
-        let ok_u = _mm_and_ps(valid_det, _mm_and_ps(_mm_cmpge_ps(u_num, u_lo), _mm_cmple_ps(u_num, u_hi)));
+        let ok_u = _mm_and_ps(
+            valid_det,
+            _mm_and_ps(_mm_cmpge_ps(u_num, u_lo), _mm_cmple_ps(u_num, u_hi)),
+        );
         if _mm_movemask_ps(ok_u) == 0 {
             return;
         }
@@ -917,19 +946,28 @@ fn tri4_closest_hit(
         let qz = _mm_sub_ps(_mm_mul_ps(sx, e1y), _mm_mul_ps(sy, e1x));
 
         let v_num = _mm_xor_ps(
-            _mm_add_ps(_mm_add_ps(_mm_mul_ps(dx, qx), _mm_mul_ps(dy, qy)), _mm_mul_ps(dz, qz)),
+            _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(dx, qx), _mm_mul_ps(dy, qy)),
+                _mm_mul_ps(dz, qz),
+            ),
             sign,
         );
         let ok_uv = _mm_and_ps(
             ok_u,
-            _mm_and_ps(_mm_cmpge_ps(v_num, u_lo), _mm_cmple_ps(_mm_add_ps(u_num, v_num), u_hi)),
+            _mm_and_ps(
+                _mm_cmpge_ps(v_num, u_lo),
+                _mm_cmple_ps(_mm_add_ps(u_num, v_num), u_hi),
+            ),
         );
         if _mm_movemask_ps(ok_uv) == 0 {
             return;
         }
 
         let t_num = _mm_xor_ps(
-            _mm_add_ps(_mm_add_ps(_mm_mul_ps(e2x, qx), _mm_mul_ps(e2y, qy)), _mm_mul_ps(e2z, qz)),
+            _mm_add_ps(
+                _mm_add_ps(_mm_mul_ps(e2x, qx), _mm_mul_ps(e2y, qy)),
+                _mm_mul_ps(e2z, qz),
+            ),
             sign,
         );
         let ok_t = _mm_and_ps(
@@ -1026,19 +1064,35 @@ fn push_sorted_desc_dist(stack: &mut FastStackDist, mut items: [StackItem; 4], n
             stack.push(items[1]);
         }
         3 => {
-            if items[0].dist < items[1].dist { items.swap(0, 1); }
-            if items[1].dist < items[2].dist { items.swap(1, 2); }
-            if items[0].dist < items[1].dist { items.swap(0, 1); }
+            if items[0].dist < items[1].dist {
+                items.swap(0, 1);
+            }
+            if items[1].dist < items[2].dist {
+                items.swap(1, 2);
+            }
+            if items[0].dist < items[1].dist {
+                items.swap(0, 1);
+            }
             stack.push(items[0]);
             stack.push(items[1]);
             stack.push(items[2]);
         }
         _ => {
-            if items[0].dist < items[1].dist { items.swap(0, 1); }
-            if items[2].dist < items[3].dist { items.swap(2, 3); }
-            if items[0].dist < items[2].dist { items.swap(0, 2); }
-            if items[1].dist < items[3].dist { items.swap(1, 3); }
-            if items[1].dist < items[2].dist { items.swap(1, 2); }
+            if items[0].dist < items[1].dist {
+                items.swap(0, 1);
+            }
+            if items[2].dist < items[3].dist {
+                items.swap(2, 3);
+            }
+            if items[0].dist < items[2].dist {
+                items.swap(0, 2);
+            }
+            if items[1].dist < items[3].dist {
+                items.swap(1, 3);
+            }
+            if items[1].dist < items[2].dist {
+                items.swap(1, 2);
+            }
             stack.push(items[0]);
             stack.push(items[1]);
             stack.push(items[2]);
@@ -1061,19 +1115,41 @@ fn push_sorted_desc_u32(stack: &mut FastStackU32, mut c: [u32; 4], mut d: [f32; 
             stack.push(c[1]);
         }
         3 => {
-            if d[0] < d[1] { c.swap(0, 1); d.swap(0, 1); }
-            if d[1] < d[2] { c.swap(1, 2); d.swap(1, 2); }
-            if d[0] < d[1] { c.swap(0, 1); }
+            if d[0] < d[1] {
+                c.swap(0, 1);
+                d.swap(0, 1);
+            }
+            if d[1] < d[2] {
+                c.swap(1, 2);
+                d.swap(1, 2);
+            }
+            if d[0] < d[1] {
+                c.swap(0, 1);
+            }
             stack.push(c[0]);
             stack.push(c[1]);
             stack.push(c[2]);
         }
         _ => {
-            if d[0] < d[1] { c.swap(0, 1); d.swap(0, 1); }
-            if d[2] < d[3] { c.swap(2, 3); d.swap(2, 3); }
-            if d[0] < d[2] { c.swap(0, 2); d.swap(0, 2); }
-            if d[1] < d[3] { c.swap(1, 3); d.swap(1, 3); }
-            if d[1] < d[2] { c.swap(1, 2); }
+            if d[0] < d[1] {
+                c.swap(0, 1);
+                d.swap(0, 1);
+            }
+            if d[2] < d[3] {
+                c.swap(2, 3);
+                d.swap(2, 3);
+            }
+            if d[0] < d[2] {
+                c.swap(0, 2);
+                d.swap(0, 2);
+            }
+            if d[1] < d[3] {
+                c.swap(1, 3);
+                d.swap(1, 3);
+            }
+            if d[1] < d[2] {
+                c.swap(1, 2);
+            }
             stack.push(c[0]);
             stack.push(c[1]);
             stack.push(c[2]);
@@ -1121,13 +1197,18 @@ impl TriBvh {
 
         let mut v_norms = vec![Vec3::ZERO; mesh.verts.len()];
         for &t in &mesh.tris {
-            let n = (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
+            let n =
+                (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
             v_norms[t[0]] = v_norms[t[0]] + n;
             v_norms[t[1]] = v_norms[t[1]] + n;
             v_norms[t[2]] = v_norms[t[2]] + n;
         }
         for n in &mut v_norms {
-            *n = if n.len_sq() > 1e-18 { n.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+            *n = if n.len_sq() > 1e-18 {
+                n.norm()
+            } else {
+                Vec3::new(0.0, 0.0, 1.0)
+            };
         }
 
         let mut full_bb = Aabb::empty();
@@ -1206,7 +1287,8 @@ impl TriBvh {
         if bin_nodes[0].is_leaf() {
             let mut root = Bvh4Node::empty();
             let bn = &bin_nodes[0];
-            let (pkt_start, pkt_count) = pack_leaf_packets(&tri_hot, origin_shift, bn.start(), bn.count(), &mut packets);
+            let (pkt_start, pkt_count) =
+                pack_leaf_packets(&tri_hot, origin_shift, bn.start(), bn.count(), &mut packets);
             root.min_x[0] = bn.min[0];
             root.max_x[0] = bn.max[0];
             root.min_y[0] = bn.min[1];
@@ -1245,7 +1327,9 @@ impl TriBvh {
     }
 
     #[cfg(feature = "gpu")]
-    pub(crate) fn gpu_buffers(&self) -> (&[u8], usize, &[u8], usize, Vec3, [f32; 3], [f32; 3], bool) {
+    pub(crate) fn gpu_buffers(
+        &self,
+    ) -> (&[u8], usize, &[u8], usize, Vec3, [f32; 3], [f32; 3], bool) {
         const _: () = assert!(std::mem::size_of::<Bvh4Node>() == 128);
         const _: () = assert!(std::mem::size_of::<TriPacket4>() == 192);
         let nb = unsafe {
@@ -1419,7 +1503,10 @@ impl TriBvh {
             (p.z - self.origin_shift.z) as f32,
         ];
 
-        let mut stack = FastStackDist::new(StackItem { child: 0, dist: 0.0 });
+        let mut stack = FastStackDist::new(StackItem {
+            child: 0,
+            dist: 0.0,
+        });
         while let Some(item) = stack.pop() {
             if (item.dist as f64) > best_d2 {
                 continue;
@@ -1441,14 +1528,20 @@ impl TriBvh {
             } else {
                 let node = &self.nodes4[item.child as usize];
                 let d4 = aabb4_dist_sq(node, pf);
-                let mut hits = [StackItem { child: 0, dist: 0.0 }; 4];
+                let mut hits = [StackItem {
+                    child: 0,
+                    dist: 0.0,
+                }; 4];
                 let mut n = 0usize;
                 let mut vm = node.valid_mask;
                 while vm != 0 {
                     let i = vm.trailing_zeros() as usize;
                     vm &= vm - 1;
                     if (d4[i] as f64) <= best_d2 {
-                        hits[n] = StackItem { child: node.children[i], dist: d4[i] };
+                        hits[n] = StackItem {
+                            child: node.children[i],
+                            dist: d4[i],
+                        };
                         n += 1;
                     }
                 }
@@ -1469,7 +1562,10 @@ impl TriBvh {
             (p.y - self.origin_shift.y) as f32,
             (p.z - self.origin_shift.z) as f32,
         ];
-        let mut stack = FastStackDist::new(StackItem { child: 0, dist: 0.0 });
+        let mut stack = FastStackDist::new(StackItem {
+            child: 0,
+            dist: 0.0,
+        });
         while let Some(item) = stack.pop() {
             if (item.dist as f64) >= best_d2 {
                 continue;
@@ -1489,21 +1585,31 @@ impl TriBvh {
             } else {
                 let node = &self.nodes4[item.child as usize];
                 let d4 = aabb4_dist_sq(node, pf);
-                let mut hits = [StackItem { child: 0, dist: 0.0 }; 4];
+                let mut hits = [StackItem {
+                    child: 0,
+                    dist: 0.0,
+                }; 4];
                 let mut n = 0usize;
                 let mut vm = node.valid_mask;
                 while vm != 0 {
                     let i = vm.trailing_zeros() as usize;
                     vm &= vm - 1;
                     if (d4[i] as f64) < best_d2 {
-                        hits[n] = StackItem { child: node.children[i], dist: d4[i] };
+                        hits[n] = StackItem {
+                            child: node.children[i],
+                            dist: d4[i],
+                        };
                         n += 1;
                     }
                 }
                 push_sorted_desc_dist(&mut stack, hits, n);
             }
         }
-        if best_d2.is_finite() { Some(best_d2) } else { None }
+        if best_d2.is_finite() {
+            Some(best_d2)
+        } else {
+            None
+        }
     }
 
     fn collect_self_intersections(
@@ -1596,12 +1702,17 @@ impl TriBvh {
                 }
             }
         }
-        if max_limit > 0 { total.min(max_limit) } else { total }
+        if max_limit > 0 {
+            total.min(max_limit)
+        } else {
+            total
+        }
     }
 
     /// Exact closest point on the mesh: returns `(point, smooth_normal, tri_idx, dist_sq)`.
     pub fn closest_point(&self, p: Vec3) -> Option<(Vec3, Vec3, usize, f64)> {
-        self.closest_point_bary(p).map(|(pt, n, ti, _, d2)| (pt, n, ti, d2))
+        self.closest_point_bary(p)
+            .map(|(pt, n, ti, _, d2)| (pt, n, ti, d2))
     }
 
     /// Exact closest point with barycentric weights `[w0, w1, w2]` on `tri_idx`.
@@ -1620,7 +1731,10 @@ impl TriBvh {
             (p.y - self.origin_shift.y) as f32,
             (p.z - self.origin_shift.z) as f32,
         ];
-        let mut stack = FastStackDist::new(StackItem { child: 0, dist: 0.0 });
+        let mut stack = FastStackDist::new(StackItem {
+            child: 0,
+            dist: 0.0,
+        });
         while let Some(item) = stack.pop() {
             if (item.dist as f64) >= best_d2 {
                 continue;
@@ -1641,14 +1755,20 @@ impl TriBvh {
             } else {
                 let node = &self.nodes4[item.child as usize];
                 let d4 = aabb4_dist_sq(node, pf);
-                let mut hits = [StackItem { child: 0, dist: 0.0 }; 4];
+                let mut hits = [StackItem {
+                    child: 0,
+                    dist: 0.0,
+                }; 4];
                 let mut n = 0usize;
                 let mut vm = node.valid_mask;
                 while vm != 0 {
                     let i = vm.trailing_zeros() as usize;
                     vm &= vm - 1;
                     if (d4[i] as f64) < best_d2 {
-                        hits[n] = StackItem { child: node.children[i], dist: d4[i] };
+                        hits[n] = StackItem {
+                            child: node.children[i],
+                            dist: d4[i],
+                        };
                         n += 1;
                     }
                 }
@@ -1659,7 +1779,11 @@ impl TriBvh {
         if best_d2.is_finite() {
             let aux = &self.tri_aux[best_slot];
             let n = aux.n0 * best_bary[0] + aux.n1 * best_bary[1] + aux.n2 * best_bary[2];
-            let best_n = if n.len_sq() > 1e-18 { n.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+            let best_n = if n.len_sq() > 1e-18 {
+                n.norm()
+            } else {
+                Vec3::new(0.0, 0.0, 1.0)
+            };
             Some((best_pt, best_n, aux.tri_idx, best_bary, best_d2))
         } else {
             None
@@ -1667,13 +1791,26 @@ impl TriBvh {
     }
 
     /// Closest ray-triangle intersection in `[t_min, t_max]`. Returns `(t, smooth_normal, tri_idx)`.
-    pub fn ray_hit(&self, orig: Vec3, dir: Vec3, t_min: f64, t_max: f64) -> Option<(f64, Vec3, usize)> {
-        self.ray_hit_bary(orig, dir, t_min, t_max).map(|(t, n, ti, _)| (t, n, ti))
+    pub fn ray_hit(
+        &self,
+        orig: Vec3,
+        dir: Vec3,
+        t_min: f64,
+        t_max: f64,
+    ) -> Option<(f64, Vec3, usize)> {
+        self.ray_hit_bary(orig, dir, t_min, t_max)
+            .map(|(t, n, ti, _)| (t, n, ti))
     }
 
     /// Closest ray-triangle intersection with barycentric weights `[w0, w1, w2]` on `tri_idx`.
     /// Uses 4-wide SIMD BVH4 traversal + division-free 4-wide SIMD Möller–Trumbore leaf packets.
-    pub fn ray_hit_bary(&self, orig: Vec3, dir: Vec3, t_min: f64, t_max: f64) -> Option<(f64, Vec3, usize, [f64; 3])> {
+    pub fn ray_hit_bary(
+        &self,
+        orig: Vec3,
+        dir: Vec3,
+        t_min: f64,
+        t_max: f64,
+    ) -> Option<(f64, Vec3, usize, [f64; 3])> {
         if self.nodes4.is_empty() {
             return None;
         }
@@ -1684,9 +1821,21 @@ impl TriBvh {
         ];
         let dir_f = [dir.x as f32, dir.y as f32, dir.z as f32];
         let inv_f = [
-            if dir.x.abs() > 1e-12 { (1.0 / dir.x) as f32 } else { 1e12f32 },
-            if dir.y.abs() > 1e-12 { (1.0 / dir.y) as f32 } else { 1e12f32 },
-            if dir.z.abs() > 1e-12 { (1.0 / dir.z) as f32 } else { 1e12f32 },
+            if dir.x.abs() > 1e-12 {
+                (1.0 / dir.x) as f32
+            } else {
+                1e12f32
+            },
+            if dir.y.abs() > 1e-12 {
+                (1.0 / dir.y) as f32
+            } else {
+                1e12f32
+            },
+            if dir.z.abs() > 1e-12 {
+                (1.0 / dir.z) as f32
+            } else {
+                1e12f32
+            },
         ];
         let tmin_f = t_min as f32;
         let mut best_t = t_max as f32;
@@ -1699,7 +1848,10 @@ impl TriBvh {
         let mut best_u = 0.0f32;
         let mut best_v = 0.0f32;
 
-        let mut stack = FastStackDist::new(StackItem { child: 0, dist: tmin_f });
+        let mut stack = FastStackDist::new(StackItem {
+            child: 0,
+            dist: tmin_f,
+        });
         while let Some(item) = stack.pop() {
             if item.dist > best_t {
                 continue;
@@ -1725,12 +1877,18 @@ impl TriBvh {
                 if mask == 0 {
                     continue;
                 }
-                let mut hits = [StackItem { child: 0, dist: 0.0 }; 4];
+                let mut hits = [StackItem {
+                    child: 0,
+                    dist: 0.0,
+                }; 4];
                 let mut n = 0usize;
                 while mask != 0 {
                     let lane = mask.trailing_zeros() as usize;
                     mask &= mask - 1;
-                    hits[n] = StackItem { child: node.children[lane], dist: t4[lane] };
+                    hits[n] = StackItem {
+                        child: node.children[lane],
+                        dist: t4[lane],
+                    };
                     n += 1;
                 }
                 push_sorted_desc_dist(&mut stack, hits, n);
@@ -1743,7 +1901,11 @@ impl TriBvh {
             let w = (1.0 - u - v).max(0.0);
             let aux = &self.tri_aux[best_slot];
             let n = aux.n0 * w + aux.n1 * u + aux.n2 * v;
-            let nh = if n.len_sq() > 1e-18 { n.norm() } else { Vec3::new(0.0, 0.0, 1.0) };
+            let nh = if n.len_sq() > 1e-18 {
+                n.norm()
+            } else {
+                Vec3::new(0.0, 0.0, 1.0)
+            };
             Some((best_t as f64, nh, aux.tri_idx, [w, u, v]))
         } else {
             None
@@ -1763,9 +1925,21 @@ impl TriBvh {
         ];
         let dir_f = [dir.x as f32, dir.y as f32, dir.z as f32];
         let inv_f = [
-            if dir.x.abs() > 1e-12 { (1.0 / dir.x) as f32 } else { 1e12f32 },
-            if dir.y.abs() > 1e-12 { (1.0 / dir.y) as f32 } else { 1e12f32 },
-            if dir.z.abs() > 1e-12 { (1.0 / dir.z) as f32 } else { 1e12f32 },
+            if dir.x.abs() > 1e-12 {
+                (1.0 / dir.x) as f32
+            } else {
+                1e12f32
+            },
+            if dir.y.abs() > 1e-12 {
+                (1.0 / dir.y) as f32
+            } else {
+                1e12f32
+            },
+            if dir.z.abs() > 1e-12 {
+                (1.0 / dir.z) as f32
+            } else {
+                1e12f32
+            },
         ];
         let tmin_f = t_min as f32;
         let tmax_f = t_max as f32;
@@ -1927,7 +2101,15 @@ fn collapse_to_bvh4(
             let (pkt_s, pkt_c) = pack_leaf_packets(tri_hot, shift, bn.start(), bn.count(), packets);
             node4.children[i] = encode_leaf(pkt_s, pkt_c, leaf_overflow);
         } else {
-            let child4 = collapse_to_bvh4(bin_nodes, c_idx, tri_hot, shift, nodes4, packets, leaf_overflow);
+            let child4 = collapse_to_bvh4(
+                bin_nodes,
+                c_idx,
+                tri_hot,
+                shift,
+                nodes4,
+                packets,
+                leaf_overflow,
+            );
             node4.children[i] = child4 as u32;
         }
     }
@@ -1974,12 +2156,28 @@ fn build_node_par(
         let (mut l_nodes, mut r_nodes) = std::thread::scope(|s| {
             let hl = s.spawn(|| {
                 let mut ln = Vec::with_capacity(left_slice.len() * 2);
-                build_node_local(left_slice, &mut ln, shift, 0, left_slice.len(), start, depth + 1);
+                build_node_local(
+                    left_slice,
+                    &mut ln,
+                    shift,
+                    0,
+                    left_slice.len(),
+                    start,
+                    depth + 1,
+                );
                 ln
             });
             let hr = s.spawn(|| {
                 let mut rn = Vec::with_capacity(right_slice.len() * 2);
-                build_node_local(right_slice, &mut rn, shift, 0, right_slice.len(), mid, depth + 1);
+                build_node_local(
+                    right_slice,
+                    &mut rn,
+                    shift,
+                    0,
+                    right_slice.len(),
+                    mid,
+                    depth + 1,
+                );
                 rn
             });
             (hl.join().unwrap(), hr.join().unwrap())
@@ -2041,12 +2239,28 @@ fn build_node_local(
         let (mut l_nodes, mut r_nodes) = std::thread::scope(|s| {
             let hl = s.spawn(|| {
                 let mut ln = Vec::with_capacity(left_slice.len() * 2);
-                build_node_local(left_slice, &mut ln, shift, 0, left_slice.len(), global_offset + start, depth + 1);
+                build_node_local(
+                    left_slice,
+                    &mut ln,
+                    shift,
+                    0,
+                    left_slice.len(),
+                    global_offset + start,
+                    depth + 1,
+                );
                 ln
             });
             let hr = s.spawn(|| {
                 let mut rn = Vec::with_capacity(right_slice.len() * 2);
-                build_node_local(right_slice, &mut rn, shift, 0, right_slice.len(), global_offset + mid, depth + 1);
+                build_node_local(
+                    right_slice,
+                    &mut rn,
+                    shift,
+                    0,
+                    right_slice.len(),
+                    global_offset + mid,
+                    depth + 1,
+                );
                 rn
             });
             (hl.join().unwrap(), hr.join().unwrap())
@@ -2171,7 +2385,15 @@ fn partition_sah(tris: &mut [BuildTri], start: usize, end: usize, cbb: &Aabb) ->
 }
 
 #[inline]
-fn ray_tri(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3, t_min: f64, t_max: f64) -> Option<(f64, f64, f64)> {
+fn ray_tri(
+    orig: Vec3,
+    dir: Vec3,
+    v0: Vec3,
+    v1: Vec3,
+    v2: Vec3,
+    t_min: f64,
+    t_max: f64,
+) -> Option<(f64, f64, f64)> {
     let e1 = v1 - v0;
     let e2 = v2 - v0;
     let h = dir.cross(e2);
@@ -2250,14 +2472,7 @@ pub fn closest_pt_on_tri(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> (Vec3, f64, f64,
 
 /// Strict non-adjacent triangle-triangle intersection test (segment-vs-triangle piercing).
 /// Uses a small interior margin `1e-7` so flush touching boundaries never false-positive.
-fn tri_tri_intersect_strict(
-    a0: Vec3,
-    a1: Vec3,
-    a2: Vec3,
-    b0: Vec3,
-    b1: Vec3,
-    b2: Vec3,
-) -> bool {
+fn tri_tri_intersect_strict(a0: Vec3, a1: Vec3, a2: Vec3, b0: Vec3, b1: Vec3, b2: Vec3) -> bool {
     let na = (a1 - a0).cross(a2 - a0);
     let na_len = na.len();
     if na_len < 1e-14 {
@@ -2267,7 +2482,8 @@ fn tri_tri_intersect_strict(
     let db0 = (b0 - a0).dot(na);
     let db1 = (b1 - a0).dot(na);
     let db2 = (b2 - a0).dot(na);
-    if (db0 > eps_a && db1 > eps_a && db2 > eps_a) || (db0 < -eps_a && db1 < -eps_a && db2 < -eps_a) {
+    if (db0 > eps_a && db1 > eps_a && db2 > eps_a) || (db0 < -eps_a && db1 < -eps_a && db2 < -eps_a)
+    {
         return false;
     }
 
@@ -2280,7 +2496,8 @@ fn tri_tri_intersect_strict(
     let da0 = (a0 - b0).dot(nb);
     let da1 = (a1 - b0).dot(nb);
     let da2 = (a2 - b0).dot(nb);
-    if (da0 > eps_b && da1 > eps_b && da2 > eps_b) || (da0 < -eps_b && da1 < -eps_b && da2 < -eps_b) {
+    if (da0 > eps_b && da1 > eps_b && da2 > eps_b) || (da0 < -eps_b && da1 < -eps_b && da2 < -eps_b)
+    {
         return false;
     }
 

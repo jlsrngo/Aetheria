@@ -123,8 +123,11 @@ fn main() {
                 });
                 let spec: RigFilmSpec = serde_json::from_value(film_json).expect("RigFilmSpec");
                 let mut scene = RigScene::new(spec, None).expect("RigScene");
-                let ren_rgba = scene.render_frame_rgba(&mut renderer, 0.0, 256, 256).expect("render");
-                let ref_bytes = std::fs::read(sheet_dir.join(panel.crop_path.as_deref().unwrap())).unwrap();
+                let ren_rgba = scene
+                    .render_frame_rgba(&mut renderer, 0.0, 256, 256)
+                    .expect("render");
+                let ref_bytes =
+                    std::fs::read(sheet_dir.join(panel.crop_path.as_deref().unwrap())).unwrap();
                 let (ref_rgba, rw, rh) = decode_sheet_image_checked(&ref_bytes).unwrap();
                 let (entry, _ov) = compare_view_pair(
                     &panel.id, yaw, &ref_rgba, rw, rh, &ren_rgba, 256, 256, align, &matte,
@@ -167,10 +170,9 @@ fn main() {
             let out_dir = Path::new(&args[4]);
             std::fs::create_dir_all(out_dir).unwrap();
 
-            let key_items: Vec<serde_json::Value> = serde_json::from_str(
-                &std::fs::read_to_string(key_path).expect("read blind key"),
-            )
-            .expect("parse blind key");
+            let key_items: Vec<serde_json::Value> =
+                serde_json::from_str(&std::fs::read_to_string(key_path).expect("read blind key"))
+                    .expect("parse blind key");
             let mut renderer = RigRenderer::new().expect("RigRenderer GPU");
             renderer.set_render_profile(RenderProfile::NprV2);
 
@@ -217,15 +219,19 @@ fn main() {
                 strip.save(&out_path).expect("save strip");
                 rendered += 1;
             }
-            println!("{}", serde_json::json!({ "ok": true, "renderedStrips": rendered }));
+            println!(
+                "{}",
+                serde_json::json!({ "ok": true, "renderedStrips": rendered })
+            );
         }
         "rig-glb" => {
             let in_glb = Path::new(&args[2]);
             let out_dir = Path::new(&args[3]);
             std::fs::create_dir_all(out_dir).unwrap();
             let raw = std::fs::read(in_glb).expect("read in_glb");
-            let model = aetheria_render::gltf_model::LoadedGltfModel::load_from_bytes(&raw, "hf_glb")
-                .expect("load_from_bytes");
+            let model =
+                aetheria_render::gltf_model::LoadedGltfModel::load_from_bytes(&raw, "hf_glb")
+                    .expect("load_from_bytes");
             let mut merged = aetheria_render::mesh::MeshData {
                 vertices: Vec::new(),
                 indices: Vec::new(),
@@ -242,10 +248,16 @@ fn main() {
                             normal,
                             smooth_normal: normal,
                             uv,
-                            tangent: prim.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]),
+                            tangent: prim
+                                .tangents
+                                .get(i)
+                                .copied()
+                                .unwrap_or([1.0, 0.0, 0.0, 1.0]),
                         });
                     }
-                    merged.indices.extend(prim.indices.iter().map(|&i| i + base));
+                    merged
+                        .indices
+                        .extend(prim.indices.iter().map(|&i| i + base));
                 }
             }
             merged.compute_welded_smooth_normals();
@@ -257,7 +269,8 @@ fn main() {
                     (p0, p0 + glam::Vec3::Y * 0.12)
                 })
                 .collect();
-            let weights = compute_auto_skin_weights(&merged.vertices, &segs, &[], AutoWeightMode::Heat);
+            let weights =
+                compute_auto_skin_weights(&merged.vertices, &segs, &[], AutoWeightMode::Heat);
             let inv = forma_check_invariants(&merged);
             let glb_out = forma_mesh_to_glb(&merged).expect("forma_mesh_to_glb");
             std::fs::write(out_dir.join("rigged.glb"), &glb_out).unwrap();

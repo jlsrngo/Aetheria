@@ -9,7 +9,9 @@ use crate::character::MESH_QUAD_25D;
 use crate::fcurve::eval_fcurve_ease;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{ActorSpec, ManualPoseKeyframe, RigPointerSpec};
-use crate::skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
+use crate::skeleton::{
+    BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton,
+};
 use crate::skin25d::{
     build_skinned_attachment_mesh, camera_facing_billboard_rot, make_25d_card_draw_item,
 };
@@ -54,7 +56,11 @@ pub fn apply_manual_poses(
             if t >= w[0].t && t <= w[1].t {
                 let dur = (w[1].t - w[0].t).max(1e-4);
                 let raw = ((t - w[0].t) / dur).clamp(0.0, 1.0);
-                pair = (w[0], w[1], eval_fcurve_ease(w[0].ease.as_deref(), w[0].bezier, raw));
+                pair = (
+                    w[0],
+                    w[1],
+                    eval_fcurve_ease(w[0].ease.as_deref(), w[0].bezier, raw),
+                );
                 break;
             }
         }
@@ -280,7 +286,10 @@ fn project_world_to_uv(view_proj: Mat4, world_pos: Vec3) -> [f32; 2] {
     }
     let ndc_x = clip.x / clip.w;
     let ndc_y = clip.y / clip.w;
-    [(ndc_x * 0.5 + 0.5).clamp(-0.2, 1.2), (0.5 - ndc_y * 0.5).clamp(-0.2, 1.2)]
+    [
+        (ndc_x * 0.5 + 0.5).clamp(-0.2, 1.2),
+        (0.5 - ndc_y * 0.5).clamp(-0.2, 1.2),
+    ]
 }
 
 /// Projects all key skeleton joints and custom pointers into screen UV + 3D world/local coordinates.
@@ -385,19 +394,21 @@ pub fn project_actor_rig(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::schema::{ActorSpec, RigAttachmentSpec, RigFilmSpec, StageSpec};
     use crate::scene::RigScene;
+    use crate::schema::{ActorSpec, RigAttachmentSpec, RigFilmSpec, StageSpec};
 
     #[test]
     fn mannequin_manual_pose_ik_projection_and_png_attachment_work() {
-        let tmp = std::env::temp_dir().join(format!("aetheria_mannequin_test_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_mannequin_test_{}", std::process::id()));
         let _ = std::fs::create_dir_all(tmp.join("img"));
         // Create a bright magenta synthetic character head PNG to attach to the mannequin
         let mut img = image::RgbaImage::new(64, 64);
         for p in img.pixels_mut() {
             *p = image::Rgba([240, 40, 200, 255]);
         }
-        img.save(tmp.join("img").join("llm_head.png")).expect("save png");
+        img.save(tmp.join("img").join("llm_head.png"))
+            .expect("save png");
 
         let spec = RigFilmSpec {
             version: 1,
@@ -410,7 +421,10 @@ mod tests {
             painterly_strength: None,
             npr_v3_settings: None,
             audio: None,
-            stage: StageSpec { preset: Some("studio_putih".into()), ..Default::default() },
+            stage: StageSpec {
+                preset: Some("studio_putih".into()),
+                ..Default::default()
+            },
             actors: vec![ActorSpec {
                 id: "dummy".into(),
                 preset: "mannequin".into(),
@@ -452,7 +466,7 @@ mod tests {
                 proportions: None,
                 model_path: None,
                 model_animation: None,
-            control_rig_keys: Vec::new(),
+                control_rig_keys: Vec::new(),
                 ..Default::default()
             }],
             timeline: vec![],
@@ -464,21 +478,44 @@ mod tests {
         let proj0 = scene.evaluate_projected_joints(0.0, 320, 320);
         let proj1 = scene.evaluate_projected_joints(1.0, 320, 320);
         assert_eq!(proj0.len(), 1);
-        let hr0 = proj0[0].dots.iter().find(|d| d.id == "HandR").expect("HandR dot");
-        let hr1 = proj1[0].dots.iter().find(|d| d.id == "HandR").expect("HandR dot");
+        let hr0 = proj0[0]
+            .dots
+            .iter()
+            .find(|d| d.id == "HandR")
+            .expect("HandR dot");
+        let hr1 = proj1[0]
+            .dots
+            .iter()
+            .find(|d| d.id == "HandR")
+            .expect("HandR dot");
         // HandR moved UP in 3D world Y and UP in screen V (smaller V!)
-        assert!(hr1.world_pos[1] > hr0.world_pos[1] + 0.35, "expected HandR raised by manual pose IK");
-        assert!(hr1.screen[1] < hr0.screen[1] - 0.10, "expected HandR screen V moved upward");
-        assert!(proj0[0].dots.iter().any(|d| d.id == "topi" && d.kind == "pointer"));
+        assert!(
+            hr1.world_pos[1] > hr0.world_pos[1] + 0.35,
+            "expected HandR raised by manual pose IK"
+        );
+        assert!(
+            hr1.screen[1] < hr0.screen[1] - 0.10,
+            "expected HandR screen V moved upward"
+        );
+        assert!(proj0[0]
+            .dots
+            .iter()
+            .any(|d| d.id == "topi" && d.kind == "pointer"));
 
         // Verify hide_mannequin_body renders the LLM magenta PNG attachment cleanly on GPU
         let mut renderer = RigRenderer::new().expect("wgpu init");
-        let rgba = scene.render_frame_rgba(&mut renderer, 0.5, 320, 320).expect("render attached");
+        let rgba = scene
+            .render_frame_rgba(&mut renderer, 0.5, 320, 320)
+            .expect("render attached");
         let magenta_px = rgba
             .chunks_exact(4)
             .filter(|p| p[0] > 180 && p[1] < 90 && p[2] > 150)
             .count();
-        assert!(magenta_px > 1000, "expected attached LLM PNG artwork pixels visible, got {}", magenta_px);
+        assert!(
+            magenta_px > 1000,
+            "expected attached LLM PNG artwork pixels visible, got {}",
+            magenta_px
+        );
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

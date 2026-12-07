@@ -63,7 +63,11 @@ pub fn extract_silhouette_mask(rgba: &[u8], w: u32, h: u32) -> (Vec<bool>, [u32;
             }
         }
     }
-    let bbox = if any { [min_x, min_y, max_x, max_y] } else { [0, 0, 0, 0] };
+    let bbox = if any {
+        [min_x, min_y, max_x, max_y]
+    } else {
+        [0, 0, 0, 0]
+    };
     (mask, bbox)
 }
 
@@ -88,7 +92,9 @@ pub fn auto_fit_proportions_from_silhouette(
     let bh = (bbox[3].saturating_sub(bbox[1]) + 1).max(1) as f32;
     let bw = (bbox[2].saturating_sub(bbox[0]) + 1).max(1) as f32;
     let sample_at = |frac: f32| -> f32 {
-        let y = (bbox[1] as f32 + frac * bh).round().clamp(0.0, (h.saturating_sub(1)) as f32) as u32;
+        let y = (bbox[1] as f32 + frac * bh)
+            .round()
+            .clamp(0.0, (h.saturating_sub(1)) as f32) as u32;
         scan_row_span(mask, w, y) / bh
     };
     let upper = sample_at(0.28);
@@ -98,8 +104,10 @@ pub fn auto_fit_proportions_from_silhouette(
     let mut props = RigProportions::anime_hero();
     let aspect = (bw / bh).clamp(0.22, 0.72);
     props.shoulder_half_width = (props.shoulder_half_width * (aspect / 0.36)).clamp(0.11, 0.24);
-    props.hip_half_width = (props.hip_half_width * (lower / 0.16).clamp(0.75, 1.35)).clamp(0.08, 0.16);
-    props.head_radius = (props.head_radius * (sample_at(0.10) / 0.15).clamp(0.8, 1.45)).clamp(0.09, 0.18);
+    props.hip_half_width =
+        (props.hip_half_width * (lower / 0.16).clamp(0.75, 1.35)).clamp(0.08, 0.16);
+    props.head_radius =
+        (props.head_radius * (sample_at(0.10) / 0.15).clamp(0.8, 1.45)).clamp(0.09, 0.18);
 
     let meas = SilhouetteMeasurements {
         width: w,
@@ -137,23 +145,43 @@ pub fn compare_silhouettes_with_overlay(
     for i in 0..n {
         let a = m_ref[i];
         let b = m_ren[i];
-        if a { ref_cnt += 1; }
-        if b { ren_cnt += 1; }
-        if a && b { inter += 1; }
-        if a || b { union += 1; }
+        if a {
+            ref_cnt += 1;
+        }
+        if b {
+            ren_cnt += 1;
+        }
+        if a && b {
+            inter += 1;
+        }
+        if a || b {
+            union += 1;
+        }
 
         let px = match (a, b) {
             (true, true) => [224, 224, 228, 255],
-            (true, false) => [235, 64, 64, 255],   // Missing vs ref -> red
-            (false, true) => [64, 128, 240, 255],  // Excess vs ref -> blue
+            (true, false) => [235, 64, 64, 255], // Missing vs ref -> red
+            (false, true) => [64, 128, 240, 255], // Excess vs ref -> blue
             (false, false) => [20, 22, 26, 255],
         };
         overlay[i * 4..i * 4 + 4].copy_from_slice(&px);
     }
 
-    let iou = if union > 0 { inter as f32 / union as f32 } else { 0.0 };
-    let precision = if ren_cnt > 0 { inter as f32 / ren_cnt as f32 } else { 0.0 };
-    let recall = if ref_cnt > 0 { inter as f32 / ref_cnt as f32 } else { 0.0 };
+    let iou = if union > 0 {
+        inter as f32 / union as f32
+    } else {
+        0.0
+    };
+    let precision = if ren_cnt > 0 {
+        inter as f32 / ren_cnt as f32
+    } else {
+        0.0
+    };
+    let recall = if ref_cnt > 0 {
+        inter as f32 / ref_cnt as f32
+    } else {
+        0.0
+    };
     let wf = w as f32;
     let hf = h as f32;
     let edge_delta_norm = [
@@ -167,7 +195,13 @@ pub fn compare_silhouettes_with_overlay(
     let recommended_scale_xz = (ref_w / ren_w).clamp(0.5, 2.0);
 
     Ok((
-        SilhouetteCompareReport { iou, precision, recall, edge_delta_norm, recommended_scale_xz },
+        SilhouetteCompareReport {
+            iou,
+            precision,
+            recall,
+            edge_delta_norm,
+            recommended_scale_xz,
+        },
         overlay,
     ))
 }
@@ -176,7 +210,10 @@ pub fn compare_silhouettes_with_overlay(
 pub fn decode_rgba_image_fit(bytes: &[u8], w: u32, h: u32) -> Result<Vec<u8>, String> {
     let img = image::load_from_memory(bytes)
         .map_err(|e| format!("[PERIKSA] Gagal decode gambar referensi/render: {}", e))?;
-    Ok(img.resize_exact(w.max(8), h.max(8), image::imageops::FilterType::Triangle).to_rgba8().into_raw())
+    Ok(img
+        .resize_exact(w.max(8), h.max(8), image::imageops::FilterType::Triangle)
+        .to_rgba8()
+        .into_raw())
 }
 
 #[cfg(test)]

@@ -94,12 +94,7 @@ impl FilmTimelineHistory {
         }
     }
 
-    pub fn save_checkpoint(
-        &mut self,
-        id: &str,
-        label: &str,
-        bundle: &LoadedFilmBundle,
-    ) {
+    pub fn save_checkpoint(&mut self, id: &str, label: &str, bundle: &LoadedFilmBundle) {
         self.checkpoints.retain(|cp| cp.id != id);
         self.checkpoints.push(FilmTimelineCheckpoint {
             id: id.to_string(),
@@ -115,8 +110,16 @@ impl FilmTimelineHistory {
         checkpoint_id: &str,
         bundle: &mut LoadedFilmBundle,
     ) -> Result<(), String> {
-        let Some(cp) = self.checkpoints.iter().find(|c| c.id == checkpoint_id).cloned() else {
-            return Err(format!("[PERIKSA] Checkpoint '{}' tidak ditemukan", checkpoint_id));
+        let Some(cp) = self
+            .checkpoints
+            .iter()
+            .find(|c| c.id == checkpoint_id)
+            .cloned()
+        else {
+            return Err(format!(
+                "[PERIKSA] Checkpoint '{}' tidak ditemukan",
+                checkpoint_id
+            ));
         };
         self.push_undo_state(&bundle.timeline, &bundle.audio);
         bundle.timeline = cp.timeline;
@@ -197,7 +200,12 @@ pub fn trim_shot(
     }
 
     history.push_undo_state(&bundle.timeline, &bundle.audio);
-    if let Some(clip) = bundle.timeline.video_clips.iter_mut().find(|c| c.id == clip_id) {
+    if let Some(clip) = bundle
+        .timeline
+        .video_clips
+        .iter_mut()
+        .find(|c| c.id == clip_id)
+    {
         clip.in_frame = next_in_frame;
         clip.out_frame = next_out_frame;
     }
@@ -241,7 +249,10 @@ pub fn split_shot(
         ..target
     };
     history.push_undo_state(&bundle.timeline, &bundle.audio);
-    bundle.timeline.video_clips.splice(idx..=idx, [first, second]);
+    bundle
+        .timeline
+        .video_clips
+        .splice(idx..=idx, [first, second]);
     reflow_video_clips(&mut bundle.timeline.video_clips);
     bundle.timeline.revision += 1;
     bundle.timeline.updated_at = crate::paths::now_iso();
@@ -255,10 +266,18 @@ pub fn set_transition(
     transition: Option<TimelineTransition>,
 ) -> Result<(), String> {
     if !bundle.timeline.video_clips.iter().any(|c| c.id == clip_id) {
-        return Err(format!("[PERIKSA] Video clip '{}' tidak ditemukan", clip_id));
+        return Err(format!(
+            "[PERIKSA] Video clip '{}' tidak ditemukan",
+            clip_id
+        ));
     }
     history.push_undo_state(&bundle.timeline, &bundle.audio);
-    if let Some(clip) = bundle.timeline.video_clips.iter_mut().find(|c| c.id == clip_id) {
+    if let Some(clip) = bundle
+        .timeline
+        .video_clips
+        .iter_mut()
+        .find(|c| c.id == clip_id)
+    {
         clip.transition_in = transition;
     }
     bundle.timeline.revision += 1;
@@ -331,7 +350,10 @@ pub struct TimelineOpPayload {
     pub end_sec: Option<f64>,
 }
 
-fn resolve_isolated_film_dir(q: &HashMap<String, String>, headers: &HeaderMap) -> Result<std::path::PathBuf, (StatusCode, String)> {
+fn resolve_isolated_film_dir(
+    q: &HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Result<std::path::PathBuf, (StatusCode, String)> {
     let dir = resolve_active_dir_from_request(q, headers).ok_or((
         StatusCode::BAD_REQUEST,
         "No active isolated film workspace directory provided".to_string(),
@@ -351,7 +373,9 @@ pub async fn handle_get_film_project(
 ) -> impl IntoResponse {
     let dir = match resolve_isolated_film_dir(&q, &headers) {
         Ok(d) => d,
-        Err((code, msg)) => return (code, Json(json!({ "success": false, "error": msg }))).into_response(),
+        Err((code, msg)) => {
+            return (code, Json(json!({ "success": false, "error": msg }))).into_response()
+        }
     };
     match load_or_bridge_legacy_film(&dir) {
         Ok(bundle) => Json(json!({ "success": true, "bundle": bundle })).into_response(),
@@ -370,7 +394,9 @@ pub async fn handle_timeline_op(
 ) -> impl IntoResponse {
     let dir = match resolve_isolated_film_dir(&q, &headers) {
         Ok(d) => d,
-        Err((code, msg)) => return (code, Json(json!({ "success": false, "error": msg }))).into_response(),
+        Err((code, msg)) => {
+            return (code, Json(json!({ "success": false, "error": msg }))).into_response()
+        }
     };
     apply_http_timeline_op(&dir, &payload)
 }
@@ -435,7 +461,9 @@ fn apply_http_timeline_op(dir: &Path, payload: &TimelineOpPayload) -> axum::resp
             payload.start_sec.unwrap_or(0.0),
             payload.end_sec.unwrap_or(0.0),
         ),
-        other => Err(format!("[PERIKSA] Operasi timeline tidak dikenal: '{other}'")),
+        other => Err(format!(
+            "[PERIKSA] Operasi timeline tidak dikenal: '{other}'"
+        )),
     };
 
     if let Err(err) = res {

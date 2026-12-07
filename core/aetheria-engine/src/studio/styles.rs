@@ -2,12 +2,7 @@
 //! All motion skills are strictly stored and discovered in `.aetheria/skills/`.
 //! External skills outside `.aetheria/skills/` are completely ignored.
 
-use axum::{
-    extract::Path as AxumPath,
-    http::StatusCode,
-    response::IntoResponse,
-    Json,
-};
+use axum::{extract::Path as AxumPath, http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::HashSet;
@@ -131,7 +126,11 @@ fn write_skill_meta(
     Ok(meta)
 }
 
-fn extract_skill_summary(skill_md: &str, fallback_slug: &str, custom_desc: Option<&str>) -> (String, String, Vec<String>) {
+fn extract_skill_summary(
+    skill_md: &str,
+    fallback_slug: &str,
+    custom_desc: Option<&str>,
+) -> (String, String, Vec<String>) {
     let mut title = String::new();
     let mut description = custom_desc.unwrap_or("").trim().to_string();
     let mut preview_fonts = Vec::new();
@@ -179,7 +178,14 @@ fn extract_skill_summary(skill_md: &str, fallback_slug: &str, custom_desc: Optio
             description = trimmed.to_string();
         }
 
-        for font in ["Inter", "JetBrains Mono", "Space Grotesk", "Playfair Display", "Fredoka", "Syne"] {
+        for font in [
+            "Inter",
+            "JetBrains Mono",
+            "Space Grotesk",
+            "Playfair Display",
+            "Fredoka",
+            "Syne",
+        ] {
             if trimmed.contains(font) && !preview_fonts.iter().any(|f| f == font) {
                 preview_fonts.push(font.to_string());
             }
@@ -195,7 +201,10 @@ fn extract_skill_summary(skill_md: &str, fallback_slug: &str, custom_desc: Optio
     (title, description, preview_fonts)
 }
 
-fn ensure_writable_skill_target(skills_root: &Path, slug: &str) -> Result<std::path::PathBuf, String> {
+fn ensure_writable_skill_target(
+    skills_root: &Path,
+    slug: &str,
+) -> Result<std::path::PathBuf, String> {
     let skill_dir = skills_root.join(slug);
     if !crate::paths::contains_path(skills_root, &skill_dir) {
         return Err(format!("Skill path '{}' escapes .aetheria/skills/", slug));
@@ -235,8 +244,13 @@ fn copy_skill_dir_recursive(
     dst_root: &Path,
 ) -> Result<usize, String> {
     let mut copied = 0usize;
-    let entries = std::fs::read_dir(src_cur)
-        .map_err(|e| format!("Failed reading skill package dir '{}': {}", src_cur.display(), e))?;
+    let entries = std::fs::read_dir(src_cur).map_err(|e| {
+        format!(
+            "Failed reading skill package dir '{}': {}",
+            src_cur.display(),
+            e
+        )
+    })?;
     for entry in entries.flatten() {
         let p = entry.path();
         if p.is_dir() {
@@ -294,7 +308,10 @@ fn build_registered_skill(
     has_kit: bool,
 ) -> RegisteredSkill {
     let (title, description, preview_fonts) = extract_skill_summary(skill_md, slug, custom_desc);
-    let has_brief = skill_dir.join("examples").join("story.example.json").is_file()
+    let has_brief = skill_dir
+        .join("examples")
+        .join("story.example.json")
+        .is_file()
         || skill_dir.join("SKILL.md").is_file();
     RegisteredSkill {
         id: slug.to_string(),
@@ -319,7 +336,9 @@ pub fn register_skill_internal(
     content_override: Option<&str>,
     custom_desc: Option<&str>,
 ) -> Result<RegisteredSkill, String> {
-    let skills_root = crate::paths::project_root().join(".aetheria").join("skills");
+    let skills_root = crate::paths::project_root()
+        .join(".aetheria")
+        .join("skills");
     register_skill_in_root(
         &skills_root,
         raw_name,
@@ -377,7 +396,9 @@ pub fn register_skill_package_with_meta(
     source_video: Option<&str>,
     files: Option<&[SkillPackageFile]>,
 ) -> Result<RegisteredSkill, String> {
-    let skills_root = crate::paths::project_root().join(".aetheria").join("skills");
+    let skills_root = crate::paths::project_root()
+        .join(".aetheria")
+        .join("skills");
     register_skill_in_root(
         &skills_root,
         raw_name,
@@ -407,8 +428,13 @@ fn register_skill_in_root(
     if slug.is_empty() {
         return Err("Skill name cannot be empty".to_string());
     }
-    std::fs::create_dir_all(skills_root)
-        .map_err(|e| format!("Failed creating skills root '{}': {}", skills_root.display(), e))?;
+    std::fs::create_dir_all(skills_root).map_err(|e| {
+        format!(
+            "Failed creating skills root '{}': {}",
+            skills_root.display(),
+            e
+        )
+    })?;
     let skill_dir = ensure_writable_skill_target(skills_root, &slug)?;
 
     // Mode A: Multi-file package upload (`files[]`)
@@ -417,18 +443,28 @@ fn register_skill_in_root(
             let mut skill_md_text = String::new();
             for f in pkg_files {
                 let Some(clean_rel) = is_safe_skill_package_rel(&f.path) else {
-                    return Err(format!("Unsafe or unsupported skill package file path: '{}'", f.path));
+                    return Err(format!(
+                        "Unsafe or unsupported skill package file path: '{}'",
+                        f.path
+                    ));
                 };
                 if clean_rel.eq_ignore_ascii_case("SKILL.md") {
                     skill_md_text = f.content.clone();
                 }
             }
             if skill_md_text.trim().is_empty() {
-                return Err("Declarative skill package must include a non-empty `SKILL.md`.".to_string());
+                return Err(
+                    "Declarative skill package must include a non-empty `SKILL.md`.".to_string(),
+                );
             }
 
-            std::fs::create_dir_all(&skill_dir)
-                .map_err(|e| format!("Failed creating skill directory '{}': {}", skill_dir.display(), e))?;
+            std::fs::create_dir_all(&skill_dir).map_err(|e| {
+                format!(
+                    "Failed creating skill directory '{}': {}",
+                    skill_dir.display(),
+                    e
+                )
+            })?;
 
             for f in pkg_files {
                 let Some(clean_rel) = is_safe_skill_package_rel(&f.path) else {
@@ -436,11 +472,15 @@ fn register_skill_in_root(
                 };
                 let dst = skill_dir.join(&clean_rel);
                 if !crate::paths::contains_path(&skill_dir, &dst) {
-                    return Err(format!("Skill package path escapes skill directory: '{}'", f.path));
+                    return Err(format!(
+                        "Skill package path escapes skill directory: '{}'",
+                        f.path
+                    ));
                 }
                 if let Some(parent) = dst.parent() {
-                    std::fs::create_dir_all(parent)
-                        .map_err(|e| format!("Failed creating parent dir for '{}': {}", clean_rel, e))?;
+                    std::fs::create_dir_all(parent).map_err(|e| {
+                        format!("Failed creating parent dir for '{}': {}", clean_rel, e)
+                    })?;
                 }
                 std::fs::write(&dst, &f.content)
                     .map_err(|e| format!("Failed writing '{}': {}", clean_rel, e))?;
@@ -486,14 +526,26 @@ fn register_skill_in_root(
             return Err(format!("`SKILL.md` inside '{}' is empty.", dir_str));
         }
 
-        std::fs::create_dir_all(&skill_dir)
-            .map_err(|e| format!("Failed creating skill directory '{}': {}", skill_dir.display(), e))?;
+        std::fs::create_dir_all(&skill_dir).map_err(|e| {
+            format!(
+                "Failed creating skill directory '{}': {}",
+                skill_dir.display(),
+                e
+            )
+        })?;
         let copied = copy_skill_dir_recursive(src, src, &skill_dir)?;
         if copied == 0 {
-            return Err(format!("No valid skill package files found in '{}'", dir_str));
+            return Err(format!(
+                "No valid skill package files found in '{}'",
+                dir_str
+            ));
         }
         let has_kit = validate_kit_json_if_present(&skill_dir)?;
-        let default_origin = if draft_dir.is_some() { "reference" } else { "imported" };
+        let default_origin = if draft_dir.is_some() {
+            "reference"
+        } else {
+            "imported"
+        };
         let meta = write_skill_meta(&skill_dir, origin.unwrap_or(default_origin), source_video)?;
         return Ok(build_registered_skill(
             &slug,
@@ -512,15 +564,23 @@ fn register_skill_in_root(
         std::fs::read_to_string(fp)
             .map_err(|e| format!("Failed to read skill file '{}': {}", fp, e))?
     } else {
-        return Err("Provide `draft_dir`, `files`, `file_path`, or `content` with a valid SKILL.md.".to_string());
+        return Err(
+            "Provide `draft_dir`, `files`, `file_path`, or `content` with a valid SKILL.md."
+                .to_string(),
+        );
     };
 
     if raw_md.trim().is_empty() {
         return Err("Skill markdown content is empty".to_string());
     }
 
-    std::fs::create_dir_all(&skill_dir)
-        .map_err(|e| format!("Failed creating skill directory '{}': {}", skill_dir.display(), e))?;
+    std::fs::create_dir_all(&skill_dir).map_err(|e| {
+        format!(
+            "Failed creating skill directory '{}': {}",
+            skill_dir.display(),
+            e
+        )
+    })?;
     std::fs::write(skill_dir.join("SKILL.md"), &raw_md)
         .map_err(|e| format!("Failed writing SKILL.md for '{}': {}", slug, e))?;
     let meta = write_skill_meta(&skill_dir, origin.unwrap_or("custom"), source_video)?;
@@ -556,7 +616,9 @@ impl DeleteSkillError {
 /// Deletes a user-created or reference-created custom skill from `.aetheria/skills/<slug>/`.
 /// Refuses to delete protected built-in skills.
 pub fn delete_skill_internal(raw_id: &str) -> Result<String, DeleteSkillError> {
-    let skills_root = crate::paths::project_root().join(".aetheria").join("skills");
+    let skills_root = crate::paths::project_root()
+        .join(".aetheria")
+        .join("skills");
     delete_skill_in_root(&skills_root, raw_id)
 }
 
@@ -593,9 +655,8 @@ fn delete_skill_in_root(skills_root: &Path, raw_id: &str) -> Result<String, Dele
             slug
         )));
     }
-    std::fs::remove_dir_all(&skill_dir).map_err(|e| {
-        DeleteSkillError::Io(format!("Failed deleting skill '{}': {}", slug, e))
-    })?;
+    std::fs::remove_dir_all(&skill_dir)
+        .map_err(|e| DeleteSkillError::Io(format!("Failed deleting skill '{}': {}", slug, e)))?;
     Ok(slug)
 }
 
@@ -672,7 +733,9 @@ pub async fn handle_list_styles() -> impl IntoResponse {
 
 /// Scans ONLY `.aetheria/skills/`. Completely isolated from other skills.
 pub fn list_all_skills_internal() -> Vec<RegisteredSkill> {
-    let target_dir = crate::paths::project_root().join(".aetheria").join("skills");
+    let target_dir = crate::paths::project_root()
+        .join(".aetheria")
+        .join("skills");
     list_all_skills_in_root(&target_dir)
 }
 
@@ -716,8 +779,8 @@ fn list_all_skills_in_root(target_dir: &Path) -> Vec<RegisteredSkill> {
             None => (true, "builtin".to_string(), false, None),
         };
         let has_kit = p.join("examples").join("kit.json").is_file();
-        let has_brief = p.join("examples").join("story.example.json").is_file()
-            || p.join("SKILL.md").is_file();
+        let has_brief =
+            p.join("examples").join("story.example.json").is_file() || p.join("SKILL.md").is_file();
 
         seen_ids.insert(id.clone());
         skills.push(RegisteredSkill {
@@ -748,11 +811,8 @@ mod tests {
     use super::*;
 
     fn temp_test_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "aetheria_skill_mgr_{}_{}",
-            tag,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_skill_mgr_{}_{}", tag, std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("create temp test dir");
         dir
@@ -760,7 +820,10 @@ mod tests {
 
     #[test]
     fn test_slugify() {
-        assert_eq!(slugify_skill_name("My Custom Motion Skill"), "my-custom-motion-skill");
+        assert_eq!(
+            slugify_skill_name("My Custom Motion Skill"),
+            "my-custom-motion-skill"
+        );
         assert_eq!(slugify_skill_name("/cyber-neon-v2"), "cyber-neon-v2");
     }
 
@@ -790,7 +853,10 @@ mod tests {
         )
         .unwrap();
         std::fs::write(
-            draft_dir.join("examples").join("script").join("cobalt-kit.js"),
+            draft_dir
+                .join("examples")
+                .join("script")
+                .join("cobalt-kit.js"),
             "window.CobaltKit = {};",
         )
         .unwrap();
@@ -817,9 +883,19 @@ mod tests {
         assert!(reg.deletable);
         assert_eq!(reg.origin, "reference");
         assert_eq!(reg.source_video.as_deref(), Some("ref_pinterest.mp4"));
-        assert!(!skills_root.join("cobalt-ref").join("REMOTION_BRIEF.md").exists());
-        assert!(skills_root.join("cobalt-ref").join("assets").join("kit-gallery.jpg").is_file());
-        assert!(skills_root.join("cobalt-ref").join(SKILL_META_FILE).is_file());
+        assert!(!skills_root
+            .join("cobalt-ref")
+            .join("REMOTION_BRIEF.md")
+            .exists());
+        assert!(skills_root
+            .join("cobalt-ref")
+            .join("assets")
+            .join("kit-gallery.jpg")
+            .is_file());
+        assert!(skills_root
+            .join("cobalt-ref")
+            .join(SKILL_META_FILE)
+            .is_file());
 
         // 2. Listing distinguishes built-in vs custom reference skill
         let listed = list_all_skills_in_root(&skills_root);
@@ -845,7 +921,10 @@ mod tests {
         );
         assert!(overwrite_err.is_err());
         let del_builtin = delete_skill_in_root(&skills_root, "mg-builtin-demo");
-        assert!(matches!(del_builtin, Err(DeleteSkillError::ProtectedBuiltin(_))));
+        assert!(matches!(
+            del_builtin,
+            Err(DeleteSkillError::ProtectedBuiltin(_))
+        ));
         assert!(skills_root.join("mg-builtin-demo").is_dir());
 
         // 4. Deleting custom reference skill succeeds cleanly

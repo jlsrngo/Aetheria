@@ -7,7 +7,9 @@ use glam::{Mat4, Quat, Vec3};
 pub const BONE_COUNT: usize = 22;
 
 #[repr(usize)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Serialize, serde::Deserialize,
+)]
 pub enum BoneId {
     Root = 0,
     Pelvis = 1,
@@ -136,7 +138,10 @@ impl BoneId {
     }
 
     pub fn from_name(raw: &str) -> Option<BoneId> {
-        let norm = raw.trim().to_ascii_lowercase().replace(['_', '-', '.', ' '], "");
+        let norm = raw
+            .trim()
+            .to_ascii_lowercase()
+            .replace(['_', '-', '.', ' '], "");
         match norm.as_str() {
             "root" => Some(BoneId::Root),
             "pelvis" | "hips" => Some(BoneId::Pelvis),
@@ -248,11 +253,19 @@ impl RigProportions {
             BoneId::SpineUpper => Vec3::new(0.0, self.spine_lower_len, 0.0),
             BoneId::Neck => Vec3::new(0.0, self.spine_upper_len, 0.0),
             BoneId::Head => Vec3::new(0.0, self.neck_len + self.head_radius * 0.85, 0.0),
-            BoneId::ClavicleL => Vec3::new(-self.shoulder_half_width * 0.45, self.spine_upper_len * 0.84, 0.0),
+            BoneId::ClavicleL => Vec3::new(
+                -self.shoulder_half_width * 0.45,
+                self.spine_upper_len * 0.84,
+                0.0,
+            ),
             BoneId::UpperArmL => Vec3::new(-self.shoulder_half_width * 0.55, 0.0, 0.0),
             BoneId::ForeArmL => Vec3::new(0.0, -self.upper_arm_len, 0.0),
             BoneId::HandL => Vec3::new(0.0, -self.fore_arm_len, 0.0),
-            BoneId::ClavicleR => Vec3::new(self.shoulder_half_width * 0.45, self.spine_upper_len * 0.84, 0.0),
+            BoneId::ClavicleR => Vec3::new(
+                self.shoulder_half_width * 0.45,
+                self.spine_upper_len * 0.84,
+                0.0,
+            ),
             BoneId::UpperArmR => Vec3::new(self.shoulder_half_width * 0.55, 0.0, 0.0),
             BoneId::ForeArmR => Vec3::new(0.0, -self.upper_arm_len, 0.0),
             BoneId::HandR => Vec3::new(0.0, -self.fore_arm_len, 0.0),
@@ -357,7 +370,9 @@ impl SkeletonPose {
         for i in 0..BONE_COUNT {
             local_rot[i] = self.local_rot[i].slerp(other.local_rot[i], w);
         }
-        let blend_foot = |a: Option<FootIkTarget>, b: Option<FootIkTarget>| -> Option<FootIkTarget> {
+        let blend_foot = |a: Option<FootIkTarget>,
+                          b: Option<FootIkTarget>|
+         -> Option<FootIkTarget> {
             match (a, b) {
                 (Some(fa), Some(fb)) => Some(FootIkTarget {
                     world_pos: fa.world_pos.lerp(fb.world_pos, w),
@@ -367,22 +382,47 @@ impl SkeletonPose {
                     foot_yaw_rad: fa.foot_yaw_rad + (fb.foot_yaw_rad - fa.foot_yaw_rad) * w,
                     foot_pitch_rad: fa.foot_pitch_rad + (fb.foot_pitch_rad - fa.foot_pitch_rad) * w,
                 }),
-                (Some(fa), None) => if w < 0.5 { Some(fa) } else { None },
-                (None, Some(fb)) => if w >= 0.5 { Some(fb) } else { None },
+                (Some(fa), None) => {
+                    if w < 0.5 {
+                        Some(fa)
+                    } else {
+                        None
+                    }
+                }
+                (None, Some(fb)) => {
+                    if w >= 0.5 {
+                        Some(fb)
+                    } else {
+                        None
+                    }
+                }
                 (None, None) => None,
             }
         };
-        let blend_hand = |a: Option<HandIkTarget>, b: Option<HandIkTarget>| -> Option<HandIkTarget> {
-            match (a, b) {
-                (Some(ha), Some(hb)) => Some(HandIkTarget {
-                    world_pos: ha.world_pos.lerp(hb.world_pos, w),
-                    pole_dir: ha.pole_dir.lerp(hb.pole_dir, w).normalize_or_zero(),
-                }),
-                (Some(ha), None) => if w < 0.5 { Some(ha) } else { None },
-                (None, Some(hb)) => if w >= 0.5 { Some(hb) } else { None },
-                (None, None) => None,
-            }
-        };
+        let blend_hand =
+            |a: Option<HandIkTarget>, b: Option<HandIkTarget>| -> Option<HandIkTarget> {
+                match (a, b) {
+                    (Some(ha), Some(hb)) => Some(HandIkTarget {
+                        world_pos: ha.world_pos.lerp(hb.world_pos, w),
+                        pole_dir: ha.pole_dir.lerp(hb.pole_dir, w).normalize_or_zero(),
+                    }),
+                    (Some(ha), None) => {
+                        if w < 0.5 {
+                            Some(ha)
+                        } else {
+                            None
+                        }
+                    }
+                    (None, Some(hb)) => {
+                        if w >= 0.5 {
+                            Some(hb)
+                        } else {
+                            None
+                        }
+                    }
+                    (None, None) => None,
+                }
+            };
 
         SkeletonPose {
             root_pos: other.root_pos,
@@ -467,13 +507,29 @@ impl WorldSkeleton {
 
         // 2. Analytic 2-Bone IK + Ground Lock for Left & Right Legs
         for (thigh, shin, foot, toe, target_opt, side_sign) in [
-            (BoneId::ThighL, BoneId::ShinL, BoneId::FootL, BoneId::ToeL, pose.foot_ik_l, -1.0f32),
-            (BoneId::ThighR, BoneId::ShinR, BoneId::FootR, BoneId::ToeR, pose.foot_ik_r, 1.0f32),
+            (
+                BoneId::ThighL,
+                BoneId::ShinL,
+                BoneId::FootL,
+                BoneId::ToeL,
+                pose.foot_ik_l,
+                -1.0f32,
+            ),
+            (
+                BoneId::ThighR,
+                BoneId::ShinR,
+                BoneId::FootR,
+                BoneId::ToeR,
+                pose.foot_ik_r,
+                1.0f32,
+            ),
         ] {
             if let Some(ik_t) = target_opt {
                 let hip = world_pos[thigh.idx()];
-                let locked_target = apply_ground_lock(ik_t.world_pos, 0.0, ankle_h, ik_t.ground_locked);
-                let side_out = (Quat::from_rotation_y(pose.root_yaw_rad) * Vec3::X) * (0.08 * side_sign);
+                let locked_target =
+                    apply_ground_lock(ik_t.world_pos, 0.0, ankle_h, ik_t.ground_locked);
+                let side_out =
+                    (Quat::from_rotation_y(pose.root_yaw_rad) * Vec3::X) * (0.08 * side_sign);
                 let pole = (char_fwd + side_out).normalize();
                 let res = solve_two_bone_ik(hip, locked_target, l1_leg, l2_leg, pole);
 
@@ -494,8 +550,18 @@ impl WorldSkeleton {
         let l1_arm = props.upper_arm_len * scale;
         let l2_arm = props.fore_arm_len * scale;
         for (uarm, farm, hand, target_opt) in [
-            (BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL, pose.hand_ik_l),
-            (BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR, pose.hand_ik_r),
+            (
+                BoneId::UpperArmL,
+                BoneId::ForeArmL,
+                BoneId::HandL,
+                pose.hand_ik_l,
+            ),
+            (
+                BoneId::UpperArmR,
+                BoneId::ForeArmR,
+                BoneId::HandR,
+                pose.hand_ik_r,
+            ),
         ] {
             if let Some(hik) = target_opt {
                 let sh = world_pos[uarm.idx()];

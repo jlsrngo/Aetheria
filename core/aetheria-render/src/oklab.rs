@@ -272,7 +272,12 @@ mod tests {
             let back = oklab_to_gamut_srgb_u8(lab);
             for ch in 0..3 {
                 let diff = (rgb[ch] as i32 - back[ch] as i32).abs();
-                assert!(diff <= 1, "roundtrip mismatch for {:?}: got {:?}", rgb, back);
+                assert!(
+                    diff <= 1,
+                    "roundtrip mismatch for {:?}: got {:?}",
+                    rgb,
+                    back
+                );
             }
         }
     }
@@ -298,6 +303,10 @@ mod tests {
         let same_hue_bright_cyan = srgb_u8_to_oklab([44, 168, 196]);
         let palette = [wrong_hue_dark_purple, same_hue_bright_cyan];
         let picked = closest_palette_with_shade_guard(query_dark_cyan, &palette);
-        assert_eq!(picked, Some(1), "shade guard should pick same hue-family cyan");
+        assert_eq!(
+            picked,
+            Some(1),
+            "shade guard should pick same hue-family cyan"
+        );
     }
 }

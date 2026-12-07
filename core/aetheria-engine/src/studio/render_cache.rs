@@ -138,7 +138,9 @@ pub fn plan_partial_film_render(
         let hit = bundle.render_config.partial_render_enabled
             && mode != FilmRenderMode::Preview
             && abs.is_file()
-            && std::fs::metadata(&abs).map(|m| m.len() > 0).unwrap_or(false);
+            && std::fs::metadata(&abs)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false);
         if hit {
             cache_hits += 1;
         } else {
@@ -223,14 +225,24 @@ mod tests {
         assert!(second_plan.items[1].needs_render);
         assert!(second_plan.items[0].cache_hit);
 
-        let keep: Vec<String> = second_plan.items.iter().map(|i| i.cache_rel_path.clone()).collect();
+        let keep: Vec<String> = second_plan
+            .items
+            .iter()
+            .map(|i| i.cache_rel_path.clone())
+            .collect();
         let pruned = prune_stale_shot_cache(&dir, &keep).unwrap();
         assert_eq!(pruned, 1);
 
         let base_hash = compute_shot_render_hash(&dir, &bundle.shots[0], &bundle.render_config);
-        bundle.shots[0].selected_engines.push("engine.physics_rapier".to_string());
-        let after_engine_hash = compute_shot_render_hash(&dir, &bundle.shots[0], &bundle.render_config);
-        assert_ne!(base_hash, after_engine_hash, "selected_engines must invalidate shot hash");
+        bundle.shots[0]
+            .selected_engines
+            .push("engine.physics_rapier".to_string());
+        let after_engine_hash =
+            compute_shot_render_hash(&dir, &bundle.shots[0], &bundle.render_config);
+        assert_ne!(
+            base_hash, after_engine_hash,
+            "selected_engines must invalidate shot hash"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

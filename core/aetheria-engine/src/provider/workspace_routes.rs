@@ -54,4 +54,3 @@ pub async fn handle_path_get() -> Response {
 pub async fn handle_vcs_get() -> Response {
     Json(json!({ "branch": "main" })).into_response()
 }
-

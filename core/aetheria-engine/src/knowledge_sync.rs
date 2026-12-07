@@ -109,7 +109,11 @@ fn to_sheets_csv_url(url: &str) -> Option<String> {
     let gid = ["#gid=", "&gid=", "?gid="]
         .iter()
         .find_map(|k| url.split(k).nth(1))
-        .map(|g| g.chars().take_while(|c| c.is_ascii_digit()).collect::<String>())
+        .map(|g| {
+            g.chars()
+                .take_while(|c| c.is_ascii_digit())
+                .collect::<String>()
+        })
         .filter(|g| !g.is_empty())
         .map(|g| format!("&gid={}", g))
         .unwrap_or_default();
@@ -197,4 +201,3 @@ pub(crate) async fn handle_sync(
     }))
     .into_response()
 }
-

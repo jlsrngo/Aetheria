@@ -1,6 +1,9 @@
 //! Automated harvesting of credentials from local developer CLIs (Codex, Claude, OpenCode, Kiro, Antigravity).
 
-use super::store::{decode_jwt_payload, is_expired, parse_iso_to_ms, read_windows_generic_credential, save_store_to_disk, with_store};
+use super::store::{
+    decode_jwt_payload, is_expired, parse_iso_to_ms, read_windows_generic_credential,
+    save_store_to_disk, with_store,
+};
 use super::types::CredentialEntry;
 use crate::paths::{home_dir, now_iso};
 use serde_json::Value;
@@ -43,7 +46,10 @@ pub fn harvest_claude() -> Option<CredentialEntry> {
     let raw = std::fs::read_to_string(cred_path).ok()?;
     let data: Value = serde_json::from_str(&raw).ok()?;
     let oauth = data.get("claudeAiOauth")?;
-    let access_token = oauth.get("accessToken").and_then(|v| v.as_str())?.to_string();
+    let access_token = oauth
+        .get("accessToken")
+        .and_then(|v| v.as_str())?
+        .to_string();
     let refresh_token = oauth
         .get("refreshToken")
         .and_then(|v| v.as_str())
@@ -231,12 +237,21 @@ pub fn harvest_antigravity() -> Option<CredentialEntry> {
                 .get("id_token")
                 .and_then(|v| v.as_str())
                 .and_then(decode_jwt_payload)
-                .and_then(|p| p.get("email").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                .and_then(|p| {
+                    p.get("email")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.to_string())
+                })
         });
 
     if account_email.is_none() {
         for word in trimmed.split(|c: char| c == '"' || c == ' ' || c == ',' || c == '\n') {
-            if word.contains('@') && word.contains('.') && !word.contains('/') && !word.contains('\\') && word.len() >= 5 {
+            if word.contains('@')
+                && word.contains('.')
+                && !word.contains('/')
+                && !word.contains('\\')
+                && word.len() >= 5
+            {
                 account_email = Some(word.to_string());
                 break;
             }
@@ -394,4 +409,3 @@ mod tests {
         assert!(!store.entries.contains_key("antigravity"));
     }
 }
-

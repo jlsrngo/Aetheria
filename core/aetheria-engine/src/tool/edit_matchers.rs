@@ -97,7 +97,8 @@ pub(crate) fn block_anchor_matches(content: &str, find: &str) -> Vec<String> {
 
     for (start, end) in candidates {
         let actual_size = end - start + 1;
-        let lines_to_check = (search_block_size.saturating_sub(2)).min(actual_size.saturating_sub(2));
+        let lines_to_check =
+            (search_block_size.saturating_sub(2)).min(actual_size.saturating_sub(2));
         let sim = if lines_to_check > 0 {
             let mut acc = 0.0_f64;
             for j in 1..=lines_to_check {
@@ -213,4 +214,3 @@ pub(crate) fn trimmed_boundary_matches(content: &str, find: &str) -> Vec<String>
     }
     out
 }
-

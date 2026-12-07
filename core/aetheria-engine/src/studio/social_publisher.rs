@@ -119,11 +119,20 @@ fn select_adapter(provider: &str) -> Box<dyn SocialPublisher> {
     let (prov, endpoint) = match provider {
         "buffer" => ("buffer", "https://api.bufferapp.com/1/updates/create.json"),
         "publer" => ("publer", "https://app.publer.io/api/v1/posts/schedule"),
-        "youtube" => ("youtube", "https://www.googleapis.com/youtube/v3/videos?part=snippet,status"),
+        "youtube" => (
+            "youtube",
+            "https://www.googleapis.com/youtube/v3/videos?part=snippet,status",
+        ),
         "instagram" => ("instagram", "https://graph.facebook.com/v21.0/me/media"),
-        _ => ("tiktok", "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/"),
+        _ => (
+            "tiktok",
+            "https://open.tiktokapis.com/v2/post/publish/inbox/video/init/",
+        ),
     };
-    Box::new(HttpSocialAdapter { provider: prov, endpoint })
+    Box::new(HttpSocialAdapter {
+        provider: prov,
+        endpoint,
+    })
 }
 
 /// Pure deterministic rolling-window selector: picks up to `max_per_platform` scheduled posts
@@ -138,8 +147,10 @@ pub fn compute_rolling_push_candidates(
     let mut due: Vec<&ScheduledPost> = posts
         .iter()
         .filter(|p| {
-            matches!(p.status.as_str(), "scheduled" | "scheduled_local" | "queued")
-                && p.scheduled_time <= horizon
+            matches!(
+                p.status.as_str(),
+                "scheduled" | "scheduled_local" | "queued"
+            ) && p.scheduled_time <= horizon
         })
         .collect();
     due.sort_by_key(|p| p.scheduled_time);
@@ -185,11 +196,15 @@ pub struct PublishNowPayload {
     pub post: Option<ScheduledPost>,
 }
 
-pub async fn handle_schedule_publish_now(Json(payload): Json<PublishNowPayload>) -> impl IntoResponse {
+pub async fn handle_schedule_publish_now(
+    Json(payload): Json<PublishNowPayload>,
+) -> impl IntoResponse {
     let post = if let Some(p) = payload.post {
         p
     } else if let Some(ref id) = payload.id {
-        let guard = get_scheduled_posts_store().read().unwrap_or_else(|e| e.into_inner());
+        let guard = get_scheduled_posts_store()
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
         match guard.iter().find(|p| p.id == *id).cloned() {
             Some(found) => found,
             None => {
@@ -211,7 +226,9 @@ pub async fn handle_schedule_publish_now(Json(payload): Json<PublishNowPayload>)
     match publish_post_via_adapter(&post).await {
         Ok(outcome) => {
             {
-                let mut guard = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
+                let mut guard = get_scheduled_posts_store()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(item) = guard.iter_mut().find(|p| p.id == post.id) {
                     item.status = "published".to_string();
                     item.error = None;
@@ -222,7 +239,9 @@ pub async fn handle_schedule_publish_now(Json(payload): Json<PublishNowPayload>)
         }
         Err(err_msg) => {
             {
-                let mut guard = get_scheduled_posts_store().write().unwrap_or_else(|e| e.into_inner());
+                let mut guard = get_scheduled_posts_store()
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
                 if let Some(item) = guard.iter_mut().find(|p| p.id == post.id) {
                     item.status = "failed".to_string();
                     item.error = Some(err_msg.clone());
@@ -230,8 +249,16 @@ pub async fn handle_schedule_publish_now(Json(payload): Json<PublishNowPayload>)
             }
             save_scheduled_posts();
             let is_rl = err_msg.contains("[RATE_LIMIT]") || err_msg.contains("429");
-            let code = if is_rl { StatusCode::TOO_MANY_REQUESTS } else { StatusCode::BAD_GATEWAY };
-            (code, Json(json!({ "error": err_msg, "rateLimited": is_rl }))).into_response()
+            let code = if is_rl {
+                StatusCode::TOO_MANY_REQUESTS
+            } else {
+                StatusCode::BAD_GATEWAY
+            };
+            (
+                code,
+                Json(json!({ "error": err_msg, "rateLimited": is_rl })),
+            )
+                .into_response()
         }
     }
 }
@@ -242,14 +269,26 @@ pub struct AnalyticsSyncPayload {
     pub platform: String,
 }
 
-pub async fn handle_social_analytics_sync(Json(payload): Json<AnalyticsSyncPayload>) -> impl IntoResponse {
+pub async fn handle_social_analytics_sync(
+    Json(payload): Json<AnalyticsSyncPayload>,
+) -> impl IntoResponse {
     let prov = match normalize_social_provider(&payload.platform) {
         Ok(p) => p,
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
     let (queued_count, published_count, failed_count) = {
-        let guard = get_scheduled_posts_store().read().unwrap_or_else(|e| e.into_inner());
-        let q = guard.iter().filter(|p| matches!(p.status.as_str(), "scheduled" | "scheduled_local" | "queued")).count();
+        let guard = get_scheduled_posts_store()
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let q = guard
+            .iter()
+            .filter(|p| {
+                matches!(
+                    p.status.as_str(),
+                    "scheduled" | "scheduled_local" | "queued"
+                )
+            })
+            .count();
         let pub_c = guard.iter().filter(|p| p.status == "published").count();
         let f = guard.iter().filter(|p| p.status == "failed").count();
         (q, pub_c, f)
@@ -308,7 +347,9 @@ pub struct CopyAssistPayload {
     pub niche: Option<String>,
 }
 
-pub async fn handle_social_assist_copy(Json(payload): Json<CopyAssistPayload>) -> impl IntoResponse {
+pub async fn handle_social_assist_copy(
+    Json(payload): Json<CopyAssistPayload>,
+) -> impl IntoResponse {
     let title = payload.title.trim();
     if title.is_empty() {
         return (
@@ -318,20 +359,35 @@ pub async fn handle_social_assist_copy(Json(payload): Json<CopyAssistPayload>) -
             .into_response();
     }
     let plat = payload.platform.as_deref().unwrap_or("TikTok");
-    let niche = payload.niche.as_deref().map(str::trim).filter(|s| !s.is_empty()).unwrap_or("creator");
+    let niche = payload
+        .niche
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("creator");
     let slug_tag: String = niche
         .chars()
         .filter(|c| c.is_alphanumeric())
         .collect::<String>()
         .to_ascii_lowercase();
     let tags = vec![
-        format!("#{}", if slug_tag.is_empty() { "fyp".to_string() } else { slug_tag }),
+        format!(
+            "#{}",
+            if slug_tag.is_empty() {
+                "fyp".to_string()
+            } else {
+                slug_tag
+            }
+        ),
         "#fyp".to_string(),
         "#shorts".to_string(),
         "#viral".to_string(),
         "#tips".to_string(),
     ];
-    let hook = format!("Kebanyakan orang melewatkan hal ini tentang {} — simak 30 detik!", title);
+    let hook = format!(
+        "Kebanyakan orang melewatkan hal ini tentang {} — simak 30 detik!",
+        title
+    );
     let caption = format!(
         "{}\n\nSimpan video ini sebelum lupa dan tulis pendapatmu di komentar ({}).",
         title, plat
@@ -390,7 +446,12 @@ mod tests {
             next_retry_at: None,
         });
 
-        let picked = compute_rolling_push_candidates(&posts, now, ROLLING_WINDOW_MS, MAX_ROLLING_SLOTS_PER_PLATFORM);
+        let picked = compute_rolling_push_candidates(
+            &posts,
+            now,
+            ROLLING_WINDOW_MS,
+            MAX_ROLLING_SLOTS_PER_PLATFORM,
+        );
         assert_eq!(picked.len(), MAX_ROLLING_SLOTS_PER_PLATFORM);
         assert_eq!(picked[0], "p-0");
         assert!(!picked.contains(&"far".to_string()));

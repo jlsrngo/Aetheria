@@ -100,7 +100,11 @@ impl Default for ParametricGeneratorSpec {
 
 impl ParametricGeneratorSpec {
     pub fn param(&self, key: &str, default: f32) -> f32 {
-        self.params.get(key).copied().filter(|v| v.is_finite()).unwrap_or(default)
+        self.params
+            .get(key)
+            .copied()
+            .filter(|v| v.is_finite())
+            .unwrap_or(default)
     }
 
     pub fn validate(&self) -> Result<(), String> {
@@ -154,52 +158,304 @@ pub struct ParametricCapabilityInfo {
 
 pub fn supported_parametric_capabilities() -> Vec<ParametricCapabilityInfo> {
     vec![
-        ParametricCapabilityInfo { op: "prim_box", category: "primitive", inputs: "dimensions[3]", output: "MeshData", cost_estimate: "O(1)", constraints: "dims > 0" },
-        ParametricCapabilityInfo { op: "prim_sphere", category: "primitive", inputs: "dimensions[0] (diameter)", output: "MeshData", cost_estimate: "O(rings*segs)", constraints: "dims > 0" },
-        ParametricCapabilityInfo { op: "prim_cylinder", category: "primitive", inputs: "dimensions[0,1]", output: "MeshData", cost_estimate: "O(segs)", constraints: "dims > 0" },
-        ParametricCapabilityInfo { op: "prim_cone", category: "primitive", inputs: "dimensions[0,1,2]", output: "MeshData", cost_estimate: "O(segs)", constraints: "dims > 0" },
-        ParametricCapabilityInfo { op: "prim_torus", category: "primitive", inputs: "majorR, minorR", output: "MeshData", cost_estimate: "O(ms*ns)", constraints: "r > 0" },
-        ParametricCapabilityInfo { op: "extrude_profile", category: "surface", inputs: "profileKind, dimensions, height", output: "MeshData", cost_estimate: "O(pts)", constraints: "pts >= 2, height > 0" },
-        ParametricCapabilityInfo { op: "revolve_profile", category: "surface", inputs: "rBottom, rMid, rTop, segs", output: "MeshData", cost_estimate: "O(pts*segs)", constraints: "segs 4..64" },
-        ParametricCapabilityInfo { op: "sweep_along_path", category: "surface", inputs: "radius, bendX, bendZ, height", output: "MeshData", cost_estimate: "O(pts*path)", constraints: "path >= 2" },
-        ParametricCapabilityInfo { op: "loft_profiles", category: "surface", inputs: "dimensions, midScale, topScale", output: "MeshData", cost_estimate: "O(rings*pts)", constraints: "equal pts/ring" },
-        ParametricCapabilityInfo { op: "subdivide_midpoint", category: "topology", inputs: "levels (1..3)", output: "MeshData", cost_estimate: "O(4^levels*tris)", constraints: "levels <= 3" },
-        ParametricCapabilityInfo { op: "repeat_grid", category: "grammar", inputs: "nx,ny,nz,sx,sy,sz", output: "MeshData", cost_estimate: "O(n*tris)", constraints: "each <= 32" },
-        ParametricCapabilityInfo { op: "mirror", category: "grammar", inputs: "x,y,z bool", output: "MeshData", cost_estimate: "O(2^axes*tris)", constraints: "non-zero mesh" },
-        ParametricCapabilityInfo { op: "facade_division", category: "grammar", inputs: "w,floorH,cols,floors", output: "MeshData", cost_estimate: "O(cols+floors)", constraints: "cols<=24,floors<=32" },
-        ParametricCapabilityInfo { op: "snap_to_floor", category: "grammar", inputs: "floorY", output: "MeshData", cost_estimate: "O(verts)", constraints: "finite floorY" },
-        ParametricCapabilityInfo { op: "distribute_along_path", category: "grammar", inputs: "count, stepZ", output: "MeshData", cost_estimate: "O(count*tris)", constraints: "count 1..32" },
-        ParametricCapabilityInfo { op: "domain_building", category: "composable", inputs: "dimensions, floors, windowCols, doorHeight", output: "MeshData", cost_estimate: "low", constraints: "doorHeight 1.8..2.6" },
-        ParametricCapabilityInfo { op: "domain_tree", category: "composable", inputs: "dimensions, trunkRadius, canopyClusters", output: "MeshData", cost_estimate: "low", constraints: "clusters 1..8" },
-        ParametricCapabilityInfo { op: "domain_road", category: "composable", inputs: "dimensions", output: "MeshData", cost_estimate: "low", constraints: "width >= 1.5" },
-        ParametricCapabilityInfo { op: "domain_vehicle", category: "composable", inputs: "dimensions, wheelRadius", output: "MeshData", cost_estimate: "low", constraints: "wheelRadius 0.15..0.7" },
-        ParametricCapabilityInfo { op: "domain_furniture", category: "composable", inputs: "dimensions, legRadius, topThickness", output: "MeshData", cost_estimate: "low", constraints: "dims >= 0.3" },
-        ParametricCapabilityInfo { op: "domain_machine", category: "composable", inputs: "dimensions, gearTeeth", output: "MeshData", cost_estimate: "low", constraints: "gearTeeth 4..24" },
-        ParametricCapabilityInfo { op: "bevel_edges", category: "forma_poly", inputs: "selector (all|top_rim|bottom_rim|outer_rim|vertical|sharp), width, segments", output: "MeshData", cost_estimate: "O(edges)", constraints: "width > 0, segs 1..8" },
-        ParametricCapabilityInfo { op: "shell_solid", category: "forma_poly", inputs: "thickness, openTop", output: "MeshData", cost_estimate: "O(verts+faces)", constraints: "thickness > 0" },
-        ParametricCapabilityInfo { op: "extrude_faces", category: "forma_poly", inputs: "selector (top|bottom|sides|all), dist", output: "MeshData", cost_estimate: "O(faces)", constraints: "dist != 0" },
-        ParametricCapabilityInfo { op: "inset_faces", category: "forma_poly", inputs: "selector (top|bottom|sides|all), amount, depth", output: "MeshData", cost_estimate: "O(faces)", constraints: "amount > 0" },
-        ParametricCapabilityInfo { op: "subsurf_catmull_clark", category: "forma_poly", inputs: "levels (1..3), creaseDeg", output: "MeshData", cost_estimate: "O(4^levels*faces)", constraints: "levels 1..3" },
-        ParametricCapabilityInfo { op: "boolean_union", category: "forma_csg", inputs: "target + tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
-        ParametricCapabilityInfo { op: "boolean_difference", category: "forma_csg", inputs: "target - tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
-        ParametricCapabilityInfo { op: "boolean_intersect", category: "forma_csg", inputs: "target & tool meshes", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "closed manifold inputs" },
-        ParametricCapabilityInfo { op: "deform_simple", category: "forma_deform", inputs: "mode (bend|twist|taper), axis, angleDeg, factor", output: "MeshData", cost_estimate: "O(tris)", constraints: "finite params" },
-        ParametricCapabilityInfo { op: "solidify_mesh", category: "forma_deform", inputs: "thickness, offset, openTop", output: "MeshData", cost_estimate: "O(verts+faces)", constraints: "thickness != 0" },
-        ParametricCapabilityInfo { op: "radial_array", category: "forma_ops", inputs: "count, radius, axis (x|y|z), unionAll", output: "MeshData", cost_estimate: "O(count*tris)", constraints: "count 1..256" },
-        ParametricCapabilityInfo { op: "decimate", category: "forma_remesh", inputs: "targetRatio (0.05..1.0), targetFaces", output: "MeshData", cost_estimate: "O(tris*log)", constraints: "ratio in 0.05..=1.0" },
-        ParametricCapabilityInfo { op: "remesh_voxel", category: "forma_remesh", inputs: "voxelSize", output: "MeshData", cost_estimate: "O(grid^3)", constraints: "watertight output" },
-        ParametricCapabilityInfo { op: "uv_unwrap", category: "forma_uv", inputs: "angleDeg, margin", output: "MeshData+UvStats", cost_estimate: "O(verts*log)", constraints: "non-empty mesh" },
+        ParametricCapabilityInfo {
+            op: "prim_box",
+            category: "primitive",
+            inputs: "dimensions[3]",
+            output: "MeshData",
+            cost_estimate: "O(1)",
+            constraints: "dims > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "prim_sphere",
+            category: "primitive",
+            inputs: "dimensions[0] (diameter)",
+            output: "MeshData",
+            cost_estimate: "O(rings*segs)",
+            constraints: "dims > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "prim_cylinder",
+            category: "primitive",
+            inputs: "dimensions[0,1]",
+            output: "MeshData",
+            cost_estimate: "O(segs)",
+            constraints: "dims > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "prim_cone",
+            category: "primitive",
+            inputs: "dimensions[0,1,2]",
+            output: "MeshData",
+            cost_estimate: "O(segs)",
+            constraints: "dims > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "prim_torus",
+            category: "primitive",
+            inputs: "majorR, minorR",
+            output: "MeshData",
+            cost_estimate: "O(ms*ns)",
+            constraints: "r > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "extrude_profile",
+            category: "surface",
+            inputs: "profileKind, dimensions, height",
+            output: "MeshData",
+            cost_estimate: "O(pts)",
+            constraints: "pts >= 2, height > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "revolve_profile",
+            category: "surface",
+            inputs: "rBottom, rMid, rTop, segs",
+            output: "MeshData",
+            cost_estimate: "O(pts*segs)",
+            constraints: "segs 4..64",
+        },
+        ParametricCapabilityInfo {
+            op: "sweep_along_path",
+            category: "surface",
+            inputs: "radius, bendX, bendZ, height",
+            output: "MeshData",
+            cost_estimate: "O(pts*path)",
+            constraints: "path >= 2",
+        },
+        ParametricCapabilityInfo {
+            op: "loft_profiles",
+            category: "surface",
+            inputs: "dimensions, midScale, topScale",
+            output: "MeshData",
+            cost_estimate: "O(rings*pts)",
+            constraints: "equal pts/ring",
+        },
+        ParametricCapabilityInfo {
+            op: "subdivide_midpoint",
+            category: "topology",
+            inputs: "levels (1..3)",
+            output: "MeshData",
+            cost_estimate: "O(4^levels*tris)",
+            constraints: "levels <= 3",
+        },
+        ParametricCapabilityInfo {
+            op: "repeat_grid",
+            category: "grammar",
+            inputs: "nx,ny,nz,sx,sy,sz",
+            output: "MeshData",
+            cost_estimate: "O(n*tris)",
+            constraints: "each <= 32",
+        },
+        ParametricCapabilityInfo {
+            op: "mirror",
+            category: "grammar",
+            inputs: "x,y,z bool",
+            output: "MeshData",
+            cost_estimate: "O(2^axes*tris)",
+            constraints: "non-zero mesh",
+        },
+        ParametricCapabilityInfo {
+            op: "facade_division",
+            category: "grammar",
+            inputs: "w,floorH,cols,floors",
+            output: "MeshData",
+            cost_estimate: "O(cols+floors)",
+            constraints: "cols<=24,floors<=32",
+        },
+        ParametricCapabilityInfo {
+            op: "snap_to_floor",
+            category: "grammar",
+            inputs: "floorY",
+            output: "MeshData",
+            cost_estimate: "O(verts)",
+            constraints: "finite floorY",
+        },
+        ParametricCapabilityInfo {
+            op: "distribute_along_path",
+            category: "grammar",
+            inputs: "count, stepZ",
+            output: "MeshData",
+            cost_estimate: "O(count*tris)",
+            constraints: "count 1..32",
+        },
+        ParametricCapabilityInfo {
+            op: "domain_building",
+            category: "composable",
+            inputs: "dimensions, floors, windowCols, doorHeight",
+            output: "MeshData",
+            cost_estimate: "low",
+            constraints: "doorHeight 1.8..2.6",
+        },
+        ParametricCapabilityInfo {
+            op: "domain_tree",
+            category: "composable",
+            inputs: "dimensions, trunkRadius, canopyClusters",
+            output: "MeshData",
+            cost_estimate: "low",
+            constraints: "clusters 1..8",
+        },
+        ParametricCapabilityInfo {
+            op: "domain_road",
+            category: "composable",
+            inputs: "dimensions",
+            output: "MeshData",
+            cost_estimate: "low",
+            constraints: "width >= 1.5",
+        },
+        ParametricCapabilityInfo {
+            op: "domain_vehicle",
+            category: "composable",
+            inputs: "dimensions, wheelRadius",
+            output: "MeshData",
+            cost_estimate: "low",
+            constraints: "wheelRadius 0.15..0.7",
+        },
+        ParametricCapabilityInfo {
+            op: "domain_furniture",
+            category: "composable",
+            inputs: "dimensions, legRadius, topThickness",
+            output: "MeshData",
+            cost_estimate: "low",
+            constraints: "dims >= 0.3",
+        },
+        ParametricCapabilityInfo {
+            op: "domain_machine",
+            category: "composable",
+            inputs: "dimensions, gearTeeth",
+            output: "MeshData",
+            cost_estimate: "low",
+            constraints: "gearTeeth 4..24",
+        },
+        ParametricCapabilityInfo {
+            op: "bevel_edges",
+            category: "forma_poly",
+            inputs: "selector (all|top_rim|bottom_rim|outer_rim|vertical|sharp), width, segments",
+            output: "MeshData",
+            cost_estimate: "O(edges)",
+            constraints: "width > 0, segs 1..8",
+        },
+        ParametricCapabilityInfo {
+            op: "shell_solid",
+            category: "forma_poly",
+            inputs: "thickness, openTop",
+            output: "MeshData",
+            cost_estimate: "O(verts+faces)",
+            constraints: "thickness > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "extrude_faces",
+            category: "forma_poly",
+            inputs: "selector (top|bottom|sides|all), dist",
+            output: "MeshData",
+            cost_estimate: "O(faces)",
+            constraints: "dist != 0",
+        },
+        ParametricCapabilityInfo {
+            op: "inset_faces",
+            category: "forma_poly",
+            inputs: "selector (top|bottom|sides|all), amount, depth",
+            output: "MeshData",
+            cost_estimate: "O(faces)",
+            constraints: "amount > 0",
+        },
+        ParametricCapabilityInfo {
+            op: "subsurf_catmull_clark",
+            category: "forma_poly",
+            inputs: "levels (1..3), creaseDeg",
+            output: "MeshData",
+            cost_estimate: "O(4^levels*faces)",
+            constraints: "levels 1..3",
+        },
+        ParametricCapabilityInfo {
+            op: "boolean_union",
+            category: "forma_csg",
+            inputs: "target + tool meshes",
+            output: "MeshData",
+            cost_estimate: "O(tris*log)",
+            constraints: "closed manifold inputs",
+        },
+        ParametricCapabilityInfo {
+            op: "boolean_difference",
+            category: "forma_csg",
+            inputs: "target - tool meshes",
+            output: "MeshData",
+            cost_estimate: "O(tris*log)",
+            constraints: "closed manifold inputs",
+        },
+        ParametricCapabilityInfo {
+            op: "boolean_intersect",
+            category: "forma_csg",
+            inputs: "target & tool meshes",
+            output: "MeshData",
+            cost_estimate: "O(tris*log)",
+            constraints: "closed manifold inputs",
+        },
+        ParametricCapabilityInfo {
+            op: "deform_simple",
+            category: "forma_deform",
+            inputs: "mode (bend|twist|taper), axis, angleDeg, factor",
+            output: "MeshData",
+            cost_estimate: "O(tris)",
+            constraints: "finite params",
+        },
+        ParametricCapabilityInfo {
+            op: "solidify_mesh",
+            category: "forma_deform",
+            inputs: "thickness, offset, openTop",
+            output: "MeshData",
+            cost_estimate: "O(verts+faces)",
+            constraints: "thickness != 0",
+        },
+        ParametricCapabilityInfo {
+            op: "radial_array",
+            category: "forma_ops",
+            inputs: "count, radius, axis (x|y|z), unionAll",
+            output: "MeshData",
+            cost_estimate: "O(count*tris)",
+            constraints: "count 1..256",
+        },
+        ParametricCapabilityInfo {
+            op: "decimate",
+            category: "forma_remesh",
+            inputs: "targetRatio (0.05..1.0), targetFaces",
+            output: "MeshData",
+            cost_estimate: "O(tris*log)",
+            constraints: "ratio in 0.05..=1.0",
+        },
+        ParametricCapabilityInfo {
+            op: "remesh_voxel",
+            category: "forma_remesh",
+            inputs: "voxelSize",
+            output: "MeshData",
+            cost_estimate: "O(grid^3)",
+            constraints: "watertight output",
+        },
+        ParametricCapabilityInfo {
+            op: "uv_unwrap",
+            category: "forma_uv",
+            inputs: "angleDeg, margin",
+            output: "MeshData+UvStats",
+            cost_estimate: "O(verts*log)",
+            constraints: "non-empty mesh",
+        },
     ]
 }
 
 pub fn validate_parametric_op(op: &str) -> Result<(), String> {
     let norm = op.trim();
-    if supported_parametric_capabilities().iter().any(|c| c.op == norm) {
+    if supported_parametric_capabilities()
+        .iter()
+        .any(|c| c.op == norm)
+    {
         return Ok(());
     }
     let alt = match norm {
-        "boolean_csg" | "boolean" => "use `boolean_union`, `boolean_difference`, or `boolean_intersect`",
-        "sculpt_brush" | "sculpt" => "use `loft_profiles`, `sweep_along_path`, or `subsurf_catmull_clark`",
+        "boolean_csg" | "boolean" => {
+            "use `boolean_union`, `boolean_difference`, or `boolean_intersect`"
+        }
+        "sculpt_brush" | "sculpt" => {
+            "use `loft_profiles`, `sweep_along_path`, or `subsurf_catmull_clark`"
+        }
         "bevel" => "use `bevel_edges` (with `selector`, `width`, `segments`)",
         _ => "query `rig_studio` action=`describe` topic=`geometry_ops`",
     };
@@ -251,7 +507,9 @@ pub struct SeededRng {
 
 impl SeededRng {
     pub fn new(seed: u64) -> Self {
-        Self { state: seed ^ 0x9e3779b97f4a7c15 }
+        Self {
+            state: seed ^ 0x9e3779b97f4a7c15,
+        }
     }
 
     pub fn next_u64(&mut self) -> u64 {

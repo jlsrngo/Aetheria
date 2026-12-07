@@ -31,7 +31,11 @@ pub fn register_local_cli_to_config(bridge_port: u16) {
             ("gpt-5.2-codex", "GPT-5.2 Codex (Codex CLI)", true),
             ("gpt-5.2", "GPT-5.2 (Codex CLI)", false),
             ("gpt-5.1-codex-max", "GPT-5.1 Codex Max (Codex CLI)", true),
-            ("gpt-5.1-codex-mini", "GPT-5.1 Codex Mini (Codex CLI)", false),
+            (
+                "gpt-5.1-codex-mini",
+                "GPT-5.1 Codex Mini (Codex CLI)",
+                false,
+            ),
         ] {
             models.insert(
                 id.to_string(),
@@ -48,9 +52,21 @@ pub fn register_local_cli_to_config(bridge_port: u16) {
 
     if creds.contains_key("claude") {
         for (id, name, reasoning) in [
-            ("claude-3-7-sonnet-20250219", "Claude 3.7 Sonnet (Claude Code CLI)", true),
-            ("claude-3-5-sonnet-20241022", "Claude 3.5 Sonnet (Claude Code CLI)", false),
-            ("claude-3-5-haiku-20241022", "Claude 3.5 Haiku (Claude Code CLI)", false),
+            (
+                "claude-3-7-sonnet-20250219",
+                "Claude 3.7 Sonnet (Claude Code CLI)",
+                true,
+            ),
+            (
+                "claude-3-5-sonnet-20241022",
+                "Claude 3.5 Sonnet (Claude Code CLI)",
+                false,
+            ),
+            (
+                "claude-3-5-haiku-20241022",
+                "Claude 3.5 Haiku (Claude Code CLI)",
+                false,
+            ),
         ] {
             models.insert(
                 id.to_string(),
@@ -146,4 +162,3 @@ pub fn register_local_cli_to_config(bridge_port: u16) {
         }
     }
 }
-

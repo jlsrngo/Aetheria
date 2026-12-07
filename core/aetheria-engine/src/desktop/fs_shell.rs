@@ -108,7 +108,9 @@ pub async fn handle_open_path(Json(body): Json<Value>) -> Response {
     };
     #[cfg(windows)]
     {
-        let _ = std::process::Command::new("explorer.exe").arg(&path).spawn();
+        let _ = std::process::Command::new("explorer.exe")
+            .arg(&path)
+            .spawn();
     }
     Json(json!({ "success": true })).into_response()
 }
@@ -148,4 +150,3 @@ if ($img -ne $null) {
 
     Json(json!({ "dataUrl": data_url })).into_response()
 }
-

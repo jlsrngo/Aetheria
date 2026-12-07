@@ -248,12 +248,18 @@ fn mask_bbox(mask: &[bool], w: u32, h: u32) -> [u32; 4] {
         for x in 0..w {
             if mask[(y * w + x) as usize] {
                 any = true;
-                x0 = x0.min(x); y0 = y0.min(y);
-                x1 = x1.max(x); y1 = y1.max(y);
+                x0 = x0.min(x);
+                y0 = y0.min(y);
+                x1 = x1.max(x);
+                y1 = y1.max(y);
             }
         }
     }
-    if any { [x0, y0, x1, y1] } else { [0, 0, 0, 0] }
+    if any {
+        [x0, y0, x1, y1]
+    } else {
+        [0, 0, 0, 0]
+    }
 }
 
 fn band_iou(ref_m: &[bool], ren_m: &[bool], y_start: u32, y_end: u32) -> f32 {
@@ -263,11 +269,19 @@ fn band_iou(ref_m: &[bool], ren_m: &[bool], y_start: u32, y_end: u32) -> f32 {
         for x in 0..NORM_W as usize {
             let a = ref_m[row + x];
             let b = ren_m[row + x];
-            if a && b { inter += 1; }
-            if a || b { uni += 1; }
+            if a && b {
+                inter += 1;
+            }
+            if a || b {
+                uni += 1;
+            }
         }
     }
-    if uni == 0 { 1.0 } else { r4(inter as f32 / uni as f32) }
+    if uni == 0 {
+        1.0
+    } else {
+        r4(inter as f32 / uni as f32)
+    }
 }
 
 /// Compares one reference panel RGBA against one rendered frame RGBA on the uniform normalized canvas.
@@ -287,10 +301,14 @@ pub fn compare_view_pair(
     let (ref_raw, ref_bb) = extract_shadow_safe_mask(ref_rgba, ref_w, ref_h, matte);
     let (ren_raw, ren_bb) = extract_shadow_safe_mask(ren_rgba, ren_w, ren_h, matte);
     if !ref_raw.iter().any(|&b| b) {
-        return Err(format!("[PERIKSA] Panel referensi '{panel_id}' tidak memiliki foreground"));
+        return Err(format!(
+            "[PERIKSA] Panel referensi '{panel_id}' tidak memiliki foreground"
+        ));
     }
     if !ren_raw.iter().any(|&b| b) {
-        return Err(format!("[PERIKSA] Render untuk '{panel_id}' tidak memiliki foreground"));
+        return Err(format!(
+            "[PERIKSA] Render untuk '{panel_id}' tidak memiliki foreground"
+        ));
     }
     let ref_cov = compute_soft_coverage(ref_rgba, ref_w, ref_h, &ref_raw);
     let ren_cov = compute_soft_coverage(ren_rgba, ren_w, ren_h, &ren_raw);
@@ -305,14 +323,22 @@ pub fn compare_view_pair(
     for i in 0..ref_m.len() {
         let a = ref_m[i];
         let b = ren_m[i];
-        if a { ref_cnt += 1; }
-        if b { ren_cnt += 1; }
-        if a && b { inter += 1; }
-        if a || b { uni += 1; }
+        if a {
+            ref_cnt += 1;
+        }
+        if b {
+            ren_cnt += 1;
+        }
+        if a && b {
+            inter += 1;
+        }
+        if a || b {
+            uni += 1;
+        }
         let px = &mut overlay[i * 4..i * 4 + 4];
         match (a, b) {
             (true, true) => px.copy_from_slice(&[152, 158, 168, 255]), // gray intersection
-            (true, false) => px.copy_from_slice(&[228, 64, 64, 255]), // red ref-only
+            (true, false) => px.copy_from_slice(&[228, 64, 64, 255]),  // red ref-only
             (false, true) => px.copy_from_slice(&[56, 128, 232, 255]), // blue render-only
             (false, false) => px.copy_from_slice(&[0, 0, 0, 0]),
         }
@@ -332,9 +358,21 @@ pub fn compare_view_pair(
         r4((n_bb[2] as f32 - r_bb[2] as f32) / NORM_W as f32),
     ];
 
-    let iou = if uni == 0 { 0.0 } else { r4(inter as f32 / uni as f32) };
-    let precision = if ren_cnt == 0 { 0.0 } else { r4(inter as f32 / ren_cnt as f32) };
-    let recall = if ref_cnt == 0 { 0.0 } else { r4(inter as f32 / ref_cnt as f32) };
+    let iou = if uni == 0 {
+        0.0
+    } else {
+        r4(inter as f32 / uni as f32)
+    };
+    let precision = if ren_cnt == 0 {
+        0.0
+    } else {
+        r4(inter as f32 / ren_cnt as f32)
+    };
+    let recall = if ref_cnt == 0 {
+        0.0
+    } else {
+        r4(inter as f32 / ref_cnt as f32)
+    };
     let bands = BandIouScores {
         head: band_iou(&ref_m, &ren_m, top_y, b_head_end),
         body: band_iou(&ref_m, &ren_m, b_head_end, b_body_end),
@@ -387,7 +425,11 @@ pub fn build_multi_view_report(
         r4(views.iter().map(|v| v.iou).sum::<f32>() / views.len() as f32)
     };
     let min_iou = views.iter().map(|v| v.iou).fold(f32::INFINITY, f32::min);
-    let min_iou = if min_iou.is_finite() { r4(min_iou) } else { 0.0 };
+    let min_iou = if min_iou.is_finite() {
+        r4(min_iou)
+    } else {
+        0.0
+    };
     MultiViewCompareReport {
         schema: VIEW_COMPARE_SCHEMA_V1.to_string(),
         alignment: alignment.as_str().to_string(),
@@ -442,14 +484,20 @@ fn fit_rgba_aspect_tile(rgba: &[u8], w: u32, h: u32, tile: u32) -> Vec<u8> {
     let ox = (tile - dw) / 2;
     let oy = (tile - dh) / 2;
     for y in 0..dh {
-        let sy = ((y as f32 + 0.5) / dh as f32 * h as f32).floor().clamp(0.0, (h - 1) as f32) as u32;
+        let sy = ((y as f32 + 0.5) / dh as f32 * h as f32)
+            .floor()
+            .clamp(0.0, (h - 1) as f32) as u32;
         for x in 0..dw {
-            let sx = ((x as f32 + 0.5) / dw as f32 * w as f32).floor().clamp(0.0, (w - 1) as f32) as u32;
+            let sx = ((x as f32 + 0.5) / dw as f32 * w as f32)
+                .floor()
+                .clamp(0.0, (w - 1) as f32) as u32;
             let si = ((sy * w + sx) as usize) * 4;
             let di = (((oy + y) * tile + (ox + x)) as usize) * 4;
             let a = rgba[si + 3] as f32 / 255.0;
             for c in 0..3 {
-                out[di + c] = (rgba[si + c] as f32 * a + 235.0 * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
+                out[di + c] = (rgba[si + c] as f32 * a + 235.0 * (1.0 - a))
+                    .round()
+                    .clamp(0.0, 255.0) as u8;
             }
             out[di + 3] = 255;
         }

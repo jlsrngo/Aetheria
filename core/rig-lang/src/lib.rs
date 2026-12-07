@@ -369,7 +369,8 @@ fn execute_stmt(
             };
             let head = require_arg(op, args, 2, "head")?.as_vec3()?;
             let tail = require_arg(op, args, 3, "tail")?.as_vec3()?;
-            rig.skeleton.add_bone(RigBone::new(id, parent, head, tail))?;
+            rig.skeleton
+                .add_bone(RigBone::new(id, parent, head, tail))?;
         }
         "chain" => {
             let prefix = require_arg(op, args, 0, "prefix")?.as_str()?;
@@ -414,9 +415,7 @@ fn execute_stmt(
                 .unwrap_or(2.0)
                 .max(1.0) as usize;
             let target = require_arg(op, args, 3, "target")?.as_vec3()?;
-            let pole = get_arg(args, 4, "pole")
-                .map(|v| v.as_vec3())
-                .transpose()?;
+            let pole = get_arg(args, 4, "pole").map(|v| v.as_vec3()).transpose()?;
             let weight = get_arg(args, 5, "weight")
                 .map(|v| v.as_num())
                 .transpose()?
@@ -507,12 +506,8 @@ fn execute_stmt(
         }
         "pose" => {
             let bone_id = require_arg(op, args, 0, "bone")?.as_str()?;
-            let rot_deg = get_arg(args, 1, "rot")
-                .map(|v| v.as_vec3())
-                .transpose()?;
-            let pos = get_arg(args, 2, "pos")
-                .map(|v| v.as_vec3())
-                .transpose()?;
+            let rot_deg = get_arg(args, 1, "rot").map(|v| v.as_vec3()).transpose()?;
+            let pos = get_arg(args, 2, "pos").map(|v| v.as_vec3()).transpose()?;
             let bone = rig
                 .skeleton
                 .bones
@@ -569,13 +564,8 @@ fn execute_stmt(
                 let mesh = mesh_map
                     .get(part)
                     .ok_or_else(|| format!("bind_auto: mesh part '{part}' not provided"))?;
-                let binding = bind_forma_mesh_auto(
-                    part,
-                    mesh,
-                    &rig.skeleton,
-                    allowed.as_deref(),
-                    falloff,
-                )?;
+                let binding =
+                    bind_forma_mesh_auto(part, mesh, &rig.skeleton, allowed.as_deref(), falloff)?;
                 rig.bindings.insert(part.to_string(), binding);
             }
         }

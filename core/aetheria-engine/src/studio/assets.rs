@@ -238,7 +238,9 @@ pub async fn handle_get_static_files(
 
         let mut seen_paths = HashSet::new();
         for base in &scan_roots {
-            for sub in ["public", "assets", "media", "audio", "img", "output", "export"] {
+            for sub in [
+                "public", "assets", "media", "audio", "img", "output", "export",
+            ] {
                 let dir = base.join(sub);
                 if !dir.is_dir() {
                     continue;
@@ -424,9 +426,12 @@ mod tests {
 
     #[tokio::test]
     async fn test_write_static_file_blocks_outside_source_path() {
-        let _ws_guard = crate::desktop::workspace::test_workspace_lock().lock().await;
+        let _ws_guard = crate::desktop::workspace::test_workspace_lock()
+            .lock()
+            .await;
         let prev_root = crate::desktop::get_active_workspace_root();
-        let root = std::env::temp_dir().join(format!("aetheria_assets_test_{}", crate::paths::now_ms()));
+        let root =
+            std::env::temp_dir().join(format!("aetheria_assets_test_{}", crate::paths::now_ms()));
         let ws = root.join("ws");
         let outside_dir = root.join("outside");
         let _ = std::fs::create_dir_all(&ws);
@@ -453,9 +458,15 @@ mod tests {
         .await
         .into_response();
 
-        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64).await.unwrap();
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 64)
+            .await
+            .unwrap();
         let txt = String::from_utf8_lossy(&body);
-        assert!(txt.contains("false"), "Expected outside sourcePath rejection, got: {}", txt);
+        assert!(
+            txt.contains("false"),
+            "Expected outside sourcePath rejection, got: {}",
+            txt
+        );
         assert!(!ws.join("public").join("stolen.txt").exists());
 
         crate::desktop::workspace::restore_active_workspace_root_for_test(prev_root);

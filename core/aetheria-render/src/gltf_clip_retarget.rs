@@ -10,7 +10,9 @@
 //!   - Conjugates rotation keyframes through parent/rest bases and drops `Scale` channels so
 //!     source skeleton proportions never squash or stretch the target character.
 
-use crate::gltf_model::{GltfAnimChannel, GltfAnimClip, GltfChannelValues, GltfInterpolation, LoadedGltfModel};
+use crate::gltf_model::{
+    GltfAnimChannel, GltfAnimClip, GltfChannelValues, GltfInterpolation, LoadedGltfModel,
+};
 use crate::skeleton::BoneId;
 use glam::{Mat3, Quat, Vec3};
 use std::collections::{HashMap, HashSet};
@@ -23,9 +25,7 @@ pub fn normalize_bone_key(name: &str) -> String {
         .unwrap_or(name)
         .trim()
         .to_ascii_lowercase();
-    tail.chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect()
+    tail.chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }
 
 fn canonical_finger_key(norm: &str) -> Option<&'static str> {
@@ -111,7 +111,11 @@ pub fn measure_model_anatomical_axes(model: &LoadedGltfModel) -> Option<Anatomic
     let toe_hint = pos(BoneId::ToeL)
         .zip(pos(BoneId::FootL))
         .map(|(t, f)| t - f)
-        .or_else(|| pos(BoneId::ToeR).zip(pos(BoneId::FootR)).map(|(t, f)| t - f))
+        .or_else(|| {
+            pos(BoneId::ToeR)
+                .zip(pos(BoneId::FootR))
+                .map(|(t, f)| t - f)
+        })
         .unwrap_or(Vec3::Z);
     let fwd_ru = right.cross(up).normalize_or_zero();
     let fwd_ur = up.cross(right).normalize_or_zero();
@@ -138,8 +142,16 @@ pub fn measure_retarget_alignment(
 ) -> Option<RetargetAlignmentReport> {
     let s = measure_model_anatomical_axes(src)?;
     let t = measure_model_anatomical_axes(tgt)?;
-    let b_s = Mat3::from_cols(Vec3::from_array(s.right), Vec3::from_array(s.up), Vec3::from_array(s.forward));
-    let b_t = Mat3::from_cols(Vec3::from_array(t.right), Vec3::from_array(t.up), Vec3::from_array(t.forward));
+    let b_s = Mat3::from_cols(
+        Vec3::from_array(s.right),
+        Vec3::from_array(s.up),
+        Vec3::from_array(s.forward),
+    );
+    let b_t = Mat3::from_cols(
+        Vec3::from_array(t.right),
+        Vec3::from_array(t.up),
+        Vec3::from_array(t.forward),
+    );
     let align_det = (b_t * b_s.transpose()).determinant();
     let syaw = s.forward[0].atan2(s.forward[2]);
     let tyaw = t.forward[0].atan2(t.forward[2]);
@@ -163,7 +175,9 @@ fn canonical_mixamo_or_humanoid_alias(norm: &str) -> Option<BoneId> {
     match norm {
         "hips" | "pelvis" | "rootpelvis" => Some(BoneId::Pelvis),
         "spine" => Some(BoneId::SpineLower),
-        "spine1" | "spine2" | "spine01" | "spine02" | "chest" | "upperchest" => Some(BoneId::SpineUpper),
+        "spine1" | "spine2" | "spine01" | "spine02" | "chest" | "upperchest" => {
+            Some(BoneId::SpineUpper)
+        }
         "neck" => Some(BoneId::Neck),
         "head" => Some(BoneId::Head),
         "leftshoulder" | "lshoulder" | "claviclel" | "leftclavicle" => Some(BoneId::ClavicleL),
@@ -210,7 +224,9 @@ fn node_depth(model: &LoadedGltfModel, mut idx: usize) -> usize {
     depth
 }
 
-fn build_target_lookup(model: &LoadedGltfModel) -> (HashMap<BoneId, usize>, HashMap<String, usize>) {
+fn build_target_lookup(
+    model: &LoadedGltfModel,
+) -> (HashMap<BoneId, usize>, HashMap<String, usize>) {
     let skinned = skinned_joint_set(model);
     let mut by_name: HashMap<String, usize> = HashMap::new();
     // Pass 1: skinned joints have strict priority over auxiliary/IK helper nodes
@@ -269,13 +285,13 @@ fn source_to_target_node_map(
         let candidate = bid_opt
             .and_then(|bid| tgt_by_bone.get(&bid).copied())
             .or_else(|| {
-                (!s_key.is_empty()).then(|| {
-                    tgt_by_name
-                        .get(&s_key)
-                        .copied()
-                        .or_else(|| canonical_finger_key(&s_key).and_then(|fk| tgt_by_name.get(fk).copied()))
-                })
-                .flatten()
+                (!s_key.is_empty())
+                    .then(|| {
+                        tgt_by_name.get(&s_key).copied().or_else(|| {
+                            canonical_finger_key(&s_key).and_then(|fk| tgt_by_name.get(fk).copied())
+                        })
+                    })
+                    .flatten()
             });
 
         if let Some(t_ni) = candidate {
@@ -296,7 +312,10 @@ fn source_to_target_node_map(
             src.nodes
                 .iter()
                 .enumerate()
-                .find(|(_, n)| canonical_mixamo_or_humanoid_alias(&normalize_bone_key(&n.name)) == Some(BoneId::Pelvis))
+                .find(|(_, n)| {
+                    canonical_mixamo_or_humanoid_alias(&normalize_bone_key(&n.name))
+                        == Some(BoneId::Pelvis)
+                })
                 .map(|(i, _)| i)
         })
         .filter(|i| map.contains_key(i));
@@ -324,7 +343,13 @@ fn rest_world_hip_vec(model: &LoadedGltfModel, hip_idx: usize) -> Vec3 {
         .rest_world_pos
         .get(hip_idx)
         .copied()
-        .unwrap_or_else(|| model.nodes.get(hip_idx).map(|n| n.rest_t).unwrap_or(Vec3::ZERO))
+        .unwrap_or_else(|| {
+            model
+                .nodes
+                .get(hip_idx)
+                .map(|n| n.rest_t)
+                .unwrap_or(Vec3::ZERO)
+        })
 }
 
 pub fn compute_hip_height_ratio(
@@ -366,7 +391,9 @@ pub fn retarget_gltf_clip_to_target(
     let ratio = root_trans_src
         .and_then(|s_hip| node_map.get(&s_hip).map(|&t_hip| (s_hip, t_hip)))
         .map(|(s_hip, t_hip)| compute_hip_height_ratio(src, tgt, s_hip, t_hip))
-        .unwrap_or_else(|| (tgt.rest_hip_height_m / src.rest_hip_height_m.max(1e-4)).clamp(0.25, 4.0));
+        .unwrap_or_else(|| {
+            (tgt.rest_hip_height_m / src.rest_hip_height_m.max(1e-4)).clamp(0.25, 4.0)
+        });
 
     let mut out_channels = Vec::with_capacity(clip.channels.len());
     for ch in &clip.channels {
@@ -422,7 +449,9 @@ pub fn retarget_gltf_clip_to_target(
                         } else {
                             // Local delta on source conjugated into target parent space, anchored at target rest
                             let q_local_delta = (q_s * s_rest_inv).normalize();
-                            let conj_delta = (q_parent_transfer * q_local_delta * q_parent_transfer.inverse()).normalize();
+                            let conj_delta =
+                                (q_parent_transfer * q_local_delta * q_parent_transfer.inverse())
+                                    .normalize();
                             let mut q_out = (conj_delta * t_rest).normalize();
                             // Double-cover sign continuity so SLERP never wraps the long way around
                             if let Some(prev) = prev_val {
@@ -515,7 +544,11 @@ mod tests {
     #[test]
     fn retargets_mixamo_prefixed_cubic_spline_by_hip_height_ratio_and_drops_scale() {
         // Source hip 0.50m, Target hip 1.00m => ratio = 2.0, with 90-deg parent Y rotation mismatch
-        let src = make_two_bone_model("mixamorig:", 0.50, Quat::from_rotation_y(std::f32::consts::FRAC_PI_2));
+        let src = make_two_bone_model(
+            "mixamorig:",
+            0.50,
+            Quat::from_rotation_y(std::f32::consts::FRAC_PI_2),
+        );
         let tgt = make_two_bone_model("VRM_", 1.00, Quat::IDENTITY);
 
         let src_hip_rest = src.nodes[1].rest_t;
@@ -529,8 +562,12 @@ mod tests {
                     times: vec![0.0, 1.0],
                     interpolation: GltfInterpolation::CubicSpline,
                     values: GltfChannelValues::Translations(vec![
-                        Vec3::ZERO, src_hip_rest, Vec3::new(0.0, 0.05, 0.0),
-                        Vec3::new(0.0, 0.05, 0.0), src_hip_rest + Vec3::new(0.0, 0.10, 0.0), Vec3::ZERO,
+                        Vec3::ZERO,
+                        src_hip_rest,
+                        Vec3::new(0.0, 0.05, 0.0),
+                        Vec3::new(0.0, 0.05, 0.0),
+                        src_hip_rest + Vec3::new(0.0, 0.10, 0.0),
+                        Vec3::ZERO,
                     ]),
                 },
                 GltfAnimChannel {
@@ -559,17 +596,30 @@ mod tests {
             panic!("expected Translations");
         };
         // Key 1 value: tgt rest (0, 1.0, 0) + ratio(2.0) * 0.10 Y = 1.20m!
-        assert!((trans[4].y - 1.20).abs() < 1e-4, "expected y=1.20, got {:?}", trans[4]);
+        assert!(
+            (trans[4].y - 1.20).abs() < 1e-4,
+            "expected y=1.20, got {:?}",
+            trans[4]
+        );
         // CubicSpline tangent index 2: scaled by ratio(2.0) -> 0.10m/s
-        assert!((trans[2].y - 0.10).abs() < 1e-4, "expected tangent y=0.10, got {:?}", trans[2]);
+        assert!(
+            (trans[2].y - 0.10).abs() < 1e-4,
+            "expected tangent y=0.10, got {:?}",
+            trans[2]
+        );
 
         let GltfChannelValues::Rotations(ref rots) = out.channels[1].values else {
             panic!("expected Rotations");
         };
         // Rest frame preserves rest, and world-space 90-deg parent Y conjugated x-rot becomes z-rot
-        let ang = rots[1].angle_between(Quat::from_rotation_z(-0.8))
+        let ang = rots[1]
+            .angle_between(Quat::from_rotation_z(-0.8))
             .min(rots[1].angle_between(Quat::from_rotation_z(0.8)));
-        assert!(ang < 1e-3, "expected conjugated 90-deg world axis transfer, got {:?}", rots[1]);
+        assert!(
+            ang < 1e-3,
+            "expected conjugated 90-deg world axis transfer, got {:?}",
+            rots[1]
+        );
     }
 
     #[test]
@@ -616,22 +666,77 @@ mod tests {
             }],
         };
         let out = retarget_gltf_clip_to_target(&clip, &src, &tgt);
-        assert_eq!(out.channels.len(), 1, "finger Mixamo->VRM alias must map cleanly");
+        assert_eq!(
+            out.channels.len(),
+            1,
+            "finger Mixamo->VRM alias must map cleanly"
+        );
         assert_eq!(out.channels[0].node_idx, 3);
         let GltfChannelValues::Rotations(ref rq) = out.channels[0].values else {
             panic!("expected Rotations");
         };
-        assert!(rq[0].dot(rq[1]) >= 0.0, "antipodal quaternion sign flip must be normalized for SLERP");
+        assert!(
+            rq[0].dot(rq[1]) >= 0.0,
+            "antipodal quaternion sign flip must be normalized for SLERP"
+        );
 
         // 2. Anatomical axes & reflection detection (Right vs Left hip lateral placement)
         let build_full_lr = |hip_l_x: f32, hip_r_x: f32| -> LoadedGltfModel {
             let nodes = vec![
-                GltfNode { name: "Hips".into(), parent: None, rest_t: Vec3::new(0.0, 0.9, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-                GltfNode { name: "Neck".into(), parent: Some(0), rest_t: Vec3::new(0.0, 0.45, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-                GltfNode { name: "LeftUpLeg".into(), parent: Some(0), rest_t: Vec3::new(hip_l_x, -0.05, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-                GltfNode { name: "RightUpLeg".into(), parent: Some(0), rest_t: Vec3::new(hip_r_x, -0.05, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-                GltfNode { name: "LeftFoot".into(), parent: Some(2), rest_t: Vec3::new(0.0, -0.8, 0.0), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
-                GltfNode { name: "LeftToeBase".into(), parent: Some(4), rest_t: Vec3::new(0.0, -0.05, 0.14), rest_r: Quat::IDENTITY, rest_s: Vec3::ONE, mesh_idx: None, skin_idx: None },
+                GltfNode {
+                    name: "Hips".into(),
+                    parent: None,
+                    rest_t: Vec3::new(0.0, 0.9, 0.0),
+                    rest_r: Quat::IDENTITY,
+                    rest_s: Vec3::ONE,
+                    mesh_idx: None,
+                    skin_idx: None,
+                },
+                GltfNode {
+                    name: "Neck".into(),
+                    parent: Some(0),
+                    rest_t: Vec3::new(0.0, 0.45, 0.0),
+                    rest_r: Quat::IDENTITY,
+                    rest_s: Vec3::ONE,
+                    mesh_idx: None,
+                    skin_idx: None,
+                },
+                GltfNode {
+                    name: "LeftUpLeg".into(),
+                    parent: Some(0),
+                    rest_t: Vec3::new(hip_l_x, -0.05, 0.0),
+                    rest_r: Quat::IDENTITY,
+                    rest_s: Vec3::ONE,
+                    mesh_idx: None,
+                    skin_idx: None,
+                },
+                GltfNode {
+                    name: "RightUpLeg".into(),
+                    parent: Some(0),
+                    rest_t: Vec3::new(hip_r_x, -0.05, 0.0),
+                    rest_r: Quat::IDENTITY,
+                    rest_s: Vec3::ONE,
+                    mesh_idx: None,
+                    skin_idx: None,
+                },
+                GltfNode {
+                    name: "LeftFoot".into(),
+                    parent: Some(2),
+                    rest_t: Vec3::new(0.0, -0.8, 0.0),
+                    rest_r: Quat::IDENTITY,
+                    rest_s: Vec3::ONE,
+                    mesh_idx: None,
+                    skin_idx: None,
+                },
+                GltfNode {
+                    name: "LeftToeBase".into(),
+                    parent: Some(4),
+                    rest_t: Vec3::new(0.0, -0.05, 0.14),
+                    rest_r: Quat::IDENTITY,
+                    rest_s: Vec3::ONE,
+                    mesh_idx: None,
+                    skin_idx: None,
+                },
             ];
             let (mats, rots) = compute_rest_world_transforms(&nodes);
             LoadedGltfModel {
@@ -663,6 +768,10 @@ mod tests {
         let rig_mixamo_lh = build_full_lr(0.10, -0.10);
         let rig_mirrored = build_full_lr(-0.10, 0.10);
         let rep = measure_retarget_alignment(&rig_mixamo_lh, &rig_mirrored).expect("alignment");
-        assert!(rep.is_reflection_mismatch, "opposite L/R hip chirality must flag reflection mismatch: {:?}", rep);
+        assert!(
+            rep.is_reflection_mismatch,
+            "opposite L/R hip chirality must flag reflection mismatch: {:?}",
+            rep
+        );
     }
 }

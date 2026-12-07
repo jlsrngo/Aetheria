@@ -133,7 +133,8 @@ pub(crate) async fn release_warm_preview_browser(mut warm: WarmPreviewBrowser) {
 
     let alive = tokio::time::timeout(
         Duration::from_millis(900),
-        warm.cdp.call("Page.navigate", json!({ "url": "about:blank" })),
+        warm.cdp
+            .call("Page.navigate", json!({ "url": "about:blank" })),
     )
     .await
     .map(|res| res.is_ok())
@@ -157,7 +158,11 @@ mod tests {
 
     #[test]
     fn warm_browser_expiry_respects_ttl_and_clock_monotonicity() {
-        assert!(!is_warm_browser_expired(1_000, 1_500, WARM_BROWSER_IDLE_TIMEOUT_MS));
+        assert!(!is_warm_browser_expired(
+            1_000,
+            1_500,
+            WARM_BROWSER_IDLE_TIMEOUT_MS
+        ));
         assert!(!is_warm_browser_expired(
             1_000,
             1_000 + WARM_BROWSER_IDLE_TIMEOUT_MS - 1,
@@ -169,7 +174,11 @@ mod tests {
             WARM_BROWSER_IDLE_TIMEOUT_MS
         ));
         // Clock skew backward should not panic or falsely expire immediately.
-        assert!(!is_warm_browser_expired(2_000, 1_500, WARM_BROWSER_IDLE_TIMEOUT_MS));
+        assert!(!is_warm_browser_expired(
+            2_000,
+            1_500,
+            WARM_BROWSER_IDLE_TIMEOUT_MS
+        ));
     }
 
     #[test]

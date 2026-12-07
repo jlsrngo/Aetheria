@@ -106,9 +106,8 @@ pub fn execute_apply_patch(session_id: &str, workspace_dir: &str, arguments: &Va
             }
             "update" => {
                 validate_writable_runtime_path(&target)?;
-                let existing = std::fs::read_to_string(&target).map_err(|e| {
-                    format!("Cannot read '{}' for update patch: {}", rel_path, e)
-                })?;
+                let existing = std::fs::read_to_string(&target)
+                    .map_err(|e| format!("Cannot read '{}' for update patch: {}", rel_path, e))?;
                 let updated = if lines.is_empty() {
                     existing.clone()
                 } else {
@@ -360,8 +359,16 @@ mod tests {
         );
 
         let res = execute_apply_patch("sess2", &ws, &json!({ "patchText": patch }));
-        assert_eq!(res.get("ok").and_then(Value::as_bool), Some(true), "res={}", res);
-        assert!(!src_file.exists(), "source file should be removed after Move to");
+        assert_eq!(
+            res.get("ok").and_then(Value::as_bool),
+            Some(true),
+            "res={}",
+            res
+        );
+        assert!(
+            !src_file.exists(),
+            "source file should be removed after Move to"
+        );
         let dest = std::fs::read_to_string(tmp.join("nested/new_name.js")).expect("read dest");
         assert!(dest.contains("const x = 42;"));
         let _ = std::fs::remove_dir_all(&tmp);

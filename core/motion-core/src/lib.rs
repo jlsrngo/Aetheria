@@ -37,11 +37,13 @@ pub use effects::{
     validate_effects, DeferredPassSpec, EffectExecutionStep, EffectMoves, EffectPrefixCache,
     EffectSpec, EffectStackEvaluation, EvaluatedEffectSample, PrefixCacheKey,
 };
-pub use visual_effects::{composite_runtime_effects_rgba, composite_visual_effects_rgba};
+pub use forma_bridge::{
+    collider_from_forma_mesh, rigid_body_from_forma_mesh, soft_body_from_forma_mesh,
+};
 pub use interaction::{
     evaluate_partner_handoff, resolve_local_anchor, AnchorKind, AttachmentEdge, AttachmentGraph,
-    HandoffPhase, InteractionActionKind, InteractionEvent, PartnerHandoffSpec,
-    PartnerHandoffState, ResolvedWorldTransform,
+    HandoffPhase, InteractionActionKind, InteractionEvent, PartnerHandoffSpec, PartnerHandoffState,
+    ResolvedWorldTransform,
 };
 pub use interpolation::{
     eval_cubic_bezier, eval_ease, eval_penner_ease, interpolate_catmull_rom_vec3,
@@ -50,9 +52,19 @@ pub use interpolation::{
     sample_time_clamped, slerp_shortest_path, tangent_to_yaw_deg, PathSample, ScalarKeyframe,
     Transform3D,
 };
+pub use kernel::{
+    compose_hierarchy, evaluate_motion_op, KinematicChain, KinematicJoint, TransformState,
+};
+pub use motion_ir::{
+    parse_universal_doc_to_ir, topo_sort_entities, MotionEntityIr, MotionIrProgram, MotionOpIr,
+    MotionOpKind, SolverConfigIr, MOTION_GRAMMAR_SPEC,
+};
 pub use overlay::{
     evaluate_character_layer_stack, BlendMode, EvaluatedCharacterPose, LayerStage, MotionLayer,
     MotionPersonalitySpec, RootMotionState,
+};
+pub use physics::{
+    ClothSim, ColliderShape, ContactEvent, PhysicsConstraint, PhysicsWorld, RigidBodyState,
 };
 pub use registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
@@ -63,19 +75,7 @@ pub use runtime::{
     Motion2dDomainEvaluator, ObjectDomainEvaluator, RigDomainEvaluator, UniversalFrameSnapshot,
     UniversalMotionRuntime,
 };
-pub use forma_bridge::{
-    collider_from_forma_mesh, rigid_body_from_forma_mesh, soft_body_from_forma_mesh,
-};
-pub use kernel::{
-    compose_hierarchy, evaluate_motion_op, KinematicChain, KinematicJoint, TransformState,
-};
-pub use motion_ir::{
-    parse_universal_doc_to_ir, topo_sort_entities, MotionEntityIr, MotionIrProgram, MotionOpIr,
-    MotionOpKind, SolverConfigIr, MOTION_GRAMMAR_SPEC,
-};
-pub use physics::{
-    ClothSim, ColliderShape, ContactEvent, PhysicsConstraint, PhysicsWorld, RigidBodyState,
-};
+pub use visual_effects::{composite_runtime_effects_rgba, composite_visual_effects_rgba};
 pub use world::{SimulationWorld, WorldSnapshot};
 pub use xpbd_softbody::{
     apply_pose_driven_cloth_folds_to_buffers, evaluate_xpbd_strand_chain, PoseClothFoldParams,

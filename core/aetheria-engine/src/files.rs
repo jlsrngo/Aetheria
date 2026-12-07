@@ -135,10 +135,7 @@ fn forbidden_path_resp() -> Response {
         .into_response()
 }
 
-async fn handle_list(
-    Query(q): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
+async fn handle_list(Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     let base_dir = resolve_base_dir(&q, &headers);
     let req_path = q.get("path").map(|s| s.as_str()).unwrap_or("");
     let target = if req_path.is_empty() || req_path == "." || req_path == "/" {
@@ -202,10 +199,7 @@ async fn handle_list(
     Json(Value::Array(nodes)).into_response()
 }
 
-async fn handle_content(
-    Query(q): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
+async fn handle_content(Query(q): Query<HashMap<String, String>>, headers: HeaderMap) -> Response {
     let base_dir = resolve_base_dir(&q, &headers);
     let Some(req_path) = q.get("path") else {
         return (
@@ -338,10 +332,7 @@ async fn handle_write_content(
         return forbidden_path_resp();
     }
 
-    let content = body
-        .get("content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let content = body.get("content").and_then(|v| v.as_str()).unwrap_or("");
 
     if let Some(parent) = target.parent() {
         let _ = tokio::fs::create_dir_all(parent).await;

@@ -29,7 +29,12 @@ pub fn compute_mesh_front_anchor(poly: &PolyMesh) -> ([f32; 3], [f32; 3], [f32; 
         max[2] = max[2].max(v.z);
     }
     if !min[0].is_finite() {
-        return ([0.0, 0.0, 0.0], [0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [0.1, 0.1]);
+        return (
+            [0.0, 0.0, 0.0],
+            [0.0, 0.0, 1.0],
+            [0.0, -1.0, 0.0],
+            [0.1, 0.1],
+        );
     }
     let cx = 0.5 * (min[0] + max[0]);
     let cz = 0.5 * (min[2] + max[2]);
@@ -58,18 +63,32 @@ pub fn bake_part_with_material_system(
         "base_color".to_string(),
         ParamValue::Vec3([base_rgba[0], base_rgba[1], base_rgba[2]]),
     );
-    let Some(resolved) =
-        resolve_binding(sys, registry, poly, Some(part_name), group, &fallback_overrides)?
+    let Some(resolved) = resolve_binding(
+        sys,
+        registry,
+        poly,
+        Some(part_name),
+        group,
+        &fallback_overrides,
+    )?
     else {
         return Ok(None);
     };
     let compiled = if resolved.graph.params.contains_key("anchor_point") {
         let mut graph = resolved.graph.clone();
         let (pt, up, nrm, sc) = compute_mesh_front_anchor(poly);
-        graph.params.insert("anchor_point".into(), ParamValue::Vec3(pt));
-        graph.params.insert("anchor_up".into(), ParamValue::Vec3(up));
-        graph.params.insert("anchor_normal".into(), ParamValue::Vec3(nrm));
-        graph.params.insert("anchor_scale".into(), ParamValue::Vec3([sc[0], sc[1], 1.0]));
+        graph
+            .params
+            .insert("anchor_point".into(), ParamValue::Vec3(pt));
+        graph
+            .params
+            .insert("anchor_up".into(), ParamValue::Vec3(up));
+        graph
+            .params
+            .insert("anchor_normal".into(), ParamValue::Vec3(nrm));
+        graph
+            .params
+            .insert("anchor_scale".into(), ParamValue::Vec3([sc[0], sc[1], 1.0]));
         CompiledGraph::compile(&graph, part_name)?
     } else {
         resolved.compiled

@@ -163,9 +163,24 @@ fn build_primitive_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
     let shape_kind = spec.param("shapeKind", 0.0).round() as i32;
     let segs = (spec.param("segments", 16.0).round() as usize).clamp(4, 64);
     let mut m = match shape_kind {
-        0 => make_box(d[0].max(1e-4) as f64, d[2].max(1e-4) as f64, d[1].max(1e-4) as f64, 1),
-        1 => make_sphere((d[0] * 0.5).max(0.01) as f64, (segs * 2 / 3).max(6), segs, 1),
-        2 => make_cylinder((d[0] * 0.5).max(0.01) as f64, d[1].max(1e-4) as f64, segs, 1),
+        0 => make_box(
+            d[0].max(1e-4) as f64,
+            d[2].max(1e-4) as f64,
+            d[1].max(1e-4) as f64,
+            1,
+        ),
+        1 => make_sphere(
+            (d[0] * 0.5).max(0.01) as f64,
+            (segs * 2 / 3).max(6),
+            segs,
+            1,
+        ),
+        2 => make_cylinder(
+            (d[0] * 0.5).max(0.01) as f64,
+            d[1].max(1e-4) as f64,
+            segs,
+            1,
+        ),
         3 => make_cone(
             (d[0] * 0.5).max(0.01) as f64,
             spec.param("topRadius", d[2] * 0.25).max(0.0) as f64,
@@ -193,12 +208,20 @@ fn build_primitive_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
             let r_mid = spec.param("rMid", d[0] * 0.32).max(0.01) as f64;
             let r_top = spec.param("rTop", d[2] * 0.40).max(0.01) as f64;
             let h = d[1].max(0.05) as f64;
-            let prof = [(0.0, 0.0), (r_bot, 0.0), (r_mid, h * 0.5), (r_top, h), (0.0, h)];
+            let prof = [
+                (0.0, 0.0),
+                (r_bot, 0.0),
+                (r_mid, h * 0.5),
+                (r_top, h),
+                (0.0, h),
+            ];
             make_revolve(&prof, segs.max(6), 1).map_err(|e| format!("[PERIKSA] {e}"))?
         }
         7 => {
             // sweep_along_path via forma_core::curves::make_sweep_advanced
-            let default_r = (d[0].min(d[2]) * 0.10).max(0.02).min((d[1] * 0.16).max(0.02));
+            let default_r = (d[0].min(d[2]) * 0.10)
+                .max(0.02)
+                .min((d[1] * 0.16).max(0.02));
             let radius = spec.param("radius", default_r).max(0.01);
             let prof = Profile2d::circle(radius, segs.clamp(6, 32));
             let bend_x = spec.param("bendX", d[0] * 0.22);
@@ -271,7 +294,8 @@ fn build_building_poly(
     acc.append_mesh(&body);
 
     // Front facade mullions (Aetheria +Z front = Forma -Y)
-    let mut mullions = facade_division_poly(w as f32, floor_h as f32, win_cols, floors, 0.10, 0.10)?;
+    let mut mullions =
+        facade_division_poly(w as f32, floor_h as f32, win_cols, floors, 0.10, 0.10)?;
     mullions.translate(FVec3::new(0.0, -(depth * 0.5 + 0.02), 0.0));
     acc.append_mesh(&mullions);
 
@@ -297,11 +321,17 @@ fn build_building_poly(
     Ok(acc)
 }
 
-pub fn build_building(spec: &ParametricGeneratorSpec, rng: &mut SeededRng) -> Result<MeshData, String> {
+pub fn build_building(
+    spec: &ParametricGeneratorSpec,
+    rng: &mut SeededRng,
+) -> Result<MeshData, String> {
     build_building_poly(spec, rng).map(|p| poly_mesh_to_mesh_data(&p))
 }
 
-fn build_tree_poly(spec: &ParametricGeneratorSpec, rng: &mut SeededRng) -> Result<PolyMesh, String> {
+fn build_tree_poly(
+    spec: &ParametricGeneratorSpec,
+    rng: &mut SeededRng,
+) -> Result<PolyMesh, String> {
     let h = spec.dimensions.map(|d| d[1]).unwrap_or(4.2).max(1.2);
     let trunk_r = spec.param("trunkRadius", 0.20).clamp(0.05, 0.8);
     let lean = spec.param("lean", 0.18) * rng.range(0.6, 1.3);
@@ -329,11 +359,23 @@ fn build_tree_poly(spec: &ParametricGeneratorSpec, rng: &mut SeededRng) -> Resul
     let crown_r = spec.param("crownRadius", h * 0.32).max(0.4) as f64;
     for i in 0..canopy_clusters {
         let ang = (i as f64 / canopy_clusters.max(1) as f64) * std::f64::consts::TAU;
-        let ox = if i == 0 { 0.0 } else { ang.cos() * crown_r * 0.62 };
-        let oz = if i == 0 { 0.0 } else { ang.sin() * crown_r * 0.62 };
+        let ox = if i == 0 {
+            0.0
+        } else {
+            ang.cos() * crown_r * 0.62
+        };
+        let oz = if i == 0 {
+            0.0
+        } else {
+            ang.sin() * crown_r * 0.62
+        };
         let oy = if i == 0 { h as f64 * 0.14 } else { 0.0 };
         let mut lobe = make_sphere(crown_r * if i == 0 { 0.85 } else { 0.65 }, 10, 12, 1);
-        lobe.translate(FVec3::new(lean as f64 + ox, -(lean as f64 * 0.3 + oz), h as f64 * 0.72 + oy));
+        lobe.translate(FVec3::new(
+            lean as f64 + ox,
+            -(lean as f64 * 0.3 + oz),
+            h as f64 * 0.72 + oy,
+        ));
         acc.append_mesh(&lobe);
     }
 
@@ -370,7 +412,11 @@ pub fn build_road(spec: &ParametricGeneratorSpec) -> Result<MeshData, String> {
 
 fn build_vehicle_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, String> {
     let d = spec.dimensions.unwrap_or([1.9, 1.4, 4.2]);
-    let (w, h, l) = (d[0].max(1.0) as f64, d[1].max(0.8) as f64, d[2].max(2.0) as f64);
+    let (w, h, l) = (
+        d[0].max(1.0) as f64,
+        d[1].max(0.8) as f64,
+        d[2].max(2.0) as f64,
+    );
     let wheel_r = spec.param("wheelRadius", 0.34).clamp(0.15, 0.7) as f64;
 
     let mut acc = PolyMesh::new();
@@ -399,7 +445,8 @@ fn build_vehicle_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, String
     let wheel_fr = mirror_mesh(&wheel_fl, 'x', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
     let mut front_pair = wheel_fl;
     front_pair.append_mesh(&wheel_fr);
-    let rear_pair = mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+    let rear_pair =
+        mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
     acc.append_mesh(&front_pair);
     acc.append_mesh(&rear_pair);
 
@@ -413,7 +460,11 @@ pub fn build_vehicle(spec: &ParametricGeneratorSpec) -> Result<MeshData, String>
 
 fn build_furniture_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, String> {
     let d = spec.dimensions.unwrap_or([1.2, 0.76, 0.75]);
-    let (w, h, depth) = (d[0].max(0.3) as f64, d[1].max(0.3) as f64, d[2].max(0.3) as f64);
+    let (w, h, depth) = (
+        d[0].max(0.3) as f64,
+        d[1].max(0.3) as f64,
+        d[2].max(0.3) as f64,
+    );
     let leg_r = spec.param("legRadius", 0.035).clamp(0.015, 0.12) as f64;
     let top_t = spec.param("topThickness", 0.05).clamp(0.02, 0.15) as f64;
 
@@ -424,11 +475,16 @@ fn build_furniture_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, Stri
 
     let leg_h = h - top_t;
     let mut leg = make_cylinder(leg_r, leg_h, 10, 1);
-    leg.translate(FVec3::new(w * 0.44 - leg_r, -(depth * 0.44 - leg_r), leg_h * 0.5));
+    leg.translate(FVec3::new(
+        w * 0.44 - leg_r,
+        -(depth * 0.44 - leg_r),
+        leg_h * 0.5,
+    ));
     let leg_x = mirror_mesh(&leg, 'x', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
     let mut front_pair = leg;
     front_pair.append_mesh(&leg_x);
-    let back_pair = mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
+    let back_pair =
+        mirror_mesh(&front_pair, 'y', false, 2).map_err(|e| format!("[PERIKSA] {e}"))?;
     acc.append_mesh(&front_pair);
     acc.append_mesh(&back_pair);
 
@@ -447,7 +503,12 @@ fn build_machine_poly(spec: &ParametricGeneratorSpec) -> Result<PolyMesh, String
 
     let mut acc = PolyMesh::new();
 
-    let mut base = make_box(d[0].max(0.2) as f64, d[2].max(0.2) as f64, (d[1] * 0.2).max(0.05) as f64, 1);
+    let mut base = make_box(
+        d[0].max(0.2) as f64,
+        d[2].max(0.2) as f64,
+        (d[1] * 0.2).max(0.05) as f64,
+        1,
+    );
     base.translate(FVec3::new(0.0, 0.0, (d[1] * 0.1) as f64));
     acc.append_mesh(&base);
 

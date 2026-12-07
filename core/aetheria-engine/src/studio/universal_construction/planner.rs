@@ -65,7 +65,9 @@ fn part_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
 }
 
 /// Plan, compile, execute transactionally on Forma (`KernelProfile::Enhanced`), and verify quality.
-pub fn plan_and_build(ir: &ConstructionIr) -> Result<(ConstructionBuildResult, FormaSceneSession), String> {
+pub fn plan_and_build(
+    ir: &ConstructionIr,
+) -> Result<(ConstructionBuildResult, FormaSceneSession), String> {
     let order = validate_and_order_ir(ir)?;
     let mut session = FormaSceneSession::new();
 
@@ -99,7 +101,12 @@ pub fn plan_and_build(ir: &ConstructionIr) -> Result<(ConstructionBuildResult, F
                     SpatialRelation::Absolute { position } => {
                         let [x, y, z] = *position;
                         if x.abs() > 1e-6 || y.abs() > 1e-6 || z.abs() > 1e-6 {
-                            stages.push(format!("move({}, {}, {})", fmt_num(x), fmt_num(y), fmt_num(z)));
+                            stages.push(format!(
+                                "move({}, {}, {})",
+                                fmt_num(x),
+                                fmt_num(y),
+                                fmt_num(z)
+                            ));
                         }
                     }
                     SpatialRelation::RelativeTo { target, offset } => {
@@ -175,10 +182,12 @@ pub fn plan_and_build(ir: &ConstructionIr) -> Result<(ConstructionBuildResult, F
                         ];
                         match side.to_ascii_lowercase().as_str() {
                             "max" | "+" | "pos" | "top" | "right" | "front" => {
-                                shift[ax_idx] = t_max[ax_idx] - p_min[ax_idx] + *gap + offset[ax_idx];
+                                shift[ax_idx] =
+                                    t_max[ax_idx] - p_min[ax_idx] + *gap + offset[ax_idx];
                             }
                             "min" | "-" | "neg" | "bottom" | "left" | "back" => {
-                                shift[ax_idx] = t_min[ax_idx] - p_max[ax_idx] - *gap + offset[ax_idx];
+                                shift[ax_idx] =
+                                    t_min[ax_idx] - p_max[ax_idx] - *gap + offset[ax_idx];
                             }
                             other => {
                                 return Err(format!(
@@ -207,12 +216,14 @@ pub fn plan_and_build(ir: &ConstructionIr) -> Result<(ConstructionBuildResult, F
         }
 
         let stmt = format!("{} = {}", comp.id, stages.join(" | "));
-        session.eval_script(Dialect::Pipe, &stmt, true).map_err(|e| {
-            format!(
-                "[PERIKSA] component '{}' failed Forma evaluation:\n  stmt: {}\n  err: {}",
-                comp.id, stmt, e
-            )
-        })?;
+        session
+            .eval_script(Dialect::Pipe, &stmt, true)
+            .map_err(|e| {
+                format!(
+                    "[PERIKSA] component '{}' failed Forma evaluation:\n  stmt: {}\n  err: {}",
+                    comp.id, stmt, e
+                )
+            })?;
         let built = session
             .scene
             .get_part(&comp.id)
@@ -251,7 +262,8 @@ pub fn plan_and_build(ir: &ConstructionIr) -> Result<(ConstructionBuildResult, F
     for c in &ir.constraints {
         let res = match c {
             SemanticConstraint::Contact { a, b, max_gap } => {
-                let checks = evaluate_assembly_contacts(&parts_map, &[(a.as_str(), b.as_str())], *max_gap);
+                let checks =
+                    evaluate_assembly_contacts(&parts_map, &[(a.as_str(), b.as_str())], *max_gap);
                 let chk = &checks[0];
                 ConstraintEvalResult {
                     kind: "contact".into(),

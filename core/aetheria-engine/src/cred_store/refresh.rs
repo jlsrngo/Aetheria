@@ -172,7 +172,8 @@ pub async fn refresh_credential_source(
         "antigravity" => {
             let token_url = std::env::var("AETHERIA_ANTIGRAVITY_TOKEN_URL")
                 .unwrap_or_else(|_| ANTIGRAVITY_TOKEN_URL.to_string());
-            if let Some(updated) = refresh_antigravity_oauth_token(&client, entry, &token_url).await {
+            if let Some(updated) = refresh_antigravity_oauth_token(&client, entry, &token_url).await
+            {
                 set_credential(updated.clone());
                 return Some(updated);
             }
@@ -434,4 +435,3 @@ mod tests {
         }
     }
 }
-

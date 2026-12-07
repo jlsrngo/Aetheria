@@ -162,12 +162,8 @@ fn parse_should_retry_header(headers: &reqwest::header::HeaderMap) -> Option<boo
 }
 
 fn retry_delay_from_headers(headers: &reqwest::header::HeaderMap, attempt: usize) -> u64 {
-    let retry_after_ms = headers
-        .get("retry-after-ms")
-        .and_then(|v| v.to_str().ok());
-    let retry_after = headers
-        .get("retry-after")
-        .and_then(|v| v.to_str().ok());
+    let retry_after_ms = headers.get("retry-after-ms").and_then(|v| v.to_str().ok());
+    let retry_after = headers.get("retry-after").and_then(|v| v.to_str().ok());
     parse_retry_after_ms(retry_after_ms, retry_after)
         .unwrap_or_else(|| compute_retry_backoff_ms(attempt, false, None))
 }
@@ -311,7 +307,9 @@ fn build_step_request_body(ctx: &StepHttpContext<'_>, tools_def: &[Value]) -> Va
     }
     let has_tool_history = outbound_messages.iter().any(|m| {
         m.get("role").and_then(Value::as_str) == Some("tool")
-            || m.get("tool_calls").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+            || m.get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
     });
     let model_limit = crate::session::compaction_budget::resolve_model_context_limit(
         ctx.cfg,
@@ -365,8 +363,7 @@ async fn send_step_with_retries(
 
     let extra_headers = resolve_provider_custom_headers(ctx.cfg, ctx.current_provider_id);
     loop {
-        let active_key =
-            crate::provider::protocol_adapters::select_healthy_api_key(ctx.api_key);
+        let active_key = crate::provider::protocol_adapters::select_healthy_api_key(ctx.api_key);
         let send_res = send_post_interruptible_with_headers(
             ctx.client,
             ctx.base_url,
@@ -574,18 +571,27 @@ async fn heal_bridge_or_fail(
         ));
     }
 
-    crate::paths::log_engine("ai", "🔄 Auto-healing Local-CLI Bridge and retrying turn...");
+    crate::paths::log_engine(
+        "ai",
+        "🔄 Auto-healing Local-CLI Bridge and retrying turn...",
+    );
     let new_port = crate::bridge::ensure_bridge_running().await;
     *ctx.base_url = format!("http://127.0.0.1:{}/v1", new_port);
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-    send_raw_post(ctx.client, ctx.base_url, ctx.api_key, ctx.session_id, req_body)
-        .await
-        .map_err(|re| {
-            StepHttpError::transport(
-                "provider.transport",
-                format!("Failed to reach AI provider ({}).", re),
-            )
-        })
+    send_raw_post(
+        ctx.client,
+        ctx.base_url,
+        ctx.api_key,
+        ctx.session_id,
+        req_body,
+    )
+    .await
+    .map_err(|re| {
+        StepHttpError::transport(
+            "provider.transport",
+            format!("Failed to reach AI provider ({}).", re),
+        )
+    })
 }
 
 async fn post_recovery_request(
@@ -853,7 +859,11 @@ mod tests {
     #[test]
     fn test_resolve_configured_kenari_key_prefers_config_and_ignores_missing() {
         let empty = json!({});
-        if std::env::var("KENARI_API_KEY").unwrap_or_default().trim().is_empty() {
+        if std::env::var("KENARI_API_KEY")
+            .unwrap_or_default()
+            .trim()
+            .is_empty()
+        {
             assert_eq!(resolve_configured_kenari_key(&empty), None);
         }
 
@@ -944,11 +954,13 @@ mod tests {
             }
         });
         let custom_hdrs = super::resolve_provider_custom_headers(&hdr_cfg, "9router");
-        assert_eq!(custom_hdrs, vec![("X-Custom-Org".to_string(), "arunaki".to_string())]);
+        assert_eq!(
+            custom_hdrs,
+            vec![("X-Custom-Org".to_string(), "arunaki".to_string())]
+        );
 
         crate::session::session::with_store(|store| {
             store.sessions.remove(&sid);
         });
     }
 }
-

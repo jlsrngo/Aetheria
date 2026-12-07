@@ -329,11 +329,7 @@ mod tests {
     #[test]
     fn uses_aetheria_web_url_only_in_debug_builds() {
         assert_eq!(
-            resolve_webview_url_with(
-                "http://127.0.0.1:4096",
-                true,
-                Some("http://127.0.0.1:5173")
-            ),
+            resolve_webview_url_with("http://127.0.0.1:4096", true, Some("http://127.0.0.1:5173")),
             "http://127.0.0.1:5173"
         );
         assert_eq!(
@@ -354,5 +350,3 @@ mod tests {
         );
     }
 }
-
-

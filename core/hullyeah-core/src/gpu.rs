@@ -164,7 +164,13 @@ mod metal_backend {
         let f: extern "C" fn(Id, Sel, *const c_void, usize, usize) -> Id =
             transmute(objc_msgSend as *const c_void);
         // NSUTF8StringEncoding == 4
-        f(alloc, sel(b"initWithBytes:length:encoding:\0"), s.as_ptr() as *const c_void, s.len(), 4)
+        f(
+            alloc,
+            sel(b"initWithBytes:length:encoding:\0"),
+            s.as_ptr() as *const c_void,
+            s.len(),
+            4,
+        )
     }
 
     unsafe fn nsstring_to_string(ns: Id) -> String {
@@ -183,13 +189,24 @@ mod metal_backend {
         let f: extern "C" fn(Id, Sel, *const c_void, usize, usize) -> Id =
             transmute(objc_msgSend as *const c_void);
         // MTLResourceStorageModeShared = 0
-        f(device, sel(b"newBufferWithBytes:length:options:\0"), ptr, len.max(16), 0)
+        f(
+            device,
+            sel(b"newBufferWithBytes:length:options:\0"),
+            ptr,
+            len.max(16),
+            0,
+        )
     }
 
     unsafe fn new_buffer_len(device: Id, len: usize) -> Id {
         let f: extern "C" fn(Id, Sel, usize, usize) -> Id =
             transmute(objc_msgSend as *const c_void);
-        f(device, sel(b"newBufferWithLength:options:\0"), len.max(16), 0)
+        f(
+            device,
+            sel(b"newBufferWithLength:options:\0"),
+            len.max(16),
+            0,
+        )
     }
 
     unsafe fn set_buffer(enc: Id, buf: Id, offset: usize, index: usize) {
@@ -199,7 +216,12 @@ mod metal_backend {
 
     unsafe fn dispatch_grid(enc: Id, groups: MtlSize, tg: MtlSize) {
         let f: extern "C" fn(Id, Sel, MtlSize, MtlSize) = transmute(objc_msgSend as *const c_void);
-        f(enc, sel(b"dispatchThreadgroups:threadsPerThreadgroup:\0"), groups, tg);
+        f(
+            enc,
+            sel(b"dispatchThreadgroups:threadsPerThreadgroup:\0"),
+            groups,
+            tg,
+        );
     }
 
     pub(super) struct MetalCtx {
@@ -217,7 +239,9 @@ mod metal_backend {
     static CTX: OnceLock<Result<MetalCtx, String>> = OnceLock::new();
 
     pub(super) fn ctx() -> Result<&'static MetalCtx, String> {
-        CTX.get_or_init(|| unsafe { init_metal() }).as_ref().map_err(|e| e.clone())
+        CTX.get_or_init(|| unsafe { init_metal() })
+            .as_ref()
+            .map_err(|e| e.clone())
     }
 
     unsafe fn init_metal() -> Result<MetalCtx, String> {
@@ -340,7 +364,12 @@ mod metal_backend {
         let sz = bb.size();
         let params = GpuSdfParams {
             sdf_min: [min_f[0], min_f[1], min_f[2], voxel_f],
-            bb_min: [bb.min.x as f32, bb.min.y as f32, bb.min.z as f32, inv_voxel_f],
+            bb_min: [
+                bb.min.x as f32,
+                bb.min.y as f32,
+                bb.min.z as f32,
+                inv_voxel_f,
+            ],
             bb_inv_size: [
                 (1.0 / sz.x.max(1e-5)) as f32,
                 (1.0 / sz.y.max(1e-5)) as f32,
@@ -382,8 +411,16 @@ mod metal_backend {
             let groups = (texels.len() + tg_w - 1) / tg_w;
             dispatch_grid(
                 enc,
-                MtlSize { width: groups, height: 1, depth: 1 },
-                MtlSize { width: tg_w, height: 1, depth: 1 },
+                MtlSize {
+                    width: groups,
+                    height: 1,
+                    depth: 1,
+                },
+                MtlSize {
+                    width: tg_w,
+                    height: 1,
+                    depth: 1,
+                },
             );
             msg0_void(enc, sel(b"endEncoding\0"));
             msg0_void(cmd, sel(b"commit\0"));
@@ -411,7 +448,8 @@ mod metal_backend {
         if texels.is_empty() || hemi_dirs.is_empty() {
             return Ok(vec![1.0; texels.len()]);
         }
-        let (nodes_bytes, n_nodes, pkts_bytes, n_pkts, shift, rmin, rmax, no_overflow) = bvh.gpu_buffers();
+        let (nodes_bytes, n_nodes, pkts_bytes, n_pkts, shift, rmin, rmax, no_overflow) =
+            bvh.gpu_buffers();
         if !no_overflow || n_nodes == 0 || n_pkts == 0 {
             return Err("BVH has overflow leaves; falling back to CPU".into());
         }
@@ -424,7 +462,12 @@ mod metal_backend {
             origin_shift: [shift.x as f32, shift.y as f32, shift.z as f32, ao_radius],
             root_min: [rmin[0], rmin[1], rmin[2], ray_eps],
             root_max: [rmax[0], rmax[1], rmax[2], 0.0],
-            counts: [texels.len() as u32, hemi_f4.len() as u32, n_nodes as u32, n_pkts as u32],
+            counts: [
+                texels.len() as u32,
+                hemi_f4.len() as u32,
+                n_nodes as u32,
+                n_pkts as u32,
+            ],
         };
 
         unsafe {
@@ -434,8 +477,16 @@ mod metal_backend {
                 &params as *const GpuRtParams as *const c_void,
                 std::mem::size_of::<GpuRtParams>(),
             );
-            let buf_nodes = new_buffer_bytes(c.device, nodes_bytes.as_ptr() as *const c_void, nodes_bytes.len());
-            let buf_pkts = new_buffer_bytes(c.device, pkts_bytes.as_ptr() as *const c_void, pkts_bytes.len());
+            let buf_nodes = new_buffer_bytes(
+                c.device,
+                nodes_bytes.as_ptr() as *const c_void,
+                nodes_bytes.len(),
+            );
+            let buf_pkts = new_buffer_bytes(
+                c.device,
+                pkts_bytes.as_ptr() as *const c_void,
+                pkts_bytes.len(),
+            );
             let buf_hemi = new_buffer_bytes(
                 c.device,
                 hemi_f4.as_ptr() as *const c_void,
@@ -462,8 +513,16 @@ mod metal_backend {
             let groups = (texels.len() + tg_w - 1) / tg_w;
             dispatch_grid(
                 enc,
-                MtlSize { width: groups, height: 1, depth: 1 },
-                MtlSize { width: tg_w, height: 1, depth: 1 },
+                MtlSize {
+                    width: groups,
+                    height: 1,
+                    depth: 1,
+                },
+                MtlSize {
+                    width: tg_w,
+                    height: 1,
+                    depth: 1,
+                },
             );
             msg0_void(enc, sel(b"endEncoding\0"));
             msg0_void(cmd, sel(b"commit\0"));

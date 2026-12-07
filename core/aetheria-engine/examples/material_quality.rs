@@ -7,14 +7,16 @@
 //!   `benchmarks/material-quality/report_cpu.json`, and writes `benchmarks/material-quality/report.json`.
 
 use aetheria_engine::studio::character_preview::forma_auto_rig_scene_with_materials;
-use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, Dialect, FormaSceneSession};
+use aetheria_render::parametric::forma_bridge::{
+    poly_mesh_to_mesh_data, Dialect, FormaSceneSession,
+};
 use aetheria_render::renderer::{DrawItem, DrawKind, RenderProfile, TextureColorSpace};
 use aetheria_render::{
     emit_gltf_actor, encode_rgba_png, ensure_shared_meshes, Camera3D, FaceState, LoadedGltfModel,
     RigRenderer, WorldSkeleton,
 };
-use forma_core::enhanced::surfaces::make_open_sheet;
 use forma_core::enhanced::surface_signals::{compute_surface_signals, SurfaceSignalBudget};
+use forma_core::enhanced::surfaces::make_open_sheet;
 use forma_core::math::Vec3 as FVec3;
 use forma_core::mesh::{Face, PolyMesh};
 use forma_core::ops::bevel_edges_with_warning;
@@ -43,19 +45,28 @@ fn fnv1a_str(s: &str) -> String {
 
 fn measure_b1_hashes() -> Value {
     let ops = [
-        "solidify", "deform", "repair", "bridge", "bezier", "nurbs", "bspline", "sweep",
-        "unwrap", "uv", "decimate", "lod", "remesh", "bisect", "load", "import", "group",
-        "inst", "instance",
+        "solidify", "deform", "repair", "bridge", "bezier", "nurbs", "bspline", "sweep", "unwrap",
+        "uv", "decimate", "lod", "remesh", "bisect", "load", "import", "group", "inst", "instance",
     ];
     let mut op_hints = BTreeMap::new();
     for op in ops {
-        op_hints.insert(op, op_usage_hint(op).map(fnv1a_str).unwrap_or_else(|| "none".into()));
+        op_hints.insert(
+            op,
+            op_usage_hint(op)
+                .map(fnv1a_str)
+                .unwrap_or_else(|| "none".into()),
+        );
     }
 
     let topics = ["deform", "curves", "uv", "normals", "remesh", "scene"];
     let mut topic_hashes = BTreeMap::new();
     for t in topics {
-        topic_hashes.insert(t, spec_topic(t).map(|s| fnv1a_str(&s)).unwrap_or_else(|_| "err".into()));
+        topic_hashes.insert(
+            t,
+            spec_topic(t)
+                .map(|s| fnv1a_str(&s))
+                .unwrap_or_else(|_| "err".into()),
+        );
     }
 
     let pipeline_src = include_str!("../../forma-lang/src/pipeline.rs");
@@ -96,7 +107,8 @@ struct AuditedCharacter {
 fn audit_character_runtime_uv(name: &str, fixture_path: &str, style: &str) -> AuditedCharacter {
     let src = fs::read_to_string(fixture_path).expect("read forma fixture");
     let mut sess = FormaSceneSession::new();
-    sess.eval_script(Dialect::Pipe, &src, true).expect("eval forma fixture");
+    sess.eval_script(Dialect::Pipe, &src, true)
+        .expect("eval forma fixture");
 
     let mut raw_part_uv_counts = BTreeMap::new();
     let mut raw_any_uvs = false;
@@ -270,7 +282,12 @@ fn make_hollow_l_box(side: f64, segs: usize) -> PolyMesh {
         }
         for i in 0..segs {
             for j in 0..segs {
-                let (v00, v10, v11, v01) = (grid[i][j], grid[i + 1][j], grid[i + 1][j + 1], grid[i][j + 1]);
+                let (v00, v10, v11, v01) = (
+                    grid[i][j],
+                    grid[i + 1][j],
+                    grid[i + 1][j + 1],
+                    grid[i][j + 1],
+                );
                 if flip {
                     m.faces.push(Face::new([v00, v01, v11, v10], 1, 1));
                 } else {
@@ -279,9 +296,18 @@ fn make_hollow_l_box(side: f64, segs: usize) -> PolyMesh {
             }
         }
     };
-    add_grid(&|i, j| FVec3::new(i as f64 * step, j as f64 * step, 0.0), false);
-    add_grid(&|j, k| FVec3::new(0.0, j as f64 * step, k as f64 * step), false);
-    add_grid(&|i, k| FVec3::new(i as f64 * step, 0.0, k as f64 * step), true);
+    add_grid(
+        &|i, j| FVec3::new(i as f64 * step, j as f64 * step, 0.0),
+        false,
+    );
+    add_grid(
+        &|j, k| FVec3::new(0.0, j as f64 * step, k as f64 * step),
+        false,
+    );
+    add_grid(
+        &|i, k| FVec3::new(i as f64 * step, 0.0, k as f64 * step),
+        true,
+    );
     m.weld_and_clean(1e-7);
     m
 }
@@ -414,7 +440,8 @@ fn render_d11_visual_grid(
     };
     let tile1 = renderer.render_frame_rgba(panel, panel, bg, light, &cam_lbox, &[item_lbox])?;
 
-    let item_bevel = upload_baked_item(&mut renderer, 9003, &bevel_box, &maps_bevel, Mat4::IDENTITY);
+    let item_bevel =
+        upload_baked_item(&mut renderer, 9003, &bevel_box, &maps_bevel, Mat4::IDENTITY);
     let cam_bevel = Camera3D {
         eye: Vec3::new(0.85, 0.75, 0.95),
         target: Vec3::ZERO,
@@ -528,10 +555,11 @@ fn main() {
     };
 
     if write_baseline {
-        let cpu_baseline: Value = fs::read_to_string("benchmarks/material-quality/baseline_cpu.json")
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or(Value::Null);
+        let cpu_baseline: Value =
+            fs::read_to_string("benchmarks/material-quality/baseline_cpu.json")
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or(Value::Null);
         let baseline = json!({
             "phase": "M0_baseline",
             "commitRef": "40cce26",

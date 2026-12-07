@@ -75,12 +75,14 @@ pub fn compute_auto_skin_weights(
                     AutoWeightMode::VectorQuartic => dist.max(0.015),
                     AutoWeightMode::Heat | AutoWeightMode::GeodesicVoxel => {
                         let seg_dir = (b - a).normalize_or_zero();
-                        let radial_dir = (to_surf - seg_dir * to_surf.dot(seg_dir)).normalize_or_zero();
-                        let cos_align = if radial_dir.length_squared() > 1e-4 && nrm.length_squared() > 1e-4 {
-                            nrm.dot(radial_dir).clamp(-1.0, 1.0)
-                        } else {
-                            1.0
-                        };
+                        let radial_dir =
+                            (to_surf - seg_dir * to_surf.dot(seg_dir)).normalize_or_zero();
+                        let cos_align =
+                            if radial_dir.length_squared() > 1e-4 && nrm.length_squared() > 1e-4 {
+                                nrm.dot(radial_dir).clamp(-1.0, 1.0)
+                            } else {
+                                1.0
+                            };
                         let facing = (0.5 * (cos_align + 1.001)).max(0.15);
                         (dist / facing).max(0.015)
                     }
@@ -97,14 +99,20 @@ pub fn compute_auto_skin_weights(
                     .into_iter()
                     .filter_map(|(bone_idx, w)| {
                         let wn = w / sum;
-                        (wn >= 0.01).then_some(BoneInfluence { bone_idx, weight: wn })
+                        (wn >= 0.01).then_some(BoneInfluence {
+                            bone_idx,
+                            weight: wn,
+                        })
                     })
                     .collect()
             } else {
                 Vec::new()
             };
             if out.is_empty() && !active.is_empty() {
-                out.push(BoneInfluence { bone_idx: active[0], weight: 1.0 });
+                out.push(BoneInfluence {
+                    bone_idx: active[0],
+                    weight: 1.0,
+                });
             } else {
                 let re_sum: f32 = out.iter().map(|i| i.weight).sum();
                 if re_sum > 1e-8 {
@@ -148,7 +156,11 @@ pub fn skin_mesh_dqs_general(
         let (p_out, n_out) = if w_tot > 1e-5 {
             acc.normalize_by(w_tot);
             let (pp, np) = acc.transform_point_and_normal(p_rest, n_rest);
-            let nn = if np.length_squared() > 1e-6 { np.normalize() } else { n_rest };
+            let nn = if np.length_squared() > 1e-6 {
+                np.normalize()
+            } else {
+                n_rest
+            };
             (pp, nn)
         } else {
             (p_rest, n_rest)
@@ -162,7 +174,10 @@ pub fn skin_mesh_dqs_general(
         });
     }
 
-    let mut out = MeshData { vertices: out_verts, indices: rest_mesh.indices.clone() };
+    let mut out = MeshData {
+        vertices: out_verts,
+        indices: rest_mesh.indices.clone(),
+    };
     out.compute_welded_smooth_normals();
     out
 }
@@ -186,17 +201,32 @@ pub fn compute_auto_skin_weights_geodesic(
             .collect()
     };
     if mesh.vertices.is_empty() || mesh.indices.len() < 3 || active.is_empty() {
-        return compute_auto_skin_weights(&mesh.vertices, bone_segments, candidate_bones, AutoWeightMode::Heat);
+        return compute_auto_skin_weights(
+            &mesh.vertices,
+            bone_segments,
+            candidate_bones,
+            AutoWeightMode::Heat,
+        );
     }
 
     // Build an indexed Forma PolyMesh in Y-up space preserving 1:1 vertex indices (no welding!).
     let mut poly = forma_core::PolyMesh::new();
     for v in &mesh.vertices {
-        poly.add_vert(forma_core::math::Vec3::new(v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64));
+        poly.add_vert(forma_core::math::Vec3::new(
+            v.pos[0] as f64,
+            v.pos[1] as f64,
+            v.pos[2] as f64,
+        ));
     }
     for tri in mesh.indices.chunks_exact(3) {
         let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        if a < poly.verts.len() && b < poly.verts.len() && c < poly.verts.len() && a != b && b != c && a != c {
+        if a < poly.verts.len()
+            && b < poly.verts.len()
+            && c < poly.verts.len()
+            && a != b
+            && b != c
+            && a != c
+        {
             poly.add_face([a, b, c].as_slice(), 1, None);
         }
     }
@@ -210,8 +240,15 @@ pub fn compute_auto_skin_weights_geodesic(
         names.push(name);
     }
 
-    let Ok(binding) = rig_core::bind_forma_mesh_geodesic_voxel("mesh", &poly, &skel, Some(&names), grid_res, 3.0) else {
-        return compute_auto_skin_weights(&mesh.vertices, bone_segments, candidate_bones, AutoWeightMode::Heat);
+    let Ok(binding) =
+        rig_core::bind_forma_mesh_geodesic_voxel("mesh", &poly, &skel, Some(&names), grid_res, 3.0)
+    else {
+        return compute_auto_skin_weights(
+            &mesh.vertices,
+            bone_segments,
+            candidate_bones,
+            AutoWeightMode::Heat,
+        );
     };
 
     binding
@@ -228,7 +265,10 @@ pub fn compute_auto_skin_weights_geodesic(
                 }
             }
             if list.is_empty() {
-                list.push(BoneInfluence { bone_idx: active[0], weight: 1.0 });
+                list.push(BoneInfluence {
+                    bone_idx: active[0],
+                    weight: 1.0,
+                });
             } else {
                 let s: f32 = list.iter().map(|i| i.weight).sum();
                 if s > 1e-6 {
@@ -258,11 +298,21 @@ pub fn skin_mesh_cor_general(
 
     let mut poly = forma_core::PolyMesh::new();
     for v in &rest_mesh.vertices {
-        poly.add_vert(forma_core::math::Vec3::new(v.pos[0] as f64, v.pos[1] as f64, v.pos[2] as f64));
+        poly.add_vert(forma_core::math::Vec3::new(
+            v.pos[0] as f64,
+            v.pos[1] as f64,
+            v.pos[2] as f64,
+        ));
     }
     for tri in rest_mesh.indices.chunks_exact(3) {
         let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        if a < poly.verts.len() && b < poly.verts.len() && c < poly.verts.len() && a != b && b != c && a != c {
+        if a < poly.verts.len()
+            && b < poly.verts.len()
+            && c < poly.verts.len()
+            && a != b
+            && b != c
+            && a != c
+        {
             poly.add_face([a, b, c].as_slice(), 1, None);
         }
     }
@@ -360,8 +410,20 @@ mod tests {
     #[test]
     fn auto_weights_sum_to_one_and_heat_penalizes_back_facing_bone() {
         let verts = vec![
-            Vertex { pos: [0.05, 0.25, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 0.0], tangent: [0.0, 0.0, 1.0, 1.0] },
-            Vertex { pos: [0.05, 0.75, 0.0], normal: [1.0, 0.0, 0.0], smooth_normal: [1.0, 0.0, 0.0], uv: [0.0, 1.0], tangent: [0.0, 0.0, 1.0, 1.0] },
+            Vertex {
+                pos: [0.05, 0.25, 0.0],
+                normal: [1.0, 0.0, 0.0],
+                smooth_normal: [1.0, 0.0, 0.0],
+                uv: [0.0, 0.0],
+                tangent: [0.0, 0.0, 1.0, 1.0],
+            },
+            Vertex {
+                pos: [0.05, 0.75, 0.0],
+                normal: [1.0, 0.0, 0.0],
+                smooth_normal: [1.0, 0.0, 0.0],
+                uv: [0.0, 1.0],
+                tangent: [0.0, 0.0, 1.0, 1.0],
+            },
         ];
         // Bone 0 centered on x=0, Bone 1 slightly further on x=-0.10 (behind surface normal!)
         let segs = vec![

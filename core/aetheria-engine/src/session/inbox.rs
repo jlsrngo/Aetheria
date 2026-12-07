@@ -112,9 +112,7 @@ fn ensure_session_loaded<'a>(
         let loaded = load_inbox_from_disk(session_id);
         guard.insert(session_id.to_string(), loaded);
     }
-    guard
-        .entry(session_id.to_string())
-        .or_default()
+    guard.entry(session_id.to_string()).or_default()
 }
 
 /// Admits a new item into a session's inbox (`Steer` for mid-turn injection, `Queue` for next turn).
@@ -245,4 +243,3 @@ mod tests {
         while pop_next_queued_input(&sid).is_some() {}
     }
 }
-

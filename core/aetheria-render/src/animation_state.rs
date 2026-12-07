@@ -138,7 +138,9 @@ fn collect_crossed_events(
 ) {
     if wrapped {
         for ev in &clip.events {
-            if (ev.t > prev_t || (include_start && ev.t == prev_t)) && ev.t <= clip.duration_sec + 1e-5 {
+            if (ev.t > prev_t || (include_start && ev.t == prev_t))
+                && ev.t <= clip.duration_sec + 1e-5
+            {
                 out.push(AnimationEvent {
                     track,
                     clip_id: clip.id.clone(),
@@ -161,7 +163,11 @@ fn collect_crossed_events(
         }
     } else if cur_t > prev_t || include_start {
         for ev in &clip.events {
-            let after_prev = if include_start { ev.t >= prev_t - 1e-5 } else { ev.t > prev_t + 1e-5 };
+            let after_prev = if include_start {
+                ev.t >= prev_t - 1e-5
+            } else {
+                ev.t > prev_t + 1e-5
+            };
             if after_prev && ev.t <= cur_t + 1e-5 {
                 out.push(AnimationEvent {
                     track,
@@ -299,7 +305,11 @@ impl AnimationState {
                         raw_mf.clamp(0.0, mf_dur)
                     };
                 }
-                if entry.mix_from.as_ref().is_some_and(|mf| mf.mix_elapsed >= mf.mix_duration) {
+                if entry
+                    .mix_from
+                    .as_ref()
+                    .is_some_and(|mf| mf.mix_elapsed >= mf.mix_duration)
+                {
                     entry.mix_from = None;
                 }
 
@@ -392,15 +402,7 @@ impl AnimationState {
                 } else {
                     overshoot.clamp(0.0, q_dur)
                 };
-                collect_crossed_events(
-                    ti,
-                    &q.clip,
-                    0.0,
-                    init_t,
-                    true,
-                    false,
-                    &mut self.events,
-                );
+                collect_crossed_events(ti, &q.clip, 0.0, init_t, true, false, &mut self.events);
                 self.tracks[ti] = Some(TrackEntry {
                     clip: q.clip,
                     time: init_t,
@@ -479,7 +481,9 @@ impl AnimationState {
 
             if entry.additive {
                 let setup_clip_pose =
-                    entry.clip.sample_pose(0.0, anchor_pos, base_yaw_rad, props, scale);
+                    entry
+                        .clip
+                        .sample_pose(0.0, anchor_pos, base_yaw_rad, props, scale);
                 pose = pose.add_additive_delta(&setup_clip_pose, &track_pose, entry.alpha);
             } else {
                 pose = pose.blend_full(&track_pose, entry.alpha);
@@ -521,14 +525,32 @@ impl AnimationState {
                 .unwrap_or(1.0);
             if mix_ready < 0.5 && entry.mix_from.is_some() {
                 if let Some(ref mf) = entry.mix_from {
-                    eval_single_clip_slots(&mf.clip, mf.time, 1.0 - mix_ready, entry.additive, &mut extras);
+                    eval_single_clip_slots(
+                        &mf.clip,
+                        mf.time,
+                        1.0 - mix_ready,
+                        entry.additive,
+                        &mut extras,
+                    );
                 }
             }
             if mix_ready >= 0.5 || entry.mix_from.is_none() {
-                eval_single_clip_slots(&entry.clip, clip_t, entry.alpha, entry.additive, &mut extras);
+                eval_single_clip_slots(
+                    &entry.clip,
+                    clip_t,
+                    entry.alpha,
+                    entry.additive,
+                    &mut extras,
+                );
             } else {
                 // Blend deform deltas cleanly during transition too.
-                eval_single_clip_deforms(&entry.clip, clip_t, entry.alpha * mix_ready, true, &mut extras);
+                eval_single_clip_deforms(
+                    &entry.clip,
+                    clip_t,
+                    entry.alpha * mix_ready,
+                    true,
+                    &mut extras,
+                );
             }
         }
         (pose, extras)
@@ -544,7 +566,8 @@ fn eval_single_clip_slots(
 ) {
     for st in &clip.slot_timelines {
         if let Some(last) = st.keys.iter().rfind(|k| k.t <= t + 1e-5) {
-            out.slot_attachments.insert(st.slot.clone(), last.attachment.clone());
+            out.slot_attachments
+                .insert(st.slot.clone(), last.attachment.clone());
         }
     }
     if let Some(dk) = clip.draw_order_keys.iter().rfind(|k| k.t <= t + 1e-5) {
@@ -631,7 +654,9 @@ mod tests {
         ev_t: Option<f32>,
     ) -> MotionClipDef {
         let events = match ev_t {
-            Some(t) => serde_json::json!([{ "t": t, "name": "step_hit", "payload": { "foot": "L" } }]),
+            Some(t) => {
+                serde_json::json!([{ "t": t, "name": "step_hit", "payload": { "foot": "L" } }])
+            }
             None => serde_json::json!([]),
         };
         MotionClipDef::from_json_str(
@@ -655,12 +680,22 @@ mod tests {
     fn rejects_invalid_inputs_with_periksa() {
         let mut st = AnimationState::new();
         let clip = make_clip("a", 1.0, 0.0, 0.5, 0.0, 0.0, None);
-        assert!(st.set_animation(MAX_ANIMATION_TRACKS, clip.clone(), TrackPlayOptions::default()).unwrap_err().contains("[PERIKSA]"));
+        assert!(st
+            .set_animation(
+                MAX_ANIMATION_TRACKS,
+                clip.clone(),
+                TrackPlayOptions::default()
+            )
+            .unwrap_err()
+            .contains("[PERIKSA]"));
         assert!(st.update(f32::NAN).unwrap_err().contains("[PERIKSA]"));
         assert!(st.scrub(-0.1).unwrap_err().contains("[PERIKSA]"));
         let mut bad_opts = TrackPlayOptions::default();
         bad_opts.mix_duration = -0.2;
-        assert!(st.set_animation(0, clip, bad_opts).unwrap_err().contains("[PERIKSA]"));
+        assert!(st
+            .set_animation(0, clip, bad_opts)
+            .unwrap_err()
+            .contains("[PERIKSA]"));
 
         // Backward event rejected cleanly
         let bad_ev = serde_json::json!({
@@ -668,7 +703,9 @@ mod tests {
             "keys": [{ "t": 0.0, "pose": {} }, { "t": 1.0, "pose": {} }],
             "events": [{ "t": 0.6, "name": "a" }, { "t": 0.2, "name": "b" }]
         });
-        assert!(MotionClipDef::from_json_str(&bad_ev.to_string()).unwrap_err().contains("[PERIKSA]"));
+        assert!(MotionClipDef::from_json_str(&bad_ev.to_string())
+            .unwrap_err()
+            .contains("[PERIKSA]"));
     }
 
     #[test]
@@ -681,9 +718,27 @@ mod tests {
 
         // 1. Crossfade over 0.25s produces smooth monotone blend without snap
         let mut st = AnimationState::new();
-        st.set_animation(0, clip_idle.clone(), TrackPlayOptions { looped: true, ..Default::default() }).unwrap();
+        st.set_animation(
+            0,
+            clip_idle.clone(),
+            TrackPlayOptions {
+                looped: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         st.update(0.2).unwrap();
-        st.set_animation(0, clip_walk.clone(), TrackPlayOptions { looped: false, mix_duration: 0.25, hold_last: true, ..Default::default() }).unwrap();
+        st.set_animation(
+            0,
+            clip_walk.clone(),
+            TrackPlayOptions {
+                looped: false,
+                mix_duration: 0.25,
+                hold_last: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         let p0 = st.apply_pose(&setup, Vec3::ZERO, 0.0, props, 1.0);
         st.update(0.125).unwrap();
@@ -691,7 +746,11 @@ mod tests {
         st.update(0.125).unwrap();
         let p_end = st.apply_pose(&setup, Vec3::ZERO, 0.0, props, 1.0);
 
-        let angle_spine = |p: &SkeletonPose| p.local_rot[BoneId::SpineLower.idx()].to_euler(glam::EulerRot::YXZ).1;
+        let angle_spine = |p: &SkeletonPose| {
+            p.local_rot[BoneId::SpineLower.idx()]
+                .to_euler(glam::EulerRot::YXZ)
+                .1
+        };
         assert!(angle_spine(&p_mid) > angle_spine(&p0));
         assert!(angle_spine(&p_end) >= angle_spine(&p_mid));
 
@@ -709,23 +768,71 @@ mod tests {
 
         // 4. Queue promotes clip_wave after clip_walk finishes
         let mut qst = AnimationState::new();
-        qst.set_animation(0, clip_walk.clone(), TrackPlayOptions { looped: false, mix_duration: 0.0, ..Default::default() }).unwrap();
-        qst.add_animation(0, clip_wave.clone(), TrackPlayOptions { looped: false, mix_duration: 0.1, ..Default::default() }, 0.0).unwrap();
+        qst.set_animation(
+            0,
+            clip_walk.clone(),
+            TrackPlayOptions {
+                looped: false,
+                mix_duration: 0.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        qst.add_animation(
+            0,
+            clip_wave.clone(),
+            TrackPlayOptions {
+                looped: false,
+                mix_duration: 0.1,
+                ..Default::default()
+            },
+            0.0,
+        )
+        .unwrap();
         qst.update(1.1).unwrap();
         assert_eq!(qst.tracks[0].as_ref().unwrap().clip.id, "wave");
 
         // 5. Additive track 1 adds arm raise while preserving track 0 lean
         let mut ast = AnimationState::new();
-        ast.set_animation(0, clip_walk, TrackPlayOptions { looped: false, mix_duration: 0.0, ..Default::default() }).unwrap();
-        ast.set_animation(1, clip_wave, TrackPlayOptions { looped: false, mix_duration: 0.0, alpha: 0.8, additive: true, ..Default::default() }).unwrap();
+        ast.set_animation(
+            0,
+            clip_walk,
+            TrackPlayOptions {
+                looped: false,
+                mix_duration: 0.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        ast.set_animation(
+            1,
+            clip_wave,
+            TrackPlayOptions {
+                looped: false,
+                mix_duration: 0.0,
+                alpha: 0.8,
+                additive: true,
+                ..Default::default()
+            },
+        )
+        .unwrap();
         ast.scrub(0.6).unwrap();
         let p_add_a = ast.apply_pose(&setup, Vec3::ZERO, 0.0, props, 1.0);
         ast.scrub(0.2).unwrap();
         ast.scrub(0.6).unwrap();
         let p_add_b = ast.apply_pose(&setup, Vec3::ZERO, 0.0, props, 1.0);
-        assert_eq!(p_add_a.local_rot[BoneId::SpineLower.idx()], p_add_b.local_rot[BoneId::SpineLower.idx()]);
-        assert_ne!(p_add_a.local_rot[BoneId::UpperArmR.idx()], setup.local_rot[BoneId::UpperArmR.idx()]);
-        assert!(angle_spine(&p_add_a) > 0.15, "base track lean preserved under additive layer");
+        assert_eq!(
+            p_add_a.local_rot[BoneId::SpineLower.idx()],
+            p_add_b.local_rot[BoneId::SpineLower.idx()]
+        );
+        assert_ne!(
+            p_add_a.local_rot[BoneId::UpperArmR.idx()],
+            setup.local_rot[BoneId::UpperArmR.idx()]
+        );
+        assert!(
+            angle_spine(&p_add_a) > 0.15,
+            "base track lean preserved under additive layer"
+        );
     }
 
     #[test]
@@ -765,17 +872,32 @@ mod tests {
         .expect("valid rich 2.5D clip");
 
         let mut st = AnimationState::new();
-        st.set_animation(0, rich, TrackPlayOptions { looped: false, mix_duration: 0.0, ..Default::default() }).unwrap();
+        st.set_animation(
+            0,
+            rich,
+            TrackPlayOptions {
+                looped: false,
+                mix_duration: 0.0,
+                ..Default::default()
+            },
+        )
+        .unwrap();
 
         st.scrub(0.25).unwrap();
         let (_, ex0) = st.apply_pose_and_slots(&setup, Vec3::ZERO, 0.0, props, 1.0);
-        assert_eq!(ex0.slot_attachments.get("mouth"), Some(&Some("parts/mouth_idle.png".to_string())));
+        assert_eq!(
+            ex0.slot_attachments.get("mouth"),
+            Some(&Some("parts/mouth_idle.png".to_string()))
+        );
         assert_eq!(ex0.slot_z_deltas.get("arm_r"), Some(&-4));
         assert!(ex0.slot_deforms.get("cape").unwrap()[1][0] > 0.03);
 
         st.scrub(0.6).unwrap();
         let (_, ex1) = st.apply_pose_and_slots(&setup, Vec3::ZERO, 0.0, props, 1.0);
-        assert_eq!(ex1.slot_attachments.get("mouth"), Some(&Some("parts/mouth_smile.png".to_string())));
+        assert_eq!(
+            ex1.slot_attachments.get("mouth"),
+            Some(&Some("parts/mouth_smile.png".to_string()))
+        );
         assert_eq!(ex1.slot_z_deltas.get("arm_r"), Some(&6));
         assert!(ex1.slot_deforms.get("cape").unwrap()[1][0] > 0.10);
 
@@ -789,6 +911,8 @@ mod tests {
             "keys": [{ "t": 0.0 }, { "t": 1.0 }],
             "slotTimelines": [{ "slot": "mouth", "keys": [{ "t": 0.1, "attachment": "../../secret.png" }] }]
         });
-        assert!(MotionClipDef::from_json_str(&bad_slot.to_string()).unwrap_err().contains("[PERIKSA]"));
+        assert!(MotionClipDef::from_json_str(&bad_slot.to_string())
+            .unwrap_err()
+            .contains("[PERIKSA]"));
     }
 }

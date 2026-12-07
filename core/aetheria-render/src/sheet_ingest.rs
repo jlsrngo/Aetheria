@@ -36,9 +36,15 @@ pub struct MatteConfig {
     pub shadow: String,
 }
 
-fn default_matte_method() -> String { "bgDistance".to_string() }
-fn default_matte_threshold() -> u32 { DEFAULT_MATTE_THRESHOLD }
-fn default_shadow_mode() -> String { "suppress".to_string() }
+fn default_matte_method() -> String {
+    "bgDistance".to_string()
+}
+fn default_matte_threshold() -> u32 {
+    DEFAULT_MATTE_THRESHOLD
+}
+fn default_shadow_mode() -> String {
+    "suppress".to_string()
+}
 
 impl Default for MatteConfig {
     fn default() -> Self {
@@ -110,7 +116,10 @@ pub fn decode_sheet_image_checked(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), S
         return Err("[PERIKSA] Berkas gambar lembar kosong".into());
     }
     if bytes.len() > MAX_SHEET_BYTES {
-        return Err(format!("[PERIKSA] Ukuran berkas {} byte melebihi batas {MAX_SHEET_BYTES}", bytes.len()));
+        return Err(format!(
+            "[PERIKSA] Ukuran berkas {} byte melebihi batas {MAX_SHEET_BYTES}",
+            bytes.len()
+        ));
     }
     let reader = image::ImageReader::new(std::io::Cursor::new(bytes))
         .with_guessed_format()
@@ -122,7 +131,9 @@ pub fn decode_sheet_image_checked(bytes: &[u8]) -> Result<(Vec<u8>, u32, u32), S
         return Err(format!("[PERIKSA] Dimensi gambar {w}x{h} terlalu kecil (minimal {MIN_SHEET_DIM}x{MIN_SHEET_DIM})"));
     }
     if (w as u64) * (h as u64) > MAX_SHEET_PIXELS {
-        return Err(format!("[PERIKSA] Resolusi {w}x{h} melebihi batas {MAX_SHEET_PIXELS} piksel"));
+        return Err(format!(
+            "[PERIKSA] Resolusi {w}x{h} melebihi batas {MAX_SHEET_PIXELS} piksel"
+        ));
     }
     let img = image::load_from_memory(bytes)
         .map_err(|e| format!("[PERIKSA] Gagal decode gambar lembar: {e}"))?
@@ -136,8 +147,14 @@ pub fn estimate_border_bg_rgb(rgba: &[u8], w: u32, h: u32) -> [u8; 3] {
         [rgba[i], rgba[i + 1], rgba[i + 2]]
     };
     let pts = [
-        sample(0, 0), sample(w - 1, 0), sample(0, h - 1), sample(w - 1, h - 1),
-        sample(w / 2, 0), sample(w / 2, h - 1), sample(0, h / 2), sample(w - 1, h / 2),
+        sample(0, 0),
+        sample(w - 1, 0),
+        sample(0, h - 1),
+        sample(w - 1, h - 1),
+        sample(w / 2, 0),
+        sample(w / 2, h - 1),
+        sample(0, h / 2),
+        sample(w - 1, h / 2),
     ];
     let med = |ch: usize| -> u8 {
         let mut vals: Vec<u8> = pts.iter().map(|p| p[ch]).collect();
@@ -148,7 +165,12 @@ pub fn estimate_border_bg_rgb(rgba: &[u8], w: u32, h: u32) -> [u8; 3] {
 }
 
 /// Extracts foreground mask using alpha (when transparent) or shadow-suppressing OKLab/L1 matte.
-pub fn extract_shadow_safe_mask(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) -> (Vec<bool>, [u32; 4]) {
+pub fn extract_shadow_safe_mask(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    cfg: &MatteConfig,
+) -> (Vec<bool>, [u32; 4]) {
     let n = (w as usize) * (h as usize);
     if w == 0 || h == 0 || rgba.len() < n * 4 {
         return (vec![false; n], [0, 0, 0, 0]);
@@ -196,7 +218,11 @@ pub fn extract_shadow_safe_mask(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) 
             }
         }
     }
-    let bbox = if any { [min_x, min_y, max_x, max_y] } else { [0, 0, 0, 0] };
+    let bbox = if any {
+        [min_x, min_y, max_x, max_y]
+    } else {
+        [0, 0, 0, 0]
+    };
     (mask, bbox)
 }
 
@@ -213,7 +239,9 @@ pub fn detect_sheet_panels(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) -> Ve
             if mask[(y as u32 * w + x as u32) as usize] {
                 for dy in -gap_r..=gap_r {
                     let ny = y + dy;
-                    if ny < 0 || ny >= h as i32 { continue; }
+                    if ny < 0 || ny >= h as i32 {
+                        continue;
+                    }
                     for dx in -gap_r..=gap_r {
                         let nx = x + dx;
                         if nx >= 0 && nx < w as i32 {
@@ -231,7 +259,9 @@ pub fn detect_sheet_panels(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) -> Ve
     for sy in 0..h {
         for sx in 0..w {
             let sidx = (sy * w + sx) as usize;
-            if !grouped[sidx] || visited[sidx] { continue; }
+            if !grouped[sidx] || visited[sidx] {
+                continue;
+            }
             visited[sidx] = true;
             queue.push_back((sx, sy));
             let (mut x0, mut y0, mut x1, mut y1) = (w, h, 0u32, 0u32);
@@ -240,12 +270,16 @@ pub fn detect_sheet_panels(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) -> Ve
                 let cidx = (cy * w + cx) as usize;
                 if mask[cidx] {
                     fg_area += 1;
-                    x0 = x0.min(cx); y0 = y0.min(cy);
-                    x1 = x1.max(cx); y1 = y1.max(cy);
+                    x0 = x0.min(cx);
+                    y0 = y0.min(cy);
+                    x1 = x1.max(cx);
+                    y1 = y1.max(cy);
                 }
                 for (nx, ny) in [
-                    (cx.wrapping_sub(1), cy), (cx + 1, cy),
-                    (cx, cy.wrapping_sub(1)), (cx, cy + 1),
+                    (cx.wrapping_sub(1), cy),
+                    (cx + 1, cy),
+                    (cx, cy.wrapping_sub(1)),
+                    (cx, cy + 1),
                 ] {
                     if nx < w && ny < h {
                         let nidx = (ny * w + nx) as usize;
@@ -265,7 +299,12 @@ pub fn detect_sheet_panels(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) -> Ve
     // Sort cleanly into rows top-to-bottom, then left-to-right within each row
     let mut heights: Vec<u32> = boxes.iter().map(|b| b[3] - b[1] + 1).collect();
     heights.sort_unstable();
-    let row_tol = heights.get(heights.len() / 2).copied().unwrap_or(32).max(16) / 3;
+    let row_tol = heights
+        .get(heights.len() / 2)
+        .copied()
+        .unwrap_or(32)
+        .max(16)
+        / 3;
     boxes.sort_by_key(|b| (b[1], b[0]));
     let mut rows: Vec<(u32, Vec<[u32; 4]>)> = Vec::new();
     for b in boxes {
@@ -292,7 +331,11 @@ pub fn detect_sheet_panels(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) -> Ve
             let is_view = ph as f32 >= max_h as f32 * 0.72;
             SheetPanelSpec {
                 id: format!("panel.{:02}", i + 1),
-                kind: if is_view { "view".into() } else { "panel".into() },
+                kind: if is_view {
+                    "view".into()
+                } else {
+                    "panel".into()
+                },
                 yaw_deg: None,
                 authoritative: is_view,
                 box_px: bx,
@@ -305,9 +348,18 @@ pub fn detect_sheet_panels(rgba: &[u8], w: u32, h: u32, cfg: &MatteConfig) -> Ve
         .collect()
 }
 
-pub fn crop_panel_rgba(rgba: &[u8], w: u32, h: u32, box_px: [u32; 4], pad: u32) -> Result<(Vec<u8>, u32, u32), String> {
+pub fn crop_panel_rgba(
+    rgba: &[u8],
+    w: u32,
+    h: u32,
+    box_px: [u32; 4],
+    pad: u32,
+) -> Result<(Vec<u8>, u32, u32), String> {
     if box_px[0] > box_px[2] || box_px[1] > box_px[3] || box_px[2] >= w || box_px[3] >= h {
-        return Err(format!("[PERIKSA] Kotak panel {:?} di luar batas gambar {w}x{h}", box_px));
+        return Err(format!(
+            "[PERIKSA] Kotak panel {:?} di luar batas gambar {w}x{h}",
+            box_px
+        ));
     }
     let x0 = box_px[0].saturating_sub(pad);
     let y0 = box_px[1].saturating_sub(pad);
@@ -336,7 +388,11 @@ pub fn ingest_character_sheet(
     rules: &PaletteSlotRules,
 ) -> Result<CharacterSheetSidecar, String> {
     let clean_id = char_id.trim();
-    if clean_id.is_empty() || !clean_id.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if clean_id.is_empty()
+        || !clean_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
         return Err(format!("[PERIKSA] id karakter '{}' tidak valid", char_id));
     }
     let (rgba, w, h) = decode_sheet_image_checked(sheet_bytes)?;
@@ -344,16 +400,27 @@ pub fn ingest_character_sheet(
 
     let sidecar_path = output_dir.join("sheet.json");
     let existing: Option<CharacterSheetSidecar> = if sidecar_path.is_file() {
-        let raw = std::fs::read_to_string(&sidecar_path)
-            .map_err(|e| format!("[PERIKSA] Gagal baca sidecar '{}': {e}", sidecar_path.display()))?;
-        let parsed: CharacterSheetSidecar = serde_json::from_str(&raw)
-            .map_err(|e| format!("[PERIKSA] JSON sidecar '{}' tidak valid: {e}", sidecar_path.display()))?;
+        let raw = std::fs::read_to_string(&sidecar_path).map_err(|e| {
+            format!(
+                "[PERIKSA] Gagal baca sidecar '{}': {e}",
+                sidecar_path.display()
+            )
+        })?;
+        let parsed: CharacterSheetSidecar = serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "[PERIKSA] JSON sidecar '{}' tidak valid: {e}",
+                sidecar_path.display()
+            )
+        })?;
         Some(parsed)
     } else {
         None
     };
 
-    let matte = existing.as_ref().map(|e| e.matte.clone()).unwrap_or_default();
+    let matte = existing
+        .as_ref()
+        .map(|e| e.matte.clone())
+        .unwrap_or_default();
     let mut panels = match existing {
         Some(ref ex) if !ex.panels.is_empty() => ex.panels.clone(),
         _ => detect_sheet_panels(&rgba, w, h, &matte),
@@ -363,14 +430,27 @@ pub fn ingest_character_sheet(
     }
 
     let panels_dir = output_dir.join("panels");
-    std::fs::create_dir_all(&panels_dir)
-        .map_err(|e| format!("[PERIKSA] Gagal membuat direktori '{}': {e}", panels_dir.display()))?;
+    std::fs::create_dir_all(&panels_dir).map_err(|e| {
+        format!(
+            "[PERIKSA] Gagal membuat direktori '{}': {e}",
+            panels_dir.display()
+        )
+    })?;
 
     let mut view_heights_px = Vec::new();
     for p in &mut panels {
         let (crop, cw, ch) = crop_panel_rgba(&rgba, w, h, p.box_px, 4)?;
         let png = crate::encode_rgba_png(cw, ch, crop)?;
-        let safe_name: String = p.id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' }).collect();
+        let safe_name: String =
+            p.id.chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                        c
+                    } else {
+                        '_'
+                    }
+                })
+                .collect();
         let rel_crop = format!("panels/{safe_name}.png");
         std::fs::write(output_dir.join(&rel_crop), &png)
             .map_err(|e| format!("[PERIKSA] Gagal tulis crop '{rel_crop}': {e}"))?;
@@ -387,11 +467,20 @@ pub fn ingest_character_sheet(
     let sidecar = CharacterSheetSidecar {
         schema: SHEET_SCHEMA_V1.to_string(),
         id: clean_id.to_string(),
-        source: SheetSourceMeta { path: source_rel_path.to_string(), sha256: src_sha, width: w, height: h },
+        source: SheetSourceMeta {
+            path: source_rel_path.to_string(),
+            sha256: src_sha,
+            width: w,
+            height: h,
+        },
         matte,
         panels,
         palette,
-        measurements: SheetMeasurements { view_heights_px, head_neck_ratio: None, front_vs_mirror_back_iou: None },
+        measurements: SheetMeasurements {
+            view_heights_px,
+            head_neck_ratio: None,
+            front_vs_mirror_back_iou: None,
+        },
     };
     let json_txt = serde_json::to_string_pretty(&sidecar)
         .map_err(|e| format!("[PERIKSA] Gagal serialisasi sheet.json: {e}"))?;

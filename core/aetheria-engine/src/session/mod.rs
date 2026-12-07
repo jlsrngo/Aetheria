@@ -50,9 +50,18 @@ use axum::{
 
 pub fn router() -> Router {
     Router::new()
-        .route("/api/session", get(routes::handle_list).post(routes::handle_create))
-        .route("/session", get(routes::handle_list).post(routes::handle_create))
-        .route("/api/session/cleanup-empty", post(stats::handle_cleanup_empty))
+        .route(
+            "/api/session",
+            get(routes::handle_list).post(routes::handle_create),
+        )
+        .route(
+            "/session",
+            get(routes::handle_list).post(routes::handle_create),
+        )
+        .route(
+            "/api/session/cleanup-empty",
+            post(stats::handle_cleanup_empty),
+        )
         .route("/session/cleanup-empty", post(stats::handle_cleanup_empty))
         .route("/api/session/active", get(routes::handle_active))
         .route("/session/status", get(routes::handle_active))
@@ -80,17 +89,32 @@ pub fn router() -> Router {
             "/session/:id/message",
             get(routes::handle_messages).post(inbox_routes::handle_prompt_route),
         )
-        .route("/api/session/:id/prompt", post(inbox_routes::handle_prompt_route))
-        .route("/session/:id/prompt", post(inbox_routes::handle_prompt_route))
-        .route("/api/session/:id/prompt_async", post(inbox_routes::handle_prompt_route))
+        .route(
+            "/api/session/:id/prompt",
+            post(inbox_routes::handle_prompt_route),
+        )
+        .route(
+            "/session/:id/prompt",
+            post(inbox_routes::handle_prompt_route),
+        )
+        .route(
+            "/api/session/:id/prompt_async",
+            post(inbox_routes::handle_prompt_route),
+        )
         .route("/api/session/:id/model", post(handle_switch_model))
         .route("/session/:id/model", post(handle_switch_model))
         .route("/api/session/:id/todo", get(routes::handle_empty_list))
         .route("/session/:id/todo", get(routes::handle_empty_list))
         .route("/api/session/:id/diff", get(routes::handle_empty_list))
         .route("/session/:id/diff", get(routes::handle_empty_list))
-        .route("/api/session/:id/canvases", get(routes::handle_session_canvases))
-        .route("/session/:id/canvases", get(routes::handle_session_canvases))
+        .route(
+            "/api/session/:id/canvases",
+            get(routes::handle_session_canvases),
+        )
+        .route(
+            "/session/:id/canvases",
+            get(routes::handle_session_canvases),
+        )
         .route(
             "/api/session/:id/normalize-event",
             post(event_normalizer::handle_normalize_session_event),
@@ -99,7 +123,10 @@ pub fn router() -> Router {
             "/session/:id/normalize-event",
             post(event_normalizer::handle_normalize_session_event),
         )
-        .route("/api/session/:id/summarize", post(summary::handle_summarize))
+        .route(
+            "/api/session/:id/summarize",
+            post(summary::handle_summarize),
+        )
         .route("/session/:id/summarize", post(summary::handle_summarize))
         .route(
             "/api/session/:id/inbox",

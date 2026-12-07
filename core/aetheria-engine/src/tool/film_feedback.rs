@@ -188,7 +188,10 @@ fn check_html_scene_wiring(
     feedback: &mut FileFeedback,
 ) {
     let manifest_opt = load_film_json(film_dir);
-    let is_managed = manifest_opt.as_ref().map(|m| m.manage_index_html).unwrap_or(false);
+    let is_managed = manifest_opt
+        .as_ref()
+        .map(|m| m.manage_index_html)
+        .unwrap_or(false);
     if is_managed && !meta.lint.has_render_at {
         feedback.has_errors = true;
         feedback.wiring_error = true;
@@ -862,7 +865,10 @@ pub fn repair_missing_html_script_tags(html: &str, missing_scripts: &[String]) -
     let existing = extract_local_script_srcs(html);
     let mut insertions = Vec::new();
     for raw_rel in missing_scripts {
-        let norm = raw_rel.trim().trim_start_matches("./").trim_start_matches('/');
+        let norm = raw_rel
+            .trim()
+            .trim_start_matches("./")
+            .trim_start_matches('/');
         if norm.is_empty()
             || !norm.starts_with("script/")
             || !norm.ends_with(".js")
@@ -915,16 +921,19 @@ pub fn attach_post_write_feedback(result: &mut Value, workspace_dir: &str, targe
                 );
             }
         }
-        if let Some(film_dir) = super::film_state::resolve_film_dir_from_target(workspace_dir, target) {
+        if let Some(film_dir) =
+            super::film_state::resolve_film_dir_from_target(workspace_dir, target)
+        {
             let is_hybrid_project = load_film_json(&film_dir)
                 .and_then(|m| m.stage_mode)
                 .is_some_and(|s| s.eq_ignore_ascii_case("hybrid"));
             let script_dir = film_dir.join("script");
             let index_path = film_dir.join("index.html");
             if !is_hybrid_project && index_path.is_file() && script_dir.is_dir() {
-                if let (Ok(html_raw), Ok(entries)) =
-                    (std::fs::read_to_string(&index_path), std::fs::read_dir(&script_dir))
-                {
+                if let (Ok(html_raw), Ok(entries)) = (
+                    std::fs::read_to_string(&index_path),
+                    std::fs::read_dir(&script_dir),
+                ) {
                     let mut scene_files: Vec<String> = entries
                         .flatten()
                         .filter_map(|e| {
@@ -939,7 +948,8 @@ pub fn attach_post_write_feedback(result: &mut Value, workspace_dir: &str, targe
                         })
                         .collect();
                     scene_files.sort();
-                    if let Some(repaired) = repair_missing_html_script_tags(&html_raw, &scene_files) {
+                    if let Some(repaired) = repair_missing_html_script_tags(&html_raw, &scene_files)
+                    {
                         let existing = extract_local_script_srcs(&html_raw);
                         let missing: Vec<String> = scene_files
                             .into_iter()
@@ -1179,10 +1189,18 @@ mod tests {
             .contains("MISSING_REGISTER_SCENE"));
 
         // 3. Fix scene1.js with matching ID -> no wiring error and disk sceneProgress reports drafted=1
-        std::fs::write(&s1, "AM.registerScene('scene1_intro', function(ctx){ ctx.fillRect(0,0,10,10); });").unwrap();
+        std::fs::write(
+            &s1,
+            "AM.registerScene('scene1_intro', function(ctx){ ctx.fillRect(0,0,10,10); });",
+        )
+        .unwrap();
         let mut tool_res_ok = json!({ "ok": true });
         attach_post_write_feedback(&mut tool_res_ok, &ws, &s1);
-        assert_eq!(tool_res_ok["ok"], true, "unexpected wiring error: {:?}", tool_res_ok);
+        assert_eq!(
+            tool_res_ok["ok"], true,
+            "unexpected wiring error: {:?}",
+            tool_res_ok
+        );
         assert_eq!(tool_res_ok["sceneProgress"]["drafted"], json!(1));
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1214,7 +1232,8 @@ mod tests {
 
     #[test]
     fn test_webgl_alpha_true_requires_explicit_background_or_gradient() {
-        let dir = std::env::temp_dir().join(format!("aetheria_fb_webgl_alpha_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_fb_webgl_alpha_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let script_dir = dir.join("script");
         std::fs::create_dir_all(&script_dir).unwrap();
@@ -1289,12 +1308,19 @@ mod tests {
 
         let repaired = repair_missing_html_script_tags(
             html,
-            &["script/scene1.js".to_string(), "script/scene2.js".to_string()],
+            &[
+                "script/scene1.js".to_string(),
+                "script/scene2.js".to_string(),
+            ],
         )
         .expect("missing scene2.js should generate repaired HTML");
         assert!(repaired.contains("<script src=\"script/scene2.js\"></script>"));
-        assert!(repaired.find("script/scene2.js").unwrap() < repaired.find("window.renderAt").unwrap());
-        assert!(repair_missing_html_script_tags(&repaired, &["script/scene2.js".to_string()]).is_none());
+        assert!(
+            repaired.find("script/scene2.js").unwrap() < repaired.find("window.renderAt").unwrap()
+        );
+        assert!(
+            repair_missing_html_script_tags(&repaired, &["script/scene2.js".to_string()]).is_none()
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

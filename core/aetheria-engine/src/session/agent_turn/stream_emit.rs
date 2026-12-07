@@ -430,13 +430,16 @@ where
         if self.reasoning.is_some() {
             self.close_reasoning();
         }
-        let entry = self.tool_calls.entry(index).or_insert_with(|| StreamToolCall {
-            call_id: gen_id("call"),
-            name: String::new(),
-            args: String::new(),
-            extra_content: None,
-            started_emitted: false,
-        });
+        let entry = self
+            .tool_calls
+            .entry(index)
+            .or_insert_with(|| StreamToolCall {
+                call_id: gen_id("call"),
+                name: String::new(),
+                args: String::new(),
+                extra_content: None,
+                started_emitted: false,
+            });
         if let Some(cid) = id.filter(|s| !s.is_empty()) {
             entry.call_id = cid.to_string();
         }
@@ -468,13 +471,16 @@ where
         if extra.is_null() {
             return;
         }
-        let entry = self.tool_calls.entry(index).or_insert_with(|| StreamToolCall {
-            call_id: gen_id("call"),
-            name: String::new(),
-            args: String::new(),
-            extra_content: None,
-            started_emitted: false,
-        });
+        let entry = self
+            .tool_calls
+            .entry(index)
+            .or_insert_with(|| StreamToolCall {
+                call_id: gen_id("call"),
+                name: String::new(),
+                args: String::new(),
+                extra_content: None,
+                started_emitted: false,
+            });
         entry.extra_content = Some(extra.clone());
     }
 
@@ -802,12 +808,22 @@ mod tests {
         // Subsequent continuation omits index and id, and sends an overwritten name that must not clobber "write"
         let idx0_cont = em.resolve_tool_call_index(None, None, 0);
         assert_eq!(idx0_cont, idx0);
-        em.on_tool_call_delta(idx0_cont, None, Some("read"), Some("Path\":\"index.html\"}"));
+        em.on_tool_call_delta(
+            idx0_cont,
+            None,
+            Some("read"),
+            Some("Path\":\"index.html\"}"),
+        );
 
         // Second tool call without explicit `index`, keyed only by new `id`
         let idx1 = em.resolve_tool_call_index(None, Some("call_b"), 0);
         assert_ne!(idx1, idx0);
-        em.on_tool_call_delta(idx1, Some("call_b"), Some("bash"), Some("{\"command\":\"ls\"}"));
+        em.on_tool_call_delta(
+            idx1,
+            Some("call_b"),
+            Some("bash"),
+            Some("{\"command\":\"ls\"}"),
+        );
 
         let out = em.finish_all();
         assert_eq!(out.assistant_msg["reasoning"], json!("step 1 step 2"));

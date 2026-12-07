@@ -12,18 +12,20 @@ use std::path::{Component, Path, PathBuf};
 /// Computes lowercase hex SHA-256 digest (RFC 6234) without extra crate dependencies.
 pub fn compute_sha256_hex(data: &[u8]) -> String {
     const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
     ];
     let mut h: [u32; 8] = [
-        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a,
-        0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19,
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
     ];
 
     let bit_len = (data.len() as u64).wrapping_mul(8);
@@ -238,17 +240,25 @@ pub struct AssetValidationReport {
 fn resolve_safe_rel_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, String> {
     let p = Path::new(rel.trim());
     if rel.trim().is_empty() || p.is_absolute() {
-        return Err(format!("Path '{rel}' harus berupa relative path di dalam workspace."));
+        return Err(format!(
+            "Path '{rel}' harus berupa relative path di dalam workspace."
+        ));
     }
     for comp in p.components() {
-        if matches!(comp, Component::ParentDir | Component::Prefix(_) | Component::RootDir) {
+        if matches!(
+            comp,
+            Component::ParentDir | Component::Prefix(_) | Component::RootDir
+        ) {
             return Err(format!("Path '{rel}' keluar dari batas workspace."));
         }
     }
 
-    let root = workspace_root
-        .canonicalize()
-        .map_err(|e| format!("Workspace '{}' tidak dapat di-resolve: {e}", workspace_root.display()))?;
+    let root = workspace_root.canonicalize().map_err(|e| {
+        format!(
+            "Workspace '{}' tidak dapat di-resolve: {e}",
+            workspace_root.display()
+        )
+    })?;
     let candidate = root.join(p);
     let resolved = match candidate.canonicalize() {
         Ok(path) => path,
@@ -257,9 +267,13 @@ fn resolve_safe_rel_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, St
             let mut existing = candidate.as_path();
             let mut tail = Vec::new();
             while !existing.exists() {
-                let name = existing.file_name().ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
+                let name = existing
+                    .file_name()
+                    .ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
                 tail.push(name.to_os_string());
-                existing = existing.parent().ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
+                existing = existing
+                    .parent()
+                    .ok_or_else(|| format!("Path '{rel}' tidak valid."))?;
             }
             let mut resolved = existing
                 .canonicalize()
@@ -271,7 +285,9 @@ fn resolve_safe_rel_path(workspace_root: &Path, rel: &str) -> Result<PathBuf, St
         }
     };
     if !resolved.starts_with(&root) {
-        return Err(format!("Path '{rel}' keluar dari batas workspace melalui symlink."));
+        return Err(format!(
+            "Path '{rel}' keluar dari batas workspace melalui symlink."
+        ));
     }
     Ok(resolved)
 }
@@ -292,14 +308,20 @@ pub fn validate_asset_manifest_and_review(
         issues.push(AssetValidationIssue {
             asset_id: String::new(),
             code: "INVALID_MANIFEST_SCHEMA".into(),
-            message: format!("[PERIKSA] Schema manifest '{}' tidak didukung.", manifest.schema),
+            message: format!(
+                "[PERIKSA] Schema manifest '{}' tidak didukung.",
+                manifest.schema
+            ),
         });
     }
     if review.schema != "aetheria.review.v1" {
         issues.push(AssetValidationIssue {
             asset_id: String::new(),
             code: "INVALID_REVIEW_SCHEMA".into(),
-            message: format!("[PERIKSA] Schema review '{}' tidak didukung.", review.schema),
+            message: format!(
+                "[PERIKSA] Schema review '{}' tidak didukung.",
+                review.schema
+            ),
         });
     }
 
@@ -308,7 +330,10 @@ pub fn validate_asset_manifest_and_review(
             issues.push(AssetValidationIssue {
                 asset_id: r.asset_id.clone(),
                 code: "DUPLICATE_REVIEW".into(),
-                message: format!("[PERIKSA] Duplikat entri review untuk asset '{}'.", r.asset_id),
+                message: format!(
+                    "[PERIKSA] Duplikat entri review untuk asset '{}'.",
+                    r.asset_id
+                ),
             });
         }
     }
@@ -372,11 +397,19 @@ pub fn validate_asset_manifest_and_review(
             issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "UNAPPROVED_REVIEW".into(),
-                message: format!("[PERIKSA] Asset '{}' berstatus accepted tetapi verdict review masih '{:?}'.", asset.id, rev.verdict),
+                message: format!(
+                    "[PERIKSA] Asset '{}' berstatus accepted tetapi verdict review masih '{:?}'.",
+                    asset.id, rev.verdict
+                ),
             });
         }
 
-        let Some(src_rel) = asset.source_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(src_rel) = asset
+            .source_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             issues.push(AssetValidationIssue {
                 asset_id: asset.id.clone(),
                 code: "MISSING_SOURCE_PATH".into(),
@@ -409,7 +442,10 @@ pub fn validate_asset_manifest_and_review(
                 Err(e) => issues.push(AssetValidationIssue {
                     asset_id: asset.id.clone(),
                     code: "MISSING_SOURCE_FILE".into(),
-                    message: format!("[PERIKSA] Gagal membaca sourcePath '{}' untuk asset '{}': {e}", src_rel, asset.id),
+                    message: format!(
+                        "[PERIKSA] Gagal membaca sourcePath '{}' untuk asset '{}': {e}",
+                        src_rel, asset.id
+                    ),
                 }),
                 Ok(bytes) => {
                     let actual_hash = compute_sha256_hex(&bytes);
@@ -446,7 +482,8 @@ mod tests {
     #[test]
     fn rejects_symlink_escape_and_resolves_internal_symlink() {
         use std::os::unix::fs::symlink;
-        let tmp = std::env::temp_dir().join(format!("aetheria_asset_symlink_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_asset_symlink_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let ws = tmp.join("workspace");
         let outside = tmp.join("outside");
@@ -455,11 +492,16 @@ mod tests {
         std::fs::write(outside.join("secret.bin"), b"outside").unwrap();
         std::fs::write(ws.join("assets/internal-dir/inside.bin"), b"inside").unwrap();
         symlink(&outside, ws.join("assets/escape")).unwrap();
-        symlink(ws.join("assets/internal-dir"), ws.join("assets/internal-link")).unwrap();
+        symlink(
+            ws.join("assets/internal-dir"),
+            ws.join("assets/internal-link"),
+        )
+        .unwrap();
 
         assert!(resolve_safe_rel_path(&ws, "assets/escape/secret.bin").is_err());
         assert_eq!(
-            std::fs::read(resolve_safe_rel_path(&ws, "assets/internal-link/inside.bin").unwrap()).unwrap(),
+            std::fs::read(resolve_safe_rel_path(&ws, "assets/internal-link/inside.bin").unwrap())
+                .unwrap(),
             b"inside"
         );
         let _ = std::fs::remove_dir_all(&tmp);
@@ -469,7 +511,8 @@ mod tests {
     #[test]
     fn rejects_junction_escape_and_resolves_internal_junction() {
         use std::process::Command;
-        let tmp = std::env::temp_dir().join(format!("aetheria_asset_junction_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_asset_junction_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         let ws = tmp.join("workspace");
         let outside = tmp.join("outside");
@@ -478,19 +521,29 @@ mod tests {
         std::fs::create_dir_all(&outside).unwrap();
         std::fs::write(outside.join("secret.bin"), b"outside").unwrap();
         std::fs::write(internal.join("inside.bin"), b"inside").unwrap();
-        for (link, target) in [(ws.join("assets/escape"), &outside), (ws.join("assets/internal-link"), &internal)] {
+        for (link, target) in [
+            (ws.join("assets/escape"), &outside),
+            (ws.join("assets/internal-link"), &internal),
+        ] {
             let link_arg = link.to_string_lossy().replace('\'', "''");
             let target_arg = target.to_string_lossy().replace('\'', "''");
-            let command = format!("New-Item -ItemType Junction -Path '{link_arg}' -Target '{target_arg}' | Out-Null");
+            let command = format!(
+                "New-Item -ItemType Junction -Path '{link_arg}' -Target '{target_arg}' | Out-Null"
+            );
             let output = Command::new("powershell")
                 .args(["-NoProfile", "-NonInteractive", "-Command", &command])
                 .output()
                 .expect("powershell New-Item Junction");
-            assert!(output.status.success(), "junction creation failed: {}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "junction creation failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         }
         assert!(resolve_safe_rel_path(&ws, "assets/escape/secret.bin").is_err());
         assert_eq!(
-            std::fs::read(resolve_safe_rel_path(&ws, "assets/internal-link/inside.bin").unwrap()).unwrap(),
+            std::fs::read(resolve_safe_rel_path(&ws, "assets/internal-link/inside.bin").unwrap())
+                .unwrap(),
             b"inside"
         );
         let _ = std::fs::remove_dir_all(&tmp);
@@ -510,7 +563,8 @@ mod tests {
 
     #[test]
     fn rejects_accepted_asset_with_stale_hash_or_missing_runtime() {
-        let tmp = std::env::temp_dir().join(format!("aetheria_asset_manifest_{}", std::process::id()));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_asset_manifest_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&tmp);
         std::fs::create_dir_all(tmp.join("assets/chars")).unwrap();
         let src_bytes_v1 = b"hero_sheet_v1";
@@ -526,7 +580,11 @@ mod tests {
                 role: "character".into(),
                 representation: AssetRepresentation::Mesh,
                 required_views: vec!["front".into(), "side".into()],
-                pivots: vec![AssetPivotSpec { name: "foot".into(), norm_x: 0.5, norm_y: 1.0 }],
+                pivots: vec![AssetPivotSpec {
+                    name: "foot".into(),
+                    norm_x: 0.5,
+                    norm_y: 1.0,
+                }],
                 sockets: vec![],
                 collision_role: "capsule".into(),
                 quality_constraints: None,
@@ -563,7 +621,10 @@ mod tests {
         let stale_rep = validate_asset_manifest_and_review(&tmp, &manifest, &review);
         assert!(!stale_rep.ok);
         assert_eq!(stale_rep.stale_hashes, 1);
-        assert!(stale_rep.issues.iter().any(|i| i.code == "STALE_SOURCE_HASH"));
+        assert!(stale_rep
+            .issues
+            .iter()
+            .any(|i| i.code == "STALE_SOURCE_HASH"));
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

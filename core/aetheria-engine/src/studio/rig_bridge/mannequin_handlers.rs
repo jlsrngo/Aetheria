@@ -45,7 +45,9 @@ pub async fn handle_rig_joints(Json(req): Json<RigPreviewPostRequest>) -> impl I
     let w = req.w.unwrap_or(640).clamp(64, 1920);
     let h = req
         .h
-        .unwrap_or_else(|| ((w as f32 * spec.height as f32) / spec.width.max(1) as f32).round() as u32)
+        .unwrap_or_else(|| {
+            ((w as f32 * spec.height as f32) / spec.width.max(1) as f32).round() as u32
+        })
         .clamp(64, 1920);
     let t = req.t.max(0.0);
 

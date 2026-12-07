@@ -3,7 +3,9 @@
 //! Server-level enforcement guarantees `bash`, `codemode`, `task`, and `webfetch`
 //! are never exposed in `tools/list` and never executable in `tools/call`.
 
-use crate::tool::profiles::{check_tool_allowed_runtime, filter_tools_for_profile, McpScope, ToolProfile};
+use crate::tool::profiles::{
+    check_tool_allowed_runtime, filter_tools_for_profile, McpScope, ToolProfile,
+};
 use crate::tool::{build_tool_definitions, json_repair::canonicalize_tool_name};
 use axum::http::HeaderMap;
 use serde_json::{json, Value};
@@ -18,7 +20,8 @@ pub fn parse_scope_from_headers(headers: &HeaderMap) -> McpScope {
 }
 
 pub fn scoped_mcp_tools(scope: McpScope) -> Vec<Value> {
-    let filtered = filter_tools_for_profile(ToolProfile::McpScoped(scope), build_tool_definitions());
+    let filtered =
+        filter_tools_for_profile(ToolProfile::McpScoped(scope), build_tool_definitions());
     filtered
         .into_iter()
         .filter_map(|t| {

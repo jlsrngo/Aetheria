@@ -30,9 +30,11 @@ pub fn settle_stale_session_state(session_id: &str, workspace_dir: &str) -> usiz
                                     }]);
                                 }
                                 part["time"]["completed"] = json!(now);
-                                                failed_tools.push((
+                                failed_tools.push((
                                     part.get("id").cloned().unwrap_or(Value::Null),
-                                    part.get("name").cloned().unwrap_or(Value::String("tool".to_string())),
+                                    part.get("name")
+                                        .cloned()
+                                        .unwrap_or(Value::String("tool".to_string())),
                                 ));
                                 settled_count += 1;
                             }

@@ -132,12 +132,18 @@ impl Clip {
                 let root_rest = rig.links[rig.root.0].rest_world.pos;
                 for &p in &root_tr.positions {
                     let shift = p - root_rest;
-                    total = total.union(&Aabb { min: mesh_bb.min + shift, max: mesh_bb.max + shift });
+                    total = total.union(&Aabb {
+                        min: mesh_bb.min + shift,
+                        max: mesh_bb.max + shift,
+                    });
                 }
             }
         }
         if total.is_empty() {
-            Aabb { min: Vec3::splat(-0.5), max: Vec3::splat(0.5) }
+            Aabb {
+                min: Vec3::splat(-0.5),
+                max: Vec3::splat(0.5),
+            }
         } else {
             total
         }

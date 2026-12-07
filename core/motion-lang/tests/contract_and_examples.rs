@@ -67,6 +67,9 @@ fn rejects_nan_extreme_negative_zero_duration_and_broken_target_refs() {
 
     for (idx, c) in cases.into_iter().enumerate() {
         let err = migrate_universal_motion_json(c).expect_err(&format!("case {idx} should fail"));
-        assert!(err.contains("[PERIKSA]"), "case {idx} missing [PERIKSA]: {err}");
+        assert!(
+            err.contains("[PERIKSA]"),
+            "case {idx} missing [PERIKSA]: {err}"
+        );
     }
 }

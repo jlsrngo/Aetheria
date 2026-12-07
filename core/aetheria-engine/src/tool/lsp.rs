@@ -54,8 +54,12 @@ pub fn execute_lsp(workspace_dir: &str, arguments: &Value) -> Value {
         "json" => match std::fs::read_to_string(&target)
             .and_then(|s| serde_json::from_str::<Value>(&s).map_err(std::io::Error::other))
         {
-            Ok(_) => json!({ "ok": true, "diagnostics": [], "output": "JSON syntax is valid (0 errors)." }),
-            Err(e) => json!({ "ok": false, "diagnostics": [e.to_string()], "output": format!("JSON syntax error: {}", e) }),
+            Ok(_) => {
+                json!({ "ok": true, "diagnostics": [], "output": "JSON syntax is valid (0 errors)." })
+            }
+            Err(e) => {
+                json!({ "ok": false, "diagnostics": [e.to_string()], "output": format!("JSON syntax error: {}", e) })
+            }
         },
         "js" | "mjs" | "cjs" => {
             let feedback = super::film_feedback::collect_file_feedback(workspace_dir, &target);
@@ -157,10 +161,12 @@ mod tests {
 
         let res = execute_lsp(&dir.to_string_lossy(), &json!({ "filePath": "Comp.tsx" }));
         assert_eq!(res["ok"], false);
-        assert!(res["error"].as_str().unwrap_or("").contains("No syntax/type checker"));
+        assert!(res["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("No syntax/type checker"));
         assert_eq!(res["symbols"].as_array().map(|a| a.len()).unwrap_or(0), 1);
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

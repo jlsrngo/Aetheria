@@ -31,10 +31,16 @@ pub(crate) fn is_forbidden_ip(ip: IpAddr) -> bool {
 }
 
 pub(crate) async fn validate_public_http_url(raw_url: &str) -> Result<reqwest::Url, String> {
-    let parsed = reqwest::Url::parse(raw_url).map_err(|e| format!("Invalid URL '{}': {}", raw_url, e))?;
+    let parsed =
+        reqwest::Url::parse(raw_url).map_err(|e| format!("Invalid URL '{}': {}", raw_url, e))?;
     match parsed.scheme() {
         "http" | "https" => {}
-        other => return Err(format!("Forbidden URL scheme '{}': only http/https allowed", other)),
+        other => {
+            return Err(format!(
+                "Forbidden URL scheme '{}': only http/https allowed",
+                other
+            ))
+        }
     }
     let host = parsed
         .host_str()
@@ -314,13 +320,28 @@ mod tests {
 
     #[tokio::test]
     async fn validate_public_http_url_blocks_loopback_private_and_metadata_ips() {
-        assert!(validate_public_http_url("http://127.0.0.1:4196/api/health").await.is_err());
-        assert!(validate_public_http_url("http://169.254.169.254/latest/meta-data").await.is_err());
-        assert!(validate_public_http_url("http://10.0.0.1/admin").await.is_err());
-        assert!(validate_public_http_url("http://192.168.1.1/").await.is_err());
-        assert!(validate_public_http_url("http://localhost:8080/").await.is_err());
-        assert!(validate_public_http_url("file:///C:/Windows/win.ini").await.is_err());
-        assert!(validate_public_http_url("https://93.184.216.34/page").await.is_ok());
+        assert!(validate_public_http_url("http://127.0.0.1:4196/api/health")
+            .await
+            .is_err());
+        assert!(
+            validate_public_http_url("http://169.254.169.254/latest/meta-data")
+                .await
+                .is_err()
+        );
+        assert!(validate_public_http_url("http://10.0.0.1/admin")
+            .await
+            .is_err());
+        assert!(validate_public_http_url("http://192.168.1.1/")
+            .await
+            .is_err());
+        assert!(validate_public_http_url("http://localhost:8080/")
+            .await
+            .is_err());
+        assert!(validate_public_http_url("file:///C:/Windows/win.ini")
+            .await
+            .is_err());
+        assert!(validate_public_http_url("https://93.184.216.34/page")
+            .await
+            .is_ok());
     }
 }
-

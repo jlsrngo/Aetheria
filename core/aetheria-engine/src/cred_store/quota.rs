@@ -208,8 +208,7 @@ pub async fn fetch_live_quotas_list() -> Vec<Value> {
                     if resp.status().is_success() {
                         if let Ok(data) = resp.json::<Value>().await {
                             if let Some(pw) = data.pointer("/rate_limit/primary_window") {
-                                if let Some(used) =
-                                    pw.get("used_percent").and_then(|v| v.as_f64())
+                                if let Some(used) = pw.get("used_percent").and_then(|v| v.as_f64())
                                 {
                                     let rem = (100.0 - used).round().clamp(0.0, 100.0) as i64;
                                     buckets.push(json!({
@@ -221,8 +220,7 @@ pub async fn fetch_live_quotas_list() -> Vec<Value> {
                                 }
                             }
                             if let Some(sw) = data.pointer("/rate_limit/secondary_window") {
-                                if let Some(used) =
-                                    sw.get("used_percent").and_then(|v| v.as_f64())
+                                if let Some(used) = sw.get("used_percent").and_then(|v| v.as_f64())
                                 {
                                     let rem = (100.0 - used).round().clamp(0.0, 100.0) as i64;
                                     buckets.push(json!({
@@ -269,10 +267,7 @@ pub async fn fetch_live_quotas_list() -> Vec<Value> {
                     ))
                     .header("Authorization", format!("Bearer {}", entry.access_token))
                     .header("Content-Type", "application/x-amz-json-1.0")
-                    .header(
-                        "x-amz-target",
-                        "AmazonCodeWhispererService.GetUsageLimits",
-                    )
+                    .header("x-amz-target", "AmazonCodeWhispererService.GetUsageLimits")
                     .json(&Value::Object(body_map))
                     .send()
                     .await
@@ -346,4 +341,3 @@ pub async fn fetch_live_quotas_list() -> Vec<Value> {
     }
     out
 }
-

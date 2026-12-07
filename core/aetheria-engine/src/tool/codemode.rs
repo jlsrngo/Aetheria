@@ -79,11 +79,7 @@ fn kill_node_tree(pid: Option<u32>) {
     }
 }
 
-pub async fn execute_codemode(
-    session_id: &str,
-    workspace_dir: &str,
-    arguments: &Value,
-) -> Value {
+pub async fn execute_codemode(session_id: &str, workspace_dir: &str, arguments: &Value) -> Value {
     let user_code = arguments
         .get("code")
         .or_else(|| arguments.get("script"))
@@ -313,7 +309,10 @@ const wrapped = "(async () => {\n" + userCode + "\n})()";
                 }
             }
         }
-        Err(e) => Err(("io", format!("Failed to launch Node.js for codemode: {}", e))),
+        Err(e) => Err((
+            "io",
+            format!("Failed to launch Node.js for codemode: {}", e),
+        )),
     };
 
     let _ = tokio::fs::remove_file(&script_file).await;
@@ -394,7 +393,12 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(ok_res.get("ok").and_then(Value::as_bool), Some(true), "ok_res={}", ok_res);
+        assert_eq!(
+            ok_res.get("ok").and_then(Value::as_bool),
+            Some(true),
+            "ok_res={}",
+            ok_res
+        );
         assert!(ok_res["output"].as_str().unwrap().contains("42"));
 
         // 2. Attempting raw `require('fs')` fails inside VM sandbox
@@ -404,7 +408,12 @@ mod tests {
             &json!({ "code": "const f = require('fs'); return f.readdirSync('/');" }),
         )
         .await;
-        assert_eq!(req_res.get("ok").and_then(Value::as_bool), Some(false), "req_res={}", req_res);
+        assert_eq!(
+            req_res.get("ok").and_then(Value::as_bool),
+            Some(false),
+            "req_res={}",
+            req_res
+        );
 
         // 3. Attempting parent directory traversal via jailed `fs` is blocked
         let esc_res = execute_codemode(
@@ -413,7 +422,12 @@ mod tests {
             &json!({ "code": "return fs.readFileSync('../outside_secret.txt', 'utf8');" }),
         )
         .await;
-        assert_eq!(esc_res.get("ok").and_then(Value::as_bool), Some(false), "esc_res={}", esc_res);
+        assert_eq!(
+            esc_res.get("ok").and_then(Value::as_bool),
+            Some(false),
+            "esc_res={}",
+            esc_res
+        );
         assert!(esc_res["output"]
             .as_str()
             .unwrap_or("")

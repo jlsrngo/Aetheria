@@ -234,17 +234,28 @@ pub fn save_workspace_mode(
 
 pub fn derive_keywords_from_title_and_slug(title: &str, slug: &str) -> Vec<String> {
     let stop_words = [
-        "and", "the", "for", "with", "from", "into", "microstock", "animasi", "buat", "render",
-        "nanti", "video", "stage", "extracted", "file", "html",
+        "and",
+        "the",
+        "for",
+        "with",
+        "from",
+        "into",
+        "microstock",
+        "animasi",
+        "buat",
+        "render",
+        "nanti",
+        "video",
+        "stage",
+        "extracted",
+        "file",
+        "html",
     ];
     let mut out: Vec<String> = Vec::new();
     let combined = format!("{} {}", title, slug.replace('-', " ").replace('_', " "));
     for raw_tok in combined.split(|c: char| !c.is_ascii_alphanumeric()) {
         let tok = raw_tok.trim().to_ascii_lowercase();
-        if tok.len() >= 3
-            && !stop_words.contains(&tok.as_str())
-            && !out.iter().any(|k| k == &tok)
-        {
+        if tok.len() >= 3 && !stop_words.contains(&tok.as_str()) && !out.iter().any(|k| k == &tok) {
             out.push(tok);
         }
     }
@@ -298,8 +309,8 @@ fn normalize_manifest_json_value(mut val: serde_json::Value) -> serde_json::Valu
     // 2. Normalize `checklist` if LLM wrote custom keys like `ZERO_TEXT: true`
     if let Some(cl_val) = obj.get("checklist").cloned() {
         if let Some(cl_obj) = cl_val.as_object() {
-            let has_standard = cl_obj.contains_key("noLogosOrBrands")
-                || cl_obj.contains_key("noArtistOrIpNames");
+            let has_standard =
+                cl_obj.contains_key("noLogosOrBrands") || cl_obj.contains_key("noArtistOrIpNames");
             if !has_standard && cl_obj.values().any(|v| v.as_bool() == Some(true)) {
                 obj.insert(
                     "checklist".to_string(),
@@ -335,14 +346,22 @@ fn normalize_manifest_json_value(mut val: serde_json::Value) -> serde_json::Valu
                     .filter_map(|x| x.as_str().map(|s| s.trim().to_string()))
                     .filter(|s| !s.is_empty())
                     .collect();
-                if list.is_empty() { None } else { Some(list) }
+                if list.is_empty() {
+                    None
+                } else {
+                    Some(list)
+                }
             } else if let Some(s) = v.as_str() {
                 let list: Vec<String> = s
                     .split(',')
                     .map(|p| p.trim().to_string())
                     .filter(|p| !p.is_empty())
                     .collect();
-                if list.is_empty() { None } else { Some(list) }
+                if list.is_empty() {
+                    None
+                } else {
+                    Some(list)
+                }
             } else {
                 None
             }

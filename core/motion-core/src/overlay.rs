@@ -10,7 +10,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 
 #[repr(u8)]
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum LayerStage {
     #[default]
@@ -166,7 +168,9 @@ pub fn evaluate_character_layer_stack(layers: &[MotionLayer]) -> EvaluatedCharac
             let cur = *out.bone_rot_offsets.get(bone).unwrap_or(&Quat::IDENTITY);
             let next = match layer.blend_mode {
                 BlendMode::Override => slerp_shortest_path(cur, q, w),
-                BlendMode::Additive => (cur * slerp_shortest_path(Quat::IDENTITY, q, w)).normalize(),
+                BlendMode::Additive => {
+                    (cur * slerp_shortest_path(Quat::IDENTITY, q, w)).normalize()
+                }
             };
             out.bone_rot_offsets.insert(bone.clone(), next);
         }
@@ -234,7 +238,11 @@ impl MotionPersonalitySpec {
         let t = w.clamp(0.0, 1.0);
         let lerp = |a: f32, b: f32| a + (b - a) * t;
         Ok(Self {
-            id: if t < 0.5 { self.id.clone() } else { other.id.clone() },
+            id: if t < 0.5 {
+                self.id.clone()
+            } else {
+                other.id.clone()
+            },
             cadence_scale: lerp(self.cadence_scale, other.cadence_scale),
             stride_scale: lerp(self.stride_scale, other.stride_scale),
             posture_pitch_deg: lerp(self.posture_pitch_deg, other.posture_pitch_deg),
@@ -248,8 +256,14 @@ impl MotionPersonalitySpec {
         channels.insert("personality.cadenceScale".into(), self.cadence_scale);
         channels.insert("personality.strideScale".into(), self.stride_scale);
         channels.insert("personality.posturePitchDeg".into(), self.posture_pitch_deg);
-        channels.insert("personality.gestureAmplitude".into(), self.gesture_amplitude);
-        channels.insert("personality.secondaryIntensity".into(), self.secondary_intensity);
+        channels.insert(
+            "personality.gestureAmplitude".into(),
+            self.gesture_amplitude,
+        );
+        channels.insert(
+            "personality.secondaryIntensity".into(),
+            self.secondary_intensity,
+        );
         MotionLayer {
             id: format!("personality:{}", self.id),
             stage: LayerStage::Overlay,
@@ -369,7 +383,10 @@ mod tests {
         assert!((blended.stride_scale - 0.975).abs() < 1e-4);
         let layered = evaluate_character_layer_stack(&[blended.to_motion_layer(1.0)]);
         assert!((layered.channels["personality.strideScale"] - 0.975).abs() < 1e-4);
-        let bad_p = MotionPersonalitySpec { cadence_scale: 9.0, ..confident };
+        let bad_p = MotionPersonalitySpec {
+            cadence_scale: 9.0,
+            ..confident
+        };
         assert!(bad_p.validate().unwrap_err().contains("[PERIKSA]"));
     }
 }

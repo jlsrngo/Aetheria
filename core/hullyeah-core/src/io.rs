@@ -1,6 +1,3 @@
-use std::collections::BTreeMap;
-use std::fmt::Write as FmtWrite;
-use std::sync::Arc;
 use crate::bake::{compute_seam_tangents, linear_to_srgb, seam_key};
 use crate::form::compute_vertex_mean_curvature;
 use crate::math::{Mat4, Vec2, Vec3};
@@ -8,6 +5,9 @@ use crate::mesh::{AssetState, Mesh, PbrMaterial, Texture2D};
 use crate::physics::{compute_physics_report, BodyInertia};
 use crate::png::{decode_png, encode_png_rgb};
 use crate::quad::{quad_uvs_continuous, QuadFace, QuadReport};
+use std::collections::BTreeMap;
+use std::fmt::Write as FmtWrite;
+use std::sync::Arc;
 
 /// Auto-detect input mesh format (`"glb"`, `"stl"`, or `"obj"`) from raw bytes / magic headers.
 /// Enables zero-flag Unix stdin streaming (`forma ... | hullyeah eval --in - ...`).
@@ -85,9 +85,18 @@ pub fn parse_obj(src: &str, name: impl Into<String>) -> Result<Mesh, String> {
                 }
             }
             Some("v") => {
-                let x: f64 = parts.next().and_then(|s| s.parse().ok()).ok_or("invalid OBJ vertex x")?;
-                let y: f64 = parts.next().and_then(|s| s.parse().ok()).ok_or("invalid OBJ vertex y")?;
-                let z: f64 = parts.next().and_then(|s| s.parse().ok()).ok_or("invalid OBJ vertex z")?;
+                let x: f64 = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("invalid OBJ vertex x")?;
+                let y: f64 = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("invalid OBJ vertex y")?;
+                let z: f64 = parts
+                    .next()
+                    .and_then(|s| s.parse().ok())
+                    .ok_or("invalid OBJ vertex z")?;
                 if x.is_finite() && y.is_finite() && z.is_finite() {
                     mesh.verts.push(Vec3::new(x, y, z));
                 } else {
@@ -117,8 +126,16 @@ pub fn parse_obj(src: &str, name: impl Into<String>) -> Result<Mesh, String> {
                         if resolved >= 0 && (resolved as usize) < mesh.verts.len() {
                             let uv_opt = if !vt_str.is_empty() {
                                 vt_str.parse::<isize>().ok().and_then(|ti| {
-                                    let r = if ti < 0 { vts.len() as isize + ti } else { ti - 1 };
-                                    if r >= 0 { vts.get(r as usize).copied() } else { None }
+                                    let r = if ti < 0 {
+                                        vts.len() as isize + ti
+                                    } else {
+                                        ti - 1
+                                    };
+                                    if r >= 0 {
+                                        vts.get(r as usize).copied()
+                                    } else {
+                                        None
+                                    }
                                 })
                             } else {
                                 None
@@ -182,9 +199,20 @@ pub fn parse_stl(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 let v_base = mesh.verts.len();
                 for k in 0..3 {
                     let o = base + k * 12;
-                    let x = f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]]) as f64;
-                    let y = f32::from_le_bytes([bytes[o + 4], bytes[o + 5], bytes[o + 6], bytes[o + 7]]) as f64;
-                    let z = f32::from_le_bytes([bytes[o + 8], bytes[o + 9], bytes[o + 10], bytes[o + 11]]) as f64;
+                    let x = f32::from_le_bytes([bytes[o], bytes[o + 1], bytes[o + 2], bytes[o + 3]])
+                        as f64;
+                    let y = f32::from_le_bytes([
+                        bytes[o + 4],
+                        bytes[o + 5],
+                        bytes[o + 6],
+                        bytes[o + 7],
+                    ]) as f64;
+                    let z = f32::from_le_bytes([
+                        bytes[o + 8],
+                        bytes[o + 9],
+                        bytes[o + 10],
+                        bytes[o + 11],
+                    ]) as f64;
                     mesh.verts.push(Vec3::new(x, y, z));
                 }
                 mesh.tris.push([v_base, v_base + 1, v_base + 2]);
@@ -200,7 +228,10 @@ pub fn parse_stl(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     for line in txt.lines() {
         let t = line.trim();
         if let Some(rest) = t.strip_prefix("vertex ") {
-            let nums: Vec<f64> = rest.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+            let nums: Vec<f64> = rest
+                .split_whitespace()
+                .filter_map(|s| s.parse().ok())
+                .collect();
             if nums.len() >= 3 {
                 let idx = mesh.verts.len();
                 mesh.verts.push(Vec3::new(nums[0], nums[1], nums[2]));
@@ -232,10 +263,20 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     let mut bin_slice: Option<&[u8]> = None;
 
     while off + 8 <= bytes.len() {
-        let chunk_len = u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]]) as usize;
-        let chunk_type = u32::from_le_bytes([bytes[off + 4], bytes[off + 5], bytes[off + 6], bytes[off + 7]]);
+        let chunk_len =
+            u32::from_le_bytes([bytes[off], bytes[off + 1], bytes[off + 2], bytes[off + 3]])
+                as usize;
+        let chunk_type = u32::from_le_bytes([
+            bytes[off + 4],
+            bytes[off + 5],
+            bytes[off + 6],
+            bytes[off + 7],
+        ]);
         off += 8;
-        if off.checked_add(chunk_len).map_or(true, |end| end > bytes.len()) {
+        if off
+            .checked_add(chunk_len)
+            .map_or(true, |end| end > bytes.len())
+        {
             break;
         }
         if chunk_type == 0x4E4F534A {
@@ -250,15 +291,30 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     let bin = bin_slice.ok_or("GLB missing BIN chunk")?;
     let root = parse_json(json_str)?;
 
-    let buffer_views = root.get("bufferViews").and_then(|v| v.as_arr()).ok_or("GLB missing bufferViews")?;
-    let accessors = root.get("accessors").and_then(|v| v.as_arr()).ok_or("GLB missing accessors")?;
-    let meshes = root.get("meshes").and_then(|v| v.as_arr()).ok_or("GLB missing meshes")?;
+    let buffer_views = root
+        .get("bufferViews")
+        .and_then(|v| v.as_arr())
+        .ok_or("GLB missing bufferViews")?;
+    let accessors = root
+        .get("accessors")
+        .and_then(|v| v.as_arr())
+        .ok_or("GLB missing accessors")?;
+    let meshes = root
+        .get("meshes")
+        .and_then(|v| v.as_arr())
+        .ok_or("GLB missing meshes")?;
 
     let read_accessor_vec3 = |acc_idx: usize| -> Result<Vec<Vec3>, String> {
         let acc = accessors.get(acc_idx).ok_or("accessor out of bounds")?;
-        let bv_idx = acc.get("bufferView").and_then(|v| v.as_usize()).ok_or("accessor missing bufferView")?;
+        let bv_idx = acc
+            .get("bufferView")
+            .and_then(|v| v.as_usize())
+            .ok_or("accessor missing bufferView")?;
         let count = acc.get("count").and_then(|v| v.as_usize()).unwrap_or(0);
-        let comp = acc.get("componentType").and_then(|v| v.as_usize()).unwrap_or(5126);
+        let comp = acc
+            .get("componentType")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(5126);
         let normalized = matches!(acc.get("normalized"), Some(JVal::Bool(true)));
         let bpc = match comp {
             5126 => 4usize,
@@ -267,11 +323,20 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             _ => return Err(format!("unsupported POSITION componentType {comp}")),
         };
         let elem_sz = 3 * bpc;
-        let acc_off = acc.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
+        let acc_off = acc
+            .get("byteOffset")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(0);
         let bv = buffer_views.get(bv_idx).ok_or("bufferView out of bounds")?;
         let bv_off = bv.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
-        let stride = bv.get("byteStride").and_then(|v| v.as_usize()).unwrap_or(elem_sz).max(elem_sz);
-        let start = bv_off.checked_add(acc_off).ok_or("accessor offset overflow")?;
+        let stride = bv
+            .get("byteStride")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(elem_sz)
+            .max(elem_sz);
+        let start = bv_off
+            .checked_add(acc_off)
+            .ok_or("accessor offset overflow")?;
         if start >= bin.len() {
             return Err("accessor start past end of BIN chunk".into());
         }
@@ -283,26 +348,44 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 5126 => f32::from_le_bytes([bin[ko], bin[ko + 1], bin[ko + 2], bin[ko + 3]]) as f64,
                 5122 => {
                     let v = i16::from_le_bytes([bin[ko], bin[ko + 1]]) as f64;
-                    if normalized { (v / 32767.0).max(-1.0) } else { v }
+                    if normalized {
+                        (v / 32767.0).max(-1.0)
+                    } else {
+                        v
+                    }
                 }
                 5123 => {
                     let v = u16::from_le_bytes([bin[ko], bin[ko + 1]]) as f64;
-                    if normalized { v / 65535.0 } else { v }
+                    if normalized {
+                        v / 65535.0
+                    } else {
+                        v
+                    }
                 }
                 5120 => {
                     let v = (bin[ko] as i8) as f64;
-                    if normalized { (v / 127.0).max(-1.0) } else { v }
+                    if normalized {
+                        (v / 127.0).max(-1.0)
+                    } else {
+                        v
+                    }
                 }
                 5121 => {
                     let v = bin[ko] as f64;
-                    if normalized { v / 255.0 } else { v }
+                    if normalized {
+                        v / 255.0
+                    } else {
+                        v
+                    }
                 }
                 _ => 0.0,
             }
         };
         for i in 0..actual {
             let o = start + i * stride;
-            if o + elem_sz > bin.len() { break; }
+            if o + elem_sz > bin.len() {
+                break;
+            }
             let x = decode_c(o);
             let y = decode_c(o + bpc);
             let z = decode_c(o + 2 * bpc);
@@ -317,21 +400,43 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
 
     let read_accessor_vec2 = |acc_idx: usize| -> Result<Vec<Vec2>, String> {
         let acc = accessors.get(acc_idx).ok_or("uv accessor out of bounds")?;
-        let bv_idx = acc.get("bufferView").and_then(|v| v.as_usize()).ok_or("uv accessor missing bufferView")?;
+        let bv_idx = acc
+            .get("bufferView")
+            .and_then(|v| v.as_usize())
+            .ok_or("uv accessor missing bufferView")?;
         let count = acc.get("count").and_then(|v| v.as_usize()).unwrap_or(0);
-        let comp = acc.get("componentType").and_then(|v| v.as_usize()).unwrap_or(5126);
-        let acc_off = acc.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
+        let comp = acc
+            .get("componentType")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(5126);
+        let acc_off = acc
+            .get("byteOffset")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(0);
         let bv = buffer_views.get(bv_idx).ok_or("bufferView out of bounds")?;
         let bv_off = bv.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
-        let elem_sz = match comp { 5126 => 8, 5123 => 4, 5121 => 2, _ => return Ok(Vec::new()) };
-        let stride = bv.get("byteStride").and_then(|v| v.as_usize()).unwrap_or(elem_sz).max(elem_sz);
+        let elem_sz = match comp {
+            5126 => 8,
+            5123 => 4,
+            5121 => 2,
+            _ => return Ok(Vec::new()),
+        };
+        let stride = bv
+            .get("byteStride")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(elem_sz)
+            .max(elem_sz);
         let start = bv_off.checked_add(acc_off).ok_or("uv offset overflow")?;
-        if start >= bin.len() { return Ok(Vec::new()); }
+        if start >= bin.len() {
+            return Ok(Vec::new());
+        }
         let actual = count.min((bin.len() - start) / stride);
         let mut out = Vec::with_capacity(actual);
         for i in 0..actual {
             let o = start + i * stride;
-            if o + elem_sz > bin.len() { break; }
+            if o + elem_sz > bin.len() {
+                break;
+            }
             let (u, v) = match comp {
                 5126 => (
                     f32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]) as f64,
@@ -354,25 +459,49 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     };
 
     let read_accessor_colors = |acc_idx: usize| -> Result<Vec<[f32; 4]>, String> {
-        let acc = accessors.get(acc_idx).ok_or("color accessor out of bounds")?;
-        let bv_idx = acc.get("bufferView").and_then(|v| v.as_usize()).ok_or("color accessor missing bufferView")?;
+        let acc = accessors
+            .get(acc_idx)
+            .ok_or("color accessor out of bounds")?;
+        let bv_idx = acc
+            .get("bufferView")
+            .and_then(|v| v.as_usize())
+            .ok_or("color accessor missing bufferView")?;
         let count = acc.get("count").and_then(|v| v.as_usize()).unwrap_or(0);
-        let comp = acc.get("componentType").and_then(|v| v.as_usize()).unwrap_or(5126);
+        let comp = acc
+            .get("componentType")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(5126);
         let ty = acc.get("type").and_then(|v| v.as_str()).unwrap_or("VEC3");
         let comps = if ty == "VEC4" { 4usize } else { 3usize };
-        let bpc = match comp { 5126 => 4usize, 5123 => 2, 5121 => 1, _ => return Ok(Vec::new()) };
+        let bpc = match comp {
+            5126 => 4usize,
+            5123 => 2,
+            5121 => 1,
+            _ => return Ok(Vec::new()),
+        };
         let elem_sz = comps * bpc;
-        let acc_off = acc.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
+        let acc_off = acc
+            .get("byteOffset")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(0);
         let bv = buffer_views.get(bv_idx).ok_or("bufferView out of bounds")?;
         let bv_off = bv.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
-        let stride = bv.get("byteStride").and_then(|v| v.as_usize()).unwrap_or(elem_sz).max(elem_sz);
+        let stride = bv
+            .get("byteStride")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(elem_sz)
+            .max(elem_sz);
         let start = bv_off.checked_add(acc_off).ok_or("color offset overflow")?;
-        if start >= bin.len() { return Ok(Vec::new()); }
+        if start >= bin.len() {
+            return Ok(Vec::new());
+        }
         let actual = count.min((bin.len() - start) / stride);
         let mut out = Vec::with_capacity(actual);
         for i in 0..actual {
             let o = start + i * stride;
-            if o + elem_sz > bin.len() { break; }
+            if o + elem_sz > bin.len() {
+                break;
+            }
             let mut c = [1.0f32; 4];
             for k in 0..comps {
                 let ko = o + k * bpc;
@@ -389,18 +518,34 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     };
 
     let read_accessor_indices = |acc_idx: usize| -> Result<Vec<usize>, String> {
-        let acc = accessors.get(acc_idx).ok_or("index accessor out of bounds")?;
-        let bv_idx = acc.get("bufferView").and_then(|v| v.as_usize()).ok_or("index accessor missing bufferView")?;
+        let acc = accessors
+            .get(acc_idx)
+            .ok_or("index accessor out of bounds")?;
+        let bv_idx = acc
+            .get("bufferView")
+            .and_then(|v| v.as_usize())
+            .ok_or("index accessor missing bufferView")?;
         let count = acc.get("count").and_then(|v| v.as_usize()).unwrap_or(0);
-        let comp = acc.get("componentType").and_then(|v| v.as_usize()).unwrap_or(5123);
-        let acc_off = acc.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
+        let comp = acc
+            .get("componentType")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(5123);
+        let acc_off = acc
+            .get("byteOffset")
+            .and_then(|v| v.as_usize())
+            .unwrap_or(0);
         let bv = buffer_views.get(bv_idx).ok_or("bufferView out of bounds")?;
         let bv_off = bv.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
         let start = bv_off.checked_add(acc_off).ok_or("index offset overflow")?;
         if start >= bin.len() {
             return Err("index accessor past end of BIN chunk".into());
         }
-        let elem = match comp { 5121 => 1, 5123 => 2, 5125 => 4, other => return Err(format!("unsupported glTF index componentType {other}")) };
+        let elem = match comp {
+            5121 => 1,
+            5123 => 2,
+            5125 => 4,
+            other => return Err(format!("unsupported glTF index componentType {other}")),
+        };
         let actual = count.min((bin.len() - start) / elem);
         let mut out = Vec::with_capacity(actual);
         match comp {
@@ -418,7 +563,9 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             5125 => {
                 for i in 0..actual {
                     let o = start + i * 4;
-                    out.push(u32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]) as usize);
+                    out.push(
+                        u32::from_le_bytes([bin[o], bin[o + 1], bin[o + 2], bin[o + 3]]) as usize,
+                    );
                 }
             }
             _ => unreachable!(),
@@ -448,33 +595,47 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 if mat_arr.len() == 16 {
                     let mut m = [0.0; 16];
                     for k in 0..16 {
-                        m[k] = mat_arr[k].as_f64().unwrap_or(if k % 5 == 0 { 1.0 } else { 0.0 });
+                        m[k] = mat_arr[k]
+                            .as_f64()
+                            .unwrap_or(if k % 5 == 0 { 1.0 } else { 0.0 });
                     }
                     return Mat4 { m };
                 }
             }
-            let t = node.get("translation").and_then(|v| v.as_arr()).map(|a| {
-                [
-                    a.first().and_then(|x| x.as_f64()).unwrap_or(0.0),
-                    a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0),
-                    a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0),
-                ]
-            }).unwrap_or([0.0, 0.0, 0.0]);
-            let r = node.get("rotation").and_then(|v| v.as_arr()).map(|a| {
-                [
-                    a.first().and_then(|x| x.as_f64()).unwrap_or(0.0),
-                    a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0),
-                    a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0),
-                    a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0),
-                ]
-            }).unwrap_or([0.0, 0.0, 0.0, 1.0]);
-            let s = node.get("scale").and_then(|v| v.as_arr()).map(|a| {
-                [
-                    a.first().and_then(|x| x.as_f64()).unwrap_or(1.0),
-                    a.get(1).and_then(|x| x.as_f64()).unwrap_or(1.0),
-                    a.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0),
-                ]
-            }).unwrap_or([1.0, 1.0, 1.0]);
+            let t = node
+                .get("translation")
+                .and_then(|v| v.as_arr())
+                .map(|a| {
+                    [
+                        a.first().and_then(|x| x.as_f64()).unwrap_or(0.0),
+                        a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                        a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                    ]
+                })
+                .unwrap_or([0.0, 0.0, 0.0]);
+            let r = node
+                .get("rotation")
+                .and_then(|v| v.as_arr())
+                .map(|a| {
+                    [
+                        a.first().and_then(|x| x.as_f64()).unwrap_or(0.0),
+                        a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                        a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0),
+                        a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0),
+                    ]
+                })
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let s = node
+                .get("scale")
+                .and_then(|v| v.as_arr())
+                .map(|a| {
+                    [
+                        a.first().and_then(|x| x.as_f64()).unwrap_or(1.0),
+                        a.get(1).and_then(|x| x.as_f64()).unwrap_or(1.0),
+                        a.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0),
+                    ]
+                })
+                .unwrap_or([1.0, 1.0, 1.0]);
             Mat4::from_trs(t, r, s)
         };
 
@@ -498,13 +659,17 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 if let Some(ch) = n.get("children").and_then(|v| v.as_arr()) {
                     for c in ch {
                         if let Some(ci) = c.as_usize() {
-                            if ci < is_child.len() { is_child[ci] = true; }
+                            if ci < is_child.len() {
+                                is_child[ci] = true;
+                            }
                         }
                     }
                 }
             }
             for (ni, &ch) in is_child.iter().enumerate() {
-                if !ch { root_indices.push(ni); }
+                if !ch {
+                    root_indices.push(ni);
+                }
             }
         }
 
@@ -515,14 +680,18 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             .map(|ni| (ni, Mat4::IDENTITY, 0))
             .collect();
         while let Some((ni, parent_m, depth)) = stack.pop() {
-            if depth > 64 { continue; }
+            if depth > 64 {
+                continue;
+            }
             let Some(node) = nodes.get(ni) else { continue };
             let world = parent_m.mul(&node_local(node));
             if let Some(mi) = node.get("mesh").and_then(|v| v.as_usize()) {
-                let raw_name = node
-                    .get("name")
-                    .and_then(|v| v.as_str())
-                    .or_else(|| meshes.get(mi).and_then(|m| m.get("name")).and_then(|v| v.as_str()));
+                let raw_name = node.get("name").and_then(|v| v.as_str()).or_else(|| {
+                    meshes
+                        .get(mi)
+                        .and_then(|m| m.get("name"))
+                        .and_then(|v| v.as_str())
+                });
                 let pname = alloc_part_name(raw_name, mesh_instances.len());
                 mesh_instances.push((mi, world, pname));
             }
@@ -537,7 +706,10 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
     }
     if mesh_instances.is_empty() {
         for mi in 0..meshes.len() {
-            let raw_name = meshes.get(mi).and_then(|m| m.get("name")).and_then(|v| v.as_str());
+            let raw_name = meshes
+                .get(mi)
+                .and_then(|m| m.get("name"))
+                .and_then(|v| v.as_str());
             let pname = alloc_part_name(raw_name, mi);
             mesh_instances.push((mi, Mat4::IDENTITY, pname));
         }
@@ -581,9 +753,14 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                         .and_then(|v| v.as_usize())
                     {
                         if let Some(bv) = buffer_views.get(bv_idx) {
-                            let b_off = bv.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
-                            let b_len = bv.get("byteLength").and_then(|v| v.as_usize()).unwrap_or(0);
-                            if b_off.checked_add(b_len).map_or(false, |end| end <= bin.len()) {
+                            let b_off =
+                                bv.get("byteOffset").and_then(|v| v.as_usize()).unwrap_or(0);
+                            let b_len =
+                                bv.get("byteLength").and_then(|v| v.as_usize()).unwrap_or(0);
+                            if b_off
+                                .checked_add(b_len)
+                                .map_or(false, |end| end <= bin.len())
+                            {
                                 if let Ok(tex) = decode_png(&bin[b_off..b_off + b_len]) {
                                     let arc = Arc::new(tex);
                                     decoded_imgs.insert(img_idx, Arc::clone(&arc));
@@ -599,10 +776,22 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 .and_then(|v| v.as_arr())
                 .map(|a| {
                     [
-                        a.first().and_then(|x| x.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32,
-                        a.get(1).and_then(|x| x.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32,
-                        a.get(2).and_then(|x| x.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32,
-                        a.get(3).and_then(|x| x.as_f64()).unwrap_or(1.0).clamp(0.0, 1.0) as f32,
+                        a.first()
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(1.0)
+                            .clamp(0.0, 1.0) as f32,
+                        a.get(1)
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(1.0)
+                            .clamp(0.0, 1.0) as f32,
+                        a.get(2)
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(1.0)
+                            .clamp(0.0, 1.0) as f32,
+                        a.get(3)
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(1.0)
+                            .clamp(0.0, 1.0) as f32,
                     ]
                 })
                 .unwrap_or_else(|| {
@@ -627,9 +816,18 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
                 .and_then(|v| v.as_arr())
                 .map(|a| {
                     [
-                        a.first().and_then(|x| x.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
-                        a.get(1).and_then(|x| x.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
-                        a.get(2).and_then(|x| x.as_f64()).unwrap_or(0.0).clamp(0.0, 1.0) as f32,
+                        a.first()
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0) as f32,
+                        a.get(1)
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0) as f32,
+                        a.get(2)
+                            .and_then(|x| x.as_f64())
+                            .unwrap_or(0.0)
+                            .clamp(0.0, 1.0) as f32,
                     ]
                 })
                 .unwrap_or([0.0, 0.0, 0.0]);
@@ -650,7 +848,9 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
 
     for (mi, world, pname) in mesh_instances {
         let Some(m) = meshes.get(mi) else { continue };
-        let Some(prims) = m.get("primitives").and_then(|v| v.as_arr()) else { continue };
+        let Some(prims) = m.get("primitives").and_then(|v| v.as_arr()) else {
+            continue;
+        };
         let mirrored = world.det3() < 0.0;
         let part_id = parsed_parts.len() as u16;
         let tri_start = mesh.tris.len();
@@ -660,7 +860,9 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             if mode != 4 && mode != 5 && mode != 6 {
                 continue; // skip POINTS / LINES
             }
-            let Some(attrs) = prim.get("attributes") else { continue };
+            let Some(attrs) = prim.get("attributes") else {
+                continue;
+            };
             let Some(pos_idx) = attrs.get("POSITION").and_then(|v| v.as_usize()) else {
                 continue;
             };
@@ -683,7 +885,9 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
 
             let raw_verts = read_accessor_vec3(pos_idx)?;
             let v_count = raw_verts.len();
-            if v_count == 0 { continue; }
+            if v_count == 0 {
+                continue;
+            }
 
             let prim_uvs = attrs
                 .get("TEXCOORD_0")
@@ -712,14 +916,16 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
             if let Some(ref cols) = prim_cols {
                 mesh.colors.extend_from_slice(cols);
             } else if !mesh.colors.is_empty() {
-                mesh.colors.extend(std::iter::repeat([1.0f32; 4]).take(v_count));
+                mesh.colors
+                    .extend(std::iter::repeat([1.0f32; 4]).take(v_count));
             }
 
-            let raw_idxs: Vec<usize> = if let Some(idx_acc) = prim.get("indices").and_then(|v| v.as_usize()) {
-                read_accessor_indices(idx_acc)?
-            } else {
-                (0..v_count).collect()
-            };
+            let raw_idxs: Vec<usize> =
+                if let Some(idx_acc) = prim.get("indices").and_then(|v| v.as_usize()) {
+                    read_accessor_indices(idx_acc)?
+                } else {
+                    (0..v_count).collect()
+                };
 
             let mut emit_tri = |a: usize, b: usize, c: usize| {
                 if a >= v_count || b >= v_count || c >= v_count {
@@ -802,7 +1008,10 @@ pub fn parse_glb(bytes: &[u8], name: impl Into<String>) -> Result<Mesh, String> 
 pub fn export_obj(asset: &AssetState) -> String {
     let m = &asset.mesh;
     let mut s = String::with_capacity(m.verts.len() * 32 + m.tris.len() * 32);
-    let _ = writeln!(s, "# Exported by hullyeah (pure-Rust headless mesh conditioner)");
+    let _ = writeln!(
+        s,
+        "# Exported by hullyeah (pure-Rust headless mesh conditioner)"
+    );
     let has_parts = m.used_part_count() > 1;
     if !has_parts {
         let _ = writeln!(s, "o {}", m.name);
@@ -822,12 +1031,20 @@ pub fn export_obj(asset: &AssetState) -> String {
 
     let mut cur_mat: Option<u16> = None;
     let mut cur_part: Option<u16> = None;
-    let emit_groups = |s: &mut String, cur_part: &mut Option<u16>, cur_mat: &mut Option<u16>, part: Option<u16>, mat: Option<u16>| {
+    let emit_groups = |s: &mut String,
+                       cur_part: &mut Option<u16>,
+                       cur_mat: &mut Option<u16>,
+                       part: Option<u16>,
+                       mat: Option<u16>| {
         if has_parts {
             if let Some(pi) = part {
                 if *cur_part != Some(pi) {
                     *cur_part = Some(pi);
-                    let pname = m.part_names.get(pi as usize).map(|x| x.as_str()).unwrap_or(&m.name);
+                    let pname = m
+                        .part_names
+                        .get(pi as usize)
+                        .map(|x| x.as_str())
+                        .unwrap_or(&m.name);
                     let _ = writeln!(s, "o {pname}");
                 }
             }
@@ -836,14 +1053,22 @@ pub fn export_obj(asset: &AssetState) -> String {
             if let Some(mi) = mat {
                 if *cur_mat != Some(mi) {
                     *cur_mat = Some(mi);
-                    let mname = m.materials.get(mi as usize).map(|x| x.name.as_str()).unwrap_or("asset_pbr");
+                    let mname = m
+                        .materials
+                        .get(mi as usize)
+                        .map(|x| x.name.as_str())
+                        .unwrap_or("asset_pbr");
                     let _ = writeln!(s, "usemtl {mname}");
                 }
             }
         }
     };
 
-    if let Some(qr) = asset.quad_report.as_deref().filter(|q| q.source_tris == m.tris.len()) {
+    if let Some(qr) = asset
+        .quad_report
+        .as_deref()
+        .filter(|q| q.source_tris == m.tris.len())
+    {
         enum ObjPoly {
             Quad([usize; 4], [(usize, u8); 4], Option<u16>, Option<u16>),
             Tri(usize, Option<u16>, Option<u16>),
@@ -859,7 +1084,11 @@ pub fn export_obj(asset: &AssetState) -> String {
         }
         for &ti in &qr.residual_tris {
             let mat = if has_mats { Some(m.tri_mat[ti]) } else { None };
-            let part = if has_parts { Some(m.tri_part[ti]) } else { None };
+            let part = if has_parts {
+                Some(m.tri_part[ti])
+            } else {
+                None
+            };
             polys.push(ObjPoly::Tri(ti, mat, part));
         }
         if has_parts || has_mats {
@@ -879,10 +1108,18 @@ pub fn export_obj(asset: &AssetState) -> String {
                         let _ = writeln!(
                             s,
                             "f {}/{} {}/{} {}/{} {}/{}",
-                            v[0] + 1, u0, v[1] + 1, u1, v[2] + 1, u2, v[3] + 1, u3
+                            v[0] + 1,
+                            u0,
+                            v[1] + 1,
+                            u1,
+                            v[2] + 1,
+                            u2,
+                            v[3] + 1,
+                            u3
                         );
                     } else {
-                        let _ = writeln!(s, "f {} {} {} {}", v[0] + 1, v[1] + 1, v[2] + 1, v[3] + 1);
+                        let _ =
+                            writeln!(s, "f {} {} {} {}", v[0] + 1, v[1] + 1, v[2] + 1, v[3] + 1);
                     }
                 }
                 ObjPoly::Tri(ti, mat, part) => {
@@ -890,7 +1127,16 @@ pub fn export_obj(asset: &AssetState) -> String {
                     let t = m.tris[ti];
                     if has_uvs {
                         let u0 = ti * 3 + 1;
-                        let _ = writeln!(s, "f {}/{} {}/{} {}/{}", t[0] + 1, u0, t[1] + 1, u0 + 1, t[2] + 1, u0 + 2);
+                        let _ = writeln!(
+                            s,
+                            "f {}/{} {}/{} {}/{}",
+                            t[0] + 1,
+                            u0,
+                            t[1] + 1,
+                            u0 + 1,
+                            t[2] + 1,
+                            u0 + 2
+                        );
                     } else {
                         let _ = writeln!(s, "f {} {} {}", t[0] + 1, t[1] + 1, t[2] + 1);
                     }
@@ -902,15 +1148,32 @@ pub fn export_obj(asset: &AssetState) -> String {
 
     if has_uvs {
         for (ti, &t) in m.tris.iter().enumerate() {
-            let part = if has_parts { Some(m.tri_part[ti]) } else { None };
+            let part = if has_parts {
+                Some(m.tri_part[ti])
+            } else {
+                None
+            };
             let mat = if has_mats { Some(m.tri_mat[ti]) } else { None };
             emit_groups(&mut s, &mut cur_part, &mut cur_mat, part, mat);
             let u0 = ti * 3 + 1;
-            let _ = writeln!(s, "f {}/{} {}/{} {}/{}", t[0] + 1, u0, t[1] + 1, u0 + 1, t[2] + 1, u0 + 2);
+            let _ = writeln!(
+                s,
+                "f {}/{} {}/{} {}/{}",
+                t[0] + 1,
+                u0,
+                t[1] + 1,
+                u0 + 1,
+                t[2] + 1,
+                u0 + 2
+            );
         }
     } else {
         for (ti, &t) in m.tris.iter().enumerate() {
-            let part = if has_parts { Some(m.tri_part[ti]) } else { None };
+            let part = if has_parts {
+                Some(m.tri_part[ti])
+            } else {
+                None
+            };
             let mat = if has_mats { Some(m.tri_mat[ti]) } else { None };
             emit_groups(&mut s, &mut cur_part, &mut cur_mat, part, mat);
             let _ = writeln!(s, "f {} {} {}", t[0] + 1, t[1] + 1, t[2] + 1);
@@ -929,10 +1192,14 @@ pub fn export_stl_binary(mesh: &Mesh) -> Vec<u8> {
     out.extend_from_slice(&(mesh.tris.len() as u32).to_le_bytes());
     for &t in &mesh.tris {
         let n = mesh.tri_normal(t);
-        for c in [n.x, n.y, n.z] { out.extend_from_slice(&(c as f32).to_le_bytes()); }
+        for c in [n.x, n.y, n.z] {
+            out.extend_from_slice(&(c as f32).to_le_bytes());
+        }
         for &vi in &t {
             let v = mesh.verts[vi];
-            for c in [v.x, v.y, v.z] { out.extend_from_slice(&(c as f32).to_le_bytes()); }
+            for c in [v.x, v.y, v.z] {
+                out.extend_from_slice(&(c as f32).to_le_bytes());
+            }
         }
         out.extend_from_slice(&0u16.to_le_bytes());
     }
@@ -968,7 +1235,10 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
     }
 
     let is_baked = asset.bake_report.is_some() && asset.mesh.has_uvs();
-    let multi_mat_source = asset.high_mesh.as_deref().map_or(false, |h| h.used_material_count() > 1)
+    let multi_mat_source = asset
+        .high_mesh
+        .as_deref()
+        .map_or(false, |h| h.used_material_count() > 1)
         || asset.mesh.used_material_count() > 1;
 
     // Build material remap for unbaked multi-material meshes (mapping mesh material slot -> glTF material index)
@@ -994,7 +1264,11 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             }
         }
     }
-    let hull_mat_idx: usize = if is_baked || unbaked_mats.is_empty() { 1 } else { unbaked_mats.len() };
+    let hull_mat_idx: usize = if is_baked || unbaked_mats.is_empty() {
+        1
+    } else {
+        unbaked_mats.len()
+    };
 
     let pack_indexed = |name: String,
                         verts: &[Vec3],
@@ -1096,7 +1370,16 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         } else {
             buckets.into_iter().collect()
         };
-        MeshPack { name, positions, normals, tangents, uvs, primitives, min_p, max_p }
+        MeshPack {
+            name,
+            positions,
+            normals,
+            tangents,
+            uvs,
+            primitives,
+            min_p,
+            max_p,
+        }
     };
 
     let mut packs = Vec::new();
@@ -1105,18 +1388,39 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         // Multi-part assembly: export one named glTF visual node per preserved sub-part!
         for &pid in &part_ids {
             let sub = asset.mesh.extract_part_mesh(pid);
-            let sub_uv = if sub.has_uvs() { Some(sub.uvs.as_slice()) } else { None };
+            let sub_uv = if sub.has_uvs() {
+                Some(sub.uvs.as_slice())
+            } else {
+                None
+            };
             let sub_mat = if !is_baked && !unbaked_mats.is_empty() && sub.has_materials() {
                 Some(sub.tri_mat.as_slice())
             } else {
                 None
             };
-            packs.push(pack_indexed(sub.name, &sub.verts, &sub.tris, sub_uv, sub_mat, 0));
+            packs.push(pack_indexed(
+                sub.name, &sub.verts, &sub.tris, sub_uv, sub_mat, 0,
+            ));
         }
     } else {
-        let uv_opt = if asset.mesh.has_uvs() { Some(asset.mesh.uvs.as_slice()) } else { None };
-        let mat_slice = if !is_baked && !unbaked_mats.is_empty() { Some(asset.mesh.tri_mat.as_slice()) } else { None };
-        packs.push(pack_indexed(asset.mesh.name.clone(), &asset.mesh.verts, &asset.mesh.tris, uv_opt, mat_slice, 0));
+        let uv_opt = if asset.mesh.has_uvs() {
+            Some(asset.mesh.uvs.as_slice())
+        } else {
+            None
+        };
+        let mat_slice = if !is_baked && !unbaked_mats.is_empty() {
+            Some(asset.mesh.tri_mat.as_slice())
+        } else {
+            None
+        };
+        packs.push(pack_indexed(
+            asset.mesh.name.clone(),
+            &asset.mesh.verts,
+            &asset.mesh.tris,
+            uv_opt,
+            mat_slice,
+            0,
+        ));
     }
 
     // Export generated QEM LOD chain (`<name>_LOD1`, `<part>_LOD1`, ...)
@@ -1125,7 +1429,11 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         if lod_parts.len() > 1 {
             for &pid in &lod_parts {
                 let sub = lod_m.extract_part_mesh(pid);
-                let sub_uv = if sub.has_uvs() { Some(sub.uvs.as_slice()) } else { None };
+                let sub_uv = if sub.has_uvs() {
+                    Some(sub.uvs.as_slice())
+                } else {
+                    None
+                };
                 let sub_mat = if !is_baked && !unbaked_mats.is_empty() && sub.has_materials() {
                     Some(sub.tri_mat.as_slice())
                 } else {
@@ -1141,7 +1449,11 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 ));
             }
         } else {
-            let lod_uv = if lod_m.has_uvs() { Some(lod_m.uvs.as_slice()) } else { None };
+            let lod_uv = if lod_m.has_uvs() {
+                Some(lod_m.uvs.as_slice())
+            } else {
+                None
+            };
             let lod_mat = if !is_baked && !unbaked_mats.is_empty() && lod_m.has_materials() {
                 Some(lod_m.tri_mat.as_slice())
             } else {
@@ -1161,7 +1473,14 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
     if include_hulls {
         if let Some(ref hr) = asset.hull_report {
             for h in &hr.hulls {
-                packs.push(pack_indexed(h.name.clone(), &h.verts, &h.tris, None, None, hull_mat_idx));
+                packs.push(pack_indexed(
+                    h.name.clone(),
+                    &h.verts,
+                    &h.tris,
+                    None,
+                    None,
+                    hull_mat_idx,
+                ));
             }
         }
     }
@@ -1191,7 +1510,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             }
 
             // POSITION: i16 VEC3 padded to 8-byte stride (glTF 2.0 4-byte alignment rule)
-            while bin.len() % 4 != 0 { bin.push(0); }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
             let bv_pos = bvs.len();
             let off = bin.len();
             let mut qmin = [i16::MAX; 3];
@@ -1218,7 +1539,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             ));
 
             // NORMAL: i8 VEC3 normalized, padded to 4-byte stride (3x smaller than f32!)
-            while bin.len() % 4 != 0 { bin.push(0); }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
             let bv_norm = bvs.len();
             let off = bin.len();
             for n in pk.normals.chunks_exact(3) {
@@ -1241,7 +1564,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
 
             // TEXCOORD_0: u16 VEC2 normalized when in [0, 1], else f32 fallback
             let uv_in_unit = pk.uvs.iter().all(|&u| u >= -1e-4 && u <= 1.0 + 1e-4);
-            while bin.len() % 4 != 0 { bin.push(0); }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
             let bv_uv = bvs.len();
             let off = bin.len();
             let acc_uv = accs.len();
@@ -1272,7 +1597,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
 
             // TANGENT: i8 VEC4 normalized (4x smaller than f32!)
             let acc_tan_opt = if !pk.tangents.is_empty() {
-                while bin.len() % 4 != 0 { bin.push(0); }
+                while bin.len() % 4 != 0 {
+                    bin.push(0);
+                }
                 let bv_tan = bvs.len();
                 let off = bin.len();
                 for t4 in pk.tangents.chunks_exact(4) {
@@ -1300,29 +1627,53 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             );
             (acc_pos, acc_norm, acc_uv, acc_tan_opt, trs)
         } else {
-            while bin.len() % 4 != 0 { bin.push(0); }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
             let bv_pos = bvs.len();
             let off = bin.len();
-            for v in &pk.positions { bin.extend_from_slice(&v.to_le_bytes()); }
-            bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#, bin.len() - off));
+            for v in &pk.positions {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            bvs.push(format!(
+                r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                bin.len() - off
+            ));
 
             let bv_norm = bvs.len();
             let off = bin.len();
-            for v in &pk.normals { bin.extend_from_slice(&v.to_le_bytes()); }
-            bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#, bin.len() - off));
+            for v in &pk.normals {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            bvs.push(format!(
+                r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                bin.len() - off
+            ));
 
             let bv_uv = bvs.len();
             let off = bin.len();
-            for v in &pk.uvs { bin.extend_from_slice(&v.to_le_bytes()); }
-            bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#, bin.len() - off));
+            for v in &pk.uvs {
+                bin.extend_from_slice(&v.to_le_bytes());
+            }
+            bvs.push(format!(
+                r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                bin.len() - off
+            ));
 
             let acc_tan_opt = if !pk.tangents.is_empty() {
                 let bv_tan = bvs.len();
                 let off = bin.len();
-                for v in &pk.tangents { bin.extend_from_slice(&v.to_le_bytes()); }
-                bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#, bin.len() - off));
+                for v in &pk.tangents {
+                    bin.extend_from_slice(&v.to_le_bytes());
+                }
+                bvs.push(format!(
+                    r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34962}}"#,
+                    bin.len() - off
+                ));
                 let acc_tan = accs.len();
-                accs.push(format!(r#"{{"bufferView":{bv_tan},"componentType":5126,"count":{vcnt},"type":"VEC4"}}"#));
+                accs.push(format!(
+                    r#"{{"bufferView":{bv_tan},"componentType":5126,"count":{vcnt},"type":"VEC4"}}"#
+                ));
                 Some(acc_tan)
             } else {
                 None
@@ -1334,14 +1685,20 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 pk.min_p[0], pk.min_p[1], pk.min_p[2], pk.max_p[0], pk.max_p[1], pk.max_p[2]
             ));
             let acc_norm = accs.len();
-            accs.push(format!(r#"{{"bufferView":{bv_norm},"componentType":5126,"count":{vcnt},"type":"VEC3"}}"#));
+            accs.push(format!(
+                r#"{{"bufferView":{bv_norm},"componentType":5126,"count":{vcnt},"type":"VEC3"}}"#
+            ));
             let acc_uv = accs.len();
-            accs.push(format!(r#"{{"bufferView":{bv_uv},"componentType":5126,"count":{vcnt},"type":"VEC2"}}"#));
+            accs.push(format!(
+                r#"{{"bufferView":{bv_uv},"componentType":5126,"count":{vcnt},"type":"VEC2"}}"#
+            ));
             (acc_pos, acc_norm, acc_uv, acc_tan_opt, String::new())
         };
 
         let attrs = if let Some(acc_tan) = acc_tan_opt {
-            format!(r#""POSITION":{acc_pos},"NORMAL":{acc_norm},"TANGENT":{acc_tan},"TEXCOORD_0":{acc_uv}"#)
+            format!(
+                r#""POSITION":{acc_pos},"NORMAL":{acc_norm},"TANGENT":{acc_tan},"TEXCOORD_0":{acc_uv}"#
+            )
         } else {
             format!(r#""POSITION":{acc_pos},"NORMAL":{acc_norm},"TEXCOORD_0":{acc_uv}"#)
         };
@@ -1349,7 +1706,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         let mut prims_json: Vec<String> = Vec::with_capacity(pk.primitives.len());
         let use_u16_idx = quantize && vcnt <= 65535;
         for (mat_idx, indices) in &pk.primitives {
-            while bin.len() % 4 != 0 { bin.push(0); }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
             let bv_idx = bvs.len();
             let off = bin.len();
             let comp_type = if use_u16_idx {
@@ -1363,7 +1722,10 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
                 }
                 5125u32
             };
-            bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34963}}"#, bin.len() - off));
+            bvs.push(format!(
+                r#"{{"buffer":0,"byteOffset":{off},"byteLength":{},"target":34963}}"#,
+                bin.len() - off
+            ));
             let acc_idx = accs.len();
             accs.push(format!(
                 r#"{{"bufferView":{bv_idx},"componentType":{comp_type},"count":{},"type":"SCALAR"}}"#,
@@ -1378,7 +1740,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             r#"{{"name":{escaped_name},"primitives":[{}]}}"#,
             prims_json.join(",")
         ));
-        nodes_json.push(format!(r#"{{"mesh":{mi},"name":{escaped_name}{node_trs}}}"#));
+        nodes_json.push(format!(
+            r#"{{"mesh":{mi},"name":{escaped_name}{node_trs}}}"#
+        ));
         scene_nodes.push(mi.to_string());
     }
 
@@ -1395,11 +1759,16 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
     let mut materials_json: Vec<String> = Vec::new();
 
     if let (Some(ref br), true) = (&asset.bake_report, asset.mesh.has_uvs()) {
-        while bin.len() % 4 != 0 { bin.push(0); }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
         let bv_nrm = bvs.len();
         let off_n = bin.len();
         bin.extend_from_slice(&br.normal_png);
-        bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off_n},"byteLength":{}}}"#, br.normal_png.len()));
+        bvs.push(format!(
+            r#"{{"buffer":0,"byteOffset":{off_n},"byteLength":{}}}"#,
+            br.normal_png.len()
+        ));
 
         // Multi-material Forma assemblies share a single glTF 2.0 Packed ORM PNG (`R=AO, G=Roughness, B=Metallic`)
         // across both `occlusionTexture` and `metallicRoughnessTexture` (1 draw call, zero duplicate image!).
@@ -1409,11 +1778,16 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         } else {
             &br.ao_png
         };
-        while bin.len() % 4 != 0 { bin.push(0); }
+        while bin.len() % 4 != 0 {
+            bin.push(0);
+        }
         let bv_occ = bvs.len();
         let off_a = bin.len();
         bin.extend_from_slice(occ_bytes);
-        bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off_a},"byteLength":{}}}"#, occ_bytes.len()));
+        bvs.push(format!(
+            r#"{{"buffer":0,"byteOffset":{off_a},"byteLength":{}}}"#,
+            occ_bytes.len()
+        ));
 
         let mut images = vec![
             format!(r#"{{"bufferView":{bv_nrm},"mimeType":"image/png"}}"#),
@@ -1433,12 +1807,19 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
             .unwrap_or_default();
 
         let pbr_base = if let Some(ref alb_png) = br.albedo_png {
-            while bin.len() % 4 != 0 { bin.push(0); }
+            while bin.len() % 4 != 0 {
+                bin.push(0);
+            }
             let bv_alb = bvs.len();
             let off_c = bin.len();
             bin.extend_from_slice(alb_png);
-            bvs.push(format!(r#"{{"buffer":0,"byteOffset":{off_c},"byteLength":{}}}"#, alb_png.len()));
-            images.push(format!(r#"{{"bufferView":{bv_alb},"mimeType":"image/png"}}"#));
+            bvs.push(format!(
+                r#"{{"buffer":0,"byteOffset":{off_c},"byteLength":{}}}"#,
+                alb_png.len()
+            ));
+            images.push(format!(
+                r#"{{"bufferView":{bv_alb},"mimeType":"image/png"}}"#
+            ));
             textures.push(r#"{"sampler":0,"source":2}"#.to_string());
             if use_packed_orm {
                 r#""baseColorTexture":{"index":2},"metallicRoughnessTexture":{"index":1},"metallicFactor":1.0,"roughnessFactor":1.0"#.to_string()
@@ -1451,13 +1832,20 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         } else if use_packed_orm {
             format!(
                 r#""baseColorFactor":[{:.4},{:.4},{:.4},{:.4}],"metallicRoughnessTexture":{{"index":1}},"metallicFactor":1.0,"roughnessFactor":1.0"#,
-                primary_mat.base_color[0], primary_mat.base_color[1], primary_mat.base_color[2], primary_mat.base_color[3]
+                primary_mat.base_color[0],
+                primary_mat.base_color[1],
+                primary_mat.base_color[2],
+                primary_mat.base_color[3]
             )
         } else {
             format!(
                 r#""baseColorFactor":[{:.4},{:.4},{:.4},{:.4}],"metallicFactor":{:.4},"roughnessFactor":{:.4}"#,
-                primary_mat.base_color[0], primary_mat.base_color[1], primary_mat.base_color[2], primary_mat.base_color[3],
-                primary_mat.metallic, primary_mat.roughness
+                primary_mat.base_color[0],
+                primary_mat.base_color[1],
+                primary_mat.base_color[2],
+                primary_mat.base_color[3],
+                primary_mat.metallic,
+                primary_mat.roughness
             )
         };
 
@@ -1471,7 +1859,11 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         } else {
             json_escape_str(&primary_mat.name)
         };
-        let em = if multi_mat_source { String::new() } else { fmt_emissive(primary_mat.emissive) };
+        let em = if multi_mat_source {
+            String::new()
+        } else {
+            fmt_emissive(primary_mat.emissive)
+        };
         materials_json.push(format!(
             r#"{{"name":{mname},"pbrMetallicRoughness":{{{pbr_base}}},"normalTexture":{{"index":0}},"occlusionTexture":{{"index":1,"strength":1.0}}{em}}}"#
         ));
@@ -1495,7 +1887,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
         r#"{"name":"collision_hull","alphaMode":"BLEND","pbrMetallicRoughness":{"baseColorFactor":[0.20,0.82,0.55,0.30],"metallicFactor":0.0,"roughnessFactor":0.9}}"#.to_string()
     );
 
-    while bin.len() % 4 != 0 { bin.push(0); }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
 
     let ext_chunk = if quantize {
         r#""extensionsUsed":["KHR_mesh_quantization"],"extensionsRequired":["KHR_mesh_quantization"],"#
@@ -1526,7 +1920,9 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
     );
 
     let mut json_bytes = json.into_bytes();
-    while json_bytes.len() % 4 != 0 { json_bytes.push(b' '); }
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(b' ');
+    }
 
     let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
     let mut glb = Vec::with_capacity(total_len);
@@ -1542,7 +1938,11 @@ pub fn export_glb_with_options(asset: &AssetState, include_hulls: bool, quantize
     glb
 }
 
-fn extract_part_mesh_and_quads(m: &Mesh, qr: &QuadReport, part_id: u16) -> (Mesh, Option<QuadReport>) {
+fn extract_part_mesh_and_quads(
+    m: &Mesh,
+    qr: &QuadReport,
+    part_id: u16,
+) -> (Mesh, Option<QuadReport>) {
     let pname = m
         .part_names
         .get(part_id as usize)
@@ -1624,10 +2024,18 @@ fn extract_part_mesh_and_quads(m: &Mesh, qr: &QuadReport, part_id: u16) -> (Mesh
     }
     let sub_qr = QuadReport {
         source_tris: sub.tris.len(),
-        quad_tri_ratio: if sub.tris.is_empty() { 0.0 } else { (2 * quads.len()) as f64 / sub.tris.len() as f64 },
+        quad_tri_ratio: if sub.tris.is_empty() {
+            0.0
+        } else {
+            (2 * quads.len()) as f64 / sub.tris.len() as f64
+        },
         quad_face_ratio: {
             let tf = quads.len() + residual_tris.len();
-            if tf == 0 { 0.0 } else { quads.len() as f64 / tf as f64 }
+            if tf == 0 {
+                0.0
+            } else {
+                quads.len() as f64 / tf as f64
+            }
         },
         quads,
         residual_tris,
@@ -1661,10 +2069,20 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
         let mut used_ids: Vec<u16> = Vec::new();
         for &mi in &m.tri_mat {
             if !usd_mat_map.contains_key(&mi) {
-                let raw_name = m.materials.get(mi as usize).map(|x| x.name.as_str()).unwrap_or("mat");
+                let raw_name = m
+                    .materials
+                    .get(mi as usize)
+                    .map(|x| x.name.as_str())
+                    .unwrap_or("mat");
                 let safe: String = raw_name
                     .chars()
-                    .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+                    .map(|c| {
+                        if c.is_ascii_alphanumeric() || c == '_' {
+                            c
+                        } else {
+                            '_'
+                        }
+                    })
                     .collect();
                 let safe = if safe.is_empty() || safe.as_bytes()[0].is_ascii_digit() {
                     format!("Mat_{mi}_{safe}")
@@ -1700,7 +2118,13 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
     let sanitize_usd = |raw: &str, idx: usize| -> String {
         let safe: String = raw
             .chars()
-            .map(|c| if c.is_ascii_alphanumeric() || c == '_' { c } else { '_' })
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
             .collect();
         if safe.is_empty() || safe.as_bytes()[0].is_ascii_digit() {
             format!("Part_{idx}_{safe}")
@@ -1709,7 +2133,11 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
         }
     };
 
-    let write_usd_mesh = |out: &mut String, indent: &str, prim_name: &str, mesh_ref: &Mesh, quad_opt: Option<&QuadReport>| {
+    let write_usd_mesh = |out: &mut String,
+                          indent: &str,
+                          prim_name: &str,
+                          mesh_ref: &Mesh,
+                          quad_opt: Option<&QuadReport>| {
         let _ = writeln!(out, "{indent}def Mesh \"{prim_name}\"\n{indent}{{");
         let sub_used_mats: Vec<u16> = if mesh_ref.has_materials() {
             let mut u = Vec::new();
@@ -1724,7 +2152,10 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
         };
         if sub_used_mats.len() == 1 {
             let mprim = &usd_mat_map[&sub_used_mats[0]];
-            let _ = writeln!(out, "{indent}    rel material:binding = </Asset/Materials/{mprim}>");
+            let _ = writeln!(
+                out,
+                "{indent}    rel material:binding = </Asset/Materials/{mprim}>"
+            );
         }
 
         let has_uvs = mesh_ref.has_uvs();
@@ -1733,7 +2164,8 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
 
         if let Some(qr) = quad_opt.filter(|q| q.source_tris == mesh_ref.tris.len()) {
             let mut counts: Vec<&str> = Vec::with_capacity(qr.total_faces());
-            let mut idxs: Vec<String> = Vec::with_capacity(qr.quads.len() * 4 + qr.residual_tris.len() * 3);
+            let mut idxs: Vec<String> =
+                Vec::with_capacity(qr.quads.len() * 4 + qr.residual_tris.len() * 3);
             let mut uvs: Vec<String> = if has_uvs {
                 Vec::with_capacity(qr.quads.len() * 4 + qr.residual_tris.len() * 3)
             } else {
@@ -1767,7 +2199,10 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
                     face_idx += 1;
                 }
             }
-            for ti in extra_tris.into_iter().chain(qr.residual_tris.iter().copied()) {
+            for ti in extra_tris
+                .into_iter()
+                .chain(qr.residual_tris.iter().copied())
+            {
                 let t = mesh_ref.tris[ti];
                 counts.push("3");
                 idxs.push(t[0].to_string());
@@ -1787,9 +2222,28 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
                 face_idx += 1;
             }
 
-            let _ = writeln!(out, "{indent}    int[] faceVertexCounts = [{}]", counts.join(", "));
-            let _ = writeln!(out, "{indent}    int[] faceVertexIndices = [{}]", idxs.join(", "));
-            let pts: Vec<String> = mesh_ref.verts.iter().map(|v| format!("({:.4}, {:.4}, {:.4})", v.x * scale, v.y * scale, v.z * scale)).collect();
+            let _ = writeln!(
+                out,
+                "{indent}    int[] faceVertexCounts = [{}]",
+                counts.join(", ")
+            );
+            let _ = writeln!(
+                out,
+                "{indent}    int[] faceVertexIndices = [{}]",
+                idxs.join(", ")
+            );
+            let pts: Vec<String> = mesh_ref
+                .verts
+                .iter()
+                .map(|v| {
+                    format!(
+                        "({:.4}, {:.4}, {:.4})",
+                        v.x * scale,
+                        v.y * scale,
+                        v.z * scale
+                    )
+                })
+                .collect();
             let _ = writeln!(out, "{indent}    point3f[] points = [{}]", pts.join(", "));
             if has_uvs {
                 let _ = writeln!(out, "{indent}    texCoord2f[] primvars:st = [{}] (\n{indent}        interpolation = \"faceVarying\"\n{indent}    )", uvs.join(", "));
@@ -1797,12 +2251,36 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
         } else {
             let counts = vec!["3"; mesh_ref.tris.len()].join(", ");
             let _ = writeln!(out, "{indent}    int[] faceVertexCounts = [{counts}]");
-            let idxs: Vec<String> = mesh_ref.tris.iter().flat_map(|t| [t[0].to_string(), t[1].to_string(), t[2].to_string()]).collect();
-            let _ = writeln!(out, "{indent}    int[] faceVertexIndices = [{}]", idxs.join(", "));
-            let pts: Vec<String> = mesh_ref.verts.iter().map(|v| format!("({:.4}, {:.4}, {:.4})", v.x * scale, v.y * scale, v.z * scale)).collect();
+            let idxs: Vec<String> = mesh_ref
+                .tris
+                .iter()
+                .flat_map(|t| [t[0].to_string(), t[1].to_string(), t[2].to_string()])
+                .collect();
+            let _ = writeln!(
+                out,
+                "{indent}    int[] faceVertexIndices = [{}]",
+                idxs.join(", ")
+            );
+            let pts: Vec<String> = mesh_ref
+                .verts
+                .iter()
+                .map(|v| {
+                    format!(
+                        "({:.4}, {:.4}, {:.4})",
+                        v.x * scale,
+                        v.y * scale,
+                        v.z * scale
+                    )
+                })
+                .collect();
             let _ = writeln!(out, "{indent}    point3f[] points = [{}]", pts.join(", "));
             if has_uvs {
-                let uvs: Vec<String> = mesh_ref.uvs.iter().flat_map(|u3| u3.iter()).map(|u| format!("({:.4}, {:.4})", u.x, u.y)).collect();
+                let uvs: Vec<String> = mesh_ref
+                    .uvs
+                    .iter()
+                    .flat_map(|u3| u3.iter())
+                    .map(|u| format!("({:.4}, {:.4})", u.x, u.y))
+                    .collect();
                 let _ = writeln!(out, "{indent}    texCoord2f[] primvars:st = [{}] (\n{indent}        interpolation = \"faceVarying\"\n{indent}    )", uvs.join(", "));
             }
             if sub_used_mats.len() > 1 {
@@ -1845,7 +2323,9 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
         let _ = writeln!(
             out,
             "{indent}point3f physics:centerOfMass = ({:.6}, {:.6}, {:.6})",
-            bi.com.x * scale, bi.com.y * scale, bi.com.z * scale
+            bi.com.x * scale,
+            bi.com.y * scale,
+            bi.com.z * scale
         );
         let i_scale = scale * scale;
         let _ = writeln!(
@@ -1863,7 +2343,10 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
     };
 
     if part_ids.len() > 1 {
-        let valid_qr = asset.quad_report.as_deref().filter(|q| q.source_tris == m.tris.len());
+        let valid_qr = asset
+            .quad_report
+            .as_deref()
+            .filter(|q| q.source_tris == m.tris.len());
         for (idx, &pid) in part_ids.iter().enumerate() {
             let (sub, sub_qr) = if let Some(qr) = valid_qr {
                 extract_part_mesh_and_quads(m, qr, pid)
@@ -1899,11 +2382,37 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
                             s.push_str("                uniform token physics:approximation = \"convexHull\"\n");
                             s.push_str("                token purpose = \"guide\"\n");
                             let hcnt = vec!["3"; h.tris.len()].join(", ");
-                            let hidx: Vec<String> = h.tris.iter().flat_map(|t| [t[0].to_string(), t[1].to_string(), t[2].to_string()]).collect();
-                            let hpts: Vec<String> = h.verts.iter().map(|v| format!("({:.4}, {:.4}, {:.4})", v.x * scale, v.y * scale, v.z * scale)).collect();
-                            let _ = writeln!(s, "                int[] faceVertexCounts = [{hcnt}]");
-                            let _ = writeln!(s, "                int[] faceVertexIndices = [{}]", hidx.join(", "));
-                            let _ = writeln!(s, "                point3f[] points = [{}]", hpts.join(", "));
+                            let hidx: Vec<String> = h
+                                .tris
+                                .iter()
+                                .flat_map(|t| {
+                                    [t[0].to_string(), t[1].to_string(), t[2].to_string()]
+                                })
+                                .collect();
+                            let hpts: Vec<String> = h
+                                .verts
+                                .iter()
+                                .map(|v| {
+                                    format!(
+                                        "({:.4}, {:.4}, {:.4})",
+                                        v.x * scale,
+                                        v.y * scale,
+                                        v.z * scale
+                                    )
+                                })
+                                .collect();
+                            let _ =
+                                writeln!(s, "                int[] faceVertexCounts = [{hcnt}]");
+                            let _ = writeln!(
+                                s,
+                                "                int[] faceVertexIndices = [{}]",
+                                hidx.join(", ")
+                            );
+                            let _ = writeln!(
+                                s,
+                                "                point3f[] points = [{}]",
+                                hpts.join(", ")
+                            );
                             s.push_str("            }\n");
                         }
                         s.push_str("        }\n");
@@ -1922,10 +2431,29 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
         for (lod_name, lm) in asset.lods.iter() {
             let _ = writeln!(s, "        def Mesh \"{lod_name}\"\n        {{");
             let lcnt = vec!["3"; lm.tris.len()].join(", ");
-            let lidx: Vec<String> = lm.tris.iter().flat_map(|t| [t[0].to_string(), t[1].to_string(), t[2].to_string()]).collect();
-            let lpts: Vec<String> = lm.verts.iter().map(|v| format!("({:.4}, {:.4}, {:.4})", v.x * scale, v.y * scale, v.z * scale)).collect();
+            let lidx: Vec<String> = lm
+                .tris
+                .iter()
+                .flat_map(|t| [t[0].to_string(), t[1].to_string(), t[2].to_string()])
+                .collect();
+            let lpts: Vec<String> = lm
+                .verts
+                .iter()
+                .map(|v| {
+                    format!(
+                        "({:.4}, {:.4}, {:.4})",
+                        v.x * scale,
+                        v.y * scale,
+                        v.z * scale
+                    )
+                })
+                .collect();
             let _ = writeln!(s, "            int[] faceVertexCounts = [{lcnt}]");
-            let _ = writeln!(s, "            int[] faceVertexIndices = [{}]", lidx.join(", "));
+            let _ = writeln!(
+                s,
+                "            int[] faceVertexIndices = [{}]",
+                lidx.join(", ")
+            );
             let _ = writeln!(s, "            point3f[] points = [{}]", lpts.join(", "));
             s.push_str("        }\n");
         }
@@ -1942,13 +2470,34 @@ pub fn export_usda(asset: &AssetState, meters_per_unit: f64) -> String {
                         "        def Mesh \"{}\" (\n            prepend apiSchemas = [\"PhysicsCollisionAPI\", \"PhysicsMeshCollisionAPI\"]\n        )\n        {{",
                         h.name
                     );
-                    s.push_str("            uniform token physics:approximation = \"convexHull\"\n");
+                    s.push_str(
+                        "            uniform token physics:approximation = \"convexHull\"\n",
+                    );
                     s.push_str("            token purpose = \"guide\"\n");
                     let hcnt = vec!["3"; h.tris.len()].join(", ");
-                    let hidx: Vec<String> = h.tris.iter().flat_map(|t| [t[0].to_string(), t[1].to_string(), t[2].to_string()]).collect();
-                    let hpts: Vec<String> = h.verts.iter().map(|v| format!("({:.4}, {:.4}, {:.4})", v.x * scale, v.y * scale, v.z * scale)).collect();
+                    let hidx: Vec<String> = h
+                        .tris
+                        .iter()
+                        .flat_map(|t| [t[0].to_string(), t[1].to_string(), t[2].to_string()])
+                        .collect();
+                    let hpts: Vec<String> = h
+                        .verts
+                        .iter()
+                        .map(|v| {
+                            format!(
+                                "({:.4}, {:.4}, {:.4})",
+                                v.x * scale,
+                                v.y * scale,
+                                v.z * scale
+                            )
+                        })
+                        .collect();
                     let _ = writeln!(s, "            int[] faceVertexCounts = [{hcnt}]");
-                    let _ = writeln!(s, "            int[] faceVertexIndices = [{}]", hidx.join(", "));
+                    let _ = writeln!(
+                        s,
+                        "            int[] faceVertexIndices = [{}]",
+                        hidx.join(", ")
+                    );
                     let _ = writeln!(s, "            point3f[] points = [{}]", hpts.join(", "));
                     s.push_str("        }\n");
                 }
@@ -2160,8 +2709,16 @@ pub fn export_usdz(asset: &AssetState, meters_per_unit: f64) -> Vec<u8> {
             mat_block.push_str("                float inputs:metallic.connect = </Asset/BakedMaterials/BakedPBR/OrmTex.outputs:b>\n");
         } else {
             mat_block.push_str("                float inputs:occlusion.connect = </Asset/BakedMaterials/BakedPBR/AoTex.outputs:r>\n");
-            let _ = writeln!(mat_block, "                float inputs:roughness = {:.4}", primary_mat.roughness);
-            let _ = writeln!(mat_block, "                float inputs:metallic = {:.4}", primary_mat.metallic);
+            let _ = writeln!(
+                mat_block,
+                "                float inputs:roughness = {:.4}",
+                primary_mat.roughness
+            );
+            let _ = writeln!(
+                mat_block,
+                "                float inputs:metallic = {:.4}",
+                primary_mat.metallic
+            );
         }
         mat_block.push_str("                token outputs:surface\n");
         mat_block.push_str("            }\n");
@@ -2217,7 +2774,10 @@ pub fn export_godot_tscn(asset: &AssetState) -> String {
                 let parent = if let Some(ref pn) = h.part_name {
                     if !emitted_parts.contains(pn) {
                         emitted_parts.push(pn.clone());
-                        let _ = writeln!(nodes, "[node name=\"{pn}\" type=\"StaticBody3D\" parent=\".\"]\n");
+                        let _ = writeln!(
+                            nodes,
+                            "[node name=\"{pn}\" type=\"StaticBody3D\" parent=\".\"]\n"
+                        );
                     }
                     pn.as_str()
                 } else {
@@ -2256,7 +2816,10 @@ pub fn export_godot_tscn(asset: &AssetState) -> String {
             }
         }
     }
-    format!("[gd_scene load_steps={} format=3]\n\n{sub_res}{nodes}", sub_id + 1)
+    format!(
+        "[gd_scene load_steps={} format=3]\n\n{sub_res}{nodes}",
+        sub_id + 1
+    )
 }
 
 fn xml_escape(s: &str) -> String {
@@ -2277,9 +2840,19 @@ fn xml_escape(s: &str) -> String {
 fn sanitize_ident(raw: &str, fallback: &str) -> String {
     let s: String = raw
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
-    if s.is_empty() { fallback.to_string() } else { s }
+    if s.is_empty() {
+        fallback.to_string()
+    } else {
+        s
+    }
 }
 
 /// Export self-contained pure-Rust MuJoCo 3.x MJCF `.xml` with inline `<mesh>` visual/collision
@@ -2294,7 +2867,10 @@ pub fn export_mujoco_mjcf(asset: &AssetState) -> String {
     let model_name = xml_escape(&sanitize_ident(&m.name, "asset"));
     let mut s = String::with_capacity(m.verts.len() * 24 + 4096);
 
-    let _ = writeln!(s, "<!-- Exported by hullyeah (pure-Rust headless robotics/sim conditioner) -->");
+    let _ = writeln!(
+        s,
+        "<!-- Exported by hullyeah (pure-Rust headless robotics/sim conditioner) -->"
+    );
     let _ = writeln!(s, "<mujoco model=\"{model_name}\">");
     s.push_str("  <compiler angle=\"radian\" autolimits=\"true\"/>\n");
     s.push_str("  <default>\n");
@@ -2369,7 +2945,11 @@ pub fn export_mujoco_mjcf(asset: &AssetState) -> String {
     if let Some(ref hr) = asset.hull_report {
         for h in &hr.hulls {
             let hname = xml_escape(&sanitize_ident(&h.name, "hull"));
-            let _ = writeln!(s, "    <mesh name=\"{hname}\" vertex=\"{}\"/>", fmt_verts(&h.verts));
+            let _ = writeln!(
+                s,
+                "    <mesh name=\"{hname}\" vertex=\"{}\"/>",
+                fmt_verts(&h.verts)
+            );
         }
     }
     s.push_str("  </asset>\n");
@@ -2411,10 +2991,17 @@ pub fn export_mujoco_mjcf(asset: &AssetState) -> String {
                 .or_else(|| mat_names_xml.first())
                 .map(|x| x.as_str())
                 .unwrap_or("asset_pbr");
-            let _ = writeln!(s, "        <geom class=\"visual\" mesh=\"{vname}_vis\" material=\"{mat_ref}\"/>");
+            let _ = writeln!(
+                s,
+                "        <geom class=\"visual\" mesh=\"{vname}_vis\" material=\"{mat_ref}\"/>"
+            );
             if per_part_hulls {
                 if let Some(ref hr) = asset.hull_report {
-                    for h in hr.hulls.iter().filter(|h| h.part_name.as_deref() == Some(sub.name.as_str())) {
+                    for h in hr
+                        .hulls
+                        .iter()
+                        .filter(|h| h.part_name.as_deref() == Some(sub.name.as_str()))
+                    {
                         let hname = xml_escape(&sanitize_ident(&h.name, "hull"));
                         let _ = writeln!(s, "        <geom class=\"collision\" mesh=\"{hname}\"/>");
                     }
@@ -2435,15 +3022,24 @@ pub fn export_mujoco_mjcf(asset: &AssetState) -> String {
         let _ = writeln!(s, "    <body name=\"{model_name}\">");
         s.push_str("      <freejoint/>\n");
         write_inertial(&mut s, "      ", &phys.total);
-        let mat_ref = mat_names_xml.first().map(|x| x.as_str()).unwrap_or("asset_pbr");
-        let _ = writeln!(s, "      <geom class=\"visual\" mesh=\"{model_name}_vis\" material=\"{mat_ref}\"/>");
+        let mat_ref = mat_names_xml
+            .first()
+            .map(|x| x.as_str())
+            .unwrap_or("asset_pbr");
+        let _ = writeln!(
+            s,
+            "      <geom class=\"visual\" mesh=\"{model_name}_vis\" material=\"{mat_ref}\"/>"
+        );
         if let Some(ref hr) = asset.hull_report {
             for h in &hr.hulls {
                 let hname = xml_escape(&sanitize_ident(&h.name, "hull"));
                 let _ = writeln!(s, "      <geom class=\"collision\" mesh=\"{hname}\"/>");
             }
         } else {
-            let _ = writeln!(s, "      <geom class=\"collision\" mesh=\"{model_name}_vis\"/>");
+            let _ = writeln!(
+                s,
+                "      <geom class=\"collision\" mesh=\"{model_name}_vis\"/>"
+            );
         }
         s.push_str("    </body>\n");
     }
@@ -2465,7 +3061,10 @@ pub fn export_urdf(asset: &AssetState, mesh_prefix: &str) -> String {
     let mut s = String::with_capacity(2048);
 
     s.push_str("<?xml version=\"1.0\"?>\n");
-    let _ = writeln!(s, "<!-- Exported by hullyeah (exact polyhedral inertia + convex collision hulls) -->");
+    let _ = writeln!(
+        s,
+        "<!-- Exported by hullyeah (exact polyhedral inertia + convex collision hulls) -->"
+    );
     let _ = writeln!(s, "<robot name=\"{robot_name}\">");
 
     let mut mat_names_xml: Vec<String> = Vec::new();
@@ -2486,7 +3085,11 @@ pub fn export_urdf(asset: &AssetState, mesh_prefix: &str) -> String {
 
     let write_urdf_inertial = |out: &mut String, bi: &BodyInertia| {
         out.push_str("    <inertial>\n");
-        let _ = writeln!(out, "      <origin xyz=\"{:.6} {:.6} {:.6}\" rpy=\"0 0 0\"/>", bi.com.x, bi.com.y, bi.com.z);
+        let _ = writeln!(
+            out,
+            "      <origin xyz=\"{:.6} {:.6} {:.6}\" rpy=\"0 0 0\"/>",
+            bi.com.x, bi.com.y, bi.com.z
+        );
         let _ = writeln!(out, "      <mass value=\"{:.6}\"/>", bi.mass);
         let _ = writeln!(
             out,
@@ -2514,14 +3117,24 @@ pub fn export_urdf(asset: &AssetState, mesh_prefix: &str) -> String {
                 write_urdf_inertial(&mut s, p_bi);
             }
             s.push_str("    <visual>\n");
-            let _ = writeln!(s, "      <geometry><mesh filename=\"{mesh_prefix}{lname}.glb\"/></geometry>");
+            let _ = writeln!(
+                s,
+                "      <geometry><mesh filename=\"{mesh_prefix}{lname}.glb\"/></geometry>"
+            );
             let _ = writeln!(s, "      <material name=\"{mat_ref}\"/>");
             s.push_str("    </visual>\n");
             if let Some(ref hr) = asset.hull_report {
-                for h in hr.hulls.iter().filter(|h| h.part_name.as_deref() == Some(sub.name.as_str())) {
+                for h in hr
+                    .hulls
+                    .iter()
+                    .filter(|h| h.part_name.as_deref() == Some(sub.name.as_str()))
+                {
                     let hname = xml_escape(&sanitize_ident(&h.name, "hull"));
                     let _ = writeln!(s, "    <collision name=\"{hname}\">");
-                    let _ = writeln!(s, "      <geometry><mesh filename=\"{mesh_prefix}{hname}.stl\"/></geometry>");
+                    let _ = writeln!(
+                        s,
+                        "      <geometry><mesh filename=\"{mesh_prefix}{hname}.stl\"/></geometry>"
+                    );
                     s.push_str("    </collision>\n");
                 }
             }
@@ -2537,23 +3150,35 @@ pub fn export_urdf(asset: &AssetState, mesh_prefix: &str) -> String {
             }
         }
     } else {
-        let mat_ref = mat_names_xml.first().map(|x| x.as_str()).unwrap_or("asset_pbr");
+        let mat_ref = mat_names_xml
+            .first()
+            .map(|x| x.as_str())
+            .unwrap_or("asset_pbr");
         let _ = writeln!(s, "  <link name=\"{robot_name}\">");
         write_urdf_inertial(&mut s, &phys.total);
         s.push_str("    <visual>\n");
-        let _ = writeln!(s, "      <geometry><mesh filename=\"{mesh_prefix}{robot_name}.glb\"/></geometry>");
+        let _ = writeln!(
+            s,
+            "      <geometry><mesh filename=\"{mesh_prefix}{robot_name}.glb\"/></geometry>"
+        );
         let _ = writeln!(s, "      <material name=\"{mat_ref}\"/>");
         s.push_str("    </visual>\n");
         if let Some(ref hr) = asset.hull_report {
             for h in &hr.hulls {
                 let hname = xml_escape(&sanitize_ident(&h.name, "hull"));
                 let _ = writeln!(s, "    <collision name=\"{hname}\">");
-                let _ = writeln!(s, "      <geometry><mesh filename=\"{mesh_prefix}{hname}.stl\"/></geometry>");
+                let _ = writeln!(
+                    s,
+                    "      <geometry><mesh filename=\"{mesh_prefix}{hname}.stl\"/></geometry>"
+                );
                 s.push_str("    </collision>\n");
             }
         } else {
             s.push_str("    <collision>\n");
-            let _ = writeln!(s, "      <geometry><mesh filename=\"{mesh_prefix}{robot_name}.stl\"/></geometry>");
+            let _ = writeln!(
+                s,
+                "      <geometry><mesh filename=\"{mesh_prefix}{robot_name}.stl\"/></geometry>"
+            );
             s.push_str("    </collision>\n");
         }
         s.push_str("  </link>\n");
@@ -2581,7 +3206,11 @@ pub(crate) fn baked_corner_normals(verts: &[Vec3], tris: &[[usize; 3]]) -> Vec<[
 
 /// Compute crease-aware smooth corner normals (`[n0, n1, n2]` per triangle):
 /// faces sharing a vertex are averaged only when `dot(n_f, n_other) >= crease_cos` (e.g. cos(42°)).
-fn compute_crease_corner_normals(verts: &[Vec3], tris: &[[usize; 3]], crease_cos: f64) -> Vec<[Vec3; 3]> {
+fn compute_crease_corner_normals(
+    verts: &[Vec3],
+    tris: &[[usize; 3]],
+    crease_cos: f64,
+) -> Vec<[Vec3; 3]> {
     let mut f_norms: Vec<Vec3> = Vec::with_capacity(tris.len());
     let mut f_areas: Vec<f64> = Vec::with_capacity(tris.len());
     let mut v_tris: Vec<Vec<usize>> = vec![Vec::new(); verts.len()];
@@ -2589,7 +3218,11 @@ fn compute_crease_corner_normals(verts: &[Vec3], tris: &[[usize; 3]], crease_cos
     for (fi, &t) in tris.iter().enumerate() {
         let cr = (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]);
         let l = cr.len();
-        f_norms.push(if l > 1e-15 { cr / l } else { Vec3::new(0.0, 0.0, 1.0) });
+        f_norms.push(if l > 1e-15 {
+            cr / l
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        });
         f_areas.push(0.5 * l);
         v_tris[t[0]].push(fi);
         v_tris[t[1]].push(fi);
@@ -2757,7 +3390,11 @@ fn render_panel_gbuffer(
         let mut ph = vec![0.0_f32; npix];
         for idx in 0..npix {
             if depth[idx].is_finite() {
-                let mut n = Vec3::new(g_norm[idx][0] as f64, g_norm[idx][1] as f64, g_norm[idx][2] as f64);
+                let mut n = Vec3::new(
+                    g_norm[idx][0] as f64,
+                    g_norm[idx][1] as f64,
+                    g_norm[idx][2] as f64,
+                );
                 let mut ndv = n.dot(view);
                 if ndv < 0.0 {
                     n = n * -1.0;
@@ -2789,7 +3426,11 @@ fn render_panel_gbuffer(
     let l_rim = (right * -0.25 + up * 0.45 + forward * 0.86).norm();
     let lights = [
         (l_key, 2.2_f64, [1.0_f64, 244.0 / 255.0, 232.0 / 255.0]),
-        (l_fill, 0.75_f64, [220.0 / 255.0, 232.0 / 255.0, 245.0 / 255.0]),
+        (
+            l_fill,
+            0.75_f64,
+            [220.0 / 255.0, 232.0 / 255.0, 245.0 / 255.0],
+        ),
         (l_rim, 1.35_f64, [1.0_f64, 1.0, 1.0]),
     ];
     let r2 = 0.78_f64 * 0.78;
@@ -2804,7 +3445,11 @@ fn render_panel_gbuffer(
             if !d0.is_finite() {
                 continue;
             }
-            let mut n = Vec3::new(g_norm[idx][0] as f64, g_norm[idx][1] as f64, g_norm[idx][2] as f64);
+            let mut n = Vec3::new(
+                g_norm[idx][0] as f64,
+                g_norm[idx][1] as f64,
+                g_norm[idx][2] as f64,
+            );
             let mut ndv = n.dot(view);
             if ndv < 0.0 {
                 n = n * -1.0;
@@ -2835,7 +3480,8 @@ fn render_panel_gbuffer(
             }
             let ssao = (1.0 - 3.6 * occ / 12.0).clamp(0.30, 1.0);
             let ground_h = (g_wz[idx] as f64 - z_min).max(0.0);
-            let floor_vis = 1.0 - 0.55 * (-ground_h / (0.10 * diag)).exp() * 0.5 * (1.0 - n.z).clamp(0.0, 2.0);
+            let floor_vis =
+                1.0 - 0.55 * (-ground_h / (0.10 * diag)).exp() * 0.5 * (1.0 - n.z).clamp(0.0, 2.0);
             let ao = (ssao * floor_vis).clamp(0.22, 1.0);
             let h_val = g_h[idx] as f64;
             let cavity = (1.0 - 0.35 * (-h_val).max(0.0)).clamp(0.55, 1.0);
@@ -2859,19 +3505,30 @@ fn render_panel_gbuffer(
                     let alb = g_alb[idx];
                     let mut out_c = [0.0_f64; 3];
                     for c in 0..3 {
-                        let v = (alb[c] as f64) * (0.24 * ao + 1.45 * diff[c] * (0.58 + 0.42 * ao)) * cavity + fres;
+                        let v = (alb[c] as f64)
+                            * (0.24 * ao + 1.45 * diff[c] * (0.58 + 0.42 * ao))
+                            * cavity
+                            + fres;
                         out_c[c] = v / (1.0 + 0.28 * v);
                     }
                     out_c
                 }
                 StudioLens::Zebra => {
                     let ph = zebra_phase[idx] as f64;
-                    let gx = if px > 0 && px + 1 < vw && depth[idx - 1].is_finite() && depth[idx + 1].is_finite() {
+                    let gx = if px > 0
+                        && px + 1 < vw
+                        && depth[idx - 1].is_finite()
+                        && depth[idx + 1].is_finite()
+                    {
                         0.5 * (zebra_phase[idx + 1] - zebra_phase[idx - 1]) as f64
                     } else {
                         0.0
                     };
-                    let gy = if py > 0 && py + 1 < vh && depth[idx - vw].is_finite() && depth[idx + vw].is_finite() {
+                    let gy = if py > 0
+                        && py + 1 < vh
+                        && depth[idx - vw].is_finite()
+                        && depth[idx + vw].is_finite()
+                    {
                         0.5 * (zebra_phase[idx + vw] - zebra_phase[idx - vw]) as f64
                     } else {
                         0.0
@@ -2892,13 +3549,25 @@ fn render_panel_gbuffer(
                     let mid = [0.68, 0.65, 0.60];
                     let base = if t < 0.0 {
                         let s = -t;
-                        [mid[0] * (1.0 - s) + 0.08 * s, mid[1] * (1.0 - s) + 0.26 * s, mid[2] * (1.0 - s) + 0.72 * s]
+                        [
+                            mid[0] * (1.0 - s) + 0.08 * s,
+                            mid[1] * (1.0 - s) + 0.26 * s,
+                            mid[2] * (1.0 - s) + 0.72 * s,
+                        ]
                     } else {
                         let s = t;
-                        [mid[0] * (1.0 - s) + 0.76 * s, mid[1] * (1.0 - s) + 0.16 * s, mid[2] * (1.0 - s) + 0.09 * s]
+                        [
+                            mid[0] * (1.0 - s) + 0.76 * s,
+                            mid[1] * (1.0 - s) + 0.16 * s,
+                            mid[2] * (1.0 - s) + 0.09 * s,
+                        ]
                     };
                     let shade = 0.30 + 0.62 * n.dot(l_key).max(0.0) + 0.20 * n.dot(l_fill).max(0.0);
-                    [base[0] * shade * (0.55 + 0.45 * ao), base[1] * shade * (0.55 + 0.45 * ao), base[2] * shade * (0.55 + 0.45 * ao)]
+                    [
+                        base[0] * shade * (0.55 + 0.45 * ao),
+                        base[1] * shade * (0.55 + 0.45 * ao),
+                        base[2] * shade * (0.55 + 0.45 * ao),
+                    ]
                 }
             };
 
@@ -2918,10 +3587,16 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
     let mut rgb = vec![0u8; width * height * 3];
     for y in 0..height {
         let t = y as f32 / height.max(1) as f32;
-        let bg = [(18.0 + 10.0 * (1.0 - t)) as u8, (21.0 + 11.0 * (1.0 - t)) as u8, (27.0 + 12.0 * (1.0 - t)) as u8];
+        let bg = [
+            (18.0 + 10.0 * (1.0 - t)) as u8,
+            (21.0 + 11.0 * (1.0 - t)) as u8,
+            (27.0 + 12.0 * (1.0 - t)) as u8,
+        ];
         for x in 0..width {
             let o = (y * width + x) * 3;
-            rgb[o] = bg[0]; rgb[o + 1] = bg[1]; rgb[o + 2] = bg[2];
+            rgb[o] = bg[0];
+            rgb[o + 1] = bg[1];
+            rgb[o + 2] = bg[2];
         }
     }
 
@@ -2966,10 +3641,16 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
         let mut p = vec![0u8; pw * ph * 3];
         for py in 0..ph {
             let t = (y0 + py) as f32 / height.max(1) as f32;
-            let bg = [(18.0 + 10.0 * (1.0 - t)) as u8, (21.0 + 11.0 * (1.0 - t)) as u8, (27.0 + 12.0 * (1.0 - t)) as u8];
+            let bg = [
+                (18.0 + 10.0 * (1.0 - t)) as u8,
+                (21.0 + 11.0 * (1.0 - t)) as u8,
+                (27.0 + 12.0 * (1.0 - t)) as u8,
+            ];
             for px in 0..pw {
                 let o = (py * pw + px) * 3;
-                p[o] = bg[0]; p[o + 1] = bg[1]; p[o + 2] = bg[2];
+                p[o] = bg[0];
+                p[o + 1] = bg[1];
+                p[o + 2] = bg[2];
             }
         }
         p
@@ -2988,10 +3669,22 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
             let h1 = s.spawn(|| {
                 let mut buf = make_bg(0, hw, hh);
                 render_panel_gbuffer(
-                    &mut buf, hw, 0, 0, hw, hh, bb,
-                    &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                    Some(&vert_h_norm), tri_albedos.as_deref(), warm_clay,
-                    iso_fwd, up_z, StudioLens::StudioClay,
+                    &mut buf,
+                    hw,
+                    0,
+                    0,
+                    hw,
+                    hh,
+                    bb,
+                    &asset.mesh.verts,
+                    &asset.mesh.tris,
+                    &mesh_norms,
+                    Some(&vert_h_norm),
+                    tri_albedos.as_deref(),
+                    warm_clay,
+                    iso_fwd,
+                    up_z,
+                    StudioLens::StudioClay,
                 );
                 buf
             });
@@ -3000,8 +3693,14 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
                 let mut buf = make_bg(0, pw, hh);
                 if let Some(ref hr) = asset.hull_report {
                     const PALETTE: [[f32; 3]; 8] = [
-                        [0.14, 0.56, 0.34], [0.16, 0.42, 0.80], [0.80, 0.38, 0.12], [0.52, 0.26, 0.76],
-                        [0.78, 0.20, 0.28], [0.14, 0.62, 0.68], [0.64, 0.60, 0.14], [0.42, 0.52, 0.62],
+                        [0.14, 0.56, 0.34],
+                        [0.16, 0.42, 0.80],
+                        [0.80, 0.38, 0.12],
+                        [0.52, 0.26, 0.76],
+                        [0.78, 0.20, 0.28],
+                        [0.14, 0.62, 0.68],
+                        [0.64, 0.60, 0.14],
+                        [0.42, 0.52, 0.62],
                     ];
                     let mut hv: Vec<Vec3> = Vec::new();
                     let mut ht: Vec<[usize; 3]> = Vec::new();
@@ -3017,16 +3716,41 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
                     }
                     let h_norms = compute_crease_corner_normals(&hv, &ht, 0.99);
                     render_panel_gbuffer(
-                        &mut buf, pw, 0, 0, pw, hh, bb,
-                        &hv, &ht, &h_norms, None, Some(&ha), warm_clay,
-                        iso_fwd, up_z, StudioLens::StudioClay,
+                        &mut buf,
+                        pw,
+                        0,
+                        0,
+                        pw,
+                        hh,
+                        bb,
+                        &hv,
+                        &ht,
+                        &h_norms,
+                        None,
+                        Some(&ha),
+                        warm_clay,
+                        iso_fwd,
+                        up_z,
+                        StudioLens::StudioClay,
                     );
                 } else {
                     render_panel_gbuffer(
-                        &mut buf, pw, 0, 0, pw, hh, bb,
-                        &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                        Some(&vert_h_norm), None, warm_clay,
-                        iso_fwd, up_z, StudioLens::Zebra,
+                        &mut buf,
+                        pw,
+                        0,
+                        0,
+                        pw,
+                        hh,
+                        bb,
+                        &asset.mesh.verts,
+                        &asset.mesh.tris,
+                        &mesh_norms,
+                        Some(&vert_h_norm),
+                        None,
+                        warm_clay,
+                        iso_fwd,
+                        up_z,
+                        StudioLens::Zebra,
                     );
                 }
                 buf
@@ -3035,10 +3759,22 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
                 let ph = height - hh;
                 let mut buf = make_bg(hh, hw, ph);
                 render_panel_gbuffer(
-                    &mut buf, hw, 0, 0, hw, ph, bb,
-                    &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                    Some(&vert_h_norm), tri_albedos.as_deref(), warm_clay,
-                    Vec3::new(0.0, 1.0, 0.0), up_z, StudioLens::StudioClay,
+                    &mut buf,
+                    hw,
+                    0,
+                    0,
+                    hw,
+                    ph,
+                    bb,
+                    &asset.mesh.verts,
+                    &asset.mesh.tris,
+                    &mesh_norms,
+                    Some(&vert_h_norm),
+                    tri_albedos.as_deref(),
+                    warm_clay,
+                    Vec3::new(0.0, 1.0, 0.0),
+                    up_z,
+                    StudioLens::StudioClay,
                 );
                 buf
             });
@@ -3048,17 +3784,34 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
                     let ph = height - hh;
                     let mut buf = make_bg(hh, pw, ph);
                     render_panel_gbuffer(
-                        &mut buf, pw, 0, 0, pw, ph, bb,
-                        &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                        Some(&vert_h_norm), tri_albedos.as_deref(), warm_clay,
-                        Vec3::new(-1.0, 0.0, 0.0), up_z, StudioLens::StudioClay,
+                        &mut buf,
+                        pw,
+                        0,
+                        0,
+                        pw,
+                        ph,
+                        bb,
+                        &asset.mesh.verts,
+                        &asset.mesh.tris,
+                        &mesh_norms,
+                        Some(&vert_h_norm),
+                        tri_albedos.as_deref(),
+                        warm_clay,
+                        Vec3::new(-1.0, 0.0, 0.0),
+                        up_z,
+                        StudioLens::StudioClay,
                     );
                     buf
                 }))
             } else {
                 None
             };
-            (h1.join().unwrap(), h2.join().unwrap(), h3.join().unwrap(), h4.map(|h| h.join().unwrap()))
+            (
+                h1.join().unwrap(),
+                h2.join().unwrap(),
+                h3.join().unwrap(),
+                h4.map(|h| h.join().unwrap()),
+            )
         });
         blit_panel(&mut rgb, &p1, 0, 0, hw, hh);
         blit_panel(&mut rgb, &p2, hw, 0, width - hw, hh);
@@ -3078,19 +3831,39 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
                     let o = (py * width + px) * 3;
                     let border = px == ux0 || px == ux0 + sq - 1 || py == uy0 || py == uy0 + sq - 1;
                     if border {
-                        rgb[o] = 66; rgb[o + 1] = 84; rgb[o + 2] = 108;
+                        rgb[o] = 66;
+                        rgb[o + 1] = 84;
+                        rgb[o + 2] = 108;
                     } else {
-                        rgb[o] = 12; rgb[o + 1] = 16; rgb[o + 2] = 24;
+                        rgb[o] = 12;
+                        rgb[o + 1] = 16;
+                        rgb[o + 2] = 24;
                     }
                 }
             }
             for (ti, uv3) in asset.mesh.uvs.iter().enumerate() {
                 let p = |u: Vec2| -> (f64, f64, f64) {
-                    (ux0 as f64 + u.x * sq as f64, uy0 as f64 + (1.0 - u.y) * sq as f64, 0.0)
+                    (
+                        ux0 as f64 + u.x * sq as f64,
+                        uy0 as f64 + (1.0 - u.y) * sq as f64,
+                        0.0,
+                    )
                 };
                 let shade = 140 + ((ti * 37) % 85) as u8;
                 let col = [64, shade, 215];
-                raster_tri(&mut rgb, &mut zbuf, width, ux0, uy0, ux0 + sq, uy0 + sq, p(uv3[0]), p(uv3[1]), p(uv3[2]), col);
+                raster_tri(
+                    &mut rgb,
+                    &mut zbuf,
+                    width,
+                    ux0,
+                    uy0,
+                    ux0 + sq,
+                    uy0 + sq,
+                    p(uv3[0]),
+                    p(uv3[1]),
+                    p(uv3[2]),
+                    col,
+                );
             }
         }
     }
@@ -3099,15 +3872,33 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
     {
         let _ = (make_bg, blit_panel);
         render_panel_gbuffer(
-            &mut rgb, width, 0, 0, hw, hh, bb,
-            &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-            Some(&vert_h_norm), tri_albedos.as_deref(), warm_clay,
-            iso_fwd, up_z, StudioLens::StudioClay,
+            &mut rgb,
+            width,
+            0,
+            0,
+            hw,
+            hh,
+            bb,
+            &asset.mesh.verts,
+            &asset.mesh.tris,
+            &mesh_norms,
+            Some(&vert_h_norm),
+            tri_albedos.as_deref(),
+            warm_clay,
+            iso_fwd,
+            up_z,
+            StudioLens::StudioClay,
         );
         if let Some(ref hr) = asset.hull_report {
             const PALETTE: [[f32; 3]; 8] = [
-                [0.14, 0.56, 0.34], [0.16, 0.42, 0.80], [0.80, 0.38, 0.12], [0.52, 0.26, 0.76],
-                [0.78, 0.20, 0.28], [0.14, 0.62, 0.68], [0.64, 0.60, 0.14], [0.42, 0.52, 0.62],
+                [0.14, 0.56, 0.34],
+                [0.16, 0.42, 0.80],
+                [0.80, 0.38, 0.12],
+                [0.52, 0.26, 0.76],
+                [0.78, 0.20, 0.28],
+                [0.14, 0.62, 0.68],
+                [0.64, 0.60, 0.14],
+                [0.42, 0.52, 0.62],
             ];
             let mut hv: Vec<Vec3> = Vec::new();
             let mut ht: Vec<[usize; 3]> = Vec::new();
@@ -3123,23 +3914,60 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
             }
             let h_norms = compute_crease_corner_normals(&hv, &ht, 0.99);
             render_panel_gbuffer(
-                &mut rgb, width, hw, 0, width - hw, hh, bb,
-                &hv, &ht, &h_norms, None, Some(&ha), warm_clay,
-                iso_fwd, up_z, StudioLens::StudioClay,
+                &mut rgb,
+                width,
+                hw,
+                0,
+                width - hw,
+                hh,
+                bb,
+                &hv,
+                &ht,
+                &h_norms,
+                None,
+                Some(&ha),
+                warm_clay,
+                iso_fwd,
+                up_z,
+                StudioLens::StudioClay,
             );
         } else {
             render_panel_gbuffer(
-                &mut rgb, width, hw, 0, width - hw, hh, bb,
-                &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                Some(&vert_h_norm), None, warm_clay,
-                iso_fwd, up_z, StudioLens::Zebra,
+                &mut rgb,
+                width,
+                hw,
+                0,
+                width - hw,
+                hh,
+                bb,
+                &asset.mesh.verts,
+                &asset.mesh.tris,
+                &mesh_norms,
+                Some(&vert_h_norm),
+                None,
+                warm_clay,
+                iso_fwd,
+                up_z,
+                StudioLens::Zebra,
             );
         }
         render_panel_gbuffer(
-            &mut rgb, width, 0, hh, hw, height - hh, bb,
-            &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-            Some(&vert_h_norm), tri_albedos.as_deref(), warm_clay,
-            Vec3::new(0.0, 1.0, 0.0), up_z, StudioLens::StudioClay,
+            &mut rgb,
+            width,
+            0,
+            hh,
+            hw,
+            height - hh,
+            bb,
+            &asset.mesh.verts,
+            &asset.mesh.tris,
+            &mesh_norms,
+            Some(&vert_h_norm),
+            tri_albedos.as_deref(),
+            warm_clay,
+            Vec3::new(0.0, 1.0, 0.0),
+            up_z,
+            StudioLens::StudioClay,
         );
         if asset.mesh.has_uvs() {
             let mut zbuf = vec![f64::INFINITY; width * height];
@@ -3154,26 +3982,58 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
                     let o = (py * width + px) * 3;
                     let border = px == ux0 || px == ux0 + sq - 1 || py == uy0 || py == uy0 + sq - 1;
                     if border {
-                        rgb[o] = 66; rgb[o + 1] = 84; rgb[o + 2] = 108;
+                        rgb[o] = 66;
+                        rgb[o + 1] = 84;
+                        rgb[o + 2] = 108;
                     } else {
-                        rgb[o] = 12; rgb[o + 1] = 16; rgb[o + 2] = 24;
+                        rgb[o] = 12;
+                        rgb[o + 1] = 16;
+                        rgb[o + 2] = 24;
                     }
                 }
             }
             for (ti, uv3) in asset.mesh.uvs.iter().enumerate() {
                 let p = |u: Vec2| -> (f64, f64, f64) {
-                    (ux0 as f64 + u.x * sq as f64, uy0 as f64 + (1.0 - u.y) * sq as f64, 0.0)
+                    (
+                        ux0 as f64 + u.x * sq as f64,
+                        uy0 as f64 + (1.0 - u.y) * sq as f64,
+                        0.0,
+                    )
                 };
                 let shade = 140 + ((ti * 37) % 85) as u8;
                 let col = [64, shade, 215];
-                raster_tri(&mut rgb, &mut zbuf, width, ux0, uy0, ux0 + sq, uy0 + sq, p(uv3[0]), p(uv3[1]), p(uv3[2]), col);
+                raster_tri(
+                    &mut rgb,
+                    &mut zbuf,
+                    width,
+                    ux0,
+                    uy0,
+                    ux0 + sq,
+                    uy0 + sq,
+                    p(uv3[0]),
+                    p(uv3[1]),
+                    p(uv3[2]),
+                    col,
+                );
             }
         } else {
             render_panel_gbuffer(
-                &mut rgb, width, hw, hh, width - hw, height - hh, bb,
-                &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                Some(&vert_h_norm), tri_albedos.as_deref(), warm_clay,
-                Vec3::new(-1.0, 0.0, 0.0), up_z, StudioLens::StudioClay,
+                &mut rgb,
+                width,
+                hw,
+                hh,
+                width - hw,
+                height - hh,
+                bb,
+                &asset.mesh.verts,
+                &asset.mesh.tris,
+                &mesh_norms,
+                Some(&vert_h_norm),
+                tri_albedos.as_deref(),
+                warm_clay,
+                Vec3::new(-1.0, 0.0, 0.0),
+                up_z,
+                StudioLens::StudioClay,
             );
         }
     }
@@ -3181,11 +4041,15 @@ pub fn export_studio_png(asset: &AssetState, width: usize, height: usize) -> Vec
     // Crisp panel dividers
     for x in 0..width {
         let o = (hh * width + x) * 3;
-        rgb[o] = 48; rgb[o + 1] = 60; rgb[o + 2] = 78;
+        rgb[o] = 48;
+        rgb[o + 1] = 60;
+        rgb[o + 2] = 78;
     }
     for y in 0..height {
         let o = (y * width + hw) * 3;
-        rgb[o] = 48; rgb[o + 1] = 60; rgb[o + 2] = 78;
+        rgb[o] = 48;
+        rgb[o + 1] = 60;
+        rgb[o + 2] = 78;
     }
 
     encode_png_rgb(&rgb, width as u32, height as u32)
@@ -3198,10 +4062,16 @@ pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<
     let mut rgb = vec![0u8; width * height * 3];
     for y in 0..height {
         let t = y as f32 / height.max(1) as f32;
-        let bg = [(18.0 + 10.0 * (1.0 - t)) as u8, (21.0 + 11.0 * (1.0 - t)) as u8, (27.0 + 12.0 * (1.0 - t)) as u8];
+        let bg = [
+            (18.0 + 10.0 * (1.0 - t)) as u8,
+            (21.0 + 11.0 * (1.0 - t)) as u8,
+            (27.0 + 12.0 * (1.0 - t)) as u8,
+        ];
         for x in 0..width {
             let o = (y * width + x) * 3;
-            rgb[o] = bg[0]; rgb[o + 1] = bg[1]; rgb[o + 2] = bg[2];
+            rgb[o] = bg[0];
+            rgb[o + 1] = bg[1];
+            rgb[o + 2] = bg[2];
         }
     }
 
@@ -3235,10 +4105,16 @@ pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<
         let mut p = vec![0u8; pw * ph * 3];
         for py in 0..ph {
             let t = (y0 + py) as f32 / height.max(1) as f32;
-            let bg = [(18.0 + 10.0 * (1.0 - t)) as u8, (21.0 + 11.0 * (1.0 - t)) as u8, (27.0 + 12.0 * (1.0 - t)) as u8];
+            let bg = [
+                (18.0 + 10.0 * (1.0 - t)) as u8,
+                (21.0 + 11.0 * (1.0 - t)) as u8,
+                (27.0 + 12.0 * (1.0 - t)) as u8,
+            ];
             for px in 0..pw {
                 let o = (py * pw + px) * 3;
-                p[o] = bg[0]; p[o + 1] = bg[1]; p[o + 2] = bg[2];
+                p[o] = bg[0];
+                p[o + 1] = bg[1];
+                p[o + 2] = bg[2];
             }
         }
         p
@@ -3249,10 +4125,22 @@ pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<
         let h1 = s.spawn(|| {
             let mut buf = make_bg(0, hw, hh);
             render_panel_gbuffer(
-                &mut buf, hw, 0, 0, hw, hh, bb,
-                &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                Some(&vert_h_norm), None, warm_clay,
-                iso_front, up_z, StudioLens::Zebra,
+                &mut buf,
+                hw,
+                0,
+                0,
+                hw,
+                hh,
+                bb,
+                &asset.mesh.verts,
+                &asset.mesh.tris,
+                &mesh_norms,
+                Some(&vert_h_norm),
+                None,
+                warm_clay,
+                iso_front,
+                up_z,
+                StudioLens::Zebra,
             );
             buf
         });
@@ -3260,10 +4148,22 @@ pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<
             let pw = width - hw;
             let mut buf = make_bg(0, pw, hh);
             render_panel_gbuffer(
-                &mut buf, pw, 0, 0, pw, hh, bb,
-                &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                Some(&vert_h_norm), None, warm_clay,
-                iso_rear, up_z, StudioLens::Zebra,
+                &mut buf,
+                pw,
+                0,
+                0,
+                pw,
+                hh,
+                bb,
+                &asset.mesh.verts,
+                &asset.mesh.tris,
+                &mesh_norms,
+                Some(&vert_h_norm),
+                None,
+                warm_clay,
+                iso_rear,
+                up_z,
+                StudioLens::Zebra,
             );
             buf
         });
@@ -3271,10 +4171,22 @@ pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<
             let ph = height - hh;
             let mut buf = make_bg(hh, hw, ph);
             render_panel_gbuffer(
-                &mut buf, hw, 0, 0, hw, ph, bb,
-                &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                Some(&vert_h_norm), None, warm_clay,
-                iso_front, up_z, StudioLens::ContactAo,
+                &mut buf,
+                hw,
+                0,
+                0,
+                hw,
+                ph,
+                bb,
+                &asset.mesh.verts,
+                &asset.mesh.tris,
+                &mesh_norms,
+                Some(&vert_h_norm),
+                None,
+                warm_clay,
+                iso_front,
+                up_z,
+                StudioLens::ContactAo,
             );
             buf
         });
@@ -3283,14 +4195,31 @@ pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<
             let ph = height - hh;
             let mut buf = make_bg(hh, pw, ph);
             render_panel_gbuffer(
-                &mut buf, pw, 0, 0, pw, ph, bb,
-                &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-                Some(&vert_h_norm), None, warm_clay,
-                iso_front, up_z, StudioLens::CurvatureH,
+                &mut buf,
+                pw,
+                0,
+                0,
+                pw,
+                ph,
+                bb,
+                &asset.mesh.verts,
+                &asset.mesh.tris,
+                &mesh_norms,
+                Some(&vert_h_norm),
+                None,
+                warm_clay,
+                iso_front,
+                up_z,
+                StudioLens::CurvatureH,
             );
             buf
         });
-        (h1.join().unwrap(), h2.join().unwrap(), h3.join().unwrap(), h4.join().unwrap())
+        (
+            h1.join().unwrap(),
+            h2.join().unwrap(),
+            h3.join().unwrap(),
+            h4.join().unwrap(),
+        )
     });
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -3303,38 +4232,90 @@ pub fn export_zebra_png(asset: &AssetState, width: usize, height: usize) -> Vec<
     {
         let _ = (blit_panel, make_bg);
         render_panel_gbuffer(
-            &mut rgb, width, 0, 0, hw, hh, bb,
-            &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-            Some(&vert_h_norm), None, warm_clay,
-            iso_front, up_z, StudioLens::Zebra,
+            &mut rgb,
+            width,
+            0,
+            0,
+            hw,
+            hh,
+            bb,
+            &asset.mesh.verts,
+            &asset.mesh.tris,
+            &mesh_norms,
+            Some(&vert_h_norm),
+            None,
+            warm_clay,
+            iso_front,
+            up_z,
+            StudioLens::Zebra,
         );
         render_panel_gbuffer(
-            &mut rgb, width, hw, 0, width - hw, hh, bb,
-            &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-            Some(&vert_h_norm), None, warm_clay,
-            iso_rear, up_z, StudioLens::Zebra,
+            &mut rgb,
+            width,
+            hw,
+            0,
+            width - hw,
+            hh,
+            bb,
+            &asset.mesh.verts,
+            &asset.mesh.tris,
+            &mesh_norms,
+            Some(&vert_h_norm),
+            None,
+            warm_clay,
+            iso_rear,
+            up_z,
+            StudioLens::Zebra,
         );
         render_panel_gbuffer(
-            &mut rgb, width, 0, hh, hw, height - hh, bb,
-            &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-            Some(&vert_h_norm), None, warm_clay,
-            iso_front, up_z, StudioLens::ContactAo,
+            &mut rgb,
+            width,
+            0,
+            hh,
+            hw,
+            height - hh,
+            bb,
+            &asset.mesh.verts,
+            &asset.mesh.tris,
+            &mesh_norms,
+            Some(&vert_h_norm),
+            None,
+            warm_clay,
+            iso_front,
+            up_z,
+            StudioLens::ContactAo,
         );
         render_panel_gbuffer(
-            &mut rgb, width, hw, hh, width - hw, height - hh, bb,
-            &asset.mesh.verts, &asset.mesh.tris, &mesh_norms,
-            Some(&vert_h_norm), None, warm_clay,
-            iso_front, up_z, StudioLens::CurvatureH,
+            &mut rgb,
+            width,
+            hw,
+            hh,
+            width - hw,
+            height - hh,
+            bb,
+            &asset.mesh.verts,
+            &asset.mesh.tris,
+            &mesh_norms,
+            Some(&vert_h_norm),
+            None,
+            warm_clay,
+            iso_front,
+            up_z,
+            StudioLens::CurvatureH,
         );
     }
 
     for x in 0..width {
         let o = (hh * width + x) * 3;
-        rgb[o] = 48; rgb[o + 1] = 60; rgb[o + 2] = 78;
+        rgb[o] = 48;
+        rgb[o + 1] = 60;
+        rgb[o + 2] = 78;
     }
     for y in 0..height {
         let o = (y * width + hw) * 3;
-        rgb[o] = 48; rgb[o + 1] = 60; rgb[o + 2] = 78;
+        rgb[o] = 48;
+        rgb[o + 1] = 60;
+        rgb[o + 2] = 78;
     }
 
     encode_png_rgb(&rgb, width as u32, height as u32)
@@ -3350,7 +4331,11 @@ pub fn export_svg_sheet(asset: &AssetState) -> String {
     s.push_str(r##"<rect x="560" y="64" width="420" height="532" rx="8" fill="#131922" stroke="#283445"/>"##);
 
     let wt_col = if st.watertight { "#3fb950" } else { "#f85149" };
-    let wt_txt = if st.watertight { "WT=OK (MANIFOLD)" } else { "OPEN / NON-MANIFOLD" };
+    let wt_txt = if st.watertight {
+        "WT=OK (MANIFOLD)"
+    } else {
+        "OPEN / NON-MANIFOLD"
+    };
     let _ = write!(
         s,
         r##"<text x="24" y="40" fill="#e6edf3" font-family="monospace" font-size="20" font-weight="bold">HULLYEAH ASSET CONDITIONING SHEET</text>
@@ -3360,12 +4345,17 @@ pub fn export_svg_sheet(asset: &AssetState) -> String {
     );
 
     // Draw UV triangles inside [48..512] x [112..576] (464x464)
-    s.push_str(r##"<rect x="48" y="112" width="464" height="464" fill="#0b0f16" stroke="#30363d"/>"##);
+    s.push_str(
+        r##"<rect x="48" y="112" width="464" height="464" fill="#0b0f16" stroke="#30363d"/>"##,
+    );
     if asset.mesh.has_uvs() {
         for uv3 in &asset.mesh.uvs {
-            let x0 = 48.0 + uv3[0].x * 464.0; let y0 = 576.0 - uv3[0].y * 464.0;
-            let x1 = 48.0 + uv3[1].x * 464.0; let y1 = 576.0 - uv3[1].y * 464.0;
-            let x2 = 48.0 + uv3[2].x * 464.0; let y2 = 576.0 - uv3[2].y * 464.0;
+            let x0 = 48.0 + uv3[0].x * 464.0;
+            let y0 = 576.0 - uv3[0].y * 464.0;
+            let x1 = 48.0 + uv3[1].x * 464.0;
+            let y1 = 576.0 - uv3[1].y * 464.0;
+            let x2 = 48.0 + uv3[2].x * 464.0;
+            let y2 = 576.0 - uv3[2].y * 464.0;
             let _ = write!(
                 s,
                 r##"<polygon points="{x0:.1},{y0:.1} {x1:.1},{y1:.1} {x2:.1},{y2:.1}" fill="#388bfd" fill-opacity="0.32" stroke="#58a6ff" stroke-width="0.6"/>"##
@@ -3379,28 +4369,67 @@ pub fn export_svg_sheet(asset: &AssetState) -> String {
     let mut lines = vec![
         format!("Asset: {}", asset.mesh.name),
         format!("Mesh: V={} F={} E={}", st.verts, st.tris, st.edges),
-        format!("Topology: WT={} B={} NM={} C={}", if st.watertight { "ok" } else { "no" }, st.boundary_edges, st.non_manifold_edges, st.components),
-        format!("Volume: {:.4} m³ | Area: {:.3} m²", st.signed_volume, st.surface_area),
-        format!("Size: [{:.2} × {:.2} × {:.2} m] Grounded={}", sz.x, sz.y, sz.z, st.grounded),
+        format!(
+            "Topology: WT={} B={} NM={} C={}",
+            if st.watertight { "ok" } else { "no" },
+            st.boundary_edges,
+            st.non_manifold_edges,
+            st.components
+        ),
+        format!(
+            "Volume: {:.4} m³ | Area: {:.3} m²",
+            st.signed_volume, st.surface_area
+        ),
+        format!(
+            "Size: [{:.2} × {:.2} × {:.2} m] Grounded={}",
+            sz.x, sz.y, sz.z, st.grounded
+        ),
     ];
     if let Some(ref uv) = asset.uv_report {
-        lines.push(format!("UV Atlas: charts={} coverage={:.1}% overlap={}", uv.charts, uv.coverage * 100.0, uv.overlapping_charts));
+        lines.push(format!(
+            "UV Atlas: charts={} coverage={:.1}% overlap={}",
+            uv.charts,
+            uv.coverage * 100.0,
+            uv.overlapping_charts
+        ));
     }
     if !asset.lods.is_empty() {
-        let lod_s = asset.lods.iter().map(|(n, m)| format!("{n}:{}t", m.tris.len())).collect::<Vec<_>>().join(" ");
+        let lod_s = asset
+            .lods
+            .iter()
+            .map(|(n, m)| format!("{n}:{}t", m.tris.len()))
+            .collect::<Vec<_>>()
+            .join(" ");
         lines.push(format!("LODs: {lod_s}"));
     }
     if let Some(ref hr) = asset.hull_report {
-        lines.push(format!("Hulls: {} (max_v={}, concavity={:.1}%)", hr.hulls.len(), hr.max_verts_per_hull, hr.concavity_ratio * 100.0));
-        lines.push(format!("Hull Vol: {:.4} m³ vs Mesh {:.4} m³", hr.total_hull_volume, hr.mesh_volume));
+        lines.push(format!(
+            "Hulls: {} (max_v={}, concavity={:.1}%)",
+            hr.hulls.len(),
+            hr.max_verts_per_hull,
+            hr.concavity_ratio * 100.0
+        ));
+        lines.push(format!(
+            "Hull Vol: {:.4} m³ vs Mesh {:.4} m³",
+            hr.total_hull_volume, hr.mesh_volume
+        ));
         for h in hr.hulls.iter().take(10) {
-            lines.push(format!("  • {} V={} F={} vol={:.4}", h.name, h.verts.len(), h.tris.len(), h.volume));
+            lines.push(format!(
+                "  • {} V={} F={} vol={:.4}",
+                h.name,
+                h.verts.len(),
+                h.tris.len(),
+                h.volume
+            ));
         }
     }
 
     let mut y = 130;
     for l in lines {
-        let _ = write!(s, r##"<text x="580" y="{y}" fill="#c9d1d9" font-family="monospace" font-size="12">{l}</text>"##);
+        let _ = write!(
+            s,
+            r##"<text x="580" y="{y}" fill="#c9d1d9" font-family="monospace" font-size="12">{l}</text>"##
+        );
         y += 24;
     }
     s.push_str("</svg>\n");
@@ -3421,15 +4450,27 @@ fn raster_tri(
     col: [u8; 3],
 ) {
     let min_x = a.0.min(b.0).min(c.0).floor().max(cx0 as f64) as usize;
-    let max_x = a.0.max(b.0).max(c.0).ceil().min(cx1.saturating_sub(1) as f64) as usize;
+    let max_x =
+        a.0.max(b.0)
+            .max(c.0)
+            .ceil()
+            .min(cx1.saturating_sub(1) as f64) as usize;
     let min_y = a.1.min(b.1).min(c.1).floor().max(cy0 as f64) as usize;
-    let max_y = a.1.max(b.1).max(c.1).ceil().min(cy1.saturating_sub(1) as f64) as usize;
-    if min_x > max_x || min_y > max_y { return; }
+    let max_y =
+        a.1.max(b.1)
+            .max(c.1)
+            .ceil()
+            .min(cy1.saturating_sub(1) as f64) as usize;
+    if min_x > max_x || min_y > max_y {
+        return;
+    }
     let edge = |p: (f64, f64), q: (f64, f64), r: (f64, f64)| -> f64 {
         (r.0 - p.0) * (q.1 - p.1) - (r.1 - p.1) * (q.0 - p.0)
     };
     let area = edge((a.0, a.1), (b.0, b.1), (c.0, c.1));
-    if area.abs() < 1e-6 { return; }
+    if area.abs() < 1e-6 {
+        return;
+    }
     let inv = 1.0 / area;
     for py in min_y..=max_y {
         for px in min_x..=max_x {
@@ -3521,19 +4562,34 @@ enum JVal {
 
 impl JVal {
     fn get(&self, k: &str) -> Option<&JVal> {
-        match self { JVal::Obj(m) => m.get(k), _ => None }
+        match self {
+            JVal::Obj(m) => m.get(k),
+            _ => None,
+        }
     }
     fn as_arr(&self) -> Option<&[JVal]> {
-        match self { JVal::Arr(v) => Some(v), _ => None }
+        match self {
+            JVal::Arr(v) => Some(v),
+            _ => None,
+        }
     }
     fn as_str(&self) -> Option<&str> {
-        match self { JVal::Str(s) => Some(s), _ => None }
+        match self {
+            JVal::Str(s) => Some(s),
+            _ => None,
+        }
     }
     fn as_f64(&self) -> Option<f64> {
-        match self { JVal::Num(n) if n.is_finite() => Some(*n), _ => None }
+        match self {
+            JVal::Num(n) if n.is_finite() => Some(*n),
+            _ => None,
+        }
     }
     fn as_usize(&self) -> Option<usize> {
-        match self { JVal::Num(n) if *n >= 0.0 && n.is_finite() => Some(*n as usize), _ => None }
+        match self {
+            JVal::Num(n) if *n >= 0.0 && n.is_finite() => Some(*n as usize),
+            _ => None,
+        }
     }
 }
 
@@ -3544,7 +4600,9 @@ fn parse_json(s: &str) -> Result<JVal, String> {
 }
 
 fn skip_jws(b: &[u8], i: &mut usize) {
-    while *i < b.len() && matches!(b[*i], b' ' | b'\n' | b'\r' | b'\t') { *i += 1; }
+    while *i < b.len() && matches!(b[*i], b' ' | b'\n' | b'\r' | b'\t') {
+        *i += 1;
+    }
 }
 
 fn parse_jval(b: &[u8], i: &mut usize, depth: usize) -> Result<JVal, String> {
@@ -3552,22 +4610,35 @@ fn parse_jval(b: &[u8], i: &mut usize, depth: usize) -> Result<JVal, String> {
         return Err("GLB JSON nesting limit exceeded".into());
     }
     skip_jws(b, i);
-    if *i >= b.len() { return Err("unexpected EOF in GLB JSON".into()); }
+    if *i >= b.len() {
+        return Err("unexpected EOF in GLB JSON".into());
+    }
     match b[*i] {
         b'{' => {
             *i += 1;
             let mut m = BTreeMap::new();
             loop {
                 skip_jws(b, i);
-                if *i >= b.len() { return Err("unterminated object in GLB JSON".into()); }
-                if b[*i] == b'}' { *i += 1; return Ok(JVal::Obj(m)); }
+                if *i >= b.len() {
+                    return Err("unterminated object in GLB JSON".into());
+                }
+                if b[*i] == b'}' {
+                    *i += 1;
+                    return Ok(JVal::Obj(m));
+                }
                 let k = parse_jstr(b, i)?;
                 skip_jws(b, i);
-                if *i < b.len() && b[*i] == b':' { *i += 1; } else { return Err("expected ':' in GLB JSON".into()); }
+                if *i < b.len() && b[*i] == b':' {
+                    *i += 1;
+                } else {
+                    return Err("expected ':' in GLB JSON".into());
+                }
                 let v = parse_jval(b, i, depth + 1)?;
                 m.insert(k, v);
                 skip_jws(b, i);
-                if *i < b.len() && b[*i] == b',' { *i += 1; }
+                if *i < b.len() && b[*i] == b',' {
+                    *i += 1;
+                }
             }
         }
         b'[' => {
@@ -3575,37 +4646,65 @@ fn parse_jval(b: &[u8], i: &mut usize, depth: usize) -> Result<JVal, String> {
             let mut arr = Vec::new();
             loop {
                 skip_jws(b, i);
-                if *i >= b.len() { return Err("unterminated array in GLB JSON".into()); }
-                if b[*i] == b']' { *i += 1; return Ok(JVal::Arr(arr)); }
+                if *i >= b.len() {
+                    return Err("unterminated array in GLB JSON".into());
+                }
+                if b[*i] == b']' {
+                    *i += 1;
+                    return Ok(JVal::Arr(arr));
+                }
                 arr.push(parse_jval(b, i, depth + 1)?);
                 skip_jws(b, i);
-                if *i < b.len() && b[*i] == b',' { *i += 1; }
+                if *i < b.len() && b[*i] == b',' {
+                    *i += 1;
+                }
             }
         }
         b'"' => Ok(JVal::Str(parse_jstr(b, i)?)),
-        b't' if b[*i..].starts_with(b"true") => { *i += 4; Ok(JVal::Bool(true)) }
-        b'f' if b[*i..].starts_with(b"false") => { *i += 5; Ok(JVal::Bool(false)) }
-        b'n' if b[*i..].starts_with(b"null") => { *i += 4; Ok(JVal::Null) }
+        b't' if b[*i..].starts_with(b"true") => {
+            *i += 4;
+            Ok(JVal::Bool(true))
+        }
+        b'f' if b[*i..].starts_with(b"false") => {
+            *i += 5;
+            Ok(JVal::Bool(false))
+        }
+        b'n' if b[*i..].starts_with(b"null") => {
+            *i += 4;
+            Ok(JVal::Null)
+        }
         _ => {
             let start = *i;
-            while *i < b.len() && matches!(b[*i], b'-' | b'+' | b'0'..=b'9' | b'.' | b'e' | b'E') { *i += 1; }
-            if *i == start { return Err("unexpected token in GLB JSON".into()); }
-            let n: f64 = std::str::from_utf8(&b[start..*i]).unwrap_or("0").parse().map_err(|_| "bad number in GLB JSON")?;
+            while *i < b.len() && matches!(b[*i], b'-' | b'+' | b'0'..=b'9' | b'.' | b'e' | b'E') {
+                *i += 1;
+            }
+            if *i == start {
+                return Err("unexpected token in GLB JSON".into());
+            }
+            let n: f64 = std::str::from_utf8(&b[start..*i])
+                .unwrap_or("0")
+                .parse()
+                .map_err(|_| "bad number in GLB JSON")?;
             Ok(JVal::Num(n))
         }
     }
 }
 
 fn parse_jstr(b: &[u8], i: &mut usize) -> Result<String, String> {
-    if *i >= b.len() || b[*i] != b'"' { return Err("expected string in GLB JSON".into()); }
+    if *i >= b.len() || b[*i] != b'"' {
+        return Err("expected string in GLB JSON".into());
+    }
     *i += 1;
     let mut out = String::new();
     while *i < b.len() {
         let c = b[*i];
         *i += 1;
-        if c == b'"' { return Ok(out); }
+        if c == b'"' {
+            return Ok(out);
+        }
         if c == b'\\' && *i < b.len() {
-            let esc = b[*i]; *i += 1;
+            let esc = b[*i];
+            *i += 1;
             match esc {
                 b'n' => out.push('\n'),
                 b'r' => out.push('\r'),

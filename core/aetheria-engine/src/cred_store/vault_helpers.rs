@@ -109,8 +109,10 @@ pub fn read_windows_generic_credential(target: &str) -> Option<String> {
         }
         let cred = &*pcred;
         let result = if !cred.credential_blob.is_null() && cred.credential_blob_size > 0 {
-            let slice =
-                std::slice::from_raw_parts(cred.credential_blob, cred.credential_blob_size as usize);
+            let slice = std::slice::from_raw_parts(
+                cred.credential_blob,
+                cred.credential_blob_size as usize,
+            );
             Some(String::from_utf8_lossy(slice).to_string())
         } else {
             None
@@ -124,4 +126,3 @@ pub fn read_windows_generic_credential(target: &str) -> Option<String> {
 pub fn read_windows_generic_credential(_target: &str) -> Option<String> {
     None
 }
-

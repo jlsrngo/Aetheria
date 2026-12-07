@@ -85,7 +85,10 @@ pub fn lint_parametric_mesh(
             "EMPTY_GEOMETRY",
             &spec.id,
             None,
-            format!("generator '{}' produced empty mesh ({}v/{}t)", spec.id, v_count, t_count),
+            format!(
+                "generator '{}' produced empty mesh ({}v/{}t)",
+                spec.id, v_count, t_count
+            ),
             "Ensure generator dimensions and profile/path parameters produce non-empty geometry.",
         );
     }
@@ -97,17 +100,19 @@ pub fn lint_parametric_mesh(
             "BUDGET_EXCEEDED",
             &spec.id,
             None,
-            format!("generator '{}' exceeds budget ({}v/{}t)", spec.id, v_count, t_count),
+            format!(
+                "generator '{}' exceeds budget ({}v/{}t)",
+                spec.id, v_count, t_count
+            ),
             "Reduce segment counts, repeat_grid counts, or subdivision levels.",
         );
     }
 
     let inv = forma_check_invariants(mesh);
     if inv.nan_verts > 0
-        || mesh
-            .vertices
-            .iter()
-            .any(|v| !v.pos.iter().all(|x| x.is_finite()) || !v.normal.iter().all(|x| x.is_finite()))
+        || mesh.vertices.iter().any(|v| {
+            !v.pos.iter().all(|x| x.is_finite()) || !v.normal.iter().all(|x| x.is_finite())
+        })
     {
         push_diag(
             &mut findings,
@@ -116,7 +121,10 @@ pub fn lint_parametric_mesh(
             "NON_FINITE_VERTEX",
             &spec.id,
             None,
-            format!("generator '{}' has non-finite vertex/normal coordinates (nan_verts={})", spec.id, inv.nan_verts),
+            format!(
+                "generator '{}' has non-finite vertex/normal coordinates (nan_verts={})",
+                spec.id, inv.nan_verts
+            ),
             "Check for division by zero or NaN/Inf in transform or profile parameters.",
         );
     }
@@ -137,17 +145,17 @@ pub fn lint_parametric_mesh(
             "INVALID_NORMAL",
             &spec.id,
             None,
-            format!("generator '{}' has {} vertices with non-unit/zero normals", spec.id, non_unit_normals),
+            format!(
+                "generator '{}' has {} vertices with non-unit/zero normals",
+                spec.id, non_unit_normals
+            ),
             "Recompute vertex normals after mesh transforms or degenerate caps.",
         );
     }
 
-    if let Some((ti, tri)) = mesh
-        .indices
-        .chunks_exact(3)
-        .enumerate()
-        .find(|(_, tri)| tri[0] as usize >= v_count || tri[1] as usize >= v_count || tri[2] as usize >= v_count)
-    {
+    if let Some((ti, tri)) = mesh.indices.chunks_exact(3).enumerate().find(|(_, tri)| {
+        tri[0] as usize >= v_count || tri[1] as usize >= v_count || tri[2] as usize >= v_count
+    }) {
         push_diag(
             &mut findings,
             &mut diagnostics,
@@ -155,7 +163,10 @@ pub fn lint_parametric_mesh(
             "INDEX_OUT_OF_BOUNDS",
             &spec.id,
             Some(format!("tri:{}", ti)),
-            format!("generator '{}' triangle {} out-of-bounds index {:?}", spec.id, ti, tri),
+            format!(
+                "generator '{}' triangle {} out-of-bounds index {:?}",
+                spec.id, ti, tri
+            ),
             "Ensure index buffer only references valid vertex indices < vertex_count.",
         );
     }
@@ -173,7 +184,10 @@ pub fn lint_parametric_mesh(
             "DEGENERATE_TRIANGLE_INDICES",
             &spec.id,
             None,
-            format!("generator '{}' has {} triangles with duplicate vertex indices", spec.id, dup_idx_count),
+            format!(
+                "generator '{}' has {} triangles with duplicate vertex indices",
+                spec.id, dup_idx_count
+            ),
             "Remove collapsed triangles with repeated indices.",
         );
     }
@@ -223,7 +237,10 @@ pub fn lint_parametric_mesh(
                 "DEGENERATE_BOUNDS",
                 &spec.id,
                 None,
-                format!("generator '{}' degenerate bounding volume {:.7}", spec.id, vol),
+                format!(
+                    "generator '{}' degenerate bounding volume {:.7}",
+                    spec.id, vol
+                ),
                 "Increase non-zero extent along X, Y, and Z axes.",
             );
         }
@@ -319,7 +336,10 @@ pub fn lint_parametric_mesh_with_forma(
             "Cap open ends or use solid/closed Forma operations.",
         );
     }
-    rep.ok = !rep.diagnostics.iter().any(|d| d.severity == QaSeverity::Error);
+    rep.ok = !rep
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == QaSeverity::Error);
     rep
 }
 
@@ -332,13 +352,8 @@ pub fn lint_parametric_mesh_with_features(
     allow_floating: bool,
     require_watertight: bool,
 ) -> (ParametricQaReport, Option<MeshFeatures>) {
-    let mut rep = lint_parametric_mesh_with_forma(
-        spec,
-        mesh,
-        floor_y,
-        allow_floating,
-        require_watertight,
-    );
+    let mut rep =
+        lint_parametric_mesh_with_forma(spec, mesh, floor_y, allow_floating, require_watertight);
     if mesh.vertices.is_empty() || mesh.indices.is_empty() {
         return (rep, None);
     }
@@ -360,6 +375,9 @@ pub fn lint_parametric_mesh_with_features(
             );
         }
     }
-    rep.ok = !rep.diagnostics.iter().any(|d| d.severity == QaSeverity::Error);
+    rep.ok = !rep
+        .diagnostics
+        .iter()
+        .any(|d| d.severity == QaSeverity::Error);
     (rep, Some(feats))
 }

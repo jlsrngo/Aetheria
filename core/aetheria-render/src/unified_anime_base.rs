@@ -12,10 +12,10 @@ use crate::parametric::forma_bridge::{poly_mesh_to_mesh_data, y_up_to_z_up};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::derive_cel_shadow;
 use crate::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton, BONE_COUNT};
+use crate::skin25d::BoneInfluence;
 use forma_core::math::Vec3 as FVec3;
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
-use crate::skin25d::BoneInfluence;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,9 +42,15 @@ pub struct AnimeMorphSpec {
     pub eye_style: Option<String>,
 }
 
-fn default_one() -> f32 { 1.0 }
-fn default_cheek() -> f32 { 0.15 }
-fn default_chin() -> f32 { 0.45 }
+fn default_one() -> f32 {
+    1.0
+}
+fn default_cheek() -> f32 {
+    0.15
+}
+fn default_chin() -> f32 {
+    0.45
+}
 
 impl Default for AnimeMorphSpec {
     fn default() -> Self {
@@ -230,7 +236,10 @@ fn push_limb_tube(points: &[(Vec3, f32)], segs: usize) -> MeshData {
     mesh
 }
 
-fn build_sculpted_anime_head(rest: &WorldSkeleton, morphs: &AnimeMorphSpec) -> (MeshData, MeshData) {
+fn build_sculpted_anime_head(
+    rest: &WorldSkeleton,
+    morphs: &AnimeMorphSpec,
+) -> (MeshData, MeshData) {
     let head_p = rest.bone_pos(BoneId::Head);
     let r_base = rest.props.head_radius * morphs.head_ratio * rest.scale;
     let center = head_p + Vec3::new(0.0, r_base * 0.88, 0.0);
@@ -353,7 +362,10 @@ impl UnifiedAnimeRig {
         let leg_l = push_limb_tube(
             &[
                 (rest.bone_pos(BoneId::ThighL), 0.072 * ls),
-                ((rest.bone_pos(BoneId::ThighL) + rest.bone_pos(BoneId::ShinL)) * 0.5, 0.062 * ls),
+                (
+                    (rest.bone_pos(BoneId::ThighL) + rest.bone_pos(BoneId::ShinL)) * 0.5,
+                    0.062 * ls,
+                ),
                 (rest.bone_pos(BoneId::ShinL), 0.052 * ls),
                 (rest.bone_pos(BoneId::FootL), 0.040 * ls),
             ],
@@ -362,7 +374,10 @@ impl UnifiedAnimeRig {
         let leg_r = push_limb_tube(
             &[
                 (rest.bone_pos(BoneId::ThighR), 0.072 * ls),
-                ((rest.bone_pos(BoneId::ThighR) + rest.bone_pos(BoneId::ShinR)) * 0.5, 0.062 * ls),
+                (
+                    (rest.bone_pos(BoneId::ThighR) + rest.bone_pos(BoneId::ShinR)) * 0.5,
+                    0.062 * ls,
+                ),
                 (rest.bone_pos(BoneId::ShinR), 0.052 * ls),
                 (rest.bone_pos(BoneId::FootR), 0.040 * ls),
             ],
@@ -373,7 +388,10 @@ impl UnifiedAnimeRig {
                 (rest.bone_pos(BoneId::UpperArmL), 0.050 * ls),
                 (rest.bone_pos(BoneId::ForeArmL), 0.042 * ls),
                 (rest.bone_pos(BoneId::HandL), 0.034 * ls),
-                (rest.bone_pos(BoneId::HandL) + Vec3::new(0.0, -0.065, 0.0), 0.024 * ls),
+                (
+                    rest.bone_pos(BoneId::HandL) + Vec3::new(0.0, -0.065, 0.0),
+                    0.024 * ls,
+                ),
             ],
             12,
         );
@@ -382,14 +400,25 @@ impl UnifiedAnimeRig {
                 (rest.bone_pos(BoneId::UpperArmR), 0.050 * ls),
                 (rest.bone_pos(BoneId::ForeArmR), 0.042 * ls),
                 (rest.bone_pos(BoneId::HandR), 0.034 * ls),
-                (rest.bone_pos(BoneId::HandR) + Vec3::new(0.0, -0.065, 0.0), 0.024 * ls),
+                (
+                    rest.bone_pos(BoneId::HandR) + Vec3::new(0.0, -0.065, 0.0),
+                    0.024 * ls,
+                ),
             ],
             12,
         );
         let shoe_l = push_loft_tube(
             &[
-                (rest.bone_pos(BoneId::FootL) + Vec3::new(0.0, -0.045, 0.035), 0.052 * ls, 0.095),
-                (rest.bone_pos(BoneId::FootL) + Vec3::new(0.0, 0.015, 0.015), 0.044 * ls, 0.070),
+                (
+                    rest.bone_pos(BoneId::FootL) + Vec3::new(0.0, -0.045, 0.035),
+                    0.052 * ls,
+                    0.095,
+                ),
+                (
+                    rest.bone_pos(BoneId::FootL) + Vec3::new(0.0, 0.015, 0.015),
+                    0.044 * ls,
+                    0.070,
+                ),
             ],
             14,
             true,
@@ -397,8 +426,16 @@ impl UnifiedAnimeRig {
         );
         let shoe_r = push_loft_tube(
             &[
-                (rest.bone_pos(BoneId::FootR) + Vec3::new(0.0, -0.045, 0.035), 0.052 * ls, 0.095),
-                (rest.bone_pos(BoneId::FootR) + Vec3::new(0.0, 0.015, 0.015), 0.044 * ls, 0.070),
+                (
+                    rest.bone_pos(BoneId::FootR) + Vec3::new(0.0, -0.045, 0.035),
+                    0.052 * ls,
+                    0.095,
+                ),
+                (
+                    rest.bone_pos(BoneId::FootR) + Vec3::new(0.0, 0.015, 0.015),
+                    0.044 * ls,
+                    0.070,
+                ),
             ],
             14,
             true,
@@ -424,11 +461,23 @@ impl UnifiedAnimeRig {
             .into_iter()
             .map(|(tag, mesh, tint, is_head_face)| {
                 let weights = if is_head_face || tag == "hair" {
-                    vec![vec![BoneInfluence { bone_idx: BoneId::Head.idx(), weight: 1.0 }]; mesh.vertices.len()]
+                    vec![
+                        vec![BoneInfluence {
+                            bone_idx: BoneId::Head.idx(),
+                            weight: 1.0
+                        }];
+                        mesh.vertices.len()
+                    ]
                 } else {
                     compute_auto_skin_weights_geodesic(&mesh, &segs, &all_22, 20)
                 };
-                SkinnedSurface { tag, mesh, weights, tint, is_head_face }
+                SkinnedSurface {
+                    tag,
+                    mesh,
+                    weights,
+                    tint,
+                    is_head_face,
+                }
             })
             .collect();
 
@@ -436,10 +485,15 @@ impl UnifiedAnimeRig {
             version: 1,
             size: [256, 256],
             ops: vec![
-                PaintOp::Fill { color: "#FFFFFF".into() },
+                PaintOp::Fill {
+                    color: "#FFFFFF".into(),
+                },
                 PaintOp::FacePreset {
                     eye_style: morphs.eye_style.clone().unwrap_or_else(|| "anime".into()),
-                    iris_color: morphs.iris_color.clone().unwrap_or_else(|| "#355c9a".into()),
+                    iris_color: morphs
+                        .iris_color
+                        .clone()
+                        .unwrap_or_else(|| "#355c9a".into()),
                     lash_weight: 1.15,
                     blush_strength: 0.45,
                     brow_angle: 0.0,
@@ -447,8 +501,7 @@ impl UnifiedAnimeRig {
                 },
             ],
         };
-        let face_rgba = paint_to_rgba(&paint_spec)
-            .unwrap_or_else(|_| vec![255u8; 256 * 256 * 4]);
+        let face_rgba = paint_to_rgba(&paint_spec).unwrap_or_else(|_| vec![255u8; 256 * 256 * 4]);
         let face_tex_key = fnv1a_u64(&format!(
             "uface:{}:{}:{}:{}",
             actor_id,
@@ -457,7 +510,13 @@ impl UnifiedAnimeRig {
             morphs.eye_style.as_deref().unwrap_or("")
         ));
 
-        Self { props, rest_mats, surfaces, face_tex_key, face_rgba }
+        Self {
+            props,
+            rest_mats,
+            surfaces,
+            face_tex_key,
+            face_rgba,
+        }
     }
 
     pub fn emit_draw_items(
@@ -493,7 +552,8 @@ impl UnifiedAnimeRig {
             {
                 continue;
             }
-            let deformed = skin_mesh_cor_general(&surf.mesh, &surf.weights, &self.rest_mats, &posed_mats);
+            let deformed =
+                skin_mesh_cor_general(&surf.mesh, &surf.weights, &self.rest_mats, &posed_mats);
             let mesh_key = fnv1a_u64(&format!("unified:{}:{}", actor_id, surf.tag));
             renderer.upload_mesh(mesh_key, &deformed);
             let base_color = match tint {
@@ -548,16 +608,24 @@ mod tests {
         bad.head_ratio = 3.2;
         assert!(bad.validate("actor").unwrap_err().contains("[PERIKSA]"));
 
-        let morphs = AnimeMorphSpec { head_ratio: 1.05, cheek_fullness: 0.3, chin_sharpness: 0.7, ..Default::default() };
+        let morphs = AnimeMorphSpec {
+            head_ratio: 1.05,
+            cheek_fullness: 0.3,
+            chin_sharpness: 0.7,
+            ..Default::default()
+        };
         morphs.validate("actor").expect("valid morphs");
 
         let rig = UnifiedAnimeRig::build("aria", RigProportions::anime_hero(), &morphs);
         let style = resolve_character_style("aria", None).expect("aria style");
-        let skel = WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::anime_hero(), 1.0);
+        let skel =
+            WorldSkeleton::solve(&SkeletonPose::default(), RigProportions::anime_hero(), 1.0);
         let mut renderer = RigRenderer::new().expect("renderer");
         let mut items = Vec::new();
         rig.emit_draw_items("aria", &skel, &style, [false; 4], &mut renderer, &mut items);
         assert_eq!(items.len(), 10);
-        assert!(items.iter().any(|d| d.mtoon_params[3] > 1.5 && d.texture_key.is_some()));
+        assert!(items
+            .iter()
+            .any(|d| d.mtoon_params[3] > 1.5 && d.texture_key.is_some()));
     }
 }

@@ -15,7 +15,11 @@ pub fn sanitize_gemini_schema(schema: &Value) -> Value {
             let mut out = serde_json::Map::new();
 
             // Check if anyOf / oneOf is present: simplify to first branch if found
-            let effective_map = if let Some(branches) = map.get("anyOf").or_else(|| map.get("oneOf")).and_then(|v| v.as_array()) {
+            let effective_map = if let Some(branches) = map
+                .get("anyOf")
+                .or_else(|| map.get("oneOf"))
+                .and_then(|v| v.as_array())
+            {
                 if let Some(first) = branches.first().and_then(|v| v.as_object()) {
                     let mut merged = map.clone();
                     for (k, v) in first {
@@ -175,10 +179,14 @@ pub fn normalize_gemini_openai_schema(schema: &Value) -> Value {
                     }
                     out.insert(k.clone(), visit(v, depth + 1));
                 }
-                if out.contains_key("exclusiveMinimum") && map.get("exclusiveMinimum").is_some_and(Value::is_boolean) {
+                if out.contains_key("exclusiveMinimum")
+                    && map.get("exclusiveMinimum").is_some_and(Value::is_boolean)
+                {
                     out.remove("minimum");
                 }
-                if out.contains_key("exclusiveMaximum") && map.get("exclusiveMaximum").is_some_and(Value::is_boolean) {
+                if out.contains_key("exclusiveMaximum")
+                    && map.get("exclusiveMaximum").is_some_and(Value::is_boolean)
+                {
                     out.remove("maximum");
                 }
                 if let Some(Value::Array(req)) = out.get("required").cloned() {
@@ -373,8 +381,14 @@ mod tests {
 
         let out = sanitize_gemini_schema(&s);
         let props = out.get("properties").unwrap().as_object().unwrap();
-        assert!(props.contains_key("title"), "User property 'title' must be preserved");
-        assert!(props.contains_key("default"), "User property 'default' must be preserved");
+        assert!(
+            props.contains_key("title"),
+            "User property 'title' must be preserved"
+        );
+        assert!(
+            props.contains_key("default"),
+            "User property 'default' must be preserved"
+        );
         assert!(props.contains_key("valid"));
 
         // Metadata inside title property must be stripped
@@ -420,9 +434,13 @@ mod tests {
         if let Some(obj) = val.as_object() {
             // Check forbidden keys
             for forbidden in &["$schema", "additionalProperties", "title", "default"] {
-                if obj.contains_key(*forbidden) && path != "root" && !path.ends_with(".properties") {
+                if obj.contains_key(*forbidden) && path != "root" && !path.ends_with(".properties")
+                {
                     // Note: if the object itself is inside a property value, title/default metadata must not be present
-                    panic!("Schema at '{}' contains forbidden keyword '{}'", path, forbidden);
+                    panic!(
+                        "Schema at '{}' contains forbidden keyword '{}'",
+                        path, forbidden
+                    );
                 }
             }
 
@@ -459,7 +477,10 @@ mod tests {
 
         for (idx, tool) in defs.iter().enumerate() {
             let fn_obj = tool.get("function").unwrap_or(tool);
-            let name = fn_obj.get("name").and_then(|v| v.as_str()).unwrap_or("unknown");
+            let name = fn_obj
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("unknown");
             let raw_params = fn_obj
                 .get("parameters")
                 .cloned()
@@ -467,7 +488,10 @@ mod tests {
 
             // 1. Gemini sanitization
             let gemini_params = sanitize_gemini_schema(&raw_params);
-            assert_valid_schema_recursive(&gemini_params, &format!("gemini.tools[{}]:{}", idx, name));
+            assert_valid_schema_recursive(
+                &gemini_params,
+                &format!("gemini.tools[{}]:{}", idx, name),
+            );
 
             // 2. OpenAI normalization
             let openai_params = normalize_openai_schema(&raw_params);
@@ -503,4 +527,3 @@ mod tests {
         );
     }
 }
-

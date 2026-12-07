@@ -140,4 +140,3 @@ pub fn get_active_knowledge_for_workspace(workspace_path: &str) -> Vec<Value> {
         .filter(|n| n.get("active").and_then(|v| v.as_bool()).unwrap_or(true))
         .collect()
 }
-

@@ -53,10 +53,22 @@ fn sanitize_session_segment(session_id: &str) -> String {
 pub(crate) fn validate_bash_command(command: &str) -> Result<(), String> {
     let lower = command.to_lowercase();
     let forbidden_patterns = [
-        ("dev-server-password", "Reading engine server credentials is blocked."),
-        (".aetheria/credentials", "Reading credential storage is blocked."),
-        (".aetheria\\credentials", "Reading credential storage is blocked."),
-        ("aetheria_server_password", "Accessing server password env var is blocked."),
+        (
+            "dev-server-password",
+            "Reading engine server credentials is blocked.",
+        ),
+        (
+            ".aetheria/credentials",
+            "Reading credential storage is blocked.",
+        ),
+        (
+            ".aetheria\\credentials",
+            "Reading credential storage is blocked.",
+        ),
+        (
+            "aetheria_server_password",
+            "Accessing server password env var is blocked.",
+        ),
         ("diskpart", "Host disk management commands are blocked."),
         ("reg delete", "Modifying Windows registry hives is blocked."),
         ("rm -rf /", "Root filesystem deletion is blocked."),
@@ -144,11 +156,7 @@ pub fn bash_tool_definition() -> Value {
     })
 }
 
-pub async fn execute_bash(
-    session_id: &str,
-    workspace_dir: &str,
-    arguments: &Value,
-) -> Value {
+pub async fn execute_bash(session_id: &str, workspace_dir: &str, arguments: &Value) -> Value {
     let command = arguments
         .get("command")
         .or_else(|| arguments.get("cmd"))
@@ -208,7 +216,8 @@ pub async fn execute_bash(
     let workspace_dir_owned = workspace_dir.to_string();
     let interrupt_rx = crate::session::coordinator::subscribe_session_interrupt(session_id);
 
-    let res = run_interruptible_shell(&cmd_str, &cwd, &scratch_dir, timeout_ms, &interrupt_rx).await;
+    let res =
+        run_interruptible_shell(&cmd_str, &cwd, &scratch_dir, timeout_ms, &interrupt_rx).await;
 
     match res {
         Ok(output) => {
@@ -240,7 +249,11 @@ pub async fn execute_bash(
                 .strip_prefix(Path::new(workspace_dir))
                 .map(|p| {
                     let s = p.to_string_lossy().replace('\\', "/");
-                    if s.is_empty() { ".".to_string() } else { s }
+                    if s.is_empty() {
+                        ".".to_string()
+                    } else {
+                        s
+                    }
                 })
                 .unwrap_or_else(|_| ".".to_string());
 
@@ -455,7 +468,12 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(res1.get("ok").and_then(|v| v.as_bool()), Some(true), "res1: {}", res1);
+        assert_eq!(
+            res1.get("ok").and_then(|v| v.as_bool()),
+            Some(true),
+            "res1: {}",
+            res1
+        );
         assert!(res1["output"].as_str().unwrap_or("").contains("MARKER_OK"));
 
         // Step 2: verify scratch file is STILL there on the next bash call!
@@ -467,9 +485,17 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(res2.get("ok").and_then(|v| v.as_bool()), Some(true), "res2: {}", res2);
+        assert_eq!(
+            res2.get("ok").and_then(|v| v.as_bool()),
+            Some(true),
+            "res2: {}",
+            res2
+        );
         assert!(
-            res2["output"].as_str().unwrap_or("").contains("PERSISTED_42"),
+            res2["output"]
+                .as_str()
+                .unwrap_or("")
+                .contains("PERSISTED_42"),
             "scratch file must persist across bash calls in same session: {}",
             res2
         );

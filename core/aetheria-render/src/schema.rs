@@ -35,16 +35,26 @@ pub struct NprV3Settings {
 
 impl Default for NprV3Settings {
     fn default() -> Self {
-        Self { outline_width_px: 1.0, crease_deg: 50.0, albedo_edge_thresh: 0.14, outline_darken: 0.50, shade_steps: 2 }
+        Self {
+            outline_width_px: 1.0,
+            crease_deg: 50.0,
+            albedo_edge_thresh: 0.14,
+            outline_darken: 0.50,
+            shade_steps: 2,
+        }
     }
 }
 
 impl NprV3Settings {
     pub fn validate(&self) -> Result<(), String> {
-        if !self.outline_width_px.is_finite() || !(0.0..=3.0).contains(&self.outline_width_px)
-            || !self.crease_deg.is_finite() || !(0.0..=180.0).contains(&self.crease_deg)
-            || !self.albedo_edge_thresh.is_finite() || self.albedo_edge_thresh < 0.0
-            || !self.outline_darken.is_finite() || !(0.0..=1.0).contains(&self.outline_darken)
+        if !self.outline_width_px.is_finite()
+            || !(0.0..=3.0).contains(&self.outline_width_px)
+            || !self.crease_deg.is_finite()
+            || !(0.0..=180.0).contains(&self.crease_deg)
+            || !self.albedo_edge_thresh.is_finite()
+            || self.albedo_edge_thresh < 0.0
+            || !self.outline_darken.is_finite()
+            || !(0.0..=1.0).contains(&self.outline_darken)
             || !(2..=8).contains(&self.shade_steps)
         {
             return Err("[PERIKSA] npr_v3_settings values out of range".to_string());
@@ -156,7 +166,12 @@ impl RigFilmSpec {
         }
         if let Some(ref prof) = self.render_profile {
             let low = prof.trim().to_ascii_lowercase();
-            if !low.is_empty() && !matches!(low.as_str(), "legacy" | "npr_v2" | "nprv2" | "v2" | "npr_v3" | "nprv3" | "v3") {
+            if !low.is_empty()
+                && !matches!(
+                    low.as_str(),
+                    "legacy" | "npr_v2" | "nprv2" | "v2" | "npr_v3" | "nprv3" | "v3"
+                )
+            {
                 return Err(format!(
                     "[PERIKSA] render_profile '{}' tidak dikenal (gunakan 'npr_v3', 'npr_v2', atau 'legacy')",
                     prof
@@ -208,7 +223,10 @@ impl RigFilmSpec {
             }
             if let Some(ref sm) = a.skin_mode {
                 let s = sm.trim().to_ascii_lowercase();
-                if !matches!(s.as_str(), "" | "mannequin" | "capsule" | "unified" | "unified_anime") {
+                if !matches!(
+                    s.as_str(),
+                    "" | "mannequin" | "capsule" | "unified" | "unified_anime"
+                ) {
                     return Err(format!(
                         "[PERIKSA] Actor '{}' skinMode='{}' tidak dikenal (nilai valid: [mannequin, unified])",
                         a.id, sm
@@ -219,12 +237,18 @@ impl RigFilmSpec {
                 morphs.validate(&format!("Actor '{}'.morphs", a.id))?;
             }
             if let Some(ref ps) = a.palette_swap {
-                crate::part_tree::validate_palette_swap(ps, &format!("Actor '{}'.palette_swap", a.id))?;
+                crate::part_tree::validate_palette_swap(
+                    ps,
+                    &format!("Actor '{}'.palette_swap", a.id),
+                )?;
             }
         }
         for (bi, b) in self.timeline.iter().enumerate() {
             if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[1] < b.t[0] {
-                return Err(format!("Invalid timeline beat range [{}, {}]", b.t[0], b.t[1]));
+                return Err(format!(
+                    "Invalid timeline beat range [{}, {}]",
+                    b.t[0], b.t[1]
+                ));
             }
             if b.intent.len() > crate::recipe::MAX_INTENTS_PER_BEAT {
                 return Err(format!(
@@ -236,7 +260,10 @@ impl RigFilmSpec {
             if !b.intent.is_empty() {
                 if let Some(actor) = self.actors.iter().find(|a| a.id == b.actor) {
                     if let Some(ref icm) = actor.inline_channel_motion {
-                        let is_ov = icm.layer_mode.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"));
+                        let is_ov = icm
+                            .layer_mode
+                            .as_deref()
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"));
                         if !is_ov {
                             return Err(format!(
                                 "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama inlineChannelMotion mode replace pada aktor '{}' (ubah layerMode menjadi 'overlay')",
@@ -245,7 +272,10 @@ impl RigFilmSpec {
                         }
                     }
                     if !actor.control_rig_keys.is_empty()
-                        && !actor.control_rig_layer_mode.as_deref().is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"))
+                        && !actor
+                            .control_rig_layer_mode
+                            .as_deref()
+                            .is_some_and(|s| s.trim().eq_ignore_ascii_case("overlay"))
                     {
                         return Err(format!(
                             "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama controlRigKeys mode replace pada aktor '{}' (atur controlRigLayerMode: 'overlay')",
@@ -256,16 +286,21 @@ impl RigFilmSpec {
                 let cat = crate::recipe::RecipeCatalog::load_embedded();
                 let reg = crate::control_channels::ControlChannels::load_embedded();
                 let beat_dur = (b.t[1] - b.t[0]).max(0.0);
-                let mut used_groups: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+                let mut used_groups: std::collections::HashMap<String, String> =
+                    std::collections::HashMap::new();
                 for (ii, item) in b.intent.iter().enumerate() {
                     let s_sec = item.start_sec.unwrap_or(0.0);
                     if !s_sec.is_finite() || s_sec < 0.0 {
-                        return Err(format!("[PERIKSA] timeline[{bi}].intent[{ii}].startSec={s_sec} harus >= 0"));
+                        return Err(format!(
+                            "[PERIKSA] timeline[{bi}].intent[{ii}].startSec={s_sec} harus >= 0"
+                        ));
                     }
                     let recipe_def = cat.require(item.recipe.trim())?;
                     let outcome = recipe_def.compile(item.params.as_ref(), beat_dur, s_sec, reg)?;
                     for grp in crate::recipe::touched_channel_groups(&outcome.compiled, reg) {
-                        if let Some(prev_recipe) = used_groups.insert(grp.clone(), recipe_def.id.clone()) {
+                        if let Some(prev_recipe) =
+                            used_groups.insert(grp.clone(), recipe_def.id.clone())
+                        {
                             return Err(format!(
                                 "[PERIKSA] timeline[{bi}].intent: resep '{prev_recipe}' dan '{}' keduanya menyentuh grup '{grp}' dalam beat yang sama",
                                 recipe_def.id
@@ -297,7 +332,9 @@ impl RigFilmSpec {
             }
             for (part, pivot) in &b.part_pivots {
                 if part.trim().is_empty()
-                    || pivot.iter().any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
+                    || pivot
+                        .iter()
+                        .any(|v| !v.is_finite() || !(0.0..=1.0).contains(v))
                 {
                     return Err(format!(
                         "Invalid TimelineBeat.part_pivots entry '{}' (pivot components must be finite and in 0.0..=1.0)",
@@ -860,7 +897,9 @@ fn default_cam_mode() -> String {
 pub fn parse_hex_rgba(hex: &str, fallback: [f32; 4]) -> [f32; 4] {
     let s = hex.trim().trim_start_matches('#');
     let parse_byte = |range: std::ops::Range<usize>| -> Option<f32> {
-        u8::from_str_radix(s.get(range)?, 16).ok().map(|v| v as f32 / 255.0)
+        u8::from_str_radix(s.get(range)?, 16)
+            .ok()
+            .map(|v| v as f32 / 255.0)
     };
     match s.len() {
         6 => match (parse_byte(0..2), parse_byte(2..4), parse_byte(4..6)) {
@@ -942,7 +981,10 @@ mod tests {
         assert_eq!(film.anime_stepped_fps, Some(12));
         assert_eq!(film.render_profile.as_deref(), Some("npr_v2"));
         assert!((film.painterly_strength.unwrap() - 0.25).abs() < 1e-5);
-        assert_eq!(film.actors[0].part_set.as_deref(), Some("parts/aria_gear.json"));
+        assert_eq!(
+            film.actors[0].part_set.as_deref(),
+            Some("parts/aria_gear.json")
+        );
         assert_eq!(film.actors[0].control_rig_keys.len(), 1);
         assert!((film.actors[0].control_rig_keys[0].pose.jump_height - 0.42).abs() < 1e-5);
         assert_eq!(film.timeline[0].hand_l_pose.as_deref(), Some("wave"));

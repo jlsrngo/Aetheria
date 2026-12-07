@@ -52,7 +52,10 @@ pub fn upsert_ui_provider(pid: &str, body: &Value) -> Response {
         cfg["provider"] = json!({});
     }
     let name = body.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
-    let ptype = body.get("type").and_then(|v| v.as_str()).unwrap_or("openai");
+    let ptype = body
+        .get("type")
+        .and_then(|v| v.as_str())
+        .unwrap_or("openai");
     let base_url = body
         .get("baseUrl")
         .or_else(|| body.get("baseURL"))
@@ -235,4 +238,3 @@ pub async fn handle_providers_delete(AxumPath(pid): AxumPath<String>) -> Respons
     write_aetheria_config(&cfg);
     Json(json!({ "ok": true, "data": { "ok": true } })).into_response()
 }
-

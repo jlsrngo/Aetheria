@@ -203,7 +203,11 @@ fn sample_color_ramp(ramp: &[[f32; 4]], t: f32) -> [f32; 4] {
 
 fn orthonormal_basis(dir: Vec3) -> (Vec3, Vec3, Vec3) {
     let fwd = dir.normalize_or_zero();
-    let fwd = if fwd.length_squared() < 1e-6 { Vec3::Y } else { fwd };
+    let fwd = if fwd.length_squared() < 1e-6 {
+        Vec3::Y
+    } else {
+        fwd
+    };
     let ref_up = if fwd.y.abs() > 0.92 { Vec3::X } else { Vec3::Y };
     let right = fwd.cross(ref_up).normalize();
     let up = right.cross(fwd).normalize();
@@ -243,7 +247,10 @@ pub fn evaluate_emitter_particles(
     }
 
     let (fwd, right, up) = orthonormal_basis(Vec3::from_array(spec.direction));
-    let cone_rad = spec.cone_angle_deg.to_radians().clamp(0.0, std::f32::consts::PI);
+    let cone_rad = spec
+        .cone_angle_deg
+        .to_radians()
+        .clamp(0.0, std::f32::consts::PI);
     let acc = Vec3::new(0.0, GRAVITY_Y * spec.gravity_scale, 0.0);
     let drag = spec.drag.max(0.0);
 
@@ -376,7 +383,11 @@ pub fn build_particle_sprite_rgba(sprite_kind: &str) -> (u32, u32, Vec<u8>) {
             let v = (y as f32 + 0.5) / h as f32 - 0.5;
             let inside = match sprite_kind.trim() {
                 "rain_streak" => u.abs() <= 0.11 && v.abs() <= 0.44,
-                "spark_streak" => (u.abs() + v.abs() <= 0.34) || (u.abs() <= 0.08 && v.abs() <= 0.44) || (v.abs() <= 0.08 && u.abs() <= 0.44),
+                "spark_streak" => {
+                    (u.abs() + v.abs() <= 0.34)
+                        || (u.abs() <= 0.08 && v.abs() <= 0.44)
+                        || (v.abs() <= 0.08 && u.abs() <= 0.44)
+                }
                 "petal" => {
                     let rx = u * 1.35;
                     let ry = v * 0.95;

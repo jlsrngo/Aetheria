@@ -91,10 +91,7 @@ pub async fn handle_local_cli_oauth_start(Json(body): Json<Value>) -> Response {
 }
 
 pub async fn handle_local_cli_oauth_status(Json(body): Json<Value>) -> Response {
-    let req_id = body
-        .get("requestId")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let req_id = body.get("requestId").and_then(|v| v.as_str()).unwrap_or("");
     if let Some(st) = get_oauth_status(req_id) {
         Json(json!({
             "data": {
@@ -202,7 +199,10 @@ pub async fn handle_local_cli_refresh(Json(body): Json<Value>) -> Response {
         .get("source")
         .or_else(|| body.get("target"))
         .and_then(|v| v.as_str());
-    let action = body.get("action").and_then(|v| v.as_str()).unwrap_or("refresh");
+    let action = body
+        .get("action")
+        .and_then(|v| v.as_str())
+        .unwrap_or("refresh");
 
     if action == "logout" {
         if let Some(t) = target {
@@ -255,4 +255,3 @@ pub async fn handle_local_cli_delete(AxumPath(source): AxumPath<String>) -> Resp
     register_local_cli_to_config(LOCAL_CLI_BRIDGE_PORT);
     Json(json!({ "ok": removed })).into_response()
 }
-

@@ -161,7 +161,11 @@ pub struct EvaluatedEffectSample {
 /// - After `t1` with `hold_end == true`:
 ///   - `content_changed == false` (linked): locks full evaluation (`factor = 1.0`, `reported = delta`)
 ///   - `content_changed == true` (unlinked): locks ONLY translation delta + pivot shift if `move_pivot`, resetting surface factor to `0.0`.
-pub fn eval_effect_at_time(eff: &EffectSpec, t: f32, content_changed: bool) -> EvaluatedEffectSample {
+pub fn eval_effect_at_time(
+    eff: &EffectSpec,
+    t: f32,
+    content_changed: bool,
+) -> EvaluatedEffectSample {
     let (t0, t1) = eff.t.map(|s| (s[0], s[1])).unwrap_or((0.0, f32::INFINITY));
     if t < t0 {
         return EvaluatedEffectSample {
@@ -405,9 +409,15 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
             let a = (factor * eff.intensity).clamp(0.0, 1.0);
             for px in buf.chunks_exact_mut(4) {
                 if px[3] > 0 {
-                    px[0] = ((px[0] as f32) * (1.0 - a) + (tint[0] as f32) * a).round().clamp(0.0, 255.0) as u8;
-                    px[1] = ((px[1] as f32) * (1.0 - a) + (tint[1] as f32) * a).round().clamp(0.0, 255.0) as u8;
-                    px[2] = ((px[2] as f32) * (1.0 - a) + (tint[2] as f32) * a).round().clamp(0.0, 255.0) as u8;
+                    px[0] = ((px[0] as f32) * (1.0 - a) + (tint[0] as f32) * a)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    px[1] = ((px[1] as f32) * (1.0 - a) + (tint[1] as f32) * a)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
+                    px[2] = ((px[2] as f32) * (1.0 - a) + (tint[2] as f32) * a)
+                        .round()
+                        .clamp(0.0, 255.0) as u8;
                 }
             }
         }
@@ -442,19 +452,28 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
                 for x in 0..iw {
                     let sx = x - dx;
                     let sy = y - dy;
-                    if sx < 0 || sx >= iw || sy < 0 || sy >= ih { continue; }
+                    if sx < 0 || sx >= iw || sy < 0 || sy >= ih {
+                        continue;
+                    }
                     let si = ((sy * iw + sx) * 4) as usize;
                     let alpha = src[si + 3] as f32 / 255.0;
-                    if alpha == 0.0 { continue; }
+                    if alpha == 0.0 {
+                        continue;
+                    }
                     for oy in -radius..=radius {
                         for ox in -radius..=radius {
-                            if ox * ox + oy * oy > radius * radius.max(1) { continue; }
+                            if ox * ox + oy * oy > radius * radius.max(1) {
+                                continue;
+                            }
                             let tx = x + ox;
                             let ty = y + oy;
-                            if tx < 0 || tx >= iw || ty < 0 || ty >= ih { continue; }
+                            if tx < 0 || tx >= iw || ty < 0 || ty >= ih {
+                                continue;
+                            }
                             let di = ((ty * iw + tx) * 4) as usize;
                             shadow[di..di + 3].copy_from_slice(&color[..3]);
-                            let a = (color[3] as f32 * alpha * eff.intensity.clamp(0.0, 1.0)).round() as u8;
+                            let a = (color[3] as f32 * alpha * eff.intensity.clamp(0.0, 1.0))
+                                .round() as u8;
                             shadow[di + 3] = shadow[di + 3].max(a);
                         }
                     }
@@ -465,7 +484,10 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
                 let da = dst[3] as f32 / 255.0;
                 let out_a = da + sa * (1.0 - da);
                 if out_a > 0.0 {
-                    for c in 0..3 { dst[c] = ((dst[c] as f32 * da + sh[c] as f32 * sa * (1.0 - da)) / out_a).round() as u8; }
+                    for c in 0..3 {
+                        dst[c] = ((dst[c] as f32 * da + sh[c] as f32 * sa * (1.0 - da)) / out_a)
+                            .round() as u8;
+                    }
                     dst[3] = (out_a * 255.0).round() as u8;
                 }
             }
@@ -473,7 +495,13 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
         "motion_blur" => {
             let dx = (eff.delta[0] * factor).round() as i32;
             let dy = (eff.delta[1] * factor).round() as i32;
-            let samples = eff.params.get("samples").copied().unwrap_or(4.0).round().clamp(2.0, 16.0) as i32;
+            let samples = eff
+                .params
+                .get("samples")
+                .copied()
+                .unwrap_or(4.0)
+                .round()
+                .clamp(2.0, 16.0) as i32;
             let src = buf.to_vec();
             for y in 0..ih {
                 for x in 0..iw {
@@ -486,11 +514,17 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
                         let sy = y - (dy as f32 * u).round() as i32;
                         if sx >= 0 && sx < iw && sy >= 0 && sy < ih {
                             let si = ((sy * iw + sx) * 4) as usize;
-                            for c in 0..4 { sum[c] += src[si + c] as u32; }
+                            for c in 0..4 {
+                                sum[c] += src[si + c] as u32;
+                            }
                             count += 1;
                         }
                     }
-                    if count > 0 { for c in 0..4 { buf[di + c] = (sum[c] / count) as u8; } }
+                    if count > 0 {
+                        for c in 0..4 {
+                            buf[di + c] = (sum[c] / count) as u8;
+                        }
+                    }
                 }
             }
         }
@@ -525,7 +559,8 @@ fn apply_single_rgba_effect(buf: &mut [u8], w: u32, h: u32, eff: &EffectSpec, fa
                         buf[di] = col[0];
                         buf[di + 1] = col[1];
                         buf[di + 2] = col[2];
-                        buf[di + 3] = ((col[3] as f32) * (factor * eff.intensity).clamp(0.0, 1.0)).round() as u8;
+                        buf[di + 3] = ((col[3] as f32) * (factor * eff.intensity).clamp(0.0, 1.0))
+                            .round() as u8;
                     }
                 }
             }
@@ -559,7 +594,10 @@ pub fn composite_effects_rgba(
         }
         let sample = eval_effect_at_time(eff, t, eff.linked_content == Some(false));
         let mut group_end = i + 1;
-        while group_end < effects.len() && effects[group_end].clip_to_previous && !effects[group_end].deferred {
+        while group_end < effects.len()
+            && effects[group_end].clip_to_previous
+            && !effects[group_end].deferred
+        {
             group_end += 1;
         }
         if group_end > i + 1 {
@@ -754,7 +792,9 @@ impl EffectPrefixCache {
             if !Self::is_safe_checkpoint(effects, idx) {
                 continue;
             }
-            let Some(&ph) = prefix_hashes.get(idx) else { continue };
+            let Some(&ph) = prefix_hashes.get(idx) else {
+                continue;
+            };
             let key = PrefixCacheKey {
                 target_id: target_id.to_string(),
                 checkpoint_idx: idx,
@@ -835,8 +875,19 @@ mod tests {
     #[test]
     fn composable_effect_catalog_accepts_requested_kinds() {
         let kinds = [
-            "shockwave", "hitflash", "rimlight", "innerglow", "hologram", "shine", "squash",
-            "shake", "bob", "explode", "melt", "appear", "fade",
+            "shockwave",
+            "hitflash",
+            "rimlight",
+            "innerglow",
+            "hologram",
+            "shine",
+            "squash",
+            "shake",
+            "bob",
+            "explode",
+            "melt",
+            "appear",
+            "fade",
         ];
         let effects: Vec<_> = kinds
             .iter()
@@ -868,7 +919,8 @@ mod tests {
 
         // At t=1.5 (> t1=1.0), HoldEnd linked keeps delta [20, -10] and shifts e2's effectivePivot to [30, 0]!
         // Clipped e1 MUST NOT alter shift or sum, only expand bounds.
-        let eval_linked = evaluate_effect_stack("layer", &[e0.clone(), e1.clone(), e2.clone()], 1.5);
+        let eval_linked =
+            evaluate_effect_stack("layer", &[e0.clone(), e1.clone(), e2.clone()], 1.5);
         assert_eq!(eval_linked.moves.shift, [20.0, -10.0]);
         assert_eq!(eval_linked.moves.sum, [20.0, -10.0]);
         assert_eq!(eval_linked.moves.max, [25.0, 0.0]);
@@ -883,7 +935,8 @@ mod tests {
     }
 
     #[test]
-    fn delta_pixel_clip_to_previous_does_not_leak_onto_unchanged_background_and_respects_cache_gen() {
+    fn delta_pixel_clip_to_previous_does_not_leak_onto_unchanged_background_and_respects_cache_gen()
+    {
         // 8x8 RGBA: unrelated white pixel at (0,0) + red core pixel at (4,4).
         // Anchor is glow(r=1) adding new yellow glow pixels around (4,4);
         // clipped tint changes ONLY newly changed glow pixels to green while (0,0) & (4,4) stay untouched!
@@ -899,7 +952,14 @@ mod tests {
         clipped_tint.clip_to_previous = true;
         clipped_tint.color = Some([0, 255, 0, 255]);
 
-        let _ = composite_effects_rgba(&mut rgba, 8, 8, &[anchor.clone(), clipped_tint.clone()], None, 0.5);
+        let _ = composite_effects_rgba(
+            &mut rgba,
+            8,
+            8,
+            &[anchor.clone(), clipped_tint.clone()],
+            None,
+            0.5,
+        );
         // Unchanged background pixel (0,0) and original core pixel (4,4) stay untouched!
         assert_eq!(&rgba[0..4], &[255, 255, 255, 255]);
         assert_eq!(&rgba[p44..p44 + 4], &[240, 20, 20, 255]);
@@ -913,7 +973,14 @@ mod tests {
         t_buf[p22..p22 + 4].copy_from_slice(&[240, 20, 20, 255]);
         let mut mv = mk_eff("mv", "translate");
         mv.delta = [2.0, 0.0];
-        let _ = composite_effects_rgba(&mut t_buf, 8, 8, &[mv.clone(), clipped_tint.clone()], None, 0.5);
+        let _ = composite_effects_rgba(
+            &mut t_buf,
+            8,
+            8,
+            &[mv.clone(), clipped_tint.clone()],
+            None,
+            0.5,
+        );
         assert_eq!(t_buf[p22 + 3], 0);
         let p42 = (2 * 8 + 4) * 4;
         assert_eq!(&t_buf[p42..p42 + 4], &[0, 255, 0, 255]);
@@ -928,11 +995,27 @@ mod tests {
         let hashes = hash_effects_prefix(&stack);
         let mut cache = EffectPrefixCache::new(1024);
         let g1 = cache.generation();
-        assert!(cache.put(g1, PrefixCacheKey { target_id: "x".into(), checkpoint_idx: 1, prefix_hash: hashes[1] }, vec![7; 64]));
+        assert!(cache.put(
+            g1,
+            PrefixCacheKey {
+                target_id: "x".into(),
+                checkpoint_idx: 1,
+                prefix_hash: hashes[1]
+            },
+            vec![7; 64]
+        ));
         assert!(cache.resume_from("x", 2, &hashes, &stack).is_some());
 
         cache.clear();
         // Stale generation write rejected silently
-        assert!(!cache.put(g1, PrefixCacheKey { target_id: "x".into(), checkpoint_idx: 1, prefix_hash: hashes[1] }, vec![9; 64]));
+        assert!(!cache.put(
+            g1,
+            PrefixCacheKey {
+                target_id: "x".into(),
+                checkpoint_idx: 1,
+                prefix_hash: hashes[1]
+            },
+            vec![9; 64]
+        ));
     }
 }

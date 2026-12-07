@@ -90,7 +90,11 @@ fn detect_image_provider_key() -> Option<(&'static str, String)> {
             return Some(("openai", t));
         }
     }
-    for (prov, env_kind) in [("google", "gemini"), ("gemini", "gemini"), ("openai", "openai")] {
+    for (prov, env_kind) in [
+        ("google", "gemini"),
+        ("gemini", "gemini"),
+        ("openai", "openai"),
+    ] {
         if let Some(entry) = crate::cred_store::get_credential(prov) {
             let key = entry.access_token.trim();
             if !key.is_empty() {
@@ -102,7 +106,11 @@ fn detect_image_provider_key() -> Option<(&'static str, String)> {
 }
 
 pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value {
-    let prompt = args.get("prompt").and_then(Value::as_str).map(str::trim).unwrap_or("");
+    let prompt = args
+        .get("prompt")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .unwrap_or("");
     if prompt.is_empty() {
         return json!({ "ok": false, "error": "[PERIKSA] generate_image memerlukan `prompt` yang tidak kosong." });
     }
@@ -115,7 +123,10 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
     if out_rel.is_empty() {
         return json!({ "ok": false, "error": "[PERIKSA] generate_image memerlukan `outputPath` relatif di dalam workspace." });
     }
-    let preset = args.get("preset").and_then(Value::as_str).unwrap_or("custom");
+    let preset = args
+        .get("preset")
+        .and_then(Value::as_str)
+        .unwrap_or("custom");
     let style_reference_mode = args
         .get("style_reference_mode")
         .or_else(|| args.get("styleReferenceMode"))
@@ -127,7 +138,9 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
     let ws_root = Path::new(workspace_dir);
     let out_full = match resolve_isolated_path(workspace_dir, out_rel) {
         Ok(p) if contains_path(ws_root, &p) => p,
-        Ok(_) => return json!({ "ok": false, "error": format!("outputPath '{}' escapes isolated workspace", out_rel) }),
+        Ok(_) => {
+            return json!({ "ok": false, "error": format!("outputPath '{}' escapes isolated workspace", out_rel) })
+        }
         Err(e) => return json!({ "ok": false, "error": e }),
     };
 
@@ -142,14 +155,18 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
     }
     let ref_b64 = if style_reference_mode != "none" {
         if let Some(ref_rel) = reference_path {
-        let ref_full = match resolve_isolated_path(workspace_dir, ref_rel) {
-            Ok(p) if contains_path(ws_root, &p) => p,
-            Ok(_) => return json!({ "ok": false, "error": format!("referenceImagePath '{}' escapes isolated workspace", ref_rel) }),
-            Err(e) => return json!({ "ok": false, "error": e }),
-        };
+            let ref_full = match resolve_isolated_path(workspace_dir, ref_rel) {
+                Ok(p) if contains_path(ws_root, &p) => p,
+                Ok(_) => {
+                    return json!({ "ok": false, "error": format!("referenceImagePath '{}' escapes isolated workspace", ref_rel) })
+                }
+                Err(e) => return json!({ "ok": false, "error": e }),
+            };
             match tokio::fs::read(&ref_full).await {
                 Ok(bytes) => Some(BASE64_STANDARD.encode(bytes)),
-                Err(e) => return json!({ "ok": false, "error": format!("Gagal membaca referenceImagePath '{}': {}", ref_rel, e) }),
+                Err(e) => {
+                    return json!({ "ok": false, "error": format!("Gagal membaca referenceImagePath '{}': {}", ref_rel, e) })
+                }
             }
         } else {
             None
@@ -190,7 +207,10 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
                         .ok_or_else(|| "Gemini tidak mengembalikan data gambar base64".to_string());
                     img_b64.and_then(|b| BASE64_STANDARD.decode(b).map_err(|e| e.to_string()))
                 }
-                Ok(resp) => Err(format!("Gemini image API gagal dengan HTTP {}", resp.status())),
+                Ok(resp) => Err(format!(
+                    "Gemini image API gagal dengan HTTP {}",
+                    resp.status()
+                )),
                 Err(e) => Err(format!("Gagal menghubungi Gemini image API: {}", e)),
             }
         }
@@ -200,7 +220,10 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
                     Ok(image) => image,
                     Err(e) => return json!({ "ok": false, "error": e.to_string() }),
                 };
-                let part = match reqwest::multipart::Part::bytes(image).file_name("reference.png").mime_str("image/png") {
+                let part = match reqwest::multipart::Part::bytes(image)
+                    .file_name("reference.png")
+                    .mime_str("image/png")
+                {
                     Ok(part) => part,
                     Err(e) => return json!({ "ok": false, "error": e.to_string() }),
                 };
@@ -210,7 +233,9 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
                     .text("size", "1024x1024")
                     .text("response_format", "b64_json")
                     .part("image", part);
-                client.post("https://api.openai.com/v1/images/edits").multipart(form)
+                client
+                    .post("https://api.openai.com/v1/images/edits")
+                    .multipart(form)
             } else {
                 let body = json!({
                     "model": "gpt-image-1",
@@ -218,7 +243,9 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
                     "size": "1024x1024",
                     "response_format": "b64_json"
                 });
-                client.post("https://api.openai.com/v1/images/generations").json(&body)
+                client
+                    .post("https://api.openai.com/v1/images/generations")
+                    .json(&body)
             };
             match request.bearer_auth(&api_key).send().await {
                 Ok(resp) if resp.status().is_success() => {
@@ -228,7 +255,10 @@ pub async fn execute_generate_image(workspace_dir: &str, args: &Value) -> Value 
                         .ok_or_else(|| "OpenAI tidak mengembalikan b64_json".to_string());
                     b64.and_then(|b| BASE64_STANDARD.decode(b).map_err(|e| e.to_string()))
                 }
-                Ok(resp) => Err(format!("OpenAI image API gagal dengan HTTP {}", resp.status())),
+                Ok(resp) => Err(format!(
+                    "OpenAI image API gagal dengan HTTP {}",
+                    resp.status()
+                )),
                 Err(e) => Err(format!("Gagal menghubungi OpenAI image API: {}", e)),
             }
         }
@@ -276,31 +306,56 @@ mod tests {
         let _ = std::fs::create_dir_all(&tmp);
         let ws = tmp.to_string_lossy().to_string();
 
-        let bad = execute_generate_image(&ws, &json!({
-            "prompt": "hero",
-            "outputPath": "../../outside.png"
-        })).await;
+        let bad = execute_generate_image(
+            &ws,
+            &json!({
+                "prompt": "hero",
+                "outputPath": "../../outside.png"
+            }),
+        )
+        .await;
         assert_eq!(bad["ok"], false);
-        assert!(!bad["error"].as_str().unwrap_or("").is_empty(), "expected path guard error");
+        assert!(
+            !bad["error"].as_str().unwrap_or("").is_empty(),
+            "expected path guard error"
+        );
 
-        let empty = execute_generate_image(&ws, &json!({
-            "prompt": "",
-            "outputPath": "characters/hero/sheet.png"
-        })).await;
+        let empty = execute_generate_image(
+            &ws,
+            &json!({
+                "prompt": "",
+                "outputPath": "characters/hero/sheet.png"
+            }),
+        )
+        .await;
         assert_eq!(empty["ok"], false);
         assert!(empty["error"].as_str().unwrap_or("").contains("[PERIKSA]"));
 
-        let bad_mode = execute_generate_image(&ws, &json!({
-            "prompt": "hero", "outputPath": "hero.png", "style_reference_mode": "guess"
-        })).await;
+        let bad_mode = execute_generate_image(
+            &ws,
+            &json!({
+                "prompt": "hero", "outputPath": "hero.png", "style_reference_mode": "guess"
+            }),
+        )
+        .await;
         assert_eq!(bad_mode["ok"], false);
-        assert!(bad_mode["error"].as_str().unwrap_or("").contains("auto, none, specific"));
+        assert!(bad_mode["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("auto, none, specific"));
 
-        let missing_specific_ref = execute_generate_image(&ws, &json!({
-            "prompt": "hero", "outputPath": "hero.png", "style_reference_mode": "specific"
-        })).await;
+        let missing_specific_ref = execute_generate_image(
+            &ws,
+            &json!({
+                "prompt": "hero", "outputPath": "hero.png", "style_reference_mode": "specific"
+            }),
+        )
+        .await;
         assert_eq!(missing_specific_ref["ok"], false);
-        assert!(missing_specific_ref["error"].as_str().unwrap_or("").contains("requires referenceImagePath"));
+        assert!(missing_specific_ref["error"]
+            .as_str()
+            .unwrap_or("")
+            .contains("requires referenceImagePath"));
         let _ = std::fs::remove_dir_all(&tmp);
     }
 }

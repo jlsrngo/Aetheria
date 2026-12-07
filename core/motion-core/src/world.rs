@@ -90,7 +90,8 @@ impl SimulationWorld {
                 ));
             }
         }
-        world.world_states = compose_hierarchy(&world.eval_order, &world.parents, &world.local_states);
+        world.world_states =
+            compose_hierarchy(&world.eval_order, &world.parents, &world.local_states);
         world.program = Some(ir);
         world
     }
@@ -102,7 +103,12 @@ impl SimulationWorld {
         Ok(Self::from_ir_program(ir))
     }
 
-    pub fn add_entity(&mut self, id: impl Into<String>, parent: Option<String>, state: TransformState) {
+    pub fn add_entity(
+        &mut self,
+        id: impl Into<String>,
+        parent: Option<String>,
+        state: TransformState,
+    ) {
         let id_s = id.into();
         self.parents.insert(id_s.clone(), parent);
         self.local_states.insert(id_s.clone(), state);
@@ -143,7 +149,12 @@ impl SimulationWorld {
         }
 
         // 2. Step Physics Kernel (rigid bodies, collisions, joints, springs)
-        let substeps = self.program.as_ref().map(|p| p.solver.substeps).unwrap_or(2).max(1);
+        let substeps = self
+            .program
+            .as_ref()
+            .map(|p| p.solver.substeps)
+            .unwrap_or(2)
+            .max(1);
         let sub_dt = self.fixed_dt / substeps as f32;
         for _ in 0..substeps {
             self.physics.step(sub_dt);
@@ -163,7 +174,11 @@ impl SimulationWorld {
                     TransformState {
                         pos: body.pos,
                         rot: body.rot,
-                        scale: self.local_states.get(id).map(|s| s.scale).unwrap_or(Vec3::ONE),
+                        scale: self
+                            .local_states
+                            .get(id)
+                            .map(|s| s.scale)
+                            .unwrap_or(Vec3::ONE),
                         linear_vel: body.linear_vel,
                         angular_vel: body.angular_vel,
                     },

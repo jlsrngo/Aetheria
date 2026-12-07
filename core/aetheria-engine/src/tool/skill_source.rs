@@ -128,15 +128,21 @@ mod tests {
     #[test]
     fn test_parse_opencode_shorthand() {
         let parsed = parse_opencode_source("github:remotion-dev/remotion-plugin").unwrap();
-        assert_eq!(parsed.clone_url, "https://github.com/remotion-dev/remotion-plugin.git");
+        assert_eq!(
+            parsed.clone_url,
+            "https://github.com/remotion-dev/remotion-plugin.git"
+        );
         assert_eq!(parsed.default_id, "remotion-plugin");
 
-        let parsed_sub =
-            parse_opencode_source("git+https://github.com/acme/mono.git#path:packages/plugins/motion")
-                .unwrap();
+        let parsed_sub = parse_opencode_source(
+            "git+https://github.com/acme/mono.git#path:packages/plugins/motion",
+        )
+        .unwrap();
         assert_eq!(parsed_sub.clone_url, "https://github.com/acme/mono.git");
-        assert_eq!(parsed_sub.sub_path.as_deref(), Some("packages/plugins/motion"));
+        assert_eq!(
+            parsed_sub.sub_path.as_deref(),
+            Some("packages/plugins/motion")
+        );
         assert_eq!(parsed_sub.default_id, "motion");
     }
 }
-

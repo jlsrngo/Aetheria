@@ -1,8 +1,6 @@
 use bonedry_bind::{bind_rigid_assembly, PartInput};
 use bonedry_core::{Clip, LinkTrack, Quat, Transform, TriMesh, Vec3};
-use bonedry_lint::{
-    check_swept_collisions, lint_rig_and_clip, repair_quat_hemisphere, LintConfig,
-};
+use bonedry_lint::{check_swept_collisions, lint_rig_and_clip, repair_quat_hemisphere, LintConfig};
 use std::f64::consts::PI;
 use std::sync::Arc;
 

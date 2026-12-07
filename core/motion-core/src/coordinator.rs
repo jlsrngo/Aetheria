@@ -141,10 +141,14 @@ fn shared_joint(a: &[JointGroup], b: &[JointGroup]) -> Option<JointGroup> {
 }
 
 /// Coordinates multi-engine claims, enforces single-owner transform windows, and orders passes.
-pub fn coordinate_motion_claims(claims: &[MotionClaim]) -> Result<CoordinatedExecutionPlan, String> {
+pub fn coordinate_motion_claims(
+    claims: &[MotionClaim],
+) -> Result<CoordinatedExecutionPlan, String> {
     for c in claims {
         if c.claim_id.trim().is_empty() || c.entity_id.trim().is_empty() {
-            return Err("[PERIKSA] MotionClaim requires non-empty claimId and entityId".to_string());
+            return Err(
+                "[PERIKSA] MotionClaim requires non-empty claimId and entityId".to_string(),
+            );
         }
         if c.joints.is_empty() {
             return Err(format!(
@@ -181,7 +185,8 @@ pub fn coordinate_motion_claims(claims: &[MotionClaim]) -> Result<CoordinatedExe
         for j in (i + 1)..claims.len() {
             let a = &claims[i];
             let b = &claims[j];
-            if a.entity_id != b.entity_id || !intervals_overlap(a.from_t, a.to_t, b.from_t, b.to_t) {
+            if a.entity_id != b.entity_id || !intervals_overlap(a.from_t, a.to_t, b.from_t, b.to_t)
+            {
                 continue;
             }
             let Some(joint) = shared_joint(&a.joints, &b.joints) else {
@@ -248,8 +253,13 @@ pub fn coordinate_motion_claims(claims: &[MotionClaim]) -> Result<CoordinatedExe
                 && b.blend_mode == BlendMode::Override
                 && matches!(
                     (a.source, b.source),
-                    (KinematicsSource::RigidBodyPhysics, KinematicsSource::KeyframeReplace)
-                        | (KinematicsSource::KeyframeReplace, KinematicsSource::RigidBodyPhysics)
+                    (
+                        KinematicsSource::RigidBodyPhysics,
+                        KinematicsSource::KeyframeReplace
+                    ) | (
+                        KinematicsSource::KeyframeReplace,
+                        KinematicsSource::RigidBodyPhysics
+                    )
                 )
             {
                 return Err(format!(
@@ -319,7 +329,8 @@ mod tests {
                 handoff_phase: None,
             },
         ];
-        let err = coordinate_motion_claims(&claims).expect_err("overlapping base override must fail");
+        let err =
+            coordinate_motion_claims(&claims).expect_err("overlapping base override must fail");
         assert!(err.starts_with("[PERIKSA]"));
         assert!(err.contains("LowerBody"));
     }
@@ -382,7 +393,8 @@ mod tests {
         assert_eq!(plan.arbitrations[0].winner_claim_id, "crate_carry");
         assert_eq!(plan.arbitrations[0].yielded_claim_id, "crate_physics");
 
-        let stages: Vec<CoordinatorPassStage> = plan.ordered_passes.iter().map(|p| p.stage).collect();
+        let stages: Vec<CoordinatorPassStage> =
+            plan.ordered_passes.iter().map(|p| p.stage).collect();
         assert_eq!(
             stages,
             vec![

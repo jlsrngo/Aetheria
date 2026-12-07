@@ -139,7 +139,9 @@ pub fn universal_motion_to_rig_film(
             if tr.target_id != a.id {
                 continue;
             }
-            if !valid_rig_ids.contains(tr.channel.as_str()) && !custom_ids.contains(tr.channel.as_str()) {
+            if !valid_rig_ids.contains(tr.channel.as_str())
+                && !custom_ids.contains(tr.channel.as_str())
+            {
                 continue;
             }
             let keys: Vec<Value> = tr
@@ -201,13 +203,15 @@ pub fn universal_motion_to_rig_film(
                         .and_then(Value::as_str)
                         .unwrap_or("HandR")
                         .to_string();
-                    grab_attach_for_obj.entry(tgt.id.clone()).or_insert(PropAttachmentSpec {
-                        actor: item.target_id.clone(),
-                        bone,
-                        offset: tgt.offset,
-                        from_t: Some(item.t[0]),
-                        to_t: Some(item.t[1]),
-                    });
+                    grab_attach_for_obj
+                        .entry(tgt.id.clone())
+                        .or_insert(PropAttachmentSpec {
+                            actor: item.target_id.clone(),
+                            bone,
+                            offset: tgt.offset,
+                            from_t: Some(item.t[0]),
+                            to_t: Some(item.t[1]),
+                        });
                 }
             }
         }
@@ -288,7 +292,9 @@ pub fn universal_motion_to_rig_film(
                                 ..Default::default()
                             });
                         }
-                        if let Some(existing) = keys.iter_mut().find(|k| (k.t - item.t[1]).abs() < 1e-4) {
+                        if let Some(existing) =
+                            keys.iter_mut().find(|k| (k.t - item.t[1]).abs() < 1e-4)
+                        {
                             if last_pt.is_some() {
                                 existing.pos = last_pt;
                             }
@@ -306,7 +312,9 @@ pub fn universal_motion_to_rig_film(
                             });
                         }
                     } else if let Some(tr_pos) = item.transform.as_ref().and_then(|t| t.pos) {
-                        if let Some(existing) = keys.iter_mut().find(|k| (k.t - item.t[1]).abs() < 1e-4) {
+                        if let Some(existing) =
+                            keys.iter_mut().find(|k| (k.t - item.t[1]).abs() < 1e-4)
+                        {
                             existing.pos = Some(tr_pos);
                         } else {
                             keys.push(PropTransformKey {
@@ -323,12 +331,20 @@ pub fn universal_motion_to_rig_film(
 
             PropSpec {
                 id: o.id.clone(),
-                kind: if o.kind.trim().is_empty() { "crate".into() } else { o.kind.clone() },
+                kind: if o.kind.trim().is_empty() {
+                    "crate".into()
+                } else {
+                    o.kind.clone()
+                },
                 pos: o.transform.pos.unwrap_or([0.0, 0.0, 0.0]),
                 yaw: o.transform.rot_euler_deg.map(|r| r[1]).unwrap_or(0.0),
                 scale: o.transform.scale.map(|s| s[0]).unwrap_or(0.35),
                 seat_height: None,
-                color: o.metadata.get("color").and_then(Value::as_str).map(str::to_string),
+                color: o
+                    .metadata
+                    .get("color")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 keys,
                 attach_to,
                 generator: None,
@@ -347,7 +363,10 @@ pub fn universal_motion_to_rig_film(
             .as_ref()
             .map(|a| a.name.trim().to_ascii_lowercase())
             .unwrap_or_else(|| "idle".to_string());
-        if matches!(act_name.as_str(), "grab" | "release" | "attach" | "detach" | "place") {
+        if matches!(
+            act_name.as_str(),
+            "grab" | "release" | "attach" | "detach" | "place"
+        ) {
             continue;
         }
         let is_overlay_req = matches!(act_name.as_str(), "gesture" | "wave" | "talk_gesture")
@@ -356,7 +375,11 @@ pub fn universal_motion_to_rig_film(
                 .as_ref()
                 .and_then(|a| a.params.get("layerMode").and_then(Value::as_str))
                 .is_some_and(|m| m.eq_ignore_ascii_case("overlay"));
-        if is_overlay_req && timeline.iter().any(|b| b.actor == item.target_id && b.t[0] < item.t[1] && b.t[1] > item.t[0]) {
+        if is_overlay_req
+            && timeline
+                .iter()
+                .any(|b| b.actor == item.target_id && b.t[0] < item.t[1] && b.t[1] > item.t[0])
+        {
             overlay_items.push((item, act_name));
             continue;
         }
@@ -374,7 +397,10 @@ pub fn universal_motion_to_rig_film(
             t: item.t,
             actor: item.target_id.clone(),
             base: mapped_base,
-            yaw_to: act_params.and_then(|p| p.get("yawTo")).and_then(Value::as_f64).map(|v| v as f32),
+            yaw_to: act_params
+                .and_then(|p| p.get("yawTo"))
+                .and_then(Value::as_f64)
+                .map(|v| v as f32),
             move_to: item
                 .transform
                 .as_ref()
@@ -386,28 +412,34 @@ pub fn universal_motion_to_rig_film(
                 Some(item.path_points.clone())
             },
             ease: item.ease.clone(),
-            reach_prop: item
-                .action
-                .as_ref()
-                .and_then(|a| {
-                    if a.name.eq_ignore_ascii_case("reach") {
-                        a.target.as_ref().map(|t| t.id.clone())
-                    } else {
-                        a.params.get("reachProp").and_then(Value::as_str).map(str::to_string)
-                    }
-                }),
-            reach_hand: act_params.and_then(|p| p.get("reachHand")).and_then(Value::as_str).map(str::to_string),
-            focus_target: item
-                .action
-                .as_ref()
-                .and_then(|a| {
-                    if a.name.eq_ignore_ascii_case("look_at") || a.name.eq_ignore_ascii_case("focus") {
-                        a.target.as_ref().map(|t| t.id.clone())
-                    } else {
-                        a.params.get("focusTarget").and_then(Value::as_str).map(str::to_string)
-                    }
-                }),
-            expr: act_params.and_then(|p| p.get("expression")).and_then(Value::as_str).map(str::to_string),
+            reach_prop: item.action.as_ref().and_then(|a| {
+                if a.name.eq_ignore_ascii_case("reach") {
+                    a.target.as_ref().map(|t| t.id.clone())
+                } else {
+                    a.params
+                        .get("reachProp")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                }
+            }),
+            reach_hand: act_params
+                .and_then(|p| p.get("reachHand"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            focus_target: item.action.as_ref().and_then(|a| {
+                if a.name.eq_ignore_ascii_case("look_at") || a.name.eq_ignore_ascii_case("focus") {
+                    a.target.as_ref().map(|t| t.id.clone())
+                } else {
+                    a.params
+                        .get("focusTarget")
+                        .and_then(Value::as_str)
+                        .map(str::to_string)
+                }
+            }),
+            expr: act_params
+                .and_then(|p| p.get("expression"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
             intent: beat_intent,
             ..Default::default()
         });
@@ -440,7 +472,10 @@ pub fn universal_motion_to_rig_film(
         vec![CameraBeat {
             t: [0.0, doc.duration],
             mode: "track".into(),
-            target: actors.first().map(|a| a.id.clone()).or_else(|| props.first().map(|p| p.id.clone())),
+            target: actors
+                .first()
+                .map(|a| a.id.clone())
+                .or_else(|| props.first().map(|p| p.id.clone())),
             fov: Some(36.0),
             dist: Some(2.8),
             ..Default::default()
@@ -476,21 +511,37 @@ pub fn universal_motion_to_rig_film(
     let stage_preset = doc
         .actors
         .iter()
-        .find_map(|a| a.metadata.get("stagePreset").and_then(Value::as_str).map(str::to_string))
+        .find_map(|a| {
+            a.metadata
+                .get("stagePreset")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| {
-            doc.objects
-                .iter()
-                .find_map(|o| o.metadata.get("stagePreset").and_then(Value::as_str).map(str::to_string))
+            doc.objects.iter().find_map(|o| {
+                o.metadata
+                    .get("stagePreset")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
         });
 
     let style = doc
         .actors
         .iter()
-        .find_map(|a| a.metadata.get("style").and_then(Value::as_str).map(str::to_string))
+        .find_map(|a| {
+            a.metadata
+                .get("style")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| {
-            doc.objects
-                .iter()
-                .find_map(|o| o.metadata.get("style").and_then(Value::as_str).map(str::to_string))
+            doc.objects.iter().find_map(|o| {
+                o.metadata
+                    .get("style")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
         });
 
     let spec = RigFilmSpec {
@@ -526,8 +577,12 @@ mod tests {
         let spec = crate::demo_12s_film_spec();
         let doc = rig_film_to_universal_motion(&spec).expect("adapt rig film");
         let rt = UniversalMotionRuntime::with_builtin_evaluators();
-        let snap = rt.evaluate_frame(&doc, 1.0).expect("evaluate adapted frame");
-        assert!(snap.domains[&UniversalDomain::Rig].entities.contains_key("kribo"));
+        let snap = rt
+            .evaluate_frame(&doc, 1.0)
+            .expect("evaluate adapted frame");
+        assert!(snap.domains[&UniversalDomain::Rig]
+            .entities
+            .contains_key("kribo"));
     }
 
     #[test]
@@ -537,8 +592,10 @@ mod tests {
         ))
         .expect("parse complex example");
         let doc = motion_core::migrate_universal_motion_json(raw).expect("valid universal doc");
-        let rig_spec = universal_motion_to_rig_film(&doc, 320, 320).expect("adapt universal doc -> RigFilmSpec");
-        let scene = crate::RigScene::new(rig_spec, None).expect("build RigScene from UniversalMotionDoc");
+        let rig_spec = universal_motion_to_rig_film(&doc, 320, 320)
+            .expect("adapt universal doc -> RigFilmSpec");
+        let scene =
+            crate::RigScene::new(rig_spec, None).expect("build RigScene from UniversalMotionDoc");
         let props = scene.resolve_prop_transforms_at(1.5);
         assert!(props.contains_key("cup"));
         // Verify hero grabbed cup at t in [0.5..3.5] while walking along pathPoints
@@ -570,7 +627,8 @@ mod tests {
             }),
             ..Default::default()
         });
-        let rig_spec = universal_motion_to_rig_film(&doc, 160, 120).expect("adapt with physics ext");
+        let rig_spec =
+            universal_motion_to_rig_film(&doc, 160, 120).expect("adapt with physics ext");
         // Physics simulation is owned by `motion-core::SimulationWorld`, not prebaked inside `aetheria-render`.
         assert!(rig_spec.physics_bake.is_none());
     }

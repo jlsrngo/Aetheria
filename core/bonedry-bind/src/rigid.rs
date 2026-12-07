@@ -67,7 +67,10 @@ pub fn recompute_rig_inertia(rig: &mut RigGraph, density: f64) {
         if let Some(ref mesh) = link.mesh {
             link.inertial = compute_polyhedral_inertia(mesh, density);
         } else {
-            link.inertial = MassProperties { density, ..link.inertial.clone() };
+            link.inertial = MassProperties {
+                density,
+                ..link.inertial.clone()
+            };
         }
     }
 }

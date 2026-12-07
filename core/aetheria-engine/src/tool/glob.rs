@@ -149,7 +149,10 @@ mod tests {
         assert!(matches_glob_pattern("LAPORAN*", "LAPORAN-HARIAN.txt"));
         assert!(matches_glob_pattern("laporan", "LAPORAN-HARIAN.txt"));
         assert!(matches_glob_pattern("**/*.txt", "LAPORAN-HARIAN.txt"));
-        assert!(matches_glob_pattern("**/*.txt", "reports/november/LAPORAN-HARIAN.txt"));
+        assert!(matches_glob_pattern(
+            "**/*.txt",
+            "reports/november/LAPORAN-HARIAN.txt"
+        ));
         assert!(!matches_glob_pattern("*.xlsx", "LAPORAN-HARIAN.txt"));
         assert!(matches_glob_pattern("*.xlsx", "REKAP 10-2026.xlsx"));
         assert!(matches_glob_pattern("*order*", "ORDER.txt"));

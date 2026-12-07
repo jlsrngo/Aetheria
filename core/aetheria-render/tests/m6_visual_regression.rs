@@ -5,11 +5,6 @@
 //! `benchmarks/universal-motion-suite/baselines/rig/`.
 //! Set `AETHERIA_UPDATE_BASELINES=1` after intentional visual changes to refresh baselines.
 
-use motion_core::{
-    composite_effects_rgba, evaluate_character_layer_stack, interpolate_transform3d,
-    migrate_universal_motion_json, BlendMode, LayerStage, MotionLayer, RootMotionState,
-    Transform3D, UniversalDomain, UniversalMotionDoc, UniversalMotionRuntime,
-};
 use aetheria_render::silhouette_qa::{compare_silhouettes_with_overlay, extract_silhouette_mask};
 use aetheria_render::skeleton::{BoneId, WorldSkeleton};
 use aetheria_render::{
@@ -17,6 +12,11 @@ use aetheria_render::{
     RigRenderer, RigScene,
 };
 use glam::{Quat, Vec3};
+use motion_core::{
+    composite_effects_rgba, evaluate_character_layer_stack, interpolate_transform3d,
+    migrate_universal_motion_json, BlendMode, LayerStage, MotionLayer, RootMotionState,
+    Transform3D, UniversalDomain, UniversalMotionDoc, UniversalMotionRuntime,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -150,8 +150,7 @@ fn write_or_compare_baseline(
     let baseline_path = dir.join(format!("{}.png", scene_id));
 
     if update {
-        let img = image::RgbaImage::from_raw(w, h, rgba.to_vec())
-            .expect("valid RGBA image buffer");
+        let img = image::RgbaImage::from_raw(w, h, rgba.to_vec()).expect("valid RGBA image buffer");
         img.save(&baseline_path)
             .unwrap_or_else(|e| panic!("save baseline {}: {}", baseline_path.display(), e));
         return (0.0, 0.0, 1.0);
@@ -172,8 +171,10 @@ fn write_or_compare_baseline(
         scene_id
     );
     let ref_raw = ref_img.as_raw();
-    let (mae, changed) = rgba_mae_and_changed(rgba, ref_raw, tol.pixel_diff.per_channel_delta_ignore);
-    let (rep, _) = compare_silhouettes_with_overlay(rgba, ref_raw, w, h).expect("silhouette compare");
+    let (mae, changed) =
+        rgba_mae_and_changed(rgba, ref_raw, tol.pixel_diff.per_channel_delta_ignore);
+    let (rep, _) =
+        compare_silhouettes_with_overlay(rgba, ref_raw, w, h).expect("silhouette compare");
     assert!(
         mae <= tol.pixel_diff.max_mean_abs_error_ratio,
         "Scene {} pixel MAE {:.5} exceeded tolerance {:.5} (changed {:.4})",
@@ -251,7 +252,11 @@ fn render_sequence_and_check(
         .render_frame_rgba(renderer, mid_t, w, h)
         .expect("repeat render");
     let deterministic = repeat == frames[mid_idx];
-    assert!(deterministic, "Scene {} GPU render is non-deterministic at t={}", scene_id, mid_t);
+    assert!(
+        deterministic,
+        "Scene {} GPU render is non-deterministic at t={}",
+        scene_id, mid_t
+    );
 
     let (mask, _) = extract_silhouette_mask(&frames[mid_idx], w, h);
     let fg_pixels = mask.iter().filter(|&&b| b).count();
@@ -276,10 +281,9 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
         .join("benchmarks")
         .join("universal-motion-suite")
         .join("tolerance.json");
-    let tol: ToleranceConfig = serde_json::from_str(
-        &fs::read_to_string(&tol_path).expect("read tolerance.json"),
-    )
-    .expect("valid tolerance.json");
+    let tol: ToleranceConfig =
+        serde_json::from_str(&fs::read_to_string(&tol_path).expect("read tolerance.json"))
+            .expect("valid tolerance.json");
     let update = std::env::var("AETHERIA_UPDATE_BASELINES").ok().as_deref() == Some("1");
 
     let rt = UniversalMotionRuntime::with_builtin_evaluators();
@@ -306,7 +310,10 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
             actor_qa.ik_foot_drift_max_m,
             tol.kinematics.max_foot_drift_m
         );
-        assert!(actor_qa.contralateral_walk_ok, "walk contralateral swing failed");
+        assert!(
+            actor_qa.contralateral_walk_ok,
+            "walk contralateral swing failed"
+        );
         assert!(
             actor_qa.seam_jump_ratio <= tol.kinematics.max_seam_jump_ratio,
             "walk seam jump {:.3} > {:.3}",
@@ -351,7 +358,11 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
         let spec = universal_motion_to_rig_film(&doc, w, h).expect("gesture film");
         let mut scene = RigScene::new(spec, None).expect("gesture scene");
         let qa_v2 = evaluate_rig_channel_qa(&scene, Some(30));
-        assert_eq!(qa_v2.status, "pass", "gesture qaV2 issues: {:?}", qa_v2.issues);
+        assert_eq!(
+            qa_v2.status, "pass",
+            "gesture qaV2 issues: {:?}",
+            qa_v2.issues
+        );
 
         let mut g_ch = HashMap::new();
         g_ch.insert("armR.raise".into(), 0.88);
@@ -413,9 +424,18 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
         let f_pre = rt.evaluate_frame(&doc, 0.2).expect("pre");
         let f_carry = rt.evaluate_frame(&doc, 1.2).expect("carry");
         let f_post = rt.evaluate_frame(&doc, 2.5).expect("post");
-        assert_eq!(f_pre.domains[&UniversalDomain::Object].entities["parcel"]["attachedTo"], json!(null));
-        assert_eq!(f_carry.domains[&UniversalDomain::Object].entities["parcel"]["attachedTo"], json!("hero"));
-        assert_eq!(f_post.domains[&UniversalDomain::Object].entities["parcel"]["attachedTo"], json!(null));
+        assert_eq!(
+            f_pre.domains[&UniversalDomain::Object].entities["parcel"]["attachedTo"],
+            json!(null)
+        );
+        assert_eq!(
+            f_carry.domains[&UniversalDomain::Object].entities["parcel"]["attachedTo"],
+            json!("hero")
+        );
+        assert_eq!(
+            f_post.domains[&UniversalDomain::Object].entities["parcel"]["attachedTo"],
+            json!(null)
+        );
         let post_pos = f_post.domains[&UniversalDomain::Object].entities["parcel"]["pos"]
             .as_array()
             .expect("post pos");
@@ -427,9 +447,19 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
 
         let spec = universal_motion_to_rig_film(&doc, w, h).expect("inter film");
         let mut scene = RigScene::new(spec, None).expect("inter scene");
-        let prop_map: HashMap<String, _> = scene.spec.stage.props.iter().map(|p| (p.id.clone(), p)).collect();
+        let prop_map: HashMap<String, _> = scene
+            .spec
+            .stage
+            .props
+            .iter()
+            .map(|p| (p.id.clone(), p))
+            .collect();
         let (_, pose_carry) = scene.eval_actor_pose_public(&scene.spec.actors[0], &prop_map, 1.2);
-        let skel = WorldSkeleton::solve(&pose_carry, scene.actor_props(&scene.spec.actors[0]), scene.spec.actors[0].scale);
+        let skel = WorldSkeleton::solve(
+            &pose_carry,
+            scene.actor_props(&scene.spec.actors[0]),
+            scene.spec.actors[0].scale,
+        );
         let hand_pos = skel.bone_pos(BoneId::HandR);
         let props_12 = scene.resolve_prop_transforms_at(1.2);
         let prop_pos = props_12["parcel"].0;
@@ -472,8 +502,16 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
     // 04. Object Animation (SLERP shortest path + scale + path continuity + GPU render)
     {
         let doc = load_scene_doc(&root, "04_object_animation.json");
-        let ta = Transform3D { pos: Vec3::ZERO, rot: Quat::from_rotation_y(0.0), scale: Vec3::ONE };
-        let tb = Transform3D { pos: Vec3::new(2.0, 1.0, 0.0), rot: -Quat::from_rotation_y(1.2), scale: Vec3::splat(1.5) };
+        let ta = Transform3D {
+            pos: Vec3::ZERO,
+            rot: Quat::from_rotation_y(0.0),
+            scale: Vec3::ONE,
+        };
+        let tb = Transform3D {
+            pos: Vec3::new(2.0, 1.0, 0.0),
+            rot: -Quat::from_rotation_y(1.2),
+            scale: Vec3::splat(1.5),
+        };
         let mut prev_pos = ta.pos;
         for i in 1..=20 {
             let tr = interpolate_transform3d(&ta, &tb, i as f32 / 20.0, Some("in_out_cubic"));
@@ -522,10 +560,18 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
         let c_start = rt.evaluate_frame(&doc, 0.0).expect("cam 0");
         let c_mid = rt.evaluate_frame(&doc, 1.0).expect("cam 1");
         let c_end = rt.evaluate_frame(&doc, 2.0).expect("cam 2");
-        let fov0 = c_start.domains[&UniversalDomain::Camera].entities["cam_orbit"]["fov"].as_f64().unwrap();
-        let fov1 = c_mid.domains[&UniversalDomain::Camera].entities["cam_orbit"]["fov"].as_f64().unwrap();
-        let fov2 = c_end.domains[&UniversalDomain::Camera].entities["cam_orbit"]["fov"].as_f64().unwrap();
-        assert!((fov0 - 34.0).abs() < 1e-3 && (fov1 - 48.0).abs() < 1e-3 && (fov2 - 36.0).abs() < 1e-3);
+        let fov0 = c_start.domains[&UniversalDomain::Camera].entities["cam_orbit"]["fov"]
+            .as_f64()
+            .unwrap();
+        let fov1 = c_mid.domains[&UniversalDomain::Camera].entities["cam_orbit"]["fov"]
+            .as_f64()
+            .unwrap();
+        let fov2 = c_end.domains[&UniversalDomain::Camera].entities["cam_orbit"]["fov"]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (fov0 - 34.0).abs() < 1e-3 && (fov1 - 48.0).abs() < 1e-3 && (fov2 - 36.0).abs() < 1e-3
+        );
 
         let spec = universal_motion_to_rig_film(&doc, w, h).expect("cam film");
         let mut scene = RigScene::new(spec, None).expect("cam scene");
@@ -558,7 +604,11 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
     // 09. Effects (NprV3 shader + composite_effects_rgba ClipToPrevious & Afterimage determinism)
     {
         let doc = load_scene_doc(&root, "09_effects.json");
-        let fx_obj = doc.objects.iter().find(|o| o.domain == UniversalDomain::Effects).expect("effects obj");
+        let fx_obj = doc
+            .objects
+            .iter()
+            .find(|o| o.domain == UniversalDomain::Effects)
+            .expect("effects obj");
         let mut buf_a = vec![0u8; 32 * 32 * 4];
         let mut buf_b = vec![0u8; 32 * 32 * 4];
         let p = (16 * 32 + 16) * 4;
@@ -602,8 +652,14 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
         let s24 = rt.evaluate_frame(&doc, 12.0 / 24.0).expect("24fps");
         let s30 = rt.evaluate_frame(&doc, 15.0 / 30.0).expect("30fps");
         let s60 = rt.evaluate_frame(&doc, 30.0 / 60.0).expect("60fps");
-        assert_eq!(serde_json::to_string(&s24).unwrap(), serde_json::to_string(&s30).unwrap());
-        assert_eq!(serde_json::to_string(&s30).unwrap(), serde_json::to_string(&s60).unwrap());
+        assert_eq!(
+            serde_json::to_string(&s24).unwrap(),
+            serde_json::to_string(&s30).unwrap()
+        );
+        assert_eq!(
+            serde_json::to_string(&s30).unwrap(),
+            serde_json::to_string(&s60).unwrap()
+        );
 
         let spec = universal_motion_to_rig_film(&doc, w, h).expect("md film");
         let mut scene = RigScene::new(spec, None).expect("md scene");
@@ -640,7 +696,11 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
         let spec = universal_motion_to_rig_film(&doc, w, h).expect("complex film");
         let mut scene = RigScene::new(spec, None).expect("complex scene");
         let qa_v2 = evaluate_rig_channel_qa(&scene, Some(30));
-        assert_eq!(qa_v2.status, "pass", "complex qaV2 failed: {:?}", qa_v2.issues);
+        assert_eq!(
+            qa_v2.status, "pass",
+            "complex qaV2 failed: {:?}",
+            qa_v2.issues
+        );
 
         let (ms, l1, mae, chg, iou, det) = render_sequence_and_check(
             &root,
@@ -657,8 +717,12 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
 
         // Extra portrait resolution check (180x320)
         renderer.set_render_profile(RenderProfile::NprV3);
-        let p_a = scene.render_frame_rgba(&mut renderer, 1.5, 180, 320).expect("portrait A");
-        let p_b = scene.render_frame_rgba(&mut renderer, 1.5, 180, 320).expect("portrait B");
+        let p_a = scene
+            .render_frame_rgba(&mut renderer, 1.5, 180, 320)
+            .expect("portrait A");
+        let p_b = scene
+            .render_frame_rgba(&mut renderer, 1.5, 180, 320)
+            .expect("portrait B");
         assert_eq!(p_a, p_b, "portrait render non-deterministic");
 
         entries.push(SceneMetricEntry {
@@ -689,5 +753,8 @@ fn m6_visual_regression_permanent_suite_passes_and_matches_baselines() {
     )
     .expect("write rust-visual-metrics.json");
 
-    println!("M6_VISUAL_REGRESSION_PERMANENT_SUITE_OK ({} scenes)", report["scenesCount"]);
+    println!(
+        "M6_VISUAL_REGRESSION_PERMANENT_SUITE_OK ({} scenes)",
+        report["scenesCount"]
+    );
 }

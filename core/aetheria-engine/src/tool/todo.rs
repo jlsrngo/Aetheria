@@ -34,11 +34,7 @@ pub fn todo_tool_definition() -> Value {
     })
 }
 
-pub fn execute_todowrite(
-    session_id: &str,
-    workspace_dir: &str,
-    arguments: &Value,
-) -> Value {
+pub fn execute_todowrite(session_id: &str, workspace_dir: &str, arguments: &Value) -> Value {
     let todos = arguments
         .get("todos")
         .and_then(|v| v.as_array())

@@ -6,9 +6,11 @@
 use serde_json::{json, Value};
 
 use super::{
-    apply_patch, bash, codemode, edit, fetch_web_image, film_audio, film_scaffold, glob, grep, lsp,
-    preview_film, project_context, question, read, render, rig_studio, sfx, skill_manager, snapshot,
-    generate_image, physics_intent_tool, reference_management, reference_search, storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch, write,
+    apply_patch, bash, codemode, edit, fetch_web_image, film_audio, film_scaffold, generate_image,
+    glob, grep, lsp, physics_intent_tool, preview_film, project_context, question, read,
+    reference_management, reference_search, render, rig_studio, sfx, skill_manager, snapshot,
+    storyboard, tasks, todo, universal_motion_tool, visual_search, voicebox, webfetch, websearch,
+    write,
 };
 
 pub fn is_greeting_prompt(prompt_text: &str) -> bool {

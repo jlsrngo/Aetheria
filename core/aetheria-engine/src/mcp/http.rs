@@ -54,7 +54,9 @@ impl Drop for AbortOnDrop {
 pub fn router() -> Router {
     Router::new().route(
         "/mcp",
-        post(handle_mcp_post).get(handle_mcp_get).delete(handle_mcp_delete),
+        post(handle_mcp_post)
+            .get(handle_mcp_get)
+            .delete(handle_mcp_delete),
     )
 }
 
@@ -64,7 +66,11 @@ async fn handle_mcp_post(headers: HeaderMap, Json(body): Json<Value>) -> Respons
         Err(e) => {
             return (
                 StatusCode::BAD_REQUEST,
-                Json(rpc_error(Value::Null, -32700, format!("Parse error: {}", e))),
+                Json(rpc_error(
+                    Value::Null,
+                    -32700,
+                    format!("Parse error: {}", e),
+                )),
             )
                 .into_response();
         }
@@ -170,10 +176,13 @@ async fn handle_mcp_post(headers: HeaderMap, Json(body): Json<Value>) -> Respons
         });
 
         let mut drop_guard = Some(AbortOnDrop(Some(worker)));
-        let stream = futures_util::stream::unfold((UnboundedReceiverStream::new(rx), drop_guard.take()), |(mut s, guard)| async move {
-            use futures_util::StreamExt;
-            s.next().await.map(|item| (item, (s, guard)))
-        });
+        let stream = futures_util::stream::unfold(
+            (UnboundedReceiverStream::new(rx), drop_guard.take()),
+            |(mut s, guard)| async move {
+                use futures_util::StreamExt;
+                s.next().await.map(|item| (item, (s, guard)))
+            },
+        );
 
         return Response::builder()
             .status(StatusCode::OK)

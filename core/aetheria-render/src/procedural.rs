@@ -30,10 +30,18 @@ pub fn build_procedural_pose(
             let env = smoothstep_range(0.0, 0.24, p) * (1.0 - smoothstep_range(0.76, 1.0, p));
             let bounce = (st.local_t * 3.8 * PI).sin().abs() * 0.010 * env;
             base.pelvis_offset += Vec3::new(-0.024 * w * env, bounce * w, 0.0);
-            let hip_q = Quat::from_euler(glam::EulerRot::YXZ, 0.07 * w * env, 0.0, -0.055 * w * env);
-            base.local_rot[BoneId::Pelvis.idx()] = (base.local_rot[BoneId::Pelvis.idx()] * hip_q).normalize();
-            let sp_q = Quat::from_euler(glam::EulerRot::YXZ, 0.06 * w * env, -0.03 * w * env, -0.065 * w * env);
-            base.local_rot[BoneId::SpineLower.idx()] = (base.local_rot[BoneId::SpineLower.idx()] * sp_q).normalize();
+            let hip_q =
+                Quat::from_euler(glam::EulerRot::YXZ, 0.07 * w * env, 0.0, -0.055 * w * env);
+            base.local_rot[BoneId::Pelvis.idx()] =
+                (base.local_rot[BoneId::Pelvis.idx()] * hip_q).normalize();
+            let sp_q = Quat::from_euler(
+                glam::EulerRot::YXZ,
+                0.06 * w * env,
+                -0.03 * w * env,
+                -0.065 * w * env,
+            );
+            base.local_rot[BoneId::SpineLower.idx()] =
+                (base.local_rot[BoneId::SpineLower.idx()] * sp_q).normalize();
         }
     } else if st.speaking {
         let talk = build_upper_override("talk_gesture", st.local_t, st.beat_progress, global_t);
@@ -86,28 +94,41 @@ fn build_base_pose(
     match st.base_action.trim().to_ascii_lowercase().as_str() {
         "joy_dance" => {
             // Driven 100% by data-only `assets/clips/joy_dance.motion.json` (Prompt 21 M2.4).
-            pose = crate::motion_clip_def::MotionClipDef::embedded_joy_dance().sample_pose(
-                st.local_t,
-                st.pos,
-                yaw_rad,
-                props,
-                scale,
-            );
+            pose = crate::motion_clip_def::MotionClipDef::embedded_joy_dance()
+                .sample_pose(st.local_t, st.pos, yaw_rad, props, scale);
         }
         "walk" | "run" | "sneak" => {
             apply_locomotion_pose(&mut pose, st, props, scale, yaw_rad, rot, ankle_h);
         }
         "sit_front" => {
             // 3-Stage Sit-Down: Anticipation lean (0..0.28s) -> Cushioned drop (0.28..0.70s) -> Living Seated Idle
-            let sit_p = eval_ease(Some("out_back"), ((st.local_t - 0.08) / 0.55).clamp(0.0, 1.0)).clamp(0.0, 1.06);
+            let sit_p = eval_ease(
+                Some("out_back"),
+                ((st.local_t - 0.08) / 0.55).clamp(0.0, 1.0),
+            )
+            .clamp(0.0, 1.06);
             let antic_lean = ((st.local_t / 0.55).clamp(0.0, 1.0) * PI).sin() * 0.36;
             let settle_p = ((st.local_t - 0.60) / 0.40).clamp(0.0, 1.0);
             let target_pelvis_y = (st.seat_height + 0.065) - props.pelvis_height;
 
             let idle_sway = (global_t * 1.1).sin() * 0.008 * settle_p;
-            pose.pelvis_offset = Vec3::new(idle_sway, target_pelvis_y * sit_p + breath * 0.005, -0.05 * sit_p.min(1.0));
-            pose.set_euler(BoneId::SpineLower, antic_lean + 0.04 * sit_p.min(1.0), 0.0, idle_sway * 1.8);
-            pose.set_euler(BoneId::SpineUpper, breath * 0.032 - antic_lean * 0.25, (global_t * 0.65).sin() * 0.06 * settle_p, 0.0);
+            pose.pelvis_offset = Vec3::new(
+                idle_sway,
+                target_pelvis_y * sit_p + breath * 0.005,
+                -0.05 * sit_p.min(1.0),
+            );
+            pose.set_euler(
+                BoneId::SpineLower,
+                antic_lean + 0.04 * sit_p.min(1.0),
+                0.0,
+                idle_sway * 1.8,
+            );
+            pose.set_euler(
+                BoneId::SpineUpper,
+                breath * 0.032 - antic_lean * 0.25,
+                (global_t * 0.65).sin() * 0.06 * settle_p,
+                0.0,
+            );
             pose.set_euler(
                 BoneId::Head,
                 -antic_lean * 0.45 + breath * 0.03,
@@ -115,7 +136,8 @@ fn build_base_pose(
                 (global_t * 0.55).cos() * 0.06 * settle_p,
             );
 
-            let (mut fl, mut fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.20 * sit_p.min(1.0));
+            let (mut fl, mut fr) =
+                planted_feet(st.pos, yaw_rad, props, scale, 0.20 * sit_p.min(1.0));
             // Subtle relaxed right-toe tap while seated so legs feel alive
             fr.foot_pitch_rad = -((global_t * 3.2).sin().max(0.0) * 0.10 * settle_p);
             fl.foot_pitch_rad = 0.0;
@@ -123,10 +145,30 @@ fn build_base_pose(
             pose.foot_ik_r = Some(fr);
 
             let arm_antic = antic_lean * 0.65;
-            pose.set_euler(BoneId::UpperArmL, -0.48 * sit_p.min(1.0) - arm_antic, 0.0, -0.18 - breath * 0.02);
-            pose.set_euler(BoneId::ForeArmL, -0.46 * sit_p.min(1.0), 0.0, 0.18 * sit_p.min(1.0));
-            pose.set_euler(BoneId::UpperArmR, -0.48 * sit_p.min(1.0) - arm_antic, 0.0, 0.18 + breath * 0.02);
-            pose.set_euler(BoneId::ForeArmR, -0.46 * sit_p.min(1.0), 0.0, -0.18 * sit_p.min(1.0));
+            pose.set_euler(
+                BoneId::UpperArmL,
+                -0.48 * sit_p.min(1.0) - arm_antic,
+                0.0,
+                -0.18 - breath * 0.02,
+            );
+            pose.set_euler(
+                BoneId::ForeArmL,
+                -0.46 * sit_p.min(1.0),
+                0.0,
+                0.18 * sit_p.min(1.0),
+            );
+            pose.set_euler(
+                BoneId::UpperArmR,
+                -0.48 * sit_p.min(1.0) - arm_antic,
+                0.0,
+                0.18 + breath * 0.02,
+            );
+            pose.set_euler(
+                BoneId::ForeArmR,
+                -0.46 * sit_p.min(1.0),
+                0.0,
+                -0.18 * sit_p.min(1.0),
+            );
         }
         "stand_up" => {
             let up_p = eval_ease(Some("in_out_cubic"), (st.local_t / 0.65).clamp(0.0, 1.0));
@@ -140,15 +182,28 @@ fn build_base_pose(
             let (fl, fr) = planted_feet(st.pos, yaw_rad, props, scale, 0.18 * sit_rem);
             pose.foot_ik_l = Some(fl);
             pose.foot_ik_r = Some(fr);
-            pose.set_euler(BoneId::UpperArmL, -0.45 * sit_rem - lean_fwd * 0.5, 0.0, -0.16);
+            pose.set_euler(
+                BoneId::UpperArmL,
+                -0.45 * sit_rem - lean_fwd * 0.5,
+                0.0,
+                -0.16,
+            );
             pose.set_euler(BoneId::ForeArmL, -0.38 * sit_rem - lean_fwd * 0.3, 0.0, 0.0);
-            pose.set_euler(BoneId::UpperArmR, -0.45 * sit_rem - lean_fwd * 0.5, 0.0, 0.16);
+            pose.set_euler(
+                BoneId::UpperArmR,
+                -0.45 * sit_rem - lean_fwd * 0.5,
+                0.0,
+                0.16,
+            );
             pose.set_euler(BoneId::ForeArmR, -0.38 * sit_rem - lean_fwd * 0.3, 0.0, 0.0);
         }
         "stand_then_turn_360" => {
             // Stage 1 (0..26%): Anticipation lean & drive upright
             // Stage 2 (26..100%): Wind-up dip + Overlapping-action 360° spin with 4 lively stepping beats
-            let up_p = eval_ease(Some("in_out_cubic"), (st.beat_progress / 0.26).clamp(0.0, 1.0));
+            let up_p = eval_ease(
+                Some("in_out_cubic"),
+                (st.beat_progress / 0.26).clamp(0.0, 1.0),
+            );
             let sit_rem = 1.0 - up_p;
             let lean_up = (up_p * PI).sin() * 0.40;
             let spin_p = ((st.beat_progress - 0.26) / 0.74).clamp(0.0, 1.0);
@@ -169,8 +224,18 @@ fn build_base_pose(
             // Overlapping action: head leads chest, chest leads pelvis during spin!
             let lead = spin_vel * 0.24;
             pose.set_euler(BoneId::SpineLower, lean_up, lead * 0.35, 0.0);
-            pose.set_euler(BoneId::SpineUpper, breath * 0.025, lead * 0.75, spin_vel * 0.09);
-            pose.set_euler(BoneId::Head, -lean_up * 0.55 - 0.04 * spin_vel, lead * 1.15, -spin_vel * 0.08);
+            pose.set_euler(
+                BoneId::SpineUpper,
+                breath * 0.025,
+                lead * 0.75,
+                spin_vel * 0.09,
+            );
+            pose.set_euler(
+                BoneId::Head,
+                -lean_up * 0.55 - 0.04 * spin_vel,
+                lead * 1.15,
+                -spin_vel * 0.08,
+            );
 
             // Alternating stepping feet every 90° of spin (not a frozen turntable!)
             let step_wave = (spin_p * TAU * 2.0).sin();
@@ -188,9 +253,19 @@ fn build_base_pose(
 
             // Joyful expressive arms flaring outward during spin with forearm follow-through
             let flare = spin_vel * 0.55;
-            pose.set_euler(BoneId::UpperArmL, -0.18 - lean_up * 0.45, -lead * 0.4, -0.22 - flare);
+            pose.set_euler(
+                BoneId::UpperArmL,
+                -0.18 - lean_up * 0.45,
+                -lead * 0.4,
+                -0.22 - flare,
+            );
             pose.set_euler(BoneId::ForeArmL, -0.32 - flare * 0.4, 0.0, 0.18 * spin_vel);
-            pose.set_euler(BoneId::UpperArmR, -0.18 - lean_up * 0.45, lead * 0.4, 0.22 + flare);
+            pose.set_euler(
+                BoneId::UpperArmR,
+                -0.18 - lean_up * 0.45,
+                lead * 0.4,
+                0.22 + flare,
+            );
             pose.set_euler(BoneId::ForeArmR, -0.32 - flare * 0.4, 0.0, -0.18 * spin_vel);
         }
         "turn" | "turn_360" => {
@@ -212,9 +287,19 @@ fn build_base_pose(
             pose.pelvis_offset = Vec3::new(step_wave * 0.016, dip + breath * 0.005, 0.0);
             pose.set_euler(BoneId::SpineUpper, 0.04 * turn_vel, turn_vel * 0.14, 0.0);
             pose.set_euler(BoneId::Head, 0.0, turn_vel * 0.24, 0.0);
-            pose.set_euler(BoneId::UpperArmL, -0.10 * turn_vel, 0.0, -0.20 - turn_vel * 0.14);
+            pose.set_euler(
+                BoneId::UpperArmL,
+                -0.10 * turn_vel,
+                0.0,
+                -0.20 - turn_vel * 0.14,
+            );
             pose.set_euler(BoneId::ForeArmL, -0.24 - turn_vel * 0.2, 0.0, 0.0);
-            pose.set_euler(BoneId::UpperArmR, 0.10 * turn_vel, 0.0, 0.20 + turn_vel * 0.14);
+            pose.set_euler(
+                BoneId::UpperArmR,
+                0.10 * turn_vel,
+                0.0,
+                0.20 + turn_vel * 0.14,
+            );
             pose.set_euler(BoneId::ForeArmR, -0.24 - turn_vel * 0.2, 0.0, 0.0);
         }
         "jump" | "jump_land" => {
@@ -244,9 +329,19 @@ fn build_base_pose(
 
             let air_f = (jmp.foot_air_y / (0.35 * leg_ratio)).clamp(0.0, 1.0);
             let crouch_f = (-jmp.pelvis_y / (0.14 * leg_ratio)).clamp(0.0, 1.0);
-            pose.set_euler(BoneId::UpperArmL, -0.35 * air_f + 0.55 * crouch_f, 0.0, -0.22 - 1.15 * air_f);
+            pose.set_euler(
+                BoneId::UpperArmL,
+                -0.35 * air_f + 0.55 * crouch_f,
+                0.0,
+                -0.22 - 1.15 * air_f,
+            );
             pose.set_euler(BoneId::ForeArmL, -0.45 - 0.45 * air_f, 0.0, 0.0);
-            pose.set_euler(BoneId::UpperArmR, -0.45 * air_f + 0.55 * crouch_f, 0.0, 0.22 + 1.15 * air_f);
+            pose.set_euler(
+                BoneId::UpperArmR,
+                -0.45 * air_f + 0.55 * crouch_f,
+                0.0,
+                0.22 + 1.15 * air_f,
+            );
             pose.set_euler(BoneId::ForeArmR, -0.45 - 0.45 * air_f, 0.0, 0.0);
         }
         "attack" | "slash" => {
@@ -254,57 +349,81 @@ fn build_base_pose(
             // 0..26% Wind-up coil -> 26..48% Explosive lunge & strike -> 48..74% Follow-through -> 74..100% Recovery
             let p = st.beat_progress.clamp(0.0, 1.0);
             let leg_ratio = ((props.thigh_len + props.shin_len) / 0.530).clamp(0.7, 2.0);
-            let (lunge_z, dip_y, twist_y, lean_x, arm_r_pitch, arm_r_roll, fore_r, arm_l_pitch, squash_sy) =
-                if p < 0.26 {
-                    let u = eval_ease(Some("out_cubic"), p / 0.26);
-                    (-0.08 * u, -0.07 * u, -0.58 * u, 0.14 * u, -1.65 * u, 0.72 * u, -0.95 * u, -0.35 * u, 1.0 - 0.06 * u)
-                } else if p < 0.48 {
-                    let u = eval_ease(Some("out_quart"), (p - 0.26) / 0.22);
-                    (
-                        -0.08 + 0.30 * u,
-                        -0.07 - 0.05 * (u * PI).sin(),
-                        -0.58 + 1.28 * u,
-                        0.14 + 0.22 * u,
-                        -1.65 + 0.95 * u,
-                        0.72 - 1.05 * u,
-                        -0.95 + 0.78 * u,
-                        -0.35 + 1.15 * u,
-                        1.0 + 0.07 * (u * PI).sin(),
-                    )
-                } else if p < 0.74 {
-                    let u = eval_ease(Some("out_cubic"), (p - 0.48) / 0.26);
-                    (
-                        0.22 - 0.04 * u,
-                        -0.07 + 0.02 * u,
-                        0.70 + 0.12 * u,
-                        0.36 - 0.06 * u,
-                        -0.70 + 0.25 * u,
-                        -0.33 - 0.10 * u,
-                        -0.17 - 0.12 * u,
-                        0.80 - 0.10 * u,
-                        1.0 - 0.03 * (1.0 - u),
-                    )
-                } else {
-                    let u = eval_ease(Some("in_out_cubic"), (p - 0.74) / 0.26);
-                    let r = 1.0 - u;
-                    (
-                        0.18 * r,
-                        -0.05 * r,
-                        0.82 * r,
-                        0.30 * r,
-                        -0.45 * r,
-                        -0.43 * r + 0.18 * u,
-                        -0.29 * r - 0.18 * u,
-                        0.70 * r,
-                        1.0,
-                    )
-                };
+            let (
+                lunge_z,
+                dip_y,
+                twist_y,
+                lean_x,
+                arm_r_pitch,
+                arm_r_roll,
+                fore_r,
+                arm_l_pitch,
+                squash_sy,
+            ) = if p < 0.26 {
+                let u = eval_ease(Some("out_cubic"), p / 0.26);
+                (
+                    -0.08 * u,
+                    -0.07 * u,
+                    -0.58 * u,
+                    0.14 * u,
+                    -1.65 * u,
+                    0.72 * u,
+                    -0.95 * u,
+                    -0.35 * u,
+                    1.0 - 0.06 * u,
+                )
+            } else if p < 0.48 {
+                let u = eval_ease(Some("out_quart"), (p - 0.26) / 0.22);
+                (
+                    -0.08 + 0.30 * u,
+                    -0.07 - 0.05 * (u * PI).sin(),
+                    -0.58 + 1.28 * u,
+                    0.14 + 0.22 * u,
+                    -1.65 + 0.95 * u,
+                    0.72 - 1.05 * u,
+                    -0.95 + 0.78 * u,
+                    -0.35 + 1.15 * u,
+                    1.0 + 0.07 * (u * PI).sin(),
+                )
+            } else if p < 0.74 {
+                let u = eval_ease(Some("out_cubic"), (p - 0.48) / 0.26);
+                (
+                    0.22 - 0.04 * u,
+                    -0.07 + 0.02 * u,
+                    0.70 + 0.12 * u,
+                    0.36 - 0.06 * u,
+                    -0.70 + 0.25 * u,
+                    -0.33 - 0.10 * u,
+                    -0.17 - 0.12 * u,
+                    0.80 - 0.10 * u,
+                    1.0 - 0.03 * (1.0 - u),
+                )
+            } else {
+                let u = eval_ease(Some("in_out_cubic"), (p - 0.74) / 0.26);
+                let r = 1.0 - u;
+                (
+                    0.18 * r,
+                    -0.05 * r,
+                    0.82 * r,
+                    0.30 * r,
+                    -0.45 * r,
+                    -0.43 * r + 0.18 * u,
+                    -0.29 * r - 0.18 * u,
+                    0.70 * r,
+                    1.0,
+                )
+            };
 
             pose.pelvis_offset = Vec3::new(0.0, dip_y * leg_ratio, lunge_z * leg_ratio);
             pose.squash_stretch = volume_preserving_squash(squash_sy);
             pose.set_euler(BoneId::Pelvis, 0.08, twist_y * 0.45, 0.0);
             pose.set_euler(BoneId::SpineLower, lean_x * 0.55, twist_y * 0.35, 0.0);
-            pose.set_euler(BoneId::SpineUpper, lean_x * 0.45, twist_y * 0.55, -twist_y * 0.12);
+            pose.set_euler(
+                BoneId::SpineUpper,
+                lean_x * 0.45,
+                twist_y * 0.55,
+                -twist_y * 0.12,
+            );
             pose.set_euler(BoneId::Head, -lean_x * 0.55, -twist_y * 0.75, 0.0);
 
             // Athletic combat stance feet (front foot steps into lunge, rear foot anchors firmly)
@@ -356,9 +475,24 @@ fn build_base_pose(
             let sway_lag = (global_t * 0.78 - 0.65).sin();
             let breath_lag = (global_t * 1.9 - 0.50).sin();
             pose.pelvis_offset = Vec3::new(-0.024 + sway * 0.016, -0.014 + breath * 0.009, 0.0);
-            pose.set_euler(BoneId::Pelvis, 0.025, 0.04 + sway * 0.035, -0.048 + sway * 0.028);
-            pose.set_euler(BoneId::SpineLower, 0.015 + breath * 0.018, -0.02 - sway * 0.025, 0.032 - sway * 0.022);
-            pose.set_euler(BoneId::SpineUpper, breath_lag * 0.036, -0.03 - sway_lag * 0.04, 0.025 - sway_lag * 0.024);
+            pose.set_euler(
+                BoneId::Pelvis,
+                0.025,
+                0.04 + sway * 0.035,
+                -0.048 + sway * 0.028,
+            );
+            pose.set_euler(
+                BoneId::SpineLower,
+                0.015 + breath * 0.018,
+                -0.02 - sway * 0.025,
+                0.032 - sway * 0.022,
+            );
+            pose.set_euler(
+                BoneId::SpineUpper,
+                breath_lag * 0.036,
+                -0.03 - sway_lag * 0.04,
+                0.025 - sway_lag * 0.024,
+            );
             pose.set_euler(
                 BoneId::Head,
                 -0.02 + breath_lag * 0.028,
@@ -369,19 +503,31 @@ fn build_base_pose(
                 let hip_w = props.hip_half_width * scale * 1.06;
                 let base_y = st.turn_start_yaw_deg.to_radians();
                 let turn_y = (st.yaw_deg - st.turn_start_yaw_deg).to_radians();
-                let (yl, ll, lock_l) = crate::control_rig::compute_turn_step_foot(base_y, turn_y, true);
-                let (yr, lr, lock_r) = crate::control_rig::compute_turn_step_foot(base_y, turn_y, false);
+                let (yl, ll, lock_l) =
+                    crate::control_rig::compute_turn_step_foot(base_y, turn_y, true);
+                let (yr, lr, lock_r) =
+                    crate::control_rig::compute_turn_step_foot(base_y, turn_y, false);
                 let rl = Quat::from_rotation_y(yl);
                 let rr = Quat::from_rotation_y(yr);
                 (
                     FootIkTarget {
-                        world_pos: st.pos + rl * Vec3::new(-hip_w - 0.012 * scale, ankle_h + ll * scale, -0.038 * scale),
+                        world_pos: st.pos
+                            + rl * Vec3::new(
+                                -hip_w - 0.012 * scale,
+                                ankle_h + ll * scale,
+                                -0.038 * scale,
+                            ),
                         ground_locked: lock_l,
                         foot_yaw_rad: yl - 0.10,
                         foot_pitch_rad: if lock_l { 0.0 } else { ll * 2.2 },
                     },
                     FootIkTarget {
-                        world_pos: st.pos + rr * Vec3::new(hip_w + 0.016 * scale, ankle_h + lr * scale, 0.058 * scale),
+                        world_pos: st.pos
+                            + rr * Vec3::new(
+                                hip_w + 0.016 * scale,
+                                ankle_h + lr * scale,
+                                0.058 * scale,
+                            ),
                         ground_locked: lock_r,
                         foot_yaw_rad: yr + 0.18,
                         foot_pitch_rad: if lock_r { 0.0 } else { lr * 2.2 },
@@ -398,9 +544,19 @@ fn build_base_pose(
             };
             pose.foot_ik_l = Some(fl);
             pose.foot_ik_r = Some(fr);
-            pose.set_euler(BoneId::UpperArmL, 0.06 + sway * 0.035, 0.0, -0.14 - breath * 0.03);
+            pose.set_euler(
+                BoneId::UpperArmL,
+                0.06 + sway * 0.035,
+                0.0,
+                -0.14 - breath * 0.03,
+            );
             pose.set_euler(BoneId::ForeArmL, -0.26 - breath_lag * 0.035, 0.0, 0.08);
-            pose.set_euler(BoneId::UpperArmR, 0.03 - sway * 0.035, 0.0, 0.13 + breath * 0.03);
+            pose.set_euler(
+                BoneId::UpperArmR,
+                0.03 - sway * 0.035,
+                0.0,
+                0.13 + breath * 0.03,
+            );
             pose.set_euler(BoneId::ForeArmR, -0.20 - breath_lag * 0.035, 0.0, -0.06);
         }
     }
@@ -408,7 +564,12 @@ fn build_base_pose(
     pose
 }
 
-fn build_upper_override(action: &str, local_t: f32, beat_progress: f32, global_t: f32) -> SkeletonPose {
+fn build_upper_override(
+    action: &str,
+    local_t: f32,
+    beat_progress: f32,
+    global_t: f32,
+) -> SkeletonPose {
     let mut p = SkeletonPose::default();
     match action.trim().to_ascii_lowercase().as_str() {
         "wave" => {
@@ -423,7 +584,12 @@ fn build_upper_override(action: &str, local_t: f32, beat_progress: f32, global_t
 
             p.set_euler(BoneId::SpineUpper, -0.04 * env, 0.11 * env, -0.08 * env);
             p.set_euler(BoneId::Neck, -0.02 * env, 0.04 * env, 0.04 * env);
-            p.set_euler(BoneId::Head, -0.04 * env + nod * 0.045 * env, 0.07 * env, (0.12 + wag_arm * 0.05) * env);
+            p.set_euler(
+                BoneId::Head,
+                -0.04 * env + nod * 0.045 * env,
+                0.07 * env,
+                (0.12 + wag_arm * 0.05) * env,
+            );
             p.set_euler(BoneId::ClavicleR, 0.0, 0.0, 0.14 * env);
             // Arc forward & up cleanly beside cheek/head (keeps waving hand comfortably inside 9:16 frame)
             p.set_euler(
@@ -438,9 +604,19 @@ fn build_upper_override(action: &str, local_t: f32, beat_progress: f32, global_t
                 0.0,
                 env * (1.58 + wag_forearm * 0.26),
             );
-            p.set_euler(BoneId::HandR, -0.06 * env, 1.10 * env, env * wag_wrist * 0.22);
+            p.set_euler(
+                BoneId::HandR,
+                -0.06 * env,
+                1.10 * env,
+                env * wag_wrist * 0.22,
+            );
             // Left arm rests relaxed near hip with subtle counter-balance (never stiffly flared out)
-            p.set_euler(BoneId::UpperArmL, 0.06 + nod * 0.03, 0.0, -0.14 - env * 0.08);
+            p.set_euler(
+                BoneId::UpperArmL,
+                0.06 + nod * 0.03,
+                0.0,
+                -0.14 - env * 0.08,
+            );
             p.set_euler(BoneId::ForeArmL, -0.26 - env * 0.08, 0.0, 0.10);
         }
         "point" => {

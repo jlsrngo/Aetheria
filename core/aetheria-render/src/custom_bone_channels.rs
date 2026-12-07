@@ -136,7 +136,9 @@ pub fn compile_custom_bone_channels(
             )
         })?;
         if !def.min.is_finite() || !def.max.is_finite() || !def.default.is_finite() {
-            return Err(format!("[PERIKSA] {pfx} ('{id}') min/max/default harus finite"));
+            return Err(format!(
+                "[PERIKSA] {pfx} ('{id}') min/max/default harus finite"
+            ));
         }
         if def.min >= def.max {
             return Err(format!(

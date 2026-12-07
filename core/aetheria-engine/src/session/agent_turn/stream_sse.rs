@@ -153,7 +153,10 @@ fn process_sse_line<F: FnMut(&str, &str, Value)>(
         ));
     }
 
-    if let Some(u) = chunk.get("usage").or_else(|| chunk.pointer("/choices/0/usage")) {
+    if let Some(u) = chunk
+        .get("usage")
+        .or_else(|| chunk.pointer("/choices/0/usage"))
+    {
         if u.is_object() {
             emitter.usage = Some(u.clone());
         }
@@ -202,7 +205,8 @@ fn process_sse_line<F: FnMut(&str, &str, Value)>(
             }
             if let Some(tc_arr) = delta.get("tool_calls").and_then(|v| v.as_array()) {
                 for (arr_pos, tc) in tc_arr.iter().enumerate() {
-                    let explicit_index = tc.get("index").and_then(|v| v.as_u64()).map(|n| n as usize);
+                    let explicit_index =
+                        tc.get("index").and_then(|v| v.as_u64()).map(|n| n as usize);
                     let id = tc.get("id").and_then(|v| v.as_str());
                     let index = emitter.resolve_tool_call_index(explicit_index, id, arr_pos);
                     let name = tc.pointer("/function/name").and_then(|v| v.as_str());

@@ -68,7 +68,11 @@ pub fn lint_rig_and_clip(
             report.merge(smoothness::check_smoothness_and_limits(rig, c, cfg));
         }
         if cfg.check_swept_collision {
-            report.merge(swept_ccd::check_swept_collisions(rig, c, cfg.ccd_tolerance_m));
+            report.merge(swept_ccd::check_swept_collisions(
+                rig,
+                c,
+                cfg.ccd_tolerance_m,
+            ));
         }
     }
 

@@ -130,9 +130,18 @@ fn eval_bvh_joint_local(row: &[f32], j: &BvhJoint) -> (Option<Vec3>, Quat) {
     for (ci, &ch) in j.channels.iter().enumerate() {
         let val = row.get(j.channel_start + ci).copied().unwrap_or(0.0);
         match ch {
-            BvhChannel::Xpos => { pos.x = val; has_pos = true; }
-            BvhChannel::Ypos => { pos.y = val; has_pos = true; }
-            BvhChannel::Zpos => { pos.z = val; has_pos = true; }
+            BvhChannel::Xpos => {
+                pos.x = val;
+                has_pos = true;
+            }
+            BvhChannel::Ypos => {
+                pos.y = val;
+                has_pos = true;
+            }
+            BvhChannel::Zpos => {
+                pos.z = val;
+                has_pos = true;
+            }
             BvhChannel::Xrot => q *= Quat::from_rotation_x(val.to_radians()),
             BvhChannel::Yrot => q *= Quat::from_rotation_y(val.to_radians()),
             BvhChannel::Zrot => q *= Quat::from_rotation_z(val.to_radians()),
@@ -162,7 +171,11 @@ fn compute_bvh_root_motion(clip: &BvhClip, root_idx: usize, start_f: usize) -> R
         };
     }
     let j = &clip.joints[root_idx];
-    let pos_at = |fi: usize| eval_bvh_joint_local(&clip.frames[fi], j).0.unwrap_or(Vec3::ZERO);
+    let pos_at = |fi: usize| {
+        eval_bvh_joint_local(&clip.frames[fi], j)
+            .0
+            .unwrap_or(Vec3::ZERO)
+    };
     let first = pos_at(start_f);
     let mut prev = first;
     let mut raw_path = 0.0f32;
@@ -189,7 +202,11 @@ fn compute_bvh_loop(clip: &BvhClip, f_start: usize, f_end: usize) -> LoopStat {
     let (mut map_sum, mut map_max, mut map_cnt) = (0.0f32, 0.0f32, 0usize);
     if f_start < clip.frames.len() && f_end < clip.frames.len() {
         for j in &clip.joints {
-            if !j.channels.iter().any(|c| matches!(c, BvhChannel::Xrot | BvhChannel::Yrot | BvhChannel::Zrot)) {
+            if !j
+                .channels
+                .iter()
+                .any(|c| matches!(c, BvhChannel::Xrot | BvhChannel::Yrot | BvhChannel::Zrot))
+            {
                 continue;
             }
             let (_, q0) = eval_bvh_joint_local(&clip.frames[f_start], j);
@@ -206,15 +223,27 @@ fn compute_bvh_loop(clip: &BvhClip, f_start: usize, f_end: usize) -> LoopStat {
         }
     }
     LoopStat {
-        all_mean_deg: if all_cnt > 0 { all_sum / all_cnt as f32 } else { 0.0 },
+        all_mean_deg: if all_cnt > 0 {
+            all_sum / all_cnt as f32
+        } else {
+            0.0
+        },
         all_max_deg: all_max,
-        mapped_mean_deg: if map_cnt > 0 { map_sum / map_cnt as f32 } else { 0.0 },
+        mapped_mean_deg: if map_cnt > 0 {
+            map_sum / map_cnt as f32
+        } else {
+            0.0
+        },
         mapped_max_deg: map_max,
     }
 }
 
 fn compute_bvh_max_jump(clip: &BvhClip, start_f: usize, mapped_only: bool) -> JumpStat {
-    let mut best = JumpStat { joint_name: String::new(), frame_from: start_f, delta_deg: 0.0 };
+    let mut best = JumpStat {
+        joint_name: String::new(),
+        frame_from: start_f,
+        delta_deg: 0.0,
+    };
     if clip.frames.len() <= start_f + 1 {
         return best;
     }
@@ -227,7 +256,11 @@ fn compute_bvh_max_jump(clip: &BvhClip, start_f: usize, mapped_only: bool) -> Ju
             let (_, cur_q) = eval_bvh_joint_local(&clip.frames[fi], j);
             let d = quat_angle_deg(prev_q, cur_q);
             if d > best.delta_deg {
-                best = JumpStat { joint_name: j.name.clone(), frame_from: fi - 1, delta_deg: d };
+                best = JumpStat {
+                    joint_name: j.name.clone(),
+                    frame_from: fi - 1,
+                    delta_deg: d,
+                };
             }
             prev_q = cur_q;
         }
@@ -241,8 +274,16 @@ fn audit_bvh(path: &Path) -> Result<BvhAuditReport, String> {
     let clip = BvhClip::parse(&text)
         .map_err(|e| format!("Failed to parse BVH '{}': {}", path.display(), e))?;
 
-    let max_offset_raw = clip.joints.iter().map(|j| j.offset.length()).fold(0.0f32, f32::max);
-    let scale_heuristic = if max_offset_raw > 5.0 { "cm (>5 -> 0.006)" } else { "m (<=5 -> 0.62)" };
+    let max_offset_raw = clip
+        .joints
+        .iter()
+        .map(|j| j.offset.length())
+        .fold(0.0f32, f32::max);
+    let scale_heuristic = if max_offset_raw > 5.0 {
+        "cm (>5 -> 0.006)"
+    } else {
+        "m (<=5 -> 0.62)"
+    };
 
     let mut mapped_joints = Vec::new();
     let mut unmapped_joints = Vec::new();
@@ -262,7 +303,11 @@ fn audit_bvh(path: &Path) -> Result<BvhAuditReport, String> {
     let root_idx = clip
         .joints
         .iter()
-        .position(|j| j.channels.iter().any(|c| matches!(c, BvhChannel::Xpos | BvhChannel::Ypos | BvhChannel::Zpos)))
+        .position(|j| {
+            j.channels
+                .iter()
+                .any(|c| matches!(c, BvhChannel::Xpos | BvhChannel::Ypos | BvhChannel::Zpos))
+        })
         .unwrap_or(0);
     let last_f = clip.frames.len().saturating_sub(1);
     let f1 = 1usize.min(last_f);
@@ -302,11 +347,19 @@ fn audit_bvh(path: &Path) -> Result<BvhAuditReport, String> {
     }
 
     Ok(BvhAuditReport {
-        file: path.file_name().and_then(|s| s.to_str()).unwrap_or("unknown.bvh").to_string(),
+        file: path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown.bvh")
+            .to_string(),
         format: "bvh",
         frames: clip.frames.len(),
         frame_time_sec: clip.frame_time,
-        fps: if clip.frame_time > 1e-6 { 1.0 / clip.frame_time } else { 0.0 },
+        fps: if clip.frame_time > 1e-6 {
+            1.0 / clip.frame_time
+        } else {
+            0.0
+        },
         duration_sec: clip.duration_sec(),
         total_channels: clip.total_channels,
         joint_count: clip.joints.len(),
@@ -343,7 +396,11 @@ fn audit_gltf_clip(model: &LoadedGltfModel, clip: &GltfAnimClip) -> GltfClipStat
     let mut loop_sum = 0.0f32;
     let mut loop_max = 0.0f32;
     let mut loop_cnt = 0usize;
-    let mut max_jump = JumpStat { joint_name: String::new(), frame_from: 0, delta_deg: 0.0 };
+    let mut max_jump = JumpStat {
+        joint_name: String::new(),
+        frame_from: 0,
+        delta_deg: 0.0,
+    };
 
     // Prefer Pelvis/hips translation channel, otherwise any translation channel with largest XZ motion.
     let pelvis_node = model.humanoid_map.get(&BoneId::Pelvis).copied();
@@ -357,7 +414,11 @@ fn audit_gltf_clip(model: &LoadedGltfModel, clip: &GltfAnimClip) -> GltfClipStat
                 dts.push(dt);
             }
         }
-        let nname = model.nodes.get(ch.node_idx).map(|n| n.name.clone()).unwrap_or_else(|| format!("node_{}", ch.node_idx));
+        let nname = model
+            .nodes
+            .get(ch.node_idx)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| format!("node_{}", ch.node_idx));
         match &ch.values {
             GltfChannelValues::Rotations(qs) if qs.len() >= 2 => {
                 let ld = quat_angle_deg(qs[0], qs[qs.len() - 1]);
@@ -367,7 +428,11 @@ fn audit_gltf_clip(model: &LoadedGltfModel, clip: &GltfAnimClip) -> GltfClipStat
                 for i in 1..qs.len() {
                     let d = quat_angle_deg(qs[i - 1], qs[i]);
                     if d > max_jump.delta_deg {
-                        max_jump = JumpStat { joint_name: nname.clone(), frame_from: i - 1, delta_deg: d };
+                        max_jump = JumpStat {
+                            joint_name: nname.clone(),
+                            frame_from: i - 1,
+                            delta_deg: d,
+                        };
                     }
                 }
             }
@@ -376,13 +441,20 @@ fn audit_gltf_clip(model: &LoadedGltfModel, clip: &GltfAnimClip) -> GltfClipStat
                 for i in 1..vs.len() {
                     path += Vec3::new(vs[i].x - vs[i - 1].x, 0.0, vs[i].z - vs[i - 1].z).length();
                 }
-                let net = Vec3::new(vs[vs.len() - 1].x - vs[0].x, 0.0, vs[vs.len() - 1].z - vs[0].z).length();
+                let net = Vec3::new(
+                    vs[vs.len() - 1].x - vs[0].x,
+                    0.0,
+                    vs[vs.len() - 1].z - vs[0].z,
+                )
+                .length();
                 let is_pelvis = pelvis_node == Some(ch.node_idx)
                     || nname.to_ascii_lowercase().contains("hip")
                     || nname.to_ascii_lowercase().contains("root");
                 let replace = match &best_trans {
                     None => true,
-                    Some((_, prev_p, _, prev_is_p)) => (is_pelvis && !prev_is_p) || (is_pelvis == *prev_is_p && path > *prev_p),
+                    Some((_, prev_p, _, prev_is_p)) => {
+                        (is_pelvis && !prev_is_p) || (is_pelvis == *prev_is_p && path > *prev_p)
+                    }
                 };
                 if replace {
                     best_trans = Some((nname, path, net, is_pelvis));
@@ -392,7 +464,11 @@ fn audit_gltf_clip(model: &LoadedGltfModel, clip: &GltfAnimClip) -> GltfClipStat
         }
     }
     dts.sort_by(|a, b| a.total_cmp(b));
-    let median_dt = if dts.is_empty() { 0.0 } else { dts[dts.len() / 2] };
+    let median_dt = if dts.is_empty() {
+        0.0
+    } else {
+        dts[dts.len() / 2]
+    };
     let (root_node_used, root_path_xz_m, root_net_xz_m) = best_trans
         .map(|(n, p, net, _)| (n, p, net))
         .unwrap_or_else(|| ("<none>".to_string(), 0.0, 0.0));
@@ -403,13 +479,21 @@ fn audit_gltf_clip(model: &LoadedGltfModel, clip: &GltfAnimClip) -> GltfClipStat
         channels: clip.channels.len(),
         max_keyframes: max_kf,
         median_dt_sec: median_dt,
-        fps_est: if median_dt > 1e-5 { 1.0 / median_dt } else { 0.0 },
+        fps_est: if median_dt > 1e-5 {
+            1.0 / median_dt
+        } else {
+            0.0
+        },
         root_node_used,
         root_path_xz_m,
         root_net_xz_m,
         root_mean_speed_mps: root_path_xz_m / dur,
         in_place: root_net_xz_m < 0.05 && root_path_xz_m < 0.15,
-        loop_mean_deg: if loop_cnt > 0 { loop_sum / loop_cnt as f32 } else { 0.0 },
+        loop_mean_deg: if loop_cnt > 0 {
+            loop_sum / loop_cnt as f32
+        } else {
+            0.0
+        },
         loop_max_deg: loop_max,
         max_jump,
     }
@@ -426,12 +510,17 @@ fn audit_gltf(path: &Path) -> Result<GltfAuditReport, String> {
             }
         }
     }
-    let mapped_node_set: HashMap<usize, BoneId> = model.humanoid_map.iter().map(|(&b, &ni)| (ni, b)).collect();
+    let mapped_node_set: HashMap<usize, BoneId> =
+        model.humanoid_map.iter().map(|(&b, &ni)| (ni, b)).collect();
     let mut humanoid_mapped: Vec<(String, String)> = model
         .humanoid_map
         .iter()
         .map(|(bid, &ni)| {
-            let n = model.nodes.get(ni).map(|x| x.name.clone()).unwrap_or_default();
+            let n = model
+                .nodes
+                .get(ni)
+                .map(|x| x.name.clone())
+                .unwrap_or_default();
             (format!("{:?}", bid), n)
         })
         .collect();
@@ -441,7 +530,11 @@ fn audit_gltf(path: &Path) -> Result<GltfAuditReport, String> {
     let mut bvh_mapper_matched_skin_joints = Vec::new();
     let mut bvh_mapper_unmapped_skin_joints = Vec::new();
     for &ji in &skin_joint_indices {
-        let nname = model.nodes.get(ji).map(|n| n.name.clone()).unwrap_or_else(|| format!("node_{}", ji));
+        let nname = model
+            .nodes
+            .get(ji)
+            .map(|n| n.name.clone())
+            .unwrap_or_else(|| format!("node_{}", ji));
         if !mapped_node_set.contains_key(&ji) {
             unmapped_skin_joints.push(nname.clone());
         }
@@ -451,9 +544,17 @@ fn audit_gltf(path: &Path) -> Result<GltfAuditReport, String> {
         }
     }
 
-    let clips = model.animations.iter().map(|c| audit_gltf_clip(&model, c)).collect();
+    let clips = model
+        .animations
+        .iter()
+        .map(|c| audit_gltf_clip(&model, c))
+        .collect();
     Ok(GltfAuditReport {
-        file: path.file_name().and_then(|s| s.to_str()).unwrap_or("unknown.glb").to_string(),
+        file: path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("unknown.glb")
+            .to_string(),
         format: "gltf",
         node_count: model.nodes.len(),
         mesh_count: model.meshes.len(),
@@ -487,12 +588,19 @@ fn run() -> Result<(), String> {
     let mut json_items: Vec<serde_json::Value> = Vec::new();
     for f in &files {
         let p = Path::new(f);
-        let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+        let ext = p
+            .extension()
+            .and_then(|e| e.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
         match ext.as_str() {
             "bvh" => {
                 let rep = audit_bvh(p)?;
                 if as_json {
-                    json_items.push(serde_json::to_value(&rep).map_err(|e| format!("JSON serialize failed: {}", e))?);
+                    json_items.push(
+                        serde_json::to_value(&rep)
+                            .map_err(|e| format!("JSON serialize failed: {}", e))?,
+                    );
                 } else {
                     println!("=== BVH: {} ===", rep.file);
                     println!("  frames={} | frame_time={:.6}s ({:.2} fps) | duration={:.3}s | channels={}", rep.frames, rep.frame_time_sec, rep.fps, rep.duration_sec, rep.total_channels);
@@ -503,22 +611,47 @@ fn run() -> Result<(), String> {
                     println!("  root[1..N]: raw={:.2}, scaled={:.3}m, net={:.3}m, speed={:.3}m/s, in_place={}", rep.root_motion_from_frame1.raw_path_xz, rep.root_motion_from_frame1.scaled_path_xz_m, rep.root_motion_from_frame1.scaled_net_xz_m, rep.root_motion_from_frame1.scaled_mean_speed_mps, rep.root_motion_from_frame1.in_place);
                     println!("  loop(0->end): all_mean={:.2} deg, all_max={:.2} deg | mapped_mean={:.2} deg, mapped_max={:.2} deg", rep.loop_f0_to_end.all_mean_deg, rep.loop_f0_to_end.all_max_deg, rep.loop_f0_to_end.mapped_mean_deg, rep.loop_f0_to_end.mapped_max_deg);
                     println!("  loop(1->end): all_mean={:.2} deg, all_max={:.2} deg | mapped_mean={:.2} deg, mapped_max={:.2} deg", rep.loop_f1_to_end.all_mean_deg, rep.loop_f1_to_end.all_max_deg, rep.loop_f1_to_end.mapped_mean_deg, rep.loop_f1_to_end.mapped_max_deg);
-                    println!("  max_jump[0..N] all: {} @f{} = {:.2} deg", rep.max_jump_all_joints.joint_name, rep.max_jump_all_joints.frame_from, rep.max_jump_all_joints.delta_deg);
-                    println!("  max_jump[1..N] all: {} @f{} = {:.2} deg | mapped: {} @f{} = {:.2} deg", rep.max_jump_all_joints_from_f1.joint_name, rep.max_jump_all_joints_from_f1.frame_from, rep.max_jump_all_joints_from_f1.delta_deg, rep.max_jump_mapped_from_f1.joint_name, rep.max_jump_mapped_from_f1.frame_from, rep.max_jump_mapped_from_f1.delta_deg);
+                    println!(
+                        "  max_jump[0..N] all: {} @f{} = {:.2} deg",
+                        rep.max_jump_all_joints.joint_name,
+                        rep.max_jump_all_joints.frame_from,
+                        rep.max_jump_all_joints.delta_deg
+                    );
+                    println!(
+                        "  max_jump[1..N] all: {} @f{} = {:.2} deg | mapped: {} @f{} = {:.2} deg",
+                        rep.max_jump_all_joints_from_f1.joint_name,
+                        rep.max_jump_all_joints_from_f1.frame_from,
+                        rep.max_jump_all_joints_from_f1.delta_deg,
+                        rep.max_jump_mapped_from_f1.joint_name,
+                        rep.max_jump_mapped_from_f1.frame_from,
+                        rep.max_jump_mapped_from_f1.delta_deg
+                    );
                     println!("  grounded_probe({}): NaN={} | lower_foot_y=[{:.4}..{:.4}]m | kneeL=[{:.1}..{:.1}] deg | kneeR=[{:.1}..{:.1}] deg | pelvis_y_clamp_hits={}", rep.grounded_probe.samples, rep.grounded_probe.nan_count, rep.grounded_probe.min_lower_foot_y_m, rep.grounded_probe.max_lower_foot_y_m, rep.grounded_probe.min_knee_l_deg, rep.grounded_probe.max_knee_l_deg, rep.grounded_probe.min_knee_r_deg, rep.grounded_probe.max_knee_r_deg, rep.grounded_probe.pelvis_y_clamp_hits);
                 }
             }
             "glb" | "gltf" => {
                 let rep = audit_gltf(p)?;
                 if as_json {
-                    json_items.push(serde_json::to_value(&rep).map_err(|e| format!("JSON serialize failed: {}", e))?);
+                    json_items.push(
+                        serde_json::to_value(&rep)
+                            .map_err(|e| format!("JSON serialize failed: {}", e))?,
+                    );
                 } else {
                     println!("=== GLTF: {} ===", rep.file);
                     println!("  nodes={} | meshes={} | skins={} | animations={} | min_y={:.4}m | rest_height={:.4}m", rep.node_count, rep.mesh_count, rep.skin_count, rep.animation_count, rep.min_y_m, rep.rest_height_m);
-                    println!("  skin_joints={} | humanoid_mapped={} | unmapped_skin_joints={}", rep.skin_joint_count, rep.humanoid_mapped.len(), rep.unmapped_skin_joints.len());
+                    println!(
+                        "  skin_joints={} | humanoid_mapped={} | unmapped_skin_joints={}",
+                        rep.skin_joint_count,
+                        rep.humanoid_mapped.len(),
+                        rep.unmapped_skin_joints.len()
+                    );
                     println!("  humanoid_mapped: {:?}", rep.humanoid_mapped);
                     println!("  unmapped_skin_joints: {:?}", rep.unmapped_skin_joints);
-                    println!("  bvh_mapper_matched: {} | bvh_mapper_unmapped: {:?}", rep.bvh_mapper_matched_skin_joints.len(), rep.bvh_mapper_unmapped_skin_joints);
+                    println!(
+                        "  bvh_mapper_matched: {} | bvh_mapper_unmapped: {:?}",
+                        rep.bvh_mapper_matched_skin_joints.len(),
+                        rep.bvh_mapper_unmapped_skin_joints
+                    );
                     for c in &rep.clips {
                         println!("  CLIP '{}' | dur={:.3}s | kf={} | dt={:.4}s (~{:.1}fps) | ch={} | root({}) path={:.3}m net={:.3}m v={:.3}m/s in_place={} | loop={:.2}/{:.2} deg | max_jump={} @k{} {:.2} deg",
                             c.name, c.duration_sec, c.max_keyframes, c.median_dt_sec, c.fps_est, c.channels,
@@ -531,7 +664,8 @@ fn run() -> Result<(), String> {
         }
     }
     if as_json {
-        let out = serde_json::to_string_pretty(&json_items).map_err(|e| format!("JSON format failed: {}", e))?;
+        let out = serde_json::to_string_pretty(&json_items)
+            .map_err(|e| format!("JSON format failed: {}", e))?;
         println!("{}", out);
     }
     Ok(())

@@ -147,7 +147,9 @@ impl RigSkeleton {
             .cloned()
             .collect();
         if to_clone.is_empty() {
-            return Err(format!("mirror: no bones found with prefix '{from_prefix}'"));
+            return Err(format!(
+                "mirror: no bones found with prefix '{from_prefix}'"
+            ));
         }
         let mut created = 0usize;
         for b in to_clone {
@@ -190,7 +192,9 @@ impl RigSkeleton {
         for (id, b) in &self.bones {
             if let Some(ref p) = b.parent {
                 if !self.bones.contains_key(p) {
-                    return Err(format!("rig error: bone '{id}' references missing parent '{p}'"));
+                    return Err(format!(
+                        "rig error: bone '{id}' references missing parent '{p}'"
+                    ));
                 }
                 *in_deg.entry(id.clone()).or_insert(0) += 1;
                 children.entry(p.clone()).or_default().push(id.clone());
@@ -235,20 +239,17 @@ impl RigSkeleton {
                 Some(lim) => lim.clamp_quat(b.local_rot.normalize()),
                 None => b.local_rot.normalize(),
             };
-            let (world_head, world_rot) = match b
-                .parent
-                .as_ref()
-                .and_then(|p| out.get(p).map(|pw| (p, pw)))
-            {
-                Some((parent_id, pw)) => {
-                    let parent_b = &self.bones[parent_id];
-                    let rest_offset = b.head - parent_b.head;
-                    let wh = pw.world_head + pw.world_rot * (rest_offset + b.local_pos);
-                    let wr = (pw.world_rot * local_r).normalize();
-                    (wh, wr)
-                }
-                None => (b.head + b.local_pos, local_r),
-            };
+            let (world_head, world_rot) =
+                match b.parent.as_ref().and_then(|p| out.get(p).map(|pw| (p, pw))) {
+                    Some((parent_id, pw)) => {
+                        let parent_b = &self.bones[parent_id];
+                        let rest_offset = b.head - parent_b.head;
+                        let wh = pw.world_head + pw.world_rot * (rest_offset + b.local_pos);
+                        let wr = (pw.world_rot * local_r).normalize();
+                        (wh, wr)
+                    }
+                    None => (b.head + b.local_pos, local_r),
+                };
             let world_tail = world_head + world_rot * (b.tail - b.head);
             // Skinning matrix maps rest point p -> world_head + world_rot * (p - b.head)
             let skin_mat = Mat4::from_translation(world_head)

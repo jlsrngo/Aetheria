@@ -67,7 +67,9 @@ pub async fn handle_rig_qa(Json(req): Json<RigQaRequest>) -> impl IntoResponse {
                 )
                     .into_response();
             }
-            Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
+            Err(e) => {
+                return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response()
+            }
         }
     } else {
         None

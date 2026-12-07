@@ -39,7 +39,8 @@ fn check_row10_bugs() {
     println!("=== P24 M0 Row 10 Proof (Synthetic Fixtures) ===");
     // 10(a): Same radius-60 circle in 256x256 square vs 160x320 portrait crop -> resize_exact(256, 256)
     let square = make_centered_circle_rgba(256, 256, 60.0, [20, 22, 26, 255], [240, 240, 240, 255]);
-    let portrait = make_centered_circle_rgba(160, 320, 60.0, [20, 22, 26, 255], [240, 240, 240, 255]);
+    let portrait =
+        make_centered_circle_rgba(160, 320, 60.0, [20, 22, 26, 255], [240, 240, 240, 255]);
     let portrait_png = encode_rgba_png(160, 320, portrait).unwrap();
     let stretched = decode_rgba_image_fit(&portrait_png, 256, 256).unwrap();
     let (rep_stretch, _) = compare_silhouettes_with_overlay(&stretched, &square, 256, 256).unwrap();
@@ -62,7 +63,13 @@ fn check_row10_bugs() {
             let in_char = (55..105).contains(&x) && (20..120).contains(&y);
             let in_shadow = (35..125).contains(&x) && (120..145).contains(&y);
             no_shadow[p..p + 4].copy_from_slice(if in_char { &fg } else { &bg });
-            with_shadow[p..p + 4].copy_from_slice(if in_char { &fg } else if in_shadow { &shadow } else { &bg });
+            with_shadow[p..p + 4].copy_from_slice(if in_char {
+                &fg
+            } else if in_shadow {
+                &shadow
+            } else {
+                &bg
+            });
         }
     }
     let (rep_sh, _) = compare_silhouettes_with_overlay(&with_shadow, &no_shadow, w, h).unwrap();
@@ -105,7 +112,10 @@ fn check_expressiveness_audit() {
     };
     audit_forma_mesh("extrude_bib", forma_extrude_profile(&prof, 0.04));
 
-    println!("FACE_ATLAS_EXPRESSIONS: count={}", supported_expressions().len());
+    println!(
+        "FACE_ATLAS_EXPRESSIONS: count={}",
+        supported_expressions().len()
+    );
 }
 
 fn check_gpu_baseline() {

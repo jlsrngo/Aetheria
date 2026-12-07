@@ -49,7 +49,9 @@ pub fn emergency_compact_messages(messages: &[Value]) -> Vec<Value> {
 
             // Catch file references from text content
             for word in content.split_whitespace() {
-                let clean = word.trim_matches(|c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-');
+                let clean = word.trim_matches(|c: char| {
+                    !c.is_alphanumeric() && c != '.' && c != '_' && c != '-'
+                });
                 if (clean.ends_with(".xlsx")
                     || clean.ends_with(".csv")
                     || clean.ends_with(".docx")
@@ -234,7 +236,10 @@ pub async fn compact_overflow_with_model(
 
     let mut summary_text = String::new();
     if let Ok(resp) = client
-        .post(format!("{}/chat/completions", base_url.trim_end_matches('/')))
+        .post(format!(
+            "{}/chat/completions",
+            base_url.trim_end_matches('/')
+        ))
         .header("Content-Type", "application/json")
         .header("Authorization", format!("Bearer {}", api_key))
         .json(&req_body)
@@ -246,7 +251,10 @@ pub async fn compact_overflow_with_model(
                 let raw = String::from_utf8_lossy(&bytes);
                 if raw.trim_start().starts_with('{') {
                     if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                        if let Some(txt) = val.pointer("/choices/0/message/content").and_then(|v| v.as_str()) {
+                        if let Some(txt) = val
+                            .pointer("/choices/0/message/content")
+                            .and_then(|v| v.as_str())
+                        {
                             summary_text = txt.trim().to_string();
                         }
                     }
@@ -254,15 +262,23 @@ pub async fn compact_overflow_with_model(
                     let mut acc = String::new();
                     for line in raw.lines() {
                         let trimmed = line.trim();
-                        let Some(rest) = trimmed.strip_prefix("data:") else { continue };
+                        let Some(rest) = trimmed.strip_prefix("data:") else {
+                            continue;
+                        };
                         let payload = rest.trim();
                         if payload.is_empty() || payload == "[DONE]" {
                             continue;
                         }
                         if let Ok(chunk) = serde_json::from_str::<Value>(payload) {
-                            if let Some(frag) = chunk.pointer("/choices/0/delta/content").and_then(|v| v.as_str()) {
+                            if let Some(frag) = chunk
+                                .pointer("/choices/0/delta/content")
+                                .and_then(|v| v.as_str())
+                            {
                                 acc.push_str(frag);
-                            } else if let Some(txt) = chunk.pointer("/choices/0/message/content").and_then(|v| v.as_str()) {
+                            } else if let Some(txt) = chunk
+                                .pointer("/choices/0/message/content")
+                                .and_then(|v| v.as_str())
+                            {
                                 acc.push_str(txt);
                             }
                         }
@@ -283,7 +299,10 @@ pub async fn compact_overflow_with_model(
 
     let mut compacted = emergency_compact_messages(messages);
     if !summary_text.is_empty() {
-        let sys_msg = messages.first().cloned().unwrap_or_else(|| json!({ "role": "system", "content": "" }));
+        let sys_msg = messages
+            .first()
+            .cloned()
+            .unwrap_or_else(|| json!({ "role": "system", "content": "" }));
         let latest_user = messages
             .iter()
             .rfind(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
@@ -340,4 +359,3 @@ mod tests {
         assert!(std::str::from_utf8(s.as_bytes()).is_ok());
     }
 }
-

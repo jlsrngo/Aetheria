@@ -22,7 +22,11 @@ pub struct Vec3 {
 }
 
 impl Vec3 {
-    pub const ZERO: Self = Self { x: 0.0, y: 0.0, z: 0.0 };
+    pub const ZERO: Self = Self {
+        x: 0.0,
+        y: 0.0,
+        z: 0.0,
+    };
 
     #[inline]
     pub const fn new(x: f64, y: f64, z: f64) -> Self {
@@ -189,9 +193,15 @@ impl SymMat4 {
     pub fn from_plane(a: f64, b: f64, c: f64, d: f64) -> Self {
         Self {
             m: [
-                a * a, a * b, a * c, a * d,
-                b * b, b * c, b * d,
-                c * c, c * d,
+                a * a,
+                a * b,
+                a * c,
+                a * d,
+                b * b,
+                b * c,
+                b * d,
+                c * c,
+                c * d,
                 d * d,
             ],
         }
@@ -234,11 +244,14 @@ impl SymMat4 {
     /// Solve the 3x3 upper-left linear system `A * v = -b` for the optimal QEM collapse point.
     pub fn solve_optimal(&self) -> Option<Vec3> {
         let q = &self.m;
-        let a00 = q[0]; let a01 = q[1]; let a02 = q[2];
-        let a11 = q[4]; let a12 = q[5]; let a22 = q[7];
+        let a00 = q[0];
+        let a01 = q[1];
+        let a02 = q[2];
+        let a11 = q[4];
+        let a12 = q[5];
+        let a22 = q[7];
 
-        let det = a00 * (a11 * a22 - a12 * a12)
-            - a01 * (a01 * a22 - a12 * a02)
+        let det = a00 * (a11 * a22 - a12 * a12) - a01 * (a01 * a22 - a12 * a02)
             + a02 * (a01 * a12 - a11 * a02);
         if det.abs() < 1e-10 {
             return None;
@@ -275,10 +288,7 @@ pub struct Mat4 {
 impl Mat4 {
     pub const IDENTITY: Self = Self {
         m: [
-            1.0, 0.0, 0.0, 0.0,
-            0.0, 1.0, 0.0, 0.0,
-            0.0, 0.0, 1.0, 0.0,
-            0.0, 0.0, 0.0, 1.0,
+            1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0,
         ],
     };
 
@@ -352,8 +362,7 @@ impl Mat4 {
     /// Determinant of the upper-left 3x3 linear block (negative => mirrored transform).
     pub fn det3(&self) -> f64 {
         let m = &self.m;
-        m[0] * (m[5] * m[10] - m[9] * m[6])
-            - m[4] * (m[1] * m[10] - m[9] * m[2])
+        m[0] * (m[5] * m[10] - m[9] * m[6]) - m[4] * (m[1] * m[10] - m[9] * m[2])
             + m[8] * (m[1] * m[6] - m[5] * m[2])
     }
 }

@@ -172,4 +172,3 @@ mod tests {
         assert_eq!(auth_res.status(), axum::http::StatusCode::OK);
     }
 }
-

@@ -262,15 +262,21 @@ impl LoadedGltfModel {
                 let mat = prim.material();
                 let pbr = mat.pbr_metallic_roughness();
                 let base_color = pbr.base_color_factor();
-                let texture_idx = pbr.base_color_texture().map(|info| info.texture().source().index());
+                let texture_idx = pbr
+                    .base_color_texture()
+                    .map(|info| info.texture().source().index());
                 let normal_info = mat.normal_texture();
-                let normal_texture_idx = normal_info.as_ref().map(|info| info.texture().source().index());
+                let normal_texture_idx = normal_info
+                    .as_ref()
+                    .map(|info| info.texture().source().index());
                 let normal_scale = normal_info.map(|info| info.scale()).unwrap_or(1.0);
                 let metallic_roughness_texture_idx = pbr
                     .metallic_roughness_texture()
                     .map(|info| info.texture().source().index());
                 let occlusion_info = mat.occlusion_texture();
-                let occlusion_texture_idx = occlusion_info.as_ref().map(|info| info.texture().source().index());
+                let occlusion_texture_idx = occlusion_info
+                    .as_ref()
+                    .map(|info| info.texture().source().index());
                 let occlusion_strength = occlusion_info.map(|info| info.strength()).unwrap_or(1.0);
                 let emissive_texture_idx = mat
                     .emissive_texture()
@@ -382,7 +388,10 @@ impl LoadedGltfModel {
             }
             if !channels.is_empty() {
                 animations.push(GltfAnimClip {
-                    name: anim.name().map(str::to_string).unwrap_or_else(|| format!("anim_{}", ai)),
+                    name: anim
+                        .name()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!("anim_{}", ai)),
                     duration: duration.max(0.01),
                     channels,
                 });
@@ -457,11 +466,17 @@ impl LoadedGltfModel {
     /// Finds an embedded animation clip by exact/case-insensitive or substring match.
     pub fn find_animation(&self, query: &str) -> Option<&GltfAnimClip> {
         let q = query.trim().to_ascii_lowercase();
-        if q.is_empty() { return None; }
+        if q.is_empty() {
+            return None;
+        }
         self.animations
             .iter()
             .find(|a| a.name.to_ascii_lowercase() == q)
-            .or_else(|| self.animations.iter().find(|a| a.name.to_ascii_lowercase().contains(&q)))
+            .or_else(|| {
+                self.animations
+                    .iter()
+                    .find(|a| a.name.to_ascii_lowercase().contains(&q))
+            })
     }
 }
 
@@ -479,8 +494,18 @@ fn extract_gltf_json(bytes: &[u8]) -> Option<Value> {
 
 fn read_mesh_target_names(raw_json: Option<&Value>, mesh_idx: usize) -> Vec<String> {
     raw_json
-        .and_then(|v| v.get("meshes")?.get(mesh_idx)?.get("extras")?.get("targetNames")?.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(str::to_string)).collect())
+        .and_then(|v| {
+            v.get("meshes")?
+                .get(mesh_idx)?
+                .get("extras")?
+                .get("targetNames")?
+                .as_array()
+        })
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(str::to_string))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -553,14 +578,23 @@ fn normalize_rigify_or_generic_bone(raw: &str) -> String {
         .replace("j_bip_l_", "left")
         .replace("j_bip_r_", "right");
     // Move Blender `.l`/`.r` or `_l`/`_r` side suffix to `left`/`right` prefix
-    let side_prefixed = if let Some(base) = stripped.strip_suffix(".l").or_else(|| stripped.strip_suffix("_l")) {
+    let side_prefixed = if let Some(base) = stripped
+        .strip_suffix(".l")
+        .or_else(|| stripped.strip_suffix("_l"))
+    {
         format!("left{}", base)
-    } else if let Some(base) = stripped.strip_suffix(".r").or_else(|| stripped.strip_suffix("_r")) {
+    } else if let Some(base) = stripped
+        .strip_suffix(".r")
+        .or_else(|| stripped.strip_suffix("_r"))
+    {
         format!("right{}", base)
     } else {
         stripped
     };
-    let norm: String = side_prefixed.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    let norm: String = side_prefixed
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect();
     match norm.as_str() {
         "spine001" => "spine".to_string(),
         "spine002" | "spine003" => "chest".to_string(),
@@ -670,8 +704,11 @@ pub(crate) fn compute_rest_world_transforms(nodes: &[GltfNode]) -> (Vec<Mat4>, V
         if done[i] {
             return;
         }
-        let local_m =
-            Mat4::from_scale_rotation_translation(nodes[i].rest_s, nodes[i].rest_r, nodes[i].rest_t);
+        let local_m = Mat4::from_scale_rotation_translation(
+            nodes[i].rest_s,
+            nodes[i].rest_r,
+            nodes[i].rest_t,
+        );
         if let Some(p) = nodes[i].parent {
             if p < nodes.len() && p != i {
                 resolve(p, nodes, mats, rots, done);
@@ -699,11 +736,25 @@ mod tests {
     #[test]
     fn maps_rigify_def_prefixed_quaternius_humanoid_bones() {
         let names = [
-            "DEF-hips", "DEF-spine.001", "DEF-spine.002", "DEF-neck", "DEF-head",
-            "DEF-shoulder.L", "DEF-upper_arm.L", "DEF-forearm.L", "DEF-hand.L",
-            "DEF-shoulder.R", "DEF-upper_arm.R", "DEF-forearm.R", "DEF-hand.R",
-            "DEF-thigh.L", "DEF-shin.L", "DEF-foot.L",
-            "DEF-thigh.R", "DEF-shin.R", "DEF-foot.R",
+            "DEF-hips",
+            "DEF-spine.001",
+            "DEF-spine.002",
+            "DEF-neck",
+            "DEF-head",
+            "DEF-shoulder.L",
+            "DEF-upper_arm.L",
+            "DEF-forearm.L",
+            "DEF-hand.L",
+            "DEF-shoulder.R",
+            "DEF-upper_arm.R",
+            "DEF-forearm.R",
+            "DEF-hand.R",
+            "DEF-thigh.L",
+            "DEF-shin.L",
+            "DEF-foot.L",
+            "DEF-thigh.R",
+            "DEF-shin.R",
+            "DEF-foot.R",
         ];
         let nodes: Vec<GltfNode> = names
             .iter()
@@ -718,7 +769,12 @@ mod tests {
             })
             .collect();
         let map = build_humanoid_bone_map(&nodes, None);
-        assert_eq!(map.len(), 19, "all 19 Rigify DEF-* humanoid bones should map: {:?}", map);
+        assert_eq!(
+            map.len(),
+            19,
+            "all 19 Rigify DEF-* humanoid bones should map: {:?}",
+            map
+        );
         assert_eq!(map.get(&BoneId::Pelvis), Some(&0));
         assert_eq!(map.get(&BoneId::UpperArmL), Some(&6));
         assert_eq!(map.get(&BoneId::HandR), Some(&12));

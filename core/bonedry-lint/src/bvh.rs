@@ -27,7 +27,10 @@ impl MeshBvh {
     pub fn build(mesh: &TriMesh) -> Self {
         let n = mesh.indices.len();
         if n == 0 {
-            return Self { nodes: Vec::new(), tri_order: Vec::new() };
+            return Self {
+                nodes: Vec::new(),
+                tri_order: Vec::new(),
+            };
         }
         let mut tri_aabbs = Vec::with_capacity(n);
         let mut tri_centers = Vec::with_capacity(n);
@@ -62,7 +65,13 @@ impl MeshBvh {
             c_bb.expand_point(centers[ti]);
         }
         let node_idx = nodes.len();
-        nodes.push(BvhNode { aabb: bb, left: 0, right: 0, tri_start: start, tri_count: count });
+        nodes.push(BvhNode {
+            aabb: bb,
+            left: 0,
+            right: 0,
+            tri_start: start,
+            tri_count: count,
+        });
 
         if count <= 4 {
             return node_idx;

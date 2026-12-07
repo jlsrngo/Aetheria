@@ -81,7 +81,9 @@ impl MotionBlurMode {
         match self {
             Self::Off => 1,
             Self::Fixed { samples, .. } => *samples,
-            Self::Auto { samples, windows, .. } => {
+            Self::Auto {
+                samples, windows, ..
+            } => {
                 if windows.iter().any(|&(lo, hi)| t >= lo && t <= hi) {
                     adaptive_samples(*samples as f64, 4, *samples)
                 } else {
@@ -225,7 +227,10 @@ pub(crate) fn collect_motion_blur_profile(
                         .and_then(Value::as_array)
                     {
                         for b in bursts {
-                            let peak = b.get("peakPxPerStep").and_then(Value::as_f64).unwrap_or(0.0);
+                            let peak = b
+                                .get("peakPxPerStep")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(0.0);
                             if peak >= 14.0 {
                                 if let (Some(bt0), Some(bt1)) = (
                                     b.get("t0").and_then(Value::as_f64),
@@ -430,17 +435,47 @@ mod tests {
         let default_auto = MotionBlurMode::parse_spec("", &film_dir, &tmp);
         assert!(default_auto.is_enabled());
         assert_eq!(default_auto.samples_for_time(0.55), 8);
-        assert_eq!(default_auto.samples_for_time(0.95), 8, "fast secondaryMotion should be 8x");
-        assert_eq!(default_auto.samples_for_time(1.90), 8, "fast actionWindow should be 8x");
-        assert_eq!(default_auto.samples_for_time(1.35), 1, "low-velocity burst should stay 1x");
-        assert_eq!(default_auto.samples_for_time(2.50), 8, "push_left bridge should be 8x");
-        assert_eq!(default_auto.samples_for_time(4.00), 1, "steady hold should stay 1x");
+        assert_eq!(
+            default_auto.samples_for_time(0.95),
+            8,
+            "fast secondaryMotion should be 8x"
+        );
+        assert_eq!(
+            default_auto.samples_for_time(1.90),
+            8,
+            "fast actionWindow should be 8x"
+        );
+        assert_eq!(
+            default_auto.samples_for_time(1.35),
+            1,
+            "low-velocity burst should stay 1x"
+        );
+        assert_eq!(
+            default_auto.samples_for_time(2.50),
+            8,
+            "push_left bridge should be 8x"
+        );
+        assert_eq!(
+            default_auto.samples_for_time(4.00),
+            1,
+            "steady hold should stay 1x"
+        );
 
         // Hard cut at 5.5 must clamp shutter bounds cleanly on both sides
         let (pre_lo, pre_hi) = default_auto.shutter_bounds(5.498, 30.0);
-        assert!(pre_hi < 5.5, "pre-cut shutter must not bleed past 5.5: ({}, {})", pre_lo, pre_hi);
+        assert!(
+            pre_hi < 5.5,
+            "pre-cut shutter must not bleed past 5.5: ({}, {})",
+            pre_lo,
+            pre_hi
+        );
         let (post_lo, post_hi) = default_auto.shutter_bounds(5.501, 30.0);
-        assert!(post_lo >= 5.5, "post-cut shutter must not bleed before 5.5: ({}, {})", post_lo, post_hi);
+        assert!(
+            post_lo >= 5.5,
+            "post-cut shutter must not bleed before 5.5: ({}, {})",
+            post_lo,
+            post_hi
+        );
 
         // Soft push_left bridge at 2.5 must NOT be clamped
         let (soft_lo, soft_hi) = default_auto.shutter_bounds(2.500, 30.0);
@@ -477,11 +512,26 @@ mod tests {
         )
         .unwrap();
         let decl_auto = MotionBlurMode::parse_spec("auto", &decl_dir, &decl_dir);
-        assert_eq!(decl_auto.samples_for_time(0.15), 8, "shot entry burst should get motion blur");
-        assert_eq!(decl_auto.samples_for_time(1.20), 1, "mid-shot hold should stay 1x");
-        assert_eq!(decl_auto.samples_for_time(2.25), 8, "shot exit burst should get motion blur");
+        assert_eq!(
+            decl_auto.samples_for_time(0.15),
+            8,
+            "shot entry burst should get motion blur"
+        );
+        assert_eq!(
+            decl_auto.samples_for_time(1.20),
+            1,
+            "mid-shot hold should stay 1x"
+        );
+        assert_eq!(
+            decl_auto.samples_for_time(2.25),
+            8,
+            "shot exit burst should get motion blur"
+        );
         let (_, pre_decl_hi) = decl_auto.shutter_bounds(2.398, 30.0);
-        assert!(pre_decl_hi < 2.4, "declarative hard cut at 2.4 must clamp pre-cut shutter");
+        assert!(
+            pre_decl_hi < 2.4,
+            "declarative hard cut at 2.4 must clamp pre-cut shutter"
+        );
 
         let _ = std::fs::remove_dir_all(&tmp);
     }

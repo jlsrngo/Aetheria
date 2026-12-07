@@ -7,11 +7,7 @@ use serde_json::{json, Value};
 
 pub fn default_models_for_target_impl(target: &str) -> Vec<&'static str> {
     match target {
-        "claude" => vec![
-            "claude-sonnet-4-6",
-            "claude-opus-4-6",
-            "claude-haiku-4-5",
-        ],
+        "claude" => vec!["claude-sonnet-4-6", "claude-opus-4-6", "claude-haiku-4-5"],
         "codex" => vec![
             "gpt-5.6-terra",
             "gpt-5.4",
@@ -52,11 +48,7 @@ pub fn default_models_for_target_impl(target: &str) -> Vec<&'static str> {
             "opencode/minimax-m2.5-free",
             "opencode/gpt-5-nano",
         ],
-        "9router" => vec![
-            "claude-sonnet-4-6",
-            "gpt-5.4",
-            "gemini-3.8-pro-high",
-        ],
+        "9router" => vec!["claude-sonnet-4-6", "gpt-5.4", "gemini-3.8-pro-high"],
         _ => vec![],
     }
 }
@@ -280,7 +272,6 @@ pub fn build_cli_provider_registry() -> Vec<Value> {
             "loginMode": "terminal",
             "supportsAutoConfigure": false,
             "supportsBrowserLogin": false
-        })
+        }),
     ]
 }
-

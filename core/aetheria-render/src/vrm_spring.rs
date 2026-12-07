@@ -102,9 +102,18 @@ fn parse_vec3_json(v: Option<&Value>, fallback: Vec3) -> Vec3 {
             return Vec3::new(x, y, z);
         }
     } else if let Some(obj) = v.as_object() {
-        let x = obj.get("x").and_then(|x| x.as_f64()).unwrap_or(fallback.x as f64) as f32;
-        let y = obj.get("y").and_then(|x| x.as_f64()).unwrap_or(fallback.y as f64) as f32;
-        let z = obj.get("z").and_then(|x| x.as_f64()).unwrap_or(fallback.z as f64) as f32;
+        let x = obj
+            .get("x")
+            .and_then(|x| x.as_f64())
+            .unwrap_or(fallback.x as f64) as f32;
+        let y = obj
+            .get("y")
+            .and_then(|x| x.as_f64())
+            .unwrap_or(fallback.y as f64) as f32;
+        let z = obj
+            .get("z")
+            .and_then(|x| x.as_f64())
+            .unwrap_or(fallback.z as f64) as f32;
         return Vec3::new(x, y, z);
     }
     fallback
@@ -112,12 +121,17 @@ fn parse_vec3_json(v: Option<&Value>, fallback: Vec3) -> Vec3 {
 
 /// Parses VRM 0.x (`secondaryAnimation.boneGroups`), VRM 1.0 (`VRMC_springBone.springs`),
 /// or fallback `.glb` secondary cloth/hair bone names into `VrmSpringChain`s.
-pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> Vec<VrmSpringChain> {
+pub fn parse_vrm_spring_chains(
+    nodes: &[GltfNode],
+    raw_json: Option<&Value>,
+) -> Vec<VrmSpringChain> {
     let mut chains = Vec::new();
     let mut visited = HashSet::new();
 
     // 1. VRM 0.x `extensions.VRM.secondaryAnimation.{colliderGroups, boneGroups}`
-    if let Some(sec) = raw_json.and_then(|v| v.get("extensions")?.get("VRM")?.get("secondaryAnimation")) {
+    if let Some(sec) =
+        raw_json.and_then(|v| v.get("extensions")?.get("VRM")?.get("secondaryAnimation"))
+    {
         let mut vrm0_groups: Vec<Vec<VrmSpringCollider>> = Vec::new();
         if let Some(cgroups) = sec.get("colliderGroups").and_then(Value::as_array) {
             for cg in cgroups {
@@ -127,7 +141,8 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
                         if let Some(arr) = cg.get("colliders").and_then(Value::as_array) {
                             for c in arr {
                                 let off = parse_vec3_json(c.get("offset"), Vec3::ZERO);
-                                let radius = c.get("radius").and_then(Value::as_f64).unwrap_or(0.04) as f32;
+                                let radius =
+                                    c.get("radius").and_then(Value::as_f64).unwrap_or(0.04) as f32;
                                 cols.push(VrmSpringCollider {
                                     node_idx: ni,
                                     offset: off,
@@ -143,8 +158,15 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
         }
         if let Some(groups) = sec.get("boneGroups").and_then(Value::as_array) {
             for (gi, g) in groups.iter().enumerate() {
-                let stiffness = g.get("stiffiness").or_else(|| g.get("stiffness")).and_then(|x| x.as_f64()).unwrap_or(1.0) as f32;
-                let gravity_power = g.get("gravityPower").and_then(|x| x.as_f64()).unwrap_or(0.35) as f32;
+                let stiffness = g
+                    .get("stiffiness")
+                    .or_else(|| g.get("stiffness"))
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(1.0) as f32;
+                let gravity_power = g
+                    .get("gravityPower")
+                    .and_then(|x| x.as_f64())
+                    .unwrap_or(0.35) as f32;
                 let gravity_dir = parse_vec3_json(g.get("gravityDir"), Vec3::NEG_Y);
                 let drag_force = g.get("dragForce").and_then(|x| x.as_f64()).unwrap_or(0.4) as f32;
                 let hit_radius = g.get("hitRadius").and_then(Value::as_f64).unwrap_or(0.025) as f32;
@@ -206,14 +228,18 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
                             node_idx: ni,
                             offset: parse_vec3_json(sph.get("offset"), Vec3::ZERO),
                             tail: None,
-                            radius: (sph.get("radius").and_then(Value::as_f64).unwrap_or(0.05) as f32).clamp(0.002, 0.8),
+                            radius: (sph.get("radius").and_then(Value::as_f64).unwrap_or(0.05)
+                                as f32)
+                                .clamp(0.002, 0.8),
                         })
                     } else if let Some(cap) = shape.get("capsule") {
                         Some(VrmSpringCollider {
                             node_idx: ni,
                             offset: parse_vec3_json(cap.get("offset"), Vec3::ZERO),
                             tail: Some(parse_vec3_json(cap.get("tail"), Vec3::ZERO)),
-                            radius: (cap.get("radius").and_then(Value::as_f64).unwrap_or(0.05) as f32).clamp(0.002, 0.8),
+                            radius: (cap.get("radius").and_then(Value::as_f64).unwrap_or(0.05)
+                                as f32)
+                                .clamp(0.002, 0.8),
                         })
                     } else {
                         None
@@ -258,7 +284,8 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
                 let mut joints = Vec::new();
                 if let Some(js) = sp.get("joints").and_then(Value::as_array) {
                     for j in js {
-                        let Some(ni) = j.get("node").and_then(|x| x.as_u64()).map(|x| x as usize) else {
+                        let Some(ni) = j.get("node").and_then(|x| x.as_u64()).map(|x| x as usize)
+                        else {
                             continue;
                         };
                         if ni >= nodes.len() || !visited.insert(ni) {
@@ -267,11 +294,18 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
                         let (rest_local_dir, bone_length) = infer_rest_dir_and_len(nodes, ni);
                         joints.push(VrmSpringJoint {
                             node_idx: ni,
-                            stiffness: j.get("stiffness").and_then(|x| x.as_f64()).unwrap_or(1.0) as f32,
-                            gravity_power: j.get("gravityPower").and_then(|x| x.as_f64()).unwrap_or(0.35) as f32,
+                            stiffness: j.get("stiffness").and_then(|x| x.as_f64()).unwrap_or(1.0)
+                                as f32,
+                            gravity_power: j
+                                .get("gravityPower")
+                                .and_then(|x| x.as_f64())
+                                .unwrap_or(0.35) as f32,
                             gravity_dir: parse_vec3_json(j.get("gravityDir"), Vec3::NEG_Y),
-                            drag_force: j.get("dragForce").and_then(|x| x.as_f64()).unwrap_or(0.4) as f32,
-                            hit_radius: (j.get("hitRadius").and_then(Value::as_f64).unwrap_or(0.025) as f32).clamp(0.0, 0.25),
+                            drag_force: j.get("dragForce").and_then(|x| x.as_f64()).unwrap_or(0.4)
+                                as f32,
+                            hit_radius:
+                                (j.get("hitRadius").and_then(Value::as_f64).unwrap_or(0.025) as f32)
+                                    .clamp(0.0, 0.25),
                             bone_length,
                             rest_local_dir,
                         });
@@ -292,9 +326,11 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
     if chains.is_empty() {
         for (ni, n) in nodes.iter().enumerate() {
             let low = n.name.to_ascii_lowercase();
-            let is_secondary = ["hair", "ponytail", "scarf", "cape", "cloak", "skirt", "ribbon", "tail", "sleeve"]
-                .iter()
-                .any(|kw| low.contains(kw));
+            let is_secondary = [
+                "hair", "ponytail", "scarf", "cape", "cloak", "skirt", "ribbon", "tail", "sleeve",
+            ]
+            .iter()
+            .any(|kw| low.contains(kw));
             if !is_secondary {
                 continue;
             }
@@ -302,7 +338,16 @@ pub fn parse_vrm_spring_chains(nodes: &[GltfNode], raw_json: Option<&Value>) -> 
             if parent_is_secondary || visited.contains(&ni) {
                 continue;
             }
-            let joints = expand_chain_from_root(nodes, ni, 0.85, 0.42, Vec3::NEG_Y, 0.38, 0.02, &mut visited);
+            let joints = expand_chain_from_root(
+                nodes,
+                ni,
+                0.85,
+                0.42,
+                Vec3::NEG_Y,
+                0.38,
+                0.02,
+                &mut visited,
+            );
             if !joints.is_empty() {
                 chains.push(VrmSpringChain {
                     name: n.name.clone(),
@@ -391,7 +436,11 @@ fn push_tip_out_of_colliders(
                 diff / dist
             } else {
                 let fallback = (base_pos - closest).normalize_or_zero();
-                if fallback.length_squared() > 1e-4 { fallback } else { Vec3::Z }
+                if fallback.length_squared() > 1e-4 {
+                    fallback
+                } else {
+                    Vec3::Z
+                }
             };
             cur = closest + push_n * min_r;
         }
@@ -507,7 +556,8 @@ pub fn apply_vrm_spring_bones_stateful(
 
                     let next_tip = tip
                         + vel
-                        + (restore + grav + inertia + wind + step_bounce) * (STATELESS_DT * STATELESS_DT);
+                        + (restore + grav + inertia + wind + step_bounce)
+                            * (STATELESS_DT * STATELESS_DT);
                     let dir = (next_tip - base_pos).normalize_or_zero();
                     let raw_tip = base_pos
                         + if dir.length_squared() > 1e-4 {
@@ -515,7 +565,13 @@ pub fn apply_vrm_spring_bones_stateful(
                         } else {
                             rest_world_dir * len
                         };
-                    tip = push_tip_out_of_colliders(raw_tip, base_pos, len, joint.hit_radius, &world_colliders);
+                    tip = push_tip_out_of_colliders(
+                        raw_tip,
+                        base_pos,
+                        len,
+                        joint.hit_radius,
+                        &world_colliders,
+                    );
                 }
                 if let Some(rt) = runtime.as_deref_mut() {
                     rt.tips[j_slot] = (tip, tip);
@@ -608,7 +664,10 @@ mod tests {
         apply_vrm_spring_bones(&chains, &nodes, &base_mats, run_vel, 1.25, &mut r_a);
         apply_vrm_spring_bones(&chains, &nodes, &base_mats, run_vel, 1.25, &mut r_b);
 
-        assert!((r_a[1].dot(r_b[1]).abs() - 1.0).abs() < 1e-5, "spring simulation must be deterministic");
+        assert!(
+            (r_a[1].dot(r_b[1]).abs() - 1.0).abs() < 1e-5,
+            "spring simulation must be deterministic"
+        );
         let deflected_dir = r_a[1] * Vec3::NEG_Y;
         assert!(
             deflected_dir.z < -0.08,
@@ -681,11 +740,21 @@ mod tests {
         ];
         let mut r = vec![Quat::IDENTITY; 3];
         // Moving backward -Z pushes tip toward head sphere at z=0.02 -> collider keeps tip in front (+Z)
-        apply_vrm_spring_bones(&chains, &nodes, &base_mats, Vec3::new(0.0, 0.0, -2.5), 0.5, &mut r);
+        apply_vrm_spring_bones(
+            &chains,
+            &nodes,
+            &base_mats,
+            Vec3::new(0.0, 0.0, -2.5),
+            0.5,
+            &mut r,
+        );
         let tip_dir = r[1] * Vec3::NEG_Y;
         let tip_world = Vec3::new(0.0, 1.4, 0.14) + tip_dir * 0.15;
         let col_center = Vec3::new(0.0, 1.34, 0.02);
         let dist = tip_world.distance(col_center);
-        assert!(dist >= 0.14, "hair tip penetrated head sphere collider: dist={dist:.4}");
+        assert!(
+            dist >= 0.14,
+            "hair tip penetrated head sphere collider: dist={dist:.4}"
+        );
     }
 }

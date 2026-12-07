@@ -118,4 +118,3 @@ pub fn execute_snapshot(workspace_dir: &str, arguments: &Value) -> Value {
         "output": format!("{} file snapshot(s) available in .aetheria/baseline", rel_list.len())
     })
 }
-

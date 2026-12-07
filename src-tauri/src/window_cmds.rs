@@ -34,4 +34,3 @@ pub fn window_toggle_maximize(window: tauri::Window) -> Result<(), String> {
 pub fn window_close(window: tauri::Window) -> Result<(), String> {
     window.close().map_err(|e| e.to_string())
 }
-

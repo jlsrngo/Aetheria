@@ -20,18 +20,18 @@ use aetheria_engine::studio::motion_registry::MotionCapabilityId;
 use aetheria_engine::studio::physics_bridge::evaluate_intent_with_shared_cache;
 use aetheria_engine::studio::router;
 use aetheria_engine::tool::universal_motion_tool::execute_universal_motion;
-use motion_core::{
-    coordinate_motion_claims, evaluate_partner_handoff, BlendMode, CoordinatorPassStage,
-    HandoffPhase, JointGroup, KinematicsSource, MotionClaim, PartnerHandoffSpec, UniversalDomain,
-    UniversalMotionRuntime,
-};
 use aetheria_render::bvh_retarget::{resolve_bvh_joint_map, BvhSkeletonKind};
-use motion_core::physics::ClothSim;
 use aetheria_render::lipsync::analyze_pcm_lipsync;
 use aetheria_render::motion_adapter::universal_motion_to_rig_film;
 use aetheria_render::scene::RigScene;
 use axum::body::{to_bytes, Body};
 use axum::http::{Request, StatusCode};
+use motion_core::physics::ClothSim;
+use motion_core::{
+    coordinate_motion_claims, evaluate_partner_handoff, BlendMode, CoordinatorPassStage,
+    HandoffPhase, JointGroup, KinematicsSource, MotionClaim, PartnerHandoffSpec, UniversalDomain,
+    UniversalMotionRuntime,
+};
 use serde_json::{json, Value};
 use tower::ServiceExt;
 
@@ -67,25 +67,37 @@ fn scenario_1_character_walk_with_secondary_motion() {
     };
 
     let out = orchestrate_motion(req).expect("scenario 1 orchestration");
-    assert!(out.selected_engine_ids.contains(&"engine.locomotion".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.locomotion".to_string()));
     assert!(out.selected_engine_ids.contains(&"engine.ik".to_string()));
-    assert!(out.selected_engine_ids.contains(&"engine.vrm_spring".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.vrm_spring".to_string()));
     assert_eq!(
         status_for(&out.selection.classification, MotionCapabilityId::LipSync),
         FeatureNeedStatus::Irrelevant
     );
     assert_eq!(
-        status_for(&out.selection.classification, MotionCapabilityId::RigidBodyPhysics),
+        status_for(
+            &out.selection.classification,
+            MotionCapabilityId::RigidBodyPhysics
+        ),
         FeatureNeedStatus::Irrelevant
     );
 
     let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film");
     let actor = rig_spec.actors[0].clone();
     let scene = RigScene::new(rig_spec, None).expect("build RigScene");
-    let (_st0, pose0) = scene.eval_actor_pose_public(&actor, &std::collections::HashMap::new(), 0.2);
-    let (_st1, pose1) = scene.eval_actor_pose_public(&actor, &std::collections::HashMap::new(), 1.8);
+    let (_st0, pose0) =
+        scene.eval_actor_pose_public(&actor, &std::collections::HashMap::new(), 0.2);
+    let (_st1, pose1) =
+        scene.eval_actor_pose_public(&actor, &std::collections::HashMap::new(), 1.8);
     assert!(pose0.root_pos.is_finite() && pose1.root_pos.is_finite());
-    assert!(pose0.root_pos.distance(pose1.root_pos) > 0.2, "walking actor must traverse");
+    assert!(
+        pose0.root_pos.distance(pose1.root_pos) > 0.2,
+        "walking actor must traverse"
+    );
 
     let mut cloth = ClothSim::new_grid(glam::Vec3::new(0.0, 2.0, 0.0), 6, 6, 0.2);
     for _ in 0..15 {
@@ -119,9 +131,13 @@ fn scenario_2_run_jump_land_with_ballistic_physics() {
     };
 
     let out = orchestrate_motion(req).expect("scenario 2 orchestration");
-    assert!(out.selected_engine_ids.contains(&"engine.locomotion".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.locomotion".to_string()));
     assert!(out.selected_engine_ids.contains(&"engine.ik".to_string()));
-    assert!(out.selected_engine_ids.contains(&"engine.physics_rapier".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.physics_rapier".to_string()));
     assert!(out
         .selection
         .conflict_resolution_rules
@@ -154,11 +170,19 @@ fn scenario_2_run_jump_land_with_ballistic_physics() {
         .get("frames")
         .and_then(Value::as_array)
         .expect("frames array");
-    assert!(frames.len() >= 30, "expected >=30 physics frames, got {}", frames.len());
+    assert!(
+        frames.len() >= 30,
+        "expected >=30 physics frames, got {}",
+        frames.len()
+    );
 
     // Integrasi: fisika dibawa ke motion-core, props diteruskan ke RigFilmSpec via motion_adapter
-    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for physics bake");
-    assert!(rig_spec.stage.props.len() > 0, "props harus terkuatkan sebagai stage.props di RigFilmSpec");
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640)
+        .expect("compile rig film for physics bake");
+    assert!(
+        rig_spec.stage.props.len() > 0,
+        "props harus terkuatkan sebagai stage.props di RigFilmSpec"
+    );
 }
 
 #[test]
@@ -201,10 +225,14 @@ fn scenario_3_two_actors_interaction_and_handoff() {
         .domains
         .get(&UniversalDomain::Object)
         .is_some_and(|objs| objs.entities.contains_key("package")));
-    
+
     // Integrasi: props terintegrasi sebagai stage.props pada RigFilmSpec
-    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for props integration");
-    assert!(rig_spec.stage.props.len() > 0, "props harus ada pada stage.props RigFilmSpec");
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640)
+        .expect("compile rig film for props integration");
+    assert!(
+        rig_spec.stage.props.len() > 0,
+        "props harus ada pada stage.props RigFilmSpec"
+    );
 
     let spec = PartnerHandoffSpec {
         id: "pass_pkg".into(),
@@ -255,11 +283,17 @@ fn scenario_4_emotional_dialogue_with_expression_and_lipsync() {
         .selected_engine_ids
         .contains(&"engine.facial_lipsync".to_string()));
     assert_eq!(
-        status_for(&out.selection.classification, MotionCapabilityId::Locomotion),
+        status_for(
+            &out.selection.classification,
+            MotionCapabilityId::Locomotion
+        ),
         FeatureNeedStatus::Irrelevant
     );
     assert_eq!(
-        status_for(&out.selection.classification, MotionCapabilityId::RigidBodyPhysics),
+        status_for(
+            &out.selection.classification,
+            MotionCapabilityId::RigidBodyPhysics
+        ),
         FeatureNeedStatus::Irrelevant
     );
 
@@ -348,7 +382,9 @@ fn scenario_6_camera_tracking_follows_character() {
     };
 
     let out = orchestrate_motion(req).expect("scenario 6 orchestration");
-    assert!(out.selected_engine_ids.contains(&"engine.camera_3d".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.camera_3d".to_string()));
     let cam_ext = out
         .doc
         .extensions
@@ -357,10 +393,14 @@ fn scenario_6_camera_tracking_follows_character() {
         .expect("cameraTracking extension");
     assert_eq!(cam_ext.follow_target_id.as_deref(), Some("hero"));
     assert!(cam_ext.axis_180_deg);
-    
+
     // Integrasi: kamera terintegrasi dengan UniversalMotionRuntime
-    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for camera tracking");
-    assert!(rig_spec.camera.len() > 0, "cameras harus ada pada RigFilmSpec");
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640)
+        .expect("compile rig film for camera tracking");
+    assert!(
+        rig_spec.camera.len() > 0,
+        "cameras harus ada pada RigFilmSpec"
+    );
 
     let rt = UniversalMotionRuntime::with_builtin_evaluators();
     let snap_t0 = rt.evaluate_frame(&out.doc, 0.0).unwrap();
@@ -379,7 +419,10 @@ fn scenario_6_camera_tracking_follows_character() {
         .entities
         .get("cam_main")
         .unwrap();
-    assert_ne!(cam0, cam2, "tracking camera must update along character motion");
+    assert_ne!(
+        cam0, cam2,
+        "tracking camera must update along character motion"
+    );
 }
 
 #[test]
@@ -411,12 +454,15 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
             handoff_phase: None,
         },
     ];
-    assert!(coordinate_motion_claims(&bad).unwrap_err().starts_with("[PERIKSA]"));
+    assert!(coordinate_motion_claims(&bad)
+        .unwrap_err()
+        .starts_with("[PERIKSA]"));
 
     // Part B: orchestrating mocap + locomotion + IK + carried physics prop + secondary executes cleanly
     let req = OrchestrateMotionRequest {
         intent: SceneMotionIntent {
-            summary: "Karakter berjalan dari mocap retarget sambil membawa kotak lalu jatuh fisika".to_string(),
+            summary: "Karakter berjalan dari mocap retarget sambil membawa kotak lalu jatuh fisika"
+                .to_string(),
             actors: vec![SceneActorIntent {
                 id: "hero".into(),
                 has_mocap_ref: true,
@@ -425,7 +471,11 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
                 personality: Some("determined".into()),
                 ..Default::default()
             }],
-            actions: vec!["walk".into(), "mocap_import".into(), "physics_impact".into()],
+            actions: vec![
+                "walk".into(),
+                "mocap_import".into(),
+                "physics_impact".into(),
+            ],
             props: vec![ScenePropIntent {
                 id: "crate".into(),
                 carried: true,
@@ -440,12 +490,21 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
         override_doc: None,
     };
 
-    let out = orchestrate_motion(req).expect("combined orchestration resolves additive/carry cleanly");
-    assert!(out.selected_engine_ids.contains(&"engine.mocap_retarget".to_string()));
-    assert!(out.selected_engine_ids.contains(&"engine.locomotion".to_string()));
+    let out =
+        orchestrate_motion(req).expect("combined orchestration resolves additive/carry cleanly");
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.mocap_retarget".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.locomotion".to_string()));
     assert!(out.selected_engine_ids.contains(&"engine.ik".to_string()));
-    assert!(out.selected_engine_ids.contains(&"engine.physics_rapier".to_string()));
-    assert!(out.selected_engine_ids.contains(&"engine.interaction_graph".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.physics_rapier".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.interaction_graph".to_string()));
     assert_eq!(out.coordinated_plan.arbitrations.len(), 1);
     assert!(out
         .coordinated_plan
@@ -459,8 +518,12 @@ fn scenario_7_combined_mocap_ik_physics_procedural_with_conflict_coordinator() {
         .any(|p| p.stage == CoordinatorPassStage::SecondarySpringCloth));
 
     // Integrasi: props (crate) ada pada RigFilmSpec; fisika disimulasikan di motion-core
-    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640).expect("compile rig film for combined scenario");
-    assert!(rig_spec.stage.props.len() > 0, "props harus ada pada stage.props RigFilmSpec");
+    let rig_spec = universal_motion_to_rig_film(&out.doc, 640, 640)
+        .expect("compile rig film for combined scenario");
+    assert!(
+        rig_spec.stage.props.len() > 0,
+        "props harus ada pada stage.props RigFilmSpec"
+    );
 }
 
 #[tokio::test]
@@ -471,13 +534,19 @@ async fn scenario_8_mograph_html2d_text_synced_with_character_and_http_tool() {
 
     let req = OrchestrateMotionRequest {
         intent: SceneMotionIntent {
-            summary: "Judul headline motion graphics muncul bersama karakter berjalan & kamera mengikuti".to_string(),
+            summary:
+                "Judul headline motion graphics muncul bersama karakter berjalan & kamera mengikuti"
+                    .to_string(),
             actors: vec![SceneActorIntent {
                 id: "hero".into(),
                 clothing_or_hair: true,
                 ..Default::default()
             }],
-            actions: vec!["walk".into(), "camera_follow".into(), "mograph_overlay".into()],
+            actions: vec![
+                "walk".into(),
+                "camera_follow".into(),
+                "mograph_overlay".into(),
+            ],
             mograph_elements: vec!["headline_title".into(), "badge_card".into()],
             camera_goal: Some("medium_follow".into()),
             ..Default::default()
@@ -497,20 +566,30 @@ async fn scenario_8_mograph_html2d_text_synced_with_character_and_http_tool() {
     )
     .expect("compile orchestrated scene to workspace");
 
-    assert!(out.selected_engine_ids.contains(&"engine.html_am".to_string()));
-    assert!(out.selected_engine_ids.contains(&"engine.locomotion".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.html_am".to_string()));
+    assert!(out
+        .selected_engine_ids
+        .contains(&"engine.locomotion".to_string()));
     assert!(std::path::Path::new(&compiled.universal_json_path).is_file());
     assert!(std::path::Path::new(&compiled.film_json_path).is_file());
     assert!(std::path::Path::new(&compiled.index_html_path).is_file());
     assert!(std::path::Path::new(&compiled.script_path).is_file());
-    assert!(compiled.rig_film_path.as_deref().is_some_and(|p| std::path::Path::new(p).is_file()));
+    assert!(compiled
+        .rig_film_path
+        .as_deref()
+        .is_some_and(|p| std::path::Path::new(p).is_file()));
 
     // Verify AI tool parity (`universal_motion` discover_capabilities + orchestrate)
     let tool_caps = execute_universal_motion(
         &ws.to_string_lossy(),
         &json!({ "action": "discover_capabilities" }),
     );
-    assert_eq!(tool_caps.get("success").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        tool_caps.get("success").and_then(Value::as_bool),
+        Some(true)
+    );
 
     let tool_orch = execute_universal_motion(
         &ws.to_string_lossy(),
@@ -522,7 +601,10 @@ async fn scenario_8_mograph_html2d_text_synced_with_character_and_http_tool() {
             "t": 1.0
         }),
     );
-    assert_eq!(tool_orch.get("success").and_then(Value::as_bool), Some(true));
+    assert_eq!(
+        tool_orch.get("success").and_then(Value::as_bool),
+        Some(true)
+    );
 
     // Verify live HTTP Studio routes parity
     let app = router();
@@ -550,7 +632,8 @@ async fn scenario_8_mograph_html2d_text_synced_with_character_and_http_tool() {
         .await
         .unwrap();
     assert_eq!(res_orch.status(), StatusCode::OK);
-    let body: Value = serde_json::from_slice(&to_bytes(res_orch.into_body(), 1_048_576).await.unwrap()).unwrap();
+    let body: Value =
+        serde_json::from_slice(&to_bytes(res_orch.into_body(), 1_048_576).await.unwrap()).unwrap();
     assert_eq!(body.get("ok").and_then(Value::as_bool), Some(true));
 
     let _ = std::fs::remove_dir_all(&ws);

@@ -120,9 +120,30 @@ fn extract_explicit_slash_skill(prompt_text: &str) -> Option<String> {
 fn is_video_or_style_prompt(prompt_text: &str) -> bool {
     let lower = prompt_text.to_ascii_lowercase();
     const KEYWORDS: &[&str] = &[
-        "video", "film", "animasi", "animation", "scene", "motion", "studio", "render", "mp4",
-        "microstock", "adobe stock", "voiceover", "narasi", "subtitle", "skill", "style", "mg-",
-        "3d", "webgl", "canvas", "svg", "tiktok", "reels", "shorts",
+        "video",
+        "film",
+        "animasi",
+        "animation",
+        "scene",
+        "motion",
+        "studio",
+        "render",
+        "mp4",
+        "microstock",
+        "adobe stock",
+        "voiceover",
+        "narasi",
+        "subtitle",
+        "skill",
+        "style",
+        "mg-",
+        "3d",
+        "webgl",
+        "canvas",
+        "svg",
+        "tiktok",
+        "reels",
+        "shorts",
     ];
     KEYWORDS.iter().any(|k| lower.contains(k))
 }
@@ -218,8 +239,16 @@ pub(crate) fn filter_and_cap_knowledge(
 
     let mut ranked: Vec<(bool, usize, usize, String, String)> = Vec::new();
     for (idx, n) in nodes.iter().enumerate() {
-        let title = n.get("title").and_then(Value::as_str).unwrap_or("Note").trim();
-        let content = n.get("content").and_then(Value::as_str).unwrap_or("").trim();
+        let title = n
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or("Note")
+            .trim();
+        let content = n
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim();
         let tags = n
             .get("tags")
             .and_then(Value::as_array)
@@ -281,7 +310,12 @@ pub(crate) fn filter_and_cap_knowledge(
 pub(crate) fn scan_workspace_skill_entries(workspace_dir: &str) -> Vec<DiscoveredSkillEntry> {
     let mut search_paths = Vec::new();
     let ws = Path::new(workspace_dir);
-    for sub in [".aetheria/skills", ".agents/skills", "skills", ".opencode/skills"] {
+    for sub in [
+        ".aetheria/skills",
+        ".agents/skills",
+        "skills",
+        ".opencode/skills",
+    ] {
         let p = ws.join(sub);
         if p.exists() && p.is_dir() {
             search_paths.push(p);
@@ -400,8 +434,10 @@ pub(crate) fn filter_and_cap_skills(
         entries
             .iter()
             .filter(|e| {
-                score_relevance(&query_tokens, &format!("{} {} {}", e.slug, e.name, e.description))
-                    > 0
+                score_relevance(
+                    &query_tokens,
+                    &format!("{} {} {}", e.slug, e.name, e.description),
+                ) > 0
             })
             .collect()
     } else {
@@ -420,7 +456,8 @@ pub(crate) fn filter_and_cap_skills(
     let mut truncated = selected.len() < total;
 
     for e in &selected {
-        let (short_desc, _) = truncate_utf8_with_ellipsis(&e.description, DEFAULT_MAX_SKILL_DESC_CHARS);
+        let (short_desc, _) =
+            truncate_utf8_with_ellipsis(&e.description, DEFAULT_MAX_SKILL_DESC_CHARS);
         let line = if explicit_slug.is_some() {
             format!("- {}: {} ({})", e.name, short_desc, e.path)
         } else {
@@ -492,8 +529,8 @@ pub(crate) fn scan_workspace_plugin_rules(workspace_dir: &str) -> Vec<Discovered
                 let trimmed = content.trim();
                 if !trimmed.is_empty() {
                     let lower = trimmed.to_ascii_lowercase();
-                    let always_apply = lower.contains("alwaysapply: true")
-                        || lower.contains("always_apply: true");
+                    let always_apply =
+                        lower.contains("alwaysapply: true") || lower.contains("always_apply: true");
                     out.push(DiscoveredPluginRule {
                         plugin_name: plugin_name.clone(),
                         rule_name,
@@ -542,7 +579,10 @@ pub(crate) fn filter_and_cap_plugin_rules(
     let mut truncated = ranked.len() < total;
 
     for (_, _, _, r) in ranked {
-        let block = format!("[Plugin: {} / {}]\n{}\n", r.plugin_name, r.rule_name, r.content);
+        let block = format!(
+            "[Plugin: {} / {}]\n{}\n",
+            r.plugin_name, r.rule_name, r.content
+        );
         if out.len() + block.len() > max_chars {
             let remaining = max_chars.saturating_sub(out.len());
             if remaining > 40 && kept == 0 {
@@ -639,15 +679,33 @@ mod tests {
         ];
 
         // Greeting gets zero skills & zero living memory
-        assert!(filter_and_cap_skills(&sample_skills, "halo!", DEFAULT_MAX_SKILLS_CHARS).0.is_empty());
-        assert!(filter_and_cap_living_memory("# Memory\ncontent", "hi", DEFAULT_MAX_LIVING_MEMORY_CHARS).0.is_empty());
+        assert!(
+            filter_and_cap_skills(&sample_skills, "halo!", DEFAULT_MAX_SKILLS_CHARS)
+                .0
+                .is_empty()
+        );
+        assert!(filter_and_cap_living_memory(
+            "# Memory\ncontent",
+            "hi",
+            DEFAULT_MAX_LIVING_MEMORY_CHARS
+        )
+        .0
+        .is_empty());
 
         // Non-video coding prompt gets zero motion skills
-        let non_video = filter_and_cap_skills(&sample_skills, "Perbaiki bug parser JSON di config.rs", DEFAULT_MAX_SKILLS_CHARS);
+        let non_video = filter_and_cap_skills(
+            &sample_skills,
+            "Perbaiki bug parser JSON di config.rs",
+            DEFAULT_MAX_SKILLS_CHARS,
+        );
         assert!(non_video.0.is_empty());
 
         // Explicit /mg-soft-clay-story narrows catalog down to just that skill
-        let explicit = filter_and_cap_skills(&sample_skills, "/mg-soft-clay-story buatkan video kopi", DEFAULT_MAX_SKILLS_CHARS);
+        let explicit = filter_and_cap_skills(
+            &sample_skills,
+            "/mg-soft-clay-story buatkan video kopi",
+            DEFAULT_MAX_SKILLS_CHARS,
+        );
         assert_eq!(explicit.1, 1);
         assert!(explicit.0.contains("mg-soft-clay-story"));
         assert!(!explicit.0.contains("mg-kinetic-type"));
@@ -657,7 +715,8 @@ mod tests {
             "# LOCAL RULES\n## Domain Profile\nHTML5\n\n## Workspace Catalog\n{}\n## Operating Invariants\n- Stay isolated\n",
             (1..=30).map(|i| format!("- file_{}.js", i)).collect::<Vec<_>>().join("\n")
         );
-        let (capped_mem, reduced) = filter_and_cap_living_memory(&bloated_mem, "buatkan video", 320);
+        let (capped_mem, reduced) =
+            filter_and_cap_living_memory(&bloated_mem, "buatkan video", 320);
         assert!(reduced);
         assert!(capped_mem.chars().count() <= 320);
         assert!(capped_mem.contains("more files; inspect via `glob`"));
@@ -668,7 +727,8 @@ mod tests {
             json!({ "id": "k2", "title": "Kubernetes YAML", "content": "Pod replica limits for cloud cluster." }),
             json!({ "id": "k3", "title": "Pinned Brand Palette", "content": "Always use cobalt blue.", "pinned": true }),
         ];
-        let (kn_out, kn_kept, kn_total, kn_trunc) = filter_and_cap_knowledge(&kn_nodes, "buatkan video roasting coffee", 1500);
+        let (kn_out, kn_kept, kn_total, kn_trunc) =
+            filter_and_cap_knowledge(&kn_nodes, "buatkan video roasting coffee", 1500);
         assert_eq!(kn_total, 3);
         assert_eq!(kn_kept, 2);
         assert!(kn_trunc);

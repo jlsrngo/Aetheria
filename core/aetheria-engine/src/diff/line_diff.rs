@@ -293,4 +293,3 @@ mod tests {
         assert_eq!(rows[1].right.kind, "added");
     }
 }
-

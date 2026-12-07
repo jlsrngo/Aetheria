@@ -72,7 +72,10 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
     };
 
     let platform_note = if subagent_type.trim().eq_ignore_ascii_case("explore") {
-        format!("Platform: `{}` (read-only discovery via `read`, `grep`, `glob`).", std::env::consts::OS)
+        format!(
+            "Platform: `{}` (read-only discovery via `read`, `grep`, `glob`).",
+            std::env::consts::OS
+        )
     } else {
         format!(
             "Platform: `{}` (On `windows`, `bash` executes in PowerShell inside the workspace — feel free to use Python/OpenCV/FFmpeg when measuring or verifying).",
@@ -101,7 +104,8 @@ mod prompt_tests {
 
     #[test]
     fn motion_designer_prompt_supports_threejs_and_injects_workspace_skills() {
-        let dir = std::env::temp_dir().join(format!("aetheria_subagent_skills_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_subagent_skills_{}", std::process::id()));
         let skill_dir = dir.join(".aetheria").join("skills").join("custom-3d-skill");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&skill_dir).unwrap();
@@ -129,12 +133,17 @@ mod prompt_tests {
 
     #[test]
     fn subagent_directive_forwards_reference_blueprint_and_keyframes() {
-        let dir = std::env::temp_dir().join(format!("aetheria_subagent_ref_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_subagent_ref_{}", std::process::id()));
         let extracted = dir.join("ref").join("extracted");
         let frames = extracted.join("frames");
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&frames).unwrap();
-        std::fs::write(extracted.join("ref_report.md"), "# Reference Video Analysis Report\nPrimary Background: `#101116`").unwrap();
+        std::fs::write(
+            extracted.join("ref_report.md"),
+            "# Reference Video Analysis Report\nPrimary Background: `#101116`",
+        )
+        .unwrap();
         std::fs::write(frames.join("ref_scene_01.jpg"), b"jpg1").unwrap();
         std::fs::write(
             extracted.join("style.json"),
@@ -206,9 +215,15 @@ mod prompt_tests {
                 })],
             );
         });
-        let skill_dir = dir.join(".aetheria").join("skills").join("mg-soft-clay-story");
+        let skill_dir = dir
+            .join(".aetheria")
+            .join("skills")
+            .join("mg-soft-clay-story");
         let _ = std::fs::create_dir_all(&skill_dir);
-        let _ = std::fs::write(skill_dir.join("SKILL.md"), "# Soft Clay Story\nFixture skill.");
+        let _ = std::fs::write(
+            skill_dir.join("SKILL.md"),
+            "# Soft Clay Story\nFixture skill.",
+        );
 
         let injected = resolve_parent_skill_or_voice_directive(
             &parent_id,
@@ -218,7 +233,10 @@ mod prompt_tests {
         .expect("expected combined reference + skill directive");
         let ref_pos = injected.find("Active Video Reference Blueprint").unwrap();
         let skill_pos = injected.find("SKILL DIRECTIVES").unwrap();
-        assert!(ref_pos < skill_pos, "reference blueprint must precede skill directives");
+        assert!(
+            ref_pos < skill_pos,
+            "reference blueprint must precede skill directives"
+        );
         assert!(injected.contains("REFERENCE OVERRIDES SKILL AESTHETICS"));
 
         let _vis = collect_reference_vision_images(&dir.to_string_lossy(), 8);
@@ -236,7 +254,9 @@ mod prompt_tests {
             "clone",
             &urls,
         );
-        let content_arr = msgs[1]["content"].as_array().expect("multimodal user content array");
+        let content_arr = msgs[1]["content"]
+            .as_array()
+            .expect("multimodal user content array");
         assert_eq!(content_arr.len(), 3);
         assert_eq!(content_arr[1]["type"], "image_url");
 
@@ -259,7 +279,10 @@ pub fn resolve_parent_skill_or_voice_directive(
     let latest_user_text = with_store(|store| {
         let msgs = store.messages.get(parent_session_id)?;
         msgs.iter().rev().find_map(|m| {
-            let role = m.pointer("/info/role").or_else(|| m.get("role")).and_then(|v| v.as_str())?;
+            let role = m
+                .pointer("/info/role")
+                .or_else(|| m.get("role"))
+                .and_then(|v| v.as_str())?;
             if role != "user" {
                 return None;
             }
@@ -275,7 +298,11 @@ pub fn resolve_parent_skill_or_voice_directive(
                 })
                 .collect::<Vec<_>>()
                 .join("\n");
-            if combined.trim().is_empty() { None } else { Some(combined) }
+            if combined.trim().is_empty() {
+                None
+            } else {
+                Some(combined)
+            }
         })
     })
     .unwrap_or_default();
@@ -283,8 +310,9 @@ pub fn resolve_parent_skill_or_voice_directive(
     match subagent_type {
         "motion-designer" | "qa-verifier" => {
             let mut blocks = Vec::new();
-            let ref_bp =
-                crate::session::agent_turn::command_resolvers::resolve_reference_report(workspace_dir);
+            let ref_bp = crate::session::agent_turn::command_resolvers::resolve_reference_report(
+                workspace_dir,
+            );
             let has_ref_blueprint = ref_bp.is_some();
             if let Some(bp) = ref_bp {
                 blocks.push(bp);
@@ -593,7 +621,8 @@ pub fn parse_subagent_notifications(text: &str) -> Vec<Value> {
         let header_end = after.find('>').unwrap_or(after.len());
         let header = &after[..header_end];
         let child_id = extract_xml_attr(header, "sessionID").unwrap_or_default();
-        let subagent_type = extract_xml_attr(header, "type").unwrap_or_else(|| "general".to_string());
+        let subagent_type =
+            extract_xml_attr(header, "type").unwrap_or_else(|| "general".to_string());
         let state = extract_xml_attr(header, "state").unwrap_or_else(|| "completed".to_string());
         let description = extract_xml_attr(header, "description").unwrap_or_default();
         let remaining = extract_xml_attr(header, "remaining_standby")
@@ -651,4 +680,3 @@ pub fn persist_synthetic_subagent_notice_in_store(parent_session_id: &str, text:
         }
     });
 }
-

@@ -202,7 +202,10 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
 
     for c in stack {
         if c.id.trim().is_empty() || !ids.insert(c.id.trim().to_string()) {
-            return Err(format!("[PERIKSA] empty or duplicate constraint id '{}'", c.id));
+            return Err(format!(
+                "[PERIKSA] empty or duplicate constraint id '{}'",
+                c.id
+            ));
         }
         if !c.influence.is_finite() || !(0.0..=1.0).contains(&c.influence) {
             return Err(format!(
@@ -220,7 +223,10 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 ..
             } => {
                 if source_bone.is_none() && source_pos.is_none() {
-                    return Err(format!("[PERIKSA] CopyLocation '{}' needs source_bone or source_pos", c.id));
+                    return Err(format!(
+                        "[PERIKSA] CopyLocation '{}' needs source_bone or source_pos",
+                        c.id
+                    ));
                 }
                 if let Some(p) = source_pos {
                     check_vec3(*p, &format!("{}.source_pos", c.id))?;
@@ -234,11 +240,19 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 ..
             } => {
                 if source_bone.is_none() && source_rot_xyzw.is_none() {
-                    return Err(format!("[PERIKSA] CopyRotation '{}' needs source_bone or source_rot", c.id));
+                    return Err(format!(
+                        "[PERIKSA] CopyRotation '{}' needs source_bone or source_rot",
+                        c.id
+                    ));
                 }
                 if let Some(q) = source_rot_xyzw {
-                    if !q.iter().all(|x| x.is_finite()) || q.iter().map(|x| x * x).sum::<f32>() < 1e-8 {
-                        return Err(format!("[PERIKSA] CopyRotation '{}' invalid quaternion", c.id));
+                    if !q.iter().all(|x| x.is_finite())
+                        || q.iter().map(|x| x * x).sum::<f32>() < 1e-8
+                    {
+                        return Err(format!(
+                            "[PERIKSA] CopyRotation '{}' invalid quaternion",
+                            c.id
+                        ));
                     }
                 }
                 dep_bone = *source_bone;
@@ -247,7 +261,10 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 for a in 0..3 {
                     if let (Some(lo), Some(hi)) = (min[a], max[a]) {
                         if !lo.is_finite() || !hi.is_finite() || lo > hi {
-                            return Err(format!("[PERIKSA] LimitLocation '{}' min > max on axis {}", c.id, a));
+                            return Err(format!(
+                                "[PERIKSA] LimitLocation '{}' min > max on axis {}",
+                                c.id, a
+                            ));
                         }
                     }
                 }
@@ -256,7 +273,10 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 for a in 0..3 {
                     if let (Some(lo), Some(hi)) = (min_deg[a], max_deg[a]) {
                         if !lo.is_finite() || !hi.is_finite() || lo > hi {
-                            return Err(format!("[PERIKSA] LimitRotation '{}' min > max on axis {}", c.id, a));
+                            return Err(format!(
+                                "[PERIKSA] LimitRotation '{}' min > max on axis {}",
+                                c.id, a
+                            ));
                         }
                     }
                 }
@@ -268,13 +288,24 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 up_axis,
             } => {
                 if target_bone.is_none() && target_pos.is_none() {
-                    return Err(format!("[PERIKSA] TrackTo '{}' needs target_bone or target_pos", c.id));
+                    return Err(format!(
+                        "[PERIKSA] TrackTo '{}' needs target_bone or target_pos",
+                        c.id
+                    ));
                 }
                 if let Some(p) = target_pos {
                     check_vec3(*p, &format!("{}.target_pos", c.id))?;
                 }
-                if track_axis.unit_vec().cross(up_axis.unit_vec()).length_squared() < 1e-6 {
-                    return Err(format!("[PERIKSA] TrackTo '{}' track_axis and up_axis must not be collinear", c.id));
+                if track_axis
+                    .unit_vec()
+                    .cross(up_axis.unit_vec())
+                    .length_squared()
+                    < 1e-6
+                {
+                    return Err(format!(
+                        "[PERIKSA] TrackTo '{}' track_axis and up_axis must not be collinear",
+                        c.id
+                    ));
                 }
                 dep_bone = *target_bone;
             }
@@ -287,10 +318,16 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 points, progress, ..
             } => {
                 if points.len() < 2 {
-                    return Err(format!("[PERIKSA] FollowPath '{}' needs at least 2 points", c.id));
+                    return Err(format!(
+                        "[PERIKSA] FollowPath '{}' needs at least 2 points",
+                        c.id
+                    ));
                 }
                 if !progress.is_finite() {
-                    return Err(format!("[PERIKSA] FollowPath '{}' non-finite progress", c.id));
+                    return Err(format!(
+                        "[PERIKSA] FollowPath '{}' non-finite progress",
+                        c.id
+                    ));
                 }
                 for (i, p) in points.iter().enumerate() {
                     check_vec3(*p, &format!("{}.points[{}]", c.id, i))?;
@@ -304,13 +341,22 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 ..
             } => {
                 if chain_bones.is_empty() {
-                    return Err(format!("[PERIKSA] PathChain '{}' needs at least 1 bone", c.id));
+                    return Err(format!(
+                        "[PERIKSA] PathChain '{}' needs at least 1 bone",
+                        c.id
+                    ));
                 }
                 if points.len() < 2 {
-                    return Err(format!("[PERIKSA] PathChain '{}' needs at least 2 points", c.id));
+                    return Err(format!(
+                        "[PERIKSA] PathChain '{}' needs at least 2 points",
+                        c.id
+                    ));
                 }
                 if !progress.is_finite() || !spacing.is_finite() {
-                    return Err(format!("[PERIKSA] PathChain '{}' non-finite progress/spacing", c.id));
+                    return Err(format!(
+                        "[PERIKSA] PathChain '{}' non-finite progress/spacing",
+                        c.id
+                    ));
                 }
                 for (i, p) in points.iter().enumerate() {
                     check_vec3(*p, &format!("{}.points[{}]", c.id, i))?;
@@ -335,7 +381,10 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                     ("offset_shear_xy", *offset_shear_xy),
                 ] {
                     if !val.is_finite() {
-                        return Err(format!("[PERIKSA] Transform '{}' non-finite {}", c.id, name));
+                        return Err(format!(
+                            "[PERIKSA] Transform '{}' non-finite {}",
+                            c.id, name
+                        ));
                     }
                 }
                 check_vec3(*offset_pos, &format!("{}.offset_pos", c.id))?;
@@ -354,10 +403,16 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
                 ..
             } => {
                 if !value.is_finite() || !min_input.is_finite() || !max_input.is_finite() {
-                    return Err(format!("[PERIKSA] Slider '{}' non-finite range/value", c.id));
+                    return Err(format!(
+                        "[PERIKSA] Slider '{}' non-finite range/value",
+                        c.id
+                    ));
                 }
                 if max_input <= min_input {
-                    return Err(format!("[PERIKSA] Slider '{}' max_input ({}) must exceed min_input ({})", c.id, max_input, min_input));
+                    return Err(format!(
+                        "[PERIKSA] Slider '{}' max_input ({}) must exceed min_input ({})",
+                        c.id, max_input, min_input
+                    ));
                 }
                 check_vec3(*offset_pos, &format!("{}.offset_pos", c.id))?;
                 check_vec3(*offset_rot_deg, &format!("{}.offset_rot_deg", c.id))?;
@@ -368,7 +423,10 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
 
         if let Some(src) = dep_bone {
             if src == c.target_bone {
-                return Err(format!("[PERIKSA] constraint '{}' self-dependency on {:?}", c.id, src));
+                return Err(format!(
+                    "[PERIKSA] constraint '{}' self-dependency on {:?}",
+                    c.id, src
+                ));
             }
             edges.entry(c.target_bone).or_default().push(src);
         }
@@ -399,14 +457,22 @@ pub fn validate_rig_constraint_stack(stack: &[RigConstraintSpec]) -> Result<(), 
     }
     for &b in edges.keys() {
         if has_cycle(b, &edges, &mut state) {
-            return Err(format!("[PERIKSA] cyclic bone constraint dependency detected involving {:?}", b));
+            return Err(format!(
+                "[PERIKSA] cyclic bone constraint dependency detected involving {:?}",
+                b
+            ));
         }
     }
 
     Ok(())
 }
 
-fn build_basis_for_axes(track_axis: TrackAxis, track_dir: Vec3, up_axis: TrackAxis, up_hint: Vec3) -> Quat {
+fn build_basis_for_axes(
+    track_axis: TrackAxis,
+    track_dir: Vec3,
+    up_axis: TrackAxis,
+    up_hint: Vec3,
+) -> Quat {
     let dir = track_dir.normalize_or_zero();
     if dir.length_squared() < 1e-6 {
         return Quat::IDENTITY;
@@ -445,7 +511,8 @@ fn apply_path_sample(
     let sample = sample_arc_length_path(start, wps, end, progress_01);
     next.position = cur.position.lerp(sample.pos, w);
     if follow_curve_tangent {
-        let mut qb = build_basis_for_axes(TrackAxis::PosZ, sample.tangent, TrackAxis::PosY, Vec3::Y);
+        let mut qb =
+            build_basis_for_axes(TrackAxis::PosZ, sample.tangent, TrackAxis::PosY, Vec3::Y);
         if cur.rotation.dot(qb) < 0.0 {
             qb = -qb;
         }
@@ -656,7 +723,8 @@ pub fn apply_rig_constraints(
                 let ms = (*mix_scale * w).clamp(-2.0, 2.0);
                 let msh = (*mix_shear * w).clamp(-2.0, 2.0);
 
-                next.position = cur.position + (src.position + Vec3::from_array(*offset_pos) - cur.position) * mt;
+                next.position = cur.position
+                    + (src.position + Vec3::from_array(*offset_pos) - cur.position) * mt;
                 let off_q = Quat::from_euler(
                     EulerRot::XYZ,
                     offset_rot_deg[0].to_radians(),
@@ -668,8 +736,10 @@ pub fn apply_rig_constraints(
                     tgt_q = -tgt_q;
                 }
                 next.rotation = cur.rotation.slerp(tgt_q, mr);
-                next.scale = cur.scale + (src.scale + Vec3::from_array(*offset_scale) - cur.scale) * ms;
-                next.shear_xy = cur.shear_xy + (src.shear_xy + *offset_shear_xy - cur.shear_xy) * msh;
+                next.scale =
+                    cur.scale + (src.scale + Vec3::from_array(*offset_scale) - cur.scale) * ms;
+                next.shear_xy =
+                    cur.shear_xy + (src.shear_xy + *offset_shear_xy - cur.shear_xy) * msh;
             }
             RigConstraintKind::Slider {
                 value,
@@ -686,7 +756,11 @@ pub fn apply_rig_constraints(
                         .get(sb)
                         .copied()
                         .ok_or_else(|| format!("[PERIKSA] source bone {:?} missing", sb))?;
-                    let coord = if *source_axis_x { src.position.x } else { src.position.y };
+                    let coord = if *source_axis_x {
+                        src.position.x
+                    } else {
+                        src.position.y
+                    };
                     ((coord - *min_input) / (*max_input - *min_input).max(1e-5)).clamp(0.0, 1.0)
                 } else {
                     value.clamp(0.0, 1.0)
@@ -830,10 +904,18 @@ mod tests {
 
         apply_rig_constraints(&mut poses, &stack, None).expect("track_to & follow_path");
         let head_fwd = poses[&BoneId::Head].rotation * Vec3::Z;
-        assert!(head_fwd.x > 0.99, "head +Z should face +X, got {:?}", head_fwd);
+        assert!(
+            head_fwd.x > 0.99,
+            "head +Z should face +X, got {:?}",
+            head_fwd
+        );
         assert!((poses[&BoneId::Root].position.x - 2.0).abs() < 1e-3);
         let root_fwd = poses[&BoneId::Root].rotation * Vec3::Z;
-        assert!(root_fwd.x > 0.99, "root should align along path tangent +X, got {:?}", root_fwd);
+        assert!(
+            root_fwd.x > 0.99,
+            "root should align along path tangent +X, got {:?}",
+            root_fwd
+        );
     }
 
     #[test]
@@ -964,6 +1046,10 @@ mod tests {
         apply_rig_constraints(&mut poses, &curved, None).expect("curved chain");
         let fwd = poses[&BoneId::HandL].rotation * Vec3::Z;
         assert!(poses[&BoneId::HandL].position.z > 0.8);
-        assert!(fwd.z > 0.7, "curved tangent should bend toward +Z: {:?}", fwd);
+        assert!(
+            fwd.z > 0.7,
+            "curved tangent should bend toward +Z: {:?}",
+            fwd
+        );
     }
 }

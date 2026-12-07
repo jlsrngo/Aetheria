@@ -189,10 +189,7 @@ async fn handle_test_body(Json(body): Json<Value>) -> Response {
         .pointer("/telegram/botToken")
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let body_tok = body
-        .get("botToken")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let body_tok = body.get("botToken").and_then(|v| v.as_str()).unwrap_or("");
     let tok = if body_tok.is_empty() || body_tok.contains('•') {
         saved_tok
     } else {

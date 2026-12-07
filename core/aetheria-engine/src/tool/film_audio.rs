@@ -168,7 +168,10 @@ pub(crate) fn read_wav_duration_secs(wav_path: &Path) -> Result<f64, String> {
     let bytes = std::fs::read(wav_path)
         .map_err(|e| format!("Failed reading WAV '{}': {}", wav_path.display(), e))?;
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(format!("Invalid RIFF/WAVE header in '{}'", wav_path.display()));
+        return Err(format!(
+            "Invalid RIFF/WAVE header in '{}'",
+            wav_path.display()
+        ));
     }
     let mut offset = 12usize;
     let mut byte_rate: Option<u32> = None;
@@ -249,22 +252,26 @@ pub(crate) fn resolve_final_audio_duration(
     words_rel: Option<&str>,
     audio_rel: Option<&str>,
 ) -> Result<f64, String> {
-    let wav_path = audio_rel.and_then(|r| resolve_film_asset(film_dir, r)).or_else(|| {
-        words_rel
-            .and_then(|r| resolve_film_asset(film_dir, r))
-            .and_then(|wp| {
-                let s = wp.to_string_lossy();
-                s.strip_suffix(".words.json")
-                    .map(|base| PathBuf::from(format!("{}.wav", base)))
-                    .filter(|p| p.is_file())
-            })
-    });
-    let words_path = words_rel.and_then(|r| resolve_film_asset(film_dir, r)).or_else(|| {
-        wav_path
-            .as_ref()
-            .map(|p| p.with_extension("words.json"))
-            .filter(|p| p.is_file())
-    });
+    let wav_path = audio_rel
+        .and_then(|r| resolve_film_asset(film_dir, r))
+        .or_else(|| {
+            words_rel
+                .and_then(|r| resolve_film_asset(film_dir, r))
+                .and_then(|wp| {
+                    let s = wp.to_string_lossy();
+                    s.strip_suffix(".words.json")
+                        .map(|base| PathBuf::from(format!("{}.wav", base)))
+                        .filter(|p| p.is_file())
+                })
+        });
+    let words_path = words_rel
+        .and_then(|r| resolve_film_asset(film_dir, r))
+        .or_else(|| {
+            wav_path
+                .as_ref()
+                .map(|p| p.with_extension("words.json"))
+                .filter(|p| p.is_file())
+        });
 
     if let Some(ref wp) = wav_path {
         let wav_dur = read_wav_duration_secs(wp)?;
@@ -369,7 +376,9 @@ pub(crate) fn validate_scenes_audio_durations(
 fn resolve_target_film_dir(ws_root: &Path, title: &str) -> Result<PathBuf, String> {
     let projects_root = ws_root.join(PROJECTS_DIR_NAME);
     if let Some(active) = resolve_active_project_or_film_root(ws_root) {
-        if active != ws_root && active.starts_with(&projects_root) && contains_path(ws_root, &active)
+        if active != ws_root
+            && active.starts_with(&projects_root)
+            && contains_path(ws_root, &active)
         {
             return Ok(active);
         }
@@ -397,7 +406,9 @@ fn resolve_isolated_lexicon(
     }
     for cand in [
         film_dir.join("pronunciation_lexicon.json"),
-        film_dir.join(".aetheria").join("pronunciation_lexicon.json"),
+        film_dir
+            .join(".aetheria")
+            .join("pronunciation_lexicon.json"),
         ws_root.join(".aetheria").join("pronunciation_lexicon.json"),
         ws_root.join("pronunciation_lexicon.json"),
     ] {
@@ -631,7 +642,8 @@ pub fn default_sfx_cues_for_scene(
             "pop"
         };
         let tail_vol = if is_last { 0.34 } else { 0.27 };
-        let tail_time = round3((wav * 0.78).clamp((mid_time + 0.55).min(dur - 0.25), (dur - 0.25).max(0.6)));
+        let tail_time =
+            round3((wav * 0.78).clamp((mid_time + 0.55).min(dur - 0.25), (dur - 0.25).max(0.6)));
         if tail_time > mid_time + 0.25 && tail_time + 0.12 < dur {
             cues.push(json!({
                 "type": tail_type,
@@ -644,11 +656,7 @@ pub fn default_sfx_cues_for_scene(
     cues
 }
 
-pub async fn execute_film_audio(
-    session_id: &str,
-    workspace_dir: &str,
-    arguments: &Value,
-) -> Value {
+pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments: &Value) -> Value {
     if workspace_dir.trim().is_empty() {
         return json!({ "ok": false, "error": "workspace_dir is empty." });
     }
@@ -703,7 +711,10 @@ pub async fn execute_film_audio(
         .and_then(|v| v.as_str())
         .map(str::trim)
         .map(|s| s.to_ascii_lowercase());
-    let music_only_flag = arguments.get("musicOnly").and_then(|v| v.as_bool()).unwrap_or(false);
+    let music_only_flag = arguments
+        .get("musicOnly")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let all_empty_narration = raw_scenes.iter().all(|item| {
         item.get("narration")
             .or_else(|| item.get("text"))
@@ -816,12 +827,31 @@ pub async fn execute_film_audio(
         .map(|f| (f as u32).max(1))
         .unwrap_or(30);
 
-    let default_voice = arguments.get("voice").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
-    let default_style = arguments.get("style").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
-    let explicit_default_lang = arguments.get("lang").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
-    let default_engine = arguments.get("engine").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
+    let default_voice = arguments
+        .get("voice")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let default_style = arguments
+        .get("style")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let explicit_default_lang = arguments
+        .get("lang")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let default_engine = arguments
+        .get("engine")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let custom_lex_arg = arguments.get("lexicon").and_then(|v| v.as_str());
-    let reset_lock = arguments.get("resetVoiceLock").and_then(|v| v.as_bool()).unwrap_or(false);
+    let reset_lock = arguments
+        .get("resetVoiceLock")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
 
     let film_dir = match resolve_target_film_dir(ws_root, "Motion Film") {
         Ok(d) => d,
@@ -836,7 +866,10 @@ pub async fn execute_film_audio(
     }
 
     let lexicon_path = resolve_isolated_lexicon(ws_root, &film_dir, custom_lex_arg, workspace_dir);
-    let script_path = project_root().join("core").join("voicebox").join("voicebox_engine.py");
+    let script_path = project_root()
+        .join("core")
+        .join("voicebox")
+        .join("voicebox_engine.py");
     let mut generated_summaries = Vec::new();
     let mut updated_map: HashMap<String, FilmManifestScene> = HashMap::new();
     let mut ordered_ids = Vec::with_capacity(raw_scenes.len());
@@ -857,9 +890,24 @@ pub async fn execute_film_audio(
             .and_then(|v| v.as_str())
             .map(str::trim)
             .filter(|s| !s.is_empty());
-        let voice = item.get("voice").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).or(default_voice);
-        let style = item.get("style").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).or(default_style);
-        let engine = item.get("engine").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).or(default_engine);
+        let voice = item
+            .get("voice")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(default_voice);
+        let style = item
+            .get("style")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(default_style);
+        let engine = item
+            .get("engine")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .or(default_engine);
         let lang = item
             .get("lang")
             .and_then(|v| v.as_str())
@@ -882,8 +930,17 @@ pub async fn execute_film_audio(
             .filter(|m| m.is_finite() && *m > 0.0)
             .or(ref_scene_dur)
             .unwrap_or(min_scene_sec);
-        let title_opt = item.get("title").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty());
-        let accent = item.get("accent").and_then(|v| v.as_str()).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("#f59e0b");
+        let title_opt = item
+            .get("title")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let accent = item
+            .get("accent")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("#f59e0b");
 
         let vo_path_opt = item
             .get("voPath")
@@ -891,139 +948,159 @@ pub async fn execute_film_audio(
             .map(str::trim)
             .filter(|s| !s.is_empty());
 
-        let (audio_rel, words_rel_opt, levels_rel_opt, final_wav_dur, computed_duration) = if showreel_mode && vo_path_opt.is_none() {
-            let target_dur = round3(scene_min_sec.max(1.0));
-            let bgm_rel = format!("audio/bgm_{}.wav", clean_id);
-            let bgm_wav_path = film_dir.join(&bgm_rel);
-            let safe_wav_dur = (target_dur - 0.04).max(0.35);
-            if let Err(e) = synthesize_showreel_bgm(&bgm_wav_path, safe_wav_dur, bpm, idx, showreel_cursor_sec, music_mood.as_deref()).await {
-                return json!({ "ok": false, "sceneId": clean_id, "error": e });
-            }
-            showreel_cursor_sec += target_dur;
-            (bgm_rel, None, None, safe_wav_dur, target_dur)
-        } else if let Some(vo_rel) = vo_path_opt {
-            let film_dir_str = film_dir.to_string_lossy().to_string();
-            let vo_src = match resolve_isolated_path(&film_dir_str, vo_rel) {
-                Ok(p) if p.is_file() => p,
-                Ok(_) => match resolve_isolated_path(workspace_dir, vo_rel) {
-                    Ok(p) => p,
+        let (audio_rel, words_rel_opt, levels_rel_opt, final_wav_dur, computed_duration) =
+            if showreel_mode && vo_path_opt.is_none() {
+                let target_dur = round3(scene_min_sec.max(1.0));
+                let bgm_rel = format!("audio/bgm_{}.wav", clean_id);
+                let bgm_wav_path = film_dir.join(&bgm_rel);
+                let safe_wav_dur = (target_dur - 0.04).max(0.35);
+                if let Err(e) = synthesize_showreel_bgm(
+                    &bgm_wav_path,
+                    safe_wav_dur,
+                    bpm,
+                    idx,
+                    showreel_cursor_sec,
+                    music_mood.as_deref(),
+                )
+                .await
+                {
+                    return json!({ "ok": false, "sceneId": clean_id, "error": e });
+                }
+                showreel_cursor_sec += target_dur;
+                (bgm_rel, None, None, safe_wav_dur, target_dur)
+            } else if let Some(vo_rel) = vo_path_opt {
+                let film_dir_str = film_dir.to_string_lossy().to_string();
+                let vo_src = match resolve_isolated_path(&film_dir_str, vo_rel) {
+                    Ok(p) if p.is_file() => p,
+                    Ok(_) => match resolve_isolated_path(workspace_dir, vo_rel) {
+                        Ok(p) => p,
+                        Err(e) => {
+                            return json!({ "ok": false, "code": "INVALID_VO_PATH", "sceneId": clean_id, "error": e });
+                        }
+                    },
                     Err(e) => {
                         return json!({ "ok": false, "code": "INVALID_VO_PATH", "sceneId": clean_id, "error": e });
                     }
-                },
-                Err(e) => {
-                    return json!({ "ok": false, "code": "INVALID_VO_PATH", "sceneId": clean_id, "error": e });
-                }
-            };
-            if !vo_src.is_file() {
-                return json!({
-                    "ok": false,
-                    "code": "MISSING_VO_FILE",
-                    "sceneId": clean_id,
-                    "error": format!("User-supplied voPath '{}' does not exist.", vo_rel)
-                });
-            }
-            let a_rel = format!("audio/{}.wav", clean_id);
-            let w_rel = format!("audio/{}.words.json", clean_id);
-            let l_rel = format!("audio/{}.levels.json", clean_id);
-            let wav_path = film_dir.join(&a_rel);
-            let words_path = film_dir.join(&w_rel);
-            let levels_path = film_dir.join(&l_rel);
-            if vo_src != wav_path {
-                if let Err(e) = std::fs::copy(&vo_src, &wav_path) {
+                };
+                if !vo_src.is_file() {
                     return json!({
                         "ok": false,
+                        "code": "MISSING_VO_FILE",
                         "sceneId": clean_id,
-                        "error": format!("Failed copying voPath '{}': {}", vo_rel, e)
+                        "error": format!("User-supplied voPath '{}' does not exist.", vo_rel)
                     });
                 }
-            }
-            let wav_dur = match read_wav_duration_secs(&wav_path) {
-                Ok(d) => d,
-                Err(e) => return json!({ "ok": false, "sceneId": clean_id, "error": e }),
-            };
-            if let Err(e) = analyze_wav_rms_and_words(&wav_path, &levels_path, Some((&words_path, narration)), fps).await {
-                return json!({ "ok": false, "sceneId": clean_id, "error": e });
-            }
-            let c_dur = round3(scene_min_sec.max(wav_dur + buffer_sec));
-            (a_rel, Some(w_rel), Some(l_rel), wav_dur, c_dur)
-        } else {
-            let a_rel = format!("audio/{}.wav", clean_id);
-            let w_rel = format!("audio/{}.words.json", clean_id);
-            let l_rel = format!("audio/{}.levels.json", clean_id);
-            let wav_path = film_dir.join(&a_rel);
-            let words_path = film_dir.join(&w_rel);
-            let levels_path = film_dir.join(&l_rel);
-
-            let mut cmd = Command::new("python");
-            crate::paths::configure_hidden_tokio_command(&mut cmd);
-            cmd.arg(&script_path)
-                .arg("--text")
-                .arg(narration)
-                .arg("--out")
-                .arg(&wav_path)
-                .arg("--lang")
-                .arg(lang)
-                .arg("--workspace")
-                .arg(&film_dir);
-            if let Some(sp) = spoken_text {
-                cmd.arg("--spoken-text").arg(sp);
-            }
-            if let Some(ref lp) = lexicon_path {
-                cmd.arg("--lexicon").arg(lp);
-            }
-            if let Some(v) = voice {
-                cmd.arg("--voice").arg(v);
-            }
-            if let Some(st) = style {
-                cmd.arg("--style").arg(st);
-            }
-            if let Some(eng) = engine {
-                cmd.arg("--engine").arg(eng);
-            }
-            if reset_lock && idx == 0 {
-                cmd.arg("--reset-voice-lock");
-            }
-
-            let output = match cmd.output().await {
-                Ok(o) => o,
-                Err(e) => {
-                    return json!({
-                        "ok": false,
-                        "sceneId": clean_id,
-                        "error": format!("Failed running Voicebox for scene '{}': {}", clean_id, e)
-                    });
+                let a_rel = format!("audio/{}.wav", clean_id);
+                let w_rel = format!("audio/{}.words.json", clean_id);
+                let l_rel = format!("audio/{}.levels.json", clean_id);
+                let wav_path = film_dir.join(&a_rel);
+                let words_path = film_dir.join(&w_rel);
+                let levels_path = film_dir.join(&l_rel);
+                if vo_src != wav_path {
+                    if let Err(e) = std::fs::copy(&vo_src, &wav_path) {
+                        return json!({
+                            "ok": false,
+                            "sceneId": clean_id,
+                            "error": format!("Failed copying voPath '{}': {}", vo_rel, e)
+                        });
+                    }
                 }
-            };
-            if !output.status.success() {
-                return json!({
-                    "ok": false,
-                    "sceneId": clean_id,
-                    "error": format!(
-                        "Voicebox synthesis failed for '{}': {}",
-                        clean_id,
-                        String::from_utf8_lossy(&output.stderr).trim()
-                    )
-                });
-            }
-
-            let wav_dur = match read_wav_duration_secs(&wav_path) {
-                Ok(d) => d,
-                Err(e) => {
+                let wav_dur = match read_wav_duration_secs(&wav_path) {
+                    Ok(d) => d,
+                    Err(e) => return json!({ "ok": false, "sceneId": clean_id, "error": e }),
+                };
+                if let Err(e) = analyze_wav_rms_and_words(
+                    &wav_path,
+                    &levels_path,
+                    Some((&words_path, narration)),
+                    fps,
+                )
+                .await
+                {
                     return json!({ "ok": false, "sceneId": clean_id, "error": e });
                 }
-            };
-            let words_dur = read_words_duration_secs(&words_path);
-            let f_dur = words_dur.map(|wd| wd.max(wav_dur)).unwrap_or(wav_dur);
-            let c_dur = round3(scene_min_sec.max(f_dur + buffer_sec));
-            // Best-effort RMS mouth openness levels for voicebox TTS audio.
-            let levels_opt = if analyze_wav_rms_and_words(&wav_path, &levels_path, None, fps).await.is_ok() {
-                Some(l_rel)
+                let c_dur = round3(scene_min_sec.max(wav_dur + buffer_sec));
+                (a_rel, Some(w_rel), Some(l_rel), wav_dur, c_dur)
             } else {
-                None
+                let a_rel = format!("audio/{}.wav", clean_id);
+                let w_rel = format!("audio/{}.words.json", clean_id);
+                let l_rel = format!("audio/{}.levels.json", clean_id);
+                let wav_path = film_dir.join(&a_rel);
+                let words_path = film_dir.join(&w_rel);
+                let levels_path = film_dir.join(&l_rel);
+
+                let mut cmd = Command::new("python");
+                crate::paths::configure_hidden_tokio_command(&mut cmd);
+                cmd.arg(&script_path)
+                    .arg("--text")
+                    .arg(narration)
+                    .arg("--out")
+                    .arg(&wav_path)
+                    .arg("--lang")
+                    .arg(lang)
+                    .arg("--workspace")
+                    .arg(&film_dir);
+                if let Some(sp) = spoken_text {
+                    cmd.arg("--spoken-text").arg(sp);
+                }
+                if let Some(ref lp) = lexicon_path {
+                    cmd.arg("--lexicon").arg(lp);
+                }
+                if let Some(v) = voice {
+                    cmd.arg("--voice").arg(v);
+                }
+                if let Some(st) = style {
+                    cmd.arg("--style").arg(st);
+                }
+                if let Some(eng) = engine {
+                    cmd.arg("--engine").arg(eng);
+                }
+                if reset_lock && idx == 0 {
+                    cmd.arg("--reset-voice-lock");
+                }
+
+                let output = match cmd.output().await {
+                    Ok(o) => o,
+                    Err(e) => {
+                        return json!({
+                            "ok": false,
+                            "sceneId": clean_id,
+                            "error": format!("Failed running Voicebox for scene '{}': {}", clean_id, e)
+                        });
+                    }
+                };
+                if !output.status.success() {
+                    return json!({
+                        "ok": false,
+                        "sceneId": clean_id,
+                        "error": format!(
+                            "Voicebox synthesis failed for '{}': {}",
+                            clean_id,
+                            String::from_utf8_lossy(&output.stderr).trim()
+                        )
+                    });
+                }
+
+                let wav_dur = match read_wav_duration_secs(&wav_path) {
+                    Ok(d) => d,
+                    Err(e) => {
+                        return json!({ "ok": false, "sceneId": clean_id, "error": e });
+                    }
+                };
+                let words_dur = read_words_duration_secs(&words_path);
+                let f_dur = words_dur.map(|wd| wd.max(wav_dur)).unwrap_or(wav_dur);
+                let c_dur = round3(scene_min_sec.max(f_dur + buffer_sec));
+                // Best-effort RMS mouth openness levels for voicebox TTS audio.
+                let levels_opt = if analyze_wav_rms_and_words(&wav_path, &levels_path, None, fps)
+                    .await
+                    .is_ok()
+                {
+                    Some(l_rel)
+                } else {
+                    None
+                };
+                (a_rel, Some(w_rel), levels_opt, f_dur, c_dur)
             };
-            (a_rel, Some(w_rel), levels_opt, f_dur, c_dur)
-        };
 
         let scene_mood = item
             .get("musicMood")
@@ -1034,7 +1111,11 @@ pub async fn execute_film_audio(
             .or_else(|| music_mood.clone());
         let bgm_rel_opt = if !showreel_mode || vo_path_opt.is_some() {
             if let Some(ref mood) = scene_mood {
-                let scene_bpm = if arguments.get("bpm").is_some() { bpm } else { 0.0 };
+                let scene_bpm = if arguments.get("bpm").is_some() {
+                    bpm
+                } else {
+                    0.0
+                };
                 let bgm_rel = format!("audio/bgm_{}.wav", clean_id);
                 let bgm_wav_path = film_dir.join(&bgm_rel);
                 if let Err(e) = synthesize_showreel_bgm(
@@ -1082,7 +1163,11 @@ pub async fn execute_film_audio(
             let rel = format!("audio/sfx_{}.wav", clean_id);
             let sfx_wav = film_dir.join(&rel);
             let sfx_json = film_dir.join(format!("audio/sfx_{}.json", clean_id));
-            let sfx_dur = if showreel_mode { (computed_duration - 0.04).max(0.35) } else { computed_duration };
+            let sfx_dur = if showreel_mode {
+                (computed_duration - 0.04).max(0.35)
+            } else {
+                computed_duration
+            };
             if let Err(e) = synthesize_scene_sfx(&sfx_wav, &sfx_json, cues, sfx_dur, fps).await {
                 return json!({ "ok": false, "sceneId": clean_id, "error": e });
             }
@@ -1264,7 +1349,9 @@ pub async fn execute_film_audio(
 
     let manifest_str = match serde_json::to_string_pretty(&manifest) {
         Ok(s) => s,
-        Err(e) => return json!({ "ok": false, "error": format!("Serialize film.json failed: {}", e) }),
+        Err(e) => {
+            return json!({ "ok": false, "error": format!("Serialize film.json failed: {}", e) })
+        }
     };
     if let Err(e) = std::fs::write(&film_json_path, manifest_str) {
         return json!({
@@ -1425,14 +1512,18 @@ mod tests {
         .await;
         assert_eq!(res["ok"], false);
         assert_eq!(res["code"], "MICROSTOCK_AUDIO_FORBIDDEN");
-        assert!(res["error"].as_str().unwrap().contains("Adobe Stock Mode ('M') requires silent video (-an)"));
+        assert!(res["error"]
+            .as_str()
+            .unwrap()
+            .contains("Adobe Stock Mode ('M') requires silent video (-an)"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
     async fn default_sfx_cues_synthesize_valid_scene_wav_and_json() {
-        let dir = std::env::temp_dir().join(format!("aetheria_auto_sfx_{}", crate::paths::now_ms()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_auto_sfx_{}", crate::paths::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
@@ -1463,7 +1554,8 @@ mod tests {
 
     #[tokio::test]
     async fn film_audio_showreel_mode_generates_bpm_bgm_and_sfx_without_words() {
-        let dir = std::env::temp_dir().join(format!("aetheria_showreel_aud_{}", crate::paths::now_ms()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_showreel_aud_{}", crate::paths::now_ms()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let ws = dir.to_string_lossy().to_string();
@@ -1481,19 +1573,25 @@ mod tests {
             }),
         )
         .await;
-        assert_eq!(res["ok"], true, "unexpected showreel audio error: {:?}", res);
+        assert_eq!(
+            res["ok"], true,
+            "unexpected showreel audio error: {:?}",
+            res
+        );
         let project_root = resolve_active_project_or_film_root(&dir).unwrap();
         assert!(project_root.join("audio/bgm_scene1_hook.wav").is_file());
         assert!(project_root.join("audio/sfx_scene1_hook.wav").is_file());
         assert!(!project_root.join("audio/scene1_hook.words.json").exists());
 
-        let manifest: FilmManifestJson = serde_json::from_str(
-            &std::fs::read_to_string(project_root.join("film.json")).unwrap(),
-        )
-        .unwrap();
+        let manifest: FilmManifestJson =
+            serde_json::from_str(&std::fs::read_to_string(project_root.join("film.json")).unwrap())
+                .unwrap();
         assert_eq!(manifest.scenes.len(), 2);
         assert!(manifest.scenes[0].words.is_none());
-        assert_eq!(manifest.scenes[0].audio.as_deref(), Some("audio/bgm_scene1_hook.wav"));
+        assert_eq!(
+            manifest.scenes[0].audio.as_deref(),
+            Some("audio/bgm_scene1_hook.wav")
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -1538,13 +1636,15 @@ mod tests {
         assert!(film_dir.join("audio/s1.words.json").is_file());
         assert!(film_dir.join("audio/s1.levels.json").is_file());
         assert!(film_dir.join("audio/bgm_s1.wav").is_file());
-        let manifest: FilmManifestJson = serde_json::from_str(
-            &std::fs::read_to_string(film_dir.join("film.json")).unwrap(),
-        )
-        .unwrap();
+        let manifest: FilmManifestJson =
+            serde_json::from_str(&std::fs::read_to_string(film_dir.join("film.json")).unwrap())
+                .unwrap();
         assert_eq!(manifest.scenes[0].bgm.as_deref(), Some("audio/bgm_s1.wav"));
         assert_eq!(
-            manifest.audio_mix.as_ref().and_then(|m| m["musicMood"].as_str()),
+            manifest
+                .audio_mix
+                .as_ref()
+                .and_then(|m| m["musicMood"].as_str()),
             Some("cheerful")
         );
 

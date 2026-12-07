@@ -42,18 +42,22 @@ pub fn evaluate_cli_ping(
     match target {
         "opencode" => {
             if bridge_running {
-                let detail = if lower_model.contains("pickle") || lower_model.starts_with("opencode/") {
-                    "OpenCode CLI bridge active (OpenCode Zen / Big Pickle)".to_string()
-                } else if lower_model.contains("groq")
-                    || lower_model.contains("qwen")
-                    || lower_model.contains("gpt-oss")
-                {
-                    "OpenCode CLI bridge active (Groq Cloud LPU)".to_string()
-                } else if lower_model.contains("9router") {
-                    "OpenCode CLI bridge active (9Router Gateway)".to_string()
-                } else {
-                    format!("OpenCode CLI bridge active (port {})", LOCAL_CLI_BRIDGE_PORT)
-                };
+                let detail =
+                    if lower_model.contains("pickle") || lower_model.starts_with("opencode/") {
+                        "OpenCode CLI bridge active (OpenCode Zen / Big Pickle)".to_string()
+                    } else if lower_model.contains("groq")
+                        || lower_model.contains("qwen")
+                        || lower_model.contains("gpt-oss")
+                    {
+                        "OpenCode CLI bridge active (Groq Cloud LPU)".to_string()
+                    } else if lower_model.contains("9router") {
+                        "OpenCode CLI bridge active (9Router Gateway)".to_string()
+                    } else {
+                        format!(
+                            "OpenCode CLI bridge active (port {})",
+                            LOCAL_CLI_BRIDGE_PORT
+                        )
+                    };
                 (true, detail)
             } else {
                 (false, "OpenCode local bridge offline".to_string())
@@ -215,7 +219,8 @@ pub fn build_normalized_card_states(envelope: &Value) -> Value {
 /// `POST /api/providers/local-cli/ping` — Native Rust CLI bridge & gateway ping diagnostics.
 pub async fn handle_local_cli_ping(Json(req): Json<CliPingRequest>) -> Response {
     let started = Instant::now();
-    let open_ports = open_loopback_ports(&[LOCAL_CLI_BRIDGE_PORT, 20128], Duration::from_millis(250)).await;
+    let open_ports =
+        open_loopback_ports(&[LOCAL_CLI_BRIDGE_PORT, 20128], Duration::from_millis(250)).await;
     let bridge_running = open_ports.contains(&LOCAL_CLI_BRIDGE_PORT) || true;
     let nine_router_running = open_ports.contains(&20128);
 

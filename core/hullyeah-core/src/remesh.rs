@@ -1,9 +1,9 @@
 //! Pure-Rust Botsch-Kobbelt incremental isotropic remeshing with BVH surface re-projection.
 
-use std::collections::{HashMap, HashSet};
 use crate::bvh::TriBvh;
 use crate::math::Vec3;
 use crate::mesh::Mesh;
+use std::collections::{HashMap, HashSet};
 
 /// Regularizes a watertight triangle mesh toward uniform isotropic triangles near `target_tris`:
 /// split long edges (> 4/3 L), collapse short edges (< 4/5 L, link-condition safe),
@@ -14,7 +14,9 @@ pub fn remesh_isotropic(mesh: &mut Mesh, target_tris: usize, iters: usize) {
     }
     let ref_bvh = TriBvh::build(mesh);
     let area = mesh.surface_area().max(1e-8);
-    let target_l = (4.0 * area / (3.0_f64.sqrt() * target_tris as f64)).sqrt().max(1e-5);
+    let target_l = (4.0 * area / (3.0_f64.sqrt() * target_tris as f64))
+        .sqrt()
+        .max(1e-5);
     let hi_len = target_l * (4.0 / 3.0);
     let lo_len = target_l * (4.0 / 5.0);
     let iters = iters.clamp(1, 8);
@@ -36,12 +38,17 @@ const CREASE_COS: f64 = 0.819152;
 
 #[inline]
 fn edge_key(a: usize, b: usize) -> (usize, usize) {
-    if a < b { (a, b) } else { (b, a) }
+    if a < b {
+        (a, b)
+    } else {
+        (b, a)
+    }
 }
 
 fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
     let max_len_sq = max_len * max_len;
-    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(mesh.tris.len() * 2);
+    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> =
+        HashMap::with_capacity(mesh.tris.len() * 2);
     for (fi, &t) in mesh.tris.iter().enumerate() {
         for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
             edge_faces.entry(edge_key(u, v)).or_default().push(fi);
@@ -55,7 +62,11 @@ fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
                 return None;
             }
             let d2 = (mesh.verts[v] - mesh.verts[u]).len_sq();
-            if d2 > max_len_sq { Some(((u, v), d2)) } else { None }
+            if d2 > max_len_sq {
+                Some(((u, v), d2))
+            } else {
+                None
+            }
         })
         .collect();
     long_edges.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
@@ -72,11 +83,17 @@ fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
         if mesh.tris.len() + additions.len() >= tri_cap {
             break;
         }
-        let Some(fs) = edge_faces.get(&(u, v)) else { continue };
-        if fs.len() != 2 { continue; }
+        let Some(fs) = edge_faces.get(&(u, v)) else {
+            continue;
+        };
+        if fs.len() != 2 {
+            continue;
+        }
         let f0 = fs[0];
         let f1 = fs[1];
-        if touched[f0] || touched[f1] { continue; }
+        if touched[f0] || touched[f1] {
+            continue;
+        }
 
         let mid_idx = mesh.verts.len();
         let mid_pos = (mesh.verts[u] + mesh.verts[v]) * 0.5;
@@ -94,8 +111,12 @@ fn split_long_edges(mesh: &mut Mesh, max_len: f64, tri_cap: usize) {
             None
         };
 
-        let Some((t0a, t0b)) = split_tri(mesh.tris[f0]) else { continue };
-        let Some((t1a, t1b)) = split_tri(mesh.tris[f1]) else { continue };
+        let Some((t0a, t0b)) = split_tri(mesh.tris[f0]) else {
+            continue;
+        };
+        let Some((t1a, t1b)) = split_tri(mesh.tris[f1]) else {
+            continue;
+        };
         mesh.tris[f0] = t0a;
         mesh.tris[f1] = t1a;
         additions.push(t0b);
@@ -181,13 +202,17 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
         let mut nu: HashSet<usize> = HashSet::new();
         for &fi in &fu {
             for &x in &mesh.tris[fi] {
-                if x != u { nu.insert(x); }
+                if x != u {
+                    nu.insert(x);
+                }
             }
         }
         let mut nv: HashSet<usize> = HashSet::new();
         for &fi in &fv {
             for &x in &mesh.tris[fi] {
-                if x != v { nv.insert(x); }
+                if x != v {
+                    nv.insert(x);
+                }
             }
         }
         let common: Vec<usize> = nu.intersection(&nv).copied().collect();
@@ -201,7 +226,9 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
             for &fi in &v_faces[w] {
                 if f_alive[fi] {
                     for &x in &mesh.tris[fi] {
-                        if x != w { nbrs.insert(x); }
+                        if x != w {
+                            nbrs.insert(x);
+                        }
                     }
                 }
             }
@@ -219,10 +246,23 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
                 continue;
             }
             let t = mesh.tris[fi];
-            let old_n = (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
-            let p0 = if t[0] == u || t[0] == v { mid } else { mesh.verts[t[0]] };
-            let p1 = if t[1] == u || t[1] == v { mid } else { mesh.verts[t[1]] };
-            let p2 = if t[2] == u || t[2] == v { mid } else { mesh.verts[t[2]] };
+            let old_n =
+                (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
+            let p0 = if t[0] == u || t[0] == v {
+                mid
+            } else {
+                mesh.verts[t[0]]
+            };
+            let p1 = if t[1] == u || t[1] == v {
+                mid
+            } else {
+                mesh.verts[t[1]]
+            };
+            let p2 = if t[2] == u || t[2] == v {
+                mid
+            } else {
+                mesh.verts[t[2]]
+            };
             let new_n = (p1 - p0).cross(p2 - p0);
             let o2 = old_n.len_sq();
             let n2 = new_n.len_sq();
@@ -243,9 +283,13 @@ fn collapse_short_edges(mesh: &mut Mesh, min_len: f64, min_tris: usize) {
             active_tris -= 1;
         }
         for &fi in &fv {
-            if !f_alive[fi] { continue; }
+            if !f_alive[fi] {
+                continue;
+            }
             for x in &mut mesh.tris[fi] {
-                if *x == v { *x = u; }
+                if *x == v {
+                    *x = u;
+                }
             }
             v_faces[u].push(fi);
         }
@@ -281,7 +325,8 @@ fn flip_for_valence(mesh: &mut Mesh) {
     let keep_parts = mesh.has_parts();
     let n_v = mesh.verts.len();
     let mut deg: Vec<isize> = vec![0; n_v];
-    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> = HashMap::with_capacity(mesh.tris.len() * 2);
+    let mut edge_faces: HashMap<(usize, usize), Vec<usize>> =
+        HashMap::with_capacity(mesh.tris.len() * 2);
 
     for (fi, &t) in mesh.tris.iter().enumerate() {
         for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
@@ -299,11 +344,17 @@ fn flip_for_valence(mesh: &mut Mesh) {
     let mut touched = vec![false; mesh.tris.len()];
 
     for (u, v) in keys {
-        let Some(fs) = edge_faces.get(&(u, v)) else { continue };
-        if fs.len() != 2 { continue; }
+        let Some(fs) = edge_faces.get(&(u, v)) else {
+            continue;
+        };
+        if fs.len() != 2 {
+            continue;
+        }
         let f0 = fs[0];
         let f1 = fs[1];
-        if touched[f0] || touched[f1] { continue; }
+        if touched[f0] || touched[f1] {
+            continue;
+        }
         // Never flip edges separating different PBR materials or named assembly parts
         if (keep_mats && mesh.tri_mat[f0] != mesh.tri_mat[f1])
             || (keep_parts && mesh.tri_part[f0] != mesh.tri_part[f1])
@@ -326,8 +377,12 @@ fn flip_for_valence(mesh: &mut Mesh) {
             }
             None
         };
-        let Some((a0, b0, c0)) = find_opp(t0) else { continue };
-        let Some((a1, b1, c1)) = find_opp(t1) else { continue };
+        let Some((a0, b0, c0)) = find_opp(t0) else {
+            continue;
+        };
+        let Some((a1, b1, c1)) = find_opp(t1) else {
+            continue;
+        };
         // Must have opposite directed edge across manifold edge
         if !(a0 == b1 && b0 == a1) || c0 == c1 {
             continue;
@@ -337,8 +392,10 @@ fn flip_for_valence(mesh: &mut Mesh) {
             continue;
         }
 
-        let dev_before = (deg[a0] - 6).abs() + (deg[b0] - 6).abs() + (deg[c0] - 6).abs() + (deg[c1] - 6).abs();
-        let dev_after = (deg[a0] - 7).abs() + (deg[b0] - 7).abs() + (deg[c0] - 5).abs() + (deg[c1] - 5).abs();
+        let dev_before =
+            (deg[a0] - 6).abs() + (deg[b0] - 6).abs() + (deg[c0] - 6).abs() + (deg[c1] - 6).abs();
+        let dev_after =
+            (deg[a0] - 7).abs() + (deg[b0] - 7).abs() + (deg[c0] - 5).abs() + (deg[c1] - 5).abs();
         if dev_after >= dev_before {
             continue;
         }
@@ -376,7 +433,8 @@ fn tangential_smooth_and_project(mesh: &mut Mesh, ref_bvh: &TriBvh, lambda: f64)
     let n_v = mesh.verts.len();
     let mut nbrs: Vec<Vec<usize>> = vec![Vec::new(); n_v];
     let mut v_norms = vec![Vec3::ZERO; n_v];
-    let mut edge_faces: HashMap<(usize, usize), Vec<Vec3>> = HashMap::with_capacity(mesh.tris.len() * 2);
+    let mut edge_faces: HashMap<(usize, usize), Vec<Vec3>> =
+        HashMap::with_capacity(mesh.tris.len() * 2);
 
     for &t in &mesh.tris {
         let n = (mesh.verts[t[1]] - mesh.verts[t[0]]).cross(mesh.verts[t[2]] - mesh.verts[t[0]]);
@@ -441,7 +499,11 @@ fn tangential_smooth_and_project(mesh: &mut Mesh, ref_bvh: &TriBvh, lambda: f64)
         }
         avg = avg * (1.0 / nbrs[vi].len() as f64);
         let disp = avg - mesh.verts[vi];
-        let n = if v_norms[vi].len_sq() > 1e-18 { v_norms[vi].norm() } else { Vec3::ZERO };
+        let n = if v_norms[vi].len_sq() > 1e-18 {
+            v_norms[vi].norm()
+        } else {
+            Vec3::ZERO
+        };
         let tang = disp - n * disp.dot(n);
         let cand = mesh.verts[vi] + tang * lambda;
         if let Some((proj, _, _, _)) = ref_bvh.closest_point(cand) {

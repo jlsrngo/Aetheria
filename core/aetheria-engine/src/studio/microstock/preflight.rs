@@ -16,14 +16,22 @@ use std::path::{Path, PathBuf};
 pub fn locate_ffprobe_binary() -> Option<PathBuf> {
     if let Some(ff) = locate_ffmpeg_binary() {
         if let Some(parent) = ff.parent() {
-            let name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+            let name = if cfg!(windows) {
+                "ffprobe.exe"
+            } else {
+                "ffprobe"
+            };
             let candidate = parent.join(name);
             if candidate.is_file() {
                 return Some(candidate);
             }
         }
     }
-    let name = if cfg!(windows) { "ffprobe.exe" } else { "ffprobe" };
+    let name = if cfg!(windows) {
+        "ffprobe.exe"
+    } else {
+        "ffprobe"
+    };
     if let Ok(path_var) = std::env::var("PATH") {
         for dir in std::env::split_paths(&path_var) {
             let candidate = dir.join(name);
@@ -36,8 +44,8 @@ pub fn locate_ffprobe_binary() -> Option<PathBuf> {
 }
 
 pub fn compute_file_sha256(path: &Path) -> Result<String, String> {
-    let bytes =
-        std::fs::read(path).map_err(|e| format!("Failed reading {} for sha256: {}", path.display(), e))?;
+    let bytes = std::fs::read(path)
+        .map_err(|e| format!("Failed reading {} for sha256: {}", path.display(), e))?;
     let mut hasher = Sha256::new();
     hasher.update(&bytes);
     let digest = hasher.finalize();
@@ -326,10 +334,7 @@ pub fn analyze_motion_and_black_frames(
         cmd.creation_flags(0x08000000);
     }
     let Ok(out) = cmd
-        .args([
-            "-hide_banner",
-            "-i",
-        ])
+        .args(["-hide_banner", "-i"])
         .arg(media_path)
         .args([
             "-vf",
@@ -396,7 +401,10 @@ pub async fn run_post_render_preflight(
     file_arg: &str,
     check_loop_override: Option<bool>,
 ) -> Result<PreflightReport, String> {
-    let staging_dir = project_dir.join("output").join("microstock").join("staging");
+    let staging_dir = project_dir
+        .join("output")
+        .join("microstock")
+        .join("staging");
     let ready_dir = project_dir.join("output").join("microstock").join("ready");
     let _ = std::fs::create_dir_all(&staging_dir);
     let _ = std::fs::create_dir_all(&ready_dir);
@@ -408,7 +416,10 @@ pub async fn run_post_render_preflight(
     } else if candidate_direct.is_file() {
         candidate_direct
     } else {
-        return Err(format!("Rendered file '{}' not found in staging/", file_arg));
+        return Err(format!(
+            "Rendered file '{}' not found in staging/",
+            file_arg
+        ));
     };
 
     if !contains_path(ws_root, &source_path) {
@@ -420,7 +431,9 @@ pub async fn run_post_render_preflight(
         .and_then(|n| n.to_str())
         .unwrap_or("output.mp4")
         .to_string();
-    let file_size = std::fs::metadata(&source_path).map(|m| m.len()).unwrap_or(0);
+    let file_size = std::fs::metadata(&source_path)
+        .map(|m| m.len())
+        .unwrap_or(0);
 
     let ffprobe_bin =
         locate_ffprobe_binary().ok_or_else(|| "ffprobe binary not found".to_string())?;
@@ -481,9 +494,7 @@ pub async fn run_post_render_preflight(
 
     let should_check_loop = check_loop_override.unwrap_or(manifest.is_loop);
     if should_check_loop {
-        if let Ok(loop_res) =
-            check_project_loop_continuity(project_dir, ws_root, 0.96, 6.0).await
-        {
+        if let Ok(loop_res) = check_project_loop_continuity(project_dir, ws_root, 0.96, 6.0).await {
             metrics_obj["loopCheck"] = json!({
                 "seamZeroVsDuration": loop_res.seam_zero_vs_duration,
                 "lastToFirst": loop_res.last_to_first,
@@ -578,7 +589,11 @@ mod tests {
             }]
         });
         let (items, _) = evaluate_ffprobe_json(&profile, &valid_probe, "clip-1080p.mp4", 5_000_000);
-        assert!(items.is_empty(), "expected no errors on valid probe, got {:?}", items);
+        assert!(
+            items.is_empty(),
+            "expected no errors on valid probe, got {:?}",
+            items
+        );
 
         // 2. HAS_AUDIO, CODEC_NOT_ALLOWED, RESOLUTION_NOT_ALLOWED, FPS_NOT_ALLOWED, DURATION_OUT_OF_RANGE, CONTAINER_NOT_ALLOWED, FILE_TOO_LARGE, FILENAME_TOO_LONG
         let bad_probe = json!({

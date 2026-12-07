@@ -16,7 +16,11 @@ mod tests {
 
     #[test]
     fn mcp_scopes_block_high_risk_execution_tools_and_respect_tiers() {
-        for scope in [McpScope::ReadOnly, McpScope::StudioAuthor, McpScope::StudioRender] {
+        for scope in [
+            McpScope::ReadOnly,
+            McpScope::StudioAuthor,
+            McpScope::StudioRender,
+        ] {
             let names: Vec<String> = scoped_mcp_tools(scope)
                 .into_iter()
                 .filter_map(|t| t.get("name").and_then(|v| v.as_str()).map(str::to_string))

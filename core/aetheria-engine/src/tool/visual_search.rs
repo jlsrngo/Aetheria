@@ -51,10 +51,7 @@ pub fn execute_visual_search(workspace_dir: &str, args: &Value) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let limit = args
-        .get("limit")
-        .and_then(|v| v.as_u64())
-        .unwrap_or(10) as usize;
+    let limit = args.get("limit").and_then(|v| v.as_u64()).unwrap_or(10) as usize;
 
     match search_visual_references(&ws_root, query_image_path.as_deref(), query_text, limit) {
         Ok(hits) => json!({ "ok": true, "count": hits.len(), "hits": hits }),

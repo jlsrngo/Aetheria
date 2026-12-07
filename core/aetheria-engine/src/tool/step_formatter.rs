@@ -19,16 +19,26 @@ pub fn classify_tool_icon_type(tool_name: &str, label: &str) -> &'static str {
         || t.contains("struk")
         || t.contains("nota")
     {
-        if t.contains("search") || t.contains("product") || t.contains("katalog") || t.contains("catalog") || t.contains("barang") {
+        if t.contains("search")
+            || t.contains("product")
+            || t.contains("katalog")
+            || t.contains("catalog")
+            || t.contains("barang")
+        {
             return "package_search";
         }
         if t.contains("void") || t.contains("cancel") || t.contains("batal") {
             return "rotate_ccw";
         }
-        if t.contains("order") || t.contains("sale") || t.contains("penjualan") || t.contains("transaksi") {
+        if t.contains("order")
+            || t.contains("sale")
+            || t.contains("penjualan")
+            || t.contains("transaksi")
+        {
             return "receipt";
         }
-        if t.contains("print") || t.contains("receipt") || t.contains("struk") || t.contains("nota") {
+        if t.contains("print") || t.contains("receipt") || t.contains("struk") || t.contains("nota")
+        {
             return "printer";
         }
         if t.contains("drawer") || t.contains("laci") {
@@ -55,7 +65,13 @@ pub fn classify_tool_icon_type(tool_name: &str, label: &str) -> &'static str {
     }
 
     // Office & Documents
-    if t.contains("excel") || t.contains("csv") || t.contains("xlsx") || t.contains("xls") || t.contains("grid") || l.contains("gridcraft") {
+    if t.contains("excel")
+        || t.contains("csv")
+        || t.contains("xlsx")
+        || t.contains("xls")
+        || t.contains("grid")
+        || l.contains("gridcraft")
+    {
         return "spreadsheet";
     }
     if t.contains("word") || t.contains("docx") || t.contains("doc") || l.contains("wordcraft") {
@@ -119,15 +135,30 @@ mod tests {
 
     #[test]
     fn test_format_and_classify_step() {
-        let label = format_tool_step_label("read_file", &json!({ "path": "docs/script.txt" }), true);
+        let label =
+            format_tool_step_label("read_file", &json!({ "path": "docs/script.txt" }), true);
         assert_eq!(label, "Explored script.txt");
         assert_eq!(classify_tool_icon_type("read_file", &label), "file_search");
 
-        let label_render = format_tool_step_label("render_video", &json!({ "hook_text": "3 Wealth Habits" }), false);
-        assert_eq!(classify_tool_icon_type("render_video", &label_render), "video");
+        let label_render = format_tool_step_label(
+            "render_video",
+            &json!({ "hook_text": "3 Wealth Habits" }),
+            false,
+        );
+        assert_eq!(
+            classify_tool_icon_type("render_video", &label_render),
+            "video"
+        );
 
-        let label_edit = format_tool_step_label("edit_file", &json!({ "path": "src/composition.tsx" }), false);
+        let label_edit = format_tool_step_label(
+            "edit_file",
+            &json!({ "path": "src/composition.tsx" }),
+            false,
+        );
         assert_eq!(label_edit, "Editing composition.tsx");
-        assert_eq!(classify_tool_icon_type("edit_file", &label_edit), "keyboard");
+        assert_eq!(
+            classify_tool_icon_type("edit_file", &label_edit),
+            "keyboard"
+        );
     }
 }

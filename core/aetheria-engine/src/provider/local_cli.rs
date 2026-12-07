@@ -250,15 +250,17 @@ pub async fn handle_local_cli_connect(Json(body): Json<Value>) -> Response {
             }),
         );
     }
-    models_obj.entry(chosen_model.to_string()).or_insert_with(|| {
-        json!({
-            "name": chosen_model,
-            "attachment": true,
-            "reasoning": true,
-            "tool_call": true,
-            "limit": { "context": 200000, "output": 32768 }
-        })
-    });
+    models_obj
+        .entry(chosen_model.to_string())
+        .or_insert_with(|| {
+            json!({
+                "name": chosen_model,
+                "attachment": true,
+                "reasoning": true,
+                "tool_call": true,
+                "limit": { "context": 200000, "output": 32768 }
+            })
+        });
 
     cfg["provider"][pid] = json!({
         "name": disp_name,
@@ -293,10 +295,7 @@ pub async fn handle_local_cli_connect(Json(body): Json<Value>) -> Response {
 }
 
 pub async fn handle_local_cli_inject(Json(body): Json<Value>) -> Response {
-    let target = body
-        .get("target")
-        .and_then(|v| v.as_str())
-        .unwrap_or("all");
+    let target = body.get("target").and_then(|v| v.as_str()).unwrap_or("all");
     let action = body
         .get("action")
         .and_then(|v| v.as_str())

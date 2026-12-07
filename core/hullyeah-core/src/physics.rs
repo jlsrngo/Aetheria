@@ -54,7 +54,11 @@ pub fn infer_density_from_material(mat_name: &str) -> f64 {
         2700.0
     } else if n.contains("carbon") || n.contains("cfrp") {
         1600.0
-    } else if n.contains("rubber") || n.contains("tpu") || n.contains("silicone") || n.contains("grip") {
+    } else if n.contains("rubber")
+        || n.contains("tpu")
+        || n.contains("silicone")
+        || n.contains("grip")
+    {
         1150.0
     } else if n.contains("plastic")
         || n.contains("abs")
@@ -76,7 +80,11 @@ pub fn infer_density_from_material(mat_name: &str) -> f64 {
 pub fn compute_body_inertia(mesh: &Mesh, density: f64) -> BodyInertia {
     let density = density.max(1e-3);
     let bb = mesh.aabb();
-    let origin = if bb.is_valid() { bb.center() } else { Vec3::ZERO };
+    let origin = if bb.is_valid() {
+        bb.center()
+    } else {
+        Vec3::ZERO
+    };
 
     let mut vol6 = 0.0_f64;
     let mut c_acc = Vec3::ZERO;
@@ -195,7 +203,11 @@ pub fn compute_physics_report(
             weighted_com = weighted_com + bi.com * bi.mass;
             parts.push(bi);
         }
-        let com = if total_mass > 1e-12 { weighted_com / total_mass } else { mesh.aabb().center() };
+        let com = if total_mass > 1e-12 {
+            weighted_com / total_mass
+        } else {
+            mesh.aabb().center()
+        };
         // Combine per-part inertia tensors around aggregate CoM via parallel axis theorem
         let mut agg = [0.0_f64; 6];
         for p in &parts {
@@ -211,7 +223,11 @@ pub fn compute_physics_report(
         let (principal_inertia, principal_quat) = diagonalize_inertia(agg);
         BodyInertia {
             name: mesh.name.clone(),
-            density: if total_vol > 1e-12 { total_mass / total_vol } else { 1000.0 },
+            density: if total_vol > 1e-12 {
+                total_mass / total_vol
+            } else {
+                1000.0
+            },
             volume: total_vol,
             mass: total_mass,
             com,
@@ -346,21 +362,21 @@ fn scale_inertia(b: &mut BodyInertia, s: f64) {
 /// Returns `(principal_moments [I0, I1, I2], unit_quaternion [w, x, y, z])`.
 fn diagonalize_inertia(i: [f64; 6]) -> ([f64; 3], [f64; 4]) {
     // Symmetric Jacobi eigensolver on 3x3 inertia matrix `A = R * diag(d) * R^T`
-    let mut a = [
-        [i[0], i[3], i[4]],
-        [i[3], i[1], i[5]],
-        [i[4], i[5], i[2]],
-    ];
-    let mut v = [
-        [1.0, 0.0, 0.0],
-        [0.0, 1.0, 0.0],
-        [0.0, 0.0, 1.0],
-    ];
+    let mut a = [[i[0], i[3], i[4]], [i[3], i[1], i[5]], [i[4], i[5], i[2]]];
+    let mut v = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
     for _ in 0..24 {
         let (mut p, mut q) = (0usize, 1usize);
         let mut best = a[0][1].abs();
-        if a[0][2].abs() > best { best = a[0][2].abs(); p = 0; q = 2; }
-        if a[1][2].abs() > best { best = a[1][2].abs(); p = 1; q = 2; }
+        if a[0][2].abs() > best {
+            best = a[0][2].abs();
+            p = 0;
+            q = 2;
+        }
+        if a[1][2].abs() > best {
+            best = a[1][2].abs();
+            p = 1;
+            q = 2;
+        }
         if best < 1e-15 {
             break;
         }
@@ -414,16 +430,36 @@ fn rot3_to_quat(m: [[f64; 3]; 3]) -> [f64; 4] {
     let tr = m[0][0] + m[1][1] + m[2][2];
     let (w, x, y, z) = if tr > 0.0 {
         let s = (tr + 1.0).sqrt() * 2.0;
-        (0.25 * s, (m[2][1] - m[1][2]) / s, (m[0][2] - m[2][0]) / s, (m[1][0] - m[0][1]) / s)
+        (
+            0.25 * s,
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+        )
     } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
         let s = (1.0 + m[0][0] - m[1][1] - m[2][2]).max(1e-12).sqrt() * 2.0;
-        ((m[2][1] - m[1][2]) / s, 0.25 * s, (m[0][1] + m[1][0]) / s, (m[0][2] + m[2][0]) / s)
+        (
+            (m[2][1] - m[1][2]) / s,
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+        )
     } else if m[1][1] > m[2][2] {
         let s = (1.0 + m[1][1] - m[0][0] - m[2][2]).max(1e-12).sqrt() * 2.0;
-        ((m[0][2] - m[2][0]) / s, (m[0][1] + m[1][0]) / s, 0.25 * s, (m[1][2] + m[2][1]) / s)
+        (
+            (m[0][2] - m[2][0]) / s,
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+        )
     } else {
         let s = (1.0 + m[2][2] - m[0][0] - m[1][1]).max(1e-12).sqrt() * 2.0;
-        ((m[1][0] - m[0][1]) / s, (m[0][2] + m[2][0]) / s, (m[1][2] + m[2][1]) / s, 0.25 * s)
+        (
+            (m[1][0] - m[0][1]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+        )
     };
     let len = (w * w + x * x + y * y + z * z).sqrt().max(1e-12);
     [w / len, x / len, y / len, z / len]
@@ -489,7 +525,9 @@ fn convex_hull_2d(pts: &mut Vec<Vec2>) -> Vec<Vec2> {
     if pts.len() <= 2 {
         return pts.clone();
     }
-    let cross = |o: Vec2, a: Vec2, b: Vec2| -> f64 { (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x) };
+    let cross = |o: Vec2, a: Vec2, b: Vec2| -> f64 {
+        (a.x - o.x) * (b.y - o.y) - (a.y - o.y) * (b.x - o.x)
+    };
     let mut lower: Vec<Vec2> = Vec::with_capacity(pts.len());
     for &p in pts.iter() {
         while lower.len() >= 2 && cross(lower[lower.len() - 2], lower[lower.len() - 1], p) <= 0.0 {

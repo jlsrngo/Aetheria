@@ -106,20 +106,46 @@ pub(crate) fn morph_weight_for_target(
         return 0.0;
     }
 
-    if n == "aa" || n == "a" || n == "vrc.v_aa" || n == "fcl_mth_a" || n == "lip_a" || n == "mouse_open" {
-        return if face.viseme == Viseme::A { mo.max(0.15) } else { 0.0 };
+    if n == "aa"
+        || n == "a"
+        || n == "vrc.v_aa"
+        || n == "fcl_mth_a"
+        || n == "lip_a"
+        || n == "mouse_open"
+    {
+        return if face.viseme == Viseme::A {
+            mo.max(0.15)
+        } else {
+            0.0
+        };
     }
     if n == "ih" || n == "i" || n == "vrc.v_ih" || n == "fcl_mth_i" || n == "lip_i" {
-        return if face.viseme == Viseme::I { mo.max(0.15) } else { 0.0 };
+        return if face.viseme == Viseme::I {
+            mo.max(0.15)
+        } else {
+            0.0
+        };
     }
     if n == "ou" || n == "u" || n == "vrc.v_ou" || n == "fcl_mth_u" || n == "lip_u" {
-        return if face.viseme == Viseme::U { mo.max(0.15) } else { 0.0 };
+        return if face.viseme == Viseme::U {
+            mo.max(0.15)
+        } else {
+            0.0
+        };
     }
     if n == "ee" || n == "e" || n == "vrc.v_e" || n == "fcl_mth_e" || n == "lip_e" {
-        return if face.viseme == Viseme::E { mo.max(0.15) } else { 0.0 };
+        return if face.viseme == Viseme::E {
+            mo.max(0.15)
+        } else {
+            0.0
+        };
     }
     if n == "oh" || n == "o" || n == "vrc.v_oh" || n == "fcl_mth_o" || n == "lip_o" {
-        return if face.viseme == Viseme::O { mo.max(0.15) } else { 0.0 };
+        return if face.viseme == Viseme::O {
+            mo.max(0.15)
+        } else {
+            0.0
+        };
     }
     if n.contains("blink") || n == "eye_close" || n == "fcl_eye_close" {
         return face.blink.clamp(0.0, 1.0);
@@ -167,16 +193,19 @@ pub(crate) fn build_skinned_mesh(
     expr_eval: &EvaluatedVrmExpressions,
 ) -> (MeshData, f32) {
     let vcount = prim.positions.len();
-    let has_skin = skin_mats.is_some()
-        && prim.joints.len() == vcount
-        && prim.weights.len() == vcount;
+    let has_skin =
+        skin_mats.is_some() && prim.joints.len() == vcount && prim.weights.len() == vcount;
 
     let morph_ws: Vec<f32> = prim
         .morph_targets
         .iter()
         .enumerate()
         .map(|(mi, mt)| {
-            let bind_w = expr_eval.morph_weights.get(&(mesh_idx, mi)).copied().unwrap_or(0.0);
+            let bind_w = expr_eval
+                .morph_weights
+                .get(&(mesh_idx, mi))
+                .copied()
+                .unwrap_or(0.0);
             let name_w = morph_weight_for_target(&mt.name, face, global_t, action_name);
             bind_w.max(name_w)
         })
@@ -193,7 +222,11 @@ pub(crate) fn build_skinned_mesh(
             }
         }
         let n = Vec3::from_array(prim.normals[i]);
-        let tan_in = prim.tangents.get(i).copied().unwrap_or([1.0, 0.0, 0.0, 1.0]);
+        let tan_in = prim
+            .tangents
+            .get(i)
+            .copied()
+            .unwrap_or([1.0, 0.0, 0.0, 1.0]);
         let t_in = Vec3::new(tan_in[0], tan_in[1], tan_in[2]);
         let t_w = tan_in[3];
 
@@ -324,7 +357,8 @@ pub fn count_inverted_triangles(mesh: &MeshData) -> usize {
         if face_n.length_squared() < 1e-12 {
             continue;
         }
-        let avg_n = Vec3::from_array(v0.normal) + Vec3::from_array(v1.normal) + Vec3::from_array(v2.normal);
+        let avg_n =
+            Vec3::from_array(v0.normal) + Vec3::from_array(v1.normal) + Vec3::from_array(v2.normal);
         if avg_n.length_squared() > 1e-12 && face_n.dot(avg_n) < 0.0 {
             inverted += 1;
         }
@@ -378,9 +412,27 @@ mod tests {
     fn inverted_triangle_counter_detects_flipped_winding() {
         let ccw = MeshData {
             vertices: vec![
-                Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
-                Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
-                Vertex { pos: [0.0, 1.0, 0.0], normal: [0.0, 0.0, 1.0], smooth_normal: [0.0, 0.0, 1.0], uv: [0.0, 1.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+                Vertex {
+                    pos: [0.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    smooth_normal: [0.0, 0.0, 1.0],
+                    uv: [0.0, 0.0],
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                },
+                Vertex {
+                    pos: [1.0, 0.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    smooth_normal: [0.0, 0.0, 1.0],
+                    uv: [1.0, 0.0],
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                },
+                Vertex {
+                    pos: [0.0, 1.0, 0.0],
+                    normal: [0.0, 0.0, 1.0],
+                    smooth_normal: [0.0, 0.0, 1.0],
+                    uv: [0.0, 1.0],
+                    tangent: [1.0, 0.0, 0.0, 1.0],
+                },
             ],
             indices: vec![0, 1, 2],
         };

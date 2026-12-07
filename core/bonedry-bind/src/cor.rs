@@ -6,12 +6,7 @@ const COR_SIGMA_SQ: f64 = 0.1 * 0.1;
 /// Exact Le & Hodgins (SIGGRAPH 2016) pairwise weight similarity kernel `s(w_p, w_v)`
 /// evaluated over sparse up-to-4-influence skin weight vectors.
 #[inline]
-pub fn weight_similarity(
-    jp: &[u16; 4],
-    wp: &[f32; 4],
-    jv: &[u16; 4],
-    wv: &[f32; 4],
-) -> f64 {
+pub fn weight_similarity(jp: &[u16; 4], wp: &[f32; 4], jv: &[u16; 4], wv: &[f32; 4]) -> f64 {
     // Collect shared non-zero bone weights between p and v (at most 4 shared bones!)
     let mut shared: [(f64, f64); 4] = [(0.0, 0.0); 4];
     let mut n_shared = 0usize;
@@ -188,7 +183,10 @@ fn skin_matrices(skinned: &SkinnedMesh, bone_world_tfs: &[Transform]) -> Vec<Tra
         .iter()
         .zip(skinned.inverse_bind_transforms.iter())
         .map(|(&lid, ibm)| {
-            let bw = bone_world_tfs.get(lid.0).copied().unwrap_or(Transform::IDENTITY);
+            let bw = bone_world_tfs
+                .get(lid.0)
+                .copied()
+                .unwrap_or(Transform::IDENTITY);
             bw.compose(ibm)
         })
         .collect()

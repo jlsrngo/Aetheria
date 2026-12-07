@@ -59,4 +59,3 @@ pub fn rotate_api_key_on_quota(
         None
     }
 }
-

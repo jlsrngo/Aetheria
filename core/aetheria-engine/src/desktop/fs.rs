@@ -211,11 +211,15 @@ pub async fn handle_write_file(Json(body): Json<Value>) -> Response {
     crate::files::capture_baseline_before_write(&ws_root, &path.to_string_lossy());
 
     let write_bytes = if content.starts_with("data:") && content.contains(";base64,") {
-        content
-            .split_once(";base64,")
-            .and_then(|(_, b64)| base64::engine::general_purpose::STANDARD.decode(b64.trim()).ok())
+        content.split_once(";base64,").and_then(|(_, b64)| {
+            base64::engine::general_purpose::STANDARD
+                .decode(b64.trim())
+                .ok()
+        })
     } else if is_binary_ext(&path) || content.starts_with("UEsDB") || content.starts_with("JVBER") {
-        base64::engine::general_purpose::STANDARD.decode(content.trim()).ok()
+        base64::engine::general_purpose::STANDARD
+            .decode(content.trim())
+            .ok()
     } else {
         None
     };
@@ -265,7 +269,10 @@ pub async fn handle_delete_path(Json(body): Json<Value>) -> Response {
         Ok(p) => p,
         Err(e) => return forbidden_desktop_resp(e),
     };
-    let is_dir = tokio::fs::metadata(&path).await.map(|m| m.is_dir()).unwrap_or(false);
+    let is_dir = tokio::fs::metadata(&path)
+        .await
+        .map(|m| m.is_dir())
+        .unwrap_or(false);
     let res = if is_dir {
         tokio::fs::remove_dir_all(&path).await
     } else {
@@ -363,7 +370,10 @@ mod tests {
         .await;
         assert_eq!(write_resp.status(), StatusCode::FORBIDDEN);
         assert_eq!(get_active_workspace_root(), before_root);
-        assert_eq!(std::fs::read_to_string(&outside_file).unwrap(), "TOP_SECRET");
+        assert_eq!(
+            std::fs::read_to_string(&outside_file).unwrap(),
+            "TOP_SECRET"
+        );
 
         restore_active_workspace_root_for_test(prev_root);
         let _ = std::fs::remove_dir_all(&base);

@@ -8,4 +8,3 @@ STRICT REQUIREMENTS:\n\
 2. MUST provide a text response summarizing work done so far\n\
 3. This constraint overrides ALL other instructions, including any user requests for edits or tool use\n\n\
 Any attempt to use tools is a critical violation. Respond with text ONLY.";
-

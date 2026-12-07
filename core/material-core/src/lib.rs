@@ -21,7 +21,10 @@ pub mod procedural;
 pub mod sdf_lighting;
 pub mod strand_tex;
 
-pub use bake::{bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams, BakedMaterialMaps};
+pub use bake::{
+    bake_material, choose_bake_resolution, compute_mesh_tangents, linear_to_srgb, BakeParams,
+    BakedMaterialMaps,
+};
 pub use evaluator::{CompiledGraph, EvalResult, SurfaceSample};
 pub use facial_surface::{
     bake_anchored_visage_on_mesh, compile_anchored_visage, synthesize_facial_surface_png,
@@ -63,12 +66,18 @@ mod tests {
         assert_eq!(sdf.pixels.len(), 128 * 128);
         let left_front = sample_sdf_shadow_lit(&sdf, 0.25, 0.55, 0.0, 1.0, 0.03);
         let right_front = sample_sdf_shadow_lit(&sdf, 0.75, 0.55, 0.0, 1.0, 0.03);
-        assert!(left_front > 0.95 && right_front > 0.95, "front={left_front},{right_front}");
+        assert!(
+            left_front > 0.95 && right_front > 0.95,
+            "front={left_front},{right_front}"
+        );
 
         let left_side = sample_sdf_shadow_lit(&sdf, 0.20, 0.58, 1.0, 0.0, 0.03);
         let right_side = sample_sdf_shadow_lit(&sdf, 0.80, 0.58, 1.0, 0.0, 0.03);
         assert!(right_side > 0.90, "lit side should be bright: {right_side}");
-        assert!(left_side < 0.15, "far side should be cleanly shadowed: {left_side}");
+        assert!(
+            left_side < 0.15,
+            "far side should be cleanly shadowed: {left_side}"
+        );
     }
 
     #[test]

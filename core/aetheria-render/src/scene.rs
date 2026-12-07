@@ -1,8 +1,8 @@
 //! High-level `RigScene` orchestrator combining stage, actors, multi-layer motion,
 //! stateless deterministic spring physics, cached 2D curved faces, and 3D camera.
 
-use crate::animation_state::{AnimationState, EvaluatedClipExtras, TrackPlayOptions};
 use crate::angular_spring::{apply_angular_springs, AngularSpringConfig};
+use crate::animation_state::{AnimationState, EvaluatedClipExtras, TrackPlayOptions};
 use crate::bvh::BvhClip;
 use crate::camera::{evaluate_camera_with_overrides, Camera3D};
 use crate::camera_fit::{accumulate_skeleton_aabb, solve_union_fit_camera, WorldAabb};
@@ -111,9 +111,15 @@ impl RigScene {
                 continue;
             }
             let samples = beat.fit_samples.unwrap_or(24).clamp(2, 256);
-            let target_actors: Vec<&ActorSpec> = match beat.target.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let target_actors: Vec<&ActorSpec> = match beat
+                .target
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 Some(tid) => {
-                    let matched: Vec<&ActorSpec> = self.spec.actors.iter().filter(|a| a.id == tid).collect();
+                    let matched: Vec<&ActorSpec> =
+                        self.spec.actors.iter().filter(|a| a.id == tid).collect();
                     if matched.is_empty() {
                         self.spec.actors.iter().collect()
                     } else {
@@ -124,7 +130,11 @@ impl RigScene {
             };
             let mut aabb = WorldAabb::empty();
             for s in 0..samples {
-                let u = if samples > 1 { s as f32 / (samples - 1) as f32 } else { 0.0 };
+                let u = if samples > 1 {
+                    s as f32 / (samples - 1) as f32
+                } else {
+                    0.0
+                };
                 let ts = beat.t[0] + (beat.t[1] - beat.t[0]).max(0.0) * u;
                 for &actor in &target_actors {
                     let (_, pose) = self.eval_actor_pose_at(actor, &prop_map, ts, None);
@@ -141,7 +151,9 @@ impl RigScene {
                             } else {
                                 rel.to_string()
                             };
-                            self.gltf_models_cache.get(&mk).or_else(|| self.gltf_models_cache.get(rel))
+                            self.gltf_models_cache
+                                .get(&mk)
+                                .or_else(|| self.gltf_models_cache.get(rel))
                         })
                         .map(|m| m.rest_height_m);
                     accumulate_skeleton_aabb(&skel, actor.scale, actor_h, &mut aabb);
@@ -182,7 +194,10 @@ impl RigScene {
         actor: &ActorSpec,
         prop_map: &HashMap<String, &PropSpec>,
         t: f32,
-    ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
+    ) -> (
+        crate::motion::ActorTimelineState,
+        crate::skeleton::SkeletonPose,
+    ) {
         self.eval_actor_pose_at(actor, prop_map, t, None)
     }
 
@@ -211,13 +226,8 @@ impl RigScene {
     ) -> crate::skeleton::SkeletonPose {
         if let Some(ref mc_rel) = tl.motion_clip {
             if let Some(clip) = self.motion_clips_cache.get(mc_rel) {
-                let mut pose = clip.sample_pose(
-                    tl.local_t,
-                    tl.pos,
-                    tl.yaw_deg.to_radians(),
-                    a_props,
-                    scale,
-                );
+                let mut pose =
+                    clip.sample_pose(tl.local_t, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
                 if tl.upper_action.is_some() && tl.upper_weight > 0.01 {
                     let upper_pose = build_procedural_pose(tl, a_props, scale, t);
                     pose.blend_upper(&upper_pose, tl.upper_weight);
@@ -297,7 +307,10 @@ impl RigScene {
                 None
             };
             let saved_head = if head_locked || tl.focus_target.is_some() {
-                Some([pose.local_rot[BoneId::Neck.idx()], pose.local_rot[BoneId::Head.idx()]])
+                Some([
+                    pose.local_rot[BoneId::Neck.idx()],
+                    pose.local_rot[BoneId::Head.idx()],
+                ])
             } else {
                 None
             };
@@ -308,12 +321,18 @@ impl RigScene {
             let talk_pose = build_procedural_pose(&talk_tl, a_props, scale, t);
             pose.blend_upper(&talk_pose, w);
             if let Some(sa) = saved_l {
-                for (b, q) in [BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL].into_iter().zip(sa) {
+                for (b, q) in [BoneId::UpperArmL, BoneId::ForeArmL, BoneId::HandL]
+                    .into_iter()
+                    .zip(sa)
+                {
                     pose.local_rot[b.idx()] = q;
                 }
             }
             if let Some(sa) = saved_r {
-                for (b, q) in [BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR].into_iter().zip(sa) {
+                for (b, q) in [BoneId::UpperArmR, BoneId::ForeArmR, BoneId::HandR]
+                    .into_iter()
+                    .zip(sa)
+                {
                     pose.local_rot[b.idx()] = q;
                 }
             }
@@ -338,8 +357,12 @@ impl RigScene {
         let mut skels = HashMap::with_capacity(self.spec.actors.len());
         for actor in &self.spec.actors {
             let a_props = self.actor_props(actor);
-            let (_, pose, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, t, None);
-            skels.insert(actor.id.clone(), WorldSkeleton::solve(&pose, a_props, actor.scale));
+            let (_, pose, _, _) =
+                self.eval_actor_pose_inner(actor, &prop_map, None, false, t, None);
+            skels.insert(
+                actor.id.clone(),
+                WorldSkeleton::solve(&pose, a_props, actor.scale),
+            );
         }
         let sample_actor = |aid: &str, tau: f32| -> Option<WorldSkeleton> {
             self.spec.actors.iter().find(|a| a.id == aid).map(|a| {
@@ -348,8 +371,12 @@ impl RigScene {
                 WorldSkeleton::solve(&p, a_props, a.scale)
             })
         };
-        let resolved =
-            resolve_scene_props_with_history(&self.spec.stage.props, &skels, Some(&sample_actor), t);
+        let resolved = resolve_scene_props_with_history(
+            &self.spec.stage.props,
+            &skels,
+            Some(&sample_actor),
+            t,
+        );
         resolved
     }
 
@@ -361,9 +388,13 @@ impl RigScene {
         prop_map: &HashMap<String, &PropSpec>,
         t: f32,
         auto_vo: Option<(f32, Viseme)>,
-    ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose) {
+    ) -> (
+        crate::motion::ActorTimelineState,
+        crate::skeleton::SkeletonPose,
+    ) {
         let props = self.resolve_prop_transforms_at(t);
-        let (tl, pose, _, _) = self.eval_actor_pose_inner(actor, prop_map, Some(&props), true, t, auto_vo);
+        let (tl, pose, _, _) =
+            self.eval_actor_pose_inner(actor, prop_map, Some(&props), true, t, auto_vo);
         (tl, pose)
     }
 
@@ -375,7 +406,12 @@ impl RigScene {
         apply_semantics: bool,
         t: f32,
         auto_vo: Option<(f32, Viseme)>,
-    ) -> (crate::motion::ActorTimelineState, crate::skeleton::SkeletonPose, bool, bool) {
+    ) -> (
+        crate::motion::ActorTimelineState,
+        crate::skeleton::SkeletonPose,
+        bool,
+        bool,
+    ) {
         let a_props = self.actor_props(actor);
         let mut tl = evaluate_actor_timeline(actor, &self.spec.timeline, prop_map, t);
         let cm_compiled = self.actor_channel_motion(actor);
@@ -394,19 +430,47 @@ impl RigScene {
                     &mut pose,
                     &compiled.sample_custom_bone_values(t),
                 );
-                if tl.hand_pose.is_none() { tl.hand_pose = cm_hp; }
-                if tl.hand_l_pose.is_none() { tl.hand_l_pose = cm_hl; }
-                if tl.hand_r_pose.is_none() { tl.hand_r_pose = cm_hr; }
+                if tl.hand_pose.is_none() {
+                    tl.hand_pose = cm_hp;
+                }
+                if tl.hand_l_pose.is_none() {
+                    tl.hand_l_pose = cm_hl;
+                }
+                if tl.hand_r_pose.is_none() {
+                    tl.hand_r_pose = cm_hr;
+                }
                 tl.yaw_deg = pose.root_yaw_rad.to_degrees();
                 tl.pos = pose.root_pos;
-                let mut head_locked = compiled.doc.tracks.iter().any(|tr| tr.ch.starts_with("head"));
+                let mut head_locked = compiled
+                    .doc
+                    .tracks
+                    .iter()
+                    .any(|tr| tr.ch.starts_with("head"));
                 if apply_semantics {
                     head_locked |= apply_beat_semantic_targets(
-                        &mut pose, &tl, &actor.id, &self.spec.actors, &self.spec.timeline,
-                        prop_map, resolved_props, a_props, actor.scale, t,
+                        &mut pose,
+                        &tl,
+                        &actor.id,
+                        &self.spec.actors,
+                        &self.spec.timeline,
+                        prop_map,
+                        resolved_props,
+                        a_props,
+                        actor.scale,
+                        t,
                     );
                 }
-                Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true, false, head_locked);
+                Self::apply_vo_talk_overlay(
+                    &tl,
+                    &mut pose,
+                    a_props,
+                    actor.scale,
+                    t,
+                    auto_vo,
+                    true,
+                    false,
+                    head_locked,
+                );
                 apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
                 return (tl, pose, true, head_locked);
             }
@@ -425,19 +489,43 @@ impl RigScene {
                 actor.scale,
             );
             let (_, ck_hp, ck_hl, ck_hr) = sample_control_rig_meta(&actor.control_rig_keys, t);
-            if tl.hand_pose.is_none() { tl.hand_pose = ck_hp; }
-            if tl.hand_l_pose.is_none() { tl.hand_l_pose = ck_hl; }
-            if tl.hand_r_pose.is_none() { tl.hand_r_pose = ck_hr; }
+            if tl.hand_pose.is_none() {
+                tl.hand_pose = ck_hp;
+            }
+            if tl.hand_l_pose.is_none() {
+                tl.hand_l_pose = ck_hl;
+            }
+            if tl.hand_r_pose.is_none() {
+                tl.hand_r_pose = ck_hr;
+            }
             tl.yaw_deg = pose.root_yaw_rad.to_degrees();
             tl.pos = pose.root_pos;
             let mut head_locked = false;
             if apply_semantics {
                 head_locked |= apply_beat_semantic_targets(
-                    &mut pose, &tl, &actor.id, &self.spec.actors, &self.spec.timeline,
-                    prop_map, resolved_props, a_props, actor.scale, t,
+                    &mut pose,
+                    &tl,
+                    &actor.id,
+                    &self.spec.actors,
+                    &self.spec.timeline,
+                    prop_map,
+                    resolved_props,
+                    a_props,
+                    actor.scale,
+                    t,
                 );
             }
-            Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, true, false, head_locked);
+            Self::apply_vo_talk_overlay(
+                &tl,
+                &mut pose,
+                a_props,
+                actor.scale,
+                t,
+                auto_vo,
+                true,
+                false,
+                head_locked,
+            );
             apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
             return (tl, pose, true, head_locked);
         }
@@ -485,7 +573,15 @@ impl RigScene {
         if let Some(compiled) = cm_compiled {
             if compiled.is_overlay() {
                 let reg = crate::control_channels::ControlChannels::load_embedded();
-                let (al, hl) = apply_channel_motion_overlay(&mut pose, compiled, reg, &mut tl, a_props, actor.scale, t);
+                let (al, hl) = apply_channel_motion_overlay(
+                    &mut pose,
+                    compiled,
+                    reg,
+                    &mut tl,
+                    a_props,
+                    actor.scale,
+                    t,
+                );
                 arms_locked |= al;
                 head_locked |= hl;
             }
@@ -538,12 +634,25 @@ impl RigScene {
             );
             pose = anim_pose;
         }
-        Self::apply_vo_talk_overlay(&tl, &mut pose, a_props, actor.scale, t, auto_vo, arms_locked, arms_locked, head_locked);
+        Self::apply_vo_talk_overlay(
+            &tl,
+            &mut pose,
+            a_props,
+            actor.scale,
+            t,
+            auto_vo,
+            arms_locked,
+            arms_locked,
+            head_locked,
+        );
         apply_manual_poses(&mut pose, &actor.manual_poses, a_props, actor.scale, t);
         (tl, pose, arms_locked, head_locked)
     }
 
-    fn resolve_track_clip(&self, item: &crate::schema::AnimationTrackItemSpec) -> Option<MotionClipDef> {
+    fn resolve_track_clip(
+        &self,
+        item: &crate::schema::AnimationTrackItemSpec,
+    ) -> Option<MotionClipDef> {
         if let Some(ref ic) = item.inline_clip {
             return Some(ic.clone());
         }
@@ -567,8 +676,10 @@ impl RigScene {
         if actor.animation_tracks.is_empty() {
             return (base_pose.clone(), EvaluatedClipExtras::default());
         }
-        let mut by_track: std::collections::BTreeMap<usize, Vec<&crate::schema::AnimationTrackItemSpec>> =
-            std::collections::BTreeMap::new();
+        let mut by_track: std::collections::BTreeMap<
+            usize,
+            Vec<&crate::schema::AnimationTrackItemSpec>,
+        > = std::collections::BTreeMap::new();
         for item in &actor.animation_tracks {
             by_track.entry(item.track).or_default().push(item);
         }
@@ -577,7 +688,12 @@ impl RigScene {
             list.sort_by(|a, b| a.start_sec.total_cmp(&b.start_sec));
             let active_list: Vec<_> = list
                 .into_iter()
-                .filter(|item| item.start_sec <= t + 1e-5 && item.end_sec.map_or(true, |e| t <= e + item.mix_duration.max(0.05)))
+                .filter(|item| {
+                    item.start_sec <= t + 1e-5
+                        && item
+                            .end_sec
+                            .map_or(true, |e| t <= e + item.mix_duration.max(0.05))
+                })
                 .collect();
             let Some(cur_item) = active_list.last().copied() else {
                 continue;
@@ -706,7 +822,8 @@ impl RigScene {
         let mut aabb = WorldAabb::empty();
         for actor in &self.spec.actors {
             let props = RigProportions::for_preset(&actor.preset, actor.proportions.as_deref());
-            let (_, pose, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, t, None);
+            let (_, pose, _, _) =
+                self.eval_actor_pose_inner(actor, &prop_map, None, false, t, None);
             let skel = WorldSkeleton::solve(&pose, props, actor.scale);
             accumulate_skeleton_aabb(&skel, actor.scale, None, &mut aabb);
         }
@@ -828,7 +945,9 @@ impl RigScene {
                 && !head_locked
                 && ((!actor.control_rig_keys.is_empty()
                     && sample_control_rig_meta(&actor.control_rig_keys, t_pose).0)
-                    || self.actor_channel_motion(actor).is_some_and(|cm| cm.sample_events_at(t_pose).0));
+                    || self
+                        .actor_channel_motion(actor)
+                        .is_some_and(|cm| cm.sample_events_at(t_pose).0));
             if look_cam {
                 let pre_skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
                 let head_pos = pre_skel.bone_pos(BoneId::Head);
@@ -854,7 +973,8 @@ impl RigScene {
             spring_cfgs.retain(|cfg| {
                 !((pose.hand_ik_l.is_some() && cfg.bone == BoneId::ForeArmL)
                     || (pose.hand_ik_r.is_some() && cfg.bone == BoneId::ForeArmR)
-                    || ((head_locked || tl.focus_target.is_some() || look_cam) && cfg.bone == BoneId::Head))
+                    || ((head_locked || tl.focus_target.is_some() || look_cam)
+                        && cfg.bone == BoneId::Head))
             });
             apply_angular_springs(
                 &mut pose,
@@ -863,7 +983,10 @@ impl RigScene {
                 a_props,
                 actor.scale,
                 &spring_cfgs,
-                |tau| self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None).1,
+                |tau| {
+                    self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None)
+                        .1
+                },
             );
             let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
 
@@ -873,15 +996,18 @@ impl RigScene {
                 .map(|s| s.hair_spring)
                 .unwrap_or(SpringParams::DEFAULT_SECONDARY);
             let hair_offset = evaluate_stateless_spring(t_pose, fps, hair_params, 10, |tau| {
-                let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
+                let (_, p_tau, _, _) =
+                    self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
                 let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                 w_tau.bone_pos(BoneId::Head)
             });
-            let bowtie_offset = evaluate_stateless_spring(t_pose, fps, SpringParams::BOWTIE, 8, |tau| {
-                let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
-                let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
-                w_tau.bone_pos(BoneId::Neck)
-            });
+            let bowtie_offset =
+                evaluate_stateless_spring(t_pose, fps, SpringParams::BOWTIE, 8, |tau| {
+                    let (_, p_tau, _, _) =
+                        self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
+                    let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
+                    w_tau.bone_pos(BoneId::Neck)
+                });
 
             // Stateless deterministic Verlet cloth chains (scarf & cape) driven by `style.cloth`
             let (scarf_nodes, cape_nodes) = if style_ref.is_some_and(|s| s.cloth.is_some()) {
@@ -890,7 +1016,8 @@ impl RigScene {
                     fps,
                     VerletChainParams::hero_scarf(actor.scale),
                     |tau| {
-                        let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
+                        let (_, p_tau, _, _) =
+                            self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
                         let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                         let neck_p = w_tau.bone_pos(BoneId::Neck);
                         let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
@@ -904,14 +1031,17 @@ impl RigScene {
                     fps,
                     VerletChainParams::hero_cape(actor.scale),
                     |tau| {
-                        let (_, p_tau, _, _) = self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
+                        let (_, p_tau, _, _) =
+                            self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
                         let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                         let neck_p = w_tau.bone_pos(BoneId::Neck);
                         let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
                         let back = -(chest_r * Vec3::Z).normalize_or_zero();
                         let right = (chest_r * Vec3::X).normalize_or_zero();
                         (
-                            neck_p + back * (0.11 * actor.scale) + Vec3::new(0.0, -0.04 * actor.scale, 0.0),
+                            neck_p
+                                + back * (0.11 * actor.scale)
+                                + Vec3::new(0.0, -0.04 * actor.scale, 0.0),
                             back,
                             right,
                         )
@@ -1032,8 +1162,12 @@ impl RigScene {
         }
 
         // 3. Emit 2.5D SpriteClip OR .glb/.vrm MToon Anime model OR 3D toon character meshes + attachments
-        for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_state, face_key) in &solved_actors {
-            let hands_dist = skel.bone_pos(BoneId::HandL).distance(skel.bone_pos(BoneId::HandR));
+        for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_state, face_key) in
+            &solved_actors
+        {
+            let hands_dist = skel
+                .bone_pos(BoneId::HandL)
+                .distance(skel.bone_pos(BoneId::HandR));
             let (hand_l, hand_r) = resolve_hand_poses(
                 tl.upper_action.as_deref(),
                 tl.hand_pose.as_deref(),
@@ -1042,13 +1176,22 @@ impl RigScene {
                 hands_dist,
                 actor.scale,
             );
-            if let Some(rel_model) = actor.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(rel_model) = actor
+                .model_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 let model_key = if actor.variant.is_some() {
                     format!("{}::actor::{}", rel_model, actor.id)
                 } else {
                     rel_model.to_string()
                 };
-                if let Some(loaded_model) = self.gltf_models_cache.get(&model_key).or_else(|| self.gltf_models_cache.get(rel_model)) {
+                if let Some(loaded_model) = self
+                    .gltf_models_cache
+                    .get(&model_key)
+                    .or_else(|| self.gltf_models_cache.get(rel_model))
+                {
                     let profile = actor
                         .model_profile
                         .as_deref()
@@ -1057,14 +1200,18 @@ impl RigScene {
                         .and_then(|p| self.model_profiles_cache.get(p));
                     let vel_dt = 0.04f32;
                     let prev_t = (t - vel_dt).max(0.0);
-                    let (prev_tl, prev_pose) = self.eval_actor_pose_at(actor, &prop_map, prev_t, None);
-                    let prev_skel = WorldSkeleton::solve(&prev_pose, self.actor_props(actor), actor.scale);
+                    let (prev_tl, prev_pose) =
+                        self.eval_actor_pose_at(actor, &prop_map, prev_t, None);
+                    let prev_skel =
+                        WorldSkeleton::solve(&prev_pose, self.actor_props(actor), actor.scale);
                     let dt_eff = t.min(vel_dt).max(1e-3);
                     // Measure true 3D head/body velocity (horizontal walk + vertical jump/hop bounce!)
                     // so VRM SpringBone hair & cables fly up on descent and lag down on takeoff under gravity!
                     let actor_world_vel = if t > 1e-4 {
                         let root_v = (tl.pos - prev_tl.pos) / dt_eff;
-                        let head_local_v = (skel.bone_pos(BoneId::Head) - prev_skel.bone_pos(BoneId::Head)) / dt_eff;
+                        let head_local_v = (skel.bone_pos(BoneId::Head)
+                            - prev_skel.bone_pos(BoneId::Head))
+                            / dt_eff;
                         Vec3::new(
                             root_v.x + head_local_v.x * 0.55,
                             head_local_v.y,
@@ -1082,7 +1229,10 @@ impl RigScene {
                         .or(actor.retarget_clip_path.as_deref())
                         .map(str::trim)
                         .filter(|s| !s.is_empty())
-                        .and_then(|rel_rc| self.retargeted_clips_cache.get(&format!("{}::{}", actor.id, rel_rc)));
+                        .and_then(|rel_rc| {
+                            self.retargeted_clips_cache
+                                .get(&format!("{}::{}", actor.id, rel_rc))
+                        });
                     let smoother = self
                         .gltf_smoother_cache
                         .entry(actor.id.clone())
@@ -1116,15 +1266,31 @@ impl RigScene {
                         renderer,
                         &mut items,
                     );
-                    if let Some(rel_ps) = actor.part_set.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    if let Some(rel_ps) = actor
+                        .part_set
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                    {
                         let ps_key = format!("{}::{}", rel_ps, actor.id);
                         if let Some(ps) = self.part_sets_cache.get(&ps_key) {
-                            ps.emit_draw_items_on_joints(&vrm_joints, actor.scale, renderer, &mut items);
+                            ps.emit_draw_items_on_joints(
+                                &vrm_joints,
+                                actor.scale,
+                                renderer,
+                                &mut items,
+                            );
                         }
                     }
                     if actor.inline_part_set.is_some() {
-                        if let Some(ps) = self.part_sets_cache.get(&format!("inline:{}", actor.id)) {
-                            ps.emit_draw_items_on_joints(&vrm_joints, actor.scale, renderer, &mut items);
+                        if let Some(ps) = self.part_sets_cache.get(&format!("inline:{}", actor.id))
+                        {
+                            ps.emit_draw_items_on_joints(
+                                &vrm_joints,
+                                actor.scale,
+                                renderer,
+                                &mut items,
+                            );
                         }
                     }
                     extra_draw_hook(actor, skel, renderer, &mut items);
@@ -1144,18 +1310,15 @@ impl RigScene {
                 .or(actor.palette_swap.as_ref());
 
             if !actor.hide_mannequin_body {
-                if let (Some(unified), Some(style)) = (self.unified_rigs_cache.get(&actor.id), self.actor_styles.get(&actor.id)) {
-                    unified.emit_draw_items(&actor.id, skel, style, [false; 4], renderer, &mut items);
+                if let (Some(unified), Some(style)) = (
+                    self.unified_rigs_cache.get(&actor.id),
+                    self.actor_styles.get(&actor.id),
+                ) {
+                    unified
+                        .emit_draw_items(&actor.id, skel, style, [false; 4], renderer, &mut items);
                 } else if let Some(style) = self.actor_styles.get(&actor.id) {
                     build_character_draw_items_with_hands(
-                        skel,
-                        style,
-                        *hair_off,
-                        *bt_off,
-                        *face_key,
-                        hand_l,
-                        hand_r,
-                        &mut items,
+                        skel, style, *hair_off, *bt_off, *face_key, hand_l, hand_r, &mut items,
                     );
                     if style.cloth.is_some() {
                         build_forma_cloth_draw_items(
@@ -1178,7 +1341,12 @@ impl RigScene {
                 renderer,
                 &mut items,
             );
-            if let Some(rel_ps) = actor.part_set.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            if let Some(rel_ps) = actor
+                .part_set
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
                 let ps_key = format!("{}::{}", rel_ps, actor.id);
                 if let Some(ps) = self.part_sets_cache.get(&ps_key) {
                     ps.emit_draw_items_with_springs(skel, *hair_off, *bt_off, renderer, &mut items);
@@ -1211,10 +1379,16 @@ impl RigScene {
                             .iter()
                             .find(|a| a.id == *actor_id)
                             .ok_or_else(|| {
-                                format!("[PERIKSA] emitter '{}' references unknown actor '{}'", em.emitter, actor_id)
+                                format!(
+                                    "[PERIKSA] emitter '{}' references unknown actor '{}'",
+                                    em.emitter, actor_id
+                                )
                             })?;
                         let b_id = BoneId::from_name(bone).ok_or_else(|| {
-                            format!("[PERIKSA] emitter '{}' references unknown bone '{}'", em.emitter, bone)
+                            format!(
+                                "[PERIKSA] emitter '{}' references unknown bone '{}'",
+                                em.emitter, bone
+                            )
                         })?;
                         let prop_map: HashMap<String, &PropSpec> = self
                             .spec
@@ -1294,7 +1468,8 @@ impl RigScene {
             .collect();
 
         let mut actor_positions: HashMap<String, Vec3> = HashMap::new();
-        let mut solved: Vec<(&ActorSpec, WorldSkeleton)> = Vec::with_capacity(self.spec.actors.len());
+        let mut solved: Vec<(&ActorSpec, WorldSkeleton)> =
+            Vec::with_capacity(self.spec.actors.len());
         for actor in &self.spec.actors {
             let a_props = self.actor_props(actor);
             let (_, pose) = self.eval_actor_pose_at(actor, &prop_map, t, None);
@@ -1377,12 +1552,8 @@ mod tests {
             0.4,
             Some((0.65, Viseme::A)),
         );
-        let (_tl_silent, pose_silent) = scene.eval_actor_pose_at(
-            &scene.spec.actors[0],
-            &prop_map,
-            0.4,
-            None,
-        );
+        let (_tl_silent, pose_silent) =
+            scene.eval_actor_pose_at(&scene.spec.actors[0], &prop_map, 0.4, None);
         assert_eq!(tl_talk.hand_pose.as_deref(), Some("peace"));
         assert!(
             pose_talk.local_rot[BoneId::ForeArmL.idx()]
@@ -1396,12 +1567,19 @@ mod tests {
         let mut head_rot_observed = glam::Quat::IDENTITY;
         let mut saw_part_mesh = false;
         let _rgba = scene
-            .render_frame_rgba_with_hook(&mut renderer, 0.4, 160, 120, None, |_a, skel, _r, items| {
-                head_rot_observed = skel.bone_rot(BoneId::Head);
-                if items.len() > 20 {
-                    saw_part_mesh = true;
-                }
-            })
+            .render_frame_rgba_with_hook(
+                &mut renderer,
+                0.4,
+                160,
+                120,
+                None,
+                |_a, skel, _r, items| {
+                    head_rot_observed = skel.bone_rot(BoneId::Head);
+                    if items.len() > 20 {
+                        saw_part_mesh = true;
+                    }
+                },
+            )
             .expect("render frame");
         assert!(saw_part_mesh, "expected inline PartSet draw item emitted");
         let head_fwd = head_rot_observed * Vec3::Z;
@@ -1469,10 +1647,15 @@ mod tests {
         let prop_map = HashMap::new();
         let (_, pose_a) = scene.eval_actor_pose_at(&scene.spec.actors[0], &prop_map, 0.8, None);
         let (_, pose_b) = scene.eval_actor_pose_at(&scene.spec.actors[0], &prop_map, 0.8, None);
-        assert_eq!(pose_a.local_rot, pose_b.local_rot, "scene scrub must be deterministic");
+        assert_eq!(
+            pose_a.local_rot, pose_b.local_rot,
+            "scene scrub must be deterministic"
+        );
 
         let mut renderer = RigRenderer::new().expect("wgpu init");
-        let rgba = scene.render_frame_rgba(&mut renderer, 0.8, 160, 120).expect("render");
+        let rgba = scene
+            .render_frame_rgba(&mut renderer, 0.8, 160, 120)
+            .expect("render");
         assert_eq!(rgba.len(), 160 * 120 * 4);
     }
 }

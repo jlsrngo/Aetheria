@@ -34,13 +34,11 @@ pub fn router() -> Router {
         // UI Provider CRUD & probe endpoints
         .route(
             "/api/providers",
-            get(catalog::handle_ui_providers_list)
-                .post(catalog_crud::handle_ui_providers_upsert),
+            get(catalog::handle_ui_providers_list).post(catalog_crud::handle_ui_providers_upsert),
         )
         .route(
             "/providers",
-            get(catalog::handle_ui_providers_list)
-                .post(catalog_crud::handle_ui_providers_upsert),
+            get(catalog::handle_ui_providers_list).post(catalog_crud::handle_ui_providers_upsert),
         )
         .route(
             "/api/providers/status",

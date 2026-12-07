@@ -350,7 +350,10 @@ async fn e2e_parallel_subagents_default_background_standby_wakeup_and_ui_notice(
         "Expected persisted synthetic subagent notice messages in store/UI"
     );
     assert!(has_wake_report, "Expected woken parent report message");
-    assert!(!leaks_xml, "UI mapper leaked raw <subagent-notification XML");
+    assert!(
+        !leaks_xml,
+        "UI mapper leaked raw <subagent-notification XML"
+    );
 
     // Cleanup test state from disk-backed singletons
     let jobs = list_session_jobs(&parent_sid);

@@ -77,10 +77,7 @@ mod tests {
             ProviderProtocol::AnthropicMessages
         );
         assert_eq!(
-            ProviderProtocol::detect(
-                "https://generativelanguage.googleapis.com/v1beta",
-                "google"
-            ),
+            ProviderProtocol::detect("https://generativelanguage.googleapis.com/v1beta", "google"),
             ProviderProtocol::GeminiGenerateContent
         );
         assert_eq!(
@@ -89,4 +86,3 @@ mod tests {
         );
     }
 }
-

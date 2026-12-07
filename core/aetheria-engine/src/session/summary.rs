@@ -148,7 +148,9 @@ pub async fn handle_summarize(
 
     // Compact message history in store
     let (compacted_count, directory) = with_store(|s| {
-        let dir = s.sessions.get(&sid)
+        let dir = s
+            .sessions
+            .get(&sid)
             .and_then(|sess| sess.get("directory").or_else(|| sess.get("workspacePath")))
             .and_then(|v| v.as_str())
             .unwrap_or("")
@@ -180,11 +182,15 @@ pub async fn handle_summarize(
         (count, dir)
     });
 
-    emit_event(&directory, "session.compacted", json!({
-        "sessionID": sid,
-        "summary": summary_text,
-        "message": summary_msg
-    }));
+    emit_event(
+        &directory,
+        "session.compacted",
+        json!({
+            "sessionID": sid,
+            "summary": summary_text,
+            "message": summary_msg
+        }),
+    );
 
     Json(json!({
         "ok": true,

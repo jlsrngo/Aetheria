@@ -143,13 +143,27 @@ pub enum PaintOp {
     },
 }
 
-fn default_one() -> f32 { 1.0 }
-fn default_wash_op() -> f32 { 0.45 }
-fn default_hatch_ang() -> f32 { 45.0 }
-fn default_dash() -> f32 { 8.0 }
-fn default_eye_style() -> String { "anime".to_string() }
-fn default_iris() -> String { "#355c9a".to_string() }
-fn default_mouth() -> String { "smile".to_string() }
+fn default_one() -> f32 {
+    1.0
+}
+fn default_wash_op() -> f32 {
+    0.45
+}
+fn default_hatch_ang() -> f32 {
+    45.0
+}
+fn default_dash() -> f32 {
+    8.0
+}
+fn default_eye_style() -> String {
+    "anime".to_string()
+}
+fn default_iris() -> String {
+    "#355c9a".to_string()
+}
+fn default_mouth() -> String {
+    "smile".to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
@@ -168,15 +182,31 @@ pub fn parse_hex_color(s: &str, field: &str) -> Result<Color, String> {
         ));
     }
     let hex = &raw[1..];
-    let r = u8::from_str_radix(&hex[0..2], 16)
-        .map_err(|_| format!("[PERIKSA] field '{}' hex merah tidak valid: '{}'", field, raw))?;
-    let g = u8::from_str_radix(&hex[2..4], 16)
-        .map_err(|_| format!("[PERIKSA] field '{}' hex hijau tidak valid: '{}'", field, raw))?;
-    let b = u8::from_str_radix(&hex[4..6], 16)
-        .map_err(|_| format!("[PERIKSA] field '{}' hex biru tidak valid: '{}'", field, raw))?;
+    let r = u8::from_str_radix(&hex[0..2], 16).map_err(|_| {
+        format!(
+            "[PERIKSA] field '{}' hex merah tidak valid: '{}'",
+            field, raw
+        )
+    })?;
+    let g = u8::from_str_radix(&hex[2..4], 16).map_err(|_| {
+        format!(
+            "[PERIKSA] field '{}' hex hijau tidak valid: '{}'",
+            field, raw
+        )
+    })?;
+    let b = u8::from_str_radix(&hex[4..6], 16).map_err(|_| {
+        format!(
+            "[PERIKSA] field '{}' hex biru tidak valid: '{}'",
+            field, raw
+        )
+    })?;
     let a = if hex.len() == 8 {
-        u8::from_str_radix(&hex[6..8], 16)
-            .map_err(|_| format!("[PERIKSA] field '{}' hex alpha tidak valid: '{}'", field, raw))?
+        u8::from_str_radix(&hex[6..8], 16).map_err(|_| {
+            format!(
+                "[PERIKSA] field '{}' hex alpha tidak valid: '{}'",
+                field, raw
+            )
+        })?
     } else {
         255
     };
@@ -216,7 +246,15 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             parse_hex_color(color, &format!("{}.color", prefix))?;
             Ok(1)
         }
-        PaintOp::Rect { x, y, w, h, radius, color, stroke } => {
+        PaintOp::Rect {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            color,
+            stroke,
+        } => {
             check_coord(*x, &format!("{}.x", prefix))?;
             check_coord(*y, &format!("{}.y", prefix))?;
             check_pos_dim(*w, MAX_COORD, &format!("{}.w", prefix))?;
@@ -232,7 +270,14 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             }
             Ok(1)
         }
-        PaintOp::Ellipse { cx, cy, rx, ry, color, stroke } => {
+        PaintOp::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            color,
+            stroke,
+        } => {
             check_coord(*cx, &format!("{}.cx", prefix))?;
             check_coord(*cy, &format!("{}.cy", prefix))?;
             check_pos_dim(*rx, MAX_COORD, &format!("{}.rx", prefix))?;
@@ -245,7 +290,11 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             }
             Ok(1)
         }
-        PaintOp::Poly { points, color, stroke } => {
+        PaintOp::Poly {
+            points,
+            color,
+            stroke,
+        } => {
             if points.len() < 3 || points.len() > 128 {
                 return Err(format!("[PERIKSA] {}.points harus 3..=128 titik", prefix));
             }
@@ -269,19 +318,28 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
                 match cmd {
                     PathCmd::Close([tag]) => {
                         if tag != "Z" && tag != "z" {
-                            return Err(format!("[PERIKSA] {}.d[{}] tag '{}' tidak dikenal", prefix, ci, tag));
+                            return Err(format!(
+                                "[PERIKSA] {}.d[{}] tag '{}' tidak dikenal",
+                                prefix, ci, tag
+                            ));
                         }
                     }
                     PathCmd::MoveOrLine((tag, x, y)) => {
                         if tag != "M" && tag != "L" {
-                            return Err(format!("[PERIKSA] {}.d[{}] tag '{}' harus M atau L", prefix, ci, tag));
+                            return Err(format!(
+                                "[PERIKSA] {}.d[{}] tag '{}' harus M atau L",
+                                prefix, ci, tag
+                            ));
                         }
                         check_coord(*x, &format!("{}.d[{}].x", prefix, ci))?;
                         check_coord(*y, &format!("{}.d[{}].y", prefix, ci))?;
                     }
                     PathCmd::Cubic((tag, x1, y1, x2, y2, x, y)) => {
                         if tag != "C" {
-                            return Err(format!("[PERIKSA] {}.d[{}] tag '{}' harus C", prefix, ci, tag));
+                            return Err(format!(
+                                "[PERIKSA] {}.d[{}] tag '{}' harus C",
+                                prefix, ci, tag
+                            ));
                         }
                         for &v in &[*x1, *y1, *x2, *y2, *x, *y] {
                             check_coord(v, &format!("{}.d[{}]", prefix, ci))?;
@@ -297,7 +355,14 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             }
             Ok(1)
         }
-        PaintOp::GradLinear { x0, y0, x1, y1, stops, rect } => {
+        PaintOp::GradLinear {
+            x0,
+            y0,
+            x1,
+            y1,
+            stops,
+            rect,
+        } => {
             check_coord(*x0, &format!("{}.x0", prefix))?;
             check_coord(*y0, &format!("{}.y0", prefix))?;
             check_coord(*x1, &format!("{}.x1", prefix))?;
@@ -307,7 +372,10 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             }
             for (si, (pos, col)) in stops.iter().enumerate() {
                 if !pos.is_finite() || *pos < 0.0 || *pos > 1.0 {
-                    return Err(format!("[PERIKSA] {}.stops[{}].pos harus [0; 1]", prefix, si));
+                    return Err(format!(
+                        "[PERIKSA] {}.stops[{}].pos harus [0; 1]",
+                        prefix, si
+                    ));
                 }
                 parse_hex_color(col, &format!("{}.stops[{}].color", prefix, si))?;
             }
@@ -319,9 +387,17 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
             }
             Ok(1)
         }
-        PaintOp::Repeat { count, dx, dy, op_ref } => {
+        PaintOp::Repeat {
+            count,
+            dx,
+            dy,
+            op_ref,
+        } => {
             if !allow_repeat {
-                return Err(format!("[PERIKSA] {}.repeat bersarang tidak diizinkan", prefix));
+                return Err(format!(
+                    "[PERIKSA] {}.repeat bersarang tidak diizinkan",
+                    prefix
+                ));
             }
             if *count == 0 || *count > MAX_REPEAT_COUNT {
                 return Err(format!(
@@ -346,7 +422,10 @@ fn validate_op(op: &PaintOp, idx: usize, allow_repeat: bool) -> Result<usize, St
 
 pub fn validate_paint_spec(spec: &PaintSpec) -> Result<(), String> {
     if spec.version != 1 {
-        return Err(format!("[PERIKSA] PaintSpec.version harus 1 (dapat {})", spec.version));
+        return Err(format!(
+            "[PERIKSA] PaintSpec.version harus 1 (dapat {})",
+            spec.version
+        ));
     }
     let [w, h] = spec.size;
     if w == 0 || h == 0 || w > MAX_DECAL_DIM || h > MAX_DECAL_DIM {
@@ -429,19 +508,38 @@ fn execute_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform) -> Result<(), String
         PaintOp::Fill { color } => {
             pm.fill(parse_hex_color(color, "fill.color")?);
         }
-        PaintOp::Rect { x, y, w, h, radius, color, stroke } => {
+        PaintOp::Rect {
+            x,
+            y,
+            w,
+            h,
+            radius,
+            color,
+            stroke,
+        } => {
             if let Some(path) = build_rounded_rect_path(*x, *y, *w, *h, *radius) {
                 apply_fill_and_stroke(pm, &path, color.as_deref(), stroke.as_ref(), xf)?;
             }
         }
-        PaintOp::Ellipse { cx, cy, rx, ry, color, stroke } => {
+        PaintOp::Ellipse {
+            cx,
+            cy,
+            rx,
+            ry,
+            color,
+            stroke,
+        } => {
             if let Some(rect) = Rect::from_xywh(cx - rx, cy - ry, rx * 2.0, ry * 2.0) {
                 if let Some(path) = PathBuilder::from_oval(rect) {
                     apply_fill_and_stroke(pm, &path, color.as_deref(), stroke.as_ref(), xf)?;
                 }
             }
         }
-        PaintOp::Poly { points, color, stroke } => {
+        PaintOp::Poly {
+            points,
+            color,
+            stroke,
+        } => {
             let mut pb = PathBuilder::new();
             pb.move_to(points[0][0], points[0][1]);
             for pt in &points[1..] {
@@ -473,7 +571,14 @@ fn execute_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform) -> Result<(), String
                 apply_fill_and_stroke(pm, &path, fill.as_deref(), stroke.as_ref(), xf)?;
             }
         }
-        PaintOp::GradLinear { x0, y0, x1, y1, stops, rect } => {
+        PaintOp::GradLinear {
+            x0,
+            y0,
+            x1,
+            y1,
+            stops,
+            rect,
+        } => {
             let mut g_stops = Vec::with_capacity(stops.len());
             for (pos, col) in stops {
                 g_stops.push(GradientStop::new(*pos, parse_hex_color(col, "grad.stop")?));
@@ -487,15 +592,25 @@ fn execute_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform) -> Result<(), String
             ) else {
                 return Err("[PERIKSA] grad_linear tidak dapat membuat shader".to_string());
             };
-            let mut paint = Paint { shader, anti_alias: true, ..Default::default() };
+            let mut paint = Paint {
+                shader,
+                anti_alias: true,
+                ..Default::default()
+            };
             paint.anti_alias = true;
-            let [rx, ry, rw, rh] = rect.unwrap_or([0.0, 0.0, pm.width() as f32, pm.height() as f32]);
+            let [rx, ry, rw, rh] =
+                rect.unwrap_or([0.0, 0.0, pm.width() as f32, pm.height() as f32]);
             if let Some(r) = Rect::from_xywh(rx, ry, rw, rh) {
                 let path = PathBuilder::from_rect(r);
                 pm.fill_path(&path, &paint, FillRule::Winding, xf, None);
             }
         }
-        PaintOp::Repeat { count, dx, dy, op_ref } => {
+        PaintOp::Repeat {
+            count,
+            dx,
+            dy,
+            op_ref,
+        } => {
             for k in 0..*count {
                 let shift = xf.post_translate(*dx * k as f32, *dy * k as f32);
                 execute_op(pm, op_ref, shift)?;
@@ -512,8 +627,8 @@ fn execute_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform) -> Result<(), String
 pub fn paint_to_rgba(spec: &PaintSpec) -> Result<Vec<u8>, String> {
     validate_paint_spec(spec)?;
     let [w, h] = spec.size;
-    let mut pm = Pixmap::new(w, h)
-        .ok_or_else(|| format!("[PERIKSA] gagal alokasi Pixmap {}x{}", w, h))?;
+    let mut pm =
+        Pixmap::new(w, h).ok_or_else(|| format!("[PERIKSA] gagal alokasi Pixmap {}x{}", w, h))?;
     for op in &spec.ops {
         execute_op(&mut pm, op, Transform::identity())?;
     }
@@ -546,21 +661,41 @@ mod tests {
             version: 1,
             size: [512, 512],
             ops: vec![
-                PaintOp::Fill { color: "#2b3a55".into() },
-                PaintOp::Rect {
-                    x: 0.0, y: 428.0, w: 512.0, h: 84.0, radius: 0.0,
-                    color: Some("#1d283d".into()), stroke: None,
+                PaintOp::Fill {
+                    color: "#2b3a55".into(),
                 },
                 PaintOp::Rect {
-                    x: 0.0, y: 432.0, w: 512.0, h: 8.0, radius: 0.0,
-                    color: Some("#d6b45a".into()), stroke: None,
+                    x: 0.0,
+                    y: 428.0,
+                    w: 512.0,
+                    h: 84.0,
+                    radius: 0.0,
+                    color: Some("#1d283d".into()),
+                    stroke: None,
+                },
+                PaintOp::Rect {
+                    x: 0.0,
+                    y: 432.0,
+                    w: 512.0,
+                    h: 8.0,
+                    radius: 0.0,
+                    color: Some("#d6b45a".into()),
+                    stroke: None,
                 },
                 PaintOp::Repeat {
-                    count: 8, dx: 64.0, dy: 0.0,
+                    count: 8,
+                    dx: 64.0,
+                    dy: 0.0,
                     op_ref: Box::new(PaintOp::Ellipse {
-                        cx: 32.0, cy: 472.0, rx: 14.0, ry: 18.0,
+                        cx: 32.0,
+                        cy: 472.0,
+                        rx: 14.0,
+                        ry: 18.0,
                         color: Some("#f1e3b0".into()),
-                        stroke: Some(StrokeSpec { color: "#8a2b36".into(), w: 3.0 }),
+                        stroke: Some(StrokeSpec {
+                            color: "#8a2b36".into(),
+                            w: 3.0,
+                        }),
                     }),
                 },
             ],
@@ -575,43 +710,108 @@ mod tests {
         let elapsed_ms = t0.elapsed().as_millis();
         let b = paint_to_rgba(&spec).expect("valid decal 2");
         assert_eq!(a.len(), 512 * 512 * 4);
-        assert_eq!(a, b, "G1: identical PaintSpec must yield byte-identical RGBA");
-        assert!(elapsed_ms <= 500, "G3: 512x512 decal took {}ms (>500ms)", elapsed_ms);
+        assert_eq!(
+            a, b,
+            "G1: identical PaintSpec must yield byte-identical RGBA"
+        );
+        assert!(
+            elapsed_ms <= 500,
+            "G3: 512x512 decal took {}ms (>500ms)",
+            elapsed_ms
+        );
     }
 
     #[test]
     fn g2_rejects_malicious_paint_specs_without_panic() {
         let bad_cases: Vec<PaintSpec> = vec![
             // 1. Canvas > 1024
-            PaintSpec { version: 1, size: [2048, 512], ops: vec![PaintOp::Fill { color: "#112233".into() }] },
+            PaintSpec {
+                version: 1,
+                size: [2048, 512],
+                ops: vec![PaintOp::Fill {
+                    color: "#112233".into(),
+                }],
+            },
             // 2. Canvas 0
-            PaintSpec { version: 1, size: [0, 512], ops: vec![PaintOp::Fill { color: "#112233".into() }] },
+            PaintSpec {
+                version: 1,
+                size: [0, 512],
+                ops: vec![PaintOp::Fill {
+                    color: "#112233".into(),
+                }],
+            },
             // 3. Invalid hex color
-            PaintSpec { version: 1, size: [64, 64], ops: vec![PaintOp::Fill { color: "red".into() }] },
+            PaintSpec {
+                version: 1,
+                size: [64, 64],
+                ops: vec![PaintOp::Fill {
+                    color: "red".into(),
+                }],
+            },
             // 4. NaN coordinate
             PaintSpec {
-                version: 1, size: [64, 64],
-                ops: vec![PaintOp::Rect { x: f32::NAN, y: 0.0, w: 10.0, h: 10.0, radius: 0.0, color: Some("#ffffff".into()), stroke: None }],
+                version: 1,
+                size: [64, 64],
+                ops: vec![PaintOp::Rect {
+                    x: f32::NAN,
+                    y: 0.0,
+                    w: 10.0,
+                    h: 10.0,
+                    radius: 0.0,
+                    color: Some("#ffffff".into()),
+                    stroke: None,
+                }],
             },
             // 5. +Infinity width
             PaintSpec {
-                version: 1, size: [64, 64],
-                ops: vec![PaintOp::Rect { x: 0.0, y: 0.0, w: f32::INFINITY, h: 10.0, radius: 0.0, color: Some("#ffffff".into()), stroke: None }],
+                version: 1,
+                size: [64, 64],
+                ops: vec![PaintOp::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: f32::INFINITY,
+                    h: 10.0,
+                    radius: 0.0,
+                    color: Some("#ffffff".into()),
+                    stroke: None,
+                }],
             },
             // 6. Negative width
             PaintSpec {
-                version: 1, size: [64, 64],
-                ops: vec![PaintOp::Rect { x: 0.0, y: 0.0, w: -5.0, h: 10.0, radius: 0.0, color: Some("#ffffff".into()), stroke: None }],
+                version: 1,
+                size: [64, 64],
+                ops: vec![PaintOp::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: -5.0,
+                    h: 10.0,
+                    radius: 0.0,
+                    color: Some("#ffffff".into()),
+                    stroke: None,
+                }],
             },
             // 7. Repeat count > 64
             PaintSpec {
-                version: 1, size: [64, 64],
-                ops: vec![PaintOp::Repeat { count: 65, dx: 1.0, dy: 0.0, op_ref: Box::new(PaintOp::Fill { color: "#ffffff".into() }) }],
+                version: 1,
+                size: [64, 64],
+                ops: vec![PaintOp::Repeat {
+                    count: 65,
+                    dx: 1.0,
+                    dy: 0.0,
+                    op_ref: Box::new(PaintOp::Fill {
+                        color: "#ffffff".into(),
+                    }),
+                }],
             },
             // 8. > 256 ops
             PaintSpec {
-                version: 1, size: [64, 64],
-                ops: (0..257).map(|_| PaintOp::Fill { color: "#112233".into() }).collect(),
+                version: 1,
+                size: [64, 64],
+                ops: (0..257)
+                    .map(|_| PaintOp::Fill {
+                        color: "#112233".into(),
+                    })
+                    .collect(),
             },
         ];
         for (idx, bad) in bad_cases.iter().enumerate() {
@@ -627,23 +827,48 @@ mod tests {
             version: 1,
             size: [256, 256],
             ops: vec![
-                PaintOp::Fill { color: "#fde2d4".into() },
-                PaintOp::FacePreset {
-                    eye_style: "anime".into(), iris_color: "#2c64a8".into(),
-                    lash_weight: 1.2, blush_strength: 0.6, brow_angle: 5.0, mouth_shape: "smile".into(),
+                PaintOp::Fill {
+                    color: "#fde2d4".into(),
                 },
-                PaintOp::Wash { cx: 128.0, cy: 190.0, r: 42.0, color: "#ff99aa".into(), opacity: 0.35 },
+                PaintOp::FacePreset {
+                    eye_style: "anime".into(),
+                    iris_color: "#2c64a8".into(),
+                    lash_weight: 1.2,
+                    blush_strength: 0.6,
+                    brow_angle: 5.0,
+                    mouth_shape: "smile".into(),
+                },
+                PaintOp::Wash {
+                    cx: 128.0,
+                    cy: 190.0,
+                    r: 42.0,
+                    color: "#ff99aa".into(),
+                    opacity: 0.35,
+                },
                 PaintOp::BrushStroke {
                     points: vec![[32.0, 220.0], [128.0, 232.0], [224.0, 220.0]],
-                    color: "#223344".into(), width: 6.0, taper: 0.7, opacity: 0.9,
+                    color: "#223344".into(),
+                    width: 6.0,
+                    taper: 0.7,
+                    opacity: 0.9,
                 },
                 PaintOp::Hatch {
-                    x: 16.0, y: 16.0, w: 64.0, h: 64.0, spacing: 12.0, angle_deg: 45.0,
-                    color: "#334455".into(), stroke_w: 1.5, cross: true,
+                    x: 16.0,
+                    y: 16.0,
+                    w: 64.0,
+                    h: 64.0,
+                    spacing: 12.0,
+                    angle_deg: 45.0,
+                    color: "#334455".into(),
+                    stroke_w: 1.5,
+                    cross: true,
                 },
                 PaintOp::Stitch {
                     points: vec![[20.0, 240.0], [236.0, 240.0]],
-                    color: "#f5d780".into(), dash_len: 8.0, gap_len: 6.0, stroke_w: 2.0,
+                    color: "#f5d780".into(),
+                    dash_len: 8.0,
+                    gap_len: 6.0,
+                    stroke_w: 2.0,
                 },
             ],
         };

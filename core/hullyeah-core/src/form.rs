@@ -174,7 +174,11 @@ pub fn vertex_normals_area_weighted(verts: &[Vec3], tris: &[[usize; 3]]) -> Vec<
     }
     for n in &mut vn {
         let l = n.len();
-        *n = if l > 1e-15 { *n / l } else { Vec3::new(0.0, 0.0, 1.0) };
+        *n = if l > 1e-15 {
+            *n / l
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        };
     }
     vn
 }
@@ -364,9 +368,10 @@ pub fn compute_vertex_mean_curvature(mesh: &Mesh) -> Vec<f64> {
     let mut w_sum = vec![0.0_f64; n];
     let mut h_acc = vec![0.0_f64; n];
     for &t in &mesh.tris {
-        let area = 0.5 * (mesh.verts[t[1]] - mesh.verts[t[0]])
-            .cross(mesh.verts[t[2]] - mesh.verts[t[0]])
-            .len();
+        let area = 0.5
+            * (mesh.verts[t[1]] - mesh.verts[t[0]])
+                .cross(mesh.verts[t[2]] - mesh.verts[t[0]])
+                .len();
         if area <= 1e-16 {
             continue;
         }
@@ -388,7 +393,11 @@ pub fn compute_vertex_mean_curvature(mesh: &Mesh) -> Vec<f64> {
 }
 
 /// Compute manifold edge dihedral hygiene: `(sharp_edge_frac, panel_rms_deg, crease_vert_mask)`.
-fn compute_dihedral_hygiene(verts: &[Vec3], tris: &[[usize; 3]], crease_deg: f64) -> (f64, f64, Vec<bool>) {
+fn compute_dihedral_hygiene(
+    verts: &[Vec3],
+    tris: &[[usize; 3]],
+    crease_deg: f64,
+) -> (f64, f64, Vec<bool>) {
     let n = verts.len();
     let f_cnt = tris.len();
     if f_cnt == 0 || n == 0 {
@@ -399,9 +408,17 @@ fn compute_dihedral_hygiene(verts: &[Vec3], tris: &[[usize; 3]], crease_deg: f64
     for (fi, &t) in tris.iter().enumerate() {
         let cr = (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]);
         let l = cr.len();
-        f_norms[fi] = if l > 1e-15 { cr / l } else { Vec3::new(0.0, 0.0, 1.0) };
+        f_norms[fi] = if l > 1e-15 {
+            cr / l
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        };
         for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            let (lo, hi) = if u < v { (u as u64, v as u64) } else { (v as u64, u as u64) };
+            let (lo, hi) = if u < v {
+                (u as u64, v as u64)
+            } else {
+                (v as u64, u as u64)
+            };
             edges.push(((lo << 32) | hi, fi));
         }
     }
@@ -442,7 +459,11 @@ fn compute_dihedral_hygiene(verts: &[Vec3], tris: &[[usize; 3]], crease_deg: f64
         }
         i = j;
     }
-    let sharp_frac = if total_len > 1e-12 { sharp_len / total_len } else { 0.0 };
+    let sharp_frac = if total_len > 1e-12 {
+        sharp_len / total_len
+    } else {
+        0.0
+    };
     let panel_rms = if smooth_len > 1e-12 {
         (smooth_deg2_len / smooth_len).sqrt()
     } else {
@@ -473,7 +494,10 @@ fn project_to_target_volume(
         }
         let mut eff_area = 0.0_f64;
         for &t in tris {
-            let a = 0.5 * (verts[t[1]] - verts[t[0]]).cross(verts[t[2]] - verts[t[0]]).len();
+            let a = 0.5
+                * (verts[t[1]] - verts[t[0]])
+                    .cross(verts[t[2]] - verts[t[0]])
+                    .len();
             let mw = (vert_mask[t[0]] + vert_mask[t[1]] + vert_mask[t[2]]) / 3.0;
             eff_area += a * mw;
         }
@@ -496,9 +520,14 @@ fn project_to_target_volume(
 pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
     let (vol_before, _) = signed_volume_and_area(&mesh.verts, &mesh.tris);
     let bb = mesh.aabb();
-    let diag = if bb.is_valid() { bb.diagonal().max(1e-6) } else { 1.0 };
+    let diag = if bb.is_valid() {
+        bb.diagonal().max(1e-6)
+    } else {
+        1.0
+    };
     let crease_thresh = opts.crease_deg.unwrap_or(180.0);
-    let (_, panel_before, crease_verts) = compute_dihedral_hygiene(&mesh.verts, &mesh.tris, crease_thresh.min(45.0));
+    let (_, panel_before, crease_verts) =
+        compute_dihedral_hygiene(&mesh.verts, &mesh.tris, crease_thresh.min(45.0));
     let (_, _, protect_verts) = if crease_thresh < 179.0 {
         compute_dihedral_hygiene(&mesh.verts, &mesh.tris, crease_thresh)
     } else {
@@ -670,7 +699,8 @@ pub fn fair_mesh(mesh: &mut Mesh, opts: FairOptions) -> FairReport {
     } else {
         0.0
     };
-    let (_, panel_after, _) = compute_dihedral_hygiene(&mesh.verts, &mesh.tris, crease_thresh.min(45.0));
+    let (_, panel_after, _) =
+        compute_dihedral_hygiene(&mesh.verts, &mesh.tris, crease_thresh.min(45.0));
     let mut max_disp = 0.0_f64;
     for i in 0..n {
         let d = (mesh.verts[i] - orig_verts[i]).len();
@@ -717,7 +747,11 @@ pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeRepor
     let dx0 = target_xy.x - pr_before.total.com.x;
     let dy0 = target_xy.y - pr_before.total.com.y;
     let dist0 = (dx0 * dx0 + dy0 * dy0).sqrt();
-    if hull.len() >= 3 && pr_before.stable && pr_before.support_margin >= opts.min_margin && dist0 < 1e-4 * diag {
+    if hull.len() >= 3
+        && pr_before.stable
+        && pr_before.support_margin >= opts.min_margin
+        && dist0 < 1e-4 * diag
+    {
         return StabilizeReport {
             margin_before: pr_before.support_margin,
             margin_after: pr_before.support_margin,
@@ -752,7 +786,12 @@ pub fn stabilize_mesh(mesh: &mut Mesh, opts: StabilizeOptions) -> StabilizeRepor
         let dx = (target_xy.x - cur.total.com.x) * strength;
         let dy = (target_xy.y - cur.total.com.y) * strength;
         let rem = (dx * dx + dy * dy).sqrt();
-        if rem < 1e-4 * diag || (iter > 0 && cur.stable && cur.support_margin >= opts.min_margin && rem < 1e-2 * diag) {
+        if rem < 1e-4 * diag
+            || (iter > 0
+                && cur.stable
+                && cur.support_margin >= opts.min_margin
+                && rem < 1e-2 * diag)
+        {
             break;
         }
         // Estimate effective CoM weight leverage from current height of CoM
@@ -882,7 +921,11 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         comp_faces[c] += 1;
         comp_centroid_acc[c] = comp_centroid_acc[c] + (a + b + d) * (area / 3.0);
         for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-            let (lo, hi) = if u < v { (u as u64, v as u64) } else { (v as u64, u as u64) };
+            let (lo, hi) = if u < v {
+                (u as u64, v as u64)
+            } else {
+                (v as u64, u as u64)
+            };
             edge_list.push(((lo << 32) | hi, c));
         }
     }
@@ -988,7 +1031,9 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
                 if c == usize::MAX {
                     continue;
                 }
-                if let Some((other_c, _)) = bvh.closest_point_other_comp(mesh.verts[vi], c, &tri_comp, gap_tol_sq) {
+                if let Some((other_c, _)) =
+                    bvh.closest_point_other_comp(mesh.verts[vi], c, &tri_comp, gap_tol_sq)
+                {
                     let ra = find_isl(c, &mut island_parent);
                     let rb = find_isl(other_c, &mut island_parent);
                     if ra != rb {
@@ -1010,10 +1055,16 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
         island_shares[r] += shares[c];
     }
     let main_root = (0..n_comp)
-        .max_by(|&a, &b| island_shares[a].partial_cmp(&island_shares[b]).unwrap_or(std::cmp::Ordering::Equal))
+        .max_by(|&a, &b| {
+            island_shares[a]
+                .partial_cmp(&island_shares[b])
+                .unwrap_or(std::cmp::Ordering::Equal)
+        })
         .unwrap_or(0);
 
-    let is_disconn: Vec<bool> = (0..n_comp).map(|c| find_isl(c, &mut island_parent) != main_root).collect();
+    let is_disconn: Vec<bool> = (0..n_comp)
+        .map(|c| find_isl(c, &mut island_parent) != main_root)
+        .collect();
     let mut gap_to_main = vec![0.0_f64; n_comp];
     if is_disconn.iter().any(|&d| d) {
         let main_tri_mask: Vec<bool> = tri_comp.iter().map(|&c| !is_disconn[c]).collect();
@@ -1076,7 +1127,8 @@ pub fn audit_mesh(mesh: &Mesh, opts: AuditOptions) -> AuditReport {
     }
 
     // 5. Dihedral surface hygiene & scale-invariant RMS mean-curvature gradient
-    let (sharp_edge_frac, panel_rms_deg, _) = compute_dihedral_hygiene(&mesh.verts, &mesh.tris, opts.crease_deg);
+    let (sharp_edge_frac, panel_rms_deg, _) =
+        compute_dihedral_hygiene(&mesh.verts, &mesh.tris, opts.crease_deg);
     let h_vert = compute_vertex_mean_curvature(mesh);
     let r_scale = 0.5 * diag;
     let mut gh2_area = 0.0_f64;
@@ -1139,9 +1191,10 @@ fn compute_bilateral_symmetry(mesh: &Mesh, bvh: &TriBvh, diag: f64, samples: usi
     let mut cdf: Vec<f64> = Vec::with_capacity(mesh.tris.len());
     let mut acc = 0.0_f64;
     for &t in &mesh.tris {
-        let a = 0.5 * (mesh.verts[t[1]] - mesh.verts[t[0]])
-            .cross(mesh.verts[t[2]] - mesh.verts[t[0]])
-            .len();
+        let a = 0.5
+            * (mesh.verts[t[1]] - mesh.verts[t[0]])
+                .cross(mesh.verts[t[2]] - mesh.verts[t[0]])
+                .len();
         acc += a;
         cdf.push(acc);
     }
@@ -1164,7 +1217,9 @@ fn compute_bilateral_symmetry(mesh: &Mesh, bvh: &TriBvh, diag: f64, samples: usi
     let mut sum_y = 0.0_f64;
     for _ in 0..n_s {
         let target = next_f64() * acc;
-        let fi = cdf.partition_point(|&v| v < target).min(mesh.tris.len() - 1);
+        let fi = cdf
+            .partition_point(|&v| v < target)
+            .min(mesh.tris.len() - 1);
         let t = mesh.tris[fi];
         let mut u = next_f64();
         let mut v = next_f64();

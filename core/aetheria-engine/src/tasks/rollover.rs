@@ -93,7 +93,9 @@ pub fn reconcile_tasks_rollover(
 /// Reads `.aetheria/tasks.json` from `workspace_dir`, applies rollover reconciliation,
 /// and atomically writes back if any task column changed.
 pub fn read_and_reconcile_tasks(workspace_dir: &str) -> (Vec<Value>, bool) {
-    let tasks_path = Path::new(workspace_dir).join(".aetheria").join("tasks.json");
+    let tasks_path = Path::new(workspace_dir)
+        .join(".aetheria")
+        .join("tasks.json");
     if !tasks_path.exists() {
         return (Vec::new(), false);
     }
@@ -191,4 +193,3 @@ mod tests {
         assert_eq!(tasks[2]["columnId"], "upcoming");
     }
 }
-

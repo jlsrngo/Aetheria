@@ -100,25 +100,35 @@ pub fn check_allowed_path(target: &Path) -> Result<PathBuf, String> {
 }
 
 pub async fn handle_folder_watch(Json(payload): Json<Value>) -> impl IntoResponse {
-    let workspace = payload.get("workspace_dir")
+    let workspace = payload
+        .get("workspace_dir")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .or_else(|| get_active_workspace_root())
         .unwrap_or_else(|| ".".to_string());
-    let detect_all = payload.get("detect_all").and_then(|v| v.as_bool()).unwrap_or(false);
+    let detect_all = payload
+        .get("detect_all")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let res = crate::session::watcher::scan_workspace_directory(&workspace, detect_all);
     Json(res)
 }
 
 pub async fn handle_folder_watch_ack(Json(payload): Json<Value>) -> impl IntoResponse {
-    let workspace = payload.get("workspace_dir")
+    let workspace = payload
+        .get("workspace_dir")
         .and_then(|v| v.as_str())
         .map(|s| s.to_string())
         .or_else(|| get_active_workspace_root())
         .unwrap_or_else(|| ".".to_string());
-    let filenames = payload.get("filenames")
+    let filenames = payload
+        .get("filenames")
         .and_then(|v| v.as_array())
-        .map(|arr| arr.iter().filter_map(|x| x.as_str().map(|s| s.to_string())).collect::<Vec<String>>());
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect::<Vec<String>>()
+        });
     let res = crate::session::watcher::acknowledge_detected_documents(&workspace, filenames);
     Json(res)
 }
@@ -143,10 +153,8 @@ mod tests {
 
     #[test]
     fn test_ensure_workspace_scaffold_creates_standard_subdirs_and_skips_engine_root() {
-        let tmp = std::env::temp_dir().join(format!(
-            "aetheria_ws_scaffold_{}",
-            crate::paths::now_ms()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_ws_scaffold_{}", crate::paths::now_ms()));
         let _ = std::fs::create_dir_all(&tmp);
 
         let created = ensure_workspace_scaffold(&tmp);
@@ -172,10 +180,8 @@ mod tests {
         restore_active_workspace_root_for_test(None);
         assert!(check_allowed_path(Path::new("C:\\Windows\\win.ini")).is_err());
 
-        let tmp = std::env::temp_dir().join(format!(
-            "aetheria_check_path_ws_{}",
-            crate::paths::now_ms()
-        ));
+        let tmp =
+            std::env::temp_dir().join(format!("aetheria_check_path_ws_{}", crate::paths::now_ms()));
         let _ = std::fs::create_dir_all(&tmp);
         set_active_workspace_root(&tmp.to_string_lossy());
 

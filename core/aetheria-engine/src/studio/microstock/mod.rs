@@ -33,7 +33,11 @@ use crate::studio::motion::resolve_active_dir_from_request;
 use crate::studio::renderer::get_render_jobs_store;
 use crate::studio::types::RenderJob;
 
-fn resolve_ws_root(q: &HashMap<String, String>, headers: &HeaderMap, dir_opt: Option<&str>) -> std::path::PathBuf {
+fn resolve_ws_root(
+    q: &HashMap<String, String>,
+    headers: &HeaderMap,
+    dir_opt: Option<&str>,
+) -> std::path::PathBuf {
     if let Some(d) = dir_opt.map(str::trim).filter(|s| !s.is_empty()) {
         return std::path::PathBuf::from(crate::paths::normalize_workspace_path(d));
     }
@@ -321,7 +325,8 @@ pub async fn handle_toggle_mode(
         )
             .into_response();
     }
-    if let Err(e) = save_workspace_mode(&ws_root, manifest.enabled, &manifest.preset, manifest.fps) {
+    if let Err(e) = save_workspace_mode(&ws_root, manifest.enabled, &manifest.preset, manifest.fps)
+    {
         return (
             StatusCode::BAD_REQUEST,
             Json(json!({ "success": false, "error": e })),
@@ -456,7 +461,9 @@ pub async fn handle_microstock_render(
     let render_id = resolve_microstock_render_id(payload.render_id.as_deref());
     let total_frames = ((duration_sec * (fps as f64)).round() as u32).max(1);
     {
-        let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+        let mut jobs = get_render_jobs_store()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
         jobs.insert(
             render_id.clone(),
             RenderJob {
@@ -486,7 +493,9 @@ pub async fn handle_microstock_render(
             output_filename: output_filename.clone(),
         },
         move |done, total, pct| {
-            let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+            let mut jobs = get_render_jobs_store()
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(j) = jobs.get_mut(&rid_prog) {
                 j.rendered_frames = done;
                 j.total_frames = total;
@@ -498,7 +507,9 @@ pub async fn handle_microstock_render(
 
     let render_out = match render_res {
         Ok(out) => {
-            let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+            let mut jobs = get_render_jobs_store()
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(j) = jobs.get_mut(&render_id) {
                 j.status = "completed".to_string();
                 j.percent = 100;
@@ -507,7 +518,9 @@ pub async fn handle_microstock_render(
             out
         }
         Err(fail_item) => {
-            let mut jobs = get_render_jobs_store().write().unwrap_or_else(|e| e.into_inner());
+            let mut jobs = get_render_jobs_store()
+                .write()
+                .unwrap_or_else(|e| e.into_inner());
             if let Some(j) = jobs.get_mut(&render_id) {
                 j.status = "failed".to_string();
                 j.error = Some(fail_item.message.clone());

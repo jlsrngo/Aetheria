@@ -456,19 +456,51 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
 }
 "#.into()),
         });
-        let contact_shadow_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("nprv3-contact-shadow-pipeline"),
-            layout: Some(&device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some("nprv3-contact-shadow-layout"),
-                bind_group_layouts: &[&gb_frame_bgl, &gb_object_bgl, tex_bgl],
-                push_constant_ranges: &[],
-            })),
-            vertex: wgpu::VertexState { module: &contact_shadow_shader, entry_point: Some("vs_main"), buffers: &[vertex_layout.clone()], compilation_options: Default::default() },
-            fragment: Some(wgpu::FragmentState { module: &contact_shadow_shader, entry_point: Some("fs_main"), targets: &[Some(wgpu::ColorTargetState { format: wgpu::TextureFormat::Rgba8Unorm, blend: Some(wgpu::BlendState::ALPHA_BLENDING), write_mask: wgpu::ColorWrites::ALL })], compilation_options: Default::default() }),
-            primitive: wgpu::PrimitiveState { cull_mode: None, ..Default::default() },
-            depth_stencil: Some(wgpu::DepthStencilState { format: wgpu::TextureFormat::Depth32Float, depth_write_enabled: false, depth_compare: wgpu::CompareFunction::LessEqual, stencil: Default::default(), bias: Default::default() }),
-            multisample: wgpu::MultisampleState { count: 1, mask: !0, alpha_to_coverage_enabled: false }, multiview: None, cache: None,
-        });
+        let contact_shadow_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("nprv3-contact-shadow-pipeline"),
+                layout: Some(
+                    &device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                        label: Some("nprv3-contact-shadow-layout"),
+                        bind_group_layouts: &[&gb_frame_bgl, &gb_object_bgl, tex_bgl],
+                        push_constant_ranges: &[],
+                    }),
+                ),
+                vertex: wgpu::VertexState {
+                    module: &contact_shadow_shader,
+                    entry_point: Some("vs_main"),
+                    buffers: &[vertex_layout.clone()],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &contact_shadow_shader,
+                    entry_point: Some("fs_main"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    cull_mode: None,
+                    ..Default::default()
+                },
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: false,
+                    depth_compare: wgpu::CompareFunction::LessEqual,
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            });
 
         let resolve_pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
             label: Some("nprv3-medoid-resolve-pipeline"),
@@ -520,17 +552,32 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
     ) -> OutlineUniform {
         let scene_rad = camera.eye.distance(camera.target).max(16.0);
         OutlineUniform {
-            dims: [ssaa_w as f32, ssaa_h as f32, camera.fov_deg.to_radians(), scene_rad],
+            dims: [
+                ssaa_w as f32,
+                ssaa_h as f32,
+                camera.fov_deg.to_radians(),
+                scene_rad,
+            ],
             params: [
                 settings.outline_darken,
                 settings.crease_deg.to_radians().cos(),
                 settings.albedo_edge_thresh.powi(2),
-                (settings.outline_width_px * ssaa_scale as f32).ceil().clamp(1.0, 3.0),
+                (settings.outline_width_px * ssaa_scale as f32)
+                    .ceil()
+                    .clamp(1.0, 3.0),
             ],
         }
     }
 
-    fn ensure_targets(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, out_w: u32, out_h: u32, settings: crate::schema::NprV3Settings, camera: &Camera3D) {
+    fn ensure_targets(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        out_w: u32,
+        out_h: u32,
+        settings: crate::schema::NprV3Settings,
+        camera: &Camera3D,
+    ) {
         let ssaa_scale = if out_w * 2 <= self.max_tex_dim && out_h * 2 <= self.max_tex_dim {
             2
         } else {
@@ -551,8 +598,16 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         }
         let ssaa_w = out_w * ssaa_scale;
         let ssaa_h = out_h * ssaa_scale;
-        let ssaa_size = wgpu::Extent3d { width: ssaa_w, height: ssaa_h, depth_or_array_layers: 1 };
-        let out_size = wgpu::Extent3d { width: out_w, height: out_h, depth_or_array_layers: 1 };
+        let ssaa_size = wgpu::Extent3d {
+            width: ssaa_w,
+            height: ssaa_h,
+            depth_or_array_layers: 1,
+        };
+        let out_size = wgpu::Extent3d {
+            width: out_w,
+            height: out_h,
+            depth_or_array_layers: 1,
+        };
 
         let mk_ssaa = |label: &str, format: wgpu::TextureFormat, usage: wgpu::TextureUsages| {
             device.create_texture(&wgpu::TextureDescriptor {
@@ -628,11 +683,26 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             label: Some("nprv3-outline-bg"),
             layout: &self.outline_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: outline_ubuf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&shaded_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::TextureView(&normal_view) },
-                wgpu::BindGroupEntry { binding: 3, resource: wgpu::BindingResource::TextureView(&albedo_view) },
-                wgpu::BindGroupEntry { binding: 4, resource: wgpu::BindingResource::TextureView(&object_id_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: outline_ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&shaded_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::TextureView(&normal_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 3,
+                    resource: wgpu::BindingResource::TextureView(&albedo_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 4,
+                    resource: wgpu::BindingResource::TextureView(&object_id_view),
+                },
             ],
         });
 
@@ -647,8 +717,14 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             label: Some("nprv3-resolve-bg"),
             layout: &self.resolve_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: resolve_ubuf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(&outlined_view) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: resolve_ubuf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(&outlined_view),
+                },
             ],
         });
 
@@ -744,9 +820,18 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             label: Some("nprv3-frame-bg"),
             layout: &self.gb_frame_bgl,
             entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: frame_buf.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::TextureView(shadow_map_view) },
-                wgpu::BindGroupEntry { binding: 2, resource: wgpu::BindingResource::Sampler(shadow_sampler) },
+                wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: frame_buf.as_entire_binding(),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 1,
+                    resource: wgpu::BindingResource::TextureView(shadow_map_view),
+                },
+                wgpu::BindGroupEntry {
+                    binding: 2,
+                    resource: wgpu::BindingResource::Sampler(shadow_sampler),
+                },
             ],
         });
 
@@ -755,15 +840,20 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let stride = ((obj_size + align - 1) / align) * align;
         let mut obj_bytes = vec![0u8; items.len().max(1) * stride];
         for (i, item) in items.iter().enumerate() {
-            let use_tex = if matches!(item.kind, DrawKind::CutoutPart(_)) && item.texture_key.is_some() {
-                3.0
-            } else if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline) && item.texture_key.is_some() {
-                2.0
-            } else if matches!(item.kind, DrawKind::FacePatch | DrawKind::Backdrop25d) && item.texture_key.is_some() {
-                1.0
-            } else {
-                0.0
-            };
+            let use_tex =
+                if matches!(item.kind, DrawKind::CutoutPart(_)) && item.texture_key.is_some() {
+                    3.0
+                } else if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline)
+                    && item.texture_key.is_some()
+                {
+                    2.0
+                } else if matches!(item.kind, DrawKind::FacePatch | DrawKind::Backdrop25d)
+                    && item.texture_key.is_some()
+                {
+                    1.0
+                } else {
+                    0.0
+                };
             let oid = match item.kind {
                 DrawKind::Backdrop25d | DrawKind::ContactShadow => 0u32,
                 DrawKind::ToonNoOutline => 0u32,
@@ -780,21 +870,38 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 base_color: item.base_color,
                 shadow_color: item.shadow_color,
                 outline_color: item.outline_color,
-                params: [item.outline_width, item.rim_strength, use_tex, item.fog_strength],
+                params: [
+                    item.outline_width,
+                    item.rim_strength,
+                    use_tex,
+                    item.fog_strength,
+                ],
                 rim_color: item.rim_color,
                 mtoon_params: item.mtoon_params,
                 uv_transform: item.uv_transform,
                 material_flags: [
-                    if item.normal_texture_key.is_some() { 1.0 } else { 0.0 },
+                    if item.normal_texture_key.is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    },
                     item.normal_scale,
                     item.ao_strength,
-                    if item.orm_texture_key.is_some() { 1.0 } else { 0.0 },
+                    if item.orm_texture_key.is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    },
                 ],
                 emissive_factor: [
                     item.emissive_factor[0],
                     item.emissive_factor[1],
                     item.emissive_factor[2],
-                    if item.emissive_texture_key.is_some() { 1.0 } else { 0.0 },
+                    if item.emissive_texture_key.is_some() {
+                        1.0
+                    } else {
+                        0.0
+                    },
                 ],
                 id_info: [oid, 0, 0, 0],
             };
@@ -830,7 +937,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 color_attachments: &[],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: shadow_map_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 occlusion_query_set: None,
@@ -839,7 +949,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             spass.set_pipeline(shadow_depth_pipeline);
             spass.set_bind_group(0, shadow_frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(item.kind, DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline) {
+                if !matches!(
+                    item.kind,
+                    DrawKind::Toon | DrawKind::MToon | DrawKind::MToonNoOutline
+                ) {
                     continue;
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
@@ -873,24 +986,38 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                         view: &t.normal_view,
                         resolve_target: None,
                         ops: wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(wgpu::Color { r: 0.0, g: 0.0, b: 1.0, a: 1.0 }),
+                            load: wgpu::LoadOp::Clear(wgpu::Color {
+                                r: 0.0,
+                                g: 0.0,
+                                b: 1.0,
+                                a: 1.0,
+                            }),
                             store: wgpu::StoreOp::Store,
                         },
                     }),
                     Some(wgpu::RenderPassColorAttachment {
                         view: &t.albedo_view,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                            store: wgpu::StoreOp::Store,
+                        },
                     }),
                     Some(wgpu::RenderPassColorAttachment {
                         view: &t.object_id_view,
                         resolve_target: None,
-                        ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT), store: wgpu::StoreOp::Store },
+                        ops: wgpu::Operations {
+                            load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                            store: wgpu::StoreOp::Store,
+                        },
                     }),
                 ],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Clear(1.0), store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(1.0),
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 occlusion_query_set: None,
@@ -906,7 +1033,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    gpass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
+                    gpass.set_bind_group(
+                        2,
+                        item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                        &[],
+                    );
                     gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     gpass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -919,13 +1050,20 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
             for (i, item) in items.iter().enumerate() {
                 if !matches!(
                     item.kind,
-                    DrawKind::Toon | DrawKind::ToonNoOutline | DrawKind::MToon | DrawKind::MToonNoOutline
+                    DrawKind::Toon
+                        | DrawKind::ToonNoOutline
+                        | DrawKind::MToon
+                        | DrawKind::MToonNoOutline
                 ) {
                     continue;
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    gpass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
+                    gpass.set_bind_group(
+                        2,
+                        item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                        &[],
+                    );
                     gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     gpass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -941,7 +1079,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     gpass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    gpass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
+                    gpass.set_bind_group(
+                        2,
+                        item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                        &[],
+                    );
                     gpass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     gpass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     gpass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -956,11 +1098,17 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.shaded_view,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                     view: &t.depth_view,
-                    depth_ops: Some(wgpu::Operations { load: wgpu::LoadOp::Load, store: wgpu::StoreOp::Store }),
+                    depth_ops: Some(wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    }),
                     stencil_ops: None,
                 }),
                 occlusion_query_set: None,
@@ -974,7 +1122,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 }
                 if let Some(gm) = meshes.get(&item.mesh_key) {
                     shadow_pass.set_bind_group(1, &obj_bg, &[(i * stride) as u32]);
-                    shadow_pass.set_bind_group(2, item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2), &[]);
+                    shadow_pass.set_bind_group(
+                        2,
+                        item_bgs.get(i).copied().unwrap_or(default_tex_bg_v2),
+                        &[],
+                    );
                     shadow_pass.set_vertex_buffer(0, gm.vbuf.slice(..));
                     shadow_pass.set_index_buffer(gm.ibuf.slice(..), wgpu::IndexFormat::Uint32);
                     shadow_pass.draw_indexed(0..gm.index_count, 0, 0..1);
@@ -989,7 +1141,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.outlined_view,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
@@ -1007,7 +1162,10 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view: &t.final_view,
                     resolve_target: None,
-                    ops: wgpu::Operations { load: wgpu::LoadOp::Clear(wgpu::Color::BLACK), store: wgpu::StoreOp::Store },
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                        store: wgpu::StoreOp::Store,
+                    },
                 })],
                 depth_stencil_attachment: None,
                 occlusion_query_set: None,
@@ -1033,7 +1191,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                     rows_per_image: Some(height),
                 },
             },
-            wgpu::Extent3d { width, height, depth_or_array_layers: 1 },
+            wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
         );
 
         queue.submit(std::iter::once(encoder.finish()));
@@ -1053,7 +1215,8 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         let padded = t.padded_bytes_per_row as usize;
         let mut rgba = vec![0u8; row_bytes * height as usize];
         for y in 0..height as usize {
-            rgba[y * row_bytes..(y + 1) * row_bytes].copy_from_slice(&mapped[y * padded..y * padded + row_bytes]);
+            rgba[y * row_bytes..(y + 1) * row_bytes]
+                .copy_from_slice(&mapped[y * padded..y * padded + row_bytes]);
         }
         drop(mapped);
         t.readback_buf.unmap();
@@ -1083,7 +1246,10 @@ mod tests {
         }
 
         let (ids, count) = compute_connected_component_ids(&m1);
-        assert_eq!(count, 2, "expected 2 welded components (uv seam welded + separate visor)");
+        assert_eq!(
+            count, 2,
+            "expected 2 welded components (uv seam welded + separate visor)"
+        );
         assert_eq!(ids.len(), m1.vertices.len());
         assert_ne!(ids[0], ids[off as usize]);
     }
@@ -1117,7 +1283,11 @@ mod tests {
             DrawItem {
                 mesh_key: 1,
                 object_id: 3,
-                model: Mat4::from_scale_rotation_translation(Vec3::splat(0.45), glam::Quat::IDENTITY, Vec3::new(0.25, 0.0, 0.75)),
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.45),
+                    glam::Quat::IDENTITY,
+                    Vec3::new(0.25, 0.0, 0.75),
+                ),
                 base_color: skin,
                 shadow_color: derive_cel_shadow(skin),
                 kind: DrawKind::Toon,
@@ -1126,7 +1296,14 @@ mod tests {
         ];
 
         let rgba = renderer
-            .render_frame_rgba(256, 256, [0.9, 0.92, 0.95, 1.0], Vec3::new(0.4, 0.8, 0.6), &cam, &items)
+            .render_frame_rgba(
+                256,
+                256,
+                [0.9, 0.92, 0.95, 1.0],
+                Vec3::new(0.4, 0.8, 0.6),
+                &cam,
+                &items,
+            )
             .expect("render nprv3");
         assert_eq!(rgba.len(), 256 * 256 * 4);
 
@@ -1138,7 +1315,11 @@ mod tests {
                 dark_outline_px += 1;
             }
         }
-        assert!(dark_outline_px > 50, "expected crisp 1px G-Buffer silhouette/overlap outlines, got {}", dark_outline_px);
+        assert!(
+            dark_outline_px > 50,
+            "expected crisp 1px G-Buffer silhouette/overlap outlines, got {}",
+            dark_outline_px
+        );
     }
 
     #[test]
@@ -1177,7 +1358,11 @@ mod tests {
         };
         let shadow_item = DrawItem {
             mesh_key: 10,
-            model: Mat4::from_scale_rotation_translation(Vec3::new(0.6, 1.0, 0.6), glam::Quat::IDENTITY, Vec3::new(0.0, 0.01, 0.0)),
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(0.6, 1.0, 0.6),
+                glam::Quat::IDENTITY,
+                Vec3::new(0.0, 0.01, 0.0),
+            ),
             base_color: [0.05, 0.05, 0.1, 0.85],
             shadow_color: [0.05, 0.05, 0.1, 0.85],
             kind: DrawKind::ContactShadow,
@@ -1185,13 +1370,30 @@ mod tests {
         };
 
         let no_shadow = renderer
-            .render_frame_rgba(128, 128, [0.9, 0.9, 0.9, 1.0], Vec3::new(0.0, 1.0, 0.2), &cam, &[floor_item.clone()])
+            .render_frame_rgba(
+                128,
+                128,
+                [0.9, 0.9, 0.9, 1.0],
+                Vec3::new(0.0, 1.0, 0.2),
+                &cam,
+                &[floor_item.clone()],
+            )
             .expect("render without shadow");
         let with_shadow = renderer
-            .render_frame_rgba(128, 128, [0.9, 0.9, 0.9, 1.0], Vec3::new(0.0, 1.0, 0.2), &cam, &[floor_item, shadow_item])
+            .render_frame_rgba(
+                128,
+                128,
+                [0.9, 0.9, 0.9, 1.0],
+                Vec3::new(0.0, 1.0, 0.2),
+                &cam,
+                &[floor_item, shadow_item],
+            )
             .expect("render with contact shadow");
         let mid = ((64 * 128) + 64) * 4;
-        assert!(with_shadow[mid] < no_shadow[mid], "ContactShadow must darken center floor pixel in NprV3");
+        assert!(
+            with_shadow[mid] < no_shadow[mid],
+            "ContactShadow must darken center floor pixel in NprV3"
+        );
     }
 
     #[test]
@@ -1244,11 +1446,25 @@ mod tests {
         ];
 
         let baseline = renderer
-            .render_frame_rgba(180, 320, [0.82, 0.88, 0.92, 1.0], Vec3::new(0.45, 0.85, 0.55), &cam, &items)
+            .render_frame_rgba(
+                180,
+                320,
+                [0.82, 0.88, 0.92, 1.0],
+                Vec3::new(0.45, 0.85, 0.55),
+                &cam,
+                &items,
+            )
             .expect("baseline render");
         for i in 1..20 {
             let cur = renderer
-                .render_frame_rgba(180, 320, [0.82, 0.88, 0.92, 1.0], Vec3::new(0.45, 0.85, 0.55), &cam, &items)
+                .render_frame_rgba(
+                    180,
+                    320,
+                    [0.82, 0.88, 0.92, 1.0],
+                    Vec3::new(0.45, 0.85, 0.55),
+                    &cam,
+                    &items,
+                )
                 .expect("repeat render");
             assert_eq!(baseline, cur, "NprV3 render drifted on iteration {}", i);
         }

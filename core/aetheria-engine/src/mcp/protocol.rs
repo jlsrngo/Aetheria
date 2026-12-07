@@ -115,7 +115,10 @@ pub async fn dispatch_mcp_rpc(
             let caps = crate::tool::capability::capability_catalog();
             let mut dispatch_args = args;
             if let Some(cap) = caps.iter().find(|c| c.name == canonical) {
-                let declared_props = cap.input_schema.get("properties").and_then(Value::as_object);
+                let declared_props = cap
+                    .input_schema
+                    .get("properties")
+                    .and_then(Value::as_object);
                 if let Some(obj) = dispatch_args.as_object_mut() {
                     for routing_key in ["workspaceDir", "workspace"] {
                         if !declared_props.is_some_and(|p| p.contains_key(routing_key)) {
@@ -125,9 +128,12 @@ pub async fn dispatch_mcp_rpc(
                 }
                 let ctx_snap =
                     crate::session::agent_turn::project_context::build_project_context(&ws_str);
-                if let Err(err) =
-                    crate::tool::capability::validate_tool_call(cap, &dispatch_args, &ctx_snap, scope)
-                {
+                if let Err(err) = crate::tool::capability::validate_tool_call(
+                    cap,
+                    &dispatch_args,
+                    &ctx_snap,
+                    scope,
+                ) {
                     let err_msg = err.to_string();
                     let structured = json!({
                         "ok": false,

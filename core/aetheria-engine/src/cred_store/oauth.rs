@@ -41,7 +41,11 @@ pub fn open_browser_url(url: &str) {
         // Launch rundll32 directly so cmd.exe never splits unquoted `&` query params.
         let mut cmd = std::process::Command::new("rundll32.exe");
         crate::paths::configure_hidden_std_command(&mut cmd);
-        if cmd.args(["url.dll,FileProtocolHandler", url]).spawn().is_err() {
+        if cmd
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .is_err()
+        {
             let escaped = url.replace('&', "^&");
             let mut fallback = std::process::Command::new("cmd");
             crate::paths::configure_hidden_std_command(&mut fallback);
@@ -147,7 +151,12 @@ async fn wait_for_local_oauth_callback(
         let path_part = first_line.split_whitespace().nth(1).unwrap_or("");
         let req_path = path_part.split('?').next().unwrap_or("");
 
-        if req_path == "/favicon.ico" || (!expected_path.is_empty() && req_path != expected_path && !path_part.contains("code=") && !path_part.contains("error=")) {
+        if req_path == "/favicon.ico"
+            || (!expected_path.is_empty()
+                && req_path != expected_path
+                && !path_part.contains("code=")
+                && !path_part.contains("error="))
+        {
             let _ = stream
                 .write_all(b"HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n")
                 .await;
@@ -278,7 +287,11 @@ async fn complete_antigravity_oauth_callback(
             .get("id_token")
             .and_then(|v| v.as_str())
             .and_then(decode_jwt_payload)
-            .and_then(|p| p.get("email").and_then(|v| v.as_str()).map(|s| s.to_string()));
+            .and_then(|p| {
+                p.get("email")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.to_string())
+            });
     }
 
     let project_id = crate::bridge::get_antigravity_project_id(&access_token).await;
@@ -445,7 +458,8 @@ pub async fn start_oauth_session(target: &str, open_browser: bool) -> Result<Val
                                     request_id: req_id_clone,
                                     target: "kiro".to_string(),
                                     status: "success".to_string(),
-                                    message: "Signed in to Kiro (AWS) via browser OAuth!".to_string(),
+                                    message: "Signed in to Kiro (AWS) via browser OAuth!"
+                                        .to_string(),
                                     auth_url: None,
                                     updated_at: now_ms(),
                                 });
@@ -545,11 +559,8 @@ pub async fn start_oauth_session(target: &str, open_browser: bool) -> Result<Val
         let redirect_clone = redirect_uri.clone();
 
         tokio::spawn(async move {
-            let accept_res = tokio::time::timeout(
-                std::time::Duration::from_secs(300),
-                listener.accept(),
-            )
-            .await;
+            let accept_res =
+                tokio::time::timeout(std::time::Duration::from_secs(300), listener.accept()).await;
 
             if let Ok(Ok((mut stream, _))) = accept_res {
                 let mut buf = vec![0u8; 4096];
@@ -618,7 +629,9 @@ pub async fn start_oauth_session(target: &str, open_browser: bool) -> Result<Val
                                     let email = decode_jwt_payload(at).and_then(|p| {
                                         p.get("email")
                                             .or_else(|| {
-                                                p.pointer("/https:~1~1api.openai.com~1profile/email")
+                                                p.pointer(
+                                                    "/https:~1~1api.openai.com~1profile/email",
+                                                )
                                             })
                                             .and_then(|v| v.as_str())
                                             .map(|s| s.to_string())
@@ -633,7 +646,9 @@ pub async fn start_oauth_session(target: &str, open_browser: bool) -> Result<Val
                                         auto_harvested: false,
                                         ..Default::default()
                                     });
-                                    register_local_cli_to_config(crate::bridge::LOCAL_CLI_BRIDGE_PORT);
+                                    register_local_cli_to_config(
+                                        crate::bridge::LOCAL_CLI_BRIDGE_PORT,
+                                    );
                                     update_oauth_result(OauthResult {
                                         request_id: req_id_clone,
                                         target: target_clone,
@@ -702,18 +717,21 @@ pub async fn start_oauth_session(target: &str, open_browser: bool) -> Result<Val
         let state_clone = state.clone();
 
         tokio::spawn(async move {
-            let outcome = match wait_for_local_oauth_callback(listener, "/oauth-callback", 300).await {
-                None => Err("Antigravity OAuth callback timed out.".to_string()),
-                Some((_, _, Some(err))) => Err(format!("Google OAuth returned error: {}", err)),
-                Some((None, _, None)) => Err("OAuth callback missing authorization code.".to_string()),
-                Some((Some(code), cb_state, None)) => {
-                    if cb_state.as_deref() != Some(state_clone.as_str()) {
-                        Err("Invalid OAuth state parameter.".to_string())
-                    } else {
-                        complete_antigravity_oauth_callback(code, redirect_clone).await
+            let outcome =
+                match wait_for_local_oauth_callback(listener, "/oauth-callback", 300).await {
+                    None => Err("Antigravity OAuth callback timed out.".to_string()),
+                    Some((_, _, Some(err))) => Err(format!("Google OAuth returned error: {}", err)),
+                    Some((None, _, None)) => {
+                        Err("OAuth callback missing authorization code.".to_string())
                     }
-                }
-            };
+                    Some((Some(code), cb_state, None)) => {
+                        if cb_state.as_deref() != Some(state_clone.as_str()) {
+                            Err("Invalid OAuth state parameter.".to_string())
+                        } else {
+                            complete_antigravity_oauth_callback(code, redirect_clone).await
+                        }
+                    }
+                };
 
             match outcome {
                 Ok(msg) => update_oauth_result(OauthResult {
@@ -776,4 +794,3 @@ mod tests {
         );
     }
 }
-

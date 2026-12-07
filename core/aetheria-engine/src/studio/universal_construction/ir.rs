@@ -98,11 +98,21 @@ pub struct ComponentNode {
 pub enum PrimitiveKind {
     Box,
     Cylinder,
-    Cone { top_ratio: f64 },
+    Cone {
+        top_ratio: f64,
+    },
     Sphere,
-    Torus { minor_ratio: f64 },
-    Pipe { inner_ratio: f64 },
-    Gear { teeth: usize, module: f64, bore_ratio: f64 },
+    Torus {
+        minor_ratio: f64,
+    },
+    Pipe {
+        inner_ratio: f64,
+    },
+    Gear {
+        teeth: usize,
+        module: f64,
+        bore_ratio: f64,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

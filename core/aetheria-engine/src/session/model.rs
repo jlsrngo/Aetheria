@@ -17,7 +17,11 @@ pub fn default_model_ref() -> Value {
     // 1. Prioritize model from the most recently updated active session
     let recent_model = with_store(|store| {
         let mut list: Vec<&Value> = store.sessions.values().collect();
-        list.sort_by_key(|s| s.pointer("/time/updated").and_then(|v| v.as_u64()).unwrap_or(0));
+        list.sort_by_key(|s| {
+            s.pointer("/time/updated")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0)
+        });
         list.last().and_then(|s| s.get("model")).cloned()
     });
 
@@ -48,7 +52,10 @@ pub fn default_model_ref() -> Value {
     let model_str = cfg
         .get("model")
         .and_then(|v| v.as_str())
-        .or_else(|| cfg.pointer("/provider/antigravity/options/defaultModel").and_then(|v| v.as_str()))
+        .or_else(|| {
+            cfg.pointer("/provider/antigravity/options/defaultModel")
+                .and_then(|v| v.as_str())
+        })
         .or_else(|| cfg.get("defaultModel").and_then(|v| v.as_str()))
         .unwrap_or("kenari/llama-3-3-70b-instruct:free");
 
@@ -112,4 +119,3 @@ pub async fn handle_abort(AxumPath(id): AxumPath<String>) -> Response {
     }
     Json(json!({ "data": { "aborted": true } })).into_response()
 }
-

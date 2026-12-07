@@ -3,12 +3,12 @@
 //! Compiles LLM concept plans (`beats[]`, actors, props, camera, `physics_intent`, `recipe` intents)
 //! losslessly into `UniversalMotionDoc` without fabricating undeclared actors, positions, or actions.
 
+use crate::studio::physics_bridge::evaluate_intent_with_shared_cache;
 use motion_core::{
     validate_universal_motion_doc, MotionExtensionsSpec, TransformSpec, UniversalAction,
     UniversalActor, UniversalCamera, UniversalDomain, UniversalMotionDoc, UniversalObject,
     UniversalTarget, UniversalTimelineItem, CURRENT_SCHEMA_VERSION, UNIVERSAL_MOTION_SCHEMA,
 };
-use crate::studio::physics_bridge::evaluate_intent_with_shared_cache;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -142,7 +142,8 @@ pub fn compile_scene_plan_to_doc(
     extensions: Option<MotionExtensionsSpec>,
     fps: u32,
 ) -> Result<UniversalMotionDoc, String> {
-    let raw_plan = serde_json::to_value(plan).map_err(|e| format!("[PERIKSA] scenePlan JSON invalid: {e}"))?;
+    let raw_plan =
+        serde_json::to_value(plan).map_err(|e| format!("[PERIKSA] scenePlan JSON invalid: {e}"))?;
     reject_forbidden_plan_fields(&raw_plan, "scenePlan")?;
 
     if plan.beats.is_empty() && plan.physics.is_none() {
@@ -155,7 +156,10 @@ pub fn compile_scene_plan_to_doc(
             return Err(format!("[PERIKSA] scenePlan.beats[{idx}].id wajib diisi"));
         }
         if !b.t[0].is_finite() || !b.t[1].is_finite() || b.t[0] < 0.0 || b.t[1] <= b.t[0] {
-            return Err(format!("[PERIKSA] scenePlan.beats[{}] ({}) rentang t {:?} tidak valid", idx, b.id, b.t));
+            return Err(format!(
+                "[PERIKSA] scenePlan.beats[{}] ({}) rentang t {:?} tidak valid",
+                idx, b.id, b.t
+            ));
         }
         max_t = max_t.max(b.t[1]);
     }
@@ -265,7 +269,11 @@ pub fn compile_scene_plan_to_doc(
         .map(|c| {
             vec![UniversalCamera {
                 id: "cam_plan".into(),
-                mode: if c.mode.trim().is_empty() { "track".into() } else { c.mode.clone() },
+                mode: if c.mode.trim().is_empty() {
+                    "track".into()
+                } else {
+                    c.mode.clone()
+                },
                 target: c.target.clone(),
                 fov: c.fov.unwrap_or(36.0),
                 transform: TransformSpec {
@@ -305,15 +313,13 @@ pub fn compile_scene_plan_to_doc(
             domain: UniversalDomain::Rig,
             action: Some(UniversalAction {
                 name: b.base.clone().unwrap_or_else(|| "idle".to_string()),
-                target: b
-                    .reach_prop
-                    .as_ref()
-                    .or(b.focus_target.as_ref())
-                    .map(|id| UniversalTarget {
+                target: b.reach_prop.as_ref().or(b.focus_target.as_ref()).map(|id| {
+                    UniversalTarget {
                         id: id.clone(),
                         anchor: None,
                         offset: [0.0, 0.0, 0.0],
-                    }),
+                    }
+                }),
                 params,
             }),
             transform: b.move_to.map(|pos| TransformSpec {
@@ -352,7 +358,11 @@ pub fn extract_scene_plan_from_doc(doc: &UniversalMotionDoc) -> ScenePlanSpec {
         .map(|a| ScenePlanActor {
             id: a.id.clone(),
             preset: a.preset.clone(),
-            blueprint_path: a.metadata.get("blueprintPath").and_then(Value::as_str).map(str::to_string),
+            blueprint_path: a
+                .metadata
+                .get("blueprintPath")
+                .and_then(Value::as_str)
+                .map(str::to_string),
             pos: a.transform.pos,
             yaw: a.transform.rot_euler_deg.map(|r| r[1]),
         })
@@ -367,7 +377,11 @@ pub fn extract_scene_plan_from_doc(doc: &UniversalMotionDoc) -> ScenePlanSpec {
             pos: o.transform.pos,
             yaw: o.transform.rot_euler_deg.map(|r| r[1]),
             scale: o.transform.scale.map(|s| s[0]),
-            color: o.metadata.get("color").and_then(Value::as_str).map(str::to_string),
+            color: o
+                .metadata
+                .get("color")
+                .and_then(Value::as_str)
+                .map(str::to_string),
         })
         .collect();
     let beats = doc
@@ -383,16 +397,31 @@ pub fn extract_scene_plan_from_doc(doc: &UniversalMotionDoc) -> ScenePlanSpec {
                 actor: tl.target_id.clone(),
                 base: act.map(|a| a.name.clone()),
                 move_to: tl.transform.as_ref().and_then(|tr| tr.pos),
-                yaw_to: params.and_then(|p| p.get("yawTo")).and_then(Value::as_f64).map(|v| v as f32),
-                focus_target: params.and_then(|p| p.get("focusTarget")).and_then(Value::as_str).map(str::to_string),
-                reach_prop: params.and_then(|p| p.get("reachProp")).and_then(Value::as_str).map(str::to_string),
-                reach_hand: params.and_then(|p| p.get("reachHand")).and_then(Value::as_str).map(str::to_string),
+                yaw_to: params
+                    .and_then(|p| p.get("yawTo"))
+                    .and_then(Value::as_f64)
+                    .map(|v| v as f32),
+                focus_target: params
+                    .and_then(|p| p.get("focusTarget"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                reach_prop: params
+                    .and_then(|p| p.get("reachProp"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                reach_hand: params
+                    .and_then(|p| p.get("reachHand"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 intent: params
                     .and_then(|p| p.get("intent"))
                     .and_then(Value::as_array)
                     .cloned()
                     .unwrap_or_default(),
-                expression: params.and_then(|p| p.get("expression")).and_then(Value::as_str).map(str::to_string),
+                expression: params
+                    .and_then(|p| p.get("expression"))
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
                 camera: None,
             }
         })
@@ -411,20 +440,36 @@ pub fn extract_scene_plan_from_doc(doc: &UniversalMotionDoc) -> ScenePlanSpec {
     let style = doc
         .actors
         .iter()
-        .find_map(|a| a.metadata.get("style").and_then(Value::as_str).map(str::to_string))
+        .find_map(|a| {
+            a.metadata
+                .get("style")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| {
-            doc.objects
-                .iter()
-                .find_map(|o| o.metadata.get("style").and_then(Value::as_str).map(str::to_string))
+            doc.objects.iter().find_map(|o| {
+                o.metadata
+                    .get("style")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
         });
     let stage_preset = doc
         .actors
         .iter()
-        .find_map(|a| a.metadata.get("stagePreset").and_then(Value::as_str).map(str::to_string))
+        .find_map(|a| {
+            a.metadata
+                .get("stagePreset")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
         .or_else(|| {
-            doc.objects
-                .iter()
-                .find_map(|o| o.metadata.get("stagePreset").and_then(Value::as_str).map(str::to_string))
+            doc.objects.iter().find_map(|o| {
+                o.metadata
+                    .get("stagePreset")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
         });
     ScenePlanSpec {
         actors,

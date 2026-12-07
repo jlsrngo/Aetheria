@@ -3,6 +3,8 @@
 pub mod angular_spring;
 pub mod animation_state;
 pub mod asset_manifest;
+pub mod atlas_packer;
+pub mod auto_weight;
 pub mod bvh;
 pub mod bvh_retarget;
 pub mod camera;
@@ -17,11 +19,9 @@ mod character_head;
 mod character_limbs;
 pub mod character_presets;
 pub mod constraints;
-pub mod auto_weight;
 pub mod control_channels;
 pub mod control_rig;
 pub mod custom_bone_channels;
-pub mod atlas_packer;
 pub mod decal_paint;
 mod decal_paint_brushes;
 pub mod demo_spec;
@@ -76,12 +76,12 @@ pub mod sheet_palette;
 pub mod silhouette_qa;
 pub mod skeleton;
 pub mod skin25d;
-pub mod unified_anime_base;
-pub mod vector2d;
-pub mod view_compare;
 pub mod spring;
 pub mod stage;
+pub mod unified_anime_base;
 pub mod universal_motion;
+pub mod vector2d;
+pub mod view_compare;
 pub mod vrm_extensions;
 pub mod vrm_spring;
 pub mod world_catalog;
@@ -90,7 +90,6 @@ pub use angular_spring::{apply_angular_springs, AngularSpringConfig};
 pub use bvh::BvhClip;
 pub use camera::Camera3D;
 pub use camera_fit::{accumulate_skeleton_aabb, solve_union_fit_camera, WorldAabb};
-pub use gltf_clip_retarget::{normalize_bone_key, retarget_gltf_clip_to_target};
 pub use catalog_meta::{CatalogMeta, StageMetaEntry};
 pub use channel_motion::{
     sample_channel_motion, ChannelEvent, ChannelFollowSpec, ChannelKey, ChannelMotionDoc,
@@ -103,12 +102,22 @@ pub use character::{
     CharacterPresetInfo, CharacterStyle,
 };
 pub use character_def::{CharacterCatalog, CharacterDef, CharacterModule};
+pub use constraints::{
+    apply_rig_constraints, validate_rig_constraint_stack, CopyRotationMix, RigBonePose,
+    RigConstraintKind, RigConstraintSpec, TrackAxis,
+};
 pub use control_channels::{ChannelAnchor, ChannelDef, ControlChannels};
-pub use custom_bone_channels::{BoneAxis, CustomBoneChannelDef};
 pub use control_rig::{
     evaluate_control_rig_pose, sample_control_rig_meta, solve_control_rig_pose, ArmControl,
     ControlRigKeyframe, ControlRigPose, LegControl, CHANNEL_ACCESSOR_IDS,
 };
+pub use custom_bone_channels::{BoneAxis, CustomBoneChannelDef};
+pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
+pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
+pub use gbuffer_pass::compute_connected_component_ids;
+pub use gltf_actor::emit_gltf_actor;
+pub use gltf_clip_retarget::{normalize_bone_key, retarget_gltf_clip_to_target};
+pub use gltf_model::LoadedGltfModel;
 pub use gltf_skinning::{
     compute_vrm_humanoid_joint_matrices, count_inverted_triangles, count_model_inverted_triangles,
 };
@@ -117,30 +126,21 @@ pub use gltf_variant::{
     recolor_rgba_copy, suggest_recolors_from_silhouette, GltfVariantSpec, MaterialDecalSpec,
     MaterialRecolorSpec, ProportionExperimentReport,
 };
-pub use motion_clip_def::MotionClipDef;
-pub use motion_qa::{evaluate_motion_clip_qa, MotionKinematicsQa};
-pub use oklab::Oklab;
-pub use part_tree::{
-    apply_palette_swap_rgba, eval_part_tree_world, validate_part_tree_and_skins, CutoutSkinSpec,
-    PaletteSwapEntry, PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
-};
-pub use constraints::{
-    apply_rig_constraints, validate_rig_constraint_stack, CopyRotationMix, RigBonePose,
-    RigConstraintKind, RigConstraintSpec, TrackAxis,
-};
-pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
-pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
-pub use gbuffer_pass::compute_connected_component_ids;
-pub use gltf_actor::emit_gltf_actor;
-pub use gltf_model::LoadedGltfModel;
 pub use hand_rig::HandPose;
 pub use ik::{solve_ccd_ik_chain, JointLimits};
 pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f32, LipSyncTrack};
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};
 pub use mesh::{MeshData, Vertex};
 pub use motion_adapter::{rig_film_to_universal_motion, universal_motion_to_rig_film};
+pub use motion_clip_def::MotionClipDef;
 pub use motion_library::{LlmClipView, MotionClipEntry, MotionLibrary};
 pub use motion_path::{eval_penner_ease, sample_arc_length_path, PathSample};
+pub use motion_qa::{evaluate_motion_clip_qa, MotionKinematicsQa};
+pub use oklab::Oklab;
+pub use part_tree::{
+    apply_palette_swap_rgba, eval_part_tree_world, validate_part_tree_and_skins, CutoutSkinSpec,
+    PaletteSwapEntry, PaletteSwapSpec, PartTreeNodeSpec, SkinPresetSpec, SkinSlotOverrideSpec,
+};
 pub use particle_3d::{
     available_emitter_ids, build_billboard_mesh, evaluate_emitter_particles, load_emitter_preset,
     EmitterSourceShape, EmitterSpecV1, Particle3dSample, MAX_PARTICLES_3D,
@@ -161,10 +161,12 @@ pub use renderer::{DrawItem, DrawKind, RenderProfile, RigRenderer};
 pub use scene::{demo_12s_film_spec, RigScene};
 pub use schema::{
     ActorSpec, AudioSpec, BackdropLayerSpec, BoneSpringSpec, CameraBeat, ClothMeshSceneSpec,
-    ClothPinBinding, ManualPoseKeyframe, PropSpec, RigAttachmentSpec, RigFilmSpec,
-    RigPointerSpec, StageSpec, StyleOverride, TimelineBeat,
+    ClothPinBinding, ManualPoseKeyframe, PropSpec, RigAttachmentSpec, RigFilmSpec, RigPointerSpec,
+    StageSpec, StyleOverride, TimelineBeat,
 };
-pub use skeleton::{BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton};
+pub use skeleton::{
+    BoneId, FootIkTarget, HandIkTarget, RigProportions, SkeletonPose, WorldSkeleton,
+};
 pub use skin25d::{
     build_skinned_attachment_mesh, build_skinned_attachment_mesh_with_pivot, compute_auto_weights,
     BoneInfluence, DualQuat,
@@ -175,7 +177,9 @@ pub use universal_motion::{
     evaluate_prop_transform, resolve_scene_props_at, validate_universal_spec, PropAttachmentSpec,
     PropTransformKey,
 };
-pub use vrm_spring::{apply_vrm_spring_bones, parse_vrm_spring_chains, VrmSpringChain, VrmSpringJoint};
+pub use vrm_spring::{
+    apply_vrm_spring_bones, parse_vrm_spring_chains, VrmSpringChain, VrmSpringJoint,
+};
 
 /// Encodes a tightly packed RGBA8 buffer (`width * height * 4`) into PNG bytes.
 pub fn encode_rgba_png(width: u32, height: u32, rgba: Vec<u8>) -> Result<Vec<u8>, String> {
@@ -216,8 +220,9 @@ mod tests {
             ("gbuffer_outline.wgsl", gbuffer_pass::GBUFFER_OUTLINE_WGSL),
             ("medoid_resolve.wgsl", gbuffer_pass::MEDOID_RESOLVE_WGSL),
         ] {
-            let module = naga::front::wgsl::parse_str(src)
-                .unwrap_or_else(|e| panic!("WGSL parse failed for {}: {}", name, e.emit_to_string(src)));
+            let module = naga::front::wgsl::parse_str(src).unwrap_or_else(|e| {
+                panic!("WGSL parse failed for {}: {}", name, e.emit_to_string(src))
+            });
             let mut validator = naga::valid::Validator::new(
                 naga::valid::ValidationFlags::all(),
                 naga::valid::Capabilities::empty(),
@@ -255,12 +260,26 @@ mod tests {
         };
 
         let _ = renderer
-            .render_frame_rgba(512, 512, [0.85, 0.92, 0.98, 1.0], Vec3::new(0.6, 0.85, 0.55), &cam, &[item.clone()])
+            .render_frame_rgba(
+                512,
+                512,
+                [0.85, 0.92, 0.98, 1.0],
+                Vec3::new(0.6, 0.85, 0.55),
+                &cam,
+                &[item.clone()],
+            )
             .expect("warmup render");
 
         let t0 = Instant::now();
         let rgba = renderer
-            .render_frame_rgba(512, 512, [0.85, 0.92, 0.98, 1.0], Vec3::new(0.6, 0.85, 0.55), &cam, &[item])
+            .render_frame_rgba(
+                512,
+                512,
+                [0.85, 0.92, 0.98, 1.0],
+                Vec3::new(0.6, 0.85, 0.55),
+                &cam,
+                &[item],
+            )
             .expect("steady render");
         let elapsed_ms = t0.elapsed().as_secs_f64() * 1000.0;
         println!(
@@ -309,8 +328,18 @@ mod tests {
             match kind {
                 0 => {
                     // Wave front (Kribo)
-                    p.foot_ik_l = Some(FootIkTarget { world_pos: Vec3::new(-0.10, ankle_h, 0.0), ground_locked: true, foot_yaw_rad: 0.0, foot_pitch_rad: 0.0 });
-                    p.foot_ik_r = Some(FootIkTarget { world_pos: Vec3::new(0.10, ankle_h, 0.0), ground_locked: true, foot_yaw_rad: 0.0, foot_pitch_rad: 0.0 });
+                    p.foot_ik_l = Some(FootIkTarget {
+                        world_pos: Vec3::new(-0.10, ankle_h, 0.0),
+                        ground_locked: true,
+                        foot_yaw_rad: 0.0,
+                        foot_pitch_rad: 0.0,
+                    });
+                    p.foot_ik_r = Some(FootIkTarget {
+                        world_pos: Vec3::new(0.10, ankle_h, 0.0),
+                        ground_locked: true,
+                        foot_yaw_rad: 0.0,
+                        foot_pitch_rad: 0.0,
+                    });
                     p.set_euler(BoneId::UpperArmR, -0.3, 0.0, 2.35);
                     p.set_euler(BoneId::ForeArmR, 0.0, 0.0, 0.55);
                     p.set_euler(BoneId::UpperArmL, 0.08, 0.0, -0.22);
@@ -323,8 +352,18 @@ mod tests {
                     p.root_yaw_rad = 75.0f32.to_radians();
                     p.pelvis_offset = Vec3::new(0.0, -0.025, 0.0);
                     let r_rot = Quat::from_rotation_y(p.root_yaw_rad);
-                    p.foot_ik_l = Some(FootIkTarget { world_pos: r_rot * Vec3::new(-0.095, ankle_h, 0.16), ground_locked: true, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: -0.15 });
-                    p.foot_ik_r = Some(FootIkTarget { world_pos: r_rot * Vec3::new(0.095, ankle_h, -0.16), ground_locked: true, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: 0.22 });
+                    p.foot_ik_l = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(-0.095, ankle_h, 0.16),
+                        ground_locked: true,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: -0.15,
+                    });
+                    p.foot_ik_r = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(0.095, ankle_h, -0.16),
+                        ground_locked: true,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: 0.22,
+                    });
                     p.set_euler(BoneId::UpperArmL, -0.45, 0.0, -0.15);
                     p.set_euler(BoneId::UpperArmR, 0.52, 0.0, 0.15);
                     f.expr = "senang".into();
@@ -335,16 +374,36 @@ mod tests {
                     p.root_yaw_rad = 90.0f32.to_radians();
                     p.pelvis_offset = Vec3::new(0.0, 0.015, 0.0);
                     let r_rot = Quat::from_rotation_y(p.root_yaw_rad);
-                    p.foot_ik_l = Some(FootIkTarget { world_pos: r_rot * Vec3::new(-0.095, ankle_h, 0.0), ground_locked: true, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: 0.0 });
-                    p.foot_ik_r = Some(FootIkTarget { world_pos: r_rot * Vec3::new(0.095, ankle_h + 0.09, 0.03), ground_locked: false, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: 0.12 });
+                    p.foot_ik_l = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(-0.095, ankle_h, 0.0),
+                        ground_locked: true,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: 0.0,
+                    });
+                    p.foot_ik_r = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(0.095, ankle_h + 0.09, 0.03),
+                        ground_locked: false,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: 0.12,
+                    });
                     f.expr = "fokus".into();
                     ("kribo", p, f)
                 }
                 3 => {
                     // Seated front 0 deg (Kribo)
                     p.pelvis_offset = Vec3::new(0.0, -0.24, -0.05);
-                    p.foot_ik_l = Some(FootIkTarget { world_pos: Vec3::new(-0.11, ankle_h, 0.20), ground_locked: true, foot_yaw_rad: 0.0, foot_pitch_rad: 0.0 });
-                    p.foot_ik_r = Some(FootIkTarget { world_pos: Vec3::new(0.11, ankle_h, 0.20), ground_locked: true, foot_yaw_rad: 0.0, foot_pitch_rad: 0.0 });
+                    p.foot_ik_l = Some(FootIkTarget {
+                        world_pos: Vec3::new(-0.11, ankle_h, 0.20),
+                        ground_locked: true,
+                        foot_yaw_rad: 0.0,
+                        foot_pitch_rad: 0.0,
+                    });
+                    p.foot_ik_r = Some(FootIkTarget {
+                        world_pos: Vec3::new(0.11, ankle_h, 0.20),
+                        ground_locked: true,
+                        foot_yaw_rad: 0.0,
+                        foot_pitch_rad: 0.0,
+                    });
                     p.set_euler(BoneId::UpperArmL, -0.55, 0.0, -0.18);
                     p.set_euler(BoneId::ForeArmL, -0.35, 0.0, 0.2);
                     p.set_euler(BoneId::UpperArmR, -0.55, 0.0, 0.18);
@@ -356,8 +415,18 @@ mod tests {
                     // Habibie with round glasses & side-3/4 view
                     p.root_yaw_rad = 32.0f32.to_radians();
                     let r_rot = Quat::from_rotation_y(p.root_yaw_rad);
-                    p.foot_ik_l = Some(FootIkTarget { world_pos: r_rot * Vec3::new(-0.10, ankle_h, 0.0), ground_locked: true, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: 0.0 });
-                    p.foot_ik_r = Some(FootIkTarget { world_pos: r_rot * Vec3::new(0.10, ankle_h, 0.0), ground_locked: true, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: 0.0 });
+                    p.foot_ik_l = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(-0.10, ankle_h, 0.0),
+                        ground_locked: true,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: 0.0,
+                    });
+                    p.foot_ik_r = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(0.10, ankle_h, 0.0),
+                        ground_locked: true,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: 0.0,
+                    });
                     p.set_euler(BoneId::UpperArmR, -0.85, 0.0, 0.25);
                     p.set_euler(BoneId::ForeArmR, -0.95, 0.0, 0.0);
                     f.expr = "mikir".into();
@@ -368,8 +437,18 @@ mod tests {
                     // Nadia (Ghibli hijab) 3/4 view
                     p.root_yaw_rad = -28.0f32.to_radians();
                     let r_rot = Quat::from_rotation_y(p.root_yaw_rad);
-                    p.foot_ik_l = Some(FootIkTarget { world_pos: r_rot * Vec3::new(-0.10, ankle_h, 0.0), ground_locked: true, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: 0.0 });
-                    p.foot_ik_r = Some(FootIkTarget { world_pos: r_rot * Vec3::new(0.10, ankle_h, 0.0), ground_locked: true, foot_yaw_rad: p.root_yaw_rad, foot_pitch_rad: 0.0 });
+                    p.foot_ik_l = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(-0.10, ankle_h, 0.0),
+                        ground_locked: true,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: 0.0,
+                    });
+                    p.foot_ik_r = Some(FootIkTarget {
+                        world_pos: r_rot * Vec3::new(0.10, ankle_h, 0.0),
+                        ground_locked: true,
+                        foot_yaw_rad: p.root_yaw_rad,
+                        foot_pitch_rad: 0.0,
+                    });
                     p.set_euler(BoneId::UpperArmL, -0.2, 0.0, -0.35);
                     p.set_euler(BoneId::UpperArmR, -0.4, 0.0, 1.85);
                     f.expr = "senang".into();
@@ -412,14 +491,23 @@ mod tests {
             let fkey = face_st.cache_key();
             if !renderer.has_texture(fkey) {
                 let frgba = rasterize_face_rgba(&face_st);
-                renderer.upload_rgba_texture(fkey, face_atlas::FACE_TEX_SIZE, face_atlas::FACE_TEX_SIZE, &frgba);
+                renderer.upload_rgba_texture(
+                    fkey,
+                    face_atlas::FACE_TEX_SIZE,
+                    face_atlas::FACE_TEX_SIZE,
+                    &frgba,
+                );
             }
 
             let mut items = Vec::new();
             // Warm cream studio ground floor
             items.push(DrawItem {
                 mesh_key: character::MESH_GROUND_QUAD,
-                model: Mat4::from_scale_rotation_translation(Vec3::new(8.0, 1.0, 8.0), Quat::IDENTITY, Vec3::ZERO),
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::new(8.0, 1.0, 8.0),
+                    Quat::IDENTITY,
+                    Vec3::ZERO,
+                ),
                 base_color: [0.89, 0.87, 0.82, 1.0],
                 shadow_color: [0.82, 0.80, 0.75, 1.0],
                 outline_color: [0.0; 4],

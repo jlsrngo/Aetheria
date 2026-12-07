@@ -51,7 +51,12 @@ struct AbKeyFile {
 }
 
 /// Writes a trimmed ASCII `.bvh` preserving exact `HIERARCHY` and `Frame Time`.
-fn write_trimmed_bvh(src: &Path, dst: &Path, start_f: usize, end_f_incl: usize) -> Result<(), String> {
+fn write_trimmed_bvh(
+    src: &Path,
+    dst: &Path,
+    start_f: usize,
+    end_f_incl: usize,
+) -> Result<(), String> {
     let txt = std::fs::read_to_string(src)
         .map_err(|e| format!("Failed reading '{}': {}", src.display(), e))?;
     let mut header = Vec::new();
@@ -86,7 +91,12 @@ fn write_trimmed_bvh(src: &Path, dst: &Path, start_f: usize, end_f_incl: usize) 
     let s = start_f.min(motion_rows.len() - 1);
     let e = end_f_incl.min(motion_rows.len() - 1);
     if e <= s {
-        return Err(format!("Invalid BVH trim range {}..={} for '{}'", s, e, src.display()));
+        return Err(format!(
+            "Invalid BVH trim range {}..={} for '{}'",
+            s,
+            e,
+            src.display()
+        ));
     }
     let sliced = &motion_rows[s..=e];
     if let Some(parent) = dst.parent() {
@@ -105,8 +115,7 @@ fn write_trimmed_bvh(src: &Path, dst: &Path, start_f: usize, end_f_incl: usize) 
         out.push_str(r);
         out.push('\n');
     }
-    std::fs::write(dst, out)
-        .map_err(|err| format!("Failed writing '{}': {}", dst.display(), err))
+    std::fs::write(dst, out).map_err(|err| format!("Failed writing '{}': {}", dst.display(), err))
 }
 
 /// Computes net travel distance (m) and heading yaw correction (deg) so a BVH walk travels along +Z.
@@ -115,13 +124,21 @@ fn measure_bvh_travel(path: &Path, dur_sec: f32) -> Result<(f32, f32), String> {
         .map_err(|e| format!("Failed reading '{}': {}", path.display(), e))?;
     let clip = BvhClip::parse(&txt)?;
     let props = RigProportions::default();
-    let p0 = clip.sample_pose_grounded(0.0, Vec3::ZERO, 0.0, props, 1.0).root_pos;
+    let p0 = clip
+        .sample_pose_grounded(0.0, Vec3::ZERO, 0.0, props, 1.0)
+        .root_pos;
     let t_end = dur_sec.min(clip.duration_sec() - 0.02).max(0.05);
-    let p1 = clip.sample_pose_grounded(t_end, Vec3::ZERO, 0.0, props, 1.0).root_pos;
+    let p1 = clip
+        .sample_pose_grounded(t_end, Vec3::ZERO, 0.0, props, 1.0)
+        .root_pos;
     let dx = p1.x - p0.x;
     let dz = p1.z - p0.z;
     let dist = (dx * dx + dz * dz).sqrt();
-    let heading_deg = if dist > 0.05 { dx.atan2(dz).to_degrees() } else { 0.0 };
+    let heading_deg = if dist > 0.05 {
+        dx.atan2(dz).to_degrees()
+    } else {
+        0.0
+    };
     Ok((dist, -heading_deg))
 }
 
@@ -177,17 +194,28 @@ fn render_spec_to_mp4(
     let mut child = Command::new("ffmpeg")
         .args([
             "-y",
-            "-loglevel", "error",
-            "-f", "rawvideo",
-            "-pix_fmt", "rgba",
-            "-s", &format!("{}x{}", RENDER_W, RENDER_H),
-            "-r", &RENDER_FPS.to_string(),
-            "-i", "-",
-            "-c:v", "libx264",
-            "-pix_fmt", "yuv420p",
-            "-preset", "veryfast",
-            "-crf", "20",
-            "-movflags", "+faststart",
+            "-loglevel",
+            "error",
+            "-f",
+            "rawvideo",
+            "-pix_fmt",
+            "rgba",
+            "-s",
+            &format!("{}x{}", RENDER_W, RENDER_H),
+            "-r",
+            &RENDER_FPS.to_string(),
+            "-i",
+            "-",
+            "-c:v",
+            "libx264",
+            "-pix_fmt",
+            "yuv420p",
+            "-preset",
+            "veryfast",
+            "-crf",
+            "20",
+            "-movflags",
+            "+faststart",
         ])
         .arg(mp4_path)
         .stdin(Stdio::piped())
@@ -214,7 +242,11 @@ fn render_spec_to_mp4(
         .map_err(|e| format!("Failed waiting for ffmpeg: {}", e))?;
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("ffmpeg failed for '{}': {}", mp4_path.display(), stderr));
+        return Err(format!(
+            "ffmpeg failed for '{}': {}",
+            mp4_path.display(),
+            stderr
+        ));
     }
     Ok(())
 }
@@ -239,21 +271,56 @@ fn run() -> Result<(), String> {
 
     // 1. Materialize trimmed BVH files into gitignored `data/motion-cache/trimmed/`
     let trims: &[(&str, &str, usize, usize)] = &[
-        ("data/motion-cache/s2/Neutral_FW.bvh", "data/motion-cache/trimmed/s2_neutral_fw_477_717.bvh", 477, 717),
-        ("data/motion-cache/s2/Neutral_ID.bvh", "data/motion-cache/trimmed/s2_neutral_id_655_895.bvh", 655, 895),
-        ("data/motion-cache/s2/Proud_FW.bvh", "data/motion-cache/trimmed/s2_proud_fw_617_857.bvh", 617, 857),
-        ("data/motion-cache/s2/Depressed_FW.bvh", "data/motion-cache/trimmed/s2_depressed_fw_4730_4970.bvh", 4730, 4970),
-        ("data/motion-cache/s3/07_01.bvh", "data/motion-cache/trimmed/s3_07_01_walk.bvh", 1, 316),
-        ("data/motion-cache/s3/77_02.bvh", "data/motion-cache/trimmed/s3_77_02_standing.bvh", 1, 481),
-        ("data/motion-cache/s3/07_12.bvh", "data/motion-cache/trimmed/s3_07_12_brisk.bvh", 1, 263),
+        (
+            "data/motion-cache/s2/Neutral_FW.bvh",
+            "data/motion-cache/trimmed/s2_neutral_fw_477_717.bvh",
+            477,
+            717,
+        ),
+        (
+            "data/motion-cache/s2/Neutral_ID.bvh",
+            "data/motion-cache/trimmed/s2_neutral_id_655_895.bvh",
+            655,
+            895,
+        ),
+        (
+            "data/motion-cache/s2/Proud_FW.bvh",
+            "data/motion-cache/trimmed/s2_proud_fw_617_857.bvh",
+            617,
+            857,
+        ),
+        (
+            "data/motion-cache/s2/Depressed_FW.bvh",
+            "data/motion-cache/trimmed/s2_depressed_fw_4730_4970.bvh",
+            4730,
+            4970,
+        ),
+        (
+            "data/motion-cache/s3/07_01.bvh",
+            "data/motion-cache/trimmed/s3_07_01_walk.bvh",
+            1,
+            316,
+        ),
+        (
+            "data/motion-cache/s3/77_02.bvh",
+            "data/motion-cache/trimmed/s3_77_02_standing.bvh",
+            1,
+            481,
+        ),
+        (
+            "data/motion-cache/s3/07_12.bvh",
+            "data/motion-cache/trimmed/s3_07_12_brisk.bvh",
+            1,
+            263,
+        ),
     ];
     for &(src, dst, s, e) in trims {
         write_trimmed_bvh(&repo_root.join(src), &repo_root.join(dst), s, e)?;
     }
 
     // 2. Initialize headless GPU renderer (report Terblokir cleanly if unavailable)
-    let mut renderer = RigRenderer::new()
-        .map_err(|e| format!("Terblokir: tidak ada adapter GPU ({})", e))?;
+    let mut renderer =
+        RigRenderer::new().map_err(|e| format!("Terblokir: tidak ada adapter GPU ({})", e))?;
     println!("GPU adapter: {}", renderer.adapter_summary());
 
     let out_dir = repo_root.join("scratch/m2_ab_blind");
@@ -376,9 +443,17 @@ fn run() -> Result<(), String> {
                 source_id: sc.source_id.to_string(),
                 clip_ids: sc.clip_ids.iter().map(|s| s.to_string()).collect(),
                 option_1_file: f1_name.clone(),
-                option_1_kind: if mocap_is_opt1 { format!("mocap:{}", sc.source_id) } else { "procedural".to_string() },
+                option_1_kind: if mocap_is_opt1 {
+                    format!("mocap:{}", sc.source_id)
+                } else {
+                    "procedural".to_string()
+                },
                 option_2_file: f2_name.clone(),
-                option_2_kind: if mocap_is_opt1 { "procedural".to_string() } else { format!("mocap:{}", sc.source_id) },
+                option_2_kind: if mocap_is_opt1 {
+                    "procedural".to_string()
+                } else {
+                    format!("mocap:{}", sc.source_id)
+                },
             });
 
             // Intentionally keep scene description generic (hide S2/S3 source hint in blind form)
@@ -392,7 +467,10 @@ fn run() -> Result<(), String> {
                 "| {} | {} | {} | `{}` | `{}` | | |\n",
                 pair_id, blind_scene, cam_name, f1_name, f2_name
             ));
-            println!("Rendered {} ({} / {}): {} vs {}", pair_id, blind_scene, cam_name, f1_name, f2_name);
+            println!(
+                "Rendered {} ({} / {}): {} vs {}",
+                pair_id, blind_scene, cam_name, f1_name, f2_name
+            );
         }
     }
 

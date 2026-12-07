@@ -24,7 +24,11 @@ use super::{
 use crate::cred_store::{ensure_fresh_credential, refresh_credential_source, CredentialEntry};
 use crate::paths::gen_id;
 
-pub(crate) async fn handle_antigravity_request(body: Value, model: &str, is_stream: bool) -> Response {
+pub(crate) async fn handle_antigravity_request(
+    body: Value,
+    model: &str,
+    is_stream: bool,
+) -> Response {
     let cred = match ensure_fresh_credential("antigravity").await {
         Some(c) => c,
         None => {
@@ -317,11 +321,10 @@ async fn handle_antigravity_with_cred(
                                 }
                             }
                         }
-                        if let Some(last_fr) = existing_parts
-                            .iter_mut()
-                            .rev()
-                            .find_map(|p| p.get_mut("functionResponse").and_then(|v| v.as_object_mut()))
-                        {
+                        if let Some(last_fr) = existing_parts.iter_mut().rev().find_map(|p| {
+                            p.get_mut("functionResponse")
+                                .and_then(|v| v.as_object_mut())
+                        }) {
                             if !media_parts.is_empty() {
                                 let arr = last_fr
                                     .entry("parts".to_string())
@@ -510,25 +513,26 @@ async fn handle_antigravity_with_cred(
         .build()
         .unwrap_or_default();
 
-    let mut resp = match client
-        .post(url)
-        .header("Authorization", format!("Bearer {}", cred.access_token))
-        .header("Content-Type", "application/json")
-        .header("Accept", "text/event-stream")
-        .header("User-Agent", ANTIGRAVITY_IDE_USER_AGENT)
-        .json(&agy_payload)
-        .send()
-        .await
-    {
-        Ok(r) => r,
-        Err(e) => {
-            return (
+    let mut resp =
+        match client
+            .post(url)
+            .header("Authorization", format!("Bearer {}", cred.access_token))
+            .header("Content-Type", "application/json")
+            .header("Accept", "text/event-stream")
+            .header("User-Agent", ANTIGRAVITY_IDE_USER_AGENT)
+            .json(&agy_payload)
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(e) => return (
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": { "message": format!("Antigravity request error: {}", e) } })),
+                Json(
+                    json!({ "error": { "message": format!("Antigravity request error: {}", e) } }),
+                ),
             )
-                .into_response()
-        }
-    };
+                .into_response(),
+        };
 
     // Only retry 401 token expiry; retrying 403 TOS_VIOLATION/forbidden causes anti-abuse bursts.
     if resp.status() == StatusCode::UNAUTHORIZED {
@@ -637,10 +641,8 @@ async fn handle_antigravity_with_cred(
                             remember_signature(&call_id, &sig);
                             remember_signature(&format!("fn:{}", name), &sig);
                         }
-                        let args_str = serde_json::to_string(
-                            fc.get("args").unwrap_or(&json!({})),
-                        )
-                        .unwrap_or_else(|_| "{}".to_string());
+                        let args_str = serde_json::to_string(fc.get("args").unwrap_or(&json!({})))
+                            .unwrap_or_else(|_| "{}".to_string());
                         let mut tc_val = json!({
                             "id": call_id,
                             "type": "function",
@@ -753,7 +755,11 @@ mod tests {
             Some(&json!("Bash"))
         );
 
-        let sent = captured.lock().expect("lock captured").pop().expect("captured payload");
+        let sent = captured
+            .lock()
+            .expect("lock captured")
+            .pop()
+            .expect("captured payload");
         assert!(sent.get("requestType").is_none());
         let sys_text = sent
             .pointer("/request/systemInstruction/parts/0/text")
@@ -778,8 +784,12 @@ mod tests {
             .pointer("/request/tools/0/functionDeclarations")
             .and_then(|v| v.as_array())
             .expect("functionDeclarations");
-        assert!(decls.iter().any(|d| d.get("name") == Some(&json!("Bash_ide"))));
-        assert!(decls.iter().any(|d| d.get("name") == Some(&json!("view_file"))));
+        assert!(decls
+            .iter()
+            .any(|d| d.get("name") == Some(&json!("Bash_ide"))));
+        assert!(decls
+            .iter()
+            .any(|d| d.get("name") == Some(&json!("view_file"))));
 
         server.abort();
     }
@@ -823,7 +833,14 @@ mod tests {
         });
         let url = format!("http://{}/v1internal:streamGenerateContent?alt=sse", addr);
 
-        let r1 = handle_antigravity_with_cred(cred.clone(), body.clone(), "gemini-2.5-flash", false, &url).await;
+        let r1 = handle_antigravity_with_cred(
+            cred.clone(),
+            body.clone(),
+            "gemini-2.5-flash",
+            false,
+            &url,
+        )
+        .await;
         assert_eq!(r1.status(), StatusCode::FORBIDDEN);
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
@@ -881,10 +898,15 @@ mod tests {
         });
         let url = format!("http://{}/v1internal:streamGenerateContent?alt=sse", addr);
 
-        let resp = handle_antigravity_with_cred(cred, body, "gemini-3.8-flash-high", false, &url).await;
+        let resp =
+            handle_antigravity_with_cred(cred, body, "gemini-3.8-flash-high", false, &url).await;
         assert_eq!(resp.status(), StatusCode::OK);
 
-        let sent = captured.lock().expect("lock captured").pop().expect("captured payload");
+        let sent = captured
+            .lock()
+            .expect("lock captured")
+            .pop()
+            .expect("captured payload");
         let parts = sent
             .pointer("/request/contents/0/parts")
             .and_then(|v| v.as_array())

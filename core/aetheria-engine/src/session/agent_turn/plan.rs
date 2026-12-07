@@ -108,10 +108,17 @@ pub struct TaskPlan {
 pub enum PlanValidationError {
     EmptyPlan,
     DuplicateNodeId(String),
-    MissingDependency { node: String, missing: String },
+    MissingDependency {
+        node: String,
+        missing: String,
+    },
     CyclicDependency(Vec<String>),
     VisualEvalMissingRenderDep(String),
-    InvalidArtifactPath { node: String, field: String, path: String },
+    InvalidArtifactPath {
+        node: String,
+        field: String,
+        path: String,
+    },
 }
 
 impl std::fmt::Display for PlanValidationError {
@@ -123,7 +130,11 @@ impl std::fmt::Display for PlanValidationError {
                 write!(f, "Node '{}' depends on unknown node '{}'", node, missing)
             }
             Self::CyclicDependency(cycle) => {
-                write!(f, "TaskPlan contains cyclic dependency: {}", cycle.join(" -> "))
+                write!(
+                    f,
+                    "TaskPlan contains cyclic dependency: {}",
+                    cycle.join(" -> ")
+                )
             }
             Self::VisualEvalMissingRenderDep(node) => write!(
                 f,
@@ -166,9 +177,17 @@ pub fn synthesize_intent(goal: &str, context: &ProjectContextSlice) -> Intent {
     {
         domains.push(IntentDomain::Vfx);
     }
-    if ["style", "referensi", "reference", "komposisi", "composition", "lighting", "contrast"]
-        .iter()
-        .any(|k| lower.contains(k))
+    if [
+        "style",
+        "referensi",
+        "reference",
+        "komposisi",
+        "composition",
+        "lighting",
+        "contrast",
+    ]
+    .iter()
+    .any(|k| lower.contains(k))
     {
         domains.push(IntentDomain::Composition);
     }
@@ -203,8 +222,12 @@ pub fn synthesize_intent(goal: &str, context: &ProjectContextSlice) -> Intent {
     if !context.open {
         missing_info.push("active_workspace".to_string());
         ambiguities.push(Ambiguity {
-            question: "No project workspace is currently open. Where should changes be saved?".to_string(),
-            options: vec!["Select active project folder".to_string(), "Create new project".to_string()],
+            question: "No project workspace is currently open. Where should changes be saved?"
+                .to_string(),
+            options: vec![
+                "Select active project folder".to_string(),
+                "Create new project".to_string(),
+            ],
             blocking: true,
         });
     }

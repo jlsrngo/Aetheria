@@ -18,12 +18,12 @@ pub mod asset_ops;
 pub mod asset_registry;
 pub mod assets;
 pub mod builtin_runtime;
-pub mod character_preview;
-pub mod character_style;
-pub mod compositional_kernel;
 pub(crate) mod cdp_pool;
 pub mod cdp_ws;
+pub mod character_preview;
+pub mod character_style;
 pub mod composition_scanner;
+pub mod compositional_kernel;
 pub mod compositions;
 pub mod feature_selector;
 pub mod ffmpeg_pipeline;
@@ -154,10 +154,7 @@ pub fn router() -> Router {
             "/api/studio/rig/presets",
             get(rig_bridge::handle_rig_presets),
         )
-        .route(
-            "/api/studio/rig/clips",
-            get(rig_bridge::handle_rig_clips),
-        )
+        .route("/api/studio/rig/clips", get(rig_bridge::handle_rig_clips))
         .route(
             "/api/studio/rig/preview",
             get(rig_bridge::handle_rig_preview).post(rig_bridge::handle_rig_preview_post),
@@ -174,10 +171,7 @@ pub fn router() -> Router {
             "/api/studio/rig/spec",
             get(rig_bridge::handle_rig_spec_get).post(rig_bridge::handle_rig_spec_save),
         )
-        .route(
-            "/api/studio/rig/qa",
-            post(rig_bridge::handle_rig_qa),
-        )
+        .route("/api/studio/rig/qa", post(rig_bridge::handle_rig_qa))
         // 5. Creative AI Script-to-Composition Orchestrator
         .route(
             "/api/studio/generate-script",

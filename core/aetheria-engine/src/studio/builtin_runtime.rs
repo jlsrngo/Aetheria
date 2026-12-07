@@ -5,22 +5,27 @@
 pub const THREE_MIN_JS: &str = include_str!("../../assets/script/three.min.js");
 
 /// Embedded Aetheria Motion runtime (`window.AM`) fallback when disk `apps/public` is absent.
-pub const AETHERIA_MOTION_JS: &str = include_str!("../../../../apps/public/script/aetheria-motion.js");
+pub const AETHERIA_MOTION_JS: &str =
+    include_str!("../../../../apps/public/script/aetheria-motion.js");
 
 /// Embedded Modular WebGL2 Post-Processing runtime (`window.AetheriaPost`) fallback when disk `apps/public` is absent.
 pub const AETHERIA_POST_JS: &str = include_str!("../../../../apps/public/script/aetheria-post.js");
 
 /// Embedded Universal Layer Compositor & Camera Adapter (`window.AetheriaStage`) fallback when disk `apps/public` is absent.
-pub const AETHERIA_STAGE_JS: &str = include_str!("../../../../apps/public/script/aetheria-stage.js");
+pub const AETHERIA_STAGE_JS: &str =
+    include_str!("../../../../apps/public/script/aetheria-stage.js");
 
 /// Embedded After Effects Keyframe & Speed-Graph Track Engine (`window.AetheriaTracks`) fallback when disk `apps/public` is absent.
-pub const AETHERIA_TRACKS_JS: &str = include_str!("../../../../apps/public/script/aetheria-tracks.js");
+pub const AETHERIA_TRACKS_JS: &str =
+    include_str!("../../../../apps/public/script/aetheria-tracks.js");
 
 /// Embedded Additive Behaviors, Wiggle & Loop Engine (`window.AetheriaBehaviors`) fallback when disk `apps/public` is absent.
-pub const AETHERIA_BEHAVIORS_JS: &str = include_str!("../../../../apps/public/script/aetheria-behaviors.js");
+pub const AETHERIA_BEHAVIORS_JS: &str =
+    include_str!("../../../../apps/public/script/aetheria-behaviors.js");
 
 /// Embedded AE Text Animator Selectors & Vector Path Operators (`window.AetheriaShapesText`) fallback when disk `apps/public` is absent.
-pub const AETHERIA_SHAPES_TEXT_JS: &str = include_str!("../../../../apps/public/script/aetheria-shapes-text.js");
+pub const AETHERIA_SHAPES_TEXT_JS: &str =
+    include_str!("../../../../apps/public/script/aetheria-shapes-text.js");
 
 /// Embedded Declarative Story Core runtime (`window.StoryCore`) fallback when disk `apps/public` is absent.
 pub const STORY_CORE_JS: &str = include_str!("../../../../apps/public/script/story-core.js");
@@ -250,8 +255,7 @@ fn extract_src_attr<'a>(open_tag: &'a str, open_lower: &str) -> Option<(usize, u
     let mut pos = 0;
     while let Some(idx) = open_lower[pos..].find("src") {
         let attr_idx = pos + idx;
-        let prev_ok = attr_idx == 0
-            || open_lower.as_bytes()[attr_idx - 1].is_ascii_whitespace();
+        let prev_ok = attr_idx == 0 || open_lower.as_bytes()[attr_idx - 1].is_ascii_whitespace();
         let after_src = &open_lower[attr_idx + 3..];
         let after_trimmed = after_src.trim_start();
         if prev_ok && after_trimmed.starts_with('=') {
@@ -306,7 +310,9 @@ mod tests {
         assert!(is_builtin_behaviors_path("/script/aetheria-behaviors.js"));
         assert!(is_vendor_script_name("aetheria-behaviors.js"));
         assert!(AETHERIA_SHAPES_TEXT_JS.contains("AetheriaShapesText"));
-        assert!(is_builtin_shapes_text_path("/script/aetheria-shapes-text.js"));
+        assert!(is_builtin_shapes_text_path(
+            "/script/aetheria-shapes-text.js"
+        ));
         assert!(is_vendor_script_name("aetheria-shapes-text.js"));
     }
 

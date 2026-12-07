@@ -64,8 +64,12 @@ fn default_profile_version() -> u32 {
 
 impl ModelProfileSpec {
     pub fn load_from_file(path: &Path) -> Result<Self, String> {
-        let meta = std::fs::metadata(path)
-            .map_err(|e| format!("[PERIKSA] Gagal membaca metadata profil {}: {e}", path.display()))?;
+        let meta = std::fs::metadata(path).map_err(|e| {
+            format!(
+                "[PERIKSA] Gagal membaca metadata profil {}: {e}",
+                path.display()
+            )
+        })?;
         if meta.len() as usize > MAX_PROFILE_BYTES {
             return Err(format!(
                 "[PERIKSA] Ukuran profil {} ({} byte) melebihi batas {} byte",
@@ -76,8 +80,12 @@ impl ModelProfileSpec {
         }
         let raw = std::fs::read_to_string(path)
             .map_err(|e| format!("[PERIKSA] Gagal membaca profil {}: {e}", path.display()))?;
-        let spec: Self = serde_json::from_str(&raw)
-            .map_err(|e| format!("[PERIKSA] JSON profil tidak valid ({}): {e}", path.display()))?;
+        let spec: Self = serde_json::from_str(&raw).map_err(|e| {
+            format!(
+                "[PERIKSA] JSON profil tidak valid ({}): {e}",
+                path.display()
+            )
+        })?;
         spec.validate()?;
         Ok(spec)
     }
@@ -175,7 +183,9 @@ pub(crate) fn apply_profile_secondary_nodes(
                     model
                         .nodes
                         .iter()
-                        .find(|cn| cn.parent == Some(ui) && cn.name.to_ascii_lowercase().contains(&fo_l))
+                        .find(|cn| {
+                            cn.parent == Some(ui) && cn.name.to_ascii_lowercase().contains(&fo_l)
+                        })
                         .map(|cn| (model.rest_world_rots[ui] * cn.rest_t).normalize_or_zero())
                 })
                 .filter(|d| d.length_squared() > 0.5)
@@ -183,7 +193,8 @@ pub(crate) fn apply_profile_secondary_nodes(
         })
         .unwrap_or(Quat::IDENTITY);
 
-    let is_walk_act = action_name.eq_ignore_ascii_case("walk") || action_name.eq_ignore_ascii_case("run");
+    let is_walk_act =
+        action_name.eq_ignore_ascii_case("walk") || action_name.eq_ignore_ascii_case("run");
     let is_joy_dance = action_name.eq_ignore_ascii_case("joy_dance");
     let bag_bounce = if is_joy_dance {
         (global_t * 14.4 - 0.35).sin() * 0.11
@@ -204,7 +215,11 @@ pub(crate) fn apply_profile_secondary_nodes(
         let nm = node.name.to_ascii_lowercase();
         let rule = profile.secondary_nodes.iter().find(|r| {
             let pat = r.pattern.to_ascii_lowercase();
-            if r.exact { nm == pat } else { nm.contains(&pat) }
+            if r.exact {
+                nm == pat
+            } else {
+                nm.contains(&pat)
+            }
         });
         let Some(rule) = rule else { continue };
 
@@ -214,7 +229,13 @@ pub(crate) fn apply_profile_secondary_nodes(
                 false,
             ),
             SecondaryNodeKind::RopePendulum => {
-                let depth = if nm.contains(".002") { 2.0 } else if nm.contains(".001") { 1.0 } else { 0.0 };
+                let depth = if nm.contains(".002") {
+                    2.0
+                } else if nm.contains(".001") {
+                    1.0
+                } else {
+                    0.0
+                };
                 let side = if nm.contains("_l") { 1.0 } else { -1.0 };
                 let rope_w = (global_t * 2.6 - depth * 0.55 + side * 0.7).sin();
                 let walk_amp = if is_walk_act { 0.16 } else { 0.08 };
@@ -242,7 +263,12 @@ pub(crate) fn apply_profile_secondary_nodes(
                 )
             }
             SecondaryNodeKind::PoleSway => (
-                Quat::from_euler(EulerRot::YXZ, r_s0 * 0.08 + bag_sway * 0.6, r_b0 * 0.06 + bag_bounce, r_b0 * 0.05),
+                Quat::from_euler(
+                    EulerRot::YXZ,
+                    r_s0 * 0.08 + bag_sway * 0.6,
+                    r_b0 * 0.06 + bag_bounce,
+                    r_b0 * 0.05,
+                ),
                 false,
             ),
             SecondaryNodeKind::ShoulderSweep => (
@@ -290,7 +316,8 @@ pub(crate) fn apply_profile_secondary_nodes(
         } else {
             parent_rest_world_r
         };
-        let delta_parent_local = (eff_parent_rest.inverse() * world_delta * eff_parent_rest).normalize();
+        let delta_parent_local =
+            (eff_parent_rest.inverse() * world_delta * eff_parent_rest).normalize();
         node_r[ni] = (delta_parent_local * model.nodes[ni].rest_r).normalize();
         handled[ni] = true;
     }

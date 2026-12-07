@@ -5,6 +5,7 @@
 //! -> UniversalMotionRuntime / FilmTimeline / render_cache / film_qc` without
 //! creating a second motion runtime or duplicate JSON format.
 
+use axum::{http::StatusCode, response::IntoResponse, Json};
 use motion_core::{
     coordinate_motion_claims, migrate_universal_motion_json, validate_universal_motion_doc,
     AttachmentSpec, BlendMode, CameraTrackingExtensionSpec, CoordinatedExecutionPlan,
@@ -15,7 +16,6 @@ use motion_core::{
     UniversalObject, UniversalTarget, UniversalTimelineItem, CURRENT_SCHEMA_VERSION,
     UNIVERSAL_MOTION_SCHEMA,
 };
-use axum::{http::StatusCode, response::IntoResponse, Json};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -80,7 +80,11 @@ fn build_extensions_from_intent(
                 PhysicsMode::PropOnly
             },
             collision_layer: Some("default_scene".to_string()),
-            intent_ref: intent.props.iter().find(|p| p.physics_body).map(|p| p.id.clone()),
+            intent_ref: intent
+                .props
+                .iter()
+                .find(|p| p.physics_body)
+                .map(|p| p.id.clone()),
         })
     } else {
         None
@@ -146,7 +150,10 @@ fn build_extensions_from_intent(
     let camera_tracking = if has_cap(plan, MotionCapabilityId::CameraTracking) {
         Some(CameraTrackingExtensionSpec {
             follow_target_id: first_actor.map(|a| a.id.clone()),
-            framing: intent.camera_goal.clone().or_else(|| Some("medium_follow".into())),
+            framing: intent
+                .camera_goal
+                .clone()
+                .or_else(|| Some("medium_follow".into())),
             lead_sec: Some(0.18),
             axis_180_deg: true,
         })
@@ -327,10 +334,7 @@ fn synthesize_doc_from_intent(
             }),
             transform: None,
             path_points: if base_action != "idle" {
-                vec![
-                    actor.transform.pos.unwrap_or([0.0, 0.0, 0.0]),
-                    end_pos,
-                ]
+                vec![actor.transform.pos.unwrap_or([0.0, 0.0, 0.0]), end_pos]
             } else {
                 Vec::new()
             },
@@ -350,7 +354,10 @@ fn synthesize_doc_from_intent(
                 action: Some(UniversalAction {
                     name: "enter".to_string(),
                     target: None,
-                    params: HashMap::from([("layer".to_string(), Value::String("overlay".to_string()))]),
+                    params: HashMap::from([(
+                        "layer".to_string(),
+                        Value::String("overlay".to_string()),
+                    )]),
                 }),
                 transform: Some(TransformSpec {
                     pos: Some([0.0, 0.0, 0.0]),
@@ -430,7 +437,9 @@ pub fn derive_motion_claims_from_doc(
                     .as_ref()
                     .and_then(|a| a.params.get("layer"))
                     .and_then(Value::as_str)
-                    .is_some_and(|l| l.eq_ignore_ascii_case("overlay") || l.eq_ignore_ascii_case("additive"));
+                    .is_some_and(|l| {
+                        l.eq_ignore_ascii_case("overlay") || l.eq_ignore_ascii_case("additive")
+                    });
                 claims.push(MotionClaim {
                     claim_id: format!("claim_tl_{}_{}", idx, item.id),
                     entity_id: item.target_id.clone(),
@@ -439,7 +448,11 @@ pub fn derive_motion_claims_from_doc(
                     } else {
                         source
                     },
-                    joints: vec![JointGroup::Root, JointGroup::LowerBody, JointGroup::SpineHead],
+                    joints: vec![
+                        JointGroup::Root,
+                        JointGroup::LowerBody,
+                        JointGroup::SpineHead,
+                    ],
                     from_t: item.t[0],
                     to_t: item.t[1],
                     blend_mode: if is_additive {
@@ -564,7 +577,9 @@ pub fn derive_motion_claims_from_doc(
                 });
             }
         }
-        if ext.secondary.is_some() || plan.is_some_and(|p| has_cap(p, MotionCapabilityId::SpringSecondary)) {
+        if ext.secondary.is_some()
+            || plan.is_some_and(|p| has_cap(p, MotionCapabilityId::SpringSecondary))
+        {
             if let Some(actor) = doc.actors.first() {
                 claims.push(MotionClaim {
                     claim_id: format!("claim_secondary_{}", actor.id),
@@ -602,7 +617,9 @@ pub fn derive_motion_claims_from_doc(
 }
 
 /// Validates a standalone `UniversalMotionDoc` through the coordinator (`film_qc` adapter).
-pub fn validate_orchestrated_doc(doc: &UniversalMotionDoc) -> Result<CoordinatedExecutionPlan, String> {
+pub fn validate_orchestrated_doc(
+    doc: &UniversalMotionDoc,
+) -> Result<CoordinatedExecutionPlan, String> {
     validate_universal_motion_doc(doc)?;
     let claims = derive_motion_claims_from_doc(doc, None);
     coordinate_motion_claims(&claims)
@@ -610,7 +627,9 @@ pub fn validate_orchestrated_doc(doc: &UniversalMotionDoc) -> Result<Coordinated
 
 /// Single authoritative entry point coordinating feature selection, contract synthesis,
 /// conflict resolution, and unified `UniversalMotionRuntime` frame evaluation.
-pub fn orchestrate_motion(req: OrchestrateMotionRequest) -> Result<OrchestratedMotionOutput, String> {
+pub fn orchestrate_motion(
+    req: OrchestrateMotionRequest,
+) -> Result<OrchestratedMotionOutput, String> {
     let duration = req.duration_sec.unwrap_or(3.0);
     if !duration.is_finite() || !(0.1..=120.0).contains(&duration) {
         return Err(format!(
@@ -666,7 +685,8 @@ pub fn orchestrate_and_compile_to_workspace(
     let out = orchestrate_motion(req)?;
     let val = serde_json::to_value(&out.doc)
         .map_err(|e| format!("[PERIKSA] failed serializing doc: {}", e))?;
-    let compiled = compile_universal_motion_to_workspace(workspace_dir, project, val, width, height)?;
+    let compiled =
+        compile_universal_motion_to_workspace(workspace_dir, project, val, width, height)?;
     Ok((out, compiled))
 }
 
@@ -676,7 +696,9 @@ pub async fn handle_motion_capabilities() -> impl IntoResponse {
 }
 
 /// `POST /api/studio/motion/orchestrate`
-pub async fn handle_motion_orchestrate(Json(req): Json<OrchestrateMotionRequest>) -> impl IntoResponse {
+pub async fn handle_motion_orchestrate(
+    Json(req): Json<OrchestrateMotionRequest>,
+) -> impl IntoResponse {
     match orchestrate_motion(req) {
         Ok(res) => (StatusCode::OK, Json(json!({ "ok": true, "result": res }))),
         Err(err) => (
@@ -725,12 +747,25 @@ mod tests {
         };
 
         let res = orchestrate_motion(req).expect("unified orchestration succeeds");
-        assert!(res.selected_engine_ids.contains(&"engine.locomotion".to_string()));
-        assert!(res.selected_engine_ids.contains(&"engine.facial_lipsync".to_string()));
-        assert!(res.selected_engine_ids.contains(&"engine.camera_3d".to_string()));
-        assert!(res.selected_engine_ids.contains(&"engine.html_am".to_string()));
+        assert!(res
+            .selected_engine_ids
+            .contains(&"engine.locomotion".to_string()));
+        assert!(res
+            .selected_engine_ids
+            .contains(&"engine.facial_lipsync".to_string()));
+        assert!(res
+            .selected_engine_ids
+            .contains(&"engine.camera_3d".to_string()));
+        assert!(res
+            .selected_engine_ids
+            .contains(&"engine.html_am".to_string()));
         assert_eq!(res.coordinated_plan.arbitrations.len(), 1);
-        assert!(res.doc.extensions.as_ref().and_then(|e| e.facial.as_ref()).is_some());
+        assert!(res
+            .doc
+            .extensions
+            .as_ref()
+            .and_then(|e| e.facial.as_ref())
+            .is_some());
         assert!(res
             .snapshot
             .domains

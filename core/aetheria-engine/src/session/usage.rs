@@ -328,7 +328,8 @@ mod tests {
 
     #[test]
     fn test_tiered_pricing_above_200k_k10() {
-        let raw = json!({ "prompt_tokens": 210000, "completion_tokens": 1000, "total_tokens": 211000 });
+        let raw =
+            json!({ "prompt_tokens": 210000, "completion_tokens": 1000, "total_tokens": 211000 });
         let rec = record_step_usage(Some(&raw), &parity_tiers()).expect("usage present");
         assert!((rec.cost - 0.424).abs() < 1e-12);
     }
@@ -382,10 +383,10 @@ mod tests {
             "prompt_tokens_details": { "cache_write_tokens": 1500 },
             "completion_tokens": 300
         });
-        let rec2 = record_step_usage(Some(&raw_top_cached), &parity_tiers()).expect("usage present");
+        let rec2 =
+            record_step_usage(Some(&raw_top_cached), &parity_tiers()).expect("usage present");
         assert_eq!(rec2.tokens.cache.read, 10000);
         assert_eq!(rec2.tokens.cache.write, 1500);
         assert_eq!(rec2.tokens.input, 500);
     }
 }
-

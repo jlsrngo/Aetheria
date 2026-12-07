@@ -3,9 +3,9 @@
 
 use serde_json::{json, Value};
 
-use std::path::Path;
 use super::{resolve_isolated_path, resolve_writable_isolated_path};
 use crate::session::message::emit_event;
+use std::path::Path;
 
 pub fn validate_root_tsx_imports(file_path: &Path, content: &str) -> Result<(), String> {
     if !file_path
@@ -123,10 +123,7 @@ pub fn execute_write(session_id: &str, workspace_dir: &str, arguments: &Value) -
         .or_else(|| arguments.get("target"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let Some(content) = arguments
-        .get("content")
-        .and_then(|v| v.as_str())
-    else {
+    let Some(content) = arguments.get("content").and_then(|v| v.as_str()) else {
         return json!({
             "ok": false,
             "empty": true,
@@ -139,7 +136,10 @@ pub fn execute_write(session_id: &str, workspace_dir: &str, arguments: &Value) -
     };
     if arguments.get("_note").is_some()
         || content.contains("[historical content omitted")
-        || (content.trim().is_empty() && resolve_isolated_path(workspace_dir, fp).map(|p| p.is_file()).unwrap_or(false))
+        || (content.trim().is_empty()
+            && resolve_isolated_path(workspace_dir, fp)
+                .map(|p| p.is_file())
+                .unwrap_or(false))
     {
         return json!({
             "ok": false,
@@ -163,7 +163,12 @@ pub fn execute_write(session_id: &str, workspace_dir: &str, arguments: &Value) -
             }
             let (resolved_rel, film_root_rel) =
                 super::path_guard::resolve_film_display_info(workspace_dir, &p);
-            crate::files::record_document_change(workspace_dir, &resolved_rel, &before_content, content);
+            crate::files::record_document_change(
+                workspace_dir,
+                &resolved_rel,
+                &before_content,
+                content,
+            );
             let write_res = std::fs::write(&p, content);
             match write_res {
                 Ok(_) => {
@@ -211,7 +216,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("script")).unwrap();
         let scene_path = dir.join("script").join("scene1.js");
-        std::fs::write(&scene_path, "window.AM.registerScene('scene1', function() {});").unwrap();
+        std::fs::write(
+            &scene_path,
+            "window.AM.registerScene('scene1', function() {});",
+        )
+        .unwrap();
 
         let dir_str = dir.to_string_lossy().to_string();
         let res_missing = execute_write(
@@ -222,7 +231,10 @@ mod tests {
         assert_eq!(res_missing.get("ok").and_then(|v| v.as_bool()), Some(false));
         assert!(res_missing.get("error").is_some());
         let preserved = std::fs::read_to_string(&scene_path).unwrap();
-        assert!(preserved.contains("registerScene"), "existing file must not be wiped to 0 bytes");
+        assert!(
+            preserved.contains("registerScene"),
+            "existing file must not be wiped to 0 bytes"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -254,14 +266,41 @@ mod tests {
         let html = lines.join("\n");
 
         let dir_str = dir.to_string_lossy().to_string();
-        let res = execute_write("ses_idx", &dir_str, &json!({ "filePath": "index.html", "content": html }));
+        let res = execute_write(
+            "ses_idx",
+            &dir_str,
+            &json!({ "filePath": "index.html", "content": html }),
+        );
         assert_eq!(res.get("ok").and_then(|v| v.as_bool()), Some(true));
-        let idx = res.get("lineIndex").and_then(|v| v.as_array()).expect("lineIndex should be present");
-        let joined = idx.iter().filter_map(|v| v.as_str()).collect::<Vec<_>>().join("\n");
-        assert!(joined.contains("window.__filmMeta"), "missing __filmMeta anchor: {}", joined);
-        assert!(joined.contains("SCENE 1"), "missing SCENE 1 anchor: {}", joined);
-        assert!(joined.contains("function renderScene2"), "missing renderScene2 anchor: {}", joined);
-        assert!(joined.contains("window.renderAt"), "missing renderAt anchor: {}", joined);
+        let idx = res
+            .get("lineIndex")
+            .and_then(|v| v.as_array())
+            .expect("lineIndex should be present");
+        let joined = idx
+            .iter()
+            .filter_map(|v| v.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(
+            joined.contains("window.__filmMeta"),
+            "missing __filmMeta anchor: {}",
+            joined
+        );
+        assert!(
+            joined.contains("SCENE 1"),
+            "missing SCENE 1 anchor: {}",
+            joined
+        );
+        assert!(
+            joined.contains("function renderScene2"),
+            "missing renderScene2 anchor: {}",
+            joined
+        );
+        assert!(
+            joined.contains("window.renderAt"),
+            "missing renderAt anchor: {}",
+            joined
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

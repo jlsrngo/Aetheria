@@ -85,7 +85,10 @@ fn score_text(record: &ReferenceRecord, needle: &str) -> f64 {
     let title = record.name.to_ascii_lowercase();
     let tags = record.tags.join(" ").to_ascii_lowercase();
     let notes = record.notes.as_deref().unwrap_or("").to_ascii_lowercase();
-    let path_words = record.path.replace(['/', '_', '-', '.'], " ").to_ascii_lowercase();
+    let path_words = record
+        .path
+        .replace(['/', '_', '-', '.'], " ")
+        .to_ascii_lowercase();
     let k1 = 1.2f64;
     let mut score_sum = 0.0f64;
     for tl in &terms {
@@ -159,7 +162,14 @@ pub fn search_reference_notes(
             .and_then(|s| s.to_str())
             .unwrap_or("note")
             .to_string();
-        let snippet: String = body.lines().take(4).collect::<Vec<_>>().join(" ").chars().take(240).collect();
+        let snippet: String = body
+            .lines()
+            .take(4)
+            .collect::<Vec<_>>()
+            .join(" ")
+            .chars()
+            .take(240)
+            .collect();
         hits.push(ReferenceNoteHit {
             path: rel,
             title,
@@ -177,7 +187,12 @@ pub fn search_reference_notes(
     hits
 }
 
-fn resolve_query_fingerprint(ws_root: &Path, ws_str: &str, sim: &str, records: &[ReferenceRecord]) -> Option<VisualFingerprint> {
+fn resolve_query_fingerprint(
+    ws_root: &Path,
+    ws_str: &str,
+    sim: &str,
+    records: &[ReferenceRecord],
+) -> Option<VisualFingerprint> {
     let target_rel = records
         .iter()
         .find(|r| r.id == sim)
@@ -193,7 +208,10 @@ fn resolve_query_fingerprint(ws_root: &Path, ws_str: &str, sim: &str, records: &
 }
 
 /// Executes deterministic weighted reference retrieval (`0.65 * text + 0.35 * visual`).
-pub fn search_references(workspace_dir: &str, query: &ReferenceQuery) -> Result<Vec<ReferenceHit>, String> {
+pub fn search_references(
+    workspace_dir: &str,
+    query: &ReferenceQuery,
+) -> Result<Vec<ReferenceHit>, String> {
     let ws_root = resolve_workspace_root(Some(workspace_dir))?;
     let records = rescan_workspace_references(workspace_dir, &ws_root)?;
 
@@ -202,7 +220,11 @@ pub fn search_references(workspace_dir: &str, query: &ReferenceQuery) -> Result<
         .as_deref()
         .and_then(|s| resolve_query_fingerprint(&ws_root, workspace_dir, s, &records));
 
-    let text_needle = query.text.as_deref().map(str::trim).filter(|s| !s.is_empty());
+    let text_needle = query
+        .text
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     let mut hits = Vec::new();
 
     for rec in records {
@@ -301,9 +323,18 @@ pub fn execute_search_references(workspace_dir: &str, args: &Value) -> Value {
     let q = ReferenceQuery {
         text,
         kinds,
-        min_width: args.get("minWidth").and_then(Value::as_u64).map(|n| n as u32),
-        max_width: args.get("maxWidth").and_then(Value::as_u64).map(|n| n as u32),
-        max_colors: args.get("maxColors").and_then(Value::as_u64).map(|n| n as u32),
+        min_width: args
+            .get("minWidth")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32),
+        max_width: args
+            .get("maxWidth")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32),
+        max_colors: args
+            .get("maxColors")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32),
         similar_to_path: args
             .get("similarTo")
             .or_else(|| args.get("similar_to"))
@@ -413,8 +444,16 @@ mod tests {
         let p_b = ws.join("dup_b.png");
         write_test_png(&p_a, 8, 8, 10, 200, 50);
         write_test_png(&p_b, 8, 8, 10, 200, 50);
-        let add1 = exec_ref_mgmt(&ws_str, "add_reference", &json!({"path":"dup_a.png","name":"A"}));
-        let add2 = exec_ref_mgmt(&ws_str, "add_reference", &json!({"path":"dup_b.png","name":"B"}));
+        let add1 = exec_ref_mgmt(
+            &ws_str,
+            "add_reference",
+            &json!({"path":"dup_a.png","name":"A"}),
+        );
+        let add2 = exec_ref_mgmt(
+            &ws_str,
+            "add_reference",
+            &json!({"path":"dup_b.png","name":"B"}),
+        );
         assert_eq!(add1["ok"], true);
         assert_eq!(add2["deduplicated"], true);
 
@@ -428,7 +467,14 @@ mod tests {
         std::fs::create_dir_all(ws.join("ref")).unwrap();
         let ws_str = ws.to_string_lossy().to_string();
 
-        write_test_png(&ws.join(".aetheria/references/slime_jump.png"), 12, 12, 30, 210, 80);
+        write_test_png(
+            &ws.join(".aetheria/references/slime_jump.png"),
+            12,
+            12,
+            30,
+            210,
+            80,
+        );
         std::fs::write(
             ws.join("ref/shading_guide.md"),
             "# Shading Rules\nAlways use crisp top-left rim highlight for slime poses.",

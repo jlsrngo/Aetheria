@@ -19,11 +19,20 @@ fn fill_oval(pm: &mut Pixmap, cx: f32, cy: f32, rx: f32, ry: f32, paint: &Paint,
 
 pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option<usize>, String> {
     match op {
-        PaintOp::BrushStroke { points, color, width, taper, opacity } => {
+        PaintOp::BrushStroke {
+            points,
+            color,
+            width,
+            taper,
+            opacity,
+        } => {
             if points.len() < 2 || points.len() > 128 {
                 return Err(format!("[PERIKSA] {prefix}.points harus 2..=128 titik"));
             }
-            if points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
+            if points
+                .iter()
+                .any(|p| !p[0].is_finite() || !p[1].is_finite())
+            {
                 return Err(format!("[PERIKSA] {prefix}.points mengandung NaN/Inf"));
             }
             parse_hex_color(color, &format!("{prefix}.color"))?;
@@ -38,7 +47,13 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             }
             Ok(Some(1))
         }
-        PaintOp::Wash { cx, cy, r, color, opacity } => {
+        PaintOp::Wash {
+            cx,
+            cy,
+            r,
+            color,
+            opacity,
+        } => {
             if !cx.is_finite() || !cy.is_finite() || !r.is_finite() || *r <= 0.0 || *r > 1024.0 {
                 return Err(format!("[PERIKSA] {prefix} wash cx/cy/r tidak valid"));
             }
@@ -48,33 +63,75 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             parse_hex_color(color, &format!("{prefix}.color"))?;
             Ok(Some(1))
         }
-        PaintOp::Hatch { x: _, y: _, w, h, spacing, angle_deg, color, stroke_w, cross: _ } => {
+        PaintOp::Hatch {
+            x: _,
+            y: _,
+            w,
+            h,
+            spacing,
+            angle_deg,
+            color,
+            stroke_w,
+            cross: _,
+        } => {
             if !w.is_finite() || !h.is_finite() || *w <= 0.0 || *h <= 0.0 {
                 return Err(format!("[PERIKSA] {prefix}.w/h hatch harus > 0"));
             }
             if !spacing.is_finite() || *spacing < 2.0 || *spacing > 256.0 {
                 return Err(format!("[PERIKSA] {prefix}.spacing harus [2; 256]"));
             }
-            if !angle_deg.is_finite() || !stroke_w.is_finite() || *stroke_w <= 0.0 || *stroke_w > 32.0 {
-                return Err(format!("[PERIKSA] {prefix} hatch angle/strokeW tidak valid"));
+            if !angle_deg.is_finite()
+                || !stroke_w.is_finite()
+                || *stroke_w <= 0.0
+                || *stroke_w > 32.0
+            {
+                return Err(format!(
+                    "[PERIKSA] {prefix} hatch angle/strokeW tidak valid"
+                ));
             }
             parse_hex_color(color, &format!("{prefix}.color"))?;
             Ok(Some(1))
         }
-        PaintOp::Stitch { points, color, dash_len, gap_len, stroke_w } => {
+        PaintOp::Stitch {
+            points,
+            color,
+            dash_len,
+            gap_len,
+            stroke_w,
+        } => {
             if points.len() < 2 || points.len() > 128 {
                 return Err(format!("[PERIKSA] {prefix}.points stitch harus 2..=128"));
             }
-            if points.iter().any(|p| !p[0].is_finite() || !p[1].is_finite()) {
-                return Err(format!("[PERIKSA] {prefix}.points stitch mengandung NaN/Inf"));
+            if points
+                .iter()
+                .any(|p| !p[0].is_finite() || !p[1].is_finite())
+            {
+                return Err(format!(
+                    "[PERIKSA] {prefix}.points stitch mengandung NaN/Inf"
+                ));
             }
-            if !dash_len.is_finite() || *dash_len <= 0.5 || !gap_len.is_finite() || *gap_len <= 0.5 || !stroke_w.is_finite() || *stroke_w <= 0.0 {
-                return Err(format!("[PERIKSA] {prefix} stitch dashLen/gapLen/strokeW harus > 0.5"));
+            if !dash_len.is_finite()
+                || *dash_len <= 0.5
+                || !gap_len.is_finite()
+                || *gap_len <= 0.5
+                || !stroke_w.is_finite()
+                || *stroke_w <= 0.0
+            {
+                return Err(format!(
+                    "[PERIKSA] {prefix} stitch dashLen/gapLen/strokeW harus > 0.5"
+                ));
             }
             parse_hex_color(color, &format!("{prefix}.color"))?;
             Ok(Some(1))
         }
-        PaintOp::FacePreset { eye_style: _, iris_color, lash_weight, blush_strength, brow_angle, mouth_shape: _ } => {
+        PaintOp::FacePreset {
+            eye_style: _,
+            iris_color,
+            lash_weight,
+            blush_strength,
+            brow_angle,
+            mouth_shape: _,
+        } => {
             parse_hex_color(iris_color, &format!("{prefix}.irisColor"))?;
             if !lash_weight.is_finite() || *lash_weight < 0.2 || *lash_weight > 4.0 {
                 return Err(format!("[PERIKSA] {prefix}.lashWeight harus [0.2; 4.0]"));
@@ -91,21 +148,37 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
     }
 }
 
-pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform) -> Result<bool, String> {
+pub(crate) fn execute_painterly_op(
+    pm: &mut Pixmap,
+    op: &PaintOp,
+    xf: Transform,
+) -> Result<bool, String> {
     match op {
-        PaintOp::BrushStroke { points, color, width, taper, opacity } => {
+        PaintOp::BrushStroke {
+            points,
+            color,
+            width,
+            taper,
+            opacity,
+        } => {
             let c = parse_hex_color(color, "brush.color")?;
             let raw: Vec<Vec2> = points.iter().map(|&p| Vec2::from_array(p)).collect();
             let smooth = smooth_polyline_2d(&raw, 4);
             let mut paint = Paint::default();
-            paint.set_color_rgba8(c.red().mul_add(255.0, 0.0) as u8, (c.green() * 255.0) as u8, (c.blue() * 255.0) as u8, (c.alpha() * *opacity * 255.0).round() as u8);
+            paint.set_color_rgba8(
+                c.red().mul_add(255.0, 0.0) as u8,
+                (c.green() * 255.0) as u8,
+                (c.blue() * 255.0) as u8,
+                (c.alpha() * *opacity * 255.0).round() as u8,
+            );
             paint.anti_alias = true;
             for i in 0..smooth.len().saturating_sub(1) {
                 let a = smooth[i];
                 let b = smooth[i + 1];
                 let steps = (a.distance(b) / 1.5).ceil().clamp(1.0, 48.0) as usize;
                 for s in 0..=steps {
-                    let frac = (i as f32 + s as f32 / steps as f32) / (smooth.len() - 1).max(1) as f32;
+                    let frac =
+                        (i as f32 + s as f32 / steps as f32) / (smooth.len() - 1).max(1) as f32;
                     let end_taper = (frac.min(1.0 - frac) * 4.0).clamp(1.0 - *taper, 1.0);
                     let r = (*width * 0.5 * end_taper).max(0.5);
                     let pt = a.lerp(b, s as f32 / steps as f32);
@@ -114,7 +187,13 @@ pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform)
             }
             Ok(true)
         }
-        PaintOp::Wash { cx, cy, r, color, opacity } => {
+        PaintOp::Wash {
+            cx,
+            cy,
+            r,
+            color,
+            opacity,
+        } => {
             let c = parse_hex_color(color, "wash.color")?;
             let mut edge = c;
             edge.set_alpha(0.0);
@@ -130,18 +209,42 @@ pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform)
             ) else {
                 return Ok(true);
             };
-            let paint = Paint { shader, anti_alias: true, ..Default::default() };
+            let paint = Paint {
+                shader,
+                anti_alias: true,
+                ..Default::default()
+            };
             fill_oval(pm, *cx, *cy, *r, *r, &paint, xf);
             Ok(true)
         }
-        PaintOp::Hatch { x, y, w, h, spacing, angle_deg, color, stroke_w, cross } => {
+        PaintOp::Hatch {
+            x,
+            y,
+            w,
+            h,
+            spacing,
+            angle_deg,
+            color,
+            stroke_w,
+            cross,
+        } => {
             let mut paint = Paint::default();
             paint.set_color(parse_hex_color(color, "hatch.color")?);
             paint.anti_alias = true;
-            let st = Stroke { width: *stroke_w, line_cap: LineCap::Round, ..Default::default() };
-            let passes = if *cross { [*angle_deg, *angle_deg + 90.0] } else { [*angle_deg, f32::NAN] };
+            let st = Stroke {
+                width: *stroke_w,
+                line_cap: LineCap::Round,
+                ..Default::default()
+            };
+            let passes = if *cross {
+                [*angle_deg, *angle_deg + 90.0]
+            } else {
+                [*angle_deg, f32::NAN]
+            };
             for ang in passes {
-                if !ang.is_finite() { continue; }
+                if !ang.is_finite() {
+                    continue;
+                }
                 let (s, c) = ang.to_radians().sin_cos();
                 let dir = Vec2::new(c, s);
                 let perp = Vec2::new(-s, c);
@@ -163,13 +266,21 @@ pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform)
             }
             Ok(true)
         }
-        PaintOp::Stitch { points, color, dash_len, gap_len, stroke_w } => {
+        PaintOp::Stitch {
+            points,
+            color,
+            dash_len,
+            gap_len,
+            stroke_w,
+        } => {
             let mut paint = Paint::default();
             paint.set_color(parse_hex_color(color, "stitch.color")?);
             paint.anti_alias = true;
             let mut pb = PathBuilder::new();
             pb.move_to(points[0][0], points[0][1]);
-            for p in &points[1..] { pb.line_to(p[0], p[1]); }
+            for p in &points[1..] {
+                pb.line_to(p[0], p[1]);
+            }
             if let Some(path) = pb.finish() {
                 let mut st = Stroke {
                     width: *stroke_w,
@@ -182,7 +293,14 @@ pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform)
             }
             Ok(true)
         }
-        PaintOp::FacePreset { eye_style, iris_color, lash_weight, blush_strength, brow_angle, mouth_shape } => {
+        PaintOp::FacePreset {
+            eye_style,
+            iris_color,
+            lash_weight,
+            blush_strength,
+            brow_angle,
+            mouth_shape,
+        } => {
             let (wf, hf) = (pm.width() as f32, pm.height() as f32);
             let s = wf.min(hf);
             let iris_c = parse_hex_color(iris_color, "face.irisColor")?;
@@ -202,7 +320,15 @@ pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform)
                 blush_p.set_color_rgba8(245, 138, 148, alpha);
                 blush_p.anti_alias = true;
                 for sx in [-1.0f32, 1.0] {
-                    fill_oval(pm, wf * (0.5 + sx * 0.22), hf * 0.56, s * 0.09, s * 0.045, &blush_p, xf);
+                    fill_oval(
+                        pm,
+                        wf * (0.5 + sx * 0.22),
+                        hf * 0.56,
+                        s * 0.09,
+                        s * 0.045,
+                        &blush_p,
+                        xf,
+                    );
                 }
             }
             let eye_h = match eye_style.trim().to_ascii_lowercase().as_str() {
@@ -215,23 +341,67 @@ pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform)
                 let ey = hf * 0.44;
                 fill_oval(pm, ex, ey, s * 0.075, s * eye_h, &white_p, xf);
                 if eye_h > 0.04 {
-                    fill_oval(pm, ex - sx * s * 0.008, ey + s * 0.006, s * 0.052, s * (eye_h * 0.85), &iris_p, xf);
-                    fill_oval(pm, ex - sx * s * 0.008, ey + s * 0.01, s * 0.026, s * (eye_h * 0.45), &ink_p, xf);
-                    fill_oval(pm, ex - s * 0.02, ey - s * 0.022, s * 0.018, s * 0.018, &white_p, xf);
+                    fill_oval(
+                        pm,
+                        ex - sx * s * 0.008,
+                        ey + s * 0.006,
+                        s * 0.052,
+                        s * (eye_h * 0.85),
+                        &iris_p,
+                        xf,
+                    );
+                    fill_oval(
+                        pm,
+                        ex - sx * s * 0.008,
+                        ey + s * 0.01,
+                        s * 0.026,
+                        s * (eye_h * 0.45),
+                        &ink_p,
+                        xf,
+                    );
+                    fill_oval(
+                        pm,
+                        ex - s * 0.02,
+                        ey - s * 0.022,
+                        s * 0.018,
+                        s * 0.018,
+                        &white_p,
+                        xf,
+                    );
                 }
                 // Upper curved anime lash & eyebrow
                 let mut lp = PathBuilder::new();
                 lp.move_to(ex - s * 0.085, ey - s * 0.01);
                 lp.quad_to(ex, ey - s * (eye_h + 0.025), ex + s * 0.085, ey - s * 0.01);
                 if let Some(p) = lp.finish() {
-                    pm.stroke_path(&p, &ink_p, &Stroke { width: (s * 0.014 * *lash_weight).max(1.5), line_cap: LineCap::Round, ..Default::default() }, xf, None);
+                    pm.stroke_path(
+                        &p,
+                        &ink_p,
+                        &Stroke {
+                            width: (s * 0.014 * *lash_weight).max(1.5),
+                            line_cap: LineCap::Round,
+                            ..Default::default()
+                        },
+                        xf,
+                        None,
+                    );
                 }
                 let dy = (*brow_angle).to_radians().tan() * s * 0.06 * sx;
                 let mut bp = PathBuilder::new();
                 bp.move_to(ex - s * 0.065, hf * 0.30 - dy);
                 bp.line_to(ex + s * 0.065, hf * 0.30 + dy);
                 if let Some(p) = bp.finish() {
-                    pm.stroke_path(&p, &ink_p, &Stroke { width: (s * 0.010).max(1.2), line_cap: LineCap::Round, ..Default::default() }, xf, None);
+                    pm.stroke_path(
+                        &p,
+                        &ink_p,
+                        &Stroke {
+                            width: (s * 0.010).max(1.2),
+                            line_cap: LineCap::Round,
+                            ..Default::default()
+                        },
+                        xf,
+                        None,
+                    );
                 }
             }
             // Minimal anime mouth line (small gentle curve / smile / open)
@@ -249,7 +419,17 @@ pub(crate) fn execute_painterly_op(pm: &mut Pixmap, op: &PaintOp, xf: Transform)
                 }
             }
             if let Some(p) = mp.finish() {
-                pm.stroke_path(&p, &ink_p, &Stroke { width: (s * 0.012).max(1.4), line_cap: LineCap::Round, ..Default::default() }, xf, None);
+                pm.stroke_path(
+                    &p,
+                    &ink_p,
+                    &Stroke {
+                        width: (s * 0.012).max(1.4),
+                        line_cap: LineCap::Round,
+                        ..Default::default()
+                    },
+                    xf,
+                    None,
+                );
             }
             Ok(true)
         }

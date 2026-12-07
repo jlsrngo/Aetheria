@@ -63,7 +63,10 @@ impl OrderedFrameBuffer {
 /// Opens `extra_count` additional isolated page targets in the running Chromium browser
 /// and connects a dedicated `CdpWebSocket` to each. Returns only successfully opened tabs
 /// so callers gracefully degrade to fewer workers if tab creation fails.
-pub(super) async fn open_additional_cdp_tabs(cdp_port: u16, extra_count: usize) -> Vec<CdpWebSocket> {
+pub(super) async fn open_additional_cdp_tabs(
+    cdp_port: u16,
+    extra_count: usize,
+) -> Vec<CdpWebSocket> {
     if extra_count == 0 {
         return Vec::new();
     }
@@ -89,7 +92,10 @@ pub(super) async fn open_additional_cdp_tabs(cdp_port: u16, extra_count: usize) 
         // Each worker needs its own top-level window so Chromium never throttles
         // requestAnimationFrame() in background tabs sharing one window.
         let Ok(created) = browser_cdp
-            .call("Target.createTarget", json!({ "url": "about:blank", "newWindow": true }))
+            .call(
+                "Target.createTarget",
+                json!({ "url": "about:blank", "newWindow": true }),
+            )
             .await
         else {
             break;

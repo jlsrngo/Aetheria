@@ -95,7 +95,10 @@ pub fn synthesize_living_memory(workspace_dir: &str) -> String {
 
     for f in &all_files {
         let p_str = f.to_string_lossy().to_string();
-        if p_str.starts_with(".aetheria") || p_str.starts_with(".git") || p_str.starts_with("node_modules") {
+        if p_str.starts_with(".aetheria")
+            || p_str.starts_with(".git")
+            || p_str.starts_with("node_modules")
+        {
             continue;
         }
         if let Some(ext) = f.extension().and_then(|s| s.to_str()) {
@@ -138,7 +141,11 @@ pub fn synthesize_living_memory(workspace_dir: &str) -> String {
         ## Workspace Catalog\n{}\n\n\
         ## Operating Invariants\n{}\n\n\
         ## User Preferences & Learned Corrections\n### Learned by the Sentinel\n{}\n",
-        folder_name, domain, file_catalog, invariants.join("\n"), learned_section
+        folder_name,
+        domain,
+        file_catalog,
+        invariants.join("\n"),
+        learned_section
     );
 
     let _ = std::fs::write(&aetheria_md, &doc);

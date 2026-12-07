@@ -78,7 +78,10 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
     for (ai, a) in spec.actors.iter().enumerate() {
         let aid = a.id.trim();
         if aid.is_empty() || !actor_ids.insert(aid) {
-            return Err(format!("[PERIKSA] actors[{ai}].id '{}' kosong atau ganda", a.id));
+            return Err(format!(
+                "[PERIKSA] actors[{ai}].id '{}' kosong atau ganda",
+                a.id
+            ));
         }
         if let Some(ref mode) = a.control_rig_layer_mode {
             let low = mode.trim().to_ascii_lowercase();
@@ -93,7 +96,9 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         }
         for (ki, ck) in a.control_rig_keys.iter().enumerate() {
             if !ck.t.is_finite() {
-                return Err(format!("[PERIKSA] actors[{ai}].controlRigKeys[{ki}].t non-finite"));
+                return Err(format!(
+                    "[PERIKSA] actors[{ai}].controlRigKeys[{ki}].t non-finite"
+                ));
             }
             for s in 0..33 {
                 if let Some(v) = ck.pose.get(s) {
@@ -112,10 +117,15 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
     for (pi, p) in spec.stage.props.iter().enumerate() {
         let pid = p.id.trim();
         if pid.is_empty() || !prop_ids.insert(pid) {
-            return Err(format!("[PERIKSA] stage.props[{pi}].id '{}' kosong atau ganda", p.id));
+            return Err(format!(
+                "[PERIKSA] stage.props[{pi}].id '{}' kosong atau ganda",
+                p.id
+            ));
         }
         if !p.pos.iter().all(|v| v.is_finite()) || !p.yaw.is_finite() || !p.scale.is_finite() {
-            return Err(format!("[PERIKSA] stage.props[{pi}] ('{pid}') mengandung angka non-finite"));
+            return Err(format!(
+                "[PERIKSA] stage.props[{pi}] ('{pid}') mengandung angka non-finite"
+            ));
         }
         let mut prev_t = -1.0f32;
         for (ki, k) in p.keys.iter().enumerate() {
@@ -125,15 +135,21 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
                 || k.yaw.is_some_and(|y| !y.is_finite())
                 || k.scale.is_some_and(|s| !s.is_finite())
             {
-                return Err(format!("[PERIKSA] stage.props[{pi}].keys[{ki}] tidak finite/negatif"));
+                return Err(format!(
+                    "[PERIKSA] stage.props[{pi}].keys[{ki}] tidak finite/negatif"
+                ));
             }
             if k.t <= prev_t {
-                return Err(format!("[PERIKSA] stage.props[{pi}].keys[{ki}].t harus naik monoton"));
+                return Err(format!(
+                    "[PERIKSA] stage.props[{pi}].keys[{ki}].t harus naik monoton"
+                ));
             }
             prev_t = k.t;
             if let Some(ref ez) = k.ease {
                 if !ez.trim().is_empty() && !is_valid_fcurve_ease_name(ez) {
-                    return Err(format!("[PERIKSA] stage.props[{pi}].keys[{ki}].ease='{ez}' tidak dikenal"));
+                    return Err(format!(
+                        "[PERIKSA] stage.props[{pi}].keys[{ki}].ease='{ez}' tidak dikenal"
+                    ));
                 }
             }
         }
@@ -155,12 +171,17 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
 
     for (bi, b) in spec.timeline.iter().enumerate() {
         if !actor_ids.contains(b.actor.trim()) {
-            return Err(format!("[PERIKSA] timeline[{bi}].actor='{}' tidak ditemukan", b.actor));
+            return Err(format!(
+                "[PERIKSA] timeline[{bi}].actor='{}' tidak ditemukan",
+                b.actor
+            ));
         }
         if let Some(ref tp) = b.target_prop {
             let trimmed = tp.trim();
             if !trimmed.is_empty() && !prop_ids.contains(trimmed) {
-                return Err(format!("[PERIKSA] timeline[{bi}].targetProp='{trimmed}' tidak ditemukan"));
+                return Err(format!(
+                    "[PERIKSA] timeline[{bi}].targetProp='{trimmed}' tidak ditemukan"
+                ));
             }
         }
         if let Some(ref ft) = b.focus_target {
@@ -172,13 +193,17 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         if let Some(ref rp) = b.reach_prop {
             let trimmed = rp.trim();
             if !trimmed.is_empty() && !prop_ids.contains(trimmed) {
-                return Err(format!("[PERIKSA] timeline[{bi}].reachProp='{trimmed}' tidak ditemukan di props"));
+                return Err(format!(
+                    "[PERIKSA] timeline[{bi}].reachProp='{trimmed}' tidak ditemukan di props"
+                ));
             }
         }
         if let Some(ref rh) = b.reach_hand {
             let low = rh.trim().to_ascii_lowercase();
             if !matches!(low.as_str(), "left" | "right" | "both") {
-                return Err(format!("[PERIKSA] timeline[{bi}].reachHand='{rh}' harus left|right|both"));
+                return Err(format!(
+                    "[PERIKSA] timeline[{bi}].reachHand='{rh}' harus left|right|both"
+                ));
             }
         }
     }
@@ -190,7 +215,9 @@ pub fn validate_universal_spec(spec: &RigFilmSpec) -> Result<(), String> {
         if let Some(ref tid) = c.target {
             let trimmed = tid.trim();
             if !trimmed.is_empty() && !actor_ids.contains(trimmed) && !prop_ids.contains(trimmed) {
-                return Err(format!("[PERIKSA] camera[{ci}].target='{trimmed}' tidak ditemukan di actors/props"));
+                return Err(format!(
+                    "[PERIKSA] camera[{ci}].target='{trimmed}' tidak ditemukan di actors/props"
+                ));
             }
         }
         if let Some(ref ez) = c.ease {
@@ -222,7 +249,9 @@ pub fn evaluate_prop_transform(prop: &PropSpec, t: f32) -> (Vec3, f32, f32) {
     if t >= prop.keys[last].t {
         return key_vals(&prop.keys[last]);
     }
-    let idx = (0..last).find(|&i| t >= prop.keys[i].t && t <= prop.keys[i + 1].t).unwrap_or(0);
+    let idx = (0..last)
+        .find(|&i| t >= prop.keys[i].t && t <= prop.keys[i + 1].t)
+        .unwrap_or(0);
     let (k0, k1) = (&prop.keys[idx], &prop.keys[idx + 1]);
     let (p0, y0, s0) = key_vals(k0);
     let (p1, y1, s1) = key_vals(k1);
@@ -248,7 +277,12 @@ pub fn resolve_scene_props_at(
     actor_skels: &HashMap<String, WorldSkeleton>,
     t: f32,
 ) -> HashMap<String, (Vec3, Quat, f32)> {
-    resolve_scene_props_with_history(props, actor_skels, None::<&fn(&str, f32) -> Option<WorldSkeleton>>, t)
+    resolve_scene_props_with_history(
+        props,
+        actor_skels,
+        None::<&fn(&str, f32) -> Option<WorldSkeleton>>,
+        t,
+    )
 }
 
 /// Unified single-source-of-truth resolver for all stage props (used identically by Stage renderer,
@@ -270,9 +304,13 @@ where
             let after_start = att.from_t.is_none_or(|f| t >= f);
             let before_end = att.to_t.is_none_or(|e| t <= e);
             if after_start && before_end {
-                if let (Some(skel), Some(bone)) = (actor_skels.get(att.actor.trim()), BoneId::from_name(&att.bone)) {
+                if let (Some(skel), Some(bone)) = (
+                    actor_skels.get(att.actor.trim()),
+                    BoneId::from_name(&att.bone),
+                ) {
                     let b_rot = skel.bone_rot(bone);
-                    pos = skel.bone_pos(bone) + b_rot * (Vec3::from_array(att.offset) * skel.scale.max(0.2));
+                    pos = skel.bone_pos(bone)
+                        + b_rot * (Vec3::from_array(att.offset) * skel.scale.max(0.2));
                     rot = b_rot;
                 }
             } else if after_start && !before_end {
@@ -281,9 +319,14 @@ where
                     let has_post_key = prop.keys.iter().any(|k| k.t > end_t + 1e-4);
                     if !has_post_key {
                         if let Some(sampler) = sample_actor_skel {
-                            if let (Some(end_skel), Some(bone)) = (sampler(att.actor.trim(), end_t), BoneId::from_name(&att.bone)) {
+                            if let (Some(end_skel), Some(bone)) = (
+                                sampler(att.actor.trim(), end_t),
+                                BoneId::from_name(&att.bone),
+                            ) {
                                 let b_rot = end_skel.bone_rot(bone);
-                                pos = end_skel.bone_pos(bone) + b_rot * (Vec3::from_array(att.offset) * end_skel.scale.max(0.2));
+                                pos = end_skel.bone_pos(bone)
+                                    + b_rot
+                                        * (Vec3::from_array(att.offset) * end_skel.scale.max(0.2));
                                 rot = b_rot;
                             }
                         }
@@ -310,7 +353,9 @@ fn apply_rig_pose_group_mask(
         }
     };
     if groups.contains("root") {
-        let base_yaw = base_defaults.map(|b| b.root_yaw_rad).unwrap_or(tl.yaw_deg.to_radians());
+        let base_yaw = base_defaults
+            .map(|b| b.root_yaw_rad)
+            .unwrap_or(tl.yaw_deg.to_radians());
         let base_pos = base_defaults.map(|b| b.root_pos).unwrap_or(tl.pos);
         pose.root_yaw_rad += overlay.root_yaw_rad - base_yaw;
         pose.root_pos += overlay.root_pos - base_pos;
@@ -328,7 +373,10 @@ fn apply_rig_pose_group_mask(
         copy(pose, &[BoneId::Neck, BoneId::Head]);
     }
     if groups.contains("torso") {
-        copy(pose, &[BoneId::Pelvis, BoneId::SpineLower, BoneId::SpineUpper]);
+        copy(
+            pose,
+            &[BoneId::Pelvis, BoneId::SpineLower, BoneId::SpineUpper],
+        );
         let base_pelvis_y = base_defaults.map(|b| b.pelvis_offset.y).unwrap_or(0.0);
         pose.pelvis_offset.y += overlay.pelvis_offset.y - base_pelvis_y;
     }
@@ -406,12 +454,16 @@ pub fn apply_control_rig_keys_overlay(
     if keys.is_empty() {
         return (false, false);
     }
-    let overlay = evaluate_control_rig_pose(keys, t, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
+    let overlay =
+        evaluate_control_rig_pose(keys, t, tl.pos, tl.yaw_deg.to_radians(), a_props, scale);
     let (_, hp, hl, hr) = sample_control_rig_meta(keys, t);
     let mut groups: HashSet<&str> = HashSet::new();
     for slot in 0..33 {
         let def_val = reg.get(slot).map_or(0.0, |c| c.default);
-        if keys.iter().any(|k| k.pose.get(slot).is_some_and(|v| (v - def_val).abs() > 1e-4)) {
+        if keys
+            .iter()
+            .any(|k| k.pose.get(slot).is_some_and(|v| (v - def_val).abs() > 1e-4))
+        {
             if let Some(ch_def) = reg.get(slot) {
                 groups.insert(ch_def.group.as_str());
             }
@@ -466,29 +518,51 @@ pub fn apply_beat_semantic_targets(
         if let Some((wp, _)) = resolve_prop_entry(id) {
             return Some(wp + Vec3::new(0.0, height_hint, 0.0));
         }
-        actors.iter().find(|a| a.id == id && a.id != actor_id).map(|other| {
-            let otl = evaluate_actor_timeline(other, timeline, prop_map, t);
-            otl.pos + Vec3::new(0.0, 1.35 * other.scale.max(0.2), 0.0)
-        })
+        actors
+            .iter()
+            .find(|a| a.id == id && a.id != actor_id)
+            .map(|other| {
+                let otl = evaluate_actor_timeline(other, timeline, prop_map, t);
+                otl.pos + Vec3::new(0.0, 1.35 * other.scale.max(0.2), 0.0)
+            })
     };
 
     let mut did_focus = false;
     if let Some(ref fid) = tl.focus_target {
         if let Some(target_pos) = resolve_target_pos(fid.trim(), 0.25) {
-            let head_origin = pose.root_pos + Vec3::new(0.0, (a_props.pelvis_height + a_props.spine_lower_len + a_props.spine_upper_len + a_props.neck_len) * scale.max(0.2), 0.0);
+            let head_origin = pose.root_pos
+                + Vec3::new(
+                    0.0,
+                    (a_props.pelvis_height
+                        + a_props.spine_lower_len
+                        + a_props.spine_upper_len
+                        + a_props.neck_len)
+                        * scale.max(0.2),
+                    0.0,
+                );
             let to = target_pos - head_origin;
             let horiz = Vec3::new(to.x, 0.0, to.z);
             if horiz.length_squared() > 1e-4 {
                 let target_yaw = horiz.x.atan2(horiz.z);
                 let mut rel_yaw = target_yaw - pose.root_yaw_rad;
-                while rel_yaw > std::f32::consts::PI { rel_yaw -= std::f32::consts::TAU; }
-                while rel_yaw < -std::f32::consts::PI { rel_yaw += std::f32::consts::TAU; }
+                while rel_yaw > std::f32::consts::PI {
+                    rel_yaw -= std::f32::consts::TAU;
+                }
+                while rel_yaw < -std::f32::consts::PI {
+                    rel_yaw += std::f32::consts::TAU;
+                }
                 let clamped_yaw = rel_yaw.clamp(-65.0f32.to_radians(), 65.0f32.to_radians());
-                let pitch = (-to.y).atan2(horiz.length()).clamp(-38.0f32.to_radians(), 38.0f32.to_radians());
-                let tgt_neck = Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.38, pitch * 0.38, 0.0);
-                let tgt_head = Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.62, pitch * 0.62, 0.0);
-                pose.local_rot[BoneId::Neck.idx()] = pose.local_rot[BoneId::Neck.idx()].slerp(tgt_neck, sem_w);
-                pose.local_rot[BoneId::Head.idx()] = pose.local_rot[BoneId::Head.idx()].slerp(tgt_head, sem_w);
+                let pitch = (-to.y)
+                    .atan2(horiz.length())
+                    .clamp(-38.0f32.to_radians(), 38.0f32.to_radians());
+                let tgt_neck =
+                    Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.38, pitch * 0.38, 0.0);
+                let tgt_head =
+                    Quat::from_euler(EulerRot::YXZ, clamped_yaw * 0.62, pitch * 0.62, 0.0);
+                pose.local_rot[BoneId::Neck.idx()] =
+                    pose.local_rot[BoneId::Neck.idx()].slerp(tgt_neck, sem_w);
+                pose.local_rot[BoneId::Head.idx()] =
+                    pose.local_rot[BoneId::Head.idx()].slerp(tgt_head, sem_w);
                 did_focus = sem_w > 0.35;
             }
         }
@@ -502,11 +576,20 @@ pub fn apply_beat_semantic_targets(
             let rot_y = Quat::from_rotation_y(pose.root_yaw_rad);
             let char_back = (rot_y * Vec3::NEG_Z).normalize();
             let char_right = (rot_y * Vec3::X).normalize();
-            let mode = tl.reach_hand.as_deref().unwrap_or("right").trim().to_ascii_lowercase();
+            let mode = tl
+                .reach_hand
+                .as_deref()
+                .unwrap_or("right")
+                .trim()
+                .to_ascii_lowercase();
             let skel_cur = crate::skeleton::WorldSkeleton::solve(pose, a_props, scale);
             let half_span = (BOTH_HANDS_HALF_SPAN_M * p_scale.max(0.5)).clamp(0.08, 0.24);
             if mode == "left" || mode == "both" {
-                let raw_goal = if mode == "both" { goal - char_right * half_span } else { goal };
+                let raw_goal = if mode == "both" {
+                    goal - char_right * half_span
+                } else {
+                    goal
+                };
                 let hand_cur = skel_cur.bone_pos(BoneId::HandL);
                 pose.hand_ik_l = Some(HandIkTarget {
                     world_pos: hand_cur.lerp(raw_goal, sem_w),
@@ -514,7 +597,11 @@ pub fn apply_beat_semantic_targets(
                 });
             }
             if mode == "right" || mode == "both" {
-                let raw_goal = if mode == "both" { goal + char_right * half_span } else { goal };
+                let raw_goal = if mode == "both" {
+                    goal + char_right * half_span
+                } else {
+                    goal
+                };
                 let hand_cur = skel_cur.bone_pos(BoneId::HandR);
                 pose.hand_ik_r = Some(HandIkTarget {
                     world_pos: hand_cur.lerp(raw_goal, sem_w),

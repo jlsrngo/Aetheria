@@ -38,9 +38,10 @@ fn engine_evaluates_forma_rig_and_motion_together_for_dragon() {
         bind_rigid("head", bone="head")
     "#;
 
-    let motion_json: serde_json::Value =
-        serde_json::from_str(include_str!("../../motion-lang/examples/complex_multidomain.json"))
-            .expect("valid motion example JSON");
+    let motion_json: serde_json::Value = serde_json::from_str(include_str!(
+        "../../motion-lang/examples/complex_multidomain.json"
+    ))
+    .expect("valid motion example JSON");
 
     let req = CompositionalSceneRequest {
         forma_script: Some(forma_script.to_string()),

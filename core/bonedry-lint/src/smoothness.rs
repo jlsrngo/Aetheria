@@ -32,9 +32,7 @@ pub fn compute_savitzky_golay_ldlj(times: &[f64], positions: &[Vec3]) -> Option<
         // p'''(0) = (-y[-3] + y[-2] + y[-1] - y[1] - y[2] + y[3]) / (6 * h^3)
         let denom = 6.0 * h3;
         for i in 3..(n - 3) {
-            let j = (-positions[i - 3]
-                + positions[i - 2]
-                + positions[i - 1]
+            let j = (-positions[i - 3] + positions[i - 2] + positions[i - 1]
                 - positions[i + 1]
                 - positions[i + 2]
                 + positions[i + 3])

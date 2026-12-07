@@ -41,11 +41,14 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
         .or_else(|| payload.get("parentSessionId"))
         .or_else(|| event.get("sessionID"))
         .or_else(|| event.get("parentSessionId"))
-        .or_else(|| inner_payload.and_then(|p| p.get("sessionID").or_else(|| p.get("parentSessionId"))))
+        .or_else(|| {
+            inner_payload.and_then(|p| p.get("sessionID").or_else(|| p.get("parentSessionId")))
+        })
         .and_then(|v| v.as_str())
         .unwrap_or("");
 
-    if !current_session_id.is_empty() && !session_id.is_empty() && session_id != current_session_id {
+    if !current_session_id.is_empty() && !session_id.is_empty() && session_id != current_session_id
+    {
         return None;
     }
 
@@ -220,7 +223,9 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
                 .or_else(|| event.get("input"))
                 .unwrap_or(&Value::Null);
 
-            if tool_name == "question" && input.get("questions").and_then(|v| v.as_array()).is_some() {
+            if tool_name == "question"
+                && input.get("questions").and_then(|v| v.as_array()).is_some()
+            {
                 return Some(json!({
                     "type": "question_asked",
                     "data": {
@@ -257,7 +262,10 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
                 .or_else(|| event.get("preview"))
                 .and_then(|v| v.as_str())
                 .unwrap_or(&default_preview);
-            let percent = payload.get("percent").or_else(|| event.get("percent")).cloned();
+            let percent = payload
+                .get("percent")
+                .or_else(|| event.get("percent"))
+                .cloned();
             let rendered_frames = payload
                 .get("renderedFrames")
                 .or_else(|| event.get("renderedFrames"))
@@ -340,7 +348,10 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
                 .or_else(|| event.pointer("/error/message"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("An error occurred while processing your request.");
-            let retryable = payload.get("retryable").and_then(|v| v.as_bool()).unwrap_or(false);
+            let retryable = payload
+                .get("retryable")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
             let status = payload.get("status").cloned().unwrap_or(Value::Null);
             Some(json!({
                 "type": "error",
@@ -382,7 +393,9 @@ pub fn normalize_engine_event(event: &Value, current_session_id: &str) -> Option
             "type": "subagent_completed",
             "data": payload
         })),
-        "open_document_app" | "open_app" => Some(json!({ "type": "open_document_app", "data": payload })),
+        "open_document_app" | "open_app" => {
+            Some(json!({ "type": "open_document_app", "data": payload }))
+        }
         _ => None,
     }
 }
@@ -479,4 +492,3 @@ mod tests {
         assert_eq!(normalize_engine_event(&sub_evt, "other-ses"), None);
     }
 }
-

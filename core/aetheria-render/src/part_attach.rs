@@ -162,12 +162,24 @@ pub fn prepare_part_set_with_palette(
                         let own_c = own_bounds.center();
                         let mut pos = tgt_c - own_c + Vec3::from_array(p.at);
                         match face {
-                            "+x" => pos.x = tgt_c.x + tgt_h.x + own_h.x + rel.gap - own_c.x + p.at[0],
-                            "-x" => pos.x = tgt_c.x - tgt_h.x - own_h.x - rel.gap - own_c.x + p.at[0],
-                            "+y" => pos.y = tgt_c.y + tgt_h.y + own_h.y + rel.gap - own_c.y + p.at[1],
-                            "-y" => pos.y = tgt_c.y - tgt_h.y - own_h.y - rel.gap - own_c.y + p.at[1],
-                            "+z" => pos.z = tgt_c.z + tgt_h.z + own_h.z + rel.gap - own_c.z + p.at[2],
-                            "-z" => pos.z = tgt_c.z - tgt_h.z - own_h.z - rel.gap - own_c.z + p.at[2],
+                            "+x" => {
+                                pos.x = tgt_c.x + tgt_h.x + own_h.x + rel.gap - own_c.x + p.at[0]
+                            }
+                            "-x" => {
+                                pos.x = tgt_c.x - tgt_h.x - own_h.x - rel.gap - own_c.x + p.at[0]
+                            }
+                            "+y" => {
+                                pos.y = tgt_c.y + tgt_h.y + own_h.y + rel.gap - own_c.y + p.at[1]
+                            }
+                            "-y" => {
+                                pos.y = tgt_c.y - tgt_h.y - own_h.y - rel.gap - own_c.y + p.at[1]
+                            }
+                            "+z" => {
+                                pos.z = tgt_c.z + tgt_h.z + own_h.z + rel.gap - own_c.z + p.at[2]
+                            }
+                            "-z" => {
+                                pos.z = tgt_c.z - tgt_h.z - own_h.z - rel.gap - own_c.z + p.at[2]
+                            }
                             _ => {}
                         }
                         pos
@@ -209,15 +221,10 @@ pub fn prepare_part_set_with_palette(
             found.clone()
         } else if let Some(base_dir) = decal_base_dir {
             let full = base_dir.join(&decal.paint);
-            let txt = std::fs::read_to_string(&full).map_err(|e| {
-                format!(
-                    "[PERIKSA] gagal membaca decal '{}': {}",
-                    decal.paint, e
-                )
-            })?;
-            serde_json::from_str(&txt).map_err(|e| {
-                format!("[PERIKSA] JSON decal '{}' tidak valid: {}", decal.paint, e)
-            })?
+            let txt = std::fs::read_to_string(&full)
+                .map_err(|e| format!("[PERIKSA] gagal membaca decal '{}': {}", decal.paint, e))?;
+            serde_json::from_str(&txt)
+                .map_err(|e| format!("[PERIKSA] JSON decal '{}' tidak valid: {}", decal.paint, e))?
         } else {
             return Err(format!(
                 "[PERIKSA] decal '{}' tidak ditemukan di peta inline maupun direktori dasar",
@@ -242,8 +249,12 @@ pub fn prepare_part_set_with_palette(
     for p in &spec.parts {
         let bone = BoneId::from_name(&p.bone)
             .ok_or_else(|| format!("[PERIKSA] bone '{}' tidak dikenal", p.bone))?;
-        let base_color = parse_linear_rgba_with_palette(&p.color, palette, &format!("{}.color", p.id))?;
-        let texture_key = p.decal.as_ref().and_then(|d| tex_by_name.get(&d.paint).copied());
+        let base_color =
+            parse_linear_rgba_with_palette(&p.color, palette, &format!("{}.color", p.id))?;
+        let texture_key = p
+            .decal
+            .as_ref()
+            .and_then(|d| tex_by_name.get(&d.paint).copied());
         let local_offset = resolved_offsets
             .get(&p.id)
             .copied()
@@ -416,8 +427,8 @@ impl PreparedPartSet {
                     nan_count += 1;
                     continue;
                 }
-                let expected_origin =
-                    skel.bone_pos(part.bone) + skel.bone_rot(part.bone) * (part.local_offset * skel.scale);
+                let expected_origin = skel.bone_pos(part.bone)
+                    + skel.bone_rot(part.bone) * (part.local_offset * skel.scale);
                 let actual_origin = model.transform_point3(Vec3::ZERO);
                 let err = (actual_origin - expected_origin).length();
                 if err.is_finite() {
@@ -427,7 +438,8 @@ impl PreparedPartSet {
                 }
 
                 let world_center = model.transform_point3(part.bounds.center());
-                let dist_ratio = (world_center - skel.bone_pos(part.bone)).length() / skel.scale.max(1e-4);
+                let dist_ratio =
+                    (world_center - skel.bone_pos(part.bone)).length() / skel.scale.max(1e-4);
                 if dist_ratio.is_finite() {
                     max_bone_distance_ratio = max_bone_distance_ratio.max(dist_ratio);
                 } else {
@@ -463,7 +475,9 @@ impl PreparedPartSet {
             if !renderer.has_mesh(part.mesh_key) {
                 renderer.upload_mesh(part.mesh_key, &part.mesh);
             }
-            let Some(&jm) = joint_mats.get(&part.bone) else { continue };
+            let Some(&jm) = joint_mats.get(&part.bone) else {
+                continue;
+            };
             let (_, j_rot, j_pos) = jm.to_scale_rotation_translation();
             let world_pos = j_pos + j_rot * (part.local_offset * scale);
             let model = Mat4::from_scale_rotation_translation(
@@ -493,12 +507,18 @@ impl PreparedPartSet {
     }
 
     /// Evaluates G4 anchor error directly against VRM humanoid joint matrices (threshold <= 1 cm).
-    pub fn evaluate_g4_on_vrm_joints(&self, joint_frames: &[HashMap<BoneId, Mat4>], scale: f32) -> G4WalkMetrics {
+    pub fn evaluate_g4_on_vrm_joints(
+        &self,
+        joint_frames: &[HashMap<BoneId, Mat4>],
+        scale: f32,
+    ) -> G4WalkMetrics {
         let mut max_anchor_error_m = 0.0f32;
         let mut nan_count = 0usize;
         for jm_map in joint_frames {
             for part in &self.parts {
-                let Some(&jm) = jm_map.get(&part.bone) else { continue };
+                let Some(&jm) = jm_map.get(&part.bone) else {
+                    continue;
+                };
                 let (_, j_rot, j_pos) = jm.to_scale_rotation_translation();
                 let expected = j_pos + j_rot * (part.local_offset * scale);
                 let model = Mat4::from_scale_rotation_translation(

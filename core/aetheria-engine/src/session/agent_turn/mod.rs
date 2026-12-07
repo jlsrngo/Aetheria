@@ -24,12 +24,12 @@ pub mod stream_emit;
 pub mod stream_parser;
 pub mod stream_sse;
 pub mod subagent;
+#[cfg(test)]
+mod subagent_e2e_tests;
 pub mod subagent_provider;
 pub(crate) mod subagent_scene_scope;
 pub mod subagent_store;
 pub mod subagent_tool_batch;
-#[cfg(test)]
-mod subagent_e2e_tests;
 pub mod tool_batch;
 pub mod transaction;
 pub mod turn_finalize;
@@ -39,4 +39,3 @@ pub mod xml_tool_parser;
 
 pub use context::{discover_workspace_plugin_rules, discover_workspace_skills};
 pub use runner::run_agent_turn;
-

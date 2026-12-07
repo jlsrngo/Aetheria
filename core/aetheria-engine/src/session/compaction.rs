@@ -44,8 +44,9 @@ pub fn estimate_message_tokens(msg: &Value) -> usize {
                     tokens += IMAGE_TOKEN_ESTIMATE;
                 } else if let Some(t) = item.get("text").and_then(|v| v.as_str()) {
                     tokens += estimate_tokens(t);
-                } else if let Some(tc) =
-                    item.pointer("/state/content/0/text").and_then(|v| v.as_str())
+                } else if let Some(tc) = item
+                    .pointer("/state/content/0/text")
+                    .and_then(|v| v.as_str())
                 {
                     tokens += estimate_tokens(tc);
                 } else {
@@ -63,7 +64,11 @@ pub fn estimate_message_tokens(msg: &Value) -> usize {
             }
         }
     }
-    if tokens == 0 { 25 } else { tokens }
+    if tokens == 0 {
+        25
+    } else {
+        tokens
+    }
 }
 
 /// Computes the total estimated tokens across all messages in history.
@@ -83,7 +88,6 @@ pub fn should_compact(history: &[Value], context_limit: usize) -> bool {
 pub use super::provider_error::{
     is_context_overflow_error, is_quota_or_rate_limit_error, is_rate_limit_exclusion,
 };
-
 
 /// Compacts session history when approaching or exceeding context limits.
 ///
@@ -110,7 +114,9 @@ pub fn compact_session_history(history: &[Value], context_limit: usize) -> (Vec<
         let msg_tokens = estimate_message_tokens(msg);
         let items_kept = history.len() - i;
 
-        if keep_tokens + msg_tokens > DEFAULT_KEEP_TOKENS && items_kept >= MIN_RECENT_MESSAGES_TO_PRESERVE {
+        if keep_tokens + msg_tokens > DEFAULT_KEEP_TOKENS
+            && items_kept >= MIN_RECENT_MESSAGES_TO_PRESERVE
+        {
             split_idx = i + 1;
             break;
         }
@@ -121,7 +127,9 @@ pub fn compact_session_history(history: &[Value], context_limit: usize) -> (Vec<
 
     // Ensure at least 1 message is in head to compact
     if split_idx == 0 {
-        split_idx = history.len().saturating_sub(MIN_RECENT_MESSAGES_TO_PRESERVE);
+        split_idx = history
+            .len()
+            .saturating_sub(MIN_RECENT_MESSAGES_TO_PRESERVE);
     }
 
     if split_idx == 0 || split_idx >= history.len() {
@@ -147,7 +155,6 @@ pub fn compact_session_history(history: &[Value], context_limit: usize) -> (Vec<
 }
 
 pub use super::compaction_emergency::emergency_compact_messages;
-
 
 /// Builds a structured OpenCode-standard markdown summary from older messages.
 fn synthesize_compact_summary(messages: &[Value]) -> String {
@@ -228,17 +235,22 @@ fn synthesize_compact_summary(messages: &[Value]) -> String {
                         }
                     }
 
-                    let status = p.pointer("/state/status").and_then(|v| v.as_str()).unwrap_or("");
+                    let status = p
+                        .pointer("/state/status")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("");
                     let structured_failed =
                         p.pointer("/state/structured/ok").and_then(|v| v.as_bool()) == Some(false);
                     if status == "completed" && !structured_failed {
                         let action_entry = format!("Executed '{}' successfully", name);
-                        if !completed_actions.contains(&action_entry) && completed_actions.len() < 12
+                        if !completed_actions.contains(&action_entry)
+                            && completed_actions.len() < 12
                         {
                             completed_actions.push(action_entry);
                         }
                     } else if status == "error"
-                        && p.pointer("/state/structured/syntaxError").and_then(|v| v.as_bool())
+                        && p.pointer("/state/structured/syntaxError")
+                            .and_then(|v| v.as_bool())
                             != Some(true)
                         && !matches!(
                             name.trim().to_ascii_lowercase().as_str(),
@@ -276,8 +288,13 @@ fn synthesize_compact_summary(messages: &[Value]) -> String {
                             && !clean.contains("[INTERRUPTED TURN")
                             && key_findings.len() < 6
                         {
-                            let bullet: String =
-                                clean.lines().next().unwrap_or("").chars().take(150).collect();
+                            let bullet: String = clean
+                                .lines()
+                                .next()
+                                .unwrap_or("")
+                                .chars()
+                                .take(150)
+                                .collect();
                             if !bullet.is_empty() && !key_findings.contains(&bullet) {
                                 key_findings.push(bullet);
                             }

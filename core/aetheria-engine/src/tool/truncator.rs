@@ -628,7 +628,8 @@ mod tests {
 
     #[test]
     fn test_read_65kb_multiline_html_not_truncated() {
-        let line = "<div class=\"scene-layer\" style=\"opacity:1\">motion element 0123456789</div>\n";
+        let line =
+            "<div class=\"scene-layer\" style=\"opacity:1\">motion element 0123456789</div>\n";
         let html = line.repeat(900);
         assert!(html.len() > 60 * 1024 && html.len() < MAX_TOOL_OUTPUT_BYTES);
         let (output, truncated) = bound_tool_output("read", &html);
@@ -681,7 +682,10 @@ mod tests {
 
             let formatted = format_tool_result_for_model("capture_film_preview", &payload);
             let (bounded, truncated) = bound_tool_output("capture_film_preview", &formatted);
-            assert!(!truncated, "capture_film_preview (ok={ok_flag}) must not truncate");
+            assert!(
+                !truncated,
+                "capture_film_preview (ok={ok_flag}) must not truncate"
+            );
             let parsed: serde_json::Value = serde_json::from_str(&bounded).unwrap();
             assert_eq!(parsed["storyQa"]["framesPerShot"], 3);
             assert_eq!(parsed["ok"], ok_flag);

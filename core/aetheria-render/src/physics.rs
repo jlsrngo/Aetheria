@@ -251,7 +251,11 @@ mod tests {
 
         for s in [low, apex, land] {
             let vol = s.squash_stretch.x * s.squash_stretch.y * s.squash_stretch.z;
-            assert!((vol - 1.0).abs() < 0.01, "squash_stretch must preserve volume, got {}", vol);
+            assert!(
+                (vol - 1.0).abs() < 0.01,
+                "squash_stretch must preserve volume, got {}",
+                vol
+            );
         }
     }
 
@@ -270,11 +274,22 @@ mod tests {
         assert_eq!(a.len(), params.node_count);
         // Tip trails behind (-Z) the anchor when sprinting +Z!
         let tip = *a.last().unwrap();
-        assert!(tip.z < a[0].z - 0.25, "scarf tip should trail behind runner: anchor={:?} tip={:?}", a[0], tip);
+        assert!(
+            tip.z < a[0].z - 0.25,
+            "scarf tip should trail behind runner: anchor={:?} tip={:?}",
+            a[0],
+            tip
+        );
         // Distance constraints hold accurately & never penetrate floor
         for i in 0..(a.len() - 1) {
             let d = a[i].distance(a[i + 1]);
-            assert!((d - params.seg_len).abs() < 0.015, "segment {} stretched: {:.4} vs {:.4}", i, d, params.seg_len);
+            assert!(
+                (d - params.seg_len).abs() < 0.015,
+                "segment {} stretched: {:.4} vs {:.4}",
+                i,
+                d,
+                params.seg_len
+            );
             assert!(a[i + 1].y >= params.floor_y - 1e-4);
         }
     }

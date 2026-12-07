@@ -62,8 +62,7 @@ pub(crate) fn inspect_plugin_directory(
         None
     };
     if let Some(dir) = scan_root {
-        if let Ok(mut entries) = std::fs::read_dir(&dir)
-            .map(|rd| rd.flatten().collect::<Vec<_>>())
+        if let Ok(mut entries) = std::fs::read_dir(&dir).map(|rd| rd.flatten().collect::<Vec<_>>())
         {
             entries.sort_by_key(|e| e.file_name());
             for entry in entries {
@@ -71,7 +70,8 @@ pub(crate) fn inspect_plugin_directory(
                 if !p.is_dir() {
                     continue;
                 }
-                let Some(sub_name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string) else {
+                let Some(sub_name) = p.file_name().and_then(|n| n.to_str()).map(str::to_string)
+                else {
                     continue;
                 };
                 if sub_name.starts_with('.') {
@@ -156,12 +156,61 @@ pub fn validate_motion_graphics_domain(
     rec: &InstalledPluginRecord,
 ) -> Result<(), String> {
     let domain_keywords = [
-        "motion", "animation", "anim", "video", "remotion", "graphic", "visual", "storyboard",
-        "typography", "kinetic", "audio", "sfx", "sound", "music", "voice", "voiceover", "speech",
-        "tts", "render", "timeline", "keyframe", "fps", "cadence", "3d", "webgl", "three", "canvas",
-        "glsl", "effect", "color", "palette", "design", "aesthetic", "brand", "caption", "subtitle",
-        "cut", "editing", "camera", "b-roll", "stock", "clip", "tiktok", "reel", "short", "youtube",
-        "intro", "outro", "lower-third", "hud", "overlay", "transition", "spring", "scene", "composition",
+        "motion",
+        "animation",
+        "anim",
+        "video",
+        "remotion",
+        "graphic",
+        "visual",
+        "storyboard",
+        "typography",
+        "kinetic",
+        "audio",
+        "sfx",
+        "sound",
+        "music",
+        "voice",
+        "voiceover",
+        "speech",
+        "tts",
+        "render",
+        "timeline",
+        "keyframe",
+        "fps",
+        "cadence",
+        "3d",
+        "webgl",
+        "three",
+        "canvas",
+        "glsl",
+        "effect",
+        "color",
+        "palette",
+        "design",
+        "aesthetic",
+        "brand",
+        "caption",
+        "subtitle",
+        "cut",
+        "editing",
+        "camera",
+        "b-roll",
+        "stock",
+        "clip",
+        "tiktok",
+        "reel",
+        "short",
+        "youtube",
+        "intro",
+        "outro",
+        "lower-third",
+        "hud",
+        "overlay",
+        "transition",
+        "spring",
+        "scene",
+        "composition",
     ];
 
     let mut corpus = String::new();
@@ -280,7 +329,10 @@ mod tests {
         let result = validate_motion_graphics_domain(&dummy_dir, &rec);
         assert!(result.is_err(), "Expected unrelated plugin to be rejected!");
         let err_msg = result.unwrap_err();
-        assert!(err_msg.contains("Policy Rejection"), "Error must cite policy rejection");
+        assert!(
+            err_msg.contains("Policy Rejection"),
+            "Error must cite policy rejection"
+        );
 
         let _ = std::fs::remove_dir_all(&dummy_dir);
     }
@@ -294,7 +346,9 @@ mod tests {
             id: "kinetic-titles".to_string(),
             name: "Kinetic Titles Plugin".to_string(),
             version: "1.0.0".to_string(),
-            description: "High-retention kinetic typography and video animation presets for Remotion".to_string(),
+            description:
+                "High-retention kinetic typography and video animation presets for Remotion"
+                    .to_string(),
             source: "github:creative/kinetic-titles".to_string(),
             enabled: true,
             installed_at: 0,
@@ -306,17 +360,18 @@ mod tests {
         };
 
         let result = validate_motion_graphics_domain(&dummy_dir, &rec);
-        assert!(result.is_ok(), "Expected motion graphics plugin to pass validation!");
+        assert!(
+            result.is_ok(),
+            "Expected motion graphics plugin to pass validation!"
+        );
 
         let _ = std::fs::remove_dir_all(&dummy_dir);
     }
 
     #[test]
     fn test_inspect_root_level_skill_pack_discovers_all_skills() {
-        let pack_dir = std::env::temp_dir().join(format!(
-            "aetheria_root_pack_test_{}",
-            std::process::id()
-        ));
+        let pack_dir =
+            std::env::temp_dir().join(format!("aetheria_root_pack_test_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&pack_dir);
         std::fs::create_dir_all(pack_dir.join("mg-alpha")).unwrap();
         std::fs::create_dir_all(pack_dir.join("mg-beta")).unwrap();
@@ -343,7 +398,12 @@ mod tests {
         )
         .unwrap();
 
-        let rec = inspect_plugin_directory(&pack_dir, None, "aetheria-skills-apps", "github:jlsrngo/aetheria-skills-apps");
+        let rec = inspect_plugin_directory(
+            &pack_dir,
+            None,
+            "aetheria-skills-apps",
+            "github:jlsrngo/aetheria-skills-apps",
+        );
         let names: Vec<_> = rec.skills.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, vec!["mg-alpha", "mg-beta"]);
         assert!(validate_motion_graphics_domain(&pack_dir, &rec).is_ok());
@@ -351,4 +411,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&pack_dir);
     }
 }
-

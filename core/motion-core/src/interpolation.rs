@@ -43,7 +43,10 @@ pub fn sample_time_clamped(t: f32, duration: f32) -> f32 {
 
 /// Sorts keyframes by timestamp and deduplicates exact duplicate timestamps deterministically (last wins).
 pub fn normalize_keyframes(mut keys: Vec<ScalarKeyframe>) -> Result<Vec<ScalarKeyframe>, String> {
-    if keys.iter().any(|k| !k.t.is_finite() || !k.value.is_finite()) {
+    if keys
+        .iter()
+        .any(|k| !k.t.is_finite() || !k.value.is_finite())
+    {
         return Err("[PERIKSA] Keyframe mengandung waktu atau nilai NaN/Inf".into());
     }
     let mut indexed: Vec<(usize, ScalarKeyframe)> = keys.drain(..).enumerate().collect();
@@ -95,7 +98,11 @@ pub fn eval_cubic_bezier(x1: f32, y1: f32, x2: f32, y2: f32, t: f32) -> f32 {
         let d = sample_dx(u);
         if d.abs() > 1e-5 {
             let next = u - err / d;
-            u = if next > lo && next < hi { next } else { 0.5 * (lo + hi) };
+            u = if next > lo && next < hi {
+                next
+            } else {
+                0.5 * (lo + hi)
+            };
         } else {
             u = 0.5 * (lo + hi);
         }
@@ -194,7 +201,13 @@ pub fn eval_penner_ease(name: Option<&str>, t: f32) -> f32 {
         "linear" | "" => u,
         "ease_in" => ease_in_family("quad", u),
         "ease_out" => 1.0 - ease_in_family("quad", 1.0 - u),
-        "step" | "constant" => if u >= 0.999 { 1.0 } else { 0.0 },
+        "step" | "constant" => {
+            if u >= 0.999 {
+                1.0
+            } else {
+                0.0
+            }
+        }
         other => {
             if let Some(fam) = other.strip_prefix("in_out_") {
                 ease_in_out_family(fam, u)
@@ -214,7 +227,12 @@ pub fn eval_ease(ease_name: Option<&str>, bezier: Option<[f32; 4]>, t: f32) -> f
     if let Some([x1, y1, x2, y2]) = bezier {
         return eval_cubic_bezier(x1, y1, x2, y2, t);
     }
-    match ease_name.unwrap_or("linear").trim().to_ascii_lowercase().as_str() {
+    match ease_name
+        .unwrap_or("linear")
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
         "anime_snap" | "snap" => eval_cubic_bezier(0.14, 0.96, 0.22, 1.0, t),
         "anime_anticipation" | "anticipation" => eval_cubic_bezier(0.45, -0.32, 0.22, 1.0, t),
         "anime_overshoot" | "overshoot" => eval_cubic_bezier(0.20, 0.92, 0.34, 1.24, t),
@@ -249,7 +267,11 @@ pub fn interpolate_keyframes_scalar(keys: &[ScalarKeyframe], t: f32, default_val
         return k1.value;
     }
     let u = ((t - k0.t) / span).clamp(0.0, 1.0);
-    let w = eval_ease(k1.ease.as_deref().or(k0.ease.as_deref()), k1.bezier.or(k0.bezier), u);
+    let w = eval_ease(
+        k1.ease.as_deref().or(k0.ease.as_deref()),
+        k1.bezier.or(k0.bezier),
+        u,
+    );
     k0.value + (k1.value - k0.value) * w
 }
 
@@ -280,7 +302,11 @@ pub fn interpolate_keyframes_wrapped_scalar(
         return k1.value;
     }
     let u = ((t - k0.t) / dt).clamp(0.0, 1.0);
-    let w = eval_ease(k1.ease.as_deref().or(k0.ease.as_deref()), k1.bezier.or(k0.bezier), u);
+    let w = eval_ease(
+        k1.ease.as_deref().or(k0.ease.as_deref()),
+        k1.bezier.or(k0.bezier),
+        u,
+    );
     let mut delta = (k1.value - k0.value).rem_euclid(span_val);
     if delta > span_val * 0.5 {
         delta -= span_val;
@@ -307,7 +333,12 @@ pub fn slerp_shortest_path(q0: Quat, q1: Quat, t: f32) -> Quat {
     safe_normalize_quat(a.slerp(b, t.clamp(0.0, 1.0)))
 }
 
-pub fn interpolate_transform3d(a: &Transform3D, b: &Transform3D, t: f32, ease: Option<&str>) -> Transform3D {
+pub fn interpolate_transform3d(
+    a: &Transform3D,
+    b: &Transform3D,
+    t: f32,
+    ease: Option<&str>,
+) -> Transform3D {
     let w = eval_ease(ease, None, t);
     Transform3D {
         pos: a.pos.lerp(b.pos, w),
@@ -352,7 +383,12 @@ fn lookup_path_pos(samples: &[Vec3], cum_len: &[f32], dist: f32) -> Vec3 {
 }
 
 /// Evaluates an arc-length parameterized C1 Catmull-Rom 3D path from `start` through `waypoints` to `end`.
-pub fn sample_arc_length_path(start: Vec3, waypoints: &[[f32; 3]], end: Vec3, u: f32) -> PathSample {
+pub fn sample_arc_length_path(
+    start: Vec3,
+    waypoints: &[[f32; 3]],
+    end: Vec3,
+    u: f32,
+) -> PathSample {
     let mut pts = Vec::with_capacity(waypoints.len() + 2);
     pts.push(start);
     for wp in waypoints {
@@ -383,7 +419,11 @@ pub fn sample_arc_length_path(start: Vec3, waypoints: &[[f32; 3]], end: Vec3, u:
         let p0 = if s == 0 { pts[0] } else { pts[s - 1] };
         let p1 = pts[s];
         let p2 = pts[s + 1];
-        let p3 = if s + 2 < pts.len() { pts[s + 2] } else { pts[s + 1] };
+        let p3 = if s + 2 < pts.len() {
+            pts[s + 2]
+        } else {
+            pts[s + 1]
+        };
         let start_k = if s == 0 { 0 } else { 1 };
         for k in start_k..=subs_per_span {
             let f = k as f32 / subs_per_span as f32;
@@ -442,14 +482,20 @@ pub fn retime_monotonic_time(
     duration_out: f32,
 ) -> Result<f32, String> {
     if !output_t.is_finite() || !duration_out.is_finite() || duration_out <= 0.0 {
-        return Err("[PERIKSA] retime_monotonic_time memerlukan output_t & duration_out finite > 0".into());
+        return Err(
+            "[PERIKSA] retime_monotonic_time memerlukan output_t & duration_out finite > 0".into(),
+        );
     }
     if knots.len() < 2 {
-        return Err("[PERIKSA] retime_monotonic_time memerlukan minimal 2 knot (output_t, source_t)".into());
+        return Err(
+            "[PERIKSA] retime_monotonic_time memerlukan minimal 2 knot (output_t, source_t)".into(),
+        );
     }
     for (i, &(ot, st)) in knots.iter().enumerate() {
         if !ot.is_finite() || !st.is_finite() || ot < 0.0 || st < 0.0 {
-            return Err(format!("[PERIKSA] knot[{i}] mengandung waktu negatif atau non-finite"));
+            return Err(format!(
+                "[PERIKSA] knot[{i}] mengandung waktu negatif atau non-finite"
+            ));
         }
         if i > 0 {
             let (prev_o, prev_s) = knots[i - 1];
@@ -496,9 +542,24 @@ mod tests {
         );
 
         let keys = normalize_keyframes(vec![
-            ScalarKeyframe { t: 0.0, value: 0.0, ease: None, bezier: None },
-            ScalarKeyframe { t: 1.0, value: 5.0, ease: None, bezier: None },
-            ScalarKeyframe { t: 1.0, value: 10.0, ease: Some("in_out_cubic".into()), bezier: None },
+            ScalarKeyframe {
+                t: 0.0,
+                value: 0.0,
+                ease: None,
+                bezier: None,
+            },
+            ScalarKeyframe {
+                t: 1.0,
+                value: 5.0,
+                ease: None,
+                bezier: None,
+            },
+            ScalarKeyframe {
+                t: 1.0,
+                value: 10.0,
+                ease: Some("in_out_cubic".into()),
+                bezier: None,
+            },
         ])
         .unwrap();
         assert_eq!(keys.len(), 2);
@@ -514,7 +575,9 @@ mod tests {
 
     #[test]
     fn all_penner_anime_curves_wrapped_angles_and_arc_spline_work() {
-        for fam in ["quad", "cubic", "quart", "quint", "sine", "back", "circ", "bounce", "elastic"] {
+        for fam in [
+            "quad", "cubic", "quart", "quint", "sine", "back", "circ", "bounce", "elastic",
+        ] {
             for mode in ["in", "out", "in_out"] {
                 let name = format!("{}_{}", mode, fam);
                 assert!(is_supported_ease(&name));
@@ -522,7 +585,14 @@ mod tests {
                 assert!((eval_ease(Some(&name), None, 1.0) - 1.0).abs() < 1e-3);
             }
         }
-        for preset in ["anime_snap", "anime_anticipation", "anime_overshoot", "anime_hold", "snappy_in_out", "step"] {
+        for preset in [
+            "anime_snap",
+            "anime_anticipation",
+            "anime_overshoot",
+            "anime_hold",
+            "snappy_in_out",
+            "step",
+        ] {
             assert!(is_supported_ease(preset));
         }
         assert!(!is_supported_ease("unknown_curve_xyz"));
@@ -531,11 +601,24 @@ mod tests {
 
         // Wrapped angle shortest arc: +170 deg -> -170 deg goes across +-180 (mid = 180 or -180, not 0)
         let wrap_keys = vec![
-            ScalarKeyframe { t: 0.0, value: 170.0, ease: Some("linear".into()), bezier: None },
-            ScalarKeyframe { t: 1.0, value: -170.0, ease: Some("linear".into()), bezier: None },
+            ScalarKeyframe {
+                t: 0.0,
+                value: 170.0,
+                ease: Some("linear".into()),
+                bezier: None,
+            },
+            ScalarKeyframe {
+                t: 1.0,
+                value: -170.0,
+                ease: Some("linear".into()),
+                bezier: None,
+            },
         ];
         let mid_ang = interpolate_keyframes_wrapped_scalar(&wrap_keys, 0.5, 0.0, -180.0, 180.0);
-        assert!(mid_ang.abs() > 179.0, "expected shortest wrap across +-180, got {mid_ang}");
+        assert!(
+            mid_ang.abs() > 179.0,
+            "expected shortest wrap across +-180, got {mid_ang}"
+        );
 
         // Reject NaN/Inf keyframes
         assert!(normalize_keyframes(vec![ScalarKeyframe {

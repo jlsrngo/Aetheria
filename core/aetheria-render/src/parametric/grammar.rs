@@ -5,11 +5,11 @@
 
 use crate::mesh::MeshData;
 use crate::parametric::forma_bridge::{
-    forma_bevel, forma_check_invariants, forma_decimate, forma_deform_simple,
-    forma_extrude_faces, forma_inset_faces, forma_mirror_mesh, forma_radial_array,
-    forma_remesh_voxel, forma_repeat_grid, forma_shell, forma_solidify_mesh,
-    forma_subsurf_catmull_clark, forma_transform_mesh, forma_uv_unwrap, mesh_data_to_poly_mesh,
-    poly_mesh_to_mesh_data, y_up_to_z_up,
+    forma_bevel, forma_check_invariants, forma_decimate, forma_deform_simple, forma_extrude_faces,
+    forma_inset_faces, forma_mirror_mesh, forma_radial_array, forma_remesh_voxel,
+    forma_repeat_grid, forma_shell, forma_solidify_mesh, forma_subsurf_catmull_clark,
+    forma_transform_mesh, forma_uv_unwrap, mesh_data_to_poly_mesh, poly_mesh_to_mesh_data,
+    y_up_to_z_up,
 };
 use crate::parametric::generator::{enforce_mesh_budget, OperatorSpec, MAX_GENERATED_TRIS};
 use forma_core::math::Vec3 as FVec3;
@@ -128,14 +128,21 @@ pub fn apply_operators(
 ) -> Result<MeshData, String> {
     for op in ops {
         let arg_f32 = |k: &str, d: f32| -> f32 {
-            op.args.get(k).and_then(|v| v.as_f64()).map(|v| v as f32).unwrap_or(d)
+            op.args
+                .get(k)
+                .and_then(|v| v.as_f64())
+                .map(|v| v as f32)
+                .unwrap_or(d)
         };
         let arg_usize = |k: &str, d: usize| -> usize {
-            op.args.get(k).and_then(|v| v.as_u64()).map(|v| v as usize).unwrap_or(d)
+            op.args
+                .get(k)
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize)
+                .unwrap_or(d)
         };
-        let arg_bool = |k: &str, d: bool| -> bool {
-            op.args.get(k).and_then(|v| v.as_bool()).unwrap_or(d)
-        };
+        let arg_bool =
+            |k: &str, d: bool| -> bool { op.args.get(k).and_then(|v| v.as_bool()).unwrap_or(d) };
 
         let selector_str = op
             .args
@@ -267,22 +274,46 @@ pub fn apply_operators(
                     .and_then(|v| v.as_str())
                     .and_then(|s| s.chars().next())
                     .unwrap_or('y');
-                let angle_deg = op.args.get("angleDeg").and_then(|v| v.as_f64()).unwrap_or(30.0);
-                let factor = op.args.get("factor").and_then(|v| v.as_f64()).unwrap_or(0.5);
+                let angle_deg = op
+                    .args
+                    .get("angleDeg")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(30.0);
+                let factor = op
+                    .args
+                    .get("factor")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.5);
                 let subdivs = arg_usize("subdivs", 0);
                 mesh = forma_deform_simple(&mesh, mode, axis, angle_deg, factor, subdivs)?;
             }
             "decimate" => {
-                let ratio = op.args.get("targetRatio").and_then(|v| v.as_f64()).unwrap_or(0.5);
-                let target_faces = op.args.get("targetFaces").and_then(|v| v.as_u64()).map(|n| n as usize);
+                let ratio = op
+                    .args
+                    .get("targetRatio")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.5);
+                let target_faces = op
+                    .args
+                    .get("targetFaces")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize);
                 mesh = forma_decimate(&mesh, ratio, target_faces)?;
             }
             "remesh_voxel" | "remesh" => {
-                let voxel = op.args.get("voxelSize").and_then(|v| v.as_f64()).unwrap_or(0.05);
+                let voxel = op
+                    .args
+                    .get("voxelSize")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(0.05);
                 mesh = forma_remesh_voxel(&mesh, voxel)?;
             }
             "uv_unwrap" => {
-                let angle_deg = op.args.get("angleDeg").and_then(|v| v.as_f64()).unwrap_or(66.0);
+                let angle_deg = op
+                    .args
+                    .get("angleDeg")
+                    .and_then(|v| v.as_f64())
+                    .unwrap_or(66.0);
                 let margin = arg_f32("margin", 0.02);
                 let (unwrapped, _stats) = forma_uv_unwrap(&mesh, angle_deg, margin)?;
                 mesh = unwrapped;

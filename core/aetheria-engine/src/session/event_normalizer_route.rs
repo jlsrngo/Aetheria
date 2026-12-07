@@ -57,4 +57,3 @@ pub async fn handle_normalize_session_event(
     }))
     .into_response()
 }
-

@@ -14,9 +14,7 @@ use serde_json::{json, Value};
 use std::time::Duration;
 
 use super::retry::parse_retry_after_ms;
-use crate::session::compaction::{
-    emergency_compact_messages, is_context_overflow_error,
-};
+use crate::session::compaction::{emergency_compact_messages, is_context_overflow_error};
 use crate::session::provider_error::{is_hard_quota_exhausted, is_rate_limit_throttle};
 
 /// Output from a resilient single-step chat completion call.
@@ -72,7 +70,9 @@ pub(crate) fn build_resilient_chat_payload_with_tool_choice(
     super::history::bound_inline_images(&mut outbound_msgs);
     let has_tool_history = outbound_msgs.iter().any(|m| {
         m.get("role").and_then(Value::as_str) == Some("tool")
-            || m.get("tool_calls").and_then(Value::as_array).is_some_and(|a| !a.is_empty())
+            || m.get("tool_calls")
+                .and_then(Value::as_array)
+                .is_some_and(|a| !a.is_empty())
     });
     let mut payload = json!({
         "model": model_id,
@@ -90,7 +90,8 @@ pub(crate) fn build_resilient_chat_payload_with_tool_choice(
         payload["reasoning_effort"] = json!(effort);
     }
     if !tools.is_empty() {
-        let mut normalized_tools = crate::bridge::schema::normalize_tools_for_model(model_id, tools);
+        let mut normalized_tools =
+            crate::bridge::schema::normalize_tools_for_model(model_id, tools);
         for t in &mut normalized_tools {
             if let Some(fn_obj) = t.get_mut("function").and_then(Value::as_object_mut) {
                 fn_obj.entry("strict").or_insert_with(|| json!(false));
@@ -218,7 +219,13 @@ pub async fn send_resilient_chat_completion_with_session(
         match req.json(&payload).send().await {
             Ok(resp) if resp.status().is_success() => match resp.text().await {
                 Ok(raw_body) => match parse_completion_body_with_usage(&raw_body) {
-                    Ok((assistant_text, tool_calls, finish_reason, input_tokens, output_tokens)) => {
+                    Ok((
+                        assistant_text,
+                        tool_calls,
+                        finish_reason,
+                        input_tokens,
+                        output_tokens,
+                    )) => {
                         return Ok(ResilientCompletionOutput {
                             assistant_text,
                             tool_calls,
@@ -303,11 +310,9 @@ pub async fn send_resilient_chat_completion_with_session(
                 // up to OpenCode retry budget BEFORE considering failover.
                 if (is_server_err || is_throttle) && attempt < max_retries {
                     attempt += 1;
-                    let delay = parse_retry_after_ms(
-                        retry_after_ms_hdr.as_deref(),
-                        retry_after.as_deref(),
-                    )
-                    .unwrap_or_else(|| compute_retry_backoff_ms(attempt, false, None));
+                    let delay =
+                        parse_retry_after_ms(retry_after_ms_hdr.as_deref(), retry_after.as_deref())
+                            .unwrap_or_else(|| compute_retry_backoff_ms(attempt, false, None));
                     tokio::time::sleep(Duration::from_millis(delay)).await;
                     continue;
                 }
@@ -368,7 +373,10 @@ pub async fn send_resilient_chat_completion_with_session(
                     continue;
                 }
 
-                return Err(format!("Network error after {} retries: {}", attempt, err_str));
+                return Err(format!(
+                    "Network error after {} retries: {}",
+                    attempt, err_str
+                ));
             }
         }
     }
@@ -432,7 +440,9 @@ mod tests {
         );
         assert!(payload.get("temperature").is_none());
         assert_eq!(
-            payload.pointer("/tool_choice/function/name").and_then(Value::as_str),
+            payload
+                .pointer("/tool_choice/function/name")
+                .and_then(Value::as_str),
             Some("write_scene_script")
         );
     }

@@ -64,11 +64,7 @@ pub fn filter_local_locations(query: &str, limit: usize) -> Vec<String> {
 }
 
 /// Hybrid search: combines `filter_local_locations` with Open-Meteo Geocoding API if fewer than `limit` local matches exist.
-pub async fn search_hybrid_locations(
-    query: &str,
-    limit: usize,
-    allow_remote: bool,
-) -> Vec<String> {
+pub async fn search_hybrid_locations(query: &str, limit: usize, allow_remote: bool) -> Vec<String> {
     let limit = limit.clamp(1, 20);
     let mut merged = filter_local_locations(query, limit);
     if merged.len() >= limit || !allow_remote {
@@ -106,12 +102,11 @@ pub async fn search_hybrid_locations(
                             continue;
                         };
                         let admin1 = item.get("admin1").and_then(|v| v.as_str()).unwrap_or("");
-                        let label =
-                            if !admin1.is_empty() && !admin1.eq_ignore_ascii_case(name) {
-                                format!("{}, {}", name, admin1)
-                            } else {
-                                name.to_string()
-                            };
+                        let label = if !admin1.is_empty() && !admin1.eq_ignore_ascii_case(name) {
+                            format!("{}, {}", name, admin1)
+                        } else {
+                            name.to_string()
+                        };
 
                         let key = label.to_lowercase();
                         let name_key = name.to_lowercase();

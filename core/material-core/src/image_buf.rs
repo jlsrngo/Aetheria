@@ -26,7 +26,11 @@ impl TextureRgba {
         for _ in 0..(width as usize * height as usize) {
             pixels.extend_from_slice(&rgba);
         }
-        Self { width, height, pixels }
+        Self {
+            width,
+            height,
+            pixels,
+        }
     }
 
     #[inline]
@@ -176,7 +180,11 @@ pub fn fbm_2d(x: f32, y: f32, octaves: u32, seed: u32) -> f32 {
         freq *= 2.03;
         amp *= 0.5;
     }
-    if norm > 1e-6 { acc / norm } else { 0.5 }
+    if norm > 1e-6 {
+        acc / norm
+    } else {
+        0.5
+    }
 }
 
 /// Deterministic 2D Worley/Voronoi cellular distance `(F1, F2 - F1)`.
@@ -226,9 +234,7 @@ pub fn dilate_rgba_gutters(tex: &mut TextureRgba, iterations: u32) {
     if w == 0 || h == 0 || iterations == 0 {
         return;
     }
-    let mut occupied: Vec<bool> = (0..(w * h))
-        .map(|i| tex.pixels[i * 4 + 3] > 0)
-        .collect();
+    let mut occupied: Vec<bool> = (0..(w * h)).map(|i| tex.pixels[i * 4 + 3] > 0).collect();
     let mut next_pixels = tex.pixels.clone();
     let mut next_occ = occupied.clone();
 

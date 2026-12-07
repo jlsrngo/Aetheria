@@ -121,7 +121,12 @@ pub fn combine_model_pool(
     let mut result = Vec::new();
     let mut seen = HashSet::new();
 
-    for list in &[existing_models, catalog_models, custom_models, default_models] {
+    for list in &[
+        existing_models,
+        catalog_models,
+        custom_models,
+        default_models,
+    ] {
         for m in *list {
             let trimmed = m.trim();
             if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
@@ -267,13 +272,33 @@ mod tests {
     fn test_is_cli_provider() {
         assert!(is_cli_provider("claude-code", "", "", ""));
         assert!(is_cli_provider("custom-cli", "", "", ""));
-        assert!(is_cli_provider("custom", "http://127.0.0.1:20188/v1", "", ""));
+        assert!(is_cli_provider(
+            "custom",
+            "http://127.0.0.1:20188/v1",
+            "",
+            ""
+        ));
         assert!(is_cli_provider("gemini", "", "Antigravity Bridge", ""));
-        assert!(is_cli_provider("kenari", "", "OpenAI (ChatGPT Subscription)", ""));
-        
+        assert!(is_cli_provider(
+            "kenari",
+            "",
+            "OpenAI (ChatGPT Subscription)",
+            ""
+        ));
+
         // Pure cloud providers
-        assert!(!is_cli_provider("groq", "https://api.groq.com/openai/v1", "Groq Cloud", "gsk_123"));
-        assert!(!is_cli_provider("openrouter", "https://openrouter.ai/api/v1", "OpenRouter", "sk-or-123"));
+        assert!(!is_cli_provider(
+            "groq",
+            "https://api.groq.com/openai/v1",
+            "Groq Cloud",
+            "gsk_123"
+        ));
+        assert!(!is_cli_provider(
+            "openrouter",
+            "https://openrouter.ai/api/v1",
+            "OpenRouter",
+            "sk-or-123"
+        ));
     }
 
     #[test]

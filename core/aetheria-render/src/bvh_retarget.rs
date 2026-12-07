@@ -41,7 +41,9 @@ fn norm_joint_name(raw: &str) -> String {
 /// Detects BVH naming convention across the whole joint list and maps each joint to `BoneId`.
 pub fn resolve_bvh_joint_map(raw_names: &[String]) -> (BvhSkeletonKind, Vec<Option<BoneId>>) {
     let norms: Vec<String> = raw_names.iter().map(|s| norm_joint_name(s)).collect();
-    let has_collar = norms.iter().any(|n| n == "leftcollar" || n == "rightcollar");
+    let has_collar = norms
+        .iter()
+        .any(|n| n == "leftcollar" || n == "rightcollar");
     let has_xsens_legs = norms.iter().any(|n| n == "lefthip")
         && norms.iter().any(|n| n == "leftknee")
         && norms.iter().any(|n| n == "leftankle");
@@ -87,9 +89,18 @@ fn eval_joint_channels(row: &[f32], j: &BvhJoint) -> (Option<Vec3>, Quat) {
     for (ci, &ch) in j.channels.iter().enumerate() {
         let val = row.get(j.channel_start + ci).copied().unwrap_or(0.0);
         match ch {
-            BvhChannel::Xpos => { pos.x = val; has_pos = true; }
-            BvhChannel::Ypos => { pos.y = val; has_pos = true; }
-            BvhChannel::Zpos => { pos.z = val; has_pos = true; }
+            BvhChannel::Xpos => {
+                pos.x = val;
+                has_pos = true;
+            }
+            BvhChannel::Ypos => {
+                pos.y = val;
+                has_pos = true;
+            }
+            BvhChannel::Zpos => {
+                pos.z = val;
+                has_pos = true;
+            }
             BvhChannel::Xrot => q *= Quat::from_rotation_x(val.to_radians()),
             BvhChannel::Yrot => q *= Quat::from_rotation_y(val.to_radians()),
             BvhChannel::Zrot => q *= Quat::from_rotation_z(val.to_radians()),
@@ -128,7 +139,13 @@ fn eval_fk_frame(joints: &[BvhJoint], row: Option<&[f32]>) -> (Vec<Vec3>, Vec<Qu
 }
 
 fn quat_angle_deg(a: Quat, b: Quat) -> f32 {
-    2.0 * a.normalize().dot(b.normalize()).abs().clamp(0.0, 1.0).acos().to_degrees()
+    2.0 * a
+        .normalize()
+        .dot(b.normalize())
+        .abs()
+        .clamp(0.0, 1.0)
+        .acos()
+        .to_degrees()
 }
 
 /// Detects synthetic Frame-0 T-pose (e.g. CMU cgspeed 2010) by large f0->f1 snap vs smooth f1->f2.
@@ -147,15 +164,27 @@ pub fn detect_leading_tpose_frame(clip: &BvhClip) -> usize {
         max_01 = max_01.max(quat_angle_deg(q0, q1));
         max_12 = max_12.max(quat_angle_deg(q1, q2));
     }
-    if max_01 > 40.0 && max_12 < 20.0 { 1 } else { 0 }
+    if max_01 > 40.0 && max_12 < 20.0 {
+        1
+    } else {
+        0
+    }
 }
 
 fn mirror_vec3(v: Vec3, mx: bool) -> Vec3 {
-    if mx { Vec3::new(-v.x, v.y, v.z) } else { v }
+    if mx {
+        Vec3::new(-v.x, v.y, v.z)
+    } else {
+        v
+    }
 }
 
 fn mirror_quat(q: Quat, mx: bool) -> Quat {
-    if mx { Quat::from_xyzw(q.x, -q.y, -q.z, q.w).normalize() } else { q.normalize() }
+    if mx {
+        Quat::from_xyzw(q.x, -q.y, -q.z, q.w).normalize()
+    } else {
+        q.normalize()
+    }
 }
 
 fn find_bone_idx(joints: &[BvhJoint], bone: BoneId) -> Option<usize> {
@@ -193,9 +222,13 @@ fn clean_stance_mask(mask: &mut [bool], dt: f32) {
     while i < n {
         if mask[i] {
             let s = i;
-            while i < n && mask[i] { i += 1; }
+            while i < n && mask[i] {
+                i += 1;
+            }
             if (i - s) < min_run && s > 0 && i < n {
-                for m in mask.iter_mut().take(i).skip(s) { *m = false; }
+                for m in mask.iter_mut().take(i).skip(s) {
+                    *m = false;
+                }
             }
         } else {
             i += 1;
@@ -206,9 +239,13 @@ fn clean_stance_mask(mask: &mut [bool], dt: f32) {
     while i < n {
         if !mask[i] {
             let s = i;
-            while i < n && !mask[i] { i += 1; }
+            while i < n && !mask[i] {
+                i += 1;
+            }
             if s > 0 && i < n && (i - s) <= max_gap {
-                for m in mask.iter_mut().take(i).skip(s) { *m = true; }
+                for m in mask.iter_mut().take(i).skip(s) {
+                    *m = true;
+                }
             }
         } else {
             i += 1;
@@ -397,7 +434,9 @@ fn build_pinned_foot_track(
     while i < n {
         if stance[i] {
             let s = i;
-            while i < n && stance[i] { i += 1; }
+            while i < n && stance[i] {
+                i += 1;
+            }
             let xs: Vec<f32> = raw[s..i].iter().map(|v| v.x).collect();
             let zs: Vec<f32> = raw[s..i].iter().map(|v| v.z).collect();
             let anchor = Vec3::new(percentile_f32(&xs, 0.5), ankle_h, percentile_f32(&zs, 0.5));
@@ -419,16 +458,28 @@ fn build_pinned_foot_track(
     // 2. Blend each swing gap [prev_end .. next_start) C2-smoothly from prev_anchor & into next_anchor
     for k in 0..=intervals.len() {
         let gap_s = if k == 0 { 0 } else { intervals[k - 1].1 };
-        let gap_e = if k == intervals.len() { n } else { intervals[k].0 };
+        let gap_e = if k == intervals.len() {
+            n
+        } else {
+            intervals[k].0
+        };
         if gap_e <= gap_s {
             continue;
         }
         let gap_len = gap_e - gap_s;
         let has_prev = k > 0;
         let has_next = k < intervals.len();
-        let half = if has_prev && has_next { gap_len / 2 } else { gap_len };
+        let half = if has_prev && has_next {
+            gap_len / 2
+        } else {
+            gap_len
+        };
         let ramp_out = if has_prev { max_ramp.min(half) } else { 0 };
-        let ramp_in = if has_next { max_ramp.min(gap_len - ramp_out) } else { 0 };
+        let ramp_in = if has_next {
+            max_ramp.min(gap_len - ramp_out)
+        } else {
+            0
+        };
 
         if ramp_out > 0 {
             let pin = intervals[k - 1].2;
@@ -487,7 +538,10 @@ impl BvhGroundedPlan {
         }
 
         let arm_align = |upper: BoneId, fore: BoneId| -> Quat {
-            if let (Some(ui), Some(fi)) = (find_bone_idx(&clip.joints, upper), find_bone_idx(&clip.joints, fore)) {
+            if let (Some(ui), Some(fi)) = (
+                find_bone_idx(&clip.joints, upper),
+                find_bone_idx(&clip.joints, fore),
+            ) {
                 let d = mirror_vec3(bind_pos[fi] - bind_pos[ui], mirror_x).normalize_or_zero();
                 if d.length_squared() > 0.5 {
                     return Quat::from_rotation_arc(Vec3::NEG_Y, d);
@@ -503,8 +557,16 @@ impl BvhGroundedPlan {
         let mut raw_ar = Vec::with_capacity(n);
         let toe_l_idx = find_bone_idx(&clip.joints, BoneId::ToeL);
         let toe_r_idx = find_bone_idx(&clip.joints, BoneId::ToeR);
-        let mut raw_tl = if toe_l_idx.is_some() { Vec::with_capacity(n) } else { Vec::new() };
-        let mut raw_tr = if toe_r_idx.is_some() { Vec::with_capacity(n) } else { Vec::new() };
+        let mut raw_tl = if toe_l_idx.is_some() {
+            Vec::with_capacity(n)
+        } else {
+            Vec::new()
+        };
+        let mut raw_tr = if toe_r_idx.is_some() {
+            Vec::with_capacity(n)
+        } else {
+            Vec::new()
+        };
         let mut rots_per_frame = Vec::with_capacity(n);
 
         for fi in start_frame..clip.frames.len() {
@@ -527,8 +589,10 @@ impl BvhGroundedPlan {
                     local_rot[idx] = (local_rot[idx] * qm).normalize();
                 }
             }
-            local_rot[BoneId::UpperArmL.idx()] = (local_rot[BoneId::UpperArmL.idx()] * arm_rest_l).normalize();
-            local_rot[BoneId::UpperArmR.idx()] = (local_rot[BoneId::UpperArmR.idx()] * arm_rest_r).normalize();
+            local_rot[BoneId::UpperArmL.idx()] =
+                (local_rot[BoneId::UpperArmL.idx()] * arm_rest_l).normalize();
+            local_rot[BoneId::UpperArmR.idx()] =
+                (local_rot[BoneId::UpperArmR.idx()] * arm_rest_r).normalize();
             if let Some(prev) = rots_per_frame.last() {
                 let prev: &[Quat; BONE_COUNT] = prev;
                 for bi in 0..BONE_COUNT {
@@ -582,7 +646,12 @@ impl BvhGroundedPlan {
         let dt = clip.frame_time.max(1e-4);
         let mut body_path = 0.0f32;
         for i in 1..n {
-            body_path += Vec3::new(raw_hips[i].x - raw_hips[i - 1].x, 0.0, raw_hips[i].z - raw_hips[i - 1].z).length();
+            body_path += Vec3::new(
+                raw_hips[i].x - raw_hips[i - 1].x,
+                0.0,
+                raw_hips[i].z - raw_hips[i - 1].z,
+            )
+            .length();
         }
         let v_body = body_path / ((n - 1) as f32 * dt).max(1e-4);
 
@@ -590,24 +659,56 @@ impl BvhGroundedPlan {
         let vr = horiz_speeds(&raw_ar, dt);
         let h_enter = 0.032 * scale;
         let h_exit = 0.048 * scale;
-        let v_enter = if v_body < 0.08 { 0.12 } else { (0.34 * v_body).clamp(0.14, 0.42) };
+        let v_enter = if v_body < 0.08 {
+            0.12
+        } else {
+            (0.34 * v_body).clamp(0.14, 0.42)
+        };
         let v_exit = (v_enter * 1.45).clamp(0.18, 0.58);
-        let mut stance_l = hysteresis_stance_mask(&raw_al, &vl, floor_y, h_enter, h_exit, v_enter, v_exit, dt);
-        let mut stance_r = hysteresis_stance_mask(&raw_ar, &vr, floor_y, h_enter, h_exit, v_enter, v_exit, dt);
+        let mut stance_l =
+            hysteresis_stance_mask(&raw_al, &vl, floor_y, h_enter, h_exit, v_enter, v_exit, dt);
+        let mut stance_r =
+            hysteresis_stance_mask(&raw_ar, &vr, floor_y, h_enter, h_exit, v_enter, v_exit, dt);
 
         // Dual-channel ball (toe) stance detection when ToeL/ToeR joints exist,
         // allowing natural heel-raise pivots on the ball of the foot without heel-lock snap.
         let ball_l_opt = if !raw_tl.is_empty() {
             let vtl = horiz_speeds(&raw_tl, dt);
-            let ball_floor_l = percentile_f32(&raw_tl.iter().map(|p| p.y).collect::<Vec<_>>(), 0.05);
-            Some((ball_floor_l, hysteresis_stance_mask(&raw_tl, &vtl, ball_floor_l, h_enter, h_exit, v_enter, v_exit, dt)))
+            let ball_floor_l =
+                percentile_f32(&raw_tl.iter().map(|p| p.y).collect::<Vec<_>>(), 0.05);
+            Some((
+                ball_floor_l,
+                hysteresis_stance_mask(
+                    &raw_tl,
+                    &vtl,
+                    ball_floor_l,
+                    h_enter,
+                    h_exit,
+                    v_enter,
+                    v_exit,
+                    dt,
+                ),
+            ))
         } else {
             None
         };
         let ball_r_opt = if !raw_tr.is_empty() {
             let vtr = horiz_speeds(&raw_tr, dt);
-            let ball_floor_r = percentile_f32(&raw_tr.iter().map(|p| p.y).collect::<Vec<_>>(), 0.05);
-            Some((ball_floor_r, hysteresis_stance_mask(&raw_tr, &vtr, ball_floor_r, h_enter, h_exit, v_enter, v_exit, dt)))
+            let ball_floor_r =
+                percentile_f32(&raw_tr.iter().map(|p| p.y).collect::<Vec<_>>(), 0.05);
+            Some((
+                ball_floor_r,
+                hysteresis_stance_mask(
+                    &raw_tr,
+                    &vtr,
+                    ball_floor_r,
+                    h_enter,
+                    h_exit,
+                    v_enter,
+                    v_exit,
+                    dt,
+                ),
+            ))
         } else {
             None
         };
@@ -622,7 +723,11 @@ impl BvhGroundedPlan {
                 if !stance_l[i] && !stance_r[i] && !any_ball {
                     let score_l = (raw_al[i].y - floor_y) + 0.05 * vl[i];
                     let score_r = (raw_ar[i].y - floor_y) + 0.05 * vr[i];
-                    if score_l <= score_r { stance_l[i] = true; } else { stance_r[i] = true; }
+                    if score_l <= score_r {
+                        stance_l[i] = true;
+                    } else {
+                        stance_r[i] = true;
+                    }
                 }
             }
         }
@@ -633,7 +738,11 @@ impl BvhGroundedPlan {
                 let any_ball = ball_l_opt.as_ref().is_some_and(|(_, m)| m[i])
                     || ball_r_opt.as_ref().is_some_and(|(_, m)| m[i]);
                 if !stance_l[i] && !stance_r[i] && !any_ball {
-                    if raw_al[i].y <= raw_ar[i].y { stance_l[i] = true; } else { stance_r[i] = true; }
+                    if raw_al[i].y <= raw_ar[i].y {
+                        stance_l[i] = true;
+                    } else {
+                        stance_r[i] = true;
+                    }
                 }
             }
         }
@@ -641,23 +750,33 @@ impl BvhGroundedPlan {
         let mut target_l = build_pinned_foot_track(&raw_al, &stance_l, floor_y, ankle_h, dt);
         let mut target_r = build_pinned_foot_track(&raw_ar, &stance_r, floor_y, ankle_h, dt);
         if let Some((ball_floor_l, ref ball_mask_l)) = ball_l_opt {
-            let ball_pins = build_pinned_foot_track(&raw_tl, ball_mask_l, ball_floor_l, ankle_h * 0.25, dt);
+            let ball_pins =
+                build_pinned_foot_track(&raw_tl, ball_mask_l, ball_floor_l, ankle_h * 0.25, dt);
             let ball_w = contact_blend_weights(ball_mask_l, dt);
             for i in 0..n {
                 if ball_w[i] > 0.0 {
                     let ankle_from_ball = ball_pins[i] + (raw_al[i] - raw_tl[i]);
-                    let safe_ankle = Vec3::new(ankle_from_ball.x, ankle_from_ball.y.max(ankle_h), ankle_from_ball.z);
+                    let safe_ankle = Vec3::new(
+                        ankle_from_ball.x,
+                        ankle_from_ball.y.max(ankle_h),
+                        ankle_from_ball.z,
+                    );
                     target_l[i] = target_l[i].lerp(safe_ankle, ball_w[i]);
                 }
             }
         }
         if let Some((ball_floor_r, ref ball_mask_r)) = ball_r_opt {
-            let ball_pins = build_pinned_foot_track(&raw_tr, ball_mask_r, ball_floor_r, ankle_h * 0.25, dt);
+            let ball_pins =
+                build_pinned_foot_track(&raw_tr, ball_mask_r, ball_floor_r, ankle_h * 0.25, dt);
             let ball_w = contact_blend_weights(ball_mask_r, dt);
             for i in 0..n {
                 if ball_w[i] > 0.0 {
                     let ankle_from_ball = ball_pins[i] + (raw_ar[i] - raw_tr[i]);
-                    let safe_ankle = Vec3::new(ankle_from_ball.x, ankle_from_ball.y.max(ankle_h), ankle_from_ball.z);
+                    let safe_ankle = Vec3::new(
+                        ankle_from_ball.x,
+                        ankle_from_ball.y.max(ankle_h),
+                        ankle_from_ball.z,
+                    );
                     target_r[i] = target_r[i].lerp(safe_ankle, ball_w[i]);
                 }
             }
@@ -667,7 +786,10 @@ impl BvhGroundedPlan {
         smooth_quat_track(&mut rots_per_frame, BoneId::Pelvis, rot_sm_passes);
 
         let max_reach = 0.990 * rig_leg_len;
-        let mut hips: Vec<Vec3> = raw_hips.iter().map(|h| Vec3::new(h.x, h.y + y_shift, h.z)).collect();
+        let mut hips: Vec<Vec3> = raw_hips
+            .iter()
+            .map(|h| Vec3::new(h.x, h.y + y_shift, h.z))
+            .collect();
         let hip_off_l = props.local_bind_offset(BoneId::ThighL) * scale;
         let hip_off_r = props.local_bind_offset(BoneId::ThighR) * scale;
 
@@ -677,8 +799,16 @@ impl BvhGroundedPlan {
                 let mut constraints = Vec::with_capacity(2);
                 let mut allowed_min = f32::INFINITY;
                 for (is_planted, hoff, tgt) in [
-                    (stance_l[i] || ball_l_opt.as_ref().is_some_and(|(_, m)| m[i]), hip_off_l, target_l[i]),
-                    (stance_r[i] || ball_r_opt.as_ref().is_some_and(|(_, m)| m[i]), hip_off_r, target_r[i]),
+                    (
+                        stance_l[i] || ball_l_opt.as_ref().is_some_and(|(_, m)| m[i]),
+                        hip_off_l,
+                        target_l[i],
+                    ),
+                    (
+                        stance_r[i] || ball_r_opt.as_ref().is_some_and(|(_, m)| m[i]),
+                        hip_off_r,
+                        target_r[i],
+                    ),
                 ] {
                     let off_w = pr * hoff;
                     if is_planted {
@@ -686,7 +816,9 @@ impl BvhGroundedPlan {
                     }
                     let dx = (hips_arr[i].x + off_w.x) - tgt.x;
                     let dz = (hips_arr[i].z + off_w.z) - tgt.z;
-                    let max_dy = (reach_lim * reach_lim - (dx * dx + dz * dz)).max(0.01).sqrt();
+                    let max_dy = (reach_lim * reach_lim - (dx * dx + dz * dz))
+                        .max(0.01)
+                        .sqrt();
                     allowed_min = allowed_min.min(tgt.y + max_dy - off_w.y);
                 }
                 let reach_shift = hip_reach_delta_two_balls(&constraints);
@@ -808,18 +940,39 @@ mod tests {
     #[test]
     fn resolves_xsens_100style_joints_without_clavicle_collision() {
         let names: Vec<String> = [
-            "Hips", "Chest", "Chest2", "Chest3", "Chest4", "Neck", "Head",
-            "RightCollar", "RightShoulder", "RightElbow", "RightWrist",
-            "LeftCollar", "LeftShoulder", "LeftElbow", "LeftWrist",
-            "RightHip", "RightKnee", "RightAnkle", "RightToe",
-            "LeftHip", "LeftKnee", "LeftAnkle", "LeftToe",
+            "Hips",
+            "Chest",
+            "Chest2",
+            "Chest3",
+            "Chest4",
+            "Neck",
+            "Head",
+            "RightCollar",
+            "RightShoulder",
+            "RightElbow",
+            "RightWrist",
+            "LeftCollar",
+            "LeftShoulder",
+            "LeftElbow",
+            "LeftWrist",
+            "RightHip",
+            "RightKnee",
+            "RightAnkle",
+            "RightToe",
+            "LeftHip",
+            "LeftKnee",
+            "LeftAnkle",
+            "LeftToe",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         let (kind, map) = resolve_bvh_joint_map(&names);
         assert_eq!(kind, BvhSkeletonKind::XSens100Style);
-        assert!(map.iter().all(|m| m.is_some()), "all 23 XSens 100STYLE joints must map");
+        assert!(
+            map.iter().all(|m| m.is_some()),
+            "all 23 XSens 100STYLE joints must map"
+        );
         assert_eq!(map[7], Some(BoneId::ClavicleR));
         assert_eq!(map[8], Some(BoneId::UpperArmR));
         assert_eq!(map[11], Some(BoneId::ClavicleL));
@@ -832,10 +985,17 @@ mod tests {
 
     #[test]
     fn preserves_mixamo_and_cmu_standard_mapping() {
-        let names: Vec<String> = ["Hips", "LeftShoulder", "LeftArm", "LeftUpLeg", "LeftLeg", "LeftFoot"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
+        let names: Vec<String> = [
+            "Hips",
+            "LeftShoulder",
+            "LeftArm",
+            "LeftUpLeg",
+            "LeftLeg",
+            "LeftFoot",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
         let (kind, map) = resolve_bvh_joint_map(&names);
         assert_eq!(kind, BvhSkeletonKind::Standard);
         assert_eq!(map[1], Some(BoneId::ClavicleL));
@@ -898,9 +1058,20 @@ Frame Time: 0.0166667
         let props = RigProportions::default();
         let pose = clip.sample_pose_grounded(0.02, Vec3::ZERO, 0.0, props, 1.0);
         let skel = crate::skeleton::WorldSkeleton::solve(&pose, props, 1.0);
-        let min_fy = skel.bone_pos(BoneId::FootL).y.min(skel.bone_pos(BoneId::FootR).y);
-        assert!((min_fy - props.ankle_height).abs() < 0.005, "expected grounded ankle near {}, got {}", props.ankle_height, min_fy);
-        assert!(pose.root_pos.z > 0.0, "root forward motion must be preserved");
+        let min_fy = skel
+            .bone_pos(BoneId::FootL)
+            .y
+            .min(skel.bone_pos(BoneId::FootR).y);
+        assert!(
+            (min_fy - props.ankle_height).abs() < 0.005,
+            "expected grounded ankle near {}, got {}",
+            props.ankle_height,
+            min_fy
+        );
+        assert!(
+            pose.root_pos.z > 0.0,
+            "root forward motion must be preserved"
+        );
     }
 
     #[test]
@@ -911,9 +1082,21 @@ Frame Time: 0.0166667
         let t_l = Vec3::new(0.70, -0.60, 0.0);
         let t_r = Vec3::new(-0.70, -0.60, 0.0);
         let shift = hip_reach_delta_two_balls(&[(t_l, reach), (t_r, reach)]);
-        assert!((shift - t_l).length() <= reach + 1e-4, "left hip distance after shift: {}", (shift - t_l).length());
-        assert!((shift - t_r).length() <= reach + 1e-4, "right hip distance after shift: {}", (shift - t_r).length());
-        assert!(shift.y < 0.0, "minimal shift pulls hips down toward stance midpoint, got {:?}", shift);
+        assert!(
+            (shift - t_l).length() <= reach + 1e-4,
+            "left hip distance after shift: {}",
+            (shift - t_l).length()
+        );
+        assert!(
+            (shift - t_r).length() <= reach + 1e-4,
+            "right hip distance after shift: {}",
+            (shift - t_r).length()
+        );
+        assert!(
+            shift.y < 0.0,
+            "minimal shift pulls hips down toward stance midpoint, got {:?}",
+            shift
+        );
     }
 
     #[test]
@@ -928,6 +1111,9 @@ Frame Time: 0.0166667
         pts[9].y = 0.01;
         let mask = hysteresis_stance_mask(&pts, &speeds, 0.0, 0.03, 0.05, 0.12, 0.20, dt);
         assert!(mask[2] && mask[6], "valid 5-frame stance must stay active");
-        assert!(!mask[9], "1-frame flicker should be dropped by clean_stance_mask");
+        assert!(
+            !mask[9],
+            "1-frame flicker should be dropped by clean_stance_mask"
+        );
     }
 }

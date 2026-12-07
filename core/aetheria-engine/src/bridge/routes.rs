@@ -128,7 +128,10 @@ pub(crate) async fn handle_chat_completions(req: Request) -> Response {
         .unwrap_or(false);
     crate::paths::log_engine(
         "bridge",
-        &format!("⚡ Incoming AI Request -> Model: '{}' (stream: {})", model, is_stream),
+        &format!(
+            "⚡ Incoming AI Request -> Model: '{}' (stream: {})",
+            model, is_stream
+        ),
     );
 
     if model.starts_with("kiro/") {
@@ -149,4 +152,3 @@ pub(crate) async fn handle_chat_completions(req: Request) -> Response {
     }
     handle_codex_request(body, &model, is_stream).await
 }
-

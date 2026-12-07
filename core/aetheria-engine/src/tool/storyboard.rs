@@ -37,7 +37,8 @@ pub fn produce_video_tool_definition() -> Value {
 }
 
 fn build_storyboard_html(resolved_json: &Value) -> String {
-    let payload_str = serde_json::to_string_pretty(resolved_json).unwrap_or_else(|_| "{}".to_string());
+    let payload_str =
+        serde_json::to_string_pretty(resolved_json).unwrap_or_else(|_| "{}".to_string());
     let title = resolved_json
         .get("title")
         .and_then(Value::as_str)
@@ -179,7 +180,10 @@ pub async fn execute_produce_video(
         serde_json::to_string_pretty(&planned.resolved_json).unwrap_or_default(),
     );
     let master_wav_path = audio_dir.join("sb_master_audio.wav");
-    let mixer_script = root.join("core").join("voicebox").join("storyboard_mixer.py");
+    let mixer_script = root
+        .join("core")
+        .join("voicebox")
+        .join("storyboard_mixer.py");
     let mut mix_cmd = Command::new("python");
     crate::paths::configure_hidden_std_command(&mut mix_cmd);
     let mix_output = mix_cmd

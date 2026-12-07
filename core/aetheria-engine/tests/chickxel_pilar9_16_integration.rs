@@ -35,7 +35,11 @@ fn chickxel_pilar9_to_16_end_to_end_canonical_flow() {
         json!({ "name": "IntegrationFilm", "fps": 24, "width": 1920, "height": 1080 }).to_string(),
     )
     .unwrap();
-    std::fs::write(ws.join("src/Scene.html"), "<html><body>Initial</body></html>").unwrap();
+    std::fs::write(
+        ws.join("src/Scene.html"),
+        "<html><body>Initial</body></html>",
+    )
+    .unwrap();
 
     let ws_str = ws.to_string_lossy().to_string();
 
@@ -66,7 +70,10 @@ fn chickxel_pilar9_to_16_end_to_end_canonical_flow() {
     let skills = select_skills("animate hero motion scene", &slice, &catalog);
     assert!(!skills.selected.is_empty());
 
-    let write_cap = catalog.iter().find(|c| c.name == "write").expect("write cap");
+    let write_cap = catalog
+        .iter()
+        .find(|c| c.name == "write")
+        .expect("write cap");
     assert!(validate_tool_call(
         write_cap,
         &json!({ "path": "src/Scene.html", "content": "x" }),
@@ -96,7 +103,11 @@ fn chickxel_pilar9_to_16_end_to_end_canonical_flow() {
     let mut tx = AiTurnTransaction::begin(&ws_str, "turn-int-1", "Animate hero scene").unwrap();
     tx.checkpoint("pre-edit", &["src/Scene.html"], Vec::new(), true)
         .unwrap();
-    std::fs::write(ws.join("src/Scene.html"), "<html><body>Animated</body></html>").unwrap();
+    std::fs::write(
+        ws.join("src/Scene.html"),
+        "<html><body>Animated</body></html>",
+    )
+    .unwrap();
     let commit_rep = tx.commit();
     assert!(commit_rep.committed);
 

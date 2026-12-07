@@ -72,7 +72,10 @@ pub fn resolve_hand_poses(
         }
     }
 
-    (hl.unwrap_or(HandPose::Relaxed), hr.unwrap_or(HandPose::Relaxed))
+    (
+        hl.unwrap_or(HandPose::Relaxed),
+        hr.unwrap_or(HandPose::Relaxed),
+    )
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -87,55 +90,151 @@ pub(crate) fn finger_profile(pose: HandPose) -> ([FingerAngles; 4], (f32, f32, f
     match pose {
         HandPose::Open => (
             [
-                FingerAngles { splay: 0.19, curl_prox: 0.08, curl_dist: 0.08 },
-                FingerAngles { splay: 0.06, curl_prox: 0.06, curl_dist: 0.06 },
-                FingerAngles { splay: -0.06, curl_prox: 0.08, curl_dist: 0.08 },
-                FingerAngles { splay: -0.20, curl_prox: 0.10, curl_dist: 0.10 },
+                FingerAngles {
+                    splay: 0.19,
+                    curl_prox: 0.08,
+                    curl_dist: 0.08,
+                },
+                FingerAngles {
+                    splay: 0.06,
+                    curl_prox: 0.06,
+                    curl_dist: 0.06,
+                },
+                FingerAngles {
+                    splay: -0.06,
+                    curl_prox: 0.08,
+                    curl_dist: 0.08,
+                },
+                FingerAngles {
+                    splay: -0.20,
+                    curl_prox: 0.10,
+                    curl_dist: 0.10,
+                },
             ],
             (0.68, 0.12, 0.10),
         ),
         HandPose::Relaxed => (
             [
-                FingerAngles { splay: 0.06, curl_prox: 0.34, curl_dist: 0.36 },
-                FingerAngles { splay: 0.01, curl_prox: 0.42, curl_dist: 0.44 },
-                FingerAngles { splay: -0.03, curl_prox: 0.50, curl_dist: 0.52 },
-                FingerAngles { splay: -0.08, curl_prox: 0.58, curl_dist: 0.60 },
+                FingerAngles {
+                    splay: 0.06,
+                    curl_prox: 0.34,
+                    curl_dist: 0.36,
+                },
+                FingerAngles {
+                    splay: 0.01,
+                    curl_prox: 0.42,
+                    curl_dist: 0.44,
+                },
+                FingerAngles {
+                    splay: -0.03,
+                    curl_prox: 0.50,
+                    curl_dist: 0.52,
+                },
+                FingerAngles {
+                    splay: -0.08,
+                    curl_prox: 0.58,
+                    curl_dist: 0.60,
+                },
             ],
             (0.45, 0.38, 0.34),
         ),
         HandPose::Fist | HandPose::Grip => (
             [
-                FingerAngles { splay: 0.02, curl_prox: 1.38, curl_dist: 1.48 },
-                FingerAngles { splay: 0.0, curl_prox: 1.42, curl_dist: 1.52 },
-                FingerAngles { splay: -0.02, curl_prox: 1.44, curl_dist: 1.54 },
-                FingerAngles { splay: -0.05, curl_prox: 1.46, curl_dist: 1.56 },
+                FingerAngles {
+                    splay: 0.02,
+                    curl_prox: 1.38,
+                    curl_dist: 1.48,
+                },
+                FingerAngles {
+                    splay: 0.0,
+                    curl_prox: 1.42,
+                    curl_dist: 1.52,
+                },
+                FingerAngles {
+                    splay: -0.02,
+                    curl_prox: 1.44,
+                    curl_dist: 1.54,
+                },
+                FingerAngles {
+                    splay: -0.05,
+                    curl_prox: 1.46,
+                    curl_dist: 1.56,
+                },
             ],
             (0.18, 1.05, 1.15),
         ),
         HandPose::Clasp => (
             [
-                FingerAngles { splay: 0.09, curl_prox: 0.88, curl_dist: 0.96 },
-                FingerAngles { splay: 0.03, curl_prox: 0.94, curl_dist: 1.02 },
-                FingerAngles { splay: -0.03, curl_prox: 0.98, curl_dist: 1.06 },
-                FingerAngles { splay: -0.09, curl_prox: 1.02, curl_dist: 1.10 },
+                FingerAngles {
+                    splay: 0.09,
+                    curl_prox: 0.88,
+                    curl_dist: 0.96,
+                },
+                FingerAngles {
+                    splay: 0.03,
+                    curl_prox: 0.94,
+                    curl_dist: 1.02,
+                },
+                FingerAngles {
+                    splay: -0.03,
+                    curl_prox: 0.98,
+                    curl_dist: 1.06,
+                },
+                FingerAngles {
+                    splay: -0.09,
+                    curl_prox: 1.02,
+                    curl_dist: 1.10,
+                },
             ],
             (0.32, 0.72, 0.82),
         ),
         HandPose::Point => (
             [
-                FingerAngles { splay: 0.03, curl_prox: 0.04, curl_dist: 0.04 },
-                FingerAngles { splay: 0.0, curl_prox: 1.40, curl_dist: 1.48 },
-                FingerAngles { splay: -0.02, curl_prox: 1.44, curl_dist: 1.52 },
-                FingerAngles { splay: -0.05, curl_prox: 1.48, curl_dist: 1.56 },
+                FingerAngles {
+                    splay: 0.03,
+                    curl_prox: 0.04,
+                    curl_dist: 0.04,
+                },
+                FingerAngles {
+                    splay: 0.0,
+                    curl_prox: 1.40,
+                    curl_dist: 1.48,
+                },
+                FingerAngles {
+                    splay: -0.02,
+                    curl_prox: 1.44,
+                    curl_dist: 1.52,
+                },
+                FingerAngles {
+                    splay: -0.05,
+                    curl_prox: 1.48,
+                    curl_dist: 1.56,
+                },
             ],
             (0.15, 0.95, 1.05),
         ),
         HandPose::Peace => (
             [
-                FingerAngles { splay: 0.22, curl_prox: 0.05, curl_dist: 0.05 },
-                FingerAngles { splay: -0.16, curl_prox: 0.05, curl_dist: 0.05 },
-                FingerAngles { splay: -0.04, curl_prox: 1.42, curl_dist: 1.50 },
-                FingerAngles { splay: -0.08, curl_prox: 1.46, curl_dist: 1.54 },
+                FingerAngles {
+                    splay: 0.22,
+                    curl_prox: 0.05,
+                    curl_dist: 0.05,
+                },
+                FingerAngles {
+                    splay: -0.16,
+                    curl_prox: 0.05,
+                    curl_dist: 0.05,
+                },
+                FingerAngles {
+                    splay: -0.04,
+                    curl_prox: 1.42,
+                    curl_dist: 1.50,
+                },
+                FingerAngles {
+                    splay: -0.08,
+                    curl_prox: 1.46,
+                    curl_dist: 1.54,
+                },
             ],
             (0.16, 1.00, 1.10),
         ),
@@ -188,18 +287,30 @@ pub fn emit_articulated_hand(p: &HandEmitParams, out: &mut Vec<DrawItem>) {
         scale: s,
     } = *p;
     let v_along = (p_wr - p_el).normalize_or_zero();
-    let v_along = if v_along.length_squared() > 0.5 { v_along } else { Vec3::NEG_Y };
+    let v_along = if v_along.length_squared() > 0.5 {
+        v_along
+    } else {
+        Vec3::NEG_Y
+    };
 
     // Choose natural palm-facing direction per pose (inward for relaxed/grip/clasp, forward for wave/peace)
     let inward = -side_sign * char_right;
     let desired_palm = match pose {
-        HandPose::Open | HandPose::Peace | HandPose::Point => (char_fwd * 0.85 + inward * 0.25).normalize(),
+        HandPose::Open | HandPose::Peace | HandPose::Point => {
+            (char_fwd * 0.85 + inward * 0.25).normalize()
+        }
         HandPose::Clasp => (inward * 0.72 - char_fwd * 0.68).normalize(),
-        HandPose::Relaxed | HandPose::Fist | HandPose::Grip => (inward * 0.82 + char_fwd * 0.30).normalize(),
+        HandPose::Relaxed | HandPose::Fist | HandPose::Grip => {
+            (inward * 0.82 + char_fwd * 0.30).normalize()
+        }
     };
     let mut n_palm = desired_palm - v_along * desired_palm.dot(v_along);
     if n_palm.length_squared() < 1e-4 {
-        let fb = if v_along.z.abs() < 0.85 { char_fwd } else { inward };
+        let fb = if v_along.z.abs() < 0.85 {
+            char_fwd
+        } else {
+            inward
+        };
         n_palm = fb - v_along * fb.dot(v_along);
     }
     n_palm = n_palm.normalize_or_zero();
@@ -250,8 +361,9 @@ pub fn emit_articulated_hand(p: &HandEmitParams, out: &mut Vec<DrawItem>) {
             .normalize_or_zero();
         let mid = base + dir1 * len1;
         let total_curl = f.curl_prox + f.curl_dist;
-        let dir2 = (v_along * total_curl.cos() + n_palm * total_curl.sin() + u_lat * (f.splay * 0.5))
-            .normalize_or_zero();
+        let dir2 =
+            (v_along * total_curl.cos() + n_palm * total_curl.sin() + u_lat * (f.splay * 0.5))
+                .normalize_or_zero();
         let tip = mid + dir2 * len2;
 
         out.push(hand_toon(

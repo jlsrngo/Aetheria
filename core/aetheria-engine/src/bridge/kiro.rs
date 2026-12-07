@@ -223,7 +223,12 @@ fn parse_kiro_image_part(part: &Value) -> Option<Value> {
     if b64_clean.is_empty() {
         return None;
     }
-    let raw_fmt = meta.split(';').next().unwrap_or("png").trim().to_ascii_lowercase();
+    let raw_fmt = meta
+        .split(';')
+        .next()
+        .unwrap_or("png")
+        .trim()
+        .to_ascii_lowercase();
     let fmt = match raw_fmt.as_str() {
         "jpg" | "jpeg" => "jpeg",
         "png" => "png",
@@ -253,16 +258,17 @@ fn extract_content_text_and_images(content: Option<&Value>) -> (String, Vec<Valu
 }
 
 pub(crate) async fn handle_kiro_request(body: Value, model: &str, is_stream: bool) -> Response {
-    let cred = match ensure_fresh_credential("kiro").await {
-        Some(c) => c,
-        None => {
-            return (
+    let cred =
+        match ensure_fresh_credential("kiro").await {
+            Some(c) => c,
+            None => return (
                 StatusCode::UNAUTHORIZED,
-                Json(json!({ "error": { "message": "Kiro CLI credentials not found or expired." } })),
+                Json(
+                    json!({ "error": { "message": "Kiro CLI credentials not found or expired." } }),
+                ),
             )
-                .into_response()
-        }
-    };
+                .into_response(),
+        };
 
     let kiro_model_id = model.strip_prefix("kiro/").unwrap_or("auto");
     let region = cred.region.as_deref().unwrap_or("us-east-1");
@@ -432,10 +438,7 @@ pub(crate) async fn handle_kiro_request(body: Value, model: &str, is_stream: boo
             }
             history.push(json!({ "userInputMessage": u_msg }));
         } else {
-            let text = turn
-                .get("content")
-                .and_then(|v| v.as_str())
-                .unwrap_or("OK");
+            let text = turn.get("content").and_then(|v| v.as_str()).unwrap_or("OK");
             let mut a_msg = json!({ "content": text });
             if let Some(tus) = turn.get("toolUses").and_then(|v| v.as_array()) {
                 if !tus.is_empty() {
@@ -497,25 +500,32 @@ pub(crate) async fn handle_kiro_request(body: Value, model: &str, is_stream: boo
         "profileArn": profile_arn
     });
 
-    let url = format!("https://q.{}.amazonaws.com/generateAssistantResponse", region);
+    let url = format!(
+        "https://q.{}.amazonaws.com/generateAssistantResponse",
+        region
+    );
 
-    let mut post_res = match send_kiro_post_with_retry(&url, &cred.access_token, &profile_arn, &payload).await {
-        Ok(r) => r,
-        Err(err_chain) => {
-            return (
+    let mut post_res =
+        match send_kiro_post_with_retry(&url, &cred.access_token, &profile_arn, &payload).await {
+            Ok(r) => r,
+            Err(err_chain) => return (
                 StatusCode::BAD_GATEWAY,
-                Json(json!({ "error": { "message": format!("Kiro request error: {}", err_chain) } })),
+                Json(
+                    json!({ "error": { "message": format!("Kiro request error: {}", err_chain) } }),
+                ),
             )
-                .into_response()
-        }
-    };
+                .into_response(),
+        };
 
     if matches!(
         post_res,
         KiroPostResult::HttpError(StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN, _)
     ) {
         if let Some(refreshed) = refresh_credential_source("kiro", &cred).await {
-            if let Ok(r2) = send_kiro_post_with_retry(&url, &refreshed.access_token, &profile_arn, &payload).await {
+            if let Ok(r2) =
+                send_kiro_post_with_retry(&url, &refreshed.access_token, &profile_arn, &payload)
+                    .await
+            {
                 post_res = r2;
             }
         }

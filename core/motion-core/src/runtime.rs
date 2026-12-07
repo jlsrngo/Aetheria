@@ -20,7 +20,9 @@ use crate::interpolation::{
     normalize_keyframes, sample_arc_length_path, sample_time_clamped, tangent_to_yaw_deg,
     ScalarKeyframe, Transform3D,
 };
-use crate::overlay::{evaluate_character_layer_stack, BlendMode, LayerStage, MotionLayer, RootMotionState};
+use crate::overlay::{
+    evaluate_character_layer_stack, BlendMode, LayerStage, MotionLayer, RootMotionState,
+};
 use crate::registry::ChannelRegistry;
 use glam::{EulerRot, Quat, Vec3};
 use serde::{Deserialize, Serialize};
@@ -88,14 +90,19 @@ impl DomainEvaluator for ObjectDomainEvaluator {
             }
             let tr = ctx.resolved_transforms.get(&o.id);
             let pos = tr.map(|r| r.world.pos.to_array()).unwrap_or([0.0; 3]);
-            let rot = tr.map(|r| r.world.rot.to_array()).unwrap_or([0.0, 0.0, 0.0, 1.0]);
+            let rot = tr
+                .map(|r| r.world.rot.to_array())
+                .unwrap_or([0.0, 0.0, 0.0, 1.0]);
             let attached_to = tr.and_then(|r| r.attached_to.clone());
             entities.insert(
                 o.id.clone(),
                 json!({ "kind": o.kind, "pos": pos, "rotQuat": rot, "attachedTo": attached_to }),
             );
         }
-        Ok(DomainFrameOutput { domain: self.domain(), entities })
+        Ok(DomainFrameOutput {
+            domain: self.domain(),
+            entities,
+        })
     }
 }
 
@@ -129,7 +136,10 @@ impl DomainEvaluator for CameraDomainEvaluator {
                 json!({ "mode": c.mode, "target": c.target, "targetPos": target_pos, "fov": fov, "dist": dist }),
             );
         }
-        Ok(DomainFrameOutput { domain: self.domain(), entities })
+        Ok(DomainFrameOutput {
+            domain: self.domain(),
+            entities,
+        })
     }
 }
 
@@ -145,7 +155,11 @@ impl DomainEvaluator for RigDomainEvaluator {
             if a.domain != UniversalDomain::Rig {
                 continue;
             }
-            let base_tr = ctx.resolved_transforms.get(&a.id).map(|r| r.world).unwrap_or_default();
+            let base_tr = ctx
+                .resolved_transforms
+                .get(&a.id)
+                .map(|r| r.world)
+                .unwrap_or_default();
             let mut layers = vec![MotionLayer {
                 id: format!("{}_base", a.id),
                 stage: LayerStage::Base,
@@ -184,7 +198,11 @@ impl DomainEvaluator for RigDomainEvaluator {
                         }
                         layers.push(MotionLayer {
                             id: format!("{}_{}", a.id, item.id),
-                            stage: if is_loco { LayerStage::Locomotion } else { LayerStage::Action },
+                            stage: if is_loco {
+                                LayerStage::Locomotion
+                            } else {
+                                LayerStage::Action
+                            },
                             priority: bi as i32,
                             weight: item.weight,
                             blend_mode: BlendMode::Override,
@@ -200,7 +218,10 @@ impl DomainEvaluator for RigDomainEvaluator {
                 if tr.target_id != a.id {
                     continue;
                 }
-                let Some(&val) = ctx.sampled_channels.get(&(a.id.clone(), tr.channel.clone())) else {
+                let Some(&val) = ctx
+                    .sampled_channels
+                    .get(&(a.id.clone(), tr.channel.clone()))
+                else {
                     continue;
                 };
                 let bm = match tr.blend_mode.as_deref().map(str::trim) {
@@ -245,7 +266,10 @@ impl DomainEvaluator for RigDomainEvaluator {
                 }),
             );
         }
-        Ok(DomainFrameOutput { domain: self.domain(), entities })
+        Ok(DomainFrameOutput {
+            domain: self.domain(),
+            entities,
+        })
     }
 }
 
@@ -299,15 +323,29 @@ impl DomainEvaluator for Motion2dDomainEvaluator {
                     }
                 }
             }
-            let mut resolved_tr = ctx.resolved_transforms.get(&o.id).map(|r| r.world).unwrap_or_default();
+            let mut resolved_tr = ctx
+                .resolved_transforms
+                .get(&o.id)
+                .map(|r| r.world)
+                .unwrap_or_default();
             let mut x = get_ch("x", resolved_tr.pos.x);
             let mut y = get_ch("y", resolved_tr.pos.y);
-            if o.domain == UniversalDomain::Html2d || o.domain == UniversalDomain::Text || o.domain == UniversalDomain::Svg || o.domain == UniversalDomain::Shape {
+            if o.domain == UniversalDomain::Html2d
+                || o.domain == UniversalDomain::Text
+                || o.domain == UniversalDomain::Svg
+                || o.domain == UniversalDomain::Shape
+            {
                 // Allow AttachmentGraph world offsets to drive 2D entities when not overridden by x/y channels
-                if !ctx.sampled_channels.contains_key(&(o.id.clone(), "x".to_string())) {
+                if !ctx
+                    .sampled_channels
+                    .contains_key(&(o.id.clone(), "x".to_string()))
+                {
                     x = resolved_tr.pos.x;
                 }
-                if !ctx.sampled_channels.contains_key(&(o.id.clone(), "y".to_string())) {
+                if !ctx
+                    .sampled_channels
+                    .contains_key(&(o.id.clone(), "y".to_string()))
+                {
                     y = resolved_tr.pos.y;
                 }
                 resolved_tr.pos.x = x;
@@ -334,7 +372,10 @@ impl DomainEvaluator for Motion2dDomainEvaluator {
                 }),
             );
         }
-        Ok(DomainFrameOutput { domain: self.dom, entities })
+        Ok(DomainFrameOutput {
+            domain: self.dom,
+            entities,
+        })
     }
 }
 
@@ -439,7 +480,8 @@ impl UniversalMotionRuntime {
         }
 
         // 2. Build unified time-varying local transforms, attachment DAG, and semantic interaction events
-        let mut entity_ids: Vec<String> = Vec::with_capacity(doc.actors.len() + doc.objects.len() + doc.cameras.len());
+        let mut entity_ids: Vec<String> =
+            Vec::with_capacity(doc.actors.len() + doc.objects.len() + doc.cameras.len());
         let mut custom_anchors = HashMap::new();
         let mut half_extents = HashMap::new();
         let mut graph = AttachmentGraph::default();
@@ -504,9 +546,15 @@ impl UniversalMotionRuntime {
             } else if let Some(o) = doc.objects.iter().find(|x| x.id == id) {
                 let mut t3 = transform_from_spec(&o.transform);
                 if (tau - t).abs() <= 1e-4 {
-                    if let Some(&px) = sampled_channels.get(&(o.id.clone(), "object.posX".into())) { t3.pos.x = px; }
-                    if let Some(&py) = sampled_channels.get(&(o.id.clone(), "object.posY".into())) { t3.pos.y = py; }
-                    if let Some(&pz) = sampled_channels.get(&(o.id.clone(), "object.posZ".into())) { t3.pos.z = pz; }
+                    if let Some(&px) = sampled_channels.get(&(o.id.clone(), "object.posX".into())) {
+                        t3.pos.x = px;
+                    }
+                    if let Some(&py) = sampled_channels.get(&(o.id.clone(), "object.posY".into())) {
+                        t3.pos.y = py;
+                    }
+                    if let Some(&pz) = sampled_channels.get(&(o.id.clone(), "object.posZ".into())) {
+                        t3.pos.z = pz;
+                    }
                 }
                 t3
             } else if let Some(c) = doc.cameras.iter().find(|x| x.id == id) {
@@ -516,13 +564,19 @@ impl UniversalMotionRuntime {
             };
 
             // Evaluate chronological timeline transform / pathPoints up to `tau`
-            let mut items: Vec<_> = doc.timeline.iter().filter(|it| it.target_id == id).collect();
+            let mut items: Vec<_> = doc
+                .timeline
+                .iter()
+                .filter(|it| it.target_id == id)
+                .collect();
             items.sort_by(|a, b| a.t[0].total_cmp(&b.t[0]));
             for it in items {
-                let is_move_item = it.transform.is_some()
-                    || !it.path_points.is_empty();
+                let is_move_item = it.transform.is_some() || !it.path_points.is_empty();
                 let is_place_or_push = it.action.as_ref().is_some_and(|a| {
-                    matches!(a.name.trim().to_ascii_lowercase().as_str(), "place" | "push" | "grab" | "release" | "attach" | "detach")
+                    matches!(
+                        a.name.trim().to_ascii_lowercase().as_str(),
+                        "place" | "push" | "grab" | "release" | "attach" | "detach"
+                    )
                 });
                 if !is_move_item || is_place_or_push {
                     continue;
@@ -543,7 +597,10 @@ impl UniversalMotionRuntime {
                 if !it.path_points.is_empty() {
                     let s = sample_arc_length_path(tr.pos, &it.path_points, end_pos, w);
                     tr.pos = s.pos;
-                    let yaw_deg = tangent_to_yaw_deg(s.tangent, tr.rot.to_euler(EulerRot::YXZ).0.to_degrees());
+                    let yaw_deg = tangent_to_yaw_deg(
+                        s.tangent,
+                        tr.rot.to_euler(EulerRot::YXZ).0.to_degrees(),
+                    );
                     tr.rot = Quat::from_rotation_y(yaw_deg.to_radians());
                 } else if let Some(tf) = &it.transform {
                     if tf.pos.is_some() {
@@ -668,9 +725,14 @@ impl UniversalMotionRuntime {
             for h in &mut hashes {
                 *h ^= t_salt;
             }
-            let eval = if !combined.is_empty() && EffectPrefixCache::is_checkpoint_eligible(&combined) {
-                if let Some((_ci, cached_bytes)) = cache.resume_from(&o.id, combined.len(), &hashes, &combined) {
-                    if let Ok(prev) = serde_json::from_slice::<EffectStackEvaluation>(&cached_bytes) {
+            let eval = if !combined.is_empty()
+                && EffectPrefixCache::is_checkpoint_eligible(&combined)
+            {
+                if let Some((_ci, cached_bytes)) =
+                    cache.resume_from(&o.id, combined.len(), &hashes, &combined)
+                {
+                    if let Ok(prev) = serde_json::from_slice::<EffectStackEvaluation>(&cached_bytes)
+                    {
                         prev
                     } else {
                         evaluate_effect_stack(&o.id, &combined, t)
@@ -699,7 +761,8 @@ impl UniversalMotionRuntime {
             }
             if let Some(dom_out) = domains.get_mut(&o.domain) {
                 if let Some(obj_val) = dom_out.entities.get_mut(&o.id) {
-                    let visual_effects = crate::visual_effects::evaluate_visual_effects(&combined, t);
+                    let visual_effects =
+                        crate::visual_effects::evaluate_visual_effects(&combined, t);
                     crate::visual_effects::apply_transform_effects(obj_val, &visual_effects);
                     if let Some(map) = obj_val.as_object_mut() {
                         map.insert("effectMoves".into(), json!(eval.moves));
@@ -759,14 +822,41 @@ mod tests {
         let doc = migrate_universal_motion_json(raw).expect("valid multi-domain doc");
         let rt = UniversalMotionRuntime::with_builtin_evaluators();
         let f1 = rt.evaluate_frame(&doc, 1.5).expect("eval frame");
-        let f2 = rt.evaluate_frame(&doc, 1.5).expect("eval frame deterministic");
-        assert_eq!(serde_json::to_string(&f1).unwrap(), serde_json::to_string(&f2).unwrap());
+        let f2 = rt
+            .evaluate_frame(&doc, 1.5)
+            .expect("eval frame deterministic");
+        assert_eq!(
+            serde_json::to_string(&f1).unwrap(),
+            serde_json::to_string(&f2).unwrap()
+        );
 
-        assert_eq!(f1.domains[&UniversalDomain::Rig].entities["hero"]["channels"]["headYaw"], json!(30.0));
-        assert_eq!(f1.domains[&UniversalDomain::Object].entities["cup"]["attachedTo"], json!("hero"));
-        assert_eq!(f1.domains[&UniversalDomain::Camera].entities["main_cam"]["fov"], json!(42.0));
-        assert_eq!(f1.domains[&UniversalDomain::Text].entities["headline"]["opacity"], json!(1.0));
-        assert!((f1.domains[&UniversalDomain::Shape].entities["badge"]["scale"].as_f64().unwrap() - 1.2).abs() < 1e-4);
-        assert_eq!(f1.domains[&UniversalDomain::Effects].entities["glow_fx"]["blurPx"], json!(8.0));
+        assert_eq!(
+            f1.domains[&UniversalDomain::Rig].entities["hero"]["channels"]["headYaw"],
+            json!(30.0)
+        );
+        assert_eq!(
+            f1.domains[&UniversalDomain::Object].entities["cup"]["attachedTo"],
+            json!("hero")
+        );
+        assert_eq!(
+            f1.domains[&UniversalDomain::Camera].entities["main_cam"]["fov"],
+            json!(42.0)
+        );
+        assert_eq!(
+            f1.domains[&UniversalDomain::Text].entities["headline"]["opacity"],
+            json!(1.0)
+        );
+        assert!(
+            (f1.domains[&UniversalDomain::Shape].entities["badge"]["scale"]
+                .as_f64()
+                .unwrap()
+                - 1.2)
+                .abs()
+                < 1e-4
+        );
+        assert_eq!(
+            f1.domains[&UniversalDomain::Effects].entities["glow_fx"]["blurPx"],
+            json!(8.0)
+        );
     }
 }

@@ -62,4 +62,3 @@ pub async fn handle_generate_script(
         "composition": preset
     }))
 }
-

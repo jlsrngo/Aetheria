@@ -84,7 +84,8 @@ impl PropCatalog {
     pub fn find(&self, kind: &str) -> Option<&PropDef> {
         let low = kind.trim().to_ascii_lowercase();
         self.props.iter().find(|p| {
-            p.kind.eq_ignore_ascii_case(&low) || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(&low))
+            p.kind.eq_ignore_ascii_case(&low)
+                || p.aliases.iter().any(|a| a.eq_ignore_ascii_case(&low))
         })
     }
 
@@ -93,7 +94,12 @@ impl PropCatalog {
         let mut candidates: Vec<(usize, String)> = self
             .props
             .iter()
-            .map(|p| (crate::intent_feedback::levenshtein(&q, &p.kind), p.kind.clone()))
+            .map(|p| {
+                (
+                    crate::intent_feedback::levenshtein(&q, &p.kind),
+                    p.kind.clone(),
+                )
+            })
             .collect();
         candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)));
         candidates.into_iter().take(limit).map(|x| x.1).collect()
@@ -142,11 +148,16 @@ pub struct StylePackSpec {
 impl StylePackSpec {
     pub fn validate(&self) -> Result<(), String> {
         if self.schema.trim() != STYLE_SCHEMA_V1 {
-            return Err(format!("[PERIKSA] style.schema harus '{STYLE_SCHEMA_V1}' (dapat '{}')", self.schema));
+            return Err(format!(
+                "[PERIKSA] style.schema harus '{STYLE_SCHEMA_V1}' (dapat '{}')",
+                self.schema
+            ));
         }
         if let Some(ps) = self.painterly_strength {
             if !ps.is_finite() || !(0.0..=1.0).contains(&ps) {
-                return Err(format!("[PERIKSA] style.painterlyStrength={ps} harus dalam 0..=1"));
+                return Err(format!(
+                    "[PERIKSA] style.painterlyStrength={ps} harus dalam 0..=1"
+                ));
             }
         }
         if let Some(s) = self.npr_v3_settings {
@@ -165,7 +176,8 @@ pub struct StylePackCatalog {
 
 impl StylePackCatalog {
     pub fn load_embedded() -> Self {
-        Self::from_json_str(include_str!("../assets/style_packs.json")).expect("embedded style_packs.json valid")
+        Self::from_json_str(include_str!("../assets/style_packs.json"))
+            .expect("embedded style_packs.json valid")
     }
 
     pub fn from_json_str(raw: &str) -> Result<Self, String> {
@@ -186,10 +198,18 @@ impl StylePackCatalog {
     }
 }
 
-pub fn resolve_style_pack(id_or_path: &str, project_root: Option<&Path>) -> Result<StylePackSpec, String> {
+pub fn resolve_style_pack(
+    id_or_path: &str,
+    project_root: Option<&Path>,
+) -> Result<StylePackSpec, String> {
     let trimmed = id_or_path.trim();
     if trimmed.ends_with(".style.json") || trimmed.ends_with(".json") {
-        let path = crate::scene_assets::resolve_isolated_file(project_root, trimmed, "StylePack", "style")?;
+        let path = crate::scene_assets::resolve_isolated_file(
+            project_root,
+            trimmed,
+            "StylePack",
+            "style",
+        )?;
         let raw = std::fs::read_to_string(&path)
             .map_err(|e| format!("[PERIKSA] Gagal baca style '{trimmed}': {e}"))?;
         let pack: StylePackSpec = serde_json::from_str(&raw)
@@ -202,10 +222,16 @@ pub fn resolve_style_pack(id_or_path: &str, project_root: Option<&Path>) -> Resu
         return Ok(found.clone());
     }
     let valid: Vec<String> = cat.styles.iter().map(|s| s.id.clone()).collect();
-    Err(format!("[PERIKSA] style '{trimmed}' tidak dikenal (valid: {:?})", valid))
+    Err(format!(
+        "[PERIKSA] style '{trimmed}' tidak dikenal (valid: {:?})",
+        valid
+    ))
 }
 
-pub fn apply_style_pack_to_spec(spec: &mut RigFilmSpec, project_root: Option<&Path>) -> Result<(), String> {
+pub fn apply_style_pack_to_spec(
+    spec: &mut RigFilmSpec,
+    project_root: Option<&Path>,
+) -> Result<(), String> {
     let Some(ref style_ref) = spec.style.clone() else {
         return Ok(());
     };
@@ -226,7 +252,9 @@ pub fn apply_style_pack_to_spec(spec: &mut RigFilmSpec, project_root: Option<&Pa
         for actor in &mut spec.actors {
             let mut ov = actor.style_override.clone().unwrap_or_default();
             for (slot, hex) in &pack.palette {
-                ov.palette.entry(slot.clone()).or_insert_with(|| hex.clone());
+                ov.palette
+                    .entry(slot.clone())
+                    .or_insert_with(|| hex.clone());
             }
             actor.style_override = Some(ov);
         }
@@ -258,9 +286,18 @@ pub fn emit_data_prop(
     let owned_def: Option<PropDef> = if let Some(found) = cat.find(&prop.kind) {
         Some(found.clone())
     } else if prop.kind.trim().ends_with(".prop.json") {
-        let path = crate::scene_assets::resolve_isolated_file(project_root, prop.kind.trim(), "PropDef", "prop")?;
-        let raw = std::fs::read_to_string(&path).map_err(|e| format!("[PERIKSA] Gagal baca prop '{}': {e}", prop.kind))?;
-        Some(serde_json::from_str(&raw).map_err(|e| format!("[PERIKSA] prop JSON '{}' tidak valid: {e}", prop.kind))?)
+        let path = crate::scene_assets::resolve_isolated_file(
+            project_root,
+            prop.kind.trim(),
+            "PropDef",
+            "prop",
+        )?;
+        let raw = std::fs::read_to_string(&path)
+            .map_err(|e| format!("[PERIKSA] Gagal baca prop '{}': {e}", prop.kind))?;
+        Some(
+            serde_json::from_str(&raw)
+                .map_err(|e| format!("[PERIKSA] prop JSON '{}' tidak valid: {e}", prop.kind))?,
+        )
     } else {
         None
     };
@@ -298,7 +335,10 @@ pub fn emit_data_prop(
 
         let def_rgba = parse_hex_rgba(&part.default_color, [0.68, 0.56, 0.44, 1.0]);
         let col = if part.use_prop_color {
-            prop.color.as_deref().map(|c| parse_hex_rgba(c, def_rgba)).unwrap_or(def_rgba)
+            prop.color
+                .as_deref()
+                .map(|c| parse_hex_rgba(c, def_rgba))
+                .unwrap_or(def_rgba)
         } else {
             def_rgba
         };
@@ -336,7 +376,11 @@ pub fn emit_data_prop(
     if let Some([sx, sz]) = def.contact_shadow {
         out.push(DrawItem {
             mesh_key: crate::character::MESH_GROUND_QUAD,
-            model: Mat4::from_scale_rotation_translation(Vec3::new(sx * s, 1.0, sz * s), rot, Vec3::new(base.x, 0.003, base.z)),
+            model: Mat4::from_scale_rotation_translation(
+                Vec3::new(sx * s, 1.0, sz * s),
+                rot,
+                Vec3::new(base.x, 0.003, base.z),
+            ),
             base_color: [0.12, 0.10, 0.14, 0.35],
             shadow_color: [0.12, 0.10, 0.14, 0.35],
             outline_color: [0.0; 4],

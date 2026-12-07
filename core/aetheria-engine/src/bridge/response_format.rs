@@ -207,4 +207,3 @@ pub(crate) fn make_sse_response_with_reasoning_and_finish(
         .body(Body::from(payload))
         .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
-

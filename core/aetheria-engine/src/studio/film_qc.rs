@@ -63,7 +63,10 @@ pub fn analyze_wav_pcm_metrics(wav_path: &Path) -> Result<WavPcmMetrics, String>
     let bytes = std::fs::read(wav_path)
         .map_err(|e| format!("Gagal membaca WAV '{}': {e}", wav_path.display()))?;
     if bytes.len() < 44 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
-        return Err(format!("Header WAV tidak valid pada '{}'", wav_path.display()));
+        return Err(format!(
+            "Header WAV tidak valid pada '{}'",
+            wav_path.display()
+        ));
     }
     let channels = u16::from_le_bytes([bytes[22], bytes[23]]).max(1);
     let sample_rate = u32::from_le_bytes([bytes[24], bytes[25], bytes[26], bytes[27]]).max(1);
@@ -165,7 +168,8 @@ pub fn evaluate_film_qc(
                 shot_id: None,
                 audio_clip_id: None,
                 message: msg,
-                suggested_fix: "Perbaiki referensi atau durasi shot sesuai validator Fase 1.".into(),
+                suggested_fix: "Perbaiki referensi atau durasi shot sesuai validator Fase 1."
+                    .into(),
             });
         }
     }
@@ -201,10 +205,15 @@ pub fn evaluate_film_qc(
             severity: v.severity,
             defect_code: v.code,
             scene_id: Some(v.scene_id),
-            shot_id: if v.shot_id.is_empty() { None } else { Some(v.shot_id) },
+            shot_id: if v.shot_id.is_empty() {
+                None
+            } else {
+                Some(v.shot_id)
+            },
             audio_clip_id: None,
             message: v.message,
-            suggested_fix: "Selaraskan skinPreset/prop/axis kamera shot terhadap Scene & AssetBible.".into(),
+            suggested_fix:
+                "Selaraskan skinPreset/prop/axis kamera shot terhadap Scene & AssetBible.".into(),
         });
     }
 
@@ -230,8 +239,14 @@ pub fn evaluate_film_qc(
                         scene_id: Some(shot.scene_id.clone()),
                         shot_id: Some(shot.id.clone()),
                         audio_clip_id: None,
-                        message: format!("Shot '{}' tampak membeku tanpa perubahan antar-frame", shot.id),
-                        suggested_fix: format!("Tambahkan kamera motion/keyframe animasi pada shot '{}'.", shot.id),
+                        message: format!(
+                            "Shot '{}' tampak membeku tanpa perubahan antar-frame",
+                            shot.id
+                        ),
+                        suggested_fix: format!(
+                            "Tambahkan kamera motion/keyframe animasi pada shot '{}'.",
+                            shot.id
+                        ),
                     });
                 }
             }
@@ -255,7 +270,10 @@ pub fn evaluate_film_qc(
                             "Dialog '{}' ({:.2}s) melebihi durasi shot '{}' ({:.2}s)",
                             clip.id, clip_dur, shot.id, shot.duration_sec
                         ),
-                        suggested_fix: format!("Perpanjang durationSec shot '{}' ke >= {:.2}s", shot.id, clip_dur),
+                        suggested_fix: format!(
+                            "Perpanjang durationSec shot '{}' ke >= {:.2}s",
+                            shot.id, clip_dur
+                        ),
                     });
                 }
             }
@@ -276,7 +294,10 @@ pub fn evaluate_film_qc(
                                 "Audio '{}' mengalami clipping ({:.2} dBFS, {} samples)",
                                 clip.id, metrics.peak_dbfs, metrics.clipping_samples
                             ),
-                            suggested_fix: format!("Turunkan gainDb klip '{}' minimal -3.0 dB dan normalisasi ulang.", clip.id),
+                            suggested_fix: format!(
+                                "Turunkan gainDb klip '{}' minimal -3.0 dB dan normalisasi ulang.",
+                                clip.id
+                            ),
                         });
                     }
                     let silence_allowed = clip
@@ -293,8 +314,14 @@ pub fn evaluate_film_qc(
                             scene_id: clip.scene_id.clone(),
                             shot_id: clip.shot_id.clone(),
                             audio_clip_id: Some(clip.id.clone()),
-                            message: format!("Audio '{}' nyaris hening (RMS {:.5})", clip.id, metrics.rms_linear),
-                            suggested_fix: format!("Periksa sintesis WAV atau gainDb pada klip '{}'.", clip.id),
+                            message: format!(
+                                "Audio '{}' nyaris hening (RMS {:.5})",
+                                clip.id, metrics.rms_linear
+                            ),
+                            suggested_fix: format!(
+                                "Periksa sintesis WAV atau gainDb pada klip '{}'.",
+                                clip.id
+                            ),
                         });
                     }
                 }
@@ -391,7 +418,8 @@ mod tests {
         out.extend_from_slice(b"data");
         out.extend_from_slice(&data_len.to_le_bytes());
         for i in 0..n {
-            let v = (amp * (2.0 * std::f64::consts::PI * 440.0 * (i as f64) / f64::from(sr)).sin()
+            let v = (amp
+                * (2.0 * std::f64::consts::PI * 440.0 * (i as f64) / f64::from(sr)).sin()
                 * 32767.0)
                 .clamp(-32768.0, 32767.0) as i16;
             out.extend_from_slice(&v.to_le_bytes());
@@ -418,17 +446,27 @@ mod tests {
         let mut clean_samples = HashMap::new();
         clean_samples.insert(
             "shot_01".to_string(),
-            RenderedShotVisualSample { mean_luma: 0.42, frame_delta_luma: 0.08 },
+            RenderedShotVisualSample {
+                mean_luma: 0.42,
+                frame_delta_luma: 0.08,
+            },
         );
         let ok_report = evaluate_film_qc(&dir, &bundle, Some(&clean_samples), 3);
-        assert!(ok_report.passed, "expected clean QC pass, got {:?}", ok_report.defects);
+        assert!(
+            ok_report.passed,
+            "expected clean QC pass, got {:?}",
+            ok_report.defects
+        );
 
         // Inject clipping WAV, dialogue truncation on shot_01, and blank frame on shot_02
         write_test_wav(&dir.join("audio/vo_01.wav"), 1.0, 24000, 1.5);
         bundle.audio.clips[0].end_sec = 3.5; // > shot_01 2.0s
         clean_samples.insert(
             "shot_02".to_string(),
-            RenderedShotVisualSample { mean_luma: 0.0, frame_delta_luma: 0.0 },
+            RenderedShotVisualSample {
+                mean_luma: 0.0,
+                frame_delta_luma: 0.0,
+            },
         );
 
         let bad_report = evaluate_film_qc(&dir, &bundle, Some(&clean_samples), 5);
@@ -437,15 +475,18 @@ mod tests {
         assert!(bad_report
             .defects
             .iter()
-            .any(|d| d.defect_code == "AUDIO_CLIPPING" && d.audio_clip_id.as_deref() == Some("clip_dl_01")));
+            .any(|d| d.defect_code == "AUDIO_CLIPPING"
+                && d.audio_clip_id.as_deref() == Some("clip_dl_01")));
         assert!(bad_report
             .defects
             .iter()
-            .any(|d| d.defect_code == "DIALOGUE_SHOT_TRUNCATION" && d.shot_id.as_deref() == Some("shot_01")));
+            .any(|d| d.defect_code == "DIALOGUE_SHOT_TRUNCATION"
+                && d.shot_id.as_deref() == Some("shot_01")));
         assert!(bad_report
             .defects
             .iter()
-            .any(|d| d.defect_code == "BLANK_RENDER_FRAME" && d.shot_id.as_deref() == Some("shot_02")));
+            .any(|d| d.defect_code == "BLANK_RENDER_FRAME"
+                && d.shot_id.as_deref() == Some("shot_02")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

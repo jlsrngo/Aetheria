@@ -153,7 +153,10 @@ fn cap_snake_name(cap: MotionCapabilityId) -> String {
         .unwrap_or_default()
 }
 
-fn parse_canonical_capability(raw: &str, registry: &MotionEngineRegistry) -> Result<MotionCapabilityId, String> {
+fn parse_canonical_capability(
+    raw: &str,
+    registry: &MotionEngineRegistry,
+) -> Result<MotionCapabilityId, String> {
     let norm = raw.trim().to_ascii_lowercase().replace('-', "_");
     let all_caps = [
         MotionCapabilityId::Locomotion,
@@ -183,7 +186,9 @@ fn parse_canonical_capability(raw: &str, registry: &MotionEngineRegistry) -> Res
         if name == norm {
             return Ok(cap);
         }
-        if !registry.find_for_capability(cap).is_empty() || cap == MotionCapabilityId::VideoPoseEstimation3d {
+        if !registry.find_for_capability(cap).is_empty()
+            || cap == MotionCapabilityId::VideoPoseEstimation3d
+        {
             valid_names.push(name);
         }
     }
@@ -206,7 +211,10 @@ pub fn select_motion_features(
         && intent.actions.is_empty()
         && intent.scene_plan.is_none()
     {
-        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan".to_string());
+        return Err(
+            "[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan"
+                .to_string(),
+        );
     }
     let catalog = CapabilityAliasCatalog::load_embedded()?;
     select_motion_features_with_catalog(intent, registry, &catalog)
@@ -250,7 +258,10 @@ pub fn select_motion_features_with_catalog(
         && intent.actions.is_empty()
         && intent.scene_plan.is_none()
     {
-        return Err("[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan".to_string());
+        return Err(
+            "[PERIKSA] SceneMotionIntent requires summary, capabilities, actions, or scenePlan"
+                .to_string(),
+        );
     }
 
     let mut statuses: BTreeMap<MotionCapabilityId, (FeatureNeedStatus, String)> = BTreeMap::new();
@@ -268,7 +279,11 @@ pub fn select_motion_features_with_catalog(
         let cap = parse_canonical_capability(raw_cap, registry)?;
         let canonical = cap_snake_name(cap);
         if raw_cap.trim() != canonical {
-            normalized.push(format!("capabilities[{idx}]='{}' -> '{}'", raw_cap.trim(), canonical));
+            normalized.push(format!(
+                "capabilities[{idx}]='{}' -> '{}'",
+                raw_cap.trim(),
+                canonical
+            ));
         }
         if cap == MotionCapabilityId::VideoPoseEstimation3d {
             let _ = push_unavailable_alias(
@@ -283,7 +298,10 @@ pub fn select_motion_features_with_catalog(
         }
         statuses.insert(
             cap,
-            (FeatureNeedStatus::Required, "Explicitly selected in intent.capabilities".into()),
+            (
+                FeatureNeedStatus::Required,
+                "Explicitly selected in intent.capabilities".into(),
+            ),
         );
         active_caps.insert(cap);
     }
@@ -308,12 +326,19 @@ pub fn select_motion_features_with_catalog(
                 continue;
             }
             if let Some(mapped) = catalog.aliases.get(&key) {
-                normalized.push(format!("actions[{idx}]='{}' -> {:?}", raw_act.trim(), mapped));
+                normalized.push(format!(
+                    "actions[{idx}]='{}' -> {:?}",
+                    raw_act.trim(),
+                    mapped
+                ));
                 for cap_name in mapped {
                     let cap = parse_canonical_capability(cap_name, registry)?;
                     statuses.insert(
                         cap,
-                        (FeatureNeedStatus::Required, format!("Exact data alias from actions[{idx}]")),
+                        (
+                            FeatureNeedStatus::Required,
+                            format!("Exact data alias from actions[{idx}]"),
+                        ),
                     );
                     active_caps.insert(cap);
                 }
@@ -334,17 +359,35 @@ pub fn select_motion_features_with_catalog(
     }
 
     // 3. Structured actor / prop / camera / mograph flags (no free-text summary guessing)
-    if intent.actors.iter().any(|a| a.has_mocap_ref || a.mocap_path.is_some()) {
-        statuses.insert(MotionCapabilityId::BvhRetarget, (FeatureNeedStatus::Required, "Actor provides mocap ref".into()));
-        statuses.insert(MotionCapabilityId::MocapCleanup, (FeatureNeedStatus::Required, "Clean/ground mocap clip".into()));
+    if intent
+        .actors
+        .iter()
+        .any(|a| a.has_mocap_ref || a.mocap_path.is_some())
+    {
+        statuses.insert(
+            MotionCapabilityId::BvhRetarget,
+            (
+                FeatureNeedStatus::Required,
+                "Actor provides mocap ref".into(),
+            ),
+        );
+        statuses.insert(
+            MotionCapabilityId::MocapCleanup,
+            (
+                FeatureNeedStatus::Required,
+                "Clean/ground mocap clip".into(),
+            ),
+        );
         active_caps.insert(MotionCapabilityId::BvhRetarget);
         active_caps.insert(MotionCapabilityId::MocapCleanup);
     }
     if intent.actors.iter().any(|a| a.clothing_or_hair) {
-        statuses.entry(MotionCapabilityId::SpringSecondary).or_insert((
-            FeatureNeedStatus::Optional,
-            "Secondary hair/ribbon spring follow-through".into(),
-        ));
+        statuses
+            .entry(MotionCapabilityId::SpringSecondary)
+            .or_insert((
+                FeatureNeedStatus::Optional,
+                "Secondary hair/ribbon spring follow-through".into(),
+            ));
         active_caps.insert(MotionCapabilityId::SpringSecondary);
     }
     if intent.actors.iter().any(|a| a.cloth_sim_deform) {
@@ -354,32 +397,35 @@ pub fn select_motion_features_with_catalog(
         ));
         active_caps.insert(MotionCapabilityId::ClothDeform);
     }
-    if intent.actors.iter().any(|a| a.speech_active || a.emotion.is_some()) {
-        statuses.entry(MotionCapabilityId::FacialExpression).or_insert((
-            FeatureNeedStatus::Required,
-            "Actor emotion/speech active".into(),
-        ));
+    if intent
+        .actors
+        .iter()
+        .any(|a| a.speech_active || a.emotion.is_some())
+    {
+        statuses
+            .entry(MotionCapabilityId::FacialExpression)
+            .or_insert((
+                FeatureNeedStatus::Required,
+                "Actor emotion/speech active".into(),
+            ));
         active_caps.insert(MotionCapabilityId::FacialExpression);
         if intent.actors.iter().any(|a| a.speech_active) {
-            statuses.entry(MotionCapabilityId::LipSync).or_insert((
-                FeatureNeedStatus::Required,
-                "Actor speech active".into(),
-            ));
+            statuses
+                .entry(MotionCapabilityId::LipSync)
+                .or_insert((FeatureNeedStatus::Required, "Actor speech active".into()));
             active_caps.insert(MotionCapabilityId::LipSync);
         }
     }
     if intent.props.iter().any(|p| p.physics_body) {
-        statuses.entry(MotionCapabilityId::RigidBodyPhysics).or_insert((
-            FeatureNeedStatus::Required,
-            "Prop physics_body=true".into(),
-        ));
+        statuses
+            .entry(MotionCapabilityId::RigidBodyPhysics)
+            .or_insert((FeatureNeedStatus::Required, "Prop physics_body=true".into()));
         active_caps.insert(MotionCapabilityId::RigidBodyPhysics);
     }
     if intent.props.iter().any(|p| p.carried) {
-        statuses.entry(MotionCapabilityId::AttachmentHandoff).or_insert((
-            FeatureNeedStatus::Required,
-            "Prop carried=true".into(),
-        ));
+        statuses
+            .entry(MotionCapabilityId::AttachmentHandoff)
+            .or_insert((FeatureNeedStatus::Required, "Prop carried=true".into()));
         statuses.entry(MotionCapabilityId::TwoBoneIk).or_insert((
             FeatureNeedStatus::Required,
             "Hand IK for carried prop".into(),
@@ -387,30 +433,36 @@ pub fn select_motion_features_with_catalog(
         active_caps.insert(MotionCapabilityId::AttachmentHandoff);
         active_caps.insert(MotionCapabilityId::TwoBoneIk);
     }
-    if intent.camera_goal.as_deref().is_some_and(|s| !s.trim().is_empty()) {
-        statuses.entry(MotionCapabilityId::CameraTracking).or_insert((
-            FeatureNeedStatus::Required,
-            "cameraGoal active".into(),
-        ));
+    if intent
+        .camera_goal
+        .as_deref()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        statuses
+            .entry(MotionCapabilityId::CameraTracking)
+            .or_insert((FeatureNeedStatus::Required, "cameraGoal active".into()));
         active_caps.insert(MotionCapabilityId::CameraTracking);
     }
     if !intent.mograph_elements.is_empty() {
-        statuses.entry(MotionCapabilityId::MotionGraphicsHtml).or_insert((
-            FeatureNeedStatus::Required,
-            "mographElements non-empty".into(),
-        ));
-        statuses.entry(MotionCapabilityId::KineticTypography).or_insert((
-            FeatureNeedStatus::Optional,
-            "mographElements text/card support".into(),
-        ));
+        statuses
+            .entry(MotionCapabilityId::MotionGraphicsHtml)
+            .or_insert((
+                FeatureNeedStatus::Required,
+                "mographElements non-empty".into(),
+            ));
+        statuses
+            .entry(MotionCapabilityId::KineticTypography)
+            .or_insert((
+                FeatureNeedStatus::Optional,
+                "mographElements text/card support".into(),
+            ));
         active_caps.insert(MotionCapabilityId::MotionGraphicsHtml);
         active_caps.insert(MotionCapabilityId::KineticTypography);
     }
     if intent.wind_active {
-        statuses.entry(MotionCapabilityId::ParticleWind).or_insert((
-            FeatureNeedStatus::Optional,
-            "windActive=true".into(),
-        ));
+        statuses
+            .entry(MotionCapabilityId::ParticleWind)
+            .or_insert((FeatureNeedStatus::Optional, "windActive=true".into()));
         active_caps.insert(MotionCapabilityId::ParticleWind);
     }
 
@@ -428,7 +480,10 @@ pub fn select_motion_features_with_catalog(
             &mut statuses,
             &mut unavailable_requests,
         ) {
-            unsupported.push(format!("requestedExternal '{}' tidak tersedia di registry", raw));
+            unsupported.push(format!(
+                "requestedExternal '{}' tidak tersedia di registry",
+                raw
+            ));
         }
     }
 
@@ -440,7 +495,10 @@ pub fn select_motion_features_with_catalog(
             );
         }
         if intent.actors.iter().all(|a| a.mocap_path.is_none()) {
-            missing_inputs.push("Provide mocap_path (.bvh/.gltf) or markerTrack JSON for mocap retargeting".to_string());
+            missing_inputs.push(
+                "Provide mocap_path (.bvh/.gltf) or markerTrack JSON for mocap retargeting"
+                    .to_string(),
+            );
         }
     }
     if active_caps.contains(&MotionCapabilityId::BallisticTrajectory)
@@ -460,7 +518,10 @@ pub fn select_motion_features_with_catalog(
     if active_caps.contains(&MotionCapabilityId::LipSync)
         && intent.actors.iter().all(|a| a.audio_lipsync_path.is_none())
     {
-        missing_inputs.push("Provide WAV audio or precomputed lipsync track (.levels.json) for spoken dialogue".to_string());
+        missing_inputs.push(
+            "Provide WAV audio or precomputed lipsync track (.levels.json) for spoken dialogue"
+                .to_string(),
+        );
     }
 
     // Never silently pretend an empty free-text summary succeeded
@@ -504,10 +565,21 @@ pub fn select_motion_features_with_catalog(
         let engine_id = engine_opt.map(|e| e.id.clone());
         let (status, reason) = if let Some(pair) = statuses.get(&cap) {
             pair.clone()
-        } else if engine_opt.is_some_and(|e| matches!(e.readiness, EngineReadiness::Unavailable | EngineReadiness::Stub)) {
-            (FeatureNeedStatus::Unavailable, "Engine not ready or unlicensed".to_string())
+        } else if engine_opt.is_some_and(|e| {
+            matches!(
+                e.readiness,
+                EngineReadiness::Unavailable | EngineReadiness::Stub
+            )
+        }) {
+            (
+                FeatureNeedStatus::Unavailable,
+                "Engine not ready or unlicensed".to_string(),
+            )
         } else {
-            (FeatureNeedStatus::Irrelevant, "Not needed by current scene context".to_string())
+            (
+                FeatureNeedStatus::Irrelevant,
+                "Not needed by current scene context".to_string(),
+            )
         };
         classification.push(FeatureClassificationItem {
             capability: cap,
@@ -561,26 +633,53 @@ mod tests {
             ..Default::default()
         };
         let plan = select_motion_features_default(&intent).expect("walk plan");
-        assert_eq!(status_of(&plan, MotionCapabilityId::Locomotion), FeatureNeedStatus::Required);
-        assert_eq!(status_of(&plan, MotionCapabilityId::TwoBoneIk), FeatureNeedStatus::Required);
-        assert_eq!(status_of(&plan, MotionCapabilityId::SpringSecondary), FeatureNeedStatus::Optional);
-        assert_eq!(status_of(&plan, MotionCapabilityId::LipSync), FeatureNeedStatus::Irrelevant);
-        assert_eq!(status_of(&plan, MotionCapabilityId::RigidBodyPhysics), FeatureNeedStatus::Irrelevant);
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::Locomotion),
+            FeatureNeedStatus::Required
+        );
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::TwoBoneIk),
+            FeatureNeedStatus::Required
+        );
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::SpringSecondary),
+            FeatureNeedStatus::Optional
+        );
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::LipSync),
+            FeatureNeedStatus::Irrelevant
+        );
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::RigidBodyPhysics),
+            FeatureNeedStatus::Irrelevant
+        );
     }
 
     #[test]
     fn run_jump_land_enables_ballistic_physics_and_recovery_rule() {
         let intent = SceneMotionIntent {
             summary: "Karakter berlari kencang lalu melompat rintangan dan mendarat".to_string(),
-            actors: vec![SceneActorIntent { id: "runner".into(), ..Default::default() }],
+            actors: vec![SceneActorIntent {
+                id: "runner".into(),
+                ..Default::default()
+            }],
             actions: vec!["run_jump_land".into()],
             ..Default::default()
         };
         let plan = select_motion_features_default(&intent).expect("run_jump_land plan");
-        assert!(plan.selected_capabilities.contains(&MotionCapabilityId::Locomotion));
-        assert!(plan.selected_capabilities.contains(&MotionCapabilityId::BallisticTrajectory));
-        assert!(plan.selected_capabilities.contains(&MotionCapabilityId::RigidBodyPhysics));
-        assert!(plan.conflict_resolution_rules.iter().any(|r| r.contains("FootLock")));
+        assert!(plan
+            .selected_capabilities
+            .contains(&MotionCapabilityId::Locomotion));
+        assert!(plan
+            .selected_capabilities
+            .contains(&MotionCapabilityId::BallisticTrajectory));
+        assert!(plan
+            .selected_capabilities
+            .contains(&MotionCapabilityId::RigidBodyPhysics));
+        assert!(plan
+            .conflict_resolution_rules
+            .iter()
+            .any(|r| r.contains("FootLock")));
     }
 
     #[test]
@@ -597,10 +696,22 @@ mod tests {
             ..Default::default()
         };
         let plan = select_motion_features_default(&intent).expect("dialogue plan");
-        assert_eq!(status_of(&plan, MotionCapabilityId::FacialExpression), FeatureNeedStatus::Required);
-        assert_eq!(status_of(&plan, MotionCapabilityId::LipSync), FeatureNeedStatus::Required);
-        assert_eq!(status_of(&plan, MotionCapabilityId::RigidBodyPhysics), FeatureNeedStatus::Irrelevant);
-        assert_eq!(status_of(&plan, MotionCapabilityId::Locomotion), FeatureNeedStatus::Irrelevant);
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::FacialExpression),
+            FeatureNeedStatus::Required
+        );
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::LipSync),
+            FeatureNeedStatus::Required
+        );
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::RigidBodyPhysics),
+            FeatureNeedStatus::Irrelevant
+        );
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::Locomotion),
+            FeatureNeedStatus::Irrelevant
+        );
         assert!(!plan.missing_inputs.is_empty());
     }
 
@@ -608,12 +719,19 @@ mod tests {
     fn unavailable_external_requests_surface_honest_fallbacks() {
         let intent = SceneMotionIntent {
             summary: "Import karakter fbx lalu render via remotion".to_string(),
-            requested_external: vec!["fbx_import".into(), "remotion".into(), "video_to_motion_3d".into()],
+            requested_external: vec![
+                "fbx_import".into(),
+                "remotion".into(),
+                "video_to_motion_3d".into(),
+            ],
             ..Default::default()
         };
         let plan = select_motion_features_default(&intent).expect("unavailable check");
         assert_eq!(plan.unavailable_requests.len(), 3);
-        assert_eq!(status_of(&plan, MotionCapabilityId::VideoPoseEstimation3d), FeatureNeedStatus::Unavailable);
+        assert_eq!(
+            status_of(&plan, MotionCapabilityId::VideoPoseEstimation3d),
+            FeatureNeedStatus::Unavailable
+        );
     }
 
     #[test]
@@ -626,8 +744,12 @@ mod tests {
             ..Default::default()
         };
         let plan_exp = select_motion_features(&exp, &reg).expect("explicit caps");
-        assert!(plan_exp.selected_capabilities.contains(&MotionCapabilityId::Locomotion));
-        assert!(plan_exp.selected_capabilities.contains(&MotionCapabilityId::CameraTracking));
+        assert!(plan_exp
+            .selected_capabilities
+            .contains(&MotionCapabilityId::Locomotion));
+        assert!(plan_exp
+            .selected_capabilities
+            .contains(&MotionCapabilityId::CameraTracking));
         assert!(plan_exp.unsupported.is_empty());
 
         // 2. >= 25 capability typos -> 100% rejected with [PERIKSA] and >= 90% top-1 didYouMean
@@ -669,12 +791,19 @@ mod tests {
                 &reg,
             )
             .unwrap_err();
-            assert!(err.contains("[PERIKSA]"), "missing [PERIKSA] for {bad}: {err}");
+            assert!(
+                err.contains("[PERIKSA]"),
+                "missing [PERIKSA] for {bad}: {err}"
+            );
             if err.contains(&format!("didYouMean: [\"{expected}\"")) {
                 top1_hits += 1;
             }
         }
-        assert!(top1_hits * 10 >= typos.len() * 9, "top-1 didYouMean {top1_hits}/{} < 90%", typos.len());
+        assert!(
+            top1_hits * 10 >= typos.len() * 9,
+            "top-1 didYouMean {top1_hits}/{} < 90%",
+            typos.len()
+        );
 
         // 3. 12 counter-briefs (landscape, panik, panci, jalan raya, air terjun, etc.) trigger ZERO capabilities
         for counter in [
@@ -691,28 +820,62 @@ mod tests {
             "Dialog kotak kayu di gudang tua",
             "Title deed of the farmhouse",
         ] {
-            let p = select_motion_features(&SceneMotionIntent { summary: counter.into(), ..Default::default() }, &reg).unwrap();
-            assert!(p.selected_capabilities.is_empty(), "counter '{counter}' triggered {:?}", p.selected_capabilities);
-            assert!(!p.unsupported.is_empty(), "empty free-text '{counter}' must report unsupported");
+            let p = select_motion_features(
+                &SceneMotionIntent {
+                    summary: counter.into(),
+                    ..Default::default()
+                },
+                &reg,
+            )
+            .unwrap();
+            assert!(
+                p.selected_capabilities.is_empty(),
+                "counter '{counter}' triggered {:?}",
+                p.selected_capabilities
+            );
+            assert!(
+                !p.unsupported.is_empty(),
+                "empty free-text '{counter}' must report unsupported"
+            );
         }
 
         // 4. 12 free verbs outside catalog -> honest unsupported, never silent empty success
         for verb in [
-            "terbang", "menari_balet", "memotong_sayur", "memanjat_tebing", "berenang",
-            "mendayung", "meluncur_es", "menyelam", "memanah", "mengukir", "menyulam", "bersepeda",
+            "terbang",
+            "menari_balet",
+            "memotong_sayur",
+            "memanjat_tebing",
+            "berenang",
+            "mendayung",
+            "meluncur_es",
+            "menyelam",
+            "memanah",
+            "mengukir",
+            "menyulam",
+            "bersepeda",
         ] {
             let p = select_motion_features(
-                &SceneMotionIntent { summary: "free verb".into(), actions: vec![verb.into()], ..Default::default() },
+                &SceneMotionIntent {
+                    summary: "free verb".into(),
+                    actions: vec![verb.into()],
+                    ..Default::default()
+                },
                 &reg,
             )
             .unwrap();
             assert!(p.selected_capabilities.is_empty());
-            assert!(!p.unsupported.is_empty(), "free verb '{verb}' must report unsupported");
+            assert!(
+                !p.unsupported.is_empty(),
+                "free verb '{verb}' must report unsupported"
+            );
         }
 
         // 5. U2 rg check: non-test feature_selector.rs has zero `has_token` substring matcher
         let src = include_str!("feature_selector.rs");
         let non_test = src.split("#[cfg(test)]").next().unwrap_or(src);
-        assert!(!non_test.contains("has_token"), "has_token must not exist in non-test Rust");
+        assert!(
+            !non_test.contains("has_token"),
+            "has_token must not exist in non-test Rust"
+        );
     }
 }

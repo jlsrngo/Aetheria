@@ -121,7 +121,8 @@ mod tests {
 
     #[test]
     fn test_unescaped_newlines_in_string_repaired() {
-        let raw = "{\n  \"filePath\": \"summary.md\",\n  \"content\": \"Line 1\nLine 2\nLine 3\"\n}";
+        let raw =
+            "{\n  \"filePath\": \"summary.md\",\n  \"content\": \"Line 1\nLine 2\nLine 3\"\n}";
         let res = parse_or_repair_tool_args(raw).expect("should repair literal newlines");
         assert_eq!(res["filePath"], "summary.md");
         assert!(res["content"].as_str().unwrap().contains("Line 2"));

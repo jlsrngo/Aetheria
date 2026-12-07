@@ -204,7 +204,13 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
         ),
         "audio-director" => matches!(
             name,
-            "voicebox_speak" | "generate_smart_sfx" | "get_project_context" | "read" | "write" | "glob" | "bash"
+            "voicebox_speak"
+                | "generate_smart_sfx"
+                | "get_project_context"
+                | "read"
+                | "write"
+                | "glob"
+                | "bash"
         ),
         "explore" => matches!(name, "read" | "glob" | "grep" | "websearch" | "webfetch"),
         "general-chat" => matches!(
@@ -316,8 +322,14 @@ pub fn filter_tools_for_profile(profile: ToolProfile, all_tools: Vec<Value>) -> 
         })
         .collect();
     filtered.sort_by(|a, b| {
-        let na = a.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
-        let nb = b.pointer("/function/name").and_then(Value::as_str).unwrap_or("");
+        let na = a
+            .pointer("/function/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let nb = b
+            .pointer("/function/name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         na.cmp(nb)
     });
     filtered
@@ -333,11 +345,12 @@ pub fn filter_tools_for_model(model_id: &str, tools: Vec<Value>) -> Vec<Value> {
     if prefers_apply_patch {
         return tools;
     }
-    let has_edit_and_write = tools.iter().any(|t| {
-        t.pointer("/function/name").and_then(Value::as_str) == Some("edit")
-    }) && tools.iter().any(|t| {
-        t.pointer("/function/name").and_then(Value::as_str) == Some("write")
-    });
+    let has_edit_and_write = tools
+        .iter()
+        .any(|t| t.pointer("/function/name").and_then(Value::as_str) == Some("edit"))
+        && tools
+            .iter()
+            .any(|t| t.pointer("/function/name").and_then(Value::as_str) == Some("write"));
     if !has_edit_and_write {
         return tools;
     }
@@ -647,7 +660,8 @@ pub fn resolve_coordinator_profile(
             || (!explicitly_non_video
                 && (has_slash_media
                     || has_video_keywords
-                    || crate::studio::microstock::active_microstock_lock(workspace_dir).is_some()
+                    || crate::studio::microstock::active_microstock_lock(workspace_dir)
+                        .is_some()
                     || history_used_video_tools(history)
                     || history_has_video_user_turn(history))));
 
@@ -665,17 +679,8 @@ pub fn resolve_coordinator_profile(
         || history_used_write_or_exec_tools(history)
         || (!history.is_empty()
             && [
-                "lanjut",
-                "teruskan",
-                "continue",
-                "coba",
-                "cek",
-                "benerin",
-                "rapikan",
-                "lakukan",
-                "kerjakan",
-                "do it",
-                "go ahead",
+                "lanjut", "teruskan", "continue", "coba", "cek", "benerin", "rapikan", "lakukan",
+                "kerjakan", "do it", "go ahead",
             ]
             .iter()
             .any(|k| lower.contains(k)))
@@ -857,7 +862,10 @@ mod tests {
         );
 
         assert_eq!(
-            sorted_names(filter_tools_for_profile(ToolProfile::Explore, catalog.clone())),
+            sorted_names(filter_tools_for_profile(
+                ToolProfile::Explore,
+                catalog.clone()
+            )),
             vec!["glob", "grep", "read", "webfetch", "websearch"]
         );
 
@@ -891,7 +899,16 @@ mod tests {
         let general = sorted_names(filter_tools_for_profile(ToolProfile::General, catalog));
         assert!(!general.contains(&"voicebox_speak".to_string()));
         assert!(!general.contains(&"generate_smart_sfx".to_string()));
-        for expected in ["bash", "apply_patch", "codemode", "edit", "write", "lsp", "task", "plugin_install"] {
+        for expected in [
+            "bash",
+            "apply_patch",
+            "codemode",
+            "edit",
+            "write",
+            "lsp",
+            "task",
+            "plugin_install",
+        ] {
             assert!(
                 general.contains(&expected.to_string()),
                 "general profile missing {}",
@@ -977,11 +994,7 @@ mod tests {
             ToolProfile::GeneralCode
         );
         assert_eq!(
-            resolve_coordinator_profile(
-                &ws,
-                "Periksa error cargo test di backend",
-                &video_history
-            ),
+            resolve_coordinator_profile(&ws, "Periksa error cargo test di backend", &video_history),
             ToolProfile::GeneralCode
         );
         assert_eq!(

@@ -198,7 +198,11 @@ pub fn export_arbitrary_rig_glb_bytes(
                 pos_bytes.extend_from_slice(&p[k].to_le_bytes());
             }
             let n = nrm_acc[vi].normalize_or_zero();
-            let n = if n.length_squared() > 1e-6 { n } else { Vec3::Y };
+            let n = if n.length_squared() > 1e-6 {
+                n
+            } else {
+                Vec3::Y
+            };
             for k in 0..3 {
                 nrm_bytes.extend_from_slice(&n.to_array()[k].to_le_bytes());
             }
@@ -304,7 +308,9 @@ pub fn export_arbitrary_rig_glb_bytes(
 
     let head_yup = |id: &str| -> Vec3 {
         let h = rig.skeleton.bones[id].head;
-        let arr = z_up_to_y_up(forma_core::math::Vec3::new(h.x as f64, h.y as f64, h.z as f64));
+        let arr = z_up_to_y_up(forma_core::math::Vec3::new(
+            h.x as f64, h.y as f64, h.z as f64,
+        ));
         Vec3::from_array(arr)
     };
 
@@ -460,16 +466,32 @@ mod tests {
 
         let mut rig = RigSystem::new();
         rig.skeleton
-            .add_bone(RigBone::new("tail_0", None, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.4)))
+            .add_bone(RigBone::new(
+                "tail_0",
+                None,
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(0.0, 0.0, 0.4),
+            ))
             .unwrap();
         rig.skeleton
-            .add_bone(RigBone::new("tail_1", Some("tail_0".into()), Vec3::new(0.0, 0.0, 0.4), Vec3::new(0.0, 0.0, 0.8)))
+            .add_bone(RigBone::new(
+                "tail_1",
+                Some("tail_0".into()),
+                Vec3::new(0.0, 0.0, 0.4),
+                Vec3::new(0.0, 0.0, 0.8),
+            ))
             .unwrap();
         rig.skeleton
-            .add_bone(RigBone::new("tail_2", Some("tail_1".into()), Vec3::new(0.0, 0.0, 0.8), Vec3::new(0.0, 0.0, 1.2)))
+            .add_bone(RigBone::new(
+                "tail_2",
+                Some("tail_1".into()),
+                Vec3::new(0.0, 0.0, 0.8),
+                Vec3::new(0.0, 0.0, 1.2),
+            ))
             .unwrap();
-        let binding = bind_forma_mesh_geodesic_voxel("dragon_tail", &tail, &rig.skeleton, None, 20, 3.0)
-            .expect("GVB bind");
+        let binding =
+            bind_forma_mesh_geodesic_voxel("dragon_tail", &tail, &rig.skeleton, None, 20, 3.0)
+                .expect("GVB bind");
         rig.bindings.insert("dragon_tail".into(), binding);
 
         let glb = export_arbitrary_rig_glb_bytes(&meshes, &rig).expect("arbitrary rig glb");

@@ -11,8 +11,6 @@ use crate::studio::forma_texture_painter::{
     bake_part_maps_for_studio, bake_part_with_material_system, paint_procedural_part_texture_png,
     part_wants_texture,
 };
-use material_core::PresetRegistry;
-use material_lang::{resolve_binding, MaterialSystem};
 use aetheria_render::auto_weight::AutoWeightMode;
 use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
 use aetheria_render::rigged_glb::{
@@ -25,6 +23,8 @@ use aetheria_render::{
     WorldSkeleton,
 };
 use glam::Vec3;
+use material_core::PresetRegistry;
+use material_lang::{resolve_binding, MaterialSystem};
 
 /// Configurable preview options (Prompt 30 D1). Default uses `RenderProfile::NprV2` and
 /// key light from `character_style.json`.
@@ -102,9 +102,15 @@ fn infer_bone_binding(name: &str) -> (&'static str, &'static [BoneId]) {
         ("ForeArmL", FOREARM_L_CHAIN)
     } else if n.contains("forearm_r") {
         ("ForeArmR", FOREARM_R_CHAIN)
-    } else if n.contains("arm_l") || n.contains("sleeve_l") || (n.contains("cuff_l") && n.contains("sleeve")) {
+    } else if n.contains("arm_l")
+        || n.contains("sleeve_l")
+        || (n.contains("cuff_l") && n.contains("sleeve"))
+    {
         ("UpperArmL", ARM_L_CHAIN)
-    } else if n.contains("arm_r") || n.contains("sleeve_r") || (n.contains("cuff_r") && n.contains("sleeve")) {
+    } else if n.contains("arm_r")
+        || n.contains("sleeve_r")
+        || (n.contains("cuff_r") && n.contains("sleeve"))
+    {
         ("UpperArmR", ARM_R_CHAIN)
     } else if n.contains("boot_l") || n.contains("foot_l") || n.contains("shoe_l") {
         ("FootL", RIGID_FOOT_L)
@@ -114,9 +120,17 @@ fn infer_bone_binding(name: &str) -> (&'static str, &'static [BoneId]) {
         ("ThighL", LEG_L_CHAIN)
     } else if n.contains("leg_r") || n.contains("cuff_r") || n.contains("shin_r") {
         ("ThighR", LEG_R_CHAIN)
-    } else if n.contains("brooch") || n.contains("tab_") || n.contains("hood") || n.contains("collar") {
+    } else if n.contains("brooch")
+        || n.contains("tab_")
+        || n.contains("hood")
+        || n.contains("collar")
+    {
         ("SpineUpper", RIGID_SPINE_UP)
-    } else if n.contains("torso") || n.contains("chest") || n.contains("cloak") || n.contains("cape") {
+    } else if n.contains("torso")
+        || n.contains("chest")
+        || n.contains("cloak")
+        || n.contains("cape")
+    {
         ("SpineUpper", TORSO_CHAIN)
     } else {
         // Skirt, belt, pouches, straps, pelvis
@@ -128,9 +142,8 @@ fn infer_bone_binding(name: &str) -> (&'static str, &'static [BoneId]) {
 /// subdivision (for closed rounded organic forms), and silhouette-preserving cotangent-Laplacian
 /// fairing pipeline (zero new engine).
 fn condition_forma_part_for_rig(name: &str, poly: &forma_core::PolyMesh) -> forma_core::PolyMesh {
-    let (mut m, _stats) = forma_core::enhanced::repair::repair_topology_enhanced(
-        poly, 1e-6, 0.0, false, 900,
-    );
+    let (mut m, _stats) =
+        forma_core::enhanced::repair::repair_topology_enhanced(poly, 1e-6, 0.0, false, 900);
     let ln = name.to_ascii_lowercase();
     let is_smooth_volume = ln == "head"
         || ln == "face"
@@ -340,7 +353,9 @@ pub fn forma_auto_rig_scene_with_materials(
             match bake_part_maps_for_studio(name, poly, *color, *metallic, *emissive)? {
                 Some(maps) => encode_baked(maps, None)?,
                 None => EncodedPartMaps {
-                    albedo_png: paint_procedural_part_texture_png(name, *color, *metallic, *emissive),
+                    albedo_png: paint_procedural_part_texture_png(
+                        name, *color, *metallic, *emissive,
+                    ),
                     normal_png: None,
                     orm_png: None,
                     emissive_png: None,
@@ -367,29 +382,35 @@ pub fn forma_auto_rig_scene_with_materials(
                 if let Some(ref ovr) = maps.toon {
                     apply_toon_override(&mut mtoon, ovr);
                 }
-            RiggedGlbPart {
-                name: name.as_str(),
-                mesh,
-                base_color_rgba: *color,
-                metallic: *metallic,
-                roughness: *roughness,
-                primary_bone: Some(*bone),
-                emissive_rgb: *emissive,
-                projected: false,
-                back_uv: None,
-                part_texture_png: maps.albedo_png.as_deref(),
-                normal_texture_png: maps.normal_png.as_deref(),
-                orm_texture_png: maps.orm_png.as_deref(),
-                emissive_texture_png: maps.emissive_png.as_deref(),
-                normal_scale: 1.0,
-                ao_strength: 1.0,
-                allowed_bones: Some(*allowed),
-                mtoon: Some(mtoon),
-            }
-        })
+                RiggedGlbPart {
+                    name: name.as_str(),
+                    mesh,
+                    base_color_rgba: *color,
+                    metallic: *metallic,
+                    roughness: *roughness,
+                    primary_bone: Some(*bone),
+                    emissive_rgb: *emissive,
+                    projected: false,
+                    back_uv: None,
+                    part_texture_png: maps.albedo_png.as_deref(),
+                    normal_texture_png: maps.normal_png.as_deref(),
+                    orm_texture_png: maps.orm_png.as_deref(),
+                    emissive_texture_png: maps.emissive_png.as_deref(),
+                    normal_scale: 1.0,
+                    ao_strength: 1.0,
+                    allowed_bones: Some(*allowed),
+                    mtoon: Some(mtoon),
+                }
+            },
+        )
         .collect();
 
-    let glb = export_rigged_character_glb_textured(&rig_parts, &rest_skel, AutoWeightMode::GeodesicVoxel, None)?;
+    let glb = export_rigged_character_glb_textured(
+        &rig_parts,
+        &rest_skel,
+        AutoWeightMode::GeodesicVoxel,
+        None,
+    )?;
     let ver = verify_rigged_glb_bytes(&glb, "forma_auto_rigged.glb")?;
     Ok((glb, ver, rest_skel, total_h))
 }

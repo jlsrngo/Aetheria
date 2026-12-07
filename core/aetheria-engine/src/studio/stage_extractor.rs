@@ -136,7 +136,13 @@ fn extract_paper_texture_divs(body_html: &str) -> Vec<String> {
 fn sanitize_title(raw: &str) -> String {
     let cleaned: String = raw
         .chars()
-        .map(|c| if c == ',' || c == '\n' || c == '\r' { ' ' } else { c })
+        .map(|c| {
+            if c == ',' || c == '\n' || c == '\r' {
+                ' '
+            } else {
+                c
+            }
+        })
         .collect::<String>()
         .split_whitespace()
         .collect::<Vec<_>>()
@@ -495,7 +501,9 @@ pub fn extract_and_write_uploaded_stage(
     manifest.checklist.no_logos_or_brands = true;
     manifest.checklist.no_artist_or_ip_names = true;
     manifest.checklist.no_identifiable_people_or_property = true;
-    manifest.checklist.no_third_party_fonts_or_graphics_without_license = true;
+    manifest
+        .checklist
+        .no_third_party_fonts_or_graphics_without_license = true;
     if manifest.metadata.title.trim().is_empty() {
         manifest.metadata.title = extracted.title.clone();
     }
@@ -509,11 +517,8 @@ pub fn extract_and_write_uploaded_stage(
                 slug,
             );
     }
-    let _ = crate::studio::microstock::manifest::save_manifest(
-        ws_root,
-        target_project_dir,
-        &manifest,
-    );
+    let _ =
+        crate::studio::microstock::manifest::save_manifest(ws_root, target_project_dir, &manifest);
 
     crate::session::message::emit_event(
         workspace_dir,

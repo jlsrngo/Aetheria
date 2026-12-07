@@ -140,7 +140,11 @@ pub(crate) fn clamp_target_scene_indices_for_reference(
 /// Extracts `K` from a scene script path like `script/scene3.js` or `./script/scene12.js`.
 pub(crate) fn extract_scene_script_number(file_path: &str) -> Option<usize> {
     let norm = file_path.trim().replace('\\', "/");
-    let fname = norm.rsplit('/').next().unwrap_or(&norm).to_ascii_lowercase();
+    let fname = norm
+        .rsplit('/')
+        .next()
+        .unwrap_or(&norm)
+        .to_ascii_lowercase();
     let rest = fname.strip_prefix("scene")?.strip_suffix(".js")?;
     if rest.is_empty() || !rest.chars().all(|c| c.is_ascii_digit()) {
         return None;
@@ -215,7 +219,10 @@ mod tests {
         assert_eq!(extract_target_scene_indices(prompt), vec![1, 2]);
 
         let all_eight = "Write scene1.js, scene2.js, scene3.js, scene4.js, scene5.js, scene6.js, scene7.js, scene8.js";
-        assert_eq!(extract_target_scene_indices(all_eight), vec![1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(
+            extract_target_scene_indices(all_eight),
+            vec![1, 2, 3, 4, 5, 6, 7, 8]
+        );
     }
 
     #[test]
@@ -257,14 +264,18 @@ mod tests {
         )
         .unwrap();
         let ws_str = ws.to_string_lossy().to_string();
-        let raw = extract_target_scene_indices("Refine scene 3, scene 4, scene 5, scene 6, scene 7");
+        let raw =
+            extract_target_scene_indices("Refine scene 3, scene 4, scene 5, scene 6, scene 7");
         assert_eq!(raw, vec![3, 4, 5, 6, 7]);
         let clamped = clamp_target_scene_indices_for_reference(&ws_str, &raw);
         assert_eq!(clamped, vec![3, 4]);
         assert!(is_focused_scene_subset(&ws_str, &clamped));
         assert_eq!(extract_scene_script_number("script/scene3.js"), Some(3));
         assert_eq!(extract_scene_script_number("./script/scene12.js"), Some(12));
-        assert_eq!(extract_scene_script_number("script/aetheria-motion.js"), None);
+        assert_eq!(
+            extract_scene_script_number("script/aetheria-motion.js"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&ws);
     }
 }

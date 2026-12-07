@@ -63,9 +63,12 @@ fn exact_polyhedral_mass_inertia(mesh: &PolyMesh, density: f64) -> Option<(f64, 
             vol += vi;
             m1 += (a + b + c) * (0.25 * vi);
             // Canonical tetrahedron covariance diagonal: (1/60)*(a^2+b^2+c^2) + (1/120)*(2ab+2bc+2ca)
-            let cxx = (a.x * a.x + b.x * b.x + c.x * c.x + a.x * b.x + b.x * c.x + c.x * a.x) / 60.0;
-            let cyy = (a.y * a.y + b.y * b.y + c.y * c.y + a.y * b.y + b.y * c.y + c.y * a.y) / 60.0;
-            let czz = (a.z * a.z + b.z * b.z + c.z * c.z + a.z * b.z + b.z * c.z + c.z * a.z) / 60.0;
+            let cxx =
+                (a.x * a.x + b.x * b.x + c.x * c.x + a.x * b.x + b.x * c.x + c.x * a.x) / 60.0;
+            let cyy =
+                (a.y * a.y + b.y * b.y + c.y * c.y + a.y * b.y + b.y * c.y + c.y * a.y) / 60.0;
+            let czz =
+                (a.z * a.z + b.z * b.z + c.z * c.z + a.z * b.z + b.z * c.z + c.z * a.z) / 60.0;
             cov_diag[0] += d * cxx;
             cov_diag[1] += d * cyy;
             cov_diag[2] += d * czz;
@@ -124,7 +127,10 @@ pub fn rigid_body_from_forma_mesh(
         let ix = (m / 12.0) * (sy * sy + sz_f * sz_f);
         let iy = (m / 12.0) * (sx * sx + sz_f * sz_f);
         let iz = (m / 12.0) * (sx * sx + sy * sy);
-        (m, Vec3::new(1.0 / ix.max(1e-6), 1.0 / iy.max(1e-6), 1.0 / iz.max(1e-6)))
+        (
+            m,
+            Vec3::new(1.0 / ix.max(1e-6), 1.0 / iy.max(1e-6), 1.0 / iz.max(1e-6)),
+        )
     };
     Ok(RigidBodyState {
         id: id.into(),
@@ -191,8 +197,14 @@ mod tests {
         for _ in 0..30 {
             cloth.step(1.0 / 60.0, Vec3::new(0.0, -9.81, 0.0), 4);
         }
-        assert!((cloth.positions[0] - pin_a0).length() < 1e-5, "pin 0 drifted");
-        assert!((cloth.positions[4] - pin_b0).length() < 1e-5, "pin nx-1 drifted");
+        assert!(
+            (cloth.positions[0] - pin_a0).length() < 1e-5,
+            "pin 0 drifted"
+        );
+        assert!(
+            (cloth.positions[4] - pin_b0).length() < 1e-5,
+            "pin nx-1 drifted"
+        );
         let free_bottom = cloth.positions[24];
         assert!(free_bottom.is_finite());
         assert!(

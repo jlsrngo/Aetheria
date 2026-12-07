@@ -48,19 +48,55 @@ fn draw_synth_figure(
 ) -> Vec<u8> {
     let mut rgba = make_bg(w, h, [219, 216, 217, 255]);
     if with_floor_shadow {
-        fill_ellipse(&mut rgba, w, h, cx, top_y + fig_h * 0.99, fig_h * 0.28, fig_h * 0.06, [160, 152, 150, 255]);
+        fill_ellipse(
+            &mut rgba,
+            w,
+            h,
+            cx,
+            top_y + fig_h * 0.99,
+            fig_h * 0.28,
+            fig_h * 0.06,
+            [160, 152, 150, 255],
+        );
     }
     // Head (0..25% height)
     let hr = fig_h * 0.115 * head_scale;
     fill_ellipse(&mut rgba, w, h, cx, top_y + hr, hr, hr, [118, 76, 55, 255]);
     // Torso (25..55% height)
-    fill_box(&mut rgba, w, h, cx - fig_h * 0.13, top_y + fig_h * 0.24, cx + fig_h * 0.13, top_y + fig_h * 0.56, [177, 55, 59, 255]);
+    fill_box(
+        &mut rgba,
+        w,
+        h,
+        cx - fig_h * 0.13,
+        top_y + fig_h * 0.24,
+        cx + fig_h * 0.13,
+        top_y + fig_h * 0.56,
+        [177, 55, 59, 255],
+    );
     if with_side_prop {
-        fill_box(&mut rgba, w, h, cx + fig_h * 0.13, top_y + fig_h * 0.34, cx + fig_h * 0.27, top_y + fig_h * 0.52, [176, 124, 86, 255]);
+        fill_box(
+            &mut rgba,
+            w,
+            h,
+            cx + fig_h * 0.13,
+            top_y + fig_h * 0.34,
+            cx + fig_h * 0.27,
+            top_y + fig_h * 0.52,
+            [176, 124, 86, 255],
+        );
     }
     // Legs (55..100% height)
     let lw = fig_h * 0.14 * legs_scale;
-    fill_box(&mut rgba, w, h, cx - lw, top_y + fig_h * 0.55, cx + lw, top_y + fig_h, [58, 71, 92, 255]);
+    fill_box(
+        &mut rgba,
+        w,
+        h,
+        cx - lw,
+        top_y + fig_h * 0.55,
+        cx + lw,
+        top_y + fig_h,
+        [58, 71, 92, 255],
+    );
     rgba
 }
 
@@ -69,9 +105,18 @@ fn t3a_aspect_ratio_preserved_square_vs_portrait_iou_gte_097() {
     let portrait = draw_synth_figure(160, 320, 80.0, 20.0, 280.0, 1.0, 1.0, false, false);
     let square = draw_synth_figure(256, 256, 128.0, 18.0, 220.0, 1.0, 1.0, false, false);
     let (res, _) = compare_view_pair(
-        "view.front", 0.0, &portrait, 160, 320, &square, 256, 256,
-        AlignmentMethod::FeetBottomBboxCenter, &MatteConfig::default(),
-    ).unwrap();
+        "view.front",
+        0.0,
+        &portrait,
+        160,
+        320,
+        &square,
+        256,
+        256,
+        AlignmentMethod::FeetBottomBboxCenter,
+        &MatteConfig::default(),
+    )
+    .unwrap();
     println!("T3a_ASPECT: iou={:.4} bands={:?}", res.iou, res.bands);
     assert!(res.iou >= 0.97, "T3a failed: iou={} < 0.97", res.iou);
 }
@@ -112,14 +157,34 @@ fn t3b_scale_05x_15x_and_shift_invariance_delta_iou_lte_001() {
     let (ref_15, w15, h15) = resize_and_shift_rgba(&ref_10, 320, 520, 1.5, 37, 23, 15, 29);
 
     let run = |img: &[u8], w: u32, h: u32| {
-        compare_view_pair("v", 0.0, img, w, h, &render, 256, 256, AlignmentMethod::FeetBottomBboxCenter, &MatteConfig::default()).unwrap().0.iou
+        compare_view_pair(
+            "v",
+            0.0,
+            img,
+            w,
+            h,
+            &render,
+            256,
+            256,
+            AlignmentMethod::FeetBottomBboxCenter,
+            &MatteConfig::default(),
+        )
+        .unwrap()
+        .0
+        .iou
     };
     let i10 = run(&ref_10, 320, 520);
     let i05 = run(&ref_05, w05, h05);
     let i15 = run(&ref_15, w15, h15);
     println!("T3b_INVARIANCE: 1.0x={i10:.4}, 0.5x={i05:.4}, 1.5x={i15:.4}");
-    assert!((i10 - i05).abs() <= 0.01, "0.5x drift > 0.01: {i10} vs {i05}");
-    assert!((i10 - i15).abs() <= 0.01, "1.5x drift > 0.01: {i10} vs {i15}");
+    assert!(
+        (i10 - i05).abs() <= 0.01,
+        "0.5x drift > 0.01: {i10} vs {i05}"
+    );
+    assert!(
+        (i10 - i15).abs() <= 0.01,
+        "1.5x drift > 0.01: {i10} vs {i15}"
+    );
 }
 
 #[test]
@@ -127,9 +192,18 @@ fn t3c_floor_shadow_suppressed_iou_gte_097() {
     let clean = draw_synth_figure(200, 320, 100.0, 20.0, 260.0, 1.0, 1.0, false, false);
     let shadowed = draw_synth_figure(200, 320, 100.0, 20.0, 260.0, 1.0, 1.0, false, true);
     let (res, _) = compare_view_pair(
-        "view.front", 0.0, &shadowed, 200, 320, &clean, 200, 320,
-        AlignmentMethod::FeetBottomBboxCenter, &MatteConfig::default(),
-    ).unwrap();
+        "view.front",
+        0.0,
+        &shadowed,
+        200,
+        320,
+        &clean,
+        200,
+        320,
+        AlignmentMethod::FeetBottomBboxCenter,
+        &MatteConfig::default(),
+    )
+    .unwrap();
     println!("T3c_SHADOW: iou={:.4} legs={:.4}", res.iou, res.bands.legs);
     assert!(res.iou >= 0.97, "T3c shadow leaked: iou={}", res.iou);
 }
@@ -144,18 +218,60 @@ fn t3d_and_t3e_counterexamples_drop_correct_band_and_report_under_4kib_determini
 
     let align = AlignmentMethod::FeetBottomMedianTorsoX;
     let m = MatteConfig::default();
-    let (ok_e, ov1) = compare_view_pair("view.front", 0.0, &base_ref, 240, 320, &exact_ren, 256, 256, align, &m).unwrap();
-    let (ok_e2, ov2) = compare_view_pair("view.front", 0.0, &base_ref, 240, 320, &exact_ren, 256, 256, align, &m).unwrap();
+    let (ok_e, ov1) = compare_view_pair(
+        "view.front",
+        0.0,
+        &base_ref,
+        240,
+        320,
+        &exact_ren,
+        256,
+        256,
+        align,
+        &m,
+    )
+    .unwrap();
+    let (ok_e2, ov2) = compare_view_pair(
+        "view.front",
+        0.0,
+        &base_ref,
+        240,
+        320,
+        &exact_ren,
+        256,
+        256,
+        align,
+        &m,
+    )
+    .unwrap();
     assert_eq!(ok_e, ok_e2);
     assert_eq!(ov1, ov2, "overlay must be bit-exact deterministic");
 
-    let (e_head, _) = compare_view_pair("head_x12", 0.0, &base_ref, 240, 320, &big_head, 256, 256, align, &m).unwrap();
-    let (e_legs, _) = compare_view_pair("legs_x13", 0.0, &base_ref, 240, 320, &wide_legs, 256, 256, align, &m).unwrap();
-    let (e_prop, _) = compare_view_pair("no_prop", 0.0, &base_ref, 240, 320, &no_prop, 256, 256, align, &m).unwrap();
+    let (e_head, _) = compare_view_pair(
+        "head_x12", 0.0, &base_ref, 240, 320, &big_head, 256, 256, align, &m,
+    )
+    .unwrap();
+    let (e_legs, _) = compare_view_pair(
+        "legs_x13", 0.0, &base_ref, 240, 320, &wide_legs, 256, 256, align, &m,
+    )
+    .unwrap();
+    let (e_prop, _) = compare_view_pair(
+        "no_prop", 0.0, &base_ref, 240, 320, &no_prop, 256, 256, align, &m,
+    )
+    .unwrap();
 
-    println!("T3d_HEAD: base={:.4} -> {:.4} (head band {:.4})", ok_e.iou, e_head.iou, e_head.bands.head);
-    println!("T3d_LEGS: base={:.4} -> {:.4} (legs band {:.4})", ok_e.iou, e_legs.iou, e_legs.bands.legs);
-    println!("T3d_PROP: base={:.4} -> {:.4} (body band {:.4})", ok_e.iou, e_prop.iou, e_prop.bands.body);
+    println!(
+        "T3d_HEAD: base={:.4} -> {:.4} (head band {:.4})",
+        ok_e.iou, e_head.iou, e_head.bands.head
+    );
+    println!(
+        "T3d_LEGS: base={:.4} -> {:.4} (legs band {:.4})",
+        ok_e.iou, e_legs.iou, e_legs.bands.legs
+    );
+    println!(
+        "T3d_PROP: base={:.4} -> {:.4} (body band {:.4})",
+        ok_e.iou, e_prop.iou, e_prop.bands.body
+    );
 
     assert!(ok_e.bands.head - e_head.bands.head >= 0.03);
     assert!(e_head.bands.head < e_head.bands.legs);
@@ -164,7 +280,12 @@ fn t3d_and_t3e_counterexamples_drop_correct_band_and_report_under_4kib_determini
     assert!(ok_e.bands.body - e_prop.bands.body >= 0.03);
     assert!(e_prop.bands.body < e_prop.bands.legs);
 
-    let rep = build_multi_view_report(align, vec![ok_e, e_head, e_legs, e_prop], Some(0.95), vec![]);
+    let rep = build_multi_view_report(
+        align,
+        vec![ok_e, e_head, e_legs, e_prop],
+        Some(0.95),
+        vec![],
+    );
     let bytes = serde_json::to_string(&rep).unwrap().len();
     println!("T3e_JSON_BYTES = {bytes}");
     assert!(bytes <= MAX_VIEW_COMPARE_JSON_BYTES);
@@ -179,5 +300,8 @@ fn t3d_and_t3e_counterexamples_drop_correct_band_and_report_under_4kib_determini
         }
     }
     let ceil = compute_consistency_ceiling(&base_ref, 240, 320, &back_ref, 240, 320, align, &m);
-    assert!(ceil >= 0.97 && ceil <= 1.0, "front vs mirrored back ceiling={ceil}");
+    assert!(
+        ceil >= 0.97 && ceil <= 1.0,
+        "front vs mirrored back ceiling={ceil}"
+    );
 }

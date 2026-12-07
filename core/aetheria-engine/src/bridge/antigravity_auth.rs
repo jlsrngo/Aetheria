@@ -150,8 +150,9 @@ pub(crate) async fn get_antigravity_project_id(access_token: &str) -> String {
         }
     }
 
-    let load_url = std::env::var("AETHERIA_ANTIGRAVITY_LOAD_PROJECT_URL")
-        .unwrap_or_else(|_| "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".to_string());
+    let load_url = std::env::var("AETHERIA_ANTIGRAVITY_LOAD_PROJECT_URL").unwrap_or_else(|_| {
+        "https://cloudcode-pa.googleapis.com/v1internal:loadCodeAssist".to_string()
+    });
     if load_url.trim().is_empty() {
         return "rising-fact-p41fc".to_string();
     }
@@ -190,9 +191,10 @@ pub(crate) async fn get_antigravity_project_id(access_token: &str) -> String {
                     })
                     .unwrap_or("legacy-tier");
 
-                let onboard_url = std::env::var("AETHERIA_ANTIGRAVITY_ONBOARD_URL").unwrap_or_else(|_| {
-                    "https://cloudcode-pa.googleapis.com/v1internal:onboardUser".to_string()
-                });
+                let onboard_url =
+                    std::env::var("AETHERIA_ANTIGRAVITY_ONBOARD_URL").unwrap_or_else(|_| {
+                        "https://cloudcode-pa.googleapis.com/v1internal:onboardUser".to_string()
+                    });
                 if !onboard_url.trim().is_empty() {
                     if let Ok(onb_resp) = client
                         .post(&onboard_url)
@@ -257,4 +259,3 @@ mod tests {
         assert_eq!(parts[1].chars().nth(14), Some('5'));
     }
 }
-

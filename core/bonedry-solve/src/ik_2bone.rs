@@ -15,13 +15,7 @@ pub struct TwoBoneResult {
 
 /// Closed-form Law-of-Cosines analytic 2-bone IK solver with pole vector.
 /// Zero iteration jitter; clamps cleanly near full extension / collapse singularities.
-pub fn solve_two_bone_ik(
-    root: Vec3,
-    l1: f64,
-    l2: f64,
-    target: Vec3,
-    pole: Vec3,
-) -> TwoBoneResult {
+pub fn solve_two_bone_ik(root: Vec3, l1: f64, l2: f64, target: Vec3, pole: Vec3) -> TwoBoneResult {
     let l1 = l1.max(1e-9);
     let l2 = l2.max(1e-9);
     let to_target = target - root;
@@ -58,5 +52,11 @@ pub fn solve_two_bone_ik(
     let mid = root + dir * (l1 * cos_alpha) + bend_dir * (l1 * sin_alpha);
     let end = root + dir * d;
 
-    TwoBoneResult { mid, end, alpha, beta, reachable }
+    TwoBoneResult {
+        mid,
+        end,
+        alpha,
+        beta,
+        reachable,
+    }
 }

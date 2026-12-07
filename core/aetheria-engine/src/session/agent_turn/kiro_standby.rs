@@ -2,7 +2,6 @@
 /// Cloud APIs & Antigravity allow parallel slots (`DEFAULT_CLOUD_SUBAGENT_CONCURRENCY = 4`)
 /// while `local-cli` (Kiro bridge) remains strictly serialized (`1`) to respect strict upstream limits,
 /// keeping the main agent responsive in background mode.
-
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
@@ -291,32 +290,20 @@ mod tests {
         .expect("antigravity permit 2");
 
         // Local-CLI (Kiro bridge) remains strictly 1-at-a-time
-        let local_p1 = acquire_subagent_turn_standby(
-            "p_local_1",
-            "c_local_1",
-            ".",
-            "explore",
-            "local-cli",
-            1,
-        )
-        .await
-        .expect("acquire local-cli slot")
-        .expect("local-cli permit");
+        let local_p1 =
+            acquire_subagent_turn_standby("p_local_1", "c_local_1", ".", "explore", "local-cli", 1)
+                .await
+                .expect("acquire local-cli slot")
+                .expect("local-cli permit");
         assert!(turn_semaphore_for_lane("local-cli")
             .try_acquire_owned()
             .is_err());
 
         // Depth 2 nested call bypasses lock so child wait cannot deadlock parent subagent
-        let nested = acquire_subagent_turn_standby(
-            "c_local_1",
-            "gc_lock_2",
-            ".",
-            "explore",
-            "local-cli",
-            2,
-        )
-        .await
-        .expect("depth 2 allowed");
+        let nested =
+            acquire_subagent_turn_standby("c_local_1", "gc_lock_2", ".", "explore", "local-cli", 2)
+                .await
+                .expect("depth 2 allowed");
         assert!(nested.is_none());
 
         drop(permits.pop());

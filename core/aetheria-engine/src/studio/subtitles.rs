@@ -8,17 +8,47 @@ pub async fn handle_generate_subtitles(
     Json(payload): Json<GenerateSubtitlesPayload>,
 ) -> impl IntoResponse {
     let fps = if payload.fps == 0 { 30 } else { payload.fps };
-    let words_per_chunk = if payload.words_per_chunk == 0 { 3 } else { payload.words_per_chunk };
-    let sec_per_word = 60.0 / (if payload.wpm == 0 { 200.0 } else { payload.wpm as f64 });
+    let words_per_chunk = if payload.words_per_chunk == 0 {
+        3
+    } else {
+        payload.words_per_chunk
+    };
+    let sec_per_word = 60.0
+        / (if payload.wpm == 0 {
+            200.0
+        } else {
+            payload.wpm as f64
+        });
 
     let words: Vec<&str> = payload.text.split_whitespace().collect();
     let mut cues: Vec<SubtitleCue> = Vec::new();
     let mut current_sec = 0.0;
 
     let high_impact_words = [
-        "secret", "money", "fast", "never", "always", "stop", "rich", "millionaire",
-        "hack", "truth", "viral", "proven", "dopamine", "fail", "win", "elite",
-        "growth", "profit", "success", "critical", "essential", "trick", "tips", "warning",
+        "secret",
+        "money",
+        "fast",
+        "never",
+        "always",
+        "stop",
+        "rich",
+        "millionaire",
+        "hack",
+        "truth",
+        "viral",
+        "proven",
+        "dopamine",
+        "fail",
+        "win",
+        "elite",
+        "growth",
+        "profit",
+        "success",
+        "critical",
+        "essential",
+        "trick",
+        "tips",
+        "warning",
     ];
 
     for (idx, chunk) in words.chunks(words_per_chunk).enumerate() {
@@ -35,7 +65,9 @@ pub async fn handle_generate_subtitles(
         let mut highlight = None;
         let mut color = "#FFFFFF".to_string();
         for w in chunk {
-            let clean = w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase();
+            let clean = w
+                .trim_matches(|c: char| !c.is_alphanumeric())
+                .to_lowercase();
             if high_impact_words.contains(&clean.as_str()) {
                 highlight = Some(w.to_string());
                 color = "#00FF66".to_string(); // TikTok viral neon green
@@ -100,4 +132,3 @@ pub async fn handle_format_captions(
         "cues": formatted
     }))
 }
-

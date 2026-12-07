@@ -354,10 +354,26 @@ pub fn scaffold_film_project_from_story(
             fps,
             video_clips,
             audio_tracks: vec![
-                TimelineAudioTrackState { track: AudioTrackKind::Dialogue, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Music, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Ambient, muted: false, solo: false },
-                TimelineAudioTrackState { track: AudioTrackKind::Sfx, muted: false, solo: false },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Dialogue,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Music,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Ambient,
+                    muted: false,
+                    solo: false,
+                },
+                TimelineAudioTrackState {
+                    track: AudioTrackKind::Sfx,
+                    muted: false,
+                    solo: false,
+                },
             ],
             revision: 1,
             updated_at: now.clone(),
@@ -380,8 +396,7 @@ pub fn scaffold_film_project_from_story(
         },
         bridged_from_legacy: false,
     };
-    validate_film_bundle(&bundle, Some(project_dir))
-        .map_err(|errs| errs.join("; "))?;
+    validate_film_bundle(&bundle, Some(project_dir)).map_err(|errs| errs.join("; "))?;
     save_film_bundle(project_dir, &bundle)?;
     Ok(bundle)
 }
@@ -405,11 +420,8 @@ pub fn check_film_continuity(bundle: &LoadedFilmBundle) -> ContinuityReport {
         .iter()
         .map(|e| (e.id.as_str(), e))
         .collect();
-    let shot_map: HashMap<&str, &ShotSchema> = bundle
-        .shots
-        .iter()
-        .map(|s| (s.id.as_str(), s))
-        .collect();
+    let shot_map: HashMap<&str, &ShotSchema> =
+        bundle.shots.iter().map(|s| (s.id.as_str(), s)).collect();
 
     let mut ordered_scenes: Vec<&SceneSchema> = bundle.scenes.iter().collect();
     ordered_scenes.sort_by_key(|s| s.order);
@@ -444,7 +456,8 @@ pub fn check_film_continuity(bundle: &LoadedFilmBundle) -> ContinuityReport {
             };
             checked_shots += 1;
 
-            let axis_delta = shortest_angle_deg(shot.camera.axis_deg - scene.camera_180_axis_deg).abs();
+            let axis_delta =
+                shortest_angle_deg(shot.camera.axis_deg - scene.camera_180_axis_deg).abs();
             if axis_delta > 135.0 {
                 violations.push(ContinuityViolation {
                     code: "CAMERA_180_AXIS_CROSS".into(),
@@ -483,9 +496,13 @@ pub fn check_film_continuity(bundle: &LoadedFilmBundle) -> ContinuityReport {
                         });
                     }
                 }
-                if let Some((prev_id, prev_state)) = last_char_state.get(state.character_id.as_str()) {
+                if let Some((prev_id, prev_state)) =
+                    last_char_state.get(state.character_id.as_str())
+                {
                     for carried in &prev_state.carried_prop_ids {
-                        if !state.carried_prop_ids.contains(carried) && !shot.prop_ids.contains(carried) {
+                        if !state.carried_prop_ids.contains(carried)
+                            && !shot.prop_ids.contains(carried)
+                        {
                             violations.push(ContinuityViolation {
                                 code: "PROP_CONTINUITY_DROP".into(),
                                 severity: "warning".into(),
@@ -562,40 +579,38 @@ mod tests {
             asset_ref: None,
             reference_images: vec![],
         }];
-        let scenes_in = vec![
-            ScaffoldSceneInput {
-                id: "scene_01".into(),
-                title: "Harbor".into(),
-                location_id: "loc_harbor".into(),
-                location_name: "Harbor".into(),
-                lighting_mood: "golden_hour".into(),
-                time_of_day: "morning".into(),
-                ambient_preset: "waves".into(),
-                camera_180_axis_deg: 10.0,
-                shots: vec![
-                    ScaffoldShotInput {
-                        id: "shot_01".into(),
-                        title: "Wide".into(),
-                        duration_sec: 3.0,
-                        character_ids: vec!["aria".into()],
-                        prop_ids: vec!["lantern".into()],
-                        framing: "WS".into(),
-                        movement: "pan".into(),
-                        camera_axis_deg: 20.0,
-                    },
-                    ScaffoldShotInput {
-                        id: "shot_02".into(),
-                        title: "Close".into(),
-                        duration_sec: 2.5,
-                        character_ids: vec!["aria".into()],
-                        prop_ids: vec!["lantern".into()],
-                        framing: "CU".into(),
-                        movement: "static".into(),
-                        camera_axis_deg: 25.0,
-                    },
-                ],
-            },
-        ];
+        let scenes_in = vec![ScaffoldSceneInput {
+            id: "scene_01".into(),
+            title: "Harbor".into(),
+            location_id: "loc_harbor".into(),
+            location_name: "Harbor".into(),
+            lighting_mood: "golden_hour".into(),
+            time_of_day: "morning".into(),
+            ambient_preset: "waves".into(),
+            camera_180_axis_deg: 10.0,
+            shots: vec![
+                ScaffoldShotInput {
+                    id: "shot_01".into(),
+                    title: "Wide".into(),
+                    duration_sec: 3.0,
+                    character_ids: vec!["aria".into()],
+                    prop_ids: vec!["lantern".into()],
+                    framing: "WS".into(),
+                    movement: "pan".into(),
+                    camera_axis_deg: 20.0,
+                },
+                ScaffoldShotInput {
+                    id: "shot_02".into(),
+                    title: "Close".into(),
+                    duration_sec: 2.5,
+                    character_ids: vec!["aria".into()],
+                    prop_ids: vec!["lantern".into()],
+                    framing: "CU".into(),
+                    movement: "static".into(),
+                    camera_axis_deg: 25.0,
+                },
+            ],
+        }];
 
         let bundle = scaffold_film_project_from_story(
             &ws,
@@ -613,7 +628,9 @@ mod tests {
         .unwrap();
 
         assert_eq!(bundle.bible.characters.len(), 1);
-        assert!(bundle.bible.characters[0].expressions.contains(&"happy".to_string()));
+        assert!(bundle.bible.characters[0]
+            .expressions
+            .contains(&"happy".to_string()));
         let refs = enforce_bible_references_for_generation(&bundle.bible, "aria", vec![]);
         assert_eq!(refs.len(), 2);
 
@@ -629,9 +646,18 @@ mod tests {
 
         let bad_report = check_film_continuity(&broken);
         assert!(!bad_report.passed);
-        assert!(bad_report.violations.iter().any(|v| v.code == "COSTUME_MISMATCH"));
-        assert!(bad_report.violations.iter().any(|v| v.code == "PROP_CONTINUITY_DROP"));
-        assert!(bad_report.violations.iter().any(|v| v.code == "CAMERA_180_AXIS_CROSS"));
+        assert!(bad_report
+            .violations
+            .iter()
+            .any(|v| v.code == "COSTUME_MISMATCH"));
+        assert!(bad_report
+            .violations
+            .iter()
+            .any(|v| v.code == "PROP_CONTINUITY_DROP"));
+        assert!(bad_report
+            .violations
+            .iter()
+            .any(|v| v.code == "CAMERA_180_AXIS_CROSS"));
 
         let _ = std::fs::remove_dir_all(&ws);
     }

@@ -258,10 +258,11 @@ pub fn validate_asset_pipeline_plan(
         ));
     }
 
-    let catalog: BTreeMap<AssetOperationKind, AssetOperationDescriptor> = discover_asset_operations()
-        .into_iter()
-        .map(|d| (d.id, d))
-        .collect();
+    let catalog: BTreeMap<AssetOperationKind, AssetOperationDescriptor> =
+        discover_asset_operations()
+            .into_iter()
+            .map(|d| (d.id, d))
+            .collect();
 
     let mut validated = Vec::with_capacity(plan.steps.len());
     let mut all_native = true;
@@ -271,7 +272,10 @@ pub fn validate_asset_pipeline_plan(
             return Err("[PERIKSA] Each asset step requires a non-empty stepId".to_string());
         }
         let desc = catalog.get(&step.operation).ok_or_else(|| {
-            format!("[PERIKSA] Unregistered asset operation '{:?}'", step.operation)
+            format!(
+                "[PERIKSA] Unregistered asset operation '{:?}'",
+                step.operation
+            )
         })?;
 
         let src_norm = normalize_rel(&step.source_rel)?;
@@ -310,7 +314,10 @@ pub fn validate_asset_pipeline_plan(
         }
 
         let mut warnings = Vec::new();
-        if !matches!(desc.provider_kind, ProviderKind::NativeCpu | ProviderKind::NativeGpu) {
+        if !matches!(
+            desc.provider_kind,
+            ProviderKind::NativeCpu | ProviderKind::NativeGpu
+        ) {
             all_native = false;
             warnings.push(format!(
                 "Step '{}' uses {:?}: native offline fallback remains intact if unavailable.",

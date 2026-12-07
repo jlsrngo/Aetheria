@@ -22,7 +22,9 @@ fn save_assistant_message(
     let messages = store.messages.entry(session_id.to_string()).or_default();
     let message_id = message.get("id").and_then(|v| v.as_str());
     if let Some(index) = message_id.and_then(|id| {
-        messages.iter().position(|m| m.get("id").and_then(|v| v.as_str()) == Some(id))
+        messages
+            .iter()
+            .position(|m| m.get("id").and_then(|v| v.as_str()) == Some(id))
     }) {
         messages[index] = message;
     } else {
@@ -192,7 +194,11 @@ pub(crate) async fn finalize_agent_turn(
     } else {
         crate::paths::log_engine(
             "verification",
-            &format!("[F5_COMPLETION_GUARD] session={} blockers={}", session_id, blockers.join(" | ")),
+            &format!(
+                "[F5_COMPLETION_GUARD] session={} blockers={}",
+                session_id,
+                blockers.join(" | ")
+            ),
         );
         Some(format!(
             "[Verification notice: unresolved tool failure(s) or unfinished/invalid disk scene(s) remained in this turn — {}.]",
@@ -256,17 +262,17 @@ pub(crate) async fn finalize_agent_turn(
         }
         if final_text.trim().is_empty() {
             if let Some(ref reason) = synth_err {
-                eprintln!("[turn_finalize] synthesis failed ({}): {}", session_id, reason);
+                eprintln!(
+                    "[turn_finalize] synthesis failed ({}): {}",
+                    session_id, reason
+                );
             }
             final_text = if unresolved_notice.is_some() {
                 "Turn ended without a model summary; see the unresolved verification notice below."
                     .to_string()
             } else {
                 let reason = synth_err.unwrap_or_else(|| "empty synthesis content".to_string());
-                format!(
-                    "[TURN INCOMPLETE — summary unavailable: {}]",
-                    reason
-                )
+                format!("[TURN INCOMPLETE — summary unavailable: {}]", reason)
             };
         }
     }
@@ -355,7 +361,11 @@ pub(crate) async fn finalize_agent_turn(
     }
     crate::session::job_registry::settle_job_completed(&assistant_msg_id, Some(final_text));
     crate::session::session::set_active_run(session_id, false);
-    emit_event(workspace_dir, "session.idle", json!({ "sessionID": session_id }));
+    emit_event(
+        workspace_dir,
+        "session.idle",
+        json!({ "sessionID": session_id }),
+    );
     emit_event(
         workspace_dir,
         "session.status",

@@ -91,7 +91,12 @@ pub fn hullyeah_voxel_remesh_forma(
     op_id: u32,
 ) -> PolyMesh {
     let mut hm = forma_poly_to_hullyeah(mesh, "forma_voxel_remesh");
-    voxel_remesh(&mut hm, resolution.clamp(12, 128), smooth_iters.min(8), project);
+    voxel_remesh(
+        &mut hm,
+        resolution.clamp(12, 128),
+        smooth_iters.min(8),
+        project,
+    );
     hullyeah_to_forma_poly(&hm, op_id)
 }
 

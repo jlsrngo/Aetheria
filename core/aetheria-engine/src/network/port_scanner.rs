@@ -45,13 +45,15 @@ mod tests {
             l.local_addr().unwrap().port()
         };
 
-        let found = open_loopback_ports(&[closed_port, open_port], Duration::from_millis(1500)).await;
+        let found =
+            open_loopback_ports(&[closed_port, open_port], Duration::from_millis(1500)).await;
         assert_eq!(found, vec![open_port]);
     }
 
     #[tokio::test]
     async fn empty_input_returns_empty() {
-        assert!(open_loopback_ports(&[], Duration::from_millis(50)).await.is_empty());
+        assert!(open_loopback_ports(&[], Duration::from_millis(50))
+            .await
+            .is_empty());
     }
 }
-

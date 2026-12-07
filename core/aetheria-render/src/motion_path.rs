@@ -1,9 +1,9 @@
 //! Thin re-export / adapter layer delegating Penner easing & arc-length Catmull-Rom path
 //! sampling to the single source of truth in `motion_core::interpolation`.
 
+use glam::Vec3;
 pub(crate) use motion_core::interpolation::interpolate_catmull_rom_vec3 as catmull_rom;
 pub use motion_core::interpolation::{tangent_to_yaw_deg, PathSample};
-use glam::Vec3;
 
 /// Evaluates all 9 Robert Penner easing families by delegating to `aetheria_motion`,
 /// preserving legacy default `in_out_cubic` for omitted/unknown names.
@@ -49,7 +49,10 @@ mod tests {
         let s1 = sample_arc_length_path(start, &wps, end, 1.0);
         assert!(s0.pos.distance(start) < 1e-4);
         assert!(s1.pos.distance(end) < 1e-4);
-        assert!(s0.total_length > start.distance(end), "curved path must exceed straight chord");
+        assert!(
+            s0.total_length > start.distance(end),
+            "curved path must exceed straight chord"
+        );
 
         // Constant arc-length speed check across 10 equal intervals
         let mut step_lens = Vec::new();
@@ -60,13 +63,20 @@ mod tests {
         }
         let avg: f32 = step_lens.iter().sum::<f32>() / step_lens.len() as f32;
         for d in step_lens {
-            assert!((d - avg).abs() / avg < 0.05, "expected uniform arc-length speed, step={:.4} avg={:.4}", d, avg);
+            assert!(
+                (d - avg).abs() / avg < 0.05,
+                "expected uniform arc-length speed, step={:.4} avg={:.4}",
+                d,
+                avg
+            );
         }
     }
 
     #[test]
     fn all_nine_penner_families_hit_exact_endpoints() {
-        for fam in ["quad", "cubic", "quart", "quint", "sine", "back", "circ", "bounce", "elastic"] {
+        for fam in [
+            "quad", "cubic", "quart", "quint", "sine", "back", "circ", "bounce", "elastic",
+        ] {
             for mode in ["in", "out", "in_out"] {
                 let name = format!("{}_{}", mode, fam);
                 let v0 = eval_penner_ease(Some(&name), 0.0);

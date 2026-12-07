@@ -96,14 +96,14 @@ pub(crate) fn apply_locomotion_pose(
     } else {
         (-0.002 * leg_ratio, 0.018 * leg_ratio)
     };
-    pose.squash_stretch = volume_preserving_squash(
-        1.0 + vert_wave * if is_run { 0.045 } else { 0.016 },
-    );
+    pose.squash_stretch =
+        volume_preserving_squash(1.0 + vert_wave * if is_run { 0.045 } else { 0.016 });
 
     // Lateral weight shift over active support foot
     let support_wave = (phase - 0.15).sin();
     let lateral_sway = -support_wave * if is_run { 0.018 } else { 0.028 } * leg_ratio;
-    let forward_surge = -(phase * 2.0 + 0.30).cos() * if is_run { 0.032 } else { 0.014 } * leg_ratio;
+    let forward_surge =
+        -(phase * 2.0 + 0.30).cos() * if is_run { 0.032 } else { 0.014 } * leg_ratio;
     pose.pelvis_offset = Vec3::new(lateral_sway, base_y + vert_wave * bob_amp, forward_surge);
 
     // Expressive spine wave (delayed S-curve overlap: Pelvis -> Lower -> Upper -> Neck -> Head)
@@ -344,8 +344,10 @@ mod tests {
             }
 
             if fl.ground_locked && (fl.world_pos.z - st.pos.z).abs() < 0.06 {
-                let thigh = (skel.bone_pos(BoneId::ShinL) - skel.bone_pos(BoneId::ThighL)).normalize();
-                let shin = (skel.bone_pos(BoneId::FootL) - skel.bone_pos(BoneId::ShinL)).normalize();
+                let thigh =
+                    (skel.bone_pos(BoneId::ShinL) - skel.bone_pos(BoneId::ThighL)).normalize();
+                let shin =
+                    (skel.bone_pos(BoneId::FootL) - skel.bone_pos(BoneId::ShinL)).normalize();
                 let bend_deg = thigh.dot(shin).clamp(-1.0, 1.0).acos().to_degrees();
                 min_stance_knee_bend_deg = min_stance_knee_bend_deg.min(bend_deg);
 
@@ -355,9 +357,16 @@ mod tests {
             }
         }
 
-        assert!(max_flat_slip < 0.001, "stance foot slipped {:.5}m (>1mm)", max_flat_slip);
+        assert!(
+            max_flat_slip < 0.001,
+            "stance foot slipped {:.5}m (>1mm)",
+            max_flat_slip
+        );
         assert!(saw_double_support, "expected true double-support overlap");
-        assert!(saw_contralateral_peak, "expected contra-lateral peak sample");
+        assert!(
+            saw_contralateral_peak,
+            "expected contra-lateral peak sample"
+        );
         assert!(
             min_stance_knee_bend_deg < 18.0,
             "expected upright straight stance leg (<18° bend), got {:.1}°",
@@ -391,7 +400,8 @@ mod tests {
                 let fl_local = fl.world_pos - st.pos;
 
                 let swing_thresh = if action == "run" { 0.078 } else { 0.052 };
-                let is_swing = !fl.ground_locked && fl.world_pos.y > props.ankle_height + swing_thresh;
+                let is_swing =
+                    !fl.ground_locked && fl.world_pos.y > props.ankle_height + swing_thresh;
                 if is_swing && prev_l_was_swing {
                     if let Some(pz) = prev_l_local_z {
                         assert!(
@@ -425,7 +435,10 @@ mod tests {
                 max_foot_step
             );
             if expect_flight {
-                assert!(saw_airborne_flight, "run must exhibit true airborne flight phase");
+                assert!(
+                    saw_airborne_flight,
+                    "run must exhibit true airborne flight phase"
+                );
             }
         }
     }

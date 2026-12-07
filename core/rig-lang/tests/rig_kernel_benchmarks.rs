@@ -82,7 +82,10 @@ fn bench_02_quadruped_dragon_wings_tail_drivers() {
     // Wing tips should lift upward symmetrically due to wing_flap driver
     let left_wing_tip = poses["wing_l_1"].world_tail;
     let right_wing_tip = poses["wing_r_1"].world_tail;
-    assert!(left_wing_tip.y > 2.2, "left wing should lift: {left_wing_tip:?}");
+    assert!(
+        left_wing_tip.y > 2.2,
+        "left wing should lift: {left_wing_tip:?}"
+    );
     assert!(
         (left_wing_tip.y - right_wing_tip.y).abs() < 1e-3,
         "wings should flap symmetrically: L={left_wing_tip:?}, R={right_wing_tip:?}"
@@ -150,7 +153,10 @@ fn bench_04_spider_eight_legs_ik() {
     let poses = rig.evaluate().expect("spider evaluate");
     let err_l = (poses["leg_l1_1"].world_tail - Vec3::new(0.80, 0.15, 0.60)).length();
     let err_r = (poses["leg_r1_1"].world_tail - Vec3::new(-0.80, 0.15, 0.60)).length();
-    assert!(err_l < 0.05 && err_r < 0.05, "spider IK err_l={err_l:.4}, err_r={err_r:.4}");
+    assert!(
+        err_l < 0.05 && err_r < 0.05,
+        "spider IK err_l={err_l:.4}, err_r={err_r:.4}"
+    );
 }
 
 #[test]

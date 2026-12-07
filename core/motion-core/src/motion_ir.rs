@@ -58,7 +58,9 @@ impl MotionOpKind {
 
     pub fn parse_action_name(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "move" | "translate" | "move_to" | "walk" | "run" | "walk_to" | "slide" => Some(Self::Move),
+            "move" | "translate" | "move_to" | "walk" | "run" | "walk_to" | "slide" => {
+                Some(Self::Move)
+            }
             "rotate" | "turn" | "spin" | "yaw" => Some(Self::Rotate),
             "scale" | "pulse" | "grow" | "shrink" => Some(Self::Scale),
             "follow_path" | "path" | "spline" | "fly_path" => Some(Self::FollowPath),
@@ -270,7 +272,11 @@ pub fn parse_universal_doc_to_ir(doc: &UniversalMotionDoc) -> Result<MotionIrPro
             .as_ref()
             .and_then(|a| a.target.as_ref())
             .map(|t| t.id.clone());
-        let path_points: Vec<Vec3> = item.path_points.iter().map(|p| Vec3::from_array(*p)).collect();
+        let path_points: Vec<Vec3> = item
+            .path_points
+            .iter()
+            .map(|p| Vec3::from_array(*p))
+            .collect();
         let mut scalar_params = BTreeMap::new();
 
         if let Some(ref act) = item.action {
@@ -331,7 +337,9 @@ pub fn parse_universal_doc_to_ir(doc: &UniversalMotionDoc) -> Result<MotionIrPro
 }
 
 /// Kahn's topological sort for entity transform hierarchy; rejects cyclic parenting deterministically.
-pub fn topo_sort_entities(entities: &BTreeMap<String, MotionEntityIr>) -> Result<Vec<String>, String> {
+pub fn topo_sort_entities(
+    entities: &BTreeMap<String, MotionEntityIr>,
+) -> Result<Vec<String>, String> {
     let mut in_deg: BTreeMap<String, usize> = BTreeMap::new();
     let mut children: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for id in entities.keys() {
@@ -340,7 +348,9 @@ pub fn topo_sort_entities(entities: &BTreeMap<String, MotionEntityIr>) -> Result
     for (id, ent) in entities {
         if let Some(ref p) = ent.parent {
             if !entities.contains_key(p) {
-                return Err(format!("MotionIR semantic error: entity '{id}' references unknown parent '{p}'"));
+                return Err(format!(
+                    "MotionIR semantic error: entity '{id}' references unknown parent '{p}'"
+                ));
             }
             *in_deg.entry(id.clone()).or_insert(0) += 1;
             children.entry(p.clone()).or_default().push(id.clone());
@@ -369,7 +379,9 @@ pub fn topo_sort_entities(entities: &BTreeMap<String, MotionEntityIr>) -> Result
         }
     }
     if order.len() != entities.len() {
-        return Err("MotionIR semantic error: cyclic parent-child transform hierarchy detected".into());
+        return Err(
+            "MotionIR semantic error: cyclic parent-child transform hierarchy detected".into(),
+        );
     }
     Ok(order)
 }

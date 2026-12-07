@@ -208,17 +208,17 @@ impl DoomLoopDetector {
         //    even if arguments like `oldString` keep varying.
         let target_keys = extract_targets_from_canonical(tool_name, args_canonical);
         for target_key in &target_keys {
-            if let Some(&streak) = self.failure_streaks.get(&(t_norm.clone(), target_key.clone())) {
+            if let Some(&streak) = self
+                .failure_streaks
+                .get(&(t_norm.clone(), target_key.clone()))
+            {
                 if streak >= FAILURE_HARD_BLOCK_THRESHOLD {
                     return Some(format_streak_advice(tool_name, target_key, streak, true));
                 }
             }
         }
 
-        let key = (
-            t_norm.clone(),
-            args_canonical.trim().to_string(),
-        );
+        let key = (t_norm.clone(), args_canonical.trim().to_string());
 
         // 1. Total count of this exact invocation in the entire turn
         let total = self.call_counts.entry(key.clone()).or_insert(0);
@@ -264,7 +264,8 @@ impl DoomLoopDetector {
 
         if !is_failed {
             for target_key in &target_keys {
-                self.failure_streaks.remove(&(t_norm.clone(), target_key.clone()));
+                self.failure_streaks
+                    .remove(&(t_norm.clone(), target_key.clone()));
                 if matches!(
                     t_norm.as_str(),
                     "write" | "apply_patch" | "film_scaffold" | "film_audio" | "codemode"
@@ -332,17 +333,27 @@ mod tests {
     fn test_allows_normal_calls_and_varying_args() {
         let mut detector = DoomLoopDetector::new(3);
 
-        assert!(detector.check_and_record("read_file", r#"{"path":"a.txt"}"#).is_none());
-        assert!(detector.check_and_record("read_file", r#"{"path":"b.txt"}"#).is_none());
-        assert!(detector.check_and_record("read_file", r#"{"path":"c.txt"}"#).is_none());
+        assert!(detector
+            .check_and_record("read_file", r#"{"path":"a.txt"}"#)
+            .is_none());
+        assert!(detector
+            .check_and_record("read_file", r#"{"path":"b.txt"}"#)
+            .is_none());
+        assert!(detector
+            .check_and_record("read_file", r#"{"path":"c.txt"}"#)
+            .is_none());
     }
 
     #[test]
     fn test_blocks_consecutive_identical_calls_at_threshold() {
         let mut detector = DoomLoopDetector::new(3);
 
-        assert!(detector.check_and_record("edit", r#"{"path":"doc.docx"}"#).is_none());
-        assert!(detector.check_and_record("edit", r#"{"path":"doc.docx"}"#).is_none());
+        assert!(detector
+            .check_and_record("edit", r#"{"path":"doc.docx"}"#)
+            .is_none());
+        assert!(detector
+            .check_and_record("edit", r#"{"path":"doc.docx"}"#)
+            .is_none());
 
         // 3rd consecutive call triggers the breaker
         let blocked = detector.check_and_record("edit", r#"{"path":"doc.docx"}"#);
@@ -375,11 +386,17 @@ mod tests {
         let preview_args = r#"{"timestamps":[1,5,10,18]}"#;
 
         for idx in 1..=5 {
-            let write_args_str =
-                format!(r#"{{"filePath":"script/scene{}.js","content":"// v{}"}}"#, idx, idx);
+            let write_args_str = format!(
+                r#"{{"filePath":"script/scene{}.js","content":"// v{}"}}"#,
+                idx, idx
+            );
             let write_val: Value = serde_json::from_str(&write_args_str).unwrap();
-            assert!(detector.check_and_record("write", &write_args_str).is_none());
-            assert!(detector.record_outcome("write", &write_val, false).is_none());
+            assert!(detector
+                .check_and_record("write", &write_args_str)
+                .is_none());
+            assert!(detector
+                .record_outcome("write", &write_val, false)
+                .is_none());
             assert!(
                 detector.check_and_record("capture_film_preview", preview_args).is_none(),
                 "capture_film_preview after a successful file write must not be blocked by prior preview counts"
@@ -395,11 +412,16 @@ mod tests {
         // With alternating failed edits, total preview calls are NOT reset,
         // so the (threshold + 1) = 4th identical capture_film_preview is blocked.
         for i in 1..=3 {
-            let edit_str = format!(r#"{{"filePath":"script/scene1.js","oldString":"bad_{}"}}"#, i);
+            let edit_str = format!(
+                r#"{{"filePath":"script/scene1.js","oldString":"bad_{}"}}"#,
+                i
+            );
             let edit_val: Value = serde_json::from_str(&edit_str).unwrap();
             assert!(detector.check_and_record("edit", &edit_str).is_none());
             detector.record_outcome("edit", &edit_val, true);
-            assert!(detector.check_and_record("capture_film_preview", preview_args).is_none());
+            assert!(detector
+                .check_and_record("capture_film_preview", preview_args)
+                .is_none());
         }
 
         let edit4_str = r#"{"filePath":"script/scene1.js","oldString":"bad_4"}"#;
@@ -416,7 +438,10 @@ mod tests {
     fn test_failure_streak_escalates_at_3_and_blocks_at_5_and_write_resets_it() {
         let mut detector = DoomLoopDetector::new(3);
         for i in 1..=5 {
-            let args_str = format!(r#"{{"filePath":"script/scene1.js","oldString":"guess_{}"}}"#, i);
+            let args_str = format!(
+                r#"{{"filePath":"script/scene1.js","oldString":"guess_{}"}}"#,
+                i
+            );
             let args_val: Value = serde_json::from_str(&args_str).unwrap();
             assert!(detector.check_and_record("edit", &args_str).is_none());
             let esc = detector.record_outcome("edit", &args_val, true);
@@ -437,7 +462,9 @@ mod tests {
         // Successful write on the same file clears edit failure streak
         let write_val: Value =
             serde_json::from_str(r#"{"filePath":"script/scene1.js","content":"ok"}"#).unwrap();
-        assert!(detector.record_outcome("write", &write_val, false).is_none());
+        assert!(detector
+            .record_outcome("write", &write_val, false)
+            .is_none());
         assert!(detector.check_and_record("edit", args6).is_none());
     }
 
@@ -445,21 +472,32 @@ mod tests {
     fn test_apply_patch_correlates_target_and_clears_edit_streak() {
         let mut detector = DoomLoopDetector::new(3);
         for i in 1..=5 {
-            let edit_args = format!(r#"{{"filePath":"script/scene1.js","oldString":"bad_{}"}}"#, i);
+            let edit_args = format!(
+                r#"{{"filePath":"script/scene1.js","oldString":"bad_{}"}}"#,
+                i
+            );
             let edit_val: Value = serde_json::from_str(&edit_args).unwrap();
             assert!(detector.check_and_record("edit", &edit_args).is_none());
             let _ = detector.record_outcome("edit", &edit_val, true);
         }
         assert!(detector
-            .check_and_record("edit", r#"{"filePath":"script/scene1.js","oldString":"bad_6"}"#)
+            .check_and_record(
+                "edit",
+                r#"{"filePath":"script/scene1.js","oldString":"bad_6"}"#
+            )
             .is_some());
 
         let patch_val = serde_json::json!({
             "patchText": "*** Begin Patch\n*** Update File: script/scene1.js\n@@\n-old\n+new\n*** End Patch"
         });
-        assert!(detector.record_outcome("apply_patch", &patch_val, false).is_none());
         assert!(detector
-            .check_and_record("edit", r#"{"filePath":"script/scene1.js","oldString":"bad_6"}"#)
+            .record_outcome("apply_patch", &patch_val, false)
+            .is_none());
+        assert!(detector
+            .check_and_record(
+                "edit",
+                r#"{"filePath":"script/scene1.js","oldString":"bad_6"}"#
+            )
             .is_none());
     }
 
@@ -480,9 +518,12 @@ mod tests {
             }
         }
         let write_index = serde_json::json!({ "filePath": "index.html", "content": "<html/>" });
-        assert!(detector.record_outcome("write", &write_index, false).is_none());
+        assert!(detector
+            .record_outcome("write", &write_index, false)
+            .is_none());
         // After write(index.html) succeeds, film_scaffold __workspace__ failure streak is cleared.
-        assert!(detector.record_outcome("film_scaffold", &scaffold_val, true).is_none());
+        assert!(detector
+            .record_outcome("film_scaffold", &scaffold_val, true)
+            .is_none());
     }
 }
-

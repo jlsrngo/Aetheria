@@ -10,9 +10,16 @@ use std::collections::BTreeMap;
 /// Collision geometry primitives supported by the Physics Kernel.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum ColliderShape {
-    Sphere { radius: f32 },
-    Box { half_extents: Vec3 },
-    Plane { normal: Vec3, offset: f32 },
+    Sphere {
+        radius: f32,
+    },
+    Box {
+        half_extents: Vec3,
+    },
+    Plane {
+        normal: Vec3,
+        offset: f32,
+    },
     TriangleMesh {
         tris: Vec<[Vec3; 3]>,
         aabb_min: Vec3,
@@ -381,7 +388,11 @@ fn detect_pair_contact(a: &RigidBodyState, b: &RigidBodyState) -> Option<Contact
                 let cp_world = b.pos + b.rot * cp_local;
                 let diff = cp_world - a.pos;
                 let dist = diff.length();
-                let n = if dist > 1e-6 { diff / dist } else { Vec3::NEG_Y };
+                let n = if dist > 1e-6 {
+                    diff / dist
+                } else {
+                    Vec3::NEG_Y
+                };
                 return Some(ContactEvent {
                     body_a: a.id.clone(),
                     body_b: b.id.clone(),
@@ -429,7 +440,9 @@ fn detect_pair_contact(a: &RigidBodyState, b: &RigidBodyState) -> Option<Contact
             }
         }
         (
-            ColliderShape::TriangleMesh { aabb_min, aabb_max, .. },
+            ColliderShape::TriangleMesh {
+                aabb_min, aabb_max, ..
+            },
             ColliderShape::Plane { normal, offset },
         ) => {
             let he = (*aabb_max - *aabb_min) * 0.5;
@@ -450,7 +463,9 @@ fn detect_pair_contact(a: &RigidBodyState, b: &RigidBodyState) -> Option<Contact
         }
         (
             ColliderShape::Plane { normal, offset },
-            ColliderShape::TriangleMesh { aabb_min, aabb_max, .. },
+            ColliderShape::TriangleMesh {
+                aabb_min, aabb_max, ..
+            },
         ) => {
             let he = (*aabb_max - *aabb_min) * 0.5;
             let center = b.pos + b.rot * ((*aabb_min + *aabb_max) * 0.5);
@@ -577,8 +592,12 @@ impl PhysicsWorld {
         for _ in 0..self.solver_iterations.max(1) {
             for c in &contacts {
                 let (inv_ma, inv_mb, va, vb, rest, fric) = {
-                    let Some(ba) = self.bodies.get(&c.body_a) else { continue };
-                    let Some(bb) = self.bodies.get(&c.body_b) else { continue };
+                    let Some(ba) = self.bodies.get(&c.body_a) else {
+                        continue;
+                    };
+                    let Some(bb) = self.bodies.get(&c.body_b) else {
+                        continue;
+                    };
                     (
                         ba.inv_mass,
                         bb.inv_mass,
@@ -648,7 +667,12 @@ impl PhysicsWorld {
             body.pos += body.linear_vel * dt;
             let omega = body.angular_vel;
             if omega.length_squared() > 1e-10 {
-                let dq = Quat::from_xyzw(omega.x * 0.5 * dt, omega.y * 0.5 * dt, omega.z * 0.5 * dt, 0.0) * body.rot;
+                let dq = Quat::from_xyzw(
+                    omega.x * 0.5 * dt,
+                    omega.y * 0.5 * dt,
+                    omega.z * 0.5 * dt,
+                    0.0,
+                ) * body.rot;
                 body.rot = Quat::from_xyzw(
                     body.rot.x + dq.x,
                     body.rot.y + dq.y,
@@ -670,10 +694,11 @@ impl PhysicsWorld {
                         rest_length,
                         rope_only,
                     } => {
-                        let (pa, pb, ima, imb) = match (self.bodies.get(body_a), self.bodies.get(body_b)) {
-                            (Some(a), Some(b)) => (a.pos, b.pos, a.inv_mass, b.inv_mass),
-                            _ => continue,
-                        };
+                        let (pa, pb, ima, imb) =
+                            match (self.bodies.get(body_a), self.bodies.get(body_b)) {
+                                (Some(a), Some(b)) => (a.pos, b.pos, a.inv_mass, b.inv_mass),
+                                _ => continue,
+                            };
                         let inv_sum = ima + imb;
                         if inv_sum <= 1e-9 {
                             continue;
@@ -707,15 +732,16 @@ impl PhysicsWorld {
                         anchor_b,
                         ..
                     } => {
-                        let (wa, wb, ima, imb) = match (self.bodies.get(body_a), self.bodies.get(body_b)) {
-                            (Some(a), Some(b)) => (
-                                a.pos + a.rot * *anchor_a,
-                                b.pos + b.rot * *anchor_b,
-                                a.inv_mass,
-                                b.inv_mass,
-                            ),
-                            _ => continue,
-                        };
+                        let (wa, wb, ima, imb) =
+                            match (self.bodies.get(body_a), self.bodies.get(body_b)) {
+                                (Some(a), Some(b)) => (
+                                    a.pos + a.rot * *anchor_a,
+                                    b.pos + b.rot * *anchor_b,
+                                    a.inv_mass,
+                                    b.inv_mass,
+                                ),
+                                _ => continue,
+                            };
                         let inv_sum = ima + imb;
                         if inv_sum <= 1e-9 {
                             continue;
@@ -744,7 +770,10 @@ impl PhysicsWorld {
                                     let (rot_ax, ang) = b.rot.to_axis_angle();
                                     let signed = if rot_ax.dot(ax) >= 0.0 { ang } else { -ang };
                                     if signed < *min_angle || signed > *max_angle {
-                                        b.rot = Quat::from_axis_angle(ax, signed.clamp(*min_angle, *max_angle));
+                                        b.rot = Quat::from_axis_angle(
+                                            ax,
+                                            signed.clamp(*min_angle, *max_angle),
+                                        );
                                     }
                                 }
                             }
@@ -756,10 +785,13 @@ impl PhysicsWorld {
                         local_offset,
                         local_rot,
                     } => {
-                        let (pa, ra, va, ima, imb) = match (self.bodies.get(body_a), self.bodies.get(body_b)) {
-                            (Some(a), Some(b)) => (a.pos, a.rot, a.linear_vel, a.inv_mass, b.inv_mass),
-                            _ => continue,
-                        };
+                        let (pa, ra, va, ima, imb) =
+                            match (self.bodies.get(body_a), self.bodies.get(body_b)) {
+                                (Some(a), Some(b)) => {
+                                    (a.pos, a.rot, a.linear_vel, a.inv_mass, b.inv_mass)
+                                }
+                                _ => continue,
+                            };
                         let target_pos = pa + ra * *local_offset;
                         let target_rot = (ra * *local_rot).normalize();
                         if ima + imb > 1e-9 {
@@ -808,7 +840,9 @@ impl ClothSim {
             for ix in 0..nx {
                 let p = origin + Vec3::new(ix as f32 * spacing, 0.0, iy as f32 * spacing);
                 positions.push(p);
-                row.push(forma_core::math::Vec3::new(p.x as f64, p.y as f64, p.z as f64));
+                row.push(forma_core::math::Vec3::new(
+                    p.x as f64, p.y as f64, p.z as f64,
+                ));
             }
             grid.push(row);
         }

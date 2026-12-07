@@ -42,7 +42,9 @@ pub fn bind_forma_mesh_rigid(
     bone_id: &str,
 ) -> Result<SkinBinding, String> {
     if !skel.bones.contains_key(bone_id) {
-        return Err(format!("bind_rigid: bone '{bone_id}' not found in skeleton"));
+        return Err(format!(
+            "bind_rigid: bone '{bone_id}' not found in skeleton"
+        ));
     }
     let vw = VertexWeights {
         bones: [0, 0, 0, 0],

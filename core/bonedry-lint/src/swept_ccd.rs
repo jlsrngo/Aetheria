@@ -59,7 +59,16 @@ impl LinkMotion {
         swept_aabb.min -= pad;
         swept_aabb.max += pad;
 
-        Self { com0, rot0, vel, omega, omega_norm, r_max, com_to_link, swept_aabb }
+        Self {
+            com0,
+            rot0,
+            vel,
+            omega,
+            omega_norm,
+            r_max,
+            com_to_link,
+            swept_aabb,
+        }
     }
 
     #[inline]

@@ -47,7 +47,10 @@ pub struct TauriEngineResponse {
 /// No loopback socket is involved; the HTTP port stays available for third-party clients.
 #[tauri::command]
 pub async fn tauri_engine_fetch(req: TauriEngineRequest) -> Result<TauriEngineResponse, String> {
-    let method_str = req.method.unwrap_or_else(|| "GET".to_string()).to_uppercase();
+    let method_str = req
+        .method
+        .unwrap_or_else(|| "GET".to_string())
+        .to_uppercase();
     let path = if req.path.starts_with('/') {
         req.path
     } else {
@@ -134,4 +137,3 @@ mod tests {
         assert!(resp.ok);
     }
 }
-

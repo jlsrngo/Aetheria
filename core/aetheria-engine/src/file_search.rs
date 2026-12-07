@@ -14,12 +14,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
-pub fn collect_files_recursive(
-    dir: &Path,
-    base: &Path,
-    out: &mut Vec<PathBuf>,
-    max_files: usize,
-) {
+pub fn collect_files_recursive(dir: &Path, base: &Path, out: &mut Vec<PathBuf>, max_files: usize) {
     if out.len() >= max_files {
         return;
     }
@@ -51,10 +46,7 @@ pub(crate) async fn handle_find_file(
     headers: HeaderMap,
 ) -> Response {
     let base_dir = resolve_base_dir(&q, &headers);
-    let query_str = q
-        .get("query")
-        .map(|s| s.to_lowercase())
-        .unwrap_or_default();
+    let query_str = q.get("query").map(|s| s.to_lowercase()).unwrap_or_default();
     let limit = q
         .get("limit")
         .and_then(|s| s.parse::<usize>().ok())
@@ -154,4 +146,3 @@ pub(crate) async fn handle_find_text(
 
     Json(Value::Array(results)).into_response()
 }
-

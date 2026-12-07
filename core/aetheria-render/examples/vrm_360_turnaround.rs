@@ -54,10 +54,22 @@ fn render_turnaround_sheet(
         let mut pose = SkeletonPose::default();
         pose.root_yaw_rad = yaw.to_radians();
         // Relaxed natural anime A-pose (arms gently lowered to sides from VRM T-pose)
-        pose.set_rot(BoneId::UpperArmL, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, -1.10));
-        pose.set_rot(BoneId::UpperArmR, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, 1.10));
-        pose.set_rot(BoneId::ForeArmL, Quat::from_euler(EulerRot::YXZ, 0.0, -0.15, -0.06));
-        pose.set_rot(BoneId::ForeArmR, Quat::from_euler(EulerRot::YXZ, 0.0, -0.15, 0.06));
+        pose.set_rot(
+            BoneId::UpperArmL,
+            Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, -1.10),
+        );
+        pose.set_rot(
+            BoneId::UpperArmR,
+            Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, 1.10),
+        );
+        pose.set_rot(
+            BoneId::ForeArmL,
+            Quat::from_euler(EulerRot::YXZ, 0.0, -0.15, -0.06),
+        );
+        pose.set_rot(
+            BoneId::ForeArmR,
+            Quat::from_euler(EulerRot::YXZ, 0.0, -0.15, 0.06),
+        );
         let skel = WorldSkeleton::solve(&pose, props, 1.0);
 
         let t0 = Instant::now();
@@ -86,7 +98,12 @@ fn render_turnaround_sheet(
             .ok_or_else(|| "Bad tile RGBA".to_string())?;
         let col = (idx % 4) as u32;
         let row = (idx / 4) as u32;
-        image::imageops::overlay(&mut sheet, &tile, (col * TILE_W) as i64, (row * TILE_H) as i64);
+        image::imageops::overlay(
+            &mut sheet,
+            &tile,
+            (col * TILE_W) as i64,
+            (row * TILE_H) as i64,
+        );
     }
 
     sheet
@@ -122,14 +139,32 @@ fn render_walk_strip(
         let yaw = 35.0f32;
         let mut pose = SkeletonPose::default();
         pose.root_yaw_rad = yaw.to_radians();
-        pose.set_rot(BoneId::UpperArmL, Quat::from_euler(EulerRot::YXZ, 0.0, -phase.sin() * 0.35, -1.12));
-        pose.set_rot(BoneId::UpperArmR, Quat::from_euler(EulerRot::YXZ, 0.0, phase.sin() * 0.35, 1.12));
-        pose.set_rot(BoneId::ForeArmL, Quat::from_euler(EulerRot::YXZ, 0.0, -0.30, 0.08));
-        pose.set_rot(BoneId::ForeArmR, Quat::from_euler(EulerRot::YXZ, 0.0, -0.30, -0.08));
+        pose.set_rot(
+            BoneId::UpperArmL,
+            Quat::from_euler(EulerRot::YXZ, 0.0, -phase.sin() * 0.35, -1.12),
+        );
+        pose.set_rot(
+            BoneId::UpperArmR,
+            Quat::from_euler(EulerRot::YXZ, 0.0, phase.sin() * 0.35, 1.12),
+        );
+        pose.set_rot(
+            BoneId::ForeArmL,
+            Quat::from_euler(EulerRot::YXZ, 0.0, -0.30, 0.08),
+        );
+        pose.set_rot(
+            BoneId::ForeArmR,
+            Quat::from_euler(EulerRot::YXZ, 0.0, -0.30, -0.08),
+        );
         pose.set_rot(BoneId::ThighL, Quat::from_rotation_x(phase.sin() * 0.42));
-        pose.set_rot(BoneId::ShinL, Quat::from_rotation_x((-phase.sin()).max(0.0) * 0.50));
+        pose.set_rot(
+            BoneId::ShinL,
+            Quat::from_rotation_x((-phase.sin()).max(0.0) * 0.50),
+        );
         pose.set_rot(BoneId::ThighR, Quat::from_rotation_x(-phase.sin() * 0.42));
-        pose.set_rot(BoneId::ShinR, Quat::from_rotation_x((phase.sin()).max(0.0) * 0.50));
+        pose.set_rot(
+            BoneId::ShinR,
+            Quat::from_rotation_x((phase.sin()).max(0.0) * 0.50),
+        );
 
         let skel = WorldSkeleton::solve(&pose, props, 1.0);
         let mut items = Vec::new();
@@ -246,8 +281,16 @@ fn render_motion_video(
                         t: 0.0,
                         ease: Some("in_out_cubic".into()),
                         pose: ControlRigPose {
-                            arm_l: ArmControl { bend: 0.14, out: 0.06, ..Default::default() },
-                            arm_r: ArmControl { bend: 0.14, out: 0.06, ..Default::default() },
+                            arm_l: ArmControl {
+                                bend: 0.14,
+                                out: 0.06,
+                                ..Default::default()
+                            },
+                            arm_r: ArmControl {
+                                bend: 0.14,
+                                out: 0.06,
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
                         ..Default::default()
@@ -262,10 +305,32 @@ fn render_motion_video(
                             hip_sway: -0.45,
                             chest_twist: 0.35,
                             head_yaw: -12.0,
-                            arm_l: ArmControl { raise: 0.55, forward: 0.75, out: 0.25, bend: 0.30, ..Default::default() },
-                            arm_r: ArmControl { raise: 0.25, forward: 0.35, out: -0.25, bend: 0.65, ..Default::default() },
-                            leg_l: LegControl { out: 0.48, forward: 0.12, lift: 0.0, turn_deg: 20.0 },
-                            leg_r: LegControl { out: 0.28, forward: -0.08, lift: 0.0, turn_deg: 12.0 },
+                            arm_l: ArmControl {
+                                raise: 0.55,
+                                forward: 0.75,
+                                out: 0.25,
+                                bend: 0.30,
+                                ..Default::default()
+                            },
+                            arm_r: ArmControl {
+                                raise: 0.25,
+                                forward: 0.35,
+                                out: -0.25,
+                                bend: 0.65,
+                                ..Default::default()
+                            },
+                            leg_l: LegControl {
+                                out: 0.48,
+                                forward: 0.12,
+                                lift: 0.0,
+                                turn_deg: 20.0,
+                            },
+                            leg_r: LegControl {
+                                out: 0.28,
+                                forward: -0.08,
+                                lift: 0.0,
+                                turn_deg: 12.0,
+                            },
                             ..Default::default()
                         },
                         ..Default::default()
@@ -279,10 +344,32 @@ fn render_motion_video(
                             crouch: 0.18,
                             lean_forward: 0.35,
                             head_yaw: 22.0,
-                            arm_l: ArmControl { raise: 0.45, forward: 0.65, out: -0.30, bend: 0.78, ..Default::default() },
-                            arm_r: ArmControl { raise: 0.15, forward: -0.35, out: 0.15, bend: 0.35, ..Default::default() },
-                            leg_l: LegControl { forward: 0.52, out: 0.05, lift: 0.58, turn_deg: 0.0 },
-                            leg_r: LegControl { forward: -0.15, out: 0.05, lift: 0.0, turn_deg: 0.0 },
+                            arm_l: ArmControl {
+                                raise: 0.45,
+                                forward: 0.65,
+                                out: -0.30,
+                                bend: 0.78,
+                                ..Default::default()
+                            },
+                            arm_r: ArmControl {
+                                raise: 0.15,
+                                forward: -0.35,
+                                out: 0.15,
+                                bend: 0.35,
+                                ..Default::default()
+                            },
+                            leg_l: LegControl {
+                                forward: 0.52,
+                                out: 0.05,
+                                lift: 0.58,
+                                turn_deg: 0.0,
+                            },
+                            leg_r: LegControl {
+                                forward: -0.15,
+                                out: 0.05,
+                                lift: 0.0,
+                                turn_deg: 0.0,
+                            },
                             ..Default::default()
                         },
                         ..Default::default()
@@ -298,10 +385,32 @@ fn render_motion_video(
                             chest_twist: -0.45,
                             head_yaw: -48.0,
                             head_roll: 10.0,
-                            arm_l: ArmControl { raise: 0.60, forward: 0.10, out: 0.85, bend: 0.22, ..Default::default() },
-                            arm_r: ArmControl { raise: 0.55, forward: 0.15, out: 0.80, bend: 0.25, ..Default::default() },
-                            leg_l: LegControl { forward: -0.18, out: 0.20, lift: 0.0, turn_deg: 15.0 },
-                            leg_r: LegControl { forward: 0.28, out: 0.25, lift: 0.0, turn_deg: 20.0 },
+                            arm_l: ArmControl {
+                                raise: 0.60,
+                                forward: 0.10,
+                                out: 0.85,
+                                bend: 0.22,
+                                ..Default::default()
+                            },
+                            arm_r: ArmControl {
+                                raise: 0.55,
+                                forward: 0.15,
+                                out: 0.80,
+                                bend: 0.25,
+                                ..Default::default()
+                            },
+                            leg_l: LegControl {
+                                forward: -0.18,
+                                out: 0.20,
+                                lift: 0.0,
+                                turn_deg: 15.0,
+                            },
+                            leg_r: LegControl {
+                                forward: 0.28,
+                                out: 0.25,
+                                lift: 0.0,
+                                turn_deg: 20.0,
+                            },
                             ..Default::default()
                         },
                         ..Default::default()
@@ -316,10 +425,32 @@ fn render_motion_video(
                             lean_side: -0.22,
                             hip_sway: 0.40,
                             head_roll: -10.0,
-                            arm_l: ArmControl { raise: 0.95, forward: 0.15, out: 0.45, bend: 0.52, ..Default::default() },
-                            arm_r: ArmControl { raise: 0.20, forward: 0.20, out: 0.35, bend: 0.45, ..Default::default() },
-                            leg_l: LegControl { out: 0.22, forward: 0.05, lift: 0.0, turn_deg: 10.0 },
-                            leg_r: LegControl { out: 0.22, forward: -0.05, lift: 0.0, turn_deg: 10.0 },
+                            arm_l: ArmControl {
+                                raise: 0.95,
+                                forward: 0.15,
+                                out: 0.45,
+                                bend: 0.52,
+                                ..Default::default()
+                            },
+                            arm_r: ArmControl {
+                                raise: 0.20,
+                                forward: 0.20,
+                                out: 0.35,
+                                bend: 0.45,
+                                ..Default::default()
+                            },
+                            leg_l: LegControl {
+                                out: 0.22,
+                                forward: 0.05,
+                                lift: 0.0,
+                                turn_deg: 10.0,
+                            },
+                            leg_r: LegControl {
+                                out: 0.22,
+                                forward: -0.05,
+                                lift: 0.0,
+                                turn_deg: 10.0,
+                            },
                             ..Default::default()
                         },
                         ..Default::default()
@@ -331,10 +462,30 @@ fn render_motion_video(
                         pose: ControlRigPose {
                             turn_yaw_deg: 0.0,
                             crouch: 0.05,
-                            arm_l: ArmControl { raise: 0.85, forward: 0.15, out: 0.35, bend: 0.42, ..Default::default() },
-                            arm_r: ArmControl { raise: 0.15, forward: 0.25, out: 0.20, bend: 0.35, ..Default::default() },
-                            leg_l: LegControl { out: 0.18, lift: 0.0, ..Default::default() },
-                            leg_r: LegControl { out: 0.18, lift: 0.0, ..Default::default() },
+                            arm_l: ArmControl {
+                                raise: 0.85,
+                                forward: 0.15,
+                                out: 0.35,
+                                bend: 0.42,
+                                ..Default::default()
+                            },
+                            arm_r: ArmControl {
+                                raise: 0.15,
+                                forward: 0.25,
+                                out: 0.20,
+                                bend: 0.35,
+                                ..Default::default()
+                            },
+                            leg_l: LegControl {
+                                out: 0.18,
+                                lift: 0.0,
+                                ..Default::default()
+                            },
+                            leg_r: LegControl {
+                                out: 0.18,
+                                lift: 0.0,
+                                ..Default::default()
+                            },
                             ..Default::default()
                         },
                         ..Default::default()
@@ -398,79 +549,79 @@ fn render_motion_video(
             }]
         } else {
             vec![
-            TimelineBeat {
-                t: [0.0, 1.9],
-                actor: "hero".into(),
-                base: "idle".into(),
-                upper: Some("wave".into()),
-                upper_weight: Some(1.0),
-                yaw: Some(-6.0),
-                yaw_to: Some(16.0),
-                move_to: None,
-                path_points: None,
-                orient_to_path: None,
-                bvh: None,
-                clip_id: None,
-                motion_clip: None,
-                target_prop: None,
-                expr: Some("neutral".into()),
-                speaking: None,
-                hand_pose: None,
-                hand_l_pose: None,
-                hand_r_pose: None,
-                look_at: None,
-                ease: Some("in_out_sine".into()),
-                ..Default::default()
-            },
-            TimelineBeat {
-                t: [1.9, 4.4],
-                actor: "hero".into(),
-                base: "walk".into(),
-                upper: None,
-                upper_weight: None,
-                yaw: Some(16.0),
-                yaw_to: Some(16.0),
-                move_to: Some([0.38, 0.0, 0.55]),
-                path_points: None,
-                orient_to_path: Some(true),
-                bvh: None,
-                clip_id: None,
-                motion_clip: None,
-                target_prop: None,
-                expr: Some("neutral".into()),
-                speaking: None,
-                hand_pose: None,
-                hand_l_pose: None,
-                hand_r_pose: None,
-                look_at: None,
-                ease: Some("in_out_sine".into()),
-                ..Default::default()
-            },
-            TimelineBeat {
-                t: [4.4, 6.0],
-                actor: "hero".into(),
-                base: "idle".into(),
-                upper: Some("talk_gesture".into()),
-                upper_weight: Some(0.65),
-                yaw: Some(16.0),
-                yaw_to: Some(-8.0),
-                move_to: None,
-                path_points: None,
-                orient_to_path: None,
-                bvh: None,
-                clip_id: None,
-                motion_clip: None,
-                target_prop: None,
-                expr: Some("neutral".into()),
-                speaking: Some(true),
-                hand_pose: None,
-                hand_l_pose: None,
-                hand_r_pose: None,
-                look_at: None,
-                ease: Some("in_out_sine".into()),
-                ..Default::default()
-            },
-        ]
+                TimelineBeat {
+                    t: [0.0, 1.9],
+                    actor: "hero".into(),
+                    base: "idle".into(),
+                    upper: Some("wave".into()),
+                    upper_weight: Some(1.0),
+                    yaw: Some(-6.0),
+                    yaw_to: Some(16.0),
+                    move_to: None,
+                    path_points: None,
+                    orient_to_path: None,
+                    bvh: None,
+                    clip_id: None,
+                    motion_clip: None,
+                    target_prop: None,
+                    expr: Some("neutral".into()),
+                    speaking: None,
+                    hand_pose: None,
+                    hand_l_pose: None,
+                    hand_r_pose: None,
+                    look_at: None,
+                    ease: Some("in_out_sine".into()),
+                    ..Default::default()
+                },
+                TimelineBeat {
+                    t: [1.9, 4.4],
+                    actor: "hero".into(),
+                    base: "walk".into(),
+                    upper: None,
+                    upper_weight: None,
+                    yaw: Some(16.0),
+                    yaw_to: Some(16.0),
+                    move_to: Some([0.38, 0.0, 0.55]),
+                    path_points: None,
+                    orient_to_path: Some(true),
+                    bvh: None,
+                    clip_id: None,
+                    motion_clip: None,
+                    target_prop: None,
+                    expr: Some("neutral".into()),
+                    speaking: None,
+                    hand_pose: None,
+                    hand_l_pose: None,
+                    hand_r_pose: None,
+                    look_at: None,
+                    ease: Some("in_out_sine".into()),
+                    ..Default::default()
+                },
+                TimelineBeat {
+                    t: [4.4, 6.0],
+                    actor: "hero".into(),
+                    base: "idle".into(),
+                    upper: Some("talk_gesture".into()),
+                    upper_weight: Some(0.65),
+                    yaw: Some(16.0),
+                    yaw_to: Some(-8.0),
+                    move_to: None,
+                    path_points: None,
+                    orient_to_path: None,
+                    bvh: None,
+                    clip_id: None,
+                    motion_clip: None,
+                    target_prop: None,
+                    expr: Some("neutral".into()),
+                    speaking: Some(true),
+                    hand_pose: None,
+                    hand_l_pose: None,
+                    hand_r_pose: None,
+                    look_at: None,
+                    ease: Some("in_out_sine".into()),
+                    ..Default::default()
+                },
+            ]
         },
         camera: if bvh_file.is_some() || control_rig_demo || markers_file.is_some() {
             vec![CameraBeat {
@@ -529,41 +680,41 @@ fn render_motion_video(
             ]
         } else {
             vec![
-            CameraBeat {
-                t: [0.0, 4.4],
-                mode: "orbit".into(),
-                target: Some("hero".into()),
-                target_pos: None,
-                eye_pos: None,
-                dist: Some(3.05),
-                dist_to: Some(2.75),
-                height: Some(0.16),
-                angle_deg: Some(-18.0),
-                angle_to_deg: Some(46.0),
-                fov: Some(35.0),
-                roll_deg: None,
-                shake: None,
-                ease: Some("in_out_sine".into()),
-                ..Default::default()
-            },
-            CameraBeat {
-                t: [4.4, 6.0],
-                mode: "orbit".into(),
-                target: Some("hero".into()),
-                target_pos: None,
-                eye_pos: None,
-                dist: Some(2.75),
-                dist_to: Some(2.58),
-                height: Some(0.14),
-                angle_deg: Some(46.0),
-                angle_to_deg: Some(14.0),
-                fov: Some(34.0),
-                roll_deg: None,
-                shake: None,
-                ease: Some("in_out_sine".into()),
-                ..Default::default()
-            },
-        ]
+                CameraBeat {
+                    t: [0.0, 4.4],
+                    mode: "orbit".into(),
+                    target: Some("hero".into()),
+                    target_pos: None,
+                    eye_pos: None,
+                    dist: Some(3.05),
+                    dist_to: Some(2.75),
+                    height: Some(0.16),
+                    angle_deg: Some(-18.0),
+                    angle_to_deg: Some(46.0),
+                    fov: Some(35.0),
+                    roll_deg: None,
+                    shake: None,
+                    ease: Some("in_out_sine".into()),
+                    ..Default::default()
+                },
+                CameraBeat {
+                    t: [4.4, 6.0],
+                    mode: "orbit".into(),
+                    target: Some("hero".into()),
+                    target_pos: None,
+                    eye_pos: None,
+                    dist: Some(2.75),
+                    dist_to: Some(2.58),
+                    height: Some(0.14),
+                    angle_deg: Some(46.0),
+                    angle_to_deg: Some(14.0),
+                    fov: Some(34.0),
+                    roll_deg: None,
+                    shake: None,
+                    ease: Some("in_out_sine".into()),
+                    ..Default::default()
+                },
+            ]
         },
         ..Default::default()
     };
@@ -602,7 +753,10 @@ fn render_motion_video(
         .spawn()
         .map_err(|e| format!("Failed spawning ffmpeg: {}", e))?;
 
-    let mut stdin = child.stdin.take().ok_or_else(|| "No ffmpeg stdin".to_string())?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "No ffmpeg stdin".to_string())?;
     let strip_frames = [12u32, 38, 66, 98, 136, 166];
     let sw = 270u32;
     let sh = 480u32;
@@ -623,7 +777,9 @@ fn render_motion_video(
         }
     }
     drop(stdin);
-    let status = child.wait().map_err(|e| format!("ffmpeg wait failed: {}", e))?;
+    let status = child
+        .wait()
+        .map_err(|e| format!("ffmpeg wait failed: {}", e))?;
     if !status.success() {
         return Err(format!("ffmpeg exited with {}", status));
     }
@@ -736,8 +892,14 @@ fn main() {
     // 3-angle face close-up strip (0°, 45°, 90°) to verify crisp eyes, lashes, nose, and mouth (Prompt 20 M0.3/G5)
     renderer.set_painterly_strength(0.45);
     let mut fpose = SkeletonPose::default();
-    fpose.set_rot(BoneId::UpperArmL, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, -1.10));
-    fpose.set_rot(BoneId::UpperArmR, Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, 1.10));
+    fpose.set_rot(
+        BoneId::UpperArmL,
+        Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, -1.10),
+    );
+    fpose.set_rot(
+        BoneId::UpperArmR,
+        Quat::from_euler(EulerRot::YXZ, 0.0, 0.0, 1.10),
+    );
     let fstate = FaceState {
         expr: "neutral".into(),
         mouth_open: 0.0,
@@ -751,7 +913,11 @@ fn main() {
         ..Default::default()
     };
     let face_yaws = [0.0f32, 45.0, 90.0];
-    let mut face_strip = RgbaImage::from_pixel(512 * face_yaws.len() as u32, 512, Rgba([235, 229, 207, 255]));
+    let mut face_strip = RgbaImage::from_pixel(
+        512 * face_yaws.len() as u32,
+        512,
+        Rgba([235, 229, 207, 255]),
+    );
     for (idx, &fyaw) in face_yaws.iter().enumerate() {
         let mut p = fpose.clone();
         p.root_yaw_rad = fyaw.to_radians();
@@ -774,7 +940,14 @@ fn main() {
             &mut fitems,
         );
         let frgba = renderer
-            .render_frame_rgba(512, 512, BG_PAPER, Vec3::new(0.45, 0.75, 0.65).normalize(), &fcam, &fitems)
+            .render_frame_rgba(
+                512,
+                512,
+                BG_PAPER,
+                Vec3::new(0.45, 0.75, 0.65).normalize(),
+                &fcam,
+                &fitems,
+            )
             .expect("face closeup");
         let tile = ImageBuffer::<Rgba<u8>, _>::from_raw(512, 512, frgba).unwrap();
         image::imageops::overlay(&mut face_strip, &tile, (idx as u32 * 512) as i64, 0);

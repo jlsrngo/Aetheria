@@ -12,7 +12,8 @@ pub fn is_safe_doc_id(id: &str) -> bool {
         && !id.contains('/')
         && !id.contains('\\')
         && !id.contains('\0')
-        && id.chars()
+        && id
+            .chars()
             .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
 }
 
@@ -67,7 +68,14 @@ pub fn validate_film_bundle(
         &env_ids,
         &mut errors,
     );
-    validate_audio_arrangement(bundle, project_root, &scene_ids, &shot_map, &char_ids, &mut errors);
+    validate_audio_arrangement(
+        bundle,
+        project_root,
+        &scene_ids,
+        &shot_map,
+        &char_ids,
+        &mut errors,
+    );
     validate_timeline(bundle, &scene_ids, &shot_map, &mut errors);
 
     if errors.is_empty() {
@@ -90,12 +98,18 @@ fn validate_top_level_headers(
     check_schema_version("render.json", bundle.render_config.schema_version, errors);
 
     if !is_safe_doc_id(&bundle.project.id) {
-        errors.push(format!("[PERIKSA] project.id tidak valid: '{}'", bundle.project.id));
+        errors.push(format!(
+            "[PERIKSA] project.id tidak valid: '{}'",
+            bundle.project.id
+        ));
     }
     if bundle.project.fps == 0 || bundle.project.width == 0 || bundle.project.height == 0 {
         errors.push("[PERIKSA] project fps/width/height harus > 0".to_string());
     }
-    if bundle.render_config.fps == 0 || bundle.render_config.width == 0 || bundle.render_config.height == 0 {
+    if bundle.render_config.fps == 0
+        || bundle.render_config.width == 0
+        || bundle.render_config.height == 0
+    {
         errors.push("[PERIKSA] render.json fps/width/height harus > 0".to_string());
     }
     if let Some(root) = project_root {
@@ -121,9 +135,15 @@ fn collect_bible_ids(
     let mut char_ids = HashSet::new();
     for ch in &bundle.bible.characters {
         if !is_safe_doc_id(&ch.id) {
-            errors.push(format!("[PERIKSA] bible character id tidak aman: '{}'", ch.id));
+            errors.push(format!(
+                "[PERIKSA] bible character id tidak aman: '{}'",
+                ch.id
+            ));
         } else if !char_ids.insert(ch.id.clone()) {
-            errors.push(format!("[PERIKSA] Duplikat character id di bible.json: '{}'", ch.id));
+            errors.push(format!(
+                "[PERIKSA] Duplikat character id di bible.json: '{}'",
+                ch.id
+            ));
         }
         if let Some(root) = project_root {
             for img in &ch.reference_images {
@@ -136,7 +156,10 @@ fn collect_bible_ids(
     let mut prop_ids = HashSet::new();
     for prop in &bundle.bible.props {
         if !is_safe_doc_id(&prop.id) || !prop_ids.insert(prop.id.clone()) {
-            errors.push(format!("[PERIKSA] Prop id invalid/duplikat di bible.json: '{}'", prop.id));
+            errors.push(format!(
+                "[PERIKSA] Prop id invalid/duplikat di bible.json: '{}'",
+                prop.id
+            ));
         }
     }
     let mut env_ids = HashSet::new();
@@ -158,7 +181,10 @@ fn validate_scenes_and_shots<'a>(
     prop_ids: &HashSet<String>,
     env_ids: &HashSet<String>,
     errors: &mut Vec<String>,
-) -> (HashSet<String>, HashMap<String, &'a super::schema::ShotSchema>) {
+) -> (
+    HashSet<String>,
+    HashMap<String, &'a super::schema::ShotSchema>,
+) {
     let mut scene_ids = HashSet::new();
     for sc in &bundle.scenes {
         check_schema_version(&format!("scene {}", sc.id), sc.schema_version, errors);
@@ -237,7 +263,10 @@ fn validate_audio_arrangement(
 
     for clip in &bundle.audio.clips {
         if !is_safe_doc_id(&clip.id) || !clip_ids.insert(clip.id.clone()) {
-            errors.push(format!("[PERIKSA] AudioClip id invalid/duplikat: '{}'", clip.id));
+            errors.push(format!(
+                "[PERIKSA] AudioClip id invalid/duplikat: '{}'",
+                clip.id
+            ));
         }
         if !clip.start_sec.is_finite()
             || !clip.end_sec.is_finite()
@@ -323,7 +352,10 @@ fn validate_timeline(
     let mut intervals: Vec<(String, u32, u32)> = Vec::new();
     for vc in &bundle.timeline.video_clips {
         if !is_safe_doc_id(&vc.id) || !clip_ids.insert(vc.id.clone()) {
-            errors.push(format!("[PERIKSA] Timeline clip id invalid/duplikat: '{}'", vc.id));
+            errors.push(format!(
+                "[PERIKSA] Timeline clip id invalid/duplikat: '{}'",
+                vc.id
+            ));
         }
         if !scene_ids.contains(&vc.scene_id) {
             errors.push(format!(

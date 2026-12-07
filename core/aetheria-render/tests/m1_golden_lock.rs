@@ -52,8 +52,16 @@ fn eval_procedural_case(preset: &str, hair: &str, yaw_deg: f32, t: f32) -> Vec<G
     build_character_draw_items(&skel, &style, hair_off, Vec3::ZERO, 1, &mut items);
     if style.cloth.is_some() {
         let neck = skel.bone_pos(aetheria_render::BoneId::Neck);
-        let scarf_nodes = vec![neck, neck + Vec3::new(0.0, -0.15, -0.12), neck + Vec3::new(0.0, -0.32, -0.22)];
-        let cape_nodes = vec![neck, neck + Vec3::new(0.0, -0.25, -0.18), neck + Vec3::new(0.0, -0.52, -0.28)];
+        let scarf_nodes = vec![
+            neck,
+            neck + Vec3::new(0.0, -0.15, -0.12),
+            neck + Vec3::new(0.0, -0.32, -0.22),
+        ];
+        let cape_nodes = vec![
+            neck,
+            neck + Vec3::new(0.0, -0.25, -0.18),
+            neck + Vec3::new(0.0, -0.52, -0.28),
+        ];
         build_verlet_cloth_draw_items(&skel, &style, &scarf_nodes, &cape_nodes, &mut items);
     }
 
@@ -70,8 +78,25 @@ fn eval_procedural_case(preset: &str, hair: &str, yaw_deg: f32, t: f32) -> Vec<G
 
 #[test]
 fn g1_procedural_character_parity_snapshot() {
-    let presets = ["aria", "mannequin", "kribo", "habibie", "bos", "nadia", "sari", "raka"];
-    let hairs = ["none", "afro", "neat_part", "swept_back", "hijab", "ponytail", "jambul"];
+    let presets = [
+        "aria",
+        "mannequin",
+        "kribo",
+        "habibie",
+        "bos",
+        "nadia",
+        "sari",
+        "raka",
+    ];
+    let hairs = [
+        "none",
+        "afro",
+        "neat_part",
+        "swept_back",
+        "hijab",
+        "ponytail",
+        "jambul",
+    ];
     let yaws = [0.0f32, 45.0, 180.0];
     let times = [0.0f32, 0.5, 1.2];
 
@@ -102,7 +127,11 @@ fn g1_procedural_character_parity_snapshot() {
         }
         let json = serde_json::to_string(&cases).expect("serialize golden");
         std::fs::write(snap_path, json).expect("write golden");
-        println!("G1_GOLDEN_CAPTURED: {} cases -> {}", cases.len(), snap_path.display());
+        println!(
+            "G1_GOLDEN_CAPTURED: {} cases -> {}",
+            cases.len(),
+            snap_path.display()
+        );
         return;
     }
 
@@ -114,9 +143,18 @@ fn g1_procedural_character_parity_snapshot() {
     assert_eq!(golden.len(), cases.len());
     for (g, c) in golden.iter().zip(cases.iter()) {
         assert_eq!(g.key, c.key);
-        assert_eq!(g.items.len(), c.items.len(), "item count mismatch for {}", g.key);
+        assert_eq!(
+            g.items.len(),
+            c.items.len(),
+            "item count mismatch for {}",
+            g.key
+        );
         for (idx, (gi, ci)) in g.items.iter().zip(c.items.iter()).enumerate() {
-            assert_eq!(gi.kind_tag, ci.kind_tag, "kind mismatch {} item {}", g.key, idx);
+            assert_eq!(
+                gi.kind_tag, ci.kind_tag,
+                "kind mismatch {} item {}",
+                g.key, idx
+            );
             assert!(
                 (gi.outline_width - ci.outline_width).abs() <= 1e-5,
                 "outline mismatch {} item {}: {} vs {}",
@@ -172,11 +210,12 @@ fn g6_seed_san_skinned_vertex_hash_lock() {
         ..Default::default()
     };
 
-    let profile_path = if Path::new("core/aetheria-render/assets/profiles/seed-san.profile.json").exists() {
-        Path::new("core/aetheria-render/assets/profiles/seed-san.profile.json")
-    } else {
-        Path::new("assets/profiles/seed-san.profile.json")
-    };
+    let profile_path =
+        if Path::new("core/aetheria-render/assets/profiles/seed-san.profile.json").exists() {
+            Path::new("core/aetheria-render/assets/profiles/seed-san.profile.json")
+        } else {
+            Path::new("assets/profiles/seed-san.profile.json")
+        };
     let profile = aetheria_render::gltf_profile::ModelProfileSpec::load_from_file(profile_path)
         .expect("load seed-san.profile.json");
 

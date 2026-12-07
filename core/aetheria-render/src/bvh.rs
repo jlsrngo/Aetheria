@@ -53,12 +53,20 @@ pub fn map_bvh_joint_to_bone(raw_name: &str) -> Option<BoneId> {
         "neck" | "neck1" => Some(BoneId::Neck),
         "head" => Some(BoneId::Head),
         "leftshoulder" | "lcollar" | "clavicle_l" | "clavicle.l" => Some(BoneId::ClavicleL),
-        "leftarm" | "lshldr" | "leftupperarm" | "upperarm_l" | "upperarm.l" => Some(BoneId::UpperArmL),
-        "leftforearm" | "lforearm" | "leftlowerarm" | "forearm_l" | "forearm.l" => Some(BoneId::ForeArmL),
+        "leftarm" | "lshldr" | "leftupperarm" | "upperarm_l" | "upperarm.l" => {
+            Some(BoneId::UpperArmL)
+        }
+        "leftforearm" | "lforearm" | "leftlowerarm" | "forearm_l" | "forearm.l" => {
+            Some(BoneId::ForeArmL)
+        }
         "lefthand" | "lhand" | "hand_l" | "hand.l" => Some(BoneId::HandL),
         "rightshoulder" | "rcollar" | "clavicle_r" | "clavicle.r" => Some(BoneId::ClavicleR),
-        "rightarm" | "rshldr" | "rightupperarm" | "upperarm_r" | "upperarm.r" => Some(BoneId::UpperArmR),
-        "rightforearm" | "rforearm" | "rightlowerarm" | "forearm_r" | "forearm.r" => Some(BoneId::ForeArmR),
+        "rightarm" | "rshldr" | "rightupperarm" | "upperarm_r" | "upperarm.r" => {
+            Some(BoneId::UpperArmR)
+        }
+        "rightforearm" | "rforearm" | "rightlowerarm" | "forearm_r" | "forearm.r" => {
+            Some(BoneId::ForeArmR)
+        }
         "righthand" | "rhand" | "hand_r" | "hand.r" => Some(BoneId::HandR),
         "leftupleg" | "lthigh" | "leftthigh" | "thigh_l" | "thigh.l" => Some(BoneId::ThighL),
         "leftleg" | "lshin" | "leftshin" | "shin_l" | "shin.l" => Some(BoneId::ShinL),
@@ -151,7 +159,10 @@ impl BvhClip {
                     }
                     "CHANNELS" if !in_end_site => {
                         if let Some(j) = joints.last_mut() {
-                            let count = parts.get(1).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+                            let count = parts
+                                .get(1)
+                                .and_then(|s| s.parse::<usize>().ok())
+                                .unwrap_or(0);
                             j.channel_start = total_channels;
                             for tok in parts.iter().skip(2).take(count) {
                                 if let Some(ch) = parse_channel(tok) {
@@ -169,7 +180,11 @@ impl BvhClip {
                     continue;
                 }
                 if upper.starts_with("FRAME TIME:") {
-                    if let Some(val) = line.split(':').nth(1).and_then(|s| s.trim().parse::<f32>().ok()) {
+                    if let Some(val) = line
+                        .split(':')
+                        .nth(1)
+                        .and_then(|s| s.trim().parse::<f32>().ok())
+                    {
                         if val > 1e-4 && val < 2.0 {
                             frame_time = val;
                         }
@@ -219,7 +234,8 @@ impl BvhClip {
             auto_scale,
             grounded_default: None,
         };
-        clip.grounded_default = BvhGroundedPlan::build(&clip, RigProportions::default(), 1.0).map(Arc::new);
+        clip.grounded_default =
+            BvhGroundedPlan::build(&clip, RigProportions::default(), 1.0).map(Arc::new);
         Ok(clip)
     }
 
@@ -232,7 +248,12 @@ impl BvhClip {
         let s = start_frame.min(self.frames.len() - 1);
         let e = end_frame.min(self.frames.len() - 1);
         if e <= s {
-            return Err(format!("Invalid BVH slice range [{}..={}] (len={})", start_frame, end_frame, self.frames.len()));
+            return Err(format!(
+                "Invalid BVH slice range [{}..={}] (len={})",
+                start_frame,
+                end_frame,
+                self.frames.len()
+            ));
         }
         let mut sliced = Self {
             joints: self.joints.clone(),
@@ -243,7 +264,8 @@ impl BvhClip {
             auto_scale: self.auto_scale,
             grounded_default: None,
         };
-        sliced.grounded_default = BvhGroundedPlan::build(&sliced, RigProportions::default(), 1.0).map(Arc::new);
+        sliced.grounded_default =
+            BvhGroundedPlan::build(&sliced, RigProportions::default(), 1.0).map(Arc::new);
         Ok(sliced)
     }
 
@@ -266,9 +288,18 @@ impl BvhClip {
             for (ci, &ch) in j.channels.iter().enumerate() {
                 let val = row.get(j.channel_start + ci).copied().unwrap_or(0.0);
                 match ch {
-                    BvhChannel::Xpos => { pos.x = val; has_pos = true; }
-                    BvhChannel::Ypos => { pos.y = val; has_pos = true; }
-                    BvhChannel::Zpos => { pos.z = val; has_pos = true; }
+                    BvhChannel::Xpos => {
+                        pos.x = val;
+                        has_pos = true;
+                    }
+                    BvhChannel::Ypos => {
+                        pos.y = val;
+                        has_pos = true;
+                    }
+                    BvhChannel::Zpos => {
+                        pos.z = val;
+                        has_pos = true;
+                    }
                     BvhChannel::Xrot => q *= Quat::from_rotation_x(val.to_radians()),
                     BvhChannel::Yrot => q *= Quat::from_rotation_y(val.to_radians()),
                     BvhChannel::Zrot => q *= Quat::from_rotation_z(val.to_radians()),
@@ -287,12 +318,7 @@ impl BvhClip {
     }
 
     /// Samples a smoothly interpolated `SkeletonPose` at `local_t` (looped seamlessly).
-    pub fn sample_pose(
-        &self,
-        local_t: f32,
-        anchor_pos: Vec3,
-        yaw_rad: f32,
-    ) -> SkeletonPose {
+    pub fn sample_pose(&self, local_t: f32, anchor_pos: Vec3, yaw_rad: f32) -> SkeletonPose {
         let n = self.frames.len();
         if n == 0 {
             return SkeletonPose::default();
@@ -365,7 +391,11 @@ impl BvhClip {
         let fr_prev = fk_prev.bone_pos(BoneId::FootR);
 
         let min_foot_y = fl.y.min(fr.y);
-        let ground_lift = if min_foot_y < ankle_h { ankle_h - min_foot_y } else { 0.0 };
+        let ground_lift = if min_foot_y < ankle_h {
+            ankle_h - min_foot_y
+        } else {
+            0.0
+        };
         pose.pelvis_offset.y += ground_lift;
 
         let make_foot_lock = |cur: Vec3, prev: Vec3| -> Option<crate::skeleton::FootIkTarget> {
@@ -445,11 +475,21 @@ Frame Time: 0.0416667
         let clip = BvhClip::parse(SAMPLE_MIXAMO_BVH).expect("parse bvh");
         assert_eq!(clip.frames.len(), 3);
         assert_eq!(clip.total_channels, 21);
-        assert!(clip.joints.iter().any(|j| j.mapped_bone == Some(BoneId::UpperArmR)));
-        assert!(clip.joints.iter().any(|j| j.mapped_bone == Some(BoneId::Head)));
+        assert!(clip
+            .joints
+            .iter()
+            .any(|j| j.mapped_bone == Some(BoneId::UpperArmR)));
+        assert!(clip
+            .joints
+            .iter()
+            .any(|j| j.mapped_bone == Some(BoneId::Head)));
 
         let p_mid = clip.sample_pose(0.021, Vec3::ZERO, 0.0);
-        assert!(p_mid.root_pos.z > 0.01, "expected forward root delta from BVH, got {:?}", p_mid.root_pos);
+        assert!(
+            p_mid.root_pos.z > 0.01,
+            "expected forward root delta from BVH, got {:?}",
+            p_mid.root_pos
+        );
         let skel = WorldSkeleton::solve(&p_mid, RigProportions::default(), 1.0);
         assert!(skel.bone_pos(BoneId::Head).y > 0.8);
 

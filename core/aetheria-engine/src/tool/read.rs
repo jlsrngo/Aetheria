@@ -77,7 +77,8 @@ fn suggest_similar_paths(workspace_dir: &str, missing_path: &Path) -> Vec<String
         }
         let name_lower = name.to_ascii_lowercase();
         let dist = levenshtein_ascii(&target_lower, &name_lower);
-        let contains_bonus = name_lower.contains(&target_lower) || target_lower.contains(&name_lower);
+        let contains_bonus =
+            name_lower.contains(&target_lower) || target_lower.contains(&name_lower);
         let max_dist = (target_lower.len() / 2).max(3);
         if contains_bonus || dist <= max_dist {
             let rel = entry
@@ -86,7 +87,14 @@ fn suggest_similar_paths(workspace_dir: &str, missing_path: &Path) -> Vec<String
                 .unwrap_or(&entry.path())
                 .to_string_lossy()
                 .replace('\\', "/");
-            scored.push((if contains_bonus { dist.saturating_sub(2) } else { dist }, rel));
+            scored.push((
+                if contains_bonus {
+                    dist.saturating_sub(2)
+                } else {
+                    dist
+                },
+                rel,
+            ));
         }
     }
     scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
@@ -102,7 +110,11 @@ fn format_numbered_lines(lines: &[&str], start_0: usize, end_0: usize) -> String
         let line_no = start_0 + idx + 1;
         if line.len() > MAX_LINE_LENGTH {
             let cut = line.floor_char_boundary(MAX_LINE_LENGTH);
-            out.push_str(&format!("{}: {}... [line truncated]", line_no, &line[..cut]));
+            out.push_str(&format!(
+                "{}: {}... [line truncated]",
+                line_no,
+                &line[..cut]
+            ));
         } else {
             out.push_str(&format!("{}: {}", line_no, line));
         }
@@ -124,9 +136,12 @@ fn resolve_builtin_skill_read_path(workspace_dir: &str, raw_file: &str) -> Optio
     {
         return None;
     }
-    let skills_root =
-        std::fs::canonicalize(crate::paths::project_root().join(".aetheria").join("skills"))
-            .ok()?;
+    let skills_root = std::fs::canonicalize(
+        crate::paths::project_root()
+            .join(".aetheria")
+            .join("skills"),
+    )
+    .ok()?;
     if let Ok(candidate) = std::fs::canonicalize(req_path) {
         if candidate.is_file() && candidate.starts_with(&skills_root) {
             return Some(candidate);
@@ -226,7 +241,9 @@ pub fn execute_read(workspace_dir: &str, arguments: &Value) -> Value {
                         entries.sort();
                         json!({ "content": entries.join("\n"), "isDirectory": true, "entries": entries })
                     }
-                    Err(e) => json!({ "ok": false, "error": format!("Directory read error: {}", e) }),
+                    Err(e) => {
+                        json!({ "ok": false, "error": format!("Directory read error: {}", e) })
+                    }
                 }
             } else if let Some(mime) = image_mime_for_path(&p) {
                 const MAX_READ_IMAGE_BYTES: usize = 4 * 1024 * 1024;
@@ -256,10 +273,7 @@ pub fn execute_read(workspace_dir: &str, arguments: &Value) -> Value {
                     Err(e) => return json!({ "ok": false, "error": format!("Read error: {}", e) }),
                 };
                 if is_likely_binary(&raw_bytes) {
-                    let ext = p
-                        .extension()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("binary");
+                    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("binary");
                     return json!({
                         "ok": false,
                         "isBinary": true,
@@ -403,7 +417,10 @@ mod tests {
             .and_then(|v| v.as_array())
             .expect("vision images array");
         assert_eq!(imgs.len(), 1);
-        assert!(imgs[0].as_str().unwrap().starts_with("data:image/png;base64,"));
+        assert!(imgs[0]
+            .as_str()
+            .unwrap()
+            .starts_with("data:image/png;base64,"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -413,12 +430,18 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aetheria_read_offset_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("a.js"), "(function(){\n  'use strict';\n  run();\n})();").unwrap();
+        std::fs::write(
+            dir.join("a.js"),
+            "(function(){\n  'use strict';\n  run();\n})();",
+        )
+        .unwrap();
         let ws = dir.to_string_lossy();
 
         for first in [0, 1] {
-            let res =
-                execute_read(&ws, &json!({ "filePath": "a.js", "offset": first, "limit": 2000 }));
+            let res = execute_read(
+                &ws,
+                &json!({ "filePath": "a.js", "offset": first, "limit": 2000 }),
+            );
             let content = res.get("content").and_then(|v| v.as_str()).unwrap();
             assert!(
                 content.starts_with("1: (function(){"),

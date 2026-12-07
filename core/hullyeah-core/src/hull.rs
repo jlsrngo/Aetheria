@@ -6,7 +6,11 @@ use crate::parallel::{fx_map, fx_set, par_ranges};
 /// Exact 3D incremental Quickhull (zero external crates).
 /// Computes a strictly convex, outward-oriented watertight triangle mesh enclosing `points`,
 /// capped at `max_verts` (PhysX/Godot/Unreal `UCX_` compatibility, e.g. `32` vertices/hull).
-pub fn compute_convex_hull(points: &[Vec3], max_verts: usize, name: impl Into<String>) -> Option<ConvexHull> {
+pub fn compute_convex_hull(
+    points: &[Vec3],
+    max_verts: usize,
+    name: impl Into<String>,
+) -> Option<ConvexHull> {
     let max_verts = max_verts.clamp(4, 256);
     if points.len() < 4 {
         return None;
@@ -16,7 +20,11 @@ pub fn compute_convex_hull(points: &[Vec3], max_verts: usize, name: impl Into<St
     let mut pts: Vec<Vec3> = Vec::with_capacity(points.len());
     let mut seen = fx_set::<(i64, i64, i64)>(points.len());
     for &p in points {
-        let k = ((p.x * 1e4).round() as i64, (p.y * 1e4).round() as i64, (p.z * 1e4).round() as i64);
+        let k = (
+            (p.x * 1e4).round() as i64,
+            (p.y * 1e4).round() as i64,
+            (p.z * 1e4).round() as i64,
+        );
         if seen.insert(k) {
             pts.push(p);
         }
@@ -29,8 +37,12 @@ pub fn compute_convex_hull(points: &[Vec3], max_verts: usize, name: impl Into<St
     let mut i0 = 0usize;
     let mut i1 = 0usize;
     for (i, p) in pts.iter().enumerate() {
-        if p.x < pts[i0].x { i0 = i; }
-        if p.x > pts[i1].x { i1 = i; }
+        if p.x < pts[i0].x {
+            i0 = i;
+        }
+        if p.x > pts[i1].x {
+            i1 = i;
+        }
     }
     if (pts[i1] - pts[i0]).len_sq() < 1e-10 {
         for (i, &p) in pts.iter().enumerate() {
@@ -48,7 +60,9 @@ pub fn compute_convex_hull(points: &[Vec3], max_verts: usize, name: impl Into<St
     let mut i2 = i0;
     let mut best_d2 = -1.0;
     for (i, &p) in pts.iter().enumerate() {
-        if i == i0 || i == i1 { continue; }
+        if i == i0 || i == i1 {
+            continue;
+        }
         let d2 = (p - pts[i0]).cross(e01).len_sq();
         if d2 > best_d2 {
             best_d2 = d2;
@@ -64,7 +78,9 @@ pub fn compute_convex_hull(points: &[Vec3], max_verts: usize, name: impl Into<St
     let mut i3 = i0;
     let mut best_h = -1.0;
     for (i, &p) in pts.iter().enumerate() {
-        if i == i0 || i == i1 || i == i2 { continue; }
+        if i == i0 || i == i1 || i == i2 {
+            continue;
+        }
         let h = (p - pts[i0]).dot(n012).abs();
         if h > best_h {
             best_h = h;
@@ -159,7 +175,16 @@ pub fn compute_convex_hull(points: &[Vec3], max_verts: usize, name: impl Into<St
         let mut horizon = extract_horizon(&faces, &visible);
         for _expand in 0..8 {
             if is_simple_cycle(&horizon)
-                && new_faces_valid(&pts, &horizon, p_idx, inner_c, &faces, &visible, &planes, strict_margin)
+                && new_faces_valid(
+                    &pts,
+                    &horizon,
+                    p_idx,
+                    inner_c,
+                    &faces,
+                    &visible,
+                    &planes,
+                    strict_margin,
+                )
             {
                 break;
             }
@@ -190,7 +215,16 @@ pub fn compute_convex_hull(points: &[Vec3], max_verts: usize, name: impl Into<St
         // Strict topological & geometric safety gate
         if vis_cnt >= faces.len()
             || !is_simple_cycle(&horizon)
-            || !new_faces_valid(&pts, &horizon, p_idx, inner_c, &faces, &visible, &planes, strict_margin)
+            || !new_faces_valid(
+                &pts,
+                &horizon,
+                p_idx,
+                inner_c,
+                &faces,
+                &visible,
+                &planes,
+                strict_margin,
+            )
         {
             rejects += 1;
             continue;
@@ -340,7 +374,11 @@ fn new_faces_valid(
         let b = pts[v];
         let cr = (b - a).cross(p - a);
         let len = cr.len();
-        let max_e = (b - a).len().max((p - a).len()).max((p - b).len()).max(1e-9);
+        let max_e = (b - a)
+            .len()
+            .max((p - a).len())
+            .max((p - b).len())
+            .max(1e-9);
         // Reject razor-thin sliver triangles whose normal could tilt under f32 GLB quantization
         if len < 1e-9 || (len / max_e) < strict_margin * 25.0 {
             return false;
@@ -421,7 +459,11 @@ pub fn split_tris_by_plane(
     let mut r_poly = [Vec3::ZERO; 4];
 
     for &v in tris {
-        let d = [v[0].dot(normal) - cut, v[1].dot(normal) - cut, v[2].dot(normal) - cut];
+        let d = [
+            v[0].dot(normal) - cut,
+            v[1].dot(normal) - cut,
+            v[2].dot(normal) - cut,
+        ];
         let mut lc = 0usize;
         let mut rc = 0usize;
 
@@ -594,7 +636,12 @@ pub fn decompose_convex_hulls(
                         rem_budget_frac,
                     );
                     let score = score_plane(&feat);
-                    cands.push(ScoredCand { pi, axis, cut, score });
+                    cands.push(ScoredCand {
+                        pi,
+                        axis,
+                        cut,
+                        score,
+                    });
                 }
             }
         }
@@ -602,7 +649,11 @@ pub fn decompose_convex_hulls(
         if cands.is_empty() {
             break;
         }
-        cands.sort_by(|a, b| b.score.partial_cmp(&a.score).unwrap_or(std::cmp::Ordering::Equal));
+        cands.sort_by(|a, b| {
+            b.score
+                .partial_cmp(&a.score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         // Evaluate exact clip + Quickhull on top-K policy-ranked planes in parallel (strict deterministic order!)
         let eval_k = if parts.len() == 1 { 8 } else { 6 };
@@ -613,7 +664,8 @@ pub fn decompose_convex_hulls(
                 let mut loc = Vec::with_capacity(ce - cs);
                 for cand in &top_cands[cs..ce] {
                     let part = &parts[cand.pi];
-                    let (lt, rt, lp, rp) = split_tris_by_plane(&part.clipped_tris, cand.axis, cand.cut);
+                    let (lt, rt, lp, rp) =
+                        split_tris_by_plane(&part.clipped_tris, cand.axis, cand.cut);
                     if lt.len() < 4 || rt.len() < 4 || lp.len() < 4 || rp.len() < 4 {
                         loc.push(None);
                         continue;
@@ -636,8 +688,16 @@ pub fn decompose_convex_hulls(
                         cand.pi,
                         gain,
                         cand.score,
-                        Part { clipped_tris: lt, pts: lp, hull: lh },
-                        Part { clipped_tris: rt, pts: rp, hull: rh },
+                        Part {
+                            clipped_tris: lt,
+                            pts: lp,
+                            hull: lh,
+                        },
+                        Part {
+                            clipped_tris: rt,
+                            pts: rp,
+                            hull: rh,
+                        },
                     )));
                 }
                 loc
@@ -650,7 +710,8 @@ pub fn decompose_convex_hulls(
                 .iter()
                 .map(|cand| {
                     let part = &parts[cand.pi];
-                    let (lt, rt, lp, rp) = split_tris_by_plane(&part.clipped_tris, cand.axis, cand.cut);
+                    let (lt, rt, lp, rp) =
+                        split_tris_by_plane(&part.clipped_tris, cand.axis, cand.cut);
                     if lt.len() < 4 || rt.len() < 4 || lp.len() < 4 || rp.len() < 4 {
                         return None;
                     }
@@ -665,8 +726,16 @@ pub fn decompose_convex_hulls(
                         cand.pi,
                         gain,
                         cand.score,
-                        Part { clipped_tris: lt, pts: lp, hull: lh },
-                        Part { clipped_tris: rt, pts: rp, hull: rh },
+                        Part {
+                            clipped_tris: lt,
+                            pts: lp,
+                            hull: lh,
+                        },
+                        Part {
+                            clipped_tris: rt,
+                            pts: rp,
+                            hull: rh,
+                        },
                     ))
                 })
                 .collect()

@@ -91,10 +91,16 @@ fn main() {
             .expect("Failed to create Tokio runtime");
         rt.block_on(async move {
             println!("================================================================");
-            println!("       AETHERIA ENGINE - Native AI & Daemon Server (v{})         ", ENGINE_VERSION);
+            println!(
+                "       AETHERIA ENGINE - Native AI & Daemon Server (v{})         ",
+                ENGINE_VERSION
+            );
             println!("================================================================");
             let (listener, _url, actual_port) = init_engine_and_bind(&hostname, port).await;
-            println!(" [Engine]  Axum API Engine listening on http://{}:{}", hostname, actual_port);
+            println!(
+                " [Engine]  Axum API Engine listening on http://{}:{}",
+                hostname, actual_port
+            );
             println!(" [Bridge]  Local-CLI Bridge on http://127.0.0.1:20288/v1");
             println!(" [Status]  Headless Engine Daemon Active (No Web UI Window)");
             println!("----------------------------------------------------------------");
@@ -110,9 +116,15 @@ fn main() {
             desktop::hide_console_window();
         } else {
             println!("================================================================");
-            println!("          AETHERIA - Desktop Document AI Agent (v{})           ", ENGINE_VERSION);
+            println!(
+                "          AETHERIA - Desktop Document AI Agent (v{})           ",
+                ENGINE_VERSION
+            );
             println!("================================================================");
-            println!(" [Engine]  Axum Engine running on http://{}:{}", hostname, port);
+            println!(
+                " [Engine]  Axum Engine running on http://{}:{}",
+                hostname, port
+            );
             println!(" [Bridge]  Local-CLI Bridge on http://127.0.0.1:20288/v1");
             println!(" [UI Mode] Native Windows WebView2 Desktop Active");
             println!("----------------------------------------------------------------");

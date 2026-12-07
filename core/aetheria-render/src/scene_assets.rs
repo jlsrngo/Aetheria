@@ -4,8 +4,8 @@
 use crate::bvh::BvhClip;
 use crate::channel_motion::{ChannelMotionDoc, CompiledChannelMotion};
 use crate::character::{resolve_character_from_def, resolve_character_style, CharacterStyle};
-use crate::control_channels::ControlChannels;
 use crate::character_def::{CharacterCatalog, CharacterDef};
+use crate::control_channels::ControlChannels;
 use crate::gltf_clip_retarget::retarget_gltf_clip_to_target;
 use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
 use crate::gltf_profile::ModelProfileSpec;
@@ -42,10 +42,16 @@ pub(crate) fn resolve_isolated_file(
 ) -> Result<PathBuf, String> {
     let trimmed = rel.trim();
     if trimmed.contains("..") || PathBuf::from(trimmed).is_absolute() {
-        return Err(format!("{} {} '{}' escapes isolated workspace", owner, field, trimmed));
+        return Err(format!(
+            "{} {} '{}' escapes isolated workspace",
+            owner, field, trimmed
+        ));
     }
     let root = project_root.ok_or_else(|| {
-        format!("{} {} '{}' requires an isolated project root", owner, field, trimmed)
+        format!(
+            "{} {} '{}' requires an isolated project root",
+            owner, field, trimmed
+        )
     })?;
     let full = root.join(trimmed);
     let canon_root = root.canonicalize().unwrap_or_else(|_| root.to_path_buf());
@@ -53,7 +59,10 @@ pub(crate) fn resolve_isolated_file(
         .canonicalize()
         .map_err(|e| format!("Failed locating {} '{}': {}", field, trimmed, e))?;
     if !canon_file.starts_with(&canon_root) {
-        return Err(format!("{} {} '{}' escapes isolated workspace", owner, field, trimmed));
+        return Err(format!(
+            "{} {} '{}' escapes isolated workspace",
+            owner, field, trimmed
+        ));
     }
     Ok(canon_file)
 }
@@ -70,7 +79,12 @@ pub(crate) fn resolve_actor_styles(
         let st = if let Some(ref inline_def) = a.inline_character_def {
             inline_def.validate_against(embedded)?;
             resolve_character_from_def(inline_def, a.style_override.as_ref())?
-        } else if let Some(ref rel_def) = a.character_def.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        } else if let Some(ref rel_def) = a
+            .character_def
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             let canon = resolve_isolated_file(
                 project_root,
                 rel_def,
@@ -79,8 +93,12 @@ pub(crate) fn resolve_actor_styles(
             )?;
             let raw = std::fs::read_to_string(&canon)
                 .map_err(|e| format!("[PERIKSA] Gagal baca character_def '{}': {}", rel_def, e))?;
-            let def: CharacterDef = serde_json::from_str(&raw)
-                .map_err(|e| format!("[PERIKSA] JSON character_def '{}' tidak valid: {}", rel_def, e))?;
+            let def: CharacterDef = serde_json::from_str(&raw).map_err(|e| {
+                format!(
+                    "[PERIKSA] JSON character_def '{}' tidak valid: {}",
+                    rel_def, e
+                )
+            })?;
             def.validate_against(embedded)?;
             resolve_character_from_def(&def, a.style_override.as_ref())?
         } else {
@@ -156,12 +174,14 @@ pub(crate) fn preload_scene_assets(
             }
             if rel.to_ascii_lowercase().ends_with(".channel.json") {
                 if !channel_motions_cache.contains_key(rel) {
-                    let canon = resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
+                    let canon =
+                        resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
                     let doc = ChannelMotionDoc::load_from_file(&canon, channels_reg)?;
                     channel_motions_cache.insert(rel.to_string(), doc.compile(channels_reg)?);
                 }
             } else if !motion_clips_cache.contains_key(rel) {
-                let canon = resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
+                let canon =
+                    resolve_isolated_file(project_root, rel, "Timeline beat", "motion_clip")?;
                 let clip = MotionClipDef::load_from_file(&canon)?;
                 motion_clips_cache.insert(rel.to_string(), clip);
             }
@@ -178,10 +198,8 @@ pub(crate) fn preload_scene_assets(
                     continue;
                 }
                 if rel == "embedded:joy_dance" {
-                    motion_clips_cache.insert(
-                        rel.to_string(),
-                        MotionClipDef::load_embedded_joy_dance()?,
-                    );
+                    motion_clips_cache
+                        .insert(rel.to_string(), MotionClipDef::load_embedded_joy_dance()?);
                 } else {
                     let canon = resolve_isolated_file(
                         project_root,
@@ -242,7 +260,12 @@ pub(crate) fn preload_scene_assets(
     let mut retarget_clip_sources: HashMap<String, LoadedGltfModel> = HashMap::new();
     let mut retargeted_clips_cache: HashMap<String, GltfAnimClip> = HashMap::new();
     for a in &spec.actors {
-        let Some(ref rel_model) = a.model_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        let Some(ref rel_model) = a
+            .model_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
             continue;
         };
         let target_key = if a.variant.is_some() {
@@ -250,16 +273,29 @@ pub(crate) fn preload_scene_assets(
         } else {
             rel_model.to_string()
         };
-        let Some(target_model) = gltf_models_cache.get(&target_key).or_else(|| gltf_models_cache.get(*rel_model)) else {
+        let Some(target_model) = gltf_models_cache
+            .get(&target_key)
+            .or_else(|| gltf_models_cache.get(*rel_model))
+        else {
             continue;
         };
         let mut clip_rels: Vec<String> = Vec::new();
-        if let Some(rel_rc) = a.retarget_clip_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        if let Some(rel_rc) = a
+            .retarget_clip_path
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
             clip_rels.push(rel_rc.to_string());
         }
         for b in &spec.timeline {
             if b.actor == a.id {
-                if let Some(rel_rc) = b.retarget_clip_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                if let Some(rel_rc) = b
+                    .retarget_clip_path
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                {
                     if !clip_rels.iter().any(|x| x == rel_rc) {
                         clip_rels.push(rel_rc.to_string());
                     }
@@ -329,8 +365,16 @@ pub(crate) fn preload_scene_assets(
             continue;
         }
         if let Some(actor) = spec.actors.iter().find(|a| a.id == beat.actor) {
-            if let Some(rel_cm) = actor.channel_motion_path.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                if channel_motions_cache.get(rel_cm).is_some_and(|c| !c.is_overlay()) {
+            if let Some(rel_cm) = actor
+                .channel_motion_path
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                if channel_motions_cache
+                    .get(rel_cm)
+                    .is_some_and(|c| !c.is_overlay())
+                {
                     return Err(format!(
                         "[PERIKSA] timeline[{bi}].intent tidak berlaku bersama channelMotionPath mode replace pada aktor '{}' (ubah layerMode menjadi 'overlay')",
                         actor.id
@@ -371,8 +415,12 @@ pub(crate) fn preload_scene_assets(
                     .map_err(|e| format!("Failed reading part_set '{}': {}", rel, e))?;
                 let ps_spec: crate::part_spec::PartSetSpec = serde_json::from_str(&raw)
                     .map_err(|e| format!("[PERIKSA] Invalid part_set JSON '{}': {}", rel, e))?;
-                let prepared =
-                    prepare_part_set_with_palette(&ps_spec, palette, &HashMap::new(), canon_file.parent())?;
+                let prepared = prepare_part_set_with_palette(
+                    &ps_spec,
+                    palette,
+                    &HashMap::new(),
+                    canon_file.parent(),
+                )?;
                 part_sets_cache.insert(key, prepared);
             }
         }
@@ -387,7 +435,10 @@ pub(crate) fn preload_scene_assets(
     let mut unified_rigs_cache = HashMap::new();
     for a in &spec.actors {
         if matches!(
-            a.skin_mode.as_deref().map(|s| s.trim().to_ascii_lowercase()).as_deref(),
+            a.skin_mode
+                .as_deref()
+                .map(|s| s.trim().to_ascii_lowercase())
+                .as_deref(),
             Some("unified" | "unified_anime")
         ) {
             let props = RigProportions::for_preset(&a.preset, a.proportions.as_deref());

@@ -8,7 +8,9 @@ use super::websearch::encode_query;
 use crate::session::message::emit_event;
 
 pub(crate) fn tasks_file_path(workspace_dir: &str) -> PathBuf {
-    Path::new(workspace_dir).join(".aetheria").join("tasks.json")
+    Path::new(workspace_dir)
+        .join(".aetheria")
+        .join("tasks.json")
 }
 
 pub(crate) fn load_tasks(workspace_dir: &str) -> Vec<Value> {
@@ -21,16 +23,15 @@ pub(crate) fn load_tasks(workspace_dir: &str) -> Vec<Value> {
     Vec::new()
 }
 
-pub(crate) fn save_tasks_and_notify(
-    workspace_dir: &str,
-    tasks: &[Value],
-    event_payload: Value,
-) {
+pub(crate) fn save_tasks_and_notify(workspace_dir: &str, tasks: &[Value], event_payload: Value) {
     let path = tasks_file_path(workspace_dir);
     if let Some(parent) = path.parent() {
         let _ = fs::create_dir_all(parent);
     }
-    let _ = fs::write(&path, serde_json::to_string_pretty(tasks).unwrap_or_default());
+    let _ = fs::write(
+        &path,
+        serde_json::to_string_pretty(tasks).unwrap_or_default(),
+    );
     emit_event(workspace_dir, "tasks.updated", event_payload);
 }
 

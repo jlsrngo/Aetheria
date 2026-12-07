@@ -15,7 +15,12 @@ use glam::{Quat, Vec3};
 use serde_json::json;
 use std::collections::BTreeMap;
 
-fn spec_with_op(id: &str, family: ParametricFamily, dims: [f32; 3], params: &[(&str, f32)]) -> ParametricGeneratorSpec {
+fn spec_with_op(
+    id: &str,
+    family: ParametricFamily,
+    dims: [f32; 3],
+    params: &[(&str, f32)],
+) -> ParametricGeneratorSpec {
     let mut map = BTreeMap::new();
     for (k, v) in params {
         map.insert((*k).to_string(), *v);
@@ -58,7 +63,12 @@ fn geometry_all_primitive_and_surface_shape_kinds_produce_distinct_valid_meshes(
     assert_ne!(signatures[8], signatures[0], "loft fell back to box");
 
     // Unknown shapeKind must fail explicitly
-    let bad = spec_with_op("bad_kind", ParametricFamily::Primitive, [1.0, 1.0, 1.0], &[("shapeKind", 99.0)]);
+    let bad = spec_with_op(
+        "bad_kind",
+        ParametricFamily::Primitive,
+        [1.0, 1.0, 1.0],
+        &[("shapeKind", 99.0)],
+    );
     let err = evaluate_generator(&bad, &reg).unwrap_err();
     assert!(err.contains("UNSUPPORTED_CAPABILITY"));
 }
@@ -87,7 +97,12 @@ fn generator_cycle_missing_ref_depth_and_operator_validation() {
     assert!(evaluate_generator(&a, &reg).unwrap_err().contains("cyclic"));
 
     // Missing reference
-    let mut missing = spec_with_op("missing_ref", ParametricFamily::Composite, [1.0, 1.0, 1.0], &[]);
+    let mut missing = spec_with_op(
+        "missing_ref",
+        ParametricFamily::Composite,
+        [1.0, 1.0, 1.0],
+        &[],
+    );
     missing.children.push(ChildGeneratorRef {
         ref_id: Some("does_not_exist".into()),
         inline: None,
@@ -95,12 +110,19 @@ fn generator_cycle_missing_ref_depth_and_operator_validation() {
         rot_deg: [0.0; 3],
         scale: [1.0; 3],
     });
-    assert!(evaluate_generator(&missing, &reg).unwrap_err().contains("unknown child"));
+    assert!(evaluate_generator(&missing, &reg)
+        .unwrap_err()
+        .contains("unknown child"));
 
     // Recursion depth limit
     let mut deep = spec_with_op("leaf", ParametricFamily::Primitive, [0.5, 0.5, 0.5], &[]);
     for i in 0..=(MAX_RECURSION_DEPTH + 1) {
-        let mut parent = spec_with_op(&format!("node_{i}"), ParametricFamily::Composite, [1.0, 1.0, 1.0], &[]);
+        let mut parent = spec_with_op(
+            &format!("node_{i}"),
+            ParametricFamily::Composite,
+            [1.0, 1.0, 1.0],
+            &[],
+        );
         parent.children.push(ChildGeneratorRef {
             ref_id: None,
             inline: Some(Box::new(deep)),
@@ -110,7 +132,9 @@ fn generator_cycle_missing_ref_depth_and_operator_validation() {
         });
         deep = parent;
     }
-    assert!(evaluate_generator(&deep, &reg).unwrap_err().contains("MAX_RECURSION_DEPTH"));
+    assert!(evaluate_generator(&deep, &reg)
+        .unwrap_err()
+        .contains("MAX_RECURSION_DEPTH"));
 
     // Unsupported operator rejected at validation
     let mut bad_op = spec_with_op("bad_op", ParametricFamily::Primitive, [1.0, 1.0, 1.0], &[]);
@@ -118,7 +142,10 @@ fn generator_cycle_missing_ref_depth_and_operator_validation() {
         kind: "boolean_csg".into(),
         args: BTreeMap::new(),
     });
-    assert!(bad_op.validate().unwrap_err().contains("UNSUPPORTED_CAPABILITY"));
+    assert!(bad_op
+        .validate()
+        .unwrap_err()
+        .contains("UNSUPPORTED_CAPABILITY"));
 }
 
 #[test]
@@ -154,38 +181,86 @@ fn grammar_operators_and_domain_builders_produce_valid_qa_meshes() {
 
 #[test]
 fn qa_detects_malformed_meshes() {
-    let spec = spec_with_op("qa_probe", ParametricFamily::Primitive, [1.0, 1.0, 1.0], &[]);
+    let spec = spec_with_op(
+        "qa_probe",
+        ParametricFamily::Primitive,
+        [1.0, 1.0, 1.0],
+        &[],
+    );
 
     // Empty mesh
-    let empty = MeshData { vertices: vec![], indices: vec![] };
+    let empty = MeshData {
+        vertices: vec![],
+        indices: vec![],
+    };
     let r_empty = lint_parametric_mesh(&spec, &empty, 0.0, true);
     assert!(!r_empty.ok);
-    assert!(r_empty.diagnostics.iter().any(|d| d.code == "EMPTY_GEOMETRY" && d.severity == QaSeverity::Error));
+    assert!(r_empty
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "EMPTY_GEOMETRY" && d.severity == QaSeverity::Error));
 
     // Duplicate index + NaN + OOB
     let bad = MeshData {
         vertices: vec![
-            Vertex { pos: [0.0, 0.0, 0.0], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
-            Vertex { pos: [f32::NAN, 0.0, 0.0], normal: [0.0, 1.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
-            Vertex { pos: [1.0, 0.0, 0.0], normal: [0.0, 0.0, 0.0], smooth_normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], tangent: [1.0, 0.0, 0.0, 1.0] },
+            Vertex {
+                pos: [0.0, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                smooth_normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [f32::NAN, 0.0, 0.0],
+                normal: [0.0, 1.0, 0.0],
+                smooth_normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
+            Vertex {
+                pos: [1.0, 0.0, 0.0],
+                normal: [0.0, 0.0, 0.0],
+                smooth_normal: [0.0, 1.0, 0.0],
+                uv: [0.0, 0.0],
+                tangent: [1.0, 0.0, 0.0, 1.0],
+            },
         ],
         indices: vec![0, 0, 2, 0, 1, 99],
     };
     let r_bad = lint_parametric_mesh(&spec, &bad, 0.0, true);
     assert!(!r_bad.ok);
-    assert!(r_bad.diagnostics.iter().any(|d| d.code == "NON_FINITE_VERTEX"));
-    assert!(r_bad.diagnostics.iter().any(|d| d.code == "DEGENERATE_TRIANGLE_INDICES"));
-    assert!(r_bad.diagnostics.iter().any(|d| d.code == "INDEX_OUT_OF_BOUNDS"));
+    assert!(r_bad
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "NON_FINITE_VERTEX"));
+    assert!(r_bad
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "DEGENERATE_TRIANGLE_INDICES"));
+    assert!(r_bad
+        .diagnostics
+        .iter()
+        .any(|d| d.code == "INDEX_OUT_OF_BOUNDS"));
 }
 
 #[test]
 fn cache_invalidation_seed_version_dependency_and_eviction() {
     clear_parametric_cache();
     let mut reg = GeneratorRegistry::new();
-    let child_v1 = spec_with_op("shared_child", ParametricFamily::Primitive, [1.0, 1.0, 1.0], &[]);
+    let child_v1 = spec_with_op(
+        "shared_child",
+        ParametricFamily::Primitive,
+        [1.0, 1.0, 1.0],
+        &[],
+    );
     reg.register(child_v1).unwrap();
 
-    let mut parent = spec_with_op("parent_comp", ParametricFamily::Composite, [1.0, 1.0, 1.0], &[]);
+    let mut parent = spec_with_op(
+        "parent_comp",
+        ParametricFamily::Composite,
+        [1.0, 1.0, 1.0],
+        &[],
+    );
     parent.children.push(ChildGeneratorRef {
         ref_id: Some("shared_child".into()),
         inline: None,
@@ -200,10 +275,18 @@ fn cache_invalidation_seed_version_dependency_and_eviction() {
     assert!(hit2 && k1 == k2);
 
     // Changing referenced child in registry must invalidate cache key!
-    let child_v2 = spec_with_op("shared_child", ParametricFamily::Primitive, [2.0, 2.0, 2.0], &[]);
+    let child_v2 = spec_with_op(
+        "shared_child",
+        ParametricFamily::Primitive,
+        [2.0, 2.0, 2.0],
+        &[],
+    );
     reg.register(child_v2).unwrap();
     let (k3, _, hit3) = get_or_generate_mesh(&parent, &reg).unwrap();
-    assert!(!hit3 && k3 != k1, "changing registry ref_id must miss cache");
+    assert!(
+        !hit3 && k3 != k1,
+        "changing registry ref_id must miss cache"
+    );
 
     // Changing seed or version must miss cache
     let mut seed_changed = parent.clone();
@@ -218,7 +301,12 @@ fn cache_invalidation_seed_version_dependency_and_eviction() {
 
     // Bounded eviction
     for i in 0..(MAX_CACHE_ENTRIES + 8) {
-        let s = spec_with_op(&format!("evict_{i}"), ParametricFamily::Primitive, [1.0 + i as f32 * 0.01, 1.0, 1.0], &[]);
+        let s = spec_with_op(
+            &format!("evict_{i}"),
+            ParametricFamily::Primitive,
+            [1.0 + i as f32 * 0.01, 1.0, 1.0],
+            &[],
+        );
         let _ = get_or_generate_mesh(&s, &reg).unwrap();
     }
     let stats = parametric_cache_stats();
@@ -228,7 +316,12 @@ fn cache_invalidation_seed_version_dependency_and_eviction() {
 
 #[test]
 fn scene_serialization_roundtrip_and_draw_items() {
-    let gen = spec_with_op("prop_table", ParametricFamily::Furniture, [1.4, 0.76, 0.8], &[]);
+    let gen = spec_with_op(
+        "prop_table",
+        ParametricFamily::Furniture,
+        [1.4, 0.76, 0.8],
+        &[],
+    );
     let mut film = RigFilmSpec::default();
     film.stage = StageSpec {
         props: vec![PropSpec {

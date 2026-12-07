@@ -179,4 +179,3 @@ pub const LOCAL_LOCATIONS: &[&str] = &[
     "Toronto",
     "Vancouver",
 ];
-

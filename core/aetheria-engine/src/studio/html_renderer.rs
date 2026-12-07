@@ -1,8 +1,6 @@
 //! Headless Edge/Chrome CDP Frame Capture & Render Orchestrator (Zero Node.js / Zero Remotion).
 
-use super::cdp_pool::{
-    compute_render_worker_count, open_additional_cdp_tabs, OrderedFrameBuffer,
-};
+use super::cdp_pool::{compute_render_worker_count, open_additional_cdp_tabs, OrderedFrameBuffer};
 use super::cdp_ws::CdpWebSocket;
 use super::ffmpeg_pipeline::{
     build_ffmpeg_command_with_events, format_ffmpeg_failure_from_task, spawn_stderr_drain,
@@ -189,7 +187,10 @@ pub(super) async fn launch_headless_browser_with_cdp(
     Ok((guard, cdp))
 }
 
-pub(super) async fn wait_for_film_ready(cdp: &mut CdpWebSocket, meta: &mut FilmMeta) -> Result<(), String> {
+pub(super) async fn wait_for_film_ready(
+    cdp: &mut CdpWebSocket,
+    meta: &mut FilmMeta,
+) -> Result<(), String> {
     let mut last_errors: Vec<String> = Vec::new();
     let mut last_href = String::new();
 
@@ -229,8 +230,7 @@ pub(super) async fn wait_for_film_ready(cdp: &mut CdpWebSocket, meta: &mut FilmM
                     parsed.get("hasRenderAt").and_then(Value::as_bool) == Some(true);
                 let ready_defined =
                     parsed.get("readyDefined").and_then(Value::as_bool) == Some(true);
-                let doc_complete =
-                    parsed.get("docComplete").and_then(Value::as_bool) == Some(true);
+                let doc_complete = parsed.get("docComplete").and_then(Value::as_bool) == Some(true);
 
                 // Fail fast on startup script exceptions once DOM load completes so the agent sees the exact line error immediately instead of waiting 15s.
                 if doc_complete
@@ -247,13 +247,25 @@ pub(super) async fn wait_for_film_ready(cdp: &mut CdpWebSocket, meta: &mut FilmM
                 // and completed DOM load without setting window.__ready after an initial settle grace window.
                 if has_render_at && (is_ready || (!ready_defined && doc_complete && attempt >= 6)) {
                     if let Some(rt_meta) = parsed.get("meta").filter(|v| v.is_object()) {
-                        if let Some(w) = rt_meta.get("width").and_then(Value::as_u64).filter(|&n| n >= 64) {
+                        if let Some(w) = rt_meta
+                            .get("width")
+                            .and_then(Value::as_u64)
+                            .filter(|&n| n >= 64)
+                        {
                             meta.width = w as u32;
                         }
-                        if let Some(h) = rt_meta.get("height").and_then(Value::as_u64).filter(|&n| n >= 64) {
+                        if let Some(h) = rt_meta
+                            .get("height")
+                            .and_then(Value::as_u64)
+                            .filter(|&n| n >= 64)
+                        {
                             meta.height = h as u32;
                         }
-                        if let Some(f) = rt_meta.get("fps").and_then(Value::as_u64).filter(|&n| n >= 1) {
+                        if let Some(f) = rt_meta
+                            .get("fps")
+                            .and_then(Value::as_u64)
+                            .filter(|&n| n >= 1)
+                        {
                             meta.fps = f as u32;
                         }
                         if let Some(d) = rt_meta.get("duration").and_then(Value::as_f64) {
@@ -261,7 +273,8 @@ pub(super) async fn wait_for_film_ready(cdp: &mut CdpWebSocket, meta: &mut FilmM
                                 meta.duration = d;
                             }
                         }
-                        meta.total_frames = ((meta.duration * meta.fps as f64).round() as u32).max(1);
+                        meta.total_frames =
+                            ((meta.duration * meta.fps as f64).round() as u32).max(1);
                     }
                     let _ = cdp
                         .call(
@@ -474,7 +487,8 @@ where
         .unwrap_or_else(|| film_root.clone());
 
     let browser_exe = detect_browser_executable().ok_or_else(|| {
-        "No Google Chrome or Microsoft Edge executable found for headless HTML rendering".to_string()
+        "No Google Chrome or Microsoft Edge executable found for headless HTML rendering"
+            .to_string()
     })?;
     let ffmpeg_bin = locate_ffmpeg_binary().ok_or_else(|| {
         "FFmpeg executable not found on PATH, AETHERIA_FFMPEG, or ~/.aetheria/bin/".to_string()
@@ -525,10 +539,9 @@ where
             .and_then(|e| e.to_str())
             .map(|e| e.eq_ignore_ascii_case("gif"))
             .unwrap_or(false);
-    let tmp_events_sfx = params.output_path.with_file_name(format!(
-        ".tmp-events-sfx-{}.wav",
-        now_ms()
-    ));
+    let tmp_events_sfx = params
+        .output_path
+        .with_file_name(format!(".tmp-events-sfx-{}.wav", now_ms()));
     let events_sfx_wav = if !is_gif && !is_proxy {
         synthesize_runtime_audio_events_sfx(&mut tab0, meta.duration, &tmp_events_sfx).await
     } else {
@@ -695,7 +708,8 @@ where
                         break;
                     }
                     rendered += 1;
-                    let percent = ((rendered as f64 / frames_to_render as f64) * 100.0).round() as u32;
+                    let percent =
+                        ((rendered as f64 / frames_to_render as f64) * 100.0).round() as u32;
                     if percent != last_percent || rendered == frames_to_render {
                         last_percent = percent;
                         on_progress(rendered, frames_to_render, percent.min(100));
@@ -794,10 +808,15 @@ mod tests {
 
     #[tokio::test]
     async fn render_propagates_output_directory_creation_error() {
-        let dir = std::env::temp_dir().join(format!("aetheria_render_mkdir_err_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("aetheria_render_mkdir_err_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("index.html"), "<html><script>window.renderAt=function(){};window.__ready=true;</script></html>").unwrap();
+        std::fs::write(
+            dir.join("index.html"),
+            "<html><script>window.renderAt=function(){};window.__ready=true;</script></html>",
+        )
+        .unwrap();
         // Create a regular file at `blocker` so creating `blocker/out.mp4` parent directory fails cleanly.
         let blocker = dir.join("blocker");
         std::fs::write(&blocker, "not-a-dir").unwrap();

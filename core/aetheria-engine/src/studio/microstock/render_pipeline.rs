@@ -179,18 +179,15 @@ where
                 message: e,
                 source: URL_REFUSAL.to_string(),
             })?;
-    let (_chrome, mut cdp) = launch_headless_browser_with_cdp(
-        &browser_exe,
-        params.target_width,
-        params.target_height,
-    )
-    .await
-    .map_err(|e| PreflightItem {
-        code: "MOTION_LINT_ERRORS".to_string(),
-        severity: RuleSeverity::Fail,
-        message: e,
-        source: URL_REFUSAL.to_string(),
-    })?;
+    let (_chrome, mut cdp) =
+        launch_headless_browser_with_cdp(&browser_exe, params.target_width, params.target_height)
+            .await
+            .map_err(|e| PreflightItem {
+                code: "MOTION_LINT_ERRORS".to_string(),
+                severity: RuleSeverity::Fail,
+                message: e,
+                source: URL_REFUSAL.to_string(),
+            })?;
 
     let _ = cdp.call("Page.enable", json!({})).await;
     let _ = cdp.call("Runtime.enable", json!({})).await;
@@ -207,7 +204,9 @@ where
         .await;
 
     let target_url = format!("http://127.0.0.1:{}/index.html", http_port);
-    let _ = cdp.call("Page.navigate", json!({ "url": target_url })).await;
+    let _ = cdp
+        .call("Page.navigate", json!({ "url": target_url }))
+        .await;
 
     for _ in 0..80 {
         if let Ok(v) = cdp
@@ -426,7 +425,10 @@ where
         }
 
         if let Err(e) = ff_stdin.write_all(&png_bytes).await {
-            pipe_err = Some(format!("Failed piping PNG frame {} to FFmpeg: {}", frame_idx, e));
+            pipe_err = Some(format!(
+                "Failed piping PNG frame {} to FFmpeg: {}",
+                frame_idx, e
+            ));
             break;
         }
 
@@ -499,7 +501,9 @@ where
         }
     }
 
-    let file_size_bytes = std::fs::metadata(&final_output).map(|m| m.len()).unwrap_or(0);
+    let file_size_bytes = std::fs::metadata(&final_output)
+        .map(|m| m.len())
+        .unwrap_or(0);
     let elapsed_ms = now_ms().saturating_sub(t0);
 
     Ok(MicrostockRenderOutput {

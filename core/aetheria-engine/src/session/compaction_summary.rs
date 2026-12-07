@@ -76,7 +76,11 @@ pub fn build_compaction_transcript(messages: &[Value], max_chars: Option<usize>)
             continue;
         }
         let mut entry = String::new();
-        if let Some(txt) = m.get("content").or_else(|| m.get("text")).and_then(|v| v.as_str()) {
+        if let Some(txt) = m
+            .get("content")
+            .or_else(|| m.get("text"))
+            .and_then(|v| v.as_str())
+        {
             let trimmed = txt.trim();
             if !trimmed.is_empty() {
                 entry.push_str(&format!("{}: {}\n", role, clip_transcript_piece(trimmed)));
@@ -88,7 +92,11 @@ pub fn build_compaction_transcript(messages: &[Value], max_chars: Option<usize>)
                     if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
                         let trimmed = t.trim();
                         if !trimmed.is_empty() {
-                            entry.push_str(&format!("{}: {}\n", role, clip_transcript_piece(trimmed)));
+                            entry.push_str(&format!(
+                                "{}: {}\n",
+                                role,
+                                clip_transcript_piece(trimmed)
+                            ));
                         }
                     }
                 } else if ptype == "tool" {
@@ -221,7 +229,9 @@ async fn send_compaction_call(
         let raw = String::from_utf8_lossy(&bytes);
         if raw.trim_start().starts_with('{') {
             if let Ok(val) = serde_json::from_str::<Value>(&raw) {
-                if let Some(txt) = val.pointer("/choices/0/message/content").and_then(|v| v.as_str())
+                if let Some(txt) = val
+                    .pointer("/choices/0/message/content")
+                    .and_then(|v| v.as_str())
                 {
                     return CompactionCallResult::Ok(txt.trim().to_string());
                 }
@@ -270,7 +280,9 @@ async fn send_compaction_call(
     }
 
     if !saw_done && summary.is_empty() {
-        return CompactionCallResult::Failed("Compaction stream ended without completion".to_string());
+        return CompactionCallResult::Failed(
+            "Compaction stream ended without completion".to_string(),
+        );
     }
     CompactionCallResult::Ok(summary.trim().to_string())
 }
@@ -289,7 +301,10 @@ fn parse_compaction_sse_line(raw: &str, acc: &mut String, saw_done: &mut bool) {
         return;
     }
     if let Ok(chunk) = serde_json::from_str::<Value>(payload) {
-        if let Some(frag) = chunk.pointer("/choices/0/delta/content").and_then(|v| v.as_str()) {
+        if let Some(frag) = chunk
+            .pointer("/choices/0/delta/content")
+            .and_then(|v| v.as_str())
+        {
             acc.push_str(frag);
         } else if let Some(txt) = chunk
             .pointer("/choices/0/message/content")
@@ -305,7 +320,11 @@ fn is_synthetic_tool_vision_message(msg: &Value) -> bool {
         return false;
     }
     if let Some(arr) = msg.get("content").and_then(|v| v.as_array()) {
-        if let Some(first_txt) = arr.first().and_then(|p| p.get("text")).and_then(|v| v.as_str()) {
+        if let Some(first_txt) = arr
+            .first()
+            .and_then(|p| p.get("text"))
+            .and_then(|v| v.as_str())
+        {
             return first_txt.starts_with("[Visual Inspection Images");
         }
     }

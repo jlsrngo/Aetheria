@@ -14,16 +14,14 @@ use aetheria_engine::studio::film_continuity::{
 };
 use aetheria_engine::studio::film_project::schema::{
     AudioClipSpec, AudioTrackKind, CharacterBibleEntry, FilmRenderMode, PropBibleEntry,
-    TransitionKind, TimelineTransition,
+    TimelineTransition, TransitionKind,
 };
 use aetheria_engine::studio::film_project::{load_or_bridge_legacy_film, save_film_bundle};
 use aetheria_engine::studio::film_qc::{evaluate_film_qc, RenderedShotVisualSample};
 use aetheria_engine::studio::film_timeline_ops::{
     reorder_shot, set_transition, trim_shot, FilmTimelineHistory,
 };
-use aetheria_engine::studio::render_cache::{
-    plan_partial_film_render, write_shot_cache_artifact,
-};
+use aetheria_engine::studio::render_cache::{plan_partial_film_render, write_shot_cache_artifact};
 
 fn write_clean_wav(path: &Path, amp: f64, sr: u32, dur_sec: f64) {
     if let Some(p) = path.parent() {
@@ -47,7 +45,8 @@ fn write_clean_wav(path: &Path, amp: f64, sr: u32, dur_sec: f64) {
     out.extend_from_slice(b"data");
     out.extend_from_slice(&data_len.to_le_bytes());
     for i in 0..n {
-        let v = (amp * (2.0 * std::f64::consts::PI * 330.0 * (i as f64) / f64::from(sr)).sin()
+        let v = (amp
+            * (2.0 * std::f64::consts::PI * 330.0 * (i as f64) / f64::from(sr)).sin()
             * 32767.0)
             .clamp(-32768.0, 32767.0) as i16;
         out.extend_from_slice(&v.to_le_bytes());
@@ -310,7 +309,12 @@ fn final_project_vision_end_to_end_mini_film_workflow() {
     assert_eq!(plan2.cache_hits, 3);
     assert_eq!(plan2.rendered_shots_needed, 1);
     assert_eq!(
-        plan2.items.iter().find(|i| i.shot_id == "shot_02").unwrap().needs_render,
+        plan2
+            .items
+            .iter()
+            .find(|i| i.shot_id == "shot_02")
+            .unwrap()
+            .needs_render,
         true
     );
 
@@ -321,11 +325,18 @@ fn final_project_vision_end_to_end_mini_film_workflow() {
     for sh in &reloaded.shots {
         vis.insert(
             sh.id.clone(),
-            RenderedShotVisualSample { mean_luma: 0.48, frame_delta_luma: 0.05 },
+            RenderedShotVisualSample {
+                mean_luma: 0.48,
+                frame_delta_luma: 0.05,
+            },
         );
     }
     let qc = evaluate_film_qc(&proj, &reloaded, Some(&vis), 3);
-    assert!(qc.passed, "expected clean 4-level film QC pass, got {:?}", qc.defects);
+    assert!(
+        qc.passed,
+        "expected clean 4-level film QC pass, got {:?}",
+        qc.defects
+    );
 
     let _ = std::fs::remove_dir_all(&ws);
 }
@@ -428,7 +439,9 @@ async fn http_film_project_and_timeline_op_roundtrip_and_isolation_checks() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/studio/film-project/timeline/op?directory={dir_str}"))
+                .uri(format!(
+                    "/api/studio/film-project/timeline/op?directory={dir_str}"
+                ))
                 .header("content-type", "application/json")
                 .body(Body::from(op_body.to_string()))
                 .unwrap(),
@@ -448,7 +461,9 @@ async fn http_film_project_and_timeline_op_roundtrip_and_isolation_checks() {
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri(format!("/api/studio/film-project/timeline/op?directory={legacy_str}"))
+                .uri(format!(
+                    "/api/studio/film-project/timeline/op?directory={legacy_str}"
+                ))
                 .header("content-type", "application/json")
                 .body(Body::from(op_body.to_string()))
                 .unwrap(),

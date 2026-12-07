@@ -45,7 +45,11 @@ fn build_test_anime_glb_bytes() -> Vec<u8> {
         for w in [w_hips, w_head, 0.0f32, 0.0f32] {
             weight_bytes.extend_from_slice(&w.to_le_bytes());
         }
-        let dy = if p[2] > 0.15 && p[1] < 0.30 { -0.05f32 } else { 0.0 };
+        let dy = if p[2] > 0.15 && p[1] < 0.30 {
+            -0.05f32
+        } else {
+            0.0
+        };
         for d in [0.0f32, dy, 0.0f32] {
             morph_bytes.extend_from_slice(&d.to_le_bytes());
         }
@@ -239,7 +243,9 @@ fn glb_vrm_loads_skins_morphs_and_renders_mtoon_on_gpu() {
         &mut renderer,
         &mut items,
     );
-    assert!(items.iter().any(|it| it.kind == DrawKind::MToon && it.texture_key.is_some()));
+    assert!(items
+        .iter()
+        .any(|it| it.kind == DrawKind::MToon && it.texture_key.is_some()));
 
     let cam = Camera3D {
         eye: Vec3::new(0.0, 0.95, 3.0),
@@ -269,8 +275,16 @@ fn glb_vrm_loads_skins_morphs_and_renders_mtoon_on_gpu() {
             textured_fg += 1;
         }
     }
-    assert!(textured_fg > 15_000, "expected large textured MToon foreground, got {}", textured_fg);
-    assert!(outline > 400, "expected crisp MToon ink outline, got {}", outline);
+    assert!(
+        textured_fg > 15_000,
+        "expected large textured MToon foreground, got {}",
+        textured_fg
+    );
+    assert!(
+        outline > 400,
+        "expected crisp MToon ink outline, got {}",
+        outline
+    );
 
     // Verify full RigScene integration with isolated workspace path + anime on-2s stepped fps + traversal guard
     let tmp = std::env::temp_dir().join(format!("aetheria_glb_scene_test_{}", std::process::id()));
@@ -282,13 +296,18 @@ fn glb_vrm_loads_skins_morphs_and_renders_mtoon_on_gpu() {
     spec.anime_stepped_fps = Some(12);
     spec.actors[0].model_path = Some("models/aria.vrm".into());
     let mut scene = RigScene::new(spec.clone(), Some(tmp.clone())).expect("scene with vrm");
-    let frame = scene.render_frame_rgba(&mut renderer, 0.5, 320, 180).expect("render vrm scene");
+    let frame = scene
+        .render_frame_rgba(&mut renderer, 0.5, 320, 180)
+        .expect("render vrm scene");
     assert_eq!(frame.len(), 320 * 180 * 4);
 
     // Path traversal in model_path must be rejected cleanly by validation
     let mut bad_spec: RigFilmSpec = spec;
     bad_spec.actors[0].model_path = Some("../../outside.vrm".into());
-    assert!(bad_spec.validate().is_err(), "model_path traversal must fail validation");
+    assert!(
+        bad_spec.validate().is_err(),
+        "model_path traversal must fail validation"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }

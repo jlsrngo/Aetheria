@@ -163,7 +163,8 @@ fn benchmark_2_complex_organic_object() {
 
     let ir = ConstructionIr {
         object_id: "bench2_organic_amphora".into(),
-        description: "Sculpted C2 loft ceramic vessel with organic variable-tapered twin handles".into(),
+        description: "Sculpted C2 loft ceramic vessel with organic variable-tapered twin handles"
+            .into(),
         unit: "m".into(),
         overall_bounds: None,
         reference_hints: Some(ImageReferenceHints {
@@ -181,12 +182,48 @@ fn benchmark_2_complex_organic_object() {
                 None,
                 GeometryIntent::Loft {
                     sections: vec![
-                        LoftSectionSpec::Ellipse { z: 0.0, rx: 0.12, ry: 0.12, cx: 0.0, cy: 0.0 },
-                        LoftSectionSpec::Ellipse { z: 0.18, rx: 0.16, ry: 0.15, cx: 0.0, cy: 0.0 },
-                        LoftSectionSpec::Ellipse { z: 0.45, rx: 0.24, ry: 0.22, cx: 0.0, cy: 0.0 },
-                        LoftSectionSpec::Ellipse { z: 0.66, rx: 0.17, ry: 0.16, cx: 0.0, cy: 0.0 },
-                        LoftSectionSpec::Ellipse { z: 0.82, rx: 0.09, ry: 0.09, cx: 0.0, cy: 0.0 },
-                        LoftSectionSpec::Ellipse { z: 0.94, rx: 0.14, ry: 0.14, cx: 0.0, cy: 0.0 },
+                        LoftSectionSpec::Ellipse {
+                            z: 0.0,
+                            rx: 0.12,
+                            ry: 0.12,
+                            cx: 0.0,
+                            cy: 0.0,
+                        },
+                        LoftSectionSpec::Ellipse {
+                            z: 0.18,
+                            rx: 0.16,
+                            ry: 0.15,
+                            cx: 0.0,
+                            cy: 0.0,
+                        },
+                        LoftSectionSpec::Ellipse {
+                            z: 0.45,
+                            rx: 0.24,
+                            ry: 0.22,
+                            cx: 0.0,
+                            cy: 0.0,
+                        },
+                        LoftSectionSpec::Ellipse {
+                            z: 0.66,
+                            rx: 0.17,
+                            ry: 0.16,
+                            cx: 0.0,
+                            cy: 0.0,
+                        },
+                        LoftSectionSpec::Ellipse {
+                            z: 0.82,
+                            rx: 0.09,
+                            ry: 0.09,
+                            cx: 0.0,
+                            cy: 0.0,
+                        },
+                        LoftSectionSpec::Ellipse {
+                            z: 0.94,
+                            rx: 0.14,
+                            ry: 0.14,
+                            cx: 0.0,
+                            cy: 0.0,
+                        },
                     ],
                     segments: Some(24),
                     thickness: None,
@@ -259,7 +296,10 @@ fn benchmark_2_complex_organic_object() {
 
     let (res, _) = plan_and_build(&ir).expect("bench 2 build");
     assert!(res.overall_passed, "bench 2 failed: {res:#?}");
-    assert_eq!(res.part_qualities["vessel_body"].self_intersection_status, "clear");
+    assert_eq!(
+        res.part_qualities["vessel_body"].self_intersection_status,
+        "clear"
+    );
 }
 
 #[test]
@@ -729,9 +769,12 @@ fn benchmark_4_complex_anime_character_and_rigged_glb() {
     let (glb_bytes, ver, _skel, _scale) =
         forma_auto_rig_scene(&session, Some("anime")).expect("bench 4 auto-rig");
     assert!(ver.passed, "bench 4 auto-rig verification failed: {ver:?}");
-    let reverify =
-        verify_rigged_glb_bytes(&glb_bytes, "bench4_anime_character").expect("bench 4 glb reverify");
-    assert!(reverify.passed, "bench 4 glb verification failed: {reverify:?}");
+    let reverify = verify_rigged_glb_bytes(&glb_bytes, "bench4_anime_character")
+        .expect("bench 4 glb reverify");
+    assert!(
+        reverify.passed,
+        "bench 4 glb verification failed: {reverify:?}"
+    );
     assert!(reverify.joint_count >= 20, "expected >= 20 skeleton joints");
     assert_eq!(reverify.ibm_count, reverify.joint_count);
     assert!(reverify.skinned_vertex_count > 500);
@@ -748,7 +791,9 @@ fn benchmark_5_mechanical_assembly() {
 
     let ir = ConstructionIr {
         object_id: "bench5_gearbox_subassembly".into(),
-        description: "Machined bored housing, hollow bearing collar, drive shaft, and involute spur gear".into(),
+        description:
+            "Machined bored housing, hollow bearing collar, drive shaft, and involute spur gear"
+                .into(),
         unit: "m".into(),
         overall_bounds: None,
         reference_hints: None,
@@ -833,10 +878,25 @@ fn benchmark_5_mechanical_assembly() {
             ),
         ],
         constraints: vec![
-            SemanticConstraint::Grounded { part: "housing".into(), max_z_offset: 0.01 },
-            SemanticConstraint::Contact { a: "housing".into(), b: "collar".into(), max_gap: 0.005 },
-            SemanticConstraint::Contact { a: "collar".into(), b: "spur_gear".into(), max_gap: 0.005 },
-            SemanticConstraint::Contact { a: "drive_shaft".into(), b: "spur_gear".into(), max_gap: 0.005 },
+            SemanticConstraint::Grounded {
+                part: "housing".into(),
+                max_z_offset: 0.01,
+            },
+            SemanticConstraint::Contact {
+                a: "housing".into(),
+                b: "collar".into(),
+                max_gap: 0.005,
+            },
+            SemanticConstraint::Contact {
+                a: "collar".into(),
+                b: "spur_gear".into(),
+                max_gap: 0.005,
+            },
+            SemanticConstraint::Contact {
+                a: "drive_shaft".into(),
+                b: "spur_gear".into(),
+                max_gap: 0.005,
+            },
         ],
     };
 
@@ -985,7 +1045,9 @@ fn benchmark_7_complex_curved_surface() {
 
     let ir = ConstructionIr {
         object_id: "bench7_curved_surfaces".into(),
-        description: "Bicubic curved canopy shell + square-to-circle multi-profile 3D aerodynamic duct".into(),
+        description:
+            "Bicubic curved canopy shell + square-to-circle multi-profile 3D aerodynamic duct"
+                .into(),
         unit: "m".into(),
         overall_bounds: None,
         reference_hints: None,
@@ -1002,7 +1064,9 @@ fn benchmark_7_complex_curved_surface() {
                     smooth: Some(true),
                 },
                 vec![],
-                SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
+                SpatialRelation::Absolute {
+                    position: [0.0, 0.0, 0.0],
+                },
                 Some("composite"),
             ),
             comp(
@@ -1024,7 +1088,9 @@ fn benchmark_7_complex_curved_surface() {
                     closed: Some(false),
                 },
                 vec![],
-                SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
+                SpatialRelation::Absolute {
+                    position: [0.0, 0.0, 0.0],
+                },
                 Some("composite"),
             ),
         ],

@@ -23,11 +23,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 fn unique_temp_dir(tag: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!(
-        "aetheria_m4_{}_{}",
-        tag,
-        std::process::id()
-    ));
+    let dir = std::env::temp_dir().join(format!("aetheria_m4_{}_{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("create temp dir");
     dir
@@ -60,8 +56,8 @@ fn runtime_wires_character_def_motion_clip_palette_spring_and_data_stage() {
     std::fs::write(chars_dir.join("luna.json"), custom_def_json).expect("write luna.json");
 
     // 2. Copy jump_squash.motion.json into temp workspace
-    let clip_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/clips/jump_squash.motion.json");
+    let clip_src =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/clips/jump_squash.motion.json");
     std::fs::copy(&clip_src, clips_dir.join("jump_squash.motion.json")).expect("copy clip");
 
     // 3. Build RigFilmSpec using workspace characterDef + motionClip + @palette + spring PartSpec
@@ -108,7 +104,10 @@ fn runtime_wires_character_def_motion_clip_palette_spring_and_data_stage() {
         .render_frame_rgba(&mut renderer, 0.72, 160, 120)
         .expect("render frame");
     assert_eq!(rgba.len(), 160 * 120 * 4);
-    assert!(rgba.iter().any(|&b| b > 20), "rendered frame must not be blank");
+    assert!(
+        rgba.iter().any(|&b| b > 20),
+        "rendered frame must not be blank"
+    );
 
     // Negative checks: unknown stage preset, bad @palette slot, path traversal in characterDef/motionClip
     let mut bad_stage = demo_12s_film_spec();
@@ -123,14 +122,16 @@ fn runtime_wires_character_def_motion_clip_palette_spring_and_data_stage() {
     assert!((env_kafe.clear_color[0] - 0.95).abs() < 1e-4);
 
     let mut bad_palette = spec.clone();
-    bad_palette.actors[0].inline_part_set.as_mut().unwrap().parts[0].color =
-        "@palette.nonexistent_slot".into();
-    assert!(
-        RigScene::new(bad_palette, Some(tmp.clone()))
-            .err()
-            .unwrap()
-            .contains("[PERIKSA]")
-    );
+    bad_palette.actors[0]
+        .inline_part_set
+        .as_mut()
+        .unwrap()
+        .parts[0]
+        .color = "@palette.nonexistent_slot".into();
+    assert!(RigScene::new(bad_palette, Some(tmp.clone()))
+        .err()
+        .unwrap()
+        .contains("[PERIKSA]"));
 
     let mut bad_mc = spec.clone();
     bad_mc.timeline[0].motion_clip = Some("../escape.motion.json".into());
@@ -177,7 +178,10 @@ fn runtime_wires_vrm_profile_variant_and_vrm_joint_part_set() {
         "camera": [{ "t": [0.0, 1.0], "mode": "track", "target": "vrm_hero", "dist": 2.4 }]
     }"##;
     let parsed: RigFilmSpec = serde_json::from_str(json).expect("deserialize RigFilmSpec");
-    assert_eq!(parsed.actors[0].model_profile.as_deref(), Some("seed-san.profile.json"));
+    assert_eq!(
+        parsed.actors[0].model_profile.as_deref(),
+        Some("seed-san.profile.json")
+    );
     assert!(parsed.actors[0].variant.is_some());
     assert_eq!(
         parsed.timeline[0].motion_clip.as_deref(),
@@ -194,8 +198,8 @@ fn runtime_wires_vrm_profile_variant_and_vrm_joint_part_set() {
 
     let tmp = unique_temp_dir("vrm_wiring");
     std::fs::copy(&vrm_src, tmp.join("Seed-san.vrm")).expect("copy Seed-san.vrm");
-    let prof_src = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("assets/profiles/seed-san.profile.json");
+    let prof_src =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/profiles/seed-san.profile.json");
     std::fs::copy(&prof_src, tmp.join("seed-san.profile.json")).expect("copy profile");
 
     let mut base_spec = demo_12s_film_spec();
@@ -228,8 +232,9 @@ fn runtime_wires_vrm_profile_variant_and_vrm_joint_part_set() {
 
     let mut var_spec = base_spec.clone();
     // Recolor the first cloth material in Seed-san.vrm
-    let loaded_probe = aetheria_render::gltf_model::LoadedGltfModel::load_from_path(&tmp.join("Seed-san.vrm"))
-        .expect("probe Seed-san.vrm");
+    let loaded_probe =
+        aetheria_render::gltf_model::LoadedGltfModel::load_from_path(&tmp.join("Seed-san.vrm"))
+            .expect("probe Seed-san.vrm");
     let _inv = aetheria_render::count_model_inverted_triangles(&loaded_probe);
     let recolor_mat = loaded_probe
         .meshes
@@ -264,7 +269,10 @@ fn runtime_wires_vrm_profile_variant_and_vrm_joint_part_set() {
         .render_frame_rgba(&mut renderer, 0.2, 160, 160)
         .expect("render variant VRM");
 
-    assert!(base_item_count > 5, "VRM actor + VRM-joint inlinePartSet must emit draw items");
+    assert!(
+        base_item_count > 5,
+        "VRM actor + VRM-joint inlinePartSet must emit draw items"
+    );
     assert_ne!(
         base_rgba, var_rgba,
         "GltfVariantSpec recolor must produce visibly different pixels from base VRM"
@@ -301,8 +309,7 @@ fn g5_smoke_render_4_angles_for_3_json_only_characters() {
 
     let mut char_hashes = Vec::new();
     for (row, cdef) in cat.characters.iter().enumerate() {
-        let style = resolve_character_from_catalog(&cat, cdef, None)
-            .expect("resolve g5 character");
+        let style = resolve_character_from_catalog(&cat, cdef, None).expect("resolve g5 character");
         let face_state = FaceState {
             expr: "senang".into(),
             glasses: style.glasses,
@@ -316,7 +323,11 @@ fn g5_smoke_render_4_angles_for_3_json_only_characters() {
 
         let mut items: Vec<DrawItem> = Vec::new();
         build_character_draw_items(&skel, &style, Vec3::ZERO, Vec3::ZERO, face_key, &mut items);
-        assert!(items.len() >= 10, "character '{}' must emit body + module meshes", cdef.id);
+        assert!(
+            items.len() >= 10,
+            "character '{}' must emit body + module meshes",
+            cdef.id
+        );
 
         let mut row_hash = 0xcbf2_9ce4_8422_2325u64;
         for (col, &ang) in angles_deg.iter().enumerate() {
@@ -361,7 +372,9 @@ fn g5_smoke_render_4_angles_for_3_json_only_characters() {
     let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scratch/vrm_test");
     if out_dir.is_dir() {
         let out_path = out_dir.join("g5_new_characters_smoke.png");
-        sheet.save(&out_path).expect("save g5_new_characters_smoke.png");
+        sheet
+            .save(&out_path)
+            .expect("save g5_new_characters_smoke.png");
         eprintln!(
             "[G5 SMOKE] saved {} ({}x{}) hashes={:?}",
             out_path.display(),

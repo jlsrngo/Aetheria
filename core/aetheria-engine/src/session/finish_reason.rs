@@ -73,11 +73,26 @@ mod tests {
 
     #[test]
     fn test_finish_normalization_variants() {
-        assert_eq!(normalize_finish_reason(Some("stop"), false), FinishReason::Stop);
-        assert_eq!(normalize_finish_reason(Some("stop"), true), FinishReason::ToolCalls);
-        assert_eq!(normalize_finish_reason(Some("tool_calls"), false), FinishReason::ToolCalls);
-        assert_eq!(normalize_finish_reason(Some("max_tokens"), false), FinishReason::Length);
-        assert_eq!(normalize_finish_reason(Some("length"), false), FinishReason::Length);
+        assert_eq!(
+            normalize_finish_reason(Some("stop"), false),
+            FinishReason::Stop
+        );
+        assert_eq!(
+            normalize_finish_reason(Some("stop"), true),
+            FinishReason::ToolCalls
+        );
+        assert_eq!(
+            normalize_finish_reason(Some("tool_calls"), false),
+            FinishReason::ToolCalls
+        );
+        assert_eq!(
+            normalize_finish_reason(Some("max_tokens"), false),
+            FinishReason::Length
+        );
+        assert_eq!(
+            normalize_finish_reason(Some("length"), false),
+            FinishReason::Length
+        );
         assert_eq!(
             normalize_finish_reason(Some("content_filter"), false),
             FinishReason::ContentFilter
@@ -92,4 +107,3 @@ mod tests {
         );
     }
 }
-

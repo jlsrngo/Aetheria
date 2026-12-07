@@ -29,7 +29,10 @@ fn is_short_scene_script(path: &std::path::Path) -> bool {
         .and_then(|v| v.to_str())
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
-    let norm = path.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    let norm = path
+        .to_string_lossy()
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     norm.contains("/script/") && file_name.starts_with("scene") && file_name.ends_with(".js")
 }
 
@@ -265,7 +268,12 @@ pub fn replace_content(
                 let line_nums: Vec<String> = content
                     .match_indices(&search)
                     .take(8)
-                    .map(|(idx, _)| format!("L{}", content[..idx].bytes().filter(|&b| b == b'\n').count() + 1))
+                    .map(|(idx, _)| {
+                        format!(
+                            "L{}",
+                            content[..idx].bytes().filter(|&b| b == b'\n').count() + 1
+                        )
+                    })
                     .collect();
                 return Err(format!(
                     "Found {} occurrences of oldString ({}{}). Provide more surrounding context, pass startLine/endLine, or set replaceAll: true.",
@@ -394,14 +402,20 @@ pub fn execute_edit(session_id: &str, workspace_dir: &str, arguments: &Value) ->
                             });
                         }
                         let updated = convert_to_line_ending(&norm_updated, ending);
-                        if let Err(val_err) = super::write::validate_root_tsx_imports(&p, &updated) {
+                        if let Err(val_err) = super::write::validate_root_tsx_imports(&p, &updated)
+                        {
                             return json!({ "ok": false, "error": val_err });
                         }
                         let (resolved_rel, film_root_rel) =
                             super::path_guard::resolve_film_display_info(workspace_dir, &p);
                         match std::fs::write(&p, &updated) {
                             Ok(_) => {
-                                crate::files::record_document_change(workspace_dir, &resolved_rel, &content_old, &updated);
+                                crate::files::record_document_change(
+                                    workspace_dir,
+                                    &resolved_rel,
+                                    &content_old,
+                                    &updated,
+                                );
                                 emit_event(
                                     workspace_dir,
                                     "file.edited",
@@ -431,7 +445,9 @@ pub fn execute_edit(session_id: &str, workspace_dir: &str, arguments: &Value) ->
                                 );
                                 res
                             }
-                            Err(e) => json!({ "ok": false, "error": format!("Write error: {}", e) }),
+                            Err(e) => {
+                                json!({ "ok": false, "error": format!("Write error: {}", e) })
+                            }
                         }
                     }
                     Err(err_msg) => json!({
@@ -460,7 +476,8 @@ mod tests {
         let norm_old = normalize_line_endings("2. Expense: 20\nTotal: 80");
         let norm_new = normalize_line_endings("2. Expense: 20\n3. Shipping: 15\nTotal: 65");
 
-        let (updated_lf, count) = replace_content(&norm_content, &norm_old, &norm_new, false).unwrap();
+        let (updated_lf, count) =
+            replace_content(&norm_content, &norm_old, &norm_new, false).unwrap();
         assert_eq!(count, 1);
 
         let final_crlf = convert_to_line_ending(&updated_lf, ending);
@@ -491,7 +508,13 @@ mod tests {
         assert!(err.contains("Closest match around L"));
         assert!(err.contains("3:   var standEndY = cy + R * 1.48;"));
 
-        let (updated, count) = replace_line_range(content, 2, 3, "  var standStartY = cy + R;\n  var standEndY = cy + R * 1.60;").unwrap();
+        let (updated, count) = replace_line_range(
+            content,
+            2,
+            3,
+            "  var standStartY = cy + R;\n  var standEndY = cy + R * 1.60;",
+        )
+        .unwrap();
         assert_eq!(count, 1);
         assert!(updated.contains("1.60"));
         assert!(!updated.contains("1.48"));
@@ -504,18 +527,28 @@ mod tests {
             .collect::<Vec<_>>()
             .join("\n");
         let scene_path = std::path::Path::new("projects/demo/script/scene1.js");
-        let scene_err =
-            validate_edit_strategy(scene_path, &large_old, None, None, DEFAULT_MAX_UNRANGED_EDIT_LINES)
-                .unwrap_err();
+        let scene_err = validate_edit_strategy(
+            scene_path,
+            &large_old,
+            None,
+            None,
+            DEFAULT_MAX_UNRANGED_EDIT_LINES,
+        )
+        .unwrap_err();
         assert!(scene_err.contains("write"));
         assert!(scene_err.contains("startLine"));
         assert!(scene_err.contains("endLine"));
         assert!(scene_err.contains("grep"));
 
         let other_path = std::path::Path::new("src/utils.ts");
-        let other_err =
-            validate_edit_strategy(other_path, &large_old, None, None, DEFAULT_MAX_UNRANGED_EDIT_LINES)
-                .unwrap_err();
+        let other_err = validate_edit_strategy(
+            other_path,
+            &large_old,
+            None,
+            None,
+            DEFAULT_MAX_UNRANGED_EDIT_LINES,
+        )
+        .unwrap_err();
         assert!(other_err.contains("startLine"));
         assert!(other_err.contains("endLine"));
         assert!(other_err.contains("grep"));

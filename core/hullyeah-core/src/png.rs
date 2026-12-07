@@ -88,7 +88,8 @@ pub fn decode_png(bytes: &[u8]) -> Result<Texture2D, String> {
     let mut idat: Vec<u8> = Vec::new();
 
     while pos + 12 <= bytes.len() {
-        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]]) as usize;
+        let len = u32::from_be_bytes([bytes[pos], bytes[pos + 1], bytes[pos + 2], bytes[pos + 3]])
+            as usize;
         let kind = &bytes[pos + 4..pos + 8];
         pos += 8;
         if pos + len + 4 > bytes.len() {
@@ -111,7 +112,9 @@ pub fn decode_png(bytes: &[u8]) -> Result<Texture2D, String> {
                     return Err(format!("unsupported PNG dimensions {width}x{height}"));
                 }
                 if bit_depth != 8 || interlace != 0 {
-                    return Err(format!("unsupported PNG bit_depth={bit_depth} interlace={interlace}"));
+                    return Err(format!(
+                        "unsupported PNG bit_depth={bit_depth} interlace={interlace}"
+                    ));
                 }
             }
             b"PLTE" => {
@@ -138,7 +141,9 @@ pub fn decode_png(bytes: &[u8]) -> Result<Texture2D, String> {
         other => return Err(format!("unsupported PNG color_type {other}")),
     };
     let stride = (width as usize) * bpp;
-    let expected = (stride + 1).checked_mul(height as usize).ok_or("PNG overflow")?;
+    let expected = (stride + 1)
+        .checked_mul(height as usize)
+        .ok_or("PNG overflow")?;
     if expected > MAX_PNG_BYTES {
         return Err("PNG exceeds safety limit".into());
     }
@@ -215,7 +220,11 @@ pub fn decode_png(bytes: &[u8]) -> Result<Texture2D, String> {
         prev.copy_from_slice(&cur);
     }
 
-    Ok(Texture2D { width, height, rgba })
+    Ok(Texture2D {
+        width,
+        height,
+        rgba,
+    })
 }
 
 #[inline]
@@ -243,7 +252,11 @@ const fn make_crc_table() -> [u32; 256] {
         let mut c = n as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { 0xEDB8_8320 ^ (c >> 1) } else { c >> 1 };
+            c = if c & 1 != 0 {
+                0xEDB8_8320 ^ (c >> 1)
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         t[n] = c;
@@ -284,20 +297,19 @@ fn adler32(data: &[u8]) -> u32 {
 // ============================================================================
 
 const LEN_BASE: [u16; 29] = [
-    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31,
-    35, 43, 51, 59, 67, 83, 99, 115, 131, 163, 195, 227, 258,
+    3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 17, 19, 23, 27, 31, 35, 43, 51, 59, 67, 83, 99, 115, 131,
+    163, 195, 227, 258,
 ];
 const LEN_EXTRA: [u8; 29] = [
-    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2,
-    3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
+    0, 0, 0, 0, 0, 0, 0, 0, 1, 1, 1, 1, 2, 2, 2, 2, 3, 3, 3, 3, 4, 4, 4, 4, 5, 5, 5, 5, 0,
 ];
 const DIST_BASE: [u16; 30] = [
-    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193,
-    257, 385, 513, 769, 1025, 1537, 2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
+    1, 2, 3, 4, 5, 7, 9, 13, 17, 25, 33, 49, 65, 97, 129, 193, 257, 385, 513, 769, 1025, 1537,
+    2049, 3073, 4097, 6145, 8193, 12289, 16385, 24577,
 ];
 const DIST_EXTRA: [u8; 30] = [
-    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6,
-    7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13, 13,
+    0, 0, 0, 0, 1, 1, 2, 2, 3, 3, 4, 4, 5, 5, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 11, 11, 12, 12, 13,
+    13,
 ];
 
 struct BitWriter {
@@ -308,7 +320,11 @@ struct BitWriter {
 
 impl BitWriter {
     fn new(cap: usize) -> Self {
-        Self { out: Vec::with_capacity(cap), bit_buf: 0, bit_cnt: 0 }
+        Self {
+            out: Vec::with_capacity(cap),
+            bit_buf: 0,
+            bit_cnt: 0,
+        }
     }
     #[inline]
     fn write_bits(&mut self, val: u32, n: u32) {
@@ -445,7 +461,12 @@ struct BitReader<'a> {
 
 impl<'a> BitReader<'a> {
     fn new(data: &'a [u8]) -> Self {
-        Self { data, pos: 0, bit_buf: 0, bit_cnt: 0 }
+        Self {
+            data,
+            pos: 0,
+            bit_buf: 0,
+            bit_cnt: 0,
+        }
     }
     #[inline]
     fn ensure(&mut self, n: u32) -> Result<(), String> {
@@ -553,10 +574,18 @@ fn zlib_decompress(zlib: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
 
     let fixed_lit = {
         let mut lens = vec![0u8; 288];
-        for l in &mut lens[0..144] { *l = 8; }
-        for l in &mut lens[144..256] { *l = 9; }
-        for l in &mut lens[256..280] { *l = 7; }
-        for l in &mut lens[280..288] { *l = 8; }
+        for l in &mut lens[0..144] {
+            *l = 8;
+        }
+        for l in &mut lens[144..256] {
+            *l = 9;
+        }
+        for l in &mut lens[256..280] {
+            *l = 7;
+        }
+        for l in &mut lens[280..288] {
+            *l = 8;
+        }
         HuffTable::from_lengths(&lens)?
     };
     let fixed_dist = HuffTable::from_lengths(&[5u8; 32])?;
@@ -583,7 +612,9 @@ fn zlib_decompress(zlib: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
                 let hlit = br.read_bits(5)? as usize + 257;
                 let hdist = br.read_bits(5)? as usize + 1;
                 let hclen = br.read_bits(4)? as usize + 4;
-                const CL_ORDER: [usize; 19] = [16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15];
+                const CL_ORDER: [usize; 19] = [
+                    16, 17, 18, 0, 8, 7, 9, 6, 10, 5, 11, 4, 12, 3, 13, 2, 14, 1, 15,
+                ];
                 let mut cl_lens = [0u8; 19];
                 for i in 0..hclen {
                     cl_lens[CL_ORDER[i]] = br.read_bits(3)? as u8;
@@ -597,15 +628,21 @@ fn zlib_decompress(zlib: &[u8], max_out: usize) -> Result<Vec<u8>, String> {
                         16 => {
                             let rep = br.read_bits(2)? as usize + 3;
                             let prev = *all_lens.last().ok_or("bad repeat in DEFLATE")?;
-                            for _ in 0..rep { all_lens.push(prev); }
+                            for _ in 0..rep {
+                                all_lens.push(prev);
+                            }
                         }
                         17 => {
                             let rep = br.read_bits(3)? as usize + 3;
-                            for _ in 0..rep { all_lens.push(0); }
+                            for _ in 0..rep {
+                                all_lens.push(0);
+                            }
                         }
                         18 => {
                             let rep = br.read_bits(7)? as usize + 11;
-                            for _ in 0..rep { all_lens.push(0); }
+                            for _ in 0..rep {
+                                all_lens.push(0);
+                            }
                         }
                         _ => return Err("invalid code-length symbol".into()),
                     }
@@ -652,7 +689,8 @@ fn decode_huff_block(
             if d_idx >= 30 {
                 return Err("invalid distance symbol".into());
             }
-            let distance = DIST_BASE[d_idx] as usize + br.read_bits(DIST_EXTRA[d_idx] as u32)? as usize;
+            let distance =
+                DIST_BASE[d_idx] as usize + br.read_bits(DIST_EXTRA[d_idx] as u32)? as usize;
             if distance == 0 || distance > out.len() {
                 return Err("invalid LZ77 back-reference distance".into());
             }

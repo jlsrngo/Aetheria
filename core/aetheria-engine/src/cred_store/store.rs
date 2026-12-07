@@ -18,11 +18,7 @@ pub fn cred_file_path() -> PathBuf {
     aetheria_dot_dir().join("local-cli-credentials.json")
 }
 
-fn set_optional_str_field(
-    obj: &mut serde_json::Map<String, Value>,
-    key: &str,
-    val: Option<&str>,
-) {
+fn set_optional_str_field(obj: &mut serde_json::Map<String, Value>, key: &str, val: Option<&str>) {
     match val {
         Some(v) if !v.is_empty() => {
             obj.insert(key.to_string(), Value::String(v.to_string()));
@@ -55,7 +51,10 @@ pub fn load_store_from_path(path: &Path) -> CredentialStore {
                     if k == "version" || k == "entries" || k == "loggedOut" {
                         continue;
                     }
-                    if v.get("loggedOut").and_then(|b| b.as_bool()).unwrap_or(false) {
+                    if v.get("loggedOut")
+                        .and_then(|b| b.as_bool())
+                        .unwrap_or(false)
+                    {
                         logged_out.insert(k.clone());
                         continue;
                     }
@@ -153,7 +152,10 @@ pub fn save_store_to_path(store: &CredentialStore, path: &Path) {
         set_optional_str_field(&mut obj, "accountId", entry.account_id.as_deref());
         set_optional_str_field(&mut obj, "accountEmail", entry.account_email.as_deref());
         set_optional_str_field(&mut obj, "accountInfo", entry.account_info.as_deref());
-        obj.insert("updatedAt".to_string(), Value::String(entry.updated_at.clone()));
+        obj.insert(
+            "updatedAt".to_string(),
+            Value::String(entry.updated_at.clone()),
+        );
         obj.insert(
             "autoHarvested".to_string(),
             Value::Bool(entry.auto_harvested),

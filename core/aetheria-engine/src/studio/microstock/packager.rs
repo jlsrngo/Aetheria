@@ -31,15 +31,14 @@ fn extract_keyframe_png(ffmpeg_bin: &Path, video_path: &Path, out_png: &Path) ->
         cmd.creation_flags(0x08000000);
     }
     let _ = cmd
-        .args([
-            "-y",
-            "-hide_banner",
-            "-ss",
-            "1.0",
-            "-i",
-        ])
+        .args(["-y", "-hide_banner", "-ss", "1.0", "-i"])
         .arg(video_path)
-        .args(["-frames:v", "1", "-vf", "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2"])
+        .args([
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=480:270:force_original_aspect_ratio=decrease,pad=480:270:(ow-iw)/2:(oh-ih)/2",
+        ])
         .arg(out_png)
         .output();
     out_png.is_file()
@@ -90,10 +89,7 @@ pub fn check_near_duplicate_packages(
             if !slug_path.is_dir() {
                 continue;
             }
-            let slug_name = slug_path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .unwrap_or("");
+            let slug_name = slug_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             if slug_name == current_slug {
                 continue;
             }
@@ -163,19 +159,19 @@ pub fn build_adobe_package(
     }
 
     let ready_dir = project_dir.join("output").join("microstock").join("ready");
-    let chosen_file = if let Some(explicit) = ready_filename.map(str::trim).filter(|s| !s.is_empty())
-    {
-        explicit.to_string()
-    } else if let Some(last_ready) = manifest
-        .renders
-        .iter()
-        .rev()
-        .find(|r| r.preflight.promoted_to_ready)
-    {
-        last_ready.file.clone()
-    } else {
-        String::new()
-    };
+    let chosen_file =
+        if let Some(explicit) = ready_filename.map(str::trim).filter(|s| !s.is_empty()) {
+            explicit.to_string()
+        } else if let Some(last_ready) = manifest
+            .renders
+            .iter()
+            .rev()
+            .find(|r| r.preflight.promoted_to_ready)
+        {
+            last_ready.file.clone()
+        } else {
+            String::new()
+        };
 
     let ready_video_path = ready_dir.join(&chosen_file);
     if chosen_file.is_empty() || !ready_video_path.is_file() {
@@ -197,9 +193,8 @@ pub fn build_adobe_package(
         return Err(errors);
     }
 
-    let csv_content =
-        build_adobe_csv(profile, &[(chosen_file.clone(), manifest.metadata.clone())])
-            .map_err(|e| vec![e])?;
+    let csv_content = build_adobe_csv(profile, &[(chosen_file.clone(), manifest.metadata.clone())])
+        .map_err(|e| vec![e])?;
     let txt_content = build_metadata_txt(profile, &chosen_file, manifest);
 
     let safe_slug: String = slug

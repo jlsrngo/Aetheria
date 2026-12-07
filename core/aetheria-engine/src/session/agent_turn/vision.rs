@@ -126,10 +126,7 @@ fn process_attached_files_inner(
             .or_else(|| file_item.get("url"))
             .and_then(|v| v.as_str())
             .unwrap_or("");
-        let mime = file_item
-            .get("mime")
-            .and_then(|v| v.as_str())
-            .unwrap_or("");
+        let mime = file_item.get("mime").and_then(|v| v.as_str()).unwrap_or("");
         let lower_name = file_name.to_lowercase();
 
         if uri.starts_with("data:image/")
@@ -169,17 +166,12 @@ fn process_attached_files_inner(
                     let ref_wav = ref_dir.join("ref_voice.wav");
                     if std::fs::write(&vid_path, &bytes).is_ok() {
                         super::social_links::extract_audio_track_ffmpeg(
-                            ffmpeg_bin,
-                            &vid_path,
-                            &ref_wav,
+                            ffmpeg_bin, &vid_path, &ref_wav,
                         );
                         if !defer_video_frames {
                             let probed_dur = ffmpeg_bin
                                 .and_then(|ff| {
-                                    super::social_links::probe_video_duration_secs(
-                                        ff,
-                                        &vid_path,
-                                    )
+                                    super::social_links::probe_video_duration_secs(ff, &vid_path)
                                 })
                                 .unwrap_or(10.0);
                             super::social_links::extract_sample_frames_ffmpeg(
@@ -259,13 +251,16 @@ fn process_attached_files_inner(
                 }
             });
             if let Some(decoded_text) = decoded_opt {
-                let clean_name = file_name
-                    .replace(|c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-', "_");
+                let clean_name = file_name.replace(
+                    |c: char| !c.is_alphanumeric() && c != '.' && c != '_' && c != '-',
+                    "_",
+                );
                 let mut saved_rel = String::new();
                 if !workspace_dir.trim().is_empty() {
-                    if let Ok(upload_dir) =
-                        crate::tool::path_guard::resolve_isolated_path(workspace_dir, ".aetheria/uploads")
-                    {
+                    if let Ok(upload_dir) = crate::tool::path_guard::resolve_isolated_path(
+                        workspace_dir,
+                        ".aetheria/uploads",
+                    ) {
                         let _ = std::fs::create_dir_all(&upload_dir);
                         let target_file = upload_dir.join(&clean_name);
                         if std::fs::write(&target_file, decoded_text.as_bytes()).is_ok() {
@@ -355,14 +350,18 @@ fn process_attached_files_inner(
                 }
             }
         } else if !uri.is_empty() {
-            if let Ok(candidate) = crate::tool::path_guard::resolve_isolated_path(workspace_dir, uri) {
+            if let Ok(candidate) =
+                crate::tool::path_guard::resolve_isolated_path(workspace_dir, uri)
+            {
                 if candidate.exists() {
                     let cand_lower = candidate
                         .file_name()
                         .and_then(|n| n.to_str())
                         .unwrap_or(&lower_name)
                         .to_ascii_lowercase();
-                    if is_video_file_name(&cand_lower) || mime.to_ascii_lowercase().starts_with("video/") {
+                    if is_video_file_name(&cand_lower)
+                        || mime.to_ascii_lowercase().starts_with("video/")
+                    {
                         let ref_dir = resolve_workspace_ref_dir(workspace_dir);
                         let clean_name = file_name
                             .replace(|c: char| !c.is_alphanumeric() && c != '.' && c != '_', "_");
@@ -372,9 +371,7 @@ fn process_attached_files_inner(
                             .unwrap_or_else(|_| uri.to_string());
                         let ref_wav = ref_dir.join("ref_voice.wav");
                         super::social_links::extract_audio_track_ffmpeg(
-                            ffmpeg_bin,
-                            &candidate,
-                            &ref_wav,
+                            ffmpeg_bin, &candidate, &ref_wav,
                         );
                         saved_videos.push(SavedVideoAttachment {
                             rel_path: rel_path.clone(),
@@ -622,7 +619,9 @@ mod tests {
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].get("role").and_then(|v| v.as_str()), Some("user"));
         assert_eq!(
-            msgs[0].pointer("/content/1/image_url/url").and_then(|v| v.as_str()),
+            msgs[0]
+                .pointer("/content/1/image_url/url")
+                .and_then(|v| v.as_str()),
             Some("data:image/jpeg;base64,AAAA")
         );
 
@@ -664,10 +663,8 @@ mod tests {
         let Some(ff) = find_ffmpeg_bin() else {
             return;
         };
-        let ws = std::env::temp_dir().join(format!(
-            "aetheria_vision_vid_bp_{}",
-            crate::paths::now_ms()
-        ));
+        let ws =
+            std::env::temp_dir().join(format!("aetheria_vision_vid_bp_{}", crate::paths::now_ms()));
         std::fs::create_dir_all(&ws).unwrap();
         let sample_mp4 = ws.join("sample_src.mp4");
         let status = std::process::Command::new(&ff)
@@ -683,7 +680,10 @@ mod tests {
             .arg(&sample_mp4)
             .output()
             .unwrap();
-        assert!(status.status.success(), "ffmpeg should synthesize sample mp4");
+        assert!(
+            status.status.success(),
+            "ffmpeg should synthesize sample mp4"
+        );
         let mp4_bytes = std::fs::read(&sample_mp4).unwrap();
         let files_val = serde_json::json!([{
             "name": "local_clip.mp4",
@@ -691,9 +691,12 @@ mod tests {
             "mime": "video/mp4"
         }]);
 
-        let (transcriptions, _images) =
-            process_attached_files_and_blueprints(&ws.to_string_lossy(), Some(&files_val), Some(&ff))
-                .await;
+        let (transcriptions, _images) = process_attached_files_and_blueprints(
+            &ws.to_string_lossy(),
+            Some(&files_val),
+            Some(&ff),
+        )
+        .await;
 
         assert!(
             transcriptions
@@ -754,13 +757,17 @@ mod tests {
         let mut msgs = Vec::new();
         append_labeled_tool_vision_message(&mut msgs, true, collected);
         assert_eq!(msgs.len(), 1);
-        let header = msgs[0].pointer("/content/0/text").and_then(|v| v.as_str()).unwrap();
+        let header = msgs[0]
+            .pointer("/content/0/text")
+            .and_then(|v| v.as_str())
+            .unwrap();
         assert!(header.contains("1. ref/extracted/frames/ref_scene_01.jpg (Scene 1 init @ 0.75s)"));
         assert!(header.contains("2. preview_0.jpg @ t=0.73s"));
         assert_eq!(
-            msgs[0].pointer("/content/1/image_url/url").and_then(|v| v.as_str()),
+            msgs[0]
+                .pointer("/content/1/image_url/url")
+                .and_then(|v| v.as_str()),
             Some("data:image/jpeg;base64,AAAA")
         );
     }
 }
-

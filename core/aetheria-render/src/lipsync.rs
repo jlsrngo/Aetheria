@@ -41,7 +41,12 @@ pub fn parse_wav_mono_f32(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
 
     while pos + 8 <= bytes.len() {
         let id = &bytes[pos..pos + 4];
-        let size = u32::from_le_bytes([bytes[pos + 4], bytes[pos + 5], bytes[pos + 6], bytes[pos + 7]]) as usize;
+        let size = u32::from_le_bytes([
+            bytes[pos + 4],
+            bytes[pos + 5],
+            bytes[pos + 6],
+            bytes[pos + 7],
+        ]) as usize;
         let payload_start = pos + 8;
         let payload_end = (payload_start + size).min(bytes.len());
         if id == b"fmt " && payload_end - payload_start >= 16 {
@@ -80,7 +85,12 @@ pub fn parse_wav_mono_f32(bytes: &[u8]) -> Result<(u32, Vec<f32>), String> {
                     v / 8_388_608.0
                 }
                 (3, 32) => f32::from_le_bytes([raw[off], raw[off + 1], raw[off + 2], raw[off + 3]]),
-                _ => return Err(format!("Unsupported WAV format={} bits={}", audio_format, bits_per_sample)),
+                _ => {
+                    return Err(format!(
+                        "Unsupported WAV format={} bits={}",
+                        audio_format, bits_per_sample
+                    ))
+                }
             };
             sum += sample;
         }
@@ -122,7 +132,10 @@ pub fn analyze_pcm_lipsync(sample_rate: u32, samples: &[f32], fps: u32) -> LipSy
         let end = (start + win_len).min(samples.len());
         let win = &samples[start..end];
         if win.is_empty() {
-            frames.push(LipSyncFrame { mouth_open: 0.0, viseme: Viseme::Rest });
+            frames.push(LipSyncFrame {
+                mouth_open: 0.0,
+                viseme: Viseme::Rest,
+            });
             continue;
         }
 
@@ -143,7 +156,10 @@ pub fn analyze_pcm_lipsync(sample_rate: u32, samples: &[f32], fps: u32) -> LipSy
         prev_open = smooth_open;
 
         if smooth_open < 0.08 {
-            frames.push(LipSyncFrame { mouth_open: 0.0, viseme: Viseme::M });
+            frames.push(LipSyncFrame {
+                mouth_open: 0.0,
+                viseme: Viseme::M,
+            });
             continue;
         }
 
@@ -157,9 +173,17 @@ pub fn analyze_pcm_lipsync(sample_rate: u32, samples: &[f32], fps: u32) -> LipSy
         } else if e_mid >= e_low * 1.1 && e_mid >= e_high * 1.05 {
             Viseme::A
         } else if e_high > e_low * 1.15 && e_high > e_mid * 0.9 {
-            if smooth_open > 0.48 { Viseme::E } else { Viseme::I }
+            if smooth_open > 0.48 {
+                Viseme::E
+            } else {
+                Viseme::I
+            }
         } else if e_low > e_mid && e_low > e_high {
-            if smooth_open > 0.45 { Viseme::O } else { Viseme::U }
+            if smooth_open > 0.45 {
+                Viseme::O
+            } else {
+                Viseme::U
+            }
         } else {
             Viseme::A
         };
@@ -240,8 +264,23 @@ mod tests {
         let (o_i, v_i) = track.sample(0.88);
 
         assert!(o_sil < 0.05 && matches!(v_sil, Viseme::M | Viseme::Rest));
-        assert!(o_a > 0.5 && v_a == Viseme::A, "expected A, got {:?} ({})", v_a, o_a);
-        assert!(o_o > 0.5 && matches!(v_o, Viseme::O | Viseme::U), "expected O/U, got {:?} ({})", v_o, o_o);
-        assert!(o_i > 0.4 && matches!(v_i, Viseme::I | Viseme::E), "expected I/E, got {:?} ({})", v_i, o_i);
+        assert!(
+            o_a > 0.5 && v_a == Viseme::A,
+            "expected A, got {:?} ({})",
+            v_a,
+            o_a
+        );
+        assert!(
+            o_o > 0.5 && matches!(v_o, Viseme::O | Viseme::U),
+            "expected O/U, got {:?} ({})",
+            v_o,
+            o_o
+        );
+        assert!(
+            o_i > 0.4 && matches!(v_i, Viseme::I | Viseme::E),
+            "expected I/E, got {:?} ({})",
+            v_i,
+            o_i
+        );
     }
 }

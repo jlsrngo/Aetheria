@@ -60,7 +60,11 @@ impl SdfGrid {
             let a = mesh.verts[t[0]];
             let b = mesh.verts[t[1]];
             let c = mesh.verts[t[2]];
-            let max_e = (b - a).len_sq().max((c - a).len_sq()).max((c - b).len_sq()).sqrt();
+            let max_e = (b - a)
+                .len_sq()
+                .max((c - a).len_sq())
+                .max((c - b).len_sq())
+                .sqrt();
             let n_sub = ((max_e / step).ceil() as usize).clamp(1, 24);
             let inv_n = 1.0 / n_sub as f64;
 
@@ -154,7 +158,15 @@ impl SdfGrid {
 
     #[cfg(feature = "gpu")]
     pub(crate) fn gpu_parts(&self) -> (usize, usize, usize, [f32; 3], f32, f32, &[f32]) {
-        (self.nx, self.ny, self.nz, self.min_f, self.voxel_f, self.inv_voxel_f, &self.data)
+        (
+            self.nx,
+            self.ny,
+            self.nz,
+            self.min_f,
+            self.voxel_f,
+            self.inv_voxel_f,
+            &self.data,
+        )
     }
 
     /// Fast `f32`-native trilinear SDF lookup (single hoisted slice check for all 8 corners).
@@ -305,7 +317,12 @@ fn edt_1d(f: &[f32], out: &mut [f32], v: &mut [usize], z: &mut [f32]) {
 }
 
 /// Bakes a glTF 2.0 tangent-space Normal Map and Ambient Occlusion Map from `high` onto UV-mapped `low`.
-pub fn bake_pbr_maps(low: &Mesh, high: &Mesh, resolution: u32, samples: usize) -> Result<BakeReport, String> {
+pub fn bake_pbr_maps(
+    low: &Mesh,
+    high: &Mesh,
+    resolution: u32,
+    samples: usize,
+) -> Result<BakeReport, String> {
     bake_pbr_maps_with_options(low, high, resolution, samples, AoMode::FastSdf, false)
 }
 
@@ -471,7 +488,11 @@ pub fn bake_pbr_maps_with_options(
     let mut norm_rgb = vec![128u8; total_px * 3];
     let mut ao_rgb = vec![255u8; total_px * 3];
     let mut orm_rgb = vec![0u8; total_px * 3];
-    let mut albedo_rgb = if bake_albedo { Some(vec![0u8; total_px * 3]) } else { None };
+    let mut albedo_rgb = if bake_albedo {
+        Some(vec![0u8; total_px * 3])
+    } else {
+        None
+    };
     let mut mask = vec![false; total_px];
 
     let bake_chunk = |ys: usize,
@@ -551,7 +572,11 @@ pub fn bake_pbr_maps_with_options(
                                 };
                                 up.cross(n_low).norm()
                             };
-                            let handedness = if bt.h0 * w0 + bt.h1 * w1 + bt.h2 * w2 < 0.0 { -1.0 } else { 1.0 };
+                            let handedness = if bt.h0 * w0 + bt.h1 * w1 + bt.h2 * w2 < 0.0 {
+                                -1.0
+                            } else {
+                                1.0
+                            };
                             let b_vec = n_low.cross(t_vec) * handedness;
 
                             let (p_hi, n_hi, hi_hit) = if same_mesh {
@@ -568,9 +593,12 @@ pub fn bake_pbr_maps_with_options(
                             let ny = ts_y / ts_len;
                             let nz = ts_z / ts_len;
 
-                            l_norm[idx * 3] = ((nx * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-                            l_norm[idx * 3 + 1] = ((ny * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
-                            l_norm[idx * 3 + 2] = ((nz * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            l_norm[idx * 3] =
+                                ((nx * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            l_norm[idx * 3 + 1] =
+                                ((ny * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
+                            l_norm[idx * 3 + 2] =
+                                ((nz * 0.5 + 0.5).clamp(0.0, 1.0) * 255.0).round() as u8;
 
                             if let (Some(ref mut alb), Some((hi_ti, hb))) = (&mut l_alb, hi_hit) {
                                 let col = sample_high_albedo(high, hi_ti, hb);
@@ -580,19 +608,43 @@ pub fn bake_pbr_maps_with_options(
                             }
 
                             let ao = if gpu_active {
-                                let spin = ((px.wrapping_mul(73856093) ^ py.wrapping_mul(19349663)) & 0xFFFF) as f32
+                                let spin = ((px.wrapping_mul(73856093) ^ py.wrapping_mul(19349663))
+                                    & 0xFFFF) as f32
                                     * (std::f32::consts::TAU / 65536.0);
                                 l_gpu_texels.push((
                                     py * w + px,
                                     crate::gpu::GpuTexel {
-                                        pos: [p_hi.x as f32, p_hi.y as f32, p_hi.z as f32, ao_radius_f],
-                                        n_hi: [n_hi.x as f32, n_hi.y as f32, n_hi.z as f32, ray_eps as f32],
-                                        n_low: [n_low.x as f32, n_low.y as f32, n_low.z as f32, spin],
+                                        pos: [
+                                            p_hi.x as f32,
+                                            p_hi.y as f32,
+                                            p_hi.z as f32,
+                                            ao_radius_f,
+                                        ],
+                                        n_hi: [
+                                            n_hi.x as f32,
+                                            n_hi.y as f32,
+                                            n_hi.z as f32,
+                                            ray_eps as f32,
+                                        ],
+                                        n_low: [
+                                            n_low.x as f32,
+                                            n_low.y as f32,
+                                            n_low.z as f32,
+                                            spin,
+                                        ],
                                     },
                                 ));
                                 1.0
                             } else if let Some(ref sdf) = sdf_opt {
-                                eval_sdf_ao_fast(sdf, bb_min_f, bb_inv_sz_f, p_hi, n_hi, n_low, ao_radius_f)
+                                eval_sdf_ao_fast(
+                                    sdf,
+                                    bb_min_f,
+                                    bb_inv_sz_f,
+                                    p_hi,
+                                    n_hi,
+                                    n_low,
+                                    ao_radius_f,
+                                )
                             } else {
                                 let ao_orig = p_hi + n_hi * ray_eps;
                                 let up = if n_hi.z.abs() < 0.9 {
@@ -602,7 +654,8 @@ pub fn bake_pbr_maps_with_options(
                                 };
                                 let ao_t = up.cross(n_hi).norm();
                                 let ao_b = n_hi.cross(ao_t).norm();
-                                let spin = ((px.wrapping_mul(73856093) ^ py.wrapping_mul(19349663)) & 0xFFFF) as f64
+                                let spin = ((px.wrapping_mul(73856093) ^ py.wrapping_mul(19349663))
+                                    & 0xFFFF) as f64
                                     * (std::f64::consts::TAU / 65536.0);
                                 let (ss, cs) = spin.sin_cos();
                                 let mut hits = 0usize;
@@ -658,7 +711,15 @@ pub fn bake_pbr_maps_with_options(
         {
             let workers = crate::parallel::worker_count().min((h + 15) / 16).max(1);
             if workers <= 1 {
-                let (b, a, n, gt) = bake_chunk(0, h, &mut norm_rgb, &mut ao_rgb, &mut orm_rgb, albedo_rgb.as_deref_mut(), &mut mask);
+                let (b, a, n, gt) = bake_chunk(
+                    0,
+                    h,
+                    &mut norm_rgb,
+                    &mut ao_rgb,
+                    &mut orm_rgb,
+                    albedo_rgb.as_deref_mut(),
+                    &mut mask,
+                );
                 (b, a, n, vec![gt])
             } else {
                 let rows_per = (h + workers - 1) / workers;
@@ -711,7 +772,15 @@ pub fn bake_pbr_maps_with_options(
         }
         #[cfg(target_arch = "wasm32")]
         {
-            let (b, a, n, gt) = bake_chunk(0, h, &mut norm_rgb, &mut ao_rgb, &mut orm_rgb, albedo_rgb.as_deref_mut(), &mut mask);
+            let (b, a, n, gt) = bake_chunk(
+                0,
+                h,
+                &mut norm_rgb,
+                &mut ao_rgb,
+                &mut orm_rgb,
+                albedo_rgb.as_deref_mut(),
+                &mut mask,
+            );
             (b, a, n, vec![gt])
         }
     };
@@ -731,7 +800,13 @@ pub fn bake_pbr_maps_with_options(
             let ao_vals = if let Some(ref sdf) = sdf_opt {
                 crate::gpu::bake_fast_sdf_ao_gpu(sdf, &bb, ao_radius_f, &texels)
             } else {
-                crate::gpu::bake_raytrace_ao_gpu(&bvh, &hemi_dirs, ray_eps as f32, ao_radius_f, &texels)
+                crate::gpu::bake_raytrace_ao_gpu(
+                    &bvh,
+                    &hemi_dirs,
+                    ray_eps as f32,
+                    ao_radius_f,
+                    &texels,
+                )
             };
             let ao_vec = match ao_vals {
                 Ok(v) => v,
@@ -741,10 +816,16 @@ pub fn bake_pbr_maps_with_options(
                         .iter()
                         .map(|gt| {
                             let p = Vec3::new(gt.pos[0] as f64, gt.pos[1] as f64, gt.pos[2] as f64);
-                            let nh = Vec3::new(gt.n_hi[0] as f64, gt.n_hi[1] as f64, gt.n_hi[2] as f64);
-                            let nl = Vec3::new(gt.n_low[0] as f64, gt.n_low[1] as f64, gt.n_low[2] as f64);
+                            let nh =
+                                Vec3::new(gt.n_hi[0] as f64, gt.n_hi[1] as f64, gt.n_hi[2] as f64);
+                            let nl = Vec3::new(
+                                gt.n_low[0] as f64,
+                                gt.n_low[1] as f64,
+                                gt.n_low[2] as f64,
+                            );
                             if let Some(ref sdf) = sdf_opt {
-                                eval_sdf_ao_fast(sdf, bb_min_f, bb_inv_sz_f, p, nh, nl, ao_radius_f) as f32
+                                eval_sdf_ao_fast(sdf, bb_min_f, bb_inv_sz_f, p, nh, nl, ao_radius_f)
+                                    as f32
                             } else {
                                 1.0f32
                             }
@@ -787,7 +868,9 @@ pub fn bake_pbr_maps_with_options(
         let h_nrm = s.spawn(|| encode_png(res, res, &norm_rgb));
         let h_ao = s.spawn(|| encode_png(res, res, &ao_rgb));
         let h_orm = s.spawn(|| encode_png(res, res, &orm_rgb));
-        let h_alb = albedo_rgb.as_ref().map(|buf| s.spawn(move || encode_png(res, res, buf)));
+        let h_alb = albedo_rgb
+            .as_ref()
+            .map(|buf| s.spawn(move || encode_png(res, res, buf)));
         (
             h_nrm.join().unwrap(),
             h_ao.join().unwrap(),
@@ -864,17 +947,29 @@ pub(crate) fn srgb_to_linear(c: f64) -> f64 {
 fn sample_high_albedo(high: &Mesh, tri_idx: usize, bary: [f64; 3]) -> [f64; 3] {
     let mat = high.tri_material(tri_idx);
     let mut lin = mat
-        .map(|m| [m.base_color[0] as f64, m.base_color[1] as f64, m.base_color[2] as f64])
+        .map(|m| {
+            [
+                m.base_color[0] as f64,
+                m.base_color[1] as f64,
+                m.base_color[2] as f64,
+            ]
+        })
         .unwrap_or([1.0, 1.0, 1.0]);
     let mut has_any = mat.is_some();
 
-    let tex_opt = mat.and_then(|m| m.albedo_tex.as_ref()).or(high.albedo_tex.as_ref());
+    let tex_opt = mat
+        .and_then(|m| m.albedo_tex.as_ref())
+        .or(high.albedo_tex.as_ref());
     if let Some(tex) = tex_opt {
         if let Some(uv3) = high.uvs.get(tri_idx) {
             let u = uv3[0].x * bary[0] + uv3[1].x * bary[1] + uv3[2].x * bary[2];
             let v_obj = uv3[0].y * bary[0] + uv3[1].y * bary[1] + uv3[2].y * bary[2];
             let s = tex.sample_bilinear(u, 1.0 - v_obj);
-            let tl = [srgb_to_linear(s[0]), srgb_to_linear(s[1]), srgb_to_linear(s[2])];
+            let tl = [
+                srgb_to_linear(s[0]),
+                srgb_to_linear(s[1]),
+                srgb_to_linear(s[2]),
+            ];
             lin = [lin[0] * tl[0], lin[1] * tl[1], lin[2] * tl[2]];
             has_any = true;
         }
@@ -894,7 +989,11 @@ fn sample_high_albedo(high: &Mesh, tri_idx: usize, bary: [f64; 3]) -> [f64; 3] {
         }
     }
     if has_any {
-        [linear_to_srgb(lin[0]), linear_to_srgb(lin[1]), linear_to_srgb(lin[2])]
+        [
+            linear_to_srgb(lin[0]),
+            linear_to_srgb(lin[1]),
+            linear_to_srgb(lin[2]),
+        ]
     } else {
         [0.74, 0.78, 0.84]
     }
@@ -961,10 +1060,18 @@ pub(crate) fn compute_seam_tangents(
         let tv = if t_orth.len_sq() > 1e-14 {
             t_orth.norm()
         } else {
-            let up = if n.z.abs() < 0.9 { Vec3::new(0.0, 0.0, 1.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+            let up = if n.z.abs() < 0.9 {
+                Vec3::new(0.0, 0.0, 1.0)
+            } else {
+                Vec3::new(1.0, 0.0, 0.0)
+            };
             up.cross(n).norm()
         };
-        let w = if n.cross(tv).dot(acc_b[i]) < 0.0 { -1.0 } else { 1.0 };
+        let w = if n.cross(tv).dot(acc_b[i]) < 0.0 {
+            -1.0
+        } else {
+            1.0
+        };
         solved.push((tv, w));
     }
 
@@ -974,7 +1081,14 @@ pub(crate) fn compute_seam_tangents(
         .collect()
 }
 
-fn compute_tri_tangent(p0: Vec3, p1: Vec3, p2: Vec3, uv0: Vec2, uv1: Vec2, uv2: Vec2) -> (Vec3, Vec3) {
+fn compute_tri_tangent(
+    p0: Vec3,
+    p1: Vec3,
+    p2: Vec3,
+    uv0: Vec2,
+    uv1: Vec2,
+    uv2: Vec2,
+) -> (Vec3, Vec3) {
     let e1 = p1 - p0;
     let e2 = p2 - p0;
     let du1 = uv1.x - uv0.x;
@@ -984,7 +1098,11 @@ fn compute_tri_tangent(p0: Vec3, p1: Vec3, p2: Vec3, uv0: Vec2, uv1: Vec2, uv2: 
     let det = du1 * dv2 - du2 * dv1;
     if det.abs() < 1e-12 {
         let n = e1.cross(e2).norm();
-        let up = if n.z.abs() < 0.9 { Vec3::new(0.0, 0.0, 1.0) } else { Vec3::new(1.0, 0.0, 0.0) };
+        let up = if n.z.abs() < 0.9 {
+            Vec3::new(0.0, 0.0, 1.0)
+        } else {
+            Vec3::new(1.0, 0.0, 0.0)
+        };
         let t = up.cross(n).norm();
         return (t, n.cross(t).norm());
     }

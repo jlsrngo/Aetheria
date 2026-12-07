@@ -44,9 +44,8 @@ pub fn lint_html_film(html: &str) -> FilmLintReport {
         issues.push(FilmLintIssue {
             severity: "error".to_string(),
             code: "MISSING_RENDER_AT".to_string(),
-            message:
-                "HTML film must expose window.renderAt(t) for deterministic frame scrubbing."
-                    .to_string(),
+            message: "HTML film must expose window.renderAt(t) for deterministic frame scrubbing."
+                .to_string(),
             line: None,
         });
     }

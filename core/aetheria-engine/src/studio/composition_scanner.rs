@@ -1,7 +1,7 @@
 //! Active-workspace HTML Motion Film scanner for studio composition presets.
 
-use super::motion::resolve_film_html_in_dir;
 use super::film_inspector::inspect_workspace_film;
+use super::motion::resolve_film_html_in_dir;
 use super::types::CompositionPreset;
 use serde_json::json;
 use std::path::Path;

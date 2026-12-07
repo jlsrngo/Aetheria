@@ -31,7 +31,10 @@ pub fn router() -> Router {
     Router::new()
         .route("/api/question", get(handle_question_list_all))
         .route("/question", get(handle_question_list_all))
-        .route("/api/session/:id/question", get(handle_question_list_session))
+        .route(
+            "/api/session/:id/question",
+            get(handle_question_list_session),
+        )
         .route("/session/:id/question", get(handle_question_list_session))
         .route(
             "/api/session/:id/question/:reqId/reply",
@@ -58,7 +61,10 @@ pub fn router() -> Router {
             "/api/question/:reqId/reject",
             post(handle_question_reject_global),
         )
-        .route("/question/:reqId/reject", post(handle_question_reject_global))
+        .route(
+            "/question/:reqId/reject",
+            post(handle_question_reject_global),
+        )
 }
 
 pub fn resolve_question_reply(req_id: &str, body_opt: Option<&Value>) -> Response {

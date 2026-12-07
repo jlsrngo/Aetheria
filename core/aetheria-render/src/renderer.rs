@@ -191,7 +191,8 @@ pub struct RigRenderer {
     default_tex_bg_v2: wgpu::BindGroup,
     meshes: HashMap<u64, GpuMesh>,
     textures: HashMap<u64, GpuTexture>,
-    material_bgs: HashMap<(Option<u64>, Option<u64>, Option<u64>, Option<u64>, bool), wgpu::BindGroup>,
+    material_bgs:
+        HashMap<(Option<u64>, Option<u64>, Option<u64>, Option<u64>, bool), wgpu::BindGroup>,
     targets: Option<RenderTargets>,
     gbuffer: crate::gbuffer_pass::GbufferPipeline,
     painterly_strength: f32,
@@ -227,7 +228,9 @@ impl RigRenderer {
                     force_fallback_adapter: true,
                 })
                 .await
-                .ok_or_else(|| "No compatible wgpu adapter (hardware or software) found".to_string())?,
+                .ok_or_else(|| {
+                    "No compatible wgpu adapter (hardware or software) found".to_string()
+                })?,
         };
 
         let info = adapter.get_info();
@@ -884,7 +887,11 @@ impl RigRenderer {
             None => default_profile,
         };
         self.set_render_profile(profile);
-        let default_painterly = if profile == RenderProfile::Legacy { 0.0 } else { 0.22 };
+        let default_painterly = if profile == RenderProfile::Legacy {
+            0.0
+        } else {
+            0.22
+        };
         self.set_painterly_strength(painterly_strength.unwrap_or(default_painterly));
     }
 
@@ -1292,7 +1299,13 @@ impl RigRenderer {
                 }
                 item.texture_key
                     .and_then(|k| self.textures.get(&k))
-                    .map(|t| if use_v2_samplers { &t.bind_group_v2 } else { &t.bind_group_legacy })
+                    .map(|t| {
+                        if use_v2_samplers {
+                            &t.bind_group_v2
+                        } else {
+                            &t.bind_group_legacy
+                        }
+                    })
                     .unwrap_or(if use_v2_samplers {
                         &self.default_tex_bg_v2
                     } else {
@@ -1308,7 +1321,11 @@ impl RigRenderer {
             Vec3::new(0.5, 0.8, 0.5).normalize()
         };
         let shadow_eye = camera.target + l_dir * 6.5;
-        let shadow_up = if l_dir.y.abs() > 0.96 { Vec3::Z } else { Vec3::Y };
+        let shadow_up = if l_dir.y.abs() > 0.96 {
+            Vec3::Z
+        } else {
+            Vec3::Y
+        };
         let light_view = Mat4::look_at_rh(shadow_eye, camera.target, shadow_up);
         let light_proj = Mat4::orthographic_rh(-2.6, 2.6, -2.6, 2.6, 0.2, 16.0);
         let light_vp = light_proj * light_view;
@@ -1417,38 +1434,50 @@ impl RigRenderer {
         let total_items = items.len().max(1);
         let mut obj_bytes = vec![0u8; total_items * stride];
         for (i, item) in items.iter().enumerate() {
-            let use_tex = if matches!(item.kind, DrawKind::CutoutPart(_)) && item.texture_key.is_some()
-            {
-                3.0
-            } else if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline)
-                && item.texture_key.is_some()
-            {
-                2.0
-            } else if matches!(item.kind, DrawKind::FacePatch | DrawKind::Backdrop25d)
-                && item.texture_key.is_some()
-            {
+            let use_tex =
+                if matches!(item.kind, DrawKind::CutoutPart(_)) && item.texture_key.is_some() {
+                    3.0
+                } else if matches!(item.kind, DrawKind::MToon | DrawKind::MToonNoOutline)
+                    && item.texture_key.is_some()
+                {
+                    2.0
+                } else if matches!(item.kind, DrawKind::FacePatch | DrawKind::Backdrop25d)
+                    && item.texture_key.is_some()
+                {
+                    1.0
+                } else {
+                    0.0
+                };
+            let has_n = if item.normal_texture_key.is_some() {
                 1.0
             } else {
                 0.0
             };
-            let has_n = if item.normal_texture_key.is_some() { 1.0 } else { 0.0 };
-            let has_o = if item.orm_texture_key.is_some() { 1.0 } else { 0.0 };
-            let has_e = if item.emissive_texture_key.is_some() { 1.0 } else { 0.0 };
+            let has_o = if item.orm_texture_key.is_some() {
+                1.0
+            } else {
+                0.0
+            };
+            let has_e = if item.emissive_texture_key.is_some() {
+                1.0
+            } else {
+                0.0
+            };
             let u = ObjectUniform {
                 model: item.model.to_cols_array_2d(),
                 base_color: item.base_color,
                 shadow_color: item.shadow_color,
                 outline_color: item.outline_color,
-                params: [item.outline_width, item.rim_strength, use_tex, item.fog_strength],
+                params: [
+                    item.outline_width,
+                    item.rim_strength,
+                    use_tex,
+                    item.fog_strength,
+                ],
                 rim_color: item.rim_color,
                 mtoon_params: item.mtoon_params,
                 uv_transform: item.uv_transform,
-                material_flags: [
-                    has_n,
-                    item.normal_scale,
-                    item.ao_strength,
-                    has_o,
-                ],
+                material_flags: [has_n, item.normal_scale, item.ao_strength, has_o],
                 emissive_factor: [
                     item.emissive_factor[0],
                     item.emissive_factor[1],
@@ -1581,7 +1610,10 @@ impl RigRenderer {
             for (i, item) in items.iter().enumerate() {
                 if !matches!(
                     item.kind,
-                    DrawKind::Toon | DrawKind::ToonNoOutline | DrawKind::MToon | DrawKind::MToonNoOutline
+                    DrawKind::Toon
+                        | DrawKind::ToonNoOutline
+                        | DrawKind::MToon
+                        | DrawKind::MToonNoOutline
                 ) {
                     continue;
                 }
@@ -1599,7 +1631,9 @@ impl RigRenderer {
             rpass.set_pipeline(&self.outline_pipeline);
             rpass.set_bind_group(0, &frame_bg, &[]);
             for (i, item) in items.iter().enumerate() {
-                if !matches!(item.kind, DrawKind::Toon | DrawKind::MToon) || item.outline_width <= 0.0002 {
+                if !matches!(item.kind, DrawKind::Toon | DrawKind::MToon)
+                    || item.outline_width <= 0.0002
+                {
                     continue;
                 }
                 if let Some(gm) = self.meshes.get(&item.mesh_key) {
@@ -1657,9 +1691,7 @@ impl RigRenderer {
                 })
                 .collect();
             if !cutout_indices.is_empty() {
-                cutout_indices.sort_by(|a, b| {
-                    a.1.cmp(&b.1).then_with(|| b.2.total_cmp(&a.2))
-                });
+                cutout_indices.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| b.2.total_cmp(&a.2)));
                 rpass.set_pipeline(&self.cutout_pipeline);
                 rpass.set_bind_group(0, &frame_bg, &[]);
                 for (i, _, _) in cutout_indices {

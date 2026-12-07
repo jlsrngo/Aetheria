@@ -56,19 +56,33 @@ impl Hasher for FxHasher {
         }
     }
     #[inline]
-    fn write_u8(&mut self, i: u8) { self.add(i as u64); }
+    fn write_u8(&mut self, i: u8) {
+        self.add(i as u64);
+    }
     #[inline]
-    fn write_u16(&mut self, i: u16) { self.add(i as u64); }
+    fn write_u16(&mut self, i: u16) {
+        self.add(i as u64);
+    }
     #[inline]
-    fn write_u32(&mut self, i: u32) { self.add(i as u64); }
+    fn write_u32(&mut self, i: u32) {
+        self.add(i as u64);
+    }
     #[inline]
-    fn write_u64(&mut self, i: u64) { self.add(i); }
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
     #[inline]
-    fn write_usize(&mut self, i: usize) { self.add(i as u64); }
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
     #[inline]
-    fn write_i32(&mut self, i: i32) { self.add(i as u64); }
+    fn write_i32(&mut self, i: i32) {
+        self.add(i as u64);
+    }
     #[inline]
-    fn write_i64(&mut self, i: i64) { self.add(i as u64); }
+    fn write_i64(&mut self, i: i64) {
+        self.add(i as u64);
+    }
 }
 
 pub type FxHashMap<K, V> = HashMap<K, V, BuildHasherDefault<FxHasher>>;
@@ -147,7 +161,12 @@ where
 
 /// Execute `f(chunk_idx, start_elem, slice)` over disjoint mutable chunks of `buf` in parallel
 /// (native) or sequentially (`wasm32`), guaranteeing lock-free zero-copy writes.
-pub fn par_chunks_mut<T, R, F>(buf: &mut [T], chunk_unit: usize, min_units_per_worker: usize, f: F) -> Vec<R>
+pub fn par_chunks_mut<T, R, F>(
+    buf: &mut [T],
+    chunk_unit: usize,
+    min_units_per_worker: usize,
+    f: F,
+) -> Vec<R>
 where
     T: Send,
     R: Send,

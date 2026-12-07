@@ -80,7 +80,9 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
                     check_pos(*module, &format!("{ctx}.module"))?;
                     check_finite(*bore_ratio, &format!("{ctx}.bore_ratio"))?;
                     if *bore_ratio < 0.0 || *bore_ratio >= 0.85 {
-                        return Err(format!("[PERIKSA] {ctx}: gear bore_ratio must be in [0, 0.85)"));
+                        return Err(format!(
+                            "[PERIKSA] {ctx}: gear bore_ratio must be in [0, 0.85)"
+                        ));
                     }
                 }
                 _ => {}
@@ -89,7 +91,9 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
         }
         GeometryIntent::Revolve { profile_2d, .. } => {
             if profile_2d.len() < 3 {
-                return Err(format!("[PERIKSA] {ctx}: revolve requires >= 3 profile points"));
+                return Err(format!(
+                    "[PERIKSA] {ctx}: revolve requires >= 3 profile points"
+                ));
             }
             for (i, &[r, z]) in profile_2d.iter().enumerate() {
                 check_finite(r, &format!("{ctx}.profile_2d[{i}].r"))?;
@@ -158,19 +162,27 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             }
             if let Some(profs) = profiles {
                 if profs.len() < 2 {
-                    return Err(format!("[PERIKSA] {ctx}: sweep profiles requires >= 2 stations"));
+                    return Err(format!(
+                        "[PERIKSA] {ctx}: sweep profiles requires >= 2 stations"
+                    ));
                 }
                 for p in profs {
                     if p.len() < 3 {
-                        return Err(format!("[PERIKSA] {ctx}: sweep station profile requires >= 3 points"));
+                        return Err(format!(
+                            "[PERIKSA] {ctx}: sweep station profile requires >= 3 points"
+                        ));
                     }
                 }
             } else if profile_2d.len() < 3 {
-                return Err(format!("[PERIKSA] {ctx}: sweep requires >= 3 profile_2d points"));
+                return Err(format!(
+                    "[PERIKSA] {ctx}: sweep requires >= 3 profile_2d points"
+                ));
             }
             if let Some(sk) = scales {
                 if sk.len() < 2 {
-                    return Err(format!("[PERIKSA] {ctx}: sweep scales requires >= 2 keyframes"));
+                    return Err(format!(
+                        "[PERIKSA] {ctx}: sweep scales requires >= 2 keyframes"
+                    ));
                 }
                 for &[u, sc] in sk {
                     check_finite(u, &format!("{ctx}.scales.u"))?;
@@ -258,7 +270,10 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
         let mut deps: BTreeSet<usize> = BTreeSet::new();
         if let Some(ref p) = c.parent {
             let &pi = id_to_idx.get(p).ok_or_else(|| {
-                format!("[PERIKSA] component '{}' references unknown parent '{}'", c.id, p)
+                format!(
+                    "[PERIKSA] component '{}' references unknown parent '{}'",
+                    c.id, p
+                )
             })?;
             deps.insert(pi);
         }
@@ -518,7 +533,9 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
                 .map(|row| {
                     let pts: Vec<String> = row
                         .iter()
-                        .map(|&[x, y, z]| format!("({}, {}, {})", fmt_num(x), fmt_num(y), fmt_num(z)))
+                        .map(|&[x, y, z]| {
+                            format!("({}, {}, {})", fmt_num(x), fmt_num(y), fmt_num(z))
+                        })
                         .collect();
                     format!("[{}]", pts.join(", "))
                 })
@@ -586,7 +603,10 @@ pub fn emit_modifier_stage(op: &ModifierOp) -> String {
         }
         ModifierOp::Solidify { thickness } => format!("solidify(t={})", fmt_num(*thickness)),
         ModifierOp::Subsurf { levels } => format!("subsurf(levels={})", (*levels).clamp(1, 3)),
-        ModifierOp::Smooth { iterations, lambda: _ } => {
+        ModifierOp::Smooth {
+            iterations,
+            lambda: _,
+        } => {
             let iters = (*iterations).clamp(1, 12);
             format!("repair(smooth={iters})")
         }
@@ -682,7 +702,12 @@ pub fn compile_ir_to_forma_pipe(
                     SpatialRelation::Absolute { position } => {
                         let [x, y, z] = *position;
                         if x.abs() > 1e-6 || y.abs() > 1e-6 || z.abs() > 1e-6 {
-                            stages.push(format!("move({}, {}, {})", fmt_num(x), fmt_num(y), fmt_num(z)));
+                            stages.push(format!(
+                                "move({}, {}, {})",
+                                fmt_num(x),
+                                fmt_num(y),
+                                fmt_num(z)
+                            ));
                         }
                     }
                     SpatialRelation::RelativeTo { target, offset } => {
@@ -691,7 +716,12 @@ pub fn compile_ir_to_forma_pipe(
                         let y = base[1] + offset[1];
                         let z = base[2] + offset[2];
                         if x.abs() > 1e-6 || y.abs() > 1e-6 || z.abs() > 1e-6 {
-                            stages.push(format!("move({}, {}, {})", fmt_num(x), fmt_num(y), fmt_num(z)));
+                            stages.push(format!(
+                                "move({}, {}, {})",
+                                fmt_num(x),
+                                fmt_num(y),
+                                fmt_num(z)
+                            ));
                         }
                     }
                     SpatialRelation::OnTopOf {
@@ -720,11 +750,10 @@ pub fn compile_ir_to_forma_pipe(
                         offset,
                     } => {
                         // Use resolved anchor offset computed by planner (exact face contact)
-                        let pos = resolved_anchors.get(&comp.id).copied().unwrap_or([
-                            offset[0],
-                            offset[1],
-                            offset[2],
-                        ]);
+                        let pos = resolved_anchors
+                            .get(&comp.id)
+                            .copied()
+                            .unwrap_or([offset[0], offset[1], offset[2]]);
                         let _ = (target, axis, side, gap);
                         if pos[0].abs() > 1e-6 || pos[1].abs() > 1e-6 || pos[2].abs() > 1e-6 {
                             stages.push(format!(

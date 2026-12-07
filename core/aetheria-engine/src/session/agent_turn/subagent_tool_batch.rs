@@ -178,7 +178,10 @@ pub(crate) async fn execute_subagent_tool_calls(
 
     let futures = prepared.iter().map(|pc| async move {
         if let Some(err) = &pc.syntax_error {
-            return (json!({ "ok": false, "error": err, "syntaxError": true }), false);
+            return (
+                json!({ "ok": false, "error": err, "syntaxError": true }),
+                false,
+            );
         }
         if let Some(err) = &pc.policy_error {
             return (json!({ "ok": false, "error": err, "blocked": true }), false);

@@ -7,12 +7,12 @@
 //! NM=0, WC=0`), zero-self-intersection outer manifold solid while preserving multi-material
 //! PBR assignments & named sub-parts via BVH nearest-triangle transfer.
 
-use std::collections::VecDeque;
 use crate::bvh::{closest_pt_on_tri, TriBvh};
 use crate::math::Vec3;
 use crate::mesh::Mesh;
 use crate::parallel::{fx_map, par_ranges, FxHashMap};
 use crate::repair::{fill_holes, weld_ex};
+use std::collections::VecDeque;
 
 /// Freudenthal 6-tetrahedra decomposition of a unit voxel cube (all 6 positive-volume `+1/6`,
 /// sharing diagonal `(0,0,0) -> (1,1,1)` consistently across all neighboring cubes so the
@@ -123,12 +123,18 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
         let tmax_y = a.y.max(b.y).max(c.y) + band_r;
         let tmax_z = a.z.max(b.z).max(c.z) + band_r;
 
-        let x0 = (((tmin_x - origin.x) * inv_h).floor() as isize).clamp(1, (nx - 2) as isize) as usize;
-        let y0 = (((tmin_y - origin.y) * inv_h).floor() as isize).clamp(1, (ny - 2) as isize) as usize;
-        let z0 = (((tmin_z - origin.z) * inv_h).floor() as isize).clamp(1, (nz - 2) as isize) as usize;
-        let x1 = (((tmax_x - origin.x) * inv_h).ceil() as isize).clamp(1, (nx - 2) as isize) as usize;
-        let y1 = (((tmax_y - origin.y) * inv_h).ceil() as isize).clamp(1, (ny - 2) as isize) as usize;
-        let z1 = (((tmax_z - origin.z) * inv_h).ceil() as isize).clamp(1, (nz - 2) as isize) as usize;
+        let x0 =
+            (((tmin_x - origin.x) * inv_h).floor() as isize).clamp(1, (nx - 2) as isize) as usize;
+        let y0 =
+            (((tmin_y - origin.y) * inv_h).floor() as isize).clamp(1, (ny - 2) as isize) as usize;
+        let z0 =
+            (((tmin_z - origin.z) * inv_h).floor() as isize).clamp(1, (nz - 2) as isize) as usize;
+        let x1 =
+            (((tmax_x - origin.x) * inv_h).ceil() as isize).clamp(1, (nx - 2) as isize) as usize;
+        let y1 =
+            (((tmax_y - origin.y) * inv_h).ceil() as isize).clamp(1, (ny - 2) as isize) as usize;
+        let z1 =
+            (((tmax_z - origin.z) * inv_h).ceil() as isize).clamp(1, (nz - 2) as isize) as usize;
 
         let cr = (b - a).cross(c - a);
         let cr_l2 = cr.len_sq();
@@ -138,7 +144,20 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
         } else {
             (Vec3::ZERO, 0.0, false)
         };
-        rtris.push(RasterTri { a, b, c, n, d_plane, has_n, x0, x1, y0, y1, z0, z1 });
+        rtris.push(RasterTri {
+            a,
+            b,
+            c,
+            n,
+            d_plane,
+            has_n,
+            x0,
+            x1,
+            y0,
+            y1,
+            z0,
+            z1,
+        });
     }
 
     let slice_sz = nx * ny;
@@ -245,7 +264,11 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
                 let k = idx(ix, iy, iz);
                 let st = state[k];
                 if st == 2 {
-                    let d = if min_d2[k].is_finite() { (min_d2[k] as f64).sqrt() } else { band_r };
+                    let d = if min_d2[k].is_finite() {
+                        (min_d2[k] as f64).sqrt()
+                    } else {
+                        band_r
+                    };
                     phi[k] = (d - iso_offset).max(1e-6 * h);
                 } else if st == 1 {
                     // Check if this shell voxel touches the exterior air (26-neighbor or 6-neighbor)
@@ -256,7 +279,11 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
                         || (iz > 0 && state[k - stride_z] == 2)
                         || (iz + 1 < nz && state[k + stride_z] == 2);
                     if touches_ext {
-                        let d = if min_d2[k].is_finite() { (min_d2[k] as f64).sqrt() } else { 0.0 };
+                        let d = if min_d2[k].is_finite() {
+                            (min_d2[k] as f64).sqrt()
+                        } else {
+                            0.0
+                        };
                         let val = d - iso_offset;
                         // Avoid exact zero degeneracy on grid nodes (push slightly negative)
                         phi[k] = if val.abs() < 1e-7 * h { -1e-7 * h } else { val };
@@ -284,7 +311,11 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
         fa: f64,
         fb: f64,
     ) -> usize {
-        let key = if ka < kb { ((ka as u64) << 32) | (kb as u64) } else { ((kb as u64) << 32) | (ka as u64) };
+        let key = if ka < kb {
+            ((ka as u64) << 32) | (kb as u64)
+        } else {
+            ((kb as u64) << 32) | (ka as u64)
+        };
         if let Some(&vi) = edge_vert.get(&key) {
             return vi;
         }
@@ -344,14 +375,22 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
 
                     // Reference outward direction: average(outside) - average(inside)
                     let mut avg_in = Vec3::ZERO;
-                    for &c in &inside[..ni] { avg_in = avg_in + cp[c]; }
+                    for &c in &inside[..ni] {
+                        avg_in = avg_in + cp[c];
+                    }
                     avg_in = avg_in / (ni as f64);
                     let mut avg_out = Vec3::ZERO;
-                    for &c in &outside[..no] { avg_out = avg_out + cp[c]; }
+                    for &c in &outside[..no] {
+                        avg_out = avg_out + cp[c];
+                    }
                     avg_out = avg_out / (no as f64);
                     let ref_out = avg_out - avg_in;
 
-                    let push_oriented = |tris: &mut Vec<[usize; 3]>, verts: &[Vec3], mut a: usize, mut b: usize, c: usize| {
+                    let push_oriented = |tris: &mut Vec<[usize; 3]>,
+                                         verts: &[Vec3],
+                                         mut a: usize,
+                                         mut b: usize,
+                                         c: usize| {
                         if a == b || b == c || c == a {
                             return;
                         }
@@ -366,26 +405,116 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
                         // 1 inside (i0), 3 outside (o0, o1, o2) -> 1 triangle
                         let i0 = inside[0];
                         let (o0, o1, o2) = (outside[0], outside[1], outside[2]);
-                        let v0 = interp_vert(&mut out_verts, &mut edge_vert, ck[i0], ck[o0], cp[i0], cp[o0], cf[i0], cf[o0]);
-                        let v1 = interp_vert(&mut out_verts, &mut edge_vert, ck[i0], ck[o1], cp[i0], cp[o1], cf[i0], cf[o1]);
-                        let v2 = interp_vert(&mut out_verts, &mut edge_vert, ck[i0], ck[o2], cp[i0], cp[o2], cf[i0], cf[o2]);
+                        let v0 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i0],
+                            ck[o0],
+                            cp[i0],
+                            cp[o0],
+                            cf[i0],
+                            cf[o0],
+                        );
+                        let v1 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i0],
+                            ck[o1],
+                            cp[i0],
+                            cp[o1],
+                            cf[i0],
+                            cf[o1],
+                        );
+                        let v2 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i0],
+                            ck[o2],
+                            cp[i0],
+                            cp[o2],
+                            cf[i0],
+                            cf[o2],
+                        );
                         push_oriented(&mut out_tris, &out_verts, v0, v1, v2);
                     } else if ni == 3 {
                         // 3 inside (i0, i1, i2), 1 outside (o0) -> 1 triangle
                         let o0 = outside[0];
                         let (i0, i1, i2) = (inside[0], inside[1], inside[2]);
-                        let v0 = interp_vert(&mut out_verts, &mut edge_vert, ck[i0], ck[o0], cp[i0], cp[o0], cf[i0], cf[o0]);
-                        let v1 = interp_vert(&mut out_verts, &mut edge_vert, ck[i1], ck[o0], cp[i1], cp[o0], cf[i1], cf[o0]);
-                        let v2 = interp_vert(&mut out_verts, &mut edge_vert, ck[i2], ck[o0], cp[i2], cp[o0], cf[i2], cf[o0]);
+                        let v0 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i0],
+                            ck[o0],
+                            cp[i0],
+                            cp[o0],
+                            cf[i0],
+                            cf[o0],
+                        );
+                        let v1 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i1],
+                            ck[o0],
+                            cp[i1],
+                            cp[o0],
+                            cf[i1],
+                            cf[o0],
+                        );
+                        let v2 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i2],
+                            ck[o0],
+                            cp[i2],
+                            cp[o0],
+                            cf[i2],
+                            cf[o0],
+                        );
                         push_oriented(&mut out_tris, &out_verts, v0, v1, v2);
                     } else {
                         // 2 inside (i0, i1), 2 outside (o0, o1) -> quad (v00, v01, v11, v10) -> 2 triangles
                         let (i0, i1) = (inside[0], inside[1]);
                         let (o0, o1) = (outside[0], outside[1]);
-                        let v00 = interp_vert(&mut out_verts, &mut edge_vert, ck[i0], ck[o0], cp[i0], cp[o0], cf[i0], cf[o0]);
-                        let v01 = interp_vert(&mut out_verts, &mut edge_vert, ck[i0], ck[o1], cp[i0], cp[o1], cf[i0], cf[o1]);
-                        let v11 = interp_vert(&mut out_verts, &mut edge_vert, ck[i1], ck[o1], cp[i1], cp[o1], cf[i1], cf[o1]);
-                        let v10 = interp_vert(&mut out_verts, &mut edge_vert, ck[i1], ck[o0], cp[i1], cp[o0], cf[i1], cf[o0]);
+                        let v00 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i0],
+                            ck[o0],
+                            cp[i0],
+                            cp[o0],
+                            cf[i0],
+                            cf[o0],
+                        );
+                        let v01 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i0],
+                            ck[o1],
+                            cp[i0],
+                            cp[o1],
+                            cf[i0],
+                            cf[o1],
+                        );
+                        let v11 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i1],
+                            ck[o1],
+                            cp[i1],
+                            cp[o1],
+                            cf[i1],
+                            cf[o1],
+                        );
+                        let v10 = interp_vert(
+                            &mut out_verts,
+                            &mut edge_vert,
+                            ck[i1],
+                            ck[o0],
+                            cp[i1],
+                            cp[o0],
+                            cf[i1],
+                            cf[o0],
+                        );
                         push_oriented(&mut out_tris, &out_verts, v00, v01, v11);
                         push_oriented(&mut out_tris, &out_verts, v00, v11, v10);
                     }
@@ -601,13 +730,29 @@ pub fn voxel_remesh(mesh: &mut Mesh, res: usize, smooth_iters: usize, project: b
     }
 
     // Transfer multi-material & named part labels from nearest source triangle via BVH (parallel)
-    let mut new_mats = if keep_mats { Vec::with_capacity(out_tris.len()) } else { Vec::new() };
-    let mut new_parts = if keep_parts { Vec::with_capacity(out_tris.len()) } else { Vec::new() };
+    let mut new_mats = if keep_mats {
+        Vec::with_capacity(out_tris.len())
+    } else {
+        Vec::new()
+    };
+    let mut new_parts = if keep_parts {
+        Vec::with_capacity(out_tris.len())
+    } else {
+        Vec::new()
+    };
     if let Some(ref sbvh) = src_bvh {
         if !sbvh.is_empty() {
             let chunks = par_ranges(out_tris.len(), 256, |ts, te| {
-                let mut lm = if keep_mats { Vec::with_capacity(te - ts) } else { Vec::new() };
-                let mut lp = if keep_parts { Vec::with_capacity(te - ts) } else { Vec::new() };
+                let mut lm = if keep_mats {
+                    Vec::with_capacity(te - ts)
+                } else {
+                    Vec::new()
+                };
+                let mut lp = if keep_parts {
+                    Vec::with_capacity(te - ts)
+                } else {
+                    Vec::new()
+                };
                 for &t in &out_tris[ts..te] {
                     let c = (out_verts[t[0]] + out_verts[t[1]] + out_verts[t[2]]) * (1.0 / 3.0);
                     let src_ti = sbvh.closest_point(c).map(|(_, _, ti, _)| ti).unwrap_or(0);

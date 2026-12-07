@@ -1,9 +1,9 @@
-use std::sync::Arc;
 use crate::form::{AuditReport, FairReport, StabilizeReport};
 use crate::local::LocalRemeshReport;
 use crate::math::{Aabb, Vec2, Vec3};
 use crate::physics::PhysicsReport;
 use crate::quad::QuadReport;
+use std::sync::Arc;
 
 #[derive(Debug, Clone)]
 pub struct Texture2D {
@@ -16,7 +16,10 @@ pub struct Texture2D {
 impl Texture2D {
     /// Bilinearly sample texture at glTF UV `(u, v)` (`u` left->right, `v` top->bottom in `[0,1]`).
     pub fn sample_bilinear(&self, u: f64, v: f64) -> [f64; 4] {
-        if self.width == 0 || self.height == 0 || self.rgba.len() < (self.width * self.height * 4) as usize {
+        if self.width == 0
+            || self.height == 0
+            || self.rgba.len() < (self.width * self.height * 4) as usize
+        {
             return [0.74, 0.78, 0.84, 1.0];
         }
         let u = u.rem_euclid(1.0);
@@ -295,7 +298,11 @@ impl Mesh {
             }
             let ti32 = ti as u32;
             for (u, v) in [(t[0], t[1]), (t[1], t[2]), (t[2], t[0])] {
-                let (lo, hi, fwd) = if u < v { (u as u64, v as u64, 0u32) } else { (v as u64, u as u64, 1u32 << 31) };
+                let (lo, hi, fwd) = if u < v {
+                    (u as u64, v as u64, 0u32)
+                } else {
+                    (v as u64, u as u64, 1u32 << 31)
+                };
                 half_edges.push(((lo << 32) | hi, ti32 | fwd));
             }
         }
@@ -375,7 +382,11 @@ impl Mesh {
                 }
             }
         }
-        let valence_irregularity = if v_used > 0 { v_irreg as f64 / v_used as f64 } else { 0.0 };
+        let valence_irregularity = if v_used > 0 {
+            v_irreg as f64 / v_used as f64
+        } else {
+            0.0
+        };
 
         // Kiln Appendix A.3 SL/1k: isolated boundary-graph components of 3..=8 verts where every vert has boundary degree 2.
         let small_loops = if boundary_pairs.is_empty() {
@@ -437,12 +448,14 @@ impl Mesh {
 /// Count isolated connected components in the boundary-edge graph with 3..=8 vertices
 /// where every vertex has boundary degree 2 (Kiln Appendix A.3 `SL/1k`).
 fn count_small_boundary_loops(edges: &[(usize, usize)]) -> usize {
-    let mut adj: std::collections::HashMap<usize, Vec<usize>> = std::collections::HashMap::with_capacity(edges.len());
+    let mut adj: std::collections::HashMap<usize, Vec<usize>> =
+        std::collections::HashMap::with_capacity(edges.len());
     for &(u, v) in edges {
         adj.entry(u).or_default().push(v);
         adj.entry(v).or_default().push(u);
     }
-    let mut visited: std::collections::HashSet<usize> = std::collections::HashSet::with_capacity(adj.len());
+    let mut visited: std::collections::HashSet<usize> =
+        std::collections::HashSet::with_capacity(adj.len());
     let mut small_loops = 0usize;
     let mut stack: Vec<usize> = Vec::new();
     for &start in adj.keys() {
@@ -677,12 +690,33 @@ pub fn generate_scan_fixture(
             // Concave L-shaped throne/chair: seat + tall backrest + 4 legs (merged via weld)
             // Build as a single connected grid-compatible concave solid or multi-part shell
             // Seat (z: 0.45..0.55)
-            append_subdiv_box(&mut mesh, Vec3::new(-0.35, -0.35, 0.45), Vec3::new(0.35, 0.35, 0.55), s, s, 2);
+            append_subdiv_box(
+                &mut mesh,
+                Vec3::new(-0.35, -0.35, 0.45),
+                Vec3::new(0.35, 0.35, 0.55),
+                s,
+                s,
+                2,
+            );
             // Backrest (y: 0.25..0.35, z: 0.55..1.15)
-            append_subdiv_box(&mut mesh, Vec3::new(-0.35, 0.25, 0.55), Vec3::new(0.35, 0.35, 1.15), s, 2, s);
+            append_subdiv_box(
+                &mut mesh,
+                Vec3::new(-0.35, 0.25, 0.55),
+                Vec3::new(0.35, 0.35, 1.15),
+                s,
+                2,
+                s,
+            );
             // 4 legs
             for &(lx, ly) in &[(-0.32, -0.32), (0.24, -0.32), (-0.32, 0.24), (0.24, 0.24)] {
-                append_subdiv_box(&mut mesh, Vec3::new(lx, ly, 0.0), Vec3::new(lx + 0.08, ly + 0.08, 0.45), 2, 2, s);
+                append_subdiv_box(
+                    &mut mesh,
+                    Vec3::new(lx, ly, 0.0),
+                    Vec3::new(lx + 0.08, ly + 0.08, 0.45),
+                    2,
+                    2,
+                    s,
+                );
             }
         }
         "arch" | "bridge" => {
@@ -692,9 +726,7 @@ pub fn generate_scan_fixture(
             let xs = [-1.2, -0.6, 0.0, 0.6, 1.2];
             let ys = [-0.4, 0.0, 0.4];
             let zs = [0.0, 0.6, 1.2, 1.8, 2.3];
-            let filled = |ix: usize, iz: usize| -> bool {
-                iz == 3 || ix == 0 || ix == 3
-            };
+            let filled = |ix: usize, iz: usize| -> bool { iz == 3 || ix == 0 || ix == 3 };
             let add_quad = |m: &mut Mesh, a: Vec3, b: Vec3, c: Vec3, d: Vec3| {
                 // Subdivide quad into 2x2 for rich decimation testing
                 let sub = 2usize;
@@ -720,28 +752,66 @@ pub fn generate_scan_fixture(
             for ix in 0..4 {
                 for iy in 0..2 {
                     for iz in 0..4 {
-                        if !filled(ix, iz) { continue; }
+                        if !filled(ix, iz) {
+                            continue;
+                        }
                         let (x0, x1) = (xs[ix], xs[ix + 1]);
                         let (y0, y1) = (ys[iy], ys[iy + 1]);
                         let (z0, z1) = (zs[iz], zs[iz + 1]);
                         // Emit only exterior faces where neighbor cell is empty
                         if ix == 0 || !filled(ix - 1, iz) {
-                            add_quad(&mut mesh, Vec3::new(x0, y1, z0), Vec3::new(x0, y0, z0), Vec3::new(x0, y0, z1), Vec3::new(x0, y1, z1));
+                            add_quad(
+                                &mut mesh,
+                                Vec3::new(x0, y1, z0),
+                                Vec3::new(x0, y0, z0),
+                                Vec3::new(x0, y0, z1),
+                                Vec3::new(x0, y1, z1),
+                            );
                         }
                         if ix == 3 || !filled(ix + 1, iz) {
-                            add_quad(&mut mesh, Vec3::new(x1, y0, z0), Vec3::new(x1, y1, z0), Vec3::new(x1, y1, z1), Vec3::new(x1, y0, z1));
+                            add_quad(
+                                &mut mesh,
+                                Vec3::new(x1, y0, z0),
+                                Vec3::new(x1, y1, z0),
+                                Vec3::new(x1, y1, z1),
+                                Vec3::new(x1, y0, z1),
+                            );
                         }
                         if iy == 0 {
-                            add_quad(&mut mesh, Vec3::new(x0, y0, z0), Vec3::new(x1, y0, z0), Vec3::new(x1, y0, z1), Vec3::new(x0, y0, z1));
+                            add_quad(
+                                &mut mesh,
+                                Vec3::new(x0, y0, z0),
+                                Vec3::new(x1, y0, z0),
+                                Vec3::new(x1, y0, z1),
+                                Vec3::new(x0, y0, z1),
+                            );
                         }
                         if iy == 1 {
-                            add_quad(&mut mesh, Vec3::new(x1, y1, z0), Vec3::new(x0, y1, z0), Vec3::new(x0, y1, z1), Vec3::new(x1, y1, z1));
+                            add_quad(
+                                &mut mesh,
+                                Vec3::new(x1, y1, z0),
+                                Vec3::new(x0, y1, z0),
+                                Vec3::new(x0, y1, z1),
+                                Vec3::new(x1, y1, z1),
+                            );
                         }
                         if iz == 0 || !filled(ix, iz - 1) {
-                            add_quad(&mut mesh, Vec3::new(x0, y1, z0), Vec3::new(x1, y1, z0), Vec3::new(x1, y0, z0), Vec3::new(x0, y0, z0));
+                            add_quad(
+                                &mut mesh,
+                                Vec3::new(x0, y1, z0),
+                                Vec3::new(x1, y1, z0),
+                                Vec3::new(x1, y0, z0),
+                                Vec3::new(x0, y0, z0),
+                            );
                         }
                         if iz == 3 || !filled(ix, iz + 1) {
-                            add_quad(&mut mesh, Vec3::new(x0, y0, z1), Vec3::new(x1, y0, z1), Vec3::new(x1, y1, z1), Vec3::new(x0, y1, z1));
+                            add_quad(
+                                &mut mesh,
+                                Vec3::new(x0, y0, z1),
+                                Vec3::new(x1, y0, z1),
+                                Vec3::new(x1, y1, z1),
+                                Vec3::new(x0, y1, z1),
+                            );
                         }
                     }
                 }
@@ -765,8 +835,16 @@ pub fn generate_scan_fixture(
                     } else {
                         0.85 + 0.18 * (3.0 * th + 2.0 * phi).sin() * sp + 0.10 * (5.0 * phi).cos()
                     };
-                    let z_scale = if kind.eq_ignore_ascii_case("statue") { 1.4 } else { 0.9 };
-                    pts.push(Vec3::new(rad * sp * th.cos(), rad * sp * th.sin(), rad * cp * z_scale));
+                    let z_scale = if kind.eq_ignore_ascii_case("statue") {
+                        1.4
+                    } else {
+                        0.9
+                    };
+                    pts.push(Vec3::new(
+                        rad * sp * th.cos(),
+                        rad * sp * th.sin(),
+                        rad * cp * z_scale,
+                    ));
                 }
             }
             let bot_idx = pts.len();
@@ -796,9 +874,20 @@ pub fn generate_scan_fixture(
             }
         }
         "crate" | "box" => {
-            append_subdiv_box(&mut mesh, Vec3::new(-0.5, -0.5, 0.0), Vec3::new(0.5, 0.5, 1.0), s, s, s);
+            append_subdiv_box(
+                &mut mesh,
+                Vec3::new(-0.5, -0.5, 0.0),
+                Vec3::new(0.5, 0.5, 1.0),
+                s,
+                s,
+                s,
+            );
         }
-        other => return Err(format!("unknown scan fixture '{other}' (use rock, statue, arch, chair, crate)")),
+        other => {
+            return Err(format!(
+                "unknown scan fixture '{other}' (use rock, statue, arch, chair, crate)"
+            ))
+        }
     }
 
     // Weld base procedural seam vertices before applying realistic scan noise/holes/debris
@@ -842,7 +931,11 @@ pub fn generate_scan_fixture(
     // Add stray floating photogrammetry debris tetrahedra outside the main mesh
     for f in 0..floaters {
         let angle = (f as f64) * 1.618 * std::f64::consts::TAU;
-        let c = Vec3::new(angle.cos() * 2.1, angle.sin() * 2.1, 0.4 + 0.5 * rng.next_f64());
+        let c = Vec3::new(
+            angle.cos() * 2.1,
+            angle.sin() * 2.1,
+            0.4 + 0.5 * rng.next_f64(),
+        );
         let r = 0.03 + 0.02 * rng.next_f64();
         let b = mesh.verts.len();
         mesh.verts.push(c + Vec3::new(0.0, 0.0, r));

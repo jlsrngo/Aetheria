@@ -139,4 +139,3 @@ pub async fn run_direct_prompt(workspace_dir: &str, prompt_text: &str) -> String
     let session_id = format!("ses_tg_{}", now_ms());
     run_session_prompt_sync(&session_id, workspace_dir, prompt_text, None).await
 }
-

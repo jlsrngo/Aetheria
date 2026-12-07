@@ -170,13 +170,17 @@ pub fn audit_rendered_frame(
         issues.push(format!("underexposed/black frame ({black_pct:.1}% black)"));
     }
     if blown_pct > 45.0 {
-        issues.push(format!("overexposed/blown highlights ({blown_pct:.1}% blown)"));
+        issues.push(format!(
+            "overexposed/blown highlights ({blown_pct:.1}% blown)"
+        ));
     }
     if object_ids.is_some() && foreground_px == 0 {
         issues.push("no foreground object visible in camera frustum".into());
     }
     if border_clipped_pixels > 0 {
-        issues.push(format!("subject clipped at viewport border ({border_clipped_pixels} px)"));
+        issues.push(format!(
+            "subject clipped at viewport border ({border_clipped_pixels} px)"
+        ));
     }
 
     let passed = issues.is_empty();
@@ -226,11 +230,7 @@ pub fn tonemap_pbr_neutral(rgb: [f32; 3]) -> [f32; 3] {
     let desaturation: f32 = 0.15;
 
     let x = c[0].min(c[1]).min(c[2]);
-    let offset = if x < 0.08 {
-        x - 6.25 * x * x
-    } else {
-        0.04
-    };
+    let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
     c[0] -= offset;
     c[1] -= offset;
     c[2] -= offset;
@@ -275,7 +275,8 @@ pub fn tonemap_agx(rgb: [f32; 3], punchy: bool) -> [f32; 3] {
         let x = (logv - MIN_EV) / (MAX_EV - MIN_EV);
         let x2 = x * x;
         let x4 = x2 * x2;
-        *ch = (15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x + 0.4298 * x2
+        *ch = (15.5 * x4 * x2 - 40.14 * x4 * x + 31.96 * x4 - 6.868 * x2 * x
+            + 0.4298 * x2
             + 0.1191 * x
             - 0.00232)
             .clamp(0.0, 1.0);

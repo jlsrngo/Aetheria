@@ -236,7 +236,11 @@ pub fn render_rig_film_mp4_sync(
         .arg("-crf")
         .arg("20");
     if audio_vo_path.is_some() {
-        cmd.arg("-c:a").arg("aac").arg("-b:a").arg("128k").arg("-shortest");
+        cmd.arg("-c:a")
+            .arg("aac")
+            .arg("-b:a")
+            .arg("128k")
+            .arg("-shortest");
     }
     cmd.arg("-movflags")
         .arg("+faststart")
@@ -360,13 +364,24 @@ pub async fn handle_rig_preview(Query(q): Query<RigPreviewQuery>) -> impl IntoRe
     };
 
     let w = q.w.unwrap_or(640).clamp(64, 1920);
-    let h = q.h.unwrap_or_else(|| ((w as f32 * spec.height as f32) / spec.width.max(1) as f32).round() as u32).clamp(64, 1920);
+    let h =
+        q.h.unwrap_or_else(|| {
+            ((w as f32 * spec.height as f32) / spec.width.max(1) as f32).round() as u32
+        })
+        .clamp(64, 1920);
     let t = q.t.max(0.0);
 
-    match tokio::task::spawn_blocking(move || render_rig_preview_png_sync(spec, Some(proj_root), t, w, h)).await {
+    match tokio::task::spawn_blocking(move || {
+        render_rig_preview_png_sync(spec, Some(proj_root), t, w, h)
+    })
+    .await
+    {
         Ok(Ok(png)) => (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")],
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
             png,
         )
             .into_response(),
@@ -412,14 +427,23 @@ pub async fn handle_rig_preview_post(Json(req): Json<RigPreviewPostRequest>) -> 
     let w = req.w.unwrap_or(640).clamp(64, 1920);
     let h = req
         .h
-        .unwrap_or_else(|| ((w as f32 * spec.height as f32) / spec.width.max(1) as f32).round() as u32)
+        .unwrap_or_else(|| {
+            ((w as f32 * spec.height as f32) / spec.width.max(1) as f32).round() as u32
+        })
         .clamp(64, 1920);
     let t = req.t.max(0.0);
 
-    match tokio::task::spawn_blocking(move || render_rig_preview_png_sync(spec, Some(proj_root), t, w, h)).await {
+    match tokio::task::spawn_blocking(move || {
+        render_rig_preview_png_sync(spec, Some(proj_root), t, w, h)
+    })
+    .await
+    {
         Ok(Ok(png)) => (
             StatusCode::OK,
-            [(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-store")],
+            [
+                (header::CONTENT_TYPE, "image/png"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
             png,
         )
             .into_response(),
@@ -462,7 +486,13 @@ pub async fn handle_rig_render(Json(req): Json<RigRenderRequest>) -> impl IntoRe
         .as_deref()
         .map(str::trim)
         .filter(|s| !s.is_empty())
-        .map(|s| if s.ends_with(".mp4") { s.to_string() } else { format!("{}.mp4", s) })
+        .map(|s| {
+            if s.ends_with(".mp4") {
+                s.to_string()
+            } else {
+                format!("{}.mp4", s)
+            }
+        })
         .unwrap_or_else(|| format!("rig-{}.mp4", now_ms()));
 
     let ws_str = ws_root.to_string_lossy().to_string();
@@ -478,7 +508,11 @@ pub async fn handle_rig_render(Json(req): Json<RigRenderRequest>) -> impl IntoRe
         Err(e) => return (StatusCode::BAD_REQUEST, Json(json!({ "error": e }))).into_response(),
     };
 
-    match tokio::task::spawn_blocking(move || render_rig_film_mp4_sync(spec, Some(proj_root), &output_path)).await {
+    match tokio::task::spawn_blocking(move || {
+        render_rig_film_mp4_sync(spec, Some(proj_root), &output_path)
+    })
+    .await
+    {
         Ok(Ok(res)) => (StatusCode::OK, Json(json!({ "data": res }))).into_response(),
         Ok(Err(e)) => {
             let status = if e.contains("[PERIKSA]") || e.contains("escapes isolated workspace") {
@@ -508,7 +542,9 @@ mod tests {
         };
         let out_mp4 = std::env::var("aetheria_render_DEMO_MP4")
             .map(PathBuf::from)
-            .unwrap_or_else(|_| std::env::temp_dir().join(format!("aetheria_render_demo12s_{}.mp4", now_ms())));
+            .unwrap_or_else(|_| {
+                std::env::temp_dir().join(format!("aetheria_render_demo12s_{}.mp4", now_ms()))
+            });
         let cleanup = std::env::var("aetheria_render_DEMO_MP4").is_err();
 
         let spec = aetheria_render::demo_12s_film_spec();
@@ -528,7 +564,11 @@ mod tests {
         assert_eq!(res.total_frames, 288);
         assert!(out_mp4.is_file());
         let bytes = std::fs::metadata(&out_mp4).expect("mp4 meta").len();
-        assert!(bytes > 50_000, "expected non-trivial mp4 size, got {} bytes", bytes);
+        assert!(
+            bytes > 50_000,
+            "expected non-trivial mp4 size, got {} bytes",
+            bytes
+        );
         if cleanup {
             let _ = std::fs::remove_file(&out_mp4);
         }

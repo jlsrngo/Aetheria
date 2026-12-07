@@ -69,9 +69,7 @@ pub(crate) fn record_and_check_preview_changed(
     project_key: &str,
     digests: Vec<String>,
 ) -> Option<bool> {
-    let changed = store
-        .get(project_key)
-        .map(|prev| *prev != digests);
+    let changed = store.get(project_key).map(|prev| *prev != digests);
     store.insert(project_key.to_string(), digests);
     changed
 }
@@ -100,7 +98,9 @@ pub(crate) fn is_hybrid_or_standalone_html_film(film_root: &Path) -> bool {
     let manifest_path = film_root.join("film.json");
     if manifest_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-            if let Ok(manifest) = serde_json::from_str::<crate::tool::film_scaffold::FilmManifestJson>(&raw) {
+            if let Ok(manifest) =
+                serde_json::from_str::<crate::tool::film_scaffold::FilmManifestJson>(&raw)
+            {
                 if manifest
                     .stage_mode
                     .as_deref()
@@ -114,25 +114,28 @@ pub(crate) fn is_hybrid_or_standalone_html_film(film_root: &Path) -> bool {
     let index_path = film_root.join("index.html");
     if index_path.is_file() {
         if let Ok(html) = std::fs::read_to_string(&index_path) {
-            let local_scripts: Vec<String> = crate::tool::film_feedback::extract_local_script_srcs(&html)
-                .into_iter()
-                .filter(|rel| {
-                    !rel.eq_ignore_ascii_case("script/aetheria-motion.js")
-                        && !super::builtin_runtime::is_builtin_post_path(rel)
-                        && !super::builtin_runtime::is_builtin_stage_path(rel)
-                        && !super::builtin_runtime::is_builtin_tracks_path(rel)
-                        && !super::builtin_runtime::is_builtin_behaviors_path(rel)
-                        && !super::builtin_runtime::is_builtin_shapes_text_path(rel)
-                        && !super::builtin_runtime::is_builtin_story_camera_path(rel)
-                        && !super::builtin_runtime::is_builtin_three_path(rel)
-                })
-                .collect();
+            let local_scripts: Vec<String> =
+                crate::tool::film_feedback::extract_local_script_srcs(&html)
+                    .into_iter()
+                    .filter(|rel| {
+                        !rel.eq_ignore_ascii_case("script/aetheria-motion.js")
+                            && !super::builtin_runtime::is_builtin_post_path(rel)
+                            && !super::builtin_runtime::is_builtin_stage_path(rel)
+                            && !super::builtin_runtime::is_builtin_tracks_path(rel)
+                            && !super::builtin_runtime::is_builtin_behaviors_path(rel)
+                            && !super::builtin_runtime::is_builtin_shapes_text_path(rel)
+                            && !super::builtin_runtime::is_builtin_story_camera_path(rel)
+                            && !super::builtin_runtime::is_builtin_three_path(rel)
+                    })
+                    .collect();
             return local_scripts.is_empty();
         }
     }
     if manifest_path.is_file() {
         if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-            if let Ok(manifest) = serde_json::from_str::<crate::tool::film_scaffold::FilmManifestJson>(&raw) {
+            if let Ok(manifest) =
+                serde_json::from_str::<crate::tool::film_scaffold::FilmManifestJson>(&raw)
+            {
                 if !manifest.scenes.is_empty() {
                     return false;
                 }
@@ -158,7 +161,8 @@ pub(crate) fn film_uses_workspace_img_asset(film_root: &Path) -> bool {
     if let Ok(entries) = std::fs::read_dir(film_root.join("script")) {
         for entry in entries.flatten() {
             let p = entry.path();
-            if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("js") && scan_file(&p) {
+            if p.is_file() && p.extension().and_then(|e| e.to_str()) == Some("js") && scan_file(&p)
+            {
                 return true;
             }
         }
@@ -241,7 +245,11 @@ pub(crate) fn validate_render_at_eval_response(
             timestamp, desc
         ));
     }
-    if eval_resp.pointer("/result/value/ok").and_then(Value::as_bool) == Some(false) {
+    if eval_resp
+        .pointer("/result/value/ok")
+        .and_then(Value::as_bool)
+        == Some(false)
+    {
         let msg = eval_resp
             .pointer("/result/value/error")
             .and_then(Value::as_str)
@@ -290,7 +298,10 @@ pub(crate) fn normalize_preview_timestamps_with_cap(
 
     for t in candidates {
         let clamped = ((t.min(max_t) * 1000.0).round()) / 1000.0;
-        if !out.iter().any(|existing: &f64| (*existing - clamped).abs() < 0.02) {
+        if !out
+            .iter()
+            .any(|existing: &f64| (*existing - clamped).abs() < 0.02)
+        {
             out.push(clamped);
         }
     }
@@ -315,7 +326,13 @@ pub(crate) fn resolve_default_preview_timestamps(
     } else {
         14
     };
-    let _ = (should_compare, has_reference, ref_root, film_root, align_budget);
+    let _ = (
+        should_compare,
+        has_reference,
+        ref_root,
+        film_root,
+        align_budget,
+    );
     if requested_timestamps.is_empty() && !story_midpoints.is_empty() {
         return story_midpoints
             .iter()
@@ -478,7 +495,8 @@ async fn run_cdp_preview_capture(
     } else {
         MAX_PREVIEW_FRAMES
     };
-    let timestamps = normalize_preview_timestamps_with_cap(&effective_requested, meta.duration, ts_cap);
+    let timestamps =
+        normalize_preview_timestamps_with_cap(&effective_requested, meta.duration, ts_cap);
     let _ = tokio::fs::create_dir_all(args.preview_dir).await;
 
     let isolate_js = if args.options.forced_scene_id.is_some() {
@@ -549,15 +567,12 @@ async fn run_cdp_preview_capture(
             .call("Page.captureScreenshot", shot_params)
             .await
             .map_err(CdpAttemptError::WarmTransport)?;
-        let b64 = shot
-            .get("data")
-            .and_then(Value::as_str)
-            .ok_or_else(|| {
-                CdpAttemptError::WarmTransport(format!(
-                    "CDP screenshot missing base64 payload at t={:.2}s",
-                    ts
-                ))
-            })?;
+        let b64 = shot.get("data").and_then(Value::as_str).ok_or_else(|| {
+            CdpAttemptError::WarmTransport(format!(
+                "CDP screenshot missing base64 payload at t={:.2}s",
+                ts
+            ))
+        })?;
         let jpeg_bytes = B64.decode(b64).map_err(|e| {
             CdpAttemptError::FilmFailure(format!(
                 "Failed decoding CDP screenshot at t={:.2}s: {}",
@@ -605,9 +620,10 @@ async fn run_cdp_preview_capture(
         }
     }
 
-    let (shot_state, shot_report_val, failed_shots, sheet_data_url, contact_sheet_rel) =
-        if args.has_story_json {
-            let shot_state = cdp
+    let (shot_state, shot_report_val, failed_shots, sheet_data_url, contact_sheet_rel) = if args
+        .has_story_json
+    {
+        let shot_state = cdp
                 .call(
                     "Runtime.evaluate",
                     json!({
@@ -620,53 +636,48 @@ async fn run_cdp_preview_capture(
                 .and_then(|v| v.pointer("/result/value").cloned())
                 .unwrap_or_else(|| json!({ "shotReport": {}, "storyStats": null, "directorWarnings": [], "storyWarnings": [], "audioEventsCount": 0 }));
 
-            let shot_report_val = shot_state
-                .get("shotReport")
-                .cloned()
-                .unwrap_or_else(|| json!({}));
-            let mut failed_shots: Vec<String> = Vec::new();
-            if let Some(map) = shot_report_val.as_object() {
-                for (sid, srep) in map {
-                    let in_safe = srep
-                        .get("focusBboxInSafeZone")
-                        .and_then(Value::as_bool)
-                        .unwrap_or(false);
-                    let has_errs = srep
-                        .get("errors")
-                        .and_then(Value::as_array)
-                        .is_some_and(|a| !a.is_empty());
-                    if !in_safe || has_errs {
-                        failed_shots.push(sid.clone());
-                    }
+        let shot_report_val = shot_state
+            .get("shotReport")
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let mut failed_shots: Vec<String> = Vec::new();
+        if let Some(map) = shot_report_val.as_object() {
+            for (sid, srep) in map {
+                let in_safe = srep
+                    .get("focusBboxInSafeZone")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(false);
+                let has_errs = srep
+                    .get("errors")
+                    .and_then(Value::as_array)
+                    .is_some_and(|a| !a.is_empty());
+                if !in_safe || has_errs {
+                    failed_shots.push(sid.clone());
                 }
-                failed_shots.sort();
             }
+            failed_shots.sort();
+        }
 
-            let mut sheet_items = Vec::with_capacity(frames.len());
-            for (i, fr) in frames.iter().enumerate() {
-                let sid = args
-                    .story_midpoints
-                    .get(i)
-                    .map(|(id, _)| id.clone())
-                    .unwrap_or_else(|| format!("shot{}", i + 1));
-                let phase = args
-                    .story_phase_labels
-                    .get(i)
-                    .copied()
-                    .unwrap_or("");
-                let srep = shot_report_val.get(&sid).cloned().unwrap_or(Value::Null);
-                sheet_items.push(json!({
-                    "shotId": sid,
-                    "phase": phase,
-                    "t": fr.timestamp,
-                    "dataUrl": fr.data_url,
-                    "report": srep
-                }));
-            }
-            let items_json =
-                serde_json::to_string(&sheet_items).unwrap_or_else(|_| "[]".to_string());
-            let stitch_expr = format!(
-                r#"((items, W, H) => new Promise(async (resolve) => {{
+        let mut sheet_items = Vec::with_capacity(frames.len());
+        for (i, fr) in frames.iter().enumerate() {
+            let sid = args
+                .story_midpoints
+                .get(i)
+                .map(|(id, _)| id.clone())
+                .unwrap_or_else(|| format!("shot{}", i + 1));
+            let phase = args.story_phase_labels.get(i).copied().unwrap_or("");
+            let srep = shot_report_val.get(&sid).cloned().unwrap_or(Value::Null);
+            sheet_items.push(json!({
+                "shotId": sid,
+                "phase": phase,
+                "t": fr.timestamp,
+                "dataUrl": fr.data_url,
+                "report": srep
+            }));
+        }
+        let items_json = serde_json::to_string(&sheet_items).unwrap_or_else(|_| "[]".to_string());
+        let stitch_expr = format!(
+            r#"((items, W, H) => new Promise(async (resolve) => {{
                     try {{
                         const cols = Math.min(3, Math.max(1, items.length));
                         const rows = Math.ceil(items.length / cols);
@@ -721,62 +732,70 @@ async fn run_cdp_preview_capture(
                         resolve('');
                     }}
                 }}))({items_json}, {w}, {h})"#,
-                items_json = items_json,
-                w = meta.width,
-                h = meta.height
-            );
+            items_json = items_json,
+            w = meta.width,
+            h = meta.height
+        );
 
-            let sheet_data_url = cdp
-                .call(
-                    "Runtime.evaluate",
-                    json!({ "expression": stitch_expr, "awaitPromise": true, "returnByValue": true }),
-                )
-                .await
-                .ok()
-                .and_then(|v| {
-                    v.pointer("/result/value")
-                        .and_then(Value::as_str)
-                        .map(str::to_string)
-                })
-                .filter(|s| s.starts_with("data:image/jpeg;base64,"));
+        let sheet_data_url = cdp
+            .call(
+                "Runtime.evaluate",
+                json!({ "expression": stitch_expr, "awaitPromise": true, "returnByValue": true }),
+            )
+            .await
+            .ok()
+            .and_then(|v| {
+                v.pointer("/result/value")
+                    .and_then(Value::as_str)
+                    .map(str::to_string)
+            })
+            .filter(|s| s.starts_with("data:image/jpeg;base64,"));
 
-            let mut contact_sheet_rel: Option<String> = None;
-            if let Some(ref url) = sheet_data_url {
-                if let Some(b64_part) = url.strip_prefix("data:image/jpeg;base64,") {
-                    if let Ok(bytes) = B64.decode(b64_part) {
-                        let sheet_filename = if args.options.frames_per_shot == Some(9) {
-                            let target_id = args
-                                .story_midpoints
-                                .first()
-                                .map(|(id, _)| id.as_str())
-                                .unwrap_or("shot1");
-                            let clean: String = target_id
-                                .chars()
-                                .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
-                                .collect();
-                            format!("strip_{}.jpg", if clean.is_empty() { "shot1" } else { &clean })
-                        } else {
-                            "contact_sheet.jpg".to_string()
-                        };
-                        let sheet_path = args.preview_dir.join(&sheet_filename);
-                        if tokio::fs::write(&sheet_path, &bytes).await.is_ok() {
-                            contact_sheet_rel =
-                                Some(format!(".aetheria/preview/{}", sheet_filename));
-                        }
+        let mut contact_sheet_rel: Option<String> = None;
+        if let Some(ref url) = sheet_data_url {
+            if let Some(b64_part) = url.strip_prefix("data:image/jpeg;base64,") {
+                if let Ok(bytes) = B64.decode(b64_part) {
+                    let sheet_filename = if args.options.frames_per_shot == Some(9) {
+                        let target_id = args
+                            .story_midpoints
+                            .first()
+                            .map(|(id, _)| id.as_str())
+                            .unwrap_or("shot1");
+                        let clean: String = target_id
+                            .chars()
+                            .map(|c| {
+                                if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                                    c
+                                } else {
+                                    '_'
+                                }
+                            })
+                            .collect();
+                        format!(
+                            "strip_{}.jpg",
+                            if clean.is_empty() { "shot1" } else { &clean }
+                        )
+                    } else {
+                        "contact_sheet.jpg".to_string()
+                    };
+                    let sheet_path = args.preview_dir.join(&sheet_filename);
+                    if tokio::fs::write(&sheet_path, &bytes).await.is_ok() {
+                        contact_sheet_rel = Some(format!(".aetheria/preview/{}", sheet_filename));
                     }
                 }
             }
+        }
 
-            (
-                Some(shot_state),
-                shot_report_val,
-                failed_shots,
-                sheet_data_url,
-                contact_sheet_rel,
-            )
-        } else {
-            (None, json!({}), Vec::new(), None, None)
-        };
+        (
+            Some(shot_state),
+            shot_report_val,
+            failed_shots,
+            sheet_data_url,
+            contact_sheet_rel,
+        )
+    } else {
+        (None, json!({}), Vec::new(), None, None)
+    };
 
     Ok(CdpRawCapture {
         meta,
@@ -816,7 +835,8 @@ pub async fn capture_film_preview_with_full_options(
     };
 
     let browser_exe = detect_browser_executable().ok_or_else(|| {
-        "No Microsoft Edge or Google Chrome executable found for headless preview capture".to_string()
+        "No Microsoft Edge or Google Chrome executable found for headless preview capture"
+            .to_string()
     })?;
 
     let initial_meta = inspect_workspace_film(&html_path);
@@ -829,7 +849,11 @@ pub async fn capture_film_preview_with_full_options(
         .unwrap_or_else(|_| film_root.join(".aetheria").join("preview"));
     let story_json_path = film_root.join("story.json");
     let has_story_json = story_json_path.is_file();
-    let qc_frames_per_shot = if options.frames_per_shot == Some(9) { 9 } else { 3 };
+    let qc_frames_per_shot = if options.frames_per_shot == Some(9) {
+        9
+    } else {
+        3
+    };
     let story_triplets: Vec<(String, &'static str, f64)> = Vec::new();
     let _ = (&story_json_path, qc_frames_per_shot);
     let story_midpoints: Vec<(String, f64)> = story_triplets
@@ -846,8 +870,16 @@ pub async fn capture_film_preview_with_full_options(
 
     let is_hybrid_or_standalone = is_hybrid_or_standalone_html_film(&film_root);
     let is_image_to_motion_without_video_ref = options.compare_to_reference.is_none()
-        && !ws_root.join("ref").join("extracted").join("style.json").is_file()
-        && !film_root.join("ref").join("extracted").join("style.json").is_file()
+        && !ws_root
+            .join("ref")
+            .join("extracted")
+            .join("style.json")
+            .is_file()
+        && !film_root
+            .join("ref")
+            .join("extracted")
+            .join("style.json")
+            .is_file()
         && film_uses_workspace_img_asset(&film_root);
     let effective_visual_inspect_only = resolve_effective_visual_inspect_only(
         options.visual_inspect_only,
@@ -947,9 +979,17 @@ pub async fn capture_film_preview_with_full_options(
     let anti_cheat = super::fidelity_guard::validate_film_anti_cheat(&film_root);
 
     let _ = (&ref_root, should_compare);
-    let (reference_comparison, comparison_strip_data_url): (Option<Value>, Option<String>) = (None, None);
+    let (reference_comparison, comparison_strip_data_url): (Option<Value>, Option<String>) =
+        (None, None);
 
-    let _ = (has_story_json, &failed_shots, &shot_report_val, &shot_state, &contact_sheet_rel, &sheet_data_url);
+    let _ = (
+        has_story_json,
+        &failed_shots,
+        &shot_report_val,
+        &shot_state,
+        &contact_sheet_rel,
+        &sheet_data_url,
+    );
     let (story_qa, story_contact_sheet_data_url): (Option<Value>, Option<String>) = (None, None);
 
     crate::tool::film_state::record_preview_state(&film_root, runtime_errors.len());
@@ -996,7 +1036,8 @@ mod tests {
         let capped = normalize_preview_timestamps_with_cap(&many, 20.0, MAX_PREVIEW_FRAMES);
         assert_eq!(capped.len(), MAX_PREVIEW_FRAMES);
 
-        let exact_cuts = normalize_preview_timestamps_with_cap(&[1.667, 4.967], 10.0, MAX_PREVIEW_FRAMES);
+        let exact_cuts =
+            normalize_preview_timestamps_with_cap(&[1.667, 4.967], 10.0, MAX_PREVIEW_FRAMES);
         assert_eq!(exact_cuts, vec![1.667, 4.967]);
     }
 
@@ -1064,16 +1105,28 @@ mod tests {
 
     #[test]
     fn enforces_reference_comparison_when_refs_exist_and_tracks_capture_changes() {
-        assert_eq!(resolve_reference_comparison_policy(true, Some(false)), (true, true));
-        assert_eq!(resolve_reference_comparison_policy(true, None), (true, false));
-        assert_eq!(resolve_reference_comparison_policy(false, Some(false)), (false, false));
+        assert_eq!(
+            resolve_reference_comparison_policy(true, Some(false)),
+            (true, true)
+        );
+        assert_eq!(
+            resolve_reference_comparison_policy(true, None),
+            (true, false)
+        );
+        assert_eq!(
+            resolve_reference_comparison_policy(false, Some(false)),
+            (false, false)
+        );
 
         let mut store = HashMap::new();
         let d1 = vec![
             compute_frame_digest(0.0, b"frame0_v1"),
             compute_frame_digest(1.5, b"frame1_v1"),
         ];
-        assert_eq!(record_and_check_preview_changed(&mut store, "/proj", d1.clone()), None);
+        assert_eq!(
+            record_and_check_preview_changed(&mut store, "/proj", d1.clone()),
+            None
+        );
         assert_eq!(
             record_and_check_preview_changed(&mut store, "/proj", d1),
             Some(false)
@@ -1116,7 +1169,10 @@ mod tests {
             (true, true)
         );
 
-        let dir = std::env::temp_dir().join(format!("aetheria_standalone_det_{}", crate::paths::now_ms()));
+        let dir = std::env::temp_dir().join(format!(
+            "aetheria_standalone_det_{}",
+            crate::paths::now_ms()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(
@@ -1163,7 +1219,9 @@ mod tests {
             CdpAttemptError::WarmTransport(_)
         ));
         assert!(matches!(
-            classify_film_ready_error("CDP navigation did not leave about:blank within 15s".to_string()),
+            classify_film_ready_error(
+                "CDP navigation did not leave about:blank within 15s".to_string()
+            ),
             CdpAttemptError::WarmTransport(_)
         ));
     }
@@ -1256,17 +1314,13 @@ mod tests {
         ];
         // Even in standalone visual-inspect mode (`should_compare = false`), when `has_reference` is true,
         // omitting timestamps selects multi-beat morph keyframes (`q1`/`q3`) instead of only 2 scene midpoints.
-        let picked = resolve_default_preview_timestamps(
-            &[],
-            false,
-            true,
-            &dir,
-            &dir,
-            6.0,
-            &[],
-            &scenes,
+        let picked =
+            resolve_default_preview_timestamps(&[], false, true, &dir, &dir, 6.0, &[], &scenes);
+        assert!(
+            picked.len() >= 2,
+            "expected at least 2 preview timestamps, got {:?}",
+            picked
         );
-        assert!(picked.len() >= 2, "expected at least 2 preview timestamps, got {:?}", picked);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

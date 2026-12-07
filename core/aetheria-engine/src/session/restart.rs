@@ -33,9 +33,7 @@ pub fn recover_orphaned_jobs_on_startup() -> usize {
                     job.settled_at = Some(now);
                     job.error = Some(RESUME_EXHAUSTED_MESSAGE.to_string());
                     exhausted_sessions.push(job.session_id.clone());
-                } else if job.kind == "subagent"
-                    && job.background
-                    && job.child_session_id.is_some()
+                } else if job.kind == "subagent" && job.background && job.child_session_id.is_some()
                 {
                     // Keep resumable background subagents in Running state so
                     // `list_interrupted_subagents_on_startup` can resume them cleanly (`K53`).
@@ -44,9 +42,8 @@ pub fn recover_orphaned_jobs_on_startup() -> usize {
                 } else {
                     job.status = JobStatus::Error;
                     job.settled_at = Some(now);
-                    job.error = Some(
-                        "Interrupted by engine restart; settled cleanly on boot.".to_string(),
-                    );
+                    job.error =
+                        Some("Interrupted by engine restart; settled cleanly on boot.".to_string());
                 }
             }
         }
@@ -127,7 +124,10 @@ pub fn take_pending_compactions_on_startup() -> Vec<PendingCompactionRecovery> {
         let session_ids: Vec<String> = store.sessions.keys().cloned().collect();
         for sid in session_ids {
             if let Some(sess) = store.sessions.get_mut(&sid) {
-                if let Some(pending) = sess.as_object_mut().and_then(|o| o.remove("pendingCompaction")) {
+                if let Some(pending) = sess
+                    .as_object_mut()
+                    .and_then(|o| o.remove("pendingCompaction"))
+                {
                     if let Some(obj) = sess.as_object_mut() {
                         obj.remove("activeTurn");
                     }
@@ -202,4 +202,3 @@ pub fn take_interrupted_turns_on_startup() -> Vec<InterruptedTurnRecovery> {
     });
     recovered
 }
-

@@ -22,8 +22,8 @@ pub fn store_file_path() -> PathBuf {
     {
         static TEST_STORE_DIR: OnceLock<PathBuf> = OnceLock::new();
         let dir = TEST_STORE_DIR.get_or_init(|| {
-            let p = std::env::temp_dir()
-                .join(format!("aetheria-test-store-{}", std::process::id()));
+            let p =
+                std::env::temp_dir().join(format!("aetheria-test-store-{}", std::process::id()));
             let _ = std::fs::create_dir_all(&p);
             p
         });
@@ -112,8 +112,9 @@ pub fn save_store_to(p: &std::path::Path, store: &SessionStoreData) {
 }
 
 fn enqueue_background_store_write(p: PathBuf, raw: String) {
-    static WRITER_SLOT: OnceLock<std::sync::Arc<(Mutex<Option<(PathBuf, String)>>, std::sync::Condvar)>> =
-        OnceLock::new();
+    static WRITER_SLOT: OnceLock<
+        std::sync::Arc<(Mutex<Option<(PathBuf, String)>>, std::sync::Condvar)>,
+    > = OnceLock::new();
     let pair = WRITER_SLOT.get_or_init(|| {
         let shared = std::sync::Arc::new((
             Mutex::new(None::<(PathBuf, String)>),
@@ -190,9 +191,13 @@ mod tests {
         let bak = p.with_extension("json.bak");
 
         let mut data = SessionStoreData::default();
-        data.sessions.insert("s_test".to_string(), serde_json::json!({ "id": "s_test" }));
+        data.sessions
+            .insert("s_test".to_string(), serde_json::json!({ "id": "s_test" }));
         save_store_to(&p, &data);
-        data.sessions.insert("s_test_2".to_string(), serde_json::json!({ "id": "s_test_2" }));
+        data.sessions.insert(
+            "s_test_2".to_string(),
+            serde_json::json!({ "id": "s_test_2" }),
+        );
         save_store_to(&p, &data);
 
         assert!(bak.exists(), "backup file should exist after second save");
@@ -202,4 +207,3 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }
-

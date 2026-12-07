@@ -107,7 +107,10 @@ pub struct BenchmarkReport {
 
 pub fn load_scenarios_from_dir(dir: &Path) -> Result<Vec<BenchmarkScenario>, String> {
     if !dir.is_dir() {
-        return Err(format!("Scenario directory does not exist: {}", dir.display()));
+        return Err(format!(
+            "Scenario directory does not exist: {}",
+            dir.display()
+        ));
     }
     let mut paths: Vec<PathBuf> = std::fs::read_dir(dir)
         .map_err(|e| e.to_string())?
@@ -144,8 +147,7 @@ fn setup_temp_workspace(prefix: &str) -> Result<PathBuf, String> {
     std::fs::create_dir_all(ws.join("src")).map_err(|e| e.to_string())?;
     std::fs::write(
         ws.join("aetheria.project.json"),
-        json!({ "name": "BenchmarkStudio", "fps": 30, "width": 1280, "height": 720 })
-            .to_string(),
+        json!({ "name": "BenchmarkStudio", "fps": 30, "width": 1280, "height": 720 }).to_string(),
     )
     .map_err(|e| e.to_string())?;
     std::fs::write(
@@ -226,17 +228,20 @@ fn execute_scenario_inner(
     let plan_valid = validate_task_plan(&plan).is_ok();
     let mut exec = PlanExecutor::new(plan.clone());
     let exec_prepared = exec.prepare().is_ok() && exec.state == PlanState::Executing;
-    let domains_match = scenario.expected_domains.iter().all(|ed| match ed.as_str() {
-        "rig" => plan.intent.domains.contains(&IntentDomain::Character),
-        "camera" => plan.intent.domains.contains(&IntentDomain::Camera),
-        "composition" => plan.intent.domains.contains(&IntentDomain::Composition),
-        "motion" | "scene" | "audio" | "timeline" => {
-            plan.intent.domains.contains(&IntentDomain::MotionGraphics)
-                || !plan.intent.domains.is_empty()
-        }
-        "visual" | "transaction" | "reference" | "capability" | "security" => true,
-        _ => true,
-    });
+    let domains_match = scenario
+        .expected_domains
+        .iter()
+        .all(|ed| match ed.as_str() {
+            "rig" => plan.intent.domains.contains(&IntentDomain::Character),
+            "camera" => plan.intent.domains.contains(&IntentDomain::Camera),
+            "composition" => plan.intent.domains.contains(&IntentDomain::Composition),
+            "motion" | "scene" | "audio" | "timeline" => {
+                plan.intent.domains.contains(&IntentDomain::MotionGraphics)
+                    || !plan.intent.domains.is_empty()
+            }
+            "visual" | "transaction" | "reference" | "capability" | "security" => true,
+            _ => true,
+        });
     let planning_ok = plan_valid && exec_prepared && domains_match && !skills.selected.is_empty();
 
     let finish = |passed: bool,
@@ -306,8 +311,10 @@ fn execute_scenario_inner(
         }
         "negative_path_escape" => {
             let escape_guard = resolve_isolated_path(ws_str, "../outside.txt").is_err();
-            let escape_ref = exec_ref_mgmt(ws_str, "add_reference", &json!({ "path": "../evil.png" }));
-            let rejected = escape_guard && escape_ref.get("ok").and_then(Value::as_bool) == Some(false);
+            let escape_ref =
+                exec_ref_mgmt(ws_str, "add_reference", &json!({ "path": "../evil.png" }));
+            let rejected =
+                escape_guard && escape_ref.get("ok").and_then(Value::as_bool) == Some(false);
             finish(
                 rejected,
                 rejected,
@@ -376,17 +383,35 @@ fn execute_scenario_inner(
             )
         }
         "edit_and_undo" => {
-            let Ok(mut tx) = AiTurnTransaction::begin(ws_str, "bench-tx-1", "Update scene HTML") else {
-                return finish(false, false, None, None, Some(false), Some(FailureClass::TransactionError), "Failed opening tx".into());
+            let Ok(mut tx) = AiTurnTransaction::begin(ws_str, "bench-tx-1", "Update scene HTML")
+            else {
+                return finish(
+                    false,
+                    false,
+                    None,
+                    None,
+                    Some(false),
+                    Some(FailureClass::TransactionError),
+                    "Failed opening tx".into(),
+                );
             };
             let _ = tx.checkpoint("before-edit", &["src/Scene.html"], Vec::new(), true);
-            let _ = std::fs::write(ws.join("src/Scene.html"), "<!doctype html><html><body>Edited</body></html>");
+            let _ = std::fs::write(
+                ws.join("src/Scene.html"),
+                "<!doctype html><html><body>Edited</body></html>",
+            );
             let report = tx.commit();
-            let modified = std::fs::read_to_string(ws.join("src/Scene.html")).unwrap_or_default().contains("Edited");
+            let modified = std::fs::read_to_string(ws.join("src/Scene.html"))
+                .unwrap_or_default()
+                .contains("Edited");
             let undone = undo_last_turn(ws_str).is_ok();
-            let restored = std::fs::read_to_string(ws.join("src/Scene.html")).unwrap_or_default().contains("Aetheria");
+            let restored = std::fs::read_to_string(ws.join("src/Scene.html"))
+                .unwrap_or_default()
+                .contains("Aetheria");
             let redone = redo_last_turn(ws_str).is_ok();
-            let reapplied = std::fs::read_to_string(ws.join("src/Scene.html")).unwrap_or_default().contains("Edited");
+            let reapplied = std::fs::read_to_string(ws.join("src/Scene.html"))
+                .unwrap_or_default()
+                .contains("Edited");
             let tx_ok = report.committed && modified && undone && restored && redone && reapplied;
             finish(
                 tx_ok && planning_ok,
@@ -394,7 +419,11 @@ fn execute_scenario_inner(
                 None,
                 None,
                 Some(tx_ok),
-                if tx_ok && planning_ok { None } else { Some(FailureClass::TransactionError) },
+                if tx_ok && planning_ok {
+                    None
+                } else {
+                    Some(FailureClass::TransactionError)
+                },
                 "Multi-step edit committed, undone to baseline, and redone cleanly".into(),
             )
         }
@@ -403,9 +432,18 @@ fn execute_scenario_inner(
             let p2 = ws.join("refs/hero_b.png");
             let _ = write_minimal_png(&p1, [220, 40, 40, 255], 16, 16);
             let _ = write_minimal_png(&p2, [220, 40, 40, 255], 16, 16);
-            let a1 = exec_ref_mgmt(ws_str, "add_reference", &json!({ "path": "refs/hero_a.png", "name": "Hero Crimson Walk", "tags": ["walk", "character"] }));
-            let a2 = exec_ref_mgmt(ws_str, "add_reference", &json!({ "path": "refs/hero_b.png", "name": "Duplicate Crimson", "tags": ["walk"] }));
-            let dedup = a1["reference"]["id"] == a2["reference"]["id"] && a2["deduplicated"] == true;
+            let a1 = exec_ref_mgmt(
+                ws_str,
+                "add_reference",
+                &json!({ "path": "refs/hero_a.png", "name": "Hero Crimson Walk", "tags": ["walk", "character"] }),
+            );
+            let a2 = exec_ref_mgmt(
+                ws_str,
+                "add_reference",
+                &json!({ "path": "refs/hero_b.png", "name": "Duplicate Crimson", "tags": ["walk"] }),
+            );
+            let dedup =
+                a1["reference"]["id"] == a2["reference"]["id"] && a2["deduplicated"] == true;
             let hits = search_references(
                 ws_str,
                 &ReferenceQuery {
@@ -423,7 +461,11 @@ fn execute_scenario_inner(
                 None,
                 None,
                 None,
-                if ok && planning_ok { None } else { Some(FailureClass::ExecutionError) },
+                if ok && planning_ok {
+                    None
+                } else {
+                    Some(FailureClass::ExecutionError)
+                },
                 format!("SHA-256 dedup={dedup}, search hits={}", hits.len()),
             )
         }
@@ -472,16 +514,38 @@ fn execute_scenario_inner(
                 Some(ev_pass.verdict == EvalVerdict::Pass),
                 Some(recovered),
                 None,
-                if recovered && planning_ok { None } else { Some(FailureClass::VisualError) },
-                format!("Before={:?}, After={:?}, Action={}", ev_fail.verdict, ev_pass.verdict, correction.is_some()),
+                if recovered && planning_ok {
+                    None
+                } else {
+                    Some(FailureClass::VisualError)
+                },
+                format!(
+                    "Before={:?}, After={:?}, Action={}",
+                    ev_fail.verdict,
+                    ev_pass.verdict,
+                    correction.is_some()
+                ),
             )
         }
         _ => {
             // Positive multi-domain pipeline verification (Context -> Cap -> Plan -> Tx -> Visual Eval)
             let cap = find_cap("get_project_context").expect("context cap");
-            let tool_ok = validate_tool_call(&cap, &json!({}), &snap, McpScope::StudioAuthor).is_ok();
-            let Ok(mut tx) = AiTurnTransaction::begin(ws_str, &format!("bench-{}", scenario.id), &scenario.title) else {
-                return finish(false, tool_ok, None, None, Some(false), Some(FailureClass::TransactionError), "Tx begin failed".into());
+            let tool_ok =
+                validate_tool_call(&cap, &json!({}), &snap, McpScope::StudioAuthor).is_ok();
+            let Ok(mut tx) = AiTurnTransaction::begin(
+                ws_str,
+                &format!("bench-{}", scenario.id),
+                &scenario.title,
+            ) else {
+                return finish(
+                    false,
+                    tool_ok,
+                    None,
+                    None,
+                    Some(false),
+                    Some(FailureClass::TransactionError),
+                    "Tx begin failed".into(),
+                );
             };
             let _ = tx.checkpoint("bench-cp", &["src/Scene.html"], Vec::new(), true);
             let tx_rep = tx.commit();
@@ -531,7 +595,11 @@ fn execute_scenario_inner(
                 Some(vis_ok),
                 None,
                 Some(tx_rep.committed),
-                if all_ok { None } else { Some(FailureClass::ExecutionError) },
+                if all_ok {
+                    None
+                } else {
+                    Some(FailureClass::ExecutionError)
+                },
                 format!(
                     "domains={:?}, skills={}, plan_nodes={}, eval_overall={:.2}",
                     plan.intent.domains,
@@ -551,8 +619,12 @@ pub fn compute_metrics(outcomes: &[ScenarioOutcome]) -> BenchmarkMetrics {
     let ctx_ok = outcomes.iter().filter(|o| o.context_ok).count();
     let tool_ok = outcomes.iter().filter(|o| o.tool_ok).count();
 
-    let visual_cases: Vec<&ScenarioOutcome> = outcomes.iter().filter(|o| o.visual_ok.is_some()).collect();
-    let visual_passed = visual_cases.iter().filter(|o| o.visual_ok == Some(true)).count();
+    let visual_cases: Vec<&ScenarioOutcome> =
+        outcomes.iter().filter(|o| o.visual_ok.is_some()).collect();
+    let visual_passed = visual_cases
+        .iter()
+        .filter(|o| o.visual_ok == Some(true))
+        .count();
 
     let corr_cases: Vec<&ScenarioOutcome> = outcomes
         .iter()
@@ -672,6 +744,9 @@ mod tests {
         degraded.metrics = compute_metrics(&degraded.outcomes);
         let diff = compare_with_baseline(&degraded, &base);
         assert!(diff.has_regression);
-        assert_eq!(diff.regressed_scenarios, vec![degraded.outcomes[0].id.clone()]);
+        assert_eq!(
+            diff.regressed_scenarios,
+            vec![degraded.outcomes[0].id.clone()]
+        );
     }
 }

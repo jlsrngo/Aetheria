@@ -49,7 +49,11 @@ pub fn eval_stepped_time(t: f32, fps: f32, step_offset: f32) -> f32 {
     if !t.is_finite() || !fps.is_finite() || fps <= 0.0 {
         return t.max(0.0);
     }
-    let off = if step_offset.is_finite() { step_offset } else { 0.0 };
+    let off = if step_offset.is_finite() {
+        step_offset
+    } else {
+        0.0
+    };
     let step = 1.0 / fps.clamp(1.0, 120.0);
     (((t - off) / step).floor() * step + off).max(0.0)
 }

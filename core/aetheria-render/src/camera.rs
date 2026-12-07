@@ -224,7 +224,13 @@ pub fn evaluate_camera_with_overrides(
             }
             cam
         } else {
-            eval_single_camera_beat(&beats[bi], actor_positions, prop_positions, default_target, bt)
+            eval_single_camera_beat(
+                &beats[bi],
+                actor_positions,
+                prop_positions,
+                default_target,
+                bt,
+            )
         }
     };
 

@@ -64,7 +64,8 @@ pub fn resolve_isolated_path(workspace_dir: &str, raw_file: &str) -> Result<Path
     if !contains_path(base, &resolved) {
         return Err(format!(
             "Project Folder Isolation Error: '{}' is outside the active project folder '{}'",
-            raw_file, base.display()
+            raw_file,
+            base.display()
         ));
     }
     Ok(resolved)
@@ -114,7 +115,14 @@ pub fn validate_writable_runtime_path(target: &Path) -> Result<(), String> {
     let lower_name = file_name.to_ascii_lowercase();
     if !matches!(
         lower_name.as_str(),
-        "aetheria-motion.js" | "aetheria-post.js" | "aetheria-stage.js" | "aetheria-tracks.js" | "aetheria-behaviors.js" | "aetheria-shapes-text.js" | "three.min.js" | "three.js"
+        "aetheria-motion.js"
+            | "aetheria-post.js"
+            | "aetheria-stage.js"
+            | "aetheria-tracks.js"
+            | "aetheria-behaviors.js"
+            | "aetheria-shapes-text.js"
+            | "three.min.js"
+            | "three.js"
     ) {
         return Ok(());
     }
@@ -147,7 +155,10 @@ pub fn validate_writable_runtime_path(target: &Path) -> Result<(), String> {
     ))
 }
 
-pub fn resolve_writable_isolated_path(workspace_dir: &str, raw_file: &str) -> Result<PathBuf, String> {
+pub fn resolve_writable_isolated_path(
+    workspace_dir: &str,
+    raw_file: &str,
+) -> Result<PathBuf, String> {
     let resolved = resolve_isolated_path(workspace_dir, raw_file)?;
     validate_writable_runtime_path(&resolved)?;
     Ok(resolved)
@@ -162,16 +173,28 @@ mod tests {
         let ws = "E:\\JS\\ArunakiNexus\\workspace";
 
         let p1 = resolve_isolated_path(ws, "workspace/src/Root.tsx").unwrap();
-        assert_eq!(p1, PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx"));
+        assert_eq!(
+            p1,
+            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
+        );
 
         let p2 = resolve_isolated_path(ws, "workspace\\src\\Root.tsx").unwrap();
-        assert_eq!(p2, PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx"));
+        assert_eq!(
+            p2,
+            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
+        );
 
         let p3 = resolve_isolated_path(ws, "src/Root.tsx").unwrap();
-        assert_eq!(p3, PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx"));
+        assert_eq!(
+            p3,
+            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
+        );
 
         let p4 = resolve_isolated_path(ws, "./workspace/src/Root.tsx").unwrap();
-        assert_eq!(p4, PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx"));
+        assert_eq!(
+            p4,
+            PathBuf::from("E:\\JS\\ArunakiNexus\\workspace\\src\\Root.tsx")
+        );
     }
 
     #[test]
@@ -186,11 +209,17 @@ mod tests {
             "SCRIPT/AetherIA-Motion.JS",
         ] {
             let err = resolve_writable_isolated_path(&ws, blocked).unwrap_err();
-            assert!(err.contains("Protected Built-in Runtime Error"), "unexpected: {}", err);
+            assert!(
+                err.contains("Protected Built-in Runtime Error"),
+                "unexpected: {}",
+                err
+            );
         }
 
         assert!(resolve_writable_isolated_path(&ws, "script/scene1.js").is_ok());
-        assert!(resolve_writable_isolated_path(&ws, "apps/public/script/aetheria-motion.js").is_ok());
+        assert!(
+            resolve_writable_isolated_path(&ws, "apps/public/script/aetheria-motion.js").is_ok()
+        );
     }
 
     #[test]
@@ -199,17 +228,24 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
-        let proj = crate::studio::project_registry::create_studio_project(&dir, "Globe Hero").unwrap();
+        let proj =
+            crate::studio::project_registry::create_studio_project(&dir, "Globe Hero").unwrap();
         let ws = dir.to_string_lossy().to_string();
 
         let scene_p = resolve_isolated_path(&ws, "script/scene1.js").unwrap();
         assert_eq!(
             scene_p,
-            dir.join("projects").join(&proj.id).join("script").join("scene1.js")
+            dir.join("projects")
+                .join(&proj.id)
+                .join("script")
+                .join("scene1.js")
         );
 
         let html_p = resolve_isolated_path(&ws, "./index.html").unwrap();
-        assert_eq!(html_p, dir.join("projects").join(&proj.id).join("index.html"));
+        assert_eq!(
+            html_p,
+            dir.join("projects").join(&proj.id).join("index.html")
+        );
 
         let prev_p = resolve_isolated_path(&ws, ".aetheria/preview/preview_0.jpg").unwrap();
         assert_eq!(
@@ -222,16 +258,21 @@ mod tests {
         );
 
         let active_ptr_p = resolve_isolated_path(&ws, ".aetheria/active-project.json").unwrap();
-        assert_eq!(active_ptr_p, dir.join(".aetheria").join("active-project.json"));
+        assert_eq!(
+            active_ptr_p,
+            dir.join(".aetheria").join("active-project.json")
+        );
 
         let ref_p = resolve_isolated_path(&ws, "ref/ref_report.md").unwrap();
         assert_eq!(ref_p, dir.join("ref").join("ref_report.md"));
 
         let (rel, film_root) = resolve_film_display_info(&ws, &scene_p);
         assert_eq!(rel, format!("projects/{}/script/scene1.js", proj.id));
-        assert_eq!(film_root.as_deref(), Some(format!("projects/{}", proj.id).as_str()));
+        assert_eq!(
+            film_root.as_deref(),
+            Some(format!("projects/{}", proj.id).as_str())
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
-

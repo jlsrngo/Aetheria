@@ -193,14 +193,17 @@ fn has_context_window_overflow_phrase(lower: &str) -> bool {
         || lower.contains("request_too_large")
         || lower.contains("range of input length should be")
         || (lower.contains("input token count") && lower.contains("exceeds the maximum"))
-        || (lower.contains("requested input length") && lower.contains("exceeds maximum input length"))
+        || (lower.contains("requested input length")
+            && lower.contains("exceeds maximum input length"))
         || (lower.contains("exceeds") && lower.contains("maximum allowed input length"))
         || (lower.contains("is longer than the model") && lower.contains("context length"))
         || (lower.contains("too large for model with") && lower.contains("maximum context length"))
         || (lower.contains("cannot be longer than") && lower.contains("tokens"))
         || (lower.contains("total tokens") && lower.contains("exceed"))
         || ((lower.contains("400") || lower.contains("413"))
-            && (lower.contains("(no body)") || lower.contains("context") || lower.contains("token")))
+            && (lower.contains("(no body)")
+                || lower.contains("context")
+                || lower.contains("token")))
 }
 
 /// Detects whether an error message from an AI provider represents a context length or token overflow.
@@ -418,9 +421,9 @@ pub fn classify_provider_failure(status: Option<u16>, raw_body: &str) -> Classif
     }
 
     if status == Some(429)
-        || codes
-            .iter()
-            .any(|c| c.contains("rate_limit") || c == "too_many_requests" || c == "throttlingexception")
+        || codes.iter().any(|c| {
+            c.contains("rate_limit") || c == "too_many_requests" || c == "throttlingexception"
+        })
         || is_rate_limit_text(&lower)
     {
         return ClassifiedProviderError {
@@ -436,7 +439,9 @@ pub fn classify_provider_failure(status: Option<u16>, raw_body: &str) -> Classif
     if matches!(status, Some(408 | 409))
         || matches!(status, Some(s) if s >= 500)
         || (status.map(|s| s < 400).unwrap_or(true)
-            && ((!codes.iter().any(|c| INVALID_REQUEST_CODES.contains(&c.as_str()))
+            && ((!codes
+                .iter()
+                .any(|c| INVALID_REQUEST_CODES.contains(&c.as_str()))
                 && is_server_error_text(&lower))
                 || codes.iter().any(|c| {
                     SERVER_CODES.contains(&c.as_str())
@@ -485,36 +490,81 @@ mod tests {
 
     #[test]
     fn test_is_context_overflow_detection() {
-        assert!(is_context_overflow_error("Error 400: context_length_exceeded"));
-        assert!(is_context_overflow_error("This model's maximum context length is 128000 tokens"));
-        assert!(is_context_overflow_error("prompt is too long: 200000 tokens"));
+        assert!(is_context_overflow_error(
+            "Error 400: context_length_exceeded"
+        ));
+        assert!(is_context_overflow_error(
+            "This model's maximum context length is 128000 tokens"
+        ));
+        assert!(is_context_overflow_error(
+            "prompt is too long: 200000 tokens"
+        ));
         assert!(is_context_overflow_error("token limit exceeded"));
-        assert!(is_context_overflow_error("The input token count (150000) exceeds the maximum number of tokens allowed"));
-        assert!(is_context_overflow_error("HTTP 413 Request Entity Too Large"));
-        assert!(is_context_overflow_error("Please reduce the length of the messages or completion"));
+        assert!(is_context_overflow_error(
+            "The input token count (150000) exceeds the maximum number of tokens allowed"
+        ));
+        assert!(is_context_overflow_error(
+            "HTTP 413 Request Entity Too Large"
+        ));
+        assert!(is_context_overflow_error(
+            "Please reduce the length of the messages or completion"
+        ));
         // Rate limit exclusion must NOT trigger context compaction
-        assert!(!is_context_overflow_error("Too many tokens, please wait 60 seconds before retrying"));
-        assert!(!is_context_overflow_error("Rate limit reached for tokens per minute (TPM)"));
+        assert!(!is_context_overflow_error(
+            "Too many tokens, please wait 60 seconds before retrying"
+        ));
+        assert!(!is_context_overflow_error(
+            "Rate limit reached for tokens per minute (TPM)"
+        ));
         assert!(!is_context_overflow_error("Error 401: Invalid API Key"));
-        assert!(!is_context_overflow_error("Network timeout connecting to server"));
+        assert!(!is_context_overflow_error(
+            "Network timeout connecting to server"
+        ));
     }
 
     #[test]
     fn test_quota_vs_rate_limit_classification() {
         // Hard monthly/billing quota exhaustion
         assert!(is_hard_quota_exhausted(402, ""));
-        assert!(is_hard_quota_exhausted(429, "MONTHLY_REQUEST_COUNT exceeded"));
+        assert!(is_hard_quota_exhausted(
+            429,
+            "MONTHLY_REQUEST_COUNT exceeded"
+        ));
         assert!(is_hard_quota_exhausted(429, "Quota limit reached for plan"));
-        assert!(!is_rate_limit_throttle(429, "MONTHLY_REQUEST_COUNT exceeded"));
+        assert!(!is_rate_limit_throttle(
+            429,
+            "MONTHLY_REQUEST_COUNT exceeded"
+        ));
 
         // Temporary RPM/RPS burst throttling must be classified as retryable rate limit, not hard quota
-        assert!(!is_hard_quota_exhausted(429, "ThrottlingException: Too many requests"));
-        assert!(is_rate_limit_throttle(429, "ThrottlingException: Too many requests"));
-        assert!(!is_hard_quota_exhausted(429, "Rate limit exhausted for minute window"));
-        assert!(is_rate_limit_throttle(429, "Rate limit exhausted for minute window"));
-        assert!(!is_hard_quota_exhausted(429, "token_quota_exceeded: wait a moment"));
-        assert!(is_rate_limit_throttle(429, "token_quota_exceeded: wait a moment"));
-        assert!(is_rate_limit_throttle(200, "Rate limit exceeded, please retry"));
+        assert!(!is_hard_quota_exhausted(
+            429,
+            "ThrottlingException: Too many requests"
+        ));
+        assert!(is_rate_limit_throttle(
+            429,
+            "ThrottlingException: Too many requests"
+        ));
+        assert!(!is_hard_quota_exhausted(
+            429,
+            "Rate limit exhausted for minute window"
+        ));
+        assert!(is_rate_limit_throttle(
+            429,
+            "Rate limit exhausted for minute window"
+        ));
+        assert!(!is_hard_quota_exhausted(
+            429,
+            "token_quota_exceeded: wait a moment"
+        ));
+        assert!(is_rate_limit_throttle(
+            429,
+            "token_quota_exceeded: wait a moment"
+        ));
+        assert!(is_rate_limit_throttle(
+            200,
+            "Rate limit exceeded, please retry"
+        ));
 
         // Generic HTTP 403 without quota text must NOT trigger quota failover
         assert!(!is_hard_quota_exhausted(403, "Forbidden"));

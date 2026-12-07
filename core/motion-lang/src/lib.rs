@@ -41,9 +41,22 @@ mod tests {
     #[test]
     fn grammar_gbnf_contains_all_16_canonical_ops() {
         for op in [
-            "\"move\"", "\"rotate\"", "\"scale\"", "\"follow_path\"", "\"look_at\"", "\"align\"",
-            "\"orbit\"", "\"bounce\"", "\"spring\"", "\"oscillate\"", "\"deform\"", "\"attach\"",
-            "\"detach\"", "\"blend\"", "\"retime\"", "\"constrain\"",
+            "\"move\"",
+            "\"rotate\"",
+            "\"scale\"",
+            "\"follow_path\"",
+            "\"look_at\"",
+            "\"align\"",
+            "\"orbit\"",
+            "\"bounce\"",
+            "\"spring\"",
+            "\"oscillate\"",
+            "\"deform\"",
+            "\"attach\"",
+            "\"detach\"",
+            "\"blend\"",
+            "\"retime\"",
+            "\"constrain\"",
         ] {
             assert!(
                 SPEC_MOTION_GBNF.contains(op),

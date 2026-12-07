@@ -81,7 +81,8 @@ pub fn evaluate_intent_with_shared_cache(raw: Value) -> Result<Value, String> {
         .map(|v| v as f32)
         .unwrap_or(0.25)
         .max(0.05);
-    let mut body = RigidBodyState::dynamic_sphere("object", Vec3::new(0.0, start_y, 0.0), radius, mass);
+    let mut body =
+        RigidBodyState::dynamic_sphere("object", Vec3::new(0.0, start_y, 0.0), radius, mass);
     if intent_kind == "throw" || intent_kind == "toss" {
         body.linear_vel = Vec3::new(2.5, 3.0, 0.0);
     }

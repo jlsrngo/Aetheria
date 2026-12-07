@@ -212,7 +212,10 @@ pub(crate) async fn handle_get(AxumPath(id): AxumPath<String>) -> Response {
     }
 }
 
-pub(crate) async fn handle_patch(AxumPath(id): AxumPath<String>, Json(body): Json<Value>) -> Response {
+pub(crate) async fn handle_patch(
+    AxumPath(id): AxumPath<String>,
+    Json(body): Json<Value>,
+) -> Response {
     let updated = with_store(|store| {
         if let Some(s) = store.sessions.get_mut(&id) {
             if let Some(t) = body.get("title").and_then(|v| v.as_str()) {
@@ -318,4 +321,3 @@ pub(crate) async fn handle_session_canvases(AxumPath(id): AxumPath<String>) -> R
     }))
     .into_response()
 }
-

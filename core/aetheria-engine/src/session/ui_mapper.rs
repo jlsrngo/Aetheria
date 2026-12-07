@@ -28,7 +28,11 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
     let mut filtered: Vec<&Value> = raw_messages
         .iter()
         .filter(|m| {
-            let t = m.get("type").or_else(|| m.get("role")).and_then(|v| v.as_str()).unwrap_or("");
+            let t = m
+                .get("type")
+                .or_else(|| m.get("role"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
             if matches!(t, "compaction" | "system" | "model-switched" | "plan") {
                 return false;
             }
@@ -59,7 +63,11 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
     let mut individual_messages: Vec<Value> = Vec::with_capacity(filtered.len());
 
     for (idx, msg) in filtered.iter().enumerate() {
-        let raw_type = msg.get("type").or_else(|| msg.get("role")).and_then(|v| v.as_str()).unwrap_or("");
+        let raw_type = msg
+            .get("type")
+            .or_else(|| msg.get("role"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         if raw_type == "synthetic" {
             let raw_text = msg
                 .get("text")
@@ -102,7 +110,11 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
             }
             continue;
         }
-        let role = if raw_type == "user" { "user" } else { "assistant" };
+        let role = if raw_type == "user" {
+            "user"
+        } else {
+            "assistant"
+        };
 
         let mut content = String::new();
         let mut reasoning = String::new();
@@ -138,7 +150,9 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
                     if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
                         content.push_str(t);
                     }
-                } else if (p_type == "tool" || p_type == "tool-invocation") && !is_internal_tool_target(p) {
+                } else if (p_type == "tool" || p_type == "tool-invocation")
+                    && !is_internal_tool_target(p)
+                {
                     let tool_name = p
                         .get("name")
                         .or_else(|| p.get("tool"))
@@ -150,11 +164,13 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
                         .or_else(|| p.get("input"))
                         .or_else(|| p.get("args"))
                         .unwrap_or(&Value::Null);
-                    let is_error = p.pointer("/state/status").and_then(|v| v.as_str()) == Some("error")
+                    let is_error = p.pointer("/state/status").and_then(|v| v.as_str())
+                        == Some("error")
                         || p.get("error").is_some();
                     let status = if is_error {
                         "failed"
-                    } else if p.pointer("/state/status").and_then(|v| v.as_str()) == Some("running") {
+                    } else if p.pointer("/state/status").and_then(|v| v.as_str()) == Some("running")
+                    {
                         "running"
                     } else {
                         "completed"
@@ -181,11 +197,13 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
 
         // B. Calculate thought timing fallback
         if role == "assistant" && thought_sec.is_none() {
-            let start = msg.pointer("/time/created")
+            let start = msg
+                .pointer("/time/created")
                 .or_else(|| msg.get("time_created"))
                 .or_else(|| msg.pointer("/time/start"))
                 .and_then(|v| v.as_u64());
-            let end = msg.pointer("/time/updated")
+            let end = msg
+                .pointer("/time/updated")
                 .or_else(|| msg.get("time_updated"))
                 .or_else(|| msg.pointer("/time/end"))
                 .and_then(|v| v.as_u64());
@@ -312,10 +330,8 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
             // Merge reasoning with paragraph deduplication
             let new_reasoning = m.get("reasoning").and_then(|v| v.as_str()).unwrap_or("");
             if !new_reasoning.is_empty() {
-                let existing_reasoning = last
-                    .get("reasoning")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("");
+                let existing_reasoning =
+                    last.get("reasoning").and_then(|v| v.as_str()).unwrap_or("");
                 if existing_reasoning.is_empty() {
                     last["reasoning"] = Value::String(new_reasoning.to_string());
                 } else {
@@ -347,7 +363,10 @@ pub fn map_messages_for_ui(raw_messages: &[Value]) -> Vec<Value> {
 
             // Append executionSteps so tool progress stays unified across step continuations
             if let Some(new_steps) = m.get("executionSteps").and_then(|v| v.as_array()) {
-                if let Some(old_steps) = last.get_mut("executionSteps").and_then(|v| v.as_array_mut()) {
+                if let Some(old_steps) = last
+                    .get_mut("executionSteps")
+                    .and_then(|v| v.as_array_mut())
+                {
                     old_steps.extend(new_steps.clone());
                 } else {
                     last["executionSteps"] = json!(new_steps);
@@ -431,39 +450,40 @@ mod tests {
 
     #[test]
     fn maps_synthetic_subagent_notification_without_raw_xml() {
-        let msgs = vec![
-            json!({
-                "id": "syn1",
-                "type": "synthetic",
-                "role": "user",
-                "agent": "subagent-notice",
-                "text": "<subagent-notification sessionID=\"sub_1\" type=\"audio-director\" state=\"completed\" remaining_standby=\"1\" description=\"Generate scene 1 audio\">\n<subagent sessionID=\"sub_1\" type=\"audio-director\" state=\"completed\">Done</subagent>\n</subagent-notification>",
-                "time": { "created": 5 }
-            }),
-        ];
+        let msgs = vec![json!({
+            "id": "syn1",
+            "type": "synthetic",
+            "role": "user",
+            "agent": "subagent-notice",
+            "text": "<subagent-notification sessionID=\"sub_1\" type=\"audio-director\" state=\"completed\" remaining_standby=\"1\" description=\"Generate scene 1 audio\">\n<subagent sessionID=\"sub_1\" type=\"audio-director\" state=\"completed\">Done</subagent>\n</subagent-notification>",
+            "time": { "created": 5 }
+        })];
         let mapped = map_messages_for_ui(&msgs);
         assert_eq!(mapped.len(), 1);
         assert_eq!(mapped[0]["agent"], "subagent-notice");
-        assert_eq!(mapped[0]["content"], "Audio Producer selesai · Generate scene 1 audio");
+        assert_eq!(
+            mapped[0]["content"],
+            "Audio Producer selesai · Generate scene 1 audio"
+        );
         assert_eq!(mapped[0]["notice"]["kind"], "subagent");
-        assert!(!mapped[0]["content"].as_str().unwrap().contains("<subagent-notification"));
+        assert!(!mapped[0]["content"]
+            .as_str()
+            .unwrap()
+            .contains("<subagent-notification"));
     }
 
     #[test]
     fn preserves_user_attached_files() {
-        let msgs = vec![
-            json!({
-                "id": "u1",
-                "role": "user",
-                "content": [{ "type": "text", "text": "buat gini visualnya bisa ga?" }],
-                "files": [{ "name": "ref.png", "uri": "data:image/png;base64,AAAA", "mime": "image/png" }],
-                "time": { "created": 10 }
-            }),
-        ];
+        let msgs = vec![json!({
+            "id": "u1",
+            "role": "user",
+            "content": [{ "type": "text", "text": "buat gini visualnya bisa ga?" }],
+            "files": [{ "name": "ref.png", "uri": "data:image/png;base64,AAAA", "mime": "image/png" }],
+            "time": { "created": 10 }
+        })];
         let mapped = map_messages_for_ui(&msgs);
         assert_eq!(mapped.len(), 1);
         assert_eq!(mapped[0]["files"][0]["name"], "ref.png");
         assert_eq!(mapped[0]["files"][0]["mime"], "image/png");
     }
 }
-
