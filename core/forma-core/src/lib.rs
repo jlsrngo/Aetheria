@@ -33,6 +33,8 @@ pub mod uv;
 pub mod uv_policy;
 pub mod verify;
 
+pub use enhanced::bvh::{ClosestPoint, MeshBvh, RayHit};
+pub use enhanced::uv_gbuffer::{SurfacePoint, UvGBuffer, UvIslandPartition, UvSeamEdge};
 pub use enhanced::KernelProfile;
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
 pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};

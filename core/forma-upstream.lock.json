@@ -7,7 +7,7 @@
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "42a3cb842cb46439e3fb506fa7e22c89b4fce70b12a015e2c82810aca00ec85c",
+          "sha256": "9c463b78a80c6491a32f98d7331f259dec7d477fb56dcdf4aa7f3fdfb4aa1409",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -51,6 +51,11 @@
           "sha256": "a42a34be484c348c362905477033b1f4d784ae033f8e2e1c1f82ec75b02c5a14",
           "reason": "Prompt 31 M5: Deterministic SoS micro-perturbation recovery for overlapping coplanar booleans."
         },
+        "src/enhanced/bvh.rs": {
+          "status": "overlay",
+          "sha256": "93aee516b5e2d39cf7c853e410e07830412ba875fc5ab79040ef837827f9cc5c",
+          "reason": "TextureCraft integration P1: Unified 12-bin SAH MeshBvh with closest/any/occluded/nearest/aabb queries."
+        },
         "src/enhanced/loft.rs": {
           "status": "overlay",
           "sha256": "c643ffbe7210b8230ca9e9df1a3584360cef9b5d503cb32351b4720ae5613461",
@@ -58,7 +63,7 @@
         },
         "src/enhanced/mod.rs": {
           "status": "overlay",
-          "sha256": "c25c26d05b0d387b010e0e99763bd8d90d87b81402a7fb91cafb6168e6286d3b",
+          "sha256": "4e8d983093c4bce60a6c72cac21766a59720adc70bd0c336922475b908580d7d",
           "reason": "Prompt 31 M1: KernelProfile (Upstream/Enhanced), adaptive face budget, and deterministic mesh hash."
         },
         "src/enhanced/quality.rs": {
@@ -88,8 +93,8 @@
         },
         "src/enhanced/surface_signals.rs": {
           "status": "overlay",
-          "sha256": "36645081f826ce382aea0b0d8022a70f6a53e23b688d9a1d0c4992d17ae5dcf5",
-          "reason": "Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, geodesic boundary_dist, axis_height, convex edge_wear)."
+          "sha256": "4331fa19f486f2fac890b9327f28bf0cb4863d0e31ac5dfd26f649e932a4d5ee",
+          "reason": "Prompt 33 M1: Deterministic per-vertex geometry surface signals (cotangent curvature, BVH hemisphere AO, bent_normals, thickness, geodesic boundary_dist, axis_height, convex edge_wear)."
         },
         "src/enhanced/surfaces.rs": {
           "status": "overlay",
@@ -100,6 +105,16 @@
           "status": "overlay",
           "sha256": "6e96cc2d9a8f74be6fd9ede5c91ca882533f41aa9df6e08473372764aa9657eb",
           "reason": "Universal Geometry Engine: Variable multi-profile 3D rail sweep and non-linear tapered curve sweep."
+        },
+        "src/enhanced/transfer.rs": {
+          "status": "overlay",
+          "sha256": "c4cf00441a22f84781b9ba1c4513a92dd2e0fc67c775d47307d1d8099897d7a5",
+          "reason": "TextureCraft integration P1: High-to-low surface transfer, fitted cage reach, and hemisphere occlusion/bent-normal/thickness."
+        },
+        "src/enhanced/uv_gbuffer.rs": {
+          "status": "overlay",
+          "sha256": "e65229f96799ecea91dc5c7c3c0835f73e90f81e804ba6e73debb036b125a845",
+          "reason": "TextureCraft integration P1: Canonical per-corner tangents, UvGBuffer, UV seams, island partition, ID colors."
         },
         "src/export.rs": {
           "status": "identical",
@@ -123,7 +138,7 @@
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "08bb6cfb69972cde11c2927c4be33d6fc5c31288e0887fd29e7b2c18120b45a8",
+          "sha256": "6d624bb174c9886ce658e0da375c6335a8bd876318321003f9e8194075f87df5",
           "upstreamSha256": "32f5fe258d81f929244c5e5c0f275fee5be40b650748984943e39afe4ce07714",
           "patch": "core/forma-patches/forma-core/src/lib.rs.patch",
           "reason": "Expose pub mod verify and pub mod enhanced overlays in forma-core crate root."
@@ -255,7 +270,7 @@
         },
         "tests/surface_signals_tests.rs": {
           "status": "overlay",
-          "sha256": "50daf928f1d3411a9d8bedeb378dc36faa5c35ba97541b7aa7db261ff753f32c",
+          "sha256": "1f004bdc19e42c90362b012cc76c8fe512b23543e182c6236313946a21ae6476",
           "reason": "Prompt 33 M1: G1a AO, G1b edge wear, and G1d curvature verification tests."
         },
         "tests/units_export.rs": {

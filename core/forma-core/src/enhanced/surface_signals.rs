@@ -4,6 +4,8 @@
 //! (`curvature`, `ao`, `boundary_dist`, `axis_height`, `edge_wear`) without modifying
 //! Forma-Pipe, Forma-Lang, or upstream `forma_core` dependencies.
 
+use crate::enhanced::bvh::MeshBvh;
+use crate::enhanced::transfer::thickness_at;
 use crate::math::Vec3;
 use crate::mesh::PolyMesh;
 use std::cmp::Ordering;
@@ -43,184 +45,12 @@ pub struct VertexSurfaceSignals {
     pub edge_wear: Vec<f32>,
     /// Smooth area-weighted vertex normals in `f64` object space.
     pub vertex_normals: Vec<Vec3>,
+    /// Normalized average unoccluded hemisphere direction per vertex in `f64` object space.
+    pub bent_normals: Vec<Vec3>,
+    /// Local inward wall thickness in `[0.0, 1.0]` normalized against scene diagnostic distance.
+    pub thickness: Vec<f32>,
     /// Diagnostic budget/approximation warnings (empty under normal budgets).
     pub warnings: Vec<String>,
-}
-
-#[derive(Clone, Copy)]
-struct SignalTri {
-    v0: Vec3,
-    v1: Vec3,
-    v2: Vec3,
-    centroid: Vec3,
-    bmin: Vec3,
-    bmax: Vec3,
-}
-
-struct BvhNode {
-    bmin: Vec3,
-    bmax: Vec3,
-    left: usize,
-    right: usize,
-    start: usize,
-    count: usize,
-}
-
-struct SurfaceTriBvh {
-    tris: Vec<SignalTri>,
-    order: Vec<usize>,
-    nodes: Vec<BvhNode>,
-}
-
-impl SurfaceTriBvh {
-    fn build(tris: Vec<SignalTri>) -> Self {
-        let n = tris.len();
-        let mut bvh = Self {
-            tris,
-            order: (0..n).collect(),
-            nodes: Vec::with_capacity(n.saturating_mul(2).max(1)),
-        };
-        if n > 0 {
-            bvh.build_node(0, n);
-        }
-        bvh
-    }
-
-    fn bounds_range(&self, start: usize, end: usize) -> (Vec3, Vec3) {
-        let mut mn = Vec3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY);
-        let mut mx = Vec3::new(f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-        for &ti in &self.order[start..end] {
-            let t = &self.tris[ti];
-            mn = mn.min(t.bmin);
-            mx = mx.max(t.bmax);
-        }
-        (mn, mx)
-    }
-
-    fn build_node(&mut self, start: usize, end: usize) -> usize {
-        let (bmin, bmax) = self.bounds_range(start, end);
-        let count = end - start;
-        let idx = self.nodes.len();
-        self.nodes.push(BvhNode {
-            bmin,
-            bmax,
-            left: usize::MAX,
-            right: usize::MAX,
-            start,
-            count,
-        });
-        if count <= 4 {
-            return idx;
-        }
-        let ext = bmax - bmin;
-        let axis = if ext.x >= ext.y && ext.x >= ext.z {
-            0
-        } else if ext.y >= ext.z {
-            1
-        } else {
-            2
-        };
-        self.order[start..end].sort_by(|&a, &b| {
-            let ca = match axis {
-                0 => self.tris[a].centroid.x,
-                1 => self.tris[a].centroid.y,
-                _ => self.tris[a].centroid.z,
-            };
-            let cb = match axis {
-                0 => self.tris[b].centroid.x,
-                1 => self.tris[b].centroid.y,
-                _ => self.tris[b].centroid.z,
-            };
-            ca.total_cmp(&cb).then_with(|| a.cmp(&b))
-        });
-        let mid = start + count / 2;
-        let left = self.build_node(start, mid);
-        let right = self.build_node(mid, end);
-        self.nodes[idx].left = left;
-        self.nodes[idx].right = right;
-        self.nodes[idx].count = 0;
-        idx
-    }
-
-    fn any_hit(&self, orig: Vec3, dir: Vec3, inv_dir: Vec3, t_min: f64, t_max: f64) -> bool {
-        if self.nodes.is_empty() {
-            return false;
-        }
-        let mut stack = [0usize; 64];
-        let mut sp = 1usize;
-        stack[0] = 0;
-        while sp > 0 {
-            sp -= 1;
-            let node = &self.nodes[stack[sp]];
-            if !ray_aabb(orig, inv_dir, node.bmin, node.bmax, t_min, t_max) {
-                continue;
-            }
-            if node.count > 0 {
-                for &ti in &self.order[node.start..(node.start + node.count)] {
-                    let tri = &self.tris[ti];
-                    if ray_tri(orig, dir, tri.v0, tri.v1, tri.v2, t_min, t_max) {
-                        return true;
-                    }
-                }
-            } else {
-                if node.left != usize::MAX && sp < 64 {
-                    stack[sp] = node.left;
-                    sp += 1;
-                }
-                if node.right != usize::MAX && sp < 64 {
-                    stack[sp] = node.right;
-                    sp += 1;
-                }
-            }
-        }
-        false
-    }
-}
-
-#[inline]
-fn safe_inv(v: f64) -> f64 {
-    if v.abs() < 1e-18 {
-        if v >= 0.0 { 1e18 } else { -1e18 }
-    } else {
-        1.0 / v
-    }
-}
-
-#[inline]
-fn ray_aabb(orig: Vec3, inv: Vec3, bmin: Vec3, bmax: Vec3, t_min: f64, t_max: f64) -> bool {
-    let tx0 = (bmin.x - orig.x) * inv.x;
-    let tx1 = (bmax.x - orig.x) * inv.x;
-    let ty0 = (bmin.y - orig.y) * inv.y;
-    let ty1 = (bmax.y - orig.y) * inv.y;
-    let tz0 = (bmin.z - orig.z) * inv.z;
-    let tz1 = (bmax.z - orig.z) * inv.z;
-    let tmin = t_min.max(tx0.min(tx1)).max(ty0.min(ty1)).max(tz0.min(tz1));
-    let tmax = t_max.min(tx0.max(tx1)).min(ty0.max(ty1)).min(tz0.max(tz1));
-    tmax >= tmin
-}
-
-#[inline]
-fn ray_tri(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3, t_min: f64, t_max: f64) -> bool {
-    let e1 = v1 - v0;
-    let e2 = v2 - v0;
-    let pvec = dir.cross(e2);
-    let det = e1.dot(pvec);
-    if det.abs() < 1e-14 {
-        return false;
-    }
-    let inv_det = 1.0 / det;
-    let tvec = orig - v0;
-    let u = tvec.dot(pvec) * inv_det;
-    if !(0.0..=1.0).contains(&u) {
-        return false;
-    }
-    let qvec = tvec.cross(e1);
-    let v = dir.dot(qvec) * inv_det;
-    if v < 0.0 || u + v > 1.0 {
-        return false;
-    }
-    let t = e2.dot(qvec) * inv_det;
-    t >= t_min && t <= t_max
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -305,7 +135,6 @@ pub fn compute_surface_signals(
         .collect();
 
     let mut vert_normals = vec![Vec3::ZERO; nv];
-    let mut tris = Vec::with_capacity(mesh.faces.len() * 2);
     let mut mixed_area = vec![0.0f64; nv];
     let mut laplacian = vec![Vec3::ZERO; nv];
 
@@ -341,17 +170,6 @@ pub fn compute_surface_signals(
             vert_normals[ia] += cr;
             vert_normals[ib] += cr;
             vert_normals[ic] += cr;
-
-            let tmin = pa.min(pb).min(pc);
-            let tmax = pa.max(pb).max(pc);
-            tris.push(SignalTri {
-                v0: pa,
-                v1: pb,
-                v2: pc,
-                centroid: (pa + pb + pc) / 3.0,
-                bmin: tmin,
-                bmax: tmax,
-            });
 
             // Meyer et al. (2003) cotangent Laplace-Beltrami & Voronoi mixed vertex area
             let cot_at = |tip: Vec3, o1: Vec3, o2: Vec3| -> f64 {
@@ -490,7 +308,7 @@ pub fn compute_surface_signals(
         ));
     }
 
-    let bvh = SurfaceTriBvh::build(tris);
+    let bvh = MeshBvh::build(mesh);
     let golden_angle = PI * (3.0 - 5.0f64.sqrt());
     let mut hemi_dirs = Vec::with_capacity(eff_samples);
     for k in 0..eff_samples {
@@ -503,19 +321,37 @@ pub fn compute_surface_signals(
     let eps = diag * 1e-4;
     let max_dist = diag * 0.85;
     let mut ao = vec![1.0f32; nv];
+    let mut bent_normals = vec![Vec3::Z; nv];
+    let mut thickness = vec![1.0f32; nv];
+    let thick_samples = (eff_samples / 2).clamp(4, 16) as u32;
     for i in 0..nv {
         let n = vert_normals[i];
         let (t, b) = orthonormal_basis(n);
         let orig = mesh.verts[i] + n * eps;
         let mut unoccluded = 0usize;
+        let mut bent_acc = Vec3::ZERO;
         for &d_local in &hemi_dirs {
             let dir = (t * d_local.x + b * d_local.y + n * d_local.z).normalized();
-            let inv = Vec3::new(safe_inv(dir.x), safe_inv(dir.y), safe_inv(dir.z));
-            if !bvh.any_hit(orig, dir, inv, eps, max_dist) {
+            if !bvh.intersect_any(orig, dir, eps, max_dist) {
                 unoccluded += 1;
+                bent_acc += dir;
             }
         }
         ao[i] = (unoccluded as f64 / eff_samples as f64).clamp(0.0, 1.0) as f32;
+        bent_normals[i] = if bent_acc.len_sq() > 1e-12 {
+            bent_acc.normalized()
+        } else {
+            n
+        };
+        thickness[i] = thickness_at(
+            &bvh,
+            mesh.verts[i],
+            n,
+            n,
+            thick_samples,
+            max_dist,
+            (i as u64).wrapping_mul(0x9e37_79b9_7f4a_7c15),
+        );
     }
 
     VertexSurfaceSignals {
@@ -525,6 +361,8 @@ pub fn compute_surface_signals(
         axis_height,
         edge_wear,
         vertex_normals: vert_normals,
+        bent_normals,
+        thickness,
         warnings,
     }
 }

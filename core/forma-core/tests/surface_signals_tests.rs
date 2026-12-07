@@ -217,3 +217,82 @@ fn surface_signals_emits_warning_when_ao_ray_budget_exceeded() {
     assert_eq!(sig.ao, sig2.ao, "AO must be bit-deterministic");
     assert_eq!(sig.curvature, sig2.curvature, "curvature must be bit-deterministic");
 }
+
+#[test]
+fn enhanced_bvh_uv_gbuffer_transfer_and_signals_work_end_to_end() {
+    use forma_core::enhanced::bvh::MeshBvh;
+    use forma_core::enhanced::transfer::{
+        cage_reach, hemisphere_occlusion_and_bent_normal, nearest_surface, thickness_at,
+        transfer_surface,
+    };
+    use forma_core::enhanced::uv_gbuffer::{
+        compute_corner_tangents, extract_uv_seams, material_id_color, partition_uv_islands,
+        UvGBuffer, NO_TRI,
+    };
+    use forma_core::uv::unwrap_lscm;
+
+    let mut low = make_box(0.4, 0.4, 0.4, 1);
+    unwrap_lscm(&mut low, 45.0, 0.02).expect("unwrap low box");
+    let high = make_sphere(0.28, 24, 16, 1);
+
+    let bvh_low = MeshBvh::build(&low);
+    assert!(bvh_low.tri_count() >= 12);
+    let hit = bvh_low
+        .intersect_closest(Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 0.0, -1.0), 0.0, 10.0)
+        .expect("ray must hit top of box");
+    assert!((hit.pos.z - 0.2).abs() < 1e-6);
+    assert!(bvh_low.intersect_occluded(Vec3::new(0.0, 0.0, 2.0), Vec3::new(0.0, 0.0, -1.0), 10.0));
+    let near = bvh_low
+        .nearest_point(Vec3::new(0.0, 0.0, 0.5), 4.0)
+        .expect("nearest point");
+    assert!((near.pos.z - 0.2).abs() < 1e-6);
+    assert!(!bvh_low
+        .query_aabb(Vec3::new(-0.3, -0.3, -0.3), Vec3::new(0.3, 0.3, 0.3))
+        .is_empty());
+
+    let corner_normals = low.compute_corner_normals();
+    let corner_tangents = compute_corner_tangents(&low).expect("tangents");
+    let gbuf = UvGBuffer::build(&low, None, 64, 64).expect("uv gbuffer");
+    let covered_count = gbuf.covered.iter().filter(|&&c| c).count();
+    assert!(covered_count > 500, "expected UV coverage > 500, got {covered_count}");
+    let first_idx = gbuf.tri.iter().position(|&t| t != NO_TRI).expect("some covered texel");
+    let sp = gbuf
+        .surface(&low, &corner_normals, &corner_tangents, first_idx)
+        .expect("surface point");
+    assert!(sp.shading_normal.len() > 0.99);
+
+    let seams = extract_uv_seams(&low);
+    assert!(!seams.is_empty(), "cube UV unwrap must have seams");
+    let islands = partition_uv_islands(&low);
+    assert!(islands.island_count >= 1);
+    assert_eq!(islands.tri_island.len(), gbuf.tri_count());
+    let id_col = material_id_color(3, None);
+    assert!(id_col[0].is_finite() && id_col[1].is_finite() && id_col[2].is_finite());
+
+    let bvh_high = MeshBvh::build(&high);
+    let reach = cage_reach(&low, &high, &bvh_high);
+    assert_eq!(reach.len(), low.verts.len());
+    assert!(reach.iter().all(|&r| r.is_finite() && r > 0.0));
+    let _ = nearest_surface(&high, &bvh_high, Vec3::new(0.0, 0.0, 0.5), 2.0)
+        .expect("nearest high surface");
+    let th = transfer_surface(&high, &bvh_high, &sp, 0.25, 0.25);
+    assert!(th.is_some(), "box texel should transfer onto nested sphere");
+
+    let hemi = hemisphere_occlusion_and_bent_normal(
+        &bvh_low,
+        hit.pos,
+        hit.shading_normal,
+        hit.geo_normal,
+        16,
+        0.5,
+        42,
+    );
+    assert!(hemi.ao > 0.8 && hemi.bent_normal.len() > 0.99);
+    let thick = thickness_at(&bvh_low, hit.pos, hit.shading_normal, hit.geo_normal, 8, 1.0, 42);
+    assert!(thick > 0.1 && thick <= 1.0, "expected box thickness > 0.1, got {thick}");
+
+    let sig = compute_surface_signals(&low, Vec3::Z, &SurfaceSignalBudget::default());
+    assert_eq!(sig.bent_normals.len(), low.verts.len());
+    assert_eq!(sig.thickness.len(), low.verts.len());
+    assert!(sig.thickness.iter().all(|&t| t.is_finite() && (0.0..=1.0).contains(&t)));
+}
