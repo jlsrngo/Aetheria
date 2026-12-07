@@ -37,6 +37,7 @@ testing/
 *.traineddata
 scratch/
 .cache/
+benchmarks/forma-100/
 
 # Runtime sessions & workspace caches
 .aetheria/sessions/
