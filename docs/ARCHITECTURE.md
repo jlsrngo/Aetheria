@@ -142,7 +142,23 @@ paths and API references are maintained as evolving references.
 Current cross-kernel orchestration contracts (**Implemented**):
 
 - Pure-CPU transactional geometry sessions live in `core/forma-lang/src/session.rs` (`FormaSession`, `new_sandboxed_forma_scene`, `eval_sandboxed_script`), while `core/aetheria-render/src/parametric/forma_bridge.rs::FormaSceneSession` acts as a thin compatibility wrapper preserving `MeshData` & `forma-print` adapters.
-- Scene entity graphs linking Construction -> Forma -> Rig -> Motion -> Material Core -> Render/GLB without duplicating any domain kernel live in `core/aetheria-engine/src/studio/unified_scene.rs` (`UnifiedScene`, `SceneEntity`, `EvaluatedSceneFrame`) alongside `core/aetheria-engine/src/studio/compositional_kernel.rs` (`evaluate_compositional_scene`).
+- Scene entity graphs linking Construction -> Forma -> Hullyeah -> BoneDry/RigCore -> Motion/Jolt/XPBD -> Material Core -> Render (`wgpu` / `Jolteon` CPU) / GLB without duplicating any domain kernel live in `core/aetheria-engine/src/studio/unified_scene.rs` (`UnifiedScene`, `SceneEntity`, `EvaluatedSceneFrame`, `CharacterActionSequence`) alongside `core/aetheria-engine/src/studio/compositional_kernel.rs` (`evaluate_compositional_scene`) and Studio HTTP bridge `core/aetheria-engine/src/studio/unified_scene_bridge.rs` (`/api/studio/unified/{build,evaluate,render,export}`).
+- Adapter contracts (**Implemented**):
+  - **Hullyeah conditioning:** `core/aetheria-render/src/parametric/hullyeah_bridge.rs` (`ConditioningOp`, `ConditioningProvenance`, `hullyeah_condition_forma_mesh`) preserves Forma ownership, UVs, normals, material slots, face tags, and auto-rebinds skin weights on topology change.
+  - **BoneDry rigging & hygiene:** `core/rig-core/src/bonedry_bridge.rs` (`RigHygieneReport`, `lint_rig_with_bonedry`), `RigSystem::lint_hygiene()`, and `bind_gvb` in `core/rig-lang/src/lib.rs` + `grammar/aetheria_rig.gbnf`.
+  - **JoltPhysics (pure-Rust, WASM-safe port):** `core/motion-core/src/jolt_physics.rs` (`JoltPhysicsSystem`, `JoltCharacterVirtual`, `JoltRagdoll`, `PhysicsAdapter`) providing rigid bodies, broadphase/narrowphase collision, sequential impulse solver, 5 joint constraints, and ground-contact character physics with zero C++ dependency.
+  - **tinyNeDO cloth (TS/WGSL WebGPU):** Vendored Apache-2.0 solver in `apps/src/lib/physics/tinyNedo/` wrapped by `apps/src/lib/physics/tinyNedoAdapter.ts` (`TinyNedoClothAdapter`, `SoftBodyAdapter`, deterministic CPU XPBD fallback) synced with Rust `motion_core::XpbdSoftBody` via `ClothBindingSpec`.
+  - **Jolteon offline CPU renderer / visual oracle:** `core/aetheria-render/src/jolteon_bridge.rs` (`render_glb_bytes_offline_cpu`) exposed via `UnifiedScene::render_frame_with_backend(RenderBackend::JolteonCpu { .. })`.
+
+### Coordinate System, Units, Transform Order & Time Conventions (**Implemented**)
+
+- **Units:** Meters (`1.0` unit = `1.0 m`) across geometry, rigging, physics, cloth, and rendering.
+- **Coordinate system & handedness:**
+  - **Forma (`forma-core::PolyMesh`, `ConstructionIr`, `RigSkeleton`):** Right-handed **Z-up** (`+X` right, `+Y` forward, `+Z` up).
+  - **Render (`aetheria-render::MeshData`, glTF 2.0 `.glb`, `RigRenderer`, `Jolteon`) & Physics (`JoltPhysicsSystem`, `tinyNeDO`):** Right-handed **Y-up** (`+X` right, `+Y` up, `+Z` forward).
+  - Deterministic conversions `(x, y, z)_Zup -> (x, z, -y)_Yup` and inverse `(x, y, z)_Yup -> (x, -z, y)_Zup` occur strictly at explicit bridge boundaries (`forma_bridge`, `rig_core_bridge`, `unified_scene`).
+- **Transform order & normals:** Column-major `glam::Mat4` with TRS composition (`scale -> quaternion rotate -> translate`); non-uniform normal transforms use exact 3×3 cofactor matrices (`normal_matrix_3x3` in WGSL shaders).
+- **Time & determinism:** Continuous timeline seconds (`f32`), deterministic fixed-timestep physics (`dt = 1/60 s`), and non-mutating pose evaluation (`RigSystem::evaluate(&self)`) so forward/backward scrubbing never accumulates transform or driver offsets.
 
 ## 9. Non-goals
 
