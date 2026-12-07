@@ -26,6 +26,7 @@ interface GPUComputePassEncoder {
   setPipeline(pipeline: GPUComputePipeline): void;
   setBindGroup(index: number, bindGroup: GPUBindGroup): void;
   dispatchWorkgroups(workgroupCountX: number, workgroupCountY?: number, workgroupCountZ?: number): void;
+  dispatchWorkgroupsIndirect(indirectBuffer: GPUBuffer, indirectOffset: number): void;
   end(): void;
 }
 interface GPUCommandBuffer {}

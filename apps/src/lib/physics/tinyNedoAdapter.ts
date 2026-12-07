@@ -217,6 +217,7 @@ export function buildTinyNedoMeshDataFromCloth(
 export class TinyNedoClothAdapter implements SoftBodyAdapter {
   readonly spec: ClothBindingSpec;
   readonly meshData: TinyNedoMeshData;
+  private device: GPUDevice | null = null;
   private solver: TinyNedoWebGPUSolver | null = null;
   private restXyz: Float32Array;
   private curXyz: Float32Array;
@@ -263,10 +264,7 @@ export class TinyNedoClothAdapter implements SoftBodyAdapter {
    * and weights (`/weights/tiny_nedo/tiny_nedo_v2_w32.*`). Returns `true` if WebGPU became active,
    * or `false` to stay on deterministic CPU XPBD fallback cleanly.
    */
-  async initWebGPU(
-    shaderBaseUrl = "/shaders",
-    weightsBaseUrl = "/weights/tiny_nedo"
-  ): Promise<boolean> {
+  async initWebGPU(baseUrl = "/tinyNedo"): Promise<boolean> {
     if (typeof navigator === "undefined" || !navigator.gpu) {
       return false;
     }
@@ -274,15 +272,12 @@ export class TinyNedoClothAdapter implements SoftBodyAdapter {
       const adapter = await navigator.gpu.requestAdapter();
       if (!adapter) return false;
       const device = await adapter.requestDevice();
-      const solver = await TinyNedoWebGPUSolver.create(
-        device,
-        this.meshData,
-        shaderBaseUrl,
-        weightsBaseUrl
-      );
+      const solver = await TinyNedoWebGPUSolver.load(device, this.meshData, baseUrl);
+      this.device = device;
       this.solver = solver;
       return true;
     } catch {
+      this.device = null;
       this.solver = null;
       return false;
     }
@@ -297,7 +292,7 @@ export class TinyNedoClothAdapter implements SoftBodyAdapter {
     const safeDt = Math.min(Math.max(dt, 1e-4), 1 / 20);
     const n = Math.floor(this.curXyz.length / 3);
 
-    if (this.solver) {
+    if (this.solver && this.device) {
       if (pinTargets && pinTargets.size > 0) {
         const targets = new Float32Array(n * 4);
         for (let i = 0; i < n; i++) {
@@ -317,7 +312,9 @@ export class TinyNedoClothAdapter implements SoftBodyAdapter {
         usePinTargets: Boolean(pinTargets && pinTargets.size > 0),
         capsules,
       };
-      this.solver.step(opts);
+      const encoder = this.device.createCommandEncoder();
+      this.solver.encodeStep(encoder, opts);
+      this.device.queue.submit([encoder.finish()]);
     }
 
     // Deterministic CPU XPBD step (always mirrors state for synchronous readback / headless fallback)

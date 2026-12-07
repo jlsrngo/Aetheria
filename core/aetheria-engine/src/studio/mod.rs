@@ -62,6 +62,7 @@ pub mod styles;
 pub mod subtitles;
 pub mod types;
 pub mod unified_scene;
+pub mod unified_scene_bridge;
 pub mod universal_construction;
 pub mod universal_interpreter;
 pub mod visual_eval;
@@ -158,6 +159,23 @@ pub fn router() -> Router {
             get(rig_bridge::handle_rig_spec_get).post(rig_bridge::handle_rig_spec_save),
         )
         .route("/api/studio/rig/qa", post(rig_bridge::handle_rig_qa))
+        // Unified 3D Character Studio Bridge (Construction -> Forma -> Hullyeah -> Rig -> Motion/Jolt/Cloth -> Material -> Render/Export)
+        .route(
+            "/api/studio/unified/build",
+            post(unified_scene_bridge::handle_unified_build),
+        )
+        .route(
+            "/api/studio/unified/evaluate",
+            post(unified_scene_bridge::handle_unified_evaluate),
+        )
+        .route(
+            "/api/studio/unified/render",
+            post(unified_scene_bridge::handle_unified_render),
+        )
+        .route(
+            "/api/studio/unified/export",
+            post(unified_scene_bridge::handle_unified_export),
+        )
         // 6. Voicebox Preset & Video Reference Studio
         .route(
             "/api/studio/voice-presets",

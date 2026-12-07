@@ -582,9 +582,9 @@ export class TinyNedoWebGPUSolver {
       const b = await v3Res.arrayBuffer();
       if (b.byteLength === EXPECTED_V3_WEIGHTS * (hasF16 ? 2 : 4)) weightBytes = b;
     }
-    if (!weightBytes) {
-      weightBytes = await fetch(`${baseUrl}/weights/tiny_nedo_v2_w32.${ext}.bin`, noCache).then((r) => r.arrayBuffer());
-    }
+    const finalWeightBytes: ArrayBuffer =
+      weightBytes ??
+      (await fetch(`${baseUrl}/weights/tiny_nedo_v2_w32.${ext}.bin`, noCache).then((r) => r.arrayBuffer()));
     const [physics, tet, nedo, superV3, dat] = await Promise.all([
       fetch(`${baseUrl}/shaders/physics_grad.wgsl`, noCache).then((r) => r.text()),
       fetch(`${baseUrl}/shaders/tet_grad.wgsl`, noCache).then((r) => r.text()),
@@ -592,7 +592,7 @@ export class TinyNedoWebGPUSolver {
       fetch(`${baseUrl}/shaders/tiny_nedo_v3_super.wgsl`, noCache).then((r) => (r.ok ? r.text() : "")),
       fetch(`${baseUrl}/shaders/planar_dat.wgsl`, noCache).then((r) => r.text()),
     ]);
-    return new TinyNedoWebGPUSolver(device, mesh, weightBytes, { physics, tet, nedo, superV3, dat }, { hasF16, hasSubgroups });
+    return new TinyNedoWebGPUSolver(device, mesh, finalWeightBytes, { physics, tet, nedo, superV3, dat }, { hasF16, hasSubgroups });
   }
 
   encodeStep(encoder: GPUCommandEncoder, opts: TinyNedoStepOptions = {}) {

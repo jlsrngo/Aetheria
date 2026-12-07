@@ -1,0 +1,305 @@
+/**
+ * Typed Studio client for Aetheria's Unified 3D Character Engine (`/api/studio/unified/*`).
+ *
+ * Connects Studio's Viewport, Timeline, Entity/Material/Provenance Inspector, Export UI,
+ * and `TinyNedoClothAdapter` (`AT-11` & `AT-12`) to the authoritative Rust `UnifiedScene`.
+ */
+
+import { API_BASE, activeDirectory, apiFetch } from "./api";
+import {
+  TinyNedoClothAdapter,
+  type ClothBindingSpec,
+  type SoftBodyFrameState,
+} from "./physics/tinyNedoAdapter";
+
+export type CharacterActionKind =
+  | "idle"
+  | "walk"
+  | "run"
+  | "turn"
+  | "look_at"
+  | "look_around"
+  | "raise_hand"
+  | "bend"
+  | "squat"
+  | "stop";
+
+export interface CharacterActionStep {
+  action: CharacterActionKind;
+  start: number;
+  end: number;
+  speed?: number;
+  direction?: [number, number, number];
+  target_direction?: [number, number, number];
+}
+
+export interface CharacterActionSequence {
+  actor: string;
+  duration: number;
+  sequence: CharacterActionStep[];
+}
+
+export interface ConditioningProvenance {
+  entity_id: string;
+  source_revision: number;
+  output_revision: number;
+  input_verts: number;
+  input_faces: number;
+  output_verts: number;
+  output_faces: number;
+  uvs_preserved: boolean;
+  material_slots_preserved: boolean;
+}
+
+export interface UnifiedEntitySummary {
+  id: string;
+  partType: string;
+  parent: string | null;
+  rigGroup: string | null;
+  meshRevision: number;
+  conditioningProvenance: ConditioningProvenance | null;
+  boundsMin: [number, number, number];
+  boundsMax: [number, number, number];
+  hasBakedMaterial: boolean;
+}
+
+export interface RigHygieneReport {
+  passed: boolean;
+  bone_count: number;
+  binding_count: number;
+  non_unit_weight_vertices: number;
+  unnormalized_quaternion_count: number;
+  warnings: string[];
+}
+
+export interface RawClothBindingSpec {
+  entity_id: string;
+  parent_bone: string;
+  pinned_vertices: number[];
+  gravity: [number, number, number];
+  damping: number;
+  stiffness: number;
+}
+
+export interface UnifiedBuildResponse {
+  sceneId: string;
+  objectId: string;
+  durationSec: number;
+  entities: UnifiedEntitySummary[];
+  rigHygiene: RigHygieneReport;
+  clothBindings: RawClothBindingSpec[];
+  bakedMaterialCount: number;
+  motionFrameCount: number;
+}
+
+export interface BonePoseSummary {
+  head: [number, number, number];
+  tail: [number, number, number];
+}
+
+export interface UnifiedEvaluateResponse {
+  sceneId: string;
+  timeS: number;
+  motionAppliedBones: string[];
+  bonePoses: Record<string, BonePoseSummary>;
+  partCount: number;
+  groundState: string;
+  footY: number;
+  clothMaxDisplacement: number;
+  clothBindings: RawClothBindingSpec[];
+}
+
+export type UnifiedRenderBackend = "wgpu" | "jolteon";
+
+export interface UnifiedRenderResponse {
+  sceneId: string;
+  timeS: number;
+  width: number;
+  height: number;
+  backend: string;
+  pngBase64: string;
+  backendSummary: string | null;
+  renderMs: number;
+}
+
+export interface UnifiedExportResponse {
+  sceneId: string;
+  format: string;
+  byteLength: number;
+  meshCount: number;
+  primitiveCount: number;
+  validated: boolean;
+  savedPath: string | null;
+  glbBase64: string | null;
+}
+
+export const DEFAULT_CHARACTER_ACTIONS: CharacterActionSequence = {
+  actor: "hero_character",
+  duration: 4.0,
+  sequence: [
+    { action: "idle", start: 0.0, end: 0.6 },
+    { action: "walk", start: 0.6, end: 2.0, speed: 1.15, direction: [0, 1, 0] },
+    { action: "stop", start: 2.0, end: 2.5 },
+    { action: "look_at", start: 2.5, end: 3.2, target_direction: [1, 0, 0.25] },
+    { action: "raise_hand", start: 3.2, end: 4.0 },
+  ],
+};
+
+export function clampUnifiedTime(timeS: number, durationSec: number): number {
+  const dur = Math.max(0.1, Number.isFinite(durationSec) ? durationSec : 4.0);
+  if (!Number.isFinite(timeS)) return 0;
+  return Math.max(0, Math.min(dur, timeS));
+}
+
+export function formatUnifiedTimecode(timeS: number, fps = 30): string {
+  const safeT = Math.max(0, Number.isFinite(timeS) ? timeS : 0);
+  const wholeSec = Math.floor(safeT);
+  const mins = Math.floor(wholeSec / 60);
+  const secs = wholeSec % 60;
+  const frame = Math.floor((safeT - wholeSec) * Math.max(1, fps));
+  return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(frame).padStart(2, "0")}`;
+}
+
+export function toClothBindingSpec(raw: RawClothBindingSpec): ClothBindingSpec {
+  return {
+    entityId: raw.entity_id,
+    parentBone: raw.parent_bone,
+    pinnedVertices: raw.pinned_vertices,
+    gravity: raw.gravity,
+    damping: raw.damping,
+    stiffness: raw.stiffness,
+  };
+}
+
+/**
+ * Builds a live `TinyNedoClothAdapter` preview solver from a Rust-emitted `ClothBindingSpec`
+ * (using WebGPU when available or deterministic CPU XPBD fallback cleanly).
+ */
+export function createClothPreviewSolver(raw: RawClothBindingSpec): {
+  adapter: TinyNedoClothAdapter;
+  stepPreview: (dt: number, windX?: number) => SoftBodyFrameState;
+} {
+  const spec = toClothBindingSpec(raw);
+  const cols = 4;
+  const rows = 5;
+  const positions = new Float32Array(cols * rows * 3);
+  const indices: number[] = [];
+  const topPins: number[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const idx = r * cols + c;
+      positions[idx * 3] = (c / (cols - 1) - 0.5) * 0.44;
+      positions[idx * 3 + 1] = 1.38 - (r / (rows - 1)) * 0.68;
+      positions[idx * 3 + 2] = -0.22;
+      if (r === 0) topPins.push(idx);
+    }
+  }
+  for (let r = 0; r < rows - 1; r++) {
+    for (let c = 0; c < cols - 1; c++) {
+      const a = r * cols + c;
+      const b = a + 1;
+      const d = (r + 1) * cols + c;
+      const e = d + 1;
+      indices.push(a, d, b, b, d, e);
+    }
+  }
+  const adapter = new TinyNedoClothAdapter(
+    { ...spec, pinnedVertices: topPins },
+    positions,
+    new Uint32Array(indices)
+  );
+  return {
+    adapter,
+    stepPreview: (dt: number, windX = 0.0) =>
+      adapter.step(
+        dt,
+        undefined,
+        [{ a: [0, 0.9, 0], b: [0, 1.4, 0], radius: 0.16 }],
+        [windX, 0, -0.35]
+      ),
+  };
+}
+
+async function unwrapEnvelope<T>(res: Response): Promise<T> {
+  const body = (await res.json()) as { success?: boolean; data?: T; error?: string };
+  if (!res.ok || !body.success || !body.data) {
+    throw new Error(body.error || `HTTP ${res.status}`);
+  }
+  return body.data;
+}
+
+export async function buildUnifiedScene(opts?: {
+  objectId?: string;
+  conditionTorso?: boolean;
+  bakeMaterials?: boolean;
+  sequence?: CharacterActionSequence;
+}): Promise<UnifiedBuildResponse> {
+  const res = await apiFetch(`${API_BASE}/studio/unified/build`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      objectId: opts?.objectId ?? "hero_character",
+      conditionTorso: opts?.conditionTorso ?? true,
+      bakeMaterials: opts?.bakeMaterials ?? true,
+      sequence: opts?.sequence ?? DEFAULT_CHARACTER_ACTIONS,
+    }),
+  });
+  return unwrapEnvelope<UnifiedBuildResponse>(res);
+}
+
+export async function evaluateUnifiedScene(opts: {
+  sceneId: string;
+  timeS: number;
+  stepPhysics?: boolean;
+  stepCloth?: boolean;
+  horizontalVel?: [number, number, number];
+}): Promise<UnifiedEvaluateResponse> {
+  const res = await apiFetch(`${API_BASE}/studio/unified/evaluate`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(opts),
+  });
+  return unwrapEnvelope<UnifiedEvaluateResponse>(res);
+}
+
+export async function renderUnifiedSceneFrame(opts: {
+  sceneId: string;
+  timeS: number;
+  width?: number;
+  height?: number;
+  backend?: UnifiedRenderBackend;
+  pathTraced?: boolean;
+  spp?: number;
+  cameraOrbitDeg?: number;
+  signal?: AbortSignal;
+}): Promise<UnifiedRenderResponse> {
+  const { signal, ...payload } = opts;
+  const res = await apiFetch(`${API_BASE}/studio/unified/render`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify(payload),
+  });
+  return unwrapEnvelope<UnifiedRenderResponse>(res);
+}
+
+export async function exportUnifiedSceneGlb(opts: {
+  sceneId: string;
+  format?: "glb" | "posed_glb";
+  timeS?: number;
+  outputPath?: string;
+}): Promise<UnifiedExportResponse> {
+  const ws = activeDirectory();
+  const res = await apiFetch(`${API_BASE}/studio/unified/export`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      sceneId: opts.sceneId,
+      format: opts.format ?? "glb",
+      timeS: opts.timeS ?? 0,
+      workspaceDir: ws || undefined,
+      outputPath: opts.outputPath,
+    }),
+  });
+  return unwrapEnvelope<UnifiedExportResponse>(res);
+}

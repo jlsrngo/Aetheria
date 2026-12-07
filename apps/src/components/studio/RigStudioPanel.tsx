@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import { StudioMarkupOverlay } from "./preview/StudioMarkupOverlay";
+import { UnifiedCharacterStudioPanel } from "./UnifiedCharacterStudioPanel";
 import { Box, Film, Loader2, RefreshCw, Sparkles } from "lucide-react";
 import { API_BASE, activeDirectory, apiFetch } from "../../lib/api";
 import {
@@ -27,6 +28,7 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
   markupMode = false,
   onCloseMarkup = () => {},
 }) => {
+  const [studioMode, setStudioMode] = useState<"rig_film" | "unified_character">("rig_film");
   const [spec, setSpec] = useState<RigFilmSpec | null>(null);
   const [specSource, setSpecSource] = useState<string>("rig-film.json");
   const [loadingSpec, setLoadingSpec] = useState(true);
@@ -220,6 +222,31 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <div className="inline-flex rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] p-0.5 text-[10px]">
+            <button
+              type="button"
+              onClick={() => setStudioMode("rig_film")}
+              className={`px-2 py-0.5 rounded-[var(--radius-control)] cursor-pointer ${
+                studioMode === "rig_film"
+                  ? "bg-[#cf6613] text-white font-medium"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Rig Film
+            </button>
+            <button
+              type="button"
+              onClick={() => setStudioMode("unified_character")}
+              className={`px-2 py-0.5 rounded-[var(--radius-control)] cursor-pointer ${
+                studioMode === "unified_character"
+                  ? "bg-[#cf6613] text-white font-medium"
+                  : "text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+              }`}
+            >
+              Unified 3D
+            </button>
+          </div>
+
           <button
             type="button"
             onClick={() => void loadWorkspaceSpec()}
@@ -244,6 +271,10 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
         </div>
       </div>
 
+      {studioMode === "unified_character" ? (
+        <UnifiedCharacterStudioPanel />
+      ) : (
+      <>
       {/* Clean full-focus GPU Viewport */}
       <div ref={previewViewportRef} className="flex-1 min-h-[260px] flex items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2">
         {loadingSpec && !previewUrl ? (
@@ -326,6 +357,8 @@ export const RigStudioPanel: React.FC<{ markupMode?: boolean; onCloseMarkup?: ()
             {(renderResult.renderMs / 1000).toFixed(2)}s ({renderResult.msPerFrame.toFixed(1)} ms/frame)
           </span>
         </div>
+      )}
+      </>
       )}
     </div>
   );
