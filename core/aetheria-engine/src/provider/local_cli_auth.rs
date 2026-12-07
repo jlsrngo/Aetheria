@@ -2,11 +2,10 @@
 
 use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
 use crate::cred_store::{
-    clear_logged_out, get_all_credentials, get_credential, get_oauth_status, harvest_all,
-    refresh_credential_source, register_local_cli_to_config, remove_credential, set_credential,
-    start_oauth_session, CredentialEntry,
+    clear_logged_out, get_all_credentials, get_oauth_status, harvest_all,
+    refresh_credential_source, register_local_cli_to_config, remove_credential,
+    start_oauth_session,
 };
-use crate::paths::now_iso;
 use axum::{
     extract::Path as AxumPath,
     http::StatusCode,
@@ -114,84 +113,6 @@ pub async fn handle_local_cli_oauth_status(Json(body): Json<Value>) -> Response 
         }))
         .into_response()
     }
-}
-
-pub async fn handle_local_cli_harvest() -> Response {
-    let harvested = harvest_all();
-    register_local_cli_to_config(LOCAL_CLI_BRIDGE_PORT);
-    Json(json!({ "ok": true, "harvested": harvested })).into_response()
-}
-
-pub async fn handle_local_cli_signin(Json(body): Json<Value>) -> Response {
-    let source = body
-        .get("source")
-        .and_then(|v| v.as_str())
-        .unwrap_or("")
-        .to_string();
-    harvest_all();
-    if let Some(c) = get_credential(&source) {
-        if let Some(refreshed) = refresh_credential_source(&source, &c).await {
-            register_local_cli_to_config(LOCAL_CLI_BRIDGE_PORT);
-            return Json(json!({
-                "ok": true,
-                "source": source,
-                "method": "refresh",
-                "expiresAt": refreshed.expires_at
-            }))
-            .into_response();
-        }
-        register_local_cli_to_config(LOCAL_CLI_BRIDGE_PORT);
-        return Json(json!({
-            "ok": true,
-            "source": source,
-            "method": "harvest",
-            "expiresAt": c.expires_at
-        }))
-        .into_response();
-    }
-    (
-        StatusCode::BAD_REQUEST,
-        Json(json!({ "ok": false, "error": format!("No local credentials found for {}", source) })),
-    )
-        .into_response()
-}
-
-pub async fn handle_local_cli_token(Json(body): Json<Value>) -> Response {
-    let Some(source) = body.get("source").and_then(|v| v.as_str()) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "source is required" })),
-        )
-            .into_response();
-    };
-    let Some(token) = body.get("accessToken").and_then(|v| v.as_str()) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "accessToken is required" })),
-        )
-            .into_response();
-    };
-    set_credential(CredentialEntry {
-        source: source.to_string(),
-        access_token: token.trim().to_string(),
-        refresh_token: body
-            .get("refreshToken")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        expires_at: None,
-        client_id: None,
-        client_secret: None,
-        region: body
-            .get("region")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string()),
-        account_info: Some("Manual token".to_string()),
-        updated_at: now_iso(),
-        auto_harvested: false,
-        ..Default::default()
-    });
-    register_local_cli_to_config(LOCAL_CLI_BRIDGE_PORT);
-    Json(json!({ "ok": true, "source": source })).into_response()
 }
 
 pub async fn handle_local_cli_refresh(Json(body): Json<Value>) -> Response {

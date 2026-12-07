@@ -189,14 +189,9 @@ pub struct FidelityHistorySummary {
     pub regressed_from_previous: bool,
 }
 
-static FIDELITY_SCORE_HISTORY: OnceLock<Mutex<HashMap<String, Vec<f64>>>> = OnceLock::new();
 static SCENE_POLISH_ATTEMPTS: OnceLock<Mutex<HashMap<String, usize>>> = OnceLock::new();
 static BEST_SCENE_SNAPSHOTS: OnceLock<Mutex<HashMap<String, (f64, String, String)>>> =
     OnceLock::new();
-
-fn fidelity_history_store() -> &'static Mutex<HashMap<String, Vec<f64>>> {
-    FIDELITY_SCORE_HISTORY.get_or_init(|| Mutex::new(HashMap::new()))
-}
 
 fn scene_polish_attempts_store() -> &'static Mutex<HashMap<String, usize>> {
     SCENE_POLISH_ATTEMPTS.get_or_init(|| Mutex::new(HashMap::new()))
@@ -340,13 +335,6 @@ pub fn record_fidelity_score_in_map(
         score_delta: delta,
         regressed_from_previous: regressed,
     }
-}
-
-pub fn record_fidelity_score(project_key: &str, overall: f64) -> FidelityHistorySummary {
-    let mut guard = fidelity_history_store()
-        .lock()
-        .unwrap_or_else(|e| e.into_inner());
-    record_fidelity_score_in_map(&mut guard, project_key, overall)
 }
 
 /// Maps comparison `worstFrames` to exact scene IDs and script paths from `film.json` / `style.json`

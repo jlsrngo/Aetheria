@@ -11,9 +11,7 @@ use crate::session::usage::RecordedUsage;
 
 pub const RESERVE_MIN: usize = 16_000;
 pub const RESERVE_SHARE: f64 = 0.15;
-pub const SUMMARY_OUTPUT_FLOOR: usize = 32_000;
 pub const PRECOMPUTE_LEAD: usize = 60_000;
-pub const UNKNOWN_WINDOW: usize = 200_000;
 pub const SHRINK_STEPS: [f64; 4] = [0.85, 0.70, 0.50, 0.35];
 pub const TRANSCRIPT_CLIP: usize = 2_000;
 

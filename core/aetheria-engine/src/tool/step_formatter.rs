@@ -1,7 +1,3 @@
-use axum::{response::IntoResponse, response::Response, Json};
-use serde::{Deserialize, Serialize};
-use serde_json::Value;
-
 pub use crate::session::ui_mapper::format_tool_step_label;
 
 /// Classifies a tool and label into a standardized UI semantic icon category.
@@ -96,36 +92,6 @@ pub fn classify_tool_icon_type(tool_name: &str, label: &str) -> &'static str {
     }
 
     "monitor"
-}
-
-#[derive(Deserialize)]
-pub struct FormatStepRequest {
-    #[serde(default, rename = "toolName")]
-    pub tool_name: String,
-    #[serde(default)]
-    pub args: Value,
-    #[serde(default, rename = "isFinished")]
-    pub is_finished: Option<bool>,
-}
-
-#[derive(Serialize)]
-pub struct FormatStepResponse {
-    pub success: bool,
-    pub label: String,
-    pub icon_type: &'static str,
-}
-
-pub async fn handle_format_step_label(Json(req): Json<FormatStepRequest>) -> Response {
-    let is_finished = req.is_finished.unwrap_or(false);
-    let label = format_tool_step_label(&req.tool_name, &req.args, is_finished);
-    let icon_type = classify_tool_icon_type(&req.tool_name, &label);
-
-    Json(FormatStepResponse {
-        success: true,
-        label,
-        icon_type,
-    })
-    .into_response()
 }
 
 #[cfg(test)]

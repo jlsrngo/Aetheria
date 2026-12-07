@@ -15,7 +15,6 @@ pub mod mcp;
 pub mod messaging;
 pub mod network;
 pub mod paths;
-pub mod permission;
 pub mod provider;
 pub mod question;
 pub mod server_auth;
@@ -35,7 +34,7 @@ use axum::{
     extract::Request,
     http::{header, Method},
     middleware,
-    routing::{get, post},
+    routing::get,
     Router,
 };
 use serde_json::json;
@@ -165,29 +164,17 @@ pub async fn run_axum_server(listener: tokio::net::TcpListener, _actual_port: u1
 pub fn build_router() -> Router {
     Router::new()
         .route("/api/health", get(handle_health))
-        .route("/global/health", get(handle_health))
         .route("/health", get(handle_health))
         .route("/api/event", get(handle_sse_events))
-        .route("/global/event", get(handle_sse_events))
         .route("/event", get(handle_sse_events))
-        .route(
-            "/api/tool/format-step-label",
-            post(tool::step_formatter::handle_format_step_label),
-        )
-        .route(
-            "/tool/format-step-label",
-            post(tool::step_formatter::handle_format_step_label),
-        )
         .merge(desktop::router())
         .merge(diff::router())
-        .merge(knowledge::router())
         .merge(files::router())
         .merge(provider::router())
         .merge(messaging::router())
         .merge(session::router())
         .merge(tasks::router())
         .merge(question::router())
-        .merge(permission::router())
         .merge(studio::router())
         .merge(mcp::router())
         .fallback(handle_fallback)

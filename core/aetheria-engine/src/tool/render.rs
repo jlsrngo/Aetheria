@@ -37,14 +37,6 @@ pub fn render_video_tool_definition() -> Value {
     })
 }
 
-pub async fn execute_render_video(
-    session_id: &str,
-    workspace_dir: &str,
-    arguments: &Value,
-) -> Value {
-    execute_render_video_with_progress(session_id, "", "", workspace_dir, arguments).await
-}
-
 pub async fn execute_render_video_with_progress(
     session_id: &str,
     assistant_msg_id: &str,

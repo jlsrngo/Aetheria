@@ -99,40 +99,6 @@ pub fn check_allowed_path(target: &Path) -> Result<PathBuf, String> {
     }
 }
 
-pub async fn handle_folder_watch(Json(payload): Json<Value>) -> impl IntoResponse {
-    let workspace = payload
-        .get("workspace_dir")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| get_active_workspace_root())
-        .unwrap_or_else(|| ".".to_string());
-    let detect_all = payload
-        .get("detect_all")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    let res = crate::session::watcher::scan_workspace_directory(&workspace, detect_all);
-    Json(res)
-}
-
-pub async fn handle_folder_watch_ack(Json(payload): Json<Value>) -> impl IntoResponse {
-    let workspace = payload
-        .get("workspace_dir")
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string())
-        .or_else(|| get_active_workspace_root())
-        .unwrap_or_else(|| ".".to_string());
-    let filenames = payload
-        .get("filenames")
-        .and_then(|v| v.as_array())
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect::<Vec<String>>()
-        });
-    let res = crate::session::watcher::acknowledge_detected_documents(&workspace, filenames);
-    Json(res)
-}
-
 #[cfg(test)]
 pub(crate) fn test_workspace_lock() -> &'static tokio::sync::Mutex<()> {
     static TEST_WS_LOCK: OnceLock<tokio::sync::Mutex<()>> = OnceLock::new();

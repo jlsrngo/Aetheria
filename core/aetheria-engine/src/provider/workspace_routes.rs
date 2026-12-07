@@ -23,19 +23,6 @@ pub async fn handle_project_list() -> Response {
     .into_response()
 }
 
-pub async fn handle_project_current() -> Response {
-    let cwd = std::env::current_dir()
-        .unwrap_or_else(|_| std::path::PathBuf::from("."))
-        .to_string_lossy()
-        .replace('\\', "/");
-    Json(json!({
-        "id": "proj_default",
-        "worktree": cwd,
-        "time": { "created": now_ms(), "updated": now_ms() }
-    }))
-    .into_response()
-}
-
 pub async fn handle_path_get() -> Response {
     let cwd = std::env::current_dir()
         .unwrap_or_else(|_| std::path::PathBuf::from("."))
@@ -49,8 +36,4 @@ pub async fn handle_path_get() -> Response {
         "directory": cwd
     }))
     .into_response()
-}
-
-pub async fn handle_vcs_get() -> Response {
-    Json(json!({ "branch": "main" })).into_response()
 }

@@ -39,10 +39,6 @@ fn resolve_dir(q: &HashMap<String, String>, headers: &HeaderMap) -> String {
         .to_string()
 }
 
-pub(crate) async fn handle_empty_list() -> Response {
-    Json(json!([])).into_response()
-}
-
 pub(crate) async fn handle_list(
     Query(q): Query<HashMap<String, String>>,
     headers: HeaderMap,

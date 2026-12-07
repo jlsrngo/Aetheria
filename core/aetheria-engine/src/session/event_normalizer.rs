@@ -1,17 +1,6 @@
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-pub use super::event_normalizer_route::{
-    extract_target_preview, handle_normalize_session_event, NormalizeRequest,
-};
-
-/// Normalized UI event envelope compatible with Aetheria Workstation Chat stream.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct NormalizedUiEvent {
-    #[serde(rename = "type")]
-    pub event_type: String,
-    pub data: Value,
-}
+pub use super::event_normalizer_route::extract_target_preview;
 
 /// Normalizes raw internal engine events into clean Workstation Chat stream events.
 /// Returns `None` if the event is an internal/compaction event or belongs to a different session.

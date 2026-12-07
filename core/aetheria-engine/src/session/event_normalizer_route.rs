@@ -1,13 +1,6 @@
-//! HTTP Route Handler & Target Preview Helper for Session Event Normalizer.
+//! Target Preview Helper for Session Event Normalizer.
 
-use axum::{
-    extract::{Json, Path as AxumPath},
-    response::{IntoResponse, Response},
-};
-use serde::Deserialize;
-use serde_json::{json, Value};
-
-use super::event_normalizer::normalize_engine_event;
+use serde_json::Value;
 
 /// Extracts a clean file basename preview or command snippet from tool arguments.
 pub fn extract_target_preview(args: &Value) -> Option<String> {
@@ -37,23 +30,4 @@ pub fn extract_target_preview(args: &Value) -> Option<String> {
     }
 
     None
-}
-
-#[derive(Deserialize)]
-pub struct NormalizeRequest {
-    pub event: Value,
-    pub session_id: Option<String>,
-}
-
-pub async fn handle_normalize_session_event(
-    AxumPath(session_id): AxumPath<String>,
-    Json(body): Json<NormalizeRequest>,
-) -> Response {
-    let sid = body.session_id.unwrap_or(session_id);
-    let normalized = normalize_engine_event(&body.event, &sid);
-    Json(json!({
-        "success": true,
-        "normalized": normalized
-    }))
-    .into_response()
 }

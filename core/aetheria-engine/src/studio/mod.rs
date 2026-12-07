@@ -8,13 +8,11 @@
 //! - `gpu`: Hardware accelerator detection (NVENC / AMF / QSV) and telemetry.
 //! - `subtitles`: TikTok viral subtitle and caption chunking.
 //! - `scheduler`: Social media auto-posting queue and background daemon.
-//! - `script_generator`: AI script generator.
 //! - `presets` & `video_reference`: Voicebox preset studio and video reference extractor.
 //! - `motion`, `motion_linter` & `film_inspector`: HTML motion film routes, determinism linter, and project inspector.
 //! - `film_static_server`, `ffmpeg_pipeline`, `cdp_ws` & `html_renderer`: Pure-Rust headless browser CDP + FFmpeg renderer.
 
 pub mod ai_benchmark;
-pub mod asset_ops;
 pub mod asset_registry;
 pub mod assets;
 pub mod builtin_runtime;
@@ -57,7 +55,6 @@ pub mod scene_plan;
 // [AKAN DIKEMBANGKAN] Modul sosial media & scheduler di-skip dari build default (`--features social`)
 #[cfg(feature = "social")]
 pub mod scheduler;
-pub mod script_generator;
 #[cfg(feature = "social")]
 pub mod social_publisher;
 pub mod stage_extractor;
@@ -90,15 +87,7 @@ pub fn router() -> Router {
             post(compositions::handle_get_compositions).get(compositions::handle_get_compositions),
         )
         .route(
-            "/api/studio/compositions",
-            post(compositions::handle_get_compositions).get(compositions::handle_get_compositions),
-        )
-        .route(
             "/api/get-static-files",
-            post(assets::handle_get_static_files).get(assets::handle_get_static_files),
-        )
-        .route(
-            "/api/studio/assets",
             post(assets::handle_get_static_files).get(assets::handle_get_static_files),
         )
         .route(
@@ -140,11 +129,7 @@ pub fn router() -> Router {
             "/api/studio/format-captions",
             post(subtitles::handle_format_captions),
         )
-        // 3. Media Vault & Native Rust GPU Video Streamer (HTTP 206 Partial Content)
-        .route(
-            "/api/studio/scan-media-vault",
-            post(assets::handle_scan_media_vault),
-        )
+        // 3. Native Rust GPU Video Streamer (HTTP 206 Partial Content)
         .route(
             "/api/studio/stream-video",
             get(media_stream::handle_stream_video),
@@ -172,11 +157,6 @@ pub fn router() -> Router {
             get(rig_bridge::handle_rig_spec_get).post(rig_bridge::handle_rig_spec_save),
         )
         .route("/api/studio/rig/qa", post(rig_bridge::handle_rig_qa))
-        // 5. Creative AI Script-to-Composition Orchestrator
-        .route(
-            "/api/studio/generate-script",
-            post(script_generator::handle_generate_script),
-        )
         // 6. Voicebox Preset & Video Reference Studio
         .route(
             "/api/studio/voice-presets",
@@ -199,19 +179,6 @@ pub fn router() -> Router {
         .route(
             "/api/skills/:id",
             axum::routing::delete(styles::handle_delete_skill),
-        )
-        .route(
-            "/api/styles",
-            get(styles::handle_list_styles).post(styles::handle_list_styles),
-        )
-        .route("/api/styles/add", post(styles::handle_add_style))
-        .route(
-            "/api/styles/:id",
-            axum::routing::delete(styles::handle_delete_skill),
-        )
-        .route(
-            "/api/skills/styles",
-            get(styles::handle_list_styles).post(styles::handle_list_styles),
         )
         // 9. Aetheria Motion Engine (Single-File HTML Canvas/SVG Film Inspector, Bundle & Isolated Assets)
         .route(
@@ -258,8 +225,6 @@ pub fn router() -> Router {
             "/api/studio/film-bundle",
             get(motion::handle_film_bundle).post(motion::handle_film_bundle),
         )
-        .route("/api/studio/film-lint", post(motion::handle_film_lint))
-        .route("/api/studio/film-html", get(motion::handle_film_html))
         .route(
             "/api/studio/universal-motion/validate",
             post(universal_interpreter::handle_validate_universal_motion),
@@ -284,8 +249,6 @@ pub fn router() -> Router {
             "/api/studio/ws-asset/*relpath",
             get(assets::handle_ws_asset),
         )
-        .route("/api/files/raw/*relpath", get(assets::handle_ws_asset))
-        .route("/files/raw/*relpath", get(assets::handle_ws_asset))
         // 10. Adobe Stock (Microstock) Locked Engine Mode, Preflight & CSV Packager
         .route(
             "/api/studio/microstock/profile",

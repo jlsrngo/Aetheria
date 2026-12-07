@@ -9,17 +9,14 @@ pub use crate::file_text_extract::{
     extract_diffable_text, extract_diffable_text_from_bytes, is_binary_doc_ext,
 };
 
-use crate::file_changes::{
-    capture_baseline_before_write as capture_baseline, handle_accept, handle_revert, handle_status,
-    normalize_rel_file,
-};
+use crate::file_changes::{capture_baseline_before_write as capture_baseline, normalize_rel_file};
 use crate::file_search::{handle_find_file, handle_find_text};
 use crate::paths::{contains_path, normalize_workspace_path};
 use axum::{
     extract::Query,
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::get,
     Json, Router,
 };
 use base64::Engine as _;
@@ -39,18 +36,10 @@ pub fn router() -> Router {
             "/api/file/content",
             get(handle_content).post(handle_write_content),
         )
-        .route("/file/status", get(handle_status))
-        .route("/api/file/status", get(handle_status))
-        .route("/file/revert", post(handle_revert))
-        .route("/api/file/revert", post(handle_revert))
-        .route("/file/accept", post(handle_accept))
-        .route("/api/file/accept", post(handle_accept))
         .route("/find", get(handle_find_text))
         .route("/api/find", get(handle_find_text))
         .route("/find/file", get(handle_find_file))
         .route("/api/find/file", get(handle_find_file))
-        .route("/find/symbol", get(handle_status))
-        .route("/api/find/symbol", get(handle_status))
 }
 
 pub(crate) fn resolve_base_dir(q: &HashMap<String, String>, headers: &HeaderMap) -> PathBuf {

@@ -1,4 +1,3 @@
-#![allow(dead_code, unused_imports)]
 //! Aetheria Living Workspace Memory — Cartographer & Workspace Rules Loader.
 //! Mirrors OpenCode `Instruction.Service` + workspace catalog synthesis for `.aetheria/AETHERIA.md`.
 
@@ -6,10 +5,8 @@ use std::collections::HashSet;
 use std::path::Path;
 
 use crate::files::collect_files_recursive;
-use crate::paths::{aetheria_dot_dir, now_iso};
 
 pub const AETHERIA_MD_NAME: &str = "AETHERIA.md";
-pub const CORRECTIONS_FILE_NAME: &str = "user-corrections.jsonl";
 
 /// Infers domain dynamically based on scanned file extensions.
 pub fn infer_domain(extensions: &[&str]) -> String {

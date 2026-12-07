@@ -43,8 +43,6 @@ pub struct AddSkillPayload {
     pub files: Option<Vec<SkillPackageFile>>,
 }
 
-pub type AddStylePayload = AddSkillPayload;
-
 #[derive(Debug, Deserialize, Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct RegisteredSkill {
@@ -63,8 +61,6 @@ pub struct RegisteredSkill {
     pub preview_fonts: Vec<String>,
 }
 
-pub type RegisteredStyle = RegisteredSkill;
-
 /// Normalizes name into a clean kebab-case command slug (e.g. "Editorial Kinetic v2" -> "editorial-kinetic-v2").
 pub fn slugify_skill_name(name: &str) -> String {
     let clean = name.trim().to_lowercase();
@@ -80,10 +76,6 @@ pub fn slugify_skill_name(name: &str) -> String {
         }
     }
     slug.trim_end_matches('-').to_string()
-}
-
-pub fn slugify_style_name(name: &str) -> String {
-    slugify_skill_name(name)
 }
 
 fn read_skill_meta(skill_dir: &Path) -> Option<SkillMeta> {
@@ -349,40 +341,6 @@ pub fn register_skill_internal(
         None,
         None,
         None,
-    )
-}
-
-pub fn register_style_internal(
-    raw_name: &str,
-    file_path: Option<&str>,
-    content_override: Option<&str>,
-    custom_desc: Option<&str>,
-) -> Result<RegisteredStyle, String> {
-    register_skill_internal(raw_name, file_path, content_override, custom_desc)
-}
-
-/// Registers a complete declarative skill package (`SKILL.md` + optional `examples/kit.json`,
-/// `examples/script/*.js`, `examples/story.example.json`, `assets/kit-gallery.jpg`) into
-/// `.aetheria/skills/<slug>/` from:
-/// - Mode A: `files[]` multi-file payload
-/// - Mode B: `draft_dir` or local directory `file_path` containing `SKILL.md`
-/// - Mode C: single `SKILL.md` file path or inline markdown `content`
-pub fn register_skill_package_internal(
-    raw_name: &str,
-    file_path: Option<&str>,
-    content_override: Option<&str>,
-    custom_desc: Option<&str>,
-    files: Option<&[SkillPackageFile]>,
-) -> Result<RegisteredSkill, String> {
-    register_skill_package_with_meta(
-        raw_name,
-        file_path,
-        None,
-        content_override,
-        custom_desc,
-        None,
-        None,
-        files,
     )
 }
 
@@ -800,10 +758,6 @@ fn list_all_skills_in_root(target_dir: &Path) -> Vec<RegisteredSkill> {
     }
 
     skills
-}
-
-pub fn list_all_styles_internal() -> Vec<RegisteredStyle> {
-    list_all_skills_internal()
 }
 
 #[cfg(test)]

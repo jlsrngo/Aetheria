@@ -22,13 +22,6 @@ pub struct CliPingRequest {
     pub model: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct CliPingOutcome {
-    pub success: bool,
-    pub time_ms: u64,
-    pub message: String,
-}
-
 /// Evaluates the live health and descriptive status message for a Local-CLI provider target.
 pub fn evaluate_cli_ping(
     target: &str,

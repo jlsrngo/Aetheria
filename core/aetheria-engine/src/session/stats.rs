@@ -1,14 +1,9 @@
-//! Modular session statistics & batch empty-session cleanup for the History view.
+//! Modular session statistics for the History view.
 //!
 //! Computes conversational `messageCount` and normalized `lastMessagePreview` in a single
 //! pass on the Rust engine side, eliminating N+1 HTTP pagination loops in the React UI.
 
-use crate::session::{save_store, with_store};
-use axum::{
-    response::{IntoResponse, Response},
-    Json,
-};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 /// Returns `true` if a stored message represents a real user/assistant conversational turn
 /// rather than internal telemetry (`system`, `compaction`, `model-switched`, `plan`, or `summary`).
@@ -105,38 +100,6 @@ pub fn compute_session_stats(messages: Option<&Vec<Value>>) -> (usize, String) {
         .unwrap_or_default();
 
     (count, preview)
-}
-
-/// `POST /api/session/cleanup-empty` — Atomically deletes all sessions that have 0 conversational messages.
-pub async fn handle_cleanup_empty() -> Response {
-    let (deleted_ids, deleted_count) = with_store(|store| {
-        let empty_ids: Vec<String> = store
-            .sessions
-            .keys()
-            .filter(|sid| {
-                let (count, _) = compute_session_stats(store.messages.get(*sid));
-                count == 0
-            })
-            .cloned()
-            .collect();
-
-        let count = empty_ids.len();
-        if count > 0 {
-            for id in &empty_ids {
-                store.sessions.remove(id);
-                store.messages.remove(id);
-            }
-            save_store(store);
-        }
-        (empty_ids, count)
-    });
-
-    Json(json!({
-        "ok": true,
-        "deletedCount": deleted_count,
-        "deletedIds": deleted_ids,
-    }))
-    .into_response()
 }
 
 #[cfg(test)]

@@ -176,16 +176,6 @@ pub fn read_persisted_credentials() -> Option<(String, String)> {
     None
 }
 
-pub fn read_persisted_auth_header() -> Option<String> {
-    let (user, pass) = read_persisted_credentials()?;
-    let encoded = base64::engine::general_purpose::STANDARD.encode(format!("{}:{}", user, pass));
-    Some(format!("Basic {}", encoded))
-}
-
-pub fn read_persisted_media_token() -> Option<String> {
-    Some(read_persisted_credentials()?.1)
-}
-
 pub fn constant_time_eq(a: &str, b: &str) -> bool {
     let ab = a.as_bytes();
     let bb = b.as_bytes();

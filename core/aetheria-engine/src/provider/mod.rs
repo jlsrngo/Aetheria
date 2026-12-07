@@ -41,14 +41,6 @@ pub fn router() -> Router {
             get(catalog::handle_ui_providers_list).post(catalog_crud::handle_ui_providers_upsert),
         )
         .route(
-            "/api/providers/status",
-            get(catalog_probe::handle_providers_status),
-        )
-        .route(
-            "/api/providers/connect",
-            post(catalog_crud::handle_providers_connect),
-        )
-        .route(
             "/api/providers/test",
             post(catalog_probe::handle_providers_test),
         )
@@ -99,10 +91,6 @@ pub fn router() -> Router {
             post(cli_diagnostics::handle_local_cli_ping),
         )
         .route(
-            "/api/providers/local-cli/quotas",
-            get(local_cli::handle_local_cli_quotas).post(local_cli::handle_local_cli_quota_post),
-        )
-        .route(
             "/api/providers/local-cli/quota",
             get(local_cli::handle_local_cli_quota_post)
                 .post(local_cli::handle_local_cli_quota_post),
@@ -119,14 +107,6 @@ pub fn router() -> Router {
         .route(
             "/providers/local-cli/models",
             post(local_cli::handle_local_cli_models),
-        )
-        .route(
-            "/api/providers/local-cli/discovered",
-            get(local_cli::handle_local_cli_discovered),
-        )
-        .route(
-            "/providers/local-cli/discovered",
-            get(local_cli::handle_local_cli_discovered),
         )
         .route(
             "/api/providers/local-cli/connect",
@@ -168,18 +148,6 @@ pub fn router() -> Router {
         .route(
             "/providers/local-cli/oauth/status",
             post(local_cli_auth::handle_local_cli_oauth_status),
-        )
-        .route(
-            "/api/providers/local-cli/harvest",
-            post(local_cli_auth::handle_local_cli_harvest),
-        )
-        .route(
-            "/api/providers/local-cli/signin",
-            post(local_cli_auth::handle_local_cli_signin),
-        )
-        .route(
-            "/api/providers/local-cli/token",
-            post(local_cli_auth::handle_local_cli_token),
         )
         .route(
             "/api/providers/local-cli/refresh",
@@ -224,10 +192,5 @@ pub fn router() -> Router {
         .route("/config", get(workspace_routes::handle_config_get))
         .route("/api/config", get(workspace_routes::handle_config_get))
         .route("/project", get(workspace_routes::handle_project_list))
-        .route(
-            "/project/current",
-            get(workspace_routes::handle_project_current),
-        )
         .route("/path", get(workspace_routes::handle_path_get))
-        .route("/vcs", get(workspace_routes::handle_vcs_get))
 }

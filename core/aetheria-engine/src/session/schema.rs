@@ -3,7 +3,6 @@
 //! subagent envelopes, and provider protocols.
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -42,28 +41,6 @@ impl ProviderProtocol {
             Self::OpenAiCompatible
         }
     }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SubagentEnvelopeSchema {
-    pub session_id: String,
-    pub parent_session_id: String,
-    pub subagent_type: String,
-    pub state: SessionState,
-    pub background: bool,
-    pub steps_executed: usize,
-    pub tools_called: Vec<String>,
-    pub output: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ToolCallSchema {
-    pub id: String,
-    pub name: String,
-    pub arguments: Value,
 }
 
 #[cfg(test)]

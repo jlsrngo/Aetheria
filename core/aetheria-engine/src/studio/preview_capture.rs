@@ -22,7 +22,6 @@ use std::sync::{Mutex, OnceLock};
 const MAX_PREVIEW_FRAMES: usize = 16;
 const MAX_STORY_QC_FRAMES: usize = 24;
 const PREVIEW_VISION_MAX_EDGE: u32 = 960;
-pub const DEFAULT_REFERENCE_PASS_THRESHOLD: f64 = 0.85;
 pub const RELATIVE_PREVIEW_POSITIONS: [f64; 4] = [0.10, 0.35, 0.60, 0.85];
 
 pub(crate) fn compute_preview_capture_scale(width: u32, height: u32, max_edge: u32) -> f64 {
@@ -348,14 +347,6 @@ pub(crate) fn resolve_default_preview_timestamps(
             .collect();
     }
     requested_timestamps.to_vec()
-}
-
-/// Captures 1-4 JPEG screenshots of the workspace `index.html` motion canvas via headless Edge/Chrome CDP.
-pub async fn capture_film_preview_frames(
-    workspace_dir: &str,
-    requested_timestamps: Vec<f64>,
-) -> Result<FilmPreviewCaptureResult, String> {
-    capture_film_preview_with_options(workspace_dir, requested_timestamps, None, None).await
 }
 
 fn preview_capture_mutex() -> &'static tokio::sync::Mutex<()> {

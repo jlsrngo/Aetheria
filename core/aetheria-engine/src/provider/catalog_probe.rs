@@ -1,8 +1,6 @@
 //! Live Provider Health, Model-Fetch & Connectivity Test HTTP Handlers.
 
 use super::config::read_aetheria_config;
-use crate::bridge::LOCAL_CLI_BRIDGE_PORT;
-use crate::cred_store::register_local_cli_to_config;
 use axum::{
     extract::Path as AxumPath,
     http::StatusCode,
@@ -181,50 +179,6 @@ pub async fn handle_providers_fetch_models(Json(body): Json<Value>) -> Response 
         }
     }
     Json(json!({ "data": { "models": models } })).into_response()
-}
-
-pub async fn handle_providers_status() -> Response {
-    register_local_cli_to_config(LOCAL_CLI_BRIDGE_PORT);
-    let cfg = read_aetheria_config();
-    let mut list = Vec::new();
-    if let Some(prov_map) = cfg.get("provider").and_then(|v| v.as_object()) {
-        for (pid, pval) in prov_map {
-            let api_key = pval
-                .pointer("/options/apiKey")
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let base_url = pval
-                .pointer("/options/baseURL")
-                .or_else(|| pval.get("api"))
-                .and_then(|v| v.as_str())
-                .unwrap_or("");
-            let masked = if api_key.len() > 8 {
-                format!("{}••••{}", &api_key[..4], &api_key[api_key.len() - 4..])
-            } else if !api_key.is_empty() {
-                "••••••••".to_string()
-            } else {
-                String::new()
-            };
-            let models: Vec<String> = pval
-                .get("models")
-                .and_then(|v| v.as_object())
-                .map(|m| m.keys().cloned().collect())
-                .unwrap_or_default();
-            list.push(json!({
-                "id": pid,
-                "name": pval.get("name").and_then(|v| v.as_str()).unwrap_or(pid),
-                "connected": !api_key.is_empty() || !base_url.is_empty(),
-                "baseURL": base_url,
-                "maskedKey": masked,
-                "models": models
-            }));
-        }
-    }
-    Json(json!({
-        "providers": list,
-        "activeModel": cfg.get("model").and_then(|v| v.as_str()).unwrap_or("")
-    }))
-    .into_response()
 }
 
 pub async fn handle_providers_test(Json(body): Json<Value>) -> Response {

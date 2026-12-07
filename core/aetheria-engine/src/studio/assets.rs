@@ -4,9 +4,7 @@ pub use super::media_stream::{handle_stream_video, StreamVideoQuery};
 
 use super::media_stream::serve_ranged_file;
 use super::motion::{resolve_active_dir_from_request, resolve_film_html_in_dir};
-use super::types::{
-    format_file_size, DeleteFilePayload, NexusStaticFile, ScanMediaPayload, WriteFilePayload,
-};
+use super::types::{format_file_size, DeleteFilePayload, NexusStaticFile, WriteFilePayload};
 use crate::paths::{contains_path, gen_id, project_root};
 use axum::{
     extract::{Path as AxumPath, Query},
@@ -361,60 +359,6 @@ pub fn scan_directory_files(
             }
         }
     }
-}
-
-pub async fn handle_scan_media_vault(
-    Query(q): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    Json(payload): Json<ScanMediaPayload>,
-) -> impl IntoResponse {
-    let Some(workspace) = resolve_active_dir_from_request(&q, &headers) else {
-        return Json(json!({
-            "success": false,
-            "error": "No active project workspace is open",
-            "scannedPath": "",
-            "totalFiles": 0,
-            "assets": []
-        }));
-    };
-    let (scanned_path, results) = tokio::task::spawn_blocking(move || {
-        let target_dir = if let Some(p) = payload.path {
-            let candidate = PathBuf::from(&p);
-            if candidate.is_absolute() {
-                candidate
-            } else {
-                workspace.join(candidate)
-            }
-        } else if workspace.join("public").is_dir() {
-            workspace.join("public")
-        } else {
-            workspace.clone()
-        };
-
-        if !contains_path(&workspace, &target_dir) {
-            return (workspace.to_string_lossy().to_string(), Vec::new());
-        }
-
-        let mut results: Vec<NexusStaticFile> = Vec::new();
-        if target_dir.exists() && target_dir.is_dir() {
-            scan_directory_files(&workspace, &target_dir, &mut results, 0, 4);
-        }
-
-        if let Some(types) = payload.file_types {
-            results.retain(|f| types.contains(&f.file_type));
-        }
-
-        (target_dir.to_string_lossy().to_string(), results)
-    })
-    .await
-    .unwrap_or_else(|_| (String::new(), Vec::new()));
-
-    Json(json!({
-        "success": true,
-        "scannedPath": scanned_path,
-        "totalFiles": results.len(),
-        "assets": results
-    }))
 }
 
 #[cfg(test)]

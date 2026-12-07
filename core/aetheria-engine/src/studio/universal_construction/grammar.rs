@@ -5,8 +5,8 @@
 //! Zero hardcoded per-object templates; works identically across all 3D domains.
 
 use crate::studio::universal_construction::ir::{
-    BooleanOpKind, ComponentNode, ConstructionIr, GeometryIntent, LoftSectionSpec, MaterialSpec,
-    ModifierOp, PrimitiveKind, SpatialRelation,
+    BooleanOpKind, ConstructionIr, GeometryIntent, LoftSectionSpec, MaterialSpec, ModifierOp,
+    PrimitiveKind, SpatialRelation,
 };
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::f64::consts::PI;
@@ -669,114 +669,4 @@ pub fn emit_material_stage(name: &str, mat: &MaterialSpec) -> String {
         parts.push("double_sided=1".to_string());
     }
     format!("mat({})", parts.join(", "))
-}
-
-/// Compile an entire validated `ConstructionIr` into a deterministic Forma-Pipe script.
-pub fn compile_ir_to_forma_pipe(
-    ir: &ConstructionIr,
-    resolved_anchors: &BTreeMap<String, [f64; 3]>,
-) -> Result<String, String> {
-    let order = validate_and_order_ir(ir)?;
-    let mut lines: Vec<String> = Vec::new();
-    lines.push(format!("# Universal Construction IR: {}", ir.object_id));
-    if ir.unit != "m" {
-        lines.push(format!("units(\"{}\")", ir.unit));
-    }
-
-    for idx in order {
-        let comp: &ComponentNode = &ir.components[idx];
-        let mut stages: Vec<String> = Vec::new();
-
-        match &comp.placement {
-            SpatialRelation::SymmetricPair { mirror_of, axis } => {
-                // Mirror the sibling part across the specified axis without duplicating geometry code.
-                stages.push(mirror_of.clone());
-                stages.push(format!("mirror(\"{axis}\", union=0)"));
-            }
-            _ => {
-                stages.push(emit_geometry_expr(&comp.geometry));
-                for m in &comp.modifiers {
-                    stages.push(emit_modifier_stage(m));
-                }
-                match &comp.placement {
-                    SpatialRelation::Absolute { position } => {
-                        let [x, y, z] = *position;
-                        if x.abs() > 1e-6 || y.abs() > 1e-6 || z.abs() > 1e-6 {
-                            stages.push(format!(
-                                "move({}, {}, {})",
-                                fmt_num(x),
-                                fmt_num(y),
-                                fmt_num(z)
-                            ));
-                        }
-                    }
-                    SpatialRelation::RelativeTo { target, offset } => {
-                        let base = resolved_anchors.get(target).copied().unwrap_or([0.0; 3]);
-                        let x = base[0] + offset[0];
-                        let y = base[1] + offset[1];
-                        let z = base[2] + offset[2];
-                        if x.abs() > 1e-6 || y.abs() > 1e-6 || z.abs() > 1e-6 {
-                            stages.push(format!(
-                                "move({}, {}, {})",
-                                fmt_num(x),
-                                fmt_num(y),
-                                fmt_num(z)
-                            ));
-                        }
-                    }
-                    SpatialRelation::OnTopOf {
-                        target,
-                        gap,
-                        xy_offset,
-                    } => {
-                        if gap.abs() > 1e-6 {
-                            stages.push(format!("on({target}, gap={})", fmt_num(*gap)));
-                        } else {
-                            stages.push(format!("on({target})"));
-                        }
-                        if xy_offset[0].abs() > 1e-6 || xy_offset[1].abs() > 1e-6 {
-                            stages.push(format!(
-                                "move({}, {}, 0.0)",
-                                fmt_num(xy_offset[0]),
-                                fmt_num(xy_offset[1])
-                            ));
-                        }
-                    }
-                    SpatialRelation::FlushWith {
-                        target,
-                        axis,
-                        side,
-                        gap,
-                        offset,
-                    } => {
-                        // Use resolved anchor offset computed by planner (exact face contact)
-                        let pos = resolved_anchors
-                            .get(&comp.id)
-                            .copied()
-                            .unwrap_or([offset[0], offset[1], offset[2]]);
-                        let _ = (target, axis, side, gap);
-                        if pos[0].abs() > 1e-6 || pos[1].abs() > 1e-6 || pos[2].abs() > 1e-6 {
-                            stages.push(format!(
-                                "move({}, {}, {})",
-                                fmt_num(pos[0]),
-                                fmt_num(pos[1]),
-                                fmt_num(pos[2])
-                            ));
-                        }
-                    }
-                    SpatialRelation::SymmetricPair { .. } => unreachable!(),
-                }
-            }
-        }
-
-        if let Some(ref mat_key) = comp.material {
-            if let Some(mat_spec) = ir.materials.get(mat_key) {
-                stages.push(emit_material_stage(mat_key, mat_spec));
-            }
-        }
-
-        lines.push(format!("{} = {}", comp.id, stages.join(" | ")));
-    }
-
-    Ok(lines.join("\n"))
 }

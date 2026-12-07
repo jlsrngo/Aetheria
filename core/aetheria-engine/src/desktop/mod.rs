@@ -41,14 +41,6 @@ pub fn router() -> Router {
             post(fs::handle_read_clipboard_image),
         )
         .route("/api/desktop/engine-info", get(sys::handle_engine_info))
-        .route(
-            "/api/desktop/folder-watch",
-            post(workspace::handle_folder_watch),
-        )
-        .route(
-            "/api/desktop/folder-watch/acknowledge",
-            post(workspace::handle_folder_watch_ack),
-        )
         .route("/api/desktop/notify", post(sys::handle_desktop_notify))
         .route("/api/desktop/open-url", post(sys::handle_open_url))
         .route(

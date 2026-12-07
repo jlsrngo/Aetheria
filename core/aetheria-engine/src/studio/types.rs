@@ -171,13 +171,6 @@ pub struct FormatCaptionsPayload {
     pub style: Option<String>,
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ScanMediaPayload {
-    pub path: Option<String>,
-    pub file_types: Option<Vec<String>>,
-}
-
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct ScheduledPost {
@@ -214,14 +207,4 @@ pub struct SchedulePostPayload {
 #[serde(rename_all = "camelCase")]
 pub struct CancelPostPayload {
     pub id: String,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct GenerateScriptPayload {
-    pub topic: String,
-    pub niche: Option<String>,
-    pub duration: Option<f64>,
-    pub theme_color: Option<String>,
-    pub auto_register: Option<bool>,
 }

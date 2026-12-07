@@ -4,9 +4,8 @@
 //! routes live in `local_cli_auth`.
 
 pub use super::local_cli_auth::{
-    handle_local_cli_delete, handle_local_cli_harvest, handle_local_cli_login,
-    handle_local_cli_oauth_start, handle_local_cli_oauth_status, handle_local_cli_refresh,
-    handle_local_cli_signin, handle_local_cli_token,
+    handle_local_cli_delete, handle_local_cli_login, handle_local_cli_oauth_start,
+    handle_local_cli_oauth_status, handle_local_cli_refresh,
 };
 pub use super::local_cli_registry::{
     build_cli_provider_registry, build_discovered_list,
@@ -167,12 +166,6 @@ pub async fn handle_local_cli_status() -> Response {
     .into_response()
 }
 
-pub async fn handle_local_cli_quotas() -> Response {
-    let quotas = fetch_all_quotas().await;
-    let list = fetch_live_quotas_list().await;
-    Json(json!({ "ok": true, "quotas": quotas, "data": list })).into_response()
-}
-
 pub async fn handle_local_cli_quota_post() -> Response {
     let list = fetch_live_quotas_list().await;
     Json(json!({ "ok": true, "data": list })).into_response()
@@ -191,11 +184,6 @@ pub async fn handle_local_cli_models(Json(body): Json<Value>) -> Response {
         }
     }))
     .into_response()
-}
-
-pub async fn handle_local_cli_discovered() -> Response {
-    harvest_all();
-    Json(json!({ "data": build_discovered_list() })).into_response()
 }
 
 pub async fn handle_local_cli_connect(Json(body): Json<Value>) -> Response {

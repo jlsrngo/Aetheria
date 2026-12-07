@@ -7,20 +7,13 @@ pub use super::motion_linter::{lint_html_film, FilmLintIssue, FilmLintReport};
 
 use axum::{
     extract::Query,
-    http::{header, HeaderMap, StatusCode},
-    response::{IntoResponse, Response},
+    http::HeaderMap,
+    response::IntoResponse,
     Json,
 };
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::Serialize;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct LintPayload {
-    pub html: Option<String>,
-}
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -234,88 +227,4 @@ pub async fn handle_film_bundle(
         raw_html,
         scripts,
     })
-}
-
-/// POST /api/studio/film-lint
-pub async fn handle_film_lint(
-    Query(q): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-    payload: Option<Json<LintPayload>>,
-) -> impl IntoResponse {
-    let explicit_html = payload.and_then(|p| p.0.html);
-    let source = match explicit_html {
-        Some(h) => h,
-        None => {
-            if let Some(path) = resolve_active_dir_from_request(&q, &headers)
-                .and_then(|dir| resolve_film_html_in_dir(&dir))
-            {
-                let mut combined = std::fs::read_to_string(&path).unwrap_or_default();
-                for (_, _, code) in collect_ordered_script_files(&path) {
-                    combined.push('\n');
-                    combined.push_str(&code);
-                }
-                combined
-            } else {
-                String::new()
-            }
-        }
-    };
-    Json(lint_html_film(&source))
-}
-
-/// GET /api/studio/film-html
-pub async fn handle_film_html(
-    Query(q): Query<HashMap<String, String>>,
-    headers: HeaderMap,
-) -> Response {
-    let Some(path) = resolve_active_dir_from_request(&q, &headers)
-        .and_then(|dir| resolve_film_html_in_dir(&dir))
-    else {
-        return (
-            StatusCode::NOT_FOUND,
-            Json::<Value>(json!({ "error": "No index.html found in active project folder" })),
-        )
-            .into_response();
-    };
-
-    let raw_html = std::fs::read_to_string(&path).unwrap_or_default();
-    let mut html = super::builtin_runtime::rewrite_three_cdn_tags(
-        &raw_html,
-        Some("/api/studio/ws-asset/script/three.min.js"),
-    );
-    let mut injected = String::new();
-    if !html.contains("aetheria-post.js") {
-        injected
-            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-post.js\"></script>\n");
-    }
-    if !html.contains("aetheria-tracks.js") {
-        injected
-            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-tracks.js\"></script>\n");
-    }
-    if !html.contains("aetheria-behaviors.js") {
-        injected.push_str(
-            "<script src=\"/api/studio/ws-asset/script/aetheria-behaviors.js\"></script>\n",
-        );
-    }
-    if !html.contains("aetheria-shapes-text.js") {
-        injected.push_str(
-            "<script src=\"/api/studio/ws-asset/script/aetheria-shapes-text.js\"></script>\n",
-        );
-    }
-    if !html.contains("aetheria-stage.js") {
-        injected
-            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-stage.js\"></script>\n");
-    }
-    if !html.contains("aetheria-motion.js") {
-        injected
-            .push_str("<script src=\"/api/studio/ws-asset/script/aetheria-motion.js\"></script>\n");
-    }
-    if !injected.is_empty() {
-        if let Some(head_idx) = html.find("</head>") {
-            html.insert_str(head_idx, &injected);
-        } else {
-            html = format!("{}{}", injected, html);
-        }
-    }
-    ([(header::CONTENT_TYPE, "text/html; charset=utf-8")], html).into_response()
 }

@@ -5,7 +5,6 @@ use super::config::{read_aetheria_config, write_aetheria_config};
 use crate::paths::now_ms;
 use axum::{
     extract::Path as AxumPath,
-    http::StatusCode,
     response::{IntoResponse, Response},
     Json,
 };
@@ -161,70 +160,6 @@ pub async fn handle_ui_providers_state(
         .find(|p| p.get("id").and_then(|v| v.as_str()) == Some(&pid))
         .unwrap_or_else(|| json!({ "id": pid, "active": true }));
     Json(json!({ "data": updated })).into_response()
-}
-
-pub async fn handle_providers_connect(Json(body): Json<Value>) -> Response {
-    let Some(pid) = body.get("providerId").and_then(|v| v.as_str()) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "providerId is required" })),
-        )
-            .into_response();
-    };
-    let mut cfg = read_aetheria_config();
-    if cfg.get("provider").and_then(|v| v.as_object()).is_none() {
-        cfg["provider"] = json!({});
-    }
-    let name = body.get("name").and_then(|v| v.as_str()).unwrap_or(pid);
-    let base_url = body.get("baseURL").and_then(|v| v.as_str()).unwrap_or("");
-    let api_key = body.get("apiKey").and_then(|v| v.as_str()).unwrap_or("");
-
-    let mut models_obj = cfg
-        .pointer(&format!("/provider/{}/models", pid))
-        .and_then(|v| v.as_object())
-        .cloned()
-        .unwrap_or_default();
-
-    if let Some(m_arr) = body.get("models").and_then(|v| v.as_array()) {
-        for m in m_arr {
-            if let Some(mid) = m.get("id").and_then(|v| v.as_str()) {
-                models_obj.insert(
-                    mid.to_string(),
-                    json!({
-                        "name": m.get("name").and_then(|v| v.as_str()).unwrap_or(mid),
-                        "attachment": true,
-                        "reasoning": true,
-                        "tool_call": true,
-                        "limit": { "context": 128000, "output": 16384 }
-                    }),
-                );
-            }
-        }
-    }
-
-    cfg["provider"][pid] = json!({
-        "name": name,
-        "npm": "@ai-sdk/openai-compatible",
-        "api": base_url,
-        "options": {
-            "baseURL": base_url,
-            "apiKey": api_key
-        },
-        "models": models_obj
-    });
-
-    if body
-        .get("setAsDefault")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false)
-    {
-        if let Some(first_mod) = models_obj.keys().next() {
-            cfg["model"] = Value::String(format!("{}/{}", pid, first_mod));
-        }
-    }
-
-    write_aetheria_config(&cfg);
-    Json(json!({ "ok": true, "providerId": pid })).into_response()
 }
 
 pub async fn handle_providers_delete(AxumPath(pid): AxumPath<String>) -> Response {

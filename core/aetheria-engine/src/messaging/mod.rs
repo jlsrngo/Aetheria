@@ -1,6 +1,5 @@
 pub mod config;
 pub mod telegram;
-pub mod whatsapp;
 
 pub use config::{
     config_file, get_active_session_folder, get_active_session_info, mask_token, read_config,
@@ -38,16 +37,6 @@ pub fn router() -> Router {
         .route("/messaging/test", post(handle_test_body))
         .route("/api/messaging/test/:platform", post(handle_test_platform))
         .route("/messaging/test/:platform", post(handle_test_platform))
-        .route("/api/messaging/whatsapp/qr", get(whatsapp::handle_wa_qr))
-        .route("/messaging/whatsapp/qr", get(whatsapp::handle_wa_qr))
-        .route(
-            "/api/messaging/whatsapp/logout",
-            post(whatsapp::handle_wa_logout),
-        )
-        .route(
-            "/messaging/whatsapp/logout",
-            post(whatsapp::handle_wa_logout),
-        )
         .route(
             "/api/messaging/active-session",
             get(handle_get_active).post(handle_set_active),

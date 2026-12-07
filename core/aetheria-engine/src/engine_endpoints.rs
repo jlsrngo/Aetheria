@@ -168,24 +168,7 @@ mod tests {
         assert_eq!(resp["success"], true);
         assert!(resp["cues"].as_array().unwrap().len() > 0);
 
-        // 3. AI Script Orchestrator
-        let (status, _, body) = handle_local_request(
-            "POST",
-            "/api/studio/generate-script",
-            json_headers.clone(),
-            Some(
-                r#"{"topic":"Deep Focus Blueprint","autoRegister":false}"#
-                    .as_bytes()
-                    .to_vec(),
-            ),
-        )
-        .await;
-        assert_eq!(status, 200);
-        let resp: serde_json::Value = serde_json::from_slice(&body).unwrap();
-        assert_eq!(resp["success"], true);
-        assert!(resp["composition"]["id"].is_string());
-
-        // 4. Voice Presets Studio (/add preset backend E2E: list, save custom tuning, restore)
+        // 3. Voice Presets Studio (/add preset backend E2E: list, save custom tuning, restore)
         let (status, _, body) =
             handle_local_request("GET", "/api/studio/voice-presets", auth_headers(), None).await;
         assert_eq!(status, 200);
