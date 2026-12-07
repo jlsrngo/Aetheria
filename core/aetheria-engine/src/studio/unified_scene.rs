@@ -13,8 +13,12 @@ use crate::studio::universal_construction::{
     plan_and_build_session, ConstructionBuildResult, ConstructionIr,
 };
 use aetheria_render::camera::Camera3D;
+use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu;
 use aetheria_render::mesh::MeshData;
 use aetheria_render::parametric::forma_bridge::poly_mesh_to_mesh_data;
+use aetheria_render::parametric::hullyeah_bridge::{
+    hullyeah_condition_forma_mesh, ConditioningOp, ConditioningProvenance,
+};
 use aetheria_render::renderer::{DrawItem, DrawKind, RigRenderer, TextureColorSpace};
 use aetheria_render::rig_core_bridge::{
     build_skinned_mesh_data_with_poses, export_arbitrary_rig_glb_bytes,
@@ -26,10 +30,19 @@ use material_core::{BakedMaterialMaps, PresetRegistry, ToonOverride};
 use material_lang::{eval_material_doc, MaterialSystem};
 use motion_core::SimulationWorld;
 use motion_lang::eval_motion_json;
-use rig_core::{BoneWorldPose, RigSystem};
+use rig_core::{BoneWorldPose, RigHygieneReport, RigSystem};
 use rig_lang::{eval_rig_script_with_meshes, RigObservation};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
+
+/// Selectable final render backend for [`UnifiedScene`]:
+/// `AetheriaWgpu` (primary real-time GPU renderer) or `JolteonCpu` (optional offline CPU OpenPBR & visual oracle).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "backend", rename_all = "snake_case")]
+pub enum RenderBackend {
+    AetheriaWgpu,
+    JolteonCpu { path_traced: bool, spp: u32 },
+}
 
 /// Stable entity record inside [`UnifiedScene`] referencing its owning subsystem artifacts.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -41,6 +54,8 @@ pub struct SceneEntity {
     pub rig_group: Option<String>,
     pub material_id: Option<String>,
     pub forma_part: String,
+    pub mesh_revision: u64,
+    pub conditioning_provenance: Option<ConditioningProvenance>,
     pub bounds: ([f64; 3], [f64; 3]),
 }
 
@@ -117,6 +132,8 @@ impl UnifiedScene {
                 rig_group: comp.and_then(|c| c.rig_group.clone()),
                 material_id: comp.and_then(|c| c.material.clone()),
                 forma_part: id.clone(),
+                mesh_revision: 1,
+                conditioning_provenance: None,
                 bounds: poly_bbox(&poly),
             };
             entities.insert(id.clone(), entity);
@@ -134,6 +151,55 @@ impl UnifiedScene {
             baked_materials: BTreeMap::new(),
             construction_result: Some(build_res),
         })
+    }
+
+    /// Runs Hullyeah mesh conditioning on a single entity while preserving Forma ownership,
+    /// UVs, normals, material slots, face tags, and recording provenance on [`SceneEntity`].
+    pub fn condition_part_with_hullyeah(
+        &mut self,
+        entity_id: &str,
+        op: ConditioningOp,
+    ) -> Result<ConditioningProvenance, String> {
+        let (forma_part, src_rev) = {
+            let ent = self
+                .entities
+                .get(entity_id)
+                .ok_or_else(|| format!("[CHECK] condition_part_with_hullyeah: unknown entity '{entity_id}'"))?;
+            (ent.forma_part.clone(), ent.mesh_revision)
+        };
+        let poly = self.session.get_poly_part(&forma_part)?;
+        let (conditioned, prov) =
+            hullyeah_condition_forma_mesh(&poly, entity_id, src_rev, op, (src_rev as u32) + 100);
+        let new_bounds = poly_bbox(&conditioned);
+        self.session.set_poly_part(&forma_part, conditioned)?;
+        if let Some(ent) = self.entities.get_mut(entity_id) {
+            ent.mesh_revision = prov.output_revision;
+            ent.conditioning_provenance = Some(prov.clone());
+            ent.bounds = new_bounds;
+        }
+        Ok(prov)
+    }
+
+    /// Runs Hullyeah mesh conditioning across all scene entities in deterministic build order.
+    pub fn condition_all_parts(
+        &mut self,
+        op: ConditioningOp,
+    ) -> Result<Vec<ConditioningProvenance>, String> {
+        let ids = self.build_order.clone();
+        let mut reports = Vec::with_capacity(ids.len());
+        for id in ids {
+            reports.push(self.condition_part_with_hullyeah(&id, op)?);
+        }
+        Ok(reports)
+    }
+
+    /// Runs `bonedry-lint` rig track hygiene & skin weight validation on the active `RigSystem`.
+    pub fn lint_rig_hygiene(&self) -> Result<RigHygieneReport, String> {
+        let rig = self
+            .rig
+            .as_ref()
+            .ok_or_else(|| "[CHECK] lint_rig_hygiene: no RigSystem attached".to_string())?;
+        Ok(rig.lint_hygiene())
     }
 
     /// Collects clones of all Forma `PolyMesh` parts currently stored in the session.
@@ -311,6 +377,90 @@ impl UnifiedScene {
             }
         }
         self.session.export_scene_glb_bytes()
+    }
+
+    /// Exports the evaluated deformed scene at `time_s` as glTF 2.0 `.glb` bytes for offline backends (e.g. Jolteon).
+    pub fn export_evaluated_frame_glb_bytes(&self, time_s: f32) -> Result<Vec<u8>, String> {
+        let frame = self.evaluate_at(time_s)?;
+        let mut posed = FormaSession::new();
+        for (idx, id) in self.build_order.iter().enumerate() {
+            let Some(part) = frame.parts.get(id) else {
+                continue;
+            };
+            let mut poly = PolyMesh::new();
+            poly.materials.push(forma_core::mesh::Material {
+                name: id.clone(),
+                color: part.base_color,
+                metallic: part.metallic,
+                roughness: part.roughness,
+                emissive: part.emissive,
+                ..Default::default()
+            });
+            let mat_idx = (poly.materials.len() - 1) as u16;
+            for v in &part.mesh_data.vertices {
+                // Convert Y-up MeshData back to Forma Z-up `(x, -z, y)` so `export_glb` outputs exact Y-up glTF.
+                poly.add_vert(forma_core::math::Vec3::new(
+                    v.pos[0] as f64,
+                    -(v.pos[2] as f64),
+                    v.pos[1] as f64,
+                ));
+            }
+            for tri in part.mesh_data.indices.chunks_exact(3) {
+                let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if a < poly.verts.len() && b < poly.verts.len() && c < poly.verts.len() {
+                    let mut f = forma_core::mesh::Face::new(
+                        [a, b, c].as_slice(),
+                        (idx + 1) as u64,
+                        1,
+                    );
+                    f.mat_id = mat_idx;
+                    f.uvs = vec![
+                        part.mesh_data.vertices[a].uv,
+                        part.mesh_data.vertices[b].uv,
+                        part.mesh_data.vertices[c].uv,
+                    ];
+                    poly.faces.push(f);
+                }
+            }
+            posed.set_poly_part(id, poly)?;
+        }
+        posed.export_scene_glb_bytes()
+    }
+
+    /// Renders the scene at `time_s` using the selected [`RenderBackend`] (`AetheriaWgpu` or `JolteonCpu`).
+    pub fn render_frame_with_backend(
+        &self,
+        backend: RenderBackend,
+        renderer: Option<&mut RigRenderer>,
+        width: u32,
+        height: u32,
+        camera: &Camera3D,
+        time_s: f32,
+        clear_color: [f32; 4],
+        light_dir: Vec3,
+    ) -> Result<(EvaluatedSceneFrame, Vec<u8>, Option<String>), String> {
+        match backend {
+            RenderBackend::AetheriaWgpu => {
+                let r = renderer.ok_or_else(|| {
+                    "[CHECK] render_frame_with_backend: AetheriaWgpu requires RigRenderer".to_string()
+                })?;
+                let (frame, rgba) =
+                    self.render_frame_rgba(r, width, height, camera, time_s, clear_color, light_dir)?;
+                Ok((frame, rgba, None))
+            }
+            RenderBackend::JolteonCpu { path_traced, spp } => {
+                let frame = self.evaluate_at(time_s)?;
+                let glb = self.export_evaluated_frame_glb_bytes(time_s)?;
+                let out = render_glb_bytes_offline_cpu(&glb, width, height, path_traced, spp)?;
+                if out.audit.nan_count > 0 {
+                    return Err(format!(
+                        "[CHECK] JolteonCpu render produced {} NaN pixels",
+                        out.audit.nan_count
+                    ));
+                }
+                Ok((frame, out.rgba8, Some(out.summary)))
+            }
+        }
     }
 
     /// Evaluates at `time_s`, uploads deformed `MeshData` + baked Material Core textures to `RigRenderer`,

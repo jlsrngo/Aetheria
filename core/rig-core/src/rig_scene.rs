@@ -55,6 +55,11 @@ impl RigSystem {
         evaluate_rig_constraints(&mut eval_skel, &self.controls, &self.constraints)?;
         eval_skel.evaluate_world_poses()
     }
+
+    /// Runs `bonedry-lint` track hygiene & skin weight validation over this rig system.
+    pub fn lint_hygiene(&self) -> crate::bonedry_bridge::RigHygieneReport {
+        crate::bonedry_bridge::lint_rig_with_bonedry(self)
+    }
 }
 
 #[cfg(test)]

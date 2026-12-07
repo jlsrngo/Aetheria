@@ -7,7 +7,7 @@ stmt      ::= rig-call
 
 rig-call  ::= op-name "(" ws arg-list? ws ")"
 op-name   ::= "bone" | "chain" | "mirror" | "ik" | "aim" | "copy_rot"
-            | "limit" | "ctrl" | "driver" | "pose" | "bind_rigid" | "bind_auto"
+            | "limit" | "ctrl" | "driver" | "pose" | "bind_rigid" | "bind_auto" | "bind_gvb"
 
 arg-list  ::= arg (ws "," ws arg)*
 arg       ::= (ident ws "=" ws)? value

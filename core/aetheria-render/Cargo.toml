@@ -12,14 +12,12 @@ spine-importer = []
 [dependencies]
 material-core = { path = "../material-core" }
 motion-core = { path = "../motion-core" }
-motion-lang = { path = "../motion-lang" }
 rig-core = { path = "../rig-core" }
 rig-lang = { path = "../rig-lang" }
 forma-core = { path = "../forma-core" }
 forma-lang = { path = "../forma-lang" }
 forma-print = { path = "../forma-print" }
 hullyeah-core = { path = "../hullyeah-core" }
-jolteon-bvh = { path = "../jolteon-bvh" }
 jolteon-cpu = { path = "../jolteon-cpu" }
 jolteon-ir = { path = "../jolteon-ir" }
 glam = { version = "0.29", features = ["bytemuck"] }

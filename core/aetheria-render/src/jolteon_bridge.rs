@@ -10,20 +10,20 @@ use jolteon_cpu::loaders::load_scene_bytes;
 use jolteon_cpu::{render_scene, RenderOutput};
 use jolteon_ir::{RenderConfig, RenderEngineKind, Scene, ToneMapper};
 
-/// Renders any `FormaSceneSession` offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
+/// Renders raw glTF 2.0 `.glb` bytes offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
 /// (`Fast` EEVEE-lite or `Path` Cycles-lite) and returns RGBA8 pixels + 9-invariant `RenderAudit`.
-pub fn render_forma_scene_offline_cpu(
-    session: &FormaSceneSession,
+/// Used by `UnifiedScene::render_frame_with_backend` to render evaluated deformed & textured scenes.
+pub fn render_glb_bytes_offline_cpu(
+    glb_bytes: &[u8],
     width: u32,
     height: u32,
     path_traced: bool,
     spp: u32,
 ) -> Result<RenderOutput, String> {
-    let glb_bytes = session.export_scene_glb_bytes()?;
     let mut scene = Scene::default();
-    let loaded = load_scene_bytes(&mut scene, &glb_bytes, "glb", "forma_scene")?;
+    let loaded = load_scene_bytes(&mut scene, glb_bytes, "glb", "aetheria_scene")?;
     if loaded.is_empty() {
-        return Err("[CHECK] Jolteon bridge: Forma GLB contained no renderable meshes".into());
+        return Err("[CHECK] Jolteon bridge: GLB contained no renderable meshes".into());
     }
     let bounds = scene.hero_bounds(false, 0);
     let aspect = (width.max(32) as f32) / (height.max(32) as f32);
@@ -43,6 +43,19 @@ pub fn render_forma_scene_offline_cpu(
     };
 
     Ok(render_scene(&scene, &cfg))
+}
+
+/// Renders any `FormaSceneSession` offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
+/// (`Fast` EEVEE-lite or `Path` Cycles-lite) and returns RGBA8 pixels + 9-invariant `RenderAudit`.
+pub fn render_forma_scene_offline_cpu(
+    session: &FormaSceneSession,
+    width: u32,
+    height: u32,
+    path_traced: bool,
+    spp: u32,
+) -> Result<RenderOutput, String> {
+    let glb_bytes = session.export_scene_glb_bytes()?;
+    render_glb_bytes_offline_cpu(&glb_bytes, width, height, path_traced, spp)
 }
 
 #[cfg(test)]

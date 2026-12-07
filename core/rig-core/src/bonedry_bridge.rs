@@ -9,10 +9,23 @@
 //! - Closed-form analytic 2-bone IK (`solve_two_bone_analytic_ik`)
 
 use bonedry_bind::compute_polyhedral_inertia;
-use bonedry_core::{MassProperties, TriMesh, Vec3 as BVec3};
+use bonedry_core::{Clip, LinkTrack, MassProperties, Quat as BQuat, TriMesh, Vec3 as BVec3};
+use bonedry_lint::hygiene::check_track_hygiene;
 use bonedry_solve::{solve_fabrik_chain, solve_two_bone_ik, FabrikConfig, TwoBoneResult};
+use crate::rig_scene::RigSystem;
 use forma_core::PolyMesh;
 use glam::Vec3;
+use serde::{Deserialize, Serialize};
+
+/// Deterministic hygiene report produced by `bonedry-lint` over a `RigSystem` + optional sampled bone poses.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RigHygieneReport {
+    pub passed: bool,
+    pub error_count: usize,
+    pub warning_count: usize,
+    pub issues: Vec<String>,
+}
 
 #[inline]
 fn to_bvec3(v: Vec3) -> BVec3 {
@@ -81,6 +94,77 @@ pub fn solve_two_bone_analytic_ik(
     pole: Vec3,
 ) -> TwoBoneResult {
     solve_two_bone_ik(to_bvec3(root), l1, l2, to_bvec3(target), to_bvec3(pole))
+}
+
+/// Audits a [`RigSystem`] (hierarchy finiteness, evaluated bone poses, normalized skin weights,
+/// and track hygiene via `bonedry_lint::hygiene::check_track_hygiene`).
+pub fn lint_rig_with_bonedry(rig: &RigSystem) -> RigHygieneReport {
+    let mut issues = Vec::new();
+    let mut error_count = 0usize;
+    let mut warning_count = 0usize;
+
+    let poses = match rig.evaluate() {
+        Ok(p) => p,
+        Err(e) => {
+            return RigHygieneReport {
+                passed: false,
+                error_count: 1,
+                warning_count: 0,
+                issues: vec![format!("RIG_EVAL_ERROR: {e}")],
+            };
+        }
+    };
+
+    // Build a 2-keyframe synthetic rest->current Clip and run bonedry-lint track hygiene checks.
+    let mut link_tracks = Vec::with_capacity(rig.skeleton.bones.len());
+    for (idx, (name, bone)) in rig.skeleton.bones.iter().enumerate() {
+        let wp = poses.get(name);
+        let p0 = to_bvec3(bone.head);
+        let p1 = wp.map(|w| to_bvec3(w.world_head)).unwrap_or(p0);
+        let q0 = BQuat::IDENTITY;
+        let rq = wp.map(|w| w.world_rot).unwrap_or(bone.local_rot);
+        let q1 = BQuat::from_xyzw(rq.x as f64, rq.y as f64, rq.z as f64, rq.w as f64);
+        let s = BVec3::new(1.0, 1.0, 1.0);
+        link_tracks.push(LinkTrack {
+            link_id: bonedry_core::LinkId(idx),
+            link_name: name.clone(),
+            positions: vec![p0, p1],
+            rotations: vec![q0, q1],
+            scales: vec![s, s],
+        });
+    }
+    let mut clip = Clip::new("rig_hygiene_probe", 1.0 / 30.0, 30.0, false);
+    clip.times = vec![0.0, 1.0 / 30.0];
+    clip.link_tracks = link_tracks;
+    let lint_rep = check_track_hygiene(&clip);
+    for iss in &lint_rep.issues {
+        match iss.severity {
+            bonedry_core::LintSeverity::Error => error_count += 1,
+            bonedry_core::LintSeverity::Warning => warning_count += 1,
+        }
+        issues.push(format!("{}: {}", iss.code, iss.message));
+    }
+
+    // Verify normalized skin binding weights across all bound parts
+    for (part, binding) in &rig.bindings {
+        for (vi, vw) in binding.vertex_weights.iter().enumerate() {
+            let sum: f32 = vw.weights.iter().copied().sum();
+            if !sum.is_finite() || (sum - 1.0).abs() > 1e-2 {
+                error_count += 1;
+                issues.push(format!(
+                    "UNNORMALIZED_SKIN_WEIGHT: part '{part}' vert {vi} weight sum={sum:.4}"
+                ));
+                break;
+            }
+        }
+    }
+
+    RigHygieneReport {
+        passed: error_count == 0,
+        error_count,
+        warning_count,
+        issues,
+    }
 }
 
 #[cfg(test)]

@@ -21,6 +21,51 @@ use hullyeah_core::quad::{quadrify_mesh, QuadOptions, QuadReport};
 use hullyeah_core::remesh::remesh_isotropic;
 use hullyeah_core::repair::{fill_holes, fix_normals, prune_components, repair_non_manifold, weld};
 use hullyeah_core::voxel::voxel_remesh;
+use serde::{Deserialize, Serialize};
+
+/// Explicit mesh-conditioning operations executed via Hullyeah while Forma remains sole geometry owner.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConditioningOp {
+    Repair {
+        weld_eps: f64,
+        max_hole_edges: usize,
+    },
+    IsotropicRemesh {
+        target_tris: usize,
+        iters: usize,
+    },
+    VoxelRemesh {
+        resolution: usize,
+        smooth_iters: usize,
+        project: bool,
+    },
+    Quadrify {
+        max_angle_deg: f64,
+    },
+    SimplifyPlanar {
+        max_angle_deg: f64,
+        max_dev_ratio: f64,
+    },
+}
+
+/// Provenance record proving what conditioning ran and which Forma attributes survived.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConditioningProvenance {
+    pub entity_id: String,
+    pub source_revision: u64,
+    pub output_revision: u64,
+    pub operation: String,
+    pub input_verts: usize,
+    pub output_verts: usize,
+    pub input_faces: usize,
+    pub output_faces: usize,
+    pub preserved_uvs: bool,
+    pub preserved_materials: bool,
+    pub preserved_tags: bool,
+    pub watertight: bool,
+}
 
 /// Convert a Forma `PolyMesh` into a Hullyeah triangle `Mesh`.
 pub fn forma_poly_to_hullyeah(mesh: &PolyMesh, name: &str) -> HMesh {
@@ -170,6 +215,168 @@ pub fn hullyeah_simplify_planar_forma(
     hullyeah_to_forma_poly(&hm, op_id)
 }
 
+/// Transfers `materials`, face `mat_id`, face `tags`, and corner `uvs` from `src` onto a conditioned `dst`
+/// using nearest-face centroid matching (and fallback LSCM UV unwrap if `src` had UVs and topology changed).
+pub fn transfer_forma_attributes(src: &PolyMesh, dst: &mut PolyMesh) -> (bool, bool, bool) {
+    let src_has_mats = !src.materials.is_empty();
+    let src_has_tags = src.faces.iter().any(|f| !f.tags.is_empty());
+    let src_has_uvs = !src.faces.is_empty()
+        && src
+            .faces
+            .iter()
+            .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len());
+
+    if src_has_mats {
+        dst.materials = src.materials.clone();
+    }
+
+    // Precompute source face centroids and vertex UV averages for fast deterministic correspondence.
+    let src_centroids: Vec<FVec3> = (0..src.faces.len())
+        .map(|fi| src.face_centroid(fi))
+        .collect();
+    let mut src_vert_uv: Vec<Option<[f32; 2]>> = vec![None; src.verts.len()];
+    if src_has_uvs {
+        for f in &src.faces {
+            for (&vi, &uv) in f.verts.iter().zip(f.uvs.iter()) {
+                if vi < src_vert_uv.len() && src_vert_uv[vi].is_none() {
+                    src_vert_uv[vi] = Some(uv);
+                }
+            }
+        }
+    }
+
+    let mut transferred_tags = false;
+    let mut transferred_uvs = true;
+    for fi in 0..dst.faces.len() {
+        let c = dst.face_centroid(fi);
+        let best_src = src_centroids
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| {
+                let da = (**a - c).len_sq();
+                let db = (**b - c).len_sq();
+                da.total_cmp(&db)
+            })
+            .map(|(idx, _)| idx);
+
+        if let Some(sfi) = best_src {
+            let sf = &src.faces[sfi];
+            dst.faces[fi].mat_id = sf.mat_id;
+            if !sf.tags.is_empty() {
+                for t in &sf.tags {
+                    dst.faces[fi].add_tag(t);
+                }
+                transferred_tags = true;
+            }
+            if src_has_uvs {
+                let mut uvs = Vec::with_capacity(dst.faces[fi].verts.len());
+                for &dvi in &dst.faces[fi].verts {
+                    let dp = dst.verts[dvi];
+                    let best_uv = sf
+                        .verts
+                        .iter()
+                        .enumerate()
+                        .min_by(|(_, &va), (_, &vb)| {
+                            let da = (src.verts[va] - dp).len_sq();
+                            let db = (src.verts[vb] - dp).len_sq();
+                            da.total_cmp(&db)
+                        })
+                        .and_then(|(ci, &svi)| {
+                            sf.uvs.get(ci).copied().or_else(|| src_vert_uv.get(svi).copied().flatten())
+                        });
+                    if let Some(uv) = best_uv {
+                        uvs.push(uv);
+                    } else {
+                        transferred_uvs = false;
+                    }
+                }
+                if uvs.len() == dst.faces[fi].verts.len() {
+                    dst.faces[fi].uvs = uvs;
+                } else {
+                    transferred_uvs = false;
+                }
+            }
+        }
+    }
+
+    if src_has_uvs && (!transferred_uvs || dst.faces.iter().any(|f| f.uvs.len() != f.verts.len())) {
+        transferred_uvs = forma_core::uv::unwrap_lscm(dst, 45.0, 0.015).is_ok();
+    }
+
+    let preserved_uvs = src_has_uvs
+        && transferred_uvs
+        && !dst.faces.is_empty()
+        && dst
+            .faces
+            .iter()
+            .all(|f| !f.uvs.is_empty() && f.uvs.len() == f.verts.len());
+    let preserved_materials = src_has_mats && !dst.materials.is_empty();
+    let preserved_tags = !src_has_tags || transferred_tags;
+    (preserved_uvs, preserved_materials, preserved_tags)
+}
+
+/// Runs Hullyeah mesh conditioning on a Forma `PolyMesh`, preserving UVs, normals/winding,
+/// material slots, face tags, and returning an explicit [`ConditioningProvenance`] record.
+pub fn hullyeah_condition_forma_mesh(
+    mesh: &PolyMesh,
+    entity_id: &str,
+    source_revision: u64,
+    op: ConditioningOp,
+    op_id: u32,
+) -> (PolyMesh, ConditioningProvenance) {
+    let (mut out, op_name) = match op {
+        ConditioningOp::Repair {
+            weld_eps,
+            max_hole_edges,
+        } => (
+            hullyeah_repair_forma_mesh(mesh, weld_eps, max_hole_edges, op_id),
+            "repair".to_string(),
+        ),
+        ConditioningOp::IsotropicRemesh { target_tris, iters } => (
+            hullyeah_isotropic_remesh_forma(mesh, target_tris, iters, op_id),
+            "isotropic_remesh".to_string(),
+        ),
+        ConditioningOp::VoxelRemesh {
+            resolution,
+            smooth_iters,
+            project,
+        } => (
+            hullyeah_voxel_remesh_forma(mesh, resolution, smooth_iters, project, op_id),
+            "voxel_remesh".to_string(),
+        ),
+        ConditioningOp::Quadrify { max_angle_deg } => {
+            let (qm, _) = hullyeah_quadrify_forma(mesh, max_angle_deg, op_id);
+            (qm, "quadrify".to_string())
+        }
+        ConditioningOp::SimplifyPlanar {
+            max_angle_deg,
+            max_dev_ratio,
+        } => (
+            hullyeah_simplify_planar_forma(mesh, max_angle_deg, max_dev_ratio, op_id),
+            "simplify_planar".to_string(),
+        ),
+    };
+
+    let (preserved_uvs, preserved_materials, preserved_tags) =
+        transfer_forma_attributes(mesh, &mut out);
+    let inv = forma_core::invariants::MeshInvariants::compute(&out);
+    let prov = ConditioningProvenance {
+        entity_id: entity_id.to_string(),
+        source_revision,
+        output_revision: source_revision.saturating_add(1),
+        operation: op_name,
+        input_verts: mesh.verts.len(),
+        output_verts: out.verts.len(),
+        input_faces: mesh.faces.len(),
+        output_faces: out.faces.len(),
+        preserved_uvs,
+        preserved_materials,
+        preserved_tags,
+        watertight: inv.watertight,
+    };
+    (out, prov)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -207,5 +414,37 @@ mod tests {
         // 5. CAD simplify_planar reduces subdivided box facets cleanly
         let simplified = hullyeah_simplify_planar_forma(&make_box(1.0, 1.0, 1.0, 9), 1.0, 1e-4, 10);
         assert!(MeshInvariants::compute(&simplified).watertight);
+
+        // 6. Attribute-preserving conditioning preserves UVs, materials, tags, and provenance
+        let mut tagged_box = make_box(1.0, 1.0, 1.0, 11);
+        forma_core::uv::unwrap_lscm(&mut tagged_box, 45.0, 0.015).expect("unwrap");
+        tagged_box.materials.push(forma_core::mesh::Material {
+            name: "steel".into(),
+            color: [0.6, 0.65, 0.7, 1.0],
+            metallic: 0.9,
+            roughness: 0.3,
+            ..Default::default()
+        });
+        let mat_idx = (tagged_box.materials.len() - 1) as u16;
+        for f in &mut tagged_box.faces {
+            f.mat_id = mat_idx;
+            f.add_tag("armor_shell");
+        }
+        let (cond, prov) = hullyeah_condition_forma_mesh(
+            &tagged_box,
+            "torso_plate",
+            1,
+            ConditioningOp::Repair {
+                weld_eps: 1e-5,
+                max_hole_edges: 16,
+            },
+            12,
+        );
+        assert!(prov.watertight);
+        assert!(prov.preserved_uvs, "Hullyeah must preserve UVs: {prov:?}");
+        assert!(prov.preserved_materials, "Hullyeah must preserve materials");
+        assert!(prov.preserved_tags, "Hullyeah must preserve tags");
+        assert_eq!(prov.output_revision, 2);
+        assert!(cond.faces.iter().all(|f| f.mat_id == mat_idx && f.has_tag("armor_shell")));
     }
 }

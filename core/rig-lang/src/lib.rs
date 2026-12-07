@@ -7,8 +7,8 @@
 use forma_core::PolyMesh;
 use glam::{Quat, Vec3};
 use rig_core::{
-    bind_forma_mesh_auto, bind_forma_mesh_rigid, DriverChannel, JointLimits, RigBone,
-    RigConstraint, RigSystem,
+    bind_forma_mesh_auto, bind_forma_mesh_geodesic_voxel, bind_forma_mesh_rigid, DriverChannel,
+    JointLimits, RigBone, RigConstraint, RigSystem,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -566,6 +566,47 @@ fn execute_stmt(
                     .ok_or_else(|| format!("bind_auto: mesh part '{part}' not provided"))?;
                 let binding =
                     bind_forma_mesh_auto(part, mesh, &rig.skeleton, allowed.as_deref(), falloff)?;
+                rig.bindings.insert(part.to_string(), binding);
+            }
+        }
+        "bind_gvb" => {
+            let part = require_arg(op, args, 0, "part")?.as_str()?;
+            let allowed: Option<Vec<String>> = match get_arg(args, 1, "bones") {
+                Some(v) => {
+                    let list = v.as_list()?;
+                    let mut names = Vec::with_capacity(list.len());
+                    for item in list {
+                        let bn = item.as_str()?.to_string();
+                        if !rig.skeleton.bones.contains_key(&bn) {
+                            return Err(format!("bind_gvb: bone '{bn}' not found"));
+                        }
+                        names.push(bn);
+                    }
+                    Some(names)
+                }
+                None => None,
+            };
+            let grid_res = get_arg(args, 2, "res")
+                .map(|v| v.as_num())
+                .transpose()?
+                .map(|n| (n.round() as usize).clamp(8, 64))
+                .unwrap_or(24);
+            let falloff = get_arg(args, 3, "falloff")
+                .map(|v| v.as_num())
+                .transpose()?
+                .unwrap_or(2.0);
+            if let Some(mesh_map) = meshes {
+                let mesh = mesh_map
+                    .get(part)
+                    .ok_or_else(|| format!("bind_gvb: mesh part '{part}' not provided"))?;
+                let binding = bind_forma_mesh_geodesic_voxel(
+                    part,
+                    mesh,
+                    &rig.skeleton,
+                    allowed.as_deref(),
+                    grid_res,
+                    falloff,
+                )?;
                 rig.bindings.insert(part.to_string(), binding);
             }
         }
