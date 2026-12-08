@@ -1,3 +1,5 @@
+use crate::cloth::{ClothGarment3D, GroomCurves3D};
+use crate::gamedev::{EquippedProp3D, Socket3D};
 use crate::math::{Mat3, Quat, Transform, Vec3};
 use crate::mesh::TriMesh;
 use serde::{Deserialize, Serialize};
@@ -238,6 +240,18 @@ pub struct RigGraph {
     pub contact_excludes: Vec<(LinkId, LinkId)>,
     /// Milestone 2 organic skinned meshes bound to `links` bones.
     pub skinned_meshes: Vec<SkinnedMesh>,
+    /// 3D XPBD cloth garments attached to rig links.
+    #[serde(default)]
+    pub cloths: Vec<ClothGarment3D>,
+    /// Guide-driven 3D hair/fur grooms (`UsdGeomBasisCurves`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grooms: Vec<GroomCurves3D>,
+    /// Named weapon/prop/VFX attachment sockets bound to rig links.
+    #[serde(default)]
+    pub sockets: Vec<Socket3D>,
+    /// Visual/physical weapon & prop meshes equipped onto sockets.
+    #[serde(default)]
+    pub equipped_props: Vec<EquippedProp3D>,
 }
 
 impl RigGraph {
@@ -253,6 +267,10 @@ impl RigGraph {
             actuators: Vec::new(),
             contact_excludes: Vec::new(),
             skinned_meshes: Vec::new(),
+            cloths: Vec::new(),
+            grooms: Vec::new(),
+            sockets: Vec::new(),
+            equipped_props: Vec::new(),
         }
     }
 
@@ -305,10 +323,7 @@ impl RigGraph {
                 jname,
                 pid,
                 id,
-                JointKind::Ball {
-                    swing_limit: None,
-                    twist_limit: None,
-                },
+                JointKind::Ball { swing_limit: None, twist_limit: None },
                 head_world,
                 Vec3::Y,
                 0.1,
@@ -387,11 +402,7 @@ impl RigGraph {
         let anchor_parent = p_inv.transform_point(anchor_world);
         let anchor_child = c_inv.transform_point(anchor_world);
         let axis_w = axis_world.normalize_or_zero();
-        let axis_w = if axis_w.length_sq() < 0.5 {
-            Vec3::Z
-        } else {
-            axis_w
-        };
+        let axis_w = if axis_w.length_sq() < 0.5 { Vec3::Z } else { axis_w };
         let ref_w = axis_w.any_orthogonal();
 
         let axis_parent = p_inv.transform_dir(axis_w).normalize_or_zero();
@@ -403,21 +414,11 @@ impl RigGraph {
         // Rewrite local axis inside JointKind for consistency.
         let kind_local = match kind {
             JointKind::Fixed => JointKind::Fixed,
-            JointKind::Hinge { range, .. } => JointKind::Hinge {
-                axis: axis_parent,
-                range,
-            },
-            JointKind::Slider { range, .. } => JointKind::Slider {
-                axis: axis_parent,
-                range,
-            },
-            JointKind::Ball {
-                swing_limit,
-                twist_limit,
-            } => JointKind::Ball {
-                swing_limit,
-                twist_limit,
-            },
+            JointKind::Hinge { range, .. } => JointKind::Hinge { axis: axis_parent, range },
+            JointKind::Slider { range, .. } => JointKind::Slider { axis: axis_parent, range },
+            JointKind::Ball { swing_limit, twist_limit } => {
+                JointKind::Ball { swing_limit, twist_limit }
+            }
         };
 
         // Detect if `child` already has a parent in the tree => mark as loop closure.

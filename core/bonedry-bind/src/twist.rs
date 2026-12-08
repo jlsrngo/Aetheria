@@ -110,7 +110,9 @@ pub fn bake_twist_bones(
 
         for fi in 0..n_frames {
             let t = c.times[fi];
-            let limb_tf = c.sample_link_pose(spec.limb_link, t).unwrap_or(limb_rest);
+            let limb_tf = c
+                .sample_link_pose(spec.limb_link, t)
+                .unwrap_or(limb_rest);
             let parent_rot = parent_link
                 .and_then(|pid| c.sample_link_pose(pid, t))
                 .map(|tf| tf.rot)
@@ -130,9 +132,7 @@ pub fn bake_twist_bones(
                     .mul(q_swing)
                     .mul(q_partial_twist)
                     .normalize();
-                let rel_offset = limb_rest
-                    .inverse_rigid()
-                    .transform_point(rig.links[tid.0].rest_world.pos);
+                let rel_offset = limb_rest.inverse_rigid().transform_point(rig.links[tid.0].rest_world.pos);
                 let pos_w = limb_tf.transform_point(rel_offset);
 
                 let tr = &mut new_tracks[idx];

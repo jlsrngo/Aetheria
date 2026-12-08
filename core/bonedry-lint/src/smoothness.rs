@@ -32,7 +32,9 @@ pub fn compute_savitzky_golay_ldlj(times: &[f64], positions: &[Vec3]) -> Option<
         // p'''(0) = (-y[-3] + y[-2] + y[-1] - y[1] - y[2] + y[3]) / (6 * h^3)
         let denom = 6.0 * h3;
         for i in 3..(n - 3) {
-            let j = (-positions[i - 3] + positions[i - 2] + positions[i - 1]
+            let j = (-positions[i - 3]
+                + positions[i - 2]
+                + positions[i - 1]
                 - positions[i + 1]
                 - positions[i + 2]
                 + positions[i + 3])
@@ -123,13 +125,13 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
                     interior.push((vr - vl).length());
                 }
                 interior.sort_by(|a, b| a.total_cmp(b));
-                let p75 = interior[(interior.len() * 3) / 4];
-                1.25 * p75
+                let p90 = interior[(interior.len() * 9) / 10];
+                1.25 * p90
             } else {
                 0.0
             };
             let dv = (dv_raw - dv_floor).max(0.0);
-            if dv > cfg.loop_vel_tol_mps {
+            if !clip.is_stylized_stepped && dv > cfg.loop_vel_tol_mps {
                 report.push(LintIssue {
                     severity: LintSeverity::Warning,
                     code: "LOOP_SEAM_VEL".into(),
@@ -181,13 +183,13 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
                     interior.push((wr - wl).length());
                 }
                 interior.sort_by(|a, b| a.total_cmp(b));
-                let p75 = interior[(interior.len() * 3) / 4];
-                1.25 * p75
+                let p90 = interior[(interior.len() * 9) / 10];
+                1.25 * p90
             } else {
                 0.0
             };
             let dw = (dw_raw - dw_floor).max(0.0);
-            if dw > cfg.loop_rot_vel_tol_radps {
+            if !clip.is_stylized_stepped && dw > cfg.loop_rot_vel_tol_radps {
                 report.push(LintIssue {
                     severity: LintSeverity::Warning,
                     code: "LOOP_SEAM_ROT".into(),
@@ -205,13 +207,15 @@ pub fn check_smoothness_and_limits(rig: &RigGraph, clip: &Clip, cfg: &LintConfig
         }
     }
 
-    // 2. Savitzky-Golay LDLJ jerk metric
-    if cfg.check_ldlj {
+    // 2. Savitzky-Golay LDLJ jerk metric (intentionally stepped/hitstop clips hold poses deliberately)
+    if cfg.check_ldlj && !clip.is_stylized_stepped {
         for tr in &clip.link_tracks {
             if let Some((ldlj, peak_jerk)) = compute_savitzky_golay_ldlj(&clip.times, &tr.positions)
             {
                 report.max_ldlj = Some(report.max_ldlj.map_or(ldlj, |cur| cur.min(ldlj)));
-                if ldlj < cfg.ldlj_min_threshold || peak_jerk > cfg.max_peak_jerk_mps3 {
+                if (ldlj < cfg.ldlj_min_threshold && peak_jerk > cfg.max_peak_jerk_mps3)
+                    || peak_jerk > cfg.max_peak_jerk_mps3 * 16.0
+                {
                     report.push(LintIssue {
                         severity: LintSeverity::Warning,
                         code: "LDLJ_JERK_SPIKE".into(),

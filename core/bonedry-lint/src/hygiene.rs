@@ -39,10 +39,7 @@ pub fn check_track_hygiene(clip: &Clip) -> LintReport {
                 report.push(LintIssue {
                     severity: LintSeverity::Error,
                     code: "NAN_OR_INF".into(),
-                    message: format!(
-                        "non-finite position on link '{}' at frame {i}",
-                        tr.link_name
-                    ),
+                    message: format!("non-finite position on link '{}' at frame {i}", tr.link_name),
                     time_range: clip.times.get(i).map(|&t| (t, t)),
                     links: vec![tr.link_name.clone()],
                     contact_point: None,
@@ -58,10 +55,7 @@ pub fn check_track_hygiene(clip: &Clip) -> LintReport {
                 report.push(LintIssue {
                     severity: LintSeverity::Error,
                     code: "NAN_OR_INF".into(),
-                    message: format!(
-                        "non-finite quaternion on link '{}' at frame {i}",
-                        tr.link_name
-                    ),
+                    message: format!("non-finite quaternion on link '{}' at frame {i}", tr.link_name),
                     time_range: clip.times.get(i).map(|&t| (t, t)),
                     links: vec![tr.link_name.clone()],
                     contact_point: None,
@@ -116,7 +110,8 @@ pub fn check_track_hygiene(clip: &Clip) -> LintReport {
                 });
                 break;
             }
-            if (s.x - s.y).abs() > 1e-4 || (s.y - s.z).abs() > 1e-4 {
+            let is_vol_squash = clip.is_stylized_stepped && (s.x * s.y * s.z - 1.0).abs() < 1e-2;
+            if !is_vol_squash && ((s.x - s.y).abs() > 1e-4 || (s.y - s.z).abs() > 1e-4) {
                 report.push(LintIssue {
                     severity: LintSeverity::Warning,
                     code: "NON_UNIFORM_SCALE".into(),

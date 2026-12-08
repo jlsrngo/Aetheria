@@ -1,6 +1,6 @@
-﻿# Upstream Provenance — BoneDry Core Libraries
+﻿# Upstream Provenance — BoneDry Kinematics & Collision Solver
 
 - Upstream repository: https://github.com/wrong-nebula/bonedry
-- Pinned commit SHA: 2824f3bfc87f892cbfb93a865b6b0be4f3cd33f3
+- Pinned commit SHA: a2cc2080ae9579c3edbedaa7efab5283cbfd6b0f
 - License: MIT (Copyright (c) 2026 wrong-nebula)
-- Role in AetheriaNexus: Internal pure-Rust GVB/CoR/twist-baking/SDLS-IK/multi-branch-FABRIK/inertia/lint libraries bridged behind ig-core (ig_core::bonedry_bridge). ig-core + ig-lang remain the sole rigging API & DSL.
+- Role in AetheriaNexus: Internal pure-Rust SDLS-IK, multi-branch cone-limited FABRIK, analytic 2-bone IK, zero-alloc GJK/EPA self-collision, 3D/2D XPBD cloth & groom solvers bridged behind `rig-core` (`rig_core::bonedry_bridge`) and `motion-core`.

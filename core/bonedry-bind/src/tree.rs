@@ -10,72 +10,18 @@ pub fn build_rootcause_tree_rig(
 ) -> Result<RigGraph, String> {
     let mut rig = RigGraph::new(name);
 
-    let root = rig.add_bone_world(
-        "trunk_base",
-        None,
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::new(0.0, 0.0, 0.80),
-        Some("trunk".into()),
-    );
-    let mid = rig.add_bone_world(
-        "trunk_mid",
-        Some(root),
-        Vec3::new(0.0, 0.0, 0.80),
-        Vec3::new(0.0, 0.0, 1.60),
-        Some("trunk".into()),
-    );
-    let top = rig.add_bone_world(
-        "trunk_top",
-        Some(mid),
-        Vec3::new(0.0, 0.0, 1.60),
-        Vec3::new(0.0, 0.0, 2.30),
-        Some("branch".into()),
-    );
+    let root = rig.add_bone_world("trunk_base", None, Vec3::new(0.0, 0.0, 0.0), Vec3::new(0.0, 0.0, 0.80), Some("trunk".into()));
+    let mid = rig.add_bone_world("trunk_mid", Some(root), Vec3::new(0.0, 0.0, 0.80), Vec3::new(0.0, 0.0, 1.60), Some("trunk".into()));
+    let top = rig.add_bone_world("trunk_top", Some(mid), Vec3::new(0.0, 0.0, 1.60), Vec3::new(0.0, 0.0, 2.30), Some("branch".into()));
 
-    let b1 = rig.add_bone_world(
-        "branch_1",
-        Some(mid),
-        Vec3::new(0.0, 0.0, 1.35),
-        Vec3::new(0.55, 0.30, 1.85),
-        Some("branch".into()),
-    );
-    let _t1 = rig.add_bone_world(
-        "twig_1",
-        Some(b1),
-        Vec3::new(0.55, 0.30, 1.85),
-        Vec3::new(0.95, 0.50, 2.15),
-        Some("twig".into()),
-    );
+    let b1 = rig.add_bone_world("branch_1", Some(mid), Vec3::new(0.0, 0.0, 1.35), Vec3::new(0.55, 0.30, 1.85), Some("branch".into()));
+    let _t1 = rig.add_bone_world("twig_1", Some(b1), Vec3::new(0.55, 0.30, 1.85), Vec3::new(0.95, 0.50, 2.15), Some("twig".into()));
 
-    let b2 = rig.add_bone_world(
-        "branch_2",
-        Some(mid),
-        Vec3::new(0.0, 0.0, 1.45),
-        Vec3::new(-0.50, 0.35, 1.95),
-        Some("branch".into()),
-    );
-    let _t2 = rig.add_bone_world(
-        "twig_2",
-        Some(b2),
-        Vec3::new(-0.50, 0.35, 1.95),
-        Vec3::new(-0.85, 0.55, 2.25),
-        Some("twig".into()),
-    );
+    let b2 = rig.add_bone_world("branch_2", Some(mid), Vec3::new(0.0, 0.0, 1.45), Vec3::new(-0.50, 0.35, 1.95), Some("branch".into()));
+    let _t2 = rig.add_bone_world("twig_2", Some(b2), Vec3::new(-0.50, 0.35, 1.95), Vec3::new(-0.85, 0.55, 2.25), Some("twig".into()));
 
-    let b3 = rig.add_bone_world(
-        "branch_3",
-        Some(top),
-        Vec3::new(0.0, 0.0, 1.75),
-        Vec3::new(0.10, -0.58, 2.20),
-        Some("branch".into()),
-    );
-    let _t3 = rig.add_bone_world(
-        "twig_3",
-        Some(b3),
-        Vec3::new(0.10, -0.58, 2.20),
-        Vec3::new(0.20, -0.95, 2.50),
-        Some("twig".into()),
-    );
+    let b3 = rig.add_bone_world("branch_3", Some(top), Vec3::new(0.0, 0.0, 1.75), Vec3::new(0.10, -0.58, 2.20), Some("branch".into()));
+    let _t3 = rig.add_bone_world("twig_3", Some(b3), Vec3::new(0.10, -0.58, 2.20), Vec3::new(0.20, -0.95, 2.50), Some("twig".into()));
 
     // Build proxy botanical mesh from tapered capsules matching every bone segment
     let mut parts = Vec::new();
@@ -106,13 +52,7 @@ pub fn build_rootcause_tree_rig(
     };
 
     let all_bones: Vec<_> = rig.links.iter().map(|l| l.id).collect();
-    let (skinned, _) = bind_geodesic_voxel(
-        &rig,
-        Arc::new(merged),
-        Transform::IDENTITY,
-        &all_bones,
-        gvb_cfg,
-    )?;
+    let (skinned, _) = bind_geodesic_voxel(&rig, Arc::new(merged), Transform::IDENTITY, &all_bones, gvb_cfg)?;
     rig.skinned_meshes.push(skinned);
     Ok(rig)
 }

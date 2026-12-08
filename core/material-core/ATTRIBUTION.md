@@ -1,6 +1,6 @@
 # Third-Party Attribution (`material-core`)
 
-`core/material-core` adapts and ports CPU material-synthesis, mesh-map baking, compositing, and UV dilation/diffusion algorithms from **TextureCraft** (`https://github.com/storytold/texturecraft`, commit `cdc6386`):
+`core/material-core` adapts and ports CPU material-synthesis, mesh-map baking, compositing, and UV dilation/diffusion algorithms from **TextureCraft** (`https://github.com/storytold/texturecraft`, audited against release `0.7.2` commit `13aef207b565e012e8e2a4c34db2308dced4f945`; commits `cdc6386..13aef207` touched TextureCraft's egui desktop preview/GPU compositor & Windows UNC export dialog with zero algorithmic changes in `core/texel/bake/compose/paint`):
 
 ```
 Copyright (c) 2026 ArtCraft Team and the TextureCraft contributors

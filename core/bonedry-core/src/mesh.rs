@@ -81,11 +81,7 @@ impl TriMesh {
             .into_iter()
             .map(|n| {
                 let u = n.normalize_or_zero();
-                if u.length_sq() < 0.5 {
-                    Vec3::Z
-                } else {
-                    u
-                }
+                if u.length_sq() < 0.5 { Vec3::Z } else { u }
             })
             .collect();
     }
@@ -137,11 +133,7 @@ impl TriMesh {
     }
 
     pub fn transformed(&self, tf: &Transform) -> Self {
-        let positions = self
-            .positions
-            .iter()
-            .map(|&p| tf.transform_point(p))
-            .collect();
+        let positions = self.positions.iter().map(|&p| tf.transform_point(p)).collect();
         let normals = self
             .normals
             .iter()
@@ -430,44 +422,14 @@ impl TriMesh {
         };
 
         // Pelvis, torso, chest, head (Z-up, facing +X, Y is left/right)
-        add_seg(
-            &mut parts,
-            Vec3::new(0.0, 0.0, 0.88),
-            Vec3::new(0.0, 0.0, 1.12),
-            0.13,
-        );
-        add_seg(
-            &mut parts,
-            Vec3::new(0.0, 0.0, 1.12),
-            Vec3::new(0.0, 0.0, 1.44),
-            0.15,
-        );
-        add_seg(
-            &mut parts,
-            Vec3::new(0.0, 0.0, 1.50),
-            Vec3::new(0.0, 0.0, 1.66),
-            0.10,
-        );
+        add_seg(&mut parts, Vec3::new(0.0, 0.0, 0.88), Vec3::new(0.0, 0.0, 1.12), 0.13);
+        add_seg(&mut parts, Vec3::new(0.0, 0.0, 1.12), Vec3::new(0.0, 0.0, 1.44), 0.15);
+        add_seg(&mut parts, Vec3::new(0.0, 0.0, 1.50), Vec3::new(0.0, 0.0, 1.66), 0.10);
         // Left & Right legs (Y = +0.11 left, -0.11 right)
         for &sy in &[0.11, -0.11] {
-            add_seg(
-                &mut parts,
-                Vec3::new(0.0, sy, 0.88),
-                Vec3::new(0.0, sy, 0.46),
-                0.075,
-            );
-            add_seg(
-                &mut parts,
-                Vec3::new(0.0, sy, 0.46),
-                Vec3::new(0.0, sy, 0.05),
-                0.055,
-            );
-            add_seg(
-                &mut parts,
-                Vec3::new(-0.02, sy, 0.04),
-                Vec3::new(0.11, sy, 0.04),
-                0.042,
-            );
+            add_seg(&mut parts, Vec3::new(0.0, sy, 0.88), Vec3::new(0.0, sy, 0.46), 0.075);
+            add_seg(&mut parts, Vec3::new(0.0, sy, 0.46), Vec3::new(0.0, sy, 0.05), 0.055);
+            add_seg(&mut parts, Vec3::new(-0.02, sy, 0.04), Vec3::new(0.11, sy, 0.04), 0.042);
         }
         // Left & Right arms in clean A-pose (~35 deg outward) for crisp voxel separation at bind time
         for &s_sign in &[1.0f64, -1.0f64] {
@@ -478,18 +440,8 @@ impl TriMesh {
             add_seg(&mut parts, el, wr, 0.038);
         }
         // Expressive tail behind pelvis (-X) for Rain World secondary chain demo
-        add_seg(
-            &mut parts,
-            Vec3::new(-0.10, 0.0, 0.90),
-            Vec3::new(-0.32, 0.0, 0.84),
-            0.036,
-        );
-        add_seg(
-            &mut parts,
-            Vec3::new(-0.32, 0.0, 0.84),
-            Vec3::new(-0.54, 0.0, 0.78),
-            0.026,
-        );
+        add_seg(&mut parts, Vec3::new(-0.10, 0.0, 0.90), Vec3::new(-0.32, 0.0, 0.84), 0.036);
+        add_seg(&mut parts, Vec3::new(-0.32, 0.0, 0.84), Vec3::new(-0.54, 0.0, 0.78), 0.026);
 
         let mut merged = Self::merge_all(name, &parts);
         merged.material = MaterialPbr {

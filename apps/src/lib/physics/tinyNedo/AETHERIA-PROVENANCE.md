@@ -1,7 +1,7 @@
 # tinyNeDO Provenance & Adoption Record
 
 - **Upstream Repository:** `https://github.com/wrong-nebula/tinyNeDO`
-- **Pinned Commit:** `2299e4cf6601d6d06f78ca41af2263244fbfa288`
+- **Pinned Commit:** `7e0f80577c93d63c5cb5951d7b4c3e28057270ac` (audited from `2299e4cf`; upstream commits `2299e4c..7e0f805` added native C++/Vulkan demo & `tinynedo-three` npm packaging with zero diff in vendored `engine.ts`, `shaders/*.wgsl`, or `weights/`)
 - **License:** Apache License 2.0 (see `LICENSE` and `NOTICE`; compatible with Aetheria GPL-3.0-or-later)
 - **Role in Aetheria:** Optional WebGPU soft-body / cloth simulation backend behind `SoftBodyAdapter` (`apps/src/lib/physics/tinyNedoAdapter.ts`), consuming `ClothBindingSpec` and per-frame kinematic bone pins + capsule colliders produced by `UnifiedScene` (`core/aetheria-engine/src/studio/unified_scene.rs`) and `motion-core::xpbd_softbody`.
 - **Vendored Runtime Files:**

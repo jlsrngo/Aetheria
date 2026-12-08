@@ -1,7 +1,5 @@
 use bonedry_bind::{bind_rigid_assembly, PartInput};
-use bonedry_core::{
-    Axis, EqualityConstraint, JointKind, PistonSpec, Quat, Transform, TriMesh, Vec3,
-};
+use bonedry_core::{Axis, EqualityConstraint, JointKind, PistonSpec, Quat, Transform, TriMesh, Vec3};
 use bonedry_solve::{
     solve_sdls_ik, solve_two_bone_ik, EffectorTarget, JointDrive, SdlsConfig, SecondaryTask,
     XpbdConfig, XpbdSolver,
@@ -22,11 +20,7 @@ fn analytic_four_bar_pin_c(p_b: Vec3, l_coupler: f64, p_d: Vec3, l_rocker: f64) 
     // Upper (+Z) assembly branch
     let c1 = Vec3::new(mx - h * dz / d, 0.0, mz + h * dx / d);
     let c2 = Vec3::new(mx + h * dz / d, 0.0, mz - h * dx / d);
-    if c1.z >= c2.z {
-        c1
-    } else {
-        c2
-    }
+    if c1.z >= c2.z { c1 } else { c2 }
 }
 
 #[test]
@@ -76,61 +70,18 @@ fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
     let co = rig.link_id("coupler").unwrap();
     let ro = rig.link_id("rocker").unwrap();
 
-    let j_crank = rig.add_joint_world(
-        "j_crank",
-        g,
-        cr,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: None,
-        },
-        a,
-        Vec3::Y,
-        0.2,
-    );
-    rig.add_joint_world(
-        "j_b",
-        cr,
-        co,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: None,
-        },
-        b0,
-        Vec3::Y,
-        0.1,
-    );
-    rig.add_joint_world(
-        "j_d",
-        g,
-        ro,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: None,
-        },
-        d,
-        Vec3::Y,
-        0.1,
-    );
+    let j_crank = rig.add_joint_world("j_crank", g, cr, JointKind::Hinge { axis: Vec3::Y, range: None }, a, Vec3::Y, 0.2);
+    rig.add_joint_world("j_b", cr, co, JointKind::Hinge { axis: Vec3::Y, range: None }, b0, Vec3::Y, 0.1);
+    rig.add_joint_world("j_d", g, ro, JointKind::Hinge { axis: Vec3::Y, range: None }, d, Vec3::Y, 0.1);
     // Closed loop pin C!
-    rig.add_joint_world(
-        "j_c_loop",
-        co,
-        ro,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: None,
-        },
-        c0,
-        Vec3::Y,
-        0.1,
-    );
+    rig.add_joint_world("j_c_loop", co, ro, JointKind::Hinge { axis: Vec3::Y, range: None }, c0, Vec3::Y, 0.1);
 
     let cfg = XpbdConfig {
         substeps: 30,
         iterations_per_substep: 10,
         velocity_damping: 0.45,
         gravity: Vec3::ZERO,
+        ..XpbdConfig::default()
     };
     let mut solver = XpbdSolver::from_rig(&rig, cfg);
 
@@ -142,13 +93,7 @@ fn closed_loop_four_bar_crank_rocker_residual_under_1e5() {
     for f in 0..=frames {
         let theta = 2.0 * PI * (f as f64) / (frames as f64);
         let mut drives = HashMap::new();
-        drives.insert(
-            j_crank,
-            JointDrive::Position {
-                target: theta,
-                compliance: 0.0,
-            },
-        );
+        drives.insert(j_crank, JointDrive::Position { target: theta, compliance: 0.0 });
         let rep = solver.step(&rig, dt, &drives);
         worst_residual = worst_residual.max(rep.max_loop_residual_m);
 
@@ -197,30 +142,8 @@ fn gear_ratio_phase_lock_over_three_revolutions() {
     let g1 = rig.link_id("gear1").unwrap();
     let g2 = rig.link_id("gear2").unwrap();
 
-    let j1 = rig.add_joint_world(
-        "j1",
-        f,
-        g1,
-        JointKind::Hinge {
-            axis: Vec3::Z,
-            range: None,
-        },
-        Vec3::new(-0.054, 0.0, 0.0),
-        Vec3::Z,
-        0.05,
-    );
-    let j2 = rig.add_joint_world(
-        "j2",
-        f,
-        g2,
-        JointKind::Hinge {
-            axis: Vec3::Z,
-            range: None,
-        },
-        Vec3::new(0.054, 0.0, 0.0),
-        Vec3::Z,
-        0.05,
-    );
+    let j1 = rig.add_joint_world("j1", f, g1, JointKind::Hinge { axis: Vec3::Z, range: None }, Vec3::new(-0.054, 0.0, 0.0), Vec3::Z, 0.05);
+    let j2 = rig.add_joint_world("j2", f, g2, JointKind::Hinge { axis: Vec3::Z, range: None }, Vec3::new(0.054, 0.0, 0.0), Vec3::Z, 0.05);
 
     let ratio = -2.0; // 24-tooth driving 12-tooth
     rig.equalities.push(EqualityConstraint::GearCouple {
@@ -239,6 +162,7 @@ fn gear_ratio_phase_lock_over_three_revolutions() {
             iterations_per_substep: 8,
             velocity_damping: 0.3,
             gravity: Vec3::ZERO,
+            ..XpbdConfig::default()
         },
     );
 
@@ -249,13 +173,7 @@ fn gear_ratio_phase_lock_over_three_revolutions() {
     for s in 1..=steps {
         let target = total_angle * (s as f64) / (steps as f64);
         let mut drives = HashMap::new();
-        drives.insert(
-            j1,
-            JointDrive::Position {
-                target,
-                compliance: 0.0,
-            },
-        );
+        drives.insert(j1, JointDrive::Position { target, compliance: 0.0 });
         solver.step(&rig, 1.0 / 60.0, &drives);
 
         let th1 = solver.joint_angle(j1);
@@ -308,10 +226,7 @@ fn hydraulic_piston_coaxial_and_stroke_bounds() {
         "j_boom",
         b,
         bm,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: Some((-0.8, 0.8)),
-        },
+        JointKind::Hinge { axis: Vec3::Y, range: Some((-0.8, 0.8)) },
         Vec3::new(0.0, 0.0, 0.10),
         Vec3::Y,
         0.2,
@@ -330,13 +245,7 @@ fn hydraulic_piston_coaxial_and_stroke_bounds() {
 
     let mut solver = XpbdSolver::from_rig(&rig, XpbdConfig::default());
     let mut drives = HashMap::new();
-    drives.insert(
-        j_boom,
-        JointDrive::Position {
-            target: -0.45,
-            compliance: 0.0,
-        },
-    );
+    drives.insert(j_boom, JointDrive::Position { target: -0.45, compliance: 0.0 });
     let rep = solver.step(&rig, 1.0 / 60.0, &drives);
     let stroke = rep.piston_strokes[0].1;
     assert!(stroke >= 0.079 && stroke <= 0.351);
@@ -398,54 +307,10 @@ fn analytic_two_bone_and_sdls_nullspace_ik() {
     let l2 = rig.link_id("l2").unwrap();
     let l3 = rig.link_id("l3").unwrap();
     let l4 = rig.link_id("l4").unwrap();
-    rig.add_joint_world(
-        "j1",
-        b,
-        l1,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: Some((-2.2, 2.2)),
-        },
-        Vec3::new(0.0, 0.0, 0.0),
-        Vec3::Y,
-        0.1,
-    );
-    rig.add_joint_world(
-        "j2",
-        l1,
-        l2,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: Some((-2.2, 2.2)),
-        },
-        Vec3::new(0.3, 0.0, 0.0),
-        Vec3::Y,
-        0.1,
-    );
-    rig.add_joint_world(
-        "j3",
-        l2,
-        l3,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: Some((-2.2, 2.2)),
-        },
-        Vec3::new(0.6, 0.0, 0.0),
-        Vec3::Y,
-        0.1,
-    );
-    rig.add_joint_world(
-        "j4",
-        l3,
-        l4,
-        JointKind::Hinge {
-            axis: Vec3::Y,
-            range: Some((-2.2, 2.2)),
-        },
-        Vec3::new(0.9, 0.0, 0.0),
-        Vec3::Y,
-        0.1,
-    );
+    rig.add_joint_world("j1", b, l1, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 2.2)) }, Vec3::new(0.0, 0.0, 0.0), Vec3::Y, 0.1);
+    rig.add_joint_world("j2", l1, l2, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 2.2)) }, Vec3::new(0.3, 0.0, 0.0), Vec3::Y, 0.1);
+    rig.add_joint_world("j3", l2, l3, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 2.2)) }, Vec3::new(0.6, 0.0, 0.0), Vec3::Y, 0.1);
+    rig.add_joint_world("j4", l3, l4, JointKind::Hinge { axis: Vec3::Y, range: Some((-2.2, 2.2)) }, Vec3::new(0.9, 0.0, 0.0), Vec3::Y, 0.1);
 
     // (a) Reachable target with secondary rest-posture null-space task
     let targets = vec![EffectorTarget {
@@ -454,22 +319,9 @@ fn analytic_two_bone_and_sdls_nullspace_ik() {
         target_world: Vec3::new(0.65, 0.0, 0.45),
         weight: 1.0,
     }];
-    let sec = SecondaryTask {
-        rest_angles: vec![0.0; 4],
-        gain: 0.25,
-    };
-    let res = solve_sdls_ik(
-        &rig,
-        &[0.2, 0.2, 0.2, 0.2],
-        &targets,
-        Some(&sec),
-        &SdlsConfig::default(),
-    );
-    assert!(
-        res.final_error_m < 1e-4,
-        "SDLS error too high: {}",
-        res.final_error_m
-    );
+    let sec = SecondaryTask { rest_angles: vec![0.0; 4], gain: 0.25 };
+    let res = solve_sdls_ik(&rig, &[0.2, 0.2, 0.2, 0.2], &targets, Some(&sec), &SdlsConfig::default());
+    assert!(res.final_error_m < 1e-4, "SDLS error too high: {}", res.final_error_m);
     assert!(res.joint_values.iter().all(|v| v.is_finite()));
 
     // (b) Out-of-reach singularity stability (must never blow up or produce NaN)

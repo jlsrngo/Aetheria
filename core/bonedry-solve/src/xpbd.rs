@@ -1,3 +1,4 @@
+use crate::collision::{ColliderSet, CollisionScratch, ContactPair};
 use bonedry_core::{
     EqualityConstraint, JointId, JointKind, LinkId, Quat, RigGraph, Transform, Vec3,
 };
@@ -10,6 +11,12 @@ pub struct XpbdConfig {
     pub iterations_per_substep: usize,
     pub velocity_damping: f64,
     pub gravity: Vec3,
+    /// Enable active unilateral GJK/EPA self-collision and penetration prevention inside XPBD.
+    pub avoid_collisions: bool,
+    /// Minimum surface safety clearance in meters when `avoid_collisions` is enabled (default 3 mm).
+    pub collision_margin: f64,
+    /// Contact constraint compliance (`0.0` = hard impenetrable rigid contact).
+    pub contact_compliance: f64,
 }
 
 impl Default for XpbdConfig {
@@ -19,6 +26,9 @@ impl Default for XpbdConfig {
             iterations_per_substep: 4,
             velocity_damping: 0.25,
             gravity: Vec3::ZERO,
+            avoid_collisions: false,
+            collision_margin: 0.003,
+            contact_compliance: 0.0,
         }
     }
 }
@@ -36,6 +46,8 @@ pub struct XpbdStepReport {
     pub joint_angles: Vec<f64>,
     pub joint_torques_nm: Vec<(JointId, f64)>,
     pub piston_strokes: Vec<(String, f64)>,
+    pub active_contacts: usize,
+    pub min_clearance_m: f64,
 }
 
 #[derive(Debug, Clone)]
@@ -78,10 +90,7 @@ impl XpbdBody {
 
     #[inline]
     fn link_dir_to_com_local(&self, d_link: Vec3) -> Vec3 {
-        self.link_to_com
-            .inverse_rigid()
-            .transform_dir(d_link)
-            .normalize_or_zero()
+        self.link_to_com.inverse_rigid().transform_dir(d_link).normalize_or_zero()
     }
 
     /// Compute `v^T * I_world^-1 * v` in diagonal principal-axis space (3-float multiply).
@@ -139,18 +148,38 @@ fn wrap_pi(mut a: f64) -> f64 {
 pub struct XpbdSolver {
     bodies: Vec<XpbdBody>,
     joint_rt: Vec<JointRuntime>,
+    colliders: Option<ColliderSet>,
+    col_scratch: Option<CollisionScratch>,
+    pose_scratch: Vec<Transform>,
     pub config: XpbdConfig,
 }
 
 impl XpbdSolver {
     pub fn from_rig(rig: &RigGraph, config: XpbdConfig) -> Self {
+        // Propagate static flag across `Fixed` joints anchored to a static parent so bolted
+        // obstacles/fixtures behave as true infinite-mass rigid walls without elastic recoil.
+        let mut eff_static: Vec<bool> = rig.links.iter().map(|l| l.is_static).collect();
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for j in &rig.joints {
+                if matches!(j.kind, JointKind::Fixed)
+                    && eff_static[j.parent.0]
+                    && !eff_static[j.child.0]
+                {
+                    eff_static[j.child.0] = true;
+                    changed = true;
+                }
+            }
+        }
+
         let mut bodies = Vec::with_capacity(rig.links.len());
-        for link in &rig.links {
+        for (li, link) in rig.links.iter().enumerate() {
             let link_to_com =
                 Transform::from_pos_rot(link.inertial.com_local, link.inertial.principal_quat);
             let com_to_link = link_to_com.inverse_rigid();
             let com_world = link.rest_world.compose(&link_to_com);
-            let (inv_mass, inv_inertia_local) = if link.is_static || link.inertial.mass <= 1e-12 {
+            let (inv_mass, inv_inertia_local) = if eff_static[li] || link.inertial.mass <= 1e-12 {
                 (0.0, Vec3::ZERO)
             } else {
                 let d = link.inertial.diag_inertia;
@@ -208,9 +237,21 @@ impl XpbdSolver {
             joint_rt.push(rt);
         }
 
+        let (colliders, col_scratch) = if config.avoid_collisions {
+            let cs = ColliderSet::from_rig(rig);
+            let sc = cs.make_scratch();
+            (Some(cs), Some(sc))
+        } else {
+            (None, None)
+        };
+        let pose_scratch = vec![Transform::IDENTITY; bodies.len()];
+
         Self {
             bodies,
             joint_rt,
+            colliders,
+            col_scratch,
+            pose_scratch,
             config,
         }
     }
@@ -227,10 +268,7 @@ impl XpbdSolver {
     }
 
     pub fn link_world_transforms(&self) -> Vec<Transform> {
-        self.bodies
-            .iter()
-            .map(|b| b.link_world_transform())
-            .collect()
+        self.bodies.iter().map(|b| b.link_world_transform()).collect()
     }
 
     pub fn joint_angle(&self, id: JointId) -> f64 {
@@ -268,6 +306,60 @@ impl XpbdSolver {
                 rt.unwrapped_angle += delta;
                 rt.prev_wrapped_angle = wrapped;
             }
+        }
+    }
+
+    /// Müller (2020) unilateral non-penetration contact projection (`C >= 0`, `lambda >= 0`).
+    /// Strictly pushes `link_a` along `-contact.normal` and `link_b` along `+contact.normal`
+    /// with zero adhesion (never pulls separated links together).
+    fn project_unilateral_contact(
+        &mut self,
+        contact: &ContactPair,
+        margin: f64,
+        compliance: f64,
+        h: f64,
+        lambda: &mut f64,
+    ) {
+        let pen = margin - contact.signed_dist;
+        if pen <= 1e-9 || contact.link_a == contact.link_b {
+            return;
+        }
+        let b1 = contact.link_a;
+        let b2 = contact.link_b;
+        let n_push_a = -contact.normal; // direction to push A away from B
+
+        let r1_w = contact.point_a - self.bodies[b1.0].pos;
+        let r2_w = contact.point_b - self.bodies[b2.0].pos;
+
+        let r1xn = r1_w.cross(n_push_a);
+        let r2xn = r2_w.cross(n_push_a);
+        let w1 = self.bodies[b1.0].inv_mass + self.bodies[b1.0].generalized_inv_inertia_scalar(r1xn);
+        let w2 = self.bodies[b2.0].inv_mass + self.bodies[b2.0].generalized_inv_inertia_scalar(r2xn);
+
+        let alpha_tilde = compliance / (h * h);
+        let denom = w1 + w2 + alpha_tilde;
+        if denom < 1e-15 {
+            return;
+        }
+        // Unilateral clamp: `lambda >= 0` guarantees strictly repulsive impulses
+        let raw_dl = (pen - alpha_tilde * (*lambda)) / denom;
+        let new_lam = (*lambda + raw_dl).max(0.0);
+        let d_lambda = new_lam - *lambda;
+        if d_lambda <= 0.0 {
+            return;
+        }
+        *lambda = new_lam;
+
+        let p = n_push_a * d_lambda;
+        let inv_m1 = self.bodies[b1.0].inv_mass;
+        if inv_m1 > 0.0 {
+            self.bodies[b1.0].pos += p * inv_m1;
+            self.bodies[b1.0].apply_angular_impulse(r1_w.cross(p));
+        }
+        let inv_m2 = self.bodies[b2.0].inv_mass;
+        if inv_m2 > 0.0 {
+            self.bodies[b2.0].pos -= p * inv_m2;
+            self.bodies[b2.0].apply_angular_impulse(-(r2_w.cross(p)));
         }
     }
 
@@ -315,10 +407,8 @@ impl XpbdSolver {
 
         let r1xn = r1_w.cross(n);
         let r2xn = r2_w.cross(n);
-        let w1 =
-            self.bodies[b1.0].inv_mass + self.bodies[b1.0].generalized_inv_inertia_scalar(r1xn);
-        let w2 =
-            self.bodies[b2.0].inv_mass + self.bodies[b2.0].generalized_inv_inertia_scalar(r2xn);
+        let w1 = self.bodies[b1.0].inv_mass + self.bodies[b1.0].generalized_inv_inertia_scalar(r1xn);
+        let w2 = self.bodies[b2.0].inv_mass + self.bodies[b2.0].generalized_inv_inertia_scalar(r2xn);
 
         let alpha_tilde = compliance / (h * h);
         let denom = w1 + w2 + alpha_tilde;
@@ -525,16 +615,20 @@ impl XpbdSolver {
                                     &self.bodies[j.child.0],
                                     &self.joint_rt[ji],
                                 );
-                                let d2 =
-                                    wrap_pi(wrapped_now - self.joint_rt[ji].prev_wrapped_angle);
+                                let d2 = wrap_pi(wrapped_now - self.joint_rt[ji].prev_wrapped_angle);
                                 self.joint_rt[ji].unwrapped_angle += d2;
                                 self.joint_rt[ji].prev_wrapped_angle = wrapped_now;
                                 let err = clamped_target - self.joint_rt[ji].unwrapped_angle;
+                                let eff_comp = if self.config.avoid_collisions {
+                                    compliance.max(2e-3)
+                                } else {
+                                    *compliance
+                                };
                                 self.project_angular(
                                     j.parent,
                                     j.child,
                                     -a_world * err,
-                                    *compliance,
+                                    eff_comp,
                                     h,
                                     &mut j_drv_lambda[ji],
                                 );
@@ -641,6 +735,11 @@ impl XpbdSolver {
                                     &self.bodies[j.child.0],
                                     &rt,
                                 );
+                                let eff_comp = if self.config.avoid_collisions {
+                                    compliance.max(2e-3)
+                                } else {
+                                    *compliance
+                                };
                                 self.project_positional_scalar(
                                     j.parent,
                                     rt.r_parent_com,
@@ -648,16 +747,13 @@ impl XpbdSolver {
                                     rt.r_child_com,
                                     a,
                                     clamped - s_now,
-                                    *compliance,
+                                    eff_comp,
                                     h,
                                     &mut j_drv_lambda[ji],
                                 );
                             }
                         }
-                        JointKind::Ball {
-                            swing_limit,
-                            twist_limit,
-                        } => {
+                        JointKind::Ball { swing_limit, twist_limit } => {
                             let p1 = self.bodies[j.parent.0].pos
                                 + self.bodies[j.parent.0].quat.rotate_vec3(rt.r_parent_com);
                             let p2 = self.bodies[j.child.0].pos
@@ -701,11 +797,13 @@ impl XpbdSolver {
                             if let Some((t_lo, t_hi)) = *twist_limit {
                                 let bisector = (a1 + a2).normalize_or_zero();
                                 if bisector.length_sq() > 0.5 {
-                                    let b1 =
-                                        self.bodies[j.parent.0].quat.rotate_vec3(rt.ref_parent_com);
+                                    let b1 = self.bodies[j.parent.0]
+                                        .quat
+                                        .rotate_vec3(rt.ref_parent_com);
                                     let b1 = (b1 - bisector * b1.dot(bisector)).normalize_or_zero();
-                                    let b2 =
-                                        self.bodies[j.child.0].quat.rotate_vec3(rt.ref_child_com);
+                                    let b2 = self.bodies[j.child.0]
+                                        .quat
+                                        .rotate_vec3(rt.ref_child_com);
                                     let b2 = (b2 - bisector * b2.dot(bisector)).normalize_or_zero();
                                     let twist = b1.cross(b2).dot(bisector).atan2(b1.dot(b2));
                                     if twist < t_lo {
@@ -792,14 +890,7 @@ impl XpbdSolver {
                             let qa_target = qb.mul(rel_rot.conjugate()).normalize();
                             let dq = qa_target.mul(qa.conjugate()).log_so3();
                             let mut ang_lam = 0.0;
-                            self.project_angular(
-                                *link_a,
-                                *link_b,
-                                dq,
-                                *compliance,
-                                h,
-                                &mut ang_lam,
-                            );
+                            self.project_angular(*link_a, *link_b, dq, *compliance, h, &mut ang_lam);
                         }
                         EqualityConstraint::GearCouple {
                             master_joint,
@@ -854,8 +945,8 @@ impl XpbdSolver {
 
                 // (c) Hydraulic pistons: enforce stroke distance limits between base & target anchors
                 for (pi, piston) in rig.pistons.iter().enumerate() {
-                    let rb =
-                        self.bodies[piston.base_link.0].link_point_to_com_local(piston.base_anchor);
+                    let rb = self.bodies[piston.base_link.0]
+                        .link_point_to_com_local(piston.base_anchor);
                     let rt_pt = self.bodies[piston.target_link.0]
                         .link_point_to_com_local(piston.target_anchor);
                     let pb = self.bodies[piston.base_link.0].pos
@@ -894,6 +985,57 @@ impl XpbdSolver {
                         }
                     }
                 }
+
+                // (d) Active unilateral GJK/EPA self-collision & penetration prevention
+                if self.config.avoid_collisions {
+                    if let (Some(colliders), Some(mut scratch)) =
+                        (self.colliders.take(), self.col_scratch.take())
+                    {
+                        let margin = self.config.collision_margin;
+                        let comp = self.config.contact_compliance;
+                        for _c_pass in 0..2 {
+                            for (bi, b) in self.bodies.iter().enumerate() {
+                                self.pose_scratch[bi] = b.link_world_transform();
+                            }
+                            colliders.detect_contacts_into(
+                                &self.pose_scratch,
+                                margin,
+                                &mut scratch,
+                            );
+                            if scratch.contacts.is_empty() {
+                                break;
+                            }
+                            for contact in &scratch.contacts {
+                                let mut c_lam = 0.0;
+                                self.project_unilateral_contact(contact, margin, comp, h, &mut c_lam);
+                            }
+                            // Re-anchor hard joint pins so repulsive contacts never pull hinges apart
+                            for (ji, j) in rig.joints.iter().enumerate() {
+                                if matches!(j.kind, JointKind::Slider { .. }) {
+                                    continue;
+                                }
+                                let rt = &self.joint_rt[ji];
+                                let p1 = self.bodies[j.parent.0].pos
+                                    + self.bodies[j.parent.0].quat.rotate_vec3(rt.r_parent_com);
+                                let p2 = self.bodies[j.child.0].pos
+                                    + self.bodies[j.child.0].quat.rotate_vec3(rt.r_child_com);
+                                let mut pin_lam = 0.0;
+                                self.project_positional_vec(
+                                    j.parent,
+                                    rt.r_parent_com,
+                                    j.child,
+                                    rt.r_child_com,
+                                    p1 - p2,
+                                    0.0,
+                                    h,
+                                    &mut pin_lam,
+                                );
+                            }
+                        }
+                        self.colliders = Some(colliders);
+                        self.col_scratch = Some(scratch);
+                    }
+                }
             }
 
             // 3. Derive velocities & apply damping
@@ -928,8 +1070,27 @@ impl XpbdSolver {
             if stroke > 1e-9 {
                 let axis = dir / stroke;
                 let rot = Quat::from_rotation_arc(Vec3::Z, axis);
-                let cyl_pos = p_base + axis * (0.25 * stroke);
-                let rod_pos = p_target - axis * (0.25 * stroke);
+                let half_z = |lid: LinkId| -> f64 {
+                    rig.links
+                        .get(lid.0)
+                        .and_then(|l| l.mesh.as_ref())
+                        .and_then(|m| {
+                            if m.positions.is_empty() {
+                                None
+                            } else {
+                                let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+                                for p in &m.positions {
+                                    lo = lo.min(p.z);
+                                    hi = hi.max(p.z);
+                                }
+                                let hz = 0.5 * (hi - lo);
+                                (hz > 1e-6).then_some(hz)
+                            }
+                        })
+                        .unwrap_or(0.25 * stroke)
+                };
+                let cyl_pos = p_base + axis * half_z(piston.cylinder_link);
+                let rod_pos = p_target - axis * half_z(piston.rod_link);
                 if piston.cylinder_link.0 < self.bodies.len() {
                     self.bodies[piston.cylinder_link.0]
                         .set_link_world_transform(Transform::from_pos_rot(cyl_pos, rot));
@@ -963,20 +1124,8 @@ impl XpbdSolver {
         }
         for eq in &rig.equalities {
             match eq {
-                EqualityConstraint::Connect {
-                    link_a,
-                    anchor_a,
-                    link_b,
-                    anchor_b,
-                    ..
-                }
-                | EqualityConstraint::Weld {
-                    link_a,
-                    anchor_a,
-                    link_b,
-                    anchor_b,
-                    ..
-                } => {
+                EqualityConstraint::Connect { link_a, anchor_a, link_b, anchor_b, .. }
+                | EqualityConstraint::Weld { link_a, anchor_a, link_b, anchor_b, .. } => {
                     let pa = self.bodies[link_a.0]
                         .link_world_transform()
                         .transform_point(*anchor_a);
@@ -996,12 +1145,41 @@ impl XpbdSolver {
             .map(|(i, t)| (JointId(i), t))
             .collect();
 
+        let (active_contacts, min_clearance_m) = if self.config.avoid_collisions {
+            if let (Some(colliders), Some(mut scratch)) =
+                (self.colliders.as_ref(), self.col_scratch.take())
+            {
+                for (bi, b) in self.bodies.iter().enumerate() {
+                    self.pose_scratch[bi] = b.link_world_transform();
+                }
+                colliders.detect_contacts_into(
+                    &self.pose_scratch,
+                    self.config.collision_margin,
+                    &mut scratch,
+                );
+                let cnt = scratch.contacts.len();
+                let mc = scratch
+                    .contacts
+                    .iter()
+                    .map(|c| c.signed_dist)
+                    .fold(f64::INFINITY, f64::min);
+                self.col_scratch = Some(scratch);
+                (cnt, mc)
+            } else {
+                (0, f64::INFINITY)
+            }
+        } else {
+            (0, f64::INFINITY)
+        };
+
         XpbdStepReport {
             max_loop_residual_m,
             max_joint_anchor_error_m,
             joint_angles,
             joint_torques_nm,
             piston_strokes,
+            active_contacts,
+            min_clearance_m,
         }
     }
 }

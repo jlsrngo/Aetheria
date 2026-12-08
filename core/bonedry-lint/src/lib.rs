@@ -1,4 +1,5 @@
 pub mod bvh;
+pub mod d2;
 pub mod hygiene;
 pub mod organic;
 pub mod smoothness;
@@ -68,11 +69,7 @@ pub fn lint_rig_and_clip(
             report.merge(smoothness::check_smoothness_and_limits(rig, c, cfg));
         }
         if cfg.check_swept_collision {
-            report.merge(swept_ccd::check_swept_collisions(
-                rig,
-                c,
-                cfg.ccd_tolerance_m,
-            ));
+            report.merge(swept_ccd::check_swept_collisions(rig, c, cfg.ccd_tolerance_m));
         }
     }
 
@@ -88,6 +85,7 @@ pub fn lint_rig_and_clip(
 }
 
 pub use bvh::{mesh_min_distance, MeshBvh, MeshDistanceResult};
+pub use d2::{check_swept_collisions_2d, lint_rig_and_clip_2d};
 pub use hygiene::repair_quat_hemisphere;
 pub use organic::check_organic_and_skinning;
 pub use smoothness::compute_savitzky_golay_ldlj;

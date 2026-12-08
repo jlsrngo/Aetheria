@@ -1,89 +1,8 @@
+use crate::d2::Vec2;
+pub use crate::dsl_spec::{
+    render_gbnf, render_spec, SpecTopic, OPERATOR_NAMES, SPEC_CORE as SPEC_REFERENCE,
+};
 use crate::math::Vec3;
-
-/// ~950-token BoneDry-Pipe language reference (printed by `bonedry spec`).
-pub const SPEC_REFERENCE: &str = r#"# BoneDry-Pipe DSL Reference (Z-up, meters, degrees)
-Syntax: `name = expr | op | op` (multi-line `|`, math `+ - * / sin cos sqrt abs pi`).
-3-stage pipeline:
-  asm  = load("-") | ...                    // or assembly() | part_box(...) | ...
-  rig  = asm | rig_from_parts(root="base", name="r") | joint(...) | ...
-  clip = rig | animate(name="c", duration=2.0, fps=30, loop=true) | actuate(...) | lint(...)
-
-Sources:
-  units("m" | "mm")
-  load("path.glb")                          // or load("-") when CLI --in <mesh.glb> is passed
-  assembly()
-    | part_box("name", size=(sx,sy,sz), at=(x,y,z), rot=(rx,ry,rz), color=(r,g,b))
-    | part_cyl("name", r=R, h=H, axis=x|y|z, segs=32, at=(x,y,z), color=(r,g,b))
-    | part_gear("name", teeth=Z, module=M, thickness=T, at=(x,y,z), color=(r,g,b))
-    | part_capsule("name", r=R, len=L, axis=x|y|z, at=(x,y,z), color=(r,g,b))
-    | part_biped("name")
-
-Rigging (MJCF-superset + Organic Skeletal; pipe from `asm` into `rig_from_parts`):
-  rig_from_parts(root="name", name="rig", density=2700)
-  skeleton(name="rig") | bone("name", parent="p", head=(x,y,z), tail=(x,y,z), tag="leg_L")
-  biped_rig(name="hero")                    // standard tagged biped skeleton + proxy mesh
-  humanoid_balance_rig(name="walker")       // 13-link RL push-recovery humanoid (cyan/amber legs)
-  tree_rig(name="oak")                      // rootcause-contract botanical tree skeleton + proxy mesh
-  bind_skin(mesh="part", method="gvb", res=48, stiffness=0.5, cor=true, mode="cor"|"dqs"|"lbs")
-  bake_twist_bones(limb="forearm_L", count=2)
-  joint("name", parent="a", child="b", type="hinge"|"slider"|"ball"|"fixed",
-        anchor=(x,y,z), axis=(ax,ay,az), range=(lo,hi), damping=0.5, max_torque=T)
-        // anchor & axis are in WORLD coordinates at rest pose
-  loop_connect("name", a="link_a", b="link_b", at=(x,y,z))
-        // `at=(x,y,z)` is WORLD pin at rest pose; or pass link-local anchor_a=(...) & anchor_b=(...)
-  piston("name", base="a", base_anchor=(x,y,z), target="b", target_anchor=(x,y,z), stroke=(lo,hi))
-  gear_couple("name", master="j1", slave="j2", ratio=-2.0)
-  tendon("name", via=[("link", (x,y,z)), ...], stiffness=500)
-  contact_exclude("a", "b")
-  auto_inertia(density=2700)
-
-Motion & Lint (pipe from `rig` into `animate(...)`):
-  animate(name="clip", duration=2.0, fps=30, loop=true)
-  actuate("joint", from=0, to=90, ease="cubic"|"linear"|"smoothstep", cyclic=true|false, continuous=true|false)
-        // continuous=true: seamless constant-velocity 0->360 spin; cyclic=true: ping-pong; cyclic=false: one-way
-  ik_track("link", tip=(x,y,z), path=[(x,y,z), ...], solver="sdls"|"2bone"|"fabrik", posture_weight=0.05)
-        // tip=(x,y,z) is LINK-LOCAL offset from link center; path points are WORLD coordinates
-  walk_cycle(stride=0.9, speed=1.2, step_height=0.11, lean=0.10, bounce=0.035)
-  policy_rollout("policy.bdpol.json", seed=42, end_effector="wrist_tool", targets=[(x,y,z),...], shove_scale=0.65, label="RL")
-        // Auto-dispatches specialized humanoid balance OR generic arbitrary-rig RL rollout
-  policy_blend("policy.bdpol.json", duration=3.0, blend=0.25, at=0.8, return_home=false, seed=42)
-        // Splices upstream procedural clip -> RL policy via Bollo non-overshooting quintic inertializer
-  wind_sway(dir=(1,0,0), speed=6.0, gust_hz=1.0, stiffness=1.0)
-  secondary_chain(bones=["tail_1","tail_2"], halflife=0.08)
-  transition(clip_a, clip_b, mode="inertial_quintic", duration=0.25)
-  explode(axis="auto"|x|y|z, factor=1.8, ease="smoothstep")
-  turntable(turns=1, axis=z)
-  smooth(mode="spring", halflife=0.06)
-  lint(swept_collision=true, ldlj=true, loop_closure=true, foot_slide=true, skin_collapse=true)
-
-Export (single-turn fused):
-  export(rig, clip, out=["strip_8f.png", "sheet.telemetry.png", "out.glb", "out.mjcf", "out.urdf",
-                         "out.puffer.py", "out.usda", "out.ue.glb", "out.ue.usda", "out.godot.glb", "out.unity.glb"])
-"#;
-
-/// GBNF grammar for constrained LLM decoding (`bonedry spec --gbnf`).
-pub const GBNF_GRAMMAR: &str = r#"root        ::= ws stmt*
-stmt        ::= assign | expr_stmt
-assign      ::= ident ws "=" ws pipe_expr nl
-expr_stmt   ::= pipe_expr nl
-pipe_expr   ::= call_expr (ws "|" ws call_expr)*
-call_expr   ::= ident ws "(" ws arg_list? ws ")" | ident
-arg_list    ::= arg (ws "," ws arg)* (ws ",")?
-arg         ::= ident ws "=" ws value | value
-value       ::= tuple | list | string | bool | num_expr | ident
-tuple       ::= "(" ws value (ws "," ws value)+ ws ")"
-list        ::= "[" ws (value (ws "," ws value)* (ws ",")?)? ws "]"
-num_expr    ::= term (ws ("+" | "-") ws term)*
-term        ::= factor (ws ("*" | "/") ws factor)*
-factor      ::= "-" factor | "(" ws num_expr ws ")" | math_call | number | ident
-math_call   ::= ("sin"|"cos"|"sqrt"|"abs"|"min"|"max") ws "(" ws num_expr (ws "," ws num_expr)* ws ")"
-string      ::= "\"" [^"\\\n]* "\""
-bool        ::= "true" | "false"
-number      ::= [0-9]+ ("." [0-9]+)? ([eE] [+-]? [0-9]+)?
-ident       ::= [a-zA-Z_] [a-zA-Z0-9_]*
-ws          ::= ([ \t\r\n] | "//" [^\n]*)*
-nl          ::= ([ \t]* ("\n" | ";") ws) | ws
-"#;
 
 #[derive(Debug, Clone)]
 pub struct Program {
@@ -143,6 +62,13 @@ impl Value {
         match self {
             Value::Str(s) | Value::Ident(s) => Ok(s.as_str()),
             _ => Err(format!("expected string/ident, got {self:?}")),
+        }
+    }
+
+    pub fn as_vec2(&self) -> Result<Vec2, String> {
+        match self {
+            Value::Tuple(v) if v.len() == 2 => Ok(Vec2::new(v[0].as_f64()?, v[1].as_f64()?)),
+            _ => Err(format!("expected 2-tuple (x,y), got {self:?}")),
         }
     }
 
@@ -300,7 +226,9 @@ fn tokenize(src: &str) -> Result<Vec<Tok>, String> {
             }
             c if c.is_ascii_alphabetic() || c == b'_' => {
                 let start = i;
-                while i < bytes.len() && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_') {
+                while i < bytes.len()
+                    && (bytes[i].is_ascii_alphanumeric() || bytes[i] == b'_')
+                {
                     i += 1;
                 }
                 let s = std::str::from_utf8(&bytes[start..i])
@@ -412,17 +340,9 @@ impl Parser {
             if !matches!(self.bump(), Tok::RParen) {
                 return Err(format!("expected ')' closing call to '{name}'"));
             }
-            Ok(CallExpr {
-                name,
-                is_bare_ident: false,
-                args,
-            })
+            Ok(CallExpr { name, is_bare_ident: false, args })
         } else {
-            Ok(CallExpr {
-                name,
-                is_bare_ident: true,
-                args: Vec::new(),
-            })
+            Ok(CallExpr { name, is_bare_ident: true, args: Vec::new() })
         }
     }
 
@@ -433,10 +353,7 @@ impl Parser {
                 self.bump();
                 self.skip_nls();
                 let value = self.parse_value()?;
-                return Ok(Arg {
-                    key: Some(k),
-                    value,
-                });
+                return Ok(Arg { key: Some(k), value });
             }
         }
         let value = self.parse_value()?;

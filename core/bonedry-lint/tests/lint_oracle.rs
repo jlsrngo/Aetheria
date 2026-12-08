@@ -1,6 +1,8 @@
 use bonedry_bind::{bind_rigid_assembly, PartInput};
 use bonedry_core::{Clip, LinkTrack, Quat, Transform, TriMesh, Vec3};
-use bonedry_lint::{check_swept_collisions, lint_rig_and_clip, repair_quat_hemisphere, LintConfig};
+use bonedry_lint::{
+    check_swept_collisions, lint_rig_and_clip, repair_quat_hemisphere, LintConfig,
+};
 use std::f64::consts::PI;
 use std::sync::Arc;
 
@@ -103,6 +105,17 @@ fn rotational_conservative_advancement_catches_midframe_tunneling_collision() {
             },
         ],
         joint_tracks: Vec::new(),
+        cloth_tracks: Vec::new(),
+        groom_tracks: Vec::new(),
+        is_stylized_stepped: false,
+        shutter: None,
+        events: Vec::new(),
+        hitboxes: Vec::new(),
+        smear_arcs: Vec::new(),
+        root_motion_mode: bonedry_core::RootMotionMode::None,
+        packed_clips: Vec::new(),
+        state_machine: None,
+        facial: None,
         max_loop_residual_m: 0.0,
         peak_joint_torques: Vec::new(),
     };

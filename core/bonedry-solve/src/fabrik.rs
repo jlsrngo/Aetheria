@@ -10,11 +10,7 @@ pub struct FabrikConfig {
 
 impl Default for FabrikConfig {
     fn default() -> Self {
-        Self {
-            max_iterations: 32,
-            tolerance_m: 1e-5,
-            cone_limits_rad: None,
-        }
+        Self { max_iterations: 32, tolerance_m: 1e-5, cone_limits_rad: None }
     }
 }
 
@@ -42,9 +38,7 @@ fn clamp_to_cone(dir: Vec3, ref_dir: Vec3, max_angle: f64) -> Vec3 {
     if axis.length_sq() < 0.5 {
         return Quat::from_axis_angle(r.any_orthogonal(), max_angle).rotate_vec3(r);
     }
-    Quat::from_axis_angle(axis, max_angle)
-        .rotate_vec3(r)
-        .normalize_or_zero()
+    Quat::from_axis_angle(axis, max_angle).rotate_vec3(r).normalize_or_zero()
 }
 
 /// Aristidou & Lasenby (2011, 2015) FABRIK inverse kinematics with optional rotational cone limits.
@@ -77,11 +71,7 @@ pub fn solve_fabrik_chain(
     let dist = root_to_target.length();
     if dist >= total_len && cfg.cone_limits_rad.is_none() {
         // Target beyond reach: stretch cleanly along root -> target
-        let dir = if dist > 1e-12 {
-            root_to_target / dist
-        } else {
-            Vec3::X
-        };
+        let dir = if dist > 1e-12 { root_to_target / dist } else { Vec3::X };
         for i in 0..(n - 1) {
             pos[i + 1] = pos[i] + dir * lengths[i];
         }

@@ -8,4 +8,5 @@ description = "Internal pure-Rust organic skinning & motion hygiene linter (vend
 [dependencies]
 bonedry-core = { path = "../bonedry-core" }
 bonedry-bind = { path = "../bonedry-bind" }
+bonedry-solve = { path = "../bonedry-solve" }
 serde = { version = "1.0", features = ["derive"] }
