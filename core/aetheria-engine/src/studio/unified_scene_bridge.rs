@@ -9,7 +9,7 @@ use crate::studio::unified_scene::{
     BodyCapsuleSummary, BoneKeyframe, CharacterActionKind, CharacterActionSequence,
     CharacterActionStep, ClothBindingSpec, RenderBackend, UnifiedScene,
 };
-use crate::studio::universal_construction::{CharacterSpecIr, ConstructionIr};
+use crate::studio::universal_construction::ConstructionIr;
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
 use aetheria_render::gltf_model::LoadedGltfModel;
@@ -108,9 +108,11 @@ pub struct UnifiedBuildRequest {
     pub object_id: Option<String>,
     /// Optional structured `ConstructionIr` planned by AI/user (arbitrary character/creature/prop).
     pub construction_ir: Option<ConstructionIr>,
-    /// Optional declarative `CharacterSpecIr` JSON (continuous anatomy, species, garments, style).
-    pub character_spec: Option<CharacterSpecIr>,
-    /// Optional natural-language prompt compiled into `CharacterSpecIr` + `CharacterActionSequence`.
+    /// Optional explicit Rig-Lang script used alongside `constructionIr` on the single Universal path.
+    pub rig_script: Option<String>,
+    /// Optional StylePack ID or workspace `*.style.json` path applied to the scene.
+    pub style_pack: Option<String>,
+    /// Optional natural-language action prompt compiled into a `CharacterActionSequence`.
     pub prompt: Option<String>,
     /// Optional inline Material Core JSON document overriding auto-synthesized materials.
     pub material_doc: Option<String>,
@@ -497,18 +499,44 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
 
     let result = tokio::task::spawn_blocking(move || -> Result<(UnifiedScene, UnifiedBuildResponse), String> {
         let (mut scene, planned_seq) = if let Some(ref ir) = req.construction_ir {
-            let s = UnifiedScene::from_construction_ir_with_auto_rig_and_materials(
-                ir,
-                req.material_doc.as_deref(),
-            )?;
-            (s, None)
-        } else if let Some(ref spec) = req.character_spec {
-            (UnifiedScene::build_from_spec(spec, &object_id)?, None)
-        } else if let Some(ref prompt) = req.prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
-            let (s, seq) = UnifiedScene::build_from_prompt(prompt, Some(&object_id))?;
-            (s, Some(seq))
+            let mut s = if let Some(ref rs) = req.rig_script.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
+                UnifiedScene::from_universal_scene(
+                    ir,
+                    Some(rs),
+                    req.material_doc.as_deref(),
+                    None,
+                    &[],
+                    req.bake_materials,
+                )?
+            } else {
+                UnifiedScene::from_construction_ir_with_auto_rig_and_materials(
+                    ir,
+                    req.material_doc.as_deref(),
+                )?
+            };
+            if let Some(ref sp) = req.style_pack.as_deref().map(str::trim).filter(|x| !x.is_empty()) {
+                let _ = s.apply_style_pack(sp, None)?;
+            }
+            let seq = req
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| UnifiedScene::parse_action_sequence_from_prompt(p, &s.object_id));
+            (s, seq)
         } else {
-            (UnifiedScene::build_canonical_humanoid(&object_id)?, None)
+            let s = UnifiedScene::build_canonical_humanoid_with_style(
+                &object_id,
+                req.style_pack.as_deref(),
+                None,
+            )?;
+            let seq = req
+                .prompt
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(|p| UnifiedScene::parse_action_sequence_from_prompt(p, &s.object_id));
+            (s, seq)
         };
         if let Some(ref mat_doc) = req.material_doc {
             if req.construction_ir.is_none() {
@@ -530,8 +558,13 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
             .unwrap_or_else(|| default_mvc_action_sequence(&scene.object_id));
         let motion_frame_count = scene.apply_character_action_sequence(&seq)?;
         let baked_material_count = if req.bake_materials {
-            scene.bake_materials()?
+            if scene.baked_materials.is_empty() {
+                scene.bake_materials()?
+            } else {
+                scene.baked_materials.len()
+            }
         } else {
+            scene.baked_materials.clear();
             0
         };
         let rig_hygiene = scene.lint_rig_hygiene()?;

@@ -3,9 +3,6 @@
 
 use aetheria_engine::studio::character_style::resolve_style_entry;
 use aetheria_engine::studio::unified_scene::UnifiedScene;
-use aetheria_engine::studio::universal_construction::{
-    validate_character_spec, CharacterSpecIr,
-};
 use aetheria_render::camera::Camera3D;
 use aetheria_render::face_atlas::{rasterize_face_rgba, FaceState, FACE_TEX_SIZE};
 use aetheria_render::renderer::{RenderProfile, RigRenderer};
@@ -307,23 +304,15 @@ fn median_silhouette_ink_rgb(rgba: &[u8], w: u32, h: u32) -> [u8; 3] {
 }
 
 /// §6.3 + §0b-5 Anti-Hardcode Second-Style E2E:
-/// Same `CharacterSpecIr` JSON rendered under two pure-data styles (`storybook_soft` vs
+/// Same Universal `ConstructionIr` scene rendered under two pure-data styles (`storybook_soft` vs
 /// `noir_ink.style.json`) produces measurable shifts in ink color, shading, face look,
 /// and mesh head-to-body ratio with ZERO style-specific Rust code.
 #[test]
 fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_1080p_turnarounds() {
     let root = repo_root();
-    let spec_raw = std::fs::read_to_string(
-        root.join("benchmarks/anime-quality/fixtures/tunic_adventurer.character.json"),
-    )
-    .expect("read tunic_adventurer.character.json");
-    let spec: CharacterSpecIr =
-        serde_json::from_str(&spec_raw).expect("parse CharacterSpecIr JSON");
-    validate_character_spec(&spec).expect("valid CharacterSpecIr");
 
     // Style 1: embedded `storybook_soft` data pack
-    let scene_sb = UnifiedScene::build_from_spec_with_style(
-        &spec,
+    let scene_sb = UnifiedScene::build_canonical_humanoid_with_style(
         "tunic_adventurer_sb",
         Some("storybook_soft"),
         None,
@@ -331,8 +320,7 @@ fn single_character_spec_with_two_data_only_styles_shifts_all_metrics_and_emits_
     .expect("build scene with storybook_soft");
 
     // Style 2: external pure-JSON `noir_ink.style.json` (zero Rust code mentions it!)
-    let scene_noir = UnifiedScene::build_from_spec_with_style(
-        &spec,
+    let scene_noir = UnifiedScene::build_canonical_humanoid_with_style(
         "tunic_adventurer_noir",
         Some("benchmarks/anime-quality/style-packs/noir_ink.style.json"),
         Some(&root),

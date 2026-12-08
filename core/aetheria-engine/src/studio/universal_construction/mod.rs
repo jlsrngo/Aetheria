@@ -6,7 +6,6 @@
 //!   -> Forma Geometry Kernel (`KernelProfile::Enhanced`)
 //!   -> Quality Evaluation (`GeometryQualityReport`) -> GLB / Rendering / Rigging.
 
-pub mod character_spec;
 pub mod grammar;
 pub mod ir;
 pub mod planner;
@@ -15,17 +14,10 @@ use axum::{http::StatusCode, response::IntoResponse, Json};
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub use character_spec::{
-    compile_character_spec, interpret_prompt_to_character_spec, validate_character_spec,
-    AdaptiveRigSpec, AnatomySpec, AppearanceSpec, AttachmentShape, CharacterIdentitySpec,
-    CharacterPaletteSpec, CharacterSpecIr, CompiledCharacterSpec, EquipmentAttachmentSpec,
-    GarmentProfileSpec, HairVolumeSpec, HeadAnatomySpec, LimbAnatomySpec, SpeciesTopology,
-    TorsoAnatomySpec, VisualStyleSpec, CHARACTER_SPEC_VERSION,
-};
-
 pub use ir::{
-    BooleanOpKind, ComponentNode, ConstructionIr, DeformKind, GeometryIntent, ImageReferenceHints,
-    LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind, SemanticConstraint, SpatialRelation,
+    BooleanOpKind, ComponentNode, ConditioningStage, ConstructionIr, DeformKind, GeometryIntent,
+    ImageReferenceHints, LoftSectionSpec, MaterialSpec, ModifierOp, PrimitiveKind, SculptBrushKind,
+    SemanticConstraint, SpatialRelation,
 };
 pub use planner::{plan_and_build, plan_and_build_session, ConstraintEvalResult, ConstructionBuildResult};
 

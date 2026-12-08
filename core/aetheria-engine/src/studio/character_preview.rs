@@ -137,12 +137,12 @@ fn infer_bone_binding(name: &str) -> (&'static str, &'static [BoneId]) {
     }
 }
 
-/// Conditions a Forma `PolyMesh` through our existing topological repair, smooth Catmull-Clark
-/// subdivision (for closed rounded organic forms), and silhouette-preserving cotangent-Laplacian
-/// fairing pipeline (zero new engine).
+/// Conditions a Forma `PolyMesh` by delegating to the single shared conditioning bridge
+/// (`hullyeah_condition_forma_mesh` with `SmoothSubsurf` / `Fair`, zero duplicate conditioning kernel).
 fn condition_forma_part_for_rig(name: &str, poly: &forma_core::PolyMesh) -> forma_core::PolyMesh {
-    let (mut m, _stats) =
-        forma_core::enhanced::repair::repair_topology_enhanced(poly, 1e-6, 0.0, false, 900);
+    use aetheria_render::parametric::hullyeah_bridge::{
+        hullyeah_condition_forma_mesh, ConditioningOp,
+    };
     let ln = name.to_ascii_lowercase();
     let is_smooth_volume = ln == "head"
         || ln == "face"
@@ -161,17 +161,26 @@ fn condition_forma_part_for_rig(name: &str, poly: &forma_core::PolyMesh) -> form
         || ln.contains("arm")
         || ln.contains("leg")
         || ln.contains("boot");
-    if is_smooth_volume && m.faces.len() >= 12 && m.faces.len() <= 700 {
-        let inv = forma_core::invariants::MeshInvariants::compute(&m);
-        if inv.watertight && inv.non_manifold_edges == 0 {
-            // Uncreased Catmull-Clark rounds flat loft end-caps smoothly instead of creating hard rim flares.
-            m = forma_core::ops::subsurf_catmull_clark_creased(&m, 1, None, 901);
-            m = forma_core::enhanced::repair::fair_mesh_cotangent(&m, 0.0008, 45.0, true);
+    let op = if is_smooth_volume && poly.faces.len() >= 12 && poly.faces.len() <= 700 {
+        ConditioningOp::SmoothSubsurf {
+            levels: 1,
+            fair_lambda: 0.0008,
+            crease_angle_deg: 45.0,
         }
-    } else if is_silhouette_organic && m.faces.len() >= 12 && m.faces.len() <= 1400 {
-        // Gentle cotangent fairing smooths faceted transitions while strictly preserving boot/sleeve/pleat silhouettes.
-        m = forma_core::enhanced::repair::fair_mesh_cotangent(&m, 0.0005, 42.0, true);
-    }
+    } else if is_silhouette_organic && poly.faces.len() >= 12 && poly.faces.len() <= 1400 {
+        ConditioningOp::Fair {
+            lambda: 0.0005,
+            crease_angle_deg: 42.0,
+            preserve_boundary: true,
+        }
+    } else {
+        ConditioningOp::Fair {
+            lambda: 0.00005,
+            crease_angle_deg: 25.0,
+            preserve_boundary: true,
+        }
+    };
+    let (mut m, _prov) = hullyeah_condition_forma_mesh(poly, name, 1, op, 900);
     m.materials = poly.materials.clone();
     m.smooth_angle_deg = poly.smooth_angle_deg.or(Some(58.0));
     m

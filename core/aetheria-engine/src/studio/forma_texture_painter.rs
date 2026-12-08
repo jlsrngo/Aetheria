@@ -48,6 +48,24 @@ pub fn compute_mesh_front_anchor(poly: &PolyMesh) -> ([f32; 3], [f32; 3], [f32; 
     )
 }
 
+fn parse_hex_linear_rgb(hex: &str) -> Option<[f32; 3]> {
+    let h = hex.trim().trim_start_matches('#');
+    if h.len() != 6 {
+        return None;
+    }
+    let r = u8::from_str_radix(&h[0..2], 16).ok()? as f32 / 255.0;
+    let g = u8::from_str_radix(&h[2..4], 16).ok()? as f32 / 255.0;
+    let b = u8::from_str_radix(&h[4..6], 16).ok()? as f32 / 255.0;
+    let s2l = |c: f32| -> f32 {
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    Some([s2l(r), s2l(g), s2l(b)])
+}
+
 /// Bakes geometry-aware [`BakedMaterialMaps`] onto an unwrapped Forma `PolyMesh` via explicit `MaterialSystem` bindings.
 /// Returns `Ok(None)` if no selector matches `(mesh, part_name, group)` so unbound parts retain constant Forma material.
 pub fn bake_part_with_material_system(
@@ -57,6 +75,19 @@ pub fn bake_part_with_material_system(
     base_rgba: [f32; 4],
     sys: &MaterialSystem,
     registry: &PresetRegistry,
+) -> Result<Option<(BakedMaterialMaps, Option<ToonOverride>)>, String> {
+    bake_part_with_material_system_ext(part_name, group, poly, base_rgba, sys, registry, None)
+}
+
+/// Extended baker wiring optional data-driven `FaceLook` (from `StylePack::face_style`) into anchored visage graphs.
+pub fn bake_part_with_material_system_ext(
+    part_name: &str,
+    group: Option<&str>,
+    poly: &PolyMesh,
+    base_rgba: [f32; 4],
+    sys: &MaterialSystem,
+    registry: &PresetRegistry,
+    face_look: Option<&aetheria_render::face_atlas::FaceLook>,
 ) -> Result<Option<(BakedMaterialMaps, Option<ToonOverride>)>, String> {
     let srgb_to_lin = |c: f32| -> f32 {
         let c = c.clamp(0.0, 1.0);
@@ -88,7 +119,56 @@ pub fn bake_part_with_material_system(
     };
     let compiled = if resolved.graph.params.contains_key("anchor_point") {
         let mut graph = resolved.graph.clone();
-        let (pt, up, nrm, sc) = compute_mesh_front_anchor(poly);
+        let (pt, up, nrm, mut sc) = compute_mesh_front_anchor(poly);
+        if let Some(fl) = face_look {
+            if let Some(ew) = fl.eye_width_frac {
+                sc[0] *= (ew / 0.21).clamp(0.75, 1.35);
+            }
+            if let Some(eh) = fl.eye_height_frac {
+                sc[1] *= (eh / 0.16).clamp(0.75, 1.35);
+            }
+            if let Some(rgb) = fl.iris_hex.as_deref().and_then(parse_hex_linear_rgb) {
+                if graph.params.contains_key("iris_color") {
+                    graph.params.insert("iris_color".into(), ParamValue::Vec3(rgb));
+                }
+                if graph.params.contains_key("iris_dark") {
+                    graph.params.insert(
+                        "iris_dark".into(),
+                        ParamValue::Vec3([rgb[0] * 0.35, rgb[1] * 0.35, rgb[2] * 0.35]),
+                    );
+                }
+                if graph.params.contains_key("iris_glow") {
+                    graph.params.insert(
+                        "iris_glow".into(),
+                        ParamValue::Vec3([
+                            (rgb[0] + 0.35).min(1.0),
+                            (rgb[1] + 0.35).min(1.0),
+                            (rgb[2] + 0.35).min(1.0),
+                        ]),
+                    );
+                }
+            }
+            if let Some(rgb) = fl.lid_ink_hex.as_deref().and_then(parse_hex_linear_rgb) {
+                if graph.params.contains_key("lash_color") {
+                    graph.params.insert("lash_color".into(), ParamValue::Vec3(rgb));
+                }
+                if graph.params.contains_key("brow_color") {
+                    graph.params.insert("brow_color".into(), ParamValue::Vec3(rgb));
+                }
+            }
+            if let Some(rgb) = fl.blush_hex.as_deref().and_then(parse_hex_linear_rgb) {
+                if graph.params.contains_key("blush_color") {
+                    graph.params.insert("blush_color".into(), ParamValue::Vec3(rgb));
+                }
+            }
+            if let Some(bs) = fl.blush_strength {
+                if graph.params.contains_key("blush_strength") {
+                    graph
+                        .params
+                        .insert("blush_strength".into(), ParamValue::Scalar(bs.clamp(0.0, 1.0)));
+                }
+            }
+        }
         graph
             .params
             .insert("anchor_point".into(), ParamValue::Vec3(pt));

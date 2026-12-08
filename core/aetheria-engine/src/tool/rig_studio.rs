@@ -1768,8 +1768,11 @@ fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value 
             Err(e) => return json!({ "ok": false, "error": e }),
         }
     } else if let Some(p) = prompt {
-        match UnifiedScene::build_from_prompt(p, Some(&object_id)) {
-            Ok((s, seq)) => (s, Some(seq)),
+        match UnifiedScene::build_canonical_humanoid(&object_id) {
+            Ok(s) => (
+                s,
+                Some(UnifiedScene::parse_action_sequence_from_prompt(p, &object_id)),
+            ),
             Err(e) => return json!({ "ok": false, "error": e }),
         }
     } else {

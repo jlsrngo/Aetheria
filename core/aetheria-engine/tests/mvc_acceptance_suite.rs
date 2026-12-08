@@ -63,6 +63,7 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
 
     // AT-02: Mesh conditioning via Hullyeah preserves UVs, materials, watertight topology, and provenance
     scene.unwrap_missing_uvs().expect("unwrap before conditioning");
+    let rev_before = scene.entities["torso"].mesh_revision;
     let prov = scene
         .condition_part_with_hullyeah(
             "torso",
@@ -75,7 +76,7 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     assert!(prov.watertight, "AT-02 conditioned torso must be watertight");
     assert!(prov.preserved_uvs, "AT-02 Hullyeah must preserve UVs");
     assert!(prov.preserved_materials, "AT-02 Hullyeah must preserve materials");
-    assert_eq!(scene.entities["torso"].mesh_revision, 2);
+    assert_eq!(scene.entities["torso"].mesh_revision, rev_before + 1);
     assert!(scene.entities["torso"].conditioning_provenance.is_some());
 
     // Re-bind rig after torso conditioning so vertex counts match conditioned geometry
@@ -481,12 +482,16 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     assert!(!reimported.meshes.is_empty(), "AT-12 re-imported GLB must have meshes");
     assert!(!reimported.skins.is_empty(), "AT-12 re-imported GLB must preserve skeleton skin");
 
-    // MVC §2.1 & §3: Natural-language prompt planner builds customized UnifiedScene + ActionSequence
-    let (prompted, pseq) = UnifiedScene::build_from_prompt(
+    // MVC §2.1 & §3: Action-prompt compiler drives a Universal UnifiedScene cleanly
+    let mut prompted = UnifiedScene::build_canonical_humanoid("mvc_prompt_knight")
+        .expect("Universal canonical humanoid build");
+    let pseq = UnifiedScene::parse_action_sequence_from_prompt(
         "knight in blue cloak with silver hair walking forward, squatting, and raising hand",
-        Some("mvc_prompt_knight"),
-    )
-    .expect("MVC prompt planner build");
+        "mvc_prompt_knight",
+    );
+    prompted
+        .apply_character_action_sequence(&pseq)
+        .expect("apply parsed action sequence");
     assert!(pseq.sequence.len() >= 3, "prompt must compile walk+squat+raise_hand sequence");
     let p_hygiene = prompted.lint_rig_hygiene().expect("prompted rig hygiene");
     assert!(p_hygiene.passed, "prompted rig hygiene failed: {:?}", p_hygiene.issues);

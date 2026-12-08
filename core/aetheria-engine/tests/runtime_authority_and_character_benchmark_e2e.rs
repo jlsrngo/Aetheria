@@ -16,12 +16,11 @@ use aetheria_engine::studio::unified_scene::{
     CharacterActionKind, CharacterActionSequence, CharacterActionStep, UnifiedScene,
 };
 use aetheria_engine::studio::universal_construction::{
-    interpret_prompt_to_character_spec, SpeciesTopology,
+    ComponentNode, ConstructionIr, GeometryIntent, MaterialSpec, PrimitiveKind, SpatialRelation,
 };
 use aetheria_render::LoadedGltfModel;
 use glam::Vec3;
-use serde::{Deserialize, Serialize};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::Path;
 
 fn max_mesh_delta(
@@ -188,219 +187,129 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
     assert!(!loaded.meshes.is_empty());
 }
 
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BenchmarkCorpus {
-    cases: Vec<BenchmarkCase>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct BenchmarkCase {
-    id: String,
-    language: String,
-    category: String,
-    prompt: String,
-    expected_species: String,
-    head_to_body_range: [f64; 2],
-    expect_uncertainty: bool,
-}
-
-#[derive(Debug, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct CaseReport {
-    id: String,
-    language: String,
-    category: String,
-    species: String,
-    part_count: usize,
-    bone_count: usize,
-    height_m: f64,
-    head_to_body: f64,
-    torso_width_m: f64,
-    semantic_completeness: bool,
-    geometry_validity: bool,
-    proportion_validity: bool,
-    rig_validity: bool,
-    deformation_quality: bool,
-    material_completeness: bool,
-    determinism: bool,
-    glb_valid: bool,
-    uncertainty_notes: Vec<String>,
-    overall_pass: bool,
-}
-
 #[test]
-fn twelve_case_natural_language_character_prompt_benchmark_suite() {
-    let repo_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    let corpus_path = repo_root.join("benchmarks/character-quality/prompts.json");
-    let raw = std::fs::read_to_string(&corpus_path).expect("read benchmark corpus prompts.json");
-    let corpus: BenchmarkCorpus = serde_json::from_str(&raw).expect("parse prompts.json");
-    assert!(corpus.cases.len() >= 12, "corpus must contain >= 12 cases");
-
-    let mut reports = Vec::with_capacity(corpus.cases.len());
-    let mut distinct_signatures = BTreeSet::new();
-
-    for case in &corpus.cases {
-        let spec1 = interpret_prompt_to_character_spec(&case.prompt)
-            .unwrap_or_else(|e| panic!("case '{}' interpret failed: {e}", case.id));
-        let spec2 = interpret_prompt_to_character_spec(&case.prompt).unwrap();
-        let determinism = serde_json::to_string(&spec1).unwrap() == serde_json::to_string(&spec2).unwrap();
-
-        let species_str = match spec1.identity.species {
-            SpeciesTopology::BipedHumanoid => "biped_humanoid",
-            SpeciesTopology::BipedReptilian => "biped_reptilian",
-            SpeciesTopology::Quadruped => "quadruped",
-            SpeciesTopology::MechanicalBiped => "mechanical_biped",
-        };
-        let semantic_completeness = species_str == case.expected_species
-            && (!case.expect_uncertainty || !spec1.uncertainty_notes.is_empty());
-
-        let (mut scene, _) = UnifiedScene::build_from_prompt(&case.prompt, Some(&case.id))
-            .unwrap_or_else(|e| panic!("case '{}' build failed: {e}", case.id));
-
-        // Motion stress test: walk + bend + squat + raise_hand
-        let stress_seq = CharacterActionSequence {
-            actor: case.id.clone(),
-            duration: 2.0,
-            sequence: vec![
-                CharacterActionStep {
-                    action: CharacterActionKind::Walk,
-                    start: 0.0,
-                    end: 0.8,
-                    direction: Some([0.0, -1.0, 0.0]),
-                    speed: Some(1.0),
-                    target_direction: None,
-                },
-                CharacterActionStep {
-                    action: CharacterActionKind::Squat,
-                    start: 0.8,
-                    end: 1.4,
-                    direction: None,
-                    speed: None,
-                    target_direction: None,
-                },
-                CharacterActionStep {
-                    action: CharacterActionKind::RaiseHand,
-                    start: 1.4,
-                    end: 2.0,
-                    direction: None,
-                    speed: None,
-                    target_direction: None,
-                },
-            ],
-        };
-        scene.apply_character_action_sequence(&stress_seq).expect("stress seq");
-
-        let hygiene = scene.lint_rig_hygiene().expect("rig hygiene");
-        let rig_validity = hygiene.passed;
-
-        let f_rest = scene.evaluate_at(0.0).expect("eval rest");
-        let f_stress = scene.evaluate_at(1.1).expect("eval stress");
-        let geometry_validity = !f_rest.parts.is_empty()
-            && f_rest.parts.values().all(|p| {
-                !p.mesh_data.vertices.is_empty()
-                    && !p.mesh_data.indices.is_empty()
-                    && p.mesh_data
-                        .vertices
-                        .iter()
-                        .all(|v| v.pos.iter().all(|c| c.is_finite()))
-            });
-        let deformation_quality = f_stress.parts.values().all(|p| {
-            p.mesh_data
-                .vertices
-                .iter()
-                .all(|v| v.pos.iter().all(|c| c.is_finite()))
-        });
-
-        let mut min_z = f64::INFINITY;
-        let mut max_z = f64::NEG_INFINITY;
-        for ent in scene.entities.values() {
-            min_z = min_z.min(ent.bounds.0[2]);
-            max_z = max_z.max(ent.bounds.1[2]);
-        }
-        let height_m = (max_z - min_z).max(1e-4);
-        let head = &scene.entities["head"];
-        let head_h = (head.bounds.1[2] - head.bounds.0[2]).max(1e-4);
-        let head_to_body = height_m / head_h;
-        let torso = &scene.entities["torso"];
-        let torso_width_m = (torso.bounds.1[0] - torso.bounds.0[0]).max(1e-4);
-        let proportion_validity =
-            head_to_body >= case.head_to_body_range[0] && head_to_body <= case.head_to_body_range[1];
-
-        let material_completeness = scene.material_system.is_some()
-            && scene.entities.values().all(|e| e.material_id.is_some());
-
-        let glb_bytes = scene.export_glb_bytes().expect("glb export");
-        let glb_valid = LoadedGltfModel::load_from_bytes(&glb_bytes, "bench.glb").is_ok();
-
-        let bone_count = scene.rig.as_ref().map(|r| r.skeleton.bones.len()).unwrap_or(0);
-        let part_count = scene.entities.len();
-        let overall_pass = semantic_completeness
-            && geometry_validity
-            && proportion_validity
-            && rig_validity
-            && deformation_quality
-            && material_completeness
-            && determinism
-            && glb_valid;
-
-        distinct_signatures.insert(format!(
-            "{}:{}:{}:{:.1}:{:.1}",
-            species_str,
-            part_count,
-            bone_count,
-            height_m * 10.0,
-            head_to_body * 10.0
-        ));
-
-        let rep = CaseReport {
-            id: case.id.clone(),
-            language: case.language.clone(),
-            category: case.category.clone(),
-            species: species_str.to_string(),
-            part_count,
-            bone_count,
-            height_m: (height_m * 1000.0).round() / 1000.0,
-            head_to_body: (head_to_body * 100.0).round() / 100.0,
-            torso_width_m: (torso_width_m * 1000.0).round() / 1000.0,
-            semantic_completeness,
-            geometry_validity,
-            proportion_validity,
-            rig_validity,
-            deformation_quality,
-            material_completeness,
-            determinism,
-            glb_valid,
-            uncertainty_notes: spec1.uncertainty_notes.clone(),
-            overall_pass,
-        };
-        assert!(overall_pass, "benchmark case '{}' failed: {rep:#?}", case.id);
-        reports.push(rep);
-    }
-
+fn universal_multi_topology_construction_ir_benchmark_suite() {
+    // 1. Verify no character_spec bypass exists in universal_construction/mod.rs
+    let uc_mod = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("src/studio/universal_construction/mod.rs"),
+    )
+    .expect("read universal_construction/mod.rs");
     assert!(
-        distinct_signatures.len() >= 9,
-        "12 diverse prompts must not collapse to one generic humanoid (unique={}): {:?}",
-        distinct_signatures.len(),
-        distinct_signatures
+        !uc_mod.contains("character_spec"),
+        "universal_construction/mod.rs must not expose a separate character_spec path"
     );
 
-    let report_json = serde_json::json!({
-        "schema": "aetheria.character-benchmark-report/v1",
-        "totalCases": reports.len(),
-        "passedCases": reports.iter().filter(|r| r.overall_pass).count(),
-        "distinctStructuralSignatures": distinct_signatures.len(),
-        "cases": reports,
-    });
-    let out_path = repo_root.join("benchmarks/character-quality/baseline_report.json");
-    std::fs::write(
-        &out_path,
-        serde_json::to_string_pretty(&report_json).unwrap(),
-    )
-    .expect("write baseline_report.json");
+    // 2. Verify diverse universal ConstructionIr topologies (humanoid, quadruped, mechanical)
+    //    all execute deterministically through the single UnifiedScene authority.
+    let mut humanoid = UnifiedScene::build_canonical_humanoid("bench_humanoid")
+        .expect("universal humanoid fixture");
+    let stress_seq = CharacterActionSequence {
+        actor: "bench_humanoid".into(),
+        duration: 2.0,
+        sequence: vec![
+            CharacterActionStep {
+                action: CharacterActionKind::Walk,
+                start: 0.0,
+                end: 0.8,
+                direction: Some([0.0, -1.0, 0.0]),
+                speed: Some(1.0),
+                target_direction: None,
+            },
+            CharacterActionStep {
+                action: CharacterActionKind::Squat,
+                start: 0.8,
+                end: 1.4,
+                direction: None,
+                speed: None,
+                target_direction: None,
+            },
+            CharacterActionStep {
+                action: CharacterActionKind::RaiseHand,
+                start: 1.4,
+                end: 2.0,
+                direction: None,
+                speed: None,
+                target_direction: None,
+            },
+        ],
+    };
+    humanoid
+        .apply_character_action_sequence(&stress_seq)
+        .expect("stress seq");
+    assert!(humanoid.lint_rig_hygiene().expect("hygiene").passed);
+    let f_rest = humanoid.evaluate_at(0.0).expect("rest");
+    let f_stress = humanoid.evaluate_at(1.1).expect("stress");
+    assert_eq!(f_rest.parts.len(), f_stress.parts.len());
+    assert!(f_stress.parts.values().all(|p| p
+        .mesh_data
+        .vertices
+        .iter()
+        .all(|v| v.pos.iter().all(|c| c.is_finite()))));
+    let glb = humanoid.export_glb_bytes().expect("glb export");
+    assert!(LoadedGltfModel::load_from_bytes(&glb, "bench_humanoid.glb").is_ok());
+
+    // Arbitrary non-humanoid mechanical turret via pure ConstructionIr
+    let mut mats = BTreeMap::new();
+    mats.insert(
+        "alloy".into(),
+        MaterialSpec {
+            color: [0.55, 0.60, 0.68],
+            metallic: 0.85,
+            roughness: 0.30,
+            alpha: 1.0,
+            double_sided: false,
+        },
+    );
+    let turret_ir = ConstructionIr {
+        object_id: "bench_turret".into(),
+        description: "Arbitrary mechanical assembly".into(),
+        unit: "m".into(),
+        overall_bounds: None,
+        reference_hints: None,
+        materials: mats,
+        components: vec![
+            ComponentNode {
+                id: "base".into(),
+                role: "chassis".into(),
+                parent: None,
+                geometry: GeometryIntent::Primitive {
+                    primitive: PrimitiveKind::Cylinder,
+                    dims: [0.50, 0.50, 0.25],
+                    segments: Some(16),
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::Absolute { position: [0.0; 3] },
+                material: Some("alloy".into()),
+                rig_group: Some("root".into()),
+            },
+            ComponentNode {
+                id: "barrel".into(),
+                role: "arm".into(),
+                parent: Some("base".into()),
+                geometry: GeometryIntent::TaperedCapsule {
+                    r_bottom: 0.08,
+                    r_top: 0.05,
+                    length: 0.65,
+                    segments: Some(12),
+                    hemi_rings: Some(3),
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::OnTopOf {
+                    target: "base".into(),
+                    gap: -0.02,
+                    xy_offset: [0.0, 0.0],
+                },
+                material: Some("alloy".into()),
+                rig_group: Some("barrel".into()),
+            },
+        ],
+        constraints: vec![],
+    };
+    let turret = UnifiedScene::from_construction_ir_with_auto_rig_and_materials(&turret_ir, None)
+        .expect("universal turret");
+    assert_eq!(turret.entities.len(), 2);
+    assert_eq!(turret.baked_materials.len(), 2);
+    assert!(turret.lint_rig_hygiene().expect("turret hygiene").passed);
+    let t_glb = turret.export_glb_bytes().expect("turret glb");
+    assert!(LoadedGltfModel::load_from_bytes(&t_glb, "bench_turret.glb").is_ok());
 }
