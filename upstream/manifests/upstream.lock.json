@@ -106,7 +106,7 @@
       "displayName": "Jolteon",
       "repo": "https://github.com/wrong-nebula/jolteon.git",
       "branch": "main",
-      "pinnedSha": "b8679b90ecd7f5b21568c15f00e3e0d1a99bb3a4",
+      "pinnedSha": "bc350ee8da991b3a6e64d9fa1ccbf979cdfe035d",
       "pinnedVersion": "0.1.0",
       "license": "MIT",
       "vendoringModel": "vendored-crates",

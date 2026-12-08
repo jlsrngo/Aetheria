@@ -15,6 +15,11 @@ pub const LOBE_ALPHA_MASK: u32 = 1 << 10;
 pub const LOBE_ALPHA_BLEND: u32 = 1 << 11;
 pub const LOBE_DOUBLE_SIDED: u32 = 1 << 12;
 
+/// Legacy Blender Glossy reflects a constant RGB tint at every angle.
+pub const LOBE_GLOSSY_TINT: u32 = 1 << 13;
+pub const LOBE_ASHIKHMIN_VELVET: u32 = 1 << 14;
+pub const LOBE_MIXED_GLOSSY: u32 = 1 << 15;
+
 /// Exact 160-byte (10 × vec4) `#[repr(C)]` OpenPBR v1.1.2 GPU/CPU-shared material parameters.
 /// Matches ASWF OpenPBR Surface v1.1.2, Blender 4.x/5.x Principled BSDF v2, and glTF 2.0 KHR.
 #[derive(Clone, Copy, Debug)]
@@ -110,44 +115,48 @@ impl Default for OpenPbrParams {
     }
 }
 
+/// Three-band approximation from KHR_materials_dispersion (channels ordered RGB).
+pub fn dispersed_ior(ior: f32, dispersion: f32, channel: usize) -> f32 {
+    (ior + (channel as f32 - 1.0) * (ior - 1.0) * 0.025 * dispersion).max(1.0)
+}
+
+/// Cauchy IOR offset and signed linear-sRGB response integrated from CIE 1931 under D65.
+/// Boundaries in nm: 380, 435, 455, 475, 495, 515, 535, 555, 575, 595, 615, 640, 780.
+/// Each bin uses its response-weighted mean inverse-square wavelength. The first bin
+/// is nearest the Fraunhofer d line and doubles as the common camera/lighting sample.
+pub const PATH_SPECTRAL_BANDS: [(f32, Vec3); 12] = [
+    (0.00080986, Vec3::new(0.32482715, 0.10616897, -0.01967028)),
+    (-0.00411931, Vec3::new(0.41757726, 0.01288965, -0.01000691)),
+    (0.00621977, Vec3::new(0.12411759, 0.22010996, -0.0295117)),
+    (-0.0088898, Vec3::new(0.36971206, -0.02334691, -0.00457257)),
+    (0.01274434, Vec3::new(-0.06886628, 0.29145646, -0.03193627)),
+    (-0.01482864, Vec3::new(0.17448379, -0.0172626, -0.00138426)),
+    (0.01927148, Vec3::new(-0.17368541, 0.27144274, -0.01709472)),
+    (0.02679174, Vec3::new(-0.145474, 0.15661374, 0.03173229)),
+    (0.03588665, Vec3::new(-0.07868721, 0.05958545, 0.14362112)),
+    (0.04593016, Vec3::new(-0.01251102, -0.00845832, 0.3474599)),
+    (0.05656394, Vec3::new(0.03790928, -0.04135857, 0.38551431)),
+    (0.06977394, Vec3::new(0.03059676, -0.02784056, 0.20584907)),
+];
+
 impl OpenPbrParams {
     pub fn recompute_flags(&mut self) {
-        let mut f = self.flags
-            & (LOBE_THIN_WALLED
-                | LOBE_UNLIT
-                | LOBE_ALPHA_MASK
-                | LOBE_ALPHA_BLEND
-                | LOBE_DOUBLE_SIDED);
-        if self.base_metalness > 1e-4 {
-            f |= LOBE_METAL;
-        }
-        if self.transmission_weight > 1e-4 || self.diffuse_transmission_weight > 1e-4 {
-            f |= LOBE_TRANSMISSION;
-        }
-        if self.coat_weight > 1e-4 {
-            f |= LOBE_COAT;
-        }
-        if self.fuzz_weight > 1e-4 {
-            f |= LOBE_FUZZ;
-        }
-        if self.thin_film_weight > 1e-4 {
-            f |= LOBE_THIN_FILM;
-        }
-        if self.sss_weight > 1e-4 {
-            f |= LOBE_SSS;
-        }
-        if self.emission_luminance > 1e-5 && Vec3::from_array(self.emission_color).max_elem() > 1e-5
-        {
+        let mut f = self.flags & (LOBE_THIN_WALLED | LOBE_UNLIT | LOBE_ALPHA_MASK | LOBE_ALPHA_BLEND | LOBE_DOUBLE_SIDED | LOBE_GLOSSY_TINT | LOBE_ASHIKHMIN_VELVET | LOBE_MIXED_GLOSSY);
+        if self.base_metalness > 1e-4 { f |= LOBE_METAL; }
+        if self.transmission_weight > 1e-4 || self.diffuse_transmission_weight > 1e-4 { f |= LOBE_TRANSMISSION; }
+        if self.coat_weight > 1e-4 { f |= LOBE_COAT; }
+        if self.fuzz_weight > 1e-4 { f |= LOBE_FUZZ; }
+        if self.thin_film_weight > 1e-4 { f |= LOBE_THIN_FILM; }
+        if self.sss_weight > 1e-4 { f |= LOBE_SSS; }
+        if self.emission_luminance > 1e-5 && Vec3::from_array(self.emission_color).max_elem() > 1e-5 {
             f |= LOBE_EMISSION;
         }
-        if self.specular_anisotropy.abs() > 1e-3 {
-            f |= LOBE_ANISO;
-        }
+        if self.specular_anisotropy.abs() > 1e-3 { f |= LOBE_ANISO; }
         self.flags = f;
     }
 }
 
-/// Cycles-style `[u32; 4]` Shader Virtual Machine instruction (shared by CPU & future WGSL GPU).
+/// Cycles-style `[u32; 4]` Shader Virtual Machine instruction (shared by Rust and Metal).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(C)]
 pub struct SvmOp {
@@ -188,11 +197,7 @@ pub struct UvTransform {
 
 impl Default for UvTransform {
     fn default() -> Self {
-        Self {
-            offset: [0.0, 0.0],
-            scale: [1.0, 1.0],
-            rotation: 0.0,
-        }
+        Self { offset: [0.0, 0.0], scale: [1.0, 1.0], rotation: 0.0 }
     }
 }
 
@@ -203,10 +208,7 @@ impl UvTransform {
         let v = uv[1] * self.scale[1];
         if self.rotation.abs() > 1e-6 {
             let (s, c) = self.rotation.sin_cos();
-            [
-                u * c - v * s + self.offset[0],
-                u * s + v * c + self.offset[1],
-            ]
+            [u * c - v * s + self.offset[0], u * s + v * c + self.offset[1]]
         } else {
             [u + self.offset[0], v + self.offset[1]]
         }

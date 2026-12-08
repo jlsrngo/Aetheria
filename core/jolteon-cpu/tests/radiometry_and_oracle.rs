@@ -77,13 +77,9 @@ fn chi2_p_value(chi2: f64, dof: usize) -> f64 {
             let an = -(i as f64) * (i as f64 - a);
             b += 2.0;
             d = an * d + b;
-            if d.abs() < 1e-30 {
-                d = 1e-30;
-            }
+            if d.abs() < 1e-30 { d = 1e-30; }
             c = b + an / c;
-            if c.abs() < 1e-30 {
-                c = 1e-30;
-            }
+            if c.abs() < 1e-30 { c = 1e-30; }
             d = 1.0 / d;
             let del = d * c;
             h *= del;
@@ -99,16 +95,7 @@ fn make_sp(pbr: OpenPbrParams) -> SurfacePoint {
     let mut p = pbr;
     p.recompute_flags();
     let mat = Material::from_pbr("test_mat", p);
-    SurfacePoint::resolve(
-        &mat,
-        &[],
-        Vec3::ZERO,
-        Vec3::Z,
-        Vec3::Z,
-        [1.0, 0.0, 0.0, 1.0],
-        Vec2::ZERO,
-        true,
-    )
+    SurfacePoint::resolve(&mat, &[], Vec3::ZERO, Vec3::Z, Vec3::Z, [1.0, 0.0, 0.0, 1.0], Vec2::ZERO, true)
 }
 
 // ============================================================================
@@ -245,9 +232,7 @@ fn test_bsdf_chi2_pdf_matches_sampling() {
         let mut observed = vec![0.0f64; N_BINS + 1];
         let mut state = 0x853c_49e6_748f_ea9bu64;
         let mut next_f32 = || -> f32 {
-            state = state
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             let xorshifted = (((state >> 18) ^ state) >> 27) as u32;
             let rot = (state >> 59) as u32;
             let r = xorshifted.rotate_right(rot);
@@ -260,9 +245,7 @@ fn test_bsdf_chi2_pdf_matches_sampling() {
                 Some(bs) if bs.wi.z > 0.0 => {
                     let th = bs.wi.z.clamp(0.0, 1.0).acos();
                     let mut ph = bs.wi.y.atan2(bs.wi.x);
-                    if ph < 0.0 {
-                        ph += TAU;
-                    }
+                    if ph < 0.0 { ph += TAU; }
                     let it = ((th / d_theta) as usize).min(N_THETA - 1);
                     let ip = ((ph / d_phi) as usize).min(N_PHI - 1);
                     observed[it * N_PHI + ip] += 1.0;
@@ -582,15 +565,9 @@ fn test_veach_mis_four_lights_and_ris_unbiasedness() {
     eprintln!(
         "Veach 4-light: MIS={m_mis:.5} (var={v_mis:.6}), NEE={m_nee:.5} (var={v_nee:.6}, d={rel_nee:.2}%), BSDF={m_bsdf:.5} (var={v_bsdf:.6}, d={rel_bsdf:.2}%)"
     );
-    assert!(
-        m_mis > 0.05,
-        "Veach scene should have significant reflected energy"
-    );
+    assert!(m_mis > 0.05, "Veach scene should have significant reflected energy");
     assert!(rel_nee < 4.0, "MIS vs NEE-only diverged by {rel_nee:.2}%");
-    assert!(
-        rel_bsdf < 4.0,
-        "MIS vs BSDF-only diverged by {rel_bsdf:.2}%"
-    );
+    assert!(rel_bsdf < 4.0, "MIS vs BSDF-only diverged by {rel_bsdf:.2}%");
     assert!(
         v_mis < v_nee && v_mis < v_bsdf,
         "Full MIS variance ({v_mis:.6}) must beat both NEE-only ({v_nee:.6}) and BSDF-only ({v_bsdf:.6})"
@@ -606,10 +583,7 @@ fn test_veach_mis_four_lights_and_ris_unbiasedness() {
     let (m_ref, _) = mean_and_var_lum(&buf_ref);
     let rel_ris = ((m_ris - m_ref).abs() / m_ref.max(1e-6)) * 100.0;
     eprintln!("10-light RIS MIS={m_ris:.5} vs BSDF-only={m_ref:.5} (d={rel_ris:.2}%)");
-    assert!(
-        rel_ris < 4.5,
-        "10-light RIS+MIS biased vs BSDF-only by {rel_ris:.2}%"
-    );
+    assert!(rel_ris < 4.5, "10-light RIS+MIS biased vs BSDF-only by {rel_ris:.2}%");
 }
 
 // ============================================================================
@@ -628,19 +602,11 @@ fn test_tonemap_pbr_neutral_matches_khronos_reference() {
         let c = [c0[0] - offset, c0[1] - offset, c0[2] - offset];
         let peak = c[0].max(c[1]).max(c[2]);
         if peak < start {
-            return [
-                c[0].clamp(0.0, 1.0),
-                c[1].clamp(0.0, 1.0),
-                c[2].clamp(0.0, 1.0),
-            ];
+            return [c[0].clamp(0.0, 1.0), c[1].clamp(0.0, 1.0), c[2].clamp(0.0, 1.0)];
         }
         let d = 1.0 - start;
         let new_peak = 1.0 - d * d / (peak + d - start);
-        let scaled = [
-            c[0] * new_peak / peak,
-            c[1] * new_peak / peak,
-            c[2] * new_peak / peak,
-        ];
+        let scaled = [c[0] * new_peak / peak, c[1] * new_peak / peak, c[2] * new_peak / peak];
         let g = 1.0 - 1.0 / (desat * (peak - new_peak) + 1.0);
         [
             (scaled[0] * (1.0 - g) + new_peak * g).clamp(0.0, 1.0),
@@ -651,23 +617,11 @@ fn test_tonemap_pbr_neutral_matches_khronos_reference() {
 
     let mut max_err = 0.0f64;
     for ir in 0..17 {
-        let r = if ir == 0 {
-            0.0
-        } else {
-            2.0f64.powf(-8.0 + (ir as f64 - 1.0))
-        };
+        let r = if ir == 0 { 0.0 } else { 2.0f64.powf(-8.0 + (ir as f64 - 1.0)) };
         for ig in 0..17 {
-            let g = if ig == 0 {
-                0.0
-            } else {
-                2.0f64.powf(-8.0 + (ig as f64 - 1.0))
-            };
+            let g = if ig == 0 { 0.0 } else { 2.0f64.powf(-8.0 + (ig as f64 - 1.0)) };
             for ib in 0..17 {
-                let b = if ib == 0 {
-                    0.0
-                } else {
-                    2.0f64.powf(-8.0 + (ib as f64 - 1.0))
-                };
+                let b = if ib == 0 { 0.0 } else { 2.0f64.powf(-8.0 + (ib as f64 - 1.0)) };
                 let got = tonemap_pbr_neutral(Vec3::new(r as f32, g as f32, b as f32));
                 let exp = khronos_ref([r, g, b]);
                 max_err = max_err
@@ -678,10 +632,7 @@ fn test_tonemap_pbr_neutral_matches_khronos_reference() {
         }
     }
     eprintln!("Khronos PBR Neutral max abs RGB error across 17^3 HDR lattice = {max_err:.2e}");
-    assert!(
-        max_err < 1e-5,
-        "PBR Neutral drifted from Khronos spec: max_err={max_err}"
-    );
+    assert!(max_err < 1e-5, "PBR Neutral drifted from Khronos spec: max_err={max_err}");
 }
 
 // ============================================================================
@@ -730,23 +681,14 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
     cfg.tonemap = ToneMapper::Agx;
 
     let clean = render_scene(&base_scene, &cfg);
-    assert!(
-        clean.audit.strict_pass,
-        "baseline studio must pass: {:?}",
-        clean.audit.failures
-    );
+    assert!(clean.audit.strict_pass, "baseline studio must pass: {:?}", clean.audit.failures);
 
     // 1. Injected NaN pixel -> must fail VAR_OK
     {
         let mut buf = clean.buffers.clone();
         buf.beauty[100] = Vec3::new(f32::NAN, 0.5, 0.5);
         let a = audit_render(&base_scene, &base_bvh, &buf, &clean.rgba8, &cfg, 1.0);
-        assert!(
-            !a.strict_pass
-                && a.failures
-                    .iter()
-                    .any(|f| f.contains("VAR_OK") && f.contains("NaN"))
-        );
+        assert!(!a.strict_pass && a.failures.iter().any(|f| f.contains("VAR_OK") && f.contains("NaN")));
     }
 
     // 2. Flat / blank frame -> must fail VAR_OK
@@ -755,12 +697,7 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         buf.beauty.fill(Vec3::splat(0.25));
         let rgba = resolve_to_rgba8(&buf, cfg.tonemap, 0.0, false, false);
         let a = audit_render(&base_scene, &base_bvh, &buf, &rgba, &cfg, 1.0);
-        assert!(
-            !a.strict_pass
-                && a.failures
-                    .iter()
-                    .any(|f| f.contains("VAR_OK") && f.contains("flat/blank"))
-        );
+        assert!(!a.strict_pass && a.failures.iter().any(|f| f.contains("VAR_OK") && f.contains("flat/blank")));
     }
 
     // 3. Blown-out overexposure -> must fail EXP_OK
@@ -784,11 +721,7 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         let mut sc = base_scene.clone();
         sc.camera.shift_x = 0.42; // shifts hero_orb directly across the viewport border
         let out = render_scene(&sc, &cfg);
-        assert!(
-            !out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("CLIP=0")),
-            "failures: {:?}",
-            out.audit.failures
-        );
+        assert!(!out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("CLIP=0")), "failures: {:?}", out.audit.failures);
     }
 
     // 6. Camera inside closed solid mesh -> must fail CAM_CLEAR
@@ -800,24 +733,14 @@ fn test_adversarial_strict_oracle_rejects_every_failure_class() {
         bx.set_transform(Mat4::from_translation(sc.camera.pos));
         sc.add_object(bx);
         let out = render_scene(&sc, &cfg);
-        assert!(
-            !out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("CAM_CLEAR"))
-        );
+        assert!(!out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("CAM_CLEAR")));
     }
 
     // 7. Preflight error (e.g. unapplied .blend modifier) -> must fail strict
     {
         let mut sc = base_scene.clone();
-        sc.preflight_errors
-            .push("BLEND_UNAPPLIED: object 'Cube' has unapplied Subdivision modifier".into());
+        sc.preflight_errors.push("BLEND_UNAPPLIED: object 'Cube' has unapplied Subdivision modifier".into());
         let out = render_scene(&sc, &cfg);
-        assert!(
-            !out.audit.strict_pass
-                && out
-                    .audit
-                    .failures
-                    .iter()
-                    .any(|f| f.contains("BLEND_UNAPPLIED"))
-        );
+        assert!(!out.audit.strict_pass && out.audit.failures.iter().any(|f| f.contains("BLEND_UNAPPLIED")));
     }
 }

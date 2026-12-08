@@ -15,7 +15,7 @@ use jolteon_bvh::{SceneBvh, WorldTri};
 use jolteon_ir::{
     Camera, CameraProjection, Light, LightKind, RenderConfig, Scene, Vec2, Vec3, INV_PI, PI, TAU,
 };
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 const TILE_SIZE: usize = 64;
 
@@ -49,19 +49,12 @@ struct ShadowMap {
 
 impl ShadowMap {
     fn build(scene: &Scene, bvh: &SceneBvh, light: &Light, size: usize) -> Option<Self> {
-        if !bvh.bounds.is_valid() {
-            return None;
-        }
+        if !bvh.bounds.is_valid() { return None; }
         let center = bvh.bounds.center();
         let radius = (bvh.bounds.extent().len() * 0.52).max(0.25);
 
         let (dir, light_radius) = match light.kind {
-            LightKind::Sun {
-                angular_diameter_rad,
-            } => (
-                light.dir.normalize(),
-                (angular_diameter_rad * radius).max(0.03),
-            ),
+            LightKind::Sun { angular_diameter_rad } => (light.dir.normalize(), (angular_diameter_rad * radius).max(0.03)),
             LightKind::AreaRect { size_x, size_y, .. } => {
                 (light.dir.normalize(), 0.25 * (size_x + size_y))
             }
@@ -77,71 +70,68 @@ impl ShadowMap {
         let z_max = radius * 5.0;
         let half_extent = radius * 1.15;
 
-        let mut depth = vec![0.0f32; size * size];
+        let depth_atomic: Vec<AtomicU32> = (0..size * size).map(|_| AtomicU32::new(0)).collect();
         let s_f = size as f32;
         let inv_2h = 0.5 / half_extent;
         let inv_zrange = 1.0 / (z_max - z_min).max(1e-4);
 
-        for tri in &bvh.tris {
-            let (p0, p1, p2) = tri.positions(scene);
-            let pts = [p0, p1, p2];
-            let mut sx = [0.0f32; 3];
-            let mut sy = [0.0f32; 3];
-            let mut rz = [0.0f32; 3];
-            for k in 0..3 {
-                let rel = pts[k] - origin;
-                let lx = rel.dot(right);
-                let ly = rel.dot(up);
-                let lz = rel.dot(dir);
-                sx[k] = (lx * inv_2h + 0.5) * s_f;
-                sy[k] = (0.5 - ly * inv_2h) * s_f;
-                // Reverse-Z linear ortho depth: 1.0 at z_min, 0.0 at z_max
-                rz[k] = (1.0 - (lz - z_min) * inv_zrange).clamp(0.0, 1.0);
-            }
-            let min_x = (sx[0].min(sx[1]).min(sx[2]).floor() as i32).max(0);
-            let max_x = (sx[0].max(sx[1]).max(sx[2]).ceil() as i32).min(size as i32 - 1);
-            let min_y = (sy[0].min(sy[1]).min(sy[2]).floor() as i32).max(0);
-            let max_y = (sy[0].max(sy[1]).max(sy[2]).ceil() as i32).min(size as i32 - 1);
-            if min_x > max_x || min_y > max_y {
-                continue;
-            }
+        const SM_CHUNK: usize = 4096;
+        let n_chunks = bvh.tris.len().div_ceil(SM_CHUNK);
+        parallel_for_chunks(n_chunks, |ci| {
+            let start = ci * SM_CHUNK;
+            let end = (start + SM_CHUNK).min(bvh.tris.len());
+            for tri in &bvh.tris[start..end] {
+                let (p0, p1, p2) = tri.positions(scene);
+                let pts = [p0, p1, p2];
+                let mut sx = [0.0f32; 3];
+                let mut sy = [0.0f32; 3];
+                let mut rz = [0.0f32; 3];
+                for k in 0..3 {
+                    let rel = pts[k] - origin;
+                    let lx = rel.dot(right);
+                    let ly = rel.dot(up);
+                    let lz = rel.dot(dir);
+                    sx[k] = (lx * inv_2h + 0.5) * s_f;
+                    sy[k] = (0.5 - ly * inv_2h) * s_f;
+                    // Reverse-Z linear ortho depth: 1.0 at z_min, 0.0 at z_max
+                    rz[k] = (1.0 - (lz - z_min) * inv_zrange).clamp(0.0, 1.0);
+                }
+                let min_x = (sx[0].min(sx[1]).min(sx[2]).floor() as i32).max(0);
+                let max_x = (sx[0].max(sx[1]).max(sx[2]).ceil() as i32).min(size as i32 - 1);
+                let min_y = (sy[0].min(sy[1]).min(sy[2]).floor() as i32).max(0);
+                let max_y = (sy[0].max(sy[1]).max(sy[2]).ceil() as i32).min(size as i32 - 1);
+                if min_x > max_x || min_y > max_y { continue; }
 
-            let area = edge_fn(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2]);
-            if area.abs() < 1e-4 {
-                continue;
-            }
-            let inv_area = 1.0 / area;
+                let area = edge_fn(sx[0], sy[0], sx[1], sy[1], sx[2], sy[2]);
+                if area.abs() < 1e-4 { continue; }
+                let inv_area = 1.0 / area;
 
-            for py in min_y..=max_y {
-                let y = py as f32 + 0.5;
-                for px in min_x..=max_x {
-                    let x = px as f32 + 0.5;
-                    let w0 = edge_fn(sx[1], sy[1], sx[2], sy[2], x, y) * inv_area;
-                    let w1 = edge_fn(sx[2], sy[2], sx[0], sy[0], x, y) * inv_area;
-                    let w2 = 1.0 - w0 - w1;
-                    if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
-                        let z = w0 * rz[0] + w1 * rz[1] + w2 * rz[2];
-                        let idx = py as usize * size + px as usize;
-                        if z > depth[idx] {
-                            depth[idx] = z;
+                for py in min_y..=max_y {
+                    let y = py as f32 + 0.5;
+                    for px in min_x..=max_x {
+                        let x = px as f32 + 0.5;
+                        let w0 = edge_fn(sx[1], sy[1], sx[2], sy[2], x, y) * inv_area;
+                        let w1 = edge_fn(sx[2], sy[2], sx[0], sy[0], x, y) * inv_area;
+                        let w2 = 1.0 - w0 - w1;
+                        if w0 >= 0.0 && w1 >= 0.0 && w2 >= 0.0 {
+                            let z = (w0 * rz[0] + w1 * rz[1] + w2 * rz[2]).max(0.0);
+                            let z_bits = z.to_bits();
+                            let idx = py as usize * size + px as usize;
+                            // Non-negative f32 bit patterns preserve total order; pre-check avoids contention.
+                            if z_bits > depth_atomic[idx].load(Ordering::Relaxed) {
+                                depth_atomic[idx].fetch_max(z_bits, Ordering::Relaxed);
+                            }
                         }
                     }
                 }
             }
-        }
+        });
+        let depth: Vec<f32> = depth_atomic
+            .into_iter()
+            .map(|a| f32::from_bits(a.into_inner()))
+            .collect();
 
-        Some(Self {
-            size,
-            depth,
-            origin,
-            right,
-            up,
-            dir,
-            half_extent,
-            z_min,
-            z_max,
-            light_radius,
-        })
+        Some(Self { size, depth, origin, right, up, dir, half_extent, z_min, z_max, light_radius })
     }
 
     /// 16-tap Vogel-IGN PCSS contact-hardening soft shadow visibility `[0, 1]`.
@@ -153,9 +143,7 @@ impl ShadowMap {
         let lz = rel.dot(self.dir);
         let u = lx / (2.0 * self.half_extent) + 0.5;
         let v = 0.5 - ly / (2.0 * self.half_extent);
-        if u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 {
-            return 1.0;
-        }
+        if u < 0.0 || u > 1.0 || v < 0.0 || v > 1.0 { return 1.0; }
 
         let z_range = (self.z_max - self.z_min).max(1e-4);
         let recv_rz = 1.0 - (lz - self.z_min) / z_range;
@@ -172,34 +160,27 @@ impl ShadowMap {
         let mut blocker_cnt = 0u32;
         for i in 0..8u32 {
             let d = vogel_disk_sample(i, 8, phi);
-            let su = ((u + d.x * search_rad_uv) * self.size as f32)
-                .clamp(0.0, self.size as f32 - 1.0) as usize;
-            let sv = ((v + d.y * search_rad_uv) * self.size as f32)
-                .clamp(0.0, self.size as f32 - 1.0) as usize;
+            let su = ((u + d.x * search_rad_uv) * self.size as f32).clamp(0.0, self.size as f32 - 1.0) as usize;
+            let sv = ((v + d.y * search_rad_uv) * self.size as f32).clamp(0.0, self.size as f32 - 1.0) as usize;
             let occ_rz = self.depth[sv * self.size + su];
             if occ_rz > recv_rz + bias {
                 blocker_sum += occ_rz;
                 blocker_cnt += 1;
             }
         }
-        if blocker_cnt == 0 {
-            return 1.0;
-        }
+        if blocker_cnt == 0 { return 1.0; }
 
         // Step 2: Contact-hardening penumbra radius
         let avg_blocker_rz = blocker_sum / blocker_cnt as f32;
         let dz = (avg_blocker_rz - recv_rz).max(0.0);
-        let penumbra_uv = (dz * z_range * 0.25 * (self.light_radius / (2.0 * self.half_extent)))
-            .clamp(1.2 / self.size as f32, 0.05);
+        let penumbra_uv = (dz * z_range * 0.25 * (self.light_radius / (2.0 * self.half_extent))).clamp(1.2 / self.size as f32, 0.05);
 
         // Step 3: 16-tap Vogel-IGN PCF
         let mut lit = 0.0f32;
         for i in 0..16u32 {
             let d = vogel_disk_sample(i, 16, phi);
-            let su = ((u + d.x * penumbra_uv) * self.size as f32).clamp(0.0, self.size as f32 - 1.0)
-                as usize;
-            let sv = ((v + d.y * penumbra_uv) * self.size as f32).clamp(0.0, self.size as f32 - 1.0)
-                as usize;
+            let su = ((u + d.x * penumbra_uv) * self.size as f32).clamp(0.0, self.size as f32 - 1.0) as usize;
+            let sv = ((v + d.y * penumbra_uv) * self.size as f32).clamp(0.0, self.size as f32 - 1.0) as usize;
             let occ_rz = self.depth[sv * self.size + su];
             if occ_rz <= recv_rz + bias {
                 lit += 1.0;
@@ -215,12 +196,7 @@ fn edge_fn(ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32) -> f32 {
 }
 
 /// Render using Fast / EEVEE-Lite Mode (two-level tiled V-Buffer + PCSS + Contact + LTC + MS-IBL + SSILVB + SSR).
-pub fn render_fast_eevee(
-    scene: &Scene,
-    bvh: &SceneBvh,
-    env: &BakedEnv,
-    cfg: &RenderConfig,
-) -> RenderBuffers {
+pub fn render_fast_eevee(scene: &Scene, bvh: &SceneBvh, env: &BakedEnv, cfg: &RenderConfig) -> RenderBuffers {
     let w = cfg.width as usize;
     let h = cfg.height as usize;
     let aspect = w as f32 / h.max(1) as f32;
@@ -230,119 +206,123 @@ pub fn render_fast_eevee(
     let half_w = half_h * aspect;
 
     // Pass 1: Tight-frustum Reverse-Z Shadow Map for primary key light (if any)
-    let shadow_map = scene
-        .lights
-        .first()
-        .and_then(|l| ShadowMap::build(scene, bvh, l, 512));
+    let shadow_map = scene.lights.first().and_then(|l| ShadowMap::build(scene, bvh, l, 512));
 
-    // Pass 2: Vertex Transform + Frustum Clip + 64×64 Tile Binning
+    // Pass 2: Parallel Vertex Transform + Frustum Clip + 64×64 Tile Binning
     let tiles_x = (w + TILE_SIZE - 1) / TILE_SIZE;
     let tiles_y = (h + TILE_SIZE - 1) / TILE_SIZE;
-    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); tiles_x * tiles_y];
-    let mut proj_tris: Vec<ProjectedTri> = Vec::with_capacity(bvh.tris.len());
+    const PROJ_CHUNK: usize = 4096;
+    let n_chunks = bvh.tris.len().div_ceil(PROJ_CHUNK);
+    let mut chunk_proj: Vec<Vec<ProjectedTri>> = (0..n_chunks).map(|_| Vec::new()).collect();
+    let cp_ptr = chunk_proj.as_mut_ptr() as usize;
 
-    let clip_and_emit_tri = |p0: Vec3,
-                             p1: Vec3,
-                             p2: Vec3,
-                             ti: u32,
-                             proj_tris: &mut Vec<ProjectedTri>,
-                             bins: &mut [Vec<u32>]| {
-        // Transform vertices into camera view-space (vx=right, vy=up, vz=forward)
+    parallel_for_chunks(n_chunks, |ci| {
+        let start = ci * PROJ_CHUNK;
+        let end = (start + PROJ_CHUNK).min(bvh.tris.len());
+        let mut local_proj = Vec::with_capacity((end - start).min(1024));
+        let zn = scene.camera.z_near;
+        let cam_pos = scene.camera.pos;
+        let shift_x = scene.camera.shift_x;
+        let shift_y = scene.camera.shift_y;
+        let proj = scene.camera.projection;
+        let z_far = scene.camera.z_far;
+        let wf = w as f32;
+        let hf = h as f32;
+
         let to_view = |p: Vec3| -> Vec3 {
-            let rel = p - scene.camera.pos;
+            let rel = p - cam_pos;
             Vec3::new(rel.dot(cam_r), rel.dot(cam_u), rel.dot(cam_f))
         };
-        let zn = scene.camera.z_near;
-        let poly_in = [to_view(p0), to_view(p1), to_view(p2)];
-        // Sutherland-Hodgman near-plane clip (`vz >= z_near`) -> 0, 3, or 4 vertices
-        let mut poly = [Vec3::ZERO; 4];
-        let mut n_poly = 0usize;
-        for i in 0..3 {
-            let a = poly_in[i];
-            let b = poly_in[(i + 1) % 3];
-            let a_in = a.z >= zn;
-            let b_in = b.z >= zn;
-            if a_in {
-                poly[n_poly] = a;
-                n_poly += 1;
-            }
-            if a_in != b_in {
-                let t = (zn - a.z) / (b.z - a.z);
-                poly[n_poly] = a + (b - a) * t;
-                n_poly += 1;
-            }
-        }
-        if n_poly < 3 {
-            return;
-        }
-
         let proj_v = |v: Vec3| -> (f32, f32, f32) {
-            let (ndc_x, ndc_y, rev_z) = match scene.camera.projection {
+            let (ndc_x, ndc_y, rev_z) = match proj {
                 CameraProjection::Perspective => {
                     let iw = 1.0 / v.z.max(zn);
-                    let nx = v.x * iw / half_w - 2.0 * scene.camera.shift_x;
-                    let ny = v.y * iw / half_h - 2.0 * scene.camera.shift_y;
+                    let nx = v.x * iw / half_w - 2.0 * shift_x;
+                    let ny = v.y * iw / half_h - 2.0 * shift_y;
                     (nx, ny, (zn * iw).clamp(1e-7, 1.0))
                 }
                 CameraProjection::Orthographic { ortho_scale } => {
                     let hw = ortho_scale * 0.5;
                     let hh = hw / aspect.max(0.01);
-                    let nx = v.x / hw - 2.0 * scene.camera.shift_x;
-                    let ny = v.y / hh - 2.0 * scene.camera.shift_y;
-                    let rz =
-                        (1.0 - (v.z - zn) / (scene.camera.z_far - zn).max(1.0)).clamp(1e-7, 1.0);
+                    let nx = v.x / hw - 2.0 * shift_x;
+                    let ny = v.y / hh - 2.0 * shift_y;
+                    let rz = (1.0 - (v.z - zn) / (z_far - zn).max(1.0)).clamp(1e-7, 1.0);
                     (nx, ny, rz)
                 }
             };
-            (
-                0.5 * (ndc_x + 1.0) * w as f32,
-                0.5 * (1.0 - ndc_y) * h as f32,
-                rev_z,
-            )
+            (0.5 * (ndc_x + 1.0) * wf, 0.5 * (1.0 - ndc_y) * hf, rev_z)
         };
 
-        let pv0 = proj_v(poly[0]);
-        for k in 1..(n_poly - 1) {
-            let pv1 = proj_v(poly[k]);
-            let pv2 = proj_v(poly[k + 1]);
-            let min_x = (pv0.0.min(pv1.0).min(pv2.0).floor() as i32).max(0);
-            let max_x = (pv0.0.max(pv1.0).max(pv2.0).ceil() as i32).min(w as i32 - 1);
-            let min_y = (pv0.1.min(pv1.1).min(pv2.1).floor() as i32).max(0);
-            let max_y = (pv0.1.max(pv1.1).max(pv2.1).ceil() as i32).min(h as i32 - 1);
-            if min_x > max_x || min_y > max_y {
+        for ti in start..end {
+            let (p0, p1, p2) = bvh.tris[ti].positions(scene);
+            let poly_in = [to_view(p0), to_view(p1), to_view(p2)];
+            // Fast all-behind-near rejection
+            if poly_in[0].z < zn && poly_in[1].z < zn && poly_in[2].z < zn {
                 continue;
             }
-            let area = edge_fn(pv0.0, pv0.1, pv1.0, pv1.1, pv2.0, pv2.1);
-            if area.abs() < 1e-4 {
-                continue;
+            let mut poly = [Vec3::ZERO; 4];
+            let mut n_poly = 0usize;
+            for i in 0..3 {
+                let a = poly_in[i];
+                let b = poly_in[(i + 1) % 3];
+                let a_in = a.z >= zn;
+                let b_in = b.z >= zn;
+                if a_in {
+                    poly[n_poly] = a;
+                    n_poly += 1;
+                }
+                if a_in != b_in {
+                    let t = (zn - a.z) / (b.z - a.z);
+                    poly[n_poly] = a + (b - a) * t;
+                    n_poly += 1;
+                }
             }
+            if n_poly < 3 { continue; }
 
+            let pv0 = proj_v(poly[0]);
+            for k in 1..(n_poly - 1) {
+                let pv1 = proj_v(poly[k]);
+                let pv2 = proj_v(poly[k + 1]);
+                let min_x = (pv0.0.min(pv1.0).min(pv2.0).floor() as i32).max(0);
+                let max_x = (pv0.0.max(pv1.0).max(pv2.0).ceil() as i32).min(w as i32 - 1);
+                let min_y = (pv0.1.min(pv1.1).min(pv2.1).floor() as i32).max(0);
+                let max_y = (pv0.1.max(pv1.1).max(pv2.1).ceil() as i32).min(h as i32 - 1);
+                if min_x > max_x || min_y > max_y { continue; }
+                let area = edge_fn(pv0.0, pv0.1, pv1.0, pv1.1, pv2.0, pv2.1);
+                if area.abs() < 1e-4 { continue; }
+
+                local_proj.push(ProjectedTri {
+                    sx: [pv0.0, pv1.0, pv2.0],
+                    sy: [pv0.1, pv1.1, pv2.1],
+                    rev_z: [pv0.2, pv1.2, pv2.2],
+                    min_x, max_x, min_y, max_y,
+                    tri_idx: ti as u32,
+                });
+            }
+        }
+        // SAFETY: Each chunk index `ci` is unique across worker iterations.
+        unsafe {
+            *(cp_ptr as *mut Vec<ProjectedTri>).add(ci) = local_proj;
+        }
+    });
+
+    let total_proj: usize = chunk_proj.iter().map(Vec::len).sum();
+    let mut proj_tris: Vec<ProjectedTri> = Vec::with_capacity(total_proj);
+    let mut bins: Vec<Vec<u32>> = vec![Vec::new(); tiles_x * tiles_y];
+    for chunk in chunk_proj {
+        for pt in chunk {
             let p_idx = proj_tris.len() as u32;
-            proj_tris.push(ProjectedTri {
-                sx: [pv0.0, pv1.0, pv2.0],
-                sy: [pv0.1, pv1.1, pv2.1],
-                rev_z: [pv0.2, pv1.2, pv2.2],
-                min_x,
-                max_x,
-                min_y,
-                max_y,
-                tri_idx: ti,
-            });
-            let tx0 = (min_x as usize) / TILE_SIZE;
-            let tx1 = (max_x as usize) / TILE_SIZE;
-            let ty0 = (min_y as usize) / TILE_SIZE;
-            let ty1 = (max_y as usize) / TILE_SIZE;
+            let tx0 = (pt.min_x as usize) / TILE_SIZE;
+            let tx1 = (pt.max_x as usize) / TILE_SIZE;
+            let ty0 = (pt.min_y as usize) / TILE_SIZE;
+            let ty1 = (pt.max_y as usize) / TILE_SIZE;
+            proj_tris.push(pt);
             for ty in ty0..=ty1 {
                 for tx in tx0..=tx1 {
                     bins[ty * tiles_x + tx].push(p_idx);
                 }
             }
         }
-    };
-
-    for (ti, tri) in bvh.tris.iter().enumerate() {
-        let (p0, p1, p2) = tri.positions(scene);
-        clip_and_emit_tri(p0, p1, p2, ti as u32, &mut proj_tris, &mut bins);
     }
 
     // Pass 3: Two-Level Tiled V-Buffer Rasterization (packed u64 = rev_z_u32 << 32 | tri_idx_plus_1)
@@ -364,9 +344,7 @@ pub fn render_fast_eevee(
             let bx1 = pt.max_x.min(x1);
             let by0 = pt.min_y.max(y0);
             let by1 = pt.max_y.min(y1);
-            if bx0 > bx1 || by0 > by1 {
-                continue;
-            }
+            if bx0 > bx1 || by0 > by1 { continue; }
 
             let area = edge_fn(pt.sx[0], pt.sy[0], pt.sx[1], pt.sy[1], pt.sx[2], pt.sy[2]);
             let inv_area = 1.0 / area;
@@ -416,8 +394,8 @@ pub fn render_fast_eevee(
 
     // Parallel row bands for resolve
     let row_results: Vec<(Vec<f64>, f64, u64, u64)> = {
-        use crate::sampler::PixelPlane;
         use std::sync::Mutex;
+        use crate::sampler::PixelPlane;
         let albedo_plane = PixelPlane::new(&mut buf.albedo);
         let alpha_plane = PixelPlane::new(&mut buf.alpha);
         let beauty_plane = PixelPlane::new(&mut buf.beauty);
@@ -451,21 +429,10 @@ pub fn render_fast_eevee(
             for x in 0..w {
                 let idx = y * w + x;
                 let packed = vbuf[idx].load(Ordering::Relaxed);
-                let ray_dir = primary_ray_dir(
-                    &scene.camera,
-                    x as f32 + 0.5,
-                    y as f32 + 0.5,
-                    w as f32,
-                    h as f32,
-                    cam_r,
-                    cam_u,
-                    cam_f,
-                    half_w,
-                    half_h,
-                );
+                let ray_dir = primary_ray_dir(&scene.camera, x as f32 + 0.5, y as f32 + 0.5, w as f32, h as f32, cam_r, cam_u, cam_f, half_w, half_h);
 
                 if packed == 0 {
-                    let bg = env.eval_dir(ray_dir);
+                    let bg = env.eval_background(ray_dir);
                     beauty[x] = bg;
                     dh_slice[x] = bg;
                     alpha[x] = if cfg.transparent_bg { 0.0 } else { 1.0 };
@@ -475,19 +442,11 @@ pub fn render_fast_eevee(
 
                 let tri_idx = ((packed & 0xFFFF_FFFF) - 1) as usize;
                 let tri = &bvh.tris[tri_idx];
-                let (pos, interp_n, uv, tan, z_dist, front) =
-                    reconstruct_vbuf_hit(scene, tri, scene.camera.pos, ray_dir, cam_f);
-                let mat = &scene.materials[tri.mat_idx as usize];
-                let mut sp = SurfacePoint::resolve(
-                    mat,
-                    &scene.textures,
-                    pos,
-                    tri.geom_normal(),
-                    interp_n,
-                    tan,
-                    uv,
-                    front,
+                let (pos, interp_n, uv, tan, z_dist, front) = reconstruct_vbuf_hit(
+                    scene, tri, scene.camera.pos, ray_dir, cam_f,
                 );
+                let mat = &scene.materials[tri.mat_idx as usize];
+                let mut sp = SurfacePoint::resolve(mat, &scene.textures, pos, tri.geom_normal(), interp_n, tan, uv, front);
                 let wo = (-ray_dir).normalize();
                 sp.clamp_view_normal(wo);
 
@@ -508,9 +467,7 @@ pub fn render_fast_eevee(
                         if let Some(ref sm) = shadow_map {
                             sh_tests += 1;
                             let v = sm.sample_pcss(pos, sp.shading_n, x as u32, y as u32);
-                            if v < 0.5 {
-                                sh_hits += 1;
-                            }
+                            if v < 0.5 { sh_hits += 1; }
                             v
                         } else {
                             1.0
@@ -534,31 +491,22 @@ pub fn render_fast_eevee(
                 let f_ms = (1.0 / ess.max(0.1) - 1.0).min(3.5);
 
                 let f0_diel = ((sp.ior - 1.0) / (sp.ior + 1.0)).powi(2) * sp.specular_weight;
-                let f_spec_ibl = fresnel_f82_tint(nov, sp.base_color, sp.specular_color)
-                    * sp.metalness
-                    + Vec3::splat(fresnel_dielectric(nov, 1.0, sp.ior) * sp.specular_weight)
-                        * (1.0 - sp.metalness);
+                let f_spec_ibl = fresnel_f82_tint(nov, sp.base_color, sp.specular_color) * sp.metalness
+                    + Vec3::splat(fresnel_dielectric(nov, 1.0, sp.ior) * sp.specular_weight) * (1.0 - sp.metalness);
                 let spec_env = env.eval_specular_ibl(r_dir, sp.roughness);
-                let spec_ibl = spec_env
-                    * f_spec_ibl
-                    * (Vec3::splat(ess)
-                        + (sp.base_color * sp.metalness
-                            + Vec3::splat(f0_diel * (1.0 - sp.metalness)))
-                            * f_ms);
+                let spec_ibl = spec_env * f_spec_ibl * (Vec3::splat(ess) + (sp.base_color * sp.metalness + Vec3::splat(f0_diel * (1.0 - sp.metalness))) * f_ms);
 
                 let diff_irrad = env.eval_irradiance_sh(sp.shading_n);
-                let kd = (Vec3::ONE - f_spec_ibl)
-                    * (1.0 - sp.metalness)
-                    * (1.0 - sp.transmission_weight);
+                let kd = (Vec3::ONE - f_spec_ibl) * (1.0 - sp.metalness) * (1.0 - sp.transmission_weight);
                 let diff_ibl = diff_irrad * sp.base_color * kd * INV_PI;
 
                 // Transmission approximation in Fast mode (refracted env lookup)
                 let trans_ibl = if sp.transmission_weight > 1e-3 {
                     let refr = ray_dir.normalize();
-                    env.eval_specular_ibl(refr, sp.roughness)
-                        * sp.transmission_color
-                        * sp.transmission_weight
-                        * (1.0 - sp.metalness)
+                    let env_color = if sp.dispersion > 0.0 {
+                        sp.refracted_environment(refr, |dir| env.eval_specular_ibl(dir, sp.roughness))
+                    } else { env.eval_specular_ibl(refr, sp.roughness) };
+                    env_color * sp.transmission_color * sp.transmission_weight * (1.0 - sp.metalness)
                 } else {
                     Vec3::ZERO
                 };
@@ -574,12 +522,8 @@ pub fn render_fast_eevee(
                 row_env += ibl_total.luminance() as f64;
 
                 if tri.is_shadow_catcher(scene) {
-                    let ratio = if unocc_lum > 1e-5 {
-                        (occ_lum / unocc_lum).clamp(0.0, 1.0)
-                    } else {
-                        1.0
-                    };
-                    let bg = env.eval_dir(ray_dir);
+                    let ratio = if unocc_lum > 1e-5 { (occ_lum / unocc_lum).clamp(0.0, 1.0) } else { 1.0 };
+                    let bg = env.eval_background(ray_dir);
                     if cfg.transparent_bg {
                         beauty[x] = Vec3::ZERO;
                         alpha[x] = (1.0 - ratio).clamp(0.0, 1.0);
@@ -594,39 +538,23 @@ pub fn render_fast_eevee(
                     dh_slice[x] = total;
                 }
             }
-            stats
-                .lock()
-                .unwrap()
-                .push((row_l, row_env, sh_hits, sh_tests));
+            stats.lock().unwrap().push((row_l, row_env, sh_hits, sh_tests));
         });
         stats.into_inner().unwrap()
     };
 
     for (rl, re, sh, st) in row_results {
-        for (a, b) in light_accum_total.iter_mut().zip(rl) {
-            *a += b;
-        }
+        for (a, b) in light_accum_total.iter_mut().zip(rl) { *a += b; }
         env_accum_total += re;
         buf.shadow_hits += sh;
         buf.shadow_tests += st;
     }
-    for (i, &v) in light_accum_total.iter().enumerate() {
-        buf.light_energy[i] = v as f32;
-    }
+    for (i, &v) in light_accum_total.iter().enumerate() { buf.light_energy[i] = v as f32; }
     buf.env_energy = env_accum_total as f32;
 
     // Pass 5: Bend Studio 1D Screen-Space Contact Shadows (eliminates CAD crevice light leaks)
     if let Some(key_light) = scene.lights.first() {
-        apply_contact_shadows(
-            &mut buf,
-            &world_pos,
-            &view_z,
-            &scene.camera,
-            key_light,
-            w,
-            h,
-            aspect,
-        );
+        apply_contact_shadows(&mut buf, &world_pos, &view_z, &scene.camera, key_light, w, h, aspect);
     }
 
     // Pass 6: Half-Res SSILVB (`u32` 32-sector visibility bitmask AO + 1-bounce colored GI)
@@ -636,16 +564,12 @@ pub fn render_fast_eevee(
 
     // Pass 7: Selective Half-Res Screen-Space Reflections (`roughness < 0.35`, IBL fallback)
     if cfg.ssr_enabled && w >= 16 && h >= 16 {
-        apply_selective_ssr(
-            &mut buf,
-            &direct_hdr,
-            &world_pos,
-            &view_z,
-            &scene.camera,
-            w,
-            h,
-            aspect,
-        );
+        apply_selective_ssr(&mut buf, &direct_hdr, &world_pos, &view_z, &scene.camera, w, h, aspect);
+    }
+
+    // Pass 8: Single-scattering shadowed volumetric fog & god rays (zero overhead when density == 0)
+    if scene.volume.is_active() {
+        crate::realtime::apply_world_volume_raymarch(scene, bvh, env, &mut buf, w, h, cfg.seed, true);
     }
 
     buf
@@ -704,9 +628,7 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
         LightKind::Sun { .. } => {
             let wi = (-light.dir).normalize();
             let ndl = sp.shading_n.dot(wi);
-            if ndl <= 0.0 {
-                return Vec3::ZERO;
-            }
+            if ndl <= 0.0 { return Vec3::ZERO; }
             let term = shadow_terminator_factor(sp.geom_n, sp.shading_n, wi);
             eval_bsdf(sp, wo, wi) * (light.color * light.power) * (ndl * term)
         }
@@ -715,24 +637,16 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             let dist2 = to_l.len_sq().max(1e-4);
             let wi = to_l * (1.0 / dist2.sqrt());
             let ndl = sp.shading_n.dot(wi);
-            if ndl <= 0.0 {
-                return Vec3::ZERO;
-            }
+            if ndl <= 0.0 { return Vec3::ZERO; }
             let term = shadow_terminator_factor(sp.geom_n, sp.shading_n, wi);
             eval_bsdf(sp, wo, wi) * (light.radiance() / dist2) * (ndl * term)
         }
-        LightKind::Spot {
-            outer_angle_rad,
-            blend,
-            ..
-        } => {
+        LightKind::Spot { outer_angle_rad, blend, .. } => {
             let to_l = light.pos - sp.pos;
             let dist2 = to_l.len_sq().max(1e-4);
             let wi = to_l * (1.0 / dist2.sqrt());
             let ndl = sp.shading_n.dot(wi);
-            if ndl <= 0.0 {
-                return Vec3::ZERO;
-            }
+            if ndl <= 0.0 { return Vec3::ZERO; }
             let cos_spot = (-wi).dot(light.dir.normalize());
             let cos_outer = (outer_angle_rad * 0.5).cos();
             let cos_inner = (outer_angle_rad * 0.5 * (1.0 - blend.clamp(0.0, 0.99))).cos();
@@ -752,9 +666,7 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
                 light.pos - hx + hy - sp.pos,
             ];
             let to_c = light.pos - sp.pos;
-            if (-to_c).dot(ln) <= 0.0 {
-                return Vec3::ZERO;
-            }
+            if (-to_c).dot(ln) <= 0.0 { return Vec3::ZERO; }
 
             // Exact cosine irradiance via polygonal vector form factor F = sum (theta/sin(theta)) (v1 x v2)
             let mut f_vec = Vec3::ZERO;
@@ -767,13 +679,10 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
                 f_vec += v1.cross(v2) * (theta / sin_t);
             }
             let f_len = f_vec.len();
-            if f_len < 1e-6 {
-                return Vec3::ZERO;
-            }
+            if f_len < 1e-6 { return Vec3::ZERO; }
             // Hill & Heitz algebraic proxy-sphere horizon clip (0 KB 2nd LUT!)
             let f_z = f_vec.dot(sp.shading_n) / f_len;
-            let form_diff =
-                ((f_len * f_len + f_z * f_len) / (f_len + 1.0)).max(0.0) * (0.5 * INV_PI);
+            let form_diff = ((f_len * f_len + f_z * f_len) / (f_len + 1.0)).max(0.0) * (0.5 * INV_PI);
 
             // Closest representative point on rectangle for crisp specular softbox highlight
             let r_dir = (-wo).reflect(sp.shading_n).normalize();
@@ -806,16 +715,13 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             sp_area.coat_roughness = sp.coat_roughness.max(a_eff.sqrt() * 0.65);
 
             // Combine analytical LTC diffuse + energy-normalized softbox specular
-            let diff_c =
-                sp.base_color * ((1.0 - sp.metalness) * (1.0 - sp.transmission_weight) * form_diff);
+            let diff_c = sp.base_color * ((1.0 - sp.metalness) * (1.0 - sp.transmission_weight) * form_diff);
             let full_spec = if ndl_s > 1e-4 {
                 let total_f = eval_bsdf(&sp_area, wo, wi_spec);
-                let pure_diff = sp.base_color
-                    * ((1.0 - sp.metalness) * (1.0 - sp.transmission_weight) * INV_PI);
+                let pure_diff = sp.base_color * ((1.0 - sp.metalness) * (1.0 - sp.transmission_weight) * INV_PI);
                 let norm = (a_base / a_eff).clamp(0.05, 1.0);
                 // Specular integral over area light cannot exceed 1.0 * Fresnel * rad
-                ((total_f - pure_diff).max(Vec3::ZERO) * (ndl_s * solid_ang * norm.sqrt()))
-                    .min(Vec3::splat(1.2))
+                ((total_f - pure_diff).max(Vec3::ZERO) * (ndl_s * solid_ang * norm.sqrt())).min(Vec3::splat(1.2))
             } else {
                 Vec3::ZERO
             };
@@ -828,11 +734,8 @@ pub(crate) fn eval_fast_light(sp: &SurfacePoint, light: &Light, wo: Vec3) -> Vec
             let wi = to_c * (1.0 / dist2.sqrt());
             let ndl = sp.shading_n.dot(wi).max(0.0);
             let cos_l = (-wi).dot(ln).max(0.0);
-            if ndl <= 0.0 || cos_l <= 0.0 {
-                return Vec3::ZERO;
-            }
-            let solid_ang =
-                (PI * radius * radius * cos_l / (dist2 + radius * radius)).min(2.0 * PI);
+            if ndl <= 0.0 || cos_l <= 0.0 { return Vec3::ZERO; }
+            let solid_ang = (PI * radius * radius * cos_l / (dist2 + radius * radius)).min(2.0 * PI);
             eval_bsdf(sp, wo, wi) * light.radiance() * (ndl * solid_ang)
         }
     }
@@ -871,29 +774,21 @@ fn apply_contact_shadows(
         let row_out = unsafe { std::slice::from_raw_parts_mut((sm_ptr as *mut f32).add(y * w), w) };
         for x in 0..w {
             let idx = y * w + x;
-            if obj_id[idx] == 0 {
-                continue;
-            }
+            if obj_id[idx] == 0 { continue; }
             let p = world_pos[idx];
             let l_dir = match light.kind {
                 LightKind::Sun { .. } => (-light.dir).normalize(),
                 _ => (light.pos - p).normalize(),
             };
-            if normal[idx].dot(l_dir) <= 0.05 {
-                continue;
-            }
+            if normal[idx].dot(l_dir) <= 0.05 { continue; }
             let step_world = (view_z[idx] * 0.012).clamp(0.004, 0.08);
             let jitter = interleaved_gradient_noise(x as u32, y as u32);
             for s in 1..=8 {
                 let sample_p = p + l_dir * (step_world * (s as f32 + jitter * 0.5));
-                let Some((u, v, sz)) = cam.project_point(sample_p, aspect) else {
-                    break;
-                };
+                let Some((u, v, sz)) = cam.project_point(sample_p, aspect) else { break };
                 let sx = (u * wf) as i32;
                 let sy = (v * hf) as i32;
-                if sx < 0 || sx >= w as i32 || sy < 0 || sy >= h as i32 {
-                    break;
-                }
+                if sx < 0 || sx >= w as i32 || sy < 0 || sy >= h as i32 { break; }
                 let dz = sz - view_z[sy as usize * w + sx as usize];
                 if dz > step_world * 0.6 && dz < step_world * 5.0 {
                     row_out[x] = 0.35;
@@ -937,16 +832,12 @@ fn apply_ssilvb_halfres(
 
     parallel_for_chunks(hh, |hy| {
         let fy = (hy * 2).min(h - 1);
-        let ao_row =
-            unsafe { std::slice::from_raw_parts_mut((ao_ptr as *mut f32).add(hy * hw), hw) };
-        let gi_row =
-            unsafe { std::slice::from_raw_parts_mut((gi_ptr as *mut Vec3).add(hy * hw), hw) };
+        let ao_row = unsafe { std::slice::from_raw_parts_mut((ao_ptr as *mut f32).add(hy * hw), hw) };
+        let gi_row = unsafe { std::slice::from_raw_parts_mut((gi_ptr as *mut Vec3).add(hy * hw), hw) };
         for hx in 0..hw {
             let fx = (hx * 2).min(w - 1);
             let idx = fy * w + fx;
-            if obj_id[idx] == 0 {
-                continue;
-            }
+            if obj_id[idx] == 0 { continue; }
             let p = world_pos[idx];
             let n = normal[idx];
             let z = view_z[idx];
@@ -967,23 +858,15 @@ fn apply_ssilvb_halfres(
                         let t = (st as f32 / STEPS as f32).powf(1.35);
                         let sx = (fx as f32 + side * dx * base_rad_px * t) as i32;
                         let sy = (fy as f32 + side * dy * base_rad_px * t) as i32;
-                        if sx < 0 || sx >= w as i32 || sy < 0 || sy >= h as i32 {
-                            break;
-                        }
+                        if sx < 0 || sx >= w as i32 || sy < 0 || sy >= h as i32 { break; }
                         let si = sy as usize * w + sx as usize;
-                        if obj_id[si] == 0 {
-                            continue;
-                        }
+                        if obj_id[si] == 0 { continue; }
                         let diff = world_pos[si] - p;
                         let d2 = diff.len_sq();
-                        if d2 < 1e-6 || d2 > (z * 0.65).powi(2) {
-                            continue;
-                        }
+                        if d2 < 1e-6 || d2 > (z * 0.65).powi(2) { continue; }
                         let dir = diff * (1.0 / d2.sqrt());
                         let cos_h = dir.dot(n).clamp(-1.0, 1.0);
-                        if cos_h <= 0.02 {
-                            continue;
-                        }
+                        if cos_h <= 0.02 { continue; }
 
                         let elev = (cos_h.clamp(0.0, 1.0)).asin() / (PI * 0.5);
                         let b_start = if side > 0.0 { 16 } else { 0 };
@@ -1014,13 +897,10 @@ fn apply_ssilvb_halfres(
     parallel_for_chunks(h, |y| {
         let hy0 = (y / 2).min(hh - 1);
         let hy1 = (hy0 + 1).min(hh - 1);
-        let brow =
-            unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
+        let brow = unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
         for x in 0..w {
             let idx = y * w + x;
-            if obj_id[idx] == 0 {
-                continue;
-            }
+            if obj_id[idx] == 0 { continue; }
             let hx0 = (x / 2).min(hw - 1);
             let hx1 = (hx0 + 1).min(hw - 1);
             let z0 = view_z[idx];
@@ -1041,9 +921,7 @@ fn apply_ssilvb_halfres(
             let a_col = alb * 2.0404 - Vec3::splat(0.3324);
             let b_col = alb * -4.7951 + Vec3::splat(0.6417);
             let c_col = alb * 2.7552 + Vec3::splat(0.6903);
-            let mb_ao = (Vec3::splat(ao)
-                * (Vec3::splat(ao) * (Vec3::splat(ao) * a_col + b_col) + c_col))
-                .clamp(0.2, 1.0);
+            let mb_ao = (Vec3::splat(ao) * (Vec3::splat(ao) * (Vec3::splat(ao) * a_col + b_col) + c_col)).clamp(0.2, 1.0);
             brow[x] = brow[x] * mb_ao + gi * alb * 0.45;
         }
     });
@@ -1069,13 +947,10 @@ fn apply_selective_ssr(
     let albedo = &buf.albedo;
 
     parallel_for_chunks(h, |y| {
-        let brow =
-            unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
+        let brow = unsafe { std::slice::from_raw_parts_mut((beauty_ptr as *mut Vec3).add(y * w), w) };
         for x in 0..w {
             let idx = y * w + x;
-            if obj_id[idx] == 0 || roughness[idx] >= 0.35 {
-                continue;
-            }
+            if obj_id[idx] == 0 || roughness[idx] >= 0.35 { continue; }
             let p = world_pos[idx];
             let n = normal[idx];
             let v = (cam.pos - p).normalize();
@@ -1084,14 +959,10 @@ fn apply_selective_ssr(
             let mut hit_col = None;
             for s in 1..=14 {
                 let sp = p + r * (step * s as f32);
-                let Some((u, v_uv, sz)) = cam.project_point(sp, aspect) else {
-                    break;
-                };
+                let Some((u, v_uv, sz)) = cam.project_point(sp, aspect) else { break };
                 let sx = (u * wf) as i32;
                 let sy = (v_uv * hf) as i32;
-                if sx < 0 || sx >= w as i32 || sy < 0 || sy >= h as i32 {
-                    break;
-                }
+                if sx < 0 || sx >= w as i32 || sy < 0 || sy >= h as i32 { break; }
                 let si = sy as usize * w + sx as usize;
                 let dz = sz - view_z[si];
                 if dz > 0.0 && dz < step * 2.5 && obj_id[si] != 0 {

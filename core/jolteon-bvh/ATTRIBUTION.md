@@ -1,6 +1,6 @@
-﻿# Upstream Provenance — Jolteon CPU/WASM Libraries
+﻿# Upstream Provenance — Jolteon BVH4 Accelerator
 
 - Upstream repository: https://github.com/wrong-nebula/jolteon
-- Pinned commit SHA: b8679b90ecd7f5b21568c15f00e3e0d1a99bb3a4
+- Pinned commit SHA: bc350ee8da991b3a6e64d9fa1ccbf979cdfe035d
 - License: MIT (Copyright (c) 2026 Jolteon contributors)
-- Role in AetheriaNexus: Internal pure-Rust CPU/WASM OpenPBR offline preview & 9-invariant visual oracle libraries bridged behind etheria-render (etheria_render::jolteon_bridge). etheria-render (wgpu) remains the sole real-time GPU renderer.
+- Role in AetheriaNexus: Internal pure-Rust 2-level BLAS/TLAS BVH4 + SIMD Woop ray-triangle accelerator bridged behind `aetheria-render` (`aetheria_render::jolteon_bridge`). `aetheria-render` (`wgpu`) remains the sole real-time GPU renderer.

@@ -1,4 +1,4 @@
-//! Zero-ML Denoising, Analytical Zero-LUT Color Science & Physical Post-FX:
+//! Zero-ML Denoising, Color Management & Physical Post-FX:
 //! - Firefly 3×3 cross-bilateral luminance median clamp
 //! - Still-Frame Welford-Variance Edge-Avoiding À-Trous (`SVGF-Still`) + albedo demod + part-ID guard
 //! - Dual Kawase Bloom with Karis firefly-free Mip 0→1 average
@@ -124,24 +124,18 @@ impl RenderBuffers {
 
 /// Apply pre-denoise firefly suppression + Still-Frame Welford À-Trous wavelet denoiser.
 pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
-    if mode == DenoiseMode::Off {
-        return;
-    }
+    if mode == DenoiseMode::Off { return; }
     let w = buf.width as usize;
     let h = buf.height as usize;
     let n = w * h;
-    if n == 0 {
-        return;
-    }
+    if n == 0 { return; }
 
     // 1. Pre-denoise 3×3 cross-bilateral firefly luminance clamp (also catches dark/glossy speckles)
     let mut clamped = buf.beauty.clone();
     for y in 0..h {
         for x in 0..w {
             let idx = y * w + x;
-            if buf.obj_id[idx] == 0 {
-                continue;
-            }
+            if buf.obj_id[idx] == 0 { continue; }
             let mut lums = [0.0f32; 9];
             let mut cnt = 0usize;
             for dy in -1i32..=1 {
@@ -224,19 +218,10 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                         }
                     }
                 }
-                let sigma_lum =
-                    (SIGMA_L * (v_est / v_w.max(1e-6)).max(1e-4).sqrt() + 0.06).max(0.08);
+                let sigma_lum = (SIGMA_L * (v_est / v_w.max(1e-6)).max(1e-4).sqrt() + 0.06).max(0.08);
                 // Plane-aware screen-space depth gradient so grazing floors denoise smoothly while keeping silhouettes crisp
-                let dz_dx = if x + 1 < w && buf.obj_id[idx + 1] == id_p {
-                    (buf.depth[idx + 1] - zp).abs()
-                } else {
-                    0.0
-                };
-                let dz_dy = if y + 1 < h && buf.obj_id[idx + w] == id_p {
-                    (buf.depth[idx + w] - zp).abs()
-                } else {
-                    0.0
-                };
+                let dz_dx = if x + 1 < w && buf.obj_id[idx + 1] == id_p { (buf.depth[idx + 1] - zp).abs() } else { 0.0 };
+                let dz_dy = if y + 1 < h && buf.obj_id[idx + w] == id_p { (buf.depth[idx + w] - zp).abs() } else { 0.0 };
                 let z_grad = dz_dx.max(dz_dy).max(zp * 0.015).max(1e-3);
 
                 let mut sum_c = Vec3::ZERO;
@@ -246,36 +231,21 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
                 let rad = if is_3x3 { 1i32 } else { 2i32 };
                 for ky in -rad..=rad {
                     let ny = y as i32 + ky * step;
-                    if ny < 0 || ny >= h as i32 {
-                        continue;
-                    }
-                    let hy = if is_3x3 {
-                        H3[(ky + 1) as usize]
-                    } else {
-                        H5[(ky + 2) as usize]
-                    };
+                    if ny < 0 || ny >= h as i32 { continue; }
+                    let hy = if is_3x3 { H3[(ky + 1) as usize] } else { H5[(ky + 2) as usize] };
                     for kx in -rad..=rad {
                         let nx = x as i32 + kx * step;
-                        if nx < 0 || nx >= w as i32 {
-                            continue;
-                        }
+                        if nx < 0 || nx >= w as i32 { continue; }
                         let ni = ny as usize * w + nx as usize;
                         // CAD/Forma part-ID guard: zero color bleed across parts!
-                        if buf.obj_id[ni] != id_p || buf.bypass_denoise[ni] {
-                            continue;
-                        }
+                        if buf.obj_id[ni] != id_p || buf.bypass_denoise[ni] { continue; }
 
-                        let hx = if is_3x3 {
-                            H3[(kx + 1) as usize]
-                        } else {
-                            H5[(kx + 2) as usize]
-                        };
+                        let hx = if is_3x3 { H3[(kx + 1) as usize] } else { H5[(kx + 2) as usize] };
                         let cq = ping[ni];
                         let n_dot = np.dot(buf.normal[ni]).max(0.0);
                         let w_n = n_dot.powf(SIGMA_N);
                         let dist = ((kx * kx + ky * ky) as f32).sqrt() * step as f32;
-                        let w_z =
-                            (-(zp - buf.depth[ni]).abs() / (SIGMA_Z * z_grad * dist + 1e-4)).exp();
+                        let w_z = (-(zp - buf.depth[ni]).abs() / (SIGMA_Z * z_grad * dist + 1e-4)).exp();
                         let w_l = (-(lp - cq.luminance()).abs() / sigma_lum).exp();
                         let w_tot = hx * hy * w_n * w_z * w_l;
 
@@ -311,9 +281,7 @@ pub fn denoise_atrous(buf: &mut RenderBuffers, mode: DenoiseMode) {
 
 /// Dual Kawase physical bloom with Karis firefly-free average on Mip 0→1.
 pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength: f32) {
-    if strength <= 1e-4 || w < 16 || h < 16 {
-        return;
-    }
+    if strength <= 1e-4 || w < 16 || h < 16 { return; }
 
     let mut mips: Vec<(usize, usize, Vec<Vec3>)> = Vec::with_capacity(5);
     // Mip 0->1: Karis-weighted 2×2 downsample (kills specular fireflies!)
@@ -377,15 +345,9 @@ pub fn apply_dual_kawase_bloom(beauty: &mut [Vec3], w: usize, h: usize, strength
             for x in 0..dw {
                 let sx = (x / 2) as i32;
                 let sy = (y / 2) as i32;
-                let up = (sample(sx - 1, sy)
-                    + sample(sx + 1, sy)
-                    + sample(sx, sy - 1)
-                    + sample(sx, sy + 1))
-                    * 2.0
-                    + sample(sx - 1, sy - 1)
-                    + sample(sx + 1, sy - 1)
-                    + sample(sx - 1, sy + 1)
-                    + sample(sx + 1, sy + 1);
+                let up = (sample(sx - 1, sy) + sample(sx + 1, sy) + sample(sx, sy - 1) + sample(sx, sy + 1)) * 2.0
+                    + sample(sx - 1, sy - 1) + sample(sx + 1, sy - 1)
+                    + sample(sx - 1, sy + 1) + sample(sx + 1, sy + 1);
                 dst[y * dw + x] = dst[y * dw + x] * 0.5 + up * (0.5 / 12.0);
             }
         }
@@ -418,9 +380,7 @@ pub fn compute_auto_exposure_scale(beauty: &[Vec3]) -> f32 {
             count += 1;
         }
     }
-    if count == 0 {
-        return 1.0;
-    }
+    if count == 0 { return 1.0; }
     let lo_cut = (count as f32 * 0.10) as u32;
     let hi_cut = (count as f32 * 0.95) as u32;
     let mut acc = 0u32;
@@ -439,9 +399,7 @@ pub fn compute_auto_exposure_scale(beauty: &[Vec3]) -> f32 {
             kept += n;
         }
     }
-    if kept == 0 {
-        return 1.0;
-    }
+    if kept == 0 { return 1.0; }
     let avg_l = 2.0f32.powf((sum_log / kept as f64) as f32);
     (0.18 / avg_l.max(1e-4)).clamp(0.05, 32.0)
 }
@@ -456,9 +414,7 @@ pub fn tonemap_pbr_neutral(c: Vec3) -> Vec3 {
     let offset = if x < 0.08 { x - 6.25 * x * x } else { 0.04 };
     let c = c - Vec3::splat(offset);
     let peak = c.max_elem();
-    if peak < START {
-        return c.clamp(0.0, 1.0);
-    }
+    if peak < START { return c.clamp(0.0, 1.0); }
     let d = 1.0 - START;
     let new_peak = 1.0 - d * d / (peak + d - START);
     let scale = new_peak / peak;
@@ -483,10 +439,7 @@ fn agx_sigmoid_lut(x: f32) -> f32 {
             } else {
                 (0.904968_f32, -27.964273_f32, 46.141050_f32)
             };
-            let denom = (1.0 + ca * (t - XP) * (cb + cc * t).abs().sqrt())
-                .abs()
-                .max(1e-6)
-                .powf(1.0 / 1.5);
+            let denom = (1.0 + ca * (t - XP) * (cb + cc * t).abs().sqrt()).abs().max(1e-6).powf(1.0 / 1.5);
             let y = (YP + (D + E * t) / denom).clamp(0.0, 1.0);
             // Quantize to 1/65536 so arm64/x86_64/wasm32 produce bit-identical AgX output
             a[i] = (y.powf(2.4) * 65536.0).round() * (1.0 / 65536.0);
@@ -508,9 +461,9 @@ pub fn tonemap_agx(c: Vec3, look: ToneMapper) -> Vec3 {
         [0.088810420, 0.178871756, 0.732317824],
     ];
     const M_OUT: [[f32; 3]; 3] = [
-        [1.964887412, -0.855988496, -0.108898916],
-        [-0.299313365, 1.326397965, -0.027084600],
-        [-0.164352743, -0.238183969, 1.402536712],
+        [ 1.964887412, -0.855988496, -0.108898916],
+        [-0.299313365,  1.326397965, -0.027084600],
+        [-0.164352743, -0.238183969,  1.402536712],
     ];
     let c = c.max(Vec3::ZERO);
     let v = [
@@ -527,8 +480,7 @@ pub fn tonemap_agx(c: Vec3, look: ToneMapper) -> Vec3 {
         M_OUT[0][0] * s[0] + M_OUT[0][1] * s[1] + M_OUT[0][2] * s[2],
         M_OUT[1][0] * s[0] + M_OUT[1][1] * s[1] + M_OUT[1][2] * s[2],
         M_OUT[2][0] * s[0] + M_OUT[2][1] * s[1] + M_OUT[2][2] * s[2],
-    )
-    .clamp(0.0, 1.0);
+    ).clamp(0.0, 1.0);
 
     // Optional Blender AgX CDL looks
     match look {
@@ -558,15 +510,13 @@ pub fn tonemap_aces_fitted(c: Vec3) -> Vec3 {
         0.07600 * c.x + 0.90834 * c.y + 0.01566 * c.z,
         0.02840 * c.x + 0.13383 * c.y + 0.83777 * c.z,
     );
-    let rrt =
-        |x: f32| (x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081);
+    let rrt = |x: f32| (x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081);
     let a = Vec3::new(rrt(v.x), rrt(v.y), rrt(v.z));
     Vec3::new(
         1.60475 * a.x - 0.53108 * a.y - 0.07367 * a.z,
         -0.10208 * a.x + 1.10813 * a.y - 0.00605 * a.z,
         -0.00327 * a.x - 0.07276 * a.y + 1.07602 * a.z,
-    )
-    .clamp(0.0, 1.0)
+    ).clamp(0.0, 1.0)
 }
 
 #[inline]
@@ -575,8 +525,38 @@ pub fn apply_tonemap(c: Vec3, tm: ToneMapper) -> Vec3 {
         ToneMapper::Agx | ToneMapper::AgxPunchy | ToneMapper::AgxHighContrast => tonemap_agx(c, tm),
         ToneMapper::PbrNeutral => tonemap_pbr_neutral(c),
         ToneMapper::AcesFitted => tonemap_aces_fitted(c),
+        ToneMapper::Filmic => tonemap_filmic(c),
         ToneMapper::Standard => c.clamp(0.0, 1.0),
     }
+}
+
+include!("filmic_lut.rs");
+
+/// Neutral Filmic in Blender's log2 allocation. Its symmetric desaturation cube
+/// depends only on the channel and the brightest channel. The two triangles in
+/// each grid cell reproduce the cube's tetrahedral interpolation.
+fn tonemap_filmic(c: Vec3) -> Vec3 {
+    let log = |v: f32| ((v.max(1e-10).log2() + 12.473_931) * (32.0 / 25.0)).clamp(0.0, 32.0);
+    let peak = log(c.max_elem());
+    let row = (peak as usize).min(31);
+    let fy = peak - row as f32;
+    let channel = |v| {
+        let x = log(v);
+        let col = (x as usize).min(31);
+        let fx = x - col as f32;
+        let i = row * 33 + col;
+        let at = |n: usize| FILMIC_LUT[n] as f32;
+        let level = if fy >= fx {
+            (1.0 - fy) * at(i) + (fy - fx) * at(i + 33) + fx * at(i + 34)
+        } else {
+            (1.0 - fx) * at(i) + (fx - fy) * at(i + 1) + fy * at(i + 34)
+        };
+        let t = (level * (512.0 / (65535.0 * 0.66))).clamp(0.0, 512.0);
+        let j = (t as usize).min(511);
+        let a = at(1089 + j);
+        jolteon_ir::srgb_to_linear((a + (at(1090 + j) - a) * (t - j as f32)) / 65535.0)
+    };
+    Vec3::new(channel(c.x), channel(c.y), channel(c.z))
 }
 
 /// Convert scene-referred linear HDR buffer to display-referred 8-bit sRGB RGBA with 1-LSB dithering (parallel rows).
@@ -601,16 +581,11 @@ pub fn resolve_to_rgba8(
     let obj_id = &buf.obj_id;
 
     parallel_for_chunks(h, |y| {
-        let row =
-            unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut u8).add(y * w * 4), w * 4) };
+        let row = unsafe { std::slice::from_raw_parts_mut((out_ptr as *mut u8).add(y * w * 4), w * 4) };
         for x in 0..w {
             let idx = y * w + x;
             let raw = beauty[idx];
-            let lin = if raw.is_finite() {
-                raw * exp_scale
-            } else {
-                Vec3::ZERO
-            };
+            let lin = if raw.is_finite() { raw * exp_scale } else { Vec3::ZERO };
             let mapped = apply_tonemap(lin, tm);
             let d1 = interleaved_gradient_noise(x as u32, y as u32);
             let d2 = interleaved_gradient_noise(x as u32 + 17, y as u32 + 31);

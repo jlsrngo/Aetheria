@@ -48,21 +48,16 @@ impl Mesh {
             return;
         }
         // Box/triplanar fallback UVs so materials always have deterministic UVs
-        self.uvs = self
-            .positions
-            .iter()
-            .enumerate()
-            .map(|(i, &p)| {
-                let n = self.normals.get(i).copied().unwrap_or(Vec3::Z).abs();
-                if n.z >= n.x && n.z >= n.y {
-                    Vec2::new(p.x, p.y)
-                } else if n.x >= n.y {
-                    Vec2::new(p.y, p.z)
-                } else {
-                    Vec2::new(p.x, p.z)
-                }
-            })
-            .collect();
+        self.uvs = self.positions.iter().enumerate().map(|(i, &p)| {
+            let n = self.normals.get(i).copied().unwrap_or(Vec3::Z).abs();
+            if n.z >= n.x && n.z >= n.y {
+                Vec2::new(p.x, p.y)
+            } else if n.x >= n.y {
+                Vec2::new(p.y, p.z)
+            } else {
+                Vec2::new(p.x, p.z)
+            }
+        }).collect();
     }
 
     pub fn ensure_tangents(&mut self) {
@@ -87,35 +82,23 @@ impl Mesh {
                 let r = 1.0 / det;
                 let sdir = (e1 * dv2 - e2 * dv1) * r;
                 let tdir = (e2 * du1 - e1 * du2) * r;
-                tan1[i0] += sdir;
-                tan1[i1] += sdir;
-                tan1[i2] += sdir;
-                tan2[i0] += tdir;
-                tan2[i1] += tdir;
-                tan2[i2] += tdir;
+                tan1[i0] += sdir; tan1[i1] += sdir; tan1[i2] += sdir;
+                tan2[i0] += tdir; tan2[i1] += tdir; tan2[i2] += tdir;
             }
         }
-        self.tangents = (0..n_verts)
-            .map(|i| {
-                let n = self.normals[i];
-                let t = tan1[i];
-                let ortho = (t - n * n.dot(t)).try_normalize().unwrap_or_else(|| {
-                    let up = if n.z.abs() < 0.999 { Vec3::Z } else { Vec3::X };
-                    up.cross(n).normalize()
-                });
-                let w = if n.cross(t).dot(tan2[i]) < 0.0 {
-                    -1.0
-                } else {
-                    1.0
-                };
-                [ortho.x, ortho.y, ortho.z, w]
-            })
-            .collect();
+        self.tangents = (0..n_verts).map(|i| {
+            let n = self.normals[i];
+            let t = tan1[i];
+            let ortho = (t - n * n.dot(t)).try_normalize().unwrap_or_else(|| {
+                let up = if n.z.abs() < 0.999 { Vec3::Z } else { Vec3::X };
+                up.cross(n).normalize()
+            });
+            let w = if n.cross(t).dot(tan2[i]) < 0.0 { -1.0 } else { 1.0 };
+            [ortho.x, ortho.y, ortho.z, w]
+        }).collect();
     }
 
-    pub fn tri_count(&self) -> usize {
-        self.indices.len()
-    }
+    pub fn tri_count(&self) -> usize { self.indices.len() }
 }
 
 /// Scene object instance referencing a `Mesh`.
@@ -130,6 +113,7 @@ pub struct SceneObject {
     pub is_hero: bool,
     pub is_shadow_catcher: bool,
     pub visible: bool,
+    pub casts_shadow: bool,
     /// Automatically flagged for `UCX_*` / `UBX_*` / `USP_*` collision hulls (e.g. from Hullyeah).
     pub is_collision_hull: bool,
     /// Optional LOD index parsed from `*_LOD1` / `*_LOD2` (default 0 = base mesh).
@@ -148,6 +132,7 @@ impl SceneObject {
             is_hero: true,
             is_shadow_catcher: false,
             visible: true,
+            casts_shadow: true,
             is_collision_hull: false,
             lod_level: 0,
         }
@@ -182,6 +167,8 @@ pub struct Camera {
     pub f_stop: f32,
     pub focus_distance: f32,
     pub aperture_blades: u32,
+    pub aperture_rotation: f32,
+    pub aperture_ratio: f32,
     pub z_near: f32,
     pub z_far: f32,
     pub projection: CameraProjection,
@@ -201,6 +188,8 @@ impl Default for Camera {
             f_stop: 0.0,
             focus_distance: 5.0,
             aperture_blades: 0,
+            aperture_rotation: 0.0,
+            aperture_ratio: 1.0,
             z_near: 0.05,
             z_far: 1000.0,
             projection: CameraProjection::Perspective,
@@ -209,14 +198,20 @@ impl Default for Camera {
 }
 
 impl Camera {
+    /// Radius in scene meters of the perspective camera's circular aperture.
+    pub fn aperture_radius(&self) -> f32 {
+        if matches!(self.projection, CameraProjection::Perspective)
+            && self.f_stop > 0.01 && self.focus_distance > 0.05 {
+            0.0005 * self.focal_length_mm / self.f_stop
+        } else {
+            0.0
+        }
+    }
+
     /// Compute orthonormal camera basis `(right, up, forward)` in Z-up world space.
     pub fn basis(&self) -> (Vec3, Vec3, Vec3) {
         let forward = (self.target - self.pos).normalize();
-        let up_ref = if forward.dot(self.up).abs() > 0.999 {
-            Vec3::Y
-        } else {
-            self.up
-        };
+        let up_ref = if forward.dot(self.up).abs() > 0.999 { Vec3::Y } else { self.up };
         let right = forward.cross(up_ref).normalize();
         let up = right.cross(forward).normalize();
         (right, up, forward)
@@ -232,17 +227,18 @@ impl Camera {
 
     /// Position camera to frame a world-space AABB at given azimuth/elevation (deg) and fill factor.
     pub fn frame_aabb(&mut self, bounds: Aabb, fill: f32, az_deg: f32, el_deg: f32, aspect: f32) {
-        if !bounds.is_valid() {
-            return;
-        }
+        if !bounds.is_valid() { return; }
         let center = bounds.center();
         let ext = bounds.extent();
         let radius = (ext.len() * 0.5).max(0.01);
         let az = az_deg * (PI / 180.0);
         let el = el_deg * (PI / 180.0);
         // Convention: az=0 sits on -Y looking toward +Y (standard Blender front view), +az orbits CCW around +Z.
-        let dir_from_target =
-            Vec3::new(az.sin() * el.cos(), -az.cos() * el.cos(), el.sin()).normalize();
+        let dir_from_target = Vec3::new(
+            az.sin() * el.cos(),
+            -az.cos() * el.cos(),
+            el.sin(),
+        ).normalize();
         let half_fov_y = (self.fov_y_deg * 0.5 * PI / 180.0).max(0.05);
         let half_fov_x = (half_fov_y.tan() * aspect.max(0.1)).atan();
         let min_half_fov = half_fov_y.min(half_fov_x);
@@ -259,9 +255,7 @@ impl Camera {
         let (right, up, forward) = self.basis();
         let rel = p - self.pos;
         let z = rel.dot(forward);
-        if z <= self.z_near {
-            return None;
-        }
+        if z <= self.z_near { return None; }
         let x = rel.dot(right);
         let y = rel.dot(up);
         match self.projection {
@@ -285,31 +279,21 @@ impl Camera {
 
 #[derive(Clone, Copy, Debug)]
 pub enum LightKind {
-    AreaRect {
-        size_x: f32,
-        size_y: f32,
-        spread_rad: f32,
-    },
-    AreaDisk {
-        radius: f32,
-        spread_rad: f32,
-    },
-    Sun {
-        angular_diameter_rad: f32,
-    },
-    Point {
-        radius: f32,
-    },
-    Spot {
-        radius: f32,
-        outer_angle_rad: f32,
-        blend: f32,
-    },
+    AreaRect { size_x: f32, size_y: f32, spread_rad: f32 },
+    AreaDisk { radius: f32, spread_rad: f32 },
+    Sun { angular_diameter_rad: f32 },
+    Point { radius: f32 },
+    Spot { radius: f32, outer_angle_rad: f32, blend: f32 },
 }
 
 /// Physical light using exact Cycles photometric normalization.
 #[derive(Clone, Debug)]
 pub struct Light {
+    /// A visible mesh supplies the radiance on rays that hit this area light.
+    pub mesh_emitter: bool,
+    /// Angular emission sampled over azimuth and squared sine of polar angle.
+    pub angular_profile: Option<(u32, f32)>,
+    pub visible_camera: bool,
     pub name: String,
     pub kind: LightKind,
     pub pos: Vec3,
@@ -320,27 +304,21 @@ pub struct Light {
     pub color: Vec3,
     /// Watts for Point/Spot/Area; W/m² irradiance for Sun.
     pub power: f32,
+    /// Cycles Light Falloff smoothing in squared scene units.
+    pub falloff_smooth: f32,
 }
 
 impl Light {
-    pub fn area_rect(
-        name: impl Into<String>,
-        pos: Vec3,
-        target: Vec3,
-        size_x: f32,
-        size_y: f32,
-        color: Vec3,
-        power: f32,
-    ) -> Self {
+    pub fn area_rect(name: impl Into<String>, pos: Vec3, target: Vec3, size_x: f32, size_y: f32, color: Vec3, power: f32) -> Self {
         let dir = (target - pos).normalize();
         let up = if dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         Self {
             name: name.into(),
-            kind: LightKind::AreaRect {
-                size_x: size_x.max(0.01),
-                size_y: size_y.max(0.01),
-                spread_rad: PI,
-            },
+            mesh_emitter: false,
+            angular_profile: None,
+            falloff_smooth: 0.0,
+            visible_camera: false,
+            kind: LightKind::AreaRect { size_x: size_x.max(0.01), size_y: size_y.max(0.01), spread_rad: PI },
             pos,
             dir,
             up,
@@ -349,22 +327,16 @@ impl Light {
         }
     }
 
-    pub fn area_disk(
-        name: impl Into<String>,
-        pos: Vec3,
-        target: Vec3,
-        radius: f32,
-        color: Vec3,
-        power: f32,
-    ) -> Self {
+    pub fn area_disk(name: impl Into<String>, pos: Vec3, target: Vec3, radius: f32, color: Vec3, power: f32) -> Self {
         let dir = (target - pos).normalize();
         let up = if dir.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         Self {
             name: name.into(),
-            kind: LightKind::AreaDisk {
-                radius: radius.max(0.005),
-                spread_rad: PI,
-            },
+            mesh_emitter: false,
+            angular_profile: None,
+            falloff_smooth: 0.0,
+            visible_camera: false,
+            kind: LightKind::AreaDisk { radius: radius.max(0.005), spread_rad: PI },
             pos,
             dir,
             up,
@@ -373,18 +345,14 @@ impl Light {
         }
     }
 
-    pub fn sun(
-        name: impl Into<String>,
-        dir_to_sun: Vec3,
-        color: Vec3,
-        irradiance: f32,
-        angle_deg: f32,
-    ) -> Self {
+    pub fn sun(name: impl Into<String>, dir_to_sun: Vec3, color: Vec3, irradiance: f32, angle_deg: f32) -> Self {
         Self {
             name: name.into(),
-            kind: LightKind::Sun {
-                angular_diameter_rad: (angle_deg.max(0.05)) * PI / 180.0,
-            },
+            mesh_emitter: false,
+            angular_profile: None,
+            falloff_smooth: 0.0,
+            visible_camera: false,
+            kind: LightKind::Sun { angular_diameter_rad: (angle_deg.max(0.05)) * PI / 180.0 },
             pos: Vec3::ZERO,
             dir: (-dir_to_sun).normalize(),
             up: Vec3::Z,
@@ -396,9 +364,11 @@ impl Light {
     pub fn point(name: impl Into<String>, pos: Vec3, color: Vec3, power: f32, radius: f32) -> Self {
         Self {
             name: name.into(),
-            kind: LightKind::Point {
-                radius: radius.max(0.0),
-            },
+            mesh_emitter: false,
+            angular_profile: None,
+            falloff_smooth: 0.0,
+            visible_camera: false,
+            kind: LightKind::Point { radius: radius.max(0.0) },
             pos,
             dir: Vec3::new(0.0, 0.0, -1.0),
             up: Vec3::Y,
@@ -421,6 +391,10 @@ impl Light {
         let up = if d.z.abs() > 0.99 { Vec3::Y } else { Vec3::Z };
         Self {
             name: name.into(),
+            mesh_emitter: false,
+            angular_profile: None,
+            falloff_smooth: 0.0,
+            visible_camera: false,
             kind: LightKind::Spot {
                 radius: radius.max(0.0),
                 outer_angle_rad: outer_angle_rad.clamp(0.02, PI),
@@ -437,29 +411,31 @@ impl Light {
     /// Build orthonormal `(right, up, normal_out)` for an area light (shines along `normal_out = self.dir`).
     pub fn area_frame(&self) -> (Vec3, Vec3, Vec3) {
         let n = self.dir.normalize();
-        let ref_up = if n.dot(self.up).abs() > 0.99 {
-            Vec3::Y
-        } else {
-            self.up
-        };
+        let ref_up = if n.dot(self.up).abs() > 0.99 { Vec3::Y } else { self.up };
         let right = n.cross(ref_up).normalize();
         let up = right.cross(n).normalize();
         (right, up, n)
     }
 
+    pub fn emitted_radiance(&self, direction: Vec3, textures: &[Texture2D]) -> Vec3 {
+        let Some((id, scale)) = self.angular_profile else { return self.radiance() };
+        let axis = if self.dir.z.abs() < 0.99 { Vec3::Z } else { Vec3::X };
+        let tangent = self.dir.cross(axis).normalize();
+        let azimuth = direction.dot(self.dir.cross(tangent)).atan2(direction.dot(tangent));
+        let cosine = direction.dot(self.dir).clamp(0.0, 1.0);
+        let image = &textures[id as usize];
+        let half_texel = 0.5 / image.height as f32;
+        let v = (1.0 - cosine * cosine).clamp(half_texel, 1.0 - half_texel);
+        image.sample_bilinear(azimuth / std::f32::consts::TAU, v).xyz() * scale
+    }
+
     /// Physical surface radiance (W/sr/m²) for Area lights or flux proxy for importance weighting.
     pub fn radiance(&self) -> Vec3 {
         match self.kind {
-            LightKind::AreaRect { size_x, size_y, .. } => {
-                self.color * (self.power / (size_x * size_y * PI).max(1e-6))
-            }
-            LightKind::AreaDisk { radius, .. } => {
-                self.color * (self.power / (PI * radius * radius * PI).max(1e-6))
-            }
+            LightKind::AreaRect { size_x, size_y, .. } => self.color * (self.power / (size_x * size_y * PI).max(1e-6)),
+            LightKind::AreaDisk { radius, .. } => self.color * (self.power / (PI * radius * radius * PI).max(1e-6)),
             LightKind::Sun { .. } => self.color * self.power,
-            LightKind::Point { .. } | LightKind::Spot { .. } => {
-                self.color * (self.power / (4.0 * PI))
-            }
+            LightKind::Point { .. } | LightKind::Spot { .. } => self.color * (self.power / (4.0 * PI)),
         }
     }
 }
@@ -484,11 +460,208 @@ pub enum EnvPreset {
     Hdri(Texture2D),
 }
 
+/// Homogeneous or exponential height-falloff participating medium for atmospheric haze,
+/// volumetric fog, and god rays across Real-Time, Fast, and Path-Traced engines.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WorldVolume {
+    /// Extinction density `sigma_t` in `m^-1` (`<= 0.0` disables volume evaluation with zero overhead).
+    pub density: f32,
+    /// Linear RGB single-scattering albedo (`sigma_s = color * density`, `sigma_a = (1 - color) * density`).
+    pub color: Vec3,
+    /// Henyey-Greenstein phase anisotropy `g` in `-0.95..=0.95` (`0.0` isotropic, `0.6..0.85` crisp god rays).
+    pub anisotropy: f32,
+    /// Exponential height falloff `k` (`m^-1`) above `height_base` (`0.0` = uniform volume).
+    pub height_falloff: f32,
+    /// Base elevation `z0` (Z-up meters) where density is full strength when `height_falloff > 0`.
+    pub height_base: f32,
+    /// Maximum scattering/marching distance in meters (`<= 0.0` = auto default `60.0 m`).
+    pub max_distance: f32,
+    /// Volumetric emission radiance per meter at base density (`Vec3::ZERO` by default).
+    pub emission: Vec3,
+}
+
+impl Default for WorldVolume {
+    fn default() -> Self {
+        Self {
+            density: 0.0,
+            color: Vec3::new(0.85, 0.88, 0.92),
+            anisotropy: 0.65,
+            height_falloff: 0.0,
+            height_base: 0.0,
+            max_distance: 0.0,
+            emission: Vec3::ZERO,
+        }
+    }
+}
+
+impl WorldVolume {
+    #[inline(always)]
+    pub fn is_active(&self) -> bool {
+        self.density > 1e-6
+    }
+
+    #[inline(always)]
+    pub fn effective_max_distance(&self) -> f32 {
+        if self.max_distance > 0.0 { self.max_distance } else { 60.0 }
+    }
+
+    #[inline(always)]
+    pub fn clamped_anisotropy(&self) -> f32 {
+        self.anisotropy.clamp(-0.95, 0.95)
+    }
+
+    #[inline(always)]
+    pub fn clamped_color(&self) -> Vec3 {
+        self.color.clamp(0.0, 1.0)
+    }
+
+    /// Local extinction density `rho(z)` at world height `z`.
+    #[inline(always)]
+    pub fn density_at(&self, z: f32) -> f32 {
+        if self.height_falloff <= 1e-5 {
+            self.density
+        } else {
+            let h = (z - self.height_base).max(0.0);
+            self.density * (-self.height_falloff * h).exp()
+        }
+    }
+
+    /// Exact closed-form optical depth `integral_0^t rho(o.z + s * d.z) ds`.
+    #[inline]
+    pub fn optical_depth(&self, o: Vec3, d: Vec3, t: f32) -> f32 {
+        if !self.is_active() || t <= 0.0 {
+            return 0.0;
+        }
+        let k = self.height_falloff;
+        if k <= 1e-5 {
+            return self.density * t;
+        }
+        let z0 = self.height_base;
+        let za = o.z;
+        let zb = o.z + d.z * t;
+        let above_piece = |z_start: f32, z_end: f32, len: f32| -> f32 {
+            let dz_k = k * (z_end - z_start);
+            if dz_k.abs() < 1e-4 {
+                let zm = 0.5 * (z_start + z_end);
+                self.density * (-k * (zm - z0).max(0.0)).exp() * len
+            } else {
+                let ea = (-k * (z_start - z0).max(0.0)).exp();
+                let eb = (-k * (z_end - z0).max(0.0)).exp();
+                self.density * len * (ea - eb) / dz_k
+            }
+        };
+        if za <= z0 && zb <= z0 {
+            self.density * t
+        } else if za >= z0 && zb >= z0 {
+            above_piece(za, zb, t)
+        } else {
+            let t_cross = ((z0 - za) / d.z).clamp(0.0, t);
+            if za < z0 {
+                self.density * t_cross + above_piece(z0, zb, t - t_cross)
+            } else {
+                above_piece(za, z0, t_cross) + self.density * (t - t_cross)
+            }
+        }
+    }
+
+    /// Analytic inverse-CDF free-flight distance sample along `[0, t_seg]` (`u` in `[0, 1)`).
+    /// Returns `Some(t_vol)` when a scattering/absorption event occurs before `t_seg`,
+    /// or `None` when the ray transmits through to `t_seg` (exact unit weight `T / P = 1`).
+    #[inline]
+    pub fn sample_free_flight(&self, o: Vec3, d: Vec3, t_seg: f32, u: f32) -> Option<f32> {
+        if !self.is_active() || t_seg <= 1e-6 {
+            return None;
+        }
+        let xi = -(1.0 - u.clamp(0.0, 0.999_999)).ln();
+        let tau_tot = self.optical_depth(o, d, t_seg);
+        if xi >= tau_tot {
+            return None;
+        }
+        let k = self.height_falloff;
+        if k <= 1e-5 {
+            return Some((xi / self.density).clamp(1e-5, t_seg));
+        }
+        let z0 = self.height_base;
+        let invert_above = |z_start: f32, dz: f32, target_tau: f32, max_len: f32| -> f32 {
+            let rho_a = self.density * (-k * (z_start - z0).max(0.0)).exp();
+            if rho_a <= 1e-9 {
+                return max_len;
+            }
+            let kd = k * dz;
+            if kd.abs() < 1e-5 {
+                (target_tau / rho_a).clamp(1e-5, max_len)
+            } else {
+                let arg = (1.0 - target_tau * kd / rho_a).max(1e-7);
+                (-arg.ln() / kd).clamp(1e-5, max_len)
+            }
+        };
+        let za = o.z;
+        let zb = o.z + d.z * t_seg;
+        let t_vol = if za <= z0 && zb <= z0 {
+            xi / self.density
+        } else if za >= z0 && zb >= z0 {
+            invert_above(za, d.z, xi, t_seg)
+        } else {
+            let t_cross = ((z0 - za) / d.z).clamp(0.0, t_seg);
+            if za < z0 {
+                let tau1 = self.density * t_cross;
+                if xi <= tau1 {
+                    xi / self.density
+                } else {
+                    t_cross + invert_above(z0, d.z, xi - tau1, t_seg - t_cross)
+                }
+            } else {
+                let tau1 = self.optical_depth(o, d, t_cross);
+                if xi <= tau1 {
+                    invert_above(za, d.z, xi, t_cross)
+                } else {
+                    t_cross + (xi - tau1) / self.density
+                }
+            }
+        };
+        Some(t_vol.clamp(1e-5, t_seg))
+    }
+
+    /// Normalized Henyey-Greenstein phase function `P_HG(cos_theta, g)` (integrates to 1 over sphere).
+    #[inline(always)]
+    pub fn eval_hg(cos_theta: f32, g: f32) -> f32 {
+        let g = g.clamp(-0.95, 0.95);
+        let g2 = g * g;
+        let denom = (1.0 + g2 - 2.0 * g * cos_theta.clamp(-1.0, 1.0)).max(1e-5);
+        (1.0 - g2) / (4.0 * PI * denom * denom.sqrt())
+    }
+
+    /// Exact Henyey-Greenstein importance-sampled direction around `ray_dir` (`cos_theta = dot(ray_dir, wi)`).
+    #[inline]
+    pub fn sample_hg(ray_dir: Vec3, g: f32, u: Vec2) -> Vec3 {
+        let g = g.clamp(-0.95, 0.95);
+        let cos_t = if g.abs() < 1e-3 {
+            1.0 - 2.0 * u.x
+        } else {
+            let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u.x).max(1e-5);
+            ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
+        };
+        let sin_t = (1.0 - cos_t * cos_t).max(0.0).sqrt();
+        let phi = crate::TAU * u.y;
+        let w = ray_dir.normalize();
+        let up = if w.z.abs() < 0.999 { Vec3::Z } else { Vec3::X };
+        let t = up.cross(w).normalize();
+        let b = w.cross(t);
+        (t * (sin_t * phi.cos()) + b * (sin_t * phi.sin()) + w * cos_t).normalize()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct EnvConfig {
     pub preset: EnvPreset,
     pub exposure_ev: f32,
     pub rotation_deg: f32,
+    /// Camera-visible backdrop blur (`0.0` = sharp full-res env, `1.0` = maximally blurred specular mip).
+    /// Does not alter scene lighting.
+    pub bg_blur: f32,
+    /// Relative EV offset for camera-visible sky background (`0.0` = match lighting exposure).
+    /// Does not alter scene lighting.
+    pub bg_exposure_ev: f32,
 }
 
 impl Default for EnvConfig {
@@ -497,6 +670,8 @@ impl Default for EnvConfig {
             preset: EnvPreset::StudioSoft,
             exposure_ev: 0.0,
             rotation_deg: 0.0,
+            bg_blur: 0.0,
+            bg_exposure_ev: 0.0,
         }
     }
 }
@@ -508,6 +683,7 @@ pub enum ToneMapper {
     AgxHighContrast,
     PbrNeutral,
     AcesFitted,
+    Filmic,
     Standard,
 }
 
@@ -516,11 +692,10 @@ impl ToneMapper {
         match s.to_ascii_lowercase().as_str() {
             "agx" => Some(Self::Agx),
             "agx_punchy" | "agx-punchy" | "punchy" => Some(Self::AgxPunchy),
-            "agx_high_contrast" | "agx-high-contrast" | "high_contrast" => {
-                Some(Self::AgxHighContrast)
-            }
+            "agx_high_contrast" | "agx-high-contrast" | "high_contrast" => Some(Self::AgxHighContrast),
             "pbr_neutral" | "pbr-neutral" | "neutral" | "khronos" => Some(Self::PbrNeutral),
             "aces" | "aces_fitted" => Some(Self::AcesFitted),
+            "filmic" => Some(Self::Filmic),
             "standard" | "srgb" | "none" => Some(Self::Standard),
             _ => None,
         }
@@ -570,6 +745,8 @@ pub struct RenderConfig {
     pub rt_render_scale: f32,
     /// Real-Time Mode: post-TAA/FXAA Contrast-Adaptive Sharpening (CAS, `0.0..=1.0`, default `0.35`).
     pub rt_sharpen: f32,
+    /// Real-Time / Fast Mode: stratified Vogel-disk soft shadow rays per light (`0` = auto: 1 in RT + denoiser, 2 in Fast; `1..=16`).
+    pub shadow_samples: u32,
     pub seed: u32,
     pub strict: bool,
     pub include_collision_hulls: bool,
@@ -603,6 +780,7 @@ impl Default for RenderConfig {
             fxaa_enabled: true,
             rt_render_scale: 1.0,
             rt_sharpen: 0.35,
+            shadow_samples: 0,
             seed: 42,
             strict: true,
             include_collision_hulls: false,
@@ -611,6 +789,22 @@ impl Default for RenderConfig {
             indirect_clamp: 10.0,
             filter_glossy: true,
         }
+    }
+}
+
+/// Authored Cycles path limits and per-sample mean RGB clamps. Zero disables a clamp.
+#[derive(Clone, Copy, Debug)]
+pub struct CyclesSampling {
+    pub max_bounces: u32,
+    pub direct_clamp: f32,
+    pub indirect_clamp: f32,
+}
+
+impl CyclesSampling {
+    pub fn clamp(self, c: Vec3, bounce: u32) -> Vec3 {
+        let limit = if bounce == 0 { self.direct_clamp } else { self.indirect_clamp };
+        let mean = (c.x.abs() + c.y.abs() + c.z.abs()) / 3.0;
+        if limit > 0.0 && mean > limit { c * (limit / mean) } else { c }
     }
 }
 
@@ -627,7 +821,11 @@ pub struct Scene {
     pub camera: Camera,
     /// True if `camera` was explicitly imported from a loaded `.glb`/`.gltf`/`.blend` scene.
     pub camera_from_asset: bool,
+    pub view_transform: Option<ToneMapper>,
+    pub exposure_ev: Option<f32>,
+    pub cycles_sampling: Option<CyclesSampling>,
     pub env: EnvConfig,
+    pub volume: WorldVolume,
     /// Non-fatal diagnostics (e.g. `.blend` unsupported nodes, loader warnings).
     pub warnings: Vec<String>,
     /// Fatal preflight issues when `--strict` is active (e.g. `.blend` unapplied modifiers/GeoNodes).
@@ -644,7 +842,11 @@ impl Default for Scene {
             lights: Vec::new(),
             camera: Camera::default(),
             camera_from_asset: false,
+            view_transform: None,
+            exposure_ev: None,
+            cycles_sampling: None,
             env: EnvConfig::default(),
+            volume: WorldVolume::default(),
             warnings: Vec::new(),
             preflight_errors: Vec::new(),
         }
@@ -684,27 +886,17 @@ impl Scene {
     pub fn hero_bounds(&self, include_hulls: bool, lod_level: u8) -> Aabb {
         let mut b = Aabb::EMPTY;
         for obj in &self.objects {
-            if !obj.visible || !obj.is_hero {
-                continue;
-            }
-            if obj.is_collision_hull && !include_hulls {
-                continue;
-            }
-            if obj.lod_level != lod_level {
-                continue;
-            }
+            if !obj.visible || !obj.is_hero { continue; }
+            if obj.is_collision_hull && !include_hulls { continue; }
+            if obj.lod_level != lod_level { continue; }
             if let Some(m) = self.meshes.get(obj.mesh_idx) {
                 b.grow_aabb(m.bounds.transform(obj.transform));
             }
         }
         if !b.is_valid() {
             for obj in &self.objects {
-                if !obj.visible {
-                    continue;
-                }
-                if obj.is_collision_hull && !include_hulls {
-                    continue;
-                }
+                if !obj.visible { continue; }
+                if obj.is_collision_hull && !include_hulls { continue; }
                 if let Some(m) = self.meshes.get(obj.mesh_idx) {
                     b.grow_aabb(m.bounds.transform(obj.transform));
                 }
@@ -714,16 +906,73 @@ impl Scene {
     }
 
     pub fn object_bounds(&self, obj_idx: usize) -> Aabb {
-        let Some(obj) = self.objects.get(obj_idx) else {
-            return Aabb::EMPTY;
-        };
-        let Some(m) = self.meshes.get(obj.mesh_idx) else {
-            return Aabb::EMPTY;
-        };
+        let Some(obj) = self.objects.get(obj_idx) else { return Aabb::EMPTY; };
+        let Some(m) = self.meshes.get(obj.mesh_idx) else { return Aabb::EMPTY; };
         m.bounds.transform(obj.transform)
     }
 
     pub fn find_object(&self, name: &str) -> Option<usize> {
         self.objects.iter().position(|o| o.name == name)
+    }
+}
+
+#[cfg(test)]
+mod volume_tests {
+    use super::*;
+
+    #[test]
+    fn world_volume_optical_depth_and_free_flight_match_quadrature() {
+        let vol = WorldVolume {
+            density: 0.25,
+            color: Vec3::new(0.8, 0.85, 0.9),
+            anisotropy: 0.72,
+            height_falloff: 0.4,
+            height_base: 1.5,
+            max_distance: 30.0,
+            emission: Vec3::ZERO,
+        };
+        // Test ray crossing height_base both upward and downward
+        for &(o, d, t) in &[
+            (Vec3::new(0.0, 0.0, 0.5), Vec3::new(0.3, 0.2, 0.6).normalize(), 8.0f32),
+            (Vec3::new(0.0, 0.0, 4.0), Vec3::new(0.1, -0.2, -0.8).normalize(), 6.0f32),
+            (Vec3::new(0.0, 0.0, 2.5), Vec3::new(1.0, 0.0, 0.0), 5.0f32),
+        ] {
+            let analytic = vol.optical_depth(o, d, t);
+            let n = 4096;
+            let dt = t / n as f32;
+            let mut quad = 0.0f32;
+            for i in 0..n {
+                let s = (i as f32 + 0.5) * dt;
+                quad += vol.density_at(o.z + d.z * s) * dt;
+            }
+            assert!(
+                (analytic - quad).abs() < 1e-4,
+                "optical_depth mismatch: analytic={analytic} quad={quad}"
+            );
+
+            // Inverse CDF consistency: optical_depth(t_vol) == -ln(1 - u)
+            for &u in &[0.1f32, 0.35, 0.65] {
+                if let Some(tv) = vol.sample_free_flight(o, d, t, u) {
+                    let tau_tv = vol.optical_depth(o, d, tv);
+                    let expected_tau = -(1.0 - u).ln();
+                    assert!(
+                        (tau_tv - expected_tau).abs() < 1e-3,
+                        "free-flight inverse CDF mismatch at u={u}: tau(tv)={tau_tv} expected={expected_tau}"
+                    );
+                }
+            }
+        }
+
+        // Henyey-Greenstein normalization over sphere (integral_{-1}^1 2*pi * P_HG(mu) dmu == 1)
+        for &g in &[0.0f32, 0.72, -0.5] {
+            let n = 4096;
+            let dmu = 2.0 / n as f32;
+            let mut sum = 0.0f32;
+            for i in 0..n {
+                let mu = -1.0 + (i as f32 + 0.5) * dmu;
+                sum += WorldVolume::eval_hg(mu, g) * (2.0 * PI) * dmu;
+            }
+            assert!((sum - 1.0).abs() < 1e-3, "HG integral for g={g} was {sum}");
+        }
     }
 }

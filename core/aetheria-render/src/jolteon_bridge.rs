@@ -1,7 +1,7 @@
 //! Jolteon CPU/WASM Offline Lookdev & Visual Oracle Bridge behind `aetheria-render` (`jolteon_bridge.rs`).
 //!
 //! Connects vendored internal pure-Rust CPU/WASM crates `core/jolteon-{ir,bvh,cpu}`
-//! (`MIT License`, Copyright (c) 2026 Jolteon contributors, commit `b8679b9`) behind
+//! (`MIT License`, Copyright (c) 2026 Jolteon contributors, commit `bc350ee`) behind
 //! `aetheria-render` strictly as an offline CPU OpenPBR studio/path-traced preview & 9-invariant
 //! visual oracle — keeping `aetheria-render` (`wgpu`) as Aetheria's sole real-time GPU renderer.
 
