@@ -16,7 +16,7 @@ use crate::studio::universal_construction::{
 use aetheria_render::camera::Camera3D;
 use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu;
 use aetheria_render::mesh::MeshData;
-use aetheria_render::parametric::forma_bridge::poly_mesh_to_mesh_data;
+use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_y_up};
 use aetheria_render::parametric::hullyeah_bridge::{
     hullyeah_condition_forma_mesh, ConditioningOp, ConditioningProvenance,
 };
@@ -101,6 +101,21 @@ pub struct ClothBindingSpec {
     pub gravity: [f32; 3],
     pub damping: f32,
     pub stiffness: f32,
+    /// Real Forma rest mesh positions converted to glTF/Studio Y-up meters for `TinyNedoClothAdapter`.
+    #[serde(default)]
+    pub rest_positions_yup: Vec<[f32; 3]>,
+    /// Real Forma triangulated cloth indices for `TinyNedoClothAdapter`.
+    #[serde(default)]
+    pub indices: Vec<u32>,
+}
+
+/// Live bone-aligned body collision capsule in Y-up meters shared with Studio's `TinyNedoClothAdapter`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyCapsuleSummary {
+    pub a: [f32; 3],
+    pub b: [f32; 3],
+    pub radius: f32,
 }
 
 /// Stable entity record inside [`UnifiedScene`] referencing its owning subsystem artifacts.
@@ -157,10 +172,16 @@ pub struct UnifiedScene {
     pub jolt_character: Option<JoltCharacterVirtual>,
     /// Optional Jolt articulated ragdoll bound to rig bones.
     pub jolt_ragdoll: Option<JoltRagdoll>,
+    /// Authoritative ground plane height (`Some(y)`) configured on `jolt_world`.
+    pub jolt_ground_y: Option<f32>,
+    /// Initial horizontal XZ origin of `jolt_character` for relative physics-driven root offset.
+    pub jolt_origin_xz: [f32; 2],
     /// Portable cloth binding specs exported to Studio / `TinyNedoClothAdapter`.
     pub cloth_bindings: BTreeMap<String, ClothBindingSpec>,
     /// Native pure-Rust XPBD soft-body instances synchronized with `UnifiedScene` entities.
     pub active_cloths: BTreeMap<String, XpbdSoftBody>,
+    /// Last evaluated timestamp for deterministic cloth scrub resets.
+    pub last_cloth_time_s: f32,
 }
 
 fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
@@ -222,8 +243,11 @@ impl UnifiedScene {
             jolt_world: None,
             jolt_character: None,
             jolt_ragdoll: None,
+            jolt_ground_y: None,
+            jolt_origin_xz: [0.0, 0.0],
             cloth_bindings: BTreeMap::new(),
             active_cloths: BTreeMap::new(),
+            last_cloth_time_s: -1.0,
         })
     }
 
@@ -907,6 +931,11 @@ impl UnifiedScene {
         );
         self.jolt_world = Some(world);
         self.jolt_character = Some(ch);
+        self.jolt_ground_y = Some(ground_y);
+        self.jolt_origin_xz = [0.0, 0.0];
+        if let Some(ref mut sim) = self.motion {
+            sim.enable_jolt_physics(ground_y);
+        }
     }
 
     /// Steps the attached JoltPhysics world & virtual character controller forward by `steps` fixed steps (`dt`).
@@ -972,6 +1001,15 @@ impl UnifiedScene {
             ..XpbdSoftBodyConfig::default()
         };
         let sb = XpbdSoftBody::from_forma_mesh(&poly, &pinned, cfg);
+        let rest_positions_yup: Vec<[f32; 3]> = poly.verts.iter().map(|&v| z_up_to_y_up(v)).collect();
+        let mut indices: Vec<u32> = Vec::with_capacity(poly.faces.len() * 6);
+        for fi in 0..poly.faces.len() {
+            for [a, b, c] in poly.triangulate_face(fi) {
+                indices.push(a as u32);
+                indices.push(b as u32);
+                indices.push(c as u32);
+            }
+        }
         let spec = ClothBindingSpec {
             entity_id: entity_id.to_string(),
             parent_bone: parent_bone.to_string(),
@@ -979,18 +1017,83 @@ impl UnifiedScene {
             gravity: [0.0, -9.81, 0.0],
             damping: 0.985,
             stiffness: 0.85,
+            rest_positions_yup,
+            indices,
         };
         self.cloth_bindings.insert(entity_id.to_string(), spec.clone());
         self.active_cloths.insert(entity_id.to_string(), sb);
+        self.last_cloth_time_s = -1.0;
         Ok(spec)
     }
 
+    /// Derives Forma Z-up sphere colliders along active character bones so XPBD cloth cannot penetrate the body.
+    pub fn compute_body_sphere_colliders(
+        poses: &BTreeMap<String, BoneWorldPose>,
+    ) -> Vec<XpbdSphereCollider> {
+        const BONE_RADII: &[(&str, f32)] = &[
+            ("pelvis", 0.14),
+            ("chest", 0.16),
+            ("head", 0.13),
+            ("thigh_l", 0.09),
+            ("thigh_r", 0.09),
+            ("arm_l", 0.07),
+            ("arm_r", 0.07),
+        ];
+        let mut out = Vec::with_capacity(BONE_RADII.len() * 2);
+        for &(bone, radius) in BONE_RADII {
+            if let Some(p) = poses.get(bone) {
+                let mid = p.world_head.lerp(p.world_tail, 0.5);
+                out.push(XpbdSphereCollider {
+                    center: mid.to_array(),
+                    radius,
+                });
+                if bone == "chest" || bone == "pelvis" {
+                    let upper = p.world_head.lerp(p.world_tail, 0.8);
+                    out.push(XpbdSphereCollider {
+                        center: upper.to_array(),
+                        radius: radius * 0.92,
+                    });
+                }
+            }
+        }
+        out
+    }
+
+    /// Derives Studio Y-up collision capsules along evaluated bones for `TinyNedoClothAdapter`.
+    pub fn compute_body_capsules_yup(
+        poses: &BTreeMap<String, BoneWorldPose>,
+    ) -> Vec<BodyCapsuleSummary> {
+        const BONE_RADII: &[(&str, f32)] = &[
+            ("pelvis", 0.14),
+            ("chest", 0.16),
+            ("head", 0.13),
+            ("thigh_l", 0.09),
+            ("thigh_r", 0.09),
+            ("arm_l", 0.07),
+            ("arm_r", 0.07),
+        ];
+        let to_yup = |v: Vec3| z_up_to_y_up(forma_core::math::Vec3::new(v.x as f64, v.y as f64, v.z as f64));
+        let mut out = Vec::with_capacity(BONE_RADII.len());
+        for &(bone, radius) in BONE_RADII {
+            if let Some(p) = poses.get(bone) {
+                out.push(BodyCapsuleSummary {
+                    a: to_yup(p.world_head),
+                    b: to_yup(p.world_tail),
+                    radius,
+                });
+            }
+        }
+        out
+    }
+
     /// Steps all attached XPBD cloth entities for `steps` fixed steps (`dt`), tracking their pinned
-    /// parent-bone displacement at `time_s` and returning the max cloth vertex displacement (meters).
+    /// parent-bone displacement at `time_s`, colliding against live body bone spheres, and resetting
+    /// deterministically when scrubbing backward in time.
     pub fn step_cloth(&mut self, time_s: f32, steps: usize, dt: f32) -> Result<f32, String> {
         if self.active_cloths.is_empty() {
             return Ok(0.0);
         }
+        let reset_needed = time_s <= 1e-4 || (self.last_cloth_time_s >= 0.0 && time_s + 1e-4 < self.last_cloth_time_s);
         let frame = self.evaluate_at(time_s)?;
         let rest_poses = self
             .rig
@@ -998,6 +1101,7 @@ impl UnifiedScene {
             .map(|r| r.evaluate())
             .transpose()?
             .unwrap_or_default();
+        let colliders = Self::compute_body_sphere_colliders(&frame.poses);
 
         let mut max_disp = 0.0f32;
         let ids: Vec<String> = self.active_cloths.keys().cloned().collect();
@@ -1016,6 +1120,18 @@ impl UnifiedScene {
             let Some(sb) = self.active_cloths.get_mut(&id) else {
                 continue;
             };
+            if reset_needed {
+                for (i, v) in poly.verts.iter().enumerate() {
+                    if i < sb.positions.len() {
+                        let p = [v.x as f32, v.y as f32, v.z as f32];
+                        sb.positions[i] = p;
+                        sb.prev_positions[i] = p;
+                    }
+                    if i < sb.velocities.len() {
+                        sb.velocities[i] = [0.0, 0.0, 0.0];
+                    }
+                }
+            }
             // Sync pinned vertices with parent bone displacement in Forma Z-up space.
             for &pi in &spec.pinned_vertices {
                 if pi < poly.verts.len() && pi < sb.positions.len() {
@@ -1027,9 +1143,11 @@ impl UnifiedScene {
                     ];
                     sb.positions[pi] = target;
                     sb.prev_positions[pi] = target;
+                    if pi < sb.velocities.len() {
+                        sb.velocities[pi] = [0.0, 0.0, 0.0];
+                    }
                 }
             }
-            let colliders: Vec<XpbdSphereCollider> = Vec::new();
             for _ in 0..steps.max(1) {
                 sb.step(dt, &colliders);
             }
@@ -1046,6 +1164,7 @@ impl UnifiedScene {
                 }
             }
         }
+        self.last_cloth_time_s = time_s;
         Ok(max_disp)
     }
 
@@ -1170,6 +1289,61 @@ impl UnifiedScene {
             if let Some(snap) = world.sample_interpolated(time_s.max(0.0)) {
                 let pose_map = SimulationWorld::snapshot_to_pose_map(&snap);
                 motion_applied_bones = rig.apply_bone_poses(&pose_map);
+            }
+        }
+
+        // Consume authoritative JoltPhysics outputs (ragdoll + ground/character controller)
+        // directly into the transient working rig so evaluated poses & rendered meshes reflect physics.
+        if let Some(ref mut rig) = working_rig {
+            if let (Some(ref ragdoll), Some(ref jw)) = (&self.jolt_ragdoll, &self.jolt_world) {
+                let rag_poses = ragdoll.to_pose_map(jw);
+                for (bone_name, (_pos_yup, rot_yup)) in rag_poses {
+                    if let Some(b) = rig.skeleton.bones.get_mut(&bone_name) {
+                        b.local_rot = rot_yup.normalize();
+                    }
+                }
+            }
+            if let Some(ref ch) = self.jolt_character {
+                let prelim_poses = rig.evaluate()?;
+                // Lowest foot/bone point in Forma Z-up space
+                let mut lowest_z = f32::INFINITY;
+                for (bname, wp) in &prelim_poses {
+                    if bname.starts_with("foot") || bname.starts_with("shin") {
+                        lowest_z = lowest_z.min(wp.world_head.z).min(wp.world_tail.z);
+                    }
+                }
+                if !lowest_z.is_finite() {
+                    for wp in prelim_poses.values() {
+                        lowest_z = lowest_z.min(wp.world_head.z).min(wp.world_tail.z);
+                    }
+                }
+                let root_name = if rig.skeleton.bones.contains_key("root") {
+                    Some("root".to_string())
+                } else {
+                    rig.skeleton
+                        .bones
+                        .iter()
+                        .find(|(_, b)| b.parent.is_none())
+                        .map(|(k, _)| k.clone())
+                };
+                if let Some(rname) = root_name {
+                    if let Some(root_bone) = rig.skeleton.bones.get_mut(&rname) {
+                        // Authoritative Jolt ground plane height & horizontal displacement -> Forma Z-up
+                        let target_foot_z = ch.foot_y();
+                        let jolt_dx = ch.position.x - self.jolt_origin_xz[0];
+                        let jolt_dy = -(ch.position.z - self.jolt_origin_xz[1]);
+                        if lowest_z.is_finite() {
+                            let dz = target_foot_z - lowest_z;
+                            if self.jolt_ground_y.is_some() && dz.abs() > 1e-4 {
+                                root_bone.local_pos.z += dz;
+                            }
+                        }
+                        if jolt_dx.abs() > 1e-4 || jolt_dy.abs() > 1e-4 {
+                            root_bone.local_pos.x += jolt_dx;
+                            root_bone.local_pos.y += jolt_dy;
+                        }
+                    }
+                }
             }
         }
 

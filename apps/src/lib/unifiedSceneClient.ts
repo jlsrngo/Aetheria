@@ -76,6 +76,12 @@ export interface RigHygieneReport {
   issues: string[];
 }
 
+export interface BodyCapsuleSummary {
+  a: [number, number, number];
+  b: [number, number, number];
+  radius: number;
+}
+
 export interface RawClothBindingSpec {
   entityId?: string;
   parentBone?: string;
@@ -89,6 +95,8 @@ export interface RawClothBindingSpec {
   gravity: [number, number, number];
   damping: number;
   stiffness: number;
+  restPositionsYup?: [number, number, number][];
+  indices?: number[];
 }
 
 export interface UnifiedBuildResponse {
@@ -117,6 +125,7 @@ export interface UnifiedEvaluateResponse {
   footY: number;
   clothMaxDisplacement: number;
   clothBindings: RawClothBindingSpec[];
+  bodyCapsules?: BodyCapsuleSummary[];
 }
 
 export type UnifiedRenderBackend = "wgpu" | "jolteon";
@@ -187,44 +196,74 @@ export function toClothBindingSpec(raw: RawClothBindingSpec): ClothBindingSpec {
  */
 export function createClothPreviewSolver(raw: RawClothBindingSpec): {
   adapter: TinyNedoClothAdapter;
-  stepPreview: (dt: number, windX?: number) => SoftBodyFrameState;
+  stepPreview: (dt: number, windX?: number, capsules?: BodyCapsuleSummary[]) => SoftBodyFrameState;
 } {
   const spec = toClothBindingSpec(raw);
-  const cols = 4;
-  const rows = 5;
-  const positions = new Float32Array(cols * rows * 3);
-  const indices: number[] = [];
-  const topPins: number[] = [];
-  for (let r = 0; r < rows; r++) {
-    for (let c = 0; c < cols; c++) {
-      const idx = r * cols + c;
-      positions[idx * 3] = (c / (cols - 1) - 0.5) * 0.44;
-      positions[idx * 3 + 1] = 1.38 - (r / (rows - 1)) * 0.68;
-      positions[idx * 3 + 2] = -0.22;
-      if (r === 0) topPins.push(idx);
+  let positions: Float32Array;
+  let indices: Uint32Array;
+  let pinnedVertices = spec.pinnedVertices;
+
+  if (
+    raw.restPositionsYup &&
+    raw.restPositionsYup.length >= 3 &&
+    raw.indices &&
+    raw.indices.length >= 3
+  ) {
+    // Use authoritative Forma cloth mesh exported directly from Rust UnifiedScene.
+    positions = new Float32Array(raw.restPositionsYup.length * 3);
+    for (let i = 0; i < raw.restPositionsYup.length; i++) {
+      const p = raw.restPositionsYup[i];
+      positions[i * 3] = p[0];
+      positions[i * 3 + 1] = p[1];
+      positions[i * 3 + 2] = p[2];
     }
-  }
-  for (let r = 0; r < rows - 1; r++) {
-    for (let c = 0; c < cols - 1; c++) {
-      const a = r * cols + c;
-      const b = a + 1;
-      const d = (r + 1) * cols + c;
-      const e = d + 1;
-      indices.push(a, d, b, b, d, e);
+    indices = new Uint32Array(raw.indices);
+    if (pinnedVertices.length === 0) {
+      pinnedVertices = [0];
     }
+  } else {
+    // Fallback procedural cloth grid only when caller omits Forma mesh geometry.
+    const cols = 4;
+    const rows = 5;
+    positions = new Float32Array(cols * rows * 3);
+    const idxList: number[] = [];
+    const topPins: number[] = [];
+    for (let r = 0; r < rows; r++) {
+      for (let c = 0; c < cols; c++) {
+        const idx = r * cols + c;
+        positions[idx * 3] = (c / (cols - 1) - 0.5) * 0.44;
+        positions[idx * 3 + 1] = 1.38 - (r / (rows - 1)) * 0.68;
+        positions[idx * 3 + 2] = -0.22;
+        if (r === 0) topPins.push(idx);
+      }
+    }
+    for (let r = 0; r < rows - 1; r++) {
+      for (let c = 0; c < cols - 1; c++) {
+        const a = r * cols + c;
+        const b = a + 1;
+        const d = (r + 1) * cols + c;
+        const e = d + 1;
+        idxList.push(a, d, b, b, d, e);
+      }
+    }
+    indices = new Uint32Array(idxList);
+    pinnedVertices = topPins;
   }
+
   const adapter = new TinyNedoClothAdapter(
-    { ...spec, pinnedVertices: topPins },
+    { ...spec, pinnedVertices },
     positions,
-    new Uint32Array(indices)
+    indices
   );
   return {
     adapter,
-    stepPreview: (dt: number, windX = 0.0) =>
+    stepPreview: (dt: number, windX = 0.0, capsules?: BodyCapsuleSummary[]) =>
       adapter.step(
         dt,
         undefined,
-        [{ a: [0, 0.9, 0], b: [0, 1.4, 0], radius: 0.16 }],
+        capsules && capsules.length > 0
+          ? capsules
+          : [{ a: [0, 0.9, 0], b: [0, 1.4, 0], radius: 0.16 }],
         [windX, 0, -0.35]
       ),
   };

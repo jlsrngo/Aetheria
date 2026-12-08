@@ -6,8 +6,8 @@
 
 use crate::paths::{contains_path, gen_id, resolve_workspace_root};
 use crate::studio::unified_scene::{
-    CharacterActionKind, CharacterActionSequence, CharacterActionStep, ClothBindingSpec,
-    RenderBackend, UnifiedScene,
+    BodyCapsuleSummary, CharacterActionKind, CharacterActionSequence, CharacterActionStep,
+    ClothBindingSpec, RenderBackend, UnifiedScene,
 };
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
@@ -160,6 +160,7 @@ pub struct UnifiedEvaluateResponse {
     pub foot_y: f32,
     pub cloth_max_displacement: f32,
     pub cloth_bindings: Vec<ClothBindingSpec>,
+    pub body_capsules: Vec<BodyCapsuleSummary>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -371,6 +372,7 @@ pub async fn handle_unified_evaluate(Json(req): Json<UnifiedEvaluateRequest>) ->
             })
             .collect();
 
+        let body_capsules = UnifiedScene::compute_body_capsules_yup(&frame.poses);
         Ok(UnifiedEvaluateResponse {
             scene_id: req.scene_id,
             time_s: frame.time_s,
@@ -381,6 +383,7 @@ pub async fn handle_unified_evaluate(Json(req): Json<UnifiedEvaluateRequest>) ->
             foot_y,
             cloth_max_displacement,
             cloth_bindings: scene.cloth_bindings.values().cloned().collect(),
+            body_capsules,
         })
     })
     .await;
@@ -661,6 +664,8 @@ mod tests {
         assert_eq!(build_json["data"]["clothBindings"].as_array().unwrap().len(), 1);
         assert_eq!(build_json["data"]["clothBindings"][0]["entityId"], "cloak");
         assert!(!build_json["data"]["clothBindings"][0]["pinnedVertices"].as_array().unwrap().is_empty());
+        assert!(!build_json["data"]["clothBindings"][0]["restPositionsYup"].as_array().unwrap().is_empty());
+        assert!(!build_json["data"]["clothBindings"][0]["indices"].as_array().unwrap().is_empty());
 
         // 2. Evaluate at t=0.0 and t=1.5 with Jolt physics + XPBD cloth stepping
         let eval_payload = serde_json::json!({
@@ -683,6 +688,7 @@ mod tests {
         assert_eq!(eval_json["data"]["partCount"], 17);
         assert!(eval_json["data"]["bonePoses"]["root"].is_object());
         assert!(eval_json["data"]["clothMaxDisplacement"].as_f64().unwrap() > 0.0);
+        assert!(!eval_json["data"]["bodyCapsules"].as_array().unwrap().is_empty());
 
         // 3. Render PNG preview frame via wgpu backend
         let render_payload = serde_json::json!({

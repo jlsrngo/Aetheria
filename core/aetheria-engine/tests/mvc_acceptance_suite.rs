@@ -162,7 +162,8 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         "AT-06 look_at must visibly rotate head bone (rad={head_yaw_diff:.4})"
     );
 
-    // AT-07: Physics (Jolt pure-Rust adapter) enforces gravity, ground contact, and obstacle collision
+    // AT-07: Physics (Jolt pure-Rust adapter) enforces gravity, ground contact, obstacle collision,
+    // AND feeds authoritative ground height & travel back into evaluated character poses & mesh.
     if let Some(ref mut jw) = scene.jolt_world {
         jw.add_body(BodyCreationSettings::static_box(
             "obstacle_crate",
@@ -176,14 +177,63 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     assert_eq!(ground_state, GroundState::OnGround, "AT-07 character must land on ground");
     assert!(foot_y.abs() < 0.03, "AT-07 foot_y must lock to y=0 ground, got {foot_y:.4}");
 
-    // AT-08: Cloth simulation (`cloak` XPBD soft-body + portable ClothBindingSpec) reacts to motion
-    assert!(scene.cloth_bindings.contains_key("cloak"), "AT-08 portable ClothBindingSpec exported");
+    let f_ground0 = scene.evaluate_at(0.1).expect("eval at ground_y=0");
+    let min_y_ground0 = f_ground0.parts["foot_l"]
+        .mesh_data
+        .vertices
+        .iter()
+        .map(|v| v.pos[1])
+        .fold(f32::INFINITY, f32::min);
+    let mut elevated_scene = UnifiedScene::build_canonical_humanoid("jolt_elevated_check")
+        .expect("build elevated jolt check scene");
+    elevated_scene.enable_jolt_ground_physics(0.35);
+    let (gs_up, foot_y_up, _) = elevated_scene
+        .step_jolt_physics(90, 1.0 / 60.0, Vec3::ZERO)
+        .expect("AT-07 elevated jolt step");
+    assert_eq!(gs_up, GroundState::OnGround);
+    assert!((foot_y_up - 0.35).abs() < 0.03, "elevated foot_y={foot_y_up:.4}");
+    let f_ground_up = elevated_scene.evaluate_at(0.1).expect("eval at ground_y=0.35");
+    let min_y_up = f_ground_up.parts["foot_l"]
+        .mesh_data
+        .vertices
+        .iter()
+        .map(|v| v.pos[1])
+        .fold(f32::INFINITY, f32::min);
+    assert!(
+        min_y_up - min_y_ground0 > 0.25,
+        "AT-07 Jolt ground height must genuinely drive evaluated character mesh (y0={min_y_ground0:.3}, y_up={min_y_up:.3})"
+    );
+
+    // AT-08: Cloth simulation (`cloak` XPBD soft-body + real Forma mesh + body colliders + scrub determinism)
+    let cloak_spec = scene
+        .cloth_bindings
+        .get("cloak")
+        .expect("AT-08 portable ClothBindingSpec exported");
+    assert!(
+        !cloak_spec.rest_positions_yup.is_empty() && !cloak_spec.indices.is_empty(),
+        "AT-08 ClothBindingSpec must export real Forma cloak geometry"
+    );
+    let body_colliders = UnifiedScene::compute_body_sphere_colliders(&f_walk.poses);
+    assert!(
+        body_colliders.len() >= 7,
+        "AT-08 cloth simulation must collide against live body bone spheres"
+    );
     let cloth_disp = scene
         .step_cloth(1.75, 25, 1.0 / 60.0)
         .expect("AT-08 cloth step");
     assert!(
         cloth_disp > 0.01,
         "AT-08 cloak must dynamically react to character movement & gravity (disp={cloth_disp:.4})"
+    );
+    let cloth_scrub_back_a = scene
+        .step_cloth(0.0, 5, 1.0 / 60.0)
+        .expect("AT-08 deterministic scrub reset A");
+    let cloth_scrub_back_b = scene
+        .step_cloth(0.0, 5, 1.0 / 60.0)
+        .expect("AT-08 deterministic scrub reset B");
+    assert!(
+        (cloth_scrub_back_a - cloth_scrub_back_b).abs() < 1e-5,
+        "AT-08 scrubbing backward to t=0 must reset deterministically ({cloth_scrub_back_a} vs {cloth_scrub_back_b})"
     );
 
     // AT-09: Material Core bakes distinct PBR maps (skin, eyes, hair, shirt, pants, shoes, cloak)

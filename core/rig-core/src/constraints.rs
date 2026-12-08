@@ -218,30 +218,11 @@ fn solve_fabrik_on_skeleton(
             pts[i + 1] = pts[i] + d * lengths[i];
         }
     } else {
-        for _ in 0..24 {
-            if (pts[n] - eff_target).length() <= 1e-4 {
-                break;
-            }
-            pts[n] = eff_target;
-            for i in (0..n).rev() {
-                let d = (pts[i] - pts[i + 1]).normalize_or_zero();
-                let d = if d.length_squared() > 1e-8 {
-                    d
-                } else {
-                    Vec3::Z
-                };
-                pts[i] = pts[i + 1] + d * lengths[i];
-            }
-            pts[0] = root;
-            for i in 0..n {
-                let d = (pts[i + 1] - pts[i]).normalize_or_zero();
-                let d = if d.length_squared() > 1e-8 {
-                    d
-                } else {
-                    Vec3::Z
-                };
-                pts[i + 1] = pts[i] + d * lengths[i];
-            }
+        // Delegate runtime FABRIK solving to BoneDry's `bonedry-solve` backend via `bonedry_bridge`.
+        let (solved_pts, _err_m, _reachable) =
+            crate::bonedry_bridge::solve_cone_limited_fabrik_chain(&pts, eff_target, None, 32);
+        if solved_pts.len() == pts.len() {
+            pts = solved_pts;
         }
         // Optional pole-vector bend hint for 2+ bone chains
         if let (Some(pole_pt), true) = (pole, n >= 2) {

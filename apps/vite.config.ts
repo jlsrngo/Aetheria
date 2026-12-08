@@ -1,13 +1,53 @@
 import { execSync } from 'node:child_process'
-import { readFileSync, realpathSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, realpathSync } from 'node:fs'
+import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, type Plugin } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
 // Resolve canonical realpath so Windows directory junctions (e.g. ArunakiNexus -> Aetheria)
 // do not cause Rollup to emit relative paths like "../../Aetheria/apps/index.html".
 const APP_ROOT = realpathSync(fileURLToPath(new URL('.', import.meta.url)))
+const TINY_NEDO_ROOT = path.join(APP_ROOT, 'src', 'lib', 'physics', 'tinyNedo')
+
+function tinyNedoAssetsPlugin(): Plugin {
+  return {
+    name: 'aetheria-tinynedo-assets',
+    configureServer(server) {
+      server.middlewares.use('/tinyNedo', (req, res, next) => {
+        const reqPath = (req.url || '').split('?')[0].replace(/^\/+/, '')
+        if (!reqPath || reqPath.includes('..')) return next()
+        const fullPath = path.join(TINY_NEDO_ROOT, reqPath)
+        if (!fullPath.startsWith(TINY_NEDO_ROOT) || !existsSync(fullPath)) return next()
+        const ext = path.extname(fullPath).toLowerCase()
+        const contentType =
+          ext === '.wgsl'
+            ? 'text/plain; charset=utf-8'
+            : ext === '.json'
+              ? 'application/json; charset=utf-8'
+              : 'application/octet-stream'
+        res.setHeader('Content-Type', contentType)
+        res.end(readFileSync(fullPath))
+      })
+    },
+    generateBundle() {
+      for (const subdir of ['shaders', 'weights']) {
+        const dirPath = path.join(TINY_NEDO_ROOT, subdir)
+        if (!existsSync(dirPath)) continue
+        for (const entry of readdirSync(dirPath, { withFileTypes: true })) {
+          if (!entry.isFile()) continue
+          const fullPath = path.join(dirPath, entry.name)
+          this.emitFile({
+            type: 'asset',
+            fileName: `tinyNedo/${subdir}/${entry.name}`,
+            source: readFileSync(fullPath),
+          })
+        }
+      }
+    },
+  }
+}
 
 // No cwd: git searches upward itself, so this works whether vite is invoked from the repo
 // root or from apps/web. Shortcut: reading git at config load assumes a .git is reachable -
@@ -23,7 +63,7 @@ const git = (cmd: string) => {
 export default defineConfig({
   root: APP_ROOT,
   base: './',
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), tinyNedoAssetsPlugin()],
   optimizeDeps: {
     include: [
       'react',

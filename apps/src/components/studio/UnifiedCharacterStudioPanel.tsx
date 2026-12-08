@@ -46,6 +46,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const clothSolverRef = useRef<ReturnType<typeof createClothPreviewSolver> | null>(null);
+  const bodyCapsulesRef = useRef<UnifiedEvaluateResponse["bodyCapsules"]>(undefined);
 
   const handleBuild = useCallback(async () => {
     setBuilding(true);
@@ -109,7 +110,11 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         return next >= duration ? 0 : next;
       });
       if (clothEnabled && clothSolverRef.current) {
-        const st = clothSolverRef.current.stepPreview(dt, Math.sin(now * 0.003) * 0.25);
+        const st = clothSolverRef.current.stepPreview(
+          dt,
+          Math.sin(now * 0.003) * 0.25,
+          bodyCapsulesRef.current
+        );
         setClothSimDisp(st.maxDisplacement);
       }
       rafId = window.requestAnimationFrame(tick);
@@ -145,6 +150,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           }),
         ]);
         setEvalState(ev);
+        bodyCapsulesRef.current = ev.bodyCapsules;
         setPreviewSrc(`data:image/png;base64,${rendered.pngBase64}`);
         setRenderMeta(`${rendered.backend} · ${rendered.width}×${rendered.height} · ${rendered.renderMs}ms`);
         setErrorMsg(null);
