@@ -6,7 +6,7 @@ This document defines the single authoritative runtime for mutable 3D scene stat
 
 ```mermaid
 flowchart LR
-    NL["Prompt / CharacterSpecIr / ConstructionIr"] --> CS["Construction Planner (universal_construction)"]
+    NL["Intent / ConstructionIr / Forma-Pipe"] --> CS["Construction Planner (universal_construction)"]
     MO["SceneMotionIntent -> motion_orchestrator"] -->|Typed UniversalMotionDoc Adapter| US
     CK["compositional_kernel (/api/studio/kernels/evaluate)"] -->|Delegates via from_forma_script| US
 
@@ -24,7 +24,7 @@ flowchart LR
 
 | Entry Point / Route | Role | Scene State Owner | Motion / Physics Evaluator | Rig / Skinning Evaluator | Material Evaluator | Render / Export Consumer |
 |---|---|---|---|---|---|---|
-| `POST /api/studio/unified/build` | Production 3D scene construction (`CharacterSpecIr`, `ConstructionIr`, or prompt) | `UnifiedScene` (in `scene_registry()`) | `SimulationWorld` + `JoltPhysicsSystem` + `XpbdSoftBody` | `RigSystem` via `UnifiedScene::evaluate_at` | `MaterialSystem` via `UnifiedScene::bake_materials` | `wgpu RigRenderer`, `JolteonCpu`, WebGL2 snapshot, GLB |
+| `POST /api/studio/unified/build` | Production 3D scene construction (`ConstructionIr` + optional `rigScript`, `materialDoc`, `stylePack`, action `sequence`/`prompt`) | `UnifiedScene` (in `scene_registry()`) | `SimulationWorld` + `JoltPhysicsSystem` + `XpbdSoftBody` | `RigSystem` via `UnifiedScene::evaluate_at` | `MaterialSystem` via `UnifiedScene::bake_materials` | `wgpu RigRenderer`, `JolteonCpu`, WebGL2 snapshot, GLB |
 | `POST /api/studio/unified/{evaluate,mesh,render,pick,edit,export}` | Production 3D evaluation, live gizmo editing, ray-picking, rendering, export | Same `UnifiedScene` (`scene_id`) | `UnifiedScene::step_jolt_physics`, `step_cloth`, `evaluate_at` | `UnifiedScene::evaluate_at` | `UnifiedScene::baked_materials` | `RigRenderer` / `JolteonCpu` / `LoadedGltfModel`-validated GLB |
 | `POST /api/studio/kernels/evaluate` (`compositional_kernel.rs`) | Thin 4-kernel transactional adapter (Forma/Rig/Motion/Material scripts) | Ephemeral `UnifiedScene` (`from_forma_script`) | Delegated to `UnifiedScene::set_motion_doc` + `evaluate_at` | Delegated to `UnifiedScene::set_rig_script` + `evaluate_at` | Delegated to `UnifiedScene::set_material_doc` + `bake_materials` | Returns `CompositionalSceneResponse` projected from `EvaluatedSceneFrame` |
 | `motion_orchestrator::orchestrate_motion` | Universal Motion intent compiler & conflict coordinator | Stateless compiler (`UniversalMotionDoc`) | Compiles normalized `UniversalMotionDoc`; 3D scenes consume via `UnifiedScene::apply_orchestrated_motion` | Consumed by `UnifiedScene::evaluate_at` for 3D actors | N/A | Consumed by `UnifiedScene` (3D) or `universal_interpreter` (2D/HTML/SVG/film) |
@@ -42,4 +42,4 @@ flowchart LR
 
 - **`universal_interpreter.rs` (2D/HTML/SVG/Film)** is intentionally retained as a separate domain for web motion-graphics & film compilation. It does not own mutable 3D `UnifiedScene` state.
 - **`compositional_kernel.rs`** was consolidated from an independent evaluation pipeline into a thin adapter over `UnifiedScene` (enforced by `runtime_authority_and_character_benchmark_e2e.rs`).
-- **Character generation migration:** Hardcoded character preset files (`presets/characters/*.json`) and the `archetype` selector were removed in favor of the versioned generative `CharacterSpecIr` (`version = "1.0"`) with strict `[CHECK]` validation and zero silent fallbacks.
+- **Single Universal Construction Path:** The separate character-only `character_spec.rs` (`CharacterSpecIr`) path has been fully retired and deleted in accordance with `docs/CONSTRUCTION.md` and `docs/UNIVERSAL-PIPELINE-GAP-AUDIT.md`. All 3D object domains (organic characters, clothing, sculpted props, and hard-surface mechanical assemblies) flow through `ConstructionIr -> Forma/Sculta/Loverocks -> Hullyeah -> Material Core -> Rig Core -> Motion/Jolt/XPBD -> UnifiedScene::from_universal_scene`.

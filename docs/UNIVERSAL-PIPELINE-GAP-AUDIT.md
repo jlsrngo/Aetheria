@@ -2,6 +2,7 @@
 
 **Tanggal:** 2026-12-08  
 **Baseline Commit:** `b93a13d` (`main`, pasca-sync `wrong-nebula/sculta@badf9ba`)  
+**Status Pelaksanaan:** **SELESAI (Batch 1–4 terverifikasi; `character_spec.rs` dihapus total)**  
 **Kontrak Rujukan:** [`ARCHITECTURE.md`](ARCHITECTURE.md), [`CONSTRUCTION.md`](CONSTRUCTION.md), [`FORMA.md`](FORMA.md), [`MATERIAL.md`](MATERIAL.md), [`RIG.md`](RIG.md), [`MOTION.md`](MOTION.md), [`RENDER.md`](RENDER.md), [`STUDIO.md`](STUDIO.md)
 
 ---
@@ -81,31 +82,28 @@ Semua temuan berikut diverifikasi langsung dari source code dan perbandingan vis
 
 ---
 
-## 5. Roadmap Perbaikan (Satu Jalur Universal + Aktivasi Penuh 8 Engine)
+## 5. Status Pelaksanaan Roadmap (Batch 1–4 — SELESAI)
 
-Urutan eksekusi yang disarankan (1 batch = 1 fokus terverifikasi, tanpa menambah kernel baru dan tanpa hardcode karakter):
+Seluruh 4 batch diselesaikan dan diverifikasi pada 1 jalur Universal tunggal tanpa menambah kernel baru dan tanpa jalur khusus karakter:
 
-### Batch 1 — Aktifkan Pipeline Universal Otomatis di `UnifiedScene` & Perbaiki Bug Kritis
-- Pastikan `UnifiedScene` menjalankan tahap pasca-konstruksi secara konsisten untuk **semua objek** (bukan hanya karakter):
-  - Opsi conditioning default yang bersih (repair topologi + optional Hullyeah/fairing untuk mesh organik tanpa merusak sudut tajam mekanikal).
-  - Auto-bake `MaterialSystem` saat `material_doc` disetel dan siap dirender (atau validasi eksplisit sebelum render agar tidak diam-diam jatuh ke warna datar tanpa tekstur).
-  - Sambungkan `self.face_look` / parameter `StylePack` ke overrides `bake_part_with_material_system()` agar gaya visual (storybook, anime, semi-realistic) benar-benar memengaruhi tekstur yang di-bake.
-- Perbaiki bug langsung pada anchor wajah, posisi mata, dan clipping bahu bila masih ada fixture yang memakainya selama masa transisi.
+### Batch 1 — Pipeline Universal Otomatis di `UnifiedScene` (**SELESAI**)
+- `UnifiedScene::from_universal_scene(...)` menjadi konstruktor otoritatif tunggal yang mengeksekusi `ConstructionIr -> Forma/Sculta/Loverocks -> Hullyeah -> Rig/BoneDry -> Material/TextureCraft -> Jolt/XPBD` dengan auto-propagasi `ConditioningProvenance` dan auto-bake `MaterialSystem` (0 silent flat fallback).
+- `StylePack::face_style -> FaceLook` tersambung langsung ke `forma_texture_painter::bake_part_with_material_system_ext()` (mengendalikan `iris_color`/`iris_dark`/`iris_glow`, `lash_color`, `brow_color`, `blush_color`, `blush_strength`, dan `anchor_scale`) dan otomatis re-bake saat `apply_style_pack()` dipanggil.
+- `character_preview.rs` mendelegasikan conditioning ke `hullyeah_bridge::hullyeah_condition_forma_mesh` (`ConditioningOp::{Fair, SmoothSubsurf}`) tanpa duplikasi logika conditioning.
 
-### Batch 2 — Ekspos Penuh Kemampuan Forma/Sculta & Loverocks ke `ConstructionIr` / `planner.rs`
-- Perluas `GeometryIntent` & `ModifierOp` di `core/aetheria-engine/src/studio/universal_construction/{ir,grammar,planner}.rs` agar 100% generik dan mengekspos kemampuan kernel yang sudah ada:
-  - **Loverocks SDF & Sculpt:** `sdf_boolean_blend`, `extract_sdf_field`, serta `deform("inflate" | "grab" | "pinch" | "flatten" | "crease" | "smooth" | "noise", ...)`.
-  - **Forma Enhanced Surfaces:** `dynamic_ribbon` (pita, helai rambut, tali, kerah), `conformal_patch` (ornamen menempel permukaan), `tapered_capsule`, dan `open_sheet` dengan ketebalan (`solidify`).
-  - **Sculta `badf9ba` Features:** `vcolor` / `bake_color` (`COLOR_0`), `pivot(...)`, bare `smooth(angle)`/`flat()`, dan `union([...])`.
-  - **Hullyeah Conditioning Stage dalam `ConstructionIr`:** Izinkan komponen atau scene mendeklarasikan tahap conditioning (`repair`, `fair`, `isotropic_remesh`, `quadrify`, `simplify_planar`) sebagai bagian standar dari rencana konstruksi.
+### Batch 2 — Ekspos Penuh Forma/Sculta, Loverocks & Hullyeah ke `ConstructionIr` / `planner.rs` (**SELESAI**)
+- **Loverocks SDF & Sculpt:** `GeometryIntent::{SdfBlend, SdfHalfspace}` (`sdf_boolean_blend`, `extract_sdf_field` + `smooth_halfspace_sdf`) serta `ModifierOp::{Sculpt, NoiseDisplace, WorleyDisplace}` (`Inflate`, `Grab`, `Pinch`, `Flatten`, `Crease`, `Smooth`, FBM noise, Worley cellular).
+- **Forma Enhanced Surfaces:** `GeometryIntent::{DynamicRibbon, ConformalPatch, TaperedCapsule, OpenSheet}` dengan materialisasi native di `grammar.rs`/`planner.rs` sebelum seluruh modifier Forma-Pipe berjalan.
+- **Sculta `badf9ba` Features:** `GeometryIntent::UnionAll` (`union([...])`), `ModifierOp::{VertexColor, Pivot, SmoothNormals, FlatNormals}`.
+- **Hullyeah Conditioning Stage dalam `ConstructionIr`:** `ModifierOp::Condition { stage: ConditioningStage::{Repair, Fair, SmoothSubsurf, IsotropicRemesh, VoxelRemesh, Quadrify, SimplifyPlanar} }` otomatis dieksekusi di `planner.rs` dengan `ConditioningProvenance` tercatat di `SceneEntity`.
 
-### Batch 3 — Hapus Jalur Khusus Karakter & Satukan ke 1 Jalur Universal
-- Pensiunkan jalur khusus `character_spec.rs` / `UnifiedScene::from_character_spec()` serta jalur legacy `character_preview.rs` / `unified_anime_base.rs` setelah seluruh fitur generiknya (conditioning, planar/anchored UV, GVB arbitrary rigging) hidup sepenuhnya di `UnifiedScene::from_construction_ir()` + `Forma-Pipe` + `Material-Lang` + `Rig-Lang`.
-- Authoring objek kompleks (termasuk karakter, busana berlapis, rambut, aksesori, prop, lingkungan) dilakukan melalui **komposisi Universal** (AI/planner/user menyusun `ConstructionIr` / `Forma-Pipe` + `Material-Lang` + `Rig-Lang` secara bebas), bukan lewat parser `if lower.contains(...)` khusus karakter di Rust.
+### Batch 3 — Penghapusan Total `character_spec.rs` & Penyatuan Jalur Universal (**SELESAI**)
+- `core/aetheria-engine/src/studio/universal_construction/character_spec.rs` dan `core/aetheria-engine/tests/generative_character_spec_e2e.rs` **dihapus total**.
+- `UnifiedScene`, `/api/studio/unified/build` (mendukung `constructionIr + rigScript + materialDoc + stylePack` langsung), `rig_studio.rs`, `mvc_acceptance_suite.rs`, `style_data_driven_e2e.rs`, dan `runtime_authority_and_character_benchmark_e2e.rs` seluruhnya beroperasi pada 1 jalur Universal murni (`ConstructionIr -> UnifiedScene::from_universal_scene`).
 
-### Batch 4 — Verifikasi Kualitas End-to-End pada 1 Jalur Universal
-- Bangun uji kualitas lintas domain (karakter organik berlapis, prop/aksesori detail, objek mekanikal) **100% melalui jalur Universal tunggal** (`ConstructionIr` / `Forma-Pipe` -> Forma + Loverocks -> Hullyeah -> TextureCraft -> BoneDry -> Jolt -> `AetheriaWgpu` NprV3 & `JolteonCpu`).
-- Validasi tidak ada regresi topologi (`watertight`, `non_manifold_edges == 0`), rigging hygiene (`bonedry-lint` 0 error), tekstur ter-bake penuh (0 silent flat fallback), dan verifikasi visual langsung.
+### Batch 4 — Verifikasi Kualitas E2E Lintas Domain (**SELESAI**)
+- Ditambahkan `core/aetheria-engine/tests/universal_pipeline_e2e.rs` yang membuktikan 3 domain penuh (**karakter organik berlapis**, **prop sculpt SDF/Noise/Worley/VertexColor**, dan **rakitan mekanikal hard-surface**) berjalan 100% melalui 1 jalur Universal tunggal dengan semua 8 engine aktif.
+- Hasil verifikasi Rust: `hullyeah_bridge` (`1/1`), `universal_pipeline_e2e` (`2/2`), `mvc_acceptance_suite` (`1/1`), `runtime_authority_and_character_benchmark_e2e` (`2/2`), `style_data_driven_e2e` (`4/4`), `unified_kernel_e2e` (`2/2`), `compositional_kernel_e2e` (`4/4`), dan `unified_scene_bridge::tests` (`1/1`) — **semua PASS (0 gagal)**.
 
 ---
 
