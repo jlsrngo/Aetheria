@@ -112,7 +112,10 @@ pub use control_rig::{
     ControlRigKeyframe, ControlRigPose, LegControl, CHANNEL_ACCESSOR_IDS,
 };
 pub use custom_bone_channels::{BoneAxis, CustomBoneChannelDef};
-pub use face_atlas::{rasterize_face_rgba, supported_expressions, FaceState, GlassesStyle, Viseme};
+pub use face_atlas::{
+    rasterize_face_rgba, resolve_face_preset_look, supported_expressions, FaceLook, FaceState,
+    GlassesStyle, Viseme,
+};
 pub use fcurve::{eval_cubic_bezier, eval_fcurve_ease};
 pub use gbuffer_pass::compute_connected_component_ids;
 pub use gltf_actor::emit_gltf_actor;

@@ -498,6 +498,7 @@ impl UnifiedAnimeRig {
                     blush_strength: 0.45,
                     brow_angle: 0.0,
                     mouth_shape: morphs.mouth_shape.clone().unwrap_or_else(|| "smile".into()),
+                    face_look: None,
                 },
             ],
         };

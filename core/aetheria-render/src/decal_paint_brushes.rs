@@ -131,6 +131,7 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             blush_strength,
             brow_angle,
             mouth_shape: _,
+            face_look,
         } => {
             parse_hex_color(iris_color, &format!("{prefix}.irisColor"))?;
             if !lash_weight.is_finite() || *lash_weight < 0.2 || *lash_weight > 4.0 {
@@ -141,6 +142,9 @@ pub(crate) fn validate_painterly_op(op: &PaintOp, prefix: &str) -> Result<Option
             }
             if !brow_angle.is_finite() || *brow_angle < -35.0 || *brow_angle > 35.0 {
                 return Err(format!("[CHECK] {prefix}.browAngle must be in [-35; 35] deg"));
+            }
+            if let Some(ref fl) = face_look {
+                fl.validate()?;
             }
             Ok(Some(1))
         }
@@ -300,12 +304,23 @@ pub(crate) fn execute_painterly_op(
             blush_strength,
             brow_angle,
             mouth_shape,
+            face_look,
         } => {
             let (wf, hf) = (pm.width() as f32, pm.height() as f32);
             let s = wf.min(hf);
-            let iris_c = parse_hex_color(iris_color, "face.irisColor")?;
+            let mut resolved = face_look.clone().unwrap_or_default();
+            let has_explicit_iris_ratio = resolved.iris_ratio.is_some();
+            let preset_base = crate::face_atlas::resolve_face_preset_look(eye_style);
+            resolved.merge_missing(&preset_base);
+
+            let iris_hex_eff = resolved
+                .iris_hex
+                .as_deref()
+                .unwrap_or(iris_color.as_str());
+            let iris_c = parse_hex_color(iris_hex_eff, "face.irisColor")?;
+            let ink_rgb = resolved.parsed_lid_ink_u8().unwrap_or([32, 24, 38]);
             let mut ink_p = Paint::default();
-            ink_p.set_color_rgba8(32, 24, 38, 255);
+            ink_p.set_color_rgba8(ink_rgb[0], ink_rgb[1], ink_rgb[2], 255);
             ink_p.anti_alias = true;
             let mut white_p = Paint::default();
             white_p.set_color_rgba8(252, 250, 254, 255);
@@ -314,71 +329,117 @@ pub(crate) fn execute_painterly_op(
             iris_p.set_color(iris_c);
             iris_p.anti_alias = true;
 
-            if *blush_strength > 0.01 {
-                let alpha = (*blush_strength * 0.45 * 255.0).round() as u8;
+            let eff_blush_str = resolved.blush_strength.unwrap_or(*blush_strength);
+            let blush_rx = s * resolved.blush_radius.unwrap_or(0.09);
+            let blush_ry = if face_look.as_ref().and_then(|f| f.blush_radius).is_some() {
+                blush_rx * 0.72
+            } else {
+                blush_rx * 0.5
+            };
+            if eff_blush_str > 0.01 {
+                let alpha = (eff_blush_str * 0.45 * 255.0).round() as u8;
+                let blush_rgb = resolved.parsed_blush_u8().unwrap_or([245, 138, 148]);
                 let mut blush_p = Paint::default();
-                blush_p.set_color_rgba8(245, 138, 148, alpha);
+                blush_p.set_color_rgba8(blush_rgb[0], blush_rgb[1], blush_rgb[2], alpha);
                 blush_p.anti_alias = true;
                 for sx in [-1.0f32, 1.0] {
                     fill_oval(
                         pm,
                         wf * (0.5 + sx * 0.22),
                         hf * 0.56,
-                        s * 0.09,
-                        s * 0.045,
+                        blush_rx,
+                        blush_ry,
                         &blush_p,
                         xf,
                     );
                 }
             }
-            let eye_h = match eye_style.trim().to_ascii_lowercase().as_str() {
-                "happy" | "wink" => 0.025,
-                "sharp" => 0.068,
-                _ => 0.088,
-            };
+
+            let eye_w = resolved.eye_width_frac.unwrap_or(0.075);
+            let eye_h = resolved.eye_height_frac.unwrap_or(0.088);
+            let iris_ratio = resolved.iris_ratio.unwrap_or(0.69333334);
+            let hl_count = resolved.highlight_count.unwrap_or(1);
+            let hl_scale = resolved.highlight_size.unwrap_or(1.0);
+            let eff_lid_weight = *lash_weight * resolved.lid_weight.unwrap_or(1.0);
+            let eff_brow_weight = resolved.brow_weight.unwrap_or(1.0);
+            let eff_mouth_width = resolved.mouth_width.unwrap_or(1.0);
+
             for sx in [-1.0f32, 1.0] {
                 let ex = wf * (0.5 + sx * 0.175);
                 let ey = hf * 0.44;
-                fill_oval(pm, ex, ey, s * 0.075, s * eye_h, &white_p, xf);
-                if eye_h > 0.04 {
+                fill_oval(pm, ex, ey, s * eye_w, s * eye_h, &white_p, xf);
+                if eye_h > 0.028 {
+                    let ir_x = s * (eye_w * iris_ratio);
+                    let ir_y = if has_explicit_iris_ratio {
+                        s * (eye_h * iris_ratio)
+                    } else {
+                        s * (eye_h * 0.85)
+                    };
+                    let ix = ex - sx * s * 0.008;
+                    let iy = ey + s * 0.006;
+                    fill_oval(pm, ix, iy, ir_x, ir_y, &iris_p, xf);
                     fill_oval(
                         pm,
-                        ex - sx * s * 0.008,
-                        ey + s * 0.006,
-                        s * 0.052,
-                        s * (eye_h * 0.85),
-                        &iris_p,
-                        xf,
-                    );
-                    fill_oval(
-                        pm,
-                        ex - sx * s * 0.008,
+                        ix,
                         ey + s * 0.01,
-                        s * 0.026,
-                        s * (eye_h * 0.45),
+                        ir_x * 0.50,
+                        if has_explicit_iris_ratio {
+                            ir_y * 0.50
+                        } else {
+                            s * (eye_h * 0.45)
+                        },
                         &ink_p,
                         xf,
                     );
-                    fill_oval(
-                        pm,
-                        ex - s * 0.02,
-                        ey - s * 0.022,
-                        s * 0.018,
-                        s * 0.018,
-                        &white_p,
-                        xf,
-                    );
+                    if hl_count >= 1 {
+                        fill_oval(
+                            pm,
+                            ex - s * 0.02,
+                            ey - s * 0.022,
+                            s * 0.018 * hl_scale,
+                            s * 0.018 * hl_scale,
+                            &white_p,
+                            xf,
+                        );
+                    }
+                    if hl_count >= 2 {
+                        fill_oval(
+                            pm,
+                            ix + ir_x * 0.34,
+                            iy + ir_y * 0.30,
+                            (ir_x.min(ir_y) * 0.16 * hl_scale).max(1.2),
+                            (ir_x.min(ir_y) * 0.16 * hl_scale).max(1.2),
+                            &white_p,
+                            xf,
+                        );
+                    }
+                    if hl_count >= 3 {
+                        fill_oval(
+                            pm,
+                            ix + ir_x * 0.24,
+                            iy - ir_y * 0.38,
+                            (ir_x.min(ir_y) * 0.12 * hl_scale).max(1.0),
+                            (ir_x.min(ir_y) * 0.12 * hl_scale).max(1.0),
+                            &white_p,
+                            xf,
+                        );
+                    }
                 }
-                // Upper curved anime lash & eyebrow
+                // Upper curved lid lash & eyebrow
                 let mut lp = PathBuilder::new();
-                lp.move_to(ex - s * 0.085, ey - s * 0.01);
-                lp.quad_to(ex, ey - s * (eye_h + 0.025), ex + s * 0.085, ey - s * 0.01);
+                lp.move_to(ex - s * (eye_w + 0.01), ey - s * 0.01);
+                lp.quad_to(
+                    ex,
+                    ey - s * (eye_h + 0.025),
+                    ex + s * (eye_w + 0.01),
+                    ey - s * 0.01,
+                );
                 if let Some(p) = lp.finish() {
                     pm.stroke_path(
                         &p,
                         &ink_p,
                         &Stroke {
-                            width: (s * 0.014 * *lash_weight).max(1.5),
+                            width: (s * 0.014 * eff_lid_weight).max(1.5),
                             line_cap: LineCap::Round,
                             ..Default::default()
                         },
@@ -395,7 +456,7 @@ pub(crate) fn execute_painterly_op(
                         &p,
                         &ink_p,
                         &Stroke {
-                            width: (s * 0.010).max(1.2),
+                            width: (s * 0.010 * eff_brow_weight).max(1.2),
                             line_cap: LineCap::Round,
                             ..Default::default()
                         },
@@ -404,18 +465,34 @@ pub(crate) fn execute_painterly_op(
                     );
                 }
             }
-            // Minimal anime mouth line (small gentle curve / smile / open)
+            // Minimal mouth line (small gentle curve / smile / open)
             let mut mp = PathBuilder::new();
             let my = hf * 0.72;
-            match mouth_shape.trim().to_ascii_lowercase().as_str() {
-                "smile" => {
-                    mp.move_to(wf * 0.44, my - s * 0.01);
-                    mp.quad_to(wf * 0.50, my + s * 0.032, wf * 0.56, my - s * 0.01);
-                }
-                "open" => fill_oval(pm, wf * 0.5, my, s * 0.036, s * 0.032, &ink_p, xf),
-                _ => {
-                    mp.move_to(wf * 0.45, my);
-                    mp.line_to(wf * 0.55, my);
+            let mw_half = 0.06 * eff_mouth_width;
+            if let Some(mc) = resolved.mouth_curve {
+                mp.move_to(wf * (0.5 - mw_half), my - s * 0.01);
+                mp.quad_to(
+                    wf * 0.50,
+                    my + s * (0.032 * mc),
+                    wf * (0.5 + mw_half),
+                    my - s * 0.01,
+                );
+            } else {
+                match mouth_shape.trim().to_ascii_lowercase().as_str() {
+                    "smile" => {
+                        mp.move_to(wf * (0.5 - mw_half), my - s * 0.01);
+                        mp.quad_to(
+                            wf * 0.50,
+                            my + s * 0.032,
+                            wf * (0.5 + mw_half),
+                            my - s * 0.01,
+                        );
+                    }
+                    "open" => fill_oval(pm, wf * 0.5, my, s * 0.036 * eff_mouth_width, s * 0.032, &ink_p, xf),
+                    _ => {
+                        mp.move_to(wf * (0.5 - 0.05 * eff_mouth_width), my);
+                        mp.line_to(wf * (0.5 + 0.05 * eff_mouth_width), my);
+                    }
                 }
             }
             if let Some(p) = mp.finish() {

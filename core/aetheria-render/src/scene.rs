@@ -1081,6 +1081,11 @@ impl RigScene {
                 (0.0, Viseme::Rest)
             };
 
+            let look_style = actor
+                .style_override
+                .as_ref()
+                .and_then(|o| o.face_style.as_ref())
+                .map(|fs| fs.to_face_look());
             let face_state = FaceState {
                 expr: tl.expr.clone(),
                 blink: organic_blink_at(&actor.id, t_pose),
@@ -1093,6 +1098,7 @@ impl RigScene {
                     (style.outline[1] * 255.0) as u8,
                     (style.outline[2] * 255.0) as u8,
                 ],
+                look_style,
             };
             let face_key = face_state.cache_key();
             if !renderer.has_texture(face_key) {

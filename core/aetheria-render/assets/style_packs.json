@@ -84,7 +84,23 @@
         "pants": "#6b4c42",
         "shoes": "#9b6652"
       },
-      "faceStyle": { "irisColor": "#2f6fd0" }
+      "faceStyle": {
+        "eyeWidthFrac": 0.088,
+        "eyeHeightFrac": 0.088,
+        "irisRatio": 0.69,
+        "irisHex": "#2f6fd0",
+        "highlightCount": 2,
+        "highlightSize": 1.05,
+        "lidInkHex": "#2b1910",
+        "lidWeight": 1.05,
+        "lashWeight": 0.15,
+        "blushRadius": 0.088,
+        "blushStrength": 0.65,
+        "blushHex": "#f6cfc6",
+        "browWeight": 0.72,
+        "mouthWidth": 0.82,
+        "mouthCurve": 0.65
+      }
     }
   ]
 }

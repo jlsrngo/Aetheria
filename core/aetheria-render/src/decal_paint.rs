@@ -140,6 +140,8 @@ pub enum PaintOp {
         brow_angle: f32,
         #[serde(default = "default_mouth", alias = "mouthShape")]
         mouth_shape: String,
+        #[serde(default, alias = "faceLook", skip_serializing_if = "Option::is_none")]
+        face_look: Option<crate::face_atlas::FaceLook>,
     },
 }
 
@@ -837,6 +839,7 @@ mod tests {
                     blush_strength: 0.6,
                     brow_angle: 5.0,
                     mouth_shape: "smile".into(),
+                    face_look: None,
                 },
                 PaintOp::Wash {
                     cx: 128.0,

@@ -120,10 +120,128 @@ pub struct SetDef {
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StyleFaceSpec {
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eye_style: Option<String>,
-    #[serde(default)]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub iris_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_width_frac: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eye_height_frac: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_ratio: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub iris_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_count: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub highlight_size: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lid_ink_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lid_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lash_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blush_radius: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blush_strength: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blush_hex: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brow_weight: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouth_width: Option<f32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mouth_curve: Option<f32>,
+}
+
+impl StyleFaceSpec {
+    pub fn to_face_look(&self) -> crate::face_atlas::FaceLook {
+        let mut look = crate::face_atlas::FaceLook {
+            eye_width_frac: self.eye_width_frac,
+            eye_height_frac: self.eye_height_frac,
+            iris_ratio: self.iris_ratio,
+            iris_hex: self.iris_hex.clone().or_else(|| self.iris_color.clone()),
+            highlight_count: self.highlight_count,
+            highlight_size: self.highlight_size,
+            lid_ink_hex: self.lid_ink_hex.clone(),
+            lid_weight: self.lid_weight,
+            lash_weight: self.lash_weight,
+            blush_radius: self.blush_radius,
+            blush_strength: self.blush_strength,
+            blush_hex: self.blush_hex.clone(),
+            brow_weight: self.brow_weight,
+            mouth_width: self.mouth_width,
+            mouth_curve: self.mouth_curve,
+        };
+        if let Some(ref style_name) = self.eye_style {
+            let preset = crate::face_atlas::resolve_face_preset_look(style_name);
+            look.merge_missing(&preset);
+        }
+        look
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
+        if let Some(ref hex) = self.iris_color {
+            crate::schema::parse_strict_hex_rgb(hex)?;
+        }
+        self.to_face_look().validate()
+    }
+
+    pub fn merge_missing(&mut self, fallback: &StyleFaceSpec) {
+        if self.eye_style.is_none() {
+            self.eye_style = fallback.eye_style.clone();
+        }
+        if self.iris_color.is_none() {
+            self.iris_color = fallback.iris_color.clone();
+        }
+        if self.eye_width_frac.is_none() {
+            self.eye_width_frac = fallback.eye_width_frac;
+        }
+        if self.eye_height_frac.is_none() {
+            self.eye_height_frac = fallback.eye_height_frac;
+        }
+        if self.iris_ratio.is_none() {
+            self.iris_ratio = fallback.iris_ratio;
+        }
+        if self.iris_hex.is_none() {
+            self.iris_hex = fallback.iris_hex.clone();
+        }
+        if self.highlight_count.is_none() {
+            self.highlight_count = fallback.highlight_count;
+        }
+        if self.highlight_size.is_none() {
+            self.highlight_size = fallback.highlight_size;
+        }
+        if self.lid_ink_hex.is_none() {
+            self.lid_ink_hex = fallback.lid_ink_hex.clone();
+        }
+        if self.lid_weight.is_none() {
+            self.lid_weight = fallback.lid_weight;
+        }
+        if self.lash_weight.is_none() {
+            self.lash_weight = fallback.lash_weight;
+        }
+        if self.blush_radius.is_none() {
+            self.blush_radius = fallback.blush_radius;
+        }
+        if self.blush_strength.is_none() {
+            self.blush_strength = fallback.blush_strength;
+        }
+        if self.blush_hex.is_none() {
+            self.blush_hex = fallback.blush_hex.clone();
+        }
+        if self.brow_weight.is_none() {
+            self.brow_weight = fallback.brow_weight;
+        }
+        if self.mouth_width.is_none() {
+            self.mouth_width = fallback.mouth_width;
+        }
+        if self.mouth_curve.is_none() {
+            self.mouth_curve = fallback.mouth_curve;
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -164,9 +282,7 @@ impl StylePackSpec {
             s.validate()?;
         }
         if let Some(ref fs) = self.face_style {
-            if let Some(ref hex) = fs.iris_color {
-                crate::schema::parse_strict_hex_rgb(hex)?;
-            }
+            fs.validate()?;
         }
         Ok(())
     }
@@ -264,14 +380,7 @@ pub fn apply_style_pack_to_spec(
             if let Some(ref pack_face) = pack.face_style {
                 match ov.face_style {
                     None => ov.face_style = Some(pack_face.clone()),
-                    Some(ref mut existing) => {
-                        if existing.eye_style.is_none() {
-                            existing.eye_style = pack_face.eye_style.clone();
-                        }
-                        if existing.iris_color.is_none() {
-                            existing.iris_color = pack_face.iris_color.clone();
-                        }
-                    }
+                    Some(ref mut existing) => existing.merge_missing(pack_face),
                 }
             }
             actor.style_override = Some(ov);
