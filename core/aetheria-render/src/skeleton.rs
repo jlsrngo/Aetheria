@@ -476,28 +476,31 @@ pub struct WorldSkeleton {
 impl WorldSkeleton {
     pub fn solve(pose: &SkeletonPose, props: RigProportions, scale: f32) -> Self {
         let scale = scale.max(0.2);
-        let mut world_pos = [Vec3::ZERO; BONE_COUNT];
-        let mut world_rot = [Quat::IDENTITY; BONE_COUNT];
 
-        // 1. Forward Kinematics pass (parent always precedes child in BoneId::ALL)
+        // 1. Authoritative Forward Kinematics pass delegated to `rig_core::evaluate_indexed_fk`
+        //    (Target Architecture Rule 4/11: single authoritative rigging evaluator).
+        let mut parents = [None; BONE_COUNT];
+        let mut local_offsets = [Vec3::ZERO; BONE_COUNT];
         for bone in BoneId::ALL {
             let i = bone.idx();
-            match bone.parent() {
-                None => {
-                    world_pos[i] = pose.root_pos;
-                    world_rot[i] = Quat::from_rotation_y(pose.root_yaw_rad) * pose.local_rot[i];
-                }
-                Some(parent) => {
-                    let pi = parent.idx();
-                    let mut local_off = props.local_bind_offset(bone) * scale;
-                    if bone == BoneId::Pelvis {
-                        local_off += pose.pelvis_offset * scale;
-                    }
-                    world_pos[i] = world_pos[pi] + world_rot[pi] * local_off;
-                    world_rot[i] = (world_rot[pi] * pose.local_rot[i]).normalize();
-                }
+            parents[i] = bone.parent().map(BoneId::idx);
+            let mut off = props.local_bind_offset(bone) * scale;
+            if bone == BoneId::Pelvis {
+                off += pose.pelvis_offset * scale;
             }
+            local_offsets[i] = off;
         }
+        let (fk_pos, fk_rot) = rig_core::evaluate_indexed_fk(
+            &parents,
+            &local_offsets,
+            &pose.local_rot,
+            pose.root_pos,
+            Quat::from_rotation_y(pose.root_yaw_rad),
+        );
+        let mut world_pos = [Vec3::ZERO; BONE_COUNT];
+        let mut world_rot = [Quat::IDENTITY; BONE_COUNT];
+        world_pos.copy_from_slice(&fk_pos);
+        world_rot.copy_from_slice(&fk_rot);
 
         // Character forward direction in world space for knee/elbow pole vectors
         let char_fwd = (Quat::from_rotation_y(pose.root_yaw_rad) * Vec3::Z).normalize();

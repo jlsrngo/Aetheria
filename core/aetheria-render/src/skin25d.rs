@@ -11,6 +11,7 @@
 use crate::mesh::{MeshData, Vertex};
 use crate::skeleton::{BoneId, SkeletonPose, WorldSkeleton};
 use glam::{Mat3, Mat4, Quat, Vec2, Vec3};
+pub use rig_core::{point_segment_distance, DualQuat};
 
 pub const MAX_INFLUENCES: usize = 4;
 const NEAR_FLOOR: f32 = 0.015;
@@ -22,171 +23,19 @@ pub struct BoneInfluence {
     pub weight: f32,
 }
 
-/// Rigid-transform Dual Quaternion (`rot + epsilon * dual`), matching Blender's `DualQuat`
-/// layout for volume-preserving bone blending.
-#[derive(Debug, Clone, Copy)]
-pub struct DualQuat {
-    /// Non-dual rotation quaternion.
-    pub rot: Quat,
-    /// Dual translation quaternion in `[w, x, y, z]` order.
-    pub dual: [f32; 4],
-}
-
-impl DualQuat {
-    /// Zero accumulator matching Blender's zero-initialized mixer prior to bone accumulation.
-    pub const ZERO: Self = Self {
-        rot: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
-        dual: [0.0; 4],
-    };
-
-    /// Constructs a unit dual quaternion from a rigid transform (`rot`, `translation`).
-    pub fn from_rot_translation(rot: Quat, t: Vec3) -> Self {
-        let q = rot.normalize();
-        // q_dual = 0.5 * (0, t) * q (matching `math_rotation_c.cc` lines 2055-2058)
-        let dual = [
-            -0.5 * (t.x * q.x + t.y * q.y + t.z * q.z),
-            0.5 * (t.x * q.w + t.y * q.z - t.z * q.y),
-            0.5 * (-t.x * q.z + t.y * q.w + t.z * q.x),
-            0.5 * (t.x * q.y - t.y * q.x + t.z * q.w),
-        ];
-        Self { rot: q, dual }
-    }
-
-    /// Constructs a rigid dual quaternion from a bone skinning transform `M = T_posed * T_rest^-1`.
-    pub fn from_rigid_mat4(m: Mat4) -> Self {
-        let (_, rot, trans) = m.to_scale_rotation_translation();
-        Self::from_rot_translation(rot, trans)
-    }
-
-    /// Accumulates `weight * other` using Blender's antipodal hemisphere sign check
-    /// (`dot(acc.rot, other.rot) < 0` -> flip sign) so vertices take the shortest rotation arc.
-    pub fn add_weighted(&mut self, other: &Self, weight: f32) {
-        let w = if self.rot.dot(other.rot) < 0.0 {
-            -weight
-        } else {
-            weight
-        };
-        self.rot = Quat::from_xyzw(
-            self.rot.x + w * other.rot.x,
-            self.rot.y + w * other.rot.y,
-            self.rot.z + w * other.rot.z,
-            self.rot.w + w * other.rot.w,
-        );
-        for i in 0..4 {
-            self.dual[i] += w * other.dual[i];
-        }
-    }
-
-    /// Scales accumulated components by `1 / total_weight` prior to vertex transformation.
-    pub fn normalize_by(&mut self, total_weight: f32) {
-        let inv = if total_weight.abs() > 1e-8 {
-            1.0 / total_weight
-        } else {
-            1.0
-        };
-        self.rot = Quat::from_xyzw(
-            self.rot.x * inv,
-            self.rot.y * inv,
-            self.rot.z * inv,
-            self.rot.w * inv,
-        );
-        for d in &mut self.dual {
-            *d *= inv;
-        }
-    }
-
-    /// Transforms position `p` and normal `n` via `mul_v3m3_dq` (matching `math_rotation_c.cc`
-    /// lines 2198-2249) without losing joint volume.
-    pub fn transform_point_and_normal(&self, p: Vec3, n: Vec3) -> (Vec3, Vec3) {
-        let w = self.rot.w;
-        let x = self.rot.x;
-        let y = self.rot.y;
-        let z = self.rot.z;
-        let len2 = w * w + x * x + y * y + z * z;
-        if len2 <= 1e-10 {
-            return (p, n);
-        }
-        let inv_len2 = 1.0 / len2;
-
-        let rot_m = Mat3::from_cols(
-            Vec3::new(
-                w * w + x * x - y * y - z * z,
-                2.0 * (x * y + w * z),
-                2.0 * (x * z - w * y),
-            ),
-            Vec3::new(
-                2.0 * (x * y - w * z),
-                w * w + y * y - x * x - z * z,
-                2.0 * (y * z + w * x),
-            ),
-            Vec3::new(
-                2.0 * (x * z + w * y),
-                2.0 * (y * z - w * x),
-                w * w + z * z - x * x - y * y,
-            ),
-        );
-
-        let [t0, t1, t2, t3] = self.dual;
-        let trans = Vec3::new(
-            2.0 * (-t0 * x + w * t1 - t2 * z + y * t3),
-            2.0 * (-t0 * y + t1 * z - x * t3 + w * t2),
-            2.0 * (-t0 * z + x * t2 + w * t3 - t1 * y),
-        );
-
-        let posed_p = (rot_m * p + trans) * inv_len2;
-        let posed_n = (rot_m * n).normalize_or_zero();
-        (posed_p, posed_n)
-    }
-}
-
-/// Shortest Euclidean distance from point `p` to 3D line segment `a..b`.
-pub fn point_segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
-    let ab = b - a;
-    let len2 = ab.length_squared();
-    if len2 < 1e-8 {
-        return p.distance(a);
-    }
-    let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
-    p.distance(a + ab * t)
-}
-
-/// Computes normalized auto-binding weights (`sum == 1.0`, `<= MAX_INFLUENCES`) using
-/// inverse-4th-power distance falloff to each bone segment in rest space.
+/// Computes normalized auto-binding weights (`sum == 1.0`, `<= MAX_INFLUENCES`) by delegating
+/// directly to `rig_core::compute_inverse_quartic_weights` (single authoritative rigging kernel).
 pub fn compute_auto_weights(p_rest: Vec3, segments: &[(Vec3, Vec3)]) -> Vec<BoneInfluence> {
-    let mut raw: Vec<BoneInfluence> = segments
-        .iter()
-        .enumerate()
-        .map(|(idx, &(a, b))| {
-            let d = point_segment_distance(p_rest, a, b).max(NEAR_FLOOR);
-            let inv2 = 1.0 / (d * d);
-            BoneInfluence {
-                bone_idx: idx,
-                weight: inv2 * inv2,
-            }
-        })
-        .collect();
-
-    raw.sort_by(|a, b| b.weight.total_cmp(&a.weight));
-    raw.truncate(MAX_INFLUENCES);
-
-    let sum: f32 = raw.iter().map(|i| i.weight).sum();
-    if sum <= 1e-9 {
-        return vec![BoneInfluence {
-            bone_idx: 0,
-            weight: 1.0,
-        }];
-    }
-    for inf in &mut raw {
-        inf.weight /= sum;
-    }
-    raw.retain(|i| i.weight >= FAINT_WEIGHT);
-    let final_sum: f32 = raw.iter().map(|i| i.weight).sum();
-    if final_sum > 1e-9 {
-        for inf in &mut raw {
-            inf.weight /= final_sum;
-        }
-    }
-    raw
+    rig_core::compute_inverse_quartic_weights(
+        p_rest,
+        segments,
+        NEAR_FLOOR,
+        FAINT_WEIGHT,
+        MAX_INFLUENCES,
+    )
+    .into_iter()
+    .map(|(bone_idx, weight)| BoneInfluence { bone_idx, weight })
+    .collect()
 }
 
 pub(crate) fn bone_rest_segment(rest: &WorldSkeleton, bone: BoneId) -> (Vec3, Vec3) {

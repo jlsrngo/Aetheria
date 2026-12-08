@@ -271,3 +271,83 @@ fn solve_fabrik_on_skeleton(
     }
     Ok(())
 }
+
+/// Per-joint pitch/yaw angular clamp limits (radians) for [`solve_ccd_ik_chain`].
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct CcdJointLimits {
+    pub min_pitch: f32,
+    pub max_pitch: f32,
+    pub min_yaw: f32,
+    pub max_yaw: f32,
+}
+
+impl Default for CcdJointLimits {
+    fn default() -> Self {
+        Self {
+            min_pitch: -0.75,
+            max_pitch: 0.75,
+            min_yaw: -0.75,
+            max_yaw: 0.75,
+        }
+    }
+}
+
+/// Authoritative Cyclic Coordinate Descent (CCD) IK solver for arbitrary N-bone chains with
+/// per-joint angular limits, owned by `rig-core` (Target Architecture Rule 4/11).
+pub fn solve_ccd_ik_chain(
+    root: Vec3,
+    bone_offsets: &[Vec3],
+    limits: &[CcdJointLimits],
+    target: Vec3,
+    max_iters: usize,
+) -> (Vec<Quat>, Vec<Vec3>) {
+    let n = bone_offsets.len();
+    let mut local_rots = vec![Quat::IDENTITY; n];
+    if n == 0 {
+        return (local_rots, vec![root]);
+    }
+    let mut positions = vec![Vec3::ZERO; n + 1];
+
+    let fk = |rots: &[Quat], pos_out: &mut [Vec3]| {
+        pos_out[0] = root;
+        let mut acc_rot = Quat::IDENTITY;
+        for i in 0..n {
+            acc_rot = (acc_rot * rots[i]).normalize();
+            pos_out[i + 1] = pos_out[i] + acc_rot * bone_offsets[i];
+        }
+    };
+
+    fk(&local_rots, &mut positions);
+    let iters = max_iters.clamp(1, 64);
+    for _ in 0..iters {
+        if positions[n].distance(target) < 0.002 {
+            break;
+        }
+        for i in (0..n).rev() {
+            let joint_pos = positions[i];
+            let to_end = (positions[n] - joint_pos).normalize_or_zero();
+            let to_tgt = (target - joint_pos).normalize_or_zero();
+            if to_end.length_squared() < 1e-6 || to_tgt.length_squared() < 1e-6 {
+                continue;
+            }
+            let world_delta = Quat::from_rotation_arc(to_end, to_tgt);
+            let mut parent_rot = Quat::IDENTITY;
+            for r in &local_rots[..i] {
+                parent_rot = (parent_rot * *r).normalize();
+            }
+            let local_delta = parent_rot.inverse() * world_delta * parent_rot;
+            let next_rot = (local_delta * local_rots[i]).normalize();
+
+            let (mut yaw, mut pitch, roll) = next_rot.to_euler(glam::EulerRot::YXZ);
+            if let Some(lim) = limits.get(i) {
+                pitch = pitch.clamp(lim.min_pitch, lim.max_pitch);
+                yaw = yaw.clamp(lim.min_yaw, lim.max_yaw);
+            }
+            local_rots[i] =
+                Quat::from_euler(glam::EulerRot::YXZ, yaw, pitch, roll * 0.25).normalize();
+            fk(&local_rots, &mut positions);
+        }
+    }
+
+    (local_rots, positions)
+}

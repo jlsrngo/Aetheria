@@ -110,35 +110,12 @@ pub fn apply_ground_lock(target: Vec3, floor_y: f32, ankle_height: f32, locked: 
     }
 }
 
-/// Anatomical angular limits for a single joint in a multi-bone CCD IK chain (radians).
-#[derive(Debug, Clone, Copy)]
-pub struct JointLimits {
-    pub min_pitch: f32,
-    pub max_pitch: f32,
-    pub min_yaw: f32,
-    pub max_yaw: f32,
-}
+/// Anatomical angular limits for a single joint in a multi-bone CCD IK chain (radians),
+/// re-exported directly from `rig_core::CcdJointLimits`.
+pub type JointLimits = rig_core::CcdJointLimits;
 
-impl Default for JointLimits {
-    fn default() -> Self {
-        Self {
-            min_pitch: -0.75,
-            max_pitch: 0.75,
-            min_yaw: -0.75,
-            max_yaw: 0.75,
-        }
-    }
-}
-
-/// Cyclic Coordinate Descent (CCD) IK solver for arbitrary N-bone chains with per-joint
-/// angular limits (adapted from AniCraft ADR 0043). Useful for multi-segment spine/neck reach
-/// or articulated tails/props.
-///
-/// - `root`: world origin of bone 0.
-/// - `bone_offsets`: local bind-pose offset vector for each segment (`len == N`).
-/// - `limits`: per-joint pitch/yaw angular clamp (`len == N`).
-/// - `target`: desired world-space position of the chain tip.
-/// Returns solved local rotations (`len == N`) and final world-space joint positions (`len == N + 1`).
+/// Cyclic Coordinate Descent (CCD) IK solver delegating directly to `rig_core::solve_ccd_ik_chain`
+/// (single authoritative IK kernel — zero duplicate IK math inside `aetheria-render`).
 pub fn solve_ccd_ik_chain(
     root: Vec3,
     bone_offsets: &[Vec3],
@@ -146,58 +123,7 @@ pub fn solve_ccd_ik_chain(
     target: Vec3,
     max_iters: usize,
 ) -> (Vec<Quat>, Vec<Vec3>) {
-    let n = bone_offsets.len();
-    let mut local_rots = vec![Quat::IDENTITY; n];
-    if n == 0 {
-        return (local_rots, vec![root]);
-    }
-    let mut positions = vec![Vec3::ZERO; n + 1];
-
-    let fk = |rots: &[Quat], pos_out: &mut [Vec3]| {
-        pos_out[0] = root;
-        let mut acc_rot = Quat::IDENTITY;
-        for i in 0..n {
-            acc_rot = (acc_rot * rots[i]).normalize();
-            pos_out[i + 1] = pos_out[i] + acc_rot * bone_offsets[i];
-        }
-    };
-
-    fk(&local_rots, &mut positions);
-    let iters = max_iters.clamp(1, 64);
-    for _ in 0..iters {
-        if positions[n].distance(target) < 0.002 {
-            break;
-        }
-        // Sweep from distal joint back to root
-        for i in (0..n).rev() {
-            let joint_pos = positions[i];
-            let to_end = (positions[n] - joint_pos).normalize_or_zero();
-            let to_tgt = (target - joint_pos).normalize_or_zero();
-            if to_end.length_squared() < 1e-6 || to_tgt.length_squared() < 1e-6 {
-                continue;
-            }
-            let world_delta = Quat::from_rotation_arc(to_end, to_tgt);
-            // Convert world delta into parent-local frame of joint `i`
-            let mut parent_rot = Quat::IDENTITY;
-            for r in &local_rots[..i] {
-                parent_rot = (parent_rot * *r).normalize();
-            }
-            let local_delta = parent_rot.inverse() * world_delta * parent_rot;
-            let next_rot = (local_delta * local_rots[i]).normalize();
-
-            // Clamp Euler angles to anatomical joint limits
-            let (mut yaw, mut pitch, roll) = next_rot.to_euler(glam::EulerRot::YXZ);
-            if let Some(lim) = limits.get(i) {
-                pitch = pitch.clamp(lim.min_pitch, lim.max_pitch);
-                yaw = yaw.clamp(lim.min_yaw, lim.max_yaw);
-            }
-            local_rots[i] =
-                Quat::from_euler(glam::EulerRot::YXZ, yaw, pitch, roll * 0.25).normalize();
-            fk(&local_rots, &mut positions);
-        }
-    }
-
-    (local_rots, positions)
+    rig_core::solve_ccd_ik_chain(root, bone_offsets, limits, target, max_iters)
 }
 
 #[cfg(test)]

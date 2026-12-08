@@ -277,3 +277,35 @@ pub struct BoneWorldPose {
     pub world_rot: Quat,
     pub skin_mat: Mat4,
 }
+
+/// Authoritative indexed Forward Kinematics evaluator owned by `rig-core` (Target Architecture Rule 4/11).
+/// Evaluates world positions and orientations for any parent-before-child bone array (`parents[i] < i`),
+/// eliminating duplicate FK loops inside `aetheria-render`.
+pub fn evaluate_indexed_fk(
+    parents: &[Option<usize>],
+    local_offsets: &[Vec3],
+    local_rots: &[Quat],
+    root_pos: Vec3,
+    root_rot: Quat,
+) -> (Vec<Vec3>, Vec<Quat>) {
+    let n = parents.len().min(local_offsets.len()).min(local_rots.len());
+    let mut world_pos = vec![Vec3::ZERO; n];
+    let mut world_rot = vec![Quat::IDENTITY; n];
+    for i in 0..n {
+        match parents[i] {
+            None => {
+                world_pos[i] = root_pos + local_offsets[i];
+                world_rot[i] = (root_rot * local_rots[i]).normalize();
+            }
+            Some(pi) if pi < i => {
+                world_pos[i] = world_pos[pi] + world_rot[pi] * local_offsets[i];
+                world_rot[i] = (world_rot[pi] * local_rots[i]).normalize();
+            }
+            _ => {
+                world_pos[i] = root_pos + local_offsets[i];
+                world_rot[i] = (root_rot * local_rots[i]).normalize();
+            }
+        }
+    }
+    (world_pos, world_rot)
+}

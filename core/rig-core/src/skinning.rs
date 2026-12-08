@@ -24,7 +24,8 @@ pub struct SkinBinding {
     pub vertex_weights: Vec<VertexWeights>,
 }
 
-fn point_segment_dist(p: Vec3, a: Vec3, b: Vec3) -> f32 {
+/// Shortest Euclidean distance from point `p` to 3D line segment `a..b`.
+pub fn point_segment_distance(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     let ab = b - a;
     let len2 = ab.length_squared();
     if len2 <= 1e-10 {
@@ -32,6 +33,45 @@ fn point_segment_dist(p: Vec3, a: Vec3, b: Vec3) -> f32 {
     }
     let t = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
     (p - (a + ab * t)).length()
+}
+
+/// Computes normalized top-`max_influences` bone weights (`sum == 1.0`) using
+/// inverse-4th-power distance falloff (`1 / max(d, near_floor)^4`) to each segment in rest space.
+pub fn compute_inverse_quartic_weights(
+    p_rest: Vec3,
+    segments: &[(Vec3, Vec3)],
+    near_floor: f32,
+    faint_weight: f32,
+    max_influences: usize,
+) -> Vec<(usize, f32)> {
+    let floor = near_floor.max(1e-5);
+    let mut raw: Vec<(usize, f32)> = segments
+        .iter()
+        .enumerate()
+        .map(|(idx, &(a, b))| {
+            let d = point_segment_distance(p_rest, a, b).max(floor);
+            let inv2 = 1.0 / (d * d);
+            (idx, inv2 * inv2)
+        })
+        .collect();
+    raw.sort_by(|a, b| b.1.total_cmp(&a.1));
+    raw.truncate(max_influences.max(1));
+
+    let sum: f32 = raw.iter().map(|i| i.1).sum();
+    if sum <= 1e-9 {
+        return vec![(0, 1.0)];
+    }
+    for inf in &mut raw {
+        inf.1 /= sum;
+    }
+    raw.retain(|i| i.1 >= faint_weight);
+    let final_sum: f32 = raw.iter().map(|i| i.1).sum();
+    if final_sum > 1e-9 {
+        for inf in &mut raw {
+            inf.1 /= final_sum;
+        }
+    }
+    raw
 }
 
 /// Rigidly binds every vertex of `mesh` with weight 1.0 to `bone_id` (ideal for props, wheels, doors, helmets).
@@ -96,7 +136,7 @@ pub fn bind_forma_mesh_auto(
             .iter()
             .enumerate()
             .map(|(bi, &(a, b))| {
-                let d = point_segment_dist(p, a, b).max(1e-4);
+                let d = point_segment_distance(p, a, b).max(1e-4);
                 (bi, 1.0 / d.powf(pwr))
             })
             .collect();
@@ -155,39 +195,119 @@ pub fn evaluate_lbs_skinning(
     Ok(out)
 }
 
-/// Unit Dual Quaternion for volume-preserving Dual Quaternion Skinning (DQS).
+/// Authoritative Rigid-Transform Dual Quaternion (`rot + epsilon * dual`) for volume-preserving
+/// Dual Quaternion Skinning (DQS), shared across all Forma meshes and 2.5D/3D render adapters.
 #[derive(Debug, Clone, Copy)]
-struct DualQuat {
-    real: Quat,
-    dual: Quat,
+pub struct DualQuat {
+    /// Non-dual rotation quaternion.
+    pub rot: Quat,
+    /// Dual translation quaternion in `[w, x, y, z]` order.
+    pub dual: [f32; 4],
 }
 
 impl DualQuat {
-    fn from_rot_translation(r: Quat, t: Vec3) -> Self {
-        let real = r.normalize();
-        let tq = Quat::from_xyzw(t.x, t.y, t.z, 0.0);
-        let d = tq * real;
-        let dual = Quat::from_xyzw(d.x * 0.5, d.y * 0.5, d.z * 0.5, d.w * 0.5);
-        Self { real, dual }
+    /// Zero accumulator prior to weighted bone blending.
+    pub const ZERO: Self = Self {
+        rot: Quat::from_xyzw(0.0, 0.0, 0.0, 0.0),
+        dual: [0.0; 4],
+    };
+
+    /// Constructs a unit dual quaternion from a rigid transform (`rot`, `t`).
+    pub fn from_rot_translation(rot: Quat, t: Vec3) -> Self {
+        let q = rot.normalize();
+        let dual = [
+            -0.5 * (t.x * q.x + t.y * q.y + t.z * q.z),
+            0.5 * (t.x * q.w + t.y * q.z - t.z * q.y),
+            0.5 * (-t.x * q.z + t.y * q.w + t.z * q.x),
+            0.5 * (t.x * q.y - t.y * q.x + t.z * q.w),
+        ];
+        Self { rot: q, dual }
     }
 
-    fn transform_point(self, p: Vec3) -> Vec3 {
-        let norm = self.real.length().max(1e-8);
-        let r = Quat::from_xyzw(
-            self.real.x / norm,
-            self.real.y / norm,
-            self.real.z / norm,
-            self.real.w / norm,
+    /// Constructs a rigid dual quaternion from a bone skinning transform `M = T_posed * T_rest^-1`.
+    pub fn from_rigid_mat4(m: glam::Mat4) -> Self {
+        let (_, rot, trans) = m.to_scale_rotation_translation();
+        Self::from_rot_translation(rot, trans)
+    }
+
+    /// Accumulates `weight * other` with antipodal hemisphere sign alignment (`dot < 0` -> flip sign).
+    pub fn add_weighted(&mut self, other: &Self, weight: f32) {
+        let w = if self.rot.dot(other.rot) < 0.0 {
+            -weight
+        } else {
+            weight
+        };
+        self.rot = Quat::from_xyzw(
+            self.rot.x + w * other.rot.x,
+            self.rot.y + w * other.rot.y,
+            self.rot.z + w * other.rot.z,
+            self.rot.w + w * other.rot.w,
         );
-        let d = Quat::from_xyzw(
-            self.dual.x / norm,
-            self.dual.y / norm,
-            self.dual.z / norm,
-            self.dual.w / norm,
+        for i in 0..4 {
+            self.dual[i] += w * other.dual[i];
+        }
+    }
+
+    /// Scales accumulated components by `1 / total_weight` prior to vertex transformation.
+    pub fn normalize_by(&mut self, total_weight: f32) {
+        let inv = if total_weight.abs() > 1e-8 {
+            1.0 / total_weight
+        } else {
+            1.0
+        };
+        self.rot = Quat::from_xyzw(
+            self.rot.x * inv,
+            self.rot.y * inv,
+            self.rot.z * inv,
+            self.rot.w * inv,
         );
-        let tq = d * r.conjugate();
-        let t = Vec3::new(tq.x * 2.0, tq.y * 2.0, tq.z * 2.0);
-        r * p + t
+        for d in &mut self.dual {
+            *d *= inv;
+        }
+    }
+
+    /// Transforms position `p` and normal `n` via unit dual-quaternion skinning without joint collapse.
+    pub fn transform_point_and_normal(&self, p: Vec3, n: Vec3) -> (Vec3, Vec3) {
+        let w = self.rot.w;
+        let x = self.rot.x;
+        let y = self.rot.y;
+        let z = self.rot.z;
+        let len2 = w * w + x * x + y * y + z * z;
+        if len2 <= 1e-10 {
+            return (p, n);
+        }
+        let inv_len2 = 1.0 / len2;
+        let rot_m = glam::Mat3::from_cols(
+            Vec3::new(
+                w * w + x * x - y * y - z * z,
+                2.0 * (x * y + w * z),
+                2.0 * (x * z - w * y),
+            ),
+            Vec3::new(
+                2.0 * (x * y - w * z),
+                w * w + y * y - x * x - z * z,
+                2.0 * (y * z + w * x),
+            ),
+            Vec3::new(
+                2.0 * (x * z + w * y),
+                2.0 * (y * z - w * x),
+                w * w + z * z - x * x - y * y,
+            ),
+        );
+        let [t0, t1, t2, t3] = self.dual;
+        let trans = Vec3::new(
+            2.0 * (-t0 * x + w * t1 - t2 * z + y * t3),
+            2.0 * (-t0 * y + t1 * z - x * t3 + w * t2),
+            2.0 * (-t0 * z + x * t2 + w * t3 - t1 * y),
+        );
+        let posed_p = (rot_m * p + trans) * inv_len2;
+        let posed_n = (rot_m * n).normalize_or_zero();
+        (posed_p, posed_n)
+    }
+
+    /// Transforms a single rest point `p`.
+    pub fn transform_point(&self, p: Vec3) -> Vec3 {
+        self.transform_point_and_normal(p, Vec3::Y).0
     }
 }
 
@@ -222,32 +342,35 @@ pub fn evaluate_dqs_skinning(
     for (vi, v) in mesh.verts.iter().enumerate() {
         let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
         let vw = binding.vertex_weights[vi];
-        let pivot_r = dqs[vw.bones[0]].real;
-        let mut r_sum = [0.0f32; 4];
-        let mut d_sum = [0.0f32; 4];
+        let mut acc = DualQuat::ZERO;
+        let mut total_w = 0.0f32;
         for slot in 0..4 {
-            let mut w = vw.weights[slot];
+            let w = vw.weights[slot];
             if w <= 0.0 {
                 continue;
             }
             let dq = dqs[vw.bones[slot]];
-            if pivot_r.dot(dq.real) < 0.0 {
-                w = -w;
+            if total_w == 0.0 {
+                acc.rot = Quat::from_xyzw(
+                    dq.rot.x * w,
+                    dq.rot.y * w,
+                    dq.rot.z * w,
+                    dq.rot.w * w,
+                );
+                for k in 0..4 {
+                    acc.dual[k] = dq.dual[k] * w;
+                }
+            } else {
+                acc.add_weighted(&dq, w);
             }
-            r_sum[0] += dq.real.x * w;
-            r_sum[1] += dq.real.y * w;
-            r_sum[2] += dq.real.z * w;
-            r_sum[3] += dq.real.w * w;
-            d_sum[0] += dq.dual.x * w;
-            d_sum[1] += dq.dual.y * w;
-            d_sum[2] += dq.dual.z * w;
-            d_sum[3] += dq.dual.w * w;
+            total_w += w;
         }
-        let blended = DualQuat {
-            real: Quat::from_xyzw(r_sum[0], r_sum[1], r_sum[2], r_sum[3]),
-            dual: Quat::from_xyzw(d_sum[0], d_sum[1], d_sum[2], d_sum[3]),
-        };
-        out.push(blended.transform_point(p));
+        if total_w > 1e-8 {
+            acc.normalize_by(total_w);
+            out.push(acc.transform_point(p));
+        } else {
+            out.push(p);
+        }
     }
     Ok(out)
 }
