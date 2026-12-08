@@ -11,6 +11,7 @@ import {
   formatUnifiedTimecode,
   pickUnifiedSceneEntity,
   renderUnifiedSceneFrame,
+  stepUnifiedFrame,
   type RawClothBindingSpec,
 } from "./unifiedSceneClient";
 
@@ -33,6 +34,10 @@ describe("unifiedSceneClient", () => {
     expect(clampUnifiedTime(9.0, 4.0)).toBe(4.0);
     expect(formatUnifiedTimecode(0, 30)).toBe("00:00.00");
     expect(formatUnifiedTimecode(62.5, 30)).toBe("01:02.15");
+    expect(stepUnifiedFrame(0.8, 1, 4.0, 30)).toBeCloseTo(25 / 30, 3);
+    expect(stepUnifiedFrame(0.8, -1, 4.0, 30)).toBeCloseTo(23 / 30, 3);
+    expect(stepUnifiedFrame(0, -1, 4.0, 30)).toBe(0);
+    expect(stepUnifiedFrame(4.0, 1, 4.0, 30)).toBe(4.0);
   });
 
   it("calls build, evaluate, render, and export endpoints with strict typed payloads", async () => {
@@ -263,6 +268,8 @@ describe("unifiedSceneClient", () => {
       entityId: "torso",
       translate: [0, 0.05, 0],
       material: { baseColor: [0.2, 0.5, 0.8], roughness: 0.4, metallic: 0.1 },
+      ragdollEnabled: true,
+      boneKeyframes: [{ bone: "head", timeS: 1.0, rotationDeg: [0, 0, 30] }],
     });
     expect(edited.durationSec).toBe(4.5);
     expect(apiFetchMock).toHaveBeenCalledTimes(2);

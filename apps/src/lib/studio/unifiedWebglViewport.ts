@@ -363,7 +363,11 @@ export class UnifiedWebglViewport {
   private gizmoBuf: WebGLBuffer;
 
   constructor(canvas: HTMLCanvasElement) {
-    const gl = canvas.getContext("webgl2", { antialias: true, alpha: false });
+    const gl = canvas.getContext("webgl2", {
+      antialias: true,
+      alpha: true,
+      premultipliedAlpha: false,
+    });
     if (!gl) {
       throw new Error("WebGL2 context unavailable");
     }
@@ -491,13 +495,18 @@ export class UnifiedWebglViewport {
     selectedEntityId: string | null;
     activeGizmoAxis: GizmoAxis | null;
     dragOffset?: Vec3Tuple;
+    transparentBackground?: boolean;
   }) {
     const gl = this.gl;
     const canvas = gl.canvas as HTMLCanvasElement;
     const width = Math.max(1, canvas.width);
     const height = Math.max(1, canvas.height);
     gl.viewport(0, 0, width, height);
-    gl.clearColor(0.09, 0.11, 0.15, 1.0);
+    if (opts.transparentBackground) {
+      gl.clearColor(0.0, 0.0, 0.0, 0.0);
+    } else {
+      gl.clearColor(0.09, 0.11, 0.15, 1.0);
+    }
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.enable(gl.DEPTH_TEST);
 

@@ -1,7 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
 import {
+  Activity,
   Box,
+  ChevronLeft,
+  ChevronRight,
   Download,
+  Grid,
   Layers,
   Loader2,
   Move,
@@ -30,6 +34,8 @@ import {
   formatUnifiedTimecode,
   pickUnifiedSceneEntity,
   renderUnifiedSceneFrame,
+  stepUnifiedFrame,
+  type BoneKeyframe,
   type CharacterActionKind,
   type CharacterActionSequence,
   type CharacterActionStep,
@@ -116,6 +122,11 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   const [backend, setBackend] = useState<UnifiedRenderBackend>("webgl2");
   const [clothEnabled, setClothEnabled] = useState(true);
+  const [ragdollEnabled, setRagdollEnabled] = useState(false);
+  const [transparentBg, setTransparentBg] = useState(false);
+  const [boneKeyframes, setBoneKeyframes] = useState<BoneKeyframe[]>([]);
+  const [kfBone, setKfBone] = useState("head");
+  const [kfYawDeg, setKfYawDeg] = useState(25);
   const [clothSimDisp, setClothSimDisp] = useState<number>(0);
   const [clothBackendLabel, setClothBackendLabel] = useState<string>("cpu-xpbd-fallback");
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
@@ -146,6 +157,8 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   activeGizmoAxisRef.current = activeGizmoAxis;
   const clothEnabledRef = useRef<boolean>(clothEnabled);
   clothEnabledRef.current = clothEnabled;
+  const transparentBgRef = useRef<boolean>(transparentBg);
+  transparentBgRef.current = transparentBg;
 
   const dragRef = useRef<{
     active: boolean;
@@ -175,6 +188,8 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         sequence: cleanPrompt ? undefined : actionSequence,
       });
       setScene(built);
+      setRagdollEnabled(Boolean(built.ragdollEnabled));
+      setBoneKeyframes(built.boneKeyframes ?? []);
       if (built.sequence && built.sequence.sequence.length > 0) {
         setActionSequence(built.sequence);
       }
@@ -265,6 +280,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         selectedEntityId: selectedEntityRef.current,
         activeGizmoAxis: activeGizmoAxisRef.current,
         dragOffset: gizmoDragOffsetRef.current,
+        transparentBackground: transparentBgRef.current,
       });
       rafId = window.requestAnimationFrame(loop);
     };
@@ -289,7 +305,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           evaluateUnifiedScene({
             sceneId: scene.sceneId,
             timeS: safeT,
-            stepPhysics: false,
+            stepPhysics: ragdollEnabled,
             stepCloth: false,
           }),
           fetchUnifiedSceneMesh({
@@ -314,7 +330,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       ctrl.abort();
       window.clearTimeout(timer);
     };
-  }, [scene, timeSec, duration, backend, isPlaying, renderBump]);
+  }, [scene, timeSec, duration, backend, isPlaying, renderBump, ragdollEnabled]);
 
   // Timeline playback loop (`AT-11`)
   useEffect(() => {
@@ -354,7 +370,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           evaluateUnifiedScene({
             sceneId: scene.sceneId,
             timeS: safeT,
-            stepPhysics: false,
+            stepPhysics: ragdollEnabled,
             stepCloth: clothEnabled,
           }),
           renderUnifiedSceneFrame({
@@ -368,6 +384,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             cameraPitchDeg: pitchDeg,
             cameraDistance: cameraDist,
             cameraPan,
+            transparentBackground: transparentBg,
             signal: ctrl.signal,
           }),
         ]);
@@ -401,6 +418,8 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     cameraPan,
     backend,
     clothEnabled,
+    ragdollEnabled,
+    transparentBg,
     isPlaying,
     renderBump,
   ]);
@@ -709,6 +728,75 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     void commitSequence(actionSequence.sequence.filter((_, i) => i !== index));
   };
 
+  const handleToggleRagdoll = async () => {
+    if (!scene) return;
+    const next = !ragdollEnabled;
+    setEditing(true);
+    setErrorMsg(null);
+    try {
+      const res = await editUnifiedScene({
+        sceneId: scene.sceneId,
+        ragdollEnabled: next,
+        rebakeMaterial: false,
+      });
+      setRagdollEnabled(Boolean(res.ragdollEnabled));
+      if (next) {
+        // Step Jolt ragdoll immediately so visible collapse shows on toggle
+        const ev = await evaluateUnifiedScene({
+          sceneId: scene.sceneId,
+          timeS: clampUnifiedTime(timeSec, duration),
+          stepPhysics: true,
+          stepCloth: clothEnabled,
+        });
+        setEvalState(ev);
+      }
+      setRenderBump((n) => n + 1);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Toggle ragdoll gagal");
+    } finally {
+      setEditing(false);
+    }
+  };
+
+  const commitBoneKeyframes = async (nextKeys: BoneKeyframe[]) => {
+    setBoneKeyframes(nextKeys);
+    if (!scene) return;
+    setEditing(true);
+    setErrorMsg(null);
+    try {
+      const res = await editUnifiedScene({
+        sceneId: scene.sceneId,
+        boneKeyframes: nextKeys,
+        rebakeMaterial: false,
+      });
+      setBoneKeyframes(res.boneKeyframes ?? nextKeys);
+      setRenderBump((n) => n + 1);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Update bone keyframe gagal");
+    } finally {
+      setEditing(false);
+    }
+  };
+
+  const handleAddBoneKeyframe = () => {
+    const t = Number(clampUnifiedTime(timeSec, duration).toFixed(2));
+    const entry: BoneKeyframe = {
+      bone: kfBone,
+      timeS: t,
+      rotationDeg: [0, 0, kfYawDeg],
+      ease: "smoothstep",
+    };
+    const filtered = boneKeyframes.filter(
+      (k) => !(k.bone === entry.bone && Math.abs(k.timeS - entry.timeS) < 0.02)
+    );
+    void commitBoneKeyframes([...filtered, entry]);
+  };
+
+  const handleStepFrame = (deltaFrames: number) => {
+    setIsPlaying(false);
+    setTimeSec((prev) => stepUnifiedFrame(prev, deltaFrames, duration, 30));
+  };
+
   const handleExportGlb = async () => {
     if (!scene) return;
     setExporting(true);
@@ -770,6 +858,37 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             >
               <Wind className="w-3 h-3" />
               <span>Cloth</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="unified-ragdoll-toggle"
+              disabled={!scene || editing}
+              onClick={() => void handleToggleRagdoll()}
+              className={`h-7 px-2.5 rounded-[var(--radius-control)] border text-[11px] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50 ${
+                ragdollEnabled
+                  ? "border-[#cf6613]/60 bg-[#cf6613]/20 text-[var(--text-primary)]"
+                  : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+              }`}
+              title="Aktifkan/nonaktifkan Jolt Ragdoll Physics"
+            >
+              <Activity className="w-3 h-3" />
+              <span>Ragdoll</span>
+            </button>
+
+            <button
+              type="button"
+              data-testid="unified-transparent-bg-toggle"
+              onClick={() => setTransparentBg((v) => !v)}
+              className={`h-7 px-2.5 rounded-[var(--radius-control)] border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
+                transparentBg
+                  ? "border-[#cf6613]/60 bg-[#cf6613]/15 text-[var(--text-primary)]"
+                  : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+              }`}
+              title="Render dengan background transparan (Alpha=0)"
+            >
+              <Grid className="w-3 h-3" />
+              <span>Alpha BG</span>
             </button>
 
             <button
@@ -845,6 +964,16 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           onWheel={handleViewportWheel}
           onContextMenu={(e) => e.preventDefault()}
           className="flex flex-col items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2 min-h-[280px] select-none cursor-grab active:cursor-grabbing"
+          style={
+            transparentBg
+              ? {
+                  backgroundImage:
+                    "linear-gradient(45deg, rgba(148,163,184,0.16) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.16) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.16) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.16) 75%)",
+                  backgroundSize: "16px 16px",
+                  backgroundPosition: "0 0, 0 8px, 8px -8px, -8px 0px",
+                }
+              : undefined
+          }
           title="Drag: Orbit · Shift/Right-Drag: Pan · Wheel: Zoom · Click: Pick 3D Part · Drag X/Y/Z Arrows: 3D Gizmo"
         >
           {backend === "webgl2" ? (
@@ -908,7 +1037,9 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
           {evalState && (
             <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] space-y-0.5 font-mono text-[10px]">
-              <div>Jolt Ground: {evalState.groundState} (y={evalState.footY.toFixed(2)})</div>
+              <div>
+                Jolt: {ragdollEnabled ? "RAGDOLL" : evalState.groundState} (y={evalState.footY.toFixed(2)})
+              </div>
               <div>
                 Cloth ({clothBackendLabel}): {Math.max(evalState.clothMaxDisplacement, clothSimDisp).toFixed(3)}m
               </div>
@@ -1067,7 +1198,17 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
       {/* Play / Pause / Scrub Timeline + Editable Action Tracks */}
       <div className="flex flex-col gap-1.5 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            aria-label="Prev Frame 3D"
+            onClick={() => handleStepFrame(-1)}
+            disabled={!scene}
+            className="w-7 h-7 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+            title="Prev Frame (-1/30s)"
+          >
+            <ChevronLeft className="w-3.5 h-3.5" />
+          </button>
           <button
             type="button"
             aria-label={isPlaying ? "Pause Timeline 3D" : "Play Timeline 3D"}
@@ -1077,8 +1218,21 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           >
             {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5" />}
           </button>
-          <span className="font-mono text-[11px] tabular-nums w-16">
-            {formatUnifiedTimecode(timeSec, 30)}
+          <button
+            type="button"
+            aria-label="Next Frame 3D"
+            onClick={() => handleStepFrame(1)}
+            disabled={!scene}
+            className="w-7 h-7 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-primary)] inline-flex items-center justify-center cursor-pointer disabled:opacity-50"
+            title="Next Frame (+1/30s)"
+          >
+            <ChevronRight className="w-3.5 h-3.5" />
+          </button>
+          <span
+            data-testid="unified-frame-readout"
+            className="font-mono text-[11px] tabular-nums whitespace-nowrap"
+          >
+            {formatUnifiedTimecode(timeSec, 30)} · F{String(Math.round(timeSec * 30)).padStart(3, "0")}
           </span>
           <input
             type="range"
@@ -1155,6 +1309,71 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             >
               <Plus className="w-3 h-3" />
               <span>Track</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Editable Per-Bone Keyframe Track (MVC §2.7) */}
+        <div className="flex flex-wrap items-center gap-1 pt-1 border-t border-[var(--border-color)]/60">
+          <span className="text-[10px] font-mono text-[var(--text-secondary)] mr-1">
+            Bone Keys:
+          </span>
+          {boneKeyframes.map((kf, idx) => (
+            <span
+              key={`${kf.bone}-${kf.timeS}-${idx}`}
+              className="inline-flex items-center gap-1 pl-1.5 pr-1 py-0.5 rounded-[var(--radius-pill)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono"
+            >
+              <button
+                type="button"
+                onClick={() => {
+                  setIsPlaying(false);
+                  setTimeSec(kf.timeS);
+                }}
+                className="cursor-pointer"
+              >
+                {kf.bone}@{kf.timeS.toFixed(2)}s ({kf.rotationDeg[2]}°)
+              </button>
+              <button
+                type="button"
+                aria-label={`Hapus keyframe ${kf.bone}`}
+                onClick={() => void commitBoneKeyframes(boneKeyframes.filter((_, i) => i !== idx))}
+                className="opacity-60 hover:opacity-100 cursor-pointer"
+              >
+                <Trash2 className="w-2.5 h-2.5" />
+              </button>
+            </span>
+          ))}
+          <div className="inline-flex items-center gap-1 ml-auto">
+            <select
+              aria-label="Bone Keyframe Target"
+              value={kfBone}
+              onChange={(e) => setKfBone(e.target.value)}
+              className="h-6 px-1.5 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono"
+            >
+              {["head", "neck", "chest", "spine", "arm_r", "arm_l", "thigh_l", "thigh_r"].map(
+                (b) => (
+                  <option key={b} value={b}>
+                    {b}
+                  </option>
+                )
+              )}
+            </select>
+            <input
+              type="number"
+              aria-label="Sudut Keyframe Bone"
+              value={kfYawDeg}
+              onChange={(e) => setKfYawDeg(Number(e.target.value) || 0)}
+              className="w-12 h-6 px-1 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono"
+            />
+            <button
+              type="button"
+              data-testid="unified-add-bone-keyframe"
+              disabled={!scene || editing}
+              onClick={handleAddBoneKeyframe}
+              className="h-6 px-2 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Key</span>
             </button>
           </div>
         </div>

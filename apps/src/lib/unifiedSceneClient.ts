@@ -39,6 +39,14 @@ export interface CharacterActionSequence {
   sequence: CharacterActionStep[];
 }
 
+export interface BoneKeyframe {
+  bone: string;
+  timeS: number;
+  rotationDeg: [number, number, number];
+  positionOffset?: [number, number, number];
+  ease?: string;
+}
+
 export interface ConditioningProvenance {
   entityId: string;
   sourceRevision: number;
@@ -89,6 +97,10 @@ export interface UnifiedEditResponse {
   clothBindings?: RawClothBindingSpec[];
   bakedMaterialCount: number;
   motionFrameCount: number;
+  ragdollEnabled?: boolean;
+  ragdollBodyCount?: number;
+  boneKeyframes?: BoneKeyframe[];
+  motionPhaseTags?: string[];
 }
 
 export interface RigHygieneReport {
@@ -128,6 +140,10 @@ export interface UnifiedBuildResponse {
   clothBindings: RawClothBindingSpec[];
   bakedMaterialCount: number;
   motionFrameCount: number;
+  ragdollEnabled?: boolean;
+  ragdollBodyCount?: number;
+  boneKeyframes?: BoneKeyframe[];
+  motionPhaseTags?: string[];
 }
 
 export interface BonePoseSummary {
@@ -146,6 +162,7 @@ export interface UnifiedEvaluateResponse {
   clothMaxDisplacement: number;
   clothBindings: RawClothBindingSpec[];
   bodyCapsules?: BodyCapsuleSummary[];
+  ragdollEnabled?: boolean;
 }
 
 export type UnifiedRenderBackend = "webgl2" | "wgpu" | "jolteon";
@@ -217,6 +234,19 @@ export function formatUnifiedTimecode(timeS: number, fps = 30): string {
   const secs = wholeSec % 60;
   const frame = Math.floor((safeT - wholeSec) * Math.max(1, fps));
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}.${String(frame).padStart(2, "0")}`;
+}
+
+export function stepUnifiedFrame(
+  timeS: number,
+  deltaFrames: number,
+  durationSec: number,
+  fps = 30
+): number {
+  const safeFps = Math.max(1, fps);
+  const curFrame = Math.round(clampUnifiedTime(timeS, durationSec) * safeFps);
+  const maxFrame = Math.max(1, Math.round(Math.max(0.1, durationSec) * safeFps));
+  const nextFrame = Math.max(0, Math.min(maxFrame, curFrame + deltaFrames));
+  return Number((nextFrame / safeFps).toFixed(4));
 }
 
 export function toClothBindingSpec(raw: RawClothBindingSpec): ClothBindingSpec {
@@ -394,6 +424,7 @@ export async function renderUnifiedSceneFrame(opts: {
   cameraPitchDeg?: number;
   cameraDistance?: number;
   cameraPan?: [number, number];
+  transparentBackground?: boolean;
   signal?: AbortSignal;
 }): Promise<UnifiedRenderResponse> {
   const { signal, ...payload } = opts;
@@ -448,6 +479,8 @@ export async function editUnifiedScene(opts: {
   scale?: [number, number, number];
   material?: UnifiedMaterialEdit;
   sequence?: CharacterActionSequence;
+  boneKeyframes?: BoneKeyframe[];
+  ragdollEnabled?: boolean;
   rebakeMaterial?: boolean;
 }): Promise<UnifiedEditResponse> {
   const res = await apiFetch(`${API_BASE}/studio/unified/edit`, {
