@@ -1,14 +1,16 @@
 import fs from "node:fs";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import { loadForma } from "./edge.mjs";
+import { FormaEngine, loadForma } from "./edge.mjs";
 import { handleFormaWorkerRequest } from "./forma.worker";
+
+const PRODUCTION_WASM_PATH = path.resolve(process.cwd(), "public", "wasm", "forma.wasm");
 
 function resolveCompiledWasmPath(): string | null {
   const candidates = [
-    path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "debug", "forma_wasm.wasm"),
+    PRODUCTION_WASM_PATH,
     path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "wasm-release", "forma_wasm.wasm"),
-    path.resolve(process.cwd(), "public", "wasm", "forma.wasm"),
+    path.resolve(process.cwd(), "..", "target", "wasm32-unknown-unknown", "debug", "forma_wasm.wasm"),
   ];
   return candidates.find((p) => fs.existsSync(p)) ?? null;
 }
@@ -183,5 +185,76 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     expect(enhEval.observation?.parts.duct?.non_manifold_edges).toBe(0);
     expect(enhEval.observation?.parts.lock?.watertight).toBe(true);
     expect(enhEval.observation?.parts.lock?.non_manifold_edges).toBe(0);
+  });
+
+  it("verifies production public/wasm/forma.wasm exports all C-ABI symbols, Sculta ops, and fails fast without silent downgrade", async () => {
+    expect(fs.existsSync(PRODUCTION_WASM_PATH)).toBe(true);
+    const prodBytes = fs.readFileSync(PRODUCTION_WASM_PATH);
+    const mod = await WebAssembly.compile(prodBytes);
+    const exportNames = WebAssembly.Module.exports(mod).map((e) => e.name);
+    for (const required of [
+      "memory",
+      "forma_session_set_profile",
+      "forma_session_eval_with_unit",
+      "forma_session_mark_rendered",
+      "forma_session_verify_quality",
+      "forma_session_verify_against",
+    ]) {
+      expect(exportNames).toContain(required);
+    }
+
+    const engine = await loadForma(prodBytes, { fresh: true });
+    const session = engine.createSession();
+    try {
+      expect(session.setProfile("enhanced")).toBe("enhanced");
+      expect(session.canMarkRendered()).toBe(true);
+
+      // Atomic unit override rolls back unit cleanly on error
+      expect(() => session.eval("bad = box(-1, 1, 1)", { unit: "mm", strict: true })).toThrow();
+      const afterErr = session.eval("ok_box = box(1, 1, 1)", { strict: true });
+      expect(afterErr.text).not.toContain("unit=mm");
+
+      // Sculta badf9ba features: modulo %, vcolor (COLOR_0), pivot("base"), and markRendered
+      const scultaScript = [
+        "n = 5 % 3",
+        'body = box(n, 1, 1, z0=0) | vcolor(low=(0.2, 0.3, 0.8), high=(0.9, 0.8, 0.4), axis="z") | pivot("base")',
+      ].join("\n");
+      const obs = session.eval(scultaScript, { strict: true, profile: "enhanced" });
+      expect(obs.ok).toBe(true);
+      expect(obs.parts.body?.watertight).toBe(true);
+      expect(obs.parts.body?.size[0]).toBeCloseTo(2.0, 4);
+
+      const glb = session.exportSceneBytes("glb");
+      const jsonLen = new DataView(glb.buffer, glb.byteOffset + 12, 4).getUint32(0, true);
+      const gltf = JSON.parse(new TextDecoder().decode(glb.slice(20, 20 + jsonLen)));
+      const hasColor0 = (gltf.meshes ?? []).some((m: { primitives?: Array<{ attributes?: Record<string, number> }> }) =>
+        (m.primitives ?? []).some((p) => typeof p.attributes?.COLOR_0 === "number"),
+      );
+      expect(hasColor0).toBe(true);
+
+      session.markRendered();
+      expect(session.syncStatus().stale_render).toBe(false);
+      session.eval("helper = box(0.2, 0.2, 0.2)\nbody = body | add(helper)", { strict: true });
+      const afterEdit = session.syncStatus();
+      expect(afterEdit.stale_render).toBe(true);
+      expect(Array.isArray(afterEdit.consumed_helpers)).toBe(true);
+      expect(afterEdit.consumed_helpers).toContain("helper");
+      session.markRendered();
+      expect(session.syncStatus().stale_render).toBe(false);
+    } finally {
+      session.free();
+    }
+
+    // Ensure setProfile throws explicitly instead of silently downgrading when WASM export is missing
+    const fakeEngine = new FormaEngine({
+      exports: {
+        memory: new WebAssembly.Memory({ initial: 1 }),
+        forma_session_new: () => 1,
+        forma_session_free: () => {},
+      },
+    } as unknown as WebAssembly.Instance);
+    const fakeSession = fakeEngine.createSession();
+    expect(() => fakeSession.setProfile("enhanced")).toThrow(/forma_session_set_profile/);
+    fakeSession.free();
   });
 });

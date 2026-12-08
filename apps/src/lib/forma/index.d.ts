@@ -18,7 +18,17 @@ export type WasmSource =
       | string
     >;
 
-export type FormaDialect = "pipe" | "forma-pipe" | "a" | "default" | "compact" | "dsl" | "forma-dsl" | "b";
+export type FormaDialect =
+  | "pipe"
+  | "forma-pipe"
+  | "sculta-pipe"
+  | "a"
+  | "default"
+  | "compact"
+  | "dsl"
+  | "forma-dsl"
+  | "sculta-dsl"
+  | "b";
 export type FormaKernelProfile = "upstream" | "enhanced";
 export type FormaUnit = "m" | "cm" | "mm" | "um" | "in" | "ft";
 export type FormaExportFormat = "glb" | "step" | "stp" | "3mf" | "stl" | "obj" | "svg" | "png";
@@ -31,6 +41,7 @@ export interface FormaSyncStatus {
   stale_export: boolean;
   parts: number;
   last_part: string | null;
+  consumed_helpers?: string[];
   text: string;
 }
 
@@ -260,7 +271,17 @@ export class FormaSession {
   /** Render a studio PNG preview (`quad|front|back|right|left|top|iso`) of all named scene parts combined. */
   exportScenePngBytes(size?: number, view?: FormaView | string): Uint8Array;
   /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
-  exportViewPngBytes(opts?: { part?: string; size?: number; view?: FormaView | string; scene?: boolean }): Uint8Array;
+  exportViewPngBytes(opts?: {
+    part?: string;
+    size?: number;
+    view?: FormaView | string;
+    scene?: boolean;
+    markRendered?: boolean;
+  }): Uint8Array;
+  /** Whether the loaded WASM module supports deferred render-freshness tracking. */
+  canMarkRendered(): boolean;
+  /** Record that the current scene revision has been visually rendered (e.g. after writing a PNG). */
+  markRendered(): void;
   /** Render a 1200x900 dimensioned SVG blueprint of all named scene parts combined. */
   exportSceneSvg(): string;
   /** Compute topological & spatial invariants for the current or named part. */

@@ -32,10 +32,22 @@ function evictEngine(engine) {
 
 function parseDialectCode(dialect) {
   const norm = String(dialect ?? "pipe").trim().toLowerCase();
-  if (norm === "pipe" || norm === "forma-pipe" || norm === "a" || norm === "default") {
+  if (
+    norm === "pipe" ||
+    norm === "forma-pipe" ||
+    norm === "sculta-pipe" ||
+    norm === "a" ||
+    norm === "default"
+  ) {
     return 0;
   }
-  if (norm === "compact" || norm === "dsl" || norm === "forma-dsl" || norm === "b") {
+  if (
+    norm === "compact" ||
+    norm === "dsl" ||
+    norm === "forma-dsl" ||
+    norm === "sculta-dsl" ||
+    norm === "b"
+  ) {
     return 1;
   }
   throw new Error(`unknown dialect '${dialect}' (use 'pipe' or 'compact')`);
@@ -141,7 +153,6 @@ export class FormaSession {
     this._engine = engine;
     this._id = id;
     this._freed = false;
-    this._unit = "m";
   }
 
   _checkOpen() {
@@ -150,30 +161,23 @@ export class FormaSession {
     }
   }
 
-  _syncUnitFromText(text) {
-    if (typeof text !== "string") return;
-    const match = /^(?:OK|ERR) \[[^\]]+\] parts=\d+(?: unit=([a-z]+))?/m.exec(text);
-    if (match) {
-      this._unit = match[1] || "m";
-    }
-  }
-
   /** Set the session model unit (`m`, `cm`, `mm`, `um`, `in`, `ft`). */
   setUnit(unit) {
     this._checkOpen();
     return this._engine._withUtf8(String(unit), (up, ul) => {
       this._engine.exports.forma_session_set_unit(this._id, up, ul);
-      const canonical = this._engine._readResultString();
-      this._unit = canonical;
-      return canonical;
+      return this._engine._readResultString();
     });
   }
 
   /** Set the Forma kernel profile (`upstream` or `enhanced`). */
   setProfile(profile) {
     this._checkOpen();
+    const norm = String(profile ?? "").trim().toLowerCase();
     if (typeof this._engine.exports.forma_session_set_profile !== "function") {
-      return "upstream";
+      throw new Error(
+        `Forma WASM binary does not export forma_session_set_profile (cannot set profile '${norm}'); rebuild apps/public/wasm/forma.wasm with npm run build:wasm`
+      );
     }
     return this._engine._withUtf8(String(profile), (pp, pl) => {
       this._engine.exports.forma_session_set_profile(this._id, pp, pl);
@@ -196,38 +200,38 @@ export class FormaSession {
   eval(code, { dialect = "pipe", strict = true, unit, profile } = {}) {
     this._checkOpen();
     const d = parseDialectCode(dialect);
-    const prevUnit = this._unit;
-    let unitChanged = false;
     if (profile != null) {
       this.setProfile(profile);
     }
-    if (unit != null) {
-      this.setUnit(unit);
-      unitChanged = true;
-    }
-    try {
-      const t0 = nowMs();
-      this._engine._withUtf8(code, (ptr, len) => {
+    const t0 = nowMs();
+    this._engine._withUtf8(code, (ptr, len) => {
+      if (unit == null) {
         this._engine.exports.forma_session_eval(this._id, ptr, len, d, strict ? 1 : 0);
-      });
-      const obs = JSON.parse(this._engine._readResultString());
-      const ms = nowMs() - t0;
-      obs.elapsed_ms = Number(ms.toFixed(2));
-      if (typeof obs.text === "string") {
-        obs.text = obs.text.replace("[0.00ms]", `[${ms.toFixed(2)}ms]`);
-        this._syncUnitFromText(obs.text);
+      } else if (typeof this._engine.exports.forma_session_eval_with_unit === "function") {
+        this._engine._withUtf8(String(unit), (up, ul) =>
+          this._engine.exports.forma_session_eval_with_unit(
+            this._id,
+            ptr,
+            len,
+            d,
+            strict ? 1 : 0,
+            up,
+            ul
+          )
+        );
+      } else {
+        throw new Error(
+          "Forma WASM binary does not export forma_session_eval_with_unit; rebuild apps/public/wasm/forma.wasm with npm run build:wasm"
+        );
       }
-      return obs;
-    } catch (err) {
-      if (unitChanged && !this._engine._trapped) {
-        try {
-          this.setUnit(prevUnit);
-        } catch {
-          // Preserve the original eval error if restoring unit fails.
-        }
-      }
-      throw err;
+    });
+    const obs = JSON.parse(this._engine._readResultString());
+    const ms = nowMs() - t0;
+    obs.elapsed_ms = Number(ms.toFixed(2));
+    if (typeof obs.text === "string") {
+      obs.text = obs.text.replace("[0.00ms]", `[${ms.toFixed(2)}ms]`);
     }
+    return obs;
   }
 
   /** Inspect current scene state without mutating it. */
@@ -246,7 +250,7 @@ export class FormaSession {
     });
   }
 
-  /** Return `{ rev, stale_render, stale_export, text }` sync freshness status. */
+  /** Return `{ rev, stale_render, stale_export, parts, last_part, consumed_helpers, text }` sync freshness status. */
   syncStatus() {
     this._checkOpen();
     this._engine._run(() => this._engine.exports.forma_session_sync_status(this._id));
@@ -263,20 +267,14 @@ export class FormaSession {
   }
 
   /** Copy-on-write state control: checkpoint | rollback | undo | reset. */
-  tx(action, tag = "default") {
+  tx(action, tag = "") {
     this._checkOpen();
-    const res = this._engine._withUtf8(action, (ap, al) =>
-      this._engine._withUtf8(tag, (tp, tl) => {
+    return this._engine._withUtf8(action, (ap, al) =>
+      this._engine._withUtf8(tag ?? "", (tp, tl) => {
         this._engine.exports.forma_session_tx(this._id, ap, al, tp, tl);
         return this._engine._readResultString();
       })
     );
-    if (action === "reset") {
-      this._unit = "m";
-    } else if (action === "rollback" || action === "undo") {
-      this._syncUnitFromText(res);
-    }
-    return res;
   }
 
   /** Export bytes for .glb, .step, .3mf, .stl, .obj, .svg, or .png (quad|front|back|right|left|top|iso). */
@@ -341,8 +339,24 @@ export class FormaSession {
   }
 
   /** Render a named view (`quad|front|back|right|left|top|iso`) PNG for a part or the full scene. */
-  exportViewPngBytes({ part = "", size = 512, view = "quad", scene = false } = {}) {
+  exportViewPngBytes({ part = "", size = 512, view = "quad", scene = false, markRendered = true } = {}) {
     this._checkOpen();
+    if (!markRendered) {
+      if (scene && typeof this._engine.exports.forma_session_export_scene_png_view === "function") {
+        return this._engine._withUtf8(view || "quad", (vp, vl) => {
+          this._engine.exports.forma_session_export_scene_png_view(this._id, vp, vl, size >>> 0);
+          return this._engine._readResultBytes();
+        });
+      }
+      if (!scene && typeof this._engine.exports.forma_session_export_png_view === "function") {
+        return this._engine._withUtf8(part || "", (pp, pl) =>
+          this._engine._withUtf8(view || "quad", (vp, vl) => {
+            this._engine.exports.forma_session_export_png_view(this._id, pp, pl, vp, vl, size >>> 0);
+            return this._engine._readResultBytes();
+          })
+        );
+      }
+    }
     return this._engine._withUtf8(part || "", (pp, pl) =>
       this._engine._withUtf8(view || "quad", (vp, vl) => {
         this._engine.exports.forma_session_export_view_png(
@@ -357,6 +371,20 @@ export class FormaSession {
         return this._engine._readResultBytes();
       })
     );
+  }
+
+  /** Whether the loaded WASM module supports deferred render-freshness tracking. */
+  canMarkRendered() {
+    return typeof this._engine.exports.forma_session_mark_rendered === "function";
+  }
+
+  /** Record that the current scene revision has been visually rendered (e.g. after writing a PNG). */
+  markRendered() {
+    this._checkOpen();
+    if (typeof this._engine.exports.forma_session_mark_rendered === "function") {
+      this._engine._run(() => this._engine.exports.forma_session_mark_rendered(this._id));
+      this._engine._readResultString();
+    }
   }
 
   /** Render a 1200x900 engineering SVG blueprint of all named scene parts combined. */
