@@ -183,11 +183,11 @@ jobs:
         shell: pwsh
         run: |
           $results = @{
-            frontend = "${{ needs.frontend.result }}"
-            rust-tests = "${{ needs.rust-tests.result }}"
-            engine-build = "${{ needs.engine-build.result }}"
-            browser-e2e = "${{ needs.browser-e2e.result }}"
-            visual-regression = "${{ needs.visual-regression.result }}"
+            "frontend" = "${{ needs.frontend.result }}"
+            "rust-tests" = "${{ needs.rust-tests.result }}"
+            "engine-build" = "${{ needs.engine-build.result }}"
+            "browser-e2e" = "${{ needs.browser-e2e.result }}"
+            "visual-regression" = "${{ needs.visual-regression.result }}"
           }
           $failed = @()
           foreach ($k in $results.Keys) {
