@@ -1,0 +1,114 @@
+{
+  "schema": "aetheria.character-benchmark-corpus/v1",
+  "version": 1,
+  "cases": [
+    {
+      "id": "01_realistic_adult",
+      "language": "en",
+      "category": "realistic_adult",
+      "prompt": "realistic adult human standing in neutral pose wearing blue shirt and boots",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [6.0, 8.2],
+      "expectUncertainty": false
+    },
+    {
+      "id": "02_stylized_anime",
+      "language": "en",
+      "category": "stylized_anime",
+      "prompt": "stylized anime character with blonde hair, emerald green dress, layered sleeves, and boots",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [4.0, 5.8],
+      "expectUncertainty": false
+    },
+    {
+      "id": "03_short_chibi",
+      "language": "en",
+      "category": "chibi",
+      "prompt": "short chibi character with large head, compact limbs, and blue cloak",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [2.2, 3.4],
+      "expectUncertainty": false
+    },
+    {
+      "id": "04_tall_slender",
+      "language": "en",
+      "category": "tall_slender",
+      "prompt": "tall slender human with long limbs and silver hair walking forward",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [6.5, 8.6],
+      "expectUncertainty": false
+    },
+    {
+      "id": "05_broad_heavy",
+      "language": "en",
+      "category": "broad_heavy",
+      "prompt": "heavyset broad human warrior with thick build and leather belt",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [5.0, 7.2],
+      "expectUncertainty": false
+    },
+    {
+      "id": "06_elderly_hunched",
+      "language": "en",
+      "category": "elderly",
+      "prompt": "elderly thin hunched human with grey hair wearing loose robe",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [5.5, 7.6],
+      "expectUncertainty": false
+    },
+    {
+      "id": "07_childlike_fictional",
+      "language": "en",
+      "category": "childlike_fictional",
+      "prompt": "childlike stylized fantasy adventurer with green tunic and small bag",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [3.5, 5.2],
+      "expectUncertainty": false
+    },
+    {
+      "id": "08_reptilian_biped",
+      "language": "en",
+      "category": "non_human_biped",
+      "prompt": "reptilian lizard humanoid scout with snout, cranial crest, and long tail",
+      "expectedSpecies": "biped_reptilian",
+      "headToBodyRange": [4.8, 7.4],
+      "expectUncertainty": false
+    },
+    {
+      "id": "09_quadruped_creature",
+      "language": "en",
+      "category": "quadruped",
+      "prompt": "quadruped wolf creature with four legs, snout, and fluffy tail",
+      "expectedSpecies": "quadruped",
+      "headToBodyRange": [2.0, 6.0],
+      "expectUncertainty": false
+    },
+    {
+      "id": "10_layered_garments",
+      "language": "en",
+      "category": "layered_clothing",
+      "prompt": "layered fantasy traveler wearing emerald tunic, puff sleeves, blue cloak, leather belt, boots, and hip bag",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [4.5, 7.2],
+      "expectUncertainty": false
+    },
+    {
+      "id": "11_asymmetrical_equipment",
+      "language": "en",
+      "category": "asymmetrical",
+      "prompt": "asymmetrical fantasy knight with one-shoulder metal pauldron and red armor",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [5.0, 7.4],
+      "expectUncertainty": false
+    },
+    {
+      "id": "12_indonesian_ambiguous",
+      "language": "id",
+      "category": "ambiguous_indonesian",
+      "prompt": "karakter pendekar",
+      "expectedSpecies": "biped_humanoid",
+      "headToBodyRange": [5.0, 7.4],
+      "expectUncertainty": true
+    }
+  ]
+}

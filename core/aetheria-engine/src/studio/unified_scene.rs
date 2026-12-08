@@ -280,6 +280,76 @@ impl UnifiedScene {
         })
     }
 
+    /// Builds a [`UnifiedScene`] directly from a Forma-Pipe script (used by the thin
+    /// `compositional_kernel` adapter so all 3D evaluation passes through one authoritative runtime).
+    pub fn from_forma_script(
+        object_id: &str,
+        forma_script: Option<&str>,
+    ) -> Result<Self, String> {
+        let mut session = FormaSession::new();
+        if let Some(script) = forma_script.map(str::trim).filter(|s| !s.is_empty()) {
+            let _obs = session.eval_script(forma_lang::Dialect::Pipe, script, false)?;
+        }
+        let build_order = session.part_names();
+        let mut entities = BTreeMap::new();
+        for id in &build_order {
+            let poly = session.get_poly_part(id)?;
+            entities.insert(
+                id.clone(),
+                SceneEntity {
+                    id: id.clone(),
+                    parent_id: None,
+                    role: "part".to_string(),
+                    rig_group: None,
+                    material_id: None,
+                    forma_part: id.clone(),
+                    mesh_revision: 1,
+                    conditioning_provenance: None,
+                    bounds: poly_bbox(&poly),
+                },
+            );
+        }
+        Ok(Self {
+            object_id: object_id.to_string(),
+            entities,
+            build_order,
+            session,
+            rig: None,
+            motion: None,
+            motion_duration_s: 0.0,
+            material_system: None,
+            baked_materials: BTreeMap::new(),
+            construction_result: None,
+            jolt_world: None,
+            jolt_character: None,
+            jolt_ragdoll: None,
+            jolt_ragdoll_rest_rots: BTreeMap::new(),
+            jolt_ground_y: None,
+            jolt_origin_xz: [0.0, 0.0],
+            cloth_bindings: BTreeMap::new(),
+            active_cloths: BTreeMap::new(),
+            last_cloth_time_s: -1.0,
+            bone_keyframes: Vec::new(),
+            motion_phase_tags: Vec::new(),
+            visual_style: VisualStyleSpec::default(),
+        })
+    }
+
+    /// Typed adapter consuming `motion_orchestrator::OrchestratedMotionOutput` into this
+    /// authoritative [`UnifiedScene`] so orchestrated 3D motion never runs a second pose authority.
+    pub fn apply_orchestrated_motion(
+        &mut self,
+        orchestrated: &crate::studio::motion_orchestrator::OrchestratedMotionOutput,
+        bake_duration_s: Option<f32>,
+    ) -> Result<usize, String> {
+        let raw = serde_json::to_string(&orchestrated.doc)
+            .map_err(|e| format!("orchestrated motion serialize error: {e}"))?;
+        let dur = bake_duration_s
+            .unwrap_or(orchestrated.doc.duration)
+            .max(0.2);
+        self.set_motion_doc(&raw, dur)
+    }
+
     /// Builds a complete articulated character from any validated, generative
     /// [`CharacterSpecIr`] (Construction -> Forma -> Adaptive Rig Core -> Material Core).
     /// Returns an explicit `[CHECK]` error on invalid/incomplete specifications (zero silent fallback).

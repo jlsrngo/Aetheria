@@ -17,6 +17,7 @@ These 8 documents are the canonical architecture split. When source code and doc
 
 ## Supporting Project Documents
 
+- [RUNTIME-AUTHORITY.md](RUNTIME-AUTHORITY.md) — authoritative 3D scene runtime (`UnifiedScene`), production call-graph, and retained 2D/HTML/SVG adapters.
 - [PROJECT-VISION.md](PROJECT-VISION.md) — product vision and 9-stage animation-film pipeline.
 - [FORMA-ECOSYSTEM-AUDIT-REPORT.md](FORMA-ECOSYSTEM-AUDIT-REPORT.md) — ecosystem audit record (evidence/report).
 - [TEXTURECRAFT-INTEGRATION-AUDIT.md](TEXTURECRAFT-INTEGRATION-AUDIT.md) — TextureCraft integration audit/reconciliation record.

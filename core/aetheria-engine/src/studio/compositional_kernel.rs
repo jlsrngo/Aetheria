@@ -1,26 +1,16 @@
-//! Unified 4-Kernel Compositional Bridge for LLM & Studio (`compositional_kernel.rs`).
+//! Thin Compositional 4-Kernel Adapter (`compositional_kernel.rs`).
 //!
-//! Connects all pure-CPU kernels in one causal pipeline:
-//! 1. **Forma** (`forma-lang` -> `forma-core`) for 3D geometry (`PolyMesh`)
-//! 2. **Rig** (`rig-lang` -> `rig-core`) for arbitrary skeleton DAG, IK/drivers & DQS skinning
-//! 3. **Motion** (`motion-lang` -> `motion-core`) driving Rig pose transforms deterministically
-//! 4. **Material** (`material-lang` -> `material-core`) for 3D geometry-aware PBR/toon texture baking
-//! and bridges deformed skinned meshes into `aetheria-render::rig_core_bridge`.
+//! Exposes the 4 formal GBNF grammars (`forma`, `rig`, `motion`, `material`) and delegates
+//! 100% of 3D Forma -> Rig -> Motion -> Skinning -> Material evaluation to the single
+//! authoritative [`UnifiedScene`] runtime (`docs/RUNTIME-AUTHORITY.md`).
 
-use crate::studio::forma_texture_painter::bake_part_with_material_system;
-use forma_lang::session::new_sandboxed_forma_scene;
-use aetheria_render::rig_core_bridge::build_skinned_mesh_data_with_poses;
+use crate::studio::unified_scene::UnifiedScene;
 use axum::{http::StatusCode, response::IntoResponse, Json};
-use forma_core::PolyMesh;
-use forma_lang::{eval_script as eval_forma_script, Dialect as FormaDialect, SPEC_PIPE_GBNF};
-use material_core::PresetRegistry;
-use material_lang::{eval_material_doc, MaterialSystem, SPEC_MATERIAL_GBNF};
-use motion_core::SimulationWorld;
-use motion_lang::{eval_motion_json, SPEC_MOTION_GBNF};
-use rig_core::RigSystem;
-use rig_lang::{eval_rig_script, eval_rig_script_with_meshes, RigObservation, SPEC_RIG_GBNF};
+use forma_lang::SPEC_PIPE_GBNF;
+use material_lang::SPEC_MATERIAL_GBNF;
+use motion_lang::SPEC_MOTION_GBNF;
+use rig_lang::{RigObservation, SPEC_RIG_GBNF};
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
 
 /// All four formal GBNF grammars exposed to the LLM / constrained decoder.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -96,122 +86,93 @@ pub struct CompositionalSceneResponse {
     pub baked_materials: Vec<String>,
 }
 
-/// Evaluates Forma -> Rig -> Motion (applied to Rig) -> Skin Deformation -> Material Core transactionally.
+/// Thin adapter that constructs an authoritative [`UnifiedScene`] from Forma/Rig/Motion/Material
+/// inputs and delegates evaluation directly to `UnifiedScene::evaluate_at`.
 pub fn evaluate_compositional_scene(
     req: &CompositionalSceneRequest,
 ) -> Result<CompositionalSceneResponse, String> {
-    let mut meshes: BTreeMap<String, PolyMesh> = BTreeMap::new();
-    let mut forma_parts = Vec::new();
+    let mut scene =
+        UnifiedScene::from_forma_script("compositional_scene", req.forma_script.as_deref())?;
 
-    // 1. Forma Geometry Kernel (sandboxed + KernelProfile::Enhanced)
-    if let Some(ref script) = req.forma_script {
-        if !script.trim().is_empty() {
-            let mut scene = new_sandboxed_forma_scene();
-            let _obs = eval_forma_script(&mut scene, FormaDialect::Pipe, script)?;
-            for name in scene.part_names() {
-                let mesh_arc = scene
-                    .get_part(&name)
-                    .map_err(|e| format!("forma part lookup error: {e}"))?;
-                forma_parts.push(FormaPartSummary {
-                    name: name.clone(),
-                    vertex_count: mesh_arc.verts.len(),
-                    face_count: mesh_arc.faces.len(),
-                });
-                meshes.insert(name, (**mesh_arc).clone());
-            }
-        }
-    }
-
-    // 2. Rig Kernel Setup (without double-evaluating after Motion)
-    let mut rig = RigSystem::new();
-    let mut rig_observation = None;
-    if let Some(ref script) = req.rig_script {
-        if !script.trim().is_empty() {
-            rig_observation = Some(if meshes.is_empty() {
-                eval_rig_script(&mut rig, script)?
-            } else {
-                eval_rig_script_with_meshes(&mut rig, script, &meshes)?
-            });
-        }
-    }
-
-    // 3. Motion & Physics Kernel -> feed evaluated poses directly into RigSystem
-    let mut motion_summary = None;
-    let mut motion_applied_bones = Vec::new();
-    if let Some(ref motion_val) = req.motion_json {
-        let raw = serde_json::to_string(motion_val)
-            .map_err(|e| format!("motion_json serialize error: {e}"))?;
-        let mut world = eval_motion_json(&raw)?;
-        let sample_t = req.sample_time_s.unwrap_or(0.5).max(0.0);
-        let bake_dur = sample_t.max(1.0);
-        let baked_frames = world.bake(bake_dur);
-        let sampled = world.sample_interpolated(sample_t);
-        if let Some(ref snap) = sampled {
-            let pose_map = SimulationWorld::snapshot_to_pose_map(snap);
-            motion_applied_bones = rig.apply_bone_poses(&pose_map);
-        }
-        motion_summary = Some(MotionEvalSummary {
-            baked_frames,
-            sample_time_s: sample_t,
-            sampled_ok: sampled.is_some(),
+    let mut forma_parts = Vec::with_capacity(scene.build_order.len());
+    for name in &scene.build_order {
+        let poly = scene.session.get_poly_part(name)?;
+        forma_parts.push(FormaPartSummary {
+            name: name.clone(),
+            vertex_count: poly.verts.len(),
+            face_count: poly.faces.len(),
         });
     }
 
-    // 4. Single-pass Rig Evaluation & DQS Skinning into Render MeshData
+    let rig_observation = if let Some(script) =
+        req.rig_script.as_deref().map(str::trim).filter(|s| !s.is_empty())
+    {
+        Some(scene.set_rig_script(script)?)
+    } else {
+        None
+    };
+
+    let sample_t = req.sample_time_s.unwrap_or(0.5).max(0.0);
+    let motion_summary = if let Some(ref motion_val) = req.motion_json {
+        let raw = serde_json::to_string(motion_val)
+            .map_err(|e| format!("motion_json serialize error: {e}"))?;
+        let bake_dur = sample_t.max(1.0);
+        let baked_frames = scene.set_motion_doc(&raw, bake_dur)?;
+        let sampled_ok = scene
+            .motion
+            .as_ref()
+            .and_then(|w| w.sample_interpolated(sample_t))
+            .is_some();
+        Some(MotionEvalSummary {
+            baked_frames,
+            sample_time_s: sample_t,
+            sampled_ok,
+        })
+    } else {
+        None
+    };
+
+    if let Some(ref mat_val) = req.material_doc {
+        let raw_mat = serde_json::to_string(mat_val)
+            .map_err(|e| format!("material_doc serialize error: {e}"))?;
+        scene.set_material_doc(&raw_mat)?;
+        let _ = scene.bake_materials()?;
+    }
+
+    let frame = scene.evaluate_at(sample_t)?;
+
     let mut skinned_render_meshes = Vec::new();
-    if !rig.bindings.is_empty() && !meshes.is_empty() {
-        let poses = rig.evaluate()?;
+    if let Some(ref rig) = scene.rig {
         for part_name in rig.bindings.keys() {
-            if let Some(poly) = meshes.get(part_name) {
-                let md = build_skinned_mesh_data_with_poses(poly, &rig, &poses, part_name, true)?;
+            if let Some(ev) = frame.parts.get(part_name) {
                 skinned_render_meshes.push(SkinnedMeshSummary {
                     part_name: part_name.clone(),
-                    vertex_count: md.vertices.len(),
-                    triangle_count: md.indices.len() / 3,
+                    vertex_count: ev.mesh_data.vertices.len(),
+                    triangle_count: ev.mesh_data.indices.len() / 3,
                 });
             }
         }
     }
 
-    // 5. Material Core Synthesis & Baking onto Forma PolyMeshes
-    let mut baked_materials = Vec::new();
-    if let Some(ref mat_val) = req.material_doc {
-        let raw_mat = serde_json::to_string(mat_val)
-            .map_err(|e| format!("material_doc serialize error: {e}"))?;
-        let mut mat_sys = MaterialSystem::new();
-        let registry = PresetRegistry::builtin();
-        eval_material_doc(&mut mat_sys, &registry, &raw_mat)?;
-        for (part_name, poly) in &meshes {
-            let base_rgba = poly
-                .faces
-                .first()
-                .and_then(|f| poly.materials.get(f.mat_id as usize))
-                .map(|m| m.color)
-                .unwrap_or([0.8, 0.8, 0.8, 1.0]);
-            if bake_part_with_material_system(part_name, None, poly, base_rgba, &mat_sys, &registry)?
-                .is_some()
-            {
-                baked_materials.push(part_name.clone());
-            }
-        }
-    }
+    let mut baked_materials: Vec<String> = scene.baked_materials.keys().cloned().collect();
+    baked_materials.sort();
 
     Ok(CompositionalSceneResponse {
         forma_parts,
         rig_observation,
         skinned_render_meshes,
         motion_summary,
-        motion_applied_bones,
+        motion_applied_bones: frame.motion_applied_bones,
         baked_materials,
     })
 }
 
-/// `GET /api/studio/kernels/grammars` — returns the three canonical GBNF grammars (`forma`, `rig`, `motion`).
+/// `GET /api/studio/kernels/grammars` — returns the four canonical GBNF grammars (`forma`, `rig`, `motion`, `material`).
 pub async fn handle_get_kernel_grammars() -> impl IntoResponse {
     (StatusCode::OK, Json(get_compositional_grammars()))
 }
 
-/// `POST /api/studio/kernels/evaluate` — runs unified 3-kernel transactional evaluation.
+/// `POST /api/studio/kernels/evaluate` — delegates 4-kernel transactional evaluation to `UnifiedScene`.
 pub async fn handle_evaluate_compositional_scene(
     Json(req): Json<CompositionalSceneRequest>,
 ) -> impl IntoResponse {
