@@ -291,7 +291,7 @@ fn measure_face_png(path: &Path, iris_hex: Option<&str>, ink_hex: Option<&str>) 
             let pv = [r as f32 - p_mean, g as f32 - p_mean, b as f32 - p_mean];
             let p_norm = (pv[0] * pv[0] + pv[1] * pv[1] + pv[2] * pv[2]).sqrt().max(1e-3);
             let hue_cos = (pv[0] * tv[0] + pv[1] * tv[1] + pv[2] * tv[2]) / (p_norm * t_norm);
-            if chroma > 28.0 && hue_cos > 0.85 && dist_iris < 115.0 && dist_ink > 45.0 {
+            if chroma > 32.0 && hue_cos > 0.85 && dist_iris < 72.0 && dist_ink > 48.0 {
                 min_ix = min_ix.min(x);
                 max_ix = max_ix.max(x);
                 min_iy = min_iy.min(y);
@@ -445,14 +445,46 @@ fn evaluate_image(
         [0, 0, 0, 0]
     };
 
-    // 1. Line ink color (darkest 1.5% of foreground edge/dark pixels) & median width
-    fg_dark_candidates.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    // 1. Line ink color: prefer foreground silhouette-bordering dark pixels (immune to dark hair/cloth fills),
+    // falling back to the darkest 1.5% of all foreground pixels when no clean backdrop silhouette exists.
+    let mut silhouette_ink_candidates: Vec<(f32, [u8; 3])> = Vec::new();
+    for y in 1..h.saturating_sub(1) {
+        for x in 1..w.saturating_sub(1) {
+            let idx = (y * w + x) as usize;
+            if !fg_mask[idx] {
+                continue;
+            }
+            let touches_bg = !fg_mask[((y - 1) * w + x) as usize]
+                || !fg_mask[((y + 1) * w + x) as usize]
+                || !fg_mask[(y * w + (x - 1)) as usize]
+                || !fg_mask[(y * w + (x + 1)) as usize];
+            if touches_bg {
+                let p = render_img.get_pixel(x, y).0;
+                let lab = srgb_u8_to_oklab([p[0], p[1], p[2]]);
+                if lab.l < 0.42 {
+                    silhouette_ink_candidates.push((lab.l, [p[0], p[1], p[2]]));
+                }
+            }
+        }
+    }
+
+    let use_sil = silhouette_ink_candidates.len() >= 32;
+    let ink_source: &mut Vec<(f32, [u8; 3])> = if use_sil {
+        &mut silhouette_ink_candidates
+    } else {
+        &mut fg_dark_candidates
+    };
+    ink_source.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
     let fg_count = fg_mask.iter().filter(|&&b| b).count().max(1);
-    let ink_take = ((fg_count as f32 * 0.015).round() as usize)
-        .max(16)
-        .min(fg_dark_candidates.len());
-    let (line_ink_hex, line_ink_de, ink_l_thresh) = if ink_take > 0 {
-        let slice = &fg_dark_candidates[..ink_take];
+    let ink_take = if use_sil {
+        ink_source.len()
+    } else {
+        ((fg_count as f32 * 0.015).round() as usize)
+            .max(16)
+            .min(ink_source.len())
+    };
+    let (line_ink_hex, line_ink_de, ink_med_lab) = if ink_take > 0 {
+        let slice = &ink_source[..ink_take];
         let mut rs: Vec<u8> = slice.iter().map(|(_, rgb)| rgb[0]).collect();
         let mut gs: Vec<u8> = slice.iter().map(|(_, rgb)| rgb[1]).collect();
         let mut bs: Vec<u8> = slice.iter().map(|(_, rgb)| rgb[2]).collect();
@@ -467,13 +499,13 @@ fn evaluate_image(
             .and_then(|l| l.ink_hex.as_deref())
             .and_then(hex_to_u8)
             .map(|t_rgb| oklab_de100(med_lab, srgb_u8_to_oklab(t_rgb)));
-        let l_cut = (med_lab.l + 0.08).min(0.35);
-        (Some(u8_to_hex(med)), de, l_cut)
+        (Some(u8_to_hex(med)), de, Some(med_lab))
     } else {
-        (None, None, 0.25)
+        (None, None, None)
     };
+    let ink_l_thresh = ink_med_lab.map(|m| (m.l + 0.08).min(0.38)).unwrap_or(0.25);
 
-    // Line width from short dark runs (<= 12px) adjacent to lighter pixels
+    // Line width from short ink-colored runs (<= 12px)
     let mut run_widths: Vec<u32> = Vec::new();
     if figure_height_px > 4 {
         let is_ink = |x: u32, y: u32| -> bool {
@@ -481,7 +513,12 @@ fn evaluate_image(
                 return false;
             }
             let p = render_img.get_pixel(x, y).0;
-            srgb_u8_to_oklab([p[0], p[1], p[2]]).l <= ink_l_thresh
+            let lab = srgb_u8_to_oklab([p[0], p[1], p[2]]);
+            if let Some(m) = ink_med_lab {
+                oklab_de100(lab, m) < 8.0
+            } else {
+                lab.l <= ink_l_thresh
+            }
         };
         for y in min_y..=max_y {
             let mut x = min_x;
