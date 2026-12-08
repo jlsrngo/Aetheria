@@ -35,19 +35,34 @@ pub enum BroadPhaseLayer {
     Moving,
 }
 
-/// Collision shape primitives mirroring `JPH::Shape` hierarchy.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+/// Collision shape primitives mirroring `JPH::Shape` hierarchy (including Forma `TriangleMesh`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "shape", rename_all = "snake_case")]
 pub enum JoltShape {
-    Sphere { radius: f32 },
-    Box { half_extents: Vec3 },
-    Capsule { half_height: f32, radius: f32 },
-    Plane { normal: Vec3, offset: f32 },
+    Sphere {
+        radius: f32,
+    },
+    Box {
+        half_extents: Vec3,
+    },
+    Capsule {
+        half_height: f32,
+        radius: f32,
+    },
+    Plane {
+        normal: Vec3,
+        offset: f32,
+    },
+    TriangleMesh {
+        tris: Vec<[Vec3; 3]>,
+        aabb_min: Vec3,
+        aabb_max: Vec3,
+    },
 }
 
 impl JoltShape {
     pub fn world_aabb(&self, pos: Vec3, rot: Quat) -> (Vec3, Vec3) {
-        match *self {
+        match self {
             JoltShape::Sphere { radius } => {
                 let r = Vec3::splat(radius.max(1e-4));
                 (pos - r, pos + r)
@@ -76,12 +91,29 @@ impl JoltShape {
                 (a.min(b) - r, a.max(b) + r)
             }
             JoltShape::Plane { .. } => (Vec3::splat(-1e5), Vec3::splat(1e5)),
+            JoltShape::TriangleMesh {
+                aabb_min, aabb_max, ..
+            } => {
+                let center = (*aabb_min + *aabb_max) * 0.5;
+                let half = ((*aabb_max - *aabb_min) * 0.5).max(Vec3::splat(1e-3));
+                let m = Mat3::from_quat(rot);
+                let abs_x = m.x_axis.abs();
+                let abs_y = m.y_axis.abs();
+                let abs_z = m.z_axis.abs();
+                let ext = Vec3::new(
+                    abs_x.x * half.x + abs_y.x * half.y + abs_z.x * half.z,
+                    abs_x.y * half.x + abs_y.y * half.y + abs_z.y * half.z,
+                    abs_x.z * half.x + abs_y.z * half.y + abs_z.z * half.z,
+                );
+                let wc = pos + rot * center;
+                (wc - ext, wc + ext)
+            }
         }
     }
 
     pub fn local_inv_inertia(&self, mass: f32) -> Vec3 {
         let m = mass.max(1e-4);
-        match *self {
+        match self {
             JoltShape::Sphere { radius } => {
                 let r = radius.max(1e-3);
                 let i = (0.4 * m * r * r).max(1e-5);
@@ -108,6 +140,15 @@ impl JoltShape {
                 Vec3::new(1.0 / ixz, 1.0 / iy, 1.0 / ixz)
             }
             JoltShape::Plane { .. } => Vec3::ZERO,
+            JoltShape::TriangleMesh {
+                aabb_min, aabb_max, ..
+            } => {
+                let sz = (*aabb_max - *aabb_min).max(Vec3::splat(0.02));
+                let ix = ((m / 12.0) * (sz.y * sz.y + sz.z * sz.z)).max(1e-5);
+                let iy = ((m / 12.0) * (sz.x * sz.x + sz.z * sz.z)).max(1e-5);
+                let iz = ((m / 12.0) * (sz.x * sz.x + sz.y * sz.y)).max(1e-5);
+                Vec3::new(1.0 / ix, 1.0 / iy, 1.0 / iz)
+            }
         }
     }
 }
@@ -329,6 +370,13 @@ pub enum JoltConstraint {
         anchor_b: Vec3,
         max_swing_rad: f32,
         max_twist_rad: f32,
+    },
+    Spring {
+        body_a: JoltBodyId,
+        body_b: JoltBodyId,
+        rest_length: f32,
+        stiffness: f32,
+        damping: f32,
     },
 }
 
@@ -586,6 +634,72 @@ impl JoltPhysicsSystem {
         self.bodies.get_mut(&id)
     }
 
+    pub fn body_by_label(&self, label: &str) -> Option<&JoltBody> {
+        self.bodies.values().find(|b| b.label == label)
+    }
+
+    pub fn body_by_label_mut(&mut self, label: &str) -> Option<&mut JoltBody> {
+        self.bodies.values_mut().find(|b| b.label == label)
+    }
+
+    pub fn remove_bodies_by_label(&mut self, label: &str) {
+        self.bodies.retain(|_, b| b.label != label);
+    }
+
+    /// Registers a `forma_bridge::rigid_body_from_forma_mesh` [`crate::physics::RigidBodyState`]
+    /// directly inside this authoritative `JoltPhysicsSystem`, preserving exact polyhedral mass & inertia.
+    pub fn add_rigid_body_state(&mut self, rb: crate::physics::RigidBodyState) -> JoltBodyId {
+        let shape = match rb.collider {
+            crate::physics::ColliderShape::Sphere { radius } => JoltShape::Sphere { radius },
+            crate::physics::ColliderShape::Box { half_extents } => {
+                JoltShape::Box { half_extents }
+            }
+            crate::physics::ColliderShape::Plane { normal, offset } => {
+                JoltShape::Plane { normal, offset }
+            }
+            crate::physics::ColliderShape::TriangleMesh {
+                tris,
+                aabb_min,
+                aabb_max,
+            } => JoltShape::TriangleMesh {
+                tris,
+                aabb_min,
+                aabb_max,
+            },
+        };
+        let settings = BodyCreationSettings {
+            label: rb.id,
+            shape,
+            position: rb.pos,
+            rotation: rb.rot,
+            motion_type: if rb.is_static {
+                MotionType::Static
+            } else {
+                MotionType::Dynamic
+            },
+            layer: if rb.is_static {
+                BroadPhaseLayer::NonMoving
+            } else {
+                BroadPhaseLayer::Moving
+            },
+            mass: rb.mass,
+            friction: rb.friction,
+            restitution: rb.restitution,
+            linear_damping: rb.linear_damping,
+            angular_damping: rb.angular_damping,
+            gravity_factor: if rb.is_static { 0.0 } else { 1.0 },
+        };
+        let id = self.add_body(settings);
+        if let Some(b) = self.bodies.get_mut(&id) {
+            b.linear_velocity = rb.linear_vel;
+            b.angular_velocity = rb.angular_vel;
+            if !rb.is_static && rb.inv_inertia.length_squared() > 0.0 {
+                b.local_inv_inertia = rb.inv_inertia;
+            }
+        }
+        id
+    }
+
     pub fn set_linear_velocity(&mut self, id: JoltBodyId, vel: Vec3) {
         if let Some(b) = self.bodies.get_mut(&id) {
             b.linear_velocity = vel;
@@ -603,6 +717,44 @@ impl JoltPhysicsSystem {
     /// Executes one deterministic fixed-timestep `Update(dt)` mirroring `JPH::PhysicsSystem::Update`.
     pub fn update(&mut self, dt: f32) -> &[JoltContactManifold] {
         let dt = dt.clamp(1e-4, 0.05);
+
+        // 0. Apply Hooke's-law Spring constraints with velocity damping
+        let spring_forces: Vec<(JoltBodyId, JoltBodyId, Vec3)> = self
+            .constraints
+            .iter()
+            .filter_map(|c| match *c {
+                JoltConstraint::Spring {
+                    body_a,
+                    body_b,
+                    rest_length,
+                    stiffness,
+                    damping,
+                } => {
+                    let ba = self.bodies.get(&body_a)?;
+                    let bb = self.bodies.get(&body_b)?;
+                    let delta = bb.position - ba.position;
+                    let dist = delta.length().max(1e-6);
+                    let dir = delta / dist;
+                    let stretch = dist - rest_length;
+                    let rel_vel = (bb.linear_velocity - ba.linear_velocity).dot(dir);
+                    let f_mag = stiffness * stretch + damping * rel_vel;
+                    Some((body_a, body_b, dir * f_mag))
+                }
+                _ => None,
+            })
+            .collect();
+        for (a_id, b_id, f) in spring_forces {
+            if let Some(ba) = self.bodies.get_mut(&a_id) {
+                if ba.motion_type == MotionType::Dynamic {
+                    ba.force += f;
+                }
+            }
+            if let Some(bb) = self.bodies.get_mut(&b_id) {
+                if bb.motion_type == MotionType::Dynamic {
+                    bb.force -= f;
+                }
+            }
+        }
 
         // 1. Integrate forces & damping on dynamic bodies
         for body in self.bodies.values_mut() {
@@ -641,6 +793,7 @@ impl JoltPhysicsSystem {
                 | JoltConstraint::Distance { body_a, body_b, .. }
                 | JoltConstraint::Hinge { body_a, body_b, .. }
                 | JoltConstraint::SwingTwist { body_a, body_b, .. } => (body_a, body_b),
+                JoltConstraint::Spring { .. } => continue,
             };
             let pair = if a < b { (a, b) } else { (b, a) };
             excluded_pairs.insert(pair);
@@ -703,9 +856,33 @@ impl JoltPhysicsSystem {
         }
 
         // 3. Sequential Impulse velocity solver (contacts + joint constraints)
+        // Compute restitution velocity bias ONCE from pre-solve impact speed (exact JPH/Box2D PGS)
+        // so later velocity iterations do not undo the elastic rebound impulse.
+        let contact_rest_biases: Vec<f32> = contacts
+            .iter()
+            .map(|c| {
+                let ba = &self.bodies[&c.body_a];
+                let bb = &self.bodies[&c.body_b];
+                let va = ba.linear_velocity + ba.angular_velocity.cross(c.point - ba.position);
+                let vb = bb.linear_velocity + bb.angular_velocity.cross(c.point - bb.position);
+                let vn0 = (vb - va).dot(c.normal);
+                if vn0 < -0.5 {
+                    -c.restitution * vn0
+                } else {
+                    0.0
+                }
+            })
+            .collect();
         for _ in 0..self.velocity_steps.max(1) {
-            for c in &mut contacts {
-                solve_contact_velocity(&mut self.bodies, c, dt, self.baumgarte, self.slop);
+            for (ci, c) in contacts.iter_mut().enumerate() {
+                solve_contact_velocity(
+                    &mut self.bodies,
+                    c,
+                    dt,
+                    self.baumgarte,
+                    self.slop,
+                    contact_rest_biases[ci],
+                );
             }
             for jc in &self.constraints {
                 solve_joint_velocity(&mut self.bodies, jc, dt, self.baumgarte);
@@ -836,6 +1013,49 @@ fn closest_points_segments(a0: Vec3, a1: Vec3, b0: Vec3, b1: Vec3) -> (Vec3, Vec
     (a0 + d1 * s, b0 + d2 * t)
 }
 
+/// Closest point on triangle `(a, b, c)` to query point `p` (Ericson, Real-Time Collision Detection).
+fn closest_point_on_triangle(p: Vec3, a: Vec3, b: Vec3, c: Vec3) -> Vec3 {
+    let ab = b - a;
+    let ac = c - a;
+    let ap = p - a;
+    let d1 = ab.dot(ap);
+    let d2 = ac.dot(ap);
+    if d1 <= 0.0 && d2 <= 0.0 {
+        return a;
+    }
+    let bp = p - b;
+    let d3 = ab.dot(bp);
+    let d4 = ac.dot(bp);
+    if d3 >= 0.0 && d4 <= d3 {
+        return b;
+    }
+    let vc = d1 * d4 - d3 * d2;
+    if vc <= 0.0 && d1 >= 0.0 && d3 <= 0.0 {
+        let v = d1 / (d1 - d3).max(1e-12);
+        return a + ab * v;
+    }
+    let cp = p - c;
+    let d5 = ab.dot(cp);
+    let d6 = ac.dot(cp);
+    if d6 >= 0.0 && d5 <= d6 {
+        return c;
+    }
+    let vb = d5 * d2 - d1 * d6;
+    if vb <= 0.0 && d2 >= 0.0 && d6 <= 0.0 {
+        let w = d2 / (d2 - d6).max(1e-12);
+        return a + ac * w;
+    }
+    let va = d3 * d6 - d5 * d4;
+    if va <= 0.0 && (d4 - d3) >= 0.0 && (d5 - d6) >= 0.0 {
+        let w = (d4 - d3) / ((d4 - d3) + (d5 - d6)).max(1e-12);
+        return b + (c - b) * w;
+    }
+    let denom = 1.0 / (va + vb + vc).max(1e-12);
+    let v = vb * denom;
+    let w = vc * denom;
+    a + ab * v + ac * w
+}
+
 /// Returns `(contact_point, normal_from_a_to_b, penetration_depth)` when shapes intersect.
 pub fn collide_shapes(
     sa: &JoltShape,
@@ -845,16 +1065,18 @@ pub fn collide_shapes(
     pb: Vec3,
     rb: Quat,
 ) -> Option<(Vec3, Vec3, f32)> {
-    match (*sa, *sb) {
+    match (sa, sb) {
         (JoltShape::Plane { normal, offset }, other) => {
             let n = normal.normalize_or_zero();
-            collide_plane_with_shape(n, offset, &other, pb, rb)
+            collide_plane_with_shape(n, *offset, other, pb, rb)
         }
         (other, JoltShape::Plane { normal, offset }) => {
             let n = normal.normalize_or_zero();
-            collide_plane_with_shape(n, offset, &other, pa, ra).map(|(pt, n_out, pen)| (pt, -n_out, pen))
+            collide_plane_with_shape(n, *offset, other, pa, ra).map(|(pt, n_out, pen)| (pt, -n_out, pen))
         }
         (JoltShape::Sphere { radius: ra_r }, JoltShape::Sphere { radius: rb_r }) => {
+            let ra_r = *ra_r;
+            let rb_r = *rb_r;
             let d = pb - pa;
             let dist = d.length();
             let sum_r = ra_r + rb_r;
@@ -868,6 +1090,8 @@ pub fn collide_shapes(
             }
         }
         (JoltShape::Sphere { radius }, JoltShape::Box { half_extents }) => {
+            let radius = *radius;
+            let half_extents = *half_extents;
             let local_c = rb.inverse() * (pa - pb);
             let clamped = local_c.clamp(-half_extents, half_extents);
             let delta_local = local_c - clamped;
@@ -875,10 +1099,8 @@ pub fn collide_shapes(
             if dist_sq < radius * radius {
                 let dist = dist_sq.sqrt();
                 let (n_local, pen) = if dist > 1e-6 {
-                    // Normal from sphere A toward box B
                     (-delta_local / dist, radius - dist)
                 } else {
-                    // Center inside box: pick min penetration face
                     let dx = half_extents.x - local_c.x.abs();
                     let dy = half_extents.y - local_c.y.abs();
                     let dz = half_extents.z - local_c.z.abs();
@@ -916,6 +1138,9 @@ pub fn collide_shapes(
             },
             JoltShape::Sphere { radius: rb_r },
         ) => {
+            let hha = *hha;
+            let ra_r = *ra_r;
+            let rb_r = *rb_r;
             let axis = (ra * Vec3::Y) * hha;
             let c = closest_point_on_segment(pb, pa - axis, pa + axis);
             let d = pb - c;
@@ -942,6 +1167,10 @@ pub fn collide_shapes(
                 radius: rb_r,
             },
         ) => {
+            let hha = *hha;
+            let ra_r = *ra_r;
+            let hhb = *hhb;
+            let rb_r = *rb_r;
             let ax_a = (ra * Vec3::Y) * hha;
             let ax_b = (rb * Vec3::Y) * hhb;
             let (ca, cb) = closest_points_segments(pa - ax_a, pa + ax_a, pb - ax_b, pb + ax_b);
@@ -963,16 +1192,17 @@ pub fn collide_shapes(
             },
             JoltShape::Box { half_extents },
         ) => {
-            // Sample endpoints & midpoint of capsule axis in box local space for robust separation.
-            let axis = (ra * Vec3::Y) * half_height;
+            let axis = (ra * Vec3::Y) * *half_height;
             let samples = [pa - axis, pa, pa + axis];
             let mut best: Option<(Vec3, Vec3, f32)> = None;
             for sp in samples {
                 if let Some((pt, n, pen)) = collide_shapes(
-                    &JoltShape::Sphere { radius },
+                    &JoltShape::Sphere { radius: *radius },
                     sp,
                     Quat::IDENTITY,
-                    &JoltShape::Box { half_extents },
+                    &JoltShape::Box {
+                        half_extents: *half_extents,
+                    },
                     pb,
                     rb,
                 ) {
@@ -990,7 +1220,8 @@ pub fn collide_shapes(
             JoltShape::Box { half_extents: ha },
             JoltShape::Box { half_extents: hb },
         ) => {
-            // OBB SAT across the 6 primary face axes (fast & deterministic for stacked/sliding boxes).
+            let ha = *ha;
+            let hb = *hb;
             let ma = Mat3::from_quat(ra);
             let mb = Mat3::from_quat(rb);
             let axes = [
@@ -1023,6 +1254,100 @@ pub fn collide_shapes(
             let pt = (pa + pb) * 0.5;
             Some((pt, best_axis, min_pen))
         }
+        (JoltShape::Sphere { radius }, JoltShape::TriangleMesh { tris, .. }) => {
+            let r = *radius;
+            let mut best: Option<(Vec3, Vec3, f32)> = None;
+            for tri in tris {
+                let v0 = pb + rb * tri[0];
+                let v1 = pb + rb * tri[1];
+                let v2 = pb + rb * tri[2];
+                let q = closest_point_on_triangle(pa, v0, v1, v2);
+                let delta = pa - q;
+                let dist = delta.length();
+                if dist < r {
+                    let pen = r - dist;
+                    if best.as_ref().map_or(true, |b| pen > b.2) {
+                        // Normal from sphere A toward mesh B is `-outward_from_mesh`
+                        let outward = if dist > 1e-6 {
+                            delta / dist
+                        } else {
+                            (v1 - v0).cross(v2 - v0).normalize_or_zero()
+                        };
+                        best = Some((q, -outward, pen));
+                    }
+                }
+            }
+            best
+        }
+        (JoltShape::TriangleMesh { .. }, JoltShape::Sphere { .. }) => {
+            collide_shapes(sb, pb, rb, sa, pa, ra).map(|(pt, n, pen)| (pt, -n, pen))
+        }
+        (
+            JoltShape::Capsule {
+                half_height,
+                radius,
+            },
+            JoltShape::TriangleMesh { .. },
+        ) => {
+            let axis = (ra * Vec3::Y) * *half_height;
+            let mut best: Option<(Vec3, Vec3, f32)> = None;
+            for sp in [pa - axis, pa, pa + axis] {
+                if let Some((pt, n, pen)) = collide_shapes(
+                    &JoltShape::Sphere { radius: *radius },
+                    sp,
+                    Quat::IDENTITY,
+                    sb,
+                    pb,
+                    rb,
+                ) {
+                    if best.as_ref().map_or(true, |b| pen > b.2) {
+                        best = Some((pt, n, pen));
+                    }
+                }
+            }
+            best
+        }
+        (JoltShape::TriangleMesh { .. }, JoltShape::Capsule { .. }) => {
+            collide_shapes(sb, pb, rb, sa, pa, ra).map(|(pt, n, pen)| (pt, -n, pen))
+        }
+        (
+            JoltShape::TriangleMesh {
+                aabb_min: mn_a,
+                aabb_max: mx_a,
+                ..
+            },
+            other,
+        ) => {
+            let he = ((*mx_a - *mn_a) * 0.5).max(Vec3::splat(1e-3));
+            let center = (*mn_a + *mx_a) * 0.5;
+            collide_shapes(
+                &JoltShape::Box { half_extents: he },
+                pa + ra * center,
+                ra,
+                other,
+                pb,
+                rb,
+            )
+        }
+        (
+            other,
+            JoltShape::TriangleMesh {
+                aabb_min: mn_b,
+                aabb_max: mx_b,
+                ..
+            },
+        ) => {
+            let he = ((*mx_b - *mn_b) * 0.5).max(Vec3::splat(1e-3));
+            let center = (*mn_b + *mx_b) * 0.5;
+            collide_shapes(
+                other,
+                pa,
+                ra,
+                &JoltShape::Box { half_extents: he },
+                pb + rb * center,
+                rb,
+            )
+        }
     }
 }
 
@@ -1033,8 +1358,9 @@ fn collide_plane_with_shape(
     pos: Vec3,
     rot: Quat,
 ) -> Option<(Vec3, Vec3, f32)> {
-    match *shape {
+    match shape {
         JoltShape::Sphere { radius } => {
+            let radius = *radius;
             let signed = pos.dot(plane_n) - offset;
             let pen = radius - signed;
             if pen > 0.0 {
@@ -1048,7 +1374,8 @@ fn collide_plane_with_shape(
             half_height,
             radius,
         } => {
-            let axis = (rot * Vec3::Y) * half_height;
+            let radius = *radius;
+            let axis = (rot * Vec3::Y) * *half_height;
             let a = pos + axis;
             let b = pos - axis;
             let da = a.dot(plane_n) - offset;
@@ -1063,6 +1390,7 @@ fn collide_plane_with_shape(
             }
         }
         JoltShape::Box { half_extents } => {
+            let half_extents = *half_extents;
             let m = Mat3::from_quat(rot);
             let r_eff = m.x_axis.dot(plane_n).abs() * half_extents.x
                 + m.y_axis.dot(plane_n).abs() * half_extents.y
@@ -1076,6 +1404,19 @@ fn collide_plane_with_shape(
                 None
             }
         }
+        JoltShape::TriangleMesh {
+            aabb_min, aabb_max, ..
+        } => {
+            let he = ((*aabb_max - *aabb_min) * 0.5).max(Vec3::splat(1e-3));
+            let center = (*aabb_min + *aabb_max) * 0.5;
+            collide_plane_with_shape(
+                plane_n,
+                offset,
+                &JoltShape::Box { half_extents: he },
+                pos + rot * center,
+                rot,
+            )
+        }
         JoltShape::Plane { .. } => None,
     }
 }
@@ -1086,6 +1427,7 @@ fn solve_contact_velocity(
     dt: f32,
     baumgarte: f32,
     slop: f32,
+    rest_bias: f32,
 ) {
     let (ba_pos, ba_v, ba_w, ba_im, ba_ii) = {
         let b = &bodies[&c.body_a];
@@ -1122,8 +1464,7 @@ fn solve_contact_velocity(
     }
 
     let bias = (baumgarte / dt) * (c.penetration - slop).max(0.0);
-    let rest = if vn < -0.5 { -c.restitution * vn } else { 0.0 };
-    let dj = (-(vn) + bias.max(rest)) / k_n;
+    let dj = (-(vn) + bias.max(rest_bias)) / k_n;
     let old_j = c.normal_impulse;
     c.normal_impulse = (old_j + dj).max(0.0);
     let applied_j = c.normal_impulse - old_j;
@@ -1215,6 +1556,7 @@ fn solve_joint_velocity(
             anchor_b,
             ..
         } => (body_a, body_b, anchor_a, anchor_b),
+        JoltConstraint::Spring { .. } => return,
         JoltConstraint::Distance {
             body_a,
             body_b,
@@ -1317,14 +1659,20 @@ fn solve_joint_position(bodies: &mut BTreeMap<JoltBodyId, JoltBody>, jc: &JoltCo
             anchor_b,
             rel_rot,
         } => {
-            project_anchor_pair(bodies, body_a, body_b, anchor_a, anchor_b);
-            let rot_a = bodies[&body_a].rotation;
+            let (pa, ra, va) = {
+                let a = &bodies[&body_a];
+                (a.position, a.rotation, a.linear_velocity)
+            };
             if bodies[&body_b].inv_mass > 0.0 {
-                let target_b = (rot_a * rel_rot).normalize();
-                let cur = bodies[&body_b].rotation;
-                bodies.get_mut(&body_b).unwrap().rotation = cur.slerp(target_b, 0.5).normalize();
+                let target_rot = (ra * rel_rot).normalize();
+                let target_pos = pa + ra * anchor_a - target_rot * anchor_b;
+                let b = bodies.get_mut(&body_b).unwrap();
+                b.position = target_pos;
+                b.rotation = target_rot;
+                b.linear_velocity = va;
             }
         }
+        JoltConstraint::Spring { .. } => {}
         JoltConstraint::Point {
             body_a,
             body_b,

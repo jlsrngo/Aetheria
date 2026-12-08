@@ -362,7 +362,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.physics_rapier".to_string(),
                 name: "Rapier3D Declarative Physics & Ballistics".to_string(),
-                adapter_entrypoint: "studio::physics_bridge+motion_core::physics".to_string(),
+                adapter_entrypoint: "studio::physics_bridge+motion_core::jolt_physics".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::RigidBodyPhysics,
                     MotionCapabilityId::StaticMeshCollision,

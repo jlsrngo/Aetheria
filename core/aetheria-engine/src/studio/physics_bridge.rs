@@ -5,7 +5,8 @@
 
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use glam::Vec3;
-use motion_core::physics::{ClothSim, PhysicsWorld, RigidBodyState};
+use motion_core::jolt_physics::{BodyCreationSettings, JoltPhysicsSystem};
+use motion_core::physics::ClothSim;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
@@ -61,8 +62,8 @@ pub fn evaluate_intent_with_shared_cache(raw: Value) -> Result<Value, String> {
         }));
     }
 
-    let mut world = PhysicsWorld::default();
-    world.add_body(RigidBodyState::static_plane("floor", Vec3::Y, 0.0));
+    let mut world = JoltPhysicsSystem::new();
+    world.add_body(BodyCreationSettings::static_plane("floor", Vec3::Y, 0.0));
     let start_y = raw
         .get("height")
         .and_then(Value::as_f64)
@@ -81,27 +82,30 @@ pub fn evaluate_intent_with_shared_cache(raw: Value) -> Result<Value, String> {
         .map(|v| v as f32)
         .unwrap_or(0.25)
         .max(0.05);
-    let mut body =
-        RigidBodyState::dynamic_sphere("object", Vec3::new(0.0, start_y, 0.0), radius, mass);
+    let body_id = world.add_body(BodyCreationSettings::dynamic_sphere(
+        "object",
+        Vec3::new(0.0, start_y, 0.0),
+        radius,
+        mass,
+    ));
     if intent_kind == "throw" || intent_kind == "toss" {
-        body.linear_vel = Vec3::new(2.5, 3.0, 0.0);
+        world.set_linear_velocity(body_id, Vec3::new(2.5, 3.0, 0.0));
     }
-    world.add_body(body);
 
     let mut frames = Vec::with_capacity(steps);
     for i in 0..steps {
-        world.step(dt);
-        if let Some(b) = world.bodies.get("object") {
+        world.update(dt);
+        if let Some(b) = world.body(body_id) {
             frames.push(json!({
                 "t": (i + 1) as f32 * dt,
-                "pos": b.pos.to_array(),
-                "vel": b.linear_vel.to_array(),
+                "pos": b.position.to_array(),
+                "vel": b.linear_velocity.to_array(),
             }));
         }
     }
 
     Ok(json!({
-        "solver": "motion-core::physics::PhysicsWorld",
+        "solver": "motion-core::jolt_physics::JoltPhysicsSystem",
         "intent": intent_kind,
         "durationSec": duration_sec,
         "sampleFps": fps,

@@ -69,9 +69,7 @@ pub use overlay::{
     evaluate_character_layer_stack, BlendMode, EvaluatedCharacterPose, LayerStage, MotionLayer,
     MotionPersonalitySpec, RootMotionState,
 };
-pub use physics::{
-    ClothSim, ColliderShape, ContactEvent, PhysicsConstraint, PhysicsWorld, RigidBodyState,
-};
+pub use physics::{ClothSim, ColliderShape, ContactEvent, RigidBodyState};
 pub use registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
     CustomBoneBinding,

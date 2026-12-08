@@ -9,7 +9,7 @@ use crate::contract::UniversalMotionDoc;
 use crate::jolt_physics::{BodyCreationSettings, JoltPhysicsSystem, MotionType};
 use crate::kernel::{compose_hierarchy, evaluate_motion_op, KinematicChain, TransformState};
 use crate::motion_ir::{parse_universal_doc_to_ir, MotionIrProgram, MotionOpKind};
-use crate::physics::{ClothSim, ColliderShape, ContactEvent, PhysicsWorld, RigidBodyState};
+use crate::physics::{ClothSim, ContactEvent};
 use glam::{Quat, Vec3};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -34,10 +34,9 @@ pub struct SimulationWorld {
     pub eval_order: Vec<String>,
     pub local_states: BTreeMap<String, TransformState>,
     pub world_states: BTreeMap<String, TransformState>,
-    pub physics: PhysicsWorld,
-    /// Authoritative pure-Rust JoltPhysics backend unified inside `SimulationWorld` (`M <--> P`).
+    /// Sole authoritative pure-Rust JoltPhysics backend unified inside `SimulationWorld` (`Rule 5`).
     #[serde(default)]
-    pub jolt: Option<JoltPhysicsSystem>,
+    pub jolt: JoltPhysicsSystem,
     pub cloths: BTreeMap<String, ClothSim>,
     pub chains: BTreeMap<String, KinematicChain>,
     #[serde(default)]
@@ -56,8 +55,7 @@ impl Default for SimulationWorld {
             eval_order: Vec::new(),
             local_states: BTreeMap::new(),
             world_states: BTreeMap::new(),
-            physics: PhysicsWorld::default(),
-            jolt: None,
+            jolt: JoltPhysicsSystem::new(),
             cloths: BTreeMap::new(),
             chains: BTreeMap::new(),
             chain_targets: BTreeMap::new(),
@@ -69,14 +67,13 @@ impl Default for SimulationWorld {
 impl SimulationWorld {
     /// Constructs a live `SimulationWorld` directly from a compiled `MotionIrProgram`.
     pub fn from_ir_program(ir: MotionIrProgram) -> Self {
+        let mut jolt = JoltPhysicsSystem::new();
+        jolt.gravity = ir.solver.gravity;
+        jolt.velocity_steps = (ir.solver.solver_iterations as usize).max(4);
         let mut world = Self {
             fixed_dt: ir.solver.fixed_dt,
             eval_order: ir.eval_order.clone(),
-            physics: PhysicsWorld {
-                gravity: ir.solver.gravity,
-                solver_iterations: ir.solver.solver_iterations,
-                ..Default::default()
-            },
+            jolt,
             ..Default::default()
         };
         for (id, ent) in &ir.entities {
@@ -90,7 +87,7 @@ impl SimulationWorld {
             };
             world.local_states.insert(id.clone(), st);
             if ent.dynamic_physics {
-                world.physics.add_body(RigidBodyState::dynamic_sphere(
+                world.jolt.add_body(BodyCreationSettings::dynamic_sphere(
                     id.clone(),
                     ent.initial_pos,
                     0.5,
@@ -134,43 +131,16 @@ impl SimulationWorld {
         self.chain_targets.insert(chain_id.into(), target);
     }
 
-    /// Enables the authoritative pure-Rust `JoltPhysicsSystem` backend inside `SimulationWorld`,
-    /// installing a static ground plane at `ground_y` and migrating any dynamic rigid bodies.
+    /// Configures a static ground plane at `ground_y` on the authoritative `JoltPhysicsSystem`
+    /// and returns a mutable handle for adding dynamic bodies/constraints.
     pub fn enable_jolt_physics(&mut self, ground_y: f32) -> &mut JoltPhysicsSystem {
-        let mut jolt = JoltPhysicsSystem::new();
-        jolt.gravity = self.physics.gravity;
-        jolt.add_body(BodyCreationSettings::static_plane(
+        self.jolt.remove_bodies_by_label("ground_plane");
+        self.jolt.add_body(BodyCreationSettings::static_plane(
             "ground_plane",
             Vec3::Y,
             ground_y,
         ));
-        for (id, body) in &self.physics.bodies {
-            if !body.is_static {
-                let settings = match body.collider {
-                    ColliderShape::Box { half_extents } => BodyCreationSettings::dynamic_box(
-                        id.clone(),
-                        body.pos,
-                        half_extents.max(Vec3::splat(0.05)),
-                        body.mass.max(0.1),
-                    ),
-                    ColliderShape::Sphere { radius } => BodyCreationSettings::dynamic_sphere(
-                        id.clone(),
-                        body.pos,
-                        radius.max(0.05),
-                        body.mass.max(0.1),
-                    ),
-                    _ => BodyCreationSettings::dynamic_sphere(
-                        id.clone(),
-                        body.pos,
-                        0.25,
-                        body.mass.max(0.1),
-                    ),
-                };
-                jolt.add_body(settings);
-            }
-        }
-        self.jolt = Some(jolt);
-        self.jolt.as_mut().expect("just inserted jolt")
+        &mut self.jolt
     }
 
     /// Executes one deterministic fixed-timestep tick of Motion Kernel + Physics Kernel + Cloth.
@@ -203,7 +173,7 @@ impl SimulationWorld {
             self.local_states = updated_locals;
         }
 
-        // 2. Step Physics Kernel (authoritative JoltPhysicsSystem when enabled, else fallback PhysicsWorld)
+        // 2. Step sole authoritative JoltPhysicsSystem
         let substeps = self
             .program
             .as_ref()
@@ -211,72 +181,37 @@ impl SimulationWorld {
             .unwrap_or(2)
             .max(1);
         let sub_dt = self.fixed_dt / substeps as f32;
-        if let Some(ref mut jolt) = self.jolt {
-            for _ in 0..substeps {
-                jolt.update(sub_dt);
-            }
-        } else {
-            for _ in 0..substeps {
-                self.physics.step(sub_dt);
-            }
+        for _ in 0..substeps {
+            self.jolt.update(sub_dt);
         }
 
-        // 3. Step PBD Cloth simulations
-        let g = self
-            .jolt
-            .as_ref()
-            .map(|j| j.gravity)
-            .unwrap_or(self.physics.gravity);
+        // 3. Step XPBD Cloth simulations
+        let g = self.jolt.gravity;
         for cloth in self.cloths.values_mut() {
             cloth.step(self.fixed_dt, g, 6);
         }
 
-        // 4. Sync physics body states into local_states & compose world hierarchy
-        if let Some(ref jolt) = self.jolt {
-            for body in jolt.bodies.values() {
-                if body.motion_type == MotionType::Dynamic {
-                    let id = &body.label;
-                    self.local_states.insert(
-                        id.clone(),
-                        TransformState {
-                            pos: body.position,
-                            rot: body.rotation,
-                            scale: self
-                                .local_states
-                                .get(id)
-                                .map(|s| s.scale)
-                                .unwrap_or(Vec3::ONE),
-                            linear_vel: body.linear_velocity,
-                            angular_vel: body.angular_velocity,
-                        },
-                    );
-                    if !self.eval_order.contains(id) {
-                        self.eval_order.push(id.clone());
-                        self.parents.insert(id.clone(), None);
-                    }
-                }
-            }
-        } else {
-            for (id, body) in &self.physics.bodies {
-                if !body.is_static {
-                    self.local_states.insert(
-                        id.clone(),
-                        TransformState {
-                            pos: body.pos,
-                            rot: body.rot,
-                            scale: self
-                                .local_states
-                                .get(id)
-                                .map(|s| s.scale)
-                                .unwrap_or(Vec3::ONE),
-                            linear_vel: body.linear_vel,
-                            angular_vel: body.angular_vel,
-                        },
-                    );
-                    if !self.eval_order.contains(id) {
-                        self.eval_order.push(id.clone());
-                        self.parents.insert(id.clone(), None);
-                    }
+        // 4. Sync authoritative Jolt body states into local_states & compose world hierarchy
+        for body in self.jolt.bodies.values() {
+            if body.motion_type == MotionType::Dynamic {
+                let id = &body.label;
+                self.local_states.insert(
+                    id.clone(),
+                    TransformState {
+                        pos: body.position,
+                        rot: body.rotation,
+                        scale: self
+                            .local_states
+                            .get(id)
+                            .map(|s| s.scale)
+                            .unwrap_or(Vec3::ONE),
+                        linear_vel: body.linear_velocity,
+                        angular_vel: body.angular_velocity,
+                    },
+                );
+                if !self.eval_order.contains(id) {
+                    self.eval_order.push(id.clone());
+                    self.parents.insert(id.clone(), None);
                 }
             }
         }
@@ -342,20 +277,18 @@ impl SimulationWorld {
             }
         }
 
-        let contacts = if let Some(ref jolt) = self.jolt {
-            jolt.last_contacts
-                .iter()
-                .map(|c| ContactEvent {
-                    body_a: c.label_a.clone(),
-                    body_b: c.label_b.clone(),
-                    point: c.point,
-                    normal: c.normal,
-                    penetration: c.penetration,
-                })
-                .collect()
-        } else {
-            self.physics.last_contacts.clone()
-        };
+        let contacts: Vec<ContactEvent> = self
+            .jolt
+            .last_contacts
+            .iter()
+            .map(|c| ContactEvent {
+                body_a: c.label_a.clone(),
+                body_b: c.label_b.clone(),
+                point: c.point,
+                normal: c.normal,
+                penetration: c.penetration,
+            })
+            .collect();
 
         WorldSnapshot {
             time: self.sim_time,
@@ -445,22 +378,22 @@ impl SimulationWorld {
 
     pub fn entity_world_transform(&self, id: &str) -> Option<TransformState> {
         self.world_states.get(id).copied().or_else(|| {
-            self.physics.bodies.get(id).map(|b| TransformState {
-                pos: b.pos,
-                rot: b.rot,
+            self.jolt.body_by_label(id).map(|b| TransformState {
+                pos: b.position,
+                rot: b.rotation,
                 scale: Vec3::ONE,
-                linear_vel: b.linear_vel,
-                angular_vel: b.angular_vel,
+                linear_vel: b.linear_velocity,
+                angular_vel: b.angular_velocity,
             })
         })
     }
 
     pub fn reset_body_pose(&mut self, id: &str, pos: Vec3, rot: Quat) {
-        if let Some(b) = self.physics.bodies.get_mut(id) {
-            b.pos = pos;
-            b.rot = rot;
-            b.linear_vel = Vec3::ZERO;
-            b.angular_vel = Vec3::ZERO;
+        if let Some(b) = self.jolt.body_by_label_mut(id) {
+            b.position = pos;
+            b.rotation = rot;
+            b.linear_velocity = Vec3::ZERO;
+            b.angular_velocity = Vec3::ZERO;
         }
     }
 }
