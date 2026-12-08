@@ -14,7 +14,7 @@ use crate::studio::universal_construction::{
     ImageReferenceHints, MaterialSpec, PrimitiveKind, SpatialRelation,
 };
 use aetheria_render::camera::Camera3D;
-use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu;
+use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera;
 use aetheria_render::mesh::MeshData;
 use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_y_up};
 use aetheria_render::parametric::hullyeah_bridge::{
@@ -22,7 +22,8 @@ use aetheria_render::parametric::hullyeah_bridge::{
 };
 use aetheria_render::renderer::{DrawItem, DrawKind, RigRenderer, TextureColorSpace};
 use aetheria_render::rig_core_bridge::{
-    build_skinned_mesh_data_with_poses, export_arbitrary_rig_glb_bytes,
+    build_skinned_mesh_data_with_poses, export_arbitrary_rig_glb_with_materials_and_animation,
+    export_evaluated_parts_glb_bytes, EvaluatedGlbPart, RigGlbAnimationClip,
 };
 use forma_core::PolyMesh;
 use forma_lang::session::FormaSession;
@@ -1401,63 +1402,120 @@ impl UnifiedScene {
         })
     }
 
-    /// Exports the scene as glTF 2.0 `.glb` bytes (`export_arbitrary_rig_glb_bytes` when rigged, else Forma scene GLB).
+    /// Exports the scene as glTF 2.0 `.glb` bytes, embedding baked Material Core PBR textures
+    /// (`albedo`, `orm`, `normal`, `emissive`) AND sampled keyframe animation tracks from `SimulationWorld`.
     pub fn export_glb_bytes(&self) -> Result<Vec<u8>, String> {
         if let Some(ref rig) = self.rig {
             if !rig.bindings.is_empty() {
                 let meshes = self.collect_poly_meshes()?;
-                return export_arbitrary_rig_glb_bytes(&meshes, rig);
+                let baked_only: BTreeMap<String, BakedMaterialMaps> = self
+                    .baked_materials
+                    .iter()
+                    .map(|(k, (maps, _))| (k.clone(), maps.clone()))
+                    .collect();
+                let baked_ref = (!baked_only.is_empty()).then_some(&baked_only);
+
+                // Sample SimulationWorld animation tracks at ~15Hz (max 90 keyframes) in glTF Y-up space.
+                let clip_opt = self.motion.as_ref().and_then(|world| {
+                    let dur = self.motion_duration_s.max(0.1);
+                    let n_keys = ((dur * 15.0).ceil() as usize).clamp(3, 90);
+                    let mut times = Vec::with_capacity(n_keys);
+                    for i in 0..n_keys {
+                        times.push(dur * (i as f32) / ((n_keys - 1) as f32));
+                    }
+                    let c_z2y = glam::Quat::from_rotation_x(-std::f32::consts::FRAC_PI_2);
+                    let c_inv = c_z2y.inverse();
+                    let head_yup = |id: &str| -> Vec3 {
+                        let h = rig.skeleton.bones[id].head;
+                        Vec3::from_array(z_up_to_y_up(forma_core::math::Vec3::new(
+                            h.x as f64, h.y as f64, h.z as f64,
+                        )))
+                    };
+
+                    let mut bone_rotations: BTreeMap<String, Vec<[f32; 4]>> = BTreeMap::new();
+                    let mut bone_translations: BTreeMap<String, Vec<[f32; 3]>> = BTreeMap::new();
+                    let bone_names: Vec<String> = rig.skeleton.bones.keys().cloned().collect();
+
+                    for &t in &times {
+                        let pose_map = world
+                            .sample_interpolated(t)
+                            .map(|snap| SimulationWorld::snapshot_to_pose_map(&snap))
+                            .unwrap_or_default();
+                        for bname in &bone_names {
+                            let Some((pos_z, rot_z)) = pose_map.get(bname) else {
+                                continue;
+                            };
+                            let q_yup = (c_z2y * rot_z.normalize() * c_inv).normalize();
+                            bone_rotations
+                                .entry(bname.clone())
+                                .or_default()
+                                .push([q_yup.x, q_yup.y, q_yup.z, q_yup.w]);
+
+                            let bone = &rig.skeleton.bones[bname];
+                            let rest_local = if let Some(ref pid) = bone.parent {
+                                head_yup(bname) - head_yup(pid)
+                            } else {
+                                head_yup(bname)
+                            };
+                            let d_yup = Vec3::from_array(z_up_to_y_up(forma_core::math::Vec3::new(
+                                pos_z.x as f64,
+                                pos_z.y as f64,
+                                pos_z.z as f64,
+                            )));
+                            let final_t = rest_local + d_yup;
+                            bone_translations
+                                .entry(bname.clone())
+                                .or_default()
+                                .push(final_t.to_array());
+                        }
+                    }
+
+                    bone_rotations.retain(|_, v| v.len() == times.len());
+                    bone_translations.retain(|_, v| v.len() == times.len());
+                    if bone_rotations.is_empty() && bone_translations.is_empty() {
+                        None
+                    } else {
+                        Some(RigGlbAnimationClip {
+                            name: format!("{}_action", self.object_id),
+                            times,
+                            bone_rotations,
+                            bone_translations,
+                        })
+                    }
+                });
+
+                return export_arbitrary_rig_glb_with_materials_and_animation(
+                    &meshes,
+                    rig,
+                    baked_ref,
+                    clip_opt.as_ref(),
+                );
             }
         }
         self.session.export_scene_glb_bytes()
     }
 
-    /// Exports the evaluated deformed scene at `time_s` as glTF 2.0 `.glb` bytes for offline backends (e.g. Jolteon).
+    /// Exports the evaluated deformed scene at `time_s` as glTF 2.0 `.glb` bytes with embedded
+    /// Material Core PBR textures for offline backends (`JolteonCpu`) and posed exports.
     pub fn export_evaluated_frame_glb_bytes(&self, time_s: f32) -> Result<Vec<u8>, String> {
         let frame = self.evaluate_at(time_s)?;
-        let mut posed = FormaSession::new();
-        for (idx, id) in self.build_order.iter().enumerate() {
+        let mut glb_parts: Vec<EvaluatedGlbPart<'_>> = Vec::with_capacity(self.build_order.len());
+        for id in &self.build_order {
             let Some(part) = frame.parts.get(id) else {
                 continue;
             };
-            let mut poly = PolyMesh::new();
-            poly.materials.push(forma_core::mesh::Material {
+            let baked_maps = self.baked_materials.get(id).map(|(m, _)| m);
+            glb_parts.push(EvaluatedGlbPart {
                 name: id.clone(),
-                color: part.base_color,
+                mesh: &part.mesh_data,
+                base_color: part.base_color,
                 metallic: part.metallic,
                 roughness: part.roughness,
                 emissive: part.emissive,
-                ..Default::default()
+                baked_maps,
             });
-            let mat_idx = (poly.materials.len() - 1) as u16;
-            for v in &part.mesh_data.vertices {
-                // Convert Y-up MeshData back to Forma Z-up `(x, -z, y)` so `export_glb` outputs exact Y-up glTF.
-                poly.add_vert(forma_core::math::Vec3::new(
-                    v.pos[0] as f64,
-                    -(v.pos[2] as f64),
-                    v.pos[1] as f64,
-                ));
-            }
-            for tri in part.mesh_data.indices.chunks_exact(3) {
-                let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                if a < poly.verts.len() && b < poly.verts.len() && c < poly.verts.len() {
-                    let mut f = forma_core::mesh::Face::new(
-                        [a, b, c].as_slice(),
-                        (idx + 1) as u64,
-                        1,
-                    );
-                    f.mat_id = mat_idx;
-                    f.uvs = vec![
-                        part.mesh_data.vertices[a].uv,
-                        part.mesh_data.vertices[b].uv,
-                        part.mesh_data.vertices[c].uv,
-                    ];
-                    poly.faces.push(f);
-                }
-            }
-            posed.set_poly_part(id, poly)?;
         }
-        posed.export_scene_glb_bytes()
+        export_evaluated_parts_glb_bytes(&glb_parts)
     }
 
     /// Renders the scene at `time_s` using the selected [`RenderBackend`] (`AetheriaWgpu` or `JolteonCpu`).
@@ -1484,7 +1542,14 @@ impl UnifiedScene {
             RenderBackend::JolteonCpu { path_traced, spp } => {
                 let frame = self.evaluate_at(time_s)?;
                 let glb = self.export_evaluated_frame_glb_bytes(time_s)?;
-                let out = render_glb_bytes_offline_cpu(&glb, width, height, path_traced, spp)?;
+                let out = render_glb_bytes_offline_cpu_with_camera(
+                    &glb,
+                    width,
+                    height,
+                    path_traced,
+                    spp,
+                    Some(camera),
+                )?;
                 if out.audit.nan_count > 0 {
                     return Err(format!(
                         "[CHECK] JolteonCpu render produced {} NaN pixels",

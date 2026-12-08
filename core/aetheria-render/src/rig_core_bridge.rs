@@ -146,12 +146,97 @@ pub fn eval_rig_pipe_to_render_meshes(
     Ok((obs, rendered))
 }
 
+fn push_glb_view(
+    bin: &mut Vec<u8>,
+    buffer_views: &mut Vec<serde_json::Value>,
+    bytes: &[u8],
+    target: Option<u32>,
+) -> usize {
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+    let byte_offset = bin.len();
+    bin.extend_from_slice(bytes);
+    let idx = buffer_views.len();
+    let mut v = serde_json::json!({
+        "buffer": 0,
+        "byteOffset": byte_offset,
+        "byteLength": bytes.len(),
+    });
+    if let Some(t) = target {
+        v["target"] = serde_json::json!(t);
+    }
+    buffer_views.push(v);
+    idx
+}
+
+fn push_glb_png_texture(
+    bin: &mut Vec<u8>,
+    buffer_views: &mut Vec<serde_json::Value>,
+    gltf_images: &mut Vec<serde_json::Value>,
+    gltf_textures: &mut Vec<serde_json::Value>,
+    w: u32,
+    h: u32,
+    pixels: &[u8],
+    name: &str,
+) -> Result<usize, String> {
+    let png = crate::encode_rgba_png(w, h, pixels.to_vec())?;
+    let bv = push_glb_view(bin, buffer_views, &png, None);
+    let img_idx = gltf_images.len();
+    gltf_images.push(serde_json::json!({
+        "name": name,
+        "bufferView": bv,
+        "mimeType": "image/png"
+    }));
+    let tex_idx = gltf_textures.len();
+    gltf_textures.push(serde_json::json!({
+        "sampler": 0,
+        "source": img_idx
+    }));
+    Ok(tex_idx)
+}
+
+/// Optional sampled keyframe animation clip (glTF Y-up space) embedded into exported rigged `.glb` files.
+#[derive(Debug, Clone)]
+pub struct RigGlbAnimationClip {
+    pub name: String,
+    pub times: Vec<f32>,
+    /// Per-bone local rotation quaternions (`[x, y, z, w]`) matching `times.len()`.
+    pub bone_rotations: BTreeMap<String, Vec<[f32; 4]>>,
+    /// Per-bone local translations (`[x, y, z]`) matching `times.len()`.
+    pub bone_translations: BTreeMap<String, Vec<[f32; 3]>>,
+}
+
+/// One pre-evaluated deformed mesh part + PBR material maps for posed `.glb` export (e.g. Studio / Jolteon).
+pub struct EvaluatedGlbPart<'a> {
+    pub name: String,
+    pub mesh: &'a MeshData,
+    pub base_color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub emissive: [f32; 3],
+    pub baked_maps: Option<&'a material_core::BakedMaterialMaps>,
+}
+
 /// Exports ANY arbitrary `rig_core::RigSystem` + bound Forma `PolyMesh` parts into a valid
 /// binary glTF 2.0 `.glb` (with `nodes`, `skins`, `JOINTS_0`, `WEIGHTS_0`, `inverseBindMatrices`,
 /// and a subtle idle animation track) — completely free of 22-bone humanoid lock-in!
 pub fn export_arbitrary_rig_glb_bytes(
     meshes: &BTreeMap<String, PolyMesh>,
     rig: &RigSystem,
+) -> Result<Vec<u8>, String> {
+    export_arbitrary_rig_glb_with_materials_and_animation(meshes, rig, None, None)
+}
+
+/// Exports ANY arbitrary `rig_core::RigSystem` + bound Forma `PolyMesh` parts into a valid
+/// binary glTF 2.0 `.glb`, optionally embedding Material Core PBR PNG textures (`baseColorTexture`,
+/// `metallicRoughnessTexture`, `occlusionTexture`, `normalTexture`, `emissiveTexture`) and a real
+/// multi-bone keyframed animation clip from `SimulationWorld` / `CharacterActionSequence`.
+pub fn export_arbitrary_rig_glb_with_materials_and_animation(
+    meshes: &BTreeMap<String, PolyMesh>,
+    rig: &RigSystem,
+    baked_materials: Option<&BTreeMap<String, material_core::BakedMaterialMaps>>,
+    animation: Option<&RigGlbAnimationClip>,
 ) -> Result<Vec<u8>, String> {
     use crate::parametric::forma_bridge::z_up_to_y_up;
     use glam::Mat4;
@@ -176,28 +261,11 @@ pub fn export_arbitrary_rig_glb_bytes(
     let mut buffer_views: Vec<Value> = Vec::new();
     let mut accessors: Vec<Value> = Vec::new();
 
-    let mut push_view = |bytes: &[u8], target: Option<u32>| -> usize {
-        while bin.len() % 4 != 0 {
-            bin.push(0);
-        }
-        let byte_offset = bin.len();
-        bin.extend_from_slice(bytes);
-        let idx = buffer_views.len();
-        let mut v = json!({
-            "buffer": 0,
-            "byteOffset": byte_offset,
-            "byteLength": bytes.len(),
-        });
-        if let Some(t) = target {
-            v["target"] = json!(t);
-        }
-        buffer_views.push(v);
-        idx
-    };
-
     // Build primitives and glTF materials for every bound mesh part (converting Forma Z-up -> glTF Y-up).
     let mut primitives: Vec<Value> = Vec::new();
     let mut gltf_materials: Vec<Value> = Vec::new();
+    let mut gltf_images: Vec<Value> = Vec::new();
+    let mut gltf_textures: Vec<Value> = Vec::new();
     for (part_name, binding) in &rig.bindings {
         let Some(poly) = meshes.get(part_name) else {
             continue;
@@ -346,7 +414,7 @@ pub fn export_arbitrary_rig_glb_bytes(
             idx_bytes.extend_from_slice(&i.to_le_bytes());
         }
 
-        let bv_pos = push_view(&pos_bytes, Some(34962));
+        let bv_pos = push_glb_view(&mut bin, &mut buffer_views, &pos_bytes, Some(34962));
         let acc_pos = accessors.len();
         accessors.push(json!({
             "bufferView": bv_pos,
@@ -357,7 +425,7 @@ pub fn export_arbitrary_rig_glb_bytes(
             "max": pmax
         }));
 
-        let bv_nrm = push_view(&nrm_bytes, Some(34962));
+        let bv_nrm = push_glb_view(&mut bin, &mut buffer_views, &nrm_bytes, Some(34962));
         let acc_nrm = accessors.len();
         accessors.push(json!({
             "bufferView": bv_nrm,
@@ -366,7 +434,7 @@ pub fn export_arbitrary_rig_glb_bytes(
             "type": "VEC3"
         }));
 
-        let bv_uv = push_view(&uv_bytes, Some(34962));
+        let bv_uv = push_glb_view(&mut bin, &mut buffer_views, &uv_bytes, Some(34962));
         let acc_uv = accessors.len();
         accessors.push(json!({
             "bufferView": bv_uv,
@@ -375,7 +443,7 @@ pub fn export_arbitrary_rig_glb_bytes(
             "type": "VEC2"
         }));
 
-        let bv_tan = push_view(&tan_bytes, Some(34962));
+        let bv_tan = push_glb_view(&mut bin, &mut buffer_views, &tan_bytes, Some(34962));
         let acc_tan = accessors.len();
         accessors.push(json!({
             "bufferView": bv_tan,
@@ -384,7 +452,7 @@ pub fn export_arbitrary_rig_glb_bytes(
             "type": "VEC4"
         }));
 
-        let bv_jnt = push_view(&jnt_bytes, Some(34962));
+        let bv_jnt = push_glb_view(&mut bin, &mut buffer_views, &jnt_bytes, Some(34962));
         let acc_jnt = accessors.len();
         accessors.push(json!({
             "bufferView": bv_jnt,
@@ -393,7 +461,7 @@ pub fn export_arbitrary_rig_glb_bytes(
             "type": "VEC4"
         }));
 
-        let bv_wgt = push_view(&wgt_bytes, Some(34962));
+        let bv_wgt = push_glb_view(&mut bin, &mut buffer_views, &wgt_bytes, Some(34962));
         let acc_wgt = accessors.len();
         accessors.push(json!({
             "bufferView": bv_wgt,
@@ -402,7 +470,7 @@ pub fn export_arbitrary_rig_glb_bytes(
             "type": "VEC4"
         }));
 
-        let bv_idx = push_view(&idx_bytes, Some(34963));
+        let bv_idx = push_glb_view(&mut bin, &mut buffer_views, &idx_bytes, Some(34963));
         let acc_idx = accessors.len();
         accessors.push(json!({
             "bufferView": bv_idx,
@@ -417,7 +485,69 @@ pub fn export_arbitrary_rig_glb_bytes(
             .and_then(|f| poly.materials.get(f.mat_id as usize))
             .or_else(|| poly.materials.first());
         let mat_idx = gltf_materials.len();
-        if let Some(m) = dom_mat {
+        let baked_opt = baked_materials.and_then(|m| m.get(part_name));
+        if let Some(maps) = baked_opt {
+            let albedo_tex = push_glb_png_texture(
+                &mut bin,
+                &mut buffer_views,
+                &mut gltf_images,
+                &mut gltf_textures,
+                maps.albedo.width,
+                maps.albedo.height,
+                &maps.albedo.pixels,
+                &format!("{part_name}_albedo"),
+            )?;
+            let orm_tex = push_glb_png_texture(
+                &mut bin,
+                &mut buffer_views,
+                &mut gltf_images,
+                &mut gltf_textures,
+                maps.orm.width,
+                maps.orm.height,
+                &maps.orm.pixels,
+                &format!("{part_name}_orm"),
+            )?;
+            let normal_tex = push_glb_png_texture(
+                &mut bin,
+                &mut buffer_views,
+                &mut gltf_images,
+                &mut gltf_textures,
+                maps.normal.width,
+                maps.normal.height,
+                &maps.normal.pixels,
+                &format!("{part_name}_normal"),
+            )?;
+            let double_sided = dom_mat.map(|m| m.double_sided).unwrap_or(false);
+            let mut mat_json = json!({
+                "name": part_name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                    "baseColorTexture": { "index": albedo_tex },
+                    "metallicFactor": 1.0,
+                    "roughnessFactor": 1.0,
+                    "metallicRoughnessTexture": { "index": orm_tex }
+                },
+                "normalTexture": { "index": normal_tex, "scale": 1.0 },
+                "occlusionTexture": { "index": orm_tex, "strength": 1.0 },
+                "doubleSided": double_sided,
+                "alphaMode": "OPAQUE"
+            });
+            if let Some(ref em) = maps.emissive {
+                let em_tex = push_glb_png_texture(
+                    &mut bin,
+                    &mut buffer_views,
+                    &mut gltf_images,
+                    &mut gltf_textures,
+                    em.width,
+                    em.height,
+                    &em.pixels,
+                    &format!("{part_name}_emissive"),
+                )?;
+                mat_json["emissiveTexture"] = json!({ "index": em_tex });
+                mat_json["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
+            }
+            gltf_materials.push(mat_json);
+        } else if let Some(m) = dom_mat {
             let srgb_to_lin = |c: f32| {
                 let c = c.clamp(0.0, 1.0);
                 if c <= 0.040_45 {
@@ -502,7 +632,7 @@ pub fn export_arbitrary_rig_glb_bytes(
         }
     }
 
-    let bv_ibm = push_view(&ibm_bytes, None);
+    let bv_ibm = push_glb_view(&mut bin, &mut buffer_views, &ibm_bytes, None);
     let acc_ibm = accessors.len();
     accessors.push(json!({
         "bufferView": bv_ibm,
@@ -535,39 +665,139 @@ pub fn export_arbitrary_rig_glb_bytes(
         "skin": 0
     }));
 
-    // Subtle 2-keyframe idle animation on the distal/secondary joint so GLB animation checks verify live motion.
-    let anim_node = bone_order.len().saturating_sub(1);
-    let times: [f32; 2] = [0.0, 1.0];
-    let mut t_bytes = Vec::with_capacity(8);
-    for t in times {
-        t_bytes.extend_from_slice(&t.to_le_bytes());
-    }
-    let q0 = glam::Quat::IDENTITY;
-    let q1 = glam::Quat::from_rotation_z(0.28);
-    let mut r_bytes = Vec::with_capacity(32);
-    for q in [q0, q1] {
-        for f in [q.x, q.y, q.z, q.w] {
-            r_bytes.extend_from_slice(&f.to_le_bytes());
+    // Build glTF animations: embed real sampled SimulationWorld/CharacterActionSequence tracks when provided,
+    // otherwise fall back to a 2-keyframe idle clip on the distal joint.
+    let mut anim_channels: Vec<Value> = Vec::new();
+    let mut anim_samplers: Vec<Value> = Vec::new();
+    let mut anim_name = "idle".to_string();
+
+    if let Some(clip) = animation.filter(|c| c.times.len() >= 2) {
+        let mut t_bytes = Vec::with_capacity(clip.times.len() * 4);
+        let mut t_min = f32::INFINITY;
+        let mut t_max = f32::NEG_INFINITY;
+        for &t in &clip.times {
+            t_min = t_min.min(t);
+            t_max = t_max.max(t);
+            t_bytes.extend_from_slice(&t.to_le_bytes());
+        }
+        let bv_t = push_glb_view(&mut bin, &mut buffer_views, &t_bytes, None);
+        let acc_t = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_t,
+            "componentType": 5126,
+            "count": clip.times.len(),
+            "type": "SCALAR",
+            "min": [t_min],
+            "max": [t_max]
+        }));
+        anim_name = clip.name.clone();
+
+        for (bone_name, rots) in &clip.bone_rotations {
+            let Some(&node_idx) = bone_to_node.get(bone_name) else {
+                continue;
+            };
+            if rots.len() != clip.times.len() {
+                continue;
+            }
+            let mut r_bytes = Vec::with_capacity(rots.len() * 16);
+            for q in rots {
+                for f in q {
+                    r_bytes.extend_from_slice(&f.to_le_bytes());
+                }
+            }
+            let bv_r = push_glb_view(&mut bin, &mut buffer_views, &r_bytes, None);
+            let acc_r = accessors.len();
+            accessors.push(json!({
+                "bufferView": bv_r,
+                "componentType": 5126,
+                "count": rots.len(),
+                "type": "VEC4"
+            }));
+            let sampler_idx = anim_samplers.len();
+            anim_samplers.push(json!({
+                "input": acc_t,
+                "interpolation": "LINEAR",
+                "output": acc_r
+            }));
+            anim_channels.push(json!({
+                "sampler": sampler_idx,
+                "target": { "node": node_idx, "path": "rotation" }
+            }));
+        }
+
+        for (bone_name, trans) in &clip.bone_translations {
+            let Some(&node_idx) = bone_to_node.get(bone_name) else {
+                continue;
+            };
+            if trans.len() != clip.times.len() {
+                continue;
+            }
+            let mut p_bytes = Vec::with_capacity(trans.len() * 12);
+            for p in trans {
+                for f in p {
+                    p_bytes.extend_from_slice(&f.to_le_bytes());
+                }
+            }
+            let bv_p = push_glb_view(&mut bin, &mut buffer_views, &p_bytes, None);
+            let acc_p = accessors.len();
+            accessors.push(json!({
+                "bufferView": bv_p,
+                "componentType": 5126,
+                "count": trans.len(),
+                "type": "VEC3"
+            }));
+            let sampler_idx = anim_samplers.len();
+            anim_samplers.push(json!({
+                "input": acc_t,
+                "interpolation": "LINEAR",
+                "output": acc_p
+            }));
+            anim_channels.push(json!({
+                "sampler": sampler_idx,
+                "target": { "node": node_idx, "path": "translation" }
+            }));
         }
     }
-    let bv_t = push_view(&t_bytes, None);
-    let acc_t = accessors.len();
-    accessors.push(json!({
-        "bufferView": bv_t,
-        "componentType": 5126,
-        "count": 2,
-        "type": "SCALAR",
-        "min": [0.0],
-        "max": [1.0]
-    }));
-    let bv_r = push_view(&r_bytes, None);
-    let acc_r = accessors.len();
-    accessors.push(json!({
-        "bufferView": bv_r,
-        "componentType": 5126,
-        "count": 2,
-        "type": "VEC4"
-    }));
+
+    if anim_channels.is_empty() {
+        let anim_node = bone_order.len().saturating_sub(1);
+        let times: [f32; 2] = [0.0, 1.0];
+        let mut t_bytes = Vec::with_capacity(8);
+        for t in times {
+            t_bytes.extend_from_slice(&t.to_le_bytes());
+        }
+        let q0 = glam::Quat::IDENTITY;
+        let q1 = glam::Quat::from_rotation_z(0.28);
+        let mut r_bytes = Vec::with_capacity(32);
+        for q in [q0, q1] {
+            for f in [q.x, q.y, q.z, q.w] {
+                r_bytes.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let bv_t = push_glb_view(&mut bin, &mut buffer_views, &t_bytes, None);
+        let acc_t = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_t,
+            "componentType": 5126,
+            "count": 2,
+            "type": "SCALAR",
+            "min": [0.0],
+            "max": [1.0]
+        }));
+        let bv_r = push_glb_view(&mut bin, &mut buffer_views, &r_bytes, None);
+        let acc_r = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_r,
+            "componentType": 5126,
+            "count": 2,
+            "type": "VEC4"
+        }));
+        anim_samplers.push(json!({ "input": acc_t, "interpolation": "LINEAR", "output": acc_r }));
+        anim_channels.push(json!({
+            "sampler": 0,
+            "target": { "node": anim_node, "path": "rotation" }
+        }));
+    }
 
     let mut scene_nodes = root_joints;
     scene_nodes.push(mesh_node_idx);
@@ -577,7 +807,7 @@ pub fn export_arbitrary_rig_glb_bytes(
         bin.push(0);
     }
 
-    let gltf_json = json!({
+    let mut gltf_json = json!({
         "asset": { "version": "2.0", "generator": "AetheriaNexus rig_core_bridge" },
         "scene": 0,
         "scenes": [{ "nodes": scene_nodes }],
@@ -591,14 +821,24 @@ pub fn export_arbitrary_rig_glb_bytes(
             "skeleton": 0
         }],
         "animations": [{
-            "name": "idle",
-            "channels": [{ "sampler": 0, "target": { "node": anim_node, "path": "rotation" } }],
-            "samplers": [{ "input": acc_t, "interpolation": "LINEAR", "output": acc_r }]
+            "name": anim_name,
+            "channels": anim_channels,
+            "samplers": anim_samplers
         }],
         "accessors": accessors,
         "bufferViews": buffer_views,
         "buffers": [{ "byteLength": bin.len() }]
     });
+    if !gltf_textures.is_empty() {
+        gltf_json["samplers"] = json!([{
+            "magFilter": 9729,
+            "minFilter": 9987,
+            "wrapS": 10497,
+            "wrapT": 10497
+        }]);
+        gltf_json["images"] = json!(gltf_images);
+        gltf_json["textures"] = json!(gltf_textures);
+    }
 
     let mut json_bytes = serde_json::to_vec(&gltf_json)
         .map_err(|e| format!("export_arbitrary_rig_glb json error: {e}"))?;
@@ -616,6 +856,246 @@ pub fn export_arbitrary_rig_glb_bytes(
     glb.extend_from_slice(&json_bytes);
     glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
     glb.extend_from_slice(&0x004E4942u32.to_le_bytes()); // BIN
+    glb.extend_from_slice(&bin);
+    Ok(glb)
+}
+
+/// Exports pre-evaluated deformed `MeshData` parts (already in glTF Y-up meters) together with
+/// embedded Material Core PBR PNG textures (`albedo`, `orm`, `normal`, `emissive`) into a binary glTF 2.0 `.glb`.
+/// Used for posed-frame `.glb` export AND `JolteonCpu` offline lookdev parity.
+pub fn export_evaluated_parts_glb_bytes(parts: &[EvaluatedGlbPart<'_>]) -> Result<Vec<u8>, String> {
+    use serde_json::{json, Value};
+
+    let mut bin: Vec<u8> = Vec::new();
+    let mut buffer_views: Vec<Value> = Vec::new();
+    let mut accessors: Vec<Value> = Vec::new();
+    let mut gltf_materials: Vec<Value> = Vec::new();
+    let mut gltf_images: Vec<Value> = Vec::new();
+    let mut gltf_textures: Vec<Value> = Vec::new();
+    let mut primitives: Vec<Value> = Vec::new();
+
+    let srgb_to_lin = |c: f32| {
+        let c = c.clamp(0.0, 1.0);
+        if c <= 0.040_45 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+
+    for part in parts {
+        if part.mesh.vertices.is_empty() || part.mesh.indices.is_empty() {
+            continue;
+        }
+        let nv = part.mesh.vertices.len();
+        let mut pmin = [f32::INFINITY; 3];
+        let mut pmax = [f32::NEG_INFINITY; 3];
+        let mut pos_bytes = Vec::with_capacity(nv * 12);
+        let mut nrm_bytes = Vec::with_capacity(nv * 12);
+        let mut uv_bytes = Vec::with_capacity(nv * 8);
+        let mut tan_bytes = Vec::with_capacity(nv * 16);
+        for v in &part.mesh.vertices {
+            for k in 0..3 {
+                pmin[k] = pmin[k].min(v.pos[k]);
+                pmax[k] = pmax[k].max(v.pos[k]);
+                pos_bytes.extend_from_slice(&v.pos[k].to_le_bytes());
+                nrm_bytes.extend_from_slice(&v.normal[k].to_le_bytes());
+            }
+            uv_bytes.extend_from_slice(&v.uv[0].to_le_bytes());
+            uv_bytes.extend_from_slice(&v.uv[1].to_le_bytes());
+            for f in v.tangent {
+                tan_bytes.extend_from_slice(&f.to_le_bytes());
+            }
+        }
+        let mut idx_bytes = Vec::with_capacity(part.mesh.indices.len() * 4);
+        for &i in &part.mesh.indices {
+            idx_bytes.extend_from_slice(&i.to_le_bytes());
+        }
+
+        let bv_pos = push_glb_view(&mut bin, &mut buffer_views, &pos_bytes, Some(34962));
+        let acc_pos = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_pos,
+            "componentType": 5126,
+            "count": nv,
+            "type": "VEC3",
+            "min": pmin,
+            "max": pmax
+        }));
+
+        let bv_nrm = push_glb_view(&mut bin, &mut buffer_views, &nrm_bytes, Some(34962));
+        let acc_nrm = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_nrm,
+            "componentType": 5126,
+            "count": nv,
+            "type": "VEC3"
+        }));
+
+        let bv_uv = push_glb_view(&mut bin, &mut buffer_views, &uv_bytes, Some(34962));
+        let acc_uv = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_uv,
+            "componentType": 5126,
+            "count": nv,
+            "type": "VEC2"
+        }));
+
+        let bv_tan = push_glb_view(&mut bin, &mut buffer_views, &tan_bytes, Some(34962));
+        let acc_tan = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_tan,
+            "componentType": 5126,
+            "count": nv,
+            "type": "VEC4"
+        }));
+
+        let bv_idx = push_glb_view(&mut bin, &mut buffer_views, &idx_bytes, Some(34963));
+        let acc_idx = accessors.len();
+        accessors.push(json!({
+            "bufferView": bv_idx,
+            "componentType": 5125,
+            "count": part.mesh.indices.len(),
+            "type": "SCALAR"
+        }));
+
+        let mat_idx = gltf_materials.len();
+        if let Some(maps) = part.baked_maps {
+            let albedo_tex = push_glb_png_texture(
+                &mut bin,
+                &mut buffer_views,
+                &mut gltf_images,
+                &mut gltf_textures,
+                maps.albedo.width,
+                maps.albedo.height,
+                &maps.albedo.pixels,
+                &format!("{}_albedo", part.name),
+            )?;
+            let orm_tex = push_glb_png_texture(
+                &mut bin,
+                &mut buffer_views,
+                &mut gltf_images,
+                &mut gltf_textures,
+                maps.orm.width,
+                maps.orm.height,
+                &maps.orm.pixels,
+                &format!("{}_orm", part.name),
+            )?;
+            let normal_tex = push_glb_png_texture(
+                &mut bin,
+                &mut buffer_views,
+                &mut gltf_images,
+                &mut gltf_textures,
+                maps.normal.width,
+                maps.normal.height,
+                &maps.normal.pixels,
+                &format!("{}_normal", part.name),
+            )?;
+            let mut mat_json = json!({
+                "name": part.name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [1.0, 1.0, 1.0, 1.0],
+                    "baseColorTexture": { "index": albedo_tex },
+                    "metallicFactor": 1.0,
+                    "roughnessFactor": 1.0,
+                    "metallicRoughnessTexture": { "index": orm_tex }
+                },
+                "normalTexture": { "index": normal_tex, "scale": 1.0 },
+                "occlusionTexture": { "index": orm_tex, "strength": 1.0 },
+                "alphaMode": "OPAQUE"
+            });
+            if let Some(ref em) = maps.emissive {
+                let em_tex = push_glb_png_texture(
+                    &mut bin,
+                    &mut buffer_views,
+                    &mut gltf_images,
+                    &mut gltf_textures,
+                    em.width,
+                    em.height,
+                    &em.pixels,
+                    &format!("{}_emissive", part.name),
+                )?;
+                mat_json["emissiveTexture"] = json!({ "index": em_tex });
+                mat_json["emissiveFactor"] = json!([1.0, 1.0, 1.0]);
+            }
+            gltf_materials.push(mat_json);
+        } else {
+            let alpha_mode = if part.base_color[3] < 0.999 { "BLEND" } else { "OPAQUE" };
+            gltf_materials.push(json!({
+                "name": part.name,
+                "pbrMetallicRoughness": {
+                    "baseColorFactor": [
+                        srgb_to_lin(part.base_color[0]),
+                        srgb_to_lin(part.base_color[1]),
+                        srgb_to_lin(part.base_color[2]),
+                        part.base_color[3]
+                    ],
+                    "metallicFactor": part.metallic,
+                    "roughnessFactor": part.roughness
+                },
+                "emissiveFactor": part.emissive,
+                "alphaMode": alpha_mode
+            }));
+        }
+
+        primitives.push(json!({
+            "attributes": {
+                "POSITION": acc_pos,
+                "NORMAL": acc_nrm,
+                "TEXCOORD_0": acc_uv,
+                "TANGENT": acc_tan
+            },
+            "indices": acc_idx,
+            "material": mat_idx,
+            "mode": 4
+        }));
+    }
+
+    if primitives.is_empty() {
+        return Err("export_evaluated_parts_glb: no non-empty meshes found".into());
+    }
+    while bin.len() % 4 != 0 {
+        bin.push(0);
+    }
+
+    let mut gltf_json = json!({
+        "asset": { "version": "2.0", "generator": "AetheriaNexus rig_core_bridge" },
+        "scene": 0,
+        "scenes": [{ "nodes": [0] }],
+        "nodes": [{ "name": "evaluated_character", "mesh": 0 }],
+        "materials": gltf_materials,
+        "meshes": [{ "name": "evaluated_character_mesh", "primitives": primitives }],
+        "accessors": accessors,
+        "bufferViews": buffer_views,
+        "buffers": [{ "byteLength": bin.len() }]
+    });
+    if !gltf_textures.is_empty() {
+        gltf_json["samplers"] = json!([{
+            "magFilter": 9729,
+            "minFilter": 9987,
+            "wrapS": 10497,
+            "wrapT": 10497
+        }]);
+        gltf_json["images"] = json!(gltf_images);
+        gltf_json["textures"] = json!(gltf_textures);
+    }
+
+    let mut json_bytes = serde_json::to_vec(&gltf_json)
+        .map_err(|e| format!("export_evaluated_parts_glb json error: {e}"))?;
+    while json_bytes.len() % 4 != 0 {
+        json_bytes.push(b' ');
+    }
+
+    let total_len = 12 + 8 + json_bytes.len() + 8 + bin.len();
+    let mut glb = Vec::with_capacity(total_len);
+    glb.extend_from_slice(b"glTF");
+    glb.extend_from_slice(&2u32.to_le_bytes());
+    glb.extend_from_slice(&(total_len as u32).to_le_bytes());
+    glb.extend_from_slice(&(json_bytes.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x4E4F534Au32.to_le_bytes());
+    glb.extend_from_slice(&json_bytes);
+    glb.extend_from_slice(&(bin.len() as u32).to_le_bytes());
+    glb.extend_from_slice(&0x004E4942u32.to_le_bytes());
     glb.extend_from_slice(&bin);
     Ok(glb)
 }

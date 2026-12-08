@@ -296,6 +296,29 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         pixel_diff_count(&j_rgba1, &j_rgba2) > 40,
         "AT-10 JolteonCpu render must show clear visual motion between t=0.05 and t=4.85"
     );
+    let cam_orbited = Camera3D {
+        eye: Vec3::new(-2.4, 1.5, -1.8),
+        ..cam
+    };
+    let (_jf_orb, j_rgba_orb, _) = scene
+        .render_frame_with_backend(
+            RenderBackend::JolteonCpu {
+                path_traced: false,
+                spp: 1,
+            },
+            None,
+            128,
+            96,
+            &cam_orbited,
+            0.05,
+            [0.10, 0.12, 0.16, 1.0],
+            Vec3::new(0.5, 0.8, 0.4).normalize(),
+        )
+        .expect("AT-10 JolteonCpu orbited camera render");
+    assert!(
+        pixel_diff_count(&j_rgba1, &j_rgba_orb) > 80,
+        "AT-10 JolteonCpu must honor caller Camera3D orbit angle"
+    );
 
     if let Ok(mut renderer) = RigRenderer::new() {
         let (_wf1, w_rgba1, _) = scene
@@ -331,6 +354,25 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     // AT-12: Export animated skinned textured GLB and re-import cleanly via LoadedGltfModel
     let glb_bytes = scene.export_glb_bytes().expect("AT-12 export GLB");
     assert!(glb_bytes.len() > 4096 && &glb_bytes[0..4] == b"glTF", "AT-12 valid GLB header");
+    let json_len = u32::from_le_bytes(glb_bytes[12..16].try_into().unwrap()) as usize;
+    let gltf_doc: serde_json::Value =
+        serde_json::from_slice(&glb_bytes[20..20 + json_len]).expect("AT-12 parse GLB JSON chunk");
+    assert!(
+        gltf_doc["images"].as_array().map(|a| a.len()).unwrap_or(0) >= 17 * 3,
+        "AT-12 exported GLB must embed baked Material Core PBR PNG textures (albedo+orm+normal)"
+    );
+    assert!(
+        gltf_doc["textures"].as_array().map(|a| a.len()).unwrap_or(0) >= 17 * 3,
+        "AT-12 exported GLB must declare PBR texture bindings"
+    );
+    let anim_channels = gltf_doc["animations"][0]["channels"]
+        .as_array()
+        .map(|a| a.len())
+        .unwrap_or(0);
+    assert!(
+        anim_channels >= 4,
+        "AT-12 exported GLB must embed real multi-bone CharacterActionSequence animation channels (got {anim_channels})"
+    );
     let reimported = LoadedGltfModel::load_from_bytes(&glb_bytes, "mvc_hero_001.glb")
         .expect("AT-12 re-import exported GLB");
     assert!(!reimported.meshes.is_empty(), "AT-12 re-imported GLB must have meshes");
