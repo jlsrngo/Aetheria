@@ -629,9 +629,43 @@ impl JoltPhysicsSystem {
             })
             .collect();
 
+        // Build constraint-connected & shared-parent pair exclusion set (mirrors JPH::GroupFilterTable)
+        // so articulated ragdoll/chain capsules never explode from internal joint overlap.
+        let mut excluded_pairs: std::collections::BTreeSet<(JoltBodyId, JoltBodyId)> =
+            std::collections::BTreeSet::new();
+        let mut children_by_parent: BTreeMap<JoltBodyId, Vec<JoltBodyId>> = BTreeMap::new();
+        for jc in &self.constraints {
+            let (a, b) = match *jc {
+                JoltConstraint::Fixed { body_a, body_b, .. }
+                | JoltConstraint::Point { body_a, body_b, .. }
+                | JoltConstraint::Distance { body_a, body_b, .. }
+                | JoltConstraint::Hinge { body_a, body_b, .. }
+                | JoltConstraint::SwingTwist { body_a, body_b, .. } => (body_a, body_b),
+            };
+            let pair = if a < b { (a, b) } else { (b, a) };
+            excluded_pairs.insert(pair);
+            children_by_parent.entry(a).or_default().push(b);
+        }
+        for kids in children_by_parent.values() {
+            for x in 0..kids.len() {
+                for y in (x + 1)..kids.len() {
+                    let (a, b) = (kids[x], kids[y]);
+                    excluded_pairs.insert(if a < b { (a, b) } else { (b, a) });
+                }
+            }
+        }
+
         let mut contacts = Vec::new();
         for i in 0..ids.len() {
             for j in (i + 1)..ids.len() {
+                let pair = if ids[i] < ids[j] {
+                    (ids[i], ids[j])
+                } else {
+                    (ids[j], ids[i])
+                };
+                if excluded_pairs.contains(&pair) {
+                    continue;
+                }
                 let ba = &self.bodies[&ids[i]];
                 let bb = &self.bodies[&ids[j]];
                 if ba.layer == BroadPhaseLayer::NonMoving && bb.layer == BroadPhaseLayer::NonMoving
@@ -678,15 +712,30 @@ impl JoltPhysicsSystem {
             }
         }
 
-        // 4. Integrate positions & orientations
+        // 4. Integrate positions & orientations (with conservative speed caps for stiff chains)
         for body in self.bodies.values_mut() {
             if body.motion_type != MotionType::Static {
+                let v_len = body.linear_velocity.length();
+                if !v_len.is_finite() {
+                    body.linear_velocity = Vec3::ZERO;
+                } else if v_len > 30.0 {
+                    body.linear_velocity *= 30.0 / v_len;
+                }
+                let w_len = body.angular_velocity.length();
+                if !w_len.is_finite() {
+                    body.angular_velocity = Vec3::ZERO;
+                } else if w_len > 25.0 {
+                    body.angular_velocity *= 25.0 / w_len;
+                }
                 body.position += body.linear_velocity * dt;
                 let w = body.angular_velocity;
-                let w_len = w.length();
-                if w_len > 1e-6 {
-                    let dq = Quat::from_axis_angle(w / w_len, w_len * dt);
-                    body.rotation = (dq * body.rotation).normalize();
+                let w_mag = w.length();
+                if w_mag > 1e-6 {
+                    let dq = Quat::from_axis_angle(w / w_mag, w_mag * dt);
+                    let next_r = dq * body.rotation;
+                    if next_r.is_finite() && next_r.length_squared() > 1e-8 {
+                        body.rotation = next_r.normalize();
+                    }
                 }
             }
         }
@@ -1234,7 +1283,19 @@ fn solve_joint_velocity(
     if sum_im <= 1e-8 {
         return;
     }
-    let j = -(rv + err * (baumgarte / dt)) / sum_im;
+    let max_ii = |m: Mat3| -> f32 {
+        m.x_axis
+            .length()
+            .max(m.y_axis.length())
+            .max(m.z_axis.length())
+    };
+    let ang_term = 0.25
+        * (max_ii(ba_ii) * ra.length_squared() + max_ii(bb_ii) * rb.length_squared());
+    let k_eff = (sum_im + ang_term).max(1e-6);
+    let j = -(rv + err * (baumgarte / dt)) / k_eff;
+    if !j.is_finite() {
+        return;
+    }
     if ba_im > 0.0 {
         let a = bodies.get_mut(&id_a).unwrap();
         a.linear_velocity -= j * ba_im;
@@ -1348,10 +1409,12 @@ fn solve_joint_position(bodies: &mut BTreeMap<JoltBodyId, JoltBody>, jc: &JoltCo
                 let rel = (bodies[&body_a].rotation.inverse() * bodies[&body_b].rotation).normalize();
                 let (ax, ang) = rel.to_axis_angle();
                 let max_ang = max_swing_rad.max(max_twist_rad).max(0.05);
-                if ang > max_ang {
+                if ang.is_finite() && ang > max_ang && ax.is_finite() && ax.length_squared() > 0.5 {
                     let clamped =
-                        bodies[&body_a].rotation * Quat::from_axis_angle(ax, max_ang);
-                    bodies.get_mut(&body_b).unwrap().rotation = clamped.normalize();
+                        bodies[&body_a].rotation * Quat::from_axis_angle(ax.normalize(), max_ang);
+                    if clamped.is_finite() && clamped.length_squared() > 1e-8 {
+                        bodies.get_mut(&body_b).unwrap().rotation = clamped.normalize();
+                    }
                 }
             }
         }

@@ -16,14 +16,15 @@ use jolteon_ir::{
 
 /// Renders raw glTF 2.0 `.glb` bytes offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
 /// (`Fast` EEVEE-lite or `Path` Cycles-lite), honoring an optional caller [`Camera3D`] (Y-up -> Z-up)
-/// for exact framing parity with `aetheria-render` (`wgpu`).
-pub fn render_glb_bytes_offline_cpu_with_camera(
+/// and optional `transparent_bg` alpha channel for exact parity with `aetheria-render` (`wgpu`).
+pub fn render_glb_bytes_offline_cpu_with_camera_and_bg(
     glb_bytes: &[u8],
     width: u32,
     height: u32,
     path_traced: bool,
     spp: u32,
     camera: Option<&Camera3D>,
+    transparent_bg: bool,
 ) -> Result<RenderOutput, String> {
     let mut scene = Scene::default();
     let loaded = load_scene_bytes(&mut scene, glb_bytes, "glb", "aetheria_scene")?;
@@ -73,10 +74,33 @@ pub fn render_glb_bytes_offline_cpu_with_camera(
         },
         spp: spp.clamp(1, 64),
         tonemap: ToneMapper::Agx,
+        transparent_bg,
         ..RenderConfig::default()
     };
 
     Ok(render_scene(&scene, &cfg))
+}
+
+/// Renders raw glTF 2.0 `.glb` bytes offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine
+/// (`Fast` EEVEE-lite or `Path` Cycles-lite), honoring an optional caller [`Camera3D`] (Y-up -> Z-up)
+/// for exact framing parity with `aetheria-render` (`wgpu`).
+pub fn render_glb_bytes_offline_cpu_with_camera(
+    glb_bytes: &[u8],
+    width: u32,
+    height: u32,
+    path_traced: bool,
+    spp: u32,
+    camera: Option<&Camera3D>,
+) -> Result<RenderOutput, String> {
+    render_glb_bytes_offline_cpu_with_camera_and_bg(
+        glb_bytes,
+        width,
+        height,
+        path_traced,
+        spp,
+        camera,
+        false,
+    )
 }
 
 /// Renders raw glTF 2.0 `.glb` bytes offline via Jolteon's pure-Rust CPU/WASM OpenPBR engine

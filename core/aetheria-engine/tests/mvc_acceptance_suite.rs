@@ -14,7 +14,7 @@ use aetheria_engine::studio::unified_scene::{
 };
 use aetheria_render::camera::Camera3D;
 use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
-use aetheria_render::renderer::RigRenderer;
+use aetheria_render::renderer::{RenderProfile, RigRenderer};
 use aetheria_render::LoadedGltfModel;
 use glam::Vec3;
 use motion_core::{BodyCreationSettings, GroundState};
@@ -133,6 +133,16 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         .apply_character_action_sequence(&seq)
         .expect("AT-05/AT-06 action sequence bake");
     assert!(baked_frames >= 250, "AT-05/AT-06 baked 60Hz frames={baked_frames}");
+    assert!(
+        scene.motion_phase_tags.iter().any(|t| t == "anticipation"),
+        "MVC 2.3 compiled sequence must record explicit anticipation phase: {:?}",
+        scene.motion_phase_tags
+    );
+    assert!(
+        scene.motion_phase_tags.iter().any(|t| t == "follow_through"),
+        "MVC 2.3 compiled sequence must record explicit follow_through phase: {:?}",
+        scene.motion_phase_tags
+    );
 
     // AT-04: Pose evaluation deforms mesh deterministically with zero frame accumulation
     let f0 = scene.evaluate_at(0.05).expect("eval t=0.05");
@@ -347,6 +357,7 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
     );
 
     if let Ok(mut renderer) = RigRenderer::new() {
+        renderer.set_render_profile(RenderProfile::NprV2);
         let (_wf1, w_rgba1, _) = scene
             .render_frame_with_backend(
                 RenderBackend::AetheriaWgpu,
@@ -375,7 +386,73 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
             pixel_diff_count(&w_rgba1, &w_rgba2) > 80,
             "AT-10 AetheriaWgpu GPU render must show clear visual motion between t=0.05 and t=4.85"
         );
+        // MVC §2.6: Transparent background PNG verification on AetheriaWgpu NprV2
+        let (_wft, w_rgba_tr, _) = scene
+            .render_frame_with_backend(
+                RenderBackend::AetheriaWgpu,
+                Some(&mut renderer),
+                96,
+                96,
+                &cam,
+                0.05,
+                [0.0, 0.0, 0.0, 0.0],
+                Vec3::new(0.5, 0.8, 0.4).normalize(),
+            )
+            .expect("MVC 2.6 AetheriaWgpu transparent render");
+        assert_eq!(
+            w_rgba_tr[3], 0,
+            "MVC 2.6 wgpu transparent render must have alpha=0 corner pixel"
+        );
+        assert!(
+            w_rgba_tr.chunks_exact(4).any(|px| px[3] == 255),
+            "MVC 2.6 wgpu transparent render must keep opaque character pixels"
+        );
     }
+
+    // MVC §2.6: Transparent background verification on JolteonCpu
+    let (_jft, j_rgba_tr, _) = scene
+        .render_frame_with_backend(
+            RenderBackend::JolteonCpu {
+                path_traced: false,
+                spp: 1,
+            },
+            None,
+            96,
+            96,
+            &cam,
+            0.05,
+            [0.0, 0.0, 0.0, 0.0],
+            Vec3::new(0.5, 0.8, 0.4).normalize(),
+        )
+        .expect("MVC 2.6 JolteonCpu transparent render");
+    assert_eq!(
+        j_rgba_tr[3], 0,
+        "MVC 2.6 JolteonCpu transparent render must have alpha=0 background pixel"
+    );
+    assert!(
+        j_rgba_tr.chunks_exact(4).any(|px| px[3] == 255),
+        "MVC 2.6 JolteonCpu transparent render must keep opaque foreground pixels"
+    );
+
+    // MVC §2.4: End-to-end Jolt Ragdoll collapse under gravity & clean disable recovery
+    let mut rag_scene = UnifiedScene::build_canonical_humanoid("mvc_ragdoll_check")
+        .expect("MVC 2.4 ragdoll scene build");
+    let head_z_before = rag_scene.evaluate_at(0.0).expect("ragdoll pre-eval").poses["head"]
+        .world_head
+        .z;
+    let rag_bodies = rag_scene.enable_jolt_ragdoll().expect("MVC 2.4 enable ragdoll");
+    assert!(rag_bodies >= 12, "MVC 2.4 ragdoll must bind full articulated skeleton (got {rag_bodies})");
+    let _ = rag_scene
+        .step_jolt_physics(90, 1.0 / 60.0, Vec3::ZERO)
+        .expect("MVC 2.4 step ragdoll");
+    let f_rag = rag_scene.evaluate_at(1.5).expect("MVC 2.4 eval ragdoll");
+    let head_z_after = f_rag.poses["head"].world_head.z;
+    assert!(
+        head_z_after.is_finite() && head_z_before - head_z_after > 0.15,
+        "MVC 2.4 active ragdoll must visibly collapse under gravity (before={head_z_before:.3}, after={head_z_after:.3})"
+    );
+    rag_scene.disable_jolt_ragdoll();
+    assert!(rag_scene.jolt_ragdoll.is_none());
 
     // AT-12: Export animated skinned textured GLB and re-import cleanly via LoadedGltfModel
     let glb_bytes = scene.export_glb_bytes().expect("AT-12 export GLB");

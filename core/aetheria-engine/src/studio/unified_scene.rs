@@ -14,7 +14,7 @@ use crate::studio::universal_construction::{
     ImageReferenceHints, MaterialSpec, PrimitiveKind, SpatialRelation,
 };
 use aetheria_render::camera::Camera3D;
-use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera;
+use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera_and_bg;
 use aetheria_render::mesh::MeshData;
 use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_y_up};
 use aetheria_render::parametric::hullyeah_bridge::{
@@ -89,6 +89,22 @@ pub struct CharacterActionSequence {
     pub actor: String,
     pub duration: f32,
     pub sequence: Vec<CharacterActionStep>,
+}
+
+/// Editable per-bone keyframe track entry layered smoothly over the compiled action sequence (`MVC §2.7`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoneKeyframe {
+    pub bone: String,
+    pub time_s: f32,
+    /// Additive Euler XYZ rotation in degrees in Forma Z-up bone space.
+    pub rotation_deg: [f32; 3],
+    /// Optional additive position offset `[dx, dy, dz]` in meters (Forma Z-up).
+    #[serde(default)]
+    pub position_offset: Option<[f32; 3]>,
+    /// Optional interpolation curve name (`smoothstep` default, `linear`, `ease_in_out`).
+    #[serde(default)]
+    pub ease: Option<String>,
 }
 
 /// Portable cloth attachment specification shared between Rust `motion-core::XpbdSoftBody`
@@ -173,6 +189,8 @@ pub struct UnifiedScene {
     pub jolt_character: Option<JoltCharacterVirtual>,
     /// Optional Jolt articulated ragdoll bound to rig bones.
     pub jolt_ragdoll: Option<JoltRagdoll>,
+    /// Rest orientations of ragdoll capsule bodies (Y-up) for zero-pop delta rotation mapping.
+    pub jolt_ragdoll_rest_rots: BTreeMap<String, glam::Quat>,
     /// Authoritative ground plane height (`Some(y)`) configured on `jolt_world`.
     pub jolt_ground_y: Option<f32>,
     /// Initial horizontal XZ origin of `jolt_character` for relative physics-driven root offset.
@@ -183,6 +201,10 @@ pub struct UnifiedScene {
     pub active_cloths: BTreeMap<String, XpbdSoftBody>,
     /// Last evaluated timestamp for deterministic cloth scrub resets.
     pub last_cloth_time_s: f32,
+    /// Editable per-bone keyframe tracks layered on top of `SimulationWorld` (`MVC §2.7`).
+    pub bone_keyframes: Vec<BoneKeyframe>,
+    /// Provenance tags of compiled animation phases (`anticipation`, `follow_through`, `facial_articulation`, etc.).
+    pub motion_phase_tags: Vec<String>,
 }
 
 fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
@@ -244,11 +266,14 @@ impl UnifiedScene {
             jolt_world: None,
             jolt_character: None,
             jolt_ragdoll: None,
+            jolt_ragdoll_rest_rots: BTreeMap::new(),
             jolt_ground_y: None,
             jolt_origin_xz: [0.0, 0.0],
             cloth_bindings: BTreeMap::new(),
             active_cloths: BTreeMap::new(),
             last_cloth_time_s: -1.0,
+            bone_keyframes: Vec::new(),
+            motion_phase_tags: Vec::new(),
         })
     }
 
@@ -1090,18 +1115,30 @@ impl UnifiedScene {
         let mut timeline: Vec<serde_json::Value> = Vec::new();
         let mut root_pos = Vec3::ZERO;
         let mut op_seq = 0usize;
+        let mut phase_tags: Vec<String> = Vec::new();
+        let mut record_tag = |tag: &str| {
+            if !phase_tags.iter().any(|t| t == tag) {
+                phase_tags.push(tag.to_string());
+            }
+        };
 
-        let mut push_op = |target: &str,
-                           t0: f32,
-                           t1: f32,
-                           action_name: &str,
-                           vec: [f32; 3],
-                           ease: &str| {
+        fn emit_op(
+            timeline: &mut Vec<serde_json::Value>,
+            op_seq: &mut usize,
+            duration: f32,
+            prefix: &str,
+            target: &str,
+            t0: f32,
+            t1: f32,
+            action_name: &str,
+            vec: [f32; 3],
+            ease: &str,
+        ) {
             let s = t0.clamp(0.0, duration);
             let e = t1.clamp(s + 0.02, duration.max(s + 0.02));
-            op_seq += 1;
+            *op_seq += 1;
             timeline.push(serde_json::json!({
-                "id": format!("act_{}_{}", target, op_seq),
+                "id": format!("{}_{}_{}", prefix, target, *op_seq),
                 "targetId": target,
                 "domain": "object",
                 "t": [s, e],
@@ -1111,7 +1148,17 @@ impl UnifiedScene {
                     "params": { "vec": vec }
                 }
             }));
-        };
+        }
+        macro_rules! push_named_op {
+            ($prefix:expr, $target:expr, $t0:expr, $t1:expr, $act:expr, $vec:expr, $ease:expr $(,)?) => {
+                emit_op(&mut timeline, &mut op_seq, duration, $prefix, $target, $t0, $t1, $act, $vec, $ease)
+            };
+        }
+        macro_rules! push_op {
+            ($target:expr, $t0:expr, $t1:expr, $act:expr, $vec:expr, $ease:expr $(,)?) => {
+                emit_op(&mut timeline, &mut op_seq, duration, "act", $target, $t0, $t1, $act, $vec, $ease)
+            };
+        }
 
         for act in &seq.sequence {
             let t0 = act.start.clamp(0.0, duration);
@@ -1121,22 +1168,23 @@ impl UnifiedScene {
 
             match act.action {
                 CharacterActionKind::Idle => {
-                    push_op("chest", t0, mid, "rotate", [2.5, 0.0, 0.0], "in_out_sine");
-                    push_op("chest", mid, t1, "rotate", [-2.5, 0.0, 0.0], "in_out_sine");
-                    push_op("neck", t0, mid, "rotate", [-1.5, 0.0, 0.0], "in_out_sine");
-                    push_op("neck", mid, t1, "rotate", [1.5, 0.0, 0.0], "in_out_sine");
-                    push_op("shoulder_l", t0, mid, "rotate", [0.0, 2.0, 0.0], "in_out_sine");
-                    push_op("shoulder_l", mid, t1, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
-                    push_op("shoulder_r", t0, mid, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
-                    push_op("shoulder_r", mid, t1, "rotate", [0.0, 2.0, 0.0], "in_out_sine");
+                    push_op!("chest", t0, mid, "rotate", [2.5, 0.0, 0.0], "in_out_sine");
+                    push_op!("chest", mid, t1, "rotate", [-2.5, 0.0, 0.0], "in_out_sine");
+                    push_op!("neck", t0, mid, "rotate", [-1.5, 0.0, 0.0], "in_out_sine");
+                    push_op!("neck", mid, t1, "rotate", [1.5, 0.0, 0.0], "in_out_sine");
+                    push_op!("shoulder_l", t0, mid, "rotate", [0.0, 2.0, 0.0], "in_out_sine");
+                    push_op!("shoulder_l", mid, t1, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
+                    push_op!("shoulder_r", t0, mid, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
+                    push_op!("shoulder_r", mid, t1, "rotate", [0.0, 2.0, 0.0], "in_out_sine");
                     // Natural periodic eye blink
+                    record_tag("facial_articulation");
                     let blink_t0 = t0 + seg_len * 0.42;
                     let blink_mid = blink_t0 + (seg_len * 0.08).min(0.08);
                     let blink_t1 = blink_mid + (seg_len * 0.08).min(0.08);
-                    push_op("eye_l", blink_t0, blink_mid, "rotate", [18.0, 0.0, 0.0], "in_out_sine");
-                    push_op("eye_l", blink_mid, blink_t1, "rotate", [-18.0, 0.0, 0.0], "in_out_sine");
-                    push_op("eye_r", blink_t0, blink_mid, "rotate", [18.0, 0.0, 0.0], "in_out_sine");
-                    push_op("eye_r", blink_mid, blink_t1, "rotate", [-18.0, 0.0, 0.0], "in_out_sine");
+                    push_op!("eye_l", blink_t0, blink_mid, "rotate", [18.0, 0.0, 0.0], "in_out_sine");
+                    push_op!("eye_l", blink_mid, blink_t1, "rotate", [-18.0, 0.0, 0.0], "in_out_sine");
+                    push_op!("eye_r", blink_t0, blink_mid, "rotate", [18.0, 0.0, 0.0], "in_out_sine");
+                    push_op!("eye_r", blink_mid, blink_t1, "rotate", [-18.0, 0.0, 0.0], "in_out_sine");
                 }
                 CharacterActionKind::Walk | CharacterActionKind::Run => {
                     let is_run = matches!(act.action, CharacterActionKind::Run);
@@ -1149,8 +1197,34 @@ impl UnifiedScene {
                         .map(Vec3::from_array)
                         .unwrap_or(Vec3::Y)
                         .normalize_or_zero();
+                    // Anticipation phase: preparatory forward weight lean & subtle knee preload before launch
+                    let ant_dur = (seg_len * 0.12).clamp(0.06, 0.18);
+                    let ant_end = (t0 + ant_dur).min(t1 - 0.04);
+                    if ant_end > t0 + 0.03 {
+                        record_tag("anticipation");
+                        let lean_deg = if is_run { 10.0 } else { 5.5 };
+                        push_named_op!(
+                            "anticipation",
+                            "chest",
+                            t0,
+                            ant_end,
+                            "rotate",
+                            [lean_deg, 0.0, 0.0],
+                            "in_out_cubic",
+                        );
+                        push_named_op!(
+                            "follow_through",
+                            "chest",
+                            (t1 - ant_dur).max(ant_end),
+                            t1,
+                            "rotate",
+                            [-lean_deg, 0.0, 0.0],
+                            "out_cubic",
+                        );
+                        record_tag("follow_through");
+                    }
                     let next_pos = root_pos + dir * spd * seg_len;
-                    push_op(
+                    push_op!(
                         "root",
                         t0,
                         t1,
@@ -1172,31 +1246,31 @@ impl UnifiedScene {
                         let c2 = c1 + step_dt;
                         let sign = if c % 2 == 0 { 1.0 } else { -1.0 };
                         // Pelvis counter-twist + subtle hip bob
-                        push_op("pelvis", c0, c1, "rotate", [0.0, 0.0, pelvis_yaw * sign], "in_out_sine");
-                        push_op("pelvis", c1, c2, "rotate", [0.0, 0.0, -pelvis_yaw * sign], "in_out_sine");
-                        push_op("spine", c0, c1, "rotate", [0.0, 0.0, -pelvis_yaw * 0.7 * sign], "in_out_sine");
-                        push_op("spine", c1, c2, "rotate", [0.0, 0.0, pelvis_yaw * 0.7 * sign], "in_out_sine");
+                        push_op!("pelvis", c0, c1, "rotate", [0.0, 0.0, pelvis_yaw * sign], "in_out_sine");
+                        push_op!("pelvis", c1, c2, "rotate", [0.0, 0.0, -pelvis_yaw * sign], "in_out_sine");
+                        push_op!("spine", c0, c1, "rotate", [0.0, 0.0, -pelvis_yaw * 0.7 * sign], "in_out_sine");
+                        push_op!("spine", c1, c2, "rotate", [0.0, 0.0, pelvis_yaw * 0.7 * sign], "in_out_sine");
                         // Contralateral thigh + real knee flexion (shin) + ankle heel/toe articulation (foot)
-                        push_op("thigh_l", c0, c1, "rotate", [amp * sign, 0.0, 0.0], "in_out_sine");
-                        push_op("thigh_l", c1, c2, "rotate", [-amp * sign, 0.0, 0.0], "in_out_sine");
-                        push_op("shin_l", c0, c1, "rotate", [-knee_amp * sign.max(0.0) - 8.0, 0.0, 0.0], "in_out_sine");
-                        push_op("shin_l", c1, c2, "rotate", [knee_amp * sign.max(0.0) + 8.0, 0.0, 0.0], "in_out_sine");
-                        push_op("foot_l", c0, c1, "rotate", [ankle_amp * sign, 0.0, 0.0], "in_out_sine");
-                        push_op("foot_l", c1, c2, "rotate", [-ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("thigh_l", c0, c1, "rotate", [amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("thigh_l", c1, c2, "rotate", [-amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("shin_l", c0, c1, "rotate", [-knee_amp * sign.max(0.0) - 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op!("shin_l", c1, c2, "rotate", [knee_amp * sign.max(0.0) + 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op!("foot_l", c0, c1, "rotate", [ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("foot_l", c1, c2, "rotate", [-ankle_amp * sign, 0.0, 0.0], "in_out_sine");
 
-                        push_op("thigh_r", c0, c1, "rotate", [-amp * sign, 0.0, 0.0], "in_out_sine");
-                        push_op("thigh_r", c1, c2, "rotate", [amp * sign, 0.0, 0.0], "in_out_sine");
-                        push_op("shin_r", c0, c1, "rotate", [-knee_amp * (-sign).max(0.0) - 8.0, 0.0, 0.0], "in_out_sine");
-                        push_op("shin_r", c1, c2, "rotate", [knee_amp * (-sign).max(0.0) + 8.0, 0.0, 0.0], "in_out_sine");
-                        push_op("foot_r", c0, c1, "rotate", [-ankle_amp * sign, 0.0, 0.0], "in_out_sine");
-                        push_op("foot_r", c1, c2, "rotate", [ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("thigh_r", c0, c1, "rotate", [-amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("thigh_r", c1, c2, "rotate", [amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("shin_r", c0, c1, "rotate", [-knee_amp * (-sign).max(0.0) - 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op!("shin_r", c1, c2, "rotate", [knee_amp * (-sign).max(0.0) + 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op!("foot_r", c0, c1, "rotate", [-ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op!("foot_r", c1, c2, "rotate", [ankle_amp * sign, 0.0, 0.0], "in_out_sine");
 
                         // Contralateral shoulder & arm swing
-                        push_op("shoulder_l", c0, c1, "rotate", [0.0, 0.0, -5.0 * sign], "in_out_sine");
-                        push_op("shoulder_l", c1, c2, "rotate", [0.0, 0.0, 5.0 * sign], "in_out_sine");
-                        push_op("shoulder_r", c0, c1, "rotate", [0.0, 0.0, 5.0 * sign], "in_out_sine");
-                        push_op("shoulder_r", c1, c2, "rotate", [0.0, 0.0, -5.0 * sign], "in_out_sine");
-                        push_op(
+                        push_op!("shoulder_l", c0, c1, "rotate", [0.0, 0.0, -5.0 * sign], "in_out_sine");
+                        push_op!("shoulder_l", c1, c2, "rotate", [0.0, 0.0, 5.0 * sign], "in_out_sine");
+                        push_op!("shoulder_r", c0, c1, "rotate", [0.0, 0.0, 5.0 * sign], "in_out_sine");
+                        push_op!("shoulder_r", c1, c2, "rotate", [0.0, 0.0, -5.0 * sign], "in_out_sine");
+                        push_op!(
                             "arm_l",
                             c0,
                             c1,
@@ -1204,7 +1278,7 @@ impl UnifiedScene {
                             [-amp * 0.65 * sign, 0.0, 0.0],
                             "in_out_sine",
                         );
-                        push_op(
+                        push_op!(
                             "arm_l",
                             c1,
                             c2,
@@ -1212,7 +1286,7 @@ impl UnifiedScene {
                             [amp * 0.65 * sign, 0.0, 0.0],
                             "in_out_sine",
                         );
-                        push_op(
+                        push_op!(
                             "arm_r",
                             c0,
                             c1,
@@ -1220,7 +1294,7 @@ impl UnifiedScene {
                             [amp * 0.65 * sign, 0.0, 0.0],
                             "in_out_sine",
                         );
-                        push_op(
+                        push_op!(
                             "arm_r",
                             c1,
                             c2,
@@ -1230,13 +1304,33 @@ impl UnifiedScene {
                         );
                     }
                     if is_run {
-                        push_op("chest", t0, t0 + seg_len * 0.25, "rotate", [12.0, 0.0, 0.0], "smoothstep");
-                        push_op("chest", t1 - seg_len * 0.25, t1, "rotate", [-12.0, 0.0, 0.0], "smoothstep");
+                        push_op!("chest", t0, t0 + seg_len * 0.25, "rotate", [12.0, 0.0, 0.0], "smoothstep");
+                        push_op!("chest", t1 - seg_len * 0.25, t1, "rotate", [-12.0, 0.0, 0.0], "smoothstep");
                     }
                 }
                 CharacterActionKind::Stop => {
-                    // Explicit deceleration settle to exact zero-velocity hold at current root_pos
-                    push_op(
+                    // Explicit deceleration settle + inertial upper-body follow-through
+                    record_tag("follow_through");
+                    let settle_peak = t0 + seg_len * 0.38;
+                    push_named_op!(
+                        "follow_through",
+                        "chest",
+                        t0,
+                        settle_peak,
+                        "rotate",
+                        [7.5, 0.0, 0.0],
+                        "out_cubic",
+                    );
+                    push_named_op!(
+                        "follow_through",
+                        "chest",
+                        settle_peak,
+                        t1,
+                        "rotate",
+                        [-7.5, 0.0, 0.0],
+                        "in_out_sine",
+                    );
+                    push_op!(
                         "root",
                         t0,
                         t1,
@@ -1244,17 +1338,17 @@ impl UnifiedScene {
                         [root_pos.x, root_pos.y, root_pos.z],
                         "out_cubic",
                     );
-                    push_op("pelvis", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
-                    push_op("shin_l", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
-                    push_op("shin_r", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
-                    push_op("foot_l", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
-                    push_op("foot_r", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op!("pelvis", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op!("shin_l", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op!("shin_r", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op!("foot_l", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op!("foot_r", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
                 }
                 CharacterActionKind::Turn => {
-                    push_op("neck", t0, mid, "rotate", [0.0, 0.0, 20.0], "in_out_sine");
-                    push_op("neck", mid, t1, "rotate", [0.0, 0.0, -20.0], "in_out_sine");
-                    push_op("pelvis", t0, t1, "rotate", [0.0, 0.0, 12.0], "in_out_cubic");
-                    push_op("root", t0, t1, "rotate", [0.0, 0.0, 90.0], "in_out_cubic");
+                    push_op!("neck", t0, mid, "rotate", [0.0, 0.0, 20.0], "in_out_sine");
+                    push_op!("neck", mid, t1, "rotate", [0.0, 0.0, -20.0], "in_out_sine");
+                    push_op!("pelvis", t0, t1, "rotate", [0.0, 0.0, 12.0], "in_out_cubic");
+                    push_op!("root", t0, t1, "rotate", [0.0, 0.0, 90.0], "in_out_cubic");
                 }
                 CharacterActionKind::LookAt => {
                     let tgt = act
@@ -1271,45 +1365,55 @@ impl UnifiedScene {
                         .clamp(-25.0, 25.0);
                     // Eye saccade leads neck & head turn for lifelike facial gaze
                     let eye_lead_end = t0 + seg_len * 0.45;
-                    push_op("eye_l", t0, eye_lead_end, "rotate", [pitch * 0.45, 0.0, yaw * 0.35], "out_cubic");
-                    push_op("eye_r", t0, eye_lead_end, "rotate", [pitch * 0.45, 0.0, yaw * 0.35], "out_cubic");
-                    push_op("neck", t0, t1, "rotate", [pitch * 0.35, 0.0, yaw * 0.35], "in_out_cubic");
-                    push_op("head", t0, t1, "rotate", [pitch * 0.65, 0.0, yaw * 0.65], "in_out_cubic");
+                    push_op!("eye_l", t0, eye_lead_end, "rotate", [pitch * 0.45, 0.0, yaw * 0.35], "out_cubic");
+                    push_op!("eye_r", t0, eye_lead_end, "rotate", [pitch * 0.45, 0.0, yaw * 0.35], "out_cubic");
+                    push_op!("neck", t0, t1, "rotate", [pitch * 0.35, 0.0, yaw * 0.35], "in_out_cubic");
+                    push_op!("head", t0, t1, "rotate", [pitch * 0.65, 0.0, yaw * 0.65], "in_out_cubic");
                 }
                 CharacterActionKind::LookAround => {
                     let q1 = t0 + seg_len * 0.30;
                     let q2 = t0 + seg_len * 0.70;
-                    push_op("eye_l", t0, q1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
-                    push_op("eye_l", q1, q2, "rotate", [0.0, 0.0, 36.0], "in_out_sine");
-                    push_op("eye_l", q2, t1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
-                    push_op("eye_r", t0, q1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
-                    push_op("eye_r", q1, q2, "rotate", [0.0, 0.0, 36.0], "in_out_sine");
-                    push_op("eye_r", q2, t1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
-                    push_op("neck", t0, q1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
-                    push_op("neck", q1, q2, "rotate", [0.0, 0.0, 28.0], "in_out_sine");
-                    push_op("neck", q2, t1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
-                    push_op("head", t0, q1, "rotate", [0.0, 0.0, -32.0], "in_out_sine");
-                    push_op("head", q1, q2, "rotate", [0.0, 0.0, 64.0], "in_out_sine");
-                    push_op("head", q2, t1, "rotate", [0.0, 0.0, -32.0], "in_out_sine");
+                    push_op!("eye_l", t0, q1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
+                    push_op!("eye_l", q1, q2, "rotate", [0.0, 0.0, 36.0], "in_out_sine");
+                    push_op!("eye_l", q2, t1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
+                    push_op!("eye_r", t0, q1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
+                    push_op!("eye_r", q1, q2, "rotate", [0.0, 0.0, 36.0], "in_out_sine");
+                    push_op!("eye_r", q2, t1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
+                    push_op!("neck", t0, q1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
+                    push_op!("neck", q1, q2, "rotate", [0.0, 0.0, 28.0], "in_out_sine");
+                    push_op!("neck", q2, t1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
+                    push_op!("head", t0, q1, "rotate", [0.0, 0.0, -32.0], "in_out_sine");
+                    push_op!("head", q1, q2, "rotate", [0.0, 0.0, 64.0], "in_out_sine");
+                    push_op!("head", q2, t1, "rotate", [0.0, 0.0, -32.0], "in_out_sine");
                 }
                 CharacterActionKind::RaiseHand => {
-                    push_op("shoulder_r", t0, t1, "rotate", [0.0, -16.0, 0.0], "in_out_cubic");
-                    push_op("arm_r", t0, t1, "rotate", [-120.0, 0.0, -22.0], "in_out_cubic");
-                    push_op("jaw", t0, mid, "rotate", [12.0, 0.0, 0.0], "in_out_sine");
-                    push_op("jaw", mid, t1, "rotate", [-12.0, 0.0, 0.0], "in_out_sine");
+                    // Explicit anticipation wind-up -> main upward swing -> subtle follow-through settle
+                    record_tag("anticipation");
+                    record_tag("follow_through");
+                    record_tag("facial_articulation");
+                    let ant_end = t0 + seg_len * 0.16;
+                    let peak_t = t0 + seg_len * 0.80;
+                    push_named_op!("anticipation", "shoulder_r", t0, ant_end, "rotate", [0.0, 4.0, 0.0], "in_out_sine");
+                    push_named_op!("anticipation", "arm_r", t0, ant_end, "rotate", [14.0, 0.0, 4.0], "in_out_sine");
+                    push_op!("shoulder_r", ant_end, peak_t, "rotate", [0.0, -22.0, 0.0], "in_out_cubic");
+                    push_op!("arm_r", ant_end, peak_t, "rotate", [-142.0, 0.0, -28.0], "in_out_cubic");
+                    push_named_op!("follow_through", "shoulder_r", peak_t, t1, "rotate", [0.0, 2.0, 0.0], "out_cubic");
+                    push_named_op!("follow_through", "arm_r", peak_t, t1, "rotate", [8.0, 0.0, 2.0], "out_cubic");
+                    push_op!("jaw", t0, mid, "rotate", [12.0, 0.0, 0.0], "in_out_sine");
+                    push_op!("jaw", mid, t1, "rotate", [-12.0, 0.0, 0.0], "in_out_sine");
                 }
                 CharacterActionKind::Bend => {
-                    push_op("spine", t0, mid, "rotate", [16.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("spine", mid, t1, "rotate", [-16.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("chest", t0, mid, "rotate", [24.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("chest", mid, t1, "rotate", [-24.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_l", t0, mid, "rotate", [-12.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_l", mid, t1, "rotate", [12.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_r", t0, mid, "rotate", [-12.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_r", mid, t1, "rotate", [12.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("spine", t0, mid, "rotate", [16.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("spine", mid, t1, "rotate", [-16.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("chest", t0, mid, "rotate", [24.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("chest", mid, t1, "rotate", [-24.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_l", t0, mid, "rotate", [-12.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_l", mid, t1, "rotate", [12.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_r", t0, mid, "rotate", [-12.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_r", mid, t1, "rotate", [12.0, 0.0, 0.0], "in_out_cubic");
                 }
                 CharacterActionKind::Squat => {
-                    push_op(
+                    push_op!(
                         "root",
                         t0,
                         mid,
@@ -1317,7 +1421,7 @@ impl UnifiedScene {
                         [root_pos.x, root_pos.y, root_pos.z - 0.24],
                         "in_out_cubic",
                     );
-                    push_op(
+                    push_op!(
                         "root",
                         mid,
                         t1,
@@ -1325,20 +1429,20 @@ impl UnifiedScene {
                         [root_pos.x, root_pos.y, root_pos.z],
                         "in_out_cubic",
                     );
-                    push_op("thigh_l", t0, mid, "rotate", [48.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("thigh_l", mid, t1, "rotate", [-48.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("thigh_r", t0, mid, "rotate", [48.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("thigh_r", mid, t1, "rotate", [-48.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_l", t0, mid, "rotate", [-76.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_l", mid, t1, "rotate", [76.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_r", t0, mid, "rotate", [-76.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("shin_r", mid, t1, "rotate", [76.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("foot_l", t0, mid, "rotate", [28.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("foot_l", mid, t1, "rotate", [-28.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("foot_r", t0, mid, "rotate", [28.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("foot_r", mid, t1, "rotate", [-28.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("chest", t0, mid, "rotate", [16.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("chest", mid, t1, "rotate", [-16.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("thigh_l", t0, mid, "rotate", [48.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("thigh_l", mid, t1, "rotate", [-48.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("thigh_r", t0, mid, "rotate", [48.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("thigh_r", mid, t1, "rotate", [-48.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_l", t0, mid, "rotate", [-76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_l", mid, t1, "rotate", [76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_r", t0, mid, "rotate", [-76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("shin_r", mid, t1, "rotate", [76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("foot_l", t0, mid, "rotate", [28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("foot_l", mid, t1, "rotate", [-28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("foot_r", t0, mid, "rotate", [28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("foot_r", mid, t1, "rotate", [-28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("chest", t0, mid, "rotate", [16.0, 0.0, 0.0], "in_out_cubic");
+                    push_op!("chest", mid, t1, "rotate", [-16.0, 0.0, 0.0], "in_out_cubic");
                 }
             }
         }
@@ -1372,6 +1476,7 @@ impl UnifiedScene {
             "timeline": timeline
         });
         let json_str = serde_json::to_string(&doc).map_err(|e| e.to_string())?;
+        self.motion_phase_tags = phase_tags;
         self.set_motion_doc(&json_str, duration)
     }
 
@@ -1498,6 +1603,138 @@ impl UnifiedScene {
             .map(|c| (c.ground_state, c.foot_y()))
             .unwrap_or((GroundState::InAir, 0.0));
         Ok((gs, fy, contacts))
+    }
+
+    /// Activates an articulated pure-Rust `JoltRagdoll` bound to the active `RigSystem` skeleton
+    /// inside `jolt_world` (`MVC §2.4`). Returns the number of dynamic ragdoll bone bodies created.
+    pub fn enable_jolt_ragdoll(&mut self) -> Result<usize, String> {
+        let ground_y = self.jolt_ground_y.unwrap_or(0.0);
+        // Reset cleanly onto a fresh Jolt world with ground plane so repeated toggles are deterministic.
+        self.enable_jolt_ground_physics(ground_y);
+        let rig = self
+            .rig
+            .as_ref()
+            .ok_or_else(|| "[CHECK] enable_jolt_ragdoll: no RigSystem attached".to_string())?;
+        let poses = rig.evaluate()?;
+        let world = self
+            .jolt_world
+            .as_mut()
+            .ok_or_else(|| "[CHECK] enable_jolt_ragdoll: jolt_world unavailable".to_string())?;
+
+        let to_yup = |v: Vec3| -> Vec3 {
+            Vec3::from_array(z_up_to_y_up(forma_core::math::Vec3::new(
+                v.x as f64, v.y as f64, v.z as f64,
+            )))
+        };
+
+        // Include primary articulated body chain (skip micro eye/jaw bones for stable capsule solver)
+        let mut bone_specs: Vec<(String, Option<String>, Vec3, Vec3, f32)> = Vec::new();
+        for (name, bone) in &rig.skeleton.bones {
+            if matches!(name.as_str(), "eye_l" | "eye_r" | "jaw") {
+                continue;
+            }
+            let (head_z, tail_z) = poses
+                .get(name)
+                .map(|p| (p.world_head, p.world_tail))
+                .unwrap_or((bone.head, bone.tail));
+            let mass = match name.as_str() {
+                "pelvis" | "chest" => 12.0,
+                "spine" => 10.0,
+                "head" => 4.5,
+                "thigh_l" | "thigh_r" => 7.0,
+                "shin_l" | "shin_r" => 4.5,
+                _ => 2.5,
+            };
+            bone_specs.push((
+                name.clone(),
+                bone.parent.clone(),
+                to_yup(head_z),
+                to_yup(tail_z),
+                mass,
+            ));
+        }
+        let ragdoll = JoltRagdoll::create_from_bones(world, &bone_specs);
+        let mut rest_rots = BTreeMap::new();
+        for (bname, &bid) in &ragdoll.bone_bodies {
+            if let Some(body) = world.bodies.get_mut(&bid) {
+                rest_rots.insert(bname.clone(), body.rotation);
+                // Small lateral/forward tip impulse on upper body so ragdoll naturally collapses instead of balancing vertically.
+                if matches!(bname.as_str(), "chest" | "head" | "spine") {
+                    body.linear_velocity = Vec3::new(0.45, 0.0, 0.65);
+                    body.angular_velocity = Vec3::new(0.8, 0.25, -0.5);
+                }
+            }
+        }
+        let count = ragdoll.bone_bodies.len();
+        self.jolt_ragdoll_rest_rots = rest_rots;
+        self.jolt_ragdoll = Some(ragdoll);
+        Ok(count)
+    }
+
+    /// Disables the active `JoltRagdoll` and restores normal animated character controller control.
+    pub fn disable_jolt_ragdoll(&mut self) {
+        let ground_y = self.jolt_ground_y.unwrap_or(0.0);
+        self.jolt_ragdoll = None;
+        self.jolt_ragdoll_rest_rots.clear();
+        self.enable_jolt_ground_physics(ground_y);
+    }
+
+    /// Evaluates smooth interpolated additive per-bone keyframe overrides (`MVC §2.7`) at `time_s`.
+    pub fn sample_bone_keyframe_overrides(
+        &self,
+        time_s: f32,
+    ) -> BTreeMap<String, (Vec3, glam::Quat)> {
+        let mut out = BTreeMap::new();
+        if self.bone_keyframes.is_empty() {
+            return out;
+        }
+        let mut grouped: BTreeMap<&str, Vec<&BoneKeyframe>> = BTreeMap::new();
+        for kf in &self.bone_keyframes {
+            grouped.entry(kf.bone.as_str()).or_default().push(kf);
+        }
+        for (bone, mut keys) in grouped {
+            keys.sort_by(|a, b| {
+                a.time_s
+                    .partial_cmp(&b.time_s)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
+            let eval_kf = |k: &BoneKeyframe| -> (Vec3, Vec3) {
+                (
+                    k.position_offset.map(Vec3::from_array).unwrap_or(Vec3::ZERO),
+                    Vec3::from_array(k.rotation_deg),
+                )
+            };
+            let (pos_off, rot_deg) = if keys.len() == 1 || time_s <= keys[0].time_s {
+                eval_kf(keys[0])
+            } else if time_s >= keys[keys.len() - 1].time_s {
+                eval_kf(keys[keys.len() - 1])
+            } else {
+                let mut pair = (keys[0], keys[1]);
+                for w in keys.windows(2) {
+                    if time_s >= w[0].time_s && time_s <= w[1].time_s {
+                        pair = (w[0], w[1]);
+                        break;
+                    }
+                }
+                let span = (pair.1.time_s - pair.0.time_s).max(1e-5);
+                let u = ((time_s - pair.0.time_s) / span).clamp(0.0, 1.0);
+                let alpha = match pair.1.ease.as_deref() {
+                    Some("linear") => u,
+                    _ => u * u * (3.0 - 2.0 * u), // smoothstep
+                };
+                let (p0, r0) = eval_kf(pair.0);
+                let (p1, r1) = eval_kf(pair.1);
+                (p0.lerp(p1, alpha), r0.lerp(r1, alpha))
+            };
+            let q = glam::Quat::from_euler(
+                glam::EulerRot::XYZ,
+                rot_deg.x.to_radians(),
+                rot_deg.y.to_radians(),
+                rot_deg.z.to_radians(),
+            );
+            out.insert(bone.to_string(), (pos_off, q));
+        }
+        out
     }
 
     /// Attaches a Forma clothing entity (`cloak`, `shirt`, `skirt`, etc.) to `motion-core::XpbdSoftBody`
@@ -1827,18 +2064,68 @@ impl UnifiedScene {
             }
         }
 
-        // Consume authoritative JoltPhysics outputs (ragdoll + ground/character controller)
-        // directly into the transient working rig so evaluated poses & rendered meshes reflect physics.
+        // Apply editable per-bone keyframe overrides (`MVC §2.7`) smoothly on top of SimulationWorld.
         if let Some(ref mut rig) = working_rig {
-            if let (Some(ref ragdoll), Some(ref jw)) = (&self.jolt_ragdoll, &self.jolt_world) {
-                let rag_poses = ragdoll.to_pose_map(jw);
-                for (bone_name, (_pos_yup, rot_yup)) in rag_poses {
-                    if let Some(b) = rig.skeleton.bones.get_mut(&bone_name) {
-                        b.local_rot = rot_yup.normalize();
+            let kf_overrides = self.sample_bone_keyframe_overrides(time_s.max(0.0));
+            for (bname, (pos_off, rot_q)) in kf_overrides {
+                if let Some(b) = rig.skeleton.bones.get_mut(&bname) {
+                    b.local_pos += pos_off;
+                    b.local_rot = (b.local_rot * rot_q).normalize();
+                    if !motion_applied_bones.iter().any(|x| x == &bname) {
+                        motion_applied_bones.push(bname);
                     }
                 }
             }
-            if let Some(ref ch) = self.jolt_character {
+        }
+
+        // Consume authoritative JoltPhysics outputs (ragdoll + ground/character controller)
+        // directly into the transient working rig so evaluated poses & rendered meshes reflect physics.
+        if let Some(ref mut rig) = working_rig {
+            let ragdoll_active = if let (Some(ref ragdoll), Some(ref jw)) =
+                (&self.jolt_ragdoll, &self.jolt_world)
+            {
+                let rag_poses = ragdoll.to_pose_map(jw);
+                // Convert Y-up Jolt deltas -> Forma Z-up (`+X -> +X`, `+Y -> +Z`, `+Z -> -Y`)
+                let c_y2z = glam::Quat::from_rotation_x(std::f32::consts::FRAC_PI_2);
+                let c_inv = c_y2z.inverse();
+                let root_delta_yup = rag_poses
+                    .get("pelvis")
+                    .or_else(|| rag_poses.get("root"))
+                    .map(|(dp, _)| *dp)
+                    .unwrap_or(Vec3::ZERO);
+                let root_delta_zup = Vec3::new(root_delta_yup.x, -root_delta_yup.z, root_delta_yup.y);
+                let root_name = if rig.skeleton.bones.contains_key("root") {
+                    Some("root".to_string())
+                } else {
+                    rig.skeleton
+                        .bones
+                        .iter()
+                        .find(|(_, b)| b.parent.is_none())
+                        .map(|(k, _)| k.clone())
+                };
+                if let Some(rname) = root_name {
+                    if let Some(rb) = rig.skeleton.bones.get_mut(&rname) {
+                        rb.local_pos += root_delta_zup;
+                    }
+                }
+                for (bone_name, (_pos_yup, rot_yup)) in rag_poses {
+                    if let Some(b) = rig.skeleton.bones.get_mut(&bone_name) {
+                        let rest_q = self
+                            .jolt_ragdoll_rest_rots
+                            .get(&bone_name)
+                            .copied()
+                            .unwrap_or(glam::Quat::IDENTITY);
+                        let delta_yup = (rot_yup * rest_q.inverse()).normalize();
+                        let delta_zup = (c_y2z * delta_yup * c_inv).normalize();
+                        b.local_rot = delta_zup;
+                    }
+                }
+                true
+            } else {
+                false
+            };
+            if !ragdoll_active {
+                if let Some(ref ch) = self.jolt_character {
                 let prelim_poses = rig.evaluate()?;
                 // Lowest foot/bone point in Forma Z-up space
                 let mut lowest_z = f32::INFINITY;
@@ -1889,6 +2176,7 @@ impl UnifiedScene {
                         }
                     }
                 }
+            }
             }
         }
 
@@ -1981,10 +2269,18 @@ impl UnifiedScene {
                     let bone_names: Vec<String> = rig.skeleton.bones.keys().cloned().collect();
 
                     for &t in &times {
-                        let pose_map = world
+                        let mut pose_map = world
                             .sample_interpolated(t)
                             .map(|snap| SimulationWorld::snapshot_to_pose_map(&snap))
                             .unwrap_or_default();
+                        let kf_ov = self.sample_bone_keyframe_overrides(t);
+                        for (bn, (dp, dq)) in kf_ov {
+                            let entry = pose_map
+                                .entry(bn)
+                                .or_insert((Vec3::ZERO, glam::Quat::IDENTITY));
+                            entry.0 += dp;
+                            entry.1 = (entry.1 * dq).normalize();
+                        }
                         for bname in &bone_names {
                             let Some((pos_z, rot_z)) = pose_map.get(bname) else {
                                 continue;
@@ -2086,13 +2382,15 @@ impl UnifiedScene {
             RenderBackend::JolteonCpu { path_traced, spp } => {
                 let frame = self.evaluate_at(time_s)?;
                 let glb = self.export_evaluated_frame_glb_bytes(time_s)?;
-                let out = render_glb_bytes_offline_cpu_with_camera(
+                let transparent_bg = clear_color[3] < 0.5;
+                let out = render_glb_bytes_offline_cpu_with_camera_and_bg(
                     &glb,
                     width,
                     height,
                     path_traced,
                     spp,
                     Some(camera),
+                    transparent_bg,
                 )?;
                 if out.audit.nan_count > 0 {
                     return Err(format!(

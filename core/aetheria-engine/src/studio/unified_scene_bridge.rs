@@ -6,15 +6,15 @@
 
 use crate::paths::{contains_path, gen_id, resolve_workspace_root};
 use crate::studio::unified_scene::{
-    BodyCapsuleSummary, CharacterActionKind, CharacterActionSequence, CharacterActionStep,
-    ClothBindingSpec, RenderBackend, UnifiedScene,
+    BodyCapsuleSummary, BoneKeyframe, CharacterActionKind, CharacterActionSequence,
+    CharacterActionStep, ClothBindingSpec, RenderBackend, UnifiedScene,
 };
 use crate::studio::universal_construction::ConstructionIr;
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
 use aetheria_render::gltf_model::LoadedGltfModel;
 use aetheria_render::parametric::hullyeah_bridge::{ConditioningOp, ConditioningProvenance};
-use aetheria_render::renderer::RigRenderer;
+use aetheria_render::renderer::{RenderProfile, RigRenderer};
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use base64::Engine as _;
 use glam::Vec3;
@@ -117,6 +117,7 @@ pub struct UnifiedBuildRequest {
     #[serde(default = "default_true")]
     pub bake_materials: bool,
     pub sequence: Option<CharacterActionSequence>,
+    pub ragdoll_enabled: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -148,6 +149,10 @@ pub struct UnifiedBuildResponse {
     pub cloth_bindings: Vec<ClothBindingSpec>,
     pub baked_material_count: usize,
     pub motion_frame_count: usize,
+    pub ragdoll_enabled: bool,
+    pub ragdoll_body_count: usize,
+    pub bone_keyframes: Vec<BoneKeyframe>,
+    pub motion_phase_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -183,6 +188,7 @@ pub struct UnifiedEvaluateResponse {
     pub cloth_max_displacement: f32,
     pub cloth_bindings: Vec<ClothBindingSpec>,
     pub body_capsules: Vec<BodyCapsuleSummary>,
+    pub ragdoll_enabled: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -202,6 +208,8 @@ pub struct UnifiedRenderRequest {
     pub camera_pitch_deg: Option<f32>,
     pub camera_distance: Option<f32>,
     pub camera_pan: Option<[f32; 2]>,
+    #[serde(default)]
+    pub transparent_background: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -220,6 +228,8 @@ pub struct UnifiedPickRequest {
     pub camera_pitch_deg: Option<f32>,
     pub camera_distance: Option<f32>,
     pub camera_pan: Option<[f32; 2]>,
+    #[serde(default)]
+    pub transparent_background: bool,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -252,6 +262,8 @@ pub struct UnifiedEditRequest {
     pub scale: Option<[f32; 3]>,
     pub material: Option<UnifiedMaterialEdit>,
     pub sequence: Option<CharacterActionSequence>,
+    pub bone_keyframes: Option<Vec<BoneKeyframe>>,
+    pub ragdoll_enabled: Option<bool>,
     #[serde(default = "default_true")]
     pub rebake_material: bool,
 }
@@ -299,6 +311,10 @@ pub struct UnifiedEditResponse {
     pub cloth_bindings: Vec<ClothBindingSpec>,
     pub baked_material_count: usize,
     pub motion_frame_count: usize,
+    pub ragdoll_enabled: bool,
+    pub ragdoll_body_count: usize,
+    pub bone_keyframes: Vec<BoneKeyframe>,
+    pub motion_phase_tags: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -482,6 +498,11 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
             0
         };
         let rig_hygiene = scene.lint_rig_hygiene()?;
+        let ragdoll_body_count = if req.ragdoll_enabled == Some(true) {
+            scene.enable_jolt_ragdoll()?
+        } else {
+            0
+        };
         let entities = summarize_entities(&scene);
         let cloth_bindings: Vec<ClothBindingSpec> = scene.cloth_bindings.values().cloned().collect();
         let resp = UnifiedBuildResponse {
@@ -494,6 +515,10 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
             cloth_bindings,
             baked_material_count,
             motion_frame_count,
+            ragdoll_enabled: scene.jolt_ragdoll.is_some(),
+            ragdoll_body_count,
+            bone_keyframes: scene.bone_keyframes.clone(),
+            motion_phase_tags: scene.motion_phase_tags.clone(),
         };
         Ok((scene, resp))
     })
@@ -580,6 +605,7 @@ pub async fn handle_unified_evaluate(Json(req): Json<UnifiedEvaluateRequest>) ->
             cloth_max_displacement,
             cloth_bindings: scene.cloth_bindings.values().cloned().collect(),
             body_capsules,
+            ragdoll_enabled: scene.jolt_ragdoll.is_some(),
         })
     })
     .await;
@@ -622,7 +648,11 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
             req.camera_distance,
             req.camera_pan,
         );
-        let clear = [0.10, 0.12, 0.16, 1.0];
+        let clear = if req.transparent_background {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            [0.10, 0.12, 0.16, 1.0]
+        };
         let light_dir = Vec3::new(0.45, 0.78, 0.42).normalize();
 
         let reg = scene_registry()
@@ -653,7 +683,9 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
                 .lock()
                 .map_err(|_| "Unified wgpu renderer lock poisoned".to_string())?;
             if renderer_guard.is_none() {
-                *renderer_guard = Some(RigRenderer::new()?);
+                let mut r = RigRenderer::new()?;
+                r.set_render_profile(RenderProfile::NprV2);
+                *renderer_guard = Some(r);
             }
             let renderer = renderer_guard
                 .as_mut()
@@ -1121,9 +1153,24 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
         if let Some(ref seq) = req.sequence {
             motion_frame_count = scene.apply_character_action_sequence(seq)?;
         }
+        if let Some(ref kfs) = req.bone_keyframes {
+            scene.bone_keyframes = kfs.clone();
+        }
+        if let Some(enable_ragdoll) = req.ragdoll_enabled {
+            if enable_ragdoll {
+                let _ = scene.enable_jolt_ragdoll()?;
+            } else {
+                scene.disable_jolt_ragdoll();
+            }
+        }
 
         let entities = summarize_entities(scene);
         let cloth_bindings: Vec<ClothBindingSpec> = scene.cloth_bindings.values().cloned().collect();
+        let ragdoll_body_count = scene
+            .jolt_ragdoll
+            .as_ref()
+            .map(|r| r.bone_bodies.len())
+            .unwrap_or(0);
         Ok(UnifiedEditResponse {
             scene_id: req.scene_id,
             duration_sec: scene.motion_duration_s,
@@ -1131,6 +1178,10 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             cloth_bindings,
             baked_material_count: scene.baked_materials.len(),
             motion_frame_count,
+            ragdoll_enabled: scene.jolt_ragdoll.is_some(),
+            ragdoll_body_count,
+            bone_keyframes: scene.bone_keyframes.clone(),
+            motion_phase_tags: scene.motion_phase_tags.clone(),
         })
     })
     .await;
@@ -1480,6 +1531,90 @@ mod tests {
         assert_eq!(cloak_mesh["isCloth"], true);
         assert!(!cloak_mesh["positions"].as_array().unwrap().is_empty());
         assert!(!mesh_json["data"]["clothPinTargets"]["cloak"].as_array().unwrap().is_empty());
+
+        // 3f. Transparent background PNG (`MVC §2.6`), per-bone keyframe track (`MVC §2.7`), and Jolt Ragdoll toggle (`MVC §2.4`)
+        let tr_payload = serde_json::json!({
+            "sceneId": scene_id,
+            "timeS": 0.5,
+            "width": 96,
+            "height": 96,
+            "backend": "wgpu",
+            "transparentBackground": true
+        });
+        let (st_tr, _, body_tr) = handle_local_request(
+            "POST",
+            "/api/studio/unified/render",
+            json_auth_headers(),
+            Some(tr_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st_tr, 200, "transparent render response: {}", String::from_utf8_lossy(&body_tr));
+        let tr_json: serde_json::Value = serde_json::from_slice(&body_tr).unwrap();
+        let tr_png = base64::engine::general_purpose::STANDARD
+            .decode(tr_json["data"]["pngBase64"].as_str().unwrap())
+            .unwrap();
+        let (_tr_w, _tr_h, tr_rgba) =
+            aetheria_render::decode_rgba_image(&tr_png).expect("decode transparent PNG");
+        assert_eq!(
+            tr_rgba[3], 0,
+            "transparentBackground=true must produce alpha=0 background pixels"
+        );
+        assert!(
+            tr_rgba.chunks_exact(4).any(|p| p[3] == 255),
+            "transparentBackground=true must keep opaque character foreground pixels"
+        );
+
+        let kf_rag_payload = serde_json::json!({
+            "sceneId": scene_id,
+            "boneKeyframes": [
+                { "bone": "head", "timeS": 0.0, "rotationDeg": [0.0, 0.0, 0.0] },
+                { "bone": "head", "timeS": 1.0, "rotationDeg": [0.0, 0.0, 42.0] }
+            ],
+            "ragdollEnabled": true
+        });
+        let (st_kr, _, body_kr) = handle_local_request(
+            "POST",
+            "/api/studio/unified/edit",
+            json_auth_headers(),
+            Some(kf_rag_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st_kr, 200, "ragdoll+keyframe edit: {}", String::from_utf8_lossy(&body_kr));
+        let kr_json: serde_json::Value = serde_json::from_slice(&body_kr).unwrap();
+        assert_eq!(kr_json["data"]["ragdollEnabled"], true);
+        assert!(kr_json["data"]["ragdollBodyCount"].as_u64().unwrap() >= 12);
+        assert_eq!(kr_json["data"]["boneKeyframes"].as_array().unwrap().len(), 2);
+
+        let eval_rag_payload = serde_json::json!({
+            "sceneId": scene_id,
+            "timeS": 1.0,
+            "stepPhysics": true,
+            "stepCloth": false
+        });
+        let (st_er, _, body_er) = handle_local_request(
+            "POST",
+            "/api/studio/unified/evaluate",
+            json_auth_headers(),
+            Some(eval_rag_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st_er, 200);
+        let er_json: serde_json::Value = serde_json::from_slice(&body_er).unwrap();
+        assert_eq!(er_json["data"]["ragdollEnabled"], true);
+
+        // Disable ragdoll before exporting rigged rest GLB
+        let dis_rag_payload = serde_json::json!({
+            "sceneId": scene_id,
+            "ragdollEnabled": false
+        });
+        let (st_dr, _, _) = handle_local_request(
+            "POST",
+            "/api/studio/unified/edit",
+            json_auth_headers(),
+            Some(dis_rag_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st_dr, 200);
 
         // 4. Export validated GLB bytes
         let export_payload = serde_json::json!({
