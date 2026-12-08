@@ -47,6 +47,18 @@ pub enum ConditioningOp {
         max_angle_deg: f64,
         max_dev_ratio: f64,
     },
+    /// Silhouette-preserving cotangent-Laplacian fairing after topological cleanup (ideal for organic surfaces).
+    Fair {
+        lambda: f64,
+        crease_angle_deg: f64,
+        preserve_boundary: bool,
+    },
+    /// Topological repair + Catmull-Clark subdivision (when watertight & manifold) + cotangent fairing.
+    SmoothSubsurf {
+        levels: usize,
+        fair_lambda: f64,
+        crease_angle_deg: f64,
+    },
 }
 
 /// Provenance record proving what conditioning ran and which Forma attributes survived.
@@ -229,6 +241,13 @@ pub fn transfer_forma_attributes(src: &PolyMesh, dst: &mut PolyMesh) -> (bool, b
     if src_has_mats {
         dst.materials = src.materials.clone();
     }
+    if dst.smooth_angle_deg.is_none() {
+        dst.smooth_angle_deg = src.smooth_angle_deg;
+    }
+    dst.weighted_normals = dst.weighted_normals || src.weighted_normals;
+    if dst.pivot.is_none() {
+        dst.pivot = src.pivot;
+    }
 
     // Precompute source face centroids and vertex UV averages for fast deterministic correspondence.
     let src_centroids: Vec<FVec3> = (0..src.faces.len())
@@ -355,6 +374,49 @@ pub fn hullyeah_condition_forma_mesh(
             hullyeah_simplify_planar_forma(mesh, max_angle_deg, max_dev_ratio, op_id),
             "simplify_planar".to_string(),
         ),
+        ConditioningOp::Fair {
+            lambda,
+            crease_angle_deg,
+            preserve_boundary,
+        } => {
+            let (repaired, _) =
+                forma_core::enhanced::repair::repair_topology_enhanced(mesh, 1e-6, 0.0, false, op_id);
+            let mut faired = forma_core::enhanced::repair::fair_mesh_cotangent(
+                &repaired,
+                lambda.clamp(1e-5, 0.25),
+                crease_angle_deg.clamp(10.0, 89.0),
+                preserve_boundary,
+            );
+            faired.smooth_angle_deg = mesh.smooth_angle_deg.or(Some(58.0));
+            (faired, "fair".to_string())
+        }
+        ConditioningOp::SmoothSubsurf {
+            levels,
+            fair_lambda,
+            crease_angle_deg,
+        } => {
+            let (mut m, _) =
+                forma_core::enhanced::repair::repair_topology_enhanced(mesh, 1e-6, 0.0, false, op_id);
+            let inv = forma_core::invariants::MeshInvariants::compute(&m);
+            if inv.watertight && inv.non_manifold_edges == 0 && m.faces.len() <= 2000 {
+                m = forma_core::ops::subsurf_catmull_clark_creased(
+                    &m,
+                    levels.clamp(1, 2),
+                    None,
+                    op_id.saturating_add(1),
+                );
+            }
+            if fair_lambda > 0.0 {
+                m = forma_core::enhanced::repair::fair_mesh_cotangent(
+                    &m,
+                    fair_lambda.clamp(1e-5, 0.25),
+                    crease_angle_deg.clamp(10.0, 89.0),
+                    true,
+                );
+            }
+            m.smooth_angle_deg = mesh.smooth_angle_deg.or(Some(58.0));
+            (m, "smooth_subsurf".to_string())
+        }
     };
 
     let (preserved_uvs, preserved_materials, preserved_tags) =

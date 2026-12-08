@@ -7,12 +7,16 @@
 //! constraints (contact, grounding, symmetry, proportion ratios), and optionally exports GLB.
 
 use crate::studio::universal_construction::grammar::{
-    emit_geometry_expr, emit_material_stage, emit_modifier_stage, validate_and_order_ir,
+    emit_geometry_expr, emit_material_stage, emit_modifier_stage_opt,
+    materialize_direct_geometry_intent, validate_and_order_ir,
 };
 use crate::studio::universal_construction::ir::{
-    ConstructionIr, SemanticConstraint, SpatialRelation,
+    ConditioningStage, ConstructionIr, ModifierOp, SemanticConstraint, SpatialRelation,
 };
 use aetheria_render::parametric::forma_bridge::FormaSceneSession;
+use aetheria_render::parametric::hullyeah_bridge::{
+    hullyeah_condition_forma_mesh, ConditioningProvenance,
+};
 use forma_core::enhanced::quality::{
     evaluate_assembly_contacts, evaluate_geometry_quality, GeometryQualityReport,
 };
@@ -49,6 +53,8 @@ pub struct ConstructionBuildResult {
     pub assembly_bounds: [f64; 3],
     #[serde(default)]
     pub rig_groups: BTreeMap<String, String>,
+    #[serde(default)]
+    pub conditioning_provenance: BTreeMap<String, ConditioningProvenance>,
 }
 
 fn fmt_num(v: f64) -> String {
@@ -89,8 +95,9 @@ pub fn plan_and_build_session(
     let mut build_order = Vec::with_capacity(order.len());
     let mut part_bboxes: BTreeMap<String, ([f64; 3], [f64; 3])> = BTreeMap::new();
     let mut rig_groups: BTreeMap<String, String> = BTreeMap::new();
+    let mut conditioning_provenance: BTreeMap<String, ConditioningProvenance> = BTreeMap::new();
 
-    for idx in order {
+    for (order_pos, idx) in order.into_iter().enumerate() {
         let comp = &ir.components[idx];
         if let Some(ref rg) = comp.rig_group {
             rig_groups.insert(comp.id.clone(), rg.clone());
@@ -98,16 +105,34 @@ pub fn plan_and_build_session(
         let mut stages: Vec<String> = Vec::new();
         let mut flush_evaluated = false;
         let mut flush_post_stages: Vec<String> = Vec::new();
+        let mut pending_conditions: Vec<ConditioningStage> = Vec::new();
+        let mut direct_materialized = false;
 
         match &comp.placement {
             SpatialRelation::SymmetricPair { mirror_of, axis } => {
                 stages.push(mirror_of.clone());
                 stages.push(format!("mirror(\"{axis}\", union=0)"));
+                for m in &comp.modifiers {
+                    if let ModifierOp::Condition { stage } = m {
+                        pending_conditions.push(*stage);
+                    }
+                }
             }
             _ => {
-                stages.push(emit_geometry_expr(&comp.geometry));
+                let op_id = 500 + (order_pos as u32) * 8;
+                if let Some(direct_mesh) = materialize_direct_geometry_intent(&comp.geometry, op_id)? {
+                    session.set_poly_part(&comp.id, direct_mesh)?;
+                    stages.push(comp.id.clone());
+                    direct_materialized = true;
+                } else {
+                    stages.push(emit_geometry_expr(&comp.geometry));
+                }
                 for m in &comp.modifiers {
-                    stages.push(emit_modifier_stage(m));
+                    if let ModifierOp::Condition { stage } = m {
+                        pending_conditions.push(*stage);
+                    } else if let Some(s) = emit_modifier_stage_opt(m) {
+                        stages.push(s);
+                    }
                 }
 
                 match &comp.placement {
@@ -255,7 +280,7 @@ pub fn plan_and_build_session(
                         )
                     })?;
             }
-        } else {
+        } else if !(direct_materialized && stages.len() == 1) {
             session
                 .eval_script(Dialect::Pipe, &stmt, true)
                 .map_err(|e| {
@@ -265,12 +290,36 @@ pub fn plan_and_build_session(
                     )
                 })?;
         }
+        // Execute declarative Hullyeah / Forma conditioning stages directly on the materialized part.
+        if !pending_conditions.is_empty() {
+            let mut rev = 1u64;
+            for (ci, stage) in pending_conditions.into_iter().enumerate() {
+                let current_poly = session
+                    .scene
+                    .get_part(&comp.id)
+                    .map_err(|e| format!("[CHECK] conditioning part '{}' missing: {e}", comp.id))?;
+                let (conditioned, prov) = hullyeah_condition_forma_mesh(
+                    &current_poly,
+                    &comp.id,
+                    rev,
+                    stage.to_hullyeah_op(),
+                    800 + (order_pos as u32) * 8 + (ci as u32),
+                );
+                rev = prov.output_revision;
+                session.set_poly_part(&comp.id, conditioned)?;
+                conditioning_provenance.insert(comp.id.clone(), prov);
+            }
+        }
         let built = session
             .scene
             .get_part(&comp.id)
             .map_err(|e| format!("[CHECK] built part '{}' missing: {e}", comp.id))?;
         part_bboxes.insert(comp.id.clone(), part_bbox(&built));
-        script_lines.push(stmt);
+        script_lines.push(if direct_materialized {
+            format!("# direct: {} | {}", comp.id, stages[1..].join(" | "))
+        } else {
+            stmt
+        });
         build_order.push(comp.id.clone());
     }
 
@@ -482,6 +531,7 @@ pub fn plan_and_build_session(
         total_faces,
         assembly_bounds,
         rig_groups,
+        conditioning_provenance,
     };
     Ok((result, session))
 }

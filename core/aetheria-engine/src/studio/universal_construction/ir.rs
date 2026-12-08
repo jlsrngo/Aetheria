@@ -195,6 +195,73 @@ pub enum GeometryIntent {
         #[serde(default)]
         tool_offset: [f64; 3],
     },
+    /// Loverocks smooth SDF boolean blend (`sdf_boolean_blend` via Forma-Pipe `blend=` / `voxel_size=`).
+    SdfBlend {
+        op: BooleanOpKind,
+        base: Box<GeometryIntent>,
+        tool: Box<GeometryIntent>,
+        #[serde(default)]
+        tool_offset: [f64; 3],
+        blend_radius: f64,
+        #[serde(default)]
+        voxel_size: Option<f64>,
+    },
+    /// Loverocks analytic smooth half-space polyhedron extracted via Surface Nets (`extract_sdf_field`).
+    SdfHalfspace {
+        planes: Vec<([f64; 3], f64)>,
+        blend_k: f64,
+        bounds_min: [f64; 3],
+        bounds_max: [f64; 3],
+        voxel_size: f64,
+        #[serde(default)]
+        smooth_iters: Option<usize>,
+    },
+    /// Sculta batch boolean union (`union([...])`).
+    UnionAll {
+        items: Vec<GeometryIntent>,
+    },
+    /// Forma enhanced closed dynamic ribbon along a 3D node chain (`make_ribbon_from_chain`).
+    /// Generic for straps, collars, cloth ribbons, layered hair strands, cables, or trims.
+    DynamicRibbon {
+        nodes: Vec<[f64; 3]>,
+        widths: Vec<f64>,
+        thickness: f64,
+        #[serde(default)]
+        ref_normal: Option<[f64; 3]>,
+    },
+    /// Forma enhanced conformal spherical surface patch (`make_conformal_spherical_patch`) + optional solidify.
+    /// Generic for badges, armor plates, curved visors, decals, or surface ornaments.
+    ConformalPatch {
+        radius: f64,
+        yaw_half_deg: f64,
+        pitch_half_deg: f64,
+        #[serde(default)]
+        segs_u: Option<usize>,
+        #[serde(default)]
+        segs_v: Option<usize>,
+        #[serde(default)]
+        radial_scale: Option<f64>,
+        #[serde(default)]
+        thickness: Option<f64>,
+    },
+    /// Forma enhanced watertight tapered capsule (`make_tapered_capsule`) with analytical UVs.
+    TaperedCapsule {
+        r_bottom: f64,
+        r_top: f64,
+        length: f64,
+        #[serde(default)]
+        segments: Option<usize>,
+        #[serde(default)]
+        hemi_rings: Option<usize>,
+    },
+    /// Forma enhanced open surface sheet (`make_open_sheet`) with optional solidify thickness.
+    OpenSheet {
+        grid_rows: Vec<Vec<[f64; 3]>>,
+        #[serde(default)]
+        wrap_u: Option<bool>,
+        #[serde(default)]
+        thickness: Option<f64>,
+    },
 }
 
 fn default_sheet_thickness() -> f64 {
@@ -229,7 +296,165 @@ impl DeformKind {
     }
 }
 
-/// Composable topological, shaping, and symmetry modifiers compiled onto a Forma pipeline.
+/// Loverocks localized sculpting brush modes exposed via Forma `deform(...)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum SculptBrushKind {
+    Inflate,
+    Grab,
+    Pinch,
+    Flatten,
+    Crease,
+    Smooth,
+}
+
+impl SculptBrushKind {
+    pub fn as_forma_str(self) -> &'static str {
+        match self {
+            SculptBrushKind::Inflate => "inflate",
+            SculptBrushKind::Grab => "grab",
+            SculptBrushKind::Pinch => "pinch",
+            SculptBrushKind::Flatten => "flatten",
+            SculptBrushKind::Crease => "crease",
+            SculptBrushKind::Smooth => "smooth",
+        }
+    }
+}
+
+/// Declarative Hullyeah / Forma post-construction conditioning stage inside `ConstructionIr`.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "stage", rename_all = "camelCase")]
+pub enum ConditioningStage {
+    Repair {
+        #[serde(default = "default_weld_eps")]
+        weld_eps: f64,
+        #[serde(default = "default_max_hole_edges")]
+        max_hole_edges: usize,
+    },
+    Fair {
+        #[serde(default = "default_fair_lambda")]
+        lambda: f64,
+        #[serde(default = "default_crease_angle")]
+        crease_angle_deg: f64,
+        #[serde(default = "default_true")]
+        preserve_boundary: bool,
+    },
+    SmoothSubsurf {
+        #[serde(default = "default_subsurf_levels")]
+        levels: usize,
+        #[serde(default = "default_fair_lambda")]
+        fair_lambda: f64,
+        #[serde(default = "default_crease_angle")]
+        crease_angle_deg: f64,
+    },
+    IsotropicRemesh {
+        target_tris: usize,
+        #[serde(default = "default_remesh_iters")]
+        iters: usize,
+    },
+    VoxelRemesh {
+        resolution: usize,
+        #[serde(default)]
+        smooth_iters: usize,
+        #[serde(default = "default_true")]
+        project: bool,
+    },
+    Quadrify {
+        #[serde(default = "default_quad_angle")]
+        max_angle_deg: f64,
+    },
+    SimplifyPlanar {
+        #[serde(default = "default_simplify_angle")]
+        max_angle_deg: f64,
+        #[serde(default = "default_simplify_dev")]
+        max_dev_ratio: f64,
+    },
+}
+
+impl ConditioningStage {
+    pub fn to_hullyeah_op(self) -> aetheria_render::parametric::hullyeah_bridge::ConditioningOp {
+        use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+        match self {
+            ConditioningStage::Repair {
+                weld_eps,
+                max_hole_edges,
+            } => ConditioningOp::Repair {
+                weld_eps,
+                max_hole_edges,
+            },
+            ConditioningStage::Fair {
+                lambda,
+                crease_angle_deg,
+                preserve_boundary,
+            } => ConditioningOp::Fair {
+                lambda,
+                crease_angle_deg,
+                preserve_boundary,
+            },
+            ConditioningStage::SmoothSubsurf {
+                levels,
+                fair_lambda,
+                crease_angle_deg,
+            } => ConditioningOp::SmoothSubsurf {
+                levels,
+                fair_lambda,
+                crease_angle_deg,
+            },
+            ConditioningStage::IsotropicRemesh { target_tris, iters } => {
+                ConditioningOp::IsotropicRemesh { target_tris, iters }
+            }
+            ConditioningStage::VoxelRemesh {
+                resolution,
+                smooth_iters,
+                project,
+            } => ConditioningOp::VoxelRemesh {
+                resolution,
+                smooth_iters,
+                project,
+            },
+            ConditioningStage::Quadrify { max_angle_deg } => {
+                ConditioningOp::Quadrify { max_angle_deg }
+            }
+            ConditioningStage::SimplifyPlanar {
+                max_angle_deg,
+                max_dev_ratio,
+            } => ConditioningOp::SimplifyPlanar {
+                max_angle_deg,
+                max_dev_ratio,
+            },
+        }
+    }
+}
+
+fn default_weld_eps() -> f64 {
+    1e-4
+}
+fn default_max_hole_edges() -> usize {
+    16
+}
+fn default_fair_lambda() -> f64 {
+    0.0007
+}
+fn default_crease_angle() -> f64 {
+    44.0
+}
+fn default_subsurf_levels() -> usize {
+    1
+}
+fn default_remesh_iters() -> usize {
+    3
+}
+fn default_quad_angle() -> f64 {
+    35.0
+}
+fn default_simplify_angle() -> f64 {
+    1.5
+}
+fn default_simplify_dev() -> f64 {
+    0.002
+}
+
+/// Composable topological, shaping, sculpting, vertex-color, conditioning, and symmetry modifiers.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "camelCase")]
 pub enum ModifierOp {
@@ -261,6 +486,76 @@ pub enum ModifierOp {
         amount: f64,
         #[serde(default = "default_axis_z")]
         axis: String,
+    },
+    /// Loverocks localized sculpting brush (`inflate`, `grab`, `pinch`, `flatten`, `crease`, `smooth`).
+    Sculpt {
+        mode: SculptBrushKind,
+        center: [f64; 3],
+        radius: f64,
+        strength: f64,
+        #[serde(default)]
+        direction: [f64; 3],
+        #[serde(default)]
+        subdivs: Option<usize>,
+    },
+    /// Loverocks 3D FBM Perlin noise normal displacement (`deform("noise", ...)`).
+    NoiseDisplace {
+        scale: f64,
+        amp: f64,
+        #[serde(default)]
+        octaves: Option<usize>,
+        #[serde(default)]
+        seed: Option<u64>,
+        #[serde(default)]
+        subdivs: Option<usize>,
+    },
+    /// Loverocks 3D Worley/Voronoi cellular normal displacement (`deform("worley", ...)`).
+    WorleyDisplace {
+        scale: f64,
+        amp: f64,
+        #[serde(default)]
+        ridge: bool,
+        #[serde(default)]
+        seed: Option<u64>,
+        #[serde(default)]
+        subdivs: Option<usize>,
+    },
+    /// Sculta vertex color / gradient / directional AO color bake (`vcolor(...)`, `COLOR_0`).
+    VertexColor {
+        #[serde(default)]
+        color: Option<[f64; 3]>,
+        #[serde(default)]
+        low: Option<[f64; 3]>,
+        #[serde(default)]
+        high: Option<[f64; 3]>,
+        #[serde(default)]
+        axis: Option<String>,
+        #[serde(default)]
+        ao: Option<f64>,
+        #[serde(default)]
+        sun: Option<[f64; 3]>,
+        #[serde(default)]
+        faces: Option<String>,
+    },
+    /// Sculta explicit export pivot (`pivot("origin"|"center"|"base")` or `pivot(at=(x,y,z))`).
+    Pivot {
+        #[serde(default)]
+        mode: Option<String>,
+        #[serde(default)]
+        at: Option<[f64; 3]>,
+    },
+    /// Sculta crease-angle smooth normals (`smooth(angle=..., weighted=...)`).
+    SmoothNormals {
+        angle_deg: f64,
+        #[serde(default)]
+        weighted: bool,
+    },
+    /// Sculta flat hard-edge normals (`flat()`).
+    FlatNormals,
+    /// Declarative Hullyeah / Forma conditioning stage executed with provenance tracking.
+    Condition {
+        #[serde(flatten)]
+        stage: ConditioningStage,
     },
     Mirror {
         #[serde(default = "default_axis_x")]

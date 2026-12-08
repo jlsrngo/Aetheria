@@ -232,6 +232,210 @@ fn validate_geometry_intent(intent: &GeometryIntent, ctx: &str) -> Result<(), St
             }
             Ok(())
         }
+        GeometryIntent::SdfBlend {
+            base,
+            tool,
+            tool_offset,
+            blend_radius,
+            voxel_size,
+            ..
+        } => {
+            validate_geometry_intent(base, &format!("{ctx}.base"))?;
+            validate_geometry_intent(tool, &format!("{ctx}.tool"))?;
+            for &v in tool_offset {
+                check_finite(v, &format!("{ctx}.tool_offset"))?;
+            }
+            check_pos(*blend_radius, &format!("{ctx}.blend_radius"))?;
+            if let Some(vs) = voxel_size {
+                check_pos(*vs, &format!("{ctx}.voxel_size"))?;
+            }
+            Ok(())
+        }
+        GeometryIntent::SdfHalfspace {
+            planes,
+            blend_k,
+            bounds_min,
+            bounds_max,
+            voxel_size,
+            ..
+        } => {
+            if planes.len() < 4 {
+                return Err(format!(
+                    "[CHECK] {ctx}: sdfHalfspace requires >= 4 oriented planes"
+                ));
+            }
+            check_finite(*blend_k, &format!("{ctx}.blend_k"))?;
+            if *blend_k < 0.0 {
+                return Err(format!("[CHECK] {ctx}: blend_k must be >= 0"));
+            }
+            check_pos(*voxel_size, &format!("{ctx}.voxel_size"))?;
+            for i in 0..3 {
+                check_finite(bounds_min[i], &format!("{ctx}.bounds_min[{i}]"))?;
+                check_finite(bounds_max[i], &format!("{ctx}.bounds_max[{i}]"))?;
+                if bounds_max[i] <= bounds_min[i] {
+                    return Err(format!(
+                        "[CHECK] {ctx}: bounds_max[{i}] must exceed bounds_min[{i}]"
+                    ));
+                }
+            }
+            for (pi, (n, off)) in planes.iter().enumerate() {
+                for c in n {
+                    check_finite(*c, &format!("{ctx}.planes[{pi}].normal"))?;
+                }
+                if n[0] * n[0] + n[1] * n[1] + n[2] * n[2] <= 1e-12 {
+                    return Err(format!("[CHECK] {ctx}.planes[{pi}]: zero normal"));
+                }
+                check_finite(*off, &format!("{ctx}.planes[{pi}].offset"))?;
+            }
+            Ok(())
+        }
+        GeometryIntent::UnionAll { items } => {
+            if items.len() < 2 {
+                return Err(format!(
+                    "[CHECK] {ctx}: unionAll requires >= 2 geometry items"
+                ));
+            }
+            for (i, item) in items.iter().enumerate() {
+                validate_geometry_intent(item, &format!("{ctx}.items[{i}]"))?;
+            }
+            Ok(())
+        }
+        GeometryIntent::DynamicRibbon {
+            nodes,
+            widths,
+            thickness,
+            ref_normal,
+        } => {
+            if nodes.len() < 2 {
+                return Err(format!(
+                    "[CHECK] {ctx}: dynamicRibbon requires >= 2 chain nodes"
+                ));
+            }
+            if widths.is_empty() {
+                return Err(format!(
+                    "[CHECK] {ctx}: dynamicRibbon requires >= 1 width value"
+                ));
+            }
+            check_pos(*thickness, &format!("{ctx}.thickness"))?;
+            for (i, &[x, y, z]) in nodes.iter().enumerate() {
+                check_finite(x, &format!("{ctx}.nodes[{i}].x"))?;
+                check_finite(y, &format!("{ctx}.nodes[{i}].y"))?;
+                check_finite(z, &format!("{ctx}.nodes[{i}].z"))?;
+            }
+            for (i, &w) in widths.iter().enumerate() {
+                check_pos(w, &format!("{ctx}.widths[{i}]"))?;
+            }
+            if let Some(rn) = ref_normal {
+                for c in rn {
+                    check_finite(*c, &format!("{ctx}.ref_normal"))?;
+                }
+            }
+            Ok(())
+        }
+        GeometryIntent::ConformalPatch {
+            radius,
+            yaw_half_deg,
+            pitch_half_deg,
+            radial_scale,
+            thickness,
+            ..
+        } => {
+            check_pos(*radius, &format!("{ctx}.radius"))?;
+            check_pos(*yaw_half_deg, &format!("{ctx}.yaw_half_deg"))?;
+            check_pos(*pitch_half_deg, &format!("{ctx}.pitch_half_deg"))?;
+            if let Some(rs) = radial_scale {
+                check_pos(*rs, &format!("{ctx}.radial_scale"))?;
+            }
+            if let Some(t) = thickness {
+                check_pos(*t, &format!("{ctx}.thickness"))?;
+            }
+            Ok(())
+        }
+        GeometryIntent::TaperedCapsule {
+            r_bottom,
+            r_top,
+            length,
+            ..
+        } => {
+            check_pos(*r_bottom, &format!("{ctx}.r_bottom"))?;
+            check_pos(*r_top, &format!("{ctx}.r_top"))?;
+            check_pos(*length, &format!("{ctx}.length"))?;
+            Ok(())
+        }
+        GeometryIntent::OpenSheet {
+            grid_rows,
+            thickness,
+            ..
+        } => {
+            if grid_rows.len() < 2 {
+                return Err(format!("[CHECK] {ctx}: openSheet requires >= 2 rows"));
+            }
+            let cols = grid_rows[0].len();
+            if cols < 2 {
+                return Err(format!("[CHECK] {ctx}: openSheet requires >= 2 cols"));
+            }
+            for (r, row) in grid_rows.iter().enumerate() {
+                if row.len() != cols {
+                    return Err(format!(
+                        "[CHECK] {ctx}: openSheet row {r} has {} cols (expected {cols})",
+                        row.len()
+                    ));
+                }
+                for &[x, y, z] in row {
+                    check_finite(x, &format!("{ctx}.grid.x"))?;
+                    check_finite(y, &format!("{ctx}.grid.y"))?;
+                    check_finite(z, &format!("{ctx}.grid.z"))?;
+                }
+            }
+            if let Some(t) = thickness {
+                check_pos(*t, &format!("{ctx}.thickness"))?;
+            }
+            Ok(())
+        }
+    }
+}
+
+fn validate_modifier_op(op: &ModifierOp, ctx: &str) -> Result<(), String> {
+    match op {
+        ModifierOp::Sculpt {
+            center,
+            radius,
+            strength,
+            direction,
+            ..
+        } => {
+            for &c in center {
+                check_finite(c, &format!("{ctx}.sculpt.center"))?;
+            }
+            for &d in direction {
+                check_finite(d, &format!("{ctx}.sculpt.direction"))?;
+            }
+            check_pos(*radius, &format!("{ctx}.sculpt.radius"))?;
+            check_finite(*strength, &format!("{ctx}.sculpt.strength"))?;
+            Ok(())
+        }
+        ModifierOp::NoiseDisplace { scale, amp, .. }
+        | ModifierOp::WorleyDisplace { scale, amp, .. } => {
+            check_pos(*scale, &format!("{ctx}.displace.scale"))?;
+            check_finite(*amp, &format!("{ctx}.displace.amp"))?;
+            Ok(())
+        }
+        ModifierOp::SmoothNormals { angle_deg, .. } => {
+            check_finite(*angle_deg, &format!("{ctx}.smoothNormals.angle_deg"))?;
+            Ok(())
+        }
+        ModifierOp::Pivot { mode, at } => {
+            if mode.is_none() && at.is_none() {
+                return Err(format!("[CHECK] {ctx}.pivot: requires mode or at"));
+            }
+            if let Some(p) = at {
+                for &c in p {
+                    check_finite(c, &format!("{ctx}.pivot.at"))?;
+                }
+            }
+            Ok(())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -259,6 +463,9 @@ pub fn validate_and_order_ir(ir: &ConstructionIr) -> Result<Vec<usize>, String> 
             return Err(format!("[CHECK] duplicate component id '{}'", c.id));
         }
         validate_geometry_intent(&c.geometry, &format!("component '{}'", c.id))?;
+        for (mi, m) in c.modifiers.iter().enumerate() {
+            validate_modifier_op(m, &format!("component '{}'.modifiers[{mi}]", c.id))?;
+        }
     }
 
     // Build dependency graph (parent + placement target) and run Kahn's topological sort.
@@ -577,7 +784,174 @@ pub fn emit_geometry_expr(intent: &GeometryIntent) -> String {
                 format!("{base_expr} | {op_name}({tool_expr})")
             }
         }
+        GeometryIntent::SdfBlend {
+            op,
+            base,
+            tool,
+            tool_offset,
+            blend_radius,
+            voxel_size,
+        } => {
+            let base_expr = emit_geometry_expr(base);
+            let tool_expr = emit_geometry_expr(tool);
+            let op_name = match op {
+                BooleanOpKind::Union => "union",
+                BooleanOpKind::Subtract => "cut",
+                BooleanOpKind::Intersect => "intersect",
+            };
+            let mut args = vec![tool_expr, format!("blend={}", fmt_num(*blend_radius))];
+            if let Some(vs) = voxel_size {
+                args.push(format!("voxel_size={}", fmt_num(*vs)));
+            }
+            let [ox, oy, oz] = *tool_offset;
+            if ox.abs() > 1e-6 || oy.abs() > 1e-6 || oz.abs() > 1e-6 {
+                args.push(format!("at=({}, {}, {})", fmt_num(ox), fmt_num(oy), fmt_num(oz)));
+            }
+            format!("{base_expr} | {op_name}({})", args.join(", "))
+        }
+        GeometryIntent::UnionAll { items } => {
+            let exprs: Vec<String> = items.iter().map(emit_geometry_expr).collect();
+            format!("union([{}])", exprs.join(", "))
+        }
+        // Direct Forma enhanced surface & Loverocks SDF field intents are materialized natively
+        // in `materialize_direct_geometry_intent` before Forma-Pipe modifiers run.
+        GeometryIntent::SdfHalfspace { .. } => "# direct:forma_core::enhanced::sdf::extract_sdf_field".to_string(),
+        GeometryIntent::DynamicRibbon { .. } => "# direct:forma_core::enhanced::surfaces::make_ribbon_from_chain".to_string(),
+        GeometryIntent::ConformalPatch { .. } => "# direct:forma_core::enhanced::surfaces::make_conformal_spherical_patch".to_string(),
+        GeometryIntent::TaperedCapsule { .. } => "# direct:forma_core::enhanced::surfaces::make_tapered_capsule".to_string(),
+        GeometryIntent::OpenSheet { .. } => "# direct:forma_core::enhanced::surfaces::make_open_sheet".to_string(),
     }
+}
+
+/// Materializes `GeometryIntent` variants backed directly by `forma_core::enhanced::{surfaces, sdf}`
+/// (`DynamicRibbon`, `ConformalPatch`, `TaperedCapsule`, `OpenSheet`, `SdfHalfspace`).
+/// Returns `Ok(None)` for standard Forma-Pipe intents compiled via [`emit_geometry_expr`].
+pub fn materialize_direct_geometry_intent(
+    intent: &GeometryIntent,
+    op_id: u32,
+) -> Result<Option<forma_core::PolyMesh>, String> {
+    use forma_core::enhanced::{sdf, surfaces};
+    use forma_core::math::Vec3 as FVec3;
+    match intent {
+        GeometryIntent::SdfHalfspace {
+            planes,
+            blend_k,
+            bounds_min,
+            bounds_max,
+            voxel_size,
+            smooth_iters,
+        } => {
+            let hs: Vec<sdf::HalfSpacePlane> = planes
+                .iter()
+                .map(|&(n, off)| sdf::HalfSpacePlane::new(FVec3::new(n[0], n[1], n[2]), off))
+                .collect();
+            let bmin = FVec3::new(bounds_min[0], bounds_min[1], bounds_min[2]);
+            let bmax = FVec3::new(bounds_max[0], bounds_max[1], bounds_max[2]);
+            let bk = *blend_k;
+            let mesh = sdf::extract_sdf_field(
+                bmin,
+                bmax,
+                *voxel_size,
+                |p| sdf::smooth_halfspace_sdf(p, &hs, bk),
+                smooth_iters.unwrap_or(2),
+                op_id,
+            )?;
+            Ok(Some(mesh))
+        }
+        GeometryIntent::DynamicRibbon {
+            nodes,
+            widths,
+            thickness,
+            ref_normal,
+        } => {
+            let pts: Vec<FVec3> = nodes
+                .iter()
+                .map(|&[x, y, z]| FVec3::new(x, y, z))
+                .collect();
+            let rn = ref_normal
+                .map(|[x, y, z]| FVec3::new(x, y, z))
+                .unwrap_or_else(|| FVec3::new(0.0, -1.0, 0.0));
+            let mesh = surfaces::make_ribbon_from_chain(&pts, widths, *thickness, rn, op_id)?;
+            Ok(Some(mesh))
+        }
+        GeometryIntent::ConformalPatch {
+            radius,
+            yaw_half_deg,
+            pitch_half_deg,
+            segs_u,
+            segs_v,
+            radial_scale,
+            thickness,
+        } => {
+            let patch = surfaces::make_conformal_spherical_patch(
+                *radius,
+                yaw_half_deg.to_radians(),
+                pitch_half_deg.to_radians(),
+                segs_u.unwrap_or(10),
+                segs_v.unwrap_or(8),
+                radial_scale.unwrap_or(1.015),
+                op_id,
+            );
+            let out = if let Some(t) = thickness {
+                if *t > 1e-5 {
+                    forma_core::deform::solidify_mesh(&patch, *t, 1.0, false, op_id.saturating_add(1))?
+                } else {
+                    patch
+                }
+            } else {
+                patch
+            };
+            Ok(Some(out))
+        }
+        GeometryIntent::TaperedCapsule {
+            r_bottom,
+            r_top,
+            length,
+            segments,
+            hemi_rings,
+        } => {
+            let mesh = surfaces::make_tapered_capsule(
+                *r_bottom,
+                *r_top,
+                *length,
+                segments.unwrap_or(16),
+                hemi_rings.unwrap_or(5),
+                op_id,
+            );
+            Ok(Some(mesh))
+        }
+        GeometryIntent::OpenSheet {
+            grid_rows,
+            wrap_u,
+            thickness,
+        } => {
+            let grid: Vec<Vec<FVec3>> = grid_rows
+                .iter()
+                .map(|row| row.iter().map(|&[x, y, z]| FVec3::new(x, y, z)).collect())
+                .collect();
+            let sheet = surfaces::make_open_sheet(&grid, wrap_u.unwrap_or(false), op_id)?;
+            let out = if let Some(t) = thickness {
+                if *t > 1e-5 {
+                    forma_core::deform::solidify_mesh(&sheet, *t, 0.0, false, op_id.saturating_add(1))?
+                } else {
+                    sheet
+                }
+            } else {
+                sheet
+            };
+            Ok(Some(out))
+        }
+        _ => Ok(None),
+    }
+}
+
+/// Compile a `ModifierOp` into an optional Forma-Pipe stage.
+/// Returns `None` for [`ModifierOp::Condition`], which `planner.rs` executes directly via Hullyeah.
+pub fn emit_modifier_stage_opt(op: &ModifierOp) -> Option<String> {
+    if matches!(op, ModifierOp::Condition { .. }) {
+        return None;
+    }
+    Some(emit_modifier_stage(op))
 }
 
 /// Compile a `ModifierOp` into a Forma-Pipe stage.
@@ -623,6 +997,133 @@ pub fn emit_modifier_stage(op: &ModifierOp) -> String {
                 fmt_num(*amount)
             )
         }
+        ModifierOp::Sculpt {
+            mode,
+            center,
+            radius,
+            strength,
+            direction,
+            subdivs,
+        } => {
+            let mut args = vec![
+                format!("\"{}\"", mode.as_forma_str()),
+                format!(
+                    "at=({}, {}, {})",
+                    fmt_num(center[0]),
+                    fmt_num(center[1]),
+                    fmt_num(center[2])
+                ),
+                format!("radius={}", fmt_num(*radius)),
+                format!("strength={}", fmt_num(*strength)),
+            ];
+            if direction[0].abs() > 1e-6 || direction[1].abs() > 1e-6 || direction[2].abs() > 1e-6 {
+                args.push(format!(
+                    "dir=({}, {}, {})",
+                    fmt_num(direction[0]),
+                    fmt_num(direction[1]),
+                    fmt_num(direction[2])
+                ));
+            }
+            if let Some(sd) = subdivs {
+                if *sd > 0 {
+                    args.push(format!("subdivs={}", (*sd).min(2)));
+                }
+            }
+            format!("deform({})", args.join(", "))
+        }
+        ModifierOp::NoiseDisplace {
+            scale,
+            amp,
+            octaves,
+            seed,
+            subdivs,
+        } => {
+            let mut args = vec![
+                "\"noise\"".to_string(),
+                format!("scale={}", fmt_num(*scale)),
+                format!("amp={}", fmt_num(*amp)),
+                format!("octaves={}", octaves.unwrap_or(3).clamp(1, 6)),
+                format!("seed={}", seed.unwrap_or(42)),
+            ];
+            if let Some(sd) = subdivs {
+                if *sd > 0 {
+                    args.push(format!("subdivs={}", (*sd).min(2)));
+                }
+            }
+            format!("deform({})", args.join(", "))
+        }
+        ModifierOp::WorleyDisplace {
+            scale,
+            amp,
+            ridge,
+            seed,
+            subdivs,
+        } => {
+            let mut args = vec![
+                "\"worley\"".to_string(),
+                format!("scale={}", fmt_num(*scale)),
+                format!("amp={}", fmt_num(*amp)),
+                format!("ridge={}", if *ridge { 1 } else { 0 }),
+                format!("seed={}", seed.unwrap_or(42)),
+            ];
+            if let Some(sd) = subdivs {
+                if *sd > 0 {
+                    args.push(format!("subdivs={}", (*sd).min(2)));
+                }
+            }
+            format!("deform({})", args.join(", "))
+        }
+        ModifierOp::VertexColor {
+            color,
+            low,
+            high,
+            axis,
+            ao,
+            sun,
+            faces,
+        } => {
+            let mut args = Vec::new();
+            if let Some([r, g, b]) = color {
+                args.push(format!("color=({}, {}, {})", fmt_num(*r), fmt_num(*g), fmt_num(*b)));
+            }
+            if let (Some([lr, lg, lb]), Some([hr, hg, hb])) = (low, high) {
+                args.push(format!("low=({}, {}, {})", fmt_num(*lr), fmt_num(*lg), fmt_num(*lb)));
+                args.push(format!("high=({}, {}, {})", fmt_num(*hr), fmt_num(*hg), fmt_num(*hb)));
+            }
+            if let Some(ax) = axis {
+                args.push(format!("axis=\"{ax}\""));
+            }
+            if let Some(a) = ao {
+                args.push(format!("ao={}", fmt_num(*a)));
+            }
+            if let Some([sx, sy, sz]) = sun {
+                args.push(format!("sun=({}, {}, {})", fmt_num(*sx), fmt_num(*sy), fmt_num(*sz)));
+            }
+            if let Some(sel) = faces {
+                args.push(format!("faces=\"{sel}\""));
+            }
+            format!("vcolor({})", args.join(", "))
+        }
+        ModifierOp::Pivot { mode, at } => {
+            if let Some([x, y, z]) = at {
+                format!("pivot(at=({}, {}, {}))", fmt_num(*x), fmt_num(*y), fmt_num(*z))
+            } else {
+                let m = mode.as_deref().unwrap_or("base");
+                format!("pivot(\"{m}\")")
+            }
+        }
+        ModifierOp::SmoothNormals {
+            angle_deg,
+            weighted,
+        } => {
+            format!(
+                "smooth(angle={}, weighted={})",
+                fmt_num(angle_deg.clamp(0.0, 180.0)),
+                if *weighted { 1 } else { 0 }
+            )
+        }
+        ModifierOp::FlatNormals => "flat()".to_string(),
+        ModifierOp::Condition { .. } => "repair()".to_string(),
         ModifierOp::Mirror { axis, merge } => {
             let u = if *merge { 1 } else { 0 };
             format!("mirror(\"{axis}\", union={u})")
