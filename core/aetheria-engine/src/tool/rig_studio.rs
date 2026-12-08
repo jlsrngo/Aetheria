@@ -93,7 +93,7 @@ pub fn rig_studio_tool_definition() -> Value {
         },
         "autoRig": {
             "type": "boolean",
-            "description": "For `forma_pipe` / `universal_build`: automatically bind all named scene parts to Aetheria's 22-bone WorldSkeleton + JOINTS_0/WEIGHTS_0 + VRM humanoid + idle animation when exporting `.glb`."
+            "description": "For `forma_pipe` / `universal_build`: automatically bind all named scene parts using Aetheria's mature `rig-core` + `BoneDry` GVB/auto skinning kernel + Material Core PBR baking into an animated skinned `.glb`."
         },
         "style": {
             "type": "string",
@@ -1462,18 +1462,23 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
             }
         };
         let bytes_res: Result<Vec<u8>, String> = if auto_rig {
-            let style = forma_str_arg(args, "style");
-            match forma_resolve_material_system(workspace_dir, args) {
-                Ok(mat_sys) => {
-                    crate::studio::character_preview::forma_auto_rig_scene_with_materials(
-                        &session,
-                        style,
-                        mat_sys.as_ref(),
-                    )
-                    .map(|r| r.0)
-                }
-                Err(e) => Err(e),
-            }
+            // Route `universal_build(autoRig=true)` through the mature `UnifiedScene` + `rig-core`/`BoneDry`
+            // arbitrary compositional rig kernel + Material Core PBR baker (free of 22-bone humanoid lock-in).
+            let inline_mat_doc = forma_str_arg(args, "materialDoc").map(ToString::to_string).or_else(|| {
+                forma_str_arg(args, "materialPath").and_then(|rel| {
+                    resolve_isolated_path(workspace_dir, rel)
+                        .ok()
+                        .and_then(|p| std::fs::read_to_string(p).ok())
+                })
+            });
+            crate::studio::unified_scene::UnifiedScene::from_construction_ir_with_auto_rig_and_materials(
+                &ir,
+                inline_mat_doc.as_deref(),
+            )
+            .and_then(|mut unified| {
+                let _ = unified.bake_materials()?;
+                unified.export_glb_bytes()
+            })
         } else {
             let ext = out_abs
                 .extension()

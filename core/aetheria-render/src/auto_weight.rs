@@ -5,7 +5,7 @@
 //! then evaluates Dual Quaternion Skinning (`skin25d::DualQuat`) across base + custom bones.
 
 use crate::mesh::{MeshData, Vertex};
-use crate::skin25d::{BoneInfluence, DualQuat, MAX_INFLUENCES};
+use crate::skin25d::{BoneInfluence, MAX_INFLUENCES};
 use glam::{Mat4, Vec3};
 use serde::{Deserialize, Serialize};
 
@@ -126,60 +126,153 @@ pub fn compute_auto_skin_weights(
         .collect()
 }
 
-/// Deforms a rest `MeshData` using Dual Quaternion Skinning over full `rest_mats` -> `posed_mats`.
-pub fn skin_mesh_dqs_general(
+fn build_rig_core_skin_inputs(
     rest_mesh: &MeshData,
     weights: &[Vec<BoneInfluence>],
     rest_mats: &[Mat4],
     posed_mats: &[Mat4],
-) -> MeshData {
-    let mut delta_dqs = Vec::with_capacity(rest_mats.len().min(posed_mats.len()));
-    for (r, p) in rest_mats.iter().zip(posed_mats.iter()) {
-        let skin_m = *p * r.inverse();
-        delta_dqs.push(DualQuat::from_rigid_mat4(skin_m));
+) -> (
+    forma_core::PolyMesh,
+    rig_core::RigSkeleton,
+    std::collections::BTreeMap<String, rig_core::BoneWorldPose>,
+    rig_core::SkinBinding,
+) {
+    let nb = rest_mats.len().min(posed_mats.len());
+    let mut poly = forma_core::PolyMesh::new();
+    for v in &rest_mesh.vertices {
+        poly.add_vert(forma_core::math::Vec3::new(
+            v.pos[0] as f64,
+            v.pos[1] as f64,
+            v.pos[2] as f64,
+        ));
+    }
+    for tri in rest_mesh.indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a < poly.verts.len()
+            && b < poly.verts.len()
+            && c < poly.verts.len()
+            && a != b
+            && b != c
+            && a != c
+        {
+            poly.add_face([a, b, c].as_slice(), 1, None);
+        }
     }
 
-    let mut out_verts = Vec::with_capacity(rest_mesh.vertices.len());
-    for (vi, v) in rest_mesh.vertices.iter().enumerate() {
-        let p_rest = Vec3::from_array(v.pos);
-        let n_rest = Vec3::from_array(v.normal).normalize_or_zero();
-        let infs = weights.get(vi).map(Vec::as_slice).unwrap_or(&[]);
+    let mut skel = rig_core::RigSkeleton::new();
+    let mut bone_names = Vec::with_capacity(nb);
+    let mut poses = std::collections::BTreeMap::new();
+    for i in 0..nb {
+        let name = format!("b_{i}");
+        let (_rs, rrot, rpos) = rest_mats[i].to_scale_rotation_translation();
+        let _ = skel.add_bone(rig_core::RigBone::new(
+            name.clone(),
+            None,
+            rpos,
+            rpos + rrot * Vec3::Y,
+        ));
+        let skin_mat = posed_mats[i] * rest_mats[i].inverse();
+        let (_ps, rot, pos) = posed_mats[i].to_scale_rotation_translation();
+        poses.insert(
+            name.clone(),
+            rig_core::BoneWorldPose {
+                world_head: pos,
+                world_tail: pos + rot * Vec3::Y,
+                world_rot: rot,
+                skin_mat,
+            },
+        );
+        bone_names.push(name);
+    }
 
-        let mut acc = DualQuat::ZERO;
-        let mut w_tot = 0.0f32;
-        for inf in infs {
-            if let Some(dq) = delta_dqs.get(inf.bone_idx) {
-                acc.add_weighted(dq, inf.weight);
-                w_tot += inf.weight;
+    let mut vws = Vec::with_capacity(rest_mesh.vertices.len());
+    for vi in 0..rest_mesh.vertices.len() {
+        let infs = weights.get(vi).map(Vec::as_slice).unwrap_or(&[]);
+        let mut bones = [0usize; 4];
+        let mut ws = [0.0f32; 4];
+        let mut sum = 0.0f32;
+        for (slot, inf) in infs.iter().take(4).enumerate() {
+            if inf.bone_idx < nb && inf.weight > 0.0 {
+                bones[slot] = inf.bone_idx;
+                ws[slot] = inf.weight;
+                sum += inf.weight;
             }
         }
-        let (p_out, n_out) = if w_tot > 1e-5 {
-            acc.normalize_by(w_tot);
-            let (pp, np) = acc.transform_point_and_normal(p_rest, n_rest);
-            let nn = if np.length_squared() > 1e-6 {
-                np.normalize()
-            } else {
-                n_rest
-            };
-            (pp, nn)
+        if sum > 1e-6 {
+            for w in &mut ws {
+                *w /= sum;
+            }
         } else {
-            (p_rest, n_rest)
-        };
-        out_verts.push(Vertex {
-            pos: p_out.to_array(),
-            normal: n_out.to_array(),
-            smooth_normal: n_out.to_array(),
-            uv: v.uv,
-            tangent: v.tangent,
-        });
+            ws[0] = 1.0;
+        }
+        vws.push(rig_core::VertexWeights { bones, weights: ws });
     }
 
+    let binding = rig_core::SkinBinding {
+        part_name: "rig_core_mesh".into(),
+        bone_names,
+        vertex_weights: vws,
+    };
+    (poly, skel, poses, binding)
+}
+
+fn rebuild_deformed_mesh_data(rest_mesh: &MeshData, deformed: &[Vec3]) -> MeshData {
+    let mut out_verts: Vec<Vertex> = rest_mesh
+        .vertices
+        .iter()
+        .zip(deformed.iter())
+        .map(|(v, &p)| Vertex {
+            pos: p.to_array(),
+            normal: v.normal,
+            smooth_normal: v.smooth_normal,
+            uv: v.uv,
+            tangent: v.tangent,
+        })
+        .collect();
+    let mut n_acc = vec![Vec3::ZERO; out_verts.len()];
+    for tri in rest_mesh.indices.chunks_exact(3) {
+        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+        if a < out_verts.len() && b < out_verts.len() && c < out_verts.len() {
+            let fn_ = (Vec3::from_array(out_verts[b].pos) - Vec3::from_array(out_verts[a].pos))
+                .cross(Vec3::from_array(out_verts[c].pos) - Vec3::from_array(out_verts[a].pos));
+            n_acc[a] += fn_;
+            n_acc[b] += fn_;
+            n_acc[c] += fn_;
+        }
+    }
+    for (v, n) in out_verts.iter_mut().zip(n_acc.into_iter()) {
+        let nn = n.normalize_or_zero();
+        if nn.length_squared() > 1e-6 {
+            v.normal = nn.to_array();
+            v.smooth_normal = nn.to_array();
+        }
+    }
     let mut out = MeshData {
         vertices: out_verts,
         indices: rest_mesh.indices.clone(),
     };
     out.compute_welded_smooth_normals();
     out
+}
+
+/// Deforms a rest `MeshData` using Dual Quaternion Skinning by delegating directly to
+/// `rig_core::evaluate_dqs_skinning` (zero duplicate DQS math inside `aetheria-render`).
+pub fn skin_mesh_dqs_general(
+    rest_mesh: &MeshData,
+    weights: &[Vec<BoneInfluence>],
+    rest_mats: &[Mat4],
+    posed_mats: &[Mat4],
+) -> MeshData {
+    let nb = rest_mats.len().min(posed_mats.len());
+    if rest_mesh.vertices.is_empty() || nb == 0 {
+        return rest_mesh.clone();
+    }
+    let (poly, skel, poses, binding) =
+        build_rig_core_skin_inputs(rest_mesh, weights, rest_mats, posed_mats);
+    match rig_core::evaluate_dqs_skinning(&poly, &skel, &poses, &binding) {
+        Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
+        Err(_) => rest_mesh.clone(),
+    }
 }
 
 /// Computes Geodesic Voxel Binding (GVB) top-4 normalized bone weights on a `MeshData`
@@ -295,112 +388,16 @@ pub fn skin_mesh_cor_general(
     if rest_mesh.vertices.is_empty() || nb == 0 {
         return rest_mesh.clone();
     }
-
-    let mut poly = forma_core::PolyMesh::new();
-    for v in &rest_mesh.vertices {
-        poly.add_vert(forma_core::math::Vec3::new(
-            v.pos[0] as f64,
-            v.pos[1] as f64,
-            v.pos[2] as f64,
-        ));
-    }
-    for tri in rest_mesh.indices.chunks_exact(3) {
-        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        if a < poly.verts.len()
-            && b < poly.verts.len()
-            && c < poly.verts.len()
-            && a != b
-            && b != c
-            && a != c
-        {
-            poly.add_face([a, b, c].as_slice(), 1, None);
-        }
-    }
-
-    let bone_names: Vec<String> = (0..nb).map(|i| format!("b_{i}")).collect();
-    let mut poses = std::collections::BTreeMap::new();
-    for i in 0..nb {
-        let skin_mat = posed_mats[i] * rest_mats[i].inverse();
-        let (_s, rot, pos) = posed_mats[i].to_scale_rotation_translation();
-        poses.insert(
-            bone_names[i].clone(),
-            rig_core::BoneWorldPose {
-                world_head: pos,
-                world_tail: pos + rot * Vec3::Y,
-                world_rot: rot,
-                skin_mat,
-            },
-        );
-    }
-
-    let mut vws = Vec::with_capacity(rest_mesh.vertices.len());
-    for vi in 0..rest_mesh.vertices.len() {
-        let infs = weights.get(vi).map(Vec::as_slice).unwrap_or(&[]);
-        let mut bones = [0usize; 4];
-        let mut ws = [0.0f32; 4];
-        let mut sum = 0.0f32;
-        for (slot, inf) in infs.iter().take(4).enumerate() {
-            if inf.bone_idx < nb && inf.weight > 0.0 {
-                bones[slot] = inf.bone_idx;
-                ws[slot] = inf.weight;
-                sum += inf.weight;
-            }
-        }
-        if sum > 1e-6 {
-            for w in &mut ws {
-                *w /= sum;
-            }
-        } else {
-            ws[0] = 1.0;
-        }
-        vws.push(rig_core::VertexWeights { bones, weights: ws });
-    }
-
-    let binding = rig_core::SkinBinding {
-        part_name: "cor_mesh".into(),
-        bone_names,
-        vertex_weights: vws,
-    };
+    let (poly, skel, poses, binding) =
+        build_rig_core_skin_inputs(rest_mesh, weights, rest_mats, posed_mats);
     let centers = rig_core::compute_cor_centers(&poly, &binding, 0.15);
-    let Ok(deformed) = rig_core::evaluate_cor_skinning(&poly, &poses, &binding, &centers) else {
-        return skin_mesh_dqs_general(rest_mesh, weights, rest_mats, posed_mats);
-    };
-
-    let mut out_verts: Vec<Vertex> = rest_mesh
-        .vertices
-        .iter()
-        .zip(deformed.iter())
-        .map(|(v, &p)| Vertex {
-            pos: p.to_array(),
-            normal: v.normal,
-            smooth_normal: v.smooth_normal,
-            uv: v.uv,
-            tangent: v.tangent,
-        })
-        .collect();
-    // Recompute face-averaged normals on deformed positions
-    let mut n_acc = vec![Vec3::ZERO; out_verts.len()];
-    for tri in rest_mesh.indices.chunks_exact(3) {
-        let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-        let fn_ = (Vec3::from_array(out_verts[b].pos) - Vec3::from_array(out_verts[a].pos))
-            .cross(Vec3::from_array(out_verts[c].pos) - Vec3::from_array(out_verts[a].pos));
-        n_acc[a] += fn_;
-        n_acc[b] += fn_;
-        n_acc[c] += fn_;
+    match rig_core::evaluate_cor_skinning(&poly, &poses, &binding, &centers) {
+        Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
+        Err(_) => match rig_core::evaluate_dqs_skinning(&poly, &skel, &poses, &binding) {
+            Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
+            Err(_) => rest_mesh.clone(),
+        },
     }
-    for (v, n) in out_verts.iter_mut().zip(n_acc.into_iter()) {
-        let nn = n.normalize_or_zero();
-        if nn.length_squared() > 1e-6 {
-            v.normal = nn.to_array();
-            v.smooth_normal = nn.to_array();
-        }
-    }
-    let mut out = MeshData {
-        vertices: out_verts,
-        indices: rest_mesh.indices.clone(),
-    };
-    out.compute_welded_smooth_normals();
-    out
 }
 
 #[cfg(test)]

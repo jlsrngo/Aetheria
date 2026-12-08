@@ -181,18 +181,9 @@ fn push_aligned_bin(bin: &mut Vec<u8>, bytes: &[u8]) -> (usize, usize) {
     (off, bytes.len())
 }
 
-/// Exports Forma-built character parts bound to Aetheria's 22-bone `WorldSkeleton` into
-/// a valid, skinned, animated glTF 2.0 `.glb` binary with PBR materials & VRM humanoid metadata.
-pub fn export_rigged_character_glb(
-    parts: &[RiggedGlbPart<'_>],
-    skel: &WorldSkeleton,
-    auto_weight_mode: AutoWeightMode,
-) -> Result<Vec<u8>, String> {
-    export_rigged_character_glb_textured(parts, skel, auto_weight_mode, None)
-}
-
-/// Same as [`export_rigged_character_glb`] plus an optional embedded orthographic projected
-/// `baseColorTexture` (source artwork) and per-part emissive factors.
+/// Exports Forma-built character parts bound to `WorldSkeleton` into a valid, skinned, animated
+/// glTF 2.0 `.glb` binary with PBR materials, optional embedded orthographic `baseColorTexture`,
+/// and VRM humanoid metadata.
 pub fn export_rigged_character_glb_textured(
     parts: &[RiggedGlbPart<'_>],
     skel: &WorldSkeleton,

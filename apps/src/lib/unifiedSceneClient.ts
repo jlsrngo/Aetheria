@@ -108,15 +108,9 @@ export interface BodyCapsuleSummary {
 }
 
 export interface RawClothBindingSpec {
-  entityId?: string;
-  parentBone?: string;
-  pinnedVertices?: number[];
-  /** @deprecated Legacy snake_case fallback kept for compatibility. */
-  entity_id?: string;
-  /** @deprecated Legacy snake_case fallback kept for compatibility. */
-  parent_bone?: string;
-  /** @deprecated Legacy snake_case fallback kept for compatibility. */
-  pinned_vertices?: number[];
+  entityId: string;
+  parentBone: string;
+  pinnedVertices: number[];
   gravity: [number, number, number];
   damping: number;
   stiffness: number;
@@ -227,9 +221,9 @@ export function formatUnifiedTimecode(timeS: number, fps = 30): string {
 
 export function toClothBindingSpec(raw: RawClothBindingSpec): ClothBindingSpec {
   return {
-    entityId: raw.entityId ?? raw.entity_id ?? "cloak",
-    parentBone: raw.parentBone ?? raw.parent_bone ?? "chest",
-    pinnedVertices: raw.pinnedVertices ?? raw.pinned_vertices ?? [],
+    entityId: raw.entityId,
+    parentBone: raw.parentBone,
+    pinnedVertices: raw.pinnedVertices,
     gravity: raw.gravity,
     damping: raw.damping,
     stiffness: raw.stiffness,
