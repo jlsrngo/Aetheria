@@ -9,7 +9,7 @@ use crate::studio::unified_scene::{
     BodyCapsuleSummary, BoneKeyframe, CharacterActionKind, CharacterActionSequence,
     CharacterActionStep, ClothBindingSpec, RenderBackend, UnifiedScene,
 };
-use crate::studio::universal_construction::{CharacterBlueprintSpec, ConstructionIr};
+use crate::studio::universal_construction::{CharacterSpecIr, ConstructionIr};
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
 use aetheria_render::gltf_model::LoadedGltfModel;
@@ -108,11 +108,11 @@ pub struct UnifiedBuildRequest {
     pub object_id: Option<String>,
     /// Optional structured `ConstructionIr` planned by AI/user (arbitrary character/creature/prop).
     pub construction_ir: Option<ConstructionIr>,
-    /// Optional declarative `CharacterBlueprintSpec` JSON (proportions, hair, outfit, palette, style).
-    pub character_spec: Option<CharacterBlueprintSpec>,
+    /// Optional declarative `CharacterSpecIr` JSON (proportions, hair, outfit, palette, style).
+    pub character_spec: Option<CharacterSpecIr>,
     /// Optional built-in character archetype name (`stylized_adventurer`, `chibi_adventurer`, `canonical_humanoid`).
     pub archetype: Option<String>,
-    /// Optional natural-language prompt compiled into `CharacterBlueprintSpec` + `CharacterActionSequence`.
+    /// Optional natural-language prompt compiled into `CharacterSpecIr` + `CharacterActionSequence`.
     pub prompt: Option<String>,
     /// Optional inline Material Core JSON document overriding auto-synthesized materials.
     pub material_doc: Option<String>,

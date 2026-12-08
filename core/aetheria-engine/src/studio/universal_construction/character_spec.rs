@@ -1,8 +1,8 @@
-//! Data-Driven Parametric Character Blueprint Compiler (`character_blueprint.rs`).
+//! Data-Driven Parametric Character Specification Compiler (`character_spec.rs`).
 //!
 //! Strictly adheres to `docs/CONSTRUCTION.md` & `docs/FORMA.md`:
 //! - **Construction** owns semantic decomposition, proportions, garments, hair, accessories,
-//!   and visual style parameters — all driven from external serializable JSON (`CharacterBlueprintSpec`).
+//!   and visual style parameters — all driven from external serializable JSON (`CharacterSpecIr`).
 //! - **Forma** executes 100% of geometry creation via `ConstructionIr` (`Loft`, `Sweep`,
 //!   `SurfaceSheet`, `Primitive`) — zero secondary mesh kernel and zero hardcoded character geometry.
 //! - **Rig Core** consumes the synthesized `Rig-Lang` script matched dynamically to body proportions.
@@ -292,7 +292,7 @@ fn default_flower_palette() -> Vec<[f64; 3]> {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct CharacterBlueprintSpec {
+pub struct CharacterSpecIr {
     pub archetype_id: String,
     #[serde(default)]
     pub description: String,
@@ -305,7 +305,7 @@ pub struct CharacterBlueprintSpec {
 }
 
 #[derive(Debug, Clone)]
-pub struct CompiledCharacterBlueprint {
+pub struct CompiledCharacterSpec {
     pub ir: ConstructionIr,
     pub rig_script: String,
     pub material_doc: String,
@@ -314,7 +314,7 @@ pub struct CompiledCharacterBlueprint {
 }
 
 /// Loads a built-in data-driven character archetype JSON by name.
-pub fn load_builtin_archetype(name: &str) -> Result<CharacterBlueprintSpec, String> {
+pub fn load_builtin_archetype(name: &str) -> Result<CharacterSpecIr, String> {
     let key = name.trim().to_ascii_lowercase();
     let raw = match key.as_str() {
         "stylized_adventurer" | "stylized" | "storybook" | "anime_adventurer" => {
@@ -338,12 +338,12 @@ pub fn builtin_archetype_names() -> &'static [&'static str] {
     &["stylized_adventurer", "chibi_adventurer", "canonical_humanoid"]
 }
 
-/// Compiles a declarative [`CharacterBlueprintSpec`] into pure `ConstructionIr` (executed by Forma),
+/// Compiles a declarative [`CharacterSpecIr`] into pure `ConstructionIr` (executed by Forma),
 /// proportional `Rig-Lang` script (executed by Rig Core), and `Material Core` JSON document.
-pub fn compile_character_blueprint(
-    spec: &CharacterBlueprintSpec,
+pub fn compile_character_spec(
+    spec: &CharacterSpecIr,
     object_id: &str,
-) -> Result<CompiledCharacterBlueprint, String> {
+) -> Result<CompiledCharacterSpec, String> {
     let p = &spec.proportions;
     let h = p.height_m.clamp(0.45, 2.6);
     let head_ratio = p.head_ratio.clamp(2.2, 8.5);
@@ -1669,7 +1669,7 @@ pub fn compile_character_blueprint(
         constraints: vec![],
     };
 
-    Ok(CompiledCharacterBlueprint {
+    Ok(CompiledCharacterSpec {
         ir,
         rig_script,
         material_doc,

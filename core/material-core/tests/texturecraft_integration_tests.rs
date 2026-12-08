@@ -202,7 +202,7 @@ fn sixteen_generators_edt_and_five_projections_evaluate_validly() {
 #[test]
 fn smart_masks_24_smart_materials_21_and_new_ir_ops_work_end_to_end() {
     let reg = PresetRegistry::builtin();
-    assert_eq!(reg.preset_names().len(), 11);
+    assert_eq!(reg.preset_names().len(), 12);
     assert_eq!(reg.smart_mask_names().len(), 24);
     assert_eq!(reg.smart_material_names().len(), 21);
 

@@ -1,0 +1,4 @@
+# Pinned Python runtime dependencies for CI image post-processing tests
+# (fetch_web_image GrabCut/OpenCV/NumPy pipeline on windows-latest, Python 3.12).
+numpy==2.2.6
+opencv-python-headless==4.11.0.86

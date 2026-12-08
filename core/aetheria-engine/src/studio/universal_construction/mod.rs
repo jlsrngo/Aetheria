@@ -6,7 +6,7 @@
 //!   -> Forma Geometry Kernel (`KernelProfile::Enhanced`)
 //!   -> Quality Evaluation (`GeometryQualityReport`) -> GLB / Rendering / Rigging.
 
-pub mod character_blueprint;
+pub mod character_spec;
 pub mod grammar;
 pub mod ir;
 pub mod planner;
@@ -15,9 +15,9 @@ use axum::{http::StatusCode, response::IntoResponse, Json};
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 
-pub use character_blueprint::{
-    builtin_archetype_names, compile_character_blueprint, load_builtin_archetype,
-    BodyProportionSpec, CharacterBlueprintSpec, CharacterPaletteSpec, CompiledCharacterBlueprint,
+pub use character_spec::{
+    builtin_archetype_names, compile_character_spec, load_builtin_archetype,
+    BodyProportionSpec, CharacterPaletteSpec, CharacterSpecIr, CompiledCharacterSpec,
     FootwearStyle, HairBackStyle, HairStyleSpec, HeadpieceStyle, LowerGarmentStyle, OutfitSpec,
     SleeveStyle, TorsoGarmentStyle, VisualStyleSpec,
 };

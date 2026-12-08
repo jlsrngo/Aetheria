@@ -28,9 +28,64 @@ jobs:
       - run: npx vitest run
         working-directory: apps
 
-  rust-and-e2e:
-    name: Rust Workspace & Playwright E2E
+  rust-tests:
+    name: Rust Workspace Tests
     runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Setup Python
+        id: setup-python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-ci.txt
+
+      - name: Bind AETHERIA_PYTHON to verified CI interpreter
+        shell: pwsh
+        run: |
+          "AETHERIA_PYTHON=${{ steps.setup-python.outputs.python-path }}" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Install Python image-processing dependencies
+        shell: pwsh
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements-ci.txt
+
+      - name: Verify Python image-processing runtime
+        shell: pwsh
+        run: |
+          python --version
+          python -c "import sys, cv2, numpy; print('Executable:', sys.executable); print('OpenCV:', cv2.__version__); print('NumPy:', numpy.__version__)"
+
+      - name: Run isolated GrabCut image post-processing test
+        shell: pwsh
+        run: |
+          cargo test -p aetheria-engine --lib tool::fetch_web_image::tests::postprocess_grabcut_removes_solid_background_and_trims_margins -- --nocapture
+
+      - name: Run full Rust workspace tests
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path scratch | Out-Null
+          cargo test --workspace 2>&1 | Tee-Object -FilePath scratch/rust-tests.log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: rust-tests-log
+          path: scratch/rust-tests.log
+          retention-days: 7
+
+  engine-build:
+    name: Engine Binary Build
+    runs-on: windows-latest
+    needs: [rust-tests]
     steps:
       - uses: actions/checkout@v4
 
@@ -44,11 +99,68 @@ jobs:
       - uses: Swatinem/rust-cache@v2
 
       - run: npm ci
+      - run: npm run build:engine
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aetheria-engine-win-debug
+          path: target/debug/aetheria-engine.exe
+          retention-days: 1
+
+  browser-e2e:
+    name: Playwright E2E (Projects, Chat & Unified Character Studio)
+    runs-on: windows-latest
+    needs: [frontend, engine-build]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: aetheria-engine-win-debug
+          path: target/debug
+
+      - run: npm ci
       - run: npx playwright install chromium
       - run: npm run build
-      - run: cargo test --workspace
-      - run: npm run build:engine
-      - run: npx playwright test e2e/studio-projects.spec.ts e2e/chat-scroll-and-clipboard.spec.ts
+      - name: Run Playwright E2E suite
+        run: npx playwright test e2e/studio-projects.spec.ts e2e/chat-scroll-and-clipboard.spec.ts e2e/unified-character-studio.spec.ts
+
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: playwright-report
+          path: playwright-report/
+          retention-days: 7
+
+  visual-regression:
+    name: Visual Quality Regression (11 benchmark scenes)
+    runs-on: windows-latest
+    needs: [frontend, engine-build]
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: aetheria-engine-win-debug
+          path: target/debug
+
+      - run: npm ci
+      - run: npx playwright install chromium
+      - run: npm run build
       - name: Visual Quality Regression (11 benchmark scenes)
         env:
           AETHERIA_VISUAL_SKIP_MOTION: "1"
@@ -61,9 +173,31 @@ jobs:
           path: scratch/visual-regression-report.*
           retention-days: 7
 
-      - uses: actions/upload-artifact@v4
-        if: failure()
-        with:
-          name: playwright-report
-          path: playwright-report/
-          retention-days: 7
+  ci-gate:
+    name: CI Final Gate
+    runs-on: windows-latest
+    needs: [frontend, rust-tests, engine-build, browser-e2e, visual-regression]
+    if: always()
+    steps:
+      - name: Verify all mandatory CI jobs succeeded
+        shell: pwsh
+        run: |
+          $results = @{
+            frontend = "${{ needs.frontend.result }}"
+            rust-tests = "${{ needs.rust-tests.result }}"
+            engine-build = "${{ needs.engine-build.result }}"
+            browser-e2e = "${{ needs.browser-e2e.result }}"
+            visual-regression = "${{ needs.visual-regression.result }}"
+          }
+          $failed = @()
+          foreach ($k in $results.Keys) {
+            Write-Host ("{0}: {1}" -f $k, $results[$k])
+            if ($results[$k] -ne "success") {
+              $failed += "$k=$($results[$k])"
+            }
+          }
+          if ($failed.Count -gt 0) {
+            Write-Error ("CI Final Gate FAILED: " + ($failed -join ", "))
+            exit 1
+          }
+          Write-Host "CI Final Gate PASSED: all mandatory jobs succeeded."

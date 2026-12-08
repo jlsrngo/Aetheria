@@ -115,7 +115,7 @@ mod tests {
     #[test]
     fn builtin_json_presets_compile_and_evaluate_cleanly() {
         let reg = PresetRegistry::builtin();
-        assert_eq!(reg.preset_names().len(), 11);
+        assert_eq!(reg.preset_names().len(), 12);
         for name in reg.preset_names() {
             let compiled = reg
                 .compile_preset(&name, &Default::default())

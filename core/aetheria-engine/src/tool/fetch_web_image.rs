@@ -1243,10 +1243,29 @@ mod tests {
         assert_eq!(merged.len(), 4);
     }
 
+    struct TempFileGuard(std::path::PathBuf);
+
+    impl Drop for TempFileGuard {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    fn classify_python_failure(stderr: &str) -> &'static str {
+        if stderr.contains("No module named 'cv2'") || stderr.contains("import cv2") {
+            "OpenCV (cv2) import failed"
+        } else if stderr.contains("No module named 'numpy'") || stderr.contains("import numpy") {
+            "NumPy (numpy) import failed"
+        } else {
+            "Python synthetic image creation failed"
+        }
+    }
+
     #[tokio::test]
     async fn postprocess_grabcut_removes_solid_background_and_trims_margins() {
-        let tmp =
-            std::env::temp_dir().join(format!("aetheria_grabcut_{}.png", crate::paths::now_ms()));
+        let tmp = TempFileGuard(
+            std::env::temp_dir().join(format!("aetheria_grabcut_{}.png", crate::paths::now_ms())),
+        );
         let python = crate::paths::locate_python_binary();
         let mk = tokio::process::Command::new(&python)
             .arg("-c")
@@ -1255,21 +1274,36 @@ mod tests {
                  img = np.full((240, 320, 3), (45, 42, 195), dtype=np.uint8); \
                  cv2.ellipse(img, (160, 120), (80, 58), 0, 0, 360, (195, 205, 225), -1); \
                  cv2.circle(img, (140, 110), 18, (140, 145, 160), -1); \
-                 cv2.imwrite(sys.argv[1], img)",
+                 ok = cv2.imwrite(sys.argv[1], img); \
+                 assert ok, f'cv2.imwrite failed for {sys.argv[1]}'",
             )
-            .arg(&tmp)
+            .arg(&tmp.0)
             .output()
             .await
-            .expect("create synthetic studio test image");
-        assert!(
-            mk.status.success(),
-            "python failed creating synthetic image"
-        );
+            .unwrap_or_else(|err| {
+                panic!(
+                    "Python interpreter not found or failed to spawn (python='{}'): {err}",
+                    python.display()
+                )
+            });
+        if !mk.status.success() {
+            let stdout = String::from_utf8_lossy(&mk.stdout);
+            let stderr = String::from_utf8_lossy(&mk.stderr);
+            let cause = classify_python_failure(&stderr);
+            panic!(
+                "{cause}\n  python: {}\n  status: {}\n  stdout: {}\n  stderr: {}",
+                python.display(),
+                mk.status,
+                stdout.trim(),
+                stderr.trim()
+            );
+        }
 
-        let meta = postprocess_downloaded_image(&tmp, true, None, None).await;
+        let meta = postprocess_downloaded_image(&tmp.0, true, None, None).await;
         assert!(
             meta.has_alpha,
-            "expected GrabCut cutout to produce alpha channel"
+            "expected GrabCut cutout to produce alpha channel (python='{}')",
+            python.display()
         );
         assert!(meta.background_removed, "expected backgroundRemoved=true");
         assert!(
@@ -1299,8 +1333,7 @@ mod tests {
         );
 
         // Now verify optional LAB luma / HSV sat tone grading shifts the cutout toward target tone
-        let graded = postprocess_downloaded_image(&tmp, false, Some(135.0), Some(14.0)).await;
-        let _ = std::fs::remove_file(&tmp);
+        let graded = postprocess_downloaded_image(&tmp.0, false, Some(135.0), Some(14.0)).await;
         assert!(
             graded.tone_adjusted,
             "expected toneAdjusted=true when targets differ"

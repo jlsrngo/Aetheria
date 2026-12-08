@@ -10,8 +10,8 @@
 
 use crate::studio::forma_texture_painter::bake_part_with_material_system;
 use crate::studio::universal_construction::{
-    compile_character_blueprint, load_builtin_archetype, plan_and_build_session,
-    CharacterBlueprintSpec, ConstructionBuildResult, ConstructionIr, FootwearStyle, HairBackStyle,
+    compile_character_spec, load_builtin_archetype, plan_and_build_session,
+    CharacterSpecIr, ConstructionBuildResult, ConstructionIr, FootwearStyle, HairBackStyle,
     HeadpieceStyle, LowerGarmentStyle, SleeveStyle, TorsoGarmentStyle, VisualStyleSpec,
 };
 use aetheria_render::camera::Camera3D;
@@ -282,12 +282,12 @@ impl UnifiedScene {
     }
 
     /// Builds a complete articulated character from any declarative data-driven
-    /// [`CharacterBlueprintSpec`] (compiled via Construction -> Forma -> Rig Core -> Material Core).
+    /// [`CharacterSpecIr`] (compiled via Construction -> Forma -> Rig Core -> Material Core).
     pub fn build_from_blueprint(
-        spec: &CharacterBlueprintSpec,
+        spec: &CharacterSpecIr,
         object_id: &str,
     ) -> Result<Self, String> {
-        let compiled = compile_character_blueprint(spec, object_id)?;
+        let compiled = compile_character_spec(spec, object_id)?;
         let mut scene = Self::from_construction_ir(&compiled.ir)?;
         scene.set_rig_script(&compiled.rig_script)?;
         scene.set_material_doc(&compiled.material_doc)?;
@@ -587,7 +587,7 @@ impl UnifiedScene {
         Ok(scene)
     }
 
-    /// Deterministic natural-language prompt planner -> data-driven [`CharacterBlueprintSpec`]
+    /// Deterministic natural-language prompt planner -> data-driven [`CharacterSpecIr`]
     /// + `CharacterActionSequence` -> full [`UnifiedScene`] (`MVC §2.1 & §3`).
     pub fn build_from_prompt(
         prompt: &str,
