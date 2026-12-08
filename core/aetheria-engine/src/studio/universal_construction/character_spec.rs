@@ -398,6 +398,10 @@ pub struct CharacterSpecIr {
     pub rig: AdaptiveRigSpec,
     #[serde(default)]
     pub style: VisualStyleSpec,
+    /// Optional style pack ID or workspace-relative `*.style.json` path (`aetheria.style/v1`)
+    /// driving render profile, NprV3 outline/shading, palette, face look, and continuous proportions.
+    #[serde(default, alias = "stylePack", skip_serializing_if = "Option::is_none")]
+    pub style_pack: Option<String>,
     /// Explicit ambiguity/uncertainty notes surfaced when interpreted from underspecified prompts.
     #[serde(default)]
     pub uncertainty_notes: Vec<String>,
@@ -413,6 +417,80 @@ pub struct CompiledCharacterSpec {
 }
 
 impl CharacterSpecIr {
+    /// Applies a data-driven [`aetheria_render::world_catalog::StylePackSpec`] onto this
+    /// character specification (continuous proportions, palette slots, outline/rim parameters)
+    /// without branching on style names.
+    pub fn apply_style_pack(&mut self, pack: &aetheria_render::world_catalog::StylePackSpec) {
+        self.identity.style = pack.id.clone();
+        self.style_pack = Some(pack.id.clone());
+        if let Some(ref po) = pack.proportions_override {
+            if let Some(htb) = po.head_to_body {
+                self.anatomy.head.head_to_body_ratio = htb as f64;
+            }
+            if let Some(hm) = po.height_m {
+                self.anatomy.height_m = hm as f64;
+            }
+        }
+        let hex_f64 = |key: &str| -> Option<[f64; 3]> {
+            pack.palette
+                .get(key)
+                .and_then(|h| aetheria_render::schema::parse_strict_hex_rgb(h).ok())
+                .map(|rgb| [rgb[0] as f64, rgb[1] as f64, rgb[2] as f64])
+        };
+        let pal = &mut self.appearance.palette;
+        if let Some(c) = hex_f64("skin") {
+            pal.skin = c;
+        }
+        if let Some(c) = hex_f64("hair") {
+            pal.hair = c;
+        }
+        if let Some(c) = hex_f64("eye_iris").or_else(|| {
+            pack.face_style
+                .as_ref()
+                .and_then(|fs| fs.iris_hex.as_deref().or(fs.iris_color.as_deref()))
+                .and_then(|h| aetheria_render::schema::parse_strict_hex_rgb(h).ok())
+                .map(|rgb| [rgb[0] as f64, rgb[1] as f64, rgb[2] as f64])
+        }) {
+            pal.iris = c;
+            pal.iris_dark = [c[0] * 0.45, c[1] * 0.45, c[2] * 0.55];
+        }
+        if let Some(c) = hex_f64("blush").or_else(|| {
+            pack.face_style
+                .as_ref()
+                .and_then(|fs| fs.blush_hex.as_deref())
+                .and_then(|h| aetheria_render::schema::parse_strict_hex_rgb(h).ok())
+                .map(|rgb| [rgb[0] as f64, rgb[1] as f64, rgb[2] as f64])
+        }) {
+            pal.blush = c;
+        }
+        if let Some(c) = hex_f64("dress_main").or_else(|| hex_f64("shirt")) {
+            pal.primary_cloth = c;
+        }
+        if let Some(c) = hex_f64("sleeve") {
+            pal.secondary_cloth = c;
+        }
+        if let Some(c) = hex_f64("leather").or_else(|| hex_f64("shoes")) {
+            pal.leather = c;
+        }
+        if let Some(c) = hex_f64("pants").or_else(|| hex_f64("leather_dark")) {
+            pal.pants = c;
+        }
+        if let Some(c) = hex_f64("metal") {
+            pal.metal = c;
+        }
+        if let Some(c) = hex_f64("belt") {
+            pal.trim_accent = c;
+        }
+        if let Some(ref npr) = pack.npr_v3_settings {
+            if let Some(ink) = npr.parsed_outline_ink_rgb() {
+                self.style.outline_color = [ink[0], ink[1], ink[2], 1.0];
+            }
+            if let Some(rim) = npr.rim_strength {
+                self.style.rim_strength = rim;
+            }
+        }
+    }
+
     /// Explicit neutral 17-part humanoid specification used strictly by integration tests
     /// (`AT-01..AT-12`) without relying on any hidden character preset catalog.
     pub fn neutral_humanoid_spec() -> Self {
@@ -467,6 +545,7 @@ impl CharacterSpecIr {
             },
             rig: AdaptiveRigSpec::default(),
             style: VisualStyleSpec::default(),
+            style_pack: None,
             uncertainty_notes: Vec::new(),
         }
     }
@@ -926,6 +1005,7 @@ pub fn interpret_prompt_to_character_spec(prompt: &str) -> Result<CharacterSpecI
         },
         rig: AdaptiveRigSpec::default(),
         style,
+        style_pack: None,
         uncertainty_notes: notes,
     };
     validate_character_spec(&spec)?;

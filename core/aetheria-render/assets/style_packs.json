@@ -100,6 +100,9 @@
         "browWeight": 0.72,
         "mouthWidth": 0.82,
         "mouthCurve": 0.65
+      },
+      "proportionsOverride": {
+        "headToBody": 4.7
       }
     }
   ]

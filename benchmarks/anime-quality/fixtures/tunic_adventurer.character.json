@@ -1,0 +1,108 @@
+{
+  "version": "1.0",
+  "description": "Young tunic adventurer with flared bordered tunic, puffed sleeves, waist belt, shoulder strap bag, boots, and layered hair strands",
+  "identity": {
+    "species": "biped_humanoid",
+    "presentation": "feminine",
+    "ageAppearance": "youth",
+    "style": "storybook_soft"
+  },
+  "anatomy": {
+    "heightM": 1.56,
+    "bodyMass": 0.94,
+    "muscularity": 0.14,
+    "postureHunchDeg": 0.0,
+    "asymmetryX": 0.0,
+    "armAbductionDeg": 24.0,
+    "head": {
+      "headToBodyRatio": 4.7,
+      "widthRatio": 1.08,
+      "depthRatio": 1.02,
+      "jawTaper": 0.78,
+      "snoutLength": 0.0,
+      "cranialCrest": 0.0
+    },
+    "torso": {
+      "shoulderWidthM": 0.34,
+      "waistWidthM": 0.24,
+      "pelvisWidthM": 0.30,
+      "chestDepthM": 0.19,
+      "spineLengthM": 0.0
+    },
+    "limbs": {
+      "armLengthRatio": 0.43,
+      "legLengthRatio": 0.49,
+      "thicknessScale": 0.92,
+      "handScale": 0.96,
+      "footScale": 1.04,
+      "tailLengthRatio": 0.0
+    }
+  },
+  "appearance": {
+    "hair": {
+      "volume": 1.16,
+      "backLengthRatio": 0.32,
+      "frontStrands": 5,
+      "sideStrands": true,
+      "twistedRearStrands": 2,
+      "crownRingNodes": 8
+    },
+    "garments": {
+      "upperHemDrop": 0.62,
+      "upperFlare": 1.72,
+      "hemPleats": 6,
+      "sleeveVolume": 0.72,
+      "metallicArmor": false,
+      "waistBand": true,
+      "drapedBackPanel": false,
+      "lowerBareLegs": true,
+      "footwearShaftRatio": 0.56,
+      "trimmedHem": true
+    },
+    "attachments": [
+      {
+        "id": "side_pouch",
+        "bone": "pelvis",
+        "offset": [0.18, -0.02, -0.08],
+        "dims": [0.09, 0.05, 0.11],
+        "materialSlot": "leather",
+        "shape": "rounded_volume"
+      }
+    ],
+    "palette": {
+      "skin": [0.957, 0.824, 0.796],
+      "hair": [0.941, 0.761, 0.612],
+      "iris": [0.184, 0.435, 0.816],
+      "irisDark": [0.082, 0.196, 0.440],
+      "blush": [0.965, 0.812, 0.776],
+      "primaryCloth": [0.286, 0.643, 0.580],
+      "secondaryCloth": [0.937, 0.878, 0.839],
+      "trimAccent": [0.875, 0.745, 0.380],
+      "leather": [0.608, 0.400, 0.322],
+      "metal": [0.776, 0.773, 0.788],
+      "cloak": [0.188, 0.400, 0.380],
+      "pants": [0.420, 0.298, 0.259],
+      "accentNodes": [
+        [0.95, 0.84, 0.36],
+        [0.95, 0.56, 0.62],
+        [0.46, 0.78, 0.84],
+        [0.96, 0.96, 0.94]
+      ]
+    }
+  },
+  "rig": {
+    "adaptive": true,
+    "required": true
+  },
+  "style": {
+    "facePreset": "anchored_visage_stylized",
+    "outlineColor": [0.169, 0.098, 0.063, 1.0],
+    "outlineWidth": 0.0018,
+    "shadowTint": [0.78, 0.75, 0.76],
+    "shadeToony": 0.94,
+    "shadeShift": -0.02,
+    "rimStrength": 0.12,
+    "normalScale": 0.08,
+    "backgroundColor": [0.98, 0.97, 0.95, 1.0]
+  }
+}

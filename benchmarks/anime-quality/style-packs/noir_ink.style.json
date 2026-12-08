@@ -1,0 +1,49 @@
+{
+  "schema": "aetheria.style/v1",
+  "id": "noir_ink",
+  "renderProfile": "npr_v3",
+  "painterlyStrength": 0.0,
+  "nprV3Settings": {
+    "outlineWidthPx": 1.5,
+    "outlineWidthScale": 1.6,
+    "outlineInkHex": "#0b3b24",
+    "shadeSteps": 3,
+    "rimStrength": 0.72,
+    "creaseDeg": 45.0,
+    "albedoEdgeThresh": 0.12
+  },
+  "stagePreset": "studio_putih",
+  "palette": {
+    "dress_main": "#26334a",
+    "dress_shade": "#151d2c",
+    "sleeve": "#d4d8df",
+    "skin": "#e8dcd4",
+    "blush": "#c9a8a8",
+    "hair": "#1b202e",
+    "leather": "#2e2528",
+    "leather_dark": "#1a1518",
+    "belt": "#4c566a",
+    "metal": "#b8c0cc",
+    "eye_iris": "#209c56",
+    "shirt": "#26334a",
+    "pants": "#1a1518",
+    "shoes": "#2e2528"
+  },
+  "faceStyle": {
+    "eyeWidthFrac": 0.090,
+    "eyeHeightFrac": 0.032,
+    "irisRatio": 0.44,
+    "irisHex": "#209c56",
+    "highlightCount": 0,
+    "lidInkHex": "#0b3b24",
+    "lidWeight": 1.35,
+    "lashWeight": 0.0,
+    "blushStrength": 0.0,
+    "browWeight": 1.3,
+    "mouthWidth": 1.15,
+    "mouthCurve": -0.35
+  },
+  "proportionsOverride": {
+    "headToBody": 7.0
+  }
+}

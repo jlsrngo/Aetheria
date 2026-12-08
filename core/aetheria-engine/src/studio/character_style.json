@@ -41,6 +41,20 @@
         "metal":   { "shadeL": 0.78, "shadeChroma": 0.90, "shadeHueDeg": -2.0,  "shift":  0.00, "toony": 0.88, "rimStrength": 0.65, "rimPower": 2.2 },
         "solid":   { "shadeL": 0.75, "shadeChroma": 1.04, "shadeHueDeg": -6.0,  "shift": -0.02, "toony": 0.84, "rimStrength": 0.30, "rimPower": 3.2 }
       }
+    },
+    "storybook_soft": {
+      "lightDir": [-0.35, 0.62, 0.70],
+      "bg": [0.98, 0.97, 0.95, 1.0],
+      "facePlacement": { "yMinFrac": 0.24, "yMaxFrac": 0.76, "xHalfFrac": 0.43 },
+      "targetRatios": { "headJawMax": 0.70, "handHeadMin": 0.22, "handHeadMax": 0.46 },
+      "materials": {
+        "skin":    { "shadeL": 0.86, "shadeChroma": 1.06, "shadeHueDeg": 4.0,   "shift": -0.02, "toony": 0.94, "rimStrength": 0.12, "rimPower": 4.2 },
+        "hair":    { "shadeL": 0.80, "shadeChroma": 1.04, "shadeHueDeg": -5.0,  "shift": -0.02, "toony": 0.94, "rimStrength": 0.14, "rimPower": 4.0 },
+        "cloth":   { "shadeL": 0.76, "shadeChroma": 1.05, "shadeHueDeg": -6.0,  "shift": -0.02, "toony": 0.95, "rimStrength": 0.10, "rimPower": 4.5 },
+        "leather": { "shadeL": 0.74, "shadeChroma": 1.02, "shadeHueDeg": -4.0,  "shift": -0.02, "toony": 0.94, "rimStrength": 0.12, "rimPower": 4.2 },
+        "metal":   { "shadeL": 0.82, "shadeChroma": 0.92, "shadeHueDeg": -2.0,  "shift":  0.00, "toony": 0.92, "rimStrength": 0.25, "rimPower": 3.2 },
+        "solid":   { "shadeL": 0.80, "shadeChroma": 1.02, "shadeHueDeg": -4.0,  "shift": -0.02, "toony": 0.94, "rimStrength": 0.12, "rimPower": 4.2 }
+      }
     }
   }
 }

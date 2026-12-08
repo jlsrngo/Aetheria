@@ -212,7 +212,7 @@ impl Default for RigProportions {
 /// Continuous, data-driven proportional overrides for [`RigProportions`].
 /// Allows driving any skeleton scale, head-to-body ratio, or individual bone length
 /// directly from specification data without fixed preset profiles.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RigProportionsOverride {
     #[serde(default, alias = "height_m")]

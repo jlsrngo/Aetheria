@@ -20,7 +20,12 @@ use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, z_up_to_
 use aetheria_render::parametric::hullyeah_bridge::{
     hullyeah_condition_forma_mesh, ConditioningOp, ConditioningProvenance,
 };
-use aetheria_render::renderer::{DrawItem, DrawKind, RigRenderer, TextureColorSpace};
+use aetheria_render::renderer::{
+    DrawItem, DrawKind, RenderProfile, RigRenderer, TextureColorSpace,
+};
+use aetheria_render::schema::NprV3Settings;
+use aetheria_render::world_catalog::{resolve_style_pack, StylePackSpec};
+use aetheria_render::FaceLook;
 use aetheria_render::rig_core_bridge::{
     build_skinned_mesh_data_with_poses, export_arbitrary_rig_glb_with_materials_and_animation,
     export_evaluated_parts_glb_bytes, EvaluatedGlbPart, RigGlbAnimationClip,
@@ -207,6 +212,14 @@ pub struct UnifiedScene {
     pub motion_phase_tags: Vec<String>,
     /// Data-driven visual/outline/toon style profile consumed by the renderer (`RENDER.md`).
     pub visual_style: VisualStyleSpec,
+    /// Optional style pack ID resolved via `world_catalog::resolve_style_pack`.
+    pub style_id: Option<String>,
+    /// Optional render profile override supplied by an applied style pack.
+    pub render_profile: Option<RenderProfile>,
+    /// Optional NprV3 outline/shading settings supplied by an applied style pack.
+    pub npr_v3_settings: Option<NprV3Settings>,
+    /// Optional continuous facial style parameters resolved from the active style pack.
+    pub face_look: Option<FaceLook>,
 }
 
 fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
@@ -277,6 +290,10 @@ impl UnifiedScene {
             bone_keyframes: Vec::new(),
             motion_phase_tags: Vec::new(),
             visual_style: VisualStyleSpec::default(),
+            style_id: None,
+            render_profile: None,
+            npr_v3_settings: None,
+            face_look: None,
         })
     }
 
@@ -332,6 +349,10 @@ impl UnifiedScene {
             bone_keyframes: Vec::new(),
             motion_phase_tags: Vec::new(),
             visual_style: VisualStyleSpec::default(),
+            style_id: None,
+            render_profile: None,
+            npr_v3_settings: None,
+            face_look: None,
         })
     }
 
@@ -352,21 +373,103 @@ impl UnifiedScene {
 
     /// Builds a complete articulated character from any validated, generative
     /// [`CharacterSpecIr`] (Construction -> Forma -> Adaptive Rig Core -> Material Core).
+    /// When `spec.style_pack` is set, resolves that style pack (embedded ID or `*.style.json`)
+    /// and applies all 4 data paths (render, material, face, proportions) before compilation.
     /// Returns an explicit `[CHECK]` error on invalid/incomplete specifications (zero silent fallback).
     pub fn build_from_spec(
         spec: &CharacterSpecIr,
         object_id: &str,
     ) -> Result<Self, String> {
-        let compiled = compile_character_spec(spec, object_id)?;
+        let style_ref = spec.style_pack.clone();
+        Self::build_from_spec_with_style(spec, object_id, style_ref.as_deref(), None)
+    }
+
+    /// Builds a character from [`CharacterSpecIr`] while applying an optional data-driven
+    /// style pack (`style_ref`: embedded ID or isolated `*.style.json` path) across all four
+    /// data paths (render pack, material shade table, continuous `FaceLook`, continuous proportions).
+    pub fn build_from_spec_with_style(
+        spec: &CharacterSpecIr,
+        object_id: &str,
+        style_ref: Option<&str>,
+        project_root: Option<&std::path::Path>,
+    ) -> Result<Self, String> {
+        let mut effective_spec = spec.clone();
+        let resolved_pack = if let Some(sr) = style_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            let pack = resolve_style_pack(sr, project_root)?;
+            effective_spec.apply_style_pack(&pack);
+            Some(pack)
+        } else {
+            None
+        };
+        let compiled = compile_character_spec(&effective_spec, object_id)?;
         let mut scene = Self::from_construction_ir(&compiled.ir)?;
         scene.set_rig_script(&compiled.rig_script)?;
         scene.set_material_doc(&compiled.material_doc)?;
         scene.visual_style = compiled.style;
+        if let Some(pack) = resolved_pack {
+            scene.apply_resolved_style_pack(&pack)?;
+        }
         scene.enable_jolt_ground_physics(0.0);
         for (cid, pbone) in &compiled.cloth_parts {
             let _ = scene.attach_cloth_entity(cid, pbone, 0.20)?;
         }
         Ok(scene)
+    }
+
+    /// Resolves and applies an embedded style pack ID or workspace `*.style.json` path onto this scene.
+    pub fn apply_style_pack(
+        &mut self,
+        style_ref: &str,
+        project_root: Option<&std::path::Path>,
+    ) -> Result<StylePackSpec, String> {
+        let pack = resolve_style_pack(style_ref, project_root)?;
+        self.apply_resolved_style_pack(&pack)?;
+        Ok(pack)
+    }
+
+    fn apply_resolved_style_pack(&mut self, pack: &StylePackSpec) -> Result<(), String> {
+        self.style_id = Some(pack.id.clone());
+        if let Some(ref prof) = pack.render_profile {
+            let rp = match prof.trim().to_ascii_lowercase().as_str() {
+                "npr_v3" | "nprv3" | "v3" => RenderProfile::NprV3,
+                "legacy" => RenderProfile::Legacy,
+                _ => RenderProfile::NprV2,
+            };
+            self.render_profile = Some(rp);
+        }
+        if pack.npr_v3_settings.is_some() {
+            self.npr_v3_settings = pack.npr_v3_settings.clone();
+        }
+        if let Some(ref npr) = pack.npr_v3_settings {
+            if let Some(ink) = npr.parsed_outline_ink_rgb() {
+                self.visual_style.outline_color = [ink[0], ink[1], ink[2], 1.0];
+            }
+            if let Some(rim) = npr.rim_strength {
+                self.visual_style.rim_strength = rim;
+            }
+        }
+        if let Some(ref fs) = pack.face_style {
+            self.face_look = Some(fs.to_face_look());
+        }
+        // Optional material-style lookup in `character_style.json` (explicit reference must exist)
+        if let Some(ref ms) = pack.material_style {
+            let entry = crate::studio::character_style::resolve_style_entry(Some(ms))?;
+            self.visual_style.background_color = entry.bg;
+            if let Some(cloth) = entry.materials.get("cloth") {
+                self.visual_style.shade_toony = cloth.toony;
+                self.visual_style.shade_shift = cloth.shift;
+            }
+        } else if let Ok(entry) = crate::studio::character_style::resolve_style_entry(Some(&pack.id))
+        {
+            self.visual_style.background_color = entry.bg;
+            if let Some(cloth) = entry.materials.get("cloth") {
+                self.visual_style.shade_toony = cloth.toony;
+                self.visual_style.shade_shift = cloth.shift;
+            }
+        } else if pack.stage_preset.as_deref() == Some("studio_putih") {
+            self.visual_style.background_color = [0.98, 0.97, 0.95, 1.0];
+        }
+        Ok(())
     }
 
     /// Builds a neutral 17-part articulated humanoid fixture (`AT-01..AT-12`) from an explicit
@@ -2210,6 +2313,12 @@ impl UnifiedScene {
             });
         }
 
+        if let Some(rp) = self.render_profile {
+            renderer.set_render_profile(rp);
+        }
+        if self.npr_v3_settings.is_some() {
+            renderer.set_npr_v3_settings(self.npr_v3_settings.clone());
+        }
         let rgba = renderer.render_frame_rgba(
             width,
             height,

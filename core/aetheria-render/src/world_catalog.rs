@@ -261,6 +261,10 @@ pub struct StylePackSpec {
     pub palette: BTreeMap<String, String>,
     #[serde(default)]
     pub face_style: Option<StyleFaceSpec>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub proportions_override: Option<crate::skeleton::RigProportionsOverride>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub material_style: Option<String>,
 }
 
 impl StylePackSpec {
@@ -283,6 +287,22 @@ impl StylePackSpec {
         }
         if let Some(ref fs) = self.face_style {
             fs.validate()?;
+        }
+        if let Some(ref po) = self.proportions_override {
+            if let Some(htb) = po.head_to_body {
+                if !htb.is_finite() || !(1.5..=12.0).contains(&htb) {
+                    return Err(format!(
+                        "[CHECK] style.proportionsOverride.headToBody={htb} must be in 1.5..=12.0"
+                    ));
+                }
+            }
+            if let Some(hm) = po.height_m {
+                if !hm.is_finite() || !(0.2..=4.0).contains(&hm) {
+                    return Err(format!(
+                        "[CHECK] style.proportionsOverride.heightM={hm} must be in 0.2..=4.0"
+                    ));
+                }
+            }
         }
         Ok(())
     }
@@ -369,21 +389,27 @@ pub fn apply_style_pack_to_spec(
     if spec.stage.preset.is_none() && pack.stage_preset.is_some() {
         spec.stage.preset = pack.stage_preset;
     }
-    if !pack.palette.is_empty() || pack.face_style.is_some() {
+    if !pack.palette.is_empty() || pack.face_style.is_some() || pack.proportions_override.is_some()
+    {
         for actor in &mut spec.actors {
-            let mut ov = actor.style_override.clone().unwrap_or_default();
-            for (slot, hex) in &pack.palette {
-                ov.palette
-                    .entry(slot.clone())
-                    .or_insert_with(|| hex.clone());
-            }
-            if let Some(ref pack_face) = pack.face_style {
-                match ov.face_style {
-                    None => ov.face_style = Some(pack_face.clone()),
-                    Some(ref mut existing) => existing.merge_missing(pack_face),
+            if !pack.palette.is_empty() || pack.face_style.is_some() {
+                let mut ov = actor.style_override.clone().unwrap_or_default();
+                for (slot, hex) in &pack.palette {
+                    ov.palette
+                        .entry(slot.clone())
+                        .or_insert_with(|| hex.clone());
                 }
+                if let Some(ref pack_face) = pack.face_style {
+                    match ov.face_style {
+                        None => ov.face_style = Some(pack_face.clone()),
+                        Some(ref mut existing) => existing.merge_missing(pack_face),
+                    }
+                }
+                actor.style_override = Some(ov);
             }
-            actor.style_override = Some(ov);
+            if actor.proportions_override.is_none() && pack.proportions_override.is_some() {
+                actor.proportions_override = pack.proportions_override.clone();
+            }
         }
     }
     Ok(())
