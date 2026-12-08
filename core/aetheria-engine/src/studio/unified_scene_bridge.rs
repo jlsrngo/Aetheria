@@ -142,6 +142,7 @@ pub struct UnifiedBuildResponse {
     pub scene_id: String,
     pub object_id: String,
     pub duration_sec: f32,
+    pub sequence: CharacterActionSequence,
     pub entities: Vec<UnifiedEntitySummary>,
     pub rig_hygiene: RigHygieneReport,
     pub cloth_bindings: Vec<ClothBindingSpec>,
@@ -261,6 +262,7 @@ pub struct UnifiedEditResponse {
     pub scene_id: String,
     pub duration_sec: f32,
     pub entities: Vec<UnifiedEntitySummary>,
+    pub cloth_bindings: Vec<ClothBindingSpec>,
     pub baked_material_count: usize,
     pub motion_frame_count: usize,
 }
@@ -452,6 +454,7 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
             scene_id: scene_id.clone(),
             object_id: scene.object_id.clone(),
             duration_sec: scene.motion_duration_s,
+            sequence: seq,
             entities,
             rig_hygiene,
             cloth_bindings,
@@ -959,7 +962,16 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                         m.roughness = rgh.clamp(0.04, 1.0);
                     }
                 }
-                // Also update MaterialSystem live if preset or color changed so re-baking honors edits
+                // Ensure UVs exist before baking Material Core textures (e.g. if scene was built with bakeMaterials=false)
+                let missing_uvs = poly.faces.is_empty()
+                    || poly
+                        .faces
+                        .iter()
+                        .any(|f| f.uvs.is_empty() || f.uvs.len() != f.verts.len());
+                if missing_uvs {
+                    let _ = forma_core::uv::unwrap_lscm(&mut poly, 45.0, 0.015);
+                }
+                // Update MaterialSystem live & propagate explicit roughness/metallic overrides into baked ORM channels
                 let new_color = poly
                     .materials
                     .first()
@@ -988,16 +1000,44 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                 let mut patch_sys = material_lang::MaterialSystem::new();
                 let registry = material_core::PresetRegistry::builtin();
                 if material_lang::eval_material_doc(&mut patch_sys, &registry, &patch_doc.to_string()).is_ok() {
-                    if let Ok(Some(maps)) = crate::studio::forma_texture_painter::bake_part_with_material_system(
-                        eid,
-                        scene.entities.get(eid).and_then(|e| e.rig_group.as_deref()),
-                        &poly,
-                        [new_color[0], new_color[1], new_color[2], 1.0],
-                        &patch_sys,
-                        &registry,
-                    ) {
+                    if let Ok(Some((mut maps, toon_ov))) =
+                        crate::studio::forma_texture_painter::bake_part_with_material_system(
+                            eid,
+                            scene.entities.get(eid).and_then(|e| e.rig_group.as_deref()),
+                            &poly,
+                            [new_color[0], new_color[1], new_color[2], 1.0],
+                            &patch_sys,
+                            &registry,
+                        )
+                    {
                         if req.rebake_material {
-                            scene.baked_materials.insert(eid.clone(), maps);
+                            // Remap linear ORM G (roughness) & B (metallic) around explicit slider overrides
+                            // while preserving procedural micro-variation and AO (R).
+                            let px_count = maps.orm.pixels.len() / 4;
+                            if px_count > 0 && (mat_edit.roughness.is_some() || mat_edit.metallic.is_some()) {
+                                let (mut sum_g, mut sum_b) = (0.0f32, 0.0f32);
+                                for px in maps.orm.pixels.chunks_exact(4) {
+                                    sum_g += px[1] as f32 / 255.0;
+                                    sum_b += px[2] as f32 / 255.0;
+                                }
+                                let mean_g = sum_g / (px_count as f32);
+                                let mean_b = sum_b / (px_count as f32);
+                                for px in maps.orm.pixels.chunks_exact_mut(4) {
+                                    if let Some(target_r) = mat_edit.roughness {
+                                        let cur_g = px[1] as f32 / 255.0;
+                                        let next_g = ((cur_g - mean_g) * 0.35 + target_r.clamp(0.04, 1.0))
+                                            .clamp(0.04, 1.0);
+                                        px[1] = (next_g * 255.0).round() as u8;
+                                    }
+                                    if let Some(target_m) = mat_edit.metallic {
+                                        let cur_b = px[2] as f32 / 255.0;
+                                        let next_b = ((cur_b - mean_b) * 0.25 + target_m.clamp(0.0, 1.0))
+                                            .clamp(0.0, 1.0);
+                                        px[2] = (next_b * 255.0).round() as u8;
+                                    }
+                                }
+                            }
+                            scene.baked_materials.insert(eid.clone(), (maps, toon_ov));
                         }
                     }
                 } else {
@@ -1024,6 +1064,18 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                         ent.bounds = (mn, mx);
                     }
                 }
+                // Resync XPBD soft-body & Studio ClothBindingSpec when a cloth entity's geometry changes!
+                let transform_edited =
+                    req.translate.is_some() || req.rotate_deg.is_some() || req.scale.is_some();
+                if transform_edited {
+                    if let Some(parent_bone) = scene
+                        .cloth_bindings
+                        .get(eid)
+                        .map(|c| c.parent_bone.clone())
+                    {
+                        let _ = scene.attach_cloth_entity(eid, &parent_bone, 0.20)?;
+                    }
+                }
             }
         }
 
@@ -1037,10 +1089,12 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
         }
 
         let entities = summarize_entities(scene);
+        let cloth_bindings: Vec<ClothBindingSpec> = scene.cloth_bindings.values().cloned().collect();
         Ok(UnifiedEditResponse {
             scene_id: req.scene_id,
             duration_sec: scene.motion_duration_s,
             entities,
+            cloth_bindings,
             baked_material_count: scene.baked_materials.len(),
             motion_frame_count,
         })
@@ -1116,6 +1170,13 @@ mod tests {
         assert!(!build_json["data"]["clothBindings"][0]["pinnedVertices"].as_array().unwrap().is_empty());
         assert!(!build_json["data"]["clothBindings"][0]["restPositionsYup"].as_array().unwrap().is_empty());
         assert!(!build_json["data"]["clothBindings"][0]["indices"].as_array().unwrap().is_empty());
+        assert!(
+            !build_json["data"]["sequence"]["sequence"].as_array().unwrap().is_empty(),
+            "build response must return active compiled CharacterActionSequence"
+        );
+        let cloak_y0 = build_json["data"]["clothBindings"][0]["restPositionsYup"][0][1]
+            .as_f64()
+            .unwrap();
 
         // 2. Evaluate at t=0.0 and t=1.5 with Jolt physics + XPBD cloth stepping
         let eval_payload = serde_json::json!({
@@ -1214,18 +1275,18 @@ mod tests {
             "center viewport ray must pick a 3D character entity: {pick_json}"
         );
 
-        // 3d. Live Transform Gizmo + Material Parameter Edit + Action Track Edit
+        // 3d. Live Transform Gizmo (resyncs XPBD cloth!) + Material ORM Re-Bake (with UV unwrap)
         let edit_payload = serde_json::json!({
             "sceneId": scene_id,
             "entityId": "cloak",
-            "translate": [0.0, 0.02, 0.0],
+            "translate": [0.0, 0.12, 0.0],
             "material": {
                 "baseColor": [0.15, 0.45, 0.82],
-                "metallic": 0.2,
-                "roughness": 0.35,
+                "metallic": 0.80,
+                "roughness": 0.25,
                 "preset": "draped_weave"
             },
-            "rebakeMaterial": false
+            "rebakeMaterial": true
         });
         let (st_edit, _, body_edit) = handle_local_request(
             "POST",
@@ -1243,7 +1304,26 @@ mod tests {
             .find(|e| e["id"] == "cloak")
             .expect("cloak entity after edit");
         assert!(cloak_after["meshRevision"].as_u64().unwrap() >= 2);
-        assert!((cloak_after["roughness"].as_f64().unwrap() - 0.35).abs() < 1e-3);
+        assert!((cloak_after["roughness"].as_f64().unwrap() - 0.25).abs() < 1e-3);
+        assert_eq!(cloak_after["hasBakedMaterial"], true);
+        let cloak_y1 = edit_json["data"]["clothBindings"][0]["restPositionsYup"][0][1]
+            .as_f64()
+            .unwrap();
+        assert!(
+            (cloak_y1 - cloak_y0 - 0.12).abs() < 0.02,
+            "Transform gizmo on cloth entity must resync XPBD/ClothBindingSpec rest mesh (y0={cloak_y0:.3}, y1={cloak_y1:.3})"
+        );
+        // Verify baked ORM map channels G (roughness ~0.25) & B (metallic ~0.80) reflect Material Inspector overrides
+        {
+            let reg = super::scene_registry().lock().unwrap();
+            let sc = reg.get(&scene_id).unwrap();
+            let (maps, _) = sc.baked_materials.get("cloak").expect("rebaked cloak maps");
+            let n = (maps.orm.pixels.len() / 4).max(1) as f32;
+            let mean_g: f32 = maps.orm.pixels.chunks_exact(4).map(|p| p[1] as f32 / 255.0).sum::<f32>() / n;
+            let mean_b: f32 = maps.orm.pixels.chunks_exact(4).map(|p| p[2] as f32 / 255.0).sum::<f32>() / n;
+            assert!((mean_g - 0.25).abs() < 0.08, "ORM roughness channel must reflect edit (mean_g={mean_g:.3})");
+            assert!((mean_b - 0.80).abs() < 0.08, "ORM metallic channel must reflect edit (mean_b={mean_b:.3})");
+        }
 
         // 4. Export validated GLB bytes
         let export_payload = serde_json::json!({

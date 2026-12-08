@@ -147,6 +147,9 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         sequence: cleanPrompt ? undefined : actionSequence,
       });
       setScene(built);
+      if (built.sequence && built.sequence.sequence.length > 0) {
+        setActionSequence(built.sequence);
+      }
       setSelectedEntityId(built.entities[0]?.id ?? null);
       clothSolverRef.current?.adapter.dispose();
       clothSolverRef.current = null;
@@ -381,9 +384,25 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       const res = await editUnifiedScene(payload);
       setScene((prev) =>
         prev
-          ? { ...prev, entities: res.entities, bakedMaterialCount: res.bakedMaterialCount }
+          ? {
+              ...prev,
+              entities: res.entities,
+              clothBindings: res.clothBindings ?? prev.clothBindings,
+              bakedMaterialCount: res.bakedMaterialCount,
+            }
           : prev
       );
+      if (res.clothBindings && res.clothBindings.length > 0) {
+        clothSolverRef.current?.adapter.dispose();
+        const solver = createClothPreviewSolver(res.clothBindings[0]);
+        clothSolverRef.current = solver;
+        setClothBackendLabel(solver.adapter.backend);
+        void solver.adapter.initWebGPU().then((ok) => {
+          if (ok && clothSolverRef.current === solver) {
+            setClothBackendLabel(solver.adapter.backend);
+          }
+        });
+      }
       setRenderBump((n) => n + 1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Transform gizmo gagal");

@@ -86,6 +86,7 @@ export interface UnifiedEditResponse {
   sceneId: string;
   durationSec: number;
   entities: UnifiedEntitySummary[];
+  clothBindings?: RawClothBindingSpec[];
   bakedMaterialCount: number;
   motionFrameCount: number;
 }
@@ -127,6 +128,7 @@ export interface UnifiedBuildResponse {
   sceneId: string;
   objectId: string;
   durationSec: number;
+  sequence?: CharacterActionSequence;
   entities: UnifiedEntitySummary[];
   rigHygiene: RigHygieneReport;
   clothBindings: RawClothBindingSpec[];

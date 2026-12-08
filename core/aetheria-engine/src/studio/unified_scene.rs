@@ -1834,14 +1834,24 @@ impl UnifiedScene {
                 };
                 if let Some(rname) = root_name {
                     if let Some(root_bone) = rig.skeleton.bones.get_mut(&rname) {
-                        // Authoritative Jolt ground plane height & horizontal displacement -> Forma Z-up
+                        // Authoritative Jolt ground plane height & horizontal displacement -> Forma Z-up.
+                        // Always enforce anti-penetration / elevated floor lift (`dz > 0`); only pull
+                        // downward (`dz < 0`) when the Jolt floor itself is lowered below rest and landed,
+                        // so normal swing/jump foot lift above y=0 is never snapped down.
                         let target_foot_z = ch.foot_y();
                         let jolt_dx = ch.position.x - self.jolt_origin_xz[0];
                         let jolt_dy = -(ch.position.z - self.jolt_origin_xz[1]);
                         if lowest_z.is_finite() {
                             let dz = target_foot_z - lowest_z;
-                            if self.jolt_ground_y.is_some() && dz.abs() > 1e-4 {
-                                root_bone.local_pos.z += dz;
+                            if let Some(gy) = self.jolt_ground_y {
+                                if dz > 1e-4 {
+                                    root_bone.local_pos.z += dz;
+                                } else if dz < -1e-4
+                                    && gy < -1e-3
+                                    && ch.ground_state == GroundState::OnGround
+                                {
+                                    root_bone.local_pos.z += dz;
+                                }
                             }
                         }
                         if jolt_dx.abs() > 1e-4 || jolt_dy.abs() > 1e-4 {
