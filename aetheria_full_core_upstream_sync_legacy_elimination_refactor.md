@@ -507,10 +507,10 @@ Jika ditemukan dependency Wrong Nebula lain di dalam Aetheria, tambahkan ke daft
 
 | Core | Upstream Repo | Baseline Pin | Live HEAD (2026-12-08) | Action Taken | Current Repo Status |
 |---|---|---|---|---|---|
-| **Sculta** | `wrong-nebula/sculta.git` (`main`) | `badf9ba` | `afcc929` (+32 commits) | Queued next in Document 2 (`aetheria_sculta_full_integration_audit (1).md`) with full 17-patch / 30-overlay reconciliation & WASM rebuild | Pending Document 2 (immediate next phase) |
+| **Sculta** | `wrong-nebula/sculta.git` (`main`) | `badf9ba` | `afcc929` (+32 commits; later non-vendored MCP-only PR #361 `61123a3` observed) | **Synced & reconciled** `core/forma-{core,lang}` (`87d97a15`) preserving all 17 patches & 30 overlays, updated `edge.mjs` (`cb30e01`), rebuilt `apps/public/wasm/forma.wasm`, updated lockfiles & `ATTRIBUTION.md` | **Synced (`afcc929`)** |
 | **Hullyeah** | `wrong-nebula/hullyeah.git` (`main`) | `5813da5` | `5813da5` (0 behind) | Verified exact parity (`upstream-manager --validate`) | **Up to date** |
 | **BoneDry** | `wrong-nebula/bonedry.git` (`main`) | `2824f3b` | `a2cc208` (+5 commits) | **Synced** `core/bonedry-{core,bind,lint,solve}` + added `bonedry-solve` dep to `bonedry-lint` + updated `ATTRIBUTION.md` & `upstream.lock.json` (`de3b8602`) | **Synced (`a2cc208`)** |
-| **Jolteon** | `wrong-nebula/jolteon.git` (`main`) | `b8679b9` | `bc350ee` (+4 commits) | **Synced** `core/jolteon-{ir,bvh,cpu}` (volumetric fog, god rays, custom HDRI env maps, programmable shaders, filmic LUT, BVH4) + updated `ATTRIBUTION.md`, `jolteon_bridge.rs` & `upstream.lock.json` (`f13bd61c`) | **Synced (`bc350ee`)** |
+| **Jolteon** | `wrong-nebula/jolteon.git` (`main`) | `b8679b9` | `138fa41` (+5 commits) | **Synced** `core/jolteon-{ir,bvh,cpu}` (`bc350ee` in `f13bd61c`: volumetric fog, god rays, custom HDRI env maps, programmable shaders, filmic LUT, BVH4) + reconciled non-vendored docs/benchmarks commit `138fa41` (`e579faf3`) | **Synced (`138fa41`)** |
 | **JoltPhysics** | `wrong-nebula/JoltPhysics.git` (`master`) | `33df8bc` | `33df8bc` (0 behind) | Pure-Rust clean-room port in `core/motion-core/src/{jolt_physics,xpbd_softbody}.rs` verified up to date | **Up to date** |
 | **tinyNeDO** | `wrong-nebula/tinyNeDO.git` (`main`) | `2299e4c` | `7e0f805` (+13 commits) | Audited full diff: 0 changes in `engine.ts`, `shaders/*.wgsl`, `weights/` (all 13 commits touched native C++/Vulkan demo & `tinynedo-three` npm packaging). Updated `AETHERIA-PROVENANCE.md` & `upstream.lock.json` (`de3b8602`) | **Audited & Synced (`7e0f805`)** |
 | **Loverocks** | `wrong-nebula/loverocks.git` (`main`) | `2b0d00c` | `2b0d00c` (0 behind) | Adapted port in `core/forma-core/src/{enhanced/sdf.rs, deform.rs}` verified up to date | **Up to date** |
@@ -549,13 +549,33 @@ Jika ditemukan dependency Wrong Nebula lain di dalam Aetheria, tambahkan ke daft
 - `cargo test -p aetheria-engine --lib forma_texture_painter -j 1` -> **PASS** (1/1)
 - `cargo test -p aetheria-engine --test universal_pipeline_e2e --test unified_kernel_e2e --test runtime_authority_and_character_benchmark_e2e -j 1` -> **PASS** (6/6, including expanded single-authority anti-regression guards in `single_3d_runtime_architecture_guard_and_cross_kernel_causality`)
 - `cargo check -p aetheria-engine --examples -j 1` -> **PASS**
+- `cargo check --workspace --tests -j 1` (all 22 workspace crates) -> **PASS**
+- `cargo test -p forma-core --lib --test issue_regressions --test regression_fixes --test feature_extraction --test enhanced_boolean_tests --test enhanced_loft_tests --test enhanced_sheet_tests --test enhanced_remesh_tests --test surface_signals_tests -j 1` -> **PASS** (incl. 50 unit tests + all 15 `mesh::weld_tests`)
+- `cargo test -p forma-lang -p forma-print -j 1` -> **PASS** (incl. `forma-print` 77/77, `thread_resolution`, `audit_regressions`, `lang_expressiveness`)
+- `cargo test -p material-core -p material-lang -p hullyeah-core -j 1` -> **PASS** (`hullyeah-core` 37/37, `material-core` + `material-lang` 22/22)
+- `cargo test -p aetheria-render --test material_contract_tests --test m6_visual_regression -j 1` -> **PASS** (7/7 + 1/1)
+- `npm run typecheck` & `npm run build` -> **PASS** (0 TS errors, Vite production bundle clean)
+- `npx vitest run` (in `apps/`) -> **PASS** (**45/45 files, 168/168 tests**, including `formaRuntime.test.ts` 4/4 against rebuilt `apps/public/wasm/forma.wasm`)
+- `node --test scripts/upstream-manager.test.mjs` -> **PASS** (12/12)
+- `node scripts/upstream-manager.mjs --validate` -> **PASS** (`sources=8`, `forma-sync --check OK: pin=afcc929 crates=4 files=102 patched=17 overlays=30`)
 
 ## Phase 10 — Acceptance Criteria Checklist
 
 - [x] Inventory seluruh core & legacy selesai berbasis source code aktual.
 - [x] Semua repo upstream Wrong Nebula + TextureCraft teraudit terhadap live remote (`git ls-remote` + local diffs).
-- [x] BoneDry (`a2cc208`), Jolteon (`bc350ee`), tinyNeDO (`7e0f805`), TextureCraft (`0.7.2` / `13aef207`) disinkronkan; Hullyeah (`5813da5`), JoltPhysics (`33df8bc`), Loverocks (`2b0d00c`) terverifikasi up-to-date.
-- [ ] Sculta (`badf9ba` → `afcc929`) + WASM rebuild + CI Final Gate + semantic `upstream-manager.mjs` *(executing immediately next in Document 2; will be checked off in final cross-document audit)*.
+- [x] BoneDry (`a2cc208`), Jolteon (`138fa41`), tinyNeDO (`7e0f805`), TextureCraft (`0.7.2` / `13aef207`), dan Sculta (`afcc929`) disinkronkan; Hullyeah (`5813da5`), JoltPhysics (`33df8bc`), Loverocks (`2b0d00c`) terverifikasi up-to-date.
+- [x] Sculta (`badf9ba` → `afcc929`) + WASM rebuild (`apps/public/wasm/forma.wasm`) + CI Final Gate (`8697d5da`) + semantic `upstream-manager.mjs` (`cedeb1cb`) selesai dan terverifikasi end-to-end.
 - [x] Implementasi rigging/GVB/CoR/FABRIK/physics/material duplikat & legacy dibersihkan dan semua caller dimigrasi ke single authority.
 - [x] Single-authority anti-regression guard tests ditambahkan dan lulus.
-- [x] `docs/RUNTIME-AUTHORITY.md`, `upstream/manifests/upstream.lock.json`, dan seluruh `ATTRIBUTION.md` diperbarui sesuai source code aktual.
+- [x] `docs/RUNTIME-AUTHORITY.md`, `upstream/manifests/{upstream,sculta}.lock.json`, `core/forma-upstream.lock.json`, `core/forma-patches/*.patch`, dan seluruh `ATTRIBUTION.md` diperbarui sesuai source code aktual.
+
+### Commits Pushed to `origin/main`
+- `f13bd61c` — `chore(jolteon): sync vendored jolteon-{ir,bvh,cpu} crates from b8679b9 to bc350ee`
+- `de3b8602` — `chore(upstream): sync bonedry to a2cc208 and reconcile tinyNeDO 7e0f805 & texturecraft 0.7.2`
+- `0baab57c` — `refactor(rig,motion): delegate GVB/CoR/FABRIK/heat weights to single authorities and prune unused deps`
+- `ce97444e` — `refactor(motion,render,material): consolidate secondary physics in motion-core, remove legacy noun material fallbacks, add single-authority guards`
+- `61a05f52` — `docs(architecture): record single-authority kernel matrix and Doc 1 execution report`
+- `8697d5da` — `fix(ci): quote hyphenated hashtable keys in CI Final Gate pwsh block`
+- `87d97a15` — `chore(sculta): sync forma-{core,lang} badf9ba..afcc929 preserving 17 patches & 30 overlays, rebuild forma.wasm`
+- `cedeb1cb` — `feat(upstream): add Rust public API semantic diff and Sculta patch dry-run checks to upstream-manager`
+- `e579faf3` — `chore(jolteon): advance audited pin bc350ee -> 138fa41 (non-vendored docs/benchmarks only)`
