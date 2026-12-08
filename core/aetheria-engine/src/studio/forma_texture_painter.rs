@@ -111,7 +111,7 @@ pub fn bake_part_with_material_system(
         min_res: 128,
         max_res: 512,
         padding: 8,
-        normal_strength: 1.0,
+        normal_strength: 0.22,
     };
     let mut maps = bake_material(part_name, poly, &signals, &compiled, &params)?;
     enrich_baked_maps_with_mesh_maps(poly, &mut maps);
@@ -257,7 +257,7 @@ pub fn bake_part_maps_for_studio(
         min_res: 128,
         max_res: 512,
         padding: 8,
-        normal_strength: 1.0,
+        normal_strength: 0.22,
     };
     if lower == "head" || lower == "face" || lower == "anime_head" {
         let (pt, up, nrm, sc) = compute_mesh_front_anchor(poly);

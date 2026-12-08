@@ -11,7 +11,7 @@
 use crate::studio::forma_texture_painter::bake_part_with_material_system;
 use crate::studio::universal_construction::{
     plan_and_build_session, ComponentNode, ConstructionBuildResult, ConstructionIr, GeometryIntent,
-    ImageReferenceHints, MaterialSpec, PrimitiveKind, SpatialRelation,
+    ImageReferenceHints, LoftSectionSpec, MaterialSpec, PrimitiveKind, SpatialRelation,
 };
 use aetheria_render::camera::Camera3D;
 use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera_and_bg;
@@ -313,11 +313,87 @@ impl UnifiedScene {
             rig_group: Some(rig_group.into()),
         };
 
+        let ell = |z: f64, rx: f64, ry: f64, cx: f64, cy: f64| LoftSectionSpec::Ellipse {
+            z,
+            rx,
+            ry,
+            cx,
+            cy,
+        };
+        let make_leg_loft = |x: f64| GeometryIntent::Loft {
+            sections: vec![
+                ell(0.08, 0.038, 0.042, x, 0.004),
+                ell(0.24, 0.056, 0.060, x, 0.010),
+                ell(0.45, 0.052, 0.056, x, -0.002),
+                ell(0.68, 0.072, 0.076, x, 0.002),
+                ell(0.86, 0.078, 0.082, x, 0.000),
+            ],
+            segments: Some(16),
+            thickness: None,
+            smooth: Some(true),
+        };
+        let make_boot_loft = |x: f64| GeometryIntent::Loft {
+            sections: vec![
+                ell(0.00, 0.048, 0.102, x, -0.028),
+                ell(0.035, 0.050, 0.106, x, -0.030),
+                ell(0.072, 0.046, 0.074, x, -0.010),
+                ell(0.135, 0.044, 0.048, x, 0.004),
+            ],
+            segments: Some(16),
+            thickness: None,
+            smooth: Some(true),
+        };
+        let make_arm_loft = |side: f64| GeometryIntent::Loft {
+            sections: vec![
+                ell(0.84, 0.030, 0.032, side * 0.236, -0.004),
+                ell(0.98, 0.038, 0.040, side * 0.230, 0.000),
+                ell(1.11, 0.040, 0.042, side * 0.222, 0.004),
+                ell(1.25, 0.046, 0.048, side * 0.212, 0.002),
+                ell(1.345, 0.052, 0.052, side * 0.198, 0.000),
+                ell(1.378, 0.046, 0.046, side * 0.188, 0.000),
+                ell(1.398, 0.020, 0.020, side * 0.172, 0.000),
+            ],
+            segments: Some(16),
+            thickness: None,
+            smooth: Some(true),
+        };
+        let make_hand_loft = |side: f64| GeometryIntent::Loft {
+            sections: vec![
+                ell(0.735, 0.022, 0.015, side * 0.240, -0.006),
+                ell(0.785, 0.034, 0.022, side * 0.239, -0.005),
+                ell(0.850, 0.029, 0.028, side * 0.236, -0.004),
+            ],
+            segments: Some(14),
+            thickness: None,
+            smooth: Some(true),
+        };
+        // Curved multi-row draped cloth sheet behind the back (`+Y` in Forma Z-up -> `-Z` behind hero)
+        let mut cloak_rows: Vec<Vec<[f64; 3]>> = Vec::with_capacity(6);
+        let rows_n = 6usize;
+        let cols_n = 7usize;
+        for r in 0..rows_n {
+            let v = (r as f64) / ((rows_n - 1) as f64); // 0 = top shoulder collar, 1 = lower hem
+            let z = 1.370 - v * 0.82;
+            let half_w = 0.175 + v * 0.135;
+            let base_y = 0.135 + v * 0.145;
+            let mut row = Vec::with_capacity(cols_n);
+            for c in 0..cols_n {
+                let u = ((c as f64) / ((cols_n - 1) as f64)) * 2.0 - 1.0; // -1..1
+                let x = u * half_w;
+                // Gentle outward arch over the back + subtle pleated wave near the hem
+                let back_arch = (1.0 - v) * (1.0 - u * u) * 0.016;
+                let pleat = v * (u * std::f64::consts::PI * 2.0).cos() * 0.016;
+                let y = base_y + back_arch + pleat;
+                row.push([x, y, z]);
+            }
+            cloak_rows.push(row);
+        }
+
         let ir = ConstructionIr {
             object_id: object_id.into(),
-            description: "Articulated humanoid character with separate clothing and cloak".into(),
+            description: "Articulated stylized humanoid character with sculpted anatomy, anime face, and draped cloak".into(),
             unit: "m".into(),
-            overall_bounds: Some([1.2, 0.7, 1.85]),
+            overall_bounds: Some([0.7, 0.5, 1.78]),
             reference_hints: Some(ImageReferenceHints {
                 bilateral_symmetry: true,
                 ..Default::default()
@@ -328,14 +404,8 @@ impl UnifiedScene {
                     "foot_l",
                     "foot",
                     None,
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Box,
-                        dims: [0.11, 0.22, 0.08],
-                        segments: None,
-                    },
-                    SpatialRelation::Absolute {
-                        position: [-0.11, 0.03, 0.04],
-                    },
+                    make_boot_loft(-0.088),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "shoes_white",
                     "foot_l",
                 ),
@@ -343,14 +413,8 @@ impl UnifiedScene {
                     "foot_r",
                     "foot",
                     None,
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Box,
-                        dims: [0.11, 0.22, 0.08],
-                        segments: None,
-                    },
-                    SpatialRelation::Absolute {
-                        position: [0.11, 0.03, 0.04],
-                    },
+                    make_boot_loft(0.088),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "shoes_white",
                     "foot_r",
                 ),
@@ -358,14 +422,8 @@ impl UnifiedScene {
                     "leg_l",
                     "leg",
                     Some("foot_l"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Cylinder,
-                        dims: [0.08, 0.08, 0.76],
-                        segments: Some(12),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [-0.11, 0.0, 0.46],
-                    },
+                    make_leg_loft(-0.088),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "pants_denim",
                     "thigh_l",
                 ),
@@ -373,14 +431,8 @@ impl UnifiedScene {
                     "leg_r",
                     "leg",
                     Some("foot_r"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Cylinder,
-                        dims: [0.08, 0.08, 0.76],
-                        segments: Some(12),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [0.11, 0.0, 0.46],
-                    },
+                    make_leg_loft(0.088),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "pants_denim",
                     "thigh_r",
                 ),
@@ -388,14 +440,17 @@ impl UnifiedScene {
                     "pants",
                     "clothing",
                     Some("leg_l"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Box,
-                        dims: [0.34, 0.22, 0.22],
-                        segments: None,
+                    GeometryIntent::Loft {
+                        sections: vec![
+                            ell(0.75, 0.148, 0.092, 0.0, 0.002),
+                            ell(0.84, 0.164, 0.106, 0.0, 0.002),
+                            ell(0.95, 0.146, 0.096, 0.0, 0.000),
+                        ],
+                        segments: Some(18),
+                        thickness: None,
+                        smooth: Some(true),
                     },
-                    SpatialRelation::Absolute {
-                        position: [0.0, 0.0, 0.88],
-                    },
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "pants_denim",
                     "pelvis",
                 ),
@@ -403,14 +458,19 @@ impl UnifiedScene {
                     "torso",
                     "torso",
                     Some("pants"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Box,
-                        dims: [0.36, 0.22, 0.46],
-                        segments: None,
+                    GeometryIntent::Loft {
+                        sections: vec![
+                            ell(0.90, 0.130, 0.086, 0.0, 0.0),
+                            ell(1.04, 0.124, 0.082, 0.0, 0.0),
+                            ell(1.22, 0.158, 0.098, 0.0, 0.0),
+                            ell(1.36, 0.172, 0.098, 0.0, 0.0),
+                            ell(1.40, 0.068, 0.062, 0.0, 0.0),
+                        ],
+                        segments: Some(18),
+                        thickness: None,
+                        smooth: Some(true),
                     },
-                    SpatialRelation::Absolute {
-                        position: [0.0, 0.0, 1.18],
-                    },
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "skin",
                     "chest",
                 ),
@@ -418,14 +478,20 @@ impl UnifiedScene {
                     "shirt",
                     "clothing",
                     Some("torso"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Box,
-                        dims: [0.39, 0.25, 0.48],
-                        segments: None,
+                    GeometryIntent::Loft {
+                        sections: vec![
+                            ell(0.84, 0.176, 0.114, 0.0, 0.002),
+                            ell(0.96, 0.148, 0.098, 0.0, 0.000),
+                            ell(1.06, 0.142, 0.095, 0.0, 0.000),
+                            ell(1.24, 0.176, 0.112, 0.0, 0.000),
+                            ell(1.36, 0.194, 0.108, 0.0, 0.000),
+                            ell(1.41, 0.078, 0.070, 0.0, 0.002),
+                        ],
+                        segments: Some(20),
+                        thickness: None,
+                        smooth: Some(true),
                     },
-                    SpatialRelation::Absolute {
-                        position: [0.0, 0.0, 1.18],
-                    },
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "shirt_cotton",
                     "chest",
                 ),
@@ -433,14 +499,8 @@ impl UnifiedScene {
                     "arm_l",
                     "arm",
                     Some("torso"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Cylinder,
-                        dims: [0.055, 0.055, 0.52],
-                        segments: Some(12),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [-0.26, 0.0, 1.15],
-                    },
+                    make_arm_loft(-1.0),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "skin",
                     "arm_l",
                 ),
@@ -448,14 +508,8 @@ impl UnifiedScene {
                     "arm_r",
                     "arm",
                     Some("torso"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Cylinder,
-                        dims: [0.055, 0.055, 0.52],
-                        segments: Some(12),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [0.26, 0.0, 1.15],
-                    },
+                    make_arm_loft(1.0),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "skin",
                     "arm_r",
                 ),
@@ -463,14 +517,8 @@ impl UnifiedScene {
                     "hand_l",
                     "hand",
                     Some("arm_l"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Sphere,
-                        dims: [0.05, 0.05, 0.05],
-                        segments: Some(10),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [-0.26, 0.0, 0.86],
-                    },
+                    make_hand_loft(-1.0),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "skin",
                     "arm_l",
                 ),
@@ -478,14 +526,8 @@ impl UnifiedScene {
                     "hand_r",
                     "hand",
                     Some("arm_r"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Sphere,
-                        dims: [0.05, 0.05, 0.05],
-                        segments: Some(10),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [0.26, 0.0, 0.86],
-                    },
+                    make_hand_loft(1.0),
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "skin",
                     "arm_r",
                 ),
@@ -493,14 +535,17 @@ impl UnifiedScene {
                     "neck",
                     "neck",
                     Some("torso"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Cylinder,
-                        dims: [0.055, 0.055, 0.11],
-                        segments: Some(10),
+                    GeometryIntent::Loft {
+                        sections: vec![
+                            ell(1.36, 0.056, 0.054, 0.0, 0.002),
+                            ell(1.43, 0.048, 0.048, 0.0, 0.000),
+                            ell(1.49, 0.052, 0.050, 0.0, 0.000),
+                        ],
+                        segments: Some(16),
+                        thickness: None,
+                        smooth: Some(true),
                     },
-                    SpatialRelation::Absolute {
-                        position: [0.0, 0.0, 1.46],
-                    },
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "skin",
                     "neck",
                 ),
@@ -508,14 +553,20 @@ impl UnifiedScene {
                     "head",
                     "head",
                     Some("neck"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Sphere,
-                        dims: [0.115, 0.115, 0.125],
-                        segments: Some(14),
+                    GeometryIntent::Loft {
+                        sections: vec![
+                            ell(1.445, 0.040, 0.046, 0.0, -0.016),
+                            ell(1.495, 0.082, 0.088, 0.0, -0.008),
+                            ell(1.565, 0.106, 0.110, 0.0, -0.004),
+                            ell(1.635, 0.112, 0.114, 0.0, 0.000),
+                            ell(1.695, 0.094, 0.098, 0.0, 0.004),
+                            ell(1.735, 0.042, 0.044, 0.0, 0.004),
+                        ],
+                        segments: Some(22),
+                        thickness: None,
+                        smooth: Some(true),
                     },
-                    SpatialRelation::Absolute {
-                        position: [0.0, 0.0, 1.63],
-                    },
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "skin",
                     "head",
                 ),
@@ -525,11 +576,11 @@ impl UnifiedScene {
                     Some("head"),
                     GeometryIntent::Primitive {
                         primitive: PrimitiveKind::Sphere,
-                        dims: [0.018, 0.018, 0.018],
+                        dims: [0.020, 0.018, 0.020],
                         segments: Some(10),
                     },
                     SpatialRelation::Absolute {
-                        position: [-0.036, 0.098, 1.64],
+                        position: [-0.036, -0.074, 1.575],
                     },
                     "eyes",
                     "head",
@@ -540,11 +591,11 @@ impl UnifiedScene {
                     Some("head"),
                     GeometryIntent::Primitive {
                         primitive: PrimitiveKind::Sphere,
-                        dims: [0.018, 0.018, 0.018],
+                        dims: [0.020, 0.018, 0.020],
                         segments: Some(10),
                     },
                     SpatialRelation::Absolute {
-                        position: [0.036, 0.098, 1.64],
+                        position: [0.036, -0.074, 1.575],
                     },
                     "eyes",
                     "head",
@@ -553,14 +604,20 @@ impl UnifiedScene {
                     "hair",
                     "hair",
                     Some("head"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Sphere,
-                        dims: [0.122, 0.122, 0.09],
-                        segments: Some(12),
+                    GeometryIntent::Loft {
+                        sections: vec![
+                            ell(1.470, 0.102, 0.068, 0.0, 0.056),
+                            ell(1.555, 0.122, 0.096, 0.0, 0.036),
+                            ell(1.640, 0.126, 0.118, 0.0, 0.018),
+                            ell(1.705, 0.116, 0.116, 0.0, 0.008),
+                            ell(1.752, 0.072, 0.076, 0.0, 0.006),
+                            ell(1.772, 0.028, 0.030, 0.0, 0.004),
+                        ],
+                        segments: Some(22),
+                        thickness: None,
+                        smooth: Some(true),
                     },
-                    SpatialRelation::Absolute {
-                        position: [0.0, -0.015, 1.69],
-                    },
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "hair",
                     "head",
                 ),
@@ -568,14 +625,13 @@ impl UnifiedScene {
                     "cloak",
                     "cloth",
                     Some("torso"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Box,
-                        dims: [0.44, 0.04, 0.68],
-                        segments: None,
+                    GeometryIntent::SurfaceSheet {
+                        grid_rows: cloak_rows,
+                        thickness: 0.012,
+                        wrap_u: Some(false),
+                        smooth: Some(true),
                     },
-                    SpatialRelation::Absolute {
-                        position: [0.0, -0.18, 1.05],
-                    },
+                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
                     "cloak_fabric",
                     "chest",
                 ),
@@ -585,27 +641,27 @@ impl UnifiedScene {
 
         let mut scene = Self::from_construction_ir(&ir)?;
 
-        // Authoritative BoneDry/RigCore skeleton + GVB/auto skinning
+        // Authoritative BoneDry/RigCore skeleton + GVB/auto skinning (front faces -Y in Forma Z-up)
         let rig_script = r#"
             bone("root", head=(0, 0, 0), tail=(0, 0, 0.86))
             bone("pelvis", parent="root", head=(0, 0, 0.86), tail=(0, 0, 0.98))
             bone("spine", parent="pelvis", head=(0, 0, 0.98), tail=(0, 0, 1.18))
-            bone("chest", parent="spine", head=(0, 0, 1.18), tail=(0, 0, 1.41))
-            bone("neck", parent="chest", head=(0, 0, 1.41), tail=(0, 0, 1.52))
-            bone("head", parent="neck", head=(0, 0, 1.52), tail=(0, 0, 1.76))
-            bone("eye_l", parent="head", head=(-0.036, 0.098, 1.64), tail=(-0.036, 0.138, 1.64))
-            bone("eye_r", parent="head", head=(0.036, 0.098, 1.64), tail=(0.036, 0.138, 1.64))
-            bone("jaw", parent="head", head=(0, 0.05, 1.56), tail=(0, 0.11, 1.55))
-            bone("shoulder_l", parent="chest", head=(0, 0, 1.38), tail=(-0.22, 0, 1.38))
-            bone("arm_l", parent="shoulder_l", head=(-0.26, 0, 1.38), tail=(-0.26, 0, 0.84))
-            bone("shoulder_r", parent="chest", head=(0, 0, 1.38), tail=(0.22, 0, 1.38))
-            bone("arm_r", parent="shoulder_r", head=(0.26, 0, 1.38), tail=(0.26, 0, 0.84))
-            bone("thigh_l", parent="pelvis", head=(-0.11, 0, 0.86), tail=(-0.11, 0, 0.45))
-            bone("shin_l", parent="thigh_l", head=(-0.11, 0, 0.45), tail=(-0.11, 0, 0.08))
-            bone("foot_l", parent="shin_l", head=(-0.11, 0, 0.08), tail=(-0.11, 0.12, 0.02))
-            bone("thigh_r", parent="pelvis", head=(0.11, 0, 0.86), tail=(0.11, 0, 0.45))
-            bone("shin_r", parent="thigh_r", head=(0.11, 0, 0.45), tail=(0.11, 0, 0.08))
-            bone("foot_r", parent="shin_r", head=(0.11, 0, 0.08), tail=(0.11, 0.12, 0.02))
+            bone("chest", parent="spine", head=(0, 0, 1.18), tail=(0, 0, 1.38))
+            bone("neck", parent="chest", head=(0, 0, 1.38), tail=(0, 0, 1.48))
+            bone("head", parent="neck", head=(0, 0, 1.48), tail=(0, 0, 1.74))
+            bone("eye_l", parent="head", head=(-0.036, -0.074, 1.575), tail=(-0.036, -0.114, 1.575))
+            bone("eye_r", parent="head", head=(0.036, -0.074, 1.575), tail=(0.036, -0.114, 1.575))
+            bone("jaw", parent="head", head=(0, -0.04, 1.50), tail=(0, -0.10, 1.49))
+            bone("shoulder_l", parent="chest", head=(0, 0, 1.36), tail=(-0.19, 0, 1.36))
+            bone("arm_l", parent="shoulder_l", head=(-0.21, 0, 1.36), tail=(-0.24, 0, 0.84))
+            bone("shoulder_r", parent="chest", head=(0, 0, 1.36), tail=(0.19, 0, 1.36))
+            bone("arm_r", parent="shoulder_r", head=(0.21, 0, 1.36), tail=(0.24, 0, 0.84))
+            bone("thigh_l", parent="pelvis", head=(-0.088, 0, 0.86), tail=(-0.088, 0, 0.45))
+            bone("shin_l", parent="thigh_l", head=(-0.088, 0, 0.45), tail=(-0.088, 0, 0.08))
+            bone("foot_l", parent="shin_l", head=(-0.088, 0, 0.08), tail=(-0.088, -0.12, 0.02))
+            bone("thigh_r", parent="pelvis", head=(0.088, 0, 0.86), tail=(0.088, 0, 0.45))
+            bone("shin_r", parent="thigh_r", head=(0.088, 0, 0.45), tail=(0.088, 0, 0.08))
+            bone("foot_r", parent="shin_r", head=(0.088, 0, 0.08), tail=(0.088, -0.12, 0.02))
             bind_gvb("torso", bones=["pelvis", "spine", "chest"], res=16)
             bind_auto("shirt", bones=["pelvis", "spine", "chest"])
             bind_auto("pants", bones=["pelvis", "thigh_l", "thigh_r"])
@@ -626,20 +682,21 @@ impl UnifiedScene {
         "#;
         scene.set_rig_script(rig_script)?;
 
-        // Material Core PBR assignments for skin, eyes, hair, cotton shirt, denim pants, shoes, and cloak
+        // Material Core PBR assignments (expressive anchored_visage anime face + smooth PBR clothing)
         let mat_doc = r#"{
             "version": 1,
             "materials": {
-                "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.84, 0.56, 0.42] } },
-                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.07, 0.16, 0.34] } },
-                "m_hair": { "preset": "anisotropic_fiber", "params": { "base_color": [0.05, 0.05, 0.07] } },
-                "m_shirt": { "preset": "woven_plain", "params": { "base_color": [0.08, 0.09, 0.12] } },
-                "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.10, 0.22, 0.48] } },
-                "m_shoes": { "preset": "pebbled_hide", "params": { "base_color": [0.82, 0.82, 0.85] } },
-                "m_cloak": { "preset": "draped_weave", "params": { "base_color": [0.52, 0.12, 0.16] } }
+                "m_face": { "preset": "anchored_visage", "params": { "base_color": [0.97, 0.81, 0.71] } },
+                "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.95, 0.78, 0.68] } },
+                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.10, 0.24, 0.56] } },
+                "m_hair": { "preset": "anisotropic_fiber", "params": { "base_color": [0.12, 0.13, 0.18] } },
+                "m_shirt": { "preset": "woven_plain", "params": { "base_color": [0.14, 0.16, 0.22] } },
+                "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.14, 0.24, 0.44] } },
+                "m_shoes": { "preset": "pebbled_hide", "params": { "base_color": [0.22, 0.16, 0.14] } },
+                "m_cloak": { "preset": "draped_weave", "params": { "base_color": [0.56, 0.16, 0.20] } }
             },
             "bindings": [
-                { "select": { "part": "head" }, "material": "m_skin" },
+                { "select": { "part": "head" }, "material": "m_face" },
                 { "select": { "part": "eye_l" }, "material": "m_eyes" },
                 { "select": { "part": "eye_r" }, "material": "m_eyes" },
                 { "select": { "part": "neck" }, "material": "m_skin" },
@@ -844,7 +901,19 @@ impl UnifiedScene {
                     "draped_weave"
                 } else if mname.contains("shoe") || mname.contains("leather") || mname.contains("boot") {
                     "pebbled_hide"
-                } else if mname.contains("eye") || mname.contains("gem") {
+                } else if mname.contains("wood") || mname.contains("timber") || mname.contains("bark") || mname.contains("oak") {
+                    "ringed_grain"
+                } else if mname.contains("eye")
+                    || mname.contains("gem")
+                    || mname.contains("crystal")
+                    || mname.contains("stone")
+                    || mname.contains("rock")
+                    || mname.contains("obsidian")
+                    || mname.contains("marble")
+                    || mname.contains("granite")
+                    || mname.contains("slate")
+                    || mname.contains("concrete")
+                {
                     "veined_mineral"
                 } else {
                     "woven_plain"
@@ -969,6 +1038,7 @@ impl UnifiedScene {
                 ("red shirt", [0.68, 0.16, 0.18]),
                 ("green shirt", [0.18, 0.46, 0.28]),
                 ("armor", [0.58, 0.62, 0.68]),
+                ("knight", [0.46, 0.50, 0.58]),
             ],
         );
         let hair_col = pick_color(
@@ -1007,16 +1077,17 @@ impl UnifiedScene {
         let mat_doc = serde_json::json!({
             "version": 1,
             "materials": {
-                "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.84, 0.56, 0.42] } },
-                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.07, 0.16, 0.34] } },
+                "m_face": { "preset": "anchored_visage", "params": { "base_color": [0.97, 0.81, 0.71] } },
+                "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.95, 0.78, 0.68] } },
+                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.10, 0.24, 0.56] } },
                 "m_hair": { "preset": "anisotropic_fiber", "params": { "base_color": [hair_col[0] as f32, hair_col[1] as f32, hair_col[2] as f32] } },
                 "m_shirt": { "preset": shirt_preset, "params": { "base_color": [shirt_col[0] as f32, shirt_col[1] as f32, shirt_col[2] as f32] } },
-                "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.10, 0.22, 0.48] } },
-                "m_shoes": { "preset": "pebbled_hide", "params": { "base_color": [0.82, 0.82, 0.85] } },
+                "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.14, 0.24, 0.44] } },
+                "m_shoes": { "preset": "pebbled_hide", "params": { "base_color": [0.22, 0.16, 0.14] } },
                 "m_cloak": { "preset": "draped_weave", "params": { "base_color": [cloak_col[0] as f32, cloak_col[1] as f32, cloak_col[2] as f32] } }
             },
             "bindings": [
-                { "select": { "part": "head" }, "material": "m_skin" },
+                { "select": { "part": "head" }, "material": "m_face" },
                 { "select": { "part": "eye_l" }, "material": "m_eyes" },
                 { "select": { "part": "eye_r" }, "material": "m_eyes" },
                 { "select": { "part": "neck" }, "material": "m_skin" },
@@ -1061,9 +1132,9 @@ impl UnifiedScene {
         let mut t = 0.0f32;
 
         if lower.contains("run") || lower.contains("sprint") || lower.contains("lari") {
-            push_step(&mut steps, &mut t, CharacterActionKind::Run, 1.6, Some(2.2), Some([0.0, 1.0, 0.0]), None);
+            push_step(&mut steps, &mut t, CharacterActionKind::Run, 1.6, Some(2.0), Some([0.0, -1.0, 0.0]), None);
         } else if lower.contains("walk") || lower.contains("jalan") {
-            push_step(&mut steps, &mut t, CharacterActionKind::Walk, 1.8, Some(1.15), Some([0.0, 1.0, 0.0]), None);
+            push_step(&mut steps, &mut t, CharacterActionKind::Walk, 1.8, Some(1.05), Some([0.0, -1.0, 0.0]), None);
         }
         if lower.contains("turn") || lower.contains("putar") {
             push_step(&mut steps, &mut t, CharacterActionKind::Turn, 0.8, None, None, None);
@@ -1087,7 +1158,7 @@ impl UnifiedScene {
         }
         if steps.is_empty() {
             push_step(&mut steps, &mut t, CharacterActionKind::Idle, 0.6, None, None, None);
-            push_step(&mut steps, &mut t, CharacterActionKind::Walk, 1.6, Some(1.1), Some([0.0, 1.0, 0.0]), None);
+            push_step(&mut steps, &mut t, CharacterActionKind::Walk, 1.6, Some(1.1), Some([0.0, -1.0, 0.0]), None);
             push_step(&mut steps, &mut t, CharacterActionKind::Stop, 0.5, None, None, None);
             push_step(&mut steps, &mut t, CharacterActionKind::LookAt, 0.7, None, None, Some([1.0, 0.0, 0.25]));
             push_step(&mut steps, &mut t, CharacterActionKind::RaiseHand, 0.6, None, None, None);
@@ -1803,13 +1874,13 @@ impl UnifiedScene {
         poses: &BTreeMap<String, BoneWorldPose>,
     ) -> Vec<XpbdSphereCollider> {
         const BONE_RADII: &[(&str, f32)] = &[
-            ("pelvis", 0.14),
-            ("chest", 0.16),
-            ("head", 0.13),
-            ("thigh_l", 0.09),
-            ("thigh_r", 0.09),
-            ("arm_l", 0.07),
-            ("arm_r", 0.07),
+            ("pelvis", 0.115),
+            ("chest", 0.125),
+            ("head", 0.12),
+            ("thigh_l", 0.085),
+            ("thigh_r", 0.085),
+            ("arm_l", 0.065),
+            ("arm_r", 0.065),
         ];
         let mut out = Vec::with_capacity(BONE_RADII.len() * 2);
         for &(bone, radius) in BONE_RADII {
@@ -1836,13 +1907,13 @@ impl UnifiedScene {
         poses: &BTreeMap<String, BoneWorldPose>,
     ) -> Vec<BodyCapsuleSummary> {
         const BONE_RADII: &[(&str, f32)] = &[
-            ("pelvis", 0.14),
-            ("chest", 0.16),
-            ("head", 0.13),
-            ("thigh_l", 0.09),
-            ("thigh_r", 0.09),
-            ("arm_l", 0.07),
-            ("arm_r", 0.07),
+            ("pelvis", 0.115),
+            ("chest", 0.125),
+            ("head", 0.12),
+            ("thigh_l", 0.085),
+            ("thigh_r", 0.085),
+            ("arm_l", 0.065),
+            ("arm_r", 0.065),
         ];
         let to_yup = |v: Vec3| z_up_to_y_up(forma_core::math::Vec3::new(v.x as f64, v.y as f64, v.z as f64));
         let mut out = Vec::with_capacity(BONE_RADII.len());
@@ -1865,7 +1936,10 @@ impl UnifiedScene {
         if self.active_cloths.is_empty() {
             return Ok(0.0);
         }
-        let reset_needed = time_s <= 1e-4 || (self.last_cloth_time_s >= 0.0 && time_s + 1e-4 < self.last_cloth_time_s);
+        let reset_needed = time_s <= 1e-4
+            || self.last_cloth_time_s < 0.0
+            || time_s + 1e-4 < self.last_cloth_time_s
+            || (time_s - self.last_cloth_time_s) > 0.25;
         let frame = self.evaluate_at(time_s)?;
         let rest_poses = self
             .rig
@@ -1895,7 +1969,11 @@ impl UnifiedScene {
             if reset_needed {
                 for (i, v) in poly.verts.iter().enumerate() {
                     if i < sb.positions.len() {
-                        let p = [v.x as f32, v.y as f32, v.z as f32];
+                        let p = [
+                            v.x as f32 + delta.x,
+                            v.y as f32 + delta.y,
+                            v.z as f32 + delta.z,
+                        ];
                         sb.positions[i] = p;
                         sb.prev_positions[i] = p;
                     }
@@ -2418,6 +2496,20 @@ impl UnifiedScene {
         let frame = self.evaluate_at(time_s)?;
         let mut items = Vec::with_capacity(self.build_order.len());
 
+        let head_fwd_yup = frame
+            .poses
+            .get("head")
+            .map(|p| {
+                let fz = (p.world_rot * Vec3::NEG_Y).normalize_or_zero();
+                let fy = Vec3::new(fz.x, fz.z, -fz.y).normalize_or_zero();
+                if fy.length_squared() > 0.5 {
+                    [fy.x, fy.y, fy.z, 1.0]
+                } else {
+                    [0.0, 0.0, 1.0, 1.0]
+                }
+            })
+            .unwrap_or([0.0, 0.0, 1.0, 1.0]);
+
         for (idx, id) in self.build_order.iter().enumerate() {
             let Some(part) = frame.parts.get(id) else {
                 continue;
@@ -2425,54 +2517,91 @@ impl UnifiedScene {
             let base_key = 900_000u64 + (idx as u64) * 16;
             renderer.upload_mesh(base_key, &part.mesh_data);
 
-            let (texture_key, normal_texture_key, orm_texture_key, emissive_texture_key, item_color) =
-                if let Some((maps, _toon)) = self.baked_materials.get(id) {
-                    let a_key = base_key + 1;
-                    let n_key = base_key + 2;
-                    let o_key = base_key + 3;
+            let (
+                texture_key,
+                normal_texture_key,
+                orm_texture_key,
+                emissive_texture_key,
+                item_color,
+                toon_ov_opt,
+            ) = if let Some((maps, toon_ov)) = self.baked_materials.get(id) {
+                let a_key = base_key + 1;
+                let n_key = base_key + 2;
+                let o_key = base_key + 3;
+                renderer.upload_rgba_texture_with_space(
+                    a_key,
+                    maps.albedo.width,
+                    maps.albedo.height,
+                    &maps.albedo.pixels,
+                    TextureColorSpace::Srgb,
+                );
+                renderer.upload_rgba_texture_with_space(
+                    n_key,
+                    maps.normal.width,
+                    maps.normal.height,
+                    &maps.normal.pixels,
+                    TextureColorSpace::Normal,
+                );
+                renderer.upload_rgba_texture_with_space(
+                    o_key,
+                    maps.orm.width,
+                    maps.orm.height,
+                    &maps.orm.pixels,
+                    TextureColorSpace::Linear,
+                );
+                let e_key = if let Some(ref em) = maps.emissive {
+                    let ek = base_key + 4;
                     renderer.upload_rgba_texture_with_space(
-                        a_key,
-                        maps.albedo.width,
-                        maps.albedo.height,
-                        &maps.albedo.pixels,
+                        ek,
+                        em.width,
+                        em.height,
+                        &em.pixels,
                         TextureColorSpace::Srgb,
                     );
-                    renderer.upload_rgba_texture_with_space(
-                        n_key,
-                        maps.normal.width,
-                        maps.normal.height,
-                        &maps.normal.pixels,
-                        TextureColorSpace::Normal,
-                    );
-                    renderer.upload_rgba_texture_with_space(
-                        o_key,
-                        maps.orm.width,
-                        maps.orm.height,
-                        &maps.orm.pixels,
-                        TextureColorSpace::Linear,
-                    );
-                    let e_key = if let Some(ref em) = maps.emissive {
-                        let ek = base_key + 4;
-                        renderer.upload_rgba_texture_with_space(
-                            ek,
-                            em.width,
-                            em.height,
-                            &em.pixels,
-                            TextureColorSpace::Srgb,
-                        );
-                        Some(ek)
-                    } else {
-                        None
-                    };
-                    (Some(a_key), Some(n_key), Some(o_key), e_key, [1.0, 1.0, 1.0, 1.0])
+                    Some(ek)
                 } else {
-                    let srgb = [
-                        part.base_color[0].clamp(0.0, 1.0),
-                        part.base_color[1].clamp(0.0, 1.0),
-                        part.base_color[2].clamp(0.0, 1.0),
-                        part.base_color[3].clamp(0.0, 1.0),
-                    ];
-                    (None, None, None, None, srgb)
+                    None
+                };
+                (
+                    Some(a_key),
+                    Some(n_key),
+                    Some(o_key),
+                    e_key,
+                    [1.0, 1.0, 1.0, 1.0],
+                    *toon_ov,
+                )
+            } else {
+                let srgb = [
+                    part.base_color[0].clamp(0.0, 1.0),
+                    part.base_color[1].clamp(0.0, 1.0),
+                    part.base_color[2].clamp(0.0, 1.0),
+                    part.base_color[3].clamp(0.0, 1.0),
+                ];
+                (None, None, None, None, srgb, None)
+            };
+
+            let (surface_mode, mtoon_params, rim_strength, normal_scale, double_sided) =
+                if let Some(tov) = toon_ov_opt {
+                    let sm = match tov.surface_mode {
+                        Some(material_core::SurfaceShaderMode::FaceSdf) => 1u8,
+                        Some(material_core::SurfaceShaderMode::AnisotropicStrand) => 2u8,
+                        _ => 0u8,
+                    };
+                    let n_sc = if sm == 1 { 0.06 } else { 0.14 };
+                    (
+                        sm,
+                        [
+                            tov.shade_shift.unwrap_or(0.04),
+                            tov.shade_toony.unwrap_or(0.86),
+                            0.0,
+                            1.0,
+                        ],
+                        tov.rim_strength.unwrap_or(0.32),
+                        n_sc,
+                        id == "cloak",
+                    )
+                } else {
+                    (0u8, [0.02, 0.84, 0.0, 1.0], 0.32, 0.14, id == "cloak")
                 };
 
             items.push(DrawItem {
@@ -2480,25 +2609,28 @@ impl UnifiedScene {
                 model: Mat4::IDENTITY,
                 base_color: item_color,
                 shadow_color: [
-                    item_color[0] * 0.65,
-                    item_color[1] * 0.65,
-                    item_color[2] * 0.72,
+                    item_color[0] * 0.72,
+                    item_color[1] * 0.70,
+                    item_color[2] * 0.76,
                     1.0,
                 ],
-                outline_color: [0.10, 0.08, 0.12, 1.0],
-                outline_width: 0.002,
-                rim_strength: 0.35,
+                outline_color: [0.12, 0.10, 0.14, 1.0],
+                outline_width: if surface_mode == 1 { 0.0014 } else { 0.0018 },
+                rim_strength,
                 texture_key,
                 kind: DrawKind::MToon,
-                mtoon_params: [0.0, 0.85, 0.0, 1.0],
+                mtoon_params,
                 object_id: (idx + 1) as u32,
                 normal_texture_key,
                 orm_texture_key,
                 emissive_texture_key,
-                normal_scale: 1.0,
-                ao_strength: 1.0,
+                normal_scale,
+                ao_strength: 0.85,
+                surface_mode,
+                double_sided,
                 pbr_factors: [part.roughness, part.metallic, 0.0, 1.0],
                 emissive_factor: part.emissive,
+                head_forward: head_fwd_yup,
                 ..DrawItem::default()
             });
         }

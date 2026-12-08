@@ -12,7 +12,7 @@
     "a_ao": { "op": "attr", "attr": "ao" },
     "a_bdist": { "op": "attr", "attr": "boundary_dist" },
     "n_fib": { "op": "noise", "kind": "perlin", "scale": 28.0, "octaves": 3, "seed": 307 },
-    "weave": { "op": "weave", "freq_u": 38.0, "freq_v": 38.0, "ratio": 0.52, "depth": 0.75 },
+    "weave": { "op": "weave", "freq_u": 38.0, "freq_v": 38.0, "ratio": 0.52, "depth": 0.20 },
     "tone": { "op": "remap", "input": "n_fib", "in_min": 0.0, "in_max": 1.0, "out_min": 0.92, "out_max": 1.08 },
     "col_sub": { "op": "mul", "a": "p_base", "b": "tone" },
     "b_lo": { "op": "smoothstep", "input": "a_bdist", "edge0": 0.025, "edge1": 0.032 },
@@ -22,7 +22,8 @@
     "col_out": { "op": "mix", "a": "col_sub", "b": "p_acc", "t": "b_mask" },
     "r_out": { "op": "mix", "a": "p_rough", "b": 0.42, "t": "b_mask" },
     "m_out": { "op": "mul", "a": "b_mask", "b": 0.45 },
-    "h_out": { "op": "mix", "a": "weave", "b": "n_fib", "t": 0.4 }
+    "h_mix": { "op": "mix", "a": "weave", "b": "n_fib", "t": 0.45 },
+    "h_out": { "op": "remap", "input": "h_mix", "in_min": 0.0, "in_max": 1.0, "out_min": 0.44, "out_max": 0.56 }
   },
   "outputs": {
     "base_color": "col_out",

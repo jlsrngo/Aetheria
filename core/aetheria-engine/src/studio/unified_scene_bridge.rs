@@ -66,7 +66,7 @@ fn default_mvc_action_sequence(actor: &str) -> CharacterActionSequence {
                 start: 0.6,
                 end: 2.0,
                 speed: Some(1.15),
-                direction: Some([0.0, 1.0, 0.0]),
+                direction: Some([0.0, -1.0, 0.0]),
                 target_direction: None,
             },
             CharacterActionStep {
@@ -354,17 +354,50 @@ pub struct UnifiedExportResponse {
     pub glb_base64: Option<String>,
 }
 
+fn compute_frame_target_yup(
+    frame: &crate::studio::unified_scene::EvaluatedSceneFrame,
+) -> Vec3 {
+    let mut min_v = Vec3::splat(f32::INFINITY);
+    let mut max_v = Vec3::splat(f32::NEG_INFINITY);
+    let mut any = false;
+    for part in frame.parts.values() {
+        for v in &part.mesh_data.vertices {
+            let p = Vec3::from_array(v.pos);
+            if p.is_finite() {
+                min_v = min_v.min(p);
+                max_v = max_v.max(p);
+                any = true;
+            }
+        }
+    }
+    if any {
+        let center = (min_v + max_v) * 0.5;
+        Vec3::new(
+            center.x.clamp(-50.0, 50.0),
+            center.y.clamp(0.2, 5.0),
+            center.z.clamp(-50.0, 50.0),
+        )
+    } else {
+        Vec3::new(0.0, 0.92, 0.0)
+    }
+}
+
 fn build_studio_camera(
     orbit_deg: f32,
     pitch_deg: Option<f32>,
     distance: Option<f32>,
     pan: Option<[f32; 2]>,
+    base_target: Vec3,
 ) -> Camera3D {
     let yaw = orbit_deg.to_radians();
     let pitch = pitch_deg.unwrap_or(7.0).clamp(-70.0, 75.0).to_radians();
     let dist = distance.unwrap_or(3.1).clamp(1.0, 12.0);
     let [pan_x, pan_y] = pan.unwrap_or([0.0, 0.0]);
-    let target = Vec3::new(pan_x.clamp(-3.0, 3.0), (0.95 + pan_y).clamp(-1.0, 3.5), 0.0);
+    let target = Vec3::new(
+        base_target.x + pan_x.clamp(-3.0, 3.0),
+        (base_target.y + pan_y).clamp(-1.0, 4.5),
+        base_target.z,
+    );
     let cos_p = pitch.cos();
     let pos = target + Vec3::new(yaw.sin() * cos_p * dist, pitch.sin() * dist, yaw.cos() * cos_p * dist);
     Camera3D {
@@ -642,18 +675,12 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
             .as_deref()
             .is_some_and(|b| b.eq_ignore_ascii_case("jolteon") || b.eq_ignore_ascii_case("jolteon_cpu"));
 
-        let camera = build_studio_camera(
-            req.camera_orbit_deg,
-            req.camera_pitch_deg,
-            req.camera_distance,
-            req.camera_pan,
-        );
         let clear = if req.transparent_background {
             [0.0, 0.0, 0.0, 0.0]
         } else {
             [0.10, 0.12, 0.16, 1.0]
         };
-        let light_dir = Vec3::new(0.45, 0.78, 0.42).normalize();
+        let light_dir = Vec3::new(0.42, 0.74, 0.54).normalize();
 
         let reg = scene_registry()
             .lock()
@@ -661,6 +688,16 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
         let scene = reg
             .get(&req.scene_id)
             .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
+
+        let frame_for_cam = scene.evaluate_at(req.time_s)?;
+        let auto_target = compute_frame_target_yup(&frame_for_cam);
+        let camera = build_studio_camera(
+            req.camera_orbit_deg,
+            req.camera_pitch_deg,
+            req.camera_distance,
+            req.camera_pan,
+            auto_target,
+        );
 
         let (rgba, summary, backend_label) = if use_jolteon {
             let spp = req.spp.unwrap_or(1).clamp(1, 32);
@@ -860,11 +897,13 @@ pub async fn handle_unified_pick(Json(req): Json<UnifiedPickRequest>) -> impl In
             .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
 
         let frame = scene.evaluate_at(req.time_s)?;
+        let auto_target = compute_frame_target_yup(&frame);
         let camera = build_studio_camera(
             req.camera_orbit_deg,
             req.camera_pitch_deg,
             req.camera_distance,
             req.camera_pan,
+            auto_target,
         );
         let aspect = req.aspect.unwrap_or(384.0 / 448.0).clamp(0.25, 4.0);
         let forward = (camera.target - camera.eye).normalize_or_zero();

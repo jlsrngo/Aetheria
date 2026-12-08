@@ -35,7 +35,8 @@
     "r_out": { "op": "mix", "a": "r_wear", "b": 0.72, "t": "st_mask" },
     "h_base": { "op": "mix", "a": "pebble", "b": "crease", "t": 0.35 },
     "h_st": { "op": "mul", "a": "st_mask", "b": 0.4 },
-    "h_out": { "op": "add", "a": "h_base", "b": "h_st" }
+    "h_raw": { "op": "add", "a": "h_base", "b": "h_st" },
+    "h_out": { "op": "remap", "input": "h_raw", "in_min": 0.0, "in_max": 1.4, "out_min": 0.45, "out_max": 0.55 }
   },
   "outputs": {
     "base_color": "col_out",
