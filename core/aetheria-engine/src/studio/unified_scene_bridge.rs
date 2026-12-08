@@ -31,6 +31,11 @@ fn scene_registry() -> &'static Mutex<BTreeMap<String, UnifiedScene>> {
     REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
 }
 
+fn cached_rig_renderer() -> &'static Mutex<Option<RigRenderer>> {
+    static RENDERER: OnceLock<Mutex<Option<RigRenderer>>> = OnceLock::new();
+    RENDERER.get_or_init(|| Mutex::new(None))
+}
+
 fn default_mvc_action_sequence(actor: &str) -> CharacterActionSequence {
     CharacterActionSequence {
         actor: actor.to_string(),
@@ -440,10 +445,18 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
             )?;
             (rgba, sum, "jolteon_cpu".to_string())
         } else {
-            let mut renderer = RigRenderer::new()?;
+            let mut renderer_guard = cached_rig_renderer()
+                .lock()
+                .map_err(|_| "Unified wgpu renderer lock poisoned".to_string())?;
+            if renderer_guard.is_none() {
+                *renderer_guard = Some(RigRenderer::new()?);
+            }
+            let renderer = renderer_guard
+                .as_mut()
+                .ok_or_else(|| "Unified wgpu renderer unavailable".to_string())?;
             let (_frame, rgba, sum) = scene.render_frame_with_backend(
                 RenderBackend::AetheriaWgpu,
-                Some(&mut renderer),
+                Some(renderer),
                 width,
                 height,
                 &camera,
@@ -633,7 +646,21 @@ mod tests {
         let scene_id = build_json["data"]["sceneId"].as_str().unwrap().to_string();
         assert_eq!(build_json["data"]["entities"].as_array().unwrap().len(), 17);
         assert!(build_json["data"]["rigHygiene"]["passed"].as_bool().unwrap());
+        assert!(build_json["data"]["rigHygiene"]["boneCount"].as_u64().unwrap() >= 14);
+        assert!(build_json["data"]["rigHygiene"]["bindingCount"].as_u64().unwrap() >= 15);
+        assert_eq!(build_json["data"]["rigHygiene"]["nonUnitWeightVertices"].as_u64().unwrap(), 0);
+        let torso_ent = build_json["data"]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "torso")
+            .expect("torso entity");
+        assert!(torso_ent["conditioningProvenance"]["outputVerts"].as_u64().unwrap() > 0);
+        assert!(torso_ent["conditioningProvenance"]["preservedUvs"].is_boolean());
+        assert_eq!(torso_ent["conditioningProvenance"]["preservedMaterials"], true);
         assert_eq!(build_json["data"]["clothBindings"].as_array().unwrap().len(), 1);
+        assert_eq!(build_json["data"]["clothBindings"][0]["entityId"], "cloak");
+        assert!(!build_json["data"]["clothBindings"][0]["pinnedVertices"].as_array().unwrap().is_empty());
 
         // 2. Evaluate at t=0.0 and t=1.5 with Jolt physics + XPBD cloth stepping
         let eval_payload = serde_json::json!({
@@ -680,6 +707,30 @@ mod tests {
             .decode(render_json["data"]["pngBase64"].as_str().unwrap())
             .unwrap();
         assert_eq!(&png_bytes[0..4], b"\x89PNG");
+
+        // 3b. Render second frame via cached RigRenderer to prove device reuse works cleanly
+        let render_payload_2 = serde_json::json!({
+            "sceneId": scene_id,
+            "timeS": 2.0,
+            "width": 128,
+            "height": 128,
+            "backend": "wgpu",
+            "cameraOrbitDeg": -25.0
+        });
+        let (st2, _, body2) = handle_local_request(
+            "POST",
+            "/api/studio/unified/render",
+            json_auth_headers(),
+            Some(render_payload_2.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st2, 200, "second render response: {}", String::from_utf8_lossy(&body2));
+        let render_json_2: serde_json::Value = serde_json::from_slice(&body2).unwrap();
+        let png_bytes_2 = base64::engine::general_purpose::STANDARD
+            .decode(render_json_2["data"]["pngBase64"].as_str().unwrap())
+            .unwrap();
+        assert_eq!(&png_bytes_2[0..4], b"\x89PNG");
+        assert_ne!(png_bytes, png_bytes_2, "second camera angle/time frame must differ");
 
         // 4. Export validated GLB bytes
         let export_payload = serde_json::json!({

@@ -22,6 +22,9 @@ use serde::{Deserialize, Serialize};
 #[serde(rename_all = "camelCase")]
 pub struct RigHygieneReport {
     pub passed: bool,
+    pub bone_count: usize,
+    pub binding_count: usize,
+    pub non_unit_weight_vertices: usize,
     pub error_count: usize,
     pub warning_count: usize,
     pub issues: Vec<String>,
@@ -102,12 +105,17 @@ pub fn lint_rig_with_bonedry(rig: &RigSystem) -> RigHygieneReport {
     let mut issues = Vec::new();
     let mut error_count = 0usize;
     let mut warning_count = 0usize;
+    let bone_count = rig.skeleton.bones.len();
+    let binding_count = rig.bindings.len();
 
     let poses = match rig.evaluate() {
         Ok(p) => p,
         Err(e) => {
             return RigHygieneReport {
                 passed: false,
+                bone_count,
+                binding_count,
+                non_unit_weight_vertices: 0,
                 error_count: 1,
                 warning_count: 0,
                 issues: vec![format!("RIG_EVAL_ERROR: {e}")],
@@ -146,21 +154,29 @@ pub fn lint_rig_with_bonedry(rig: &RigSystem) -> RigHygieneReport {
     }
 
     // Verify normalized skin binding weights across all bound parts
+    let mut non_unit_weight_vertices = 0usize;
     for (part, binding) in &rig.bindings {
+        let mut reported_part = false;
         for (vi, vw) in binding.vertex_weights.iter().enumerate() {
             let sum: f32 = vw.weights.iter().copied().sum();
             if !sum.is_finite() || (sum - 1.0).abs() > 1e-2 {
-                error_count += 1;
-                issues.push(format!(
-                    "UNNORMALIZED_SKIN_WEIGHT: part '{part}' vert {vi} weight sum={sum:.4}"
-                ));
-                break;
+                non_unit_weight_vertices += 1;
+                if !reported_part {
+                    error_count += 1;
+                    issues.push(format!(
+                        "UNNORMALIZED_SKIN_WEIGHT: part '{part}' vert {vi} weight sum={sum:.4}"
+                    ));
+                    reported_part = true;
+                }
             }
         }
     }
 
     RigHygieneReport {
         passed: error_count == 0,
+        bone_count,
+        binding_count,
+        non_unit_weight_vertices,
         error_count,
         warning_count,
         issues,

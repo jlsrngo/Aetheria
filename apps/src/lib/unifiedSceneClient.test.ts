@@ -42,16 +42,51 @@ describe("unifiedSceneClient", () => {
               sceneId: "uscene_1",
               objectId: "hero_character",
               durationSec: 4.0,
-              entities: [],
+              entities: [
+                {
+                  id: "torso",
+                  partType: "body_torso",
+                  parent: "pelvis",
+                  rigGroup: "chest",
+                  meshRevision: 2,
+                  conditioningProvenance: {
+                    entityId: "torso",
+                    sourceRevision: 1,
+                    outputRevision: 2,
+                    operation: "Repair",
+                    inputVerts: 24,
+                    outputVerts: 24,
+                    inputFaces: 12,
+                    outputFaces: 12,
+                    preservedUvs: true,
+                    preservedMaterials: true,
+                    preservedTags: true,
+                    watertight: true,
+                  },
+                  boundsMin: [-0.2, 0.9, -0.15],
+                  boundsMax: [0.2, 1.45, 0.15],
+                  hasBakedMaterial: true,
+                },
+              ],
               rigHygiene: {
                 passed: true,
-                bone_count: 16,
-                binding_count: 15,
-                non_unit_weight_vertices: 0,
-                unnormalized_quaternion_count: 0,
-                warnings: [],
+                boneCount: 16,
+                bindingCount: 17,
+                nonUnitWeightVertices: 0,
+                errorCount: 0,
+                warningCount: 0,
+                issues: [],
               },
-              clothBindings: [],
+              clothBindings: [
+                {
+                  entityId: "cloak",
+                  parentBone: "chest",
+                  pinnedVertices: [0, 1, 2, 3],
+                  gravity: [0, -9.81, 0],
+                  damping: 0.985,
+                  stiffness: 0.85,
+                },
+              ],
               bakedMaterialCount: 15,
               motionFrameCount: 240,
             },
@@ -121,6 +156,10 @@ describe("unifiedSceneClient", () => {
     });
     expect(built.sceneId).toBe("uscene_1");
     expect(built.rigHygiene.passed).toBe(true);
+    expect(built.rigHygiene.boneCount).toBe(16);
+    expect(built.entities[0]?.conditioningProvenance?.outputVerts).toBe(24);
+    expect(built.entities[0]?.conditioningProvenance?.preservedUvs).toBe(true);
+    expect(built.clothBindings[0]?.entityId).toBe("cloak");
 
     const evaluated = await evaluateUnifiedScene({
       sceneId: built.sceneId,
@@ -147,11 +186,11 @@ describe("unifiedSceneClient", () => {
     expect(apiFetchMock).toHaveBeenCalledTimes(4);
   });
 
-  it("wires Rust ClothBindingSpec into TinyNedoClothAdapter preview solver", () => {
+  it("wires Rust camelCase ClothBindingSpec into TinyNedoClothAdapter preview solver", () => {
     const raw: RawClothBindingSpec = {
-      entity_id: "cloak",
-      parent_bone: "chest",
-      pinned_vertices: [0, 1, 2, 3],
+      entityId: "cloak",
+      parentBone: "chest",
+      pinnedVertices: [0, 1, 2, 3],
       gravity: [0, -9.81, 0],
       damping: 0.985,
       stiffness: 0.85,

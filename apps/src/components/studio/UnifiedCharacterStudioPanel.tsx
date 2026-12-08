@@ -194,7 +194,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           <span className="text-xs font-semibold">Unified 3D Character</span>
           {scene && (
             <span className="px-2 py-0.5 rounded-[var(--radius-pill)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono text-[var(--text-secondary)]">
-              {scene.entities.length} parts · {scene.rigHygiene.bone_count} bones · {scene.bakedMaterialCount} PBR
+              {scene.entities.length} parts · {scene.rigHygiene.boneCount} bones · {scene.bakedMaterialCount} PBR
             </span>
           )}
         </div>
@@ -344,7 +344,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
               <div>rig: {selectedEntity.rigGroup ?? "none"} · PBR: {selectedEntity.hasBakedMaterial ? "baked" : "raw"}</div>
               {selectedEntity.conditioningProvenance && (
                 <div className="text-emerald-400">
-                  Hullyeah: {selectedEntity.conditioningProvenance.output_verts}v / {selectedEntity.conditioningProvenance.output_faces}f
+                  Hullyeah ({selectedEntity.conditioningProvenance.operation}): {selectedEntity.conditioningProvenance.outputVerts}v / {selectedEntity.conditioningProvenance.outputFaces}f · UV {selectedEntity.conditioningProvenance.preservedUvs ? "OK" : "rebuilt"}
                 </div>
               )}
             </div>

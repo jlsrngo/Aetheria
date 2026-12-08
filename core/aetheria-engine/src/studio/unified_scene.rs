@@ -77,7 +77,7 @@ pub struct CharacterActionStep {
     pub direction: Option<[f32; 3]>,
     #[serde(default)]
     pub speed: Option<f32>,
-    #[serde(default)]
+    #[serde(default, alias = "target_direction")]
     pub target_direction: Option<[f32; 3]>,
 }
 

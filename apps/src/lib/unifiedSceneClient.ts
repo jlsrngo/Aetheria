@@ -30,7 +30,7 @@ export interface CharacterActionStep {
   end: number;
   speed?: number;
   direction?: [number, number, number];
-  target_direction?: [number, number, number];
+  targetDirection?: [number, number, number];
 }
 
 export interface CharacterActionSequence {
@@ -40,15 +40,18 @@ export interface CharacterActionSequence {
 }
 
 export interface ConditioningProvenance {
-  entity_id: string;
-  source_revision: number;
-  output_revision: number;
-  input_verts: number;
-  input_faces: number;
-  output_verts: number;
-  output_faces: number;
-  uvs_preserved: boolean;
-  material_slots_preserved: boolean;
+  entityId: string;
+  sourceRevision: number;
+  outputRevision: number;
+  operation: string;
+  inputVerts: number;
+  outputVerts: number;
+  inputFaces: number;
+  outputFaces: number;
+  preservedUvs: boolean;
+  preservedMaterials: boolean;
+  preservedTags: boolean;
+  watertight: boolean;
 }
 
 export interface UnifiedEntitySummary {
@@ -65,17 +68,24 @@ export interface UnifiedEntitySummary {
 
 export interface RigHygieneReport {
   passed: boolean;
-  bone_count: number;
-  binding_count: number;
-  non_unit_weight_vertices: number;
-  unnormalized_quaternion_count: number;
-  warnings: string[];
+  boneCount: number;
+  bindingCount: number;
+  nonUnitWeightVertices: number;
+  errorCount: number;
+  warningCount: number;
+  issues: string[];
 }
 
 export interface RawClothBindingSpec {
-  entity_id: string;
-  parent_bone: string;
-  pinned_vertices: number[];
+  entityId?: string;
+  parentBone?: string;
+  pinnedVertices?: number[];
+  /** @deprecated Legacy snake_case fallback kept for compatibility. */
+  entity_id?: string;
+  /** @deprecated Legacy snake_case fallback kept for compatibility. */
+  parent_bone?: string;
+  /** @deprecated Legacy snake_case fallback kept for compatibility. */
+  pinned_vertices?: number[];
   gravity: [number, number, number];
   damping: number;
   stiffness: number;
@@ -140,7 +150,7 @@ export const DEFAULT_CHARACTER_ACTIONS: CharacterActionSequence = {
     { action: "idle", start: 0.0, end: 0.6 },
     { action: "walk", start: 0.6, end: 2.0, speed: 1.15, direction: [0, 1, 0] },
     { action: "stop", start: 2.0, end: 2.5 },
-    { action: "look_at", start: 2.5, end: 3.2, target_direction: [1, 0, 0.25] },
+    { action: "look_at", start: 2.5, end: 3.2, targetDirection: [1, 0, 0.25] },
     { action: "raise_hand", start: 3.2, end: 4.0 },
   ],
 };
@@ -162,9 +172,9 @@ export function formatUnifiedTimecode(timeS: number, fps = 30): string {
 
 export function toClothBindingSpec(raw: RawClothBindingSpec): ClothBindingSpec {
   return {
-    entityId: raw.entity_id,
-    parentBone: raw.parent_bone,
-    pinnedVertices: raw.pinned_vertices,
+    entityId: raw.entityId ?? raw.entity_id ?? "cloak",
+    parentBone: raw.parentBone ?? raw.parent_bone ?? "chest",
+    pinnedVertices: raw.pinnedVertices ?? raw.pinned_vertices ?? [],
     gravity: raw.gravity,
     damping: raw.damping,
     stiffness: raw.stiffness,
