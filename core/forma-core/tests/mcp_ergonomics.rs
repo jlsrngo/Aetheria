@@ -300,7 +300,7 @@ fn render_preview_scene_and_bytes_contain_both_part_colors() {
 
     // File output API writes a valid PNG containing both colors
     let tmp_path = std::env::temp_dir().join(format!(
-        "forma_mcp_ergonomics_scene_{}.png",
+        "sculta_mcp_ergonomics_scene_{}.png",
         std::process::id()
     ));
     scene.render_preview_scene(&tmp_path, 256).unwrap();
@@ -326,19 +326,19 @@ fn export_blueprint_svg_scene_spans_all_parts() {
     let svg = scene.export_blueprint_svg_scene_string().unwrap();
     assert!(svg.starts_with("<svg "), "invalid SVG header");
     assert!(svg.trim_end().ends_with("</svg>"), "missing SVG closing tag");
-    assert!(svg.contains("forma_scene"), "expected scene title in blueprint");
+    assert!(svg.contains("sculta_scene"), "expected scene title in blueprint");
     assert!(svg.contains("SIZE: 8.000 x 2.000 x 2.000 m"), "expected combined bbox in blueprint");
     assert!(svg.contains("VOL:  16.0000 m^3"), "expected combined volume in blueprint");
 
     let tmp_svg = std::env::temp_dir().join(format!(
-        "forma_mcp_ergonomics_scene_{}.svg",
+        "sculta_mcp_ergonomics_scene_{}.svg",
         std::process::id()
     ));
     scene.export_blueprint_svg_scene(&tmp_svg).unwrap();
     let disk_svg = std::fs::read_to_string(&tmp_svg).unwrap();
     let _ = std::fs::remove_file(&tmp_svg);
     assert!(disk_svg.starts_with("<svg "), "invalid disk SVG header");
-    assert!(disk_svg.contains("forma_scene"), "expected scene title in disk SVG");
+    assert!(disk_svg.contains("sculta_scene"), "expected scene title in disk SVG");
     assert!(disk_svg.contains("SIZE: 8.000 x 2.000 x 2.000 m"), "expected combined bbox in disk SVG");
     assert_eq!(disk_svg.len(), svg.len());
 }

@@ -1,6 +1,6 @@
 //! Exact analytic surface metadata tracked alongside [`crate::mesh::PolyMesh`].
 //!
-//! Forma's polyhedral CSG kernel remains the sole topological and homotopy oracle. Primitives tag
+//! Sculta's polyhedral CSG kernel remains the sole topological and homotopy oracle. Primitives tag
 //! faces with an optional [`SurfaceRef`] into [`crate::mesh::PolyMesh::surfaces`]; rigid/uniform
 //! transforms update those records in closed form and CSG boolean splits inherit `(id, same_sense)`
 //! verbatim. At STEP export time ([`crate::step_brep`]), the polyhedral boundary graph lifts these

@@ -48,7 +48,7 @@ fn test_semantic_selectors_extrude_inset_subsurf() {
 
 #[test]
 fn test_all_12_benchmark_geometries_and_export() {
-    let out_dir = std::env::temp_dir().join("forma_kernel_selfcheck");
+    let out_dir = std::env::temp_dir().join("sculta_kernel_selfcheck");
     std::fs::create_dir_all(&out_dir).unwrap();
 
     let mut failures = Vec::new();
@@ -326,7 +326,7 @@ fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
     assert!((cap_placed.aabb().min.z - 0.2).abs() < 1e-6);
 
     // Verify GLB contains PBR materials, omits unused TEXCOORD_0 when un-unwrapped, and emits TEXCOORD_0 after unwrap
-    let glb_path = std::env::temp_dir().join("forma_pbr_test.glb");
+    let glb_path = std::env::temp_dir().join("sculta_pbr_test.glb");
     s.export(&glb_path, Some("flange")).unwrap();
     let glb_bytes = std::fs::read(&glb_path).unwrap();
     let glb_str = String::from_utf8_lossy(&glb_bytes);
@@ -340,7 +340,7 @@ fn test_pbr_materials_spatial_queries_and_headless_png_renderer() {
     assert!(unwrapped_str.contains("TEXCOORD_0"), "unwrapped GLB missing TEXCOORD_0 UVs");
 
     // Verify pure-Rust <5ms headless PNG software renderer
-    let png_path = std::env::temp_dir().join("forma_preview_test.png");
+    let png_path = std::env::temp_dir().join("sculta_preview_test.png");
     let t_r = Instant::now();
     s.render_preview(&png_path, Some("flange"), 512).unwrap();
     let render_ms = t_r.elapsed().as_secs_f64() * 1000.0;
@@ -386,7 +386,7 @@ fn test_pipe_loft_thread_creased_subsurf_and_3mf_export() {
     assert!((cinv.volume - 8.0).abs() < 1e-4, "creased cube volume shrank: {}", cinv.volume);
 
     // 5. Pure-Rust 3MF export (valid ZIP OPC container with 3D/3dmodel.model)
-    let path_3mf = std::env::temp_dir().join("forma_bolt_test.3mf");
+    let path_3mf = std::env::temp_dir().join("sculta_bolt_test.3mf");
     forma_core::export::export_mesh(&bolt, &path_3mf).unwrap();
     let bytes = std::fs::read(&path_3mf).unwrap();
     assert_eq!(&bytes[0..4], b"PK\x03\x04", "3MF must start with valid ZIP local header");
@@ -404,19 +404,19 @@ fn test_step_blueprint_svg_sweep_and_text3d() {
     assert!(sinv.watertight && sinv.non_manifold_edges == 0, "sweep inv={sinv:?}");
 
     // 2. Watertight 3D extruded typography
-    let txt = forma_core::primitives::make_text_3d("FORMA", 0.5, 0.1, 2).unwrap();
+    let txt = forma_core::primitives::make_text_3d("SCULTA", 0.5, 0.1, 2).unwrap();
     let tinv = MeshInvariants::compute(&txt);
     assert!(tinv.watertight && tinv.non_manifold_edges == 0 && tinv.volume > 0.01, "text3d inv={tinv:?}");
 
     // 3. ISO 10303-21 STEP AP214 export
-    let step_path = std::env::temp_dir().join("forma_sweep_test.step");
+    let step_path = std::env::temp_dir().join("sculta_sweep_test.step");
     forma_core::export::export_mesh(&sw, &step_path).unwrap();
     let step_txt = std::fs::read_to_string(&step_path).unwrap();
     assert!(step_txt.starts_with("ISO-10303-21;"));
     assert!(step_txt.contains("MANIFOLD_SOLID_BREP") && step_txt.contains("CLOSED_SHELL") && step_txt.contains("ADVANCED_FACE"));
 
     // 4. Vector SVG Engineering Blueprint export
-    let svg_path = std::env::temp_dir().join("forma_sweep_blueprint.svg");
+    let svg_path = std::env::temp_dir().join("sculta_sweep_blueprint.svg");
     forma_core::render::write_blueprint_svg(&sw, "L_RAIL", &svg_path).unwrap();
     let svg_txt = std::fs::read_to_string(&svg_path).unwrap();
     assert!(svg_txt.starts_with("<svg ") && svg_txt.contains("PART: L_RAIL") && svg_txt.contains("WATERTIGHT"));
@@ -509,24 +509,24 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     use forma_core::export::{export_mesh_bytes, write_glb_bytes};
     use forma_core::import::{read_glb_bytes, read_glb_bytes_with_opts, read_obj_bytes};
 
-    // 1. Asymmetric box at asymmetric offset: Forma Z-up -> GLB Y-up -> Forma Z-up exact round-trip
+    // 1. Asymmetric box at asymmetric offset: Sculta Z-up -> GLB Y-up -> Sculta Z-up exact round-trip
     let mut orig = forma_core::primitives::make_box(4.0, 2.0, 1.0, 1);
     orig.translate(Vec3::new(0.5, -1.0, 3.0));
     let orig_bb = orig.aabb();
 
     let glb_yup = export_mesh_bytes(&orig, "glb").unwrap();
-    // Verify GLB header JSON stamps forma_yup:true and stores Y-up coordinates (height 1.0 along glTF Y)
+    // Verify GLB header JSON stamps sculta_yup:true and stores Y-up coordinates (height 1.0 along glTF Y)
     let jlen = u32::from_le_bytes([glb_yup[12], glb_yup[13], glb_yup[14], glb_yup[15]]) as usize;
     let gltf: serde_json::Value = serde_json::from_slice(&glb_yup[20..20 + jlen]).unwrap();
-    assert_eq!(gltf["asset"]["extras"]["forma_yup"].as_bool(), Some(true));
+    assert_eq!(gltf["asset"]["extras"]["sculta_yup"].as_bool(), Some(true));
     let acc_min = gltf["accessors"][0]["min"].as_array().unwrap();
     let acc_max = gltf["accessors"][0]["max"].as_array().unwrap();
     let gltf_dy = acc_max[1].as_f64().unwrap() - acc_min[1].as_f64().unwrap();
     let gltf_dz = acc_max[2].as_f64().unwrap() - acc_min[2].as_f64().unwrap();
-    assert!((gltf_dy - 1.0).abs() < 1e-4, "glTF Y extent should be Forma Z=1.0, got {gltf_dy}");
-    assert!((gltf_dz - 2.0).abs() < 1e-4, "glTF Z extent should be Forma Y=2.0, got {gltf_dz}");
+    assert!((gltf_dy - 1.0).abs() < 1e-4, "glTF Y extent should be Sculta Z=1.0, got {gltf_dy}");
+    assert!((gltf_dz - 2.0).abs() < 1e-4, "glTF Z extent should be Sculta Y=2.0, got {gltf_dz}");
 
-    // Round-trip back into Forma Z-up
+    // Round-trip back into Sculta Z-up
     let rt = read_glb_bytes(&glb_yup).unwrap();
     let rt_inv = MeshInvariants::compute(&rt);
     assert!(rt_inv.is_valid_solid(), "round-tripped GLB must be valid solid: {rt_inv:?}");
@@ -534,18 +534,18 @@ fn test_glb_yup_roundtrip_legacy_compat_and_import_fixes() {
     assert!((rt_bb.min - orig_bb.min).len() < 1e-4, "min mismatch: {:?} vs {:?}", rt_bb.min, orig_bb.min);
     assert!((rt_bb.max - orig_bb.max).len() < 1e-4, "max mismatch: {:?} vs {:?}", rt_bb.max, orig_bb.max);
 
-    // 2. Explicit yup=false export stamps forma_yup:false and round-trips without rotating
+    // 2. Explicit yup=false export stamps sculta_yup:false and round-trips without rotating
     let glb_zup = write_glb_bytes(&orig, false).unwrap();
     let rt_zup = read_glb_bytes(&glb_zup).unwrap();
     assert!((rt_zup.aabb().min - orig_bb.min).len() < 1e-4);
     assert!((rt_zup.aabb().max - orig_bb.max).len() < 1e-4);
 
-    // Older forma-core GLBs without extras.forma_yup stay Z-up on import
+    // Older sculta-core GLBs without extras.sculta_yup stay Z-up on import
     let glb_raw_z = write_glb_bytes(&orig, false).unwrap();
     let ljlen = u32::from_le_bytes([glb_raw_z[12], glb_raw_z[13], glb_raw_z[14], glb_raw_z[15]]) as usize;
     let bin_part = &glb_raw_z[20 + ljlen..];
     let mut legacy_gltf: serde_json::Value = serde_json::from_slice(&glb_raw_z[20..20 + ljlen]).unwrap();
-    legacy_gltf["asset"] = serde_json::json!({"version": "2.0", "generator": "forma-core 0.2"});
+    legacy_gltf["asset"] = serde_json::json!({"version": "2.0", "generator": "sculta-core 0.2"});
     let mut ljb = legacy_gltf.to_string().into_bytes();
     while ljb.len() % 4 != 0 {
         ljb.push(b' ');

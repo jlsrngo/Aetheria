@@ -41,7 +41,7 @@ impl Trs {
         }
     }
 
-    /// Construct from Forma's exact Euler XYZ degrees (`PolyMesh::rotate_deg`), scale, and translation:
+    /// Construct from Sculta's exact Euler XYZ degrees (`PolyMesh::rotate_deg`), scale, and translation:
     /// applies scale -> Euler XYZ rotation -> translation (`p' = R * (s * p) + t`).
     pub fn from_translation_rot_deg_scale(t: Vec3, rot_deg: Vec3, scale: Vec3) -> Self {
         let r = Vec3::euler_xyz_deg_matrix(rot_deg.x, rot_deg.y, rot_deg.z);
@@ -125,6 +125,22 @@ impl Trs {
             rp.y + self.translation[1],
             rp.z + self.translation[2],
         )
+    }
+
+    /// Conservatively transform an axis-aligned bounding box by transforming all 8 corners.
+    pub fn transform_aabb(&self, bb: crate::math::Aabb) -> crate::math::Aabb {
+        if !bb.is_valid() {
+            return bb;
+        }
+        let mut out = crate::math::Aabb::empty();
+        for x in [bb.min.x, bb.max.x] {
+            for y in [bb.min.y, bb.max.y] {
+                for z in [bb.min.z, bb.max.z] {
+                    out.include(self.apply_point(Vec3::new(x, y, z)));
+                }
+            }
+        }
+        out
     }
 
     /// Compose `self * inner` (applying `inner` first, then `self`).
@@ -230,6 +246,9 @@ impl Trs {
         let t = Vec3::new(self.translation[0], self.translation[1], self.translation[2]);
         for v in &mut out.verts {
             *v = v.mul_mat3(&l) + t;
+        }
+        if self.scale[0] * self.scale[1] * self.scale[2] < 0.0 {
+            out.flip_winding();
         }
         out
     }
@@ -409,6 +428,13 @@ fn compute_mesh_signature(mesh: &PolyMesh) -> MeshSignature {
             let vq = (uv[1] * 1e4).round() as i64 as u64;
             topo_uv_hash = fnv_mix(topo_uv_hash, uq);
             topo_uv_hash = fnv_mix(topo_uv_hash, vq);
+        }
+        topo_uv_hash = fnv_mix(topo_uv_hash, f.colors.len() as u64);
+        for c in &f.colors {
+            for &ch in c {
+                let cq = (ch * 1e4).round() as i64 as u64;
+                topo_uv_hash = fnv_mix(topo_uv_hash, cq);
+            }
         }
     }
 

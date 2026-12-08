@@ -35,7 +35,7 @@ pub struct Export3mfOptions {
 impl Default for Export3mfOptions {
     fn default() -> Self {
         Self {
-            part_name: "forma_part".into(),
+            part_name: "sculta_part".into(),
             scale_to_mm: 1.0,
             layer_height_mm: None,
             nozzle_mm: None,
@@ -874,7 +874,7 @@ fn export_3mf_parts(
     // per-mat_id compacted sub-meshes, and parent assembly <components>.
     let mut model_xml = String::with_capacity(4096);
     model_xml.push_str(
-        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/05"><metadata name="Application">forma-print</metadata><resources>"#,
+        r#"<?xml version="1.0" encoding="UTF-8"?><model unit="millimeter" xml:lang="en-US" xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" xmlns:m="http://schemas.microsoft.com/3dmanufacturing/material/2015/05"><metadata name="Application">sculta-print</metadata><resources>"#,
     );
 
     model_xml.push_str(r#"<basematerials id="1">"#);
@@ -1241,7 +1241,7 @@ pub fn export_3mf_bytes(
     validate_mesh_bounds(mesh, &options.part_name)?;
     let scaled = scale_mesh_to_mm(mesh, options.scale_to_mm);
     let name = if options.part_name.trim().is_empty() {
-        "forma_part".to_string()
+        "sculta_part".to_string()
     } else {
         options.part_name.clone()
     };
@@ -1794,7 +1794,7 @@ pub(crate) mod tests {
     fn scene_3mf_build_items_reference_both_placed_pins() {
         let script =
             "body=box(10,10,10)\n_pin=box(2,2,2)\ninst(_pin, at=[(20,0,0),(40,0,0)], name=\"pin\")";
-        let loaded = crate::load_forma_script(script, "assembly").unwrap();
+        let loaded = crate::load_sculta_script(script, "assembly").unwrap();
         let bytes = loaded
             .export_3mf(
                 get_printer("bambu_p1s").unwrap(),

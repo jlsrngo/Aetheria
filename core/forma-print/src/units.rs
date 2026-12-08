@@ -49,16 +49,16 @@ pub struct UnitScale {
 pub fn resolve_unit_scale(
     mode: UnitMode,
     explicit_scale: Option<f64>,
-    is_forma_source: bool,
+    is_sculta_source: bool,
     aabb: &Aabb,
 ) -> Result<UnitScale, PrintError> {
     let mut scale = resolve_input_unit(
         mode,
         explicit_scale,
-        is_forma_source.then_some(Unit::Meter),
+        is_sculta_source.then_some(Unit::Meter),
         aabb,
     )?;
-    if is_forma_source && mode == UnitMode::Auto && explicit_scale.is_none() {
+    if is_sculta_source && mode == UnitMode::Auto && explicit_scale.is_none() {
         scale.inferred = true;
     }
     Ok(scale)
@@ -219,11 +219,11 @@ mod tests {
         assert!(r.inferred);
         assert!(r.warnings.is_empty());
 
-        let big_forma = Aabb {
+        let big_sculta = Aabb {
             min: Vec3::ZERO,
             max: Vec3::new(20.0, 20.0, 20.0),
         };
-        let r_big = resolve_unit_scale(UnitMode::Auto, None, true, &big_forma).unwrap();
+        let r_big = resolve_unit_scale(UnitMode::Auto, None, true, &big_sculta).unwrap();
         assert_eq!(r_big.scale_to_mm, 1000.0);
         assert!(!r_big.warnings.is_empty());
 

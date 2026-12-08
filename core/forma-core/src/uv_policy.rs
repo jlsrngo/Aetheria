@@ -438,7 +438,7 @@ pub fn extract_uv_features_cached(
 // ---------------------------------------------------------------------------
 // Quantized `int4` Contextual-Bandit MLP (`16 -> 24 -> 16 -> 12`, 832 bytes)
 // ---------------------------------------------------------------------------
-// Trained offline via QAT on 706 synthetic procedural Forma meshes across 18
+// Trained offline via QAT on 706 synthetic procedural Sculta meshes across 18
 // geometric families (strictly disjoint from UV benchmarks) and selected on
 // 178 unseen synthetic validation meshes.
 // Footprint: 480 B packed int4 weights + 208 B i32 biases + 144 B norm/scales = 832 B total.

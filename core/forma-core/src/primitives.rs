@@ -512,7 +512,7 @@ pub fn make_tube(points: &[Vec3], radius: f64, ring_segs: usize, closed: bool, o
         ));
     }
     // Tag each straight cylindrical tube segment (exact even across mitered elbow joints!) and planar caps.
-    // `tube()` defaults to `segs=12` in Forma-Pipe, so lift any circular ring with >= 12 sides.
+    // `tube()` defaults to `segs=12` in Sculta-Pipe, so lift any circular ring with >= 12 sides.
     if ring_segs >= 12 {
         for (f_start, f_end, orig, axis) in seg_face_ranges {
             if axis.len_sq() > 0.5 {
@@ -902,6 +902,12 @@ pub fn make_loft_ext_profiled(
     let segs = segs.clamp(8, 128);
     let mut ordered = sections.to_vec();
     ordered.sort_by(|a, b| a.0.total_cmp(&b.0));
+    if let Some(pair) = ordered.windows(2).find(|pair| pair[0].0 == pair[1].0) {
+        return Err(format!(
+            "loft requires distinct section elevations (z={} is repeated)",
+            pair[0].0
+        ));
+    }
 
     let mut rings_2d: Vec<(f64, Vec<(f64, f64)>)> = Vec::with_capacity(ordered.len());
     for (z, prof) in &ordered {

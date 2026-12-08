@@ -128,7 +128,7 @@ fn single_part_glb_preserves_the_selected_name_in_bytes_and_on_disk() {
     scene.set_part(first, slab()).unwrap();
     scene.set_part("last", slab()).unwrap();
 
-    let path = std::env::temp_dir().join(format!("forma-named-part-{}.glb", std::process::id()));
+    let path = std::env::temp_dir().join(format!("sculta-named-part-{}.glb", std::process::id()));
     for (part, name) in [(None, "last"), (Some(first), first)] {
         let bytes = scene.export_part_glb_bytes(part).unwrap();
         let json = glb_json(&bytes);
@@ -140,6 +140,28 @@ fn single_part_glb_preserves_the_selected_name_in_bytes_and_on_disk() {
         std::fs::remove_file(&path).unwrap();
         assert_eq!(file_bytes, bytes);
     }
+}
+
+#[test]
+fn single_part_glb_keeps_its_name_when_an_export_pivot_moves_the_node() {
+    let mut scene = Scene::new();
+    scene.export_settings.pivot = forma_core::Pivot::Base;
+    let mut raised = slab();
+    for v in raised.verts.iter_mut() {
+        v.z += 40.0;
+    }
+    scene.set_part("lid", raised).unwrap();
+
+    let bytes = scene.export_part_glb_bytes(None).unwrap();
+    let json = glb_json(&bytes);
+    assert_eq!(json["nodes"][0]["name"], "lid");
+    assert!(json["nodes"][0]["translation"].is_array(), "the pivot should translate the node: {}", json["nodes"][0]);
+
+    let path = std::env::temp_dir().join(format!("sculta-named-pivot-part-{}.glb", std::process::id()));
+    scene.export(&path, Some("lid")).unwrap();
+    let file_bytes = std::fs::read(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    assert_eq!(file_bytes, bytes);
 }
 
 #[test]
@@ -199,8 +221,8 @@ fn scene_unit_flows_through_export_and_snapshots() {
     assert!(s.observe(0.0, None).text.contains("unit=mm"));
 
     let dir = std::env::temp_dir();
-    let p3 = dir.join("forma_units_scene.3mf");
-    let ps = dir.join("forma_units_scene.step");
+    let p3 = dir.join("sculta_units_scene.3mf");
+    let ps = dir.join("sculta_units_scene.step");
     s.export(&p3, None).unwrap();
     s.export(&ps, None).unwrap();
     assert!(model_xml(&std::fs::read(&p3).unwrap()).contains("<model unit=\"millimeter\""));

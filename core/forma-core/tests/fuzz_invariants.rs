@@ -3,7 +3,7 @@
 //! Verifies:
 //! 1. Zero panics/crashes across 10,000+ randomized modeling operations (primitives, transforms,
 //!    semantic selectors, extrude, inset, bevel, Catmull-Clark subsurf, shell, mirror, booleans,
-//!    checkpoints, rollbacks, undos, and both Forma-Pipe & Forma-DSL parser fuzzing).
+//!    checkpoints, rollbacks, undos, and both Sculta-Pipe & Sculta-DSL parser fuzzing).
 //! 2. Zero NaNs / infinite coordinates ever produced.
 //! 3. 100% deterministic byte-identical `.glb` export on repeated replays.
 //! 4. <50 ms typical script evaluation + export latency proof.
@@ -281,7 +281,7 @@ fn test_deterministic_byte_identical_glb_replay() {
         s.add_cyl("hole", 0.25, 2.0, 24, Vec3::new(0.4, 0.0, 0.0), 'z').unwrap();
         s.boolean_parts("enc", "hole", BoolOp::Difference, false).unwrap();
         let mesh = s.merged_mesh(None).unwrap();
-        let p = std::env::temp_dir().join("forma_det_test.glb");
+        let p = std::env::temp_dir().join("sculta_det_test.glb");
         write_glb(&mesh, &p, false).unwrap();
         std::fs::read(&p).unwrap()
     };
@@ -296,7 +296,7 @@ fn test_deterministic_byte_identical_glb_replay() {
 //
 // Every chain must end in a valid solid or a clean error: never a panic, never a hang, never a
 // part that strict accepts while it is open, non-manifold, inside out, non-finite or
-// self-intersecting. `FORMA_FUZZ_CHAINS=<n>` runs a longer soak (default 300 chains).
+// self-intersecting. `SCULTA_FUZZ_CHAINS=<n>` runs a longer soak (default 300 chains).
 // ---------------------------------------------------------------------------------------------
 
 fn extreme(rng: &mut Rng) -> f64 {
@@ -345,7 +345,7 @@ fn chain_primitive(s: &mut Scene, name: &str, rng: &mut Rng) -> Result<MeshInvar
     let at = if rng.usize(4) == 0 { vec3(rng, -1.0, 1.0) } else { Vec3::ZERO };
     let axis = ['x', 'y', 'z', 'q'][rng.usize(4)];
     let kind = rng.usize(13);
-    if std::env::var_os("FORMA_FUZZ_TRACE").is_some() {
+    if std::env::var_os("SCULTA_FUZZ_TRACE").is_some() {
         eprintln!("  primitive kind {kind} as '{name}'");
     }
     let r = match kind {
@@ -434,7 +434,7 @@ fn chain_primitive(s: &mut Scene, name: &str, rng: &mut Rng) -> Result<MeshInvar
         }
         _ => {
             if rng.usize(2) == 0 {
-                let texts = ["A1", "FORMA", "x-9.z", "", " ", "\u{e9}t\u{e9}", "A\tB", "0123456789012345678901234567890123456789012345678901234567890123456789"];
+                let texts = ["A1", "SCULTA", "x-9.z", "", " ", "\u{e9}t\u{e9}", "A\tB", "0123456789012345678901234567890123456789012345678901234567890123456789"];
                 return prim::make_text_3d(texts[rng.usize(texts.len())], val(rng, 0.2, 1.0), val(rng, 0.05, 0.3), op)
                     .and_then(|m| s.set_part(name, m).map_err(|e| e.to_string()));
             }
@@ -454,7 +454,7 @@ fn chain_op(s: &mut Scene, rng: &mut Rng) -> Result<MeshInvariants, String> {
     let faces = [FaceSelector::Top, FaceSelector::Bottom, FaceSelector::Sides, FaceSelector::All, FaceSelector::Left];
     let edges = [EdgeSelector::Vertical, EdgeSelector::TopRim, EdgeSelector::All, EdgeSelector::Sharp { min_deg: 30.0 }, EdgeSelector::BottomRim];
     let kind = rng.usize(15);
-    if std::env::var_os("FORMA_FUZZ_TRACE").is_some() {
+    if std::env::var_os("SCULTA_FUZZ_TRACE").is_some() {
         eprintln!("  op kind {kind} on {}", s.get_part("p").map(|m| MeshInvariants::compute(m).summary_line("p")).unwrap_or_default());
     }
     let r = match kind {
@@ -548,8 +548,8 @@ fn run_chain(seed: u64) -> Result<(), String> {
 fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
     use std::sync::mpsc;
     use std::time::Duration;
-    let chains: u64 = std::env::var("FORMA_FUZZ_CHAINS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
-    let first: u64 = std::env::var("FORMA_FUZZ_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
+    let chains: u64 = std::env::var("SCULTA_FUZZ_CHAINS").ok().and_then(|v| v.parse().ok()).unwrap_or(300);
+    let first: u64 = std::env::var("SCULTA_FUZZ_FIRST").ok().and_then(|v| v.parse().ok()).unwrap_or(1);
     type PanicHook = Box<dyn Fn(&std::panic::PanicHookInfo<'_>) + Sync + Send + 'static>;
     struct PanicHookGuard(Option<PanicHook>);
     impl Drop for PanicHookGuard {
@@ -581,6 +581,7 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
     let mut started = Instant::now();
     while finished < chains {
         let limit: u64 = std::env::var("FORMA_FUZZ_TIMEOUT")
+            .or_else(|_| std::env::var("SCULTA_FUZZ_TIMEOUT"))
             .ok()
             .and_then(|v| v.parse().ok())
             .unwrap_or(if cfg!(debug_assertions) { 60 } else { 20 });

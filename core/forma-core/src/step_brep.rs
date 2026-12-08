@@ -1,6 +1,6 @@
 //! Polyhedral-witnessed implicit lifting for pure-Rust analytic B-Rep STEP (ISO 10303-21 AP214).
 //!
-//! Forma's watertight [`PolyMesh`] serves as a certified topological homotopy witness:
+//! Sculta's watertight [`PolyMesh`] serves as a certified topological homotopy witness:
 //! 1. Each mesh face carries an optional [`SurfaceRef`] into [`PolyMesh::surfaces`].
 //! 2. Faces are validated geometrically against their analytic surface and clustered across
 //!    manifold edges into topological B-Rep face regions (untagged faces stay planar facets).

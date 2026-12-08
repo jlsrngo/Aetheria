@@ -1,4 +1,4 @@
-//! forma-print: Pure-Rust 3D printing DFM audit, unit bridging, orientation,
+//! sculta-print: Pure-Rust 3D printing DFM audit, unit bridging, orientation,
 //! diagnostic heatmap, slicer-ready .3mf / .step export, CLI, and opt-in MCP.
 
 pub mod bvh;
@@ -11,8 +11,8 @@ pub mod units;
 
 pub use bvh::{BvhTri, ClosestPointHit, RayHit, TriBvh};
 pub use dfm::{
-    audit_mesh, audit_scene, DfmCheckStatus, DfmIssue, DfmOptions, DfmReport, FaceSeverity,
-    PrintStats,
+    audit_mesh, audit_scene, CompactDfmIssue, CompactDfmReport, DfmCheckStatus, DfmIssue,
+    DfmOptions, DfmReport, FaceSeverity, PrintStats, SummaryDfmReport,
 };
 pub use export_3mf::{
     export_3mf_bytes, export_3mf_scene_bytes, export_step_mm_bytes, export_step_scaled_mm_bytes,
@@ -45,6 +45,15 @@ use std::path::Path;
 
 pub const DEFAULT_PRINTER_ID: &str = "bambu_p1s";
 
+/// Canonical length unit written inside exported file coordinates for a given format extension.
+/// glTF 2.0 (`.glb`/`.gltf`) is metres by specification; slicer/CAD formats (`.3mf`/`.step`/`.stl`/`.obj`) are millimetres.
+pub fn export_format_output_unit(ext: &str) -> &'static str {
+    match ext.trim().trim_start_matches('.').to_ascii_lowercase().as_str() {
+        "glb" | "gltf" => "m",
+        _ => "mm",
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum PrintError {
     #[error("unknown printer profile '{0}'")]
@@ -63,7 +72,7 @@ pub enum PrintError {
     Export(String),
     #[error("scene error: {0}")]
     Scene(#[from] forma_core::SceneError),
-    #[error("forma-lang evaluation error: {0}")]
+    #[error("sculta-lang evaluation error: {0}")]
     Lang(String),
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
@@ -80,7 +89,7 @@ pub enum LoadedGeometry {
 #[derive(Debug, Clone)]
 pub struct LoadedInput {
     pub source_label: String,
-    pub is_forma_source: bool,
+    pub is_sculta_source: bool,
     /// Physical coordinate unit for imported meshes, when supplied by the format.
     pub mesh_unit: Option<Unit>,
     pub geometry: LoadedGeometry,
@@ -205,7 +214,7 @@ impl LoadedInput {
         };
         Self {
             source_label: self.source_label.clone(),
-            is_forma_source: self.is_forma_source,
+            is_sculta_source: self.is_sculta_source,
             mesh_unit: Some(Unit::Millimeter),
             geometry,
         }
@@ -284,7 +293,7 @@ impl LoadedInput {
                 let res = auto_orient(m, printer, material, opts)?;
                 let oriented = LoadedInput {
                     source_label: self.source_label.clone(),
-                    is_forma_source: self.is_forma_source,
+                    is_sculta_source: self.is_sculta_source,
                     mesh_unit: Some(Unit::Millimeter),
                     geometry: LoadedGeometry::Mesh(res.mesh.clone()),
                 };
@@ -302,7 +311,7 @@ impl LoadedInput {
                 }
                 let oriented = LoadedInput {
                     source_label: self.source_label.clone(),
-                    is_forma_source: self.is_forma_source,
+                    is_sculta_source: self.is_sculta_source,
                     mesh_unit: Some(Unit::Millimeter),
                     geometry: LoadedGeometry::Scene(oriented_scene),
                 };
@@ -344,18 +353,18 @@ impl LoadedInput {
     }
 }
 
-pub fn load_forma_script(src: &str, label: &str) -> Result<LoadedInput> {
+pub fn load_sculta_script(src: &str, label: &str) -> Result<LoadedInput> {
     let mut scene = Scene::new();
     scene.strict_manifold = false;
     eval_script(&mut scene, Dialect::Pipe, src).map_err(PrintError::Lang)?;
     if scene.placed_nodes().next().is_none() {
         return Err(PrintError::InvalidMesh(
-            "forma script produced no parts".into(),
+            "sculta script produced no parts".into(),
         ));
     }
     Ok(LoadedInput {
         source_label: label.into(),
-        is_forma_source: true,
+        is_sculta_source: true,
         mesh_unit: None,
         geometry: LoadedGeometry::Scene(scene),
     })
@@ -669,7 +678,7 @@ pub fn load_mesh_bytes(bytes: &[u8], ext: &str, label: &str) -> Result<LoadedInp
     let mesh = import_mesh_bytes_with_opts(bytes, ext, None).map_err(PrintError::InvalidMesh)?;
     Ok(LoadedInput {
         source_label: label.into(),
-        is_forma_source: false,
+        is_sculta_source: false,
         mesh_unit: (ext_low == "glb").then_some(Unit::Meter),
         geometry: LoadedGeometry::Mesh(mesh),
     })
@@ -760,7 +769,7 @@ fn looks_like_file_path(input: &str) -> bool {
     if let Some(ext) = Path::new(trimmed).extension().and_then(|s| s.to_str()) {
         if matches!(
             ext.to_ascii_lowercase().as_str(),
-            "forma" | "stl" | "obj" | "glb" | "3mf" | "step" | "stp"
+            "sculta" | "stl" | "obj" | "glb" | "3mf" | "step" | "stp"
         ) {
             return true;
         }
@@ -796,7 +805,7 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
             if looks_like_obj(text) {
                 return load_mesh_bytes(&buf, "obj", "stdin");
             }
-            return load_forma_script(text, "stdin");
+            return load_sculta_script(text, "stdin");
         }
         return load_mesh_bytes(&buf, "stl", "stdin");
     }
@@ -811,12 +820,12 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
         .file_stem()
         .and_then(|s| s.to_str())
         .filter(|s| !s.is_empty())
-        .unwrap_or("forma_part");
+        .unwrap_or("sculta_part");
 
     match ext.as_str() {
-        "forma" => {
+        "sculta" => {
             let src = std::fs::read_to_string(path)?;
-            load_forma_script(&src, stem)
+            load_sculta_script(&src, stem)
         }
         "stl" | "obj" | "glb" => {
             let bytes = std::fs::read(path)?;
@@ -827,7 +836,7 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
                 std::fs::metadata(path)?;
             }
             Err(PrintError::Export(format!(
-                "unsupported input format '{path_or_stdin}' (supported: .forma, .stl, .obj, .glb)"
+                "unsupported input format '{path_or_stdin}' (supported: .sculta, .stl, .obj, .glb)"
             )))
         }
     }
@@ -852,7 +861,7 @@ pub fn load_input_or_inline(input: &str) -> Result<LoadedInput> {
         || input.contains('|')
         || input.contains('(')
     {
-        return load_forma_script(input, "inline");
+        return load_sculta_script(input, "inline");
     }
     load_input_path(input)
 }
@@ -949,7 +958,7 @@ mod tests {
         m.add_face(vec![v0, v1, v2], 0, None);
         let loaded = LoadedInput {
             source_label: "huge".into(),
-            is_forma_source: false,
+            is_sculta_source: false,
             mesh_unit: None,
             geometry: LoadedGeometry::Mesh(m),
         };

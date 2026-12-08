@@ -53,7 +53,7 @@ pub(crate) fn linear_rgba_to_srgb(rgba: [f32; 4]) -> [f32; 4] {
     ]
 }
 
-/// Build a spec-compliant glTF 2.0 material JSON object from a Forma `Material`.
+/// Build a spec-compliant glTF 2.0 material JSON object from a Sculta `Material`.
 /// Converts sRGB `color[0..3]` and `emissive[0..3]` to linear RGB per glTF 2.0,
 /// emits `alphaMode: "BLEND"` whenever `color[3] < 1.0`, and records any used KHR
 /// material extensions (`KHR_materials_transmission`, `KHR_materials_ior`,
@@ -172,6 +172,7 @@ struct PackedGlbPrim {
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     uvs: Vec<[f32; 2]>,
+    colors: Vec<[u16; 4]>,
     indices: Vec<u32>,
     bmin: [f32; 3],
     bmax: [f32; 3],
@@ -194,19 +195,24 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
     let has_mats = !mesh.materials.is_empty();
     let num_groups = if has_mats { mesh.materials.len() } else { 1 };
     let mut group_has_uvs = vec![false; num_groups];
+    let mut group_has_colors = vec![false; num_groups];
     for f in &mesh.faces {
+        let gid = if has_mats { (f.mat_id as usize).min(num_groups - 1) } else { 0 };
         if !f.uvs.is_empty() && f.uvs.len() == f.verts.len() {
-            let gid = if has_mats { (f.mat_id as usize).min(num_groups - 1) } else { 0 };
             group_has_uvs[gid] = true;
+        }
+        if !f.colors.is_empty() && f.colors.len() == f.verts.len() {
+            group_has_colors[gid] = true;
         }
     }
     let corner_normals = mesh.compute_corner_normals();
 
-    type WeldKey = ([i64; 3], [i64; 3], [u32; 2]);
+    type WeldKey = ([i64; 3], [i64; 3], [u32; 2], [u16; 4]);
     struct GroupBuilder {
         positions: Vec<[f32; 3]>,
         normals: Vec<[f32; 3]>,
         uvs: Vec<[f32; 2]>,
+        colors: Vec<[u16; 4]>,
         indices: Vec<u32>,
         bmin: [f32; 3],
         bmax: [f32; 3],
@@ -218,6 +224,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             positions: Vec::new(),
             normals: Vec::new(),
             uvs: Vec::new(),
+            colors: Vec::new(),
             indices: Vec::new(),
             bmin: [f32::INFINITY; 3],
             bmax: [f32::NEG_INFINITY; 3],
@@ -229,8 +236,10 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
         let raw_n = mesh.face_normal(fi);
         let gid = if has_mats { (f.mat_id as usize).min(num_groups - 1) } else { 0 };
         let emit_group_uvs = group_has_uvs[gid];
+        let emit_group_colors = group_has_colors[gid];
         let grp = &mut groups[gid];
         let has_face_uvs = f.uvs.len() == f.verts.len();
+        let has_face_colors = f.colors.len() == f.verts.len();
         let cn = &corner_normals[fi];
 
         for [ca, cb, cc] in mesh.triangulate_face_corners(fi) {
@@ -271,6 +280,23 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                 } else {
                     None
                 };
+                let col_opt = if emit_group_colors {
+                    let rgba = if has_face_colors {
+                        let c = f.colors[ci];
+                        srgb_rgba_to_linear([
+                            if c[0].is_finite() { c[0] } else { 1.0 },
+                            if c[1].is_finite() { c[1] } else { 1.0 },
+                            if c[2].is_finite() { c[2] } else { 1.0 },
+                            if c[3].is_finite() { c[3] } else { 1.0 },
+                        ])
+                    } else {
+                        [1.0, 1.0, 1.0, 1.0]
+                    };
+                    let q = |x: f32| -> u16 { (x.clamp(0.0, 1.0) * 65535.0).round() as u16 };
+                    Some([q(rgba[0]), q(rgba[1]), q(rgba[2]), q(rgba[3])])
+                } else {
+                    None
+                };
                 let uv_bits = |x: f32| -> u32 {
                     if x == 0.0 { 0 } else { x.to_bits() }
                 };
@@ -278,6 +304,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     Some(uv) => [uv_bits(uv[0]), uv_bits(uv[1])],
                     None => [0, 0],
                 };
+                let col_key = col_opt.unwrap_or([0, 0, 0, 0]);
                 let key = (
                     [
                         (p[0] as f64 * pos_quant).round() as i64,
@@ -290,6 +317,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                         (n[2] as f64 * 1e4).round() as i64,
                     ],
                     uv_key,
+                    col_key,
                 );
                 let idx = *grp.cache.entry(key).or_insert_with(|| {
                     let id = grp.positions.len() as u32;
@@ -301,6 +329,9 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
                     grp.normals.push(n);
                     if let Some(uv) = uv_opt {
                         grp.uvs.push(uv);
+                    }
+                    if let Some(col) = col_opt {
+                        grp.colors.push(col);
                     }
                     id
                 });
@@ -321,6 +352,7 @@ fn pack_glb_primitives(mesh: &PolyMesh, yup: bool, scale: f64) -> Vec<PackedGlbP
             positions: g.positions,
             normals: g.normals,
             uvs: g.uvs,
+            colors: g.colors,
             indices: g.indices,
             bmin: g.bmin,
             bmax: g.bmax,
@@ -337,7 +369,7 @@ pub fn write_glb_bytes(mesh: &PolyMesh, yup: bool) -> Result<Vec<u8>, String> {
 /// Serialize a PolyMesh to binary glTF 2.0 (.glb) bytes. glTF positions are defined in metres,
 /// so vertex positions are scaled from `unit` to metres (normals are unaffected).
 pub fn write_glb_bytes_with_unit(mesh: &PolyMesh, yup: bool, unit: Unit) -> Result<Vec<u8>, String> {
-    write_named_glb_bytes(mesh, yup, unit, "forma_mesh")
+    write_named_glb_bytes(mesh, yup, unit, "sculta_mesh")
 }
 
 pub(crate) fn write_named_glb_bytes(
@@ -391,6 +423,18 @@ pub(crate) fn write_named_glb_bytes(
                 bin.extend_from_slice(&uv[1].to_le_bytes());
             }
             Some((uv_off, p.uvs.len() * 8))
+        } else {
+            None
+        };
+
+        let col_slice = if !p.colors.is_empty() {
+            let col_off = bin.len();
+            for col in &p.colors {
+                for &ch in col {
+                    bin.extend_from_slice(&ch.to_le_bytes());
+                }
+            }
+            Some((col_off, p.colors.len() * 8))
         } else {
             None
         };
@@ -452,6 +496,23 @@ pub(crate) fn write_named_glb_bytes(
             None
         };
 
+        let col_acc_opt = if let Some((col_off, col_blen)) = col_slice {
+            let col_bv = bv_idx;
+            let col_acc = acc_idx;
+            bv_idx += 1;
+            acc_idx += 1;
+            bviews_json.push_str(&format!(
+                r#",{{"buffer":0,"byteOffset":{col_off},"byteLength":{col_blen},"target":34962}}"#
+            ));
+            accs_json.push_str(&format!(
+                r#",{{"bufferView":{col_bv},"componentType":5123,"normalized":true,"count":{},"type":"VEC4"}}"#,
+                p.colors.len(),
+            ));
+            Some(col_acc)
+        } else {
+            None
+        };
+
         let idx_bv = bv_idx;
         let idx_acc = acc_idx;
         bv_idx += 1;
@@ -464,10 +525,14 @@ pub(crate) fn write_named_glb_bytes(
             p.indices.len(),
         ));
 
-        let attrs = match uv_acc_opt {
-            Some(uv_acc) => format!(r#"{{"POSITION":{pos_acc},"NORMAL":{nrm_acc},"TEXCOORD_0":{uv_acc}}}"#),
-            None => format!(r#"{{"POSITION":{pos_acc},"NORMAL":{nrm_acc}}}"#),
-        };
+        let mut attrs = format!(r#"{{"POSITION":{pos_acc},"NORMAL":{nrm_acc}"#);
+        if let Some(uv_acc) = uv_acc_opt {
+            attrs.push_str(&format!(r#","TEXCOORD_0":{uv_acc}"#));
+        }
+        if let Some(col_acc) = col_acc_opt {
+            attrs.push_str(&format!(r#","COLOR_0":{col_acc}"#));
+        }
+        attrs.push('}');
         if has_mats {
             prims_json.push_str(&format!(
                 r#"{{"attributes":{attrs},"indices":{idx_acc},"material":{},"mode":4}}"#,
@@ -501,7 +566,7 @@ pub(crate) fn write_named_glb_bytes(
     let yup_flag = if yup { "true" } else { "false" };
     let name_json = serde_json::json!(name);
     let mut json_bytes = format!(
-        r#"{{"asset":{{"version":"2.0","generator":"forma-core 0.4","extras":{{"forma_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":{name_json}}}],"meshes":[{{"name":{name_json},"primitives":[{}]}}]{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
+        r#"{{"asset":{{"version":"2.0","generator":"sculta-core 0.4","extras":{{"sculta_yup":{}}}}},"scene":0,"scenes":[{{"nodes":[0]}}],"nodes":[{{"mesh":0,"name":{name_json}}}],"meshes":[{{"name":{name_json},"primitives":[{}]}}]{}{},"buffers":[{{"byteLength":{}}}],"bufferViews":[{}],"accessors":[{}]}}"#,
         yup_flag,
         prims_json,
         mats_json,
@@ -662,6 +727,15 @@ pub fn write_scene_glb_bytes_with_options(
                 let uv_acc = accessors.len();
                 accessors.push(serde_json::json!({"bufferView":uv_bv,"componentType":5126,"count":p.uvs.len(),"type":"VEC2"}));
                 attrs["TEXCOORD_0"] = serde_json::json!(uv_acc);
+            }
+            if !p.colors.is_empty() {
+                let col_off = bin.len();
+                for col in &p.colors { for &c in col { bin.extend_from_slice(&c.to_le_bytes()); } }
+                let col_bv = bviews.len();
+                bviews.push(serde_json::json!({"buffer":0,"byteOffset":col_off,"byteLength":p.colors.len()*8,"target":34962}));
+                let col_acc = accessors.len();
+                accessors.push(serde_json::json!({"bufferView":col_bv,"componentType":5123,"normalized":true,"count":p.colors.len(),"type":"VEC4"}));
+                attrs["COLOR_0"] = serde_json::json!(col_acc);
             }
 
             let ioff = bin.len();
@@ -986,7 +1060,7 @@ pub fn write_scene_glb_bytes_with_options(
     while bin.len() % 4 != 0 { bin.push(0); }
 
     let mut root = serde_json::json!({
-        "asset": {"version": "2.0", "generator": "forma-core 0.4", "extras": {"forma_yup": opts.yup}},
+        "asset": {"version": "2.0", "generator": "sculta-core 0.4", "extras": {"sculta_yup": opts.yup}},
         "scene": 0,
         "scenes": [{"nodes": root_node_indices}],
         "nodes": gltf_nodes,
@@ -1034,7 +1108,7 @@ pub fn write_glb(mesh: &PolyMesh, path: &Path, yup: bool) -> Result<(), String> 
 
 /// Write a `.glb` file, scaling positions from `unit` to glTF metres.
 pub fn write_glb_with_unit(mesh: &PolyMesh, path: &Path, yup: bool, unit: Unit) -> Result<(), String> {
-    write_named_glb(mesh, path, yup, unit, "forma_mesh")
+    write_named_glb(mesh, path, yup, unit, "sculta_mesh")
 }
 
 fn write_named_glb(
@@ -1053,7 +1127,7 @@ fn write_named_glb(
 
 pub fn write_obj_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     let mut out = Vec::with_capacity(mesh.verts.len() * 32 + mesh.faces.len() * 20);
-    writeln!(out, "# Exported by forma-core 0.4").map_err(|e| e.to_string())?;
+    writeln!(out, "# Exported by sculta-core 0.4").map_err(|e| e.to_string())?;
     for v in &mesh.verts {
         writeln!(out, "v {:.6} {:.6} {:.6}", v.x, v.y, v.z).map_err(|e| e.to_string())?;
     }
@@ -1078,7 +1152,7 @@ pub fn write_scene_obj_bytes(parts: &[(&str, &PolyMesh)]) -> Result<Vec<u8>, Str
         return Err("scene had no non-empty meshes to export".into());
     }
     let mut out = Vec::with_capacity(total_v * 32 + total_f * 20 + parts.len() * 24);
-    writeln!(out, "# Exported by forma-core 0.4 (multi-object scene)").map_err(|e| e.to_string())?;
+    writeln!(out, "# Exported by sculta-core 0.4 (multi-object scene)").map_err(|e| e.to_string())?;
     let mut v_offset = 0usize;
     for &(name, mesh) in parts {
         if mesh.verts.is_empty() || mesh.faces.is_empty() {
@@ -1129,7 +1203,7 @@ pub fn write_stl_binary_bytes(mesh: &PolyMesh) -> Result<Vec<u8>, String> {
     }
     let mut out = Vec::with_capacity(84 + tris.len() * 50);
     let mut header = [0u8; 80];
-    let msg = b"forma-core 0.4 binary STL";
+    let msg = b"sculta-core 0.4 binary STL";
     header[..msg.len()].copy_from_slice(msg);
     out.extend_from_slice(&header);
     out.extend_from_slice(&(tris.len() as u32).to_le_bytes());
@@ -1785,13 +1859,13 @@ pub fn write_scene_step_bytes_with_unit(parts: &[(&str, &PolyMesh)], unit: Unit)
     let est_v: usize = non_empty.iter().map(|(_, m)| m.verts.len()).sum();
     let est_f: usize = non_empty.iter().map(|(_, m)| m.faces.len()).sum();
     let is_assembly = non_empty.len() > 1;
-    let rep_name = if is_assembly { "forma_scene" } else { "forma_part" };
+    let rep_name = if is_assembly { "sculta_scene" } else { "sculta_part" };
     let mut s = String::with_capacity(est_v * 120 + est_f * 480 + 2048);
     s.push_str(&format!(
         "ISO-10303-21;\n\
          HEADER;\n\
-         FILE_DESCRIPTION(('Forma Pure-Rust Manifold Solid B-Rep'),'2;1');\n\
-         FILE_NAME('{rep_name}.step','2026-12-03T00:00:00',('forma'),('forma-core 0.4'),'forma-core','forma','');\n\
+         FILE_DESCRIPTION(('Sculta Pure-Rust Manifold Solid B-Rep'),'2;1');\n\
+         FILE_NAME('{rep_name}.step','2026-12-03T00:00:00',('sculta'),('sculta-core 0.4'),'sculta-core','sculta','');\n\
          FILE_SCHEMA(('AUTOMOTIVE_DESIGN {{ 1 0 10303 214 1 1 1 1 }}'));\n\
          ENDSEC;\n\
          DATA;\n\
@@ -1942,7 +2016,7 @@ pub fn write_step_bytes_with_unit(mesh: &PolyMesh, unit: Unit) -> Result<Vec<u8>
     if mesh.faces.is_empty() || mesh.verts.is_empty() {
         return Err("cannot export empty mesh to STEP".into());
     }
-    write_scene_step_bytes_with_unit(&[("forma_solid", mesh)], unit)
+    write_scene_step_bytes_with_unit(&[("sculta_solid", mesh)], unit)
 }
 
 /// Export a PolyMesh to ISO 10303-21 STEP (AP214) analytic B-Rep manifold solid (`.step` / `.stp`).
@@ -2010,7 +2084,7 @@ pub fn write_blend_from_glb_bytes(glb_bytes: &[u8], out: &Path) -> Result<(), St
 
     let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
     let tmp_glb = std::env::temp_dir().join(format!(
-        "forma_blend_bridge_{}_{}.glb",
+        "sculta_blend_bridge_{}_{}.glb",
         std::process::id(),
         seq
     ));
@@ -2140,7 +2214,7 @@ pub fn export_mesh(mesh: &PolyMesh, path: &Path) -> Result<(), String> {
 /// Export by extension (.glb, .obj, .stl, .3mf, .step, .stp, and .blend on native)
 /// for a model authored in `unit` (see [`export_mesh_bytes_with_unit`] for per-format behaviour).
 pub fn export_mesh_with_unit(mesh: &PolyMesh, path: &Path, unit: Unit) -> Result<(), String> {
-    export_mesh_with_name(mesh, path, unit, "forma_mesh")
+    export_mesh_with_name(mesh, path, unit, "sculta_mesh")
 }
 
 pub(crate) fn export_mesh_with_name(

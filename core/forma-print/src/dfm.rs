@@ -146,6 +146,100 @@ pub struct DfmReport {
     pub face_severities: Vec<FaceSeverity>,
 }
 
+/// Bounded issue view for CLI/MCP JSON serialization (omits unbounded per-face index lists).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactDfmIssue {
+    pub check: String,
+    pub severity: FaceSeverity,
+    pub message: String,
+    pub count: usize,
+    pub location_mm: Option<[f64; 3]>,
+    pub measured_value: Option<f64>,
+    pub threshold_value: Option<f64>,
+}
+
+impl From<&DfmIssue> for CompactDfmIssue {
+    fn from(iss: &DfmIssue) -> Self {
+        Self {
+            check: iss.check.clone(),
+            severity: iss.severity,
+            message: iss.message.clone(),
+            count: iss.count,
+            location_mm: iss.location_mm,
+            measured_value: iss.measured_value,
+            threshold_value: iss.threshold_value,
+        }
+    }
+}
+
+/// Bounded report view for CLI/MCP JSON serialization (omits `face_severities` and `affected_faces`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CompactDfmReport {
+    pub printable: bool,
+    pub printer_id: String,
+    pub material_id: String,
+    pub checks: BTreeMap<String, DfmCheckStatus>,
+    pub issues: Vec<CompactDfmIssue>,
+    pub stats: PrintStats,
+}
+
+impl From<&DfmReport> for CompactDfmReport {
+    fn from(rep: &DfmReport) -> Self {
+        Self {
+            printable: rep.printable,
+            printer_id: rep.printer_id.clone(),
+            material_id: rep.material_id.clone(),
+            checks: rep.checks.clone(),
+            issues: rep.issues.iter().map(CompactDfmIssue::from).collect(),
+            stats: rep.stats.clone(),
+        }
+    }
+}
+
+/// Minimal summary view for `--detail summary` CI/agent pass-fail gates.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SummaryDfmReport {
+    pub printable: bool,
+    pub printer_id: String,
+    pub material_id: String,
+    pub checks: BTreeMap<String, DfmCheckStatus>,
+    pub issue_count: usize,
+    pub fail_count: usize,
+    pub warn_count: usize,
+    pub size_mm: [f64; 3],
+    pub volume_cm3: f64,
+    pub total_mass_g: f64,
+    pub total_time_min: f64,
+}
+
+impl From<&DfmReport> for SummaryDfmReport {
+    fn from(rep: &DfmReport) -> Self {
+        let fail_count = rep
+            .issues
+            .iter()
+            .filter(|i| i.severity == FaceSeverity::Critical)
+            .count();
+        let warn_count = rep
+            .issues
+            .iter()
+            .filter(|i| i.severity == FaceSeverity::Warning)
+            .count();
+        Self {
+            printable: rep.printable,
+            printer_id: rep.printer_id.clone(),
+            material_id: rep.material_id.clone(),
+            checks: rep.checks.clone(),
+            issue_count: rep.issues.len(),
+            fail_count,
+            warn_count,
+            size_mm: rep.stats.size_mm,
+            volume_cm3: rep.stats.volume_cm3,
+            total_mass_g: rep.stats.total_mass_g,
+            total_time_min: rep.stats.total_time_min,
+        }
+    }
+}
+
 #[inline]
 fn bump(sevs: &mut [FaceSeverity], fi: usize, cand: FaceSeverity) {
     if fi < sevs.len() && cand > sevs[fi] {
@@ -4414,7 +4508,7 @@ mod tests {
     }
 
     #[test]
-    fn test_forma_lang_meters_to_mm_audit_and_json_roundtrip() {
+    fn test_sculta_lang_meters_to_mm_audit_and_json_roundtrip() {
         use crate::units::{resolve_unit_scale, scale_scene_to_mm, scene_aabb, UnitMode};
         use forma_lang::{eval_script, Dialect};
 
@@ -4906,7 +5000,7 @@ mod tests {
         );
         assert_eq!(rep_45.stats.thin_wall_face_count, 0);
 
-        // (c) functional_bracket.forma (PolyMesh & STL round-trip) -> Fail (< 0.05 mm sliver)
+        // (c) functional_bracket.sculta (PolyMesh & STL round-trip) -> Fail (< 0.05 mm sliver)
         let bracket_script = "\
 bracket = box(0.060, 0.040, 0.006, z0=0)
   | add(box(0.060, 0.006, 0.030, at=(0, -0.017, 0), z0=0.004))

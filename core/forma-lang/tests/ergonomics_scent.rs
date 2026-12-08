@@ -104,7 +104,7 @@ fn unknown_checkpoint_lists_available_tags_when_non_empty() {
         "expected available checkpoint names in error, got: {err}"
     );
 
-    // Through Forma-Pipe script as well.
+    // Through Sculta-Pipe script as well.
     let pipe_err = eval_script(&mut s, Dialect::Pipe, "rollback(\"nope\")").unwrap_err();
     assert!(
         pipe_err.contains("alpha") && pipe_err.contains("beta"),

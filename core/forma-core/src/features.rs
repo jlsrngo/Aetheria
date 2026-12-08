@@ -1113,9 +1113,20 @@ fn estimate_wall_thickness(
         return None;
     }
     distances.sort_by(|a, b| a.total_cmp(b));
+    let quantile = |q: f64| -> f64 {
+        let n = distances.len();
+        if n == 1 {
+            return distances[0];
+        }
+        let pos = q.clamp(0.0, 1.0) * ((n - 1) as f64);
+        let lo = (pos.floor() as usize).min(n - 1);
+        let hi = (pos.ceil() as usize).min(n - 1);
+        let t = pos - (lo as f64);
+        distances[lo] + (distances[hi] - distances[lo]) * t
+    };
     let min = distances[0];
-    let p01 = distances[(distances.len() / 100).min(distances.len() - 1)];
-    let median = distances[distances.len() / 2];
+    let p01 = quantile(0.01);
+    let median = quantile(0.50);
     Some(WallThicknessReport {
         min,
         p01,

@@ -1,4 +1,4 @@
-//! Randomized fuzz and stress tests for Forma-Pipe expressiveness & MCP ergonomics:
+//! Randomized fuzz and stress tests for Sculta-Pipe expressiveness & MCP ergonomics:
 //! - 200 randomized involute spur gears (4..=200 teeth, varied module/height/pressure_angle/bore)
 //! - 50 randomized meshing gear pairs (even/odd combinations) verified collision-free with clearance > 0
 //! - 500 randomized parser/macro/comprehension/scalar-tx/strict-rollback fuzz episodes (zero panics, zero NaNs)

@@ -1065,7 +1065,7 @@ impl FormaSceneSession {
         }
         Ok(forma_print::LoadedInput {
             source_label: label.to_string(),
-            is_forma_source: true,
+            is_sculta_source: true,
             mesh_unit: None,
             geometry: forma_print::LoadedGeometry::Scene(self.scene.clone()),
         })

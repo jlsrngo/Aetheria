@@ -1381,7 +1381,7 @@ fn partition_chart_by_cut(ch: &Chart, axis: usize, cut_val: f64) -> (Vec<usize>,
 }
 
 /// Unwrap `mesh` using dihedral angle seam segmentation + LSCM + ARAP + rotating-calipers +
-/// multi-strategy MaxRects atlas packing guided by Forma's 2-stage `int4` decision models.
+/// multi-strategy MaxRects atlas packing guided by Sculta's 2-stage `int4` decision models.
 /// Writes non-overlapping `[0, 1]^2` UV coordinates directly onto `mesh.faces[fi].uvs`.
 pub fn unwrap_lscm(mesh: &mut PolyMesh, angle_deg: f64, margin: f32) -> Result<UvStats, String> {
     if mesh.faces.is_empty() || mesh.verts.is_empty() {

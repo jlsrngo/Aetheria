@@ -1,4 +1,4 @@
-//! Synthetic mesh generator + 12-arm UV oracle for training Forma's tiny `int8` UV policy model.
+//! Synthetic mesh generator + 12-arm UV oracle for training Sculta's tiny `int8` UV policy model.
 //!
 //! Generates diverse parametric 3D meshes across 18 geometric families (strictly disjoint from the
 //! official 12-mesh `UV_SUITE`), extracts the 16-dim feature vector, evaluates all 12 `UvPolicy`

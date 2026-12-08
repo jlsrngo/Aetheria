@@ -1,4 +1,4 @@
-//! forma-core: Headless, transactional, agent-native 3D polyhedral modeling kernel.
+//! sculta-core: Headless, transactional, agent-native 3D polyhedral modeling kernel.
 //!
 //! Designed around:
 //! - Double-precision polyhedral meshes with persistent topological lineage/tags
@@ -16,6 +16,7 @@ pub mod curves;
 pub mod deform;
 pub mod enhanced;
 pub mod export;
+pub mod export_opts;
 pub mod features;
 pub mod import;
 pub mod instancing;
@@ -39,9 +40,10 @@ pub use analytic::{AnalyticSurface, SurfaceRef, MIN_ANALYTIC_CURVED_SEGS};
 pub use enhanced::bvh::{ClosestPoint, MeshBvh, RayHit};
 pub use enhanced::uv_gbuffer::{SurfacePoint, UvGBuffer, UvIslandPartition, UvSeamEdge};
 pub use enhanced::KernelProfile;
+pub use export_opts::{ExportSettings, GlbOptions};
 pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
-pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};
-pub use mesh::{Face, LineageId, Material, PolyMesh};
+pub use invariants::{LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants};
+pub use mesh::{Face, LineageId, Material, Pivot, PolyMesh};
 pub use scene::{Observation, Scene, SceneError};
 pub use selector::{EdgeSelector, FaceSelector};
 pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};

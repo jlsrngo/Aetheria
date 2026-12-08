@@ -1,4 +1,4 @@
-//! Forma-DSL: Compact EBNF-specified positional line-oriented modeling dialect.
+//! Sculta-DSL: Compact EBNF-specified positional line-oriented modeling dialect.
 
 use forma_core::boolean::BoolOp;
 use forma_core::math::Vec3;

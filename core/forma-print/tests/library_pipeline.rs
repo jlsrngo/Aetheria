@@ -3,7 +3,7 @@ use forma_core::math::Vec3;
 use forma_core::primitives::{make_box, make_cone};
 use forma_print::{
     default_material_for_printer, export_step_mm_bytes, get_material, get_printer,
-    list_heat_inserts, list_materials, list_printers, load_forma_script, load_input_or_inline,
+    list_heat_inserts, list_materials, list_printers, load_sculta_script, load_input_or_inline,
     load_input_path, load_mesh_bytes, parse_tech, DfmCheckStatus, DfmOptions, Export3mfOptions,
     Tech, UnitMode,
 };
@@ -138,7 +138,7 @@ fn test_all_18_printers_and_9_materials_matrix() {
     assert_eq!(parse_tech("sls").unwrap(), Tech::Sls);
     assert!(parse_tech("binder_jet").is_err());
 
-    let loaded = load_forma_script("part = box(0.04, 0.03, 0.02, z0=0)", "box_m").unwrap();
+    let loaded = load_sculta_script("part = box(0.04, 0.03, 0.02, z0=0)", "box_m").unwrap();
     let unit = loaded.resolve_units_and_scale(UnitMode::Auto, None).unwrap();
     assert!((unit.scale_to_mm - 1000.0).abs() < 1e-9);
     let mm_input = loaded.scaled_to_mm(unit.scale_to_mm);
@@ -230,7 +230,7 @@ fn test_cnc_kitchen_m2_to_m5_heat_insert_bosses() {
         let script = format!(
             "boss = cyl({outer_r_m:.6}, {total_h_m:.6}, segs=48, z0=0) | cut(cyl({pilot_r_m:.6}, {hole_h_m:.6}, segs=48, at=(0, 0, {hole_z0_m:.6})))"
         );
-        let loaded = load_forma_script(&script, spec.id).unwrap();
+        let loaded = load_sculta_script(&script, spec.id).unwrap();
         let unit = loaded.resolve_units_and_scale(UnitMode::Meters, None).unwrap();
         let mm = loaded.scaled_to_mm(unit.scale_to_mm);
         let rep = mm.audit(voron, abs, &DfmOptions::default());
@@ -262,7 +262,7 @@ fn test_cnc_kitchen_m2_to_m5_heat_insert_bosses() {
 }
 
 #[test]
-fn test_unit_bridge_and_input_formats_stl_obj_glb_forma() {
+fn test_unit_bridge_and_input_formats_stl_obj_glb_sculta() {
     let dir = TempDirGuard::new("lib_units_formats");
     let mut box_mm = make_box(40.0, 30.0, 20.0, 1);
     box_mm.translate(Vec3::new(0.0, 0.0, 10.0));
@@ -276,16 +276,16 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_forma() {
     let stl_path = dir.join("box.stl");
     let obj_path = dir.join("box.obj");
     let glb_path = dir.join("box.glb");
-    let forma_m_path = dir.join("box_m.forma");
-    let forma_mm_path = dir.join("box_mm.forma");
+    let sculta_m_path = dir.join("box_m.sculta");
+    let sculta_mm_path = dir.join("box_mm.sculta");
 
     std::fs::write(&stl_path, &stl_bytes).unwrap();
     std::fs::write(&obj_path, &obj_bytes).unwrap();
     std::fs::write(&glb_path, &glb_bytes).unwrap();
-    std::fs::write(&forma_m_path, "b = box(0.04, 0.03, 0.02, z0=0)").unwrap();
-    std::fs::write(&forma_mm_path, "b = box(40, 30, 20, z0=0)").unwrap();
+    std::fs::write(&sculta_m_path, "b = box(0.04, 0.03, 0.02, z0=0)").unwrap();
+    std::fs::write(&sculta_mm_path, "b = box(40, 30, 20, z0=0)").unwrap();
 
-    // Direct load_mesh_bytes & load_input_path for STL, OBJ, GLB, FORMA
+    // Direct load_mesh_bytes & load_input_path for STL, OBJ, GLB, SCULTA
     for (label, loaded) in [
         ("stl_bytes", load_mesh_bytes(&stl_bytes, "stl", "b").unwrap()),
         ("obj_bytes", load_mesh_bytes(&obj_bytes, "obj", "b").unwrap()),
@@ -293,7 +293,7 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_forma() {
         ("stl_file", load_input_path(stl_path.to_str().unwrap()).unwrap()),
         ("obj_file", load_input_path(obj_path.to_str().unwrap()).unwrap()),
         ("glb_file", load_input_path(glb_path.to_str().unwrap()).unwrap()),
-        ("forma_m_file", load_input_path(forma_m_path.to_str().unwrap()).unwrap()),
+        ("sculta_m_file", load_input_path(sculta_m_path.to_str().unwrap()).unwrap()),
     ] {
         let unit = loaded.resolve_units_and_scale(UnitMode::Auto, None).unwrap();
         let mm = loaded.scaled_to_mm(unit.scale_to_mm);
@@ -305,18 +305,18 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_forma() {
         );
     }
 
-    // --unit mm on mm-authored .forma
-    let forma_mm = load_input_path(forma_mm_path.to_str().unwrap()).unwrap();
-    let u_mm = forma_mm.resolve_units_and_scale(UnitMode::Millimeters, None).unwrap();
+    // --unit mm on mm-authored .sculta
+    let sculta_mm = load_input_path(sculta_mm_path.to_str().unwrap()).unwrap();
+    let u_mm = sculta_mm.resolve_units_and_scale(UnitMode::Millimeters, None).unwrap();
     assert!((u_mm.scale_to_mm - 1.0).abs() < 1e-9);
-    let sz_mm = forma_mm.scaled_to_mm(u_mm.scale_to_mm).aabb().size();
+    let sz_mm = sculta_mm.scaled_to_mm(u_mm.scale_to_mm).aabb().size();
     assert!((sz_mm.x - 40.0).abs() < 0.1 && (sz_mm.y - 30.0).abs() < 0.1 && (sz_mm.z - 20.0).abs() < 0.1);
 
     // --unit m --scale 2.0 must compose (1000 * 2.0 = 2000.0 -> 80x60x40 mm)
-    let forma_m = load_input_or_inline(forma_m_path.to_str().unwrap()).unwrap();
-    let u_scaled = forma_m.resolve_units_and_scale(UnitMode::Meters, Some(2.0)).unwrap();
+    let sculta_m = load_input_or_inline(sculta_m_path.to_str().unwrap()).unwrap();
+    let u_scaled = sculta_m.resolve_units_and_scale(UnitMode::Meters, Some(2.0)).unwrap();
     assert!((u_scaled.scale_to_mm - 2000.0).abs() < 1e-9);
-    let sz_scaled = forma_m.scaled_to_mm(u_scaled.scale_to_mm).aabb().size();
+    let sz_scaled = sculta_m.scaled_to_mm(u_scaled.scale_to_mm).aabb().size();
     assert!(
         (sz_scaled.x - 80.0).abs() < 0.1
             && (sz_scaled.y - 60.0).abs() < 0.1
@@ -333,7 +333,7 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_forma() {
     let sz_sub = loaded_sub.scaled_to_mm(u_sub.scale_to_mm).aabb().size();
     assert!((sz_sub.x - 40.0).abs() < 0.1 && (sz_sub.y - 30.0).abs() < 0.1 && (sz_sub.z - 20.0).abs() < 0.1);
 
-    // Inline Forma-Pipe fallback vs missing file error
+    // Inline Sculta-Pipe fallback vs missing file error
     let inline = load_input_or_inline("x = box(0.02, 0.02, 0.02, z0=0)").unwrap();
     assert_eq!(inline.part_count(), 1);
     let inline_bare = load_input_or_inline("box(0.02, 0.02, 0.02, z0=0)").unwrap();
@@ -342,11 +342,11 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_forma() {
     assert_eq!(inline_multi.part_count(), 1);
     let inline_comment_ext =
         load_input_or_inline("box(0.02, 0.02, 0.02, z0=0) # save as part.stl").unwrap();
-    assert!(inline_comment_ext.is_forma_source);
+    assert!(inline_comment_ext.is_sculta_source);
     assert_eq!(inline_comment_ext.part_count(), 1);
     let inline_pipe_comment_ext =
         load_input_or_inline("box(0.02, 0.02, 0.02, z0=0) | mat(\"steel\") # part.stl").unwrap();
-    assert!(inline_pipe_comment_ext.is_forma_source);
+    assert!(inline_pipe_comment_ext.is_sculta_source);
     assert_eq!(inline_pipe_comment_ext.part_count(), 1);
 
     for missing in [
@@ -354,7 +354,7 @@ fn test_unit_bridge_and_input_formats_stl_obj_glb_forma() {
         "box(1,1,1).stl",
         "/nonexistent/part=1.stl",
         "missing_dir/file",
-        "./missing_box(1).forma",
+        "./missing_box(1).sculta",
     ] {
         let err = load_input_or_inline(missing).expect_err(&format!("expected Io error for {missing}"));
         assert!(
@@ -402,12 +402,12 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     assert!(!open_rep.printable);
 
     // 2. Build volume + exclusion zones
-    let cutter = load_forma_script("p = box(0.254, 0.254, 0.010, z0=0)", "cutter").unwrap();
+    let cutter = load_sculta_script("p = box(0.254, 0.254, 0.010, z0=0)", "cutter").unwrap();
     let cutter_mm = cutter.scaled_to_mm(1000.0);
     let cutter_rep = cutter_mm.audit(p1s, pla, &DfmOptions::default());
     assert_eq!(cutter_rep.checks.get("build_volume").copied(), Some(DfmCheckStatus::Fail));
 
-    let span = load_forma_script("p = box(0.320, 0.040, 0.020, z0=0)", "span").unwrap();
+    let span = load_sculta_script("p = box(0.320, 0.040, 0.020, z0=0)", "span").unwrap();
     let span_mm = span.scaled_to_mm(1000.0);
     assert_eq!(
         span_mm.audit(h2d_single, pla, &DfmOptions::default()).checks.get("build_volume").copied(),
@@ -450,7 +450,7 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     );
 
     // 4. Floating islands
-    let island = load_forma_script(
+    let island = load_sculta_script(
         "p = box(0.04, 0.04, 0.01, z0=0) | add(box(0.01, 0.01, 0.01, at=(0, 0, 0.03)))",
         "island",
     )
@@ -462,7 +462,7 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     );
 
     // 5. Bridges vs unsupported ceilings
-    let arch_12 = load_forma_script(
+    let arch_12 = load_sculta_script(
         "p = box(0.010, 0.020, 0.020, at=(-0.011, 0, 0), z0=0) | add(box(0.010, 0.020, 0.020, at=(0.011, 0, 0), z0=0)) | add(box(0.032, 0.020, 0.005, z0=0.019))",
         "arch12",
     )
@@ -472,7 +472,7 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         Some(DfmCheckStatus::Pass)
     );
 
-    let cantilever = load_forma_script(
+    let cantilever = load_sculta_script(
         "p = box(0.010, 0.020, 0.022, at=(-0.013, 0, 0), z0=0) | add(box(0.010, 0.020, 0.022, at=(0.013, 0, 0), z0=0)) | add(box(0.062, 0.020, 0.004, at=(0.013, 0, 0), z0=0.021))",
         "cantilever",
     )
@@ -483,19 +483,19 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     );
 
     // 6. Wall thickness (0.3 mm fails, 2.0 mm passes)
-    let thin = load_forma_script("p = box(0.03, 0.03, 0.02, z0=0) | shell(0.0003, open_top=true)", "thin").unwrap();
+    let thin = load_sculta_script("p = box(0.03, 0.03, 0.02, z0=0) | shell(0.0003, open_top=true)", "thin").unwrap();
     assert_eq!(
         thin.scaled_to_mm(1000.0).audit(x1c, pla, &DfmOptions::default()).checks.get("wall_thickness").copied(),
         Some(DfmCheckStatus::Fail)
     );
-    let thick = load_forma_script("p = box(0.03, 0.03, 0.02, z0=0) | shell(0.002, open_top=true)", "thick").unwrap();
+    let thick = load_sculta_script("p = box(0.03, 0.03, 0.02, z0=0) | shell(0.002, open_top=true)", "thick").unwrap();
     assert_eq!(
         thick.scaled_to_mm(1000.0).audit(x1c, pla, &DfmOptions::default()).checks.get("wall_thickness").copied(),
         Some(DfmCheckStatus::Pass)
     );
 
     // 7. Bed adhesion & tipping stability
-    let tip = load_forma_script(
+    let tip = load_sculta_script(
         "p = box(0.010, 0.010, 0.040, at=(0, 0, 0), z0=0) | add(box(0.060, 0.010, 0.010, at=(0.025, 0, 0), z0=0.035))",
         "tip",
     )
@@ -511,7 +511,7 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     );
 
     // 8. Multi-part scene clearance (colliding fails, 0.3 mm fails SLS < 0.5 mm, 0.8 mm passes SLS)
-    let collide = load_forma_script(
+    let collide = load_sculta_script(
         "a = box(0.03, 0.03, 0.02, z0=0)\nb = box(0.03, 0.03, 0.02, at=(0.01, 0, 0), z0=0)",
         "collide",
     )
@@ -520,7 +520,7 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         collide.scaled_to_mm(1000.0).audit(x1c, pla, &DfmOptions::default()).checks.get("clearance").copied(),
         Some(DfmCheckStatus::Fail)
     );
-    let gap_03 = load_forma_script(
+    let gap_03 = load_sculta_script(
         "a = box(0.03, 0.03, 0.02, z0=0)\nb = box(0.03, 0.03, 0.02, at=(0.0303, 0, 0), z0=0)",
         "gap03",
     )
@@ -529,7 +529,7 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
         gap_03.scaled_to_mm(1000.0).audit(fuse, pa12, &DfmOptions::default()).checks.get("clearance").copied(),
         Some(DfmCheckStatus::Pass)
     );
-    let gap_08 = load_forma_script(
+    let gap_08 = load_sculta_script(
         "a = box(0.03, 0.03, 0.02, z0=0)\nb = box(0.03, 0.03, 0.02, at=(0.0308, 0, 0), z0=0)",
         "gap08",
     )
@@ -540,7 +540,7 @@ fn test_all_9_dfm_checks_pass_and_fail_e2e() {
     );
 
     // 9. AMS swaps & purge mass (Prusa XL toolchanger < Bambu X1C AMS)
-    let ams = load_forma_script(
+    let ams = load_sculta_script(
         "combo = (box(0.03, 0.03, 0.01, z0=0) | mat(\"red\", color=(0.9,0.1,0.1))) | add(box(0.02, 0.02, 0.01, z0=0.009) | mat(\"blue\", color=(0.1,0.2,0.9))) | add(box(0.01, 0.01, 0.01, z0=0.018) | mat(\"white\", color=(0.95,0.95,0.95)))",
         "ams",
     )
@@ -560,14 +560,14 @@ fn test_heatmap_orient_3mf_deflate_and_step_e2e() {
     let pla = get_material("PLA").unwrap();
 
     // 1. Heatmap PNG comparison (clean vs failing)
-    let clean = load_forma_script("b = box(0.04, 0.03, 0.02, z0=0)", "clean")
+    let clean = load_sculta_script("b = box(0.04, 0.03, 0.02, z0=0)", "clean")
         .unwrap()
         .scaled_to_mm(1000.0);
     let clean_rep = clean.audit(x1c, pla, &DfmOptions::default());
     let clean_png = clean.render_heatmap_png(&clean_rep, 256).unwrap();
     assert_eq!(check_png_valid(&clean_png), (256, 256));
 
-    let bad = load_forma_script(
+    let bad = load_sculta_script(
         "part = box(0.012, 0.030, 0.030, z0=0) | add(box(0.060, 0.060, 0.008, z0=0.028))",
         "t_bracket",
     )
@@ -586,7 +586,7 @@ fn test_heatmap_orient_3mf_deflate_and_step_e2e() {
     assert!(oriented.aabb().min.z.abs() < 1e-6);
 
     // 3. Multi-part rigid auto_orient_mm preserves 2 parts + inter-part clearance
-    let multi = load_forma_script(
+    let multi = load_sculta_script(
         "base = box(0.012, 0.030, 0.030, at=(-0.05, 0, 0), z0=0) | add(box(0.060, 0.060, 0.008, at=(-0.05, 0, 0.028))) | mat(\"dark\", color=(0.2,0.2,0.25))\nlid = box(0.060, 0.050, 0.006, at=(0.05, 0, 0), z0=0) | mat(\"orange\", color=(0.95,0.4,0.1))",
         "enclosure",
     )

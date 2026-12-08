@@ -1,5 +1,5 @@
 //! Microsecond-precision kernel benchmark & manifold invariant check.
-//! Run with: cargo run --release -p forma-core --example perf_bench
+//! Run with: cargo run --release -p sculta-core --example perf_bench
 
 #![expect(
     clippy::unwrap_used,
