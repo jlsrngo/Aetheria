@@ -1,5 +1,5 @@
 diff --git a/crates/forma-lang/src/lib.rs b/crates/forma-lang/src/lib.rs
-index 0a4cc55..95c61cb 100644
+index 20f02ad3..00449437 100644
 --- a/crates/forma-lang/src/lib.rs
 +++ b/crates/forma-lang/src/lib.rs
 @@ -7,6 +7,8 @@

@@ -1,5 +1,5 @@
 diff --git a/crates/forma-lang/src/pipeline.rs b/crates/forma-lang/src/pipeline.rs
-index bc8e845..5e9127e 100644
+index 987bed7f..2e16da26 100644
 --- a/crates/forma-lang/src/pipeline.rs
 +++ b/crates/forma-lang/src/pipeline.rs
 @@ -529,6 +529,8 @@ fn max_pipe_positional(op_name: &str) -> Option<usize> {
@@ -69,7 +69,7 @@ index bc8e845..5e9127e 100644
                  if pos.is_empty() {
                      return Err(format!("{ctx}: requires target mesh as first argument (or use `mesh | {name}(...)`)"));
                  }
-@@ -2195,9 +2199,38 @@ impl<'a> Parser<'a> {
+@@ -2205,9 +2209,38 @@ impl<'a> Parser<'a> {
                      .map(|v| v.as_bool(&ctx))
                      .transpose()?
                      .unwrap_or(true);
@@ -110,7 +110,7 @@ index bc8e845..5e9127e 100644
              }
              "sheet" => {
                  let rows_val = kw
-@@ -2223,8 +2256,36 @@ impl<'a> Parser<'a> {
+@@ -2233,8 +2266,36 @@ impl<'a> Parser<'a> {
                      .map(|v| v.as_bool(&ctx))
                      .transpose()?
                      .unwrap_or(false);
@@ -149,7 +149,19 @@ index bc8e845..5e9127e 100644
              }
              "thread" | "helix" => {
                  let r_min = get_num_any(0, &["r_minor", "r_min", "r_in", "r0", "r"], None)?;
-@@ -2237,25 +2298,84 @@ impl<'a> Parser<'a> {
+@@ -2243,7 +2304,10 @@ impl<'a> Parser<'a> {
+                 let turns = get_num_any(3, &["turns", "n"], Some(4.0))?;
+                 let segs = whole_count(get_num_any(4, &["segs", "segments"], Some(28.0))?, &ctx)?;
+                 warn_if_clamped(self.scene, "thread", "segs", segs, 12, 96);
+-                if turns.is_finite() && turns * forma_core::primitives::THREAD_RINGS_PER_PITCH as f64 > forma_core::primitives::THREAD_MAX_RINGS as f64 {
++                if turns.is_finite()
++                    && turns * forma_core::primitives::THREAD_RINGS_PER_PITCH as f64
++                        > forma_core::primitives::THREAD_MAX_RINGS as f64
++                {
+                     let per = forma_core::primitives::THREAD_MAX_RINGS as f64 / turns;
+                     self.scene.push_warning(format!(
+                         "thread: turns={turns} exceeds full resolution ({} turns); only {per:.1} rings per pitch, the profile is under-sampled: stack shorter thread() segments",
+@@ -2254,25 +2318,84 @@ impl<'a> Parser<'a> {
                      .map_err(|e| format!("{ctx}: {e}"))?
              }
              "sweep" => {
@@ -244,7 +256,7 @@ index bc8e845..5e9127e 100644
                  }
              }
              "text3d" | "text" => {
-@@ -2457,6 +2577,17 @@ impl<'a> Parser<'a> {
+@@ -2474,6 +2597,17 @@ impl<'a> Parser<'a> {
                  } else {
                      vec![Vec3::ZERO]
                  };
@@ -262,7 +274,7 @@ index bc8e845..5e9127e 100644
                  if placements.len() * others.len() > MAX_BATCH_POINTS {
                      return Err(format!(
                          "{ctx}: {} tools x {} placements exceeds limit ({MAX_BATCH_POINTS})",
-@@ -2477,15 +2608,31 @@ impl<'a> Parser<'a> {
+@@ -2494,15 +2628,31 @@ impl<'a> Parser<'a> {
                              })
                          })
                          .collect();
@@ -297,7 +309,7 @@ index bc8e845..5e9127e 100644
                  }
                  Ok(mesh)
              }
-@@ -2825,6 +2972,45 @@ impl<'a> Parser<'a> {
+@@ -2842,6 +2992,45 @@ impl<'a> Parser<'a> {
                          })?;
                          forma_core::deform::deform_lattice(&mesh, &corners, op_id).map_err(|e| format!("{ctx}: {e}"))
                      }
@@ -343,7 +355,7 @@ index bc8e845..5e9127e 100644
                      _ => {
                          let axis = axis_letter(kw.get("axis").or_else(|| pos.get(1)), &ctx)?;
                          let angle = kw.get("angle").or_else(|| pos.get(2)).map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(45.0);
-@@ -2895,7 +3081,45 @@ impl<'a> Parser<'a> {
+@@ -2912,7 +3101,45 @@ impl<'a> Parser<'a> {
              "remesh" => {
                  let vs = kw.get("voxel_size").or_else(|| kw.get("size")).or_else(|| pos.first())
                      .map(|v| v.as_num(&ctx)).transpose()?.unwrap_or(0.0);

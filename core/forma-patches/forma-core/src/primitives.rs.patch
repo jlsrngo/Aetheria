@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/primitives.rs b/crates/forma-core/src/primitives.rs
-index bf02cde..b30222c 100644
+index c7ff0c82..fdb6c03f 100644
 --- a/crates/forma-core/src/primitives.rs
 +++ b/crates/forma-core/src/primitives.rs
 @@ -864,6 +864,30 @@ pub fn make_loft_ext(

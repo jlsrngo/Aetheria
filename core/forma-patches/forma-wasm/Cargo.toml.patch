@@ -1,5 +1,5 @@
 diff --git a/crates/forma-wasm/Cargo.toml b/crates/forma-wasm/Cargo.toml
-index c83bda3..b94c1e7 100644
+index c83bda3b..b94c1e75 100644
 --- a/crates/forma-wasm/Cargo.toml
 +++ b/crates/forma-wasm/Cargo.toml
 @@ -4,7 +4,7 @@ version.workspace = true

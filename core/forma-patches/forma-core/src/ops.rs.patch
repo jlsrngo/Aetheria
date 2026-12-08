@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/ops.rs b/crates/forma-core/src/ops.rs
-index 678ebdc..013b074 100644
+index 678ebdc8..013b0742 100644
 --- a/crates/forma-core/src/ops.rs
 +++ b/crates/forma-core/src/ops.rs
 @@ -3049,6 +3049,317 @@ pub fn decimate_mesh(

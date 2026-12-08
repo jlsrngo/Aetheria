@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/deform.rs b/crates/forma-core/src/deform.rs
-index d6b7557..21674f4 100644
+index d6b75576..21674f47 100644
 --- a/crates/forma-core/src/deform.rs
 +++ b/crates/forma-core/src/deform.rs
 @@ -964,7 +964,83 @@ pub fn deform_simple(

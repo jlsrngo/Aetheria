@@ -245,7 +245,7 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
       session.free();
     }
 
-    // Ensure setProfile throws explicitly instead of silently downgrading when WASM export is missing
+      // Ensure setProfile throws explicitly instead of silently downgrading when WASM export is missing
     const fakeEngine = new FormaEngine({
       exports: {
         memory: new WebAssembly.Memory({ initial: 1 }),
@@ -256,5 +256,35 @@ describe.skipIf(!COMPILED_WASM_PATH)("Forma WASM browser runtime & worker parity
     const fakeSession = fakeEngine.createSession();
     expect(() => fakeSession.setProfile("enhanced")).toThrow(/forma_session_set_profile/);
     fakeSession.free();
+  });
+
+  it("supports Sculta afcc929 features (torus rings=, segs=3 floor, long thread>16 turns, hole bridges, noncanonical WASM content-type)", async () => {
+    const prodBytes = fs.readFileSync(PRODUCTION_WASM_PATH);
+    // cb30e01: noncanonical content-type with charset must still load cleanly via arrayBuffer fallback
+    const nonCanonicalRes = new Response(prodBytes, {
+      status: 200,
+      headers: { "content-type": "application/wasm; charset=utf-8" },
+    });
+    const engine = await loadForma(nonCanonicalRes, { fresh: true });
+    const session = engine.createSession();
+    try {
+      const script = [
+        "ring = torus(1.0, 0.25, segs=8, rings=4)",
+        "tri_pipe = pipe(0.5, 0.3, 1.0, segs=3)",
+        "long_bolt = thread(0.08, 0.10, 0.02, 20, segs=16)",
+        "plate = extrude2d([(-1,-1),(1,-1),(1,1),(-1,1)], 0, 0.2, holes=[[(-0.3,-0.3),(0.3,-0.3),(0.3,0.3),(-0.3,0.3)]])",
+      ].join("\n");
+      const obs = session.eval(script, { strict: true, profile: "enhanced" });
+      expect(obs.ok).toBe(true);
+      expect(obs.parts.ring?.watertight).toBe(true);
+      expect(obs.parts.ring?.faces).toBe(32); // 8 * 4 quads
+      expect(obs.parts.tri_pipe?.watertight).toBe(true);
+      expect(obs.parts.long_bolt?.watertight).toBe(true);
+      // 20 turns * 8 rings/pitch = 160 rings (> old 128-ring cap!) => > 2500 faces
+      expect(obs.parts.long_bolt?.faces).toBeGreaterThan(2500);
+      expect(obs.parts.plate?.watertight).toBe(true);
+    } finally {
+      session.free();
+    }
   });
 });

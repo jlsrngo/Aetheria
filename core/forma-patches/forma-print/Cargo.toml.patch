@@ -1,5 +1,5 @@
 diff --git a/crates/forma-print/Cargo.toml b/crates/forma-print/Cargo.toml
-index 13ed49c..c909f2b 100644
+index 13ed49cb..c909f2bf 100644
 --- a/crates/forma-print/Cargo.toml
 +++ b/crates/forma-print/Cargo.toml
 @@ -4,11 +4,7 @@ version = "0.4.2"

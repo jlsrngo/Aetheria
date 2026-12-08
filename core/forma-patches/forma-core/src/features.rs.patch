@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/features.rs b/crates/forma-core/src/features.rs
-index 7aba510..2ce1907 100644
+index cfbd5404..e6ac1c6a 100644
 --- a/crates/forma-core/src/features.rs
 +++ b/crates/forma-core/src/features.rs
 @@ -5,6 +5,7 @@
@@ -10,7 +10,7 @@ index 7aba510..2ce1907 100644
  use crate::math::{Aabb, Vec3};
  use crate::mesh::PolyMesh;
  use crate::units::Unit;
-@@ -945,6 +946,7 @@ fn detect_symmetry(
+@@ -966,6 +967,7 @@ fn detect_symmetry(
      face_c: &[Vec3],
      bb: &Aabb,
      diag: f64,
@@ -18,7 +18,7 @@ index 7aba510..2ce1907 100644
  ) -> [bool; 3] {
      if mesh.verts.is_empty() || !bb.is_valid() {
          return [false; 3];
-@@ -970,50 +972,11 @@ fn detect_symmetry(
+@@ -991,50 +993,11 @@ fn detect_symmetry(
          }
      }
  
@@ -71,7 +71,7 @@ index 7aba510..2ce1907 100644
          let mirror = |v: Vec3| -> Vec3 {
              match axis {
                  0 => Vec3::new(2.0 * center.x - v.x, v.y, v.z),
-@@ -1049,7 +1012,7 @@ fn detect_symmetry(
+@@ -1070,7 +1033,7 @@ fn detect_symmetry(
                      }
                  }
              }
@@ -80,7 +80,7 @@ index 7aba510..2ce1907 100644
                  misses += 1;
                  if misses > max_misses {
                      return false;
-@@ -1074,7 +1037,7 @@ fn detect_symmetry(
+@@ -1095,7 +1058,7 @@ fn detect_symmetry(
                  continue;
              }
              f_checked += 1;
@@ -89,7 +89,7 @@ index 7aba510..2ce1907 100644
                  f_misses += 1;
                  if f_misses > max_f_misses {
                      return false;
-@@ -1087,113 +1050,16 @@ fn detect_symmetry(
+@@ -1108,113 +1071,16 @@ fn detect_symmetry(
      [check_axis(0), check_axis(1), check_axis(2)]
  }
  
@@ -205,7 +205,7 @@ index 7aba510..2ce1907 100644
          return None;
      }
  
-@@ -1214,7 +1080,7 @@ fn estimate_wall_thickness(
+@@ -1235,7 +1101,7 @@ fn estimate_wall_thickness(
      }
      valid_faces.sort_by(|&a, &b| face_a[b].total_cmp(&face_a[a]).then_with(|| a.cmp(&b)));
  
@@ -214,7 +214,7 @@ index 7aba510..2ce1907 100644
      let mut sample_faces: Vec<usize> = Vec::with_capacity(max_rays);
      if valid_faces.len() <= max_rays {
          sample_faces = valid_faces;
-@@ -1236,20 +1102,10 @@ fn estimate_wall_thickness(
+@@ -1257,20 +1123,10 @@ fn estimate_wall_thickness(
          let fn0 = face_n[fi];
          let dir = -fn0;
          let orig = face_c[fi] + dir * eps;
@@ -238,7 +238,7 @@ index 7aba510..2ce1907 100644
          }
      }
  
-@@ -1281,6 +1137,11 @@ fn estimate_wall_thickness(
+@@ -1302,6 +1158,11 @@ fn estimate_wall_thickness(
  
  /// Compile compact, deterministic geometric facts from `mesh`.
  pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
@@ -250,11 +250,10 @@ index 7aba510..2ce1907 100644
      let empty = || MeshFeatures {
          bbox_min: [0.0; 3],
          bbox_max: [0.0; 3],
-@@ -1371,9 +1232,17 @@ pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
+@@ -1392,6 +1253,14 @@ pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
      });
      planes.truncate(16);
  
--    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &face_c, &bb, diag);
 +    let owned_bvh;
 +    let bvh_ref = match bvh {
 +        Some(existing) => existing,
@@ -263,10 +262,18 @@ index 7aba510..2ce1907 100644
 +            &owned_bvh
 +        }
 +    };
-+    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &face_c, &bb, diag, bvh_ref);
+     let surface_c: Vec<Vec3> = (0..nf)
+         .map(|fi| {
+             if face_valid[fi] && mesh.faces[fi].verts.len() > 3 {
+@@ -1401,9 +1270,9 @@ pub fn extract_features(mesh: &PolyMesh) -> MeshFeatures {
+             }
+         })
+         .collect();
+-    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &surface_c, &bb, diag);
++    let symmetry = detect_symmetry(mesh, &face_valid, &face_a, &surface_c, &bb, diag, bvh_ref);
      let wall_thickness =
--        estimate_wall_thickness(mesh, &face_valid, &face_n, &face_a, &face_c, total_area, diag);
-+        estimate_wall_thickness(mesh, &face_n, &face_a, &face_c, total_area, diag, bvh_ref);
+-        estimate_wall_thickness(mesh, &face_valid, &face_n, &face_a, &surface_c, total_area, diag);
++        estimate_wall_thickness(mesh, &face_n, &face_a, &surface_c, total_area, diag, bvh_ref);
  
      MeshFeatures {
          bbox_min: bb.min.to_array(),

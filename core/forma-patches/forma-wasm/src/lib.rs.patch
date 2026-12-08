@@ -1,5 +1,5 @@
 diff --git a/crates/forma-wasm/src/lib.rs b/crates/forma-wasm/src/lib.rs
-index fd24f59..9caa343 100644
+index fd24f592..9caa3433 100644
 --- a/crates/forma-wasm/src/lib.rs
 +++ b/crates/forma-wasm/src/lib.rs
 @@ -204,6 +204,43 @@ pub unsafe extern "C" fn forma_session_set_unit(

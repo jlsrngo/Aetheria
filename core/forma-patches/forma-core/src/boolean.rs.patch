@@ -1,8 +1,8 @@
 diff --git a/crates/forma-core/src/boolean.rs b/crates/forma-core/src/boolean.rs
-index 9c2180c..da0f9fa 100644
+index e841a8f2..83a176f2 100644
 --- a/crates/forma-core/src/boolean.rs
 +++ b/crates/forma-core/src/boolean.rs
-@@ -2721,6 +2721,23 @@ pub fn boolean_op(
+@@ -2777,6 +2777,23 @@ pub fn boolean_op(
      Ok(res)
  }
  

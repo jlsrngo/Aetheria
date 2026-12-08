@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/scene.rs b/crates/forma-core/src/scene.rs
-index d245f5c..f9a3484 100644
+index d245f5c5..f9a3484f 100644
 --- a/crates/forma-core/src/scene.rs
 +++ b/crates/forma-core/src/scene.rs
 @@ -1,9 +1,16 @@

@@ -3,7 +3,7 @@
 Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lock.json`.
 
 - **Upstream Repository:** https://github.com/wrong-nebula/sculta.git
-- **Pinned Commit SHA:** `badf9bafecaca4e6afd0f90ede0dd746c71b9022`
+- **Pinned Commit SHA:** `afcc929145b9e225f439472562b7a4cecd4c4e9e`
 - **Crate Version:** `0.4.6`
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`, see [`LICENSE`](./LICENSE))
 
@@ -11,8 +11,8 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 66 | 30 | 11 | 25 |
-| `forma-lang` | 22 | 15 | 2 | 5 |
+| `forma-core` | 67 | 31 | 11 | 25 |
+| `forma-lang` | 23 | 16 | 2 | 5 |
 | `forma-print` | 10 | 8 | 2 | 0 |
 | `forma-wasm` | 2 | 0 | 2 | 0 |
 

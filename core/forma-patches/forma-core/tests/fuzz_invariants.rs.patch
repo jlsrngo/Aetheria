@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/tests/fuzz_invariants.rs b/crates/forma-core/tests/fuzz_invariants.rs
-index a0f9a20..4bc735e 100644
+index a0f9a201..4bc735e7 100644
 --- a/crates/forma-core/tests/fuzz_invariants.rs
 +++ b/crates/forma-core/tests/fuzz_invariants.rs
 @@ -580,7 +580,11 @@ fn test_seeded_extreme_argument_chains_end_valid_or_in_a_clean_error() {
