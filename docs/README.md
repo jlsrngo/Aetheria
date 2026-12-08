@@ -18,6 +18,7 @@ These 8 documents are the canonical architecture split. When source code and doc
 ## Supporting Project Documents
 
 - [RUNTIME-AUTHORITY.md](RUNTIME-AUTHORITY.md) — authoritative 3D scene runtime (`UnifiedScene`), production call-graph, and retained 2D/HTML/SVG adapters.
+- [UNIVERSAL-PIPELINE-GAP-AUDIT.md](UNIVERSAL-PIPELINE-GAP-AUDIT.md) — audit of 8-engine wiring (`Forma/Sculta`, `Hullyeah`, `Loverocks`, `TextureCraft`, `BoneDry`, `JoltPhysics`, `Jolteon`, `tinyNeDO`), visual/integration gaps, and roadmap to eliminate character-specific code paths in favor of a single Universal pipeline.
 - [PROJECT-VISION.md](PROJECT-VISION.md) — product vision and 9-stage animation-film pipeline.
 - [FORMA-ECOSYSTEM-AUDIT-REPORT.md](FORMA-ECOSYSTEM-AUDIT-REPORT.md) — ecosystem audit record (evidence/report).
 - [TEXTURECRAFT-INTEGRATION-AUDIT.md](TEXTURECRAFT-INTEGRATION-AUDIT.md) — TextureCraft integration audit/reconciliation record.
