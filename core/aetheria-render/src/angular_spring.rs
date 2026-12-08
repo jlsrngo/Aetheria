@@ -8,7 +8,11 @@
 use crate::schema::BoneSpringSpec;
 use crate::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton};
 use glam::{Quat, Vec3};
-use std::f32::consts::{PI, TAU};
+use motion_core::secondary_physics::{
+    angular_omega, angular_window_taper, angular_zeta, step_angular_pendulum_substeps,
+    AngularPendulumState,
+};
+use std::f32::consts::PI;
 
 /// Integration substeps per sampled frame (matches AniCraft backward-Euler stability).
 const SUBSTEPS: u32 = 4;
@@ -76,37 +80,24 @@ impl AngularSpringConfig {
     }
 }
 
-/// Natural angular frequency `omega` (rad/s) from normalized strength `0..=1`.
+/// Natural angular frequency `omega` (rad/s) from normalized strength `0..=1` (delegated to `motion-core`).
 pub fn omega(strength: f32) -> f32 {
-    TAU * 0.8 * 8.0f32.powf(strength.clamp(0.0, 1.0))
+    angular_omega(strength)
 }
 
-/// Damping ratio `zeta` from normalized damping `0..=1` (`1.0` disables oscillation).
+/// Damping ratio `zeta` from normalized damping `0..=1` (delegated to `motion-core`).
 pub fn zeta(damping: f32) -> f32 {
-    let d = damping.clamp(0.0, 1.0);
-    if d >= 0.999 {
-        1e6
-    } else {
-        0.55 * d / (1.0 - d)
-    }
+    angular_zeta(damping)
 }
 
-/// Smooth cubic taper over the older half of the lookback window so leaving the window never pops.
+/// Smooth cubic taper over the older half of the lookback window (delegated to `motion-core`).
 pub fn window_taper(age: usize, window: usize) -> f32 {
-    let x = age as f32 / window.max(1) as f32;
-    if x <= 0.5 {
-        return 1.0;
-    }
-    let s = ((x - 0.5) * 2.0).clamp(0.0, 1.0);
-    1.0 - s * s * (3.0 - 2.0 * s)
+    angular_window_taper(age, window)
 }
 
 #[derive(Clone, Copy, Default)]
-struct PendulumState {
-    phi_x: f32,
-    vel_x: f32,
-    phi_z: f32,
-    vel_z: f32,
+struct PendulumTrack {
+    pendulum: AngularPendulumState,
     prev_pos: Option<[Vec3; 2]>,
 }
 
@@ -128,7 +119,7 @@ pub fn apply_angular_springs<F>(
     }
     let dt = 1.0 / fps.clamp(12.0, 120.0);
     let steps = LOOKBACK_FRAMES.min(((t / dt).ceil() as usize).max(2));
-    let mut states = vec![PendulumState::default(); configs.len()];
+    let mut states = vec![PendulumTrack::default(); configs.len()];
 
     for k in 0..=steps {
         let age = steps - k;
@@ -169,33 +160,16 @@ pub fn apply_angular_springs<F>(
                 let drive_z =
                     (-dir_sign * local_acc.x / bone_len).clamp(-35.0, 35.0) * cfg.gain * weight;
 
-                let w = omega(cfg.strength);
-                let z = zeta(cfg.damping);
-                let h = dt / SUBSTEPS as f32;
-                let denom = 1.0 + h * 2.0 * z * w + h * h * w * w;
-
-                for _ in 0..SUBSTEPS {
-                    st.vel_x = (st.vel_x + h * (drive_x - w * w * st.phi_x)) / denom;
-                    st.phi_x += h * st.vel_x;
-                    st.vel_z = (st.vel_z + h * (drive_z - w * w * st.phi_z)) / denom;
-                    st.phi_z += h * st.vel_z;
-                }
-
-                // Joint limit clamp stops swing cleanly without runaway energy
-                if !st.phi_x.is_finite() || !st.vel_x.is_finite() {
-                    st.phi_x = 0.0;
-                    st.vel_x = 0.0;
-                } else if st.phi_x.abs() > cfg.max_swing_rad {
-                    st.phi_x = st.phi_x.clamp(-cfg.max_swing_rad, cfg.max_swing_rad);
-                    st.vel_x = 0.0;
-                }
-                if !st.phi_z.is_finite() || !st.vel_z.is_finite() {
-                    st.phi_z = 0.0;
-                    st.vel_z = 0.0;
-                } else if st.phi_z.abs() > cfg.max_swing_rad {
-                    st.phi_z = st.phi_z.clamp(-cfg.max_swing_rad, cfg.max_swing_rad);
-                    st.vel_z = 0.0;
-                }
+                step_angular_pendulum_substeps(
+                    &mut st.pendulum,
+                    drive_x,
+                    drive_z,
+                    cfg.strength,
+                    cfg.damping,
+                    cfg.max_swing_rad,
+                    dt,
+                    SUBSTEPS,
+                );
             }
             st.prev_pos = Some([pos, st.prev_pos.map_or(pos, |h| h[0])]);
         }
@@ -203,11 +177,11 @@ pub fn apply_angular_springs<F>(
 
     // Apply computed angular follow-through onto local rotations (respecting elbow anatomical flexion)
     for (cfg, st) in configs.iter().zip(states.iter()) {
-        if st.phi_x.abs() < 1e-4 && st.phi_z.abs() < 1e-4 {
+        if st.pendulum.phi_x.abs() < 1e-4 && st.pendulum.phi_z.abs() < 1e-4 {
             continue;
         }
-        let mut dx = st.phi_x;
-        let dz = st.phi_z;
+        let mut dx = st.pendulum.phi_x;
+        let dz = st.pendulum.phi_z;
         // Forearms must not hyperextend backwards past straight
         if matches!(cfg.bone, BoneId::ForeArmL | BoneId::ForeArmR) {
             dx = dx.clamp(-cfg.max_swing_rad, cfg.max_swing_rad * 0.35);

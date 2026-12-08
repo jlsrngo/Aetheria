@@ -117,85 +117,7 @@ pub fn style_light_dir(style: Option<&str>) -> Vec3 {
     Vec3::from_array(l).normalize_or_zero()
 }
 
-/// Single shared material-class classifier used by both `forma_texture_painter` and `character_preview`.
-#[deprecated(note = "compatibility fallback for scenarios without Material IR (B6)")]
-pub fn classify_material_class(
-    part_name: &str,
-    metallic: f32,
-    emissive: [f32; 3],
-) -> MaterialClass {
-    if emissive.iter().any(|e| *e > 0.05) {
-        return MaterialClass::Solid;
-    }
-    if metallic > 0.4 {
-        return MaterialClass::Metal;
-    }
-    let n = part_name.to_ascii_lowercase();
-    if n.contains("eye")
-        || n.contains("lash")
-        || n.contains("brow")
-        || n.contains("blush")
-        || n.contains("nose")
-        || n.contains("mouth")
-        || n.contains("face_decal")
-        || n.contains("orb")
-        || n.contains("gem")
-    {
-        return MaterialClass::Solid;
-    }
-    if n.contains("gold")
-        || n.contains("steel")
-        || n.contains("metal")
-        || n.contains("brooch")
-        || n.contains("blade")
-    {
-        return MaterialClass::Metal;
-    }
-    if n.contains("hair")
-        || n.contains("bang")
-        || n.contains("curl")
-        || n.contains("ahoge")
-        || n.contains("braid")
-    {
-        MaterialClass::Hair
-    } else if n.contains("skirt")
-        || n.contains("sleeve")
-        || n.contains("torso")
-        || n.contains("tunic")
-        || n.contains("shirt")
-        || n.contains("cloak")
-        || n.contains("cape")
-        || n.contains("hood")
-        || n.contains("legging")
-        || n.contains("leg_")
-    {
-        MaterialClass::Cloth
-    } else if n.contains("belt")
-        || n.contains("pouch")
-        || n.contains("glove")
-        || n.contains("boot")
-        || n.contains("cuff")
-        || n.contains("leather")
-        || n.contains("strap")
-        || n.contains("staff")
-        || n.contains("wood")
-        || n.contains("wand")
-    {
-        MaterialClass::Leather
-    } else if n.contains("head")
-        || n.contains("neck")
-        || n.contains("ear")
-        || n.contains("hand")
-        || n.contains("forearm")
-        || n.contains("skin")
-    {
-        MaterialClass::Skin
-    } else {
-        MaterialClass::Solid
-    }
-}
-
-/// Exact legacy outline width defaults (D3 / Q1c) so adding `VRMC_materials_mtoon` preserves all outlines.
+/// Exact outline width defaults so adding `VRMC_materials_mtoon` preserves facial feature clarity.
 pub fn default_outline_width_for_part(part_name: &str) -> f32 {
     let n = part_name.to_ascii_lowercase();
     let no_outline = [
@@ -236,8 +158,14 @@ pub fn build_mtoon_spec_for_part(
     style: Option<&str>,
 ) -> RiggedMToonSpec {
     let entry = style_entry(style);
-    #[allow(deprecated)]
-    let class = classify_material_class(part_name, metallic, emissive);
+    // Physical-property baseline (object-noun-free); Material IR `ToonOverride` refines per-material look.
+    let class = if emissive.iter().any(|e| *e > 0.05) {
+        MaterialClass::Solid
+    } else if metallic > 0.4 {
+        MaterialClass::Metal
+    } else {
+        MaterialClass::Solid
+    };
     let spec = entry
         .materials
         .get(class.key())

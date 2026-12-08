@@ -398,64 +398,9 @@ pub fn apply_vrm_spring_bones(
     );
 }
 
-struct WorldCollider {
-    head: Vec3,
-    tail: Option<Vec3>,
-    radius: f32,
-}
-
-fn push_tip_out_of_colliders(
-    tip: Vec3,
-    base_pos: Vec3,
-    len: f32,
-    hit_radius: f32,
-    colliders: &[WorldCollider],
-) -> Vec3 {
-    if colliders.is_empty() {
-        return tip;
-    }
-    let mut cur = tip;
-    for col in colliders {
-        let closest = if let Some(tail) = col.tail {
-            let ab = tail - col.head;
-            let ab_sq = ab.length_squared();
-            if ab_sq > 1e-6 {
-                let t = ((cur - col.head).dot(ab) / ab_sq).clamp(0.0, 1.0);
-                col.head + ab * t
-            } else {
-                col.head
-            }
-        } else {
-            col.head
-        };
-        let min_r = col.radius + hit_radius;
-        let diff = cur - closest;
-        let dist = diff.length();
-        if dist < min_r {
-            let push_n = if dist > 1e-5 {
-                diff / dist
-            } else {
-                let fallback = (base_pos - closest).normalize_or_zero();
-                if fallback.length_squared() > 1e-4 {
-                    fallback
-                } else {
-                    Vec3::Z
-                }
-            };
-            cur = closest + push_n * min_r;
-        }
-    }
-    let dir = (cur - base_pos).normalize_or_zero();
-    if dir.length_squared() > 1e-4 {
-        base_pos + dir * len
-    } else {
-        tip
-    }
-}
-
-/// Evaluates VRM SpringBone physics with optional stateful per-actor Verlet momentum (`runtime`).
-/// When `runtime` is `Some`, real frame-to-frame inertia makes hair bangs, ponytails, and cables
-/// visibly fly UP when landing from a hop and whip DOWN on takeoff under true gravity!
+/// Evaluates VRM SpringBone physics by delegating Verlet stepping & collider pushout to
+/// `motion_core::secondary_physics::evaluate_vrm_spring_bone_tip` (keeping only VRM node
+/// transform writeback inside `aetheria-render`).
 pub fn apply_vrm_spring_bones_stateful(
     chains: &[VrmSpringChain],
     nodes: &[GltfNode],
@@ -476,29 +421,22 @@ pub fn apply_vrm_spring_bones_stateful(
         rt.last_t = t_sec;
     }
 
-    // Unified stateless deterministic prewarm across both sequential render and random preview scrub
-    // (guarantees preview == render within <= 1 mm, independent of frame history / dt jitter).
-    const STATELESS_STEPS: usize = 40;
-    const STATELESS_DT: f32 = 1.0 / 60.0;
-    let start_t = (t_sec - (STATELESS_STEPS as f32) * STATELESS_DT).max(0.0);
     let mut flat_idx = 0usize;
 
     for (ci, chain) in chains.iter().enumerate() {
         let phase_seed = ci as f32 * 1.37;
-        let world_colliders: Vec<WorldCollider> = chain
+        let world_colliders: Vec<motion_core::SpringBoneCollider> = chain
             .colliders
             .iter()
             .filter_map(|c| {
                 let m = base_world_mats.get(c.node_idx)?;
-                Some(WorldCollider {
+                Some(motion_core::SpringBoneCollider {
                     head: m.transform_point3(c.offset),
                     tail: c.tail.map(|t| m.transform_point3(t)),
                     radius: c.radius,
                 })
             })
             .collect();
-        // Track accumulated chain rotation down multi-joint chains (e.g. TailHair, RoboWire)
-        // so child joints stay continuous and kink-free instead of using stale base rotations.
         let mut acc_world_delta = Quat::IDENTITY;
         for (ji, joint) in chain.joints.iter().enumerate() {
             let j_slot = flat_idx;
@@ -514,75 +452,30 @@ pub fn apply_vrm_spring_bones_stateful(
                 continue;
             }
 
-            let len = joint.bone_length.max(0.05);
-            let depth_gain = 1.0 + (ji as f32) * 0.28;
-            let walk_speed = actor_world_vel.length().clamp(0.0, 3.2);
-            let drag_rate = (joint.drag_force * 14.0).clamp(1.5, 22.0);
-
-            let cur_tip = {
-                let mut prev_tip = base_pos + rest_world_dir * len;
-                let mut tip = prev_tip;
-                // Matching exponential time-constant damping across sequential & random evaluation
-                let damp = (-drag_rate * STATELESS_DT).exp().clamp(0.30, 0.96);
-                for step in 0..=STATELESS_STEPS {
-                    let tau = start_t + step as f32 * STATELESS_DT;
-                    let vel = (tip - prev_tip) * damp;
-                    prev_tip = tip;
-
-                    let gust_wave = (tau * 1.75 - ji as f32 * 0.52 + phase_seed).sin() * 0.72
-                        + (tau * 2.95 - ji as f32 * 0.35 + phase_seed * 0.6).cos() * 0.28;
-                    let wind = Vec3::new(
-                        0.58 * gust_wave,
-                        0.16 * gust_wave.abs(),
-                        -0.68 * (0.40 + 0.60 * gust_wave.abs()),
-                    ) * depth_gain;
-                    let step_bounce = if walk_speed > 0.08 {
-                        Vec3::new(
-                            (tau * 3.6 - ji as f32 * 0.4 + phase_seed).cos() * walk_speed * 0.95,
-                            (tau * 7.2 - ji as f32 * 0.35).sin() * walk_speed * 1.45,
-                            0.0,
-                        ) * depth_gain
-                    } else {
-                        Vec3::ZERO
-                    };
-                    let vel_clamped = actor_world_vel.clamp_length_max(3.2);
-                    let inertia = Vec3::new(
-                        -vel_clamped.x * 2.15,
-                        -vel_clamped.y * 4.20,
-                        -vel_clamped.z * 2.15,
-                    ) * depth_gain;
-                    let grav = joint.gravity_dir * (joint.gravity_power * 3.4);
-                    let restore = rest_world_dir * (joint.stiffness * 3.4);
-
-                    let next_tip = tip
-                        + vel
-                        + (restore + grav + inertia + wind + step_bounce)
-                            * (STATELESS_DT * STATELESS_DT);
-                    let dir = (next_tip - base_pos).normalize_or_zero();
-                    let raw_tip = base_pos
-                        + if dir.length_squared() > 1e-4 {
-                            dir * len
-                        } else {
-                            rest_world_dir * len
-                        };
-                    tip = push_tip_out_of_colliders(
-                        raw_tip,
-                        base_pos,
-                        len,
-                        joint.hit_radius,
-                        &world_colliders,
-                    );
-                }
-                if let Some(rt) = runtime.as_deref_mut() {
-                    rt.tips[j_slot] = (tip, tip);
-                }
-                tip
-            };
+            let cur_tip = motion_core::evaluate_vrm_spring_bone_tip(
+                &motion_core::SpringBoneJointParams {
+                    base_pos,
+                    rest_world_dir,
+                    bone_length: joint.bone_length,
+                    stiffness: joint.stiffness,
+                    drag_force: joint.drag_force,
+                    gravity_power: joint.gravity_power,
+                    gravity_dir: joint.gravity_dir,
+                    hit_radius: joint.hit_radius,
+                    joint_index: ji,
+                    phase_seed,
+                },
+                actor_world_vel,
+                t_sec,
+                &world_colliders,
+            );
+            if let Some(rt) = runtime.as_deref_mut() {
+                rt.tips[j_slot] = (cur_tip, cur_tip);
+            }
 
             let final_dir = (cur_tip - base_pos).normalize_or_zero();
             if final_dir.length_squared() > 1e-4 {
                 let mut delta_world = Quat::from_rotation_arc(rest_world_dir, final_dir);
-                // Allow lively 46° per-joint hair/cable bounce while keeping chains kink-free
                 let (axis, angle) = delta_world.to_axis_angle();
                 if angle > 0.80 {
                     delta_world = Quat::from_axis_angle(axis, 0.80);

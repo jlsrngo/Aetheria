@@ -56,6 +56,38 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         "compositional_kernel.rs must not maintain a duplicate skinning evaluation loop"
     );
 
+    // 1b. Single-authority guard across Rig, Motion, Render, Material & Construction:
+    let core_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().expect("core dir");
+    assert!(
+        !core_dir.join("aetheria-engine/src/studio/universal_construction/character_spec.rs").exists(),
+        "retired character_spec.rs must not return"
+    );
+    let rig_gvb = std::fs::read_to_string(core_dir.join("rig-core/src/gvb.rs")).expect("read gvb.rs");
+    assert!(
+        rig_gvb.contains("bonedry_bind::") && rig_gvb.contains("bd_bind_gvb") && rig_gvb.contains("bd_deform_cor"),
+        "rig-core::gvb must delegate GVB & CoR to bonedry-bind"
+    );
+    let motion_kernel = std::fs::read_to_string(core_dir.join("motion-core/src/kernel.rs")).expect("read kernel.rs");
+    assert!(
+        motion_kernel.contains("bonedry_solve::solve_fabrik_chain"),
+        "motion-core::KinematicChain must delegate FABRIK IK to bonedry-solve"
+    );
+    let render_spring = std::fs::read_to_string(core_dir.join("aetheria-render/src/spring.rs")).expect("read spring.rs");
+    assert!(
+        render_spring.contains("motion_core::secondary_physics"),
+        "aetheria-render::spring must re-export from motion-core::secondary_physics"
+    );
+    let render_vrm_spring = std::fs::read_to_string(core_dir.join("aetheria-render/src/vrm_spring.rs")).expect("read vrm_spring.rs");
+    assert!(
+        render_vrm_spring.contains("motion_core::evaluate_vrm_spring_bone_tip"),
+        "aetheria-render::vrm_spring must delegate Verlet stepping to motion-core"
+    );
+    let painter_src = std::fs::read_to_string(core_dir.join("aetheria-engine/src/studio/forma_texture_painter.rs")).expect("read painter");
+    assert!(
+        !painter_src.contains("fn bake_part_maps_for_studio") && !painter_src.contains("classify_material_class"),
+        "legacy noun-based material fallbacks must not return in forma_texture_painter.rs"
+    );
+
     // 2. Compositional adapter delegates cleanly and produces causal skinned output
     let comp_resp = evaluate_compositional_scene(&CompositionalSceneRequest {
         forma_script: Some("limb = cyl(0.10, 1.0, 12) | unwrap()".into()),

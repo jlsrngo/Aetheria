@@ -16,6 +16,7 @@ pub mod overlay;
 pub mod physics;
 pub mod registry;
 pub mod runtime;
+pub mod secondary_physics;
 pub mod visual_effects;
 pub mod world;
 pub mod xpbd_softbody;
@@ -78,6 +79,12 @@ pub use runtime::{
     CameraDomainEvaluator, DomainEvalContext, DomainEvaluator, DomainFrameOutput,
     Motion2dDomainEvaluator, ObjectDomainEvaluator, RigDomainEvaluator, UniversalFrameSnapshot,
     UniversalMotionRuntime,
+};
+pub use secondary_physics::{
+    angular_omega, angular_window_taper, angular_zeta, evaluate_ballistic_jump,
+    evaluate_stateless_spring, evaluate_vrm_spring_bone_tip, push_spring_tip_out_of_colliders,
+    step_angular_pendulum_substeps, volume_preserving_squash, AngularPendulumState,
+    BallisticJumpSample, SpringBoneCollider, SpringBoneJointParams, SpringParams, GRAVITY_M_S2,
 };
 pub use visual_effects::{composite_runtime_effects_rgba, composite_visual_effects_rgba};
 pub use world::{SimulationWorld, WorldSnapshot};

@@ -7,9 +7,7 @@
 use crate::studio::character_style::{
     apply_toon_override, build_mtoon_spec_for_part, style_entry, style_light_dir,
 };
-use crate::studio::forma_texture_painter::{
-    bake_part_maps_for_studio, bake_part_with_material_system, part_wants_texture,
-};
+use crate::studio::forma_texture_painter::bake_part_with_material_system;
 use aetheria_render::auto_weight::AutoWeightMode;
 use aetheria_render::parametric::forma_bridge::{poly_mesh_to_mesh_data, FormaSceneSession};
 use aetheria_render::rigged_glb::{
@@ -266,7 +264,7 @@ pub fn forma_auto_rig_scene_with_groups(
             )?
             .is_some()
         } else {
-            part_wants_texture(name, metallic, emissive)
+            false
         };
         if !has_uvs && wants_bake {
             forma_core::uv::unwrap_lscm_with_policy(
@@ -385,7 +383,7 @@ pub fn forma_auto_rig_scene_with_groups(
     };
 
     let mut part_textures: Vec<EncodedPartMaps> = Vec::with_capacity(converted.len());
-    for ((name, group, mesh, color, metallic, _, emissive, _, _), poly) in
+    for ((name, group, mesh, color, _, _, _, _, _), poly) in
         converted.iter_mut().zip(conditioned_parts.iter())
     {
         let tex = if let Some(sys) = material_sys {
@@ -412,20 +410,17 @@ pub fn forma_auto_rig_scene_with_groups(
                 },
             }
         } else {
-            match bake_part_maps_for_studio(name, poly, *color, *metallic, *emissive)? {
-                Some(maps) => encode_baked(maps, None)?,
-                None => EncodedPartMaps {
-                    albedo_png: None,
-                    normal_png: None,
-                    orm_png: None,
-                    ao_png: None,
-                    emissive_png: None,
-                    height_png: None,
-                    opacity_png: None,
-                    opacity_is_blend: false,
-                    corner_tangents: None,
-                    toon: None,
-                },
+            EncodedPartMaps {
+                albedo_png: None,
+                normal_png: None,
+                orm_png: None,
+                ao_png: None,
+                emissive_png: None,
+                height_png: None,
+                opacity_png: None,
+                opacity_is_blend: false,
+                corner_tangents: None,
+                toon: None,
             }
         };
         if let Some(ref cts) = tex.corner_tangents {

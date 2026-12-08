@@ -8,7 +8,6 @@
 use aetheria_engine::studio::character_preview::{
     forma_auto_rig_scene_with_materials, render_rigged_character_preview_png,
 };
-use aetheria_engine::studio::forma_texture_painter::paint_procedural_part_texture_png;
 use aetheria_render::oklab::{hue_diff_deg, linear_rgb_to_oklab, srgb_u8_to_oklab};
 use aetheria_render::parametric::forma_bridge::{
     forma_contact, poly_mesh_to_mesh_data, Dialect, FormaSceneSession,
@@ -186,9 +185,19 @@ fn measure_cloak_metrics(cloak: &MeshData) -> Value {
 }
 
 fn measure_hair_painter_stats() -> Value {
-    let base = [0.92f32, 0.44, 0.17, 1.0];
-    let p1 = paint_procedural_part_texture_png("hair_dome", base, 0.0, [0.0; 3]);
-    let p2 = paint_procedural_part_texture_png("hair_dome", base, 0.0, [0.0; 3]);
+    let base = [0.92f32, 0.44, 0.17];
+    let synth = || -> Option<Vec<u8>> {
+        let reg = PresetRegistry::builtin();
+        let mut overrides = std::collections::BTreeMap::new();
+        overrides.insert("base_color".to_string(), material_core::ParamValue::Vec3(base));
+        let compiled = reg.compile_preset("anisotropic_fiber", &overrides).ok()?;
+        material_core::evaluate_swatch_bundle(&compiled, 256)
+            .albedo
+            .encode_png()
+            .ok()
+    };
+    let p1 = synth();
+    let p2 = synth();
     let det = p1 == p2 && p1.is_some();
     let Some(png) = p1 else {
         return json!({ "deterministic": false, "width": 0, "height": 0 });

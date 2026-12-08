@@ -1,106 +1,14 @@
-//! Deterministic 3D animation physics for Aetheria Rig:
-//! 1. True ballistic gravity (`g = 9.81 m/s²`) with anticipation, parabolic air arc, landing
-//!    impulse absorption, and volume-preserving squash & stretch (`sx * sy * sz == 1.0`).
-//! 2. Stateless deterministic Verlet cloth/scarf/cape/hair chains with gravity, ambient breeze,
-//!    travel wind drag, Gauss-Seidel distance constraints, and floor/body collision.
+//! Deterministic 3D animation physics adapters for Aetheria Render.
+//!
+//! All physics solvers live in `motion-core` (`docs/RENDER.md` single-authority contract):
+//! 1. Ballistic gravity & squash-and-stretch -> re-exported from `motion_core::secondary_physics`
+//! 2. Verlet/XPBD cloth/scarf/cape/hair chains -> delegated to `motion_core::evaluate_xpbd_strand_chain`
 
 use glam::Vec3;
 
-pub const GRAVITY_M_S2: f32 = 9.81;
-
-#[derive(Debug, Clone, Copy)]
-pub struct BallisticJumpSample {
-    /// Pelvis vertical offset in meters (`< 0` crouch/landing squash, `> 0` airborne height).
-    pub pelvis_y: f32,
-    /// Vertical velocity in m/s (`> 0` rising, `< 0` falling).
-    pub vel_y: f32,
-    /// Airborne foot lift height above floor in meters (`0` when grounded).
-    pub foot_air_y: f32,
-    /// True when character is in parabolic free-fall flight.
-    pub airborne: bool,
-    /// Forward torso lean angle in radians (crouches forward on wind-up & landing, opens in air).
-    pub torso_lean: f32,
-    /// Volume-preserving squash & stretch multiplier `(sx, sy, sz)` with `sx * sy * sz ≈ 1.0`.
-    pub squash_stretch: Vec3,
-}
-
-/// Builds a volume-preserving squash & stretch vector from vertical stretch factor `sy` (`0.84..=1.16`).
-pub fn volume_preserving_squash(sy: f32) -> Vec3 {
-    let sy = sy.clamp(0.84, 1.16);
-    let sxz = (1.0 / sy).sqrt();
-    Vec3::new(sxz, sy, sxz)
-}
-
-/// Evaluates a physically grounded jump (`anticipation -> ballistic gravity flight -> landing impulse`)
-/// over normalized beat progress `p in [0, 1]` and total beat duration `dur_sec`.
-pub fn evaluate_ballistic_jump(p: f32, dur_sec: f32, scale: f32) -> BallisticJumpSample {
-    let p = p.clamp(0.0, 1.0);
-    let dur = dur_sec.max(0.45);
-    let antic_end = 0.20f32;
-    let land_start = 0.78f32;
-
-    if p < antic_end {
-        // Stage 1: Anticipation crouch loading leg springs
-        let u = p / antic_end;
-        let s = u * u * (3.0 - 2.0 * u);
-        let crouch = -0.145 * scale * s;
-        BallisticJumpSample {
-            pelvis_y: crouch,
-            vel_y: 0.0,
-            foot_air_y: 0.0,
-            airborne: false,
-            torso_lean: 0.30 * s,
-            squash_stretch: volume_preserving_squash(1.0 - 0.09 * s),
-        }
-    } else if p <= land_start {
-        // Stage 2: Exact parabolic gravity flight: y(tau) = v0 * tau - 0.5 * g * tau^2
-        let air_dur = ((land_start - antic_end) * dur).clamp(0.32, 0.72);
-        let u = (p - antic_end) / (land_start - antic_end);
-        let tau = u * air_dur;
-        let g = GRAVITY_M_S2;
-        let v0 = 0.5 * g * air_dur;
-        let raw_y = (v0 * tau - 0.5 * g * tau * tau).max(0.0);
-        // Clamp apex sensibly to character scale (~0.42m for chibi, ~0.58m for anime hero)
-        let max_h = 0.44 * scale;
-        let peak_raw = (0.5 * v0 * v0 / g).max(1e-4);
-        let y_scale = (max_h / peak_raw).min(1.0);
-        let air_y = raw_y * y_scale;
-        let vel_y = (v0 - g * tau) * y_scale;
-        let v_norm = (vel_y.abs() / (v0 * y_scale).max(0.2)).clamp(0.0, 1.0);
-
-        // Takeoff & pre-landing stretch along velocity; calm tuck at apex
-        let sy = 1.0 + 0.09 * v_norm;
-        // Blend smoothly out of anticipation crouch during first 10% of launch
-        let launch_blend = (u / 0.12).clamp(0.0, 1.0);
-        let pelvis_y = (-0.145 * scale) * (1.0 - launch_blend) + air_y;
-        // Feet tuck slightly higher near apex (classic anime/cartoon jump silhouette!)
-        let knee_tuck = (u * std::f32::consts::PI).sin().powf(1.2) * 0.14 * scale;
-        let foot_air_y = (air_y * 0.92 + knee_tuck).max(0.0);
-
-        BallisticJumpSample {
-            pelvis_y,
-            vel_y,
-            foot_air_y,
-            airborne: air_y > 0.015 * scale,
-            torso_lean: 0.24 * (1.0 - u) - 0.08 * (u * std::f32::consts::PI).sin() + 0.16 * u,
-            squash_stretch: volume_preserving_squash(sy),
-        }
-    } else {
-        // Stage 3: Cushioned landing impulse absorption + elastic recovery to upright
-        let u = (p - land_start) / (1.0 - land_start);
-        let impact = (u * std::f32::consts::PI).sin() * (-1.6 * u).exp();
-        let dip = -0.175 * scale * impact;
-        let squash_sy = 1.0 - 0.11 * impact;
-        BallisticJumpSample {
-            pelvis_y: dip,
-            vel_y: 0.0,
-            foot_air_y: 0.0,
-            airborne: false,
-            torso_lean: 0.34 * impact,
-            squash_stretch: volume_preserving_squash(squash_sy),
-        }
-    }
-}
+pub use motion_core::secondary_physics::{
+    evaluate_ballistic_jump, volume_preserving_squash, BallisticJumpSample, GRAVITY_M_S2,
+};
 
 /// Parameters for a stateless deterministic Verlet cloth / scarf / cape / hair ribbon chain.
 #[derive(Debug, Clone, Copy)]
