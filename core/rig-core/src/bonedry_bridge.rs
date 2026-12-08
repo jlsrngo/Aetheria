@@ -1,7 +1,7 @@
 //! BoneDry Internal Library Bridge behind `rig-core` (`bonedry_bridge.rs`).
 //!
 //! Connects vendored internal pure-Rust libraries `core/bonedry-{core,bind,solve,lint}`
-//! (`MIT License`, Copyright (c) 2026 wrong-nebula, commit `2824f3b`) directly behind
+//! (`MIT License`, Copyright (c) 2026 wrong-nebula, commit `a2cc208`) directly behind
 //! `rig-core` while preserving `rig-core` + `rig-lang` as Aetheria's sole rigging API & DSL:
 //! - Lossless `forma_core::PolyMesh -> bonedry_core::TriMesh` conversion
 //! - Blow & Binstock (2004) exact single-pass O(F) polyhedral mass, CoM & 3×3 inertia tensor

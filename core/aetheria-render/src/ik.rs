@@ -89,16 +89,6 @@ pub fn solve_two_bone_ik(
     }
 }
 
-/// Cone-limited N-bone FABRIK IK solver delegating to `rig_core::bonedry_bridge::solve_cone_limited_fabrik_chain`.
-pub fn solve_cone_fabrik_ik(
-    positions: &[Vec3],
-    target: Vec3,
-    max_cone_deg: Option<f64>,
-    max_iterations: usize,
-) -> (Vec<Vec3>, f64, bool) {
-    rig_core::solve_cone_limited_fabrik_chain(positions, target, max_cone_deg, max_iterations)
-}
-
 /// Applies Ground Lock so a foot ankle target never penetrates below `floor_y + ankle_height`,
 /// and when `locked` is true pins the sole tightly at `floor_y`.
 pub fn apply_ground_lock(target: Vec3, floor_y: f32, ankle_height: f32, locked: bool) -> Vec3 {

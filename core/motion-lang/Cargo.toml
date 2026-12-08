@@ -7,7 +7,6 @@ description = "Motion Grammar (GBNF), Parser, Semantic Validator, and Evaluator 
 
 [dependencies]
 motion-core = { path = "../motion-core" }
-serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 
 [dev-dependencies]

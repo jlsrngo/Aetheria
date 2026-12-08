@@ -24,7 +24,7 @@ pub use gvb::{
 pub use rig_scene::RigSystem;
 pub use skeleton::{evaluate_indexed_fk, BoneWorldPose, JointLimits, RigBone, RigSkeleton};
 pub use skinning::{
-    bind_forma_mesh_auto, bind_forma_mesh_rigid, compute_inverse_quartic_weights,
-    evaluate_dqs_skinning, evaluate_lbs_skinning, point_segment_distance, DualQuat, SkinBinding,
-    VertexWeights,
+    bind_forma_mesh_auto, bind_forma_mesh_rigid, compute_heat_auto_weights,
+    compute_inverse_quartic_weights, evaluate_dqs_skinning, evaluate_lbs_skinning,
+    point_segment_distance, DualQuat, SkinBinding, VertexWeights,
 };

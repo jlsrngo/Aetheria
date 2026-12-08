@@ -74,6 +74,65 @@ pub fn compute_inverse_quartic_weights(
     raw
 }
 
+/// Computes normalized top-`max_influences` bone weights with surface-normal orientation
+/// attenuation (`Heat` weighting: back-facing bones behind the vertex normal are attenuated).
+pub fn compute_heat_auto_weights(
+    p_rest: Vec3,
+    normal: Vec3,
+    segments: &[(Vec3, Vec3)],
+    near_floor: f32,
+    faint_weight: f32,
+    max_influences: usize,
+) -> Vec<(usize, f32)> {
+    let floor = near_floor.max(1e-5);
+    let nrm = normal.normalize_or_zero();
+    let mut raw: Vec<(usize, f32)> = segments
+        .iter()
+        .enumerate()
+        .map(|(idx, &(a, b))| {
+            let ab = b - a;
+            let len2 = ab.length_squared();
+            let closest = if len2 <= 1e-10 {
+                a
+            } else {
+                let u = ((p_rest - a).dot(ab) / len2).clamp(0.0, 1.0);
+                a + ab * u
+            };
+            let dist = p_rest.distance(closest);
+            let to_surf = (p_rest - closest).normalize_or_zero();
+            let seg_dir = ab.normalize_or_zero();
+            let radial_dir = (to_surf - seg_dir * to_surf.dot(seg_dir)).normalize_or_zero();
+            let cos_align = if radial_dir.length_squared() > 1e-4 && nrm.length_squared() > 1e-4 {
+                nrm.dot(radial_dir).clamp(-1.0, 1.0)
+            } else {
+                1.0
+            };
+            let facing = (0.5 * (cos_align + 1.001)).max(0.15);
+            let eff_d = (dist / facing).max(floor);
+            let inv2 = 1.0 / (eff_d * eff_d);
+            (idx, inv2 * inv2)
+        })
+        .collect();
+    raw.sort_by(|a, b| b.1.total_cmp(&a.1));
+    raw.truncate(max_influences.max(1));
+
+    let sum: f32 = raw.iter().map(|i| i.1).sum();
+    if sum <= 1e-9 {
+        return vec![(0, 1.0)];
+    }
+    for inf in &mut raw {
+        inf.1 /= sum;
+    }
+    raw.retain(|i| i.1 >= faint_weight);
+    let final_sum: f32 = raw.iter().map(|i| i.1).sum();
+    if final_sum > 1e-9 {
+        for inf in &mut raw {
+            inf.1 /= final_sum;
+        }
+    }
+    raw
+}
+
 /// Rigidly binds every vertex of `mesh` with weight 1.0 to `bone_id` (ideal for props, wheels, doors, helmets).
 pub fn bind_forma_mesh_rigid(
     part_name: impl Into<String>,

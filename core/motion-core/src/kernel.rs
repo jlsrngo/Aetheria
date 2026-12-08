@@ -318,69 +318,54 @@ impl KinematicChain {
         pts
     }
 
-    /// FABRIK Inverse Kinematics solver with deterministic convergence and joint bend-limit enforcement.
+    /// FABRIK Inverse Kinematics solver delegated directly to `bonedry_solve::solve_fabrik_chain`
+    /// (single IK authority across Rig & Motion kernels).
     /// Returns world joint positions (`joints.len() + 1` points) and updates `joints[i].local_rot` in-place.
     pub fn solve_ik_fabrik(&mut self, target: Vec3, max_iters: usize, tol: f32) -> Vec<Vec3> {
         let n = self.joints.len();
         if n == 0 {
             return vec![self.root_pos];
         }
-        let mut pts = self.solve_fk();
-        let lengths: Vec<f32> = self.joints.iter().map(|j| j.length.max(1e-5)).collect();
-        let total_len: f32 = lengths.iter().sum();
-        let root = self.root_pos;
-
-        if (target - root).length() >= total_len {
-            let dir = (target - root).normalize_or_zero();
-            let d = if dir.length_squared() > 1e-8 {
-                dir
-            } else {
-                Vec3::Y
-            };
-            pts[0] = root;
-            for i in 0..n {
-                pts[i + 1] = pts[i] + d * lengths[i];
-            }
-        } else {
-            for _ in 0..max_iters.max(1) {
-                if (pts[n] - target).length() <= tol {
-                    break;
-                }
-                // Backward pass: pull end-effector to target
-                pts[n] = target;
-                for i in (0..n).rev() {
-                    let dir = (pts[i] - pts[i + 1]).normalize_or_zero();
-                    let d = if dir.length_squared() > 1e-8 {
-                        dir
-                    } else {
-                        Vec3::Y
-                    };
-                    pts[i] = pts[i + 1] + d * lengths[i];
-                }
-                // Forward pass: re-anchor root and enforce bend angle limits
-                pts[0] = root;
-                let mut prev_dir = self.root_rot.normalize() * Vec3::Y;
-                for i in 0..n {
-                    let mut dir = (pts[i + 1] - pts[i]).normalize_or_zero();
-                    if dir.length_squared() < 1e-8 {
-                        dir = prev_dir;
-                    }
-                    let max_ang = self.joints[i].max_bend_rad;
-                    if max_ang > 0.0 && max_ang < std::f32::consts::PI {
-                        let dot = prev_dir.dot(dir).clamp(-1.0, 1.0);
-                        let ang = dot.acos();
-                        if ang > max_ang {
-                            let axis = prev_dir.cross(dir).normalize_or_zero();
-                            if axis.length_squared() > 1e-8 {
-                                dir = (Quat::from_axis_angle(axis, max_ang) * prev_dir).normalize();
-                            }
+        let fk_pts = self.solve_fk();
+        let bpts: Vec<bonedry_core::Vec3> = fk_pts
+            .iter()
+            .map(|p| bonedry_core::Vec3::new(p.x as f64, p.y as f64, p.z as f64))
+            .collect();
+        let has_limits = self
+            .joints
+            .iter()
+            .any(|j| j.max_bend_rad > 0.0 && j.max_bend_rad < std::f32::consts::PI);
+        let cone_limits_rad = if has_limits {
+            Some(
+                self.joints
+                    .iter()
+                    .map(|j| {
+                        if j.max_bend_rad > 0.0 && j.max_bend_rad < std::f32::consts::PI {
+                            j.max_bend_rad as f64
+                        } else {
+                            std::f64::consts::PI
                         }
-                    }
-                    pts[i + 1] = pts[i] + dir * lengths[i];
-                    prev_dir = dir;
-                }
-            }
-        }
+                    })
+                    .collect(),
+            )
+        } else {
+            None
+        };
+        let cfg = bonedry_solve::FabrikConfig {
+            max_iterations: max_iters.max(1),
+            tolerance_m: (tol.max(1e-6)) as f64,
+            cone_limits_rad,
+        };
+        let res = bonedry_solve::solve_fabrik_chain(
+            &bpts,
+            bonedry_core::Vec3::new(target.x as f64, target.y as f64, target.z as f64),
+            &cfg,
+        );
+        let pts: Vec<Vec3> = res
+            .positions
+            .into_iter()
+            .map(|p| Vec3::new(p.x as f32, p.y as f32, p.z as f32))
+            .collect();
 
         // Write back local rotations from solved joint positions
         let mut parent_world_rot = self.root_rot.normalize();

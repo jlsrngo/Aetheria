@@ -30,21 +30,8 @@ impl AutoWeightMode {
     }
 }
 
-fn point_to_segment(p: Vec3, a: Vec3, b: Vec3) -> (f32, Vec3) {
-    let ab = b - a;
-    let len2 = ab.length_squared();
-    if len2 <= 1e-8 {
-        let dir = (p - a).normalize_or_zero();
-        return (p.distance(a), dir);
-    }
-    let u = ((p - a).dot(ab) / len2).clamp(0.0, 1.0);
-    let closest = a + ab * u;
-    (p.distance(closest), (p - closest).normalize_or_zero())
-}
-
-/// Computes normalized top-4 bone weights for each vertex against `candidate_bones` (`indices` into `bone_segments`).
-/// - `VectorQuartic`: AniCraft ADR 0071 `1 / max(d, 0.015)^4`
-/// - `Heat`: adds Blender `heat_bone_weighting` surface-orientation attenuation (`(0.5 * (cos + 1.001))`) and geodesic adjacency boost
+/// Computes normalized top-4 bone weights for each vertex against `candidate_bones` (`indices` into `bone_segments`)
+/// by delegating directly to `rig_core::{compute_inverse_quartic_weights, compute_heat_auto_weights}`.
 pub fn compute_auto_skin_weights(
     vertices: &[Vertex],
     bone_segments: &[(Vec3, Vec3)],
@@ -60,68 +47,40 @@ pub fn compute_auto_skin_weights(
             .filter(|&bi| bi < bone_segments.len())
             .collect()
     };
+    if active.is_empty() {
+        return vec![Vec::new(); vertices.len()];
+    }
+    let active_segs: Vec<(Vec3, Vec3)> = active.iter().map(|&bi| bone_segments[bi]).collect();
 
     vertices
         .iter()
         .map(|v| {
             let pos = Vec3::from_array(v.pos);
-            let nrm = Vec3::from_array(v.normal).normalize_or_zero();
-            let mut ranked: Vec<(usize, f32)> = Vec::with_capacity(active.len());
-
-            for &bi in &active {
-                let (a, b) = bone_segments[bi];
-                let (dist, to_surf) = point_to_segment(pos, a, b);
-                let eff_d = match mode {
-                    AutoWeightMode::VectorQuartic => dist.max(0.015),
-                    AutoWeightMode::Heat | AutoWeightMode::GeodesicVoxel => {
-                        let seg_dir = (b - a).normalize_or_zero();
-                        let radial_dir =
-                            (to_surf - seg_dir * to_surf.dot(seg_dir)).normalize_or_zero();
-                        let cos_align =
-                            if radial_dir.length_squared() > 1e-4 && nrm.length_squared() > 1e-4 {
-                                nrm.dot(radial_dir).clamp(-1.0, 1.0)
-                            } else {
-                                1.0
-                            };
-                        let facing = (0.5 * (cos_align + 1.001)).max(0.15);
-                        (dist / facing).max(0.015)
-                    }
-                };
-                let w = 1.0 / eff_d.powi(4);
-                ranked.push((bi, w));
-            }
-
-            ranked.sort_by(|a, b| b.1.total_cmp(&a.1));
-            ranked.truncate(MAX_INFLUENCES);
-            let sum: f32 = ranked.iter().map(|x| x.1).sum();
-            let mut out: Vec<BoneInfluence> = if sum > 1e-8 {
-                ranked
-                    .into_iter()
-                    .filter_map(|(bone_idx, w)| {
-                        let wn = w / sum;
-                        (wn >= 0.01).then_some(BoneInfluence {
-                            bone_idx,
-                            weight: wn,
-                        })
-                    })
-                    .collect()
-            } else {
-                Vec::new()
-            };
-            if out.is_empty() && !active.is_empty() {
-                out.push(BoneInfluence {
-                    bone_idx: active[0],
-                    weight: 1.0,
-                });
-            } else {
-                let re_sum: f32 = out.iter().map(|i| i.weight).sum();
-                if re_sum > 1e-8 {
-                    for inf in &mut out {
-                        inf.weight /= re_sum;
-                    }
+            let raw = match mode {
+                AutoWeightMode::VectorQuartic => rig_core::compute_inverse_quartic_weights(
+                    pos,
+                    &active_segs,
+                    0.015,
+                    0.01,
+                    MAX_INFLUENCES,
+                ),
+                AutoWeightMode::Heat | AutoWeightMode::GeodesicVoxel => {
+                    rig_core::compute_heat_auto_weights(
+                        pos,
+                        Vec3::from_array(v.normal),
+                        &active_segs,
+                        0.015,
+                        0.01,
+                        MAX_INFLUENCES,
+                    )
                 }
-            }
-            out
+            };
+            raw.into_iter()
+                .map(|(local_i, weight)| BoneInfluence {
+                    bone_idx: active[local_i],
+                    weight,
+                })
+                .collect()
         })
         .collect()
 }
@@ -253,26 +212,6 @@ fn rebuild_deformed_mesh_data(rest_mesh: &MeshData, deformed: &[Vec3]) -> MeshDa
     };
     out.compute_welded_smooth_normals();
     out
-}
-
-/// Deforms a rest `MeshData` using Dual Quaternion Skinning by delegating directly to
-/// `rig_core::evaluate_dqs_skinning` (zero duplicate DQS math inside `aetheria-render`).
-pub fn skin_mesh_dqs_general(
-    rest_mesh: &MeshData,
-    weights: &[Vec<BoneInfluence>],
-    rest_mats: &[Mat4],
-    posed_mats: &[Mat4],
-) -> MeshData {
-    let nb = rest_mats.len().min(posed_mats.len());
-    if rest_mesh.vertices.is_empty() || nb == 0 {
-        return rest_mesh.clone();
-    }
-    let (poly, skel, poses, binding) =
-        build_rig_core_skin_inputs(rest_mesh, weights, rest_mats, posed_mats);
-    match rig_core::evaluate_dqs_skinning(&poly, &skel, &poses, &binding) {
-        Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
-        Err(_) => rest_mesh.clone(),
-    }
 }
 
 /// Computes Geodesic Voxel Binding (GVB) top-4 normalized bone weights on a `MeshData`

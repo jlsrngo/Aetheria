@@ -38,7 +38,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "chrono",
- "crc32fast",
  "forma-core",
  "forma-lang",
  "futures-util",
@@ -544,6 +543,7 @@ version = "0.1.0"
 dependencies = [
  "bonedry-bind",
  "bonedry-core",
+ "bonedry-solve",
  "serde",
 ]
 
@@ -2872,6 +2872,8 @@ dependencies = [
 name = "motion-core"
 version = "0.1.0"
 dependencies = [
+ "bonedry-core",
+ "bonedry-solve",
  "forma-core",
  "glam",
  "serde",
@@ -2885,7 +2887,6 @@ dependencies = [
  "forma-core",
  "glam",
  "motion-core",
- "serde",
  "serde_json",
 ]
 
@@ -4029,7 +4030,6 @@ dependencies = [
  "forma-core",
  "glam",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -4040,7 +4040,6 @@ dependencies = [
  "glam",
  "rig-core",
  "serde",
- "serde_json",
 ]
 
 [[package]]
