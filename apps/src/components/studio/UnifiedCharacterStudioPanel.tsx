@@ -26,6 +26,7 @@ import {
   editUnifiedScene,
   evaluateUnifiedScene,
   exportUnifiedSceneGlb,
+  fetchUnifiedSceneMesh,
   formatUnifiedTimecode,
   pickUnifiedSceneEntity,
   renderUnifiedSceneFrame,
@@ -37,6 +38,15 @@ import {
   type UnifiedExportResponse,
   type UnifiedRenderBackend,
 } from "../../lib/unifiedSceneClient";
+import {
+  buildViewProjMatrix,
+  computeAxisDragDelta,
+  computeStudioCamera,
+  hitTestGizmoAxis,
+  UnifiedWebglViewport,
+  type GizmoAxis,
+  type Vec3Tuple,
+} from "../../lib/studio/unifiedWebglViewport";
 
 const ACTION_VERBS: CharacterActionKind[] = [
   "idle",
@@ -104,7 +114,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   );
   const [newActionVerb, setNewActionVerb] = useState<CharacterActionKind>("squat");
 
-  const [backend, setBackend] = useState<UnifiedRenderBackend>("wgpu");
+  const [backend, setBackend] = useState<UnifiedRenderBackend>("webgl2");
   const [clothEnabled, setClothEnabled] = useState(true);
   const [clothSimDisp, setClothSimDisp] = useState<number>(0);
   const [clothBackendLabel, setClothBackendLabel] = useState<string>("cpu-xpbd-fallback");
@@ -113,6 +123,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [exportResult, setExportResult] = useState<UnifiedExportResponse | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
   const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
+  const [activeGizmoAxis, setActiveGizmoAxis] = useState<GizmoAxis | null>(null);
   const [matColorHex, setMatColorHex] = useState("#9e2e38");
   const [matRoughness, setMatRoughness] = useState(0.6);
   const [matMetallic, setMatMetallic] = useState(0.05);
@@ -121,13 +132,30 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   const clothSolverRef = useRef<ReturnType<typeof createClothPreviewSolver> | null>(null);
   const bodyCapsulesRef = useRef<UnifiedEvaluateResponse["bodyCapsules"]>(undefined);
+  const clothPinTargetsRef = useRef<Record<string, [number, number, number][]>>({});
   const viewportImgRef = useRef<HTMLImageElement | null>(null);
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const glViewportRef = useRef<UnifiedWebglViewport | null>(null);
+  const gizmoDragOffsetRef = useRef<Vec3Tuple>([0, 0, 0]);
+
+  const cameraStateRef = useRef({ orbitDeg, pitchDeg, distance: cameraDist, pan: cameraPan });
+  cameraStateRef.current = { orbitDeg, pitchDeg, distance: cameraDist, pan: cameraPan };
+  const selectedEntityRef = useRef<string | null>(selectedEntityId);
+  selectedEntityRef.current = selectedEntityId;
+  const activeGizmoAxisRef = useRef<GizmoAxis | null>(activeGizmoAxis);
+  activeGizmoAxisRef.current = activeGizmoAxis;
+  const clothEnabledRef = useRef<boolean>(clothEnabled);
+  clothEnabledRef.current = clothEnabled;
+
   const dragRef = useRef<{
     active: boolean;
     moved: boolean;
-    mode: "orbit" | "pan";
+    mode: "orbit" | "pan" | "gizmo";
+    gizmoAxis?: GizmoAxis;
     startX: number;
     startY: number;
+    prevX: number;
+    prevY: number;
     initOrbit: number;
     initPitch: number;
     initPan: [number, number];
@@ -189,7 +217,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   const selectedEntity = scene?.entities.find((e) => e.id === selectedEntityId) ?? null;
 
-  // Sync Material Inspector controls when selected entity changes
   useEffect(() => {
     if (!selectedEntity) return;
     setMatColorHex(rgb01ToHex(selectedEntity.baseColor));
@@ -198,6 +225,96 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   }, [selectedEntity]);
 
   const duration = scene?.durationSec ?? actionSequence.duration;
+
+  // Mount/unmount 60fps WebGL2 client viewport + live tinyNeDO cloth streaming
+  useEffect(() => {
+    if (backend !== "webgl2" || !canvasRef.current) return;
+    let vp: UnifiedWebglViewport;
+    try {
+      vp = new UnifiedWebglViewport(canvasRef.current);
+      glViewportRef.current = vp;
+    } catch {
+      // Headless / WebGL2-unavailable environment: fall back cleanly to server wgpu
+      setBackend("wgpu");
+      return;
+    }
+
+    let rafId = 0;
+    let prev = performance.now();
+    let frameCounter = 0;
+    const loop = (now: number) => {
+      const dt = Math.min((now - prev) / 1000, 0.05);
+      prev = now;
+      if (clothEnabledRef.current && clothSolverRef.current) {
+        const solver = clothSolverRef.current;
+        const pins = clothPinTargetsRef.current[solver.entityId];
+        const st = solver.stepPreview(
+          dt,
+          Math.sin(now * 0.0025) * 0.35,
+          bodyCapsulesRef.current,
+          pins
+        );
+        vp.updateClothGeometry(solver.entityId, st.positions, solver.indices);
+        frameCounter++;
+        if (frameCounter % 12 === 0) {
+          setClothSimDisp(st.maxDisplacement);
+        }
+      }
+      vp.render({
+        camera: cameraStateRef.current,
+        selectedEntityId: selectedEntityRef.current,
+        activeGizmoAxis: activeGizmoAxisRef.current,
+        dragOffset: gizmoDragOffsetRef.current,
+      });
+      rafId = window.requestAnimationFrame(loop);
+    };
+    rafId = window.requestAnimationFrame(loop);
+    setRenderMeta("WEBGL2 60FPS · LIVE TINY-NEDO");
+
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      vp.dispose();
+      glViewportRef.current = null;
+    };
+  }, [backend]);
+
+  // Fetch evaluated 3D mesh snapshot for 60fps WebGL2 mode (does NOT refetch on camera orbit/pan/zoom!)
+  useEffect(() => {
+    if (!scene || backend !== "webgl2") return;
+    const ctrl = new AbortController();
+    const timer = window.setTimeout(async () => {
+      try {
+        const safeT = clampUnifiedTime(timeSec, duration);
+        const [ev, mesh] = await Promise.all([
+          evaluateUnifiedScene({
+            sceneId: scene.sceneId,
+            timeS: safeT,
+            stepPhysics: false,
+            stepCloth: false,
+          }),
+          fetchUnifiedSceneMesh({
+            sceneId: scene.sceneId,
+            timeS: safeT,
+            signal: ctrl.signal,
+          }),
+        ]);
+        if (ctrl.signal.aborted) return;
+        setEvalState(ev);
+        bodyCapsulesRef.current = mesh.bodyCapsules;
+        clothPinTargetsRef.current = mesh.clothPinTargets;
+        glViewportRef.current?.uploadParts(mesh.parts);
+      } catch (err) {
+        if (!ctrl.signal.aborted) {
+          setErrorMsg(err instanceof Error ? err.message : "Sync mesh 3D gagal");
+        }
+      }
+    }, isPlaying ? 75 : 35);
+
+    return () => {
+      ctrl.abort();
+      window.clearTimeout(timer);
+    };
+  }, [scene, timeSec, duration, backend, isPlaying, renderBump]);
 
   // Timeline playback loop (`AT-11`)
   useEffect(() => {
@@ -211,7 +328,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         const next = t + dt;
         return next >= duration ? 0 : next;
       });
-      if (clothEnabled && clothSolverRef.current) {
+      if (backend !== "webgl2" && clothEnabled && clothSolverRef.current) {
         const st = clothSolverRef.current.stepPreview(
           dt,
           Math.sin(now * 0.003) * 0.25,
@@ -223,11 +340,11 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, scene, duration, clothEnabled]);
+  }, [isPlaying, scene, duration, clothEnabled, backend]);
 
-  // Scrub / camera / backend viewport render sync
+  // Server-rendered PNG sync for `wgpu` GPU Final & `Jolteon` CPU backends
   useEffect(() => {
-    if (!scene) return;
+    if (!scene || backend === "webgl2") return;
     const ctrl = new AbortController();
     const timer = window.setTimeout(async () => {
       setRendering(true);
@@ -290,6 +407,37 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     e.currentTarget.setPointerCapture(e.pointerId);
+    // In WebGL2 mode, check direct hit on the 3D X/Y/Z Transform Gizmo arrows first
+    if (backend === "webgl2" && canvasRef.current && glViewportRef.current && selectedEntityId) {
+      const origin = glViewportRef.current.getEntityCentroid(selectedEntityId);
+      if (origin) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const mx = e.clientX - rect.left;
+        const my = e.clientY - rect.top;
+        const cam = computeStudioCamera(cameraStateRef.current);
+        const vp = buildViewProjMatrix(cam, rect.width / Math.max(1, rect.height));
+        const hitAxis = hitTestGizmoAxis(mx, my, origin, vp, rect.width, rect.height);
+        if (hitAxis !== null) {
+          setActiveGizmoAxis(hitAxis);
+          gizmoDragOffsetRef.current = [0, 0, 0];
+          dragRef.current = {
+            active: true,
+            moved: false,
+            mode: "gizmo",
+            gizmoAxis: hitAxis,
+            startX: e.clientX,
+            startY: e.clientY,
+            prevX: e.clientX,
+            prevY: e.clientY,
+            initOrbit: orbitDeg,
+            initPitch: pitchDeg,
+            initPan: cameraPan,
+          };
+          return;
+        }
+      }
+    }
+
     const isPan = e.shiftKey || e.button === 1 || e.button === 2;
     dragRef.current = {
       active: true,
@@ -297,6 +445,8 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       mode: isPan ? "pan" : "orbit",
       startX: e.clientX,
       startY: e.clientY,
+      prevX: e.clientX,
+      prevY: e.clientY,
       initOrbit: orbitDeg,
       initPitch: pitchDeg,
       initPan: cameraPan,
@@ -312,6 +462,25 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       drag.moved = true;
     }
     if (!drag.moved) return;
+
+    if (drag.mode === "gizmo" && drag.gizmoAxis !== undefined && canvasRef.current && glViewportRef.current) {
+      const origin = glViewportRef.current.getEntityCentroid(selectedEntityId);
+      if (origin) {
+        const rect = canvasRef.current.getBoundingClientRect();
+        const cam = computeStudioCamera(cameraStateRef.current);
+        const vp = buildViewProjMatrix(cam, rect.width / Math.max(1, rect.height));
+        const stepDx = e.clientX - drag.prevX;
+        const stepDy = e.clientY - drag.prevY;
+        const delta = computeAxisDragDelta(drag.gizmoAxis, stepDx, stepDy, origin, vp, rect.width, rect.height);
+        const nextOff: Vec3Tuple = [...gizmoDragOffsetRef.current];
+        nextOff[drag.gizmoAxis] += delta;
+        gizmoDragOffsetRef.current = nextOff;
+      }
+      drag.prevX = e.clientX;
+      drag.prevY = e.clientY;
+      return;
+    }
+
     if (drag.mode === "orbit") {
       setOrbitDeg(Math.round((drag.initOrbit - dx * 0.6) % 360));
       setPitchDeg(Math.max(-65, Math.min(70, Math.round(drag.initPitch + dy * 0.45))));
@@ -322,13 +491,60 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         Number((drag.initPan[1] + dy * scale).toFixed(3)),
       ]);
     }
+    drag.prevX = e.clientX;
+    drag.prevY = e.clientY;
   };
 
   const handleViewportPointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
     const drag = dragRef.current;
     dragRef.current = null;
-    if (!drag || drag.moved || !scene || !viewportImgRef.current) return;
-    const rect = viewportImgRef.current.getBoundingClientRect();
+    if (!drag) return;
+
+    if (drag.mode === "gizmo") {
+      const off = gizmoDragOffsetRef.current;
+      gizmoDragOffsetRef.current = [0, 0, 0];
+      setActiveGizmoAxis(null);
+      const mag = Math.hypot(off[0], off[1], off[2]);
+      if (mag > 0.003 && scene && selectedEntityId) {
+        setEditing(true);
+        try {
+          const res = await editUnifiedScene({
+            sceneId: scene.sceneId,
+            entityId: selectedEntityId,
+            translate: off,
+            rebakeMaterial: false,
+          });
+          setScene((prev) =>
+            prev
+              ? {
+                  ...prev,
+                  entities: res.entities,
+                  clothBindings: res.clothBindings ?? prev.clothBindings,
+                  bakedMaterialCount: res.bakedMaterialCount,
+                }
+              : prev
+          );
+          if (res.clothBindings && res.clothBindings.length > 0 && selectedEntityId === res.clothBindings[0].entityId) {
+            clothSolverRef.current?.adapter.dispose();
+            const solver = createClothPreviewSolver(res.clothBindings[0]);
+            clothSolverRef.current = solver;
+            setClothBackendLabel(solver.adapter.backend);
+            void solver.adapter.initWebGPU();
+          }
+          setRenderBump((n) => n + 1);
+        } catch (err) {
+          setErrorMsg(err instanceof Error ? err.message : "3D Gizmo drag gagal");
+        } finally {
+          setEditing(false);
+        }
+      }
+      return;
+    }
+
+    if (drag.moved || !scene) return;
+    const targetEl = backend === "webgl2" ? canvasRef.current : viewportImgRef.current;
+    if (!targetEl) return;
+    const rect = targetEl.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const u = (e.clientX - rect.left) / rect.width;
     const v = (e.clientY - rect.top) / rect.height;
@@ -444,7 +660,11 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     let cursor = 0;
     const normalized = steps.map((s) => {
       const len = Math.max(0.25, Number((s.end - s.start).toFixed(2)));
-      const next: CharacterActionStep = { ...s, start: Number(cursor.toFixed(2)), end: Number((cursor + len).toFixed(2)) };
+      const next: CharacterActionStep = {
+        ...s,
+        start: Number(cursor.toFixed(2)),
+        end: Number((cursor + len).toFixed(2)),
+      };
       cursor += len;
       return next;
     });
@@ -533,7 +753,8 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
               onChange={(e) => setBackend(e.target.value as UnifiedRenderBackend)}
               className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)]"
             >
-              <option value="wgpu">wgpu GPU</option>
+              <option value="webgl2">WebGL2 60fps + tinyNeDO</option>
+              <option value="wgpu">wgpu GPU Final</option>
               <option value="jolteon">Jolteon CPU</option>
             </select>
 
@@ -616,7 +837,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
       {/* Main Split: Interactive 3D Viewport + Inspector */}
       <div className="flex-1 min-h-[280px] grid grid-cols-1 lg:grid-cols-[1fr_290px] gap-2.5">
-        {/* Interactive Viewport (Drag=Orbit, Shift/Right-Drag=Pan, Wheel=Zoom, Click=3D Pick) */}
+        {/* Interactive Viewport (WebGL2 60fps Canvas + Live tinyNeDO + 3D Gizmo OR Server wgpu/Jolteon PNG) */}
         <div
           onPointerDown={handleViewportPointerDown}
           onPointerMove={handleViewportPointerMove}
@@ -624,9 +845,16 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           onWheel={handleViewportWheel}
           onContextMenu={(e) => e.preventDefault()}
           className="flex flex-col items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2 min-h-[280px] select-none cursor-grab active:cursor-grabbing"
-          title="Drag: Orbit · Shift/Right-Drag: Pan · Wheel: Zoom · Click: Pick 3D Part"
+          title="Drag: Orbit · Shift/Right-Drag: Pan · Wheel: Zoom · Click: Pick 3D Part · Drag X/Y/Z Arrows: 3D Gizmo"
         >
-          {building && !previewSrc ? (
+          {backend === "webgl2" ? (
+            <canvas
+              ref={canvasRef}
+              width={560}
+              height={420}
+              className="w-full h-full max-h-[420px] rounded-[var(--radius-control)] object-contain"
+            />
+          ) : building && !previewSrc ? (
             <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
               <Loader2 className="w-4 h-4 animate-spin" />
               <span>Membangun Forma + Hullyeah + BoneDry + Material Core...</span>
@@ -655,10 +883,10 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
               {renderMeta}
             </span>
           )}
-          {(rendering || editing) && (
+          {(rendering || editing || building) && (
             <span className="absolute top-2 right-2 px-2 py-0.5 rounded-[var(--radius-pill)] bg-[var(--bg-card)] border border-[var(--border-color)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-1">
               <RefreshCw className="w-3 h-3 animate-spin" />
-              {editing ? "Edit" : "Render"}
+              {building ? "Build" : editing ? "Edit" : "Render"}
             </span>
           )}
         </div>

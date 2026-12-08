@@ -154,7 +154,27 @@ export interface UnifiedEvaluateResponse {
   bodyCapsules?: BodyCapsuleSummary[];
 }
 
-export type UnifiedRenderBackend = "wgpu" | "jolteon";
+export type UnifiedRenderBackend = "webgl2" | "wgpu" | "jolteon";
+
+export interface UnifiedMeshPartSnapshot {
+  id: string;
+  positions: number[];
+  normals: number[];
+  indices: number[];
+  baseColor: [number, number, number, number];
+  metallic: number;
+  roughness: number;
+  isCloth: boolean;
+  centroid: [number, number, number];
+}
+
+export interface UnifiedMeshResponse {
+  sceneId: string;
+  timeS: number;
+  parts: UnifiedMeshPartSnapshot[];
+  bodyCapsules: BodyCapsuleSummary[];
+  clothPinTargets: Record<string, [number, number, number][]>;
+}
 
 export interface UnifiedRenderResponse {
   sceneId: string;
@@ -222,7 +242,15 @@ export function toClothBindingSpec(raw: RawClothBindingSpec): ClothBindingSpec {
  */
 export function createClothPreviewSolver(raw: RawClothBindingSpec): {
   adapter: TinyNedoClothAdapter;
-  stepPreview: (dt: number, windX?: number, capsules?: BodyCapsuleSummary[]) => SoftBodyFrameState;
+  entityId: string;
+  indices: Uint32Array;
+  pinnedVertices: number[];
+  stepPreview: (
+    dt: number,
+    windX?: number,
+    capsules?: BodyCapsuleSummary[],
+    pinTargetsList?: [number, number, number][]
+  ) => SoftBodyFrameState;
 } {
   const spec = toClothBindingSpec(raw);
   let positions: Float32Array;
@@ -283,15 +311,32 @@ export function createClothPreviewSolver(raw: RawClothBindingSpec): {
   );
   return {
     adapter,
-    stepPreview: (dt: number, windX = 0.0, capsules?: BodyCapsuleSummary[]) =>
-      adapter.step(
+    entityId: spec.entityId,
+    indices,
+    pinnedVertices,
+    stepPreview: (
+      dt: number,
+      windX = 0.0,
+      capsules?: BodyCapsuleSummary[],
+      pinTargetsList?: [number, number, number][]
+    ) => {
+      let pinMap: Map<number, [number, number, number]> | undefined;
+      if (pinTargetsList && pinTargetsList.length > 0) {
+        pinMap = new Map<number, [number, number, number]>();
+        const count = Math.min(pinnedVertices.length, pinTargetsList.length);
+        for (let i = 0; i < count; i++) {
+          pinMap.set(pinnedVertices[i], pinTargetsList[i]);
+        }
+      }
+      return adapter.step(
         dt,
-        undefined,
+        pinMap,
         capsules && capsules.length > 0
           ? capsules
           : [{ a: [0, 0.9, 0], b: [0, 1.4, 0], radius: 0.16 }],
         [windX, 0, -0.35]
-      ),
+      );
+    },
   };
 }
 
@@ -348,7 +393,7 @@ export async function renderUnifiedSceneFrame(opts: {
   timeS: number;
   width?: number;
   height?: number;
-  backend?: UnifiedRenderBackend;
+  backend?: "wgpu" | "jolteon";
   pathTraced?: boolean;
   spp?: number;
   cameraOrbitDeg?: number;
@@ -365,6 +410,21 @@ export async function renderUnifiedSceneFrame(opts: {
     body: JSON.stringify(payload),
   });
   return unwrapEnvelope<UnifiedRenderResponse>(res);
+}
+
+export async function fetchUnifiedSceneMesh(opts: {
+  sceneId: string;
+  timeS: number;
+  signal?: AbortSignal;
+}): Promise<UnifiedMeshResponse> {
+  const { signal, ...payload } = opts;
+  const res = await apiFetch(`${API_BASE}/studio/unified/mesh`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    signal,
+    body: JSON.stringify(payload),
+  });
+  return unwrapEnvelope<UnifiedMeshResponse>(res);
 }
 
 export async function pickUnifiedSceneEntity(opts: {

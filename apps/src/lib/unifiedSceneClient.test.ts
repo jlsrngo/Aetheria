@@ -7,6 +7,7 @@ import {
   editUnifiedScene,
   evaluateUnifiedScene,
   exportUnifiedSceneGlb,
+  fetchUnifiedSceneMesh,
   formatUnifiedTimecode,
   pickUnifiedSceneEntity,
   renderUnifiedSceneFrame,
@@ -265,5 +266,39 @@ describe("unifiedSceneClient", () => {
     });
     expect(edited.durationSec).toBe(4.5);
     expect(apiFetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it("fetches evaluated 3D mesh snapshot and cloth pin targets for 60fps WebGL2 viewport", async () => {
+    apiFetchMock.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          success: true,
+          data: {
+            sceneId: "uscene_1",
+            timeS: 0.8,
+            parts: [
+              {
+                id: "cloak",
+                positions: [0, 1.4, -0.2, 0.2, 1.4, -0.2, 0, 0.8, -0.22],
+                normals: [0, 0, -1, 0, 0, -1, 0, 0, -1],
+                indices: [0, 1, 2],
+                baseColor: [0.6, 0.2, 0.2, 1],
+                metallic: 0.02,
+                roughness: 0.76,
+                isCloth: true,
+                centroid: [0.06, 1.2, -0.2],
+              },
+            ],
+            bodyCapsules: [{ a: [0, 0.9, 0], b: [0, 1.4, 0], radius: 0.16 }],
+            clothPinTargets: { cloak: [[0, 1.4, -0.2]] },
+          },
+        }),
+        { status: 200 }
+      )
+    );
+    const mesh = await fetchUnifiedSceneMesh({ sceneId: "uscene_1", timeS: 0.8 });
+    expect(mesh.parts.length).toBe(1);
+    expect(mesh.parts[0].isCloth).toBe(true);
+    expect(mesh.clothPinTargets.cloak.length).toBe(1);
   });
 });
