@@ -256,6 +256,40 @@ pub struct UnifiedEditRequest {
     pub rebake_material: bool,
 }
 
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedMeshRequest {
+    pub scene_id: String,
+    #[serde(default)]
+    pub time_s: f32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedMeshPartSnapshot {
+    pub id: String,
+    pub positions: Vec<f32>,
+    pub normals: Vec<f32>,
+    pub indices: Vec<u32>,
+    pub base_color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
+    pub is_cloth: bool,
+    pub centroid: [f32; 3],
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedMeshResponse {
+    pub scene_id: String,
+    pub time_s: f32,
+    pub parts: Vec<UnifiedMeshPartSnapshot>,
+    pub body_capsules: Vec<BodyCapsuleSummary>,
+    /// Live Y-up world positions for each cloth entity's pinned vertices at `timeS`,
+    /// driving `TinyNedoClothAdapter.step(..., pinTargets, bodyCapsules)` at 60fps in Studio.
+    pub cloth_pin_targets: BTreeMap<String, Vec<[f32; 3]>>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UnifiedEditResponse {
@@ -1119,6 +1153,107 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
     }
 }
 
+/// `POST /api/studio/unified/mesh` — Returns evaluated Y-up mesh buffers, per-part PBR scalars,
+/// live body capsules, and pinned cloth targets for Studio's 60fps WebGL2 + `tinyNeDO` viewport.
+pub async fn handle_unified_mesh(Json(req): Json<UnifiedMeshRequest>) -> impl IntoResponse {
+    let result = tokio::task::spawn_blocking(move || -> Result<UnifiedMeshResponse, String> {
+        let reg = scene_registry()
+            .lock()
+            .map_err(|_| "Unified scene registry lock poisoned".to_string())?;
+        let scene = reg
+            .get(&req.scene_id)
+            .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
+
+        let frame = scene.evaluate_at(req.time_s)?;
+        let rest_poses = scene
+            .rig
+            .as_ref()
+            .map(|r| r.evaluate())
+            .transpose()?
+            .unwrap_or_default();
+        let body_capsules = UnifiedScene::compute_body_capsules_yup(&frame.poses);
+
+        let mut parts = Vec::with_capacity(scene.build_order.len());
+        for id in &scene.build_order {
+            let Some(part) = frame.parts.get(id) else {
+                continue;
+            };
+            let nv = part.mesh_data.vertices.len();
+            let mut positions = Vec::with_capacity(nv * 3);
+            let mut normals = Vec::with_capacity(nv * 3);
+            let mut sum = [0.0f32; 3];
+            for v in &part.mesh_data.vertices {
+                positions.extend_from_slice(&v.pos);
+                normals.extend_from_slice(&v.normal);
+                sum[0] += v.pos[0];
+                sum[1] += v.pos[1];
+                sum[2] += v.pos[2];
+            }
+            let inv = if nv > 0 { 1.0 / (nv as f32) } else { 0.0 };
+            let centroid = [sum[0] * inv, sum[1] * inv, sum[2] * inv];
+            parts.push(UnifiedMeshPartSnapshot {
+                id: id.clone(),
+                positions,
+                normals,
+                indices: part.mesh_data.indices.clone(),
+                base_color: part.base_color,
+                metallic: part.metallic,
+                roughness: part.roughness,
+                is_cloth: scene.cloth_bindings.contains_key(id),
+                centroid,
+            });
+        }
+
+        // Compute live Y-up pin targets for every attached cloth entity so browser tinyNeDO follows bone motion.
+        let mut cloth_pin_targets = BTreeMap::new();
+        for (cid, spec) in &scene.cloth_bindings {
+            let delta_z = match (
+                frame.poses.get(&spec.parent_bone),
+                rest_poses.get(&spec.parent_bone),
+            ) {
+                (Some(cur), Some(rest)) => cur.world_head - rest.world_head,
+                _ => Vec3::ZERO,
+            };
+            let delta_yup = aetheria_render::parametric::forma_bridge::z_up_to_y_up(
+                forma_core::math::Vec3::new(delta_z.x as f64, delta_z.y as f64, delta_z.z as f64),
+            );
+            let targets: Vec<[f32; 3]> = spec
+                .pinned_vertices
+                .iter()
+                .filter_map(|&vi| spec.rest_positions_yup.get(vi).copied())
+                .map(|p| [p[0] + delta_yup[0], p[1] + delta_yup[1], p[2] + delta_yup[2]])
+                .collect();
+            cloth_pin_targets.insert(cid.clone(), targets);
+        }
+
+        Ok(UnifiedMeshResponse {
+            scene_id: req.scene_id,
+            time_s: frame.time_s,
+            parts,
+            body_capsules,
+            cloth_pin_targets,
+        })
+    })
+    .await;
+
+    match result {
+        Ok(Ok(resp)) => (StatusCode::OK, Json(json!({ "success": true, "data": resp }))).into_response(),
+        Ok(Err(err)) => {
+            let status = if err.starts_with("Unknown unified sceneId") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "success": false, "error": err }))).into_response()
+        }
+        Err(join_err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": format!("Unified mesh worker failed: {join_err}") })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::handle_local_request;
@@ -1324,6 +1459,27 @@ mod tests {
             assert!((mean_g - 0.25).abs() < 0.08, "ORM roughness channel must reflect edit (mean_g={mean_g:.3})");
             assert!((mean_b - 0.80).abs() < 0.08, "ORM metallic channel must reflect edit (mean_b={mean_b:.3})");
         }
+
+        // 3e. Evaluated mesh snapshot for 60fps client-side WebGL2 + live tinyNeDO viewport
+        let mesh_payload = serde_json::json!({
+            "sceneId": scene_id,
+            "timeS": 1.2
+        });
+        let (st_mesh, _, body_mesh) = handle_local_request(
+            "POST",
+            "/api/studio/unified/mesh",
+            json_auth_headers(),
+            Some(mesh_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st_mesh, 200, "mesh response: {}", String::from_utf8_lossy(&body_mesh));
+        let mesh_json: serde_json::Value = serde_json::from_slice(&body_mesh).unwrap();
+        let mesh_parts = mesh_json["data"]["parts"].as_array().unwrap();
+        assert_eq!(mesh_parts.len(), 17);
+        let cloak_mesh = mesh_parts.iter().find(|p| p["id"] == "cloak").expect("cloak mesh part");
+        assert_eq!(cloak_mesh["isCloth"], true);
+        assert!(!cloak_mesh["positions"].as_array().unwrap().is_empty());
+        assert!(!mesh_json["data"]["clothPinTargets"]["cloak"].as_array().unwrap().is_empty());
 
         // 4. Export validated GLB bytes
         let export_payload = serde_json::json!({

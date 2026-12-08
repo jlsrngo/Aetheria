@@ -568,6 +568,9 @@ impl UnifiedScene {
             bone("chest", parent="spine", head=(0, 0, 1.18), tail=(0, 0, 1.41))
             bone("neck", parent="chest", head=(0, 0, 1.41), tail=(0, 0, 1.52))
             bone("head", parent="neck", head=(0, 0, 1.52), tail=(0, 0, 1.76))
+            bone("eye_l", parent="head", head=(-0.036, 0.098, 1.64), tail=(-0.036, 0.138, 1.64))
+            bone("eye_r", parent="head", head=(0.036, 0.098, 1.64), tail=(0.036, 0.138, 1.64))
+            bone("jaw", parent="head", head=(0, 0.05, 1.56), tail=(0, 0.11, 1.55))
             bone("shoulder_l", parent="chest", head=(0, 0, 1.38), tail=(-0.22, 0, 1.38))
             bone("arm_l", parent="shoulder_l", head=(-0.26, 0, 1.38), tail=(-0.26, 0, 0.84))
             bone("shoulder_r", parent="chest", head=(0, 0, 1.38), tail=(0.22, 0, 1.38))
@@ -591,8 +594,8 @@ impl UnifiedScene {
             bind_rigid("hand_r", "arm_r")
             bind_rigid("neck", "neck")
             bind_rigid("head", "head")
-            bind_rigid("eye_l", "head")
-            bind_rigid("eye_r", "head")
+            bind_rigid("eye_l", "eye_l")
+            bind_rigid("eye_r", "eye_r")
             bind_rigid("hair", "head")
             bind_auto("cloak", bones=["chest", "spine"])
         "#;
@@ -691,6 +694,9 @@ impl UnifiedScene {
             add_b(&mut rig, "chest", Some("spine"), Vec3::new(0.0, 0.0, z(1.18)), Vec3::new(0.0, 0.0, z(1.41)));
             add_b(&mut rig, "neck", Some("chest"), Vec3::new(0.0, 0.0, z(1.41)), Vec3::new(0.0, 0.0, z(1.52)));
             add_b(&mut rig, "head", Some("neck"), Vec3::new(0.0, 0.0, z(1.52)), Vec3::new(0.0, 0.0, z(1.76)));
+            add_b(&mut rig, "eye_l", Some("head"), Vec3::new(-0.036 * s, 0.098 * s, z(1.64)), Vec3::new(-0.036 * s, 0.138 * s, z(1.64)));
+            add_b(&mut rig, "eye_r", Some("head"), Vec3::new(0.036 * s, 0.098 * s, z(1.64)), Vec3::new(0.036 * s, 0.138 * s, z(1.64)));
+            add_b(&mut rig, "jaw", Some("head"), Vec3::new(0.0, 0.05 * s, z(1.56)), Vec3::new(0.0, 0.11 * s, z(1.55)));
             add_b(&mut rig, "shoulder_l", Some("chest"), Vec3::new(0.0, 0.0, z(1.38)), Vec3::new(-0.22 * s, 0.0, z(1.38)));
             add_b(&mut rig, "arm_l", Some("shoulder_l"), Vec3::new(-0.26 * s, 0.0, z(1.38)), Vec3::new(-0.26 * s, 0.0, z(0.84)));
             add_b(&mut rig, "shoulder_r", Some("chest"), Vec3::new(0.0, 0.0, z(1.38)), Vec3::new(0.22 * s, 0.0, z(1.38)));
@@ -1123,6 +1129,14 @@ impl UnifiedScene {
                     push_op("shoulder_l", mid, t1, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
                     push_op("shoulder_r", t0, mid, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
                     push_op("shoulder_r", mid, t1, "rotate", [0.0, 2.0, 0.0], "in_out_sine");
+                    // Natural periodic eye blink
+                    let blink_t0 = t0 + seg_len * 0.42;
+                    let blink_mid = blink_t0 + (seg_len * 0.08).min(0.08);
+                    let blink_t1 = blink_mid + (seg_len * 0.08).min(0.08);
+                    push_op("eye_l", blink_t0, blink_mid, "rotate", [18.0, 0.0, 0.0], "in_out_sine");
+                    push_op("eye_l", blink_mid, blink_t1, "rotate", [-18.0, 0.0, 0.0], "in_out_sine");
+                    push_op("eye_r", blink_t0, blink_mid, "rotate", [18.0, 0.0, 0.0], "in_out_sine");
+                    push_op("eye_r", blink_mid, blink_t1, "rotate", [-18.0, 0.0, 0.0], "in_out_sine");
                 }
                 CharacterActionKind::Walk | CharacterActionKind::Run => {
                     let is_run = matches!(act.action, CharacterActionKind::Run);
@@ -1255,12 +1269,22 @@ impl UnifiedScene {
                     let pitch = (-tgt.y).atan2(tgt.x.hypot(tgt.z).max(0.25))
                         .to_degrees()
                         .clamp(-25.0, 25.0);
+                    // Eye saccade leads neck & head turn for lifelike facial gaze
+                    let eye_lead_end = t0 + seg_len * 0.45;
+                    push_op("eye_l", t0, eye_lead_end, "rotate", [pitch * 0.45, 0.0, yaw * 0.35], "out_cubic");
+                    push_op("eye_r", t0, eye_lead_end, "rotate", [pitch * 0.45, 0.0, yaw * 0.35], "out_cubic");
                     push_op("neck", t0, t1, "rotate", [pitch * 0.35, 0.0, yaw * 0.35], "in_out_cubic");
                     push_op("head", t0, t1, "rotate", [pitch * 0.65, 0.0, yaw * 0.65], "in_out_cubic");
                 }
                 CharacterActionKind::LookAround => {
                     let q1 = t0 + seg_len * 0.30;
                     let q2 = t0 + seg_len * 0.70;
+                    push_op("eye_l", t0, q1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
+                    push_op("eye_l", q1, q2, "rotate", [0.0, 0.0, 36.0], "in_out_sine");
+                    push_op("eye_l", q2, t1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
+                    push_op("eye_r", t0, q1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
+                    push_op("eye_r", q1, q2, "rotate", [0.0, 0.0, 36.0], "in_out_sine");
+                    push_op("eye_r", q2, t1, "rotate", [0.0, 0.0, -18.0], "in_out_sine");
                     push_op("neck", t0, q1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
                     push_op("neck", q1, q2, "rotate", [0.0, 0.0, 28.0], "in_out_sine");
                     push_op("neck", q2, t1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
@@ -1271,6 +1295,8 @@ impl UnifiedScene {
                 CharacterActionKind::RaiseHand => {
                     push_op("shoulder_r", t0, t1, "rotate", [0.0, -16.0, 0.0], "in_out_cubic");
                     push_op("arm_r", t0, t1, "rotate", [-120.0, 0.0, -22.0], "in_out_cubic");
+                    push_op("jaw", t0, mid, "rotate", [12.0, 0.0, 0.0], "in_out_sine");
+                    push_op("jaw", mid, t1, "rotate", [-12.0, 0.0, 0.0], "in_out_sine");
                 }
                 CharacterActionKind::Bend => {
                     push_op("spine", t0, mid, "rotate", [16.0, 0.0, 0.0], "in_out_cubic");
@@ -1329,6 +1355,9 @@ impl UnifiedScene {
                 { "id": "chest", "domain": "object", "kind": "prop" },
                 { "id": "neck", "domain": "object", "kind": "prop" },
                 { "id": "head", "domain": "object", "kind": "prop" },
+                { "id": "eye_l", "domain": "object", "kind": "prop" },
+                { "id": "eye_r", "domain": "object", "kind": "prop" },
+                { "id": "jaw", "domain": "object", "kind": "prop" },
                 { "id": "shoulder_l", "domain": "object", "kind": "prop" },
                 { "id": "shoulder_r", "domain": "object", "kind": "prop" },
                 { "id": "arm_l", "domain": "object", "kind": "prop" },

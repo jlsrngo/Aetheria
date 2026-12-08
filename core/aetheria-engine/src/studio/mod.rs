@@ -184,6 +184,10 @@ pub fn router() -> Router {
             "/api/studio/unified/edit",
             post(unified_scene_bridge::handle_unified_edit),
         )
+        .route(
+            "/api/studio/unified/mesh",
+            post(unified_scene_bridge::handle_unified_mesh),
+        )
         // 6. Voicebox Preset & Video Reference Studio
         .route(
             "/api/studio/voice-presets",

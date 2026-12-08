@@ -166,6 +166,17 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         neck_yaw_diff > 0.12,
         "AT-06 look_at must articulate neck alongside head (rad={neck_yaw_diff:.4})"
     );
+    let eye_gaze_diff = f_end.poses["eye_l"].world_rot.angle_between(f0.poses["eye_l"].world_rot);
+    assert!(
+        eye_gaze_diff > head_yaw_diff + 0.05,
+        "MVC 2.3 eye_l gaze must articulate beyond head rotation during look_at (eye={eye_gaze_diff:.4}, head={head_yaw_diff:.4})"
+    );
+    let f_mid_raise = scene.evaluate_at(4.5).expect("eval mid raise_hand for jaw");
+    let jaw_diff = f_mid_raise.poses["jaw"].world_rot.angle_between(f0.poses["jaw"].world_rot);
+    assert!(
+        jaw_diff > 0.05,
+        "MVC 2.3 jaw facial articulation must animate during raise_hand (rad={jaw_diff:.4})"
+    );
     let knee_walk_rot = f_walk.poses["shin_l"].world_rot.angle_between(f0.poses["shin_l"].world_rot);
     assert!(
         knee_walk_rot > 0.15,
