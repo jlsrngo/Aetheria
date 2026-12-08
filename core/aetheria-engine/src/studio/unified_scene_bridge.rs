@@ -9,7 +9,7 @@ use crate::studio::unified_scene::{
     BodyCapsuleSummary, BoneKeyframe, CharacterActionKind, CharacterActionSequence,
     CharacterActionStep, ClothBindingSpec, RenderBackend, UnifiedScene,
 };
-use crate::studio::universal_construction::ConstructionIr;
+use crate::studio::universal_construction::{CharacterBlueprintSpec, ConstructionIr};
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
 use aetheria_render::gltf_model::LoadedGltfModel;
@@ -108,7 +108,11 @@ pub struct UnifiedBuildRequest {
     pub object_id: Option<String>,
     /// Optional structured `ConstructionIr` planned by AI/user (arbitrary character/creature/prop).
     pub construction_ir: Option<ConstructionIr>,
-    /// Optional natural-language prompt compiled into `ConstructionIr` + `CharacterActionSequence`.
+    /// Optional declarative `CharacterBlueprintSpec` JSON (proportions, hair, outfit, palette, style).
+    pub character_spec: Option<CharacterBlueprintSpec>,
+    /// Optional built-in character archetype name (`stylized_adventurer`, `chibi_adventurer`, `canonical_humanoid`).
+    pub archetype: Option<String>,
+    /// Optional natural-language prompt compiled into `CharacterBlueprintSpec` + `CharacterActionSequence`.
     pub prompt: Option<String>,
     /// Optional inline Material Core JSON document overriding auto-synthesized materials.
     pub material_doc: Option<String>,
@@ -500,6 +504,10 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
                 req.material_doc.as_deref(),
             )?;
             (s, None)
+        } else if let Some(ref spec) = req.character_spec {
+            (UnifiedScene::build_from_blueprint(spec, &object_id)?, None)
+        } else if let Some(ref arch) = req.archetype.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
+            (UnifiedScene::build_from_archetype(arch, &object_id)?, None)
         } else if let Some(ref prompt) = req.prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             let (s, seq) = UnifiedScene::build_from_prompt(prompt, Some(&object_id))?;
             (s, Some(seq))
@@ -675,11 +683,6 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
             .as_deref()
             .is_some_and(|b| b.eq_ignore_ascii_case("jolteon") || b.eq_ignore_ascii_case("jolteon_cpu"));
 
-        let clear = if req.transparent_background {
-            [0.0, 0.0, 0.0, 0.0]
-        } else {
-            [0.10, 0.12, 0.16, 1.0]
-        };
         let light_dir = Vec3::new(0.42, 0.74, 0.54).normalize();
 
         let reg = scene_registry()
@@ -688,6 +691,12 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
         let scene = reg
             .get(&req.scene_id)
             .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
+
+        let clear = if req.transparent_background {
+            [0.0, 0.0, 0.0, 0.0]
+        } else {
+            scene.visual_style.background_color
+        };
 
         let frame_for_cam = scene.evaluate_at(req.time_s)?;
         let auto_target = compute_frame_target_yup(&frame_for_cam);

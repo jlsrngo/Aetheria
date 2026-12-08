@@ -1,0 +1,237 @@
+{
+  "version": 1,
+  "params": {
+    "base_color": [0.99, 0.87, 0.80],
+    "iris_color": [0.16, 0.48, 0.84],
+    "iris_dark": [0.06, 0.16, 0.40],
+    "iris_glow": [0.46, 0.78, 0.98],
+    "lash_color": [0.22, 0.13, 0.10],
+    "brow_color": [0.44, 0.28, 0.16],
+    "blush_color": [0.98, 0.60, 0.60],
+    "lip_color": [0.44, 0.24, 0.20],
+    "blush_strength": 0.54,
+    "roughness": 0.90,
+    "anchor_point": [0.0, 0.0, 0.0],
+    "anchor_up": [0.0, -1.0, 0.0],
+    "anchor_normal": [0.0, 0.0, 1.0],
+    "anchor_scale": [0.48, 0.48, 1.0]
+  },
+  "nodes": {
+    "p_base": { "op": "param", "name": "base_color" },
+    "p_iris": { "op": "param", "name": "iris_color" },
+    "p_iris_d": { "op": "param", "name": "iris_dark" },
+    "p_iris_g": { "op": "param", "name": "iris_glow" },
+    "p_lash": { "op": "param", "name": "lash_color" },
+    "p_brow": { "op": "param", "name": "brow_color" },
+    "p_blush": { "op": "param", "name": "blush_color" },
+    "p_lip": { "op": "param", "name": "lip_color" },
+    "p_blush_str": { "op": "param", "name": "blush_strength" },
+    "p_rough": { "op": "param", "name": "roughness" },
+    "a_ao": { "op": "attr", "attr": "ao" },
+
+    "blush_l": {
+      "op": "sdf",
+      "shape": "box", "center": [-0.54, 0.36], "half_extents": [0.16, 0.09], "round": 0.08,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.11,
+      "fill": 1.0
+    },
+    "blush_r": {
+      "op": "sdf",
+      "shape": "box", "center": [0.54, 0.36], "half_extents": [0.16, 0.09], "round": 0.08,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.11,
+      "fill": 1.0
+    },
+    "blush_raw": { "op": "add", "a": "blush_l", "b": "blush_r" },
+    "blush_m": { "op": "mul", "a": "blush_raw", "b": "p_blush_str" },
+    "blush_t": { "op": "clamp", "input": "blush_m", "min": 0.0, "max": 0.72 },
+    "layer_blush": { "op": "mix", "a": "p_base", "b": "p_blush", "t": "blush_t" },
+
+    "sclera_l": {
+      "op": "sdf",
+      "shape": "box", "center": [-0.39, 0.16], "half_extents": [0.21, 0.185], "round": 0.145,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.022,
+      "fill": [0.99, 0.98, 0.97],
+      "background": "layer_blush"
+    },
+    "sclera_r": {
+      "op": "sdf",
+      "shape": "box", "center": [0.39, 0.16], "half_extents": [0.21, 0.185], "round": 0.145,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.022,
+      "fill": [0.99, 0.98, 0.97],
+      "background": "sclera_l"
+    },
+
+    "iris_l": {
+      "op": "sdf",
+      "shape": "circle", "center": [-0.37, 0.16], "radius": 0.165,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.018,
+      "fill": "p_iris",
+      "background": "sclera_r"
+    },
+    "iris_r": {
+      "op": "sdf",
+      "shape": "circle", "center": [0.37, 0.16], "radius": 0.165,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.018,
+      "fill": "p_iris",
+      "background": "iris_l"
+    },
+
+    "iris_glow_l": {
+      "op": "sdf",
+      "shape": "circle", "center": [-0.37, 0.23], "radius": 0.090,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.04,
+      "fill": "p_iris_g",
+      "background": "iris_r"
+    },
+    "iris_glow_r": {
+      "op": "sdf",
+      "shape": "circle", "center": [0.37, 0.23], "radius": 0.090,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.04,
+      "fill": "p_iris_g",
+      "background": "iris_glow_l"
+    },
+
+    "iris_top_l": {
+      "op": "sdf",
+      "shape": "circle", "center": [-0.37, 0.09], "radius": 0.120,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.028,
+      "fill": "p_iris_d",
+      "background": "iris_glow_r"
+    },
+    "iris_top_r": {
+      "op": "sdf",
+      "shape": "circle", "center": [0.37, 0.09], "radius": 0.120,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.028,
+      "fill": "p_iris_d",
+      "background": "iris_top_l"
+    },
+
+    "pupil_l": {
+      "op": "sdf",
+      "shape": "circle", "center": [-0.37, 0.155], "radius": 0.062,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.015,
+      "fill": [0.05, 0.07, 0.16],
+      "background": "iris_top_r"
+    },
+    "pupil_r": {
+      "op": "sdf",
+      "shape": "circle", "center": [0.37, 0.155], "radius": 0.062,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.015,
+      "fill": [0.05, 0.07, 0.16],
+      "background": "pupil_l"
+    },
+
+    "catch_l": {
+      "op": "sdf",
+      "shape": "circle", "center": [-0.43, 0.085], "radius": 0.052,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.012,
+      "fill": [1.0, 0.99, 0.98],
+      "background": "pupil_r"
+    },
+    "catch_r": {
+      "op": "sdf",
+      "shape": "circle", "center": [0.31, 0.085], "radius": 0.052,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.012,
+      "fill": [1.0, 0.99, 0.98],
+      "background": "catch_l"
+    },
+
+    "spark_l": {
+      "op": "sdf",
+      "shape": "circle", "center": [-0.31, 0.225], "radius": 0.024,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.010,
+      "fill": [1.0, 0.99, 0.98],
+      "background": "catch_r"
+    },
+    "spark_r": {
+      "op": "sdf",
+      "shape": "circle", "center": [0.43, 0.225], "radius": 0.024,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.010,
+      "fill": [1.0, 0.99, 0.98],
+      "background": "spark_l"
+    },
+
+    "lash_l": {
+      "op": "sdf",
+      "shape": "bezier", "p0": [-0.62, 0.10], "p1": [-0.39, -0.09], "p2": [-0.18, 0.08], "width": 0.036,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.014,
+      "fill": "p_lash",
+      "background": "spark_r"
+    },
+    "lash_r": {
+      "op": "sdf",
+      "shape": "bezier", "p0": [0.18, 0.08], "p1": [0.39, -0.09], "p2": [0.62, 0.10], "width": 0.036,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.014,
+      "fill": "p_lash",
+      "background": "lash_l"
+    },
+
+    "brow_l": {
+      "op": "sdf",
+      "shape": "bezier", "p0": [-0.56, -0.14], "p1": [-0.39, -0.22], "p2": [-0.21, -0.13], "width": 0.018,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.014,
+      "fill": "p_brow",
+      "background": "lash_r"
+    },
+    "brow_r": {
+      "op": "sdf",
+      "shape": "bezier", "p0": [0.21, -0.13], "p1": [0.39, -0.22], "p2": [0.56, -0.14], "width": 0.018,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.014,
+      "fill": "p_brow",
+      "background": "brow_l"
+    },
+
+    "mouth": {
+      "op": "sdf",
+      "shape": "bezier", "p0": [-0.14, 0.44], "p1": [0.0, 0.52], "p2": [0.14, 0.44], "width": 0.022,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.014,
+      "fill": "p_lip",
+      "background": "brow_r"
+    },
+
+    "eye_rough": {
+      "op": "sdf",
+      "shape": "circle", "center": [-0.37, 0.16], "radius": 0.165,
+      "frame": { "mode": "anchored", "point_param": "anchor_point", "up_param": "anchor_up", "normal_param": "anchor_normal", "scale_param": "anchor_scale" },
+      "feather": 0.02,
+      "fill": 0.15,
+      "background": "p_rough"
+    },
+    "h_subtle": { "op": "noise", "kind": "perlin", "scale": 12.0, "octaves": 1, "seed": 31 },
+    "h_flat": { "op": "remap", "input": "h_subtle", "in_min": 0.0, "in_max": 1.0, "out_min": 0.499, "out_max": 0.501 }
+  },
+  "outputs": {
+    "base_color": "mouth",
+    "roughness": "eye_rough",
+    "metallic": 0.0,
+    "height": "h_flat",
+    "ao": "a_ao"
+  },
+  "toon": {
+    "shadeShift": 0.06,
+    "shadeToony": 0.94,
+    "surfaceMode": "face_sdf"
+  },
+  "bake_lighting_into_albedo": false
+}

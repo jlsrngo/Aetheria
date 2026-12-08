@@ -18,6 +18,10 @@ const BUILTIN_PRESETS: &[(&str, &str)] = &[
         include_str!("../presets/anchored_visage.json"),
     ),
     (
+        "anchored_visage_stylized",
+        include_str!("../presets/anchored_visage_stylized.json"),
+    ),
+    (
         "anisotropic_alloy",
         include_str!("../presets/anisotropic_alloy.json"),
     ),

@@ -1,0 +1,74 @@
+{
+  "archetypeId": "stylized_adventurer",
+  "description": "Stylized storybook anime adventurer (~4.7-head proportion) with layered bangs, twin braids, flower crown, emerald A-line tunic dress with gold trim, puff sleeves, leather belt, crossbody satchel, and laced boots",
+  "proportions": {
+    "heightM": 1.42,
+    "headRatio": 4.65,
+    "headWidthScale": 1.12,
+    "cheekFullness": 1.12,
+    "shoulderWidthScale": 0.94,
+    "waistScale": 0.88,
+    "legSlenderness": 1.24,
+    "armPoseDeg": 30.0,
+    "ears": true,
+    "handFingers": true
+  },
+  "hair": {
+    "volume": 1.10,
+    "bangCount": 7,
+    "bangLength": 0.44,
+    "sideLocks": true,
+    "backStyle": "twin_braids",
+    "headpiece": "flower_crown",
+    "flowerCount": 7
+  },
+  "outfit": {
+    "torsoStyle": "a_line_dress",
+    "sleeveStyle": "puff_sleeves",
+    "lowerStyle": "bare_legs",
+    "footwear": "laced_boots",
+    "innerCollar": true,
+    "waistBelt": true,
+    "crossbodySatchel": true,
+    "hipScabbard": true,
+    "backCloak": false,
+    "skirtFlare": 1.92,
+    "pleatCount": 8,
+    "embroideredTrim": true
+  },
+  "palette": {
+    "skin": [0.99, 0.87, 0.80],
+    "hair": [0.92, 0.72, 0.44],
+    "iris": [0.16, 0.48, 0.84],
+    "irisDark": [0.06, 0.16, 0.40],
+    "blush": [0.98, 0.62, 0.62],
+    "primaryCloth": [0.16, 0.54, 0.44],
+    "secondaryCloth": [0.96, 0.92, 0.83],
+    "trimAccent": [0.92, 0.78, 0.34],
+    "leather": [0.46, 0.28, 0.18],
+    "metal": [0.76, 0.74, 0.70],
+    "ribbon": [0.64, 0.44, 0.78],
+    "cloak": [0.16, 0.46, 0.38],
+    "pants": [0.16, 0.54, 0.44],
+    "flowerColors": [
+      [0.72, 0.52, 0.86],
+      [0.95, 0.52, 0.60],
+      [0.32, 0.76, 0.84],
+      [0.98, 0.96, 0.90],
+      [0.96, 0.66, 0.26],
+      [0.98, 0.84, 0.30],
+      [0.98, 0.96, 0.92]
+    ]
+  },
+  "style": {
+    "facePreset": "anchored_visage_stylized",
+    "outlineColor": [0.24, 0.14, 0.11, 1.0],
+    "outlineWidth": 0.0040,
+    "shadowTint": [0.82, 0.74, 0.76],
+    "shadeToony": 0.90,
+    "shadeShift": 0.06,
+    "rimStrength": 0.22,
+    "normalScale": 0.08,
+    "backgroundColor": [0.97, 0.96, 0.93, 1.0]
+  }
+}

@@ -10,8 +10,9 @@
 
 use crate::studio::forma_texture_painter::bake_part_with_material_system;
 use crate::studio::universal_construction::{
-    plan_and_build_session, ComponentNode, ConstructionBuildResult, ConstructionIr, GeometryIntent,
-    ImageReferenceHints, LoftSectionSpec, MaterialSpec, PrimitiveKind, SpatialRelation,
+    compile_character_blueprint, load_builtin_archetype, plan_and_build_session,
+    CharacterBlueprintSpec, ConstructionBuildResult, ConstructionIr, FootwearStyle, HairBackStyle,
+    HeadpieceStyle, LowerGarmentStyle, SleeveStyle, TorsoGarmentStyle, VisualStyleSpec,
 };
 use aetheria_render::camera::Camera3D;
 use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera_and_bg;
@@ -205,6 +206,8 @@ pub struct UnifiedScene {
     pub bone_keyframes: Vec<BoneKeyframe>,
     /// Provenance tags of compiled animation phases (`anticipation`, `follow_through`, `facial_articulation`, etc.).
     pub motion_phase_tags: Vec<String>,
+    /// Data-driven visual/outline/toon style profile consumed by the renderer (`RENDER.md`).
+    pub visual_style: VisualStyleSpec,
 }
 
 fn poly_bbox(mesh: &PolyMesh) -> ([f64; 3], [f64; 3]) {
@@ -274,451 +277,39 @@ impl UnifiedScene {
             last_cloth_time_s: -1.0,
             bone_keyframes: Vec::new(),
             motion_phase_tags: Vec::new(),
+            visual_style: VisualStyleSpec::default(),
         })
     }
 
-    /// Builds a complete articulated humanoid character from semantic `ConstructionIr` (separate body
-    /// parts + clothing), attaches a BoneDry/RigCore skeleton with GVB/auto skinning, binds Material Core
-    /// PBR materials, enables Jolt ground physics, and attaches XPBD cloth to the cloak (AT-01..AT-12).
-    pub fn build_canonical_humanoid(object_id: &str) -> Result<Self, String> {
-        let mk_mat = |c: [f64; 3], m: f64, r: f64| MaterialSpec {
-            color: c,
-            metallic: m,
-            roughness: r,
-            alpha: 1.0,
-            double_sided: false,
-        };
-        let mut materials = BTreeMap::new();
-        materials.insert("skin".into(), mk_mat([0.92, 0.77, 0.68], 0.02, 0.55));
-        materials.insert("hair".into(), mk_mat([0.12, 0.11, 0.14], 0.04, 0.42));
-        materials.insert("shirt_cotton".into(), mk_mat([0.15, 0.16, 0.19], 0.02, 0.80));
-        materials.insert("pants_denim".into(), mk_mat([0.18, 0.30, 0.54], 0.03, 0.78));
-        materials.insert("shoes_white".into(), mk_mat([0.90, 0.90, 0.92], 0.05, 0.48));
-        materials.insert("cloak_fabric".into(), mk_mat([0.62, 0.18, 0.22], 0.02, 0.76));
-
-        let mk_comp = |id: &str,
-                       role: &str,
-                       parent: Option<&str>,
-                       geometry: GeometryIntent,
-                       placement: SpatialRelation,
-                       material: &str,
-                       rig_group: &str| ComponentNode {
-            id: id.into(),
-            role: role.into(),
-            parent: parent.map(str::to_string),
-            geometry,
-            modifiers: vec![],
-            placement,
-            material: Some(material.into()),
-            rig_group: Some(rig_group.into()),
-        };
-
-        let ell = |z: f64, rx: f64, ry: f64, cx: f64, cy: f64| LoftSectionSpec::Ellipse {
-            z,
-            rx,
-            ry,
-            cx,
-            cy,
-        };
-        let make_leg_loft = |x: f64| GeometryIntent::Loft {
-            sections: vec![
-                ell(0.08, 0.038, 0.042, x, 0.004),
-                ell(0.24, 0.056, 0.060, x, 0.010),
-                ell(0.45, 0.052, 0.056, x, -0.002),
-                ell(0.68, 0.072, 0.076, x, 0.002),
-                ell(0.86, 0.078, 0.082, x, 0.000),
-            ],
-            segments: Some(16),
-            thickness: None,
-            smooth: Some(true),
-        };
-        let make_boot_loft = |x: f64| GeometryIntent::Loft {
-            sections: vec![
-                ell(0.00, 0.048, 0.102, x, -0.028),
-                ell(0.035, 0.050, 0.106, x, -0.030),
-                ell(0.072, 0.046, 0.074, x, -0.010),
-                ell(0.135, 0.044, 0.048, x, 0.004),
-            ],
-            segments: Some(16),
-            thickness: None,
-            smooth: Some(true),
-        };
-        let make_arm_loft = |side: f64| GeometryIntent::Loft {
-            sections: vec![
-                ell(0.84, 0.030, 0.032, side * 0.236, -0.004),
-                ell(0.98, 0.038, 0.040, side * 0.230, 0.000),
-                ell(1.11, 0.040, 0.042, side * 0.222, 0.004),
-                ell(1.25, 0.046, 0.048, side * 0.212, 0.002),
-                ell(1.345, 0.052, 0.052, side * 0.198, 0.000),
-                ell(1.378, 0.046, 0.046, side * 0.188, 0.000),
-                ell(1.398, 0.020, 0.020, side * 0.172, 0.000),
-            ],
-            segments: Some(16),
-            thickness: None,
-            smooth: Some(true),
-        };
-        let make_hand_loft = |side: f64| GeometryIntent::Loft {
-            sections: vec![
-                ell(0.735, 0.022, 0.015, side * 0.240, -0.006),
-                ell(0.785, 0.034, 0.022, side * 0.239, -0.005),
-                ell(0.850, 0.029, 0.028, side * 0.236, -0.004),
-            ],
-            segments: Some(14),
-            thickness: None,
-            smooth: Some(true),
-        };
-        // Curved multi-row draped cloth sheet behind the back (`+Y` in Forma Z-up -> `-Z` behind hero)
-        let mut cloak_rows: Vec<Vec<[f64; 3]>> = Vec::with_capacity(6);
-        let rows_n = 6usize;
-        let cols_n = 7usize;
-        for r in 0..rows_n {
-            let v = (r as f64) / ((rows_n - 1) as f64); // 0 = top shoulder collar, 1 = lower hem
-            let z = 1.370 - v * 0.82;
-            let half_w = 0.175 + v * 0.135;
-            let base_y = 0.135 + v * 0.145;
-            let mut row = Vec::with_capacity(cols_n);
-            for c in 0..cols_n {
-                let u = ((c as f64) / ((cols_n - 1) as f64)) * 2.0 - 1.0; // -1..1
-                let x = u * half_w;
-                // Gentle outward arch over the back + subtle pleated wave near the hem
-                let back_arch = (1.0 - v) * (1.0 - u * u) * 0.016;
-                let pleat = v * (u * std::f64::consts::PI * 2.0).cos() * 0.016;
-                let y = base_y + back_arch + pleat;
-                row.push([x, y, z]);
-            }
-            cloak_rows.push(row);
-        }
-
-        let ir = ConstructionIr {
-            object_id: object_id.into(),
-            description: "Articulated stylized humanoid character with sculpted anatomy, anime face, and draped cloak".into(),
-            unit: "m".into(),
-            overall_bounds: Some([0.7, 0.5, 1.78]),
-            reference_hints: Some(ImageReferenceHints {
-                bilateral_symmetry: true,
-                ..Default::default()
-            }),
-            materials,
-            components: vec![
-                mk_comp(
-                    "foot_l",
-                    "foot",
-                    None,
-                    make_boot_loft(-0.088),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "shoes_white",
-                    "foot_l",
-                ),
-                mk_comp(
-                    "foot_r",
-                    "foot",
-                    None,
-                    make_boot_loft(0.088),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "shoes_white",
-                    "foot_r",
-                ),
-                mk_comp(
-                    "leg_l",
-                    "leg",
-                    Some("foot_l"),
-                    make_leg_loft(-0.088),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "pants_denim",
-                    "thigh_l",
-                ),
-                mk_comp(
-                    "leg_r",
-                    "leg",
-                    Some("foot_r"),
-                    make_leg_loft(0.088),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "pants_denim",
-                    "thigh_r",
-                ),
-                mk_comp(
-                    "pants",
-                    "clothing",
-                    Some("leg_l"),
-                    GeometryIntent::Loft {
-                        sections: vec![
-                            ell(0.75, 0.148, 0.092, 0.0, 0.002),
-                            ell(0.84, 0.164, 0.106, 0.0, 0.002),
-                            ell(0.95, 0.146, 0.096, 0.0, 0.000),
-                        ],
-                        segments: Some(18),
-                        thickness: None,
-                        smooth: Some(true),
-                    },
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "pants_denim",
-                    "pelvis",
-                ),
-                mk_comp(
-                    "torso",
-                    "torso",
-                    Some("pants"),
-                    GeometryIntent::Loft {
-                        sections: vec![
-                            ell(0.90, 0.130, 0.086, 0.0, 0.0),
-                            ell(1.04, 0.124, 0.082, 0.0, 0.0),
-                            ell(1.22, 0.158, 0.098, 0.0, 0.0),
-                            ell(1.36, 0.172, 0.098, 0.0, 0.0),
-                            ell(1.40, 0.068, 0.062, 0.0, 0.0),
-                        ],
-                        segments: Some(18),
-                        thickness: None,
-                        smooth: Some(true),
-                    },
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "skin",
-                    "chest",
-                ),
-                mk_comp(
-                    "shirt",
-                    "clothing",
-                    Some("torso"),
-                    GeometryIntent::Loft {
-                        sections: vec![
-                            ell(0.84, 0.176, 0.114, 0.0, 0.002),
-                            ell(0.96, 0.148, 0.098, 0.0, 0.000),
-                            ell(1.06, 0.142, 0.095, 0.0, 0.000),
-                            ell(1.24, 0.176, 0.112, 0.0, 0.000),
-                            ell(1.36, 0.194, 0.108, 0.0, 0.000),
-                            ell(1.41, 0.078, 0.070, 0.0, 0.002),
-                        ],
-                        segments: Some(20),
-                        thickness: None,
-                        smooth: Some(true),
-                    },
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "shirt_cotton",
-                    "chest",
-                ),
-                mk_comp(
-                    "arm_l",
-                    "arm",
-                    Some("torso"),
-                    make_arm_loft(-1.0),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "skin",
-                    "arm_l",
-                ),
-                mk_comp(
-                    "arm_r",
-                    "arm",
-                    Some("torso"),
-                    make_arm_loft(1.0),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "skin",
-                    "arm_r",
-                ),
-                mk_comp(
-                    "hand_l",
-                    "hand",
-                    Some("arm_l"),
-                    make_hand_loft(-1.0),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "skin",
-                    "arm_l",
-                ),
-                mk_comp(
-                    "hand_r",
-                    "hand",
-                    Some("arm_r"),
-                    make_hand_loft(1.0),
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "skin",
-                    "arm_r",
-                ),
-                mk_comp(
-                    "neck",
-                    "neck",
-                    Some("torso"),
-                    GeometryIntent::Loft {
-                        sections: vec![
-                            ell(1.36, 0.056, 0.054, 0.0, 0.002),
-                            ell(1.43, 0.048, 0.048, 0.0, 0.000),
-                            ell(1.49, 0.052, 0.050, 0.0, 0.000),
-                        ],
-                        segments: Some(16),
-                        thickness: None,
-                        smooth: Some(true),
-                    },
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "skin",
-                    "neck",
-                ),
-                mk_comp(
-                    "head",
-                    "head",
-                    Some("neck"),
-                    GeometryIntent::Loft {
-                        sections: vec![
-                            ell(1.445, 0.040, 0.046, 0.0, -0.016),
-                            ell(1.495, 0.082, 0.088, 0.0, -0.008),
-                            ell(1.565, 0.106, 0.110, 0.0, -0.004),
-                            ell(1.635, 0.112, 0.114, 0.0, 0.000),
-                            ell(1.695, 0.094, 0.098, 0.0, 0.004),
-                            ell(1.735, 0.042, 0.044, 0.0, 0.004),
-                        ],
-                        segments: Some(22),
-                        thickness: None,
-                        smooth: Some(true),
-                    },
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "skin",
-                    "head",
-                ),
-                mk_comp(
-                    "eye_l",
-                    "eye",
-                    Some("head"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Sphere,
-                        dims: [0.020, 0.018, 0.020],
-                        segments: Some(10),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [-0.036, -0.074, 1.575],
-                    },
-                    "eyes",
-                    "head",
-                ),
-                mk_comp(
-                    "eye_r",
-                    "eye",
-                    Some("head"),
-                    GeometryIntent::Primitive {
-                        primitive: PrimitiveKind::Sphere,
-                        dims: [0.020, 0.018, 0.020],
-                        segments: Some(10),
-                    },
-                    SpatialRelation::Absolute {
-                        position: [0.036, -0.074, 1.575],
-                    },
-                    "eyes",
-                    "head",
-                ),
-                mk_comp(
-                    "hair",
-                    "hair",
-                    Some("head"),
-                    GeometryIntent::Loft {
-                        sections: vec![
-                            ell(1.470, 0.102, 0.068, 0.0, 0.056),
-                            ell(1.555, 0.122, 0.096, 0.0, 0.036),
-                            ell(1.640, 0.126, 0.118, 0.0, 0.018),
-                            ell(1.705, 0.116, 0.116, 0.0, 0.008),
-                            ell(1.752, 0.072, 0.076, 0.0, 0.006),
-                            ell(1.772, 0.028, 0.030, 0.0, 0.004),
-                        ],
-                        segments: Some(22),
-                        thickness: None,
-                        smooth: Some(true),
-                    },
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "hair",
-                    "head",
-                ),
-                mk_comp(
-                    "cloak",
-                    "cloth",
-                    Some("torso"),
-                    GeometryIntent::SurfaceSheet {
-                        grid_rows: cloak_rows,
-                        thickness: 0.012,
-                        wrap_u: Some(false),
-                        smooth: Some(true),
-                    },
-                    SpatialRelation::Absolute { position: [0.0, 0.0, 0.0] },
-                    "cloak_fabric",
-                    "chest",
-                ),
-            ],
-            constraints: vec![],
-        };
-
-        let mut scene = Self::from_construction_ir(&ir)?;
-
-        // Authoritative BoneDry/RigCore skeleton + GVB/auto skinning (front faces -Y in Forma Z-up)
-        let rig_script = r#"
-            bone("root", head=(0, 0, 0), tail=(0, 0, 0.86))
-            bone("pelvis", parent="root", head=(0, 0, 0.86), tail=(0, 0, 0.98))
-            bone("spine", parent="pelvis", head=(0, 0, 0.98), tail=(0, 0, 1.18))
-            bone("chest", parent="spine", head=(0, 0, 1.18), tail=(0, 0, 1.38))
-            bone("neck", parent="chest", head=(0, 0, 1.38), tail=(0, 0, 1.48))
-            bone("head", parent="neck", head=(0, 0, 1.48), tail=(0, 0, 1.74))
-            bone("eye_l", parent="head", head=(-0.036, -0.074, 1.575), tail=(-0.036, -0.114, 1.575))
-            bone("eye_r", parent="head", head=(0.036, -0.074, 1.575), tail=(0.036, -0.114, 1.575))
-            bone("jaw", parent="head", head=(0, -0.04, 1.50), tail=(0, -0.10, 1.49))
-            bone("shoulder_l", parent="chest", head=(0, 0, 1.36), tail=(-0.19, 0, 1.36))
-            bone("arm_l", parent="shoulder_l", head=(-0.21, 0, 1.36), tail=(-0.24, 0, 0.84))
-            bone("shoulder_r", parent="chest", head=(0, 0, 1.36), tail=(0.19, 0, 1.36))
-            bone("arm_r", parent="shoulder_r", head=(0.21, 0, 1.36), tail=(0.24, 0, 0.84))
-            bone("thigh_l", parent="pelvis", head=(-0.088, 0, 0.86), tail=(-0.088, 0, 0.45))
-            bone("shin_l", parent="thigh_l", head=(-0.088, 0, 0.45), tail=(-0.088, 0, 0.08))
-            bone("foot_l", parent="shin_l", head=(-0.088, 0, 0.08), tail=(-0.088, -0.12, 0.02))
-            bone("thigh_r", parent="pelvis", head=(0.088, 0, 0.86), tail=(0.088, 0, 0.45))
-            bone("shin_r", parent="thigh_r", head=(0.088, 0, 0.45), tail=(0.088, 0, 0.08))
-            bone("foot_r", parent="shin_r", head=(0.088, 0, 0.08), tail=(0.088, -0.12, 0.02))
-            bind_gvb("torso", bones=["pelvis", "spine", "chest"], res=16)
-            bind_auto("shirt", bones=["pelvis", "spine", "chest"])
-            bind_auto("pants", bones=["pelvis", "thigh_l", "thigh_r"])
-            bind_auto("leg_l", bones=["thigh_l", "shin_l"])
-            bind_auto("leg_r", bones=["thigh_r", "shin_r"])
-            bind_rigid("foot_l", "foot_l")
-            bind_rigid("foot_r", "foot_r")
-            bind_auto("arm_l", bones=["shoulder_l", "arm_l"])
-            bind_auto("arm_r", bones=["shoulder_r", "arm_r"])
-            bind_rigid("hand_l", "arm_l")
-            bind_rigid("hand_r", "arm_r")
-            bind_rigid("neck", "neck")
-            bind_rigid("head", "head")
-            bind_rigid("eye_l", "eye_l")
-            bind_rigid("eye_r", "eye_r")
-            bind_rigid("hair", "head")
-            bind_auto("cloak", bones=["chest", "spine"])
-        "#;
-        scene.set_rig_script(rig_script)?;
-
-        // Material Core PBR assignments (expressive anchored_visage anime face + smooth PBR clothing)
-        let mat_doc = r#"{
-            "version": 1,
-            "materials": {
-                "m_face": { "preset": "anchored_visage", "params": { "base_color": [0.97, 0.81, 0.71] } },
-                "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.95, 0.78, 0.68] } },
-                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.10, 0.24, 0.56] } },
-                "m_hair": { "preset": "anisotropic_fiber", "params": { "base_color": [0.12, 0.13, 0.18] } },
-                "m_shirt": { "preset": "woven_plain", "params": { "base_color": [0.14, 0.16, 0.22] } },
-                "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.14, 0.24, 0.44] } },
-                "m_shoes": { "preset": "pebbled_hide", "params": { "base_color": [0.22, 0.16, 0.14] } },
-                "m_cloak": { "preset": "draped_weave", "params": { "base_color": [0.56, 0.16, 0.20] } }
-            },
-            "bindings": [
-                { "select": { "part": "head" }, "material": "m_face" },
-                { "select": { "part": "eye_l" }, "material": "m_eyes" },
-                { "select": { "part": "eye_r" }, "material": "m_eyes" },
-                { "select": { "part": "neck" }, "material": "m_skin" },
-                { "select": { "part": "torso" }, "material": "m_skin" },
-                { "select": { "part": "arm_l" }, "material": "m_skin" },
-                { "select": { "part": "arm_r" }, "material": "m_skin" },
-                { "select": { "part": "hand_l" }, "material": "m_skin" },
-                { "select": { "part": "hand_r" }, "material": "m_skin" },
-                { "select": { "part": "hair" }, "material": "m_hair" },
-                { "select": { "part": "shirt" }, "material": "m_shirt" },
-                { "select": { "part": "pants" }, "material": "m_pants" },
-                { "select": { "part": "leg_l" }, "material": "m_pants" },
-                { "select": { "part": "leg_r" }, "material": "m_pants" },
-                { "select": { "part": "foot_l" }, "material": "m_shoes" },
-                { "select": { "part": "foot_r" }, "material": "m_shoes" },
-                { "select": { "part": "cloak" }, "material": "m_cloak" }
-            ]
-        }"#;
-        scene.set_material_doc(mat_doc)?;
+    /// Builds a complete articulated character from any declarative data-driven
+    /// [`CharacterBlueprintSpec`] (compiled via Construction -> Forma -> Rig Core -> Material Core).
+    pub fn build_from_blueprint(
+        spec: &CharacterBlueprintSpec,
+        object_id: &str,
+    ) -> Result<Self, String> {
+        let compiled = compile_character_blueprint(spec, object_id)?;
+        let mut scene = Self::from_construction_ir(&compiled.ir)?;
+        scene.set_rig_script(&compiled.rig_script)?;
+        scene.set_material_doc(&compiled.material_doc)?;
+        scene.visual_style = compiled.style;
         scene.enable_jolt_ground_physics(0.0);
-        let _ = scene.attach_cloth_entity("cloak", "chest", 0.20)?;
+        for (cid, pbone) in &compiled.cloth_parts {
+            let _ = scene.attach_cloth_entity(cid, pbone, 0.20)?;
+        }
         Ok(scene)
+    }
+
+    /// Builds a complete character from a named built-in JSON archetype (`stylized_adventurer`,
+    /// `chibi_adventurer`, `canonical_humanoid`).
+    pub fn build_from_archetype(archetype: &str, object_id: &str) -> Result<Self, String> {
+        let spec = load_builtin_archetype(archetype)?;
+        Self::build_from_blueprint(&spec, object_id)
+    }
+
+    /// Builds the default 17-part canonical humanoid from `presets/characters/canonical_humanoid.json`
+    /// (zero hardcoded geometry — compiled via Construction -> Forma -> Rig Core -> Material Core).
+    pub fn build_canonical_humanoid(object_id: &str) -> Result<Self, String> {
+        Self::build_from_archetype("canonical_humanoid", object_id)
     }
 
     /// Builds a full [`UnifiedScene`] from ANY domain-agnostic [`ConstructionIr`] (humanoid or arbitrary
@@ -996,8 +587,8 @@ impl UnifiedScene {
         Ok(scene)
     }
 
-    /// Deterministic natural-language prompt planner -> customized `ConstructionIr` + `CharacterActionSequence`
-    /// -> full [`UnifiedScene`] (`MVC §2.1 & §3`).
+    /// Deterministic natural-language prompt planner -> data-driven [`CharacterBlueprintSpec`]
+    /// + `CharacterActionSequence` -> full [`UnifiedScene`] (`MVC §2.1 & §3`).
     pub fn build_from_prompt(
         prompt: &str,
         object_id: Option<&str>,
@@ -1009,6 +600,26 @@ impl UnifiedScene {
             .unwrap_or("prompted_character")
             .to_string();
 
+        // Select base JSON archetype from semantic prompt intent (never hardcoded geometry)
+        let base_archetype = if lower.contains("chibi") || lower.contains("mini") {
+            "chibi_adventurer"
+        } else if lower.contains("stylized")
+            || lower.contains("anime")
+            || lower.contains("storybook")
+            || lower.contains("girl")
+            || lower.contains("adventurer")
+            || lower.contains("dress")
+            || lower.contains("braid")
+            || lower.contains("flower")
+            || lower.contains("puff")
+            || lower.contains("satchel")
+        {
+            "stylized_adventurer"
+        } else {
+            "canonical_humanoid"
+        };
+        let mut bp = load_builtin_archetype(base_archetype)?;
+
         let pick_color = |default: [f64; 3], keywords: &[(&str, [f64; 3])]| -> [f64; 3] {
             for &(kw, col) in keywords {
                 if lower.contains(kw) {
@@ -1018,8 +629,8 @@ impl UnifiedScene {
             default
         };
 
-        let cloak_col = pick_color(
-            [0.62, 0.18, 0.22],
+        bp.palette.cloak = pick_color(
+            bp.palette.cloak,
             &[
                 ("blue cloak", [0.16, 0.30, 0.68]),
                 ("blue cape", [0.16, 0.30, 0.68]),
@@ -1027,86 +638,69 @@ impl UnifiedScene {
                 ("gold cloak", [0.82, 0.64, 0.18]),
                 ("white cloak", [0.88, 0.89, 0.92]),
                 ("black cloak", [0.10, 0.11, 0.14]),
-                ("red", [0.72, 0.14, 0.18]),
+                ("red cloak", [0.72, 0.14, 0.18]),
             ],
         );
-        let shirt_col = pick_color(
-            [0.15, 0.16, 0.19],
+        bp.palette.primary_cloth = pick_color(
+            bp.palette.primary_cloth,
             &[
+                ("emerald", [0.16, 0.54, 0.44]),
+                ("green dress", [0.16, 0.54, 0.44]),
+                ("green tunic", [0.16, 0.54, 0.44]),
                 ("white shirt", [0.88, 0.89, 0.91]),
                 ("blue shirt", [0.18, 0.36, 0.68]),
+                ("blue dress", [0.18, 0.40, 0.74]),
+                ("red dress", [0.72, 0.18, 0.22]),
                 ("red shirt", [0.68, 0.16, 0.18]),
                 ("green shirt", [0.18, 0.46, 0.28]),
                 ("armor", [0.58, 0.62, 0.68]),
                 ("knight", [0.46, 0.50, 0.58]),
             ],
         );
-        let hair_col = pick_color(
-            [0.12, 0.11, 0.14],
+        bp.palette.hair = pick_color(
+            bp.palette.hair,
             &[
-                ("blonde", [0.86, 0.74, 0.36]),
+                ("blonde", [0.92, 0.72, 0.44]),
                 ("silver hair", [0.82, 0.84, 0.88]),
                 ("white hair", [0.90, 0.91, 0.94]),
                 ("red hair", [0.68, 0.20, 0.14]),
                 ("blue hair", [0.18, 0.38, 0.78]),
+                ("pink hair", [0.92, 0.58, 0.72]),
+                ("brown hair", [0.36, 0.22, 0.14]),
             ],
         );
-        let metallic_shirt = if lower.contains("armor") || lower.contains("knight") || lower.contains("mecha") {
-            0.78
-        } else {
-            0.03
-        };
 
-        let mut scene = Self::build_canonical_humanoid(&obj_id)?;
-        // Apply prompted palette updates directly to Forma parts & Material Core document
-        let patch_part_color = |session: &mut FormaSession, part: &str, rgb: [f64; 3], metallic: f32| -> Result<(), String> {
-            let poly = session.get_poly_part(part)?;
-            let mut cloned = (*poly).clone();
-            for m in &mut cloned.materials {
-                m.color = [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, 1.0];
-                m.metallic = metallic;
-            }
-            session.set_poly_part(part, cloned)?;
-            Ok(())
-        };
-        patch_part_color(&mut scene.session, "cloak", cloak_col, 0.02)?;
-        patch_part_color(&mut scene.session, "shirt", shirt_col, metallic_shirt)?;
-        patch_part_color(&mut scene.session, "hair", hair_col, 0.05)?;
+        // Modular garment/hair overrides from prompt keywords
+        if lower.contains("armor") || lower.contains("knight") || lower.contains("mecha") {
+            bp.outfit.torso_style = TorsoGarmentStyle::ArmorPlate;
+        }
+        if lower.contains("dress") || lower.contains("skirt") {
+            bp.outfit.torso_style = TorsoGarmentStyle::ALineDress;
+            bp.outfit.lower_style = LowerGarmentStyle::BareLegs;
+        }
+        if lower.contains("puff") {
+            bp.outfit.sleeve_style = SleeveStyle::PuffSleeves;
+        }
+        if lower.contains("braid") {
+            bp.hair.back_style = HairBackStyle::TwinBraids;
+        }
+        if lower.contains("flower crown") || lower.contains("wreath") {
+            bp.hair.headpiece = HeadpieceStyle::FlowerCrown;
+        }
+        if lower.contains("satchel") || lower.contains("bag") {
+            bp.outfit.crossbody_satchel = true;
+        }
+        if lower.contains("belt") {
+            bp.outfit.waist_belt = true;
+        }
+        if lower.contains("boot") {
+            bp.outfit.footwear = FootwearStyle::LacedBoots;
+        }
+        if lower.contains("cloak") || lower.contains("cape") {
+            bp.outfit.back_cloak = true;
+        }
 
-        let shirt_preset = if metallic_shirt > 0.5 { "anisotropic_alloy" } else { "woven_plain" };
-        let mat_doc = serde_json::json!({
-            "version": 1,
-            "materials": {
-                "m_face": { "preset": "anchored_visage", "params": { "base_color": [0.97, 0.81, 0.71] } },
-                "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.95, 0.78, 0.68] } },
-                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.10, 0.24, 0.56] } },
-                "m_hair": { "preset": "anisotropic_fiber", "params": { "base_color": [hair_col[0] as f32, hair_col[1] as f32, hair_col[2] as f32] } },
-                "m_shirt": { "preset": shirt_preset, "params": { "base_color": [shirt_col[0] as f32, shirt_col[1] as f32, shirt_col[2] as f32] } },
-                "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.14, 0.24, 0.44] } },
-                "m_shoes": { "preset": "pebbled_hide", "params": { "base_color": [0.22, 0.16, 0.14] } },
-                "m_cloak": { "preset": "draped_weave", "params": { "base_color": [cloak_col[0] as f32, cloak_col[1] as f32, cloak_col[2] as f32] } }
-            },
-            "bindings": [
-                { "select": { "part": "head" }, "material": "m_face" },
-                { "select": { "part": "eye_l" }, "material": "m_eyes" },
-                { "select": { "part": "eye_r" }, "material": "m_eyes" },
-                { "select": { "part": "neck" }, "material": "m_skin" },
-                { "select": { "part": "torso" }, "material": "m_skin" },
-                { "select": { "part": "arm_l" }, "material": "m_skin" },
-                { "select": { "part": "arm_r" }, "material": "m_skin" },
-                { "select": { "part": "hand_l" }, "material": "m_skin" },
-                { "select": { "part": "hand_r" }, "material": "m_skin" },
-                { "select": { "part": "hair" }, "material": "m_hair" },
-                { "select": { "part": "shirt" }, "material": "m_shirt" },
-                { "select": { "part": "pants" }, "material": "m_pants" },
-                { "select": { "part": "leg_l" }, "material": "m_pants" },
-                { "select": { "part": "leg_r" }, "material": "m_pants" },
-                { "select": { "part": "foot_l" }, "material": "m_shoes" },
-                { "select": { "part": "foot_r" }, "material": "m_shoes" },
-                { "select": { "part": "cloak" }, "material": "m_cloak" }
-            ]
-        });
-        scene.set_material_doc(&mat_doc.to_string())?;
+        let mut scene = Self::build_from_blueprint(&bp, &obj_id)?;
 
         // Parse action verbs in chronological order from natural-language prompt
         fn push_step(
@@ -2580,6 +2174,7 @@ impl UnifiedScene {
                 (None, None, None, None, srgb, None)
             };
 
+            let st = &self.visual_style;
             let (surface_mode, mtoon_params, rim_strength, normal_scale, double_sided) =
                 if let Some(tov) = toon_ov_opt {
                     let sm = match tov.surface_mode {
@@ -2587,35 +2182,50 @@ impl UnifiedScene {
                         Some(material_core::SurfaceShaderMode::AnisotropicStrand) => 2u8,
                         _ => 0u8,
                     };
-                    let n_sc = if sm == 1 { 0.06 } else { 0.14 };
+                    let n_sc = if sm == 1 {
+                        (st.normal_scale * 0.5).min(0.06)
+                    } else {
+                        st.normal_scale
+                    };
                     (
                         sm,
                         [
-                            tov.shade_shift.unwrap_or(0.04),
-                            tov.shade_toony.unwrap_or(0.86),
+                            tov.shade_shift.unwrap_or(st.shade_shift),
+                            tov.shade_toony.unwrap_or(st.shade_toony),
                             0.0,
                             1.0,
                         ],
-                        tov.rim_strength.unwrap_or(0.32),
+                        tov.rim_strength.unwrap_or(st.rim_strength),
                         n_sc,
                         id == "cloak",
                     )
                 } else {
-                    (0u8, [0.02, 0.84, 0.0, 1.0], 0.32, 0.14, id == "cloak")
+                    (
+                        0u8,
+                        [st.shade_shift, st.shade_toony, 0.0, 1.0],
+                        st.rim_strength,
+                        st.normal_scale,
+                        id == "cloak",
+                    )
                 };
 
+            let st_tint = st.shadow_tint;
             items.push(DrawItem {
                 mesh_key: base_key,
                 model: Mat4::IDENTITY,
                 base_color: item_color,
                 shadow_color: [
-                    item_color[0] * 0.72,
-                    item_color[1] * 0.70,
-                    item_color[2] * 0.76,
+                    item_color[0] * st_tint[0],
+                    item_color[1] * st_tint[1],
+                    item_color[2] * st_tint[2],
                     1.0,
                 ],
-                outline_color: [0.12, 0.10, 0.14, 1.0],
-                outline_width: if surface_mode == 1 { 0.0014 } else { 0.0018 },
+                outline_color: st.outline_color,
+                outline_width: if surface_mode == 1 {
+                    st.outline_width * 0.78
+                } else {
+                    st.outline_width
+                },
                 rim_strength,
                 texture_key,
                 kind: DrawKind::MToon,
