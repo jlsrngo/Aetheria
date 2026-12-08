@@ -84,16 +84,32 @@ fn load_table() -> &'static CharacterStyleTable {
     })
 }
 
-pub fn style_entry(style: Option<&str>) -> &'static CharacterStyleEntry {
+pub fn available_styles() -> Vec<String> {
+    load_table().styles.keys().cloned().collect()
+}
+
+pub fn resolve_style_entry(style: Option<&str>) -> Result<&'static CharacterStyleEntry, String> {
     let t = load_table();
-    let key = style
-        .map(|s| s.trim().to_ascii_lowercase())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "chibi".to_string());
-    t.styles
-        .get(&key)
-        .or_else(|| t.styles.get("chibi"))
-        .expect("chibi default style entry")
+    let Some(raw) = style.map(|s| s.trim()).filter(|s| !s.is_empty()) else {
+        return t
+            .styles
+            .get("chibi")
+            .ok_or_else(|| "[CHECK] embedded character_style.json missing default entry".to_string());
+    };
+    let key = raw.to_ascii_lowercase();
+    t.styles.get(&key).ok_or_else(|| {
+        let valid: Vec<&str> = t.styles.keys().map(|k| k.as_str()).collect();
+        format!("[CHECK] Unknown character style '{raw}' (valid: {valid:?})")
+    })
+}
+
+pub fn style_entry(style: Option<&str>) -> &'static CharacterStyleEntry {
+    resolve_style_entry(style).unwrap_or_else(|_| {
+        load_table()
+            .styles
+            .get("chibi")
+            .expect("chibi default style entry")
+    })
 }
 
 pub fn style_light_dir(style: Option<&str>) -> Vec3 {

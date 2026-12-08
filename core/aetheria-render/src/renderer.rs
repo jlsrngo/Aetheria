@@ -1630,7 +1630,7 @@ impl RigRenderer {
                 self.painterly_strength,
                 camera,
                 light_vp,
-                self.npr_v3_settings,
+                self.npr_v3_settings.as_ref(),
                 items,
             );
         }

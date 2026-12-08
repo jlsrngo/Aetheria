@@ -51,6 +51,40 @@
         "skin": "#e8b490"
       },
       "faceStyle": { "eyeStyle": "normal", "irisColor": "#0ea5e9" }
+    },
+    {
+      "schema": "aetheria.style/v1",
+      "id": "storybook_soft",
+      "renderProfile": "npr_v3",
+      "painterlyStrength": 0.0,
+      "nprV3Settings": {
+        "outlineWidthPx": 0.75,
+        "outlineInkHex": "#2b1910",
+        "shadeSteps": 2,
+        "rimStrength": 0.12,
+        "creaseDeg": 55.0,
+        "albedoEdgeThresh": 0.16
+      },
+      "stagePreset": "studio_putih",
+      "palette": {
+        "dress_main": "#49a494",
+        "dress_shade": "#306661",
+        "sleeve": "#efe0d6",
+        "skin": "#f4d2cb",
+        "skin_cheek": "#f2bc9c",
+        "blush": "#f6cfc6",
+        "hair": "#f0c29c",
+        "hair_shade": "#d09d7c",
+        "leather": "#9b6652",
+        "leather_dark": "#6b4c42",
+        "belt": "#ba866b",
+        "metal": "#c6c5c9",
+        "eye_iris": "#2f6fd0",
+        "shirt": "#49a494",
+        "pants": "#6b4c42",
+        "shoes": "#9b6652"
+      },
+      "faceStyle": { "irisColor": "#2f6fd0" }
     }
   ]
 }

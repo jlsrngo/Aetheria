@@ -10,8 +10,10 @@
 struct OutlineUniform {
     // x = ssaa_w, y = ssaa_h, z = vertical_fov_radians, w = scene_distance
     dims: vec4<f32>,
-    // x = outline_darken (0.50), y = normal_crease_cos (cos 50°), z = albedo_thresh_sq, w = dilate_radius (1..3)
+    // x = outline_darken (0.50), y = normal_crease_cos (cos 50°), z = albedo_thresh_sq, w = dilate_radius (0 or 1..3)
     params: vec4<f32>,
+    // rgb = explicit sRGB ink color when w > 0.5; otherwise falls back to oklab_darken_srgb
+    ink_color: vec4<f32>,
 };
 
 @group(0) @binding(0) var<uniform> u: OutlineUniform;
@@ -88,6 +90,13 @@ fn oklab_darken_srgb(rgb: vec3<f32>, darken: f32) -> vec3<f32> {
     let lp = clamp(lab.x * (1.0 - darken), 0.0, 1.0);
     let lin = oklab_to_linear_rgb(vec3<f32>(lp, lab.y * 0.85, lab.z * 0.85));
     return vec3<f32>(linear_to_srgb_f(lin.r), linear_to_srgb_f(lin.g), linear_to_srgb_f(lin.b));
+}
+
+fn resolve_edge_color(base_rgb: vec3<f32>, darken: f32) -> vec3<f32> {
+    if (u.ink_color.w > 0.5) {
+        return u.ink_color.rgb;
+    }
+    return oklab_darken_srgb(base_rgb, darken);
 }
 
 fn oklab_dist_sq_srgb(a: vec3<f32>, b: vec3<f32>) -> f32 {
@@ -169,6 +178,9 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     // Tier 1: Outer Silhouette (1..3 px Manhattan dilation around foreground object_id > 0u)
     if (id_i == 0u) {
+        if (u.params.w <= 0.001) {
+            return shaded;
+        }
         let r = i32(clamp(u.params.w, 1.0, 3.0));
         var hit = false;
         var hit_col = shaded.rgb;
@@ -184,8 +196,12 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             }
         }
         if (hit) {
-            return vec4<f32>(oklab_darken_srgb(hit_col, darken), 1.0);
+            return vec4<f32>(resolve_edge_color(hit_col, darken), 1.0);
         }
+        return shaded;
+    }
+
+    if (u.params.w <= 0.001) {
         return shaded;
     }
 
@@ -200,7 +216,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (!draw_edge && pair_has_edge(ci, ci + vec2<i32>(0, -1), id_i, nz_i, alb_i, vec2<f32>(0.0, -1.0))) { draw_edge = true; }
 
     if (draw_edge) {
-        return vec4<f32>(oklab_darken_srgb(shaded.rgb, darken), shaded.a);
+        return vec4<f32>(resolve_edge_color(shaded.rgb, darken), shaded.a);
     }
     return shaded;
 }

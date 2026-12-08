@@ -859,7 +859,7 @@ impl RigScene {
         F: FnMut(&ActorSpec, &WorldSkeleton, &mut RigRenderer, &mut Vec<DrawItem>),
     {
         if renderer.render_profile() == crate::renderer::RenderProfile::NprV3 {
-            renderer.set_npr_v3_settings(self.spec.npr_v3_settings);
+            renderer.set_npr_v3_settings(self.spec.npr_v3_settings.clone());
         }
         ensure_shared_meshes(renderer);
         let t = t_sec.max(0.0);

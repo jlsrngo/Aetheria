@@ -54,6 +54,7 @@ struct GbObjectUniform {
 struct OutlineUniform {
     dims: [f32; 4],
     params: [f32; 4],
+    ink_color: [f32; 4],
 }
 
 #[repr(C)]
@@ -625,10 +626,20 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         ssaa_w: u32,
         ssaa_h: u32,
         ssaa_scale: u32,
-        settings: crate::schema::NprV3Settings,
+        settings: &crate::schema::NprV3Settings,
         camera: &Camera3D,
     ) -> OutlineUniform {
         let scene_rad = camera.eye.distance(camera.target).max(16.0);
+        let eff_w = settings.effective_outline_width_px();
+        let dilate = if eff_w <= 0.001 {
+            0.0
+        } else {
+            (eff_w * ssaa_scale as f32).ceil().clamp(1.0, 3.0)
+        };
+        let ink_color = match settings.parsed_outline_ink_rgb() {
+            Some([r, g, b]) => [r, g, b, 1.0],
+            None => [0.0, 0.0, 0.0, 0.0],
+        };
         OutlineUniform {
             dims: [
                 ssaa_w as f32,
@@ -640,10 +651,9 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 settings.outline_darken,
                 settings.crease_deg.to_radians().cos(),
                 settings.albedo_edge_thresh.powi(2),
-                (settings.outline_width_px * ssaa_scale as f32)
-                    .ceil()
-                    .clamp(1.0, 3.0),
+                dilate,
             ],
+            ink_color,
         }
     }
 
@@ -653,7 +663,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         queue: &wgpu::Queue,
         out_w: u32,
         out_h: u32,
-        settings: crate::schema::NprV3Settings,
+        settings: &crate::schema::NprV3Settings,
         camera: &Camera3D,
     ) {
         let ssaa_scale = if out_w * 2 <= self.max_tex_dim && out_h * 2 <= self.max_tex_dim {
@@ -857,10 +867,11 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
         painterly_strength: f32,
         camera: &Camera3D,
         light_vp: Mat4,
-        settings_opt: Option<crate::schema::NprV3Settings>,
+        settings_opt: Option<&crate::schema::NprV3Settings>,
         items: &[DrawItem],
     ) -> Result<Vec<u8>, String> {
-        let settings = settings_opt.unwrap_or_default();
+        let default_settings = crate::schema::NprV3Settings::default();
+        let settings = settings_opt.unwrap_or(&default_settings);
         self.ensure_targets(device, queue, width, height, settings, camera);
         let t = self.targets.as_ref().ok_or("NprV3 targets missing")?;
         let outline_u = Self::build_outline_uniform(
@@ -953,7 +964,7 @@ struct Out { @builtin(position) pos: vec4<f32>, @location(0) uv: vec2<f32> };
                 outline_color: item.outline_color,
                 params: [
                     item.outline_width,
-                    item.rim_strength,
+                    settings.rim_strength.unwrap_or(item.rim_strength),
                     use_tex,
                     item.fog_strength,
                 ],
@@ -1672,5 +1683,161 @@ mod tests {
                 .expect("repeat render");
             assert_eq!(baseline, cur, "NprV3 render drifted on iteration {}", i);
         }
+    }
+
+    #[test]
+    fn nprv3_storybook_soft_pack_renders_warm_brown_thin_outline_and_supports_flat_1_band() {
+        let cat = crate::world_catalog::StylePackCatalog::load_embedded();
+        let pack = cat.find("storybook_soft").expect("storybook_soft data pack");
+        let npr = pack
+            .npr_v3_settings
+            .clone()
+            .expect("storybook_soft nprV3Settings");
+
+        let mut renderer = RigRenderer::new().expect("renderer");
+        renderer.set_render_profile(RenderProfile::NprV3);
+        renderer.set_npr_v3_settings(Some(npr.clone()));
+
+        let sphere = uv_sphere(0.65, 28, 36);
+        renderer.upload_mesh(31, &sphere);
+
+        let cam = Camera3D {
+            eye: Vec3::new(0.0, 0.0, 3.0),
+            target: Vec3::ZERO,
+            fov_deg: 36.0,
+            ..Default::default()
+        };
+        let dress_main = crate::schema::parse_hex_rgba("#49a494", [0.29, 0.64, 0.58, 1.0]);
+        let dress_shade = crate::schema::parse_hex_rgba("#306661", [0.19, 0.40, 0.38, 1.0]);
+        let item = DrawItem {
+            mesh_key: 31,
+            object_id: 2,
+            model: Mat4::IDENTITY,
+            base_color: dress_main,
+            shadow_color: dress_shade,
+            kind: DrawKind::Toon,
+            ..Default::default()
+        };
+
+        let w = 512u32;
+        let h = 512u32;
+        let bg = [0.97, 0.96, 0.94, 1.0];
+        let rgba = renderer
+            .render_frame_rgba(w, h, bg, Vec3::new(0.4, 0.8, 0.6), &cam, &[item.clone()])
+            .expect("render storybook_soft sphere");
+
+        // Identify object bounding box and outline pixels (darkest pixels on silhouette)
+        let target_ink = crate::oklab::srgb_u8_to_oklab([0x2b, 0x19, 0x10]);
+        let mut min_y = h;
+        let mut max_y = 0u32;
+        let mut ink_deltas = Vec::new();
+        let mut row_ink_counts: Vec<u32> = Vec::new();
+
+        for y in 0..h {
+            let mut row_ink = 0u32;
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let r = rgba[idx];
+                let g = rgba[idx + 1];
+                let b = rgba[idx + 2];
+                // Background is near white (> 235)
+                if r < 230 || g < 230 || b < 230 {
+                    min_y = min_y.min(y);
+                    max_y = max_y.max(y);
+                }
+                let luma = (r as u32 * 299 + g as u32 * 587 + b as u32 * 114) / 1000;
+                if luma < 75 {
+                    let lab = crate::oklab::srgb_u8_to_oklab([r, g, b]);
+                    let dl = lab.l - target_ink.l;
+                    let da = lab.a - target_ink.a;
+                    let db = lab.b - target_ink.b;
+                    let de = (dl * dl + da * da + db * db).sqrt() * 100.0;
+                    ink_deltas.push(de);
+                    row_ink += 1;
+                }
+            }
+            if row_ink > 0 {
+                row_ink_counts.push(row_ink);
+            }
+        }
+
+        let obj_height = max_y.saturating_sub(min_y).max(1) as f32;
+        assert!(
+            ink_deltas.len() > 200,
+            "expected continuous silhouette outline pixels, got {}",
+            ink_deltas.len()
+        );
+        let mean_de: f32 = ink_deltas.iter().sum::<f32>() / ink_deltas.len() as f32;
+        assert!(
+            mean_de <= 10.0,
+            "outline ink OKLab dE*100 vs #2b1910 must be <= 10.0, got {:.2}",
+            mean_de
+        );
+
+        // On middle rows of a sphere, the outline crosses twice (left + right edge)
+        let mid_y_start = min_y + (obj_height * 0.25) as u32;
+        let mid_y_end = max_y - (obj_height * 0.25) as u32;
+        let mut edge_widths = Vec::new();
+        for y in mid_y_start..mid_y_end {
+            let mut row_ink = 0u32;
+            for x in 0..w {
+                let idx = ((y * w + x) * 4) as usize;
+                let luma = (rgba[idx] as u32 * 299
+                    + rgba[idx + 1] as u32 * 587
+                    + rgba[idx + 2] as u32 * 114)
+                    / 1000;
+                if luma < 75 {
+                    row_ink += 1;
+                }
+            }
+            if row_ink >= 2 {
+                edge_widths.push(row_ink as f32 / 2.0);
+            }
+        }
+        edge_widths.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let median_w = edge_widths[edge_widths.len() / 2];
+        let width_frac = median_w / obj_height;
+        assert!(
+            (0.001..=0.004).contains(&width_frac),
+            "expected thin outline width frac in [0.001, 0.004] (median_w={median_w:.2}, obj_h={obj_height:.1}), got {width_frac:.5}"
+        );
+
+        // Verify 1-band flat shading produces uniform interior fill vs 2-band shading
+        let mut flat_npr = npr;
+        flat_npr.shade_steps = 1;
+        flat_npr.rim_strength = Some(0.0);
+        renderer.set_npr_v3_settings(Some(flat_npr));
+        let side_light = Vec3::new(0.85, 0.35, 0.15);
+        let rgba_2band_side = {
+            renderer.set_npr_v3_settings(Some(pack.npr_v3_settings.clone().unwrap()));
+            renderer
+                .render_frame_rgba(w, h, bg, side_light, &cam, &[item.clone()])
+                .expect("render 2-band side-lit sphere")
+        };
+        let mut flat_npr_side = pack.npr_v3_settings.clone().unwrap();
+        flat_npr_side.shade_steps = 1;
+        flat_npr_side.rim_strength = Some(0.0);
+        renderer.set_npr_v3_settings(Some(flat_npr_side));
+        let rgba_flat = renderer
+            .render_frame_rgba(w, h, bg, side_light, &cam, &[item])
+            .expect("render flat 1-band sphere");
+
+        // Compare lit (+X) vs shadow (-X) interior points inside the sphere
+        let lit_idx = (((h / 2 - 20) * w + (w / 2 + 85)) * 4) as usize;
+        let shd_idx = (((h / 2 + 20) * w + (w / 2 - 105)) * 4) as usize;
+        let luma_at = |buf: &[u8], i: usize| -> i32 {
+            ((buf[i] as i32) * 299 + (buf[i + 1] as i32) * 587 + (buf[i + 2] as i32) * 114) / 1000
+        };
+        let diff_2band =
+            (luma_at(&rgba_2band_side, lit_idx) - luma_at(&rgba_2band_side, shd_idx)).abs();
+        let diff_1band = (luma_at(&rgba_flat, lit_idx) - luma_at(&rgba_flat, shd_idx)).abs();
+        assert!(
+            diff_2band > 15,
+            "2-band sphere must show lit/shadow separation, got diff={diff_2band}"
+        );
+        assert!(
+            diff_1band <= 3,
+            "1-band flat sphere must have uniform interior fill, got diff={diff_1band}"
+        );
     }
 }

@@ -117,8 +117,8 @@ pub struct SetDef {
     pub props: Vec<PropSpec>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StyleFaceSpec {
     #[serde(default)]
     pub eye_style: Option<String>,
@@ -126,8 +126,8 @@ pub struct StyleFaceSpec {
     pub iris_color: Option<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct StylePackSpec {
     pub schema: String,
     pub id: String,
@@ -160,8 +160,13 @@ impl StylePackSpec {
                 ));
             }
         }
-        if let Some(s) = self.npr_v3_settings {
+        if let Some(ref s) = self.npr_v3_settings {
             s.validate()?;
+        }
+        if let Some(ref fs) = self.face_style {
+            if let Some(ref hex) = fs.iris_color {
+                crate::schema::parse_strict_hex_rgb(hex)?;
+            }
         }
         Ok(())
     }
@@ -248,13 +253,26 @@ pub fn apply_style_pack_to_spec(
     if spec.stage.preset.is_none() && pack.stage_preset.is_some() {
         spec.stage.preset = pack.stage_preset;
     }
-    if !pack.palette.is_empty() {
+    if !pack.palette.is_empty() || pack.face_style.is_some() {
         for actor in &mut spec.actors {
             let mut ov = actor.style_override.clone().unwrap_or_default();
             for (slot, hex) in &pack.palette {
                 ov.palette
                     .entry(slot.clone())
                     .or_insert_with(|| hex.clone());
+            }
+            if let Some(ref pack_face) = pack.face_style {
+                match ov.face_style {
+                    None => ov.face_style = Some(pack_face.clone()),
+                    Some(ref mut existing) => {
+                        if existing.eye_style.is_none() {
+                            existing.eye_style = pack_face.eye_style.clone();
+                        }
+                        if existing.iris_color.is_none() {
+                            existing.iris_color = pack_face.iris_color.clone();
+                        }
+                    }
+                }
             }
             actor.style_override = Some(ov);
         }
@@ -393,4 +411,108 @@ pub fn emit_data_prop(
         });
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod style_pack_tests {
+    use super::*;
+    use crate::schema::ActorSpec;
+
+    #[test]
+    fn cel_bold_npr_v3_settings_do_not_silently_drop_json_keys() {
+        let cat = StylePackCatalog::load_embedded();
+        let cel = cat.find("cel_bold").expect("cel_bold style pack must exist");
+        let npr = cel
+            .npr_v3_settings
+            .as_ref()
+            .expect("cel_bold must have nprV3Settings");
+        assert_eq!(npr.outline_width_scale, Some(2.4));
+        assert_eq!(npr.outline_ink_hex.as_deref(), Some("#0f0d14"));
+        assert_eq!(npr.rim_strength, Some(0.85));
+        assert_eq!(npr.shade_steps, 2);
+        let got_json = serde_json::to_value(npr).expect("serialize npr");
+        let def_json = serde_json::to_value(NprV3Settings::default()).expect("serialize default");
+        assert_ne!(got_json, def_json);
+    }
+
+    #[test]
+    fn unknown_json_keys_in_style_pack_and_npr_settings_are_rejected() {
+        let bad_npr = r#"{ "outlineWidthPx": 1.0, "unknownMagicKnob": 42 }"#;
+        let err = serde_json::from_str::<NprV3Settings>(bad_npr)
+            .expect_err("unknown field in NprV3Settings must fail");
+        assert!(err.to_string().contains("unknown field"));
+
+        let bad_pack = r#"{
+            "schema": "aetheria.style/v1",
+            "id": "bad_pack",
+            "bogusTopLevel": true
+        }"#;
+        let err_pack = serde_json::from_str::<StylePackSpec>(bad_pack)
+            .expect_err("unknown field in StylePackSpec must fail");
+        assert!(err_pack.to_string().contains("unknown field"));
+
+        let bad_face = r##"{ "irisColor": "#2f6fd0", "unknownFaceParam": 1 }"##;
+        let err_face = serde_json::from_str::<StyleFaceSpec>(bad_face)
+            .expect_err("unknown field in StyleFaceSpec must fail");
+        assert!(err_face.to_string().contains("unknown field"));
+    }
+
+    #[test]
+    fn apply_style_pack_propagates_face_style_and_palette_to_actors() {
+        let mut spec = RigFilmSpec {
+            style: Some("cel_bold".into()),
+            actors: vec![ActorSpec {
+                id: "hero".into(),
+                ..Default::default()
+            }],
+            ..Default::default()
+        };
+        apply_style_pack_to_spec(&mut spec, None).expect("apply cel_bold");
+        let ov = spec.actors[0]
+            .style_override
+            .as_ref()
+            .expect("actor must receive style_override");
+        assert_eq!(ov.palette.get("shirt").map(String::as_str), Some("#e03a3e"));
+        let fs = ov
+            .face_style
+            .as_ref()
+            .expect("actor must receive pack face_style");
+        assert_eq!(fs.eye_style.as_deref(), Some("sharp"));
+        assert_eq!(fs.iris_color.as_deref(), Some("#2563eb"));
+    }
+
+    #[test]
+    fn npr_v3_shade_steps_allows_flat_1_band_and_rejects_out_of_range() {
+        let mut s = NprV3Settings::default();
+        s.shade_steps = 1;
+        s.validate().expect("shade_steps=1 must be valid for flat shading");
+        s.shade_steps = 0;
+        assert!(s.validate().is_err());
+        s.shade_steps = 9;
+        assert!(s.validate().is_err());
+    }
+
+    #[test]
+    fn unknown_style_pack_returns_explicit_check_error_with_valid_list() {
+        let err = resolve_style_pack("nonexistent_typo_style", None)
+            .expect_err("unknown style must fail loudly");
+        assert!(err.contains("[CHECK]"), "expected [CHECK], got: {err}");
+        assert!(err.contains("cel_bold"), "expected valid list, got: {err}");
+        assert!(err.contains("storybook_soft"), "expected embedded pack in list, got: {err}");
+    }
+
+    #[test]
+    fn embedded_catalog_contains_legacy_packs_and_storybook_soft_data() {
+        let cat = StylePackCatalog::load_embedded();
+        for id in ["cel_bold", "watercolor_soft", "flat_graphic", "storybook_soft"] {
+            let pack = cat.find(id).unwrap_or_else(|| panic!("missing pack {id}"));
+            pack.validate().unwrap_or_else(|e| panic!("invalid pack {id}: {e}"));
+        }
+        let sb = cat.find("storybook_soft").unwrap();
+        let npr = sb.npr_v3_settings.as_ref().unwrap();
+        assert_eq!(npr.outline_ink_hex.as_deref(), Some("#2b1910"));
+        assert!(npr.effective_outline_width_px() <= 1.0);
+        assert_eq!(npr.shade_steps, 2);
+        assert_eq!(sb.palette.get("dress_main").map(String::as_str), Some("#49a494"));
+    }
 }

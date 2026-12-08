@@ -319,25 +319,30 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
         let band_lo = clamp(0.07 - shade_shift - half_w, -1.0, 0.98);
         let band_hi = max(band_lo + 0.005, 0.07 - shade_shift + half_w);
         let smooth_band = smoothstep(band_lo, band_hi, ndotl);
+        let is_flat_band = (frame.scene_params.w >= 0.75) && (frame.scene_params.w < 1.5);
         var band_curve = smooth_band;
-        if (frame.scene_params.w >= 1.5) {
+        if (is_flat_band) {
+            band_curve = 1.0;
+        } else if (frame.scene_params.w >= 1.5) {
             let steps = clamp(frame.scene_params.w, 2.0, 8.0);
             let stepped = floor(clamp((ndotl + 1.0) * 0.5, 0.0, 0.9999) * steps) / (steps - 1.0);
             band_curve = mix(stepped, smooth_band, 0.35);
         }
         let cast_floor = select(0.28, 0.62, is_face_sdf);
-        var band = band_curve * mix(cast_floor, 1.0, shadow_vis);
-        if (has_orm) {
+        var band = select(band_curve * mix(cast_floor, 1.0, shadow_vis), 1.0, is_flat_band);
+        if (has_orm && !is_flat_band) {
             band = band * mix(0.45, 1.0, orm_ao);
         }
         var col = mix(albedo_lin * shadow_mul, albedo_lin, band);
-        if (has_orm) {
+        if (has_orm && !is_flat_band) {
             col = col * mix(0.32, 1.0, orm_ao);
         }
-        // NprV3 parity: Genshin warm subsurface terminator band
-        let sss_term = exp(-pow((ndotl - 0.08) / 0.14, 2.0)) * (1.0 - abs(band * 2.0 - 1.0) * 0.45);
-        let sss_w = select(0.32, 0.44, is_face_sdf);
-        col = mix(col, min(col * vec3<f32>(1.08, 0.96, 0.91) + vec3<f32>(0.020, 0.005, 0.002), vec3<f32>(1.0)), sss_term * sss_w);
+        // NprV3 parity: Genshin warm subsurface terminator band (suppressed in 1-band flat mode)
+        if (!is_flat_band) {
+            let sss_term = exp(-pow((ndotl - 0.08) / 0.14, 2.0)) * (1.0 - abs(band * 2.0 - 1.0) * 0.45);
+            let sss_w = select(0.32, 0.44, is_face_sdf);
+            col = mix(col, min(col * vec3<f32>(1.08, 0.96, 0.91) + vec3<f32>(0.020, 0.005, 0.002), vec3<f32>(1.0)), sss_term * sss_w);
+        }
         if (is_hair_angel) {
             let h_vec = normalize(l + v);
             let ndoth = max(dot(n, h_vec), 0.0);
@@ -413,24 +418,34 @@ fn fs_main(in: VsOut, @builtin(front_facing) front_facing: bool) -> GBufferOut {
     if (p_str > 0.001) {
         ndotl = ndotl + (brush_noise_3d(in.world_pos * 16.0) - 0.5) * 0.16 * p_str;
     }
-    let band = smoothstep(0.06, 0.14, ndotl) * mix(0.28, 1.0, shadow_vis);
+    let is_flat_band = (frame.scene_params.w >= 0.75) && (frame.scene_params.w < 1.5);
+    var band_curve = smoothstep(0.06, 0.14, ndotl);
+    if (is_flat_band) {
+        band_curve = 1.0;
+    } else if (frame.scene_params.w >= 2.5) {
+        let steps = clamp(frame.scene_params.w, 2.0, 8.0);
+        band_curve = floor(clamp((ndotl + 1.0) * 0.5, 0.0, 0.9999) * steps) / (steps - 1.0);
+    }
+    let band = select(band_curve * mix(0.28, 1.0, shadow_vis), 1.0, is_flat_band);
     let b_col = srgb_to_linear_vec3(obj.base_color.rgb);
     let s_col = srgb_to_linear_vec3(obj.shadow_color.rgb);
     var col = mix(s_col, b_col, band);
-    if (has_orm) {
+    if (has_orm && !is_flat_band) {
         col = col * mix(0.32, 1.0, orm_ao);
     }
-    if (has_scalar_pbr && (eff_metal > 0.15 || eff_rough < 0.45)) {
-        let h_vec = normalize(l + v);
-        let ndoth = max(dot(n, h_vec), 0.0);
-        let spec_lo = mix(0.76, 0.94, 1.0 - eff_rough);
-        let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
-        let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), b_col, eff_metal * 0.80);
-        let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
-        col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
-    } else {
-        let spec_band = smoothstep(0.76, 0.84, ndotl);
-        col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.025), vec3<f32>(1.0)), spec_band * 0.45);
+    if (!is_flat_band) {
+        if (has_scalar_pbr && (eff_metal > 0.15 || eff_rough < 0.45)) {
+            let h_vec = normalize(l + v);
+            let ndoth = max(dot(n, h_vec), 0.0);
+            let spec_lo = mix(0.76, 0.94, 1.0 - eff_rough);
+            let spec_mask = smoothstep(spec_lo, min(spec_lo + 0.05, 0.995), ndoth) * smoothstep(0.05, 0.40, ndotl);
+            let spec_tint = mix(vec3<f32>(1.0, 0.97, 0.92), b_col, eff_metal * 0.80);
+            let spec_gain = mix(0.12, 0.55, max(eff_metal, 1.0 - eff_rough));
+            col = clamp(col + spec_tint * spec_mask * spec_gain, vec3<f32>(0.0), vec3<f32>(1.0));
+        } else {
+            let spec_band = smoothstep(0.76, 0.84, ndotl);
+            col = mix(col, min(col * 1.12 + vec3<f32>(0.04, 0.035, 0.025), vec3<f32>(1.0)), spec_band * 0.45);
+        }
     }
     let ndotv = max(dot(n, v), 0.0);
     let rim = pow(1.0 - ndotv, 3.0) * smoothstep(-0.1, 0.45, ndotl) * obj.params.y;
