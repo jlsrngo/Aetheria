@@ -64,6 +64,30 @@ export interface UnifiedEntitySummary {
   boundsMin: [number, number, number];
   boundsMax: [number, number, number];
   hasBakedMaterial: boolean;
+  baseColor?: [number, number, number, number];
+  metallic?: number;
+  roughness?: number;
+}
+
+export interface UnifiedPickResponse {
+  entityId: string | null;
+  hitPoint: [number, number, number] | null;
+  distance: number | null;
+}
+
+export interface UnifiedMaterialEdit {
+  baseColor?: [number, number, number];
+  metallic?: number;
+  roughness?: number;
+  preset?: string;
+}
+
+export interface UnifiedEditResponse {
+  sceneId: string;
+  durationSec: number;
+  entities: UnifiedEntitySummary[];
+  bakedMaterialCount: number;
+  motionFrameCount: number;
 }
 
 export interface RigHygieneReport {
@@ -326,6 +350,9 @@ export async function renderUnifiedSceneFrame(opts: {
   pathTraced?: boolean;
   spp?: number;
   cameraOrbitDeg?: number;
+  cameraPitchDeg?: number;
+  cameraDistance?: number;
+  cameraPan?: [number, number];
   signal?: AbortSignal;
 }): Promise<UnifiedRenderResponse> {
   const { signal, ...payload } = opts;
@@ -336,6 +363,43 @@ export async function renderUnifiedSceneFrame(opts: {
     body: JSON.stringify(payload),
   });
   return unwrapEnvelope<UnifiedRenderResponse>(res);
+}
+
+export async function pickUnifiedSceneEntity(opts: {
+  sceneId: string;
+  timeS: number;
+  u: number;
+  v: number;
+  aspect?: number;
+  cameraOrbitDeg?: number;
+  cameraPitchDeg?: number;
+  cameraDistance?: number;
+  cameraPan?: [number, number];
+}): Promise<UnifiedPickResponse> {
+  const res = await apiFetch(`${API_BASE}/studio/unified/pick`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(opts),
+  });
+  return unwrapEnvelope<UnifiedPickResponse>(res);
+}
+
+export async function editUnifiedScene(opts: {
+  sceneId: string;
+  entityId?: string;
+  translate?: [number, number, number];
+  rotateDeg?: [number, number, number];
+  scale?: [number, number, number];
+  material?: UnifiedMaterialEdit;
+  sequence?: CharacterActionSequence;
+  rebakeMaterial?: boolean;
+}): Promise<UnifiedEditResponse> {
+  const res = await apiFetch(`${API_BASE}/studio/unified/edit`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(opts),
+  });
+  return unwrapEnvelope<UnifiedEditResponse>(res);
 }
 
 export async function exportUnifiedSceneGlb(opts: {

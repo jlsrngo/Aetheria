@@ -4,9 +4,11 @@ import {
   clampUnifiedTime,
   createClothPreviewSolver,
   DEFAULT_CHARACTER_ACTIONS,
+  editUnifiedScene,
   evaluateUnifiedScene,
   exportUnifiedSceneGlb,
   formatUnifiedTimecode,
+  pickUnifiedSceneEntity,
   renderUnifiedSceneFrame,
   type RawClothBindingSpec,
 } from "./unifiedSceneClient";
@@ -214,5 +216,54 @@ describe("unifiedSceneClient", () => {
     expect(frame.maxDisplacement).toBeGreaterThan(0.005);
     expect(Number.isFinite(frame.maxDisplacement)).toBe(true);
     adapter.dispose();
+  });
+
+  it("supports 3D viewport ray picking and live transform/material/track edits", async () => {
+    apiFetchMock
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: { entityId: "torso", hitPoint: [0, 1.15, 0.1], distance: 2.8 },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            success: true,
+            data: {
+              sceneId: "uscene_1",
+              durationSec: 4.5,
+              entities: [],
+              bakedMaterialCount: 17,
+              motionFrameCount: 270,
+            },
+          }),
+          { status: 200 }
+        )
+      );
+
+    const pick = await pickUnifiedSceneEntity({
+      sceneId: "uscene_1",
+      timeS: 0.5,
+      u: 0.5,
+      v: 0.45,
+      cameraOrbitDeg: 20,
+      cameraPitchDeg: 10,
+      cameraDistance: 3.0,
+      cameraPan: [0, 0],
+    });
+    expect(pick.entityId).toBe("torso");
+
+    const edited = await editUnifiedScene({
+      sceneId: "uscene_1",
+      entityId: "torso",
+      translate: [0, 0.05, 0],
+      material: { baseColor: [0.2, 0.5, 0.8], roughness: 0.4, metallic: 0.1 },
+    });
+    expect(edited.durationSec).toBe(4.5);
+    expect(apiFetchMock).toHaveBeenCalledTimes(2);
   });
 });

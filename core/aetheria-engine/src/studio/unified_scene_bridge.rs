@@ -131,6 +131,9 @@ pub struct UnifiedEntitySummary {
     pub bounds_min: [f64; 3],
     pub bounds_max: [f64; 3],
     pub has_baked_material: bool,
+    pub base_color: [f32; 4],
+    pub metallic: f32,
+    pub roughness: f32,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -195,6 +198,71 @@ pub struct UnifiedRenderRequest {
     pub spp: Option<u32>,
     #[serde(default)]
     pub camera_orbit_deg: f32,
+    pub camera_pitch_deg: Option<f32>,
+    pub camera_distance: Option<f32>,
+    pub camera_pan: Option<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedPickRequest {
+    pub scene_id: String,
+    #[serde(default)]
+    pub time_s: f32,
+    /// Normalized horizontal click coordinate in `[0, 1]` (left -> right).
+    pub u: f32,
+    /// Normalized vertical click coordinate in `[0, 1]` (top -> bottom).
+    pub v: f32,
+    pub aspect: Option<f32>,
+    #[serde(default)]
+    pub camera_orbit_deg: f32,
+    pub camera_pitch_deg: Option<f32>,
+    pub camera_distance: Option<f32>,
+    pub camera_pan: Option<[f32; 2]>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedPickResponse {
+    pub entity_id: Option<String>,
+    pub hit_point: Option<[f32; 3]>,
+    pub distance: Option<f32>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedMaterialEdit {
+    pub base_color: Option<[f32; 3]>,
+    pub metallic: Option<f32>,
+    pub roughness: Option<f32>,
+    pub preset: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedEditRequest {
+    pub scene_id: String,
+    pub entity_id: Option<String>,
+    /// Translation delta `[dx, dy, dz]` in Studio Y-up meters (converted to Forma Z-up).
+    pub translate: Option<[f32; 3]>,
+    /// Euler rotation delta `[rx, ry, rz]` in degrees around entity centroid.
+    pub rotate_deg: Option<[f32; 3]>,
+    /// Uniform/per-axis scale multiplier `[sx, sy, sz]` around entity centroid.
+    pub scale: Option<[f32; 3]>,
+    pub material: Option<UnifiedMaterialEdit>,
+    pub sequence: Option<CharacterActionSequence>,
+    #[serde(default = "default_true")]
+    pub rebake_material: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedEditResponse {
+    pub scene_id: String,
+    pub duration_sec: f32,
+    pub entities: Vec<UnifiedEntitySummary>,
+    pub baked_material_count: usize,
+    pub motion_frame_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -234,11 +302,19 @@ pub struct UnifiedExportResponse {
     pub glb_base64: Option<String>,
 }
 
-fn build_camera_for_orbit(orbit_deg: f32) -> Camera3D {
-    let rad = orbit_deg.to_radians();
-    let dist = 3.1f32;
-    let target = Vec3::new(0.0, 0.95, 0.0);
-    let pos = Vec3::new(rad.sin() * dist, 1.32, rad.cos() * dist);
+fn build_studio_camera(
+    orbit_deg: f32,
+    pitch_deg: Option<f32>,
+    distance: Option<f32>,
+    pan: Option<[f32; 2]>,
+) -> Camera3D {
+    let yaw = orbit_deg.to_radians();
+    let pitch = pitch_deg.unwrap_or(7.0).clamp(-70.0, 75.0).to_radians();
+    let dist = distance.unwrap_or(3.1).clamp(1.0, 12.0);
+    let [pan_x, pan_y] = pan.unwrap_or([0.0, 0.0]);
+    let target = Vec3::new(pan_x.clamp(-3.0, 3.0), (0.95 + pan_y).clamp(-1.0, 3.5), 0.0);
+    let cos_p = pitch.cos();
+    let pos = target + Vec3::new(yaw.sin() * cos_p * dist, pitch.sin() * dist, yaw.cos() * cos_p * dist);
     Camera3D {
         eye: pos,
         target,
@@ -248,6 +324,69 @@ fn build_camera_for_orbit(orbit_deg: f32) -> Camera3D {
         far: 100.0,
         roll_deg: 0.0,
         ortho_height: None,
+    }
+}
+
+fn summarize_entities(scene: &UnifiedScene) -> Vec<UnifiedEntitySummary> {
+    scene
+        .build_order
+        .iter()
+        .filter_map(|id| scene.entities.get(id))
+        .map(|e| {
+            let (base_color, metallic, roughness) = scene
+                .session
+                .get_poly_part(&e.forma_part)
+                .ok()
+                .and_then(|poly| {
+                    poly.faces
+                        .first()
+                        .and_then(|f| poly.materials.get(f.mat_id as usize))
+                        .or_else(|| poly.materials.first())
+                        .map(|m| (m.color, m.metallic, m.roughness))
+                })
+                .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55));
+            UnifiedEntitySummary {
+                id: e.id.clone(),
+                part_type: e.role.clone(),
+                parent: e.parent_id.clone(),
+                rig_group: e.rig_group.clone(),
+                mesh_revision: e.mesh_revision,
+                conditioning_provenance: e.conditioning_provenance.clone(),
+                bounds_min: e.bounds.0,
+                bounds_max: e.bounds.1,
+                has_baked_material: scene.baked_materials.contains_key(&e.id),
+                base_color,
+                metallic,
+                roughness,
+            }
+        })
+        .collect()
+}
+
+fn ray_triangle_intersect(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3) -> Option<f32> {
+    let e1 = v1 - v0;
+    let e2 = v2 - v0;
+    let h = dir.cross(e2);
+    let a = e1.dot(h);
+    if a.abs() < 1e-7 {
+        return None;
+    }
+    let f = 1.0 / a;
+    let s = orig - v0;
+    let u = f * s.dot(h);
+    if !(0.0..=1.0).contains(&u) {
+        return None;
+    }
+    let q = s.cross(e1);
+    let v = f * dir.dot(q);
+    if v < 0.0 || u + v > 1.0 {
+        return None;
+    }
+    let t = f * e2.dot(q);
+    if t > 1e-4 {
+        Some(t)
+    } else {
+        None
     }
 }
 
@@ -307,22 +446,7 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
             0
         };
         let rig_hygiene = scene.lint_rig_hygiene()?;
-        let entities: Vec<UnifiedEntitySummary> = scene
-            .build_order
-            .iter()
-            .filter_map(|id| scene.entities.get(id))
-            .map(|e| UnifiedEntitySummary {
-                id: e.id.clone(),
-                part_type: e.role.clone(),
-                parent: e.parent_id.clone(),
-                rig_group: e.rig_group.clone(),
-                mesh_revision: e.mesh_revision,
-                conditioning_provenance: e.conditioning_provenance.clone(),
-                bounds_min: e.bounds.0,
-                bounds_max: e.bounds.1,
-                has_baked_material: scene.baked_materials.contains_key(&e.id),
-            })
-            .collect();
+        let entities = summarize_entities(&scene);
         let cloth_bindings: Vec<ClothBindingSpec> = scene.cloth_bindings.values().cloned().collect();
         let resp = UnifiedBuildResponse {
             scene_id: scene_id.clone(),
@@ -455,7 +579,12 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
             .as_deref()
             .is_some_and(|b| b.eq_ignore_ascii_case("jolteon") || b.eq_ignore_ascii_case("jolteon_cpu"));
 
-        let camera = build_camera_for_orbit(req.camera_orbit_deg);
+        let camera = build_studio_camera(
+            req.camera_orbit_deg,
+            req.camera_pitch_deg,
+            req.camera_distance,
+            req.camera_pan,
+        );
         let clear = [0.10, 0.12, 0.16, 1.0];
         let light_dir = Vec3::new(0.45, 0.78, 0.42).normalize();
 
@@ -650,6 +779,292 @@ pub async fn handle_unified_export(Json(req): Json<UnifiedExportRequest>) -> imp
     }
 }
 
+/// `POST /api/studio/unified/pick` — Performs exact perspective ray-triangle picking against
+/// evaluated character meshes at `timeS` so clicking inside the Studio viewport selects a 3D part.
+pub async fn handle_unified_pick(Json(req): Json<UnifiedPickRequest>) -> impl IntoResponse {
+    let result = tokio::task::spawn_blocking(move || -> Result<UnifiedPickResponse, String> {
+        let reg = scene_registry()
+            .lock()
+            .map_err(|_| "Unified scene registry lock poisoned".to_string())?;
+        let scene = reg
+            .get(&req.scene_id)
+            .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
+
+        let frame = scene.evaluate_at(req.time_s)?;
+        let camera = build_studio_camera(
+            req.camera_orbit_deg,
+            req.camera_pitch_deg,
+            req.camera_distance,
+            req.camera_pan,
+        );
+        let aspect = req.aspect.unwrap_or(384.0 / 448.0).clamp(0.25, 4.0);
+        let forward = (camera.target - camera.eye).normalize_or_zero();
+        let right = forward.cross(camera.up).normalize_or_zero();
+        let up = right.cross(forward).normalize_or_zero();
+        let half_h = (camera.fov_deg.to_radians() * 0.5).tan();
+        let half_w = half_h * aspect;
+        let ndc_x = req.u.clamp(0.0, 1.0) * 2.0 - 1.0;
+        let ndc_y = 1.0 - req.v.clamp(0.0, 1.0) * 2.0;
+        let ray_dir = (forward + right * (ndc_x * half_w) + up * (ndc_y * half_h)).normalize();
+
+        let mut best_t = f32::INFINITY;
+        let mut best_id: Option<String> = None;
+        for id in &scene.build_order {
+            let Some(part) = frame.parts.get(id) else {
+                continue;
+            };
+            let verts = &part.mesh_data.vertices;
+            for tri in part.mesh_data.indices.chunks_exact(3) {
+                let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
+                if a >= verts.len() || b >= verts.len() || c >= verts.len() {
+                    continue;
+                }
+                if let Some(t) = ray_triangle_intersect(
+                    camera.eye,
+                    ray_dir,
+                    Vec3::from_array(verts[a].pos),
+                    Vec3::from_array(verts[b].pos),
+                    Vec3::from_array(verts[c].pos),
+                ) {
+                    if t < best_t {
+                        best_t = t;
+                        best_id = Some(id.clone());
+                    }
+                }
+            }
+        }
+
+        let hit_point = best_id.as_ref().map(|_| (camera.eye + ray_dir * best_t).to_array());
+        Ok(UnifiedPickResponse {
+            entity_id: best_id,
+            hit_point,
+            distance: hit_point.map(|_| best_t),
+        })
+    })
+    .await;
+
+    match result {
+        Ok(Ok(resp)) => (StatusCode::OK, Json(json!({ "success": true, "data": resp }))).into_response(),
+        Ok(Err(err)) => {
+            let status = if err.starts_with("Unknown unified sceneId") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "success": false, "error": err }))).into_response()
+        }
+        Err(join_err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": format!("Unified pick worker failed: {join_err}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// `POST /api/studio/unified/edit` — Live Transform Gizmo (Forma mesh translate/rotate/scale),
+/// Material Core parameter inspection/re-baking, and editable `CharacterActionSequence` tracks.
+pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl IntoResponse {
+    let result = tokio::task::spawn_blocking(move || -> Result<UnifiedEditResponse, String> {
+        let mut reg = scene_registry()
+            .lock()
+            .map_err(|_| "Unified scene registry lock poisoned".to_string())?;
+        let scene = reg
+            .get_mut(&req.scene_id)
+            .ok_or_else(|| format!("Unknown unified sceneId '{}'", req.scene_id))?;
+
+        let mut need_rebake = false;
+        if let Some(ref eid) = req.entity_id {
+            let forma_part = scene
+                .entities
+                .get(eid)
+                .ok_or_else(|| format!("Unknown entityId '{eid}'"))?
+                .forma_part
+                .clone();
+            let poly_arc = scene.session.get_poly_part(&forma_part)?;
+            let mut poly = (*poly_arc).clone();
+            let mut geom_changed = false;
+
+            // Compute centroid in Forma Z-up space
+            let mut cx = 0.0f64;
+            let mut cy = 0.0f64;
+            let mut cz = 0.0f64;
+            if !poly.verts.is_empty() {
+                for v in &poly.verts {
+                    cx += v.x;
+                    cy += v.y;
+                    cz += v.z;
+                }
+                let inv = 1.0 / (poly.verts.len() as f64);
+                cx *= inv;
+                cy *= inv;
+                cz *= inv;
+            }
+            let center = glam::DVec3::new(cx, cy, cz);
+
+            if let Some([sx, sy, sz]) = req.scale {
+                // Studio Y-up scale [sx, sy, sz] -> Forma Z-up [sx, sz, sy]
+                let sc = glam::DVec3::new(
+                    (sx as f64).clamp(0.2, 5.0),
+                    (sz as f64).clamp(0.2, 5.0),
+                    (sy as f64).clamp(0.2, 5.0),
+                );
+                for v in &mut poly.verts {
+                    let p = glam::DVec3::new(v.x, v.y, v.z) - center;
+                    let q = p * sc + center;
+                    v.x = q.x;
+                    v.y = q.y;
+                    v.z = q.z;
+                }
+                geom_changed = true;
+            }
+            if let Some([rx, ry, rz]) = req.rotate_deg {
+                // Studio Y-up Euler deg -> Forma Z-up rotation
+                let rot = glam::DQuat::from_euler(
+                    glam::EulerRot::XYZ,
+                    (rx as f64).to_radians(),
+                    -(rz as f64).to_radians(),
+                    (ry as f64).to_radians(),
+                );
+                for v in &mut poly.verts {
+                    let p = glam::DVec3::new(v.x, v.y, v.z) - center;
+                    let q = rot * p + center;
+                    v.x = q.x;
+                    v.y = q.y;
+                    v.z = q.z;
+                }
+                geom_changed = true;
+            }
+            if let Some([dx, dy, dz]) = req.translate {
+                // Studio Y-up delta [dx, dy, dz] -> Forma Z-up [dx, -dz, dy]
+                let dt = forma_core::math::Vec3::new(dx as f64, -(dz as f64), dy as f64);
+                poly.translate(dt);
+                geom_changed = true;
+            }
+
+            if let Some(ref mat_edit) = req.material {
+                if poly.materials.is_empty() {
+                    poly.materials.push(forma_core::mesh::Material {
+                        name: eid.clone(),
+                        ..Default::default()
+                    });
+                }
+                for m in &mut poly.materials {
+                    if let Some([r, g, b]) = mat_edit.base_color {
+                        m.color = [r.clamp(0.0, 1.0), g.clamp(0.0, 1.0), b.clamp(0.0, 1.0), m.color[3]];
+                    }
+                    if let Some(met) = mat_edit.metallic {
+                        m.metallic = met.clamp(0.0, 1.0);
+                    }
+                    if let Some(rgh) = mat_edit.roughness {
+                        m.roughness = rgh.clamp(0.04, 1.0);
+                    }
+                }
+                // Also update MaterialSystem live if preset or color changed so re-baking honors edits
+                let new_color = poly
+                    .materials
+                    .first()
+                    .map(|m| [m.color[0], m.color[1], m.color[2]])
+                    .unwrap_or([0.75, 0.75, 0.78]);
+                let new_preset = mat_edit
+                    .preset
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or("woven_plain");
+                let patch_doc = serde_json::json!({
+                    "version": 1,
+                    "materials": {
+                        format!("m_edit_{eid}"): {
+                            "preset": new_preset,
+                            "params": {
+                                "base_color": new_color
+                            }
+                        }
+                    },
+                    "bindings": [
+                        { "select": { "part": eid }, "material": format!("m_edit_{eid}") }
+                    ]
+                });
+                let mut patch_sys = material_lang::MaterialSystem::new();
+                let registry = material_core::PresetRegistry::builtin();
+                if material_lang::eval_material_doc(&mut patch_sys, &registry, &patch_doc.to_string()).is_ok() {
+                    if let Ok(Some(maps)) = crate::studio::forma_texture_painter::bake_part_with_material_system(
+                        eid,
+                        scene.entities.get(eid).and_then(|e| e.rig_group.as_deref()),
+                        &poly,
+                        [new_color[0], new_color[1], new_color[2], 1.0],
+                        &patch_sys,
+                        &registry,
+                    ) {
+                        if req.rebake_material {
+                            scene.baked_materials.insert(eid.clone(), maps);
+                        }
+                    }
+                } else {
+                    need_rebake = req.rebake_material;
+                }
+                geom_changed = true;
+            }
+
+            if geom_changed {
+                let mut mn = [f64::INFINITY; 3];
+                let mut mx = [f64::NEG_INFINITY; 3];
+                for v in &poly.verts {
+                    mn[0] = mn[0].min(v.x);
+                    mn[1] = mn[1].min(v.y);
+                    mn[2] = mn[2].min(v.z);
+                    mx[0] = mx[0].max(v.x);
+                    mx[1] = mx[1].max(v.y);
+                    mx[2] = mx[2].max(v.z);
+                }
+                scene.session.set_poly_part(&forma_part, poly)?;
+                if let Some(ent) = scene.entities.get_mut(eid) {
+                    ent.mesh_revision = ent.mesh_revision.saturating_add(1);
+                    if mn[0].is_finite() {
+                        ent.bounds = (mn, mx);
+                    }
+                }
+            }
+        }
+
+        if need_rebake {
+            let _ = scene.bake_materials()?;
+        }
+
+        let mut motion_frame_count = 0usize;
+        if let Some(ref seq) = req.sequence {
+            motion_frame_count = scene.apply_character_action_sequence(seq)?;
+        }
+
+        let entities = summarize_entities(scene);
+        Ok(UnifiedEditResponse {
+            scene_id: req.scene_id,
+            duration_sec: scene.motion_duration_s,
+            entities,
+            baked_material_count: scene.baked_materials.len(),
+            motion_frame_count,
+        })
+    })
+    .await;
+
+    match result {
+        Ok(Ok(resp)) => (StatusCode::OK, Json(json!({ "success": true, "data": resp }))).into_response(),
+        Ok(Err(err)) => {
+            let status = if err.starts_with("Unknown unified sceneId") {
+                StatusCode::NOT_FOUND
+            } else {
+                StatusCode::BAD_REQUEST
+            };
+            (status, Json(json!({ "success": false, "error": err }))).into_response()
+        }
+        Err(join_err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": format!("Unified edit worker failed: {join_err}") })),
+        )
+            .into_response(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use crate::handle_local_request;
@@ -772,6 +1187,63 @@ mod tests {
             .unwrap();
         assert_eq!(&png_bytes_2[0..4], b"\x89PNG");
         assert_ne!(png_bytes, png_bytes_2, "second camera angle/time frame must differ");
+
+        // 3c. Interactive 3D ray picking at viewport center hits a character part
+        let pick_payload = serde_json::json!({
+            "sceneId": scene_id,
+            "timeS": 0.0,
+            "u": 0.5,
+            "v": 0.5,
+            "aspect": 1.0,
+            "cameraOrbitDeg": 0.0,
+            "cameraPitchDeg": 5.0,
+            "cameraDistance": 3.0,
+            "cameraPan": [0.0, 0.0]
+        });
+        let (st_pick, _, body_pick) = handle_local_request(
+            "POST",
+            "/api/studio/unified/pick",
+            json_auth_headers(),
+            Some(pick_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st_pick, 200, "pick response: {}", String::from_utf8_lossy(&body_pick));
+        let pick_json: serde_json::Value = serde_json::from_slice(&body_pick).unwrap();
+        assert!(
+            pick_json["data"]["entityId"].as_str().is_some(),
+            "center viewport ray must pick a 3D character entity: {pick_json}"
+        );
+
+        // 3d. Live Transform Gizmo + Material Parameter Edit + Action Track Edit
+        let edit_payload = serde_json::json!({
+            "sceneId": scene_id,
+            "entityId": "cloak",
+            "translate": [0.0, 0.02, 0.0],
+            "material": {
+                "baseColor": [0.15, 0.45, 0.82],
+                "metallic": 0.2,
+                "roughness": 0.35,
+                "preset": "draped_weave"
+            },
+            "rebakeMaterial": false
+        });
+        let (st_edit, _, body_edit) = handle_local_request(
+            "POST",
+            "/api/studio/unified/edit",
+            json_auth_headers(),
+            Some(edit_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(st_edit, 200, "edit response: {}", String::from_utf8_lossy(&body_edit));
+        let edit_json: serde_json::Value = serde_json::from_slice(&body_edit).unwrap();
+        let cloak_after = edit_json["data"]["entities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["id"] == "cloak")
+            .expect("cloak entity after edit");
+        assert!(cloak_after["meshRevision"].as_u64().unwrap() >= 2);
+        assert!((cloak_after["roughness"].as_f64().unwrap() - 0.35).abs() < 1e-3);
 
         // 4. Export validated GLB bytes
         let export_payload = serde_json::json!({

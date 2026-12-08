@@ -4,11 +4,18 @@ import {
   Download,
   Layers,
   Loader2,
+  Move,
+  Palette,
   Pause,
   Play,
+  Plus,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
+  Scale,
   ShieldCheck,
   Sparkles,
+  Trash2,
   Wind,
 } from "lucide-react";
 import {
@@ -16,25 +23,87 @@ import {
   clampUnifiedTime,
   createClothPreviewSolver,
   DEFAULT_CHARACTER_ACTIONS,
+  editUnifiedScene,
   evaluateUnifiedScene,
   exportUnifiedSceneGlb,
   formatUnifiedTimecode,
+  pickUnifiedSceneEntity,
   renderUnifiedSceneFrame,
+  type CharacterActionKind,
+  type CharacterActionSequence,
+  type CharacterActionStep,
   type UnifiedBuildResponse,
   type UnifiedEvaluateResponse,
   type UnifiedExportResponse,
   type UnifiedRenderBackend,
 } from "../../lib/unifiedSceneClient";
 
+const ACTION_VERBS: CharacterActionKind[] = [
+  "idle",
+  "walk",
+  "run",
+  "turn",
+  "look_at",
+  "look_around",
+  "raise_hand",
+  "bend",
+  "squat",
+  "stop",
+];
+
+const MATERIAL_PRESETS = [
+  "woven_plain",
+  "draped_weave",
+  "matte_subsurface",
+  "anisotropic_fiber",
+  "anisotropic_alloy",
+  "pebbled_hide",
+  "veined_mineral",
+];
+
+type GizmoMode = "translate" | "rotate" | "scale";
+
+function rgb01ToHex(rgb?: [number, number, number, number]): string {
+  if (!rgb) return "#b8bcc4";
+  const toByte = (v: number) =>
+    Math.max(0, Math.min(255, Math.round(v * 255)))
+      .toString(16)
+      .padStart(2, "0");
+  return `#${toByte(rgb[0])}${toByte(rgb[1])}${toByte(rgb[2])}`;
+}
+
+function hexToRgb01(hex: string): [number, number, number] {
+  const clean = hex.replace("#", "");
+  if (clean.length !== 6) return [0.75, 0.75, 0.78];
+  const r = parseInt(clean.slice(0, 2), 16) / 255;
+  const g = parseInt(clean.slice(2, 4), 16) / 255;
+  const b = parseInt(clean.slice(4, 6), 16) / 255;
+  return [r, g, b];
+}
+
 export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [scene, setScene] = useState<UnifiedBuildResponse | null>(null);
   const [evalState, setEvalState] = useState<UnifiedEvaluateResponse | null>(null);
   const [building, setBuilding] = useState(false);
   const [rendering, setRendering] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [isPlaying, setIsPlaying] = useState(false);
   const [timeSec, setTimeSec] = useState(0.8);
+
+  // Interactive 3D camera state (Orbit + Pitch + Zoom + Pan)
   const [orbitDeg, setOrbitDeg] = useState(20);
+  const [pitchDeg, setPitchDeg] = useState(8);
+  const [cameraDist, setCameraDist] = useState(3.1);
+  const [cameraPan, setCameraPan] = useState<[number, number]>([0, 0]);
+  const [renderBump, setRenderBump] = useState(0);
+
+  const [promptInput, setPromptInput] = useState("");
+  const [actionSequence, setActionSequence] = useState<CharacterActionSequence>(
+    DEFAULT_CHARACTER_ACTIONS
+  );
+  const [newActionVerb, setNewActionVerb] = useState<CharacterActionKind>("squat");
+
   const [backend, setBackend] = useState<UnifiedRenderBackend>("wgpu");
   const [clothEnabled, setClothEnabled] = useState(true);
   const [clothSimDisp, setClothSimDisp] = useState<number>(0);
@@ -43,21 +112,39 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [renderMeta, setRenderMeta] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<UnifiedExportResponse | null>(null);
   const [selectedEntityId, setSelectedEntityId] = useState<string | null>(null);
+  const [gizmoMode, setGizmoMode] = useState<GizmoMode>("translate");
+  const [matColorHex, setMatColorHex] = useState("#9e2e38");
+  const [matRoughness, setMatRoughness] = useState(0.6);
+  const [matMetallic, setMatMetallic] = useState(0.05);
+  const [matPreset, setMatPreset] = useState("woven_plain");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
   const clothSolverRef = useRef<ReturnType<typeof createClothPreviewSolver> | null>(null);
   const bodyCapsulesRef = useRef<UnifiedEvaluateResponse["bodyCapsules"]>(undefined);
+  const viewportImgRef = useRef<HTMLImageElement | null>(null);
+  const dragRef = useRef<{
+    active: boolean;
+    moved: boolean;
+    mode: "orbit" | "pan";
+    startX: number;
+    startY: number;
+    initOrbit: number;
+    initPitch: number;
+    initPan: [number, number];
+  } | null>(null);
 
-  const handleBuild = useCallback(async () => {
+  const handleBuild = useCallback(async (overridePrompt?: string) => {
     setBuilding(true);
     setErrorMsg(null);
     setExportResult(null);
     try {
+      const cleanPrompt = (overridePrompt ?? "").trim();
       const built = await buildUnifiedScene({
-        objectId: "hero_character",
+        objectId: cleanPrompt ? "prompted_character" : "hero_character",
+        prompt: cleanPrompt || undefined,
         conditionTorso: true,
         bakeMaterials: true,
-        sequence: DEFAULT_CHARACTER_ACTIONS,
+        sequence: cleanPrompt ? undefined : actionSequence,
       });
       setScene(built);
       setSelectedEntityId(built.entities[0]?.id ?? null);
@@ -80,12 +167,13 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         stepCloth: true,
       });
       setEvalState(ev);
+      bodyCapsulesRef.current = ev.bodyCapsules;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal membangun Unified 3D Character");
     } finally {
       setBuilding(false);
     }
-  }, []);
+  }, [actionSequence]);
 
   useEffect(() => {
     void handleBuild();
@@ -93,9 +181,20 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       clothSolverRef.current?.adapter.dispose();
       clothSolverRef.current = null;
     };
-  }, [handleBuild]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  const duration = scene?.durationSec ?? DEFAULT_CHARACTER_ACTIONS.duration;
+  const selectedEntity = scene?.entities.find((e) => e.id === selectedEntityId) ?? null;
+
+  // Sync Material Inspector controls when selected entity changes
+  useEffect(() => {
+    if (!selectedEntity) return;
+    setMatColorHex(rgb01ToHex(selectedEntity.baseColor));
+    setMatRoughness(selectedEntity.roughness ?? 0.55);
+    setMatMetallic(selectedEntity.metallic ?? 0.05);
+  }, [selectedEntity]);
+
+  const duration = scene?.durationSec ?? actionSequence.duration;
 
   // Timeline playback loop (`AT-11`)
   useEffect(() => {
@@ -146,39 +245,243 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             backend,
             spp: backend === "jolteon" ? 1 : undefined,
             cameraOrbitDeg: orbitDeg,
+            cameraPitchDeg: pitchDeg,
+            cameraDistance: cameraDist,
+            cameraPan,
             signal: ctrl.signal,
           }),
         ]);
+        if (ctrl.signal.aborted) return;
         setEvalState(ev);
         bodyCapsulesRef.current = ev.bodyCapsules;
         setPreviewSrc(`data:image/png;base64,${rendered.pngBase64}`);
-        setRenderMeta(`${rendered.backend} · ${rendered.width}×${rendered.height} · ${rendered.renderMs}ms`);
-        setErrorMsg(null);
+        setRenderMeta(
+          `${rendered.backend.toUpperCase()} · ${rendered.width}x${rendered.height} · ${rendered.renderMs}ms`
+        );
       } catch (err) {
-        if (err instanceof DOMException && err.name === "AbortError") return;
-        setErrorMsg(err instanceof Error ? err.message : "Render Unified 3D gagal");
+        if (!ctrl.signal.aborted) {
+          setErrorMsg(err instanceof Error ? err.message : "Render preview gagal");
+        }
       } finally {
-        setRendering(false);
+        if (!ctrl.signal.aborted) setRendering(false);
       }
-    }, isPlaying ? 180 : 90);
+    }, isPlaying ? 180 : 85);
+
     return () => {
-      window.clearTimeout(timer);
       ctrl.abort();
+      window.clearTimeout(timer);
     };
-  }, [scene, timeSec, duration, backend, orbitDeg, clothEnabled, isPlaying]);
+  }, [
+    scene,
+    timeSec,
+    duration,
+    orbitDeg,
+    pitchDeg,
+    cameraDist,
+    cameraPan,
+    backend,
+    clothEnabled,
+    isPlaying,
+    renderBump,
+  ]);
+
+  const handleViewportPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.currentTarget.setPointerCapture(e.pointerId);
+    const isPan = e.shiftKey || e.button === 1 || e.button === 2;
+    dragRef.current = {
+      active: true,
+      moved: false,
+      mode: isPan ? "pan" : "orbit",
+      startX: e.clientX,
+      startY: e.clientY,
+      initOrbit: orbitDeg,
+      initPitch: pitchDeg,
+      initPan: cameraPan,
+    };
+  };
+
+  const handleViewportPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    if (!drag || !drag.active) return;
+    const dx = e.clientX - drag.startX;
+    const dy = e.clientY - drag.startY;
+    if (Math.hypot(dx, dy) > 4) {
+      drag.moved = true;
+    }
+    if (!drag.moved) return;
+    if (drag.mode === "orbit") {
+      setOrbitDeg(Math.round((drag.initOrbit - dx * 0.6) % 360));
+      setPitchDeg(Math.max(-65, Math.min(70, Math.round(drag.initPitch + dy * 0.45))));
+    } else {
+      const scale = cameraDist * 0.0025;
+      setCameraPan([
+        Number((drag.initPan[0] - dx * scale).toFixed(3)),
+        Number((drag.initPan[1] + dy * scale).toFixed(3)),
+      ]);
+    }
+  };
+
+  const handleViewportPointerUp = async (e: React.PointerEvent<HTMLDivElement>) => {
+    const drag = dragRef.current;
+    dragRef.current = null;
+    if (!drag || drag.moved || !scene || !viewportImgRef.current) return;
+    const rect = viewportImgRef.current.getBoundingClientRect();
+    if (rect.width <= 0 || rect.height <= 0) return;
+    const u = (e.clientX - rect.left) / rect.width;
+    const v = (e.clientY - rect.top) / rect.height;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return;
+    try {
+      const pick = await pickUnifiedSceneEntity({
+        sceneId: scene.sceneId,
+        timeS: clampUnifiedTime(timeSec, duration),
+        u,
+        v,
+        aspect: rect.width / rect.height,
+        cameraOrbitDeg: orbitDeg,
+        cameraPitchDeg: pitchDeg,
+        cameraDistance: cameraDist,
+        cameraPan,
+      });
+      if (pick.entityId) {
+        setSelectedEntityId(pick.entityId);
+      }
+    } catch {
+      // Ignore transient pick errors during rebuild
+    }
+  };
+
+  const handleViewportWheel = (e: React.WheelEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    setCameraDist((d) => Number(Math.max(1.2, Math.min(8.0, d + e.deltaY * 0.0025)).toFixed(2)));
+  };
+
+  const handleGizmoStep = async (axis: 0 | 1 | 2, sign: -1 | 1) => {
+    if (!scene || !selectedEntityId) return;
+    setEditing(true);
+    setErrorMsg(null);
+    try {
+      const payload: Parameters<typeof editUnifiedScene>[0] = {
+        sceneId: scene.sceneId,
+        entityId: selectedEntityId,
+        rebakeMaterial: false,
+      };
+      if (gizmoMode === "translate") {
+        const delta: [number, number, number] = [0, 0, 0];
+        delta[axis] = sign * 0.04;
+        payload.translate = delta;
+      } else if (gizmoMode === "rotate") {
+        const delta: [number, number, number] = [0, 0, 0];
+        delta[axis] = sign * 12;
+        payload.rotateDeg = delta;
+      } else {
+        const sc: [number, number, number] = [1, 1, 1];
+        sc[axis] = sign > 0 ? 1.08 : 0.92;
+        payload.scale = sc;
+      }
+      const res = await editUnifiedScene(payload);
+      setScene((prev) =>
+        prev
+          ? { ...prev, entities: res.entities, bakedMaterialCount: res.bakedMaterialCount }
+          : prev
+      );
+      setRenderBump((n) => n + 1);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Transform gizmo gagal");
+    } finally {
+      setEditing(false);
+    }
+  };
+
+  const handleApplyMaterial = async () => {
+    if (!scene || !selectedEntityId) return;
+    setEditing(true);
+    setErrorMsg(null);
+    try {
+      const res = await editUnifiedScene({
+        sceneId: scene.sceneId,
+        entityId: selectedEntityId,
+        material: {
+          baseColor: hexToRgb01(matColorHex),
+          roughness: matRoughness,
+          metallic: matMetallic,
+          preset: matPreset,
+        },
+        rebakeMaterial: true,
+      });
+      setScene((prev) =>
+        prev
+          ? { ...prev, entities: res.entities, bakedMaterialCount: res.bakedMaterialCount }
+          : prev
+      );
+      setRenderBump((n) => n + 1);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Update material gagal");
+    } finally {
+      setEditing(false);
+    }
+  };
+
+  const commitSequence = async (steps: CharacterActionStep[]) => {
+    let cursor = 0;
+    const normalized = steps.map((s) => {
+      const len = Math.max(0.25, Number((s.end - s.start).toFixed(2)));
+      const next: CharacterActionStep = { ...s, start: Number(cursor.toFixed(2)), end: Number((cursor + len).toFixed(2)) };
+      cursor += len;
+      return next;
+    });
+    const nextSeq: CharacterActionSequence = {
+      actor: scene?.objectId ?? actionSequence.actor,
+      duration: Math.max(0.5, Number(cursor.toFixed(2))),
+      sequence: normalized,
+    };
+    setActionSequence(nextSeq);
+    if (!scene) return;
+    setEditing(true);
+    try {
+      const res = await editUnifiedScene({
+        sceneId: scene.sceneId,
+        sequence: nextSeq,
+        rebakeMaterial: false,
+      });
+      setScene((prev) => (prev ? { ...prev, durationSec: res.durationSec } : prev));
+      setRenderBump((n) => n + 1);
+    } catch (err) {
+      setErrorMsg(err instanceof Error ? err.message : "Update timeline gagal");
+    } finally {
+      setEditing(false);
+    }
+  };
+
+  const handleAddActionStep = () => {
+    const lastEnd = actionSequence.sequence[actionSequence.sequence.length - 1]?.end ?? 0;
+    const added: CharacterActionStep = {
+      action: newActionVerb,
+      start: lastEnd,
+      end: lastEnd + 1.0,
+      speed: newActionVerb === "run" ? 2.2 : newActionVerb === "walk" ? 1.15 : undefined,
+      direction: newActionVerb === "walk" || newActionVerb === "run" ? [0, 1, 0] : undefined,
+      targetDirection: newActionVerb === "look_at" ? [1, 0, 0.25] : undefined,
+    };
+    void commitSequence([...actionSequence.sequence, added]);
+  };
+
+  const handleRemoveActionStep = (index: number) => {
+    if (actionSequence.sequence.length <= 1) return;
+    void commitSequence(actionSequence.sequence.filter((_, i) => i !== index));
+  };
 
   const handleExportGlb = async () => {
-    if (!scene || exporting) return;
+    if (!scene) return;
     setExporting(true);
     setErrorMsg(null);
     try {
-      const res = await exportUnifiedSceneGlb({
+      const out = await exportUnifiedSceneGlb({
         sceneId: scene.sceneId,
         format: "glb",
         timeS: timeSec,
-        outputPath: `exports/${scene.objectId}-${Date.now()}.glb`,
+        outputPath: `exports/${scene.objectId}.glb`,
       });
-      setExportResult(res);
+      setExportResult(out);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Export GLB gagal");
     } finally {
@@ -186,76 +489,124 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     }
   };
 
-  const selectedEntity = scene?.entities.find((e) => e.id === selectedEntityId) ?? null;
-
   return (
     <div
       data-testid="unified-character-studio-panel"
       className="flex-1 min-h-0 flex flex-col gap-2.5 overflow-y-auto"
     >
-      {/* Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
-        <div className="flex items-center gap-2 min-w-0">
-          <Box className="w-3.5 h-3.5 text-[#cf6613] shrink-0" />
-          <span className="text-xs font-semibold">Unified 3D Character</span>
-          {scene && (
-            <span className="px-2 py-0.5 rounded-[var(--radius-pill)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono text-[var(--text-secondary)]">
-              {scene.entities.length} parts · {scene.rigHygiene.boneCount} bones · {scene.bakedMaterialCount} PBR
-            </span>
-          )}
+      {/* Top Toolbar + Natural-Language AI Prompt Bar */}
+      <div className="flex flex-col gap-2 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 min-w-0">
+            <Box className="w-3.5 h-3.5 text-[#cf6613] shrink-0" />
+            <span className="text-xs font-semibold">Unified 3D Character</span>
+            {scene && (
+              <span className="px-2 py-0.5 rounded-[var(--radius-pill)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono text-[var(--text-secondary)]">
+                {scene.entities.length} parts · {scene.rigHygiene.boneCount} bones · {scene.bakedMaterialCount} PBR
+              </span>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 flex-wrap">
+            <select
+              aria-label="Backend Render 3D"
+              value={backend}
+              onChange={(e) => setBackend(e.target.value as UnifiedRenderBackend)}
+              className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)]"
+            >
+              <option value="wgpu">wgpu GPU</option>
+              <option value="jolteon">Jolteon CPU</option>
+            </select>
+
+            <button
+              type="button"
+              onClick={() => setClothEnabled((v) => !v)}
+              className={`h-7 px-2.5 rounded-[var(--radius-control)] border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
+                clothEnabled
+                  ? "border-[#cf6613]/60 bg-[#cf6613]/15 text-[var(--text-primary)]"
+                  : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
+              }`}
+              title={`Cloth adapter: ${clothBackendLabel}`}
+            >
+              <Wind className="w-3 h-3" />
+              <span>Cloth</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setOrbitDeg(20);
+                setPitchDeg(8);
+                setCameraDist(3.1);
+                setCameraPan([0, 0]);
+              }}
+              className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-secondary)] inline-flex items-center gap-1 cursor-pointer"
+              title="Reset Orbit/Pan/Zoom"
+            >
+              <RotateCcw className="w-3 h-3" />
+              <span>Cam</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleBuild(promptInput)}
+              disabled={building}
+              className="h-7 px-2.5 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            >
+              <RefreshCw className={`w-3 h-3 ${building ? "animate-spin" : ""}`} />
+              <span>Rebuild</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => void handleExportGlb()}
+              disabled={!scene || exporting}
+              className="h-7 px-3 rounded-[var(--radius-control)] bg-[#cf6613] text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+            >
+              {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
+              <span>Export GLB</span>
+            </button>
+          </div>
         </div>
 
-        <div className="flex items-center gap-1.5 flex-wrap">
-          <select
-            aria-label="Backend Render 3D"
-            value={backend}
-            onChange={(e) => setBackend(e.target.value as UnifiedRenderBackend)}
-            className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)]"
-          >
-            <option value="wgpu">wgpu GPU</option>
-            <option value="jolteon">Jolteon CPU</option>
-          </select>
-
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            void handleBuild(promptInput);
+          }}
+          className="flex items-center gap-1.5"
+        >
+          <input
+            type="text"
+            aria-label="Prompt Karakter & Aksi 3D"
+            value={promptInput}
+            onChange={(e) => setPromptInput(e.target.value)}
+            placeholder="Prompt AI: mis. knight in blue cloak with silver hair walking, squatting, raising hand..."
+            className="flex-1 h-7 px-2.5 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)]"
+          />
           <button
-            type="button"
-            onClick={() => setClothEnabled((v) => !v)}
-            className={`h-7 px-2.5 rounded-[var(--radius-control)] border text-[11px] inline-flex items-center gap-1 cursor-pointer ${
-              clothEnabled
-                ? "border-[#cf6613]/60 bg-[#cf6613]/15 text-[var(--text-primary)]"
-                : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
-            }`}
-            title={`Cloth adapter: ${clothBackendLabel}`}
-          >
-            <Wind className="w-3 h-3" />
-            <span>Cloth</span>
-          </button>
-
-          <button
-            type="button"
-            onClick={() => void handleBuild()}
+            type="submit"
             disabled={building}
-            className="h-7 px-2.5 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+            className="h-7 px-2.5 rounded-[var(--radius-control)] border border-[#cf6613]/60 bg-[#cf6613]/15 text-[11px] text-[var(--text-primary)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
           >
-            <RefreshCw className={`w-3 h-3 ${building ? "animate-spin" : ""}`} />
-            <span>Rebuild</span>
+            <Sparkles className="w-3 h-3 text-[#cf6613]" />
+            <span>Generate</span>
           </button>
-
-          <button
-            type="button"
-            onClick={() => void handleExportGlb()}
-            disabled={!scene || exporting}
-            className="h-7 px-3 rounded-[var(--radius-control)] bg-[#cf6613] text-white text-[11px] font-medium inline-flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
-          >
-            {exporting ? <Loader2 className="w-3 h-3 animate-spin" /> : <Download className="w-3 h-3" />}
-            <span>Export GLB</span>
-          </button>
-        </div>
+        </form>
       </div>
 
-      {/* Main Split: Viewport + Inspector */}
-      <div className="flex-1 min-h-[260px] grid grid-cols-1 lg:grid-cols-[1fr_260px] gap-2.5">
-        {/* Viewport */}
-        <div className="flex flex-col items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2 min-h-[260px]">
+      {/* Main Split: Interactive 3D Viewport + Inspector */}
+      <div className="flex-1 min-h-[280px] grid grid-cols-1 lg:grid-cols-[1fr_290px] gap-2.5">
+        {/* Interactive Viewport (Drag=Orbit, Shift/Right-Drag=Pan, Wheel=Zoom, Click=3D Pick) */}
+        <div
+          onPointerDown={handleViewportPointerDown}
+          onPointerMove={handleViewportPointerMove}
+          onPointerUp={(e) => void handleViewportPointerUp(e)}
+          onWheel={handleViewportWheel}
+          onContextMenu={(e) => e.preventDefault()}
+          className="flex flex-col items-center justify-center rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] relative overflow-hidden p-2 min-h-[280px] select-none cursor-grab active:cursor-grabbing"
+          title="Drag: Orbit · Shift/Right-Drag: Pan · Wheel: Zoom · Click: Pick 3D Part"
+        >
           {building && !previewSrc ? (
             <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
               <Loader2 className="w-4 h-4 animate-spin" />
@@ -263,9 +614,11 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             </div>
           ) : previewSrc ? (
             <img
+              ref={viewportImgRef}
               src={previewSrc}
               alt="Unified 3D Character Viewport"
-              className="max-w-full max-h-full object-contain rounded-[var(--radius-control)]"
+              draggable={false}
+              className="max-w-full max-h-full object-contain rounded-[var(--radius-control)] pointer-events-none"
             />
           ) : (
             <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
@@ -274,25 +627,29 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             </div>
           )}
 
+          <span className="absolute top-2 left-2 px-2 py-0.5 rounded-[var(--radius-pill)] bg-[var(--bg-card)]/90 border border-[var(--border-color)] text-[10px] font-mono text-[var(--text-secondary)]">
+            Orbit {orbitDeg}° · Pitch {pitchDeg}° · Zoom {cameraDist.toFixed(1)}m
+          </span>
+
           {renderMeta && (
             <span className="absolute bottom-2 left-2 px-2 py-0.5 rounded-[var(--radius-pill)] bg-[var(--bg-card)]/90 border border-[var(--border-color)] text-[10px] font-mono text-[var(--text-secondary)]">
               {renderMeta}
             </span>
           )}
-          {rendering && (
+          {(rendering || editing) && (
             <span className="absolute top-2 right-2 px-2 py-0.5 rounded-[var(--radius-pill)] bg-[var(--bg-card)] border border-[var(--border-color)] text-[10px] text-[var(--text-secondary)] inline-flex items-center gap-1">
               <RefreshCw className="w-3 h-3 animate-spin" />
-              Render
+              {editing ? "Edit" : "Render"}
             </span>
           )}
         </div>
 
-        {/* Inspector Sidebar */}
-        <div className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-[11px] overflow-y-auto max-h-[420px]">
+        {/* Inspector Sidebar: Entities + Transform Gizmo + Material Inspector */}
+        <div className="flex flex-col gap-2 p-2.5 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)] text-[11px] overflow-y-auto max-h-[460px]">
           <div className="flex items-center justify-between">
             <span className="font-semibold inline-flex items-center gap-1">
               <Layers className="w-3.5 h-3.5 text-[#cf6613]" />
-              Entities &amp; Provenance
+              Entities &amp; Gizmo
             </span>
             {scene?.rigHygiene.passed && (
               <span className="inline-flex items-center gap-0.5 text-[10px] text-emerald-400">
@@ -300,20 +657,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                 BoneDry OK
               </span>
             )}
-          </div>
-
-          <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--text-secondary)] font-mono">
-            <span>Orbit {orbitDeg}°</span>
-            <input
-              type="range"
-              aria-label="Orbit Kamera 3D"
-              min={-180}
-              max={180}
-              step={5}
-              value={orbitDeg}
-              onChange={(e) => setOrbitDeg(Number(e.target.value))}
-              className="w-28 accent-[#cf6613]"
-            />
           </div>
 
           {evalState && (
@@ -344,21 +687,138 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           </div>
 
           {selectedEntity && (
-            <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono space-y-0.5">
-              <div className="font-semibold text-[var(--text-primary)]">{selectedEntity.id}</div>
-              <div>type: {selectedEntity.partType} · rev: {selectedEntity.meshRevision}</div>
-              <div>rig: {selectedEntity.rigGroup ?? "none"} · PBR: {selectedEntity.hasBakedMaterial ? "baked" : "raw"}</div>
-              {selectedEntity.conditioningProvenance && (
-                <div className="text-emerald-400">
-                  Hullyeah ({selectedEntity.conditioningProvenance.operation}): {selectedEntity.conditioningProvenance.outputVerts}v / {selectedEntity.conditioningProvenance.outputFaces}f · UV {selectedEntity.conditioningProvenance.preservedUvs ? "OK" : "rebuilt"}
+            <>
+              <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono space-y-0.5">
+                <div className="font-semibold text-[var(--text-primary)]">{selectedEntity.id}</div>
+                <div>type: {selectedEntity.partType} · rev: {selectedEntity.meshRevision}</div>
+                <div>rig: {selectedEntity.rigGroup ?? "none"} · PBR: {selectedEntity.hasBakedMaterial ? "baked" : "raw"}</div>
+                {selectedEntity.conditioningProvenance && (
+                  <div className="text-emerald-400">
+                    Hullyeah ({selectedEntity.conditioningProvenance.operation}): {selectedEntity.conditioningProvenance.outputVerts}v / {selectedEntity.conditioningProvenance.outputFaces}f · UV {selectedEntity.conditioningProvenance.preservedUvs ? "OK" : "rebuilt"}
+                  </div>
+                )}
+              </div>
+
+              {/* Transform Gizmo */}
+              <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] space-y-1.5">
+                <div className="flex items-center justify-between gap-1">
+                  <span className="text-[10px] font-semibold">Transform Gizmo</span>
+                  <div className="flex gap-1">
+                    {(
+                      [
+                        ["translate", Move, "Move"],
+                        ["rotate", RotateCw, "Rotate"],
+                        ["scale", Scale, "Scale"],
+                      ] as const
+                    ).map(([mode, Icon, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        onClick={() => setGizmoMode(mode)}
+                        className={`px-1.5 py-0.5 rounded border text-[10px] inline-flex items-center gap-0.5 cursor-pointer ${
+                          gizmoMode === mode
+                            ? "border-[#cf6613] bg-[#cf6613]/20 text-[var(--text-primary)]"
+                            : "border-[var(--border-color)] text-[var(--text-secondary)]"
+                        }`}
+                        title={label}
+                      >
+                        <Icon className="w-2.5 h-2.5" />
+                      </button>
+                    ))}
+                  </div>
                 </div>
-              )}
-            </div>
+                <div className="grid grid-cols-3 gap-1 font-mono text-[10px]">
+                  {(["X", "Y", "Z"] as const).map((axisLabel, axisIdx) => (
+                    <div key={axisLabel} className="flex items-center justify-between gap-0.5">
+                      <button
+                        type="button"
+                        disabled={editing}
+                        onClick={() => void handleGizmoStep(axisIdx as 0 | 1 | 2, -1)}
+                        className="px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-panel)] cursor-pointer disabled:opacity-50"
+                      >
+                        -{axisLabel}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={editing}
+                        onClick={() => void handleGizmoStep(axisIdx as 0 | 1 | 2, 1)}
+                        className="px-1.5 py-0.5 rounded border border-[var(--border-color)] bg-[var(--bg-panel)] cursor-pointer disabled:opacity-50"
+                      >
+                        +{axisLabel}
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+
+              {/* Material Parameter Inspector */}
+              <div className="p-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] space-y-1.5 text-[10px]">
+                <div className="flex items-center justify-between">
+                  <span className="font-semibold inline-flex items-center gap-1">
+                    <Palette className="w-3 h-3 text-[#cf6613]" />
+                    Material Inspector
+                  </span>
+                  <input
+                    type="color"
+                    aria-label="Warna Material"
+                    value={matColorHex}
+                    onChange={(e) => setMatColorHex(e.target.value)}
+                    className="w-6 h-5 rounded border border-[var(--border-color)] bg-transparent cursor-pointer"
+                  />
+                </div>
+                <select
+                  aria-label="Preset Material Core"
+                  value={matPreset}
+                  onChange={(e) => setMatPreset(e.target.value)}
+                  className="w-full h-6 px-1.5 rounded border border-[var(--border-color)] bg-[var(--bg-panel)] font-mono text-[10px]"
+                >
+                  {MATERIAL_PRESETS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+                <div className="flex items-center justify-between gap-2 font-mono">
+                  <span>Rough {matRoughness.toFixed(2)}</span>
+                  <input
+                    type="range"
+                    aria-label="Roughness Material"
+                    min={0.05}
+                    max={1}
+                    step={0.05}
+                    value={matRoughness}
+                    onChange={(e) => setMatRoughness(Number(e.target.value))}
+                    className="w-24 accent-[#cf6613]"
+                  />
+                </div>
+                <div className="flex items-center justify-between gap-2 font-mono">
+                  <span>Metal {matMetallic.toFixed(2)}</span>
+                  <input
+                    type="range"
+                    aria-label="Metallic Material"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={matMetallic}
+                    onChange={(e) => setMatMetallic(Number(e.target.value))}
+                    className="w-24 accent-[#cf6613]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  disabled={editing}
+                  onClick={() => void handleApplyMaterial()}
+                  className="w-full h-6 rounded border border-[#cf6613]/60 bg-[#cf6613]/15 text-[var(--text-primary)] font-medium cursor-pointer disabled:opacity-50"
+                >
+                  Apply &amp; Re-Bake PBR
+                </button>
+              </div>
+            </>
           )}
         </div>
       </div>
 
-      {/* Play / Pause / Scrub Timeline + Action Badges */}
+      {/* Play / Pause / Scrub Timeline + Editable Action Tracks */}
       <div className="flex flex-col gap-1.5 px-3 py-2 rounded-[var(--radius-card)] border border-[var(--border-color)] bg-[var(--bg-panel)]">
         <div className="flex items-center gap-2.5">
           <button
@@ -391,27 +851,65 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
           </span>
         </div>
 
-        <div className="flex flex-wrap gap-1">
-          {DEFAULT_CHARACTER_ACTIONS.sequence.map((step, idx) => {
+        <div className="flex flex-wrap items-center gap-1">
+          {actionSequence.sequence.map((step, idx) => {
             const active = timeSec >= step.start && timeSec <= step.end;
             return (
-              <button
+              <div
                 key={`${step.action}-${idx}`}
-                type="button"
-                onClick={() => {
-                  setIsPlaying(false);
-                  setTimeSec(step.start + 0.05);
-                }}
-                className={`px-2 py-0.5 rounded-[var(--radius-pill)] border text-[10px] font-mono cursor-pointer ${
+                className={`inline-flex items-center gap-1 pl-2 pr-1 py-0.5 rounded-[var(--radius-pill)] border text-[10px] font-mono ${
                   active
                     ? "border-[#cf6613] bg-[#cf6613]/20 text-[var(--text-primary)]"
                     : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
                 }`}
               >
-                {step.action} ({step.start.toFixed(1)}–{step.end.toFixed(1)}s)
-              </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsPlaying(false);
+                    setTimeSec(step.start + 0.05);
+                  }}
+                  className="cursor-pointer"
+                >
+                  {step.action} ({step.start.toFixed(1)}–{step.end.toFixed(1)}s)
+                </button>
+                {actionSequence.sequence.length > 1 && (
+                  <button
+                    type="button"
+                    aria-label={`Hapus aksi ${step.action}`}
+                    onClick={() => handleRemoveActionStep(idx)}
+                    className="opacity-60 hover:opacity-100 cursor-pointer"
+                  >
+                    <Trash2 className="w-2.5 h-2.5" />
+                  </button>
+                )}
+              </div>
             );
           })}
+
+          <div className="inline-flex items-center gap-1 ml-auto">
+            <select
+              aria-label="Tambah Aksi Animasi"
+              value={newActionVerb}
+              onChange={(e) => setNewActionVerb(e.target.value as CharacterActionKind)}
+              className="h-6 px-1.5 rounded border border-[var(--border-color)] bg-[var(--bg-card)] text-[10px] font-mono"
+            >
+              {ACTION_VERBS.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+            <button
+              type="button"
+              disabled={editing}
+              onClick={handleAddActionStep}
+              className="h-6 px-2 rounded border border-[#cf6613]/60 bg-[#cf6613]/15 text-[10px] inline-flex items-center gap-0.5 cursor-pointer disabled:opacity-50"
+            >
+              <Plus className="w-3 h-3" />
+              <span>Track</span>
+            </button>
+          </div>
         </div>
       </div>
 
