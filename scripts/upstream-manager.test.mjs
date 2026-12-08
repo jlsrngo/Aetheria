@@ -14,6 +14,10 @@ import {
   mapUpstreamPathToLocal,
   parseGitNameStatus,
   classifyScultaDiff,
+  extractRustPublicApi,
+  diffRustPublicApi,
+  normalizeScultaText,
+  checkScultaPatchCompatibility,
 } from './upstream-manager.mjs';
 
 test('validateManifests passes on repository manifests and pins', () => {
@@ -163,4 +167,47 @@ test('CLI entrypoint executes main() when invoked via workspace/symlink path', (
   });
   assert.equal(res.status, 0, `stderr=${res.stderr}`);
   assert.match(res.stdout, /validate OK: sources=8/);
+});
+
+test('extractRustPublicApi and diffRustPublicApi detect added, removed, and changed signatures', () => {
+  const oldSrc = `
+    // pub fn commented_out() {}
+    pub const THREAD_MAX: usize = 128;
+    pub struct Mesh { pub verts: Vec<f64> }
+    pub fn make_torus(major: f64, minor: f64, segs: usize) -> Mesh { todo!() }
+    pub fn legacy_helper() {}
+  `;
+  const newSrc = `
+    pub const THREAD_MAX: usize = 2048;
+    pub struct Mesh { pub verts: Vec<f64> }
+    pub fn make_torus(
+      major: f64,
+      minor: f64,
+      segs: usize,
+      rings: usize,
+    ) -> Mesh { todo!() }
+    pub fn thread_ring_count(turns: f64) -> usize { 8 }
+  `;
+  const diff = diffRustPublicApi(oldSrc, newSrc);
+  assert.equal(diff.added.length, 1);
+  assert.equal(diff.added[0].item, 'fn thread_ring_count');
+  assert.equal(diff.removed.length, 1);
+  assert.equal(diff.removed[0].item, 'fn legacy_helper');
+  assert.equal(diff.signatureChanged.length, 2);
+  const changedNames = diff.signatureChanged.map((c) => c.item).sort();
+  assert.deepEqual(changedNames, ['const THREAD_MAX', 'fn make_torus']);
+});
+
+test('normalizeScultaText rewrites sculta crate and wasm symbols consistently', () => {
+  const src = 'use sculta_core::PolyMesh;\n#[no_mangle] pub extern "C" fn sculta_session_eval() {}';
+  const out = normalizeScultaText(src, 'forma-wasm', 'src/lib.rs');
+  assert.match(out, /use forma_core::PolyMesh;/);
+  assert.match(out, /fn forma_session_eval\(\)/);
+});
+
+test('checkScultaPatchCompatibility handles empty conflict lists cleanly', () => {
+  const res = checkScultaPatchCompatibility(REPO_ROOT, 'HEAD', [], REPO_ROOT);
+  assert.equal(res.checked, 0);
+  assert.deepEqual(res.cleanApply, []);
+  assert.deepEqual(res.patchConflicts, []);
 });

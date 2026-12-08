@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
@@ -377,6 +378,159 @@ function isDependencyOrApiSignal(filePath) {
   );
 }
 
+const RUST_PUB_ITEM_RE =
+  /^\s*pub(?:\([^)]*\))?\s+(?:(?:async|unsafe|const|extern(?:\s+"[^"]*")?)\s+)*(fn|struct|enum|trait|type|const|static|mod)\s+([A-Za-z_][A-Za-z0-9_]*)(.*)$/;
+
+export function extractRustPublicApi(sourceText) {
+  const items = new Map();
+  const lines = String(sourceText || '').replace(/\r\n/g, '\n').split('\n');
+  let inBlockComment = false;
+  for (let i = 0; i < lines.length; i++) {
+    let line = lines[i];
+    if (inBlockComment) {
+      const end = line.indexOf('*/');
+      if (end === -1) continue;
+      line = line.slice(end + 2);
+      inBlockComment = false;
+    }
+    const blockStart = line.indexOf('/*');
+    if (blockStart !== -1) {
+      const blockEnd = line.indexOf('*/', blockStart + 2);
+      if (blockEnd === -1) {
+        line = line.slice(0, blockStart);
+        inBlockComment = true;
+      } else {
+        line = line.slice(0, blockStart) + line.slice(blockEnd + 2);
+      }
+    }
+    const slash = line.indexOf('//');
+    if (slash !== -1) line = line.slice(0, slash);
+    const m = RUST_PUB_ITEM_RE.exec(line);
+    if (!m) continue;
+    const kind = m[1];
+    const name = m[2];
+    let sig = `${kind} ${name}${(m[3] || '').trim()}`;
+    // Collect multi-line fn signatures up to '{' or ';' (bounded to 8 lines)
+    if (kind === 'fn' && !sig.includes('{') && !sig.includes(';')) {
+      for (let j = i + 1; j < Math.min(lines.length, i + 9); j++) {
+        const cont = lines[j].replace(/\/\/.*$/, '').trim();
+        if (!cont) continue;
+        sig += ` ${cont}`;
+        if (cont.includes('{') || cont.includes(';')) break;
+      }
+    }
+    sig = sig.replace(/\{[\s\S]*$/, '').replace(/\s+/g, ' ').trim();
+    const key = `${kind} ${name}`;
+    if (!items.has(key)) items.set(key, sig);
+  }
+  return items;
+}
+
+export function diffRustPublicApi(oldText, newText) {
+  const oldMap = extractRustPublicApi(oldText);
+  const newMap = extractRustPublicApi(newText);
+  const added = [];
+  const removed = [];
+  const signatureChanged = [];
+  for (const [key, newSig] of newMap.entries()) {
+    if (!oldMap.has(key)) {
+      added.push({ item: key, signature: newSig });
+    } else if (oldMap.get(key) !== newSig) {
+      signatureChanged.push({ item: key, before: oldMap.get(key), after: newSig });
+    }
+  }
+  for (const [key, oldSig] of oldMap.entries()) {
+    if (!newMap.has(key)) {
+      removed.push({ item: key, signature: oldSig });
+    }
+  }
+  return { added, removed, signatureChanged };
+}
+
+export function normalizeScultaText(text, crateName, relPath) {
+  let out = String(text || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\bsculta_core\b/g, 'forma_core')
+    .replace(/\bsculta_lang\b/g, 'forma_lang')
+    .replace(/\bsculta_print\b/g, 'forma_print')
+    .replace(/\bsculta_wasm\b/g, 'forma_wasm');
+  if (relPath === 'Cargo.toml') {
+    out = out
+      .replace(/\bsculta-core\b/g, 'forma-core')
+      .replace(/\bsculta-lang\b/g, 'forma-lang')
+      .replace(/\bsculta-print\b/g, 'forma-print')
+      .replace(/\bsculta-wasm\b/g, 'forma-wasm');
+  }
+  if (crateName === 'forma-wasm' && relPath === 'src/lib.rs') {
+    out = out.replace(
+      /\bsculta_(alloc|dealloc|result_ptr|result_len|result_is_err|spec|spec_topic|session_[a-z0-9_]+)\b/g,
+      'forma_$1'
+    );
+  }
+  return out;
+}
+
+function readGitFileAtRef(cloneDir, ref, filePath) {
+  const res = spawnSync('git', ['-C', cloneDir, 'show', `${ref}:${filePath}`], {
+    encoding: 'utf8',
+    maxBuffer: 16 * 1024 * 1024,
+  });
+  return res.status === 0 ? res.stdout : null;
+}
+
+export function checkScultaPatchCompatibility(cloneDir, targetSha, conflicts, rootDir = REPO_ROOT) {
+  const cleanApply = [];
+  const patchConflicts = [];
+  const missingPatch = [];
+  if (!Array.isArray(conflicts) || conflicts.length === 0) {
+    return { checked: 0, cleanApply, patchConflicts, missingPatch };
+  }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'aetheria-patch-check-'));
+  try {
+    for (const c of conflicts) {
+      const patchFile = path.join(rootDir, 'core', 'forma-patches', c.crate, `${c.relPath}.patch`);
+      if (!fs.existsSync(patchFile)) {
+        missingPatch.push({ crate: c.crate, relPath: c.relPath, patchFile });
+        continue;
+      }
+      const rawUpstream = readGitFileAtRef(cloneDir, targetSha, c.upstreamPath);
+      if (rawUpstream === null) {
+        patchConflicts.push({
+          crate: c.crate,
+          relPath: c.relPath,
+          reason: `Could not read ${c.upstreamPath} at ${targetSha.slice(0, 7)}`,
+        });
+        continue;
+      }
+      const normalized = normalizeScultaText(rawUpstream, c.crate, c.relPath);
+      const targetFile = path.join(tmpDir, 'crates', c.crate, c.relPath);
+      fs.mkdirSync(path.dirname(targetFile), { recursive: true });
+      fs.writeFileSync(targetFile, normalized, 'utf8');
+      const applyRes = spawnSync('git', ['apply', '--check', '--whitespace=nowarn', patchFile], {
+        cwd: tmpDir,
+        encoding: 'utf8',
+      });
+      if (applyRes.status === 0) {
+        cleanApply.push({ crate: c.crate, relPath: c.relPath });
+      } else {
+        patchConflicts.push({
+          crate: c.crate,
+          relPath: c.relPath,
+          reason: (applyRes.stderr || `git apply exited ${applyRes.status}`).trim().split(/\r?\n/).slice(0, 4).join(' | '),
+        });
+      }
+    }
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+  return {
+    checked: conflicts.length,
+    cleanApply,
+    patchConflicts,
+    missingPatch,
+  };
+}
+
 export function parseGitHubSlug(repoUrl) {
   const m = /^https:\/\/github\.com\/([^/]+\/[^/#?]+?)(?:\.git)?\/?$/i.exec(String(repoUrl || '').trim());
   return m ? m[1] : null;
@@ -587,8 +741,39 @@ function runCompare(sources, opts, scultaLock, formaLock) {
       status: 'behind',
     };
 
+    // Semantic Rust public API diff across changed relevant .rs files (capped to 40 files)
+    const semanticSummary = { filesChecked: 0, added: [], removed: [], signatureChanged: [] };
+    const relevantRs = diffEntries
+      .filter((d) => classifyRelevance(d.path, src) === 'relevant' && d.path.endsWith('.rs'))
+      .slice(0, 40);
+    for (const d of relevantRs) {
+      const oldPath = d.oldPath || d.path;
+      const oldText = d.status === 'A' ? '' : (readGitFileAtRef(cloneDir, src.pinnedSha, oldPath) || '');
+      const newText = d.status === 'D' ? '' : (readGitFileAtRef(cloneDir, targetSha, d.path) || '');
+      const diff = diffRustPublicApi(oldText, newText);
+      semanticSummary.filesChecked++;
+      for (const a of diff.added) semanticSummary.added.push({ file: d.path, ...a });
+      for (const r of diff.removed) semanticSummary.removed.push({ file: d.path, ...r });
+      for (const sc of diff.signatureChanged) semanticSummary.signatureChanged.push({ file: d.path, ...sc });
+    }
+    entry.semanticApiDiff = {
+      filesChecked: semanticSummary.filesChecked,
+      addedCount: semanticSummary.added.length,
+      removedCount: semanticSummary.removed.length,
+      signatureChangedCount: semanticSummary.signatureChanged.length,
+      added: semanticSummary.added.slice(0, 25),
+      removed: semanticSummary.removed.slice(0, 25),
+      signatureChanged: semanticSummary.signatureChanged.slice(0, 25),
+    };
+
     if (src.id === 'sculta') {
       entry.scultaClassification = classifyScultaDiff(diffEntries, scultaLock, formaLock);
+      entry.patchCompatibility = checkScultaPatchCompatibility(
+        cloneDir,
+        targetSha,
+        entry.scultaClassification.conflicts,
+        REPO_ROOT
+      );
     }
 
     reports.push(entry);
@@ -710,8 +895,14 @@ async function main() {
           const sc = c.scultaClassification
             ? ` conflicts=${c.scultaClassification.conflicts.length} changed=${c.scultaClassification.upstreamChanged.length} new=${c.scultaClassification.newUpstream.length} missing=${c.scultaClassification.missingUpstream.length} overlays=${c.scultaClassification.overlayPreservedCount} renames=${c.scultaClassification.renames.length}`
             : '';
+          const sem = c.semanticApiDiff
+            ? ` api(+${c.semanticApiDiff.addedCount}/-${c.semanticApiDiff.removedCount}/~${c.semanticApiDiff.signatureChangedCount})`
+            : '';
+          const pc = c.patchCompatibility
+            ? ` patchDryRun(clean=${c.patchCompatibility.cleanApply.length}/conflict=${c.patchCompatibility.patchConflicts.length})`
+            : '';
           console.log(
-            `compare [${c.id}] behind=${c.commitsBehind} files=${c.diffFilesTotal} relevant=${c.relevanceCounts.relevant} ignored=${c.relevanceCounts['non-vendored']}${sc}`
+            `compare [${c.id}] behind=${c.commitsBehind} files=${c.diffFilesTotal} relevant=${c.relevanceCounts.relevant} ignored=${c.relevanceCounts['non-vendored']}${sc}${sem}${pc}`
           );
         } else {
           console.log(`compare [${c.id}] ${c.status}${c.hint ? `: ${c.hint}` : ''}`);

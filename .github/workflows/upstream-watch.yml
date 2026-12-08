@@ -66,6 +66,15 @@ jobs:
                 return `| \`${w.id}\` | ${w.status} | ${ahead} | \`${w.pinnedSha.slice(0, 7)}\` | \`${(w.latestSha || "n/a").slice(0, 7)}\` | ${w.latestTag || "-"} | ${top.replace(/\|/g, "\\|")} |`;
               }),
             ];
+            if (Array.isArray(r.compare) && r.compare.length > 0) {
+              lines.push("", "#### Deep Compare (Semantic API Diff & Patch Dry-Run)", "", "| Source | Status | Relevant Files | Public API (+ / - / ~) | Patch Dry-Run (Clean / Conflict) |", "|---|---|---|---|---|");
+              for (const c of r.compare) {
+                const rel = c.relevanceCounts ? c.relevanceCounts.relevant : 0;
+                const api = c.semanticApiDiff ? `+${c.semanticApiDiff.addedCount} / -${c.semanticApiDiff.removedCount} / ~${c.semanticApiDiff.signatureChangedCount}` : "-";
+                const pc = c.patchCompatibility ? `${c.patchCompatibility.cleanApply.length} clean / ${c.patchCompatibility.patchConflicts.length} conflict` : "-";
+                lines.push(`| \`${c.id}\` | ${c.status} | ${rel} | ${api} | ${pc} |`);
+              }
+            }
             fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
           '
 
