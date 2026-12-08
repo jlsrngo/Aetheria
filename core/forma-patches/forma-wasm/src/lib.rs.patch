@@ -1,5 +1,5 @@
 diff --git a/crates/forma-wasm/src/lib.rs b/crates/forma-wasm/src/lib.rs
-index cdfd278..c232d80 100644
+index fd24f59..9caa343 100644
 --- a/crates/forma-wasm/src/lib.rs
 +++ b/crates/forma-wasm/src/lib.rs
 @@ -204,6 +204,43 @@ pub unsafe extern "C" fn forma_session_set_unit(
@@ -46,7 +46,7 @@ index cdfd278..c232d80 100644
  #[no_mangle]
  pub extern "C" fn forma_session_free(id: u32) {
      STATE.with(|st| {
-@@ -831,6 +868,102 @@ pub unsafe extern "C" fn forma_session_features(
+@@ -857,6 +894,102 @@ pub unsafe extern "C" fn forma_session_features(
      })
  }
  

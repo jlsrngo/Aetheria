@@ -1,5 +1,5 @@
 diff --git a/crates/forma-print/src/lib.rs b/crates/forma-print/src/lib.rs
-index 65c9634..2073a72 100644
+index b839816..29ec32d 100644
 --- a/crates/forma-print/src/lib.rs
 +++ b/crates/forma-print/src/lib.rs
 @@ -5,7 +5,6 @@ pub mod bvh;
@@ -18,7 +18,7 @@ index 65c9634..2073a72 100644
  use std::io::Read;
  use std::path::Path;
  
-@@ -675,6 +675,7 @@ pub fn load_mesh_bytes(bytes: &[u8], ext: &str, label: &str) -> Result<LoadedInp
+@@ -684,6 +684,7 @@ pub fn load_mesh_bytes(bytes: &[u8], ext: &str, label: &str) -> Result<LoadedInp
      })
  }
  
@@ -26,7 +26,7 @@ index 65c9634..2073a72 100644
  fn looks_like_binary_stl(buf: &[u8]) -> bool {
      if buf.len() < 84 {
          return false;
-@@ -683,6 +684,7 @@ fn looks_like_binary_stl(buf: &[u8]) -> bool {
+@@ -692,6 +693,7 @@ fn looks_like_binary_stl(buf: &[u8]) -> bool {
      tri_count > 0 && 84usize.saturating_add(tri_count.saturating_mul(50)) == buf.len()
  }
  
@@ -34,7 +34,7 @@ index 65c9634..2073a72 100644
  fn looks_like_ascii_stl(text: &str) -> bool {
      let trimmed = text.trim_start();
      let mut lines = trimmed.lines();
-@@ -705,6 +707,7 @@ fn looks_like_ascii_stl(text: &str) -> bool {
+@@ -714,6 +716,7 @@ fn looks_like_ascii_stl(text: &str) -> bool {
      })
  }
  
@@ -42,7 +42,7 @@ index 65c9634..2073a72 100644
  fn looks_like_obj(text: &str) -> bool {
      let mut has_v = false;
      let mut has_f = false;
-@@ -743,6 +746,7 @@ fn looks_like_obj(text: &str) -> bool {
+@@ -752,6 +755,7 @@ fn looks_like_obj(text: &str) -> bool {
      has_v || has_f
  }
  
@@ -50,7 +50,7 @@ index 65c9634..2073a72 100644
  fn looks_like_file_path(input: &str) -> bool {
      let trimmed = input.trim();
      if trimmed.is_empty()
-@@ -771,6 +775,7 @@ fn looks_like_file_path(input: &str) -> bool {
+@@ -780,6 +784,7 @@ fn looks_like_file_path(input: &str) -> bool {
      trimmed.contains('/') && !trimmed.contains('(') && !trimmed.contains('=')
  }
  
@@ -58,7 +58,7 @@ index 65c9634..2073a72 100644
  pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
      if path_or_stdin == "-" {
          let mut buf = Vec::new();
-@@ -828,6 +833,7 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
+@@ -837,6 +842,7 @@ pub fn load_input_path(path_or_stdin: &str) -> Result<LoadedInput> {
      }
  }
  

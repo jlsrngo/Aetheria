@@ -9,13 +9,47 @@ const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const REPO_ROOT = path.resolve(__dirname, '..');
 
-const UPSTREAM_REPO = 'https://github.com/wrong-nebula/forma.git';
+const UPSTREAM_REPO = 'https://github.com/wrong-nebula/sculta.git';
 const ALL_UPSTREAM_CRATES = [
   'forma-core',
   'forma-lang',
   'forma-print',
   'forma-wasm',
 ];
+
+function resolveUpstreamCrateDir(upstreamDir, localCrateName) {
+  const scultaName = localCrateName.replace(/^forma-/, 'sculta-');
+  const scultaDir = path.join(upstreamDir, 'crates', scultaName);
+  if (fs.existsSync(scultaDir)) {
+    return { dir: scultaDir, upstreamName: scultaName, renamed: scultaName !== localCrateName };
+  }
+  const legacyDir = path.join(upstreamDir, 'crates', localCrateName);
+  return { dir: legacyDir, upstreamName: localCrateName, renamed: false };
+}
+
+function normalizeUpstreamForLocal(crateName, relPath, buf, renamed) {
+  const normalized = normalizeBuffer(buf);
+  if (!renamed || isBinaryBuffer(normalized)) return normalized;
+  let text = normalized.toString('utf8');
+  // Rewrite renamed upstream crate identifiers back to Aetheria's vendored forma-* crate names
+  // so lockfile hashes and patches track only real behavioral divergence, not crate rename noise.
+  text = text
+    .replace(/\bsculta_core\b/g, 'forma_core')
+    .replace(/\bsculta_lang\b/g, 'forma_lang')
+    .replace(/\bsculta_print\b/g, 'forma_print')
+    .replace(/\bsculta_wasm\b/g, 'forma_wasm');
+  if (relPath === 'Cargo.toml') {
+    text = text
+      .replace(/\bsculta-core\b/g, 'forma-core')
+      .replace(/\bsculta-lang\b/g, 'forma-lang')
+      .replace(/\bsculta-print\b/g, 'forma-print')
+      .replace(/\bsculta-wasm\b/g, 'forma-wasm');
+  }
+  if (crateName === 'forma-wasm' && relPath === 'src/lib.rs') {
+    text = text.replace(/\bsculta_(alloc|dealloc|result_ptr|result_len|result_is_err|spec|spec_topic|session_[a-z0-9_]+)\b/g, 'forma_$1');
+  }
+  return Buffer.from(text, 'utf8');
+}
 
 const REGISTERED_OVERLAYS = {
   'forma-core': {
@@ -66,11 +100,12 @@ const PATCH_REASONS = {
   'forma-core/src/primitives.rs': 'Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5).',
   'forma-core/src/remesh.rs': 'Add sdf_boolean_blend and remesh_voxel_ext_profiled dispatching Enhanced QEF placement (Prompt 31 D6).',
   'forma-core/tests/fuzz_invariants.rs': 'Align debug-mode per-chain timeout/limit to 60s so unoptimized Windows cargo test runs all 300 extreme-argument chains including seed 253 (~30s) without false hang.',
-  'forma-lang/src/lib.rs': 'Expose pub mod session, pub mod workflow overlays and progressive topic hints for Forma evolution ops.',
+  'forma-lang/src/lib.rs': 'Expose pub mod session, pub mod workflow overlays, keep forma-pipe/forma-dsl dialect aliases, point SPEC_PIPE_GBNF to grammar/forma_pipe.gbnf, and add progressive topic hints for Forma evolution ops.',
   'forma-lang/src/pipeline.rs': 'Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.',
   'forma-print/Cargo.toml': 'Drop [[bin]] forma-print entry because Aetheria vendors forma-print as library-only.',
   'forma-print/src/lib.rs': 'Drop pub mod mcp and gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).',
-  'forma-wasm/src/lib.rs': 'Add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI.',
+  'forma-wasm/Cargo.toml': 'Keep local Forma description on vendored forma-wasm crate.',
+  'forma-wasm/src/lib.rs': 'Preserve forma_* C-ABI export names and add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI.',
 };
 
 const LOCK_PATH = path.join(REPO_ROOT, 'core', 'forma-upstream.lock.json');
@@ -307,7 +342,7 @@ function runUpdate(opts) {
     if (version === 'unknown') {
       version = readCrateVersion(localCrateDir);
     }
-    const upCrateDir = path.join(upstream.dir, 'crates', crateName);
+    const { dir: upCrateDir, renamed } = resolveUpstreamCrateDir(upstream.dir, crateName);
     const localFiles = walkFiles(localCrateDir);
     const filesMap = {};
 
@@ -323,7 +358,7 @@ function runUpdate(opts) {
       } else if (!fs.existsSync(upFile)) {
         throw new Error(`Unregistered extra file in core/${crateName}/${rel} (not in upstream and not in REGISTERED_OVERLAYS)`);
       } else {
-        const upBuf = fs.readFileSync(upFile);
+        const upBuf = normalizeUpstreamForLocal(crateName, rel, fs.readFileSync(upFile), renamed);
         const upSha = sha256Normalized(upBuf);
         if (sha256 === upSha) {
           filesMap[rel] = { status: 'identical', sha256 };
@@ -420,11 +455,13 @@ function runCheck(opts) {
       }
 
       if (upstream && meta.status !== 'overlay') {
-        const upFile = path.join(upstream.dir, 'crates', crateName, f);
+        const { dir: upCrateDir, upstreamName, renamed } = resolveUpstreamCrateDir(upstream.dir, crateName);
+        const upFile = path.join(upCrateDir, f);
         if (!fs.existsSync(upFile)) {
-          errors.push(`File missing in upstream@${upstream.sha.slice(0, 7)}: crates/${crateName}/${f}`);
+          errors.push(`File missing in upstream@${upstream.sha.slice(0, 7)}: crates/${upstreamName}/${f}`);
         } else {
-          const upSha = sha256Normalized(fs.readFileSync(upFile));
+          const upBuf = normalizeUpstreamForLocal(crateName, f, fs.readFileSync(upFile), renamed);
+          const upSha = sha256Normalized(upBuf);
           if (meta.status === 'identical' && upSha !== diskSha) {
             errors.push(`Identical file diverges from upstream@${upstream.sha.slice(0, 7)}: core/${crateName}/${f}`);
           } else if (meta.status === 'patched' && meta.upstreamSha256 && upSha !== meta.upstreamSha256) {

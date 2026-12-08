@@ -1,12 +1,11 @@
 diff --git a/crates/forma-core/src/ops.rs b/crates/forma-core/src/ops.rs
-index dfc8a97..9e5d27f 100644
+index 678ebdc..013b074 100644
 --- a/crates/forma-core/src/ops.rs
 +++ b/crates/forma-core/src/ops.rs
-@@ -3048,3 +3048,314 @@ pub fn decimate_mesh(
-     out.ensure_outward_winding();
+@@ -3049,6 +3049,317 @@ pub fn decimate_mesh(
      Ok(out)
  }
-+
+ 
 +/// Volume-preserving Taubin (lambda/mu) surface smoothing in place.
 +/// Pins boundary vertices on open shells so rims and holes never shrink.
 +pub fn taubin_smooth_in_place(mesh: &mut PolyMesh, iters: usize, lambda: f64, mu: f64) {
@@ -317,3 +316,7 @@ index dfc8a97..9e5d27f 100644
 +    out.ensure_outward_winding();
 +    Ok(out)
 +}
++
+ /// Parameters for painting or baking per-face-corner vertex colors (`COLOR_0` in glTF 2.0).
+ #[derive(Debug, Clone)]
+ pub struct VColorParams {

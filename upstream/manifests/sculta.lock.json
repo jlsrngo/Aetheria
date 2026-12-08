@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 1,
+  "id": "sculta",
+  "displayName": "Sculta (formerly Forma)",
+  "upstream": {
+    "repo": "https://github.com/wrong-nebula/sculta.git",
+    "historicalRepo": "https://github.com/wrong-nebula/forma.git",
+    "branch": "main",
+    "pinnedSha": "badf9bafecaca4e6afd0f90ede0dd746c71b9022",
+    "pinnedVersion": "0.4.6",
+    "renameCommit": "caef997"
+  },
+  "vendoringModel": "vendored-crates-with-lock",
+  "license": "GPL-3.0-or-later",
+  "legacyLock": "core/forma-upstream.lock.json",
+  "patchesDir": "core/forma-patches",
+  "attribution": "core/forma-core/ATTRIBUTION.md",
+  "syncScript": "scripts/forma-sync.mjs",
+  "policy": {
+    "dryRunDefault": true,
+    "neverAutoMergeToMain": true,
+    "preserveOverlays": true,
+    "preservePatches": true,
+    "singleGeometryAuthority": "forma-core"
+  },
+  "crates": {
+    "forma-core": {
+      "localDir": "core/forma-core",
+      "historicalUpstreamPath": "crates/forma-core",
+      "upstreamPath": "crates/sculta-core",
+      "relevance": "relevant-core",
+      "vendored": true
+    },
+    "forma-lang": {
+      "localDir": "core/forma-lang",
+      "historicalUpstreamPath": "crates/forma-lang",
+      "upstreamPath": "crates/sculta-lang",
+      "relevance": "relevant-core",
+      "vendored": true
+    },
+    "forma-print": {
+      "localDir": "core/forma-print",
+      "historicalUpstreamPath": "crates/forma-print",
+      "upstreamPath": "crates/sculta-print",
+      "relevance": "relevant-core",
+      "vendored": true
+    },
+    "forma-wasm": {
+      "localDir": "core/forma-wasm",
+      "historicalUpstreamPath": "crates/forma-wasm",
+      "upstreamPath": "crates/sculta-wasm",
+      "relevance": "relevant-wasm",
+      "vendored": true
+    }
+  },
+  "nonVendoredUpstreamPaths": [
+    "crates/forma-cli",
+    "crates/sculta-cli",
+    "crates/forma-mcp",
+    "crates/sculta-mcp",
+    "crates/forma-server",
+    "crates/sculta-server",
+    "crates/forma-cad",
+    "crates/sculta-cad"
+  ]
+}

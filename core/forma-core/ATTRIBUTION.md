@@ -2,8 +2,8 @@
 
 Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lock.json`.
 
-- **Upstream Repository:** https://github.com/wrong-nebula/forma.git
-- **Pinned Commit SHA:** `48d3a9879a6b3662c47b7647edee0e91d1ef3d6c`
+- **Upstream Repository:** https://github.com/wrong-nebula/sculta.git
+- **Pinned Commit SHA:** `badf9bafecaca4e6afd0f90ede0dd746c71b9022`
 - **Crate Version:** `0.4.6`
 - **License:** GNU General Public License v3.0 or later (`GPL-3.0-or-later`, see [`LICENSE`](./LICENSE))
 
@@ -11,10 +11,10 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 
 | Crate | Total Files | Identical | Patched | Overlay |
 |---|---:|---:|---:|---:|
-| `forma-core` | 63 | 27 | 11 | 25 |
-| `forma-lang` | 20 | 13 | 2 | 5 |
+| `forma-core` | 66 | 30 | 11 | 25 |
+| `forma-lang` | 22 | 15 | 2 | 5 |
 | `forma-print` | 10 | 8 | 2 | 0 |
-| `forma-wasm` | 2 | 1 | 1 | 0 |
+| `forma-wasm` | 2 | 0 | 2 | 0 |
 
 ## Saved Patches (`core/forma-patches/`)
 
@@ -29,11 +29,12 @@ Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lo
 - `core/forma-patches/forma-core/src/selector.rs.patch`: Add additive FaceSelector (MatId, MaterialName, Lineage, UvIsland, SpatialSphere, SpatialBox) and EdgeSelector::UvSeam.
 - `core/forma-patches/forma-core/src/spatial.rs.patch`: Unify spatial clearance & contact queries onto enhanced::bvh::MeshBvh with cached BVH entrypoints.
 - `core/forma-patches/forma-core/tests/fuzz_invariants.rs.patch`: Align debug-mode per-chain timeout/limit to 60s so unoptimized Windows cargo test runs all 300 extreme-argument chains including seed 253 (~30s) without false hang.
-- `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod session, pub mod workflow overlays and progressive topic hints for Forma evolution ops.
+- `core/forma-patches/forma-lang/src/lib.rs.patch`: Expose pub mod session, pub mod workflow overlays, keep forma-pipe/forma-dsl dialect aliases, point SPEC_PIPE_GBNF to grammar/forma_pipe.gbnf, and add progressive topic hints for Forma evolution ops.
 - `core/forma-patches/forma-lang/src/pipeline.rs.patch`: Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords.
 - `core/forma-patches/forma-print/Cargo.toml.patch`: Drop [[bin]] forma-print entry because Aetheria vendors forma-print as library-only.
 - `core/forma-patches/forma-print/src/lib.rs.patch`: Drop pub mod mcp and gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = "wasm32")).
-- `core/forma-patches/forma-wasm/src/lib.rs.patch`: Add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI.
+- `core/forma-patches/forma-wasm/Cargo.toml.patch`: Keep local Forma description on vendored forma-wasm crate.
+- `core/forma-patches/forma-wasm/src/lib.rs.patch`: Preserve forma_* C-ABI export names and add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI.
 
 ## Registered Aetheria Overlays
 

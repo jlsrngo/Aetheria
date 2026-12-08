@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/lib.rs b/crates/forma-core/src/lib.rs
-index 6862a00..ddbf6a6 100644
+index bde3904..3674d7a 100644
 --- a/crates/forma-core/src/lib.rs
 +++ b/crates/forma-core/src/lib.rs
 @@ -14,6 +14,7 @@ pub mod analytic;
@@ -8,9 +8,9 @@ index 6862a00..ddbf6a6 100644
  pub mod deform;
 +pub mod enhanced;
  pub mod export;
+ pub mod export_opts;
  pub mod features;
- pub mod import;
-@@ -32,8 +33,12 @@ pub mod step_brep;
+@@ -33,8 +34,12 @@ pub mod step_brep;
  pub mod units;
  pub mod uv;
  pub mod uv_policy;
@@ -20,10 +20,10 @@ index 6862a00..ddbf6a6 100644
 +pub use enhanced::bvh::{ClosestPoint, MeshBvh, RayHit};
 +pub use enhanced::uv_gbuffer::{SurfacePoint, UvGBuffer, UvIslandPartition, UvSeamEdge};
 +pub use enhanced::KernelProfile;
+ pub use export_opts::{ExportSettings, GlbOptions};
  pub use features::{CylindricalFeature, MeshFeatures, PlanarRegion, WallThicknessReport};
- pub use invariants::{LintFinding, LintOptions, LintReport, LintSeverity, MeshInvariants};
- pub use mesh::{Face, LineageId, Material, PolyMesh};
-@@ -41,3 +46,8 @@ pub use scene::{Observation, Scene, SceneError};
+ pub use invariants::{LintFinding, LintOptions, LintProfile, LintReport, LintSeverity, MeshInvariants};
+@@ -43,3 +48,8 @@ pub use scene::{Observation, Scene, SceneError};
  pub use selector::{EdgeSelector, FaceSelector};
  pub use spatial::{ClearanceReport, ContactKind, PartContact, SectionReport};
  pub use units::Unit;

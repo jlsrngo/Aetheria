@@ -1,13 +1,13 @@
 {
-  "repo": "https://github.com/wrong-nebula/forma.git",
-  "sha": "48d3a9879a6b3662c47b7647edee0e91d1ef3d6c",
+  "repo": "https://github.com/wrong-nebula/sculta.git",
+  "sha": "badf9bafecaca4e6afd0f90ede0dd746c71b9022",
   "version": "0.4.6",
   "crates": {
     "forma-core": {
       "files": {
         "ATTRIBUTION.md": {
           "status": "overlay",
-          "sha256": "207abb40027f279d3aaa10666985640135c28ebdd3c26f60305213a357364a78",
+          "sha256": "fdcd0011e625ebf873b2d90838cc7bae2df6ac7f8681d8564b88e238704b9d57",
           "reason": "Generated upstream provenance and divergence ledger notice."
         },
         "Cargo.toml": {
@@ -26,11 +26,11 @@
         },
         "examples/perf_bench.rs": {
           "status": "identical",
-          "sha256": "f16fbc2f2ef7360664ab971117f82a2c4b87a55a599c8f13d0ea6c62a1f6b3f9"
+          "sha256": "3caa5b3e17c81186a042cf6e9dec6ffbf4d3afd6eab17c3938d43af191afcb42"
         },
         "src/analytic.rs": {
           "status": "identical",
-          "sha256": "e1cad8c7bfc1c9151be6fd5ecb52d599011cdf8f7dbb65d67291f0d2c49fc57d"
+          "sha256": "dddc8329de4f1059166abe03fa923ca97853210f5a2d60e756ccabf9d1e902c6"
         },
         "src/boolean.rs": {
           "status": "patched",
@@ -45,8 +45,8 @@
         },
         "src/deform.rs": {
           "status": "patched",
-          "sha256": "4807581253068fc4e8966b6392e38f94442033019d98ea2540e5b9f39a335ad9",
-          "upstreamSha256": "7db7c1a12ed414e893178daca0ff1a90407da3036706c358825c0294fd38202b",
+          "sha256": "5ef2274a5231390f7e7d0c798bdd3bfd576251583c50216aa6a6269da499a711",
+          "upstreamSha256": "1bfad92e1633fada762a13e8163de8b45ca1f6cb0bdcc8c6168a2be0fc7375e0",
           "patch": "core/forma-patches/forma-core/src/deform.rs.patch",
           "reason": "Add declarative sculpt (inflate/grab/pinch/flatten/crease/smooth), 3D Perlin FBM noise, and 3D Worley cellular noise deformers (Loverocks MIT)."
         },
@@ -132,31 +132,35 @@
         },
         "src/export.rs": {
           "status": "identical",
-          "sha256": "c985ad647db01bf829b9f4d46a13cf8ecc8ebe5504a88484510b6fa92fc77f02"
+          "sha256": "25199473336812118c0e36f6e1e565d6da8868af73b45800ae905116d91f0bc1"
+        },
+        "src/export_opts.rs": {
+          "status": "identical",
+          "sha256": "5957fb276b28b3642c8c7331c4d1d2f8b047edf48e5b7c9a1d5faa9b0f7dc07b"
         },
         "src/features.rs": {
           "status": "patched",
-          "sha256": "bf26e195eb29ff2e42dba8efc2fc5ac6abc4b554b265f89d21e7feb8df9cf5d2",
-          "upstreamSha256": "3f899317472e9e5a2a875f0d7f2f2114a24af634ef3331fb5bc3213c1a0b4c25",
+          "sha256": "e7b28596a8d3e46eaba0f59ab071fcf0ce5317f5631f3b6005141d9ab376fad8",
+          "upstreamSha256": "dc98120a57f036ad66d899324563802c165637502df7502cd4ae00936d855b51",
           "patch": "core/forma-patches/forma-core/src/features.rs.patch",
           "reason": "Delegate symmetry point-on-surface and wall-thickness raycasts onto enhanced::bvh::MeshBvh."
         },
         "src/import.rs": {
           "status": "identical",
-          "sha256": "7cce92f11a1847ae58c1c81c1f8929f6ebfa435926687d69eb689fccfb82b3ae"
+          "sha256": "9d4d1f64596a26a5aeb5a6d20c7b692e4ec902073b87fb694892b7b39bab9a0c"
         },
         "src/instancing.rs": {
           "status": "identical",
-          "sha256": "98778e40d2edae02f95b5c9921981fbe8f5b744bab09903a448f4c1f7c26a7b8"
+          "sha256": "e8fa0caf934cfa5a0f8ed984561a1062f73f5f5cdb3b8e20b6a95c45856d9863"
         },
         "src/invariants.rs": {
           "status": "identical",
-          "sha256": "3dd415ac8fd8a6fab831c58781f06418de53321283f981da4cd5d0debcf01bb4"
+          "sha256": "36630201ca0b7541e49bfaa9876de31fff53694dcca5845cf171477830914768"
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "fb1d8ca3c398de3579a22ccf1ff40d8a9b084dd41a40f6b77c40858870cad4b9",
-          "upstreamSha256": "88adcc39dfe9eac64de7afb6b4d0e74b6c772766f5de37bec56adc2d54a88418",
+          "sha256": "3abf5a1c7028e857a329b3c0825994e75dcc5ea7bcf434af9e47f85d262c7d68",
+          "upstreamSha256": "c7f2ee6aa5c99a8927a51d19013a68311e2703f6c090b53ddb4806f0c85f7a53",
           "patch": "core/forma-patches/forma-core/src/lib.rs.patch",
           "reason": "Expose pub mod verify and pub mod enhanced overlays in forma-core crate root."
         },
@@ -166,19 +170,19 @@
         },
         "src/mesh.rs": {
           "status": "identical",
-          "sha256": "25fd76c04ed79ddeca4307962c9e54e29a7cd2143310cb60fec799d29b83883f"
+          "sha256": "cfee827ce6412b770cd94b9a4e65e8961d747db7f35a9f7e34004dc5471cca3c"
         },
         "src/ops.rs": {
           "status": "patched",
-          "sha256": "8c7a0769cb95ce8803f171287b8cd9ebb4e86ad120e9803035a67cacede11931",
-          "upstreamSha256": "e3591e5ed5f7bf0b5172f06b2da2c08173eb688093a1b0334b26d7c10512e5a7",
+          "sha256": "71e89642c2fd0178f3869c0b3bf8d45be91be8d373e7336b1d2f625e493c9354",
+          "upstreamSha256": "da8f9676ed18a66c6f4fcaecfd3fe5cea7ace9138f995547e2605eb3b0bf1394",
           "patch": "core/forma-patches/forma-core/src/ops.rs.patch",
           "reason": "Add repair_mesh, Taubin smooth, and bridge_face_loops topology operators."
         },
         "src/primitives.rs": {
           "status": "patched",
-          "sha256": "fb28f9532193f4d48f762de50a4b86cae66b4f4f6e9fc14253d6677cd0565295",
-          "upstreamSha256": "bd0a3c8e3b2ca18557240d35c273c53cd5d1113ff201f5865a985b260407a812",
+          "sha256": "dda9a874bad5049ec18f25cdeb719fc48b26f88a0a4fc92b1c9e7b1069dbc2e9",
+          "upstreamSha256": "81e181c66bef1012d7e40d524f7208087e76ea39e984b7182776407080932246",
           "patch": "core/forma-patches/forma-core/src/primitives.rs.patch",
           "reason": "Add make_loft_smooth, make_sheet_smooth, and profiled loft/sheet entrypoints (Prompt 31 D2/D4/D5)."
         },
@@ -191,12 +195,16 @@
         },
         "src/render.rs": {
           "status": "identical",
-          "sha256": "3199653bfc56f78f287cd562fae99e24c9f961f204cd1c8d5557808519fe9ca5"
+          "sha256": "593d40e8e55da9fcfde3d3f20ec12033603be5a2dea2b40a559b6f1c3ccf5b50"
+        },
+        "src/render/camera.rs": {
+          "status": "identical",
+          "sha256": "570f691f7c38919f6f430afeef0a11b3afa528086f1456b96a641309a6c830d6"
         },
         "src/scene.rs": {
           "status": "patched",
-          "sha256": "33ff8eb84d4ab2863e3ff262b04fa604b047c31b78d4055a0fc1ef0f1eb9af6e",
-          "upstreamSha256": "1dec14af61c0a928ff5c6e079c297c47b4a0401f1c9515dc389a87e05380d9ae",
+          "sha256": "915e9b91200202749a41d9ea242996bb55b8badfbda0780d7ca8e3baa6a634ed",
+          "upstreamSha256": "d0e9597cd2f5fff58b5afa467a95bca016d246c61d391344b9736f0488dc95ce",
           "patch": "core/forma-patches/forma-core/src/scene.rs.patch",
           "reason": "Add Scene.kernel_profile, OnceLock part BVH/surface_signals cache, and reuse cached BVHs in clearance/features/lint."
         },
@@ -209,26 +217,26 @@
         },
         "src/spatial.rs": {
           "status": "patched",
-          "sha256": "4068ed37d8ae0bbcd29f9f069f7a6a3fb4c743ef29b18c709e7a8a074334de30",
-          "upstreamSha256": "13340892b566d5b5cbe41bc4cec3a9c2e28aefd9a498c4650b4f566cbbc7f9d2",
+          "sha256": "467cda5de8c5934e316c3a16a1b78c2cec8ffdc97e03e9e868312e57331e9358",
+          "upstreamSha256": "bf07c0dc7674ce0a8b10aa6353747c24daa9b222e69fc2cb1f510d3bf6e85268",
           "patch": "core/forma-patches/forma-core/src/spatial.rs.patch",
           "reason": "Unify spatial clearance & contact queries onto enhanced::bvh::MeshBvh with cached BVH entrypoints."
         },
         "src/step_brep.rs": {
           "status": "identical",
-          "sha256": "fd2720d55930d7ce44f7988c63e67db427330980ba51b42a7f783de21353af0e"
+          "sha256": "26355f88c35691eb6794c670528ad043658e63e31eae3442549fee62e88e2599"
         },
         "src/units.rs": {
           "status": "identical",
-          "sha256": "edaac4872db5f9df07b2a821d49b053b5c8f526e60948068fa2934822cba1f2e"
+          "sha256": "e1d3fb392e61c9f0427ebe7f23a735136e1308e8d81da55d78607a27370252a0"
         },
         "src/uv.rs": {
           "status": "identical",
-          "sha256": "62b66678dec2ac85938c7c80b6a1b45c2295df57f0a8d6f9274456949351cb6e"
+          "sha256": "e3dfde9be6d56042e9d22301998bcbb33a2a59a1d2829b7f5cbc3915062df5bd"
         },
         "src/uv_policy.rs": {
           "status": "identical",
-          "sha256": "502810ff37e25ef231be7a24596c3a50ad07c1af93c37ac29b75b80ffb448561"
+          "sha256": "f68c964b08a6b621aa9693f0c988ce78ae6b08bab3df1c1d9505d9659d6085c4"
         },
         "src/verify.rs": {
           "status": "overlay",
@@ -245,7 +253,7 @@
         },
         "tests/clearance_fit.rs": {
           "status": "identical",
-          "sha256": "c5f04fffcc4f6f72a1e830cf0911650619e76e9ccd9361089f4ff46ed2998719"
+          "sha256": "7e46aaa84c6daee6d77d3a7c58eede84116ef12ad400d089bea12fb1d4b38c77"
         },
         "tests/enhanced_boolean_tests.rs": {
           "status": "overlay",
@@ -277,22 +285,22 @@
         },
         "tests/fuzz_invariants.rs": {
           "status": "patched",
-          "sha256": "268c3a69c41c09a5f99a4d59e64c326b8afc4ca97269ed589acc63db0cfe243d",
-          "upstreamSha256": "8774207dc2e1b1816544ed27b039be4605d8ba0fb2b508714c52eda44ea3cef5",
+          "sha256": "d8a13be41cc8a78b475f6bc63150a904ffaf46581c5466a5dd55c7c7a5c740b1",
+          "upstreamSha256": "147a6b6dfabbb0e87ba838582203fb9a0d70f461d3ee91458373f2c28079fb5c",
           "patch": "core/forma-patches/forma-core/tests/fuzz_invariants.rs.patch",
           "reason": "Align debug-mode per-chain timeout/limit to 60s so unoptimized Windows cargo test runs all 300 extreme-argument chains including seed 253 (~30s) without false hang."
         },
         "tests/issue_regressions.rs": {
           "status": "identical",
-          "sha256": "68db9abd9ab4889cba5b49c9ba5bed12e30a7f03b445ec04bd38b58f43ad5e94"
+          "sha256": "3e49c0e3a06dd53aa1aea95d69caf52791d77e531b172c0d55ce8762a5f86a97"
         },
         "tests/kernel_tests.rs": {
           "status": "identical",
-          "sha256": "fa16d3545138fdc6dc65aeee09fe75bf32cf28198f3a855f7232b7be39f36069"
+          "sha256": "fc3b5da8a9b6bf640374f733eefb4692948057d646523859d09a0813e473deb4"
         },
         "tests/mcp_ergonomics.rs": {
           "status": "identical",
-          "sha256": "380009c8edae66381e238595f0b5a90cb1791bb7875c0168caa73e548987341f"
+          "sha256": "8db45014f1817ce1457820267f146ca29f54c8cc679195e38c725a37711d9b7b"
         },
         "tests/obj_comments.rs": {
           "status": "identical",
@@ -313,7 +321,11 @@
         },
         "tests/units_export.rs": {
           "status": "identical",
-          "sha256": "d1f632f9222c663172a41e014dedb88df44ff5d38ad2a4755b9b5c9515505fab"
+          "sha256": "1c4333376ebf63600abb515734ac0718391a91a900a2afdd68a73ddf913d8325"
+        },
+        "tests/vertex_colors.rs": {
+          "status": "identical",
+          "sha256": "2ead4cb6cb2f59746073fcb0d258999bbd5e36a6d5e333c14599198920ae8c74"
         }
       }
     },
@@ -321,27 +333,27 @@
       "files": {
         "Cargo.toml": {
           "status": "identical",
-          "sha256": "4adc0a5094a09f1a49c5f2d46fe7010f1ebbc02b573e0709e300e7d8bfe7a6e0"
+          "sha256": "ccef77ab04a659b71f423a6977befc10c7bcab42f67052aa0f821b7542a1f244"
         },
         "examples/uv_oracle.rs": {
           "status": "identical",
-          "sha256": "12828b677e8b3a20b0082fdc2e47bb4b63e008e8b03594d50348c291d62aa689"
+          "sha256": "ad1129323b397baabefe85bb358f814bd45780a6bafcadcffb8b2b2c8576b7f1"
         },
         "src/compact.rs": {
           "status": "identical",
-          "sha256": "2aefcc2df15a35b619601f4160970df1bb42d7a8f776934a92e5f0790c427c6f"
+          "sha256": "fa904b2062ba1b6c54742f2d8b7be686db5153eb89c6a5c0961c6198dac98b5e"
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "db4885065a450d2f12f24d3e851992638832159a143eeea230084505e93ff0a8",
-          "upstreamSha256": "ff2b47ab15e1dc7d0218b7d71654e6b41e87557a9bfff4d854069c38ab7c2a00",
+          "sha256": "8bde6f65205e9731bb0b8490c9618113c3b892ff9a5c92047d49ec20ab059405",
+          "upstreamSha256": "6766b8f5a59f319fb8a69fec5234ec5d49c0c102df3f69c635202fb7f1485567",
           "patch": "core/forma-patches/forma-lang/src/lib.rs.patch",
-          "reason": "Expose pub mod session, pub mod workflow overlays and progressive topic hints for Forma evolution ops."
+          "reason": "Expose pub mod session, pub mod workflow overlays, keep forma-pipe/forma-dsl dialect aliases, point SPEC_PIPE_GBNF to grammar/forma_pipe.gbnf, and add progressive topic hints for Forma evolution ops."
         },
         "src/pipeline.rs": {
           "status": "patched",
-          "sha256": "cd590eb864a2dc74c7bae970e2d209098be5207a5d6b7ddf105c26eb7487da27",
-          "upstreamSha256": "3559c3a945101c4f2e8bf3d416e622cef0eadedb8703e339783baa1450396689",
+          "sha256": "5ee19206074861733f1ce5b6280f512dbeef52740968f814dc94fe8048639d18",
+          "upstreamSha256": "5809a9f1debb329e169520c8091fd40d4308cec73779b24eda6af67e1b001c30",
           "patch": "core/forma-patches/forma-lang/src/pipeline.rs.patch",
           "reason": "Wire Scene.kernel_profile to profiled loft/sheet/remesh entrypoints, evolution ops, and variable-profile/tapered sweep keywords."
         },
@@ -382,11 +394,19 @@
         },
         "tests/ergonomics_scent.rs": {
           "status": "identical",
-          "sha256": "b03440bbad855c6bec1f564b60e6a40ff4619d16f27b441857a7fccdc80fec89"
+          "sha256": "978be8466d6c86df2dcba3a2ef4a57e44475ca8cd42c5400a0cd4af0a7a09dfa"
+        },
+        "tests/export_pivot_smooth.rs": {
+          "status": "identical",
+          "sha256": "91ffd27928a8f8de3924d085987739903e3fff29fba214e21e41b4aa44f66f14"
+        },
+        "tests/expression_maths.rs": {
+          "status": "identical",
+          "sha256": "c89982eed06bc618ac1064b87a15aa19b42cb160ec406c78c26ffb7bed1337d1"
         },
         "tests/fuzz_expressiveness.rs": {
           "status": "identical",
-          "sha256": "6b4bfb76de95daa6a10951315f41c03a764b4453b71b2f0829b4af3a65b967b3"
+          "sha256": "dc48fc13dcfe86abbcb4572697c0ea401d79aedc5efc1048aab04f8d168b1631"
         },
         "tests/kernel_evolution_benchmarks.rs": {
           "status": "overlay",
@@ -395,11 +415,11 @@
         },
         "tests/lang_expressiveness.rs": {
           "status": "identical",
-          "sha256": "dc514d9326cff7c52c89bf7bda14607a2681ea354b31e4a4335b9480c5324dc5"
+          "sha256": "b92702ddbf1c3464146da1d2a59961238e5ecde61d128135ea2615731e21f9d4"
         },
         "tests/lint_critique.rs": {
           "status": "identical",
-          "sha256": "3e021ea0843c2142a762ac64bc9ce734ace01db863ba5fb887d6b58cda9775b2"
+          "sha256": "235b39484dc14c6835e88c31ca251f88d63f3db20fc59ed4d3ddaf0a4451a855"
         },
         "tests/prompt31_guards.rs": {
           "status": "overlay",
@@ -408,7 +428,7 @@
         },
         "tests/validation.rs": {
           "status": "identical",
-          "sha256": "8763df987ac722bc7e158c901a72a7ce4add11f81fe3ff34c81d9ca566075cb8"
+          "sha256": "22ee0e8d8b0444e1eed939eb28613c5a50a8e7027958b2edd39663dbce2a9f5f"
         }
       }
     },
@@ -417,7 +437,7 @@
         "Cargo.toml": {
           "status": "patched",
           "sha256": "f6cc149444cf7d907f04342de11986dee542b11b4b35dc386646e5ea13a462ac",
-          "upstreamSha256": "6e031b74470cd9bc2237fa03bd963e33c0fd2b5f5b60243bf2416ecd9a4b3203",
+          "upstreamSha256": "35ee3d92b2334a1a77d021212f9d03e9be8456c0b03acdcb3efeda155c3494bf",
           "patch": "core/forma-patches/forma-print/Cargo.toml.patch",
           "reason": "Drop [[bin]] forma-print entry because Aetheria vendors forma-print as library-only."
         },
@@ -427,11 +447,11 @@
         },
         "src/dfm.rs": {
           "status": "identical",
-          "sha256": "6347ec149b87b93b4e5b1909e7d14cc8292c4cf0af1669630bf822ff4fa63687"
+          "sha256": "ac29089a7a25c9a2744cc68010ea7687a5f91bf5507e1932058904492694305b"
         },
         "src/export_3mf.rs": {
           "status": "identical",
-          "sha256": "64e1e335281903ad1e97e53b0e12b50890b6d96f7fe0bcdfad0c3e7fade460ef"
+          "sha256": "572177d9cc2d02135aec6434e12e84c73a8446d911b1a6c8118be00ec595faf2"
         },
         "src/heatmap.rs": {
           "status": "identical",
@@ -439,8 +459,8 @@
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "0faa61f29a21466333cc732e92879e6dc0d9f61ee32a7795766c276e6c047c44",
-          "upstreamSha256": "25e90cbc820f04b812b7aac4b9703878ca99fe77de4b0a8e698a8ae027c384ac",
+          "sha256": "0227f0aca570955768ea14da64287e0294db9fda51c066cc45ee7977d442cae2",
+          "upstreamSha256": "63fd56a171731e268ab4d5426b9f3d7242a9b2be69b44dad84d7ead7df0bb70d",
           "patch": "core/forma-patches/forma-print/src/lib.rs.patch",
           "reason": "Drop pub mod mcp and gate wasm32-incompatible IO/render/export helpers under cfg(not(target_arch = \"wasm32\"))."
         },
@@ -454,26 +474,29 @@
         },
         "src/units.rs": {
           "status": "identical",
-          "sha256": "0719f5d7687c598f4b720cc9e312a3175644b0ec58bf31f653d7025e21881e0c"
+          "sha256": "6e2f26e92a546aa9e38fdc721275c6acc1d1131c514014e214e1521f50889b76"
         },
         "tests/library_pipeline.rs": {
           "status": "identical",
-          "sha256": "872fd11556ebfe2f9ef6df31cb5b8100845f3143d5a06bea5f22dd6cc8119343"
+          "sha256": "5844b6583a2c9ac7c7c3e7733c780dd1244dfe687e46f75dc5cf2050f1ef3f6c"
         }
       }
     },
     "forma-wasm": {
       "files": {
         "Cargo.toml": {
-          "status": "identical",
-          "sha256": "787c72f3df4939e26113efb3069694925818723f48518e3bb63913e6fb55b74f"
+          "status": "patched",
+          "sha256": "787c72f3df4939e26113efb3069694925818723f48518e3bb63913e6fb55b74f",
+          "upstreamSha256": "30bc3c0301e1f93d2fbb7ce8bb560b0e791ab16a7b4531c60d70bafe2dab16c9",
+          "patch": "core/forma-patches/forma-wasm/Cargo.toml.patch",
+          "reason": "Keep local Forma description on vendored forma-wasm crate."
         },
         "src/lib.rs": {
           "status": "patched",
-          "sha256": "c843ebad618b788439cfa4abc3afb50d3c516d699673106f46972953f726310b",
-          "upstreamSha256": "45190c170966ce1282cba92456e5c8d628b435943b743b7b5e9745e013ef18b3",
+          "sha256": "c38cf96f8027210e8fd731aac05633c45f25ab4acfde91ef73d45958dcce4799",
+          "upstreamSha256": "0064fc39774c19911c6e145e91c2d63b2d09a1921b7bb2ecd615e90e0a9cb613",
           "patch": "core/forma-patches/forma-wasm/src/lib.rs.patch",
-          "reason": "Add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI."
+          "reason": "Preserve forma_* C-ABI export names and add forma_session_verify_quality, forma_session_verify_against, and forma_session_set_profile exports on top of upstream WASM FFI."
         }
       }
     }

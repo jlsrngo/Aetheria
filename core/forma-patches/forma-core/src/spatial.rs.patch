@@ -1,5 +1,5 @@
 diff --git a/crates/forma-core/src/spatial.rs b/crates/forma-core/src/spatial.rs
-index 520b16a..ca319b0 100644
+index 9232687..4dbe78d 100644
 --- a/crates/forma-core/src/spatial.rs
 +++ b/crates/forma-core/src/spatial.rs
 @@ -3,10 +3,10 @@
@@ -401,7 +401,7 @@ index 520b16a..ca319b0 100644
 +    let tris_b = bvh_b.tris();
 +    let (d2, pa, pb) = closest_surfaces_with_bvh(tris_a, bvh_b, &bbb);
      let scale = bba.size().len().max(bbb.size().len()).max(1e-12);
-     let contact_eps = (1e-5 * scale).min(1e-5);
+     let contact_eps = 1e-12 * scale;
      let contact_eps2 = contact_eps * contact_eps;
 @@ -585,7 +351,7 @@ pub fn clearance(a: &PolyMesh, b: &PolyMesh) -> ClearanceReport {
      let aabb_strictly_overlaps = ov_x > flush_eps && ov_y > flush_eps && ov_z > flush_eps;

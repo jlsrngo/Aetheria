@@ -1,5 +1,5 @@
 diff --git a/crates/forma-lang/src/lib.rs b/crates/forma-lang/src/lib.rs
-index 052c490..a837073 100644
+index 0a4cc55..95c61cb 100644
 --- a/crates/forma-lang/src/lib.rs
 +++ b/crates/forma-lang/src/lib.rs
 @@ -7,6 +7,8 @@
@@ -9,9 +9,29 @@ index 052c490..a837073 100644
 +pub mod session;
 +pub mod workflow;
  
- use forma_core::{Observation, Scene};
- #[cfg(not(target_arch = "wasm32"))]
-@@ -98,7 +100,9 @@ Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,d
+ use forma_core::{Observation, Scene, SceneError};
+ use std::fmt;
+@@ -75,8 +77,8 @@ pub enum Dialect {
+ impl Dialect {
+     pub fn parse_name(s: &str) -> Result<Self, String> {
+         match s.to_lowercase().as_str() {
+-            "pipe" | "sculta-pipe" | "a" | "default" => Ok(Self::Pipe),
+-            "compact" | "dsl" | "sculta-dsl" | "b" => Ok(Self::Compact),
++            "pipe" | "forma-pipe" | "sculta-pipe" | "a" | "default" => Ok(Self::Pipe),
++            "compact" | "dsl" | "forma-dsl" | "sculta-dsl" | "b" => Ok(Self::Compact),
+             _ => Err(format!("unknown dialect '{s}' (use 'pipe' or 'compact')")),
+         }
+     }
+@@ -153,7 +155,7 @@ pub fn is_invariant_violation_err(err: &str) -> bool {
+ }
+ 
+ /// Formal GBNF grammar for zero-syntax-error constrained decoding (llama.cpp / XGrammar / vLLM).
+-pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/sculta_pipe.gbnf");
++pub const SPEC_PIPE_GBNF: &str = include_str!("../../../grammar/forma_pipe.gbnf");
+ 
+ /// Concise reference for Sculta-Pipe (~485 o200k tokens).
+ /// Keeps core MCP tool schemas strictly under 800 tokens; advanced topics load on demand via `spec_topic`.
+@@ -174,7 +176,9 @@ Topics (inspect): deform(solidify,deform) curves(bezier,nurbs,sweep) uv(unwrap,d
  pub fn op_usage_hint(name: &str) -> Option<&'static str> {
      match name {
          "solidify" => Some("solidify(t, offset=-1.0, open_top=false)"),

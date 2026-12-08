@@ -1,15 +1,17 @@
 diff --git a/crates/forma-print/Cargo.toml b/crates/forma-print/Cargo.toml
-index 3f6f95b..c909f2b 100644
+index 13ed49c..c909f2b 100644
 --- a/crates/forma-print/Cargo.toml
 +++ b/crates/forma-print/Cargo.toml
-@@ -6,10 +6,6 @@ rust-version.workspace = true
+@@ -4,11 +4,7 @@ version = "0.4.2"
+ edition = "2021"
+ rust-version.workspace = true
  license = "GPL-3.0-or-later"
- description = "Opt-in 3D printing DFM audit, orientation, heatmap, and slicer-ready .3mf/.step addon for Forma"
- 
+-description = "Opt-in 3D printing DFM audit, orientation, heatmap, and slicer-ready .3mf/.step addon for Sculta"
+-
 -[[bin]]
 -name = "forma-print"
 -path = "src/main.rs"
--
++description = "Opt-in 3D printing DFM audit, orientation, heatmap, and slicer-ready .3mf/.step addon for Forma"
+ 
  [dependencies]
  forma-core = { path = "../forma-core" }
- forma-lang = { path = "../forma-lang" }

@@ -1,0 +1,77 @@
+name: Upstream Watch (Dry-Run)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repo:
+        description: "Source ID to watch (leave empty for all)"
+        required: false
+        default: ""
+      deep_compare:
+        description: "Run read-only fetch + diff/conflict compare"
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  watch:
+    name: Validate Manifests & Watch Upstream Refs
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Validate upstream manifests and forma-sync ledger
+        run: node scripts/upstream-manager.mjs --validate
+
+      - name: Run upstream-manager unit tests
+        run: node --test scripts/upstream-manager.test.mjs
+
+      - name: Dry-run watch (and optional deep compare)
+        shell: bash
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARGS=(--watch --out scratch/upstream-watch-report.json)
+          if [ -n "${{ inputs.repo }}" ]; then
+            ARGS+=(--repo "${{ inputs.repo }}")
+          fi
+          if [ "${{ inputs.deep_compare }}" = "true" ]; then
+            ARGS+=(--compare --fetch)
+          fi
+          node scripts/upstream-manager.mjs "${ARGS[@]}"
+
+      - name: Summarize watch status
+        shell: bash
+        run: |
+          node -e '
+            const fs = require("fs");
+            const r = JSON.parse(fs.readFileSync("scratch/upstream-watch-report.json", "utf8"));
+            const lines = [
+              "### Upstream Watch Report (Dry-Run)",
+              "",
+              "| Source | Status | Ahead | Pinned SHA | Latest SHA | Tag | Latest Commit |",
+              "|---|---|---|---|---|---|---|",
+              ...(r.watch || []).map((w) => {
+                const ahead = typeof w.aheadBy === "number" ? `+${w.aheadBy}` : w.status === "up-to-date" ? "0" : "-";
+                const top = w.newCommits && w.newCommits[0] ? `${w.newCommits[0].sha}: ${w.newCommits[0].subject}` : "-";
+                return `| \`${w.id}\` | ${w.status} | ${ahead} | \`${w.pinnedSha.slice(0, 7)}\` | \`${(w.latestSha || "n/a").slice(0, 7)}\` | ${w.latestTag || "-"} | ${top.replace(/\|/g, "\\|")} |`;
+              }),
+            ];
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, lines.join("\n") + "\n");
+          '
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: upstream-watch-report
+          path: scratch/upstream-watch-report.json
+          retention-days: 14
