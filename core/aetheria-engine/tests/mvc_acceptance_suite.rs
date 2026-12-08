@@ -161,6 +161,21 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         head_yaw_diff > 0.35,
         "AT-06 look_at must visibly rotate head bone (rad={head_yaw_diff:.4})"
     );
+    let neck_yaw_diff = f_end.poses["neck"].world_rot.angle_between(f0.poses["neck"].world_rot);
+    assert!(
+        neck_yaw_diff > 0.12,
+        "AT-06 look_at must articulate neck alongside head (rad={neck_yaw_diff:.4})"
+    );
+    let knee_walk_rot = f_walk.poses["shin_l"].world_rot.angle_between(f0.poses["shin_l"].world_rot);
+    assert!(
+        knee_walk_rot > 0.15,
+        "AT-05 walk must articulate shin_l knee flexion rather than straight-leg pendulum (rad={knee_walk_rot:.4})"
+    );
+    let ankle_walk_rot = f_walk.poses["foot_l"].world_rot.angle_between(f0.poses["foot_l"].world_rot);
+    assert!(
+        ankle_walk_rot > 0.08,
+        "AT-05 walk must articulate foot_l ankle pitch (rad={ankle_walk_rot:.4})"
+    );
 
     // AT-07: Physics (Jolt pure-Rust adapter) enforces gravity, ground contact, obstacle collision,
     // AND feeds authoritative ground height & travel back into evaluated character poses & mesh.
@@ -377,4 +392,16 @@ fn mvc_acceptance_at01_through_at10_and_at12_single_humanoid_pipeline() {
         .expect("AT-12 re-import exported GLB");
     assert!(!reimported.meshes.is_empty(), "AT-12 re-imported GLB must have meshes");
     assert!(!reimported.skins.is_empty(), "AT-12 re-imported GLB must preserve skeleton skin");
+
+    // MVC §2.1 & §3: Natural-language prompt planner builds customized UnifiedScene + ActionSequence
+    let (prompted, pseq) = UnifiedScene::build_from_prompt(
+        "knight in blue cloak with silver hair walking forward, squatting, and raising hand",
+        Some("mvc_prompt_knight"),
+    )
+    .expect("MVC prompt planner build");
+    assert!(pseq.sequence.len() >= 3, "prompt must compile walk+squat+raise_hand sequence");
+    let p_hygiene = prompted.lint_rig_hygiene().expect("prompted rig hygiene");
+    assert!(p_hygiene.passed, "prompted rig hygiene failed: {:?}", p_hygiene.issues);
+    let p_frame = prompted.evaluate_at(1.2).expect("prompted evaluate");
+    assert!(p_frame.parts.len() >= 17);
 }

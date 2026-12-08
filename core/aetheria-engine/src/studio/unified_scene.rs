@@ -636,6 +636,441 @@ impl UnifiedScene {
         Ok(scene)
     }
 
+    /// Builds a full [`UnifiedScene`] from ANY domain-agnostic [`ConstructionIr`] (humanoid or arbitrary
+    /// creature/prop), automatically generating a proportional `RigSystem`, binding every entity mesh,
+    /// synthesizing a Material Core document when `material_doc_json` is omitted, enabling Jolt ground
+    /// physics at the scene floor, and attaching XPBD cloth to any cloth/cloak/cape/skirt parts.
+    pub fn from_construction_ir_with_auto_rig_and_materials(
+        ir: &ConstructionIr,
+        material_doc_json: Option<&str>,
+    ) -> Result<Self, String> {
+        let mut scene = Self::from_construction_ir(ir)?;
+        let meshes = scene.collect_poly_meshes()?;
+
+        // Compute overall scene bounds
+        let mut min_z = f64::INFINITY;
+        let mut max_z = f64::NEG_INFINITY;
+        for ent in scene.entities.values() {
+            min_z = min_z.min(ent.bounds.0[2]);
+            max_z = max_z.max(ent.bounds.1[2]);
+        }
+        if !min_z.is_finite() {
+            min_z = 0.0;
+            max_z = 1.75;
+        }
+        let h = (max_z - min_z).max(0.4) as f32;
+        let z0 = min_z as f32;
+
+        // Detect whether components target standard humanoid rig groups
+        const HUMANOID_BONES: &[&str] = &[
+            "root", "pelvis", "spine", "chest", "neck", "head",
+            "shoulder_l", "arm_l", "shoulder_r", "arm_r",
+            "thigh_l", "shin_l", "foot_l", "thigh_r", "shin_r", "foot_r",
+        ];
+        let uses_humanoid_groups = scene.entities.values().any(|e| {
+            e.rig_group
+                .as_deref()
+                .is_some_and(|g| HUMANOID_BONES.contains(&g))
+        });
+
+        let mut rig = RigSystem::new();
+        if uses_humanoid_groups {
+            let s = h / 1.76;
+            let z = |v: f32| z0 + v * s;
+            let add_b = |rig: &mut RigSystem, id: &str, parent: Option<&str>, hd: Vec3, tl: Vec3| {
+                let _ = rig.skeleton.add_bone(rig_core::RigBone::new(
+                    id,
+                    parent.map(ToString::to_string),
+                    hd,
+                    tl,
+                ));
+            };
+            add_b(&mut rig, "root", None, Vec3::new(0.0, 0.0, z(0.0)), Vec3::new(0.0, 0.0, z(0.86)));
+            add_b(&mut rig, "pelvis", Some("root"), Vec3::new(0.0, 0.0, z(0.86)), Vec3::new(0.0, 0.0, z(0.98)));
+            add_b(&mut rig, "spine", Some("pelvis"), Vec3::new(0.0, 0.0, z(0.98)), Vec3::new(0.0, 0.0, z(1.18)));
+            add_b(&mut rig, "chest", Some("spine"), Vec3::new(0.0, 0.0, z(1.18)), Vec3::new(0.0, 0.0, z(1.41)));
+            add_b(&mut rig, "neck", Some("chest"), Vec3::new(0.0, 0.0, z(1.41)), Vec3::new(0.0, 0.0, z(1.52)));
+            add_b(&mut rig, "head", Some("neck"), Vec3::new(0.0, 0.0, z(1.52)), Vec3::new(0.0, 0.0, z(1.76)));
+            add_b(&mut rig, "shoulder_l", Some("chest"), Vec3::new(0.0, 0.0, z(1.38)), Vec3::new(-0.22 * s, 0.0, z(1.38)));
+            add_b(&mut rig, "arm_l", Some("shoulder_l"), Vec3::new(-0.26 * s, 0.0, z(1.38)), Vec3::new(-0.26 * s, 0.0, z(0.84)));
+            add_b(&mut rig, "shoulder_r", Some("chest"), Vec3::new(0.0, 0.0, z(1.38)), Vec3::new(0.22 * s, 0.0, z(1.38)));
+            add_b(&mut rig, "arm_r", Some("shoulder_r"), Vec3::new(0.26 * s, 0.0, z(1.38)), Vec3::new(0.26 * s, 0.0, z(0.84)));
+            add_b(&mut rig, "thigh_l", Some("pelvis"), Vec3::new(-0.11 * s, 0.0, z(0.86)), Vec3::new(-0.11 * s, 0.0, z(0.45)));
+            add_b(&mut rig, "shin_l", Some("thigh_l"), Vec3::new(-0.11 * s, 0.0, z(0.45)), Vec3::new(-0.11 * s, 0.0, z(0.08)));
+            add_b(&mut rig, "foot_l", Some("shin_l"), Vec3::new(-0.11 * s, 0.0, z(0.08)), Vec3::new(-0.11 * s, 0.12 * s, z(0.02)));
+            add_b(&mut rig, "thigh_r", Some("pelvis"), Vec3::new(0.11 * s, 0.0, z(0.86)), Vec3::new(0.11 * s, 0.0, z(0.45)));
+            add_b(&mut rig, "shin_r", Some("thigh_r"), Vec3::new(0.11 * s, 0.0, z(0.45)), Vec3::new(0.11 * s, 0.0, z(0.08)));
+            add_b(&mut rig, "foot_r", Some("shin_r"), Vec3::new(0.11 * s, 0.0, z(0.08)), Vec3::new(0.11 * s, 0.12 * s, z(0.02)));
+
+            for id in &scene.build_order {
+                let Some(poly) = meshes.get(id) else { continue };
+                let rg = scene
+                    .entities
+                    .get(id)
+                    .and_then(|e| e.rig_group.as_deref())
+                    .unwrap_or("chest");
+                let binding = match rg {
+                    "chest" | "torso" => bind_forma_mesh_auto(
+                        id,
+                        poly,
+                        &rig.skeleton,
+                        Some(&["pelvis".into(), "spine".into(), "chest".into()]),
+                        2.0,
+                    )?,
+                    "pelvis" => bind_forma_mesh_auto(
+                        id,
+                        poly,
+                        &rig.skeleton,
+                        Some(&["pelvis".into(), "thigh_l".into(), "thigh_r".into()]),
+                        2.0,
+                    )?,
+                    "thigh_l" | "shin_l" => bind_forma_mesh_auto(
+                        id,
+                        poly,
+                        &rig.skeleton,
+                        Some(&["thigh_l".into(), "shin_l".into()]),
+                        2.0,
+                    )?,
+                    "thigh_r" | "shin_r" => bind_forma_mesh_auto(
+                        id,
+                        poly,
+                        &rig.skeleton,
+                        Some(&["thigh_r".into(), "shin_r".into()]),
+                        2.0,
+                    )?,
+                    "arm_l" | "shoulder_l" => bind_forma_mesh_auto(
+                        id,
+                        poly,
+                        &rig.skeleton,
+                        Some(&["shoulder_l".into(), "arm_l".into()]),
+                        2.0,
+                    )?,
+                    "arm_r" | "shoulder_r" => bind_forma_mesh_auto(
+                        id,
+                        poly,
+                        &rig.skeleton,
+                        Some(&["shoulder_r".into(), "arm_r".into()]),
+                        2.0,
+                    )?,
+                    other if rig.skeleton.bones.contains_key(other) => {
+                        bind_forma_mesh_rigid(id, poly, &rig.skeleton, other)?
+                    }
+                    _ => bind_forma_mesh_rigid(id, poly, &rig.skeleton, "chest")?,
+                };
+                rig.bindings.insert(id.clone(), binding);
+            }
+        } else {
+            // Domain-agnostic arbitrary skeletal hierarchy synthesized from entity bounds & parent links.
+            let _ = rig.skeleton.add_bone(rig_core::RigBone::new(
+                "root",
+                None,
+                Vec3::new(0.0, 0.0, z0),
+                Vec3::new(0.0, 0.0, z0 + (h * 0.25).max(0.1)),
+            ));
+            for id in &scene.build_order {
+                let Some(ent) = scene.entities.get(id) else { continue };
+                let parent_bone = ent
+                    .parent_id
+                    .as_deref()
+                    .filter(|pid| rig.skeleton.bones.contains_key(*pid))
+                    .unwrap_or("root");
+                let mn = ent.bounds.0;
+                let mx = ent.bounds.1;
+                let cx = ((mn[0] + mx[0]) * 0.5) as f32;
+                let cy = ((mn[1] + mx[1]) * 0.5) as f32;
+                let head = Vec3::new(cx, cy, mn[2] as f32);
+                let mut tail = Vec3::new(cx, cy, mx[2] as f32);
+                if (tail - head).length() < 0.04 {
+                    tail = head + Vec3::new(0.0, 0.0, 0.12);
+                }
+                let _ = rig.skeleton.add_bone(rig_core::RigBone::new(
+                    id.clone(),
+                    Some(parent_bone.to_string()),
+                    head,
+                    tail,
+                ));
+                if let Some(poly) = meshes.get(id) {
+                    let b = bind_forma_mesh_rigid(id, poly, &rig.skeleton, id)?;
+                    rig.bindings.insert(id.clone(), b);
+                }
+            }
+        }
+        scene.rig = Some(rig);
+
+        // Synthesize or apply Material Core PBR document
+        if let Some(doc_str) = material_doc_json {
+            scene.set_material_doc(doc_str)?;
+        } else {
+            let mut mat_entries = serde_json::Map::new();
+            for (mname, spec) in &ir.materials {
+                let preset = if spec.metallic > 0.55 {
+                    "anisotropic_alloy"
+                } else if mname.contains("skin") || mname.contains("face") {
+                    "matte_subsurface"
+                } else if mname.contains("hair") {
+                    "anisotropic_fiber"
+                } else if mname.contains("cloak") || mname.contains("cape") || mname.contains("cloth") {
+                    "draped_weave"
+                } else if mname.contains("shoe") || mname.contains("leather") || mname.contains("boot") {
+                    "pebbled_hide"
+                } else if mname.contains("eye") || mname.contains("gem") {
+                    "veined_mineral"
+                } else {
+                    "woven_plain"
+                };
+                mat_entries.insert(
+                    format!("m_{mname}"),
+                    serde_json::json!({
+                        "preset": preset,
+                        "params": {
+                            "base_color": [spec.color[0] as f32, spec.color[1] as f32, spec.color[2] as f32]
+                        }
+                    }),
+                );
+            }
+            if mat_entries.is_empty() {
+                mat_entries.insert(
+                    "m_default".into(),
+                    serde_json::json!({
+                        "preset": "woven_plain",
+                        "params": { "base_color": [0.72, 0.74, 0.78] }
+                    }),
+                );
+            }
+            let mut bindings = Vec::new();
+            for id in &scene.build_order {
+                let mkey = scene
+                    .entities
+                    .get(id)
+                    .and_then(|e| e.material_id.as_deref())
+                    .map(|m| format!("m_{m}"))
+                    .filter(|k| mat_entries.contains_key(k))
+                    .unwrap_or_else(|| mat_entries.keys().next().cloned().unwrap_or_else(|| "m_default".into()));
+                bindings.push(serde_json::json!({
+                    "select": { "part": id },
+                    "material": mkey
+                }));
+            }
+            let auto_mat_doc = serde_json::json!({
+                "version": 1,
+                "materials": mat_entries,
+                "bindings": bindings
+            });
+            scene.set_material_doc(&auto_mat_doc.to_string())?;
+        }
+
+        scene.enable_jolt_ground_physics(z0);
+
+        // Auto-attach cloth entities for any cloth/cloak/cape/skirt roles
+        let cloth_candidates: Vec<(String, String)> = scene
+            .entities
+            .values()
+            .filter(|e| {
+                let r = e.role.to_ascii_lowercase();
+                let id_l = e.id.to_ascii_lowercase();
+                r.contains("cloth")
+                    || r.contains("cloak")
+                    || r.contains("cape")
+                    || r.contains("skirt")
+                    || id_l.contains("cloak")
+                    || id_l.contains("cape")
+            })
+            .map(|e| {
+                let pbone = e
+                    .rig_group
+                    .clone()
+                    .filter(|g| {
+                        scene
+                            .rig
+                            .as_ref()
+                            .is_some_and(|r| r.skeleton.bones.contains_key(g))
+                    })
+                    .unwrap_or_else(|| "chest".to_string());
+                (e.id.clone(), pbone)
+            })
+            .collect();
+        for (cid, pbone) in cloth_candidates {
+            let _ = scene.attach_cloth_entity(&cid, &pbone, 0.20)?;
+        }
+
+        Ok(scene)
+    }
+
+    /// Deterministic natural-language prompt planner -> customized `ConstructionIr` + `CharacterActionSequence`
+    /// -> full [`UnifiedScene`] (`MVC §2.1 & §3`).
+    pub fn build_from_prompt(
+        prompt: &str,
+        object_id: Option<&str>,
+    ) -> Result<(Self, CharacterActionSequence), String> {
+        let lower = prompt.to_ascii_lowercase();
+        let obj_id = object_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or("prompted_character")
+            .to_string();
+
+        let pick_color = |default: [f64; 3], keywords: &[(&str, [f64; 3])]| -> [f64; 3] {
+            for &(kw, col) in keywords {
+                if lower.contains(kw) {
+                    return col;
+                }
+            }
+            default
+        };
+
+        let cloak_col = pick_color(
+            [0.62, 0.18, 0.22],
+            &[
+                ("blue cloak", [0.16, 0.30, 0.68]),
+                ("blue cape", [0.16, 0.30, 0.68]),
+                ("green cloak", [0.16, 0.48, 0.26]),
+                ("gold cloak", [0.82, 0.64, 0.18]),
+                ("white cloak", [0.88, 0.89, 0.92]),
+                ("black cloak", [0.10, 0.11, 0.14]),
+                ("red", [0.72, 0.14, 0.18]),
+            ],
+        );
+        let shirt_col = pick_color(
+            [0.15, 0.16, 0.19],
+            &[
+                ("white shirt", [0.88, 0.89, 0.91]),
+                ("blue shirt", [0.18, 0.36, 0.68]),
+                ("red shirt", [0.68, 0.16, 0.18]),
+                ("green shirt", [0.18, 0.46, 0.28]),
+                ("armor", [0.58, 0.62, 0.68]),
+            ],
+        );
+        let hair_col = pick_color(
+            [0.12, 0.11, 0.14],
+            &[
+                ("blonde", [0.86, 0.74, 0.36]),
+                ("silver hair", [0.82, 0.84, 0.88]),
+                ("white hair", [0.90, 0.91, 0.94]),
+                ("red hair", [0.68, 0.20, 0.14]),
+                ("blue hair", [0.18, 0.38, 0.78]),
+            ],
+        );
+        let metallic_shirt = if lower.contains("armor") || lower.contains("knight") || lower.contains("mecha") {
+            0.78
+        } else {
+            0.03
+        };
+
+        let mut scene = Self::build_canonical_humanoid(&obj_id)?;
+        // Apply prompted palette updates directly to Forma parts & Material Core document
+        let patch_part_color = |session: &mut FormaSession, part: &str, rgb: [f64; 3], metallic: f32| -> Result<(), String> {
+            let poly = session.get_poly_part(part)?;
+            let mut cloned = (*poly).clone();
+            for m in &mut cloned.materials {
+                m.color = [rgb[0] as f32, rgb[1] as f32, rgb[2] as f32, 1.0];
+                m.metallic = metallic;
+            }
+            session.set_poly_part(part, cloned)?;
+            Ok(())
+        };
+        patch_part_color(&mut scene.session, "cloak", cloak_col, 0.02)?;
+        patch_part_color(&mut scene.session, "shirt", shirt_col, metallic_shirt)?;
+        patch_part_color(&mut scene.session, "hair", hair_col, 0.05)?;
+
+        let shirt_preset = if metallic_shirt > 0.5 { "anisotropic_alloy" } else { "woven_plain" };
+        let mat_doc = serde_json::json!({
+            "version": 1,
+            "materials": {
+                "m_skin": { "preset": "matte_subsurface", "params": { "base_color": [0.84, 0.56, 0.42] } },
+                "m_eyes": { "preset": "veined_mineral", "params": { "base_color": [0.07, 0.16, 0.34] } },
+                "m_hair": { "preset": "anisotropic_fiber", "params": { "base_color": [hair_col[0] as f32, hair_col[1] as f32, hair_col[2] as f32] } },
+                "m_shirt": { "preset": shirt_preset, "params": { "base_color": [shirt_col[0] as f32, shirt_col[1] as f32, shirt_col[2] as f32] } },
+                "m_pants": { "preset": "woven_plain", "params": { "base_color": [0.10, 0.22, 0.48] } },
+                "m_shoes": { "preset": "pebbled_hide", "params": { "base_color": [0.82, 0.82, 0.85] } },
+                "m_cloak": { "preset": "draped_weave", "params": { "base_color": [cloak_col[0] as f32, cloak_col[1] as f32, cloak_col[2] as f32] } }
+            },
+            "bindings": [
+                { "select": { "part": "head" }, "material": "m_skin" },
+                { "select": { "part": "eye_l" }, "material": "m_eyes" },
+                { "select": { "part": "eye_r" }, "material": "m_eyes" },
+                { "select": { "part": "neck" }, "material": "m_skin" },
+                { "select": { "part": "torso" }, "material": "m_skin" },
+                { "select": { "part": "arm_l" }, "material": "m_skin" },
+                { "select": { "part": "arm_r" }, "material": "m_skin" },
+                { "select": { "part": "hand_l" }, "material": "m_skin" },
+                { "select": { "part": "hand_r" }, "material": "m_skin" },
+                { "select": { "part": "hair" }, "material": "m_hair" },
+                { "select": { "part": "shirt" }, "material": "m_shirt" },
+                { "select": { "part": "pants" }, "material": "m_pants" },
+                { "select": { "part": "leg_l" }, "material": "m_pants" },
+                { "select": { "part": "leg_r" }, "material": "m_pants" },
+                { "select": { "part": "foot_l" }, "material": "m_shoes" },
+                { "select": { "part": "foot_r" }, "material": "m_shoes" },
+                { "select": { "part": "cloak" }, "material": "m_cloak" }
+            ]
+        });
+        scene.set_material_doc(&mat_doc.to_string())?;
+
+        // Parse action verbs in chronological order from natural-language prompt
+        fn push_step(
+            steps: &mut Vec<CharacterActionStep>,
+            t: &mut f32,
+            action: CharacterActionKind,
+            dur: f32,
+            speed: Option<f32>,
+            dir: Option<[f32; 3]>,
+            tgt: Option<[f32; 3]>,
+        ) {
+            steps.push(CharacterActionStep {
+                action,
+                start: *t,
+                end: *t + dur,
+                direction: dir,
+                speed,
+                target_direction: tgt,
+            });
+            *t += dur;
+        }
+        let mut steps: Vec<CharacterActionStep> = Vec::new();
+        let mut t = 0.0f32;
+
+        if lower.contains("run") || lower.contains("sprint") || lower.contains("lari") {
+            push_step(&mut steps, &mut t, CharacterActionKind::Run, 1.6, Some(2.2), Some([0.0, 1.0, 0.0]), None);
+        } else if lower.contains("walk") || lower.contains("jalan") {
+            push_step(&mut steps, &mut t, CharacterActionKind::Walk, 1.8, Some(1.15), Some([0.0, 1.0, 0.0]), None);
+        }
+        if lower.contains("turn") || lower.contains("putar") {
+            push_step(&mut steps, &mut t, CharacterActionKind::Turn, 0.8, None, None, None);
+        }
+        if lower.contains("squat") || lower.contains("jongkok") {
+            push_step(&mut steps, &mut t, CharacterActionKind::Squat, 1.1, None, None, None);
+        }
+        if lower.contains("bend") || lower.contains("bow") || lower.contains("membungkuk") {
+            push_step(&mut steps, &mut t, CharacterActionKind::Bend, 1.0, None, None, None);
+        }
+        if lower.contains("stop") || lower.contains("berhenti") {
+            push_step(&mut steps, &mut t, CharacterActionKind::Stop, 0.5, None, None, None);
+        }
+        if lower.contains("look around") || lower.contains("menoleh") {
+            push_step(&mut steps, &mut t, CharacterActionKind::LookAround, 1.2, None, None, None);
+        } else if lower.contains("look") || lower.contains("lihat") {
+            push_step(&mut steps, &mut t, CharacterActionKind::LookAt, 0.9, None, None, Some([1.0, 0.1, 0.3]));
+        }
+        if lower.contains("wave") || lower.contains("waving") || lower.contains("rais") || lower.contains("angkat tangan") || lower.contains("melambai") {
+            push_step(&mut steps, &mut t, CharacterActionKind::RaiseHand, 0.9, None, None, None);
+        }
+        if steps.is_empty() {
+            push_step(&mut steps, &mut t, CharacterActionKind::Idle, 0.6, None, None, None);
+            push_step(&mut steps, &mut t, CharacterActionKind::Walk, 1.6, Some(1.1), Some([0.0, 1.0, 0.0]), None);
+            push_step(&mut steps, &mut t, CharacterActionKind::Stop, 0.5, None, None, None);
+            push_step(&mut steps, &mut t, CharacterActionKind::LookAt, 0.7, None, None, Some([1.0, 0.0, 0.25]));
+            push_step(&mut steps, &mut t, CharacterActionKind::RaiseHand, 0.6, None, None, None);
+        }
+
+        let seq = CharacterActionSequence {
+            actor: obj_id,
+            duration: t.max(1.0),
+            sequence: steps,
+        };
+        let _ = scene.apply_character_action_sequence(&seq)?;
+        Ok((scene, seq))
+    }
+
     /// Compiles a semantic [`CharacterActionSequence`] (`idle`, `walk`, `run`, `turn`, `look_at`,
     /// `look_around`, `raise_hand`, `bend`, `squat`, `stop`) into a canonical `aetheria.universal-motion/v1`
     /// `SimulationWorld` timeline with root motion, contralateral limb swing, smooth blending, and easing.
@@ -682,6 +1117,12 @@ impl UnifiedScene {
                 CharacterActionKind::Idle => {
                     push_op("chest", t0, mid, "rotate", [2.5, 0.0, 0.0], "in_out_sine");
                     push_op("chest", mid, t1, "rotate", [-2.5, 0.0, 0.0], "in_out_sine");
+                    push_op("neck", t0, mid, "rotate", [-1.5, 0.0, 0.0], "in_out_sine");
+                    push_op("neck", mid, t1, "rotate", [1.5, 0.0, 0.0], "in_out_sine");
+                    push_op("shoulder_l", t0, mid, "rotate", [0.0, 2.0, 0.0], "in_out_sine");
+                    push_op("shoulder_l", mid, t1, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
+                    push_op("shoulder_r", t0, mid, "rotate", [0.0, -2.0, 0.0], "in_out_sine");
+                    push_op("shoulder_r", mid, t1, "rotate", [0.0, 2.0, 0.0], "in_out_sine");
                 }
                 CharacterActionKind::Walk | CharacterActionKind::Run => {
                     let is_run = matches!(act.action, CharacterActionKind::Run);
@@ -706,6 +1147,9 @@ impl UnifiedScene {
                     root_pos = next_pos;
 
                     let amp = if is_run { 44.0 } else { 28.0 };
+                    let knee_amp = if is_run { 62.0 } else { 36.0 };
+                    let ankle_amp = if is_run { 22.0 } else { 14.0 };
+                    let pelvis_yaw = if is_run { 10.0 } else { 6.0 };
                     let cycles = ((seg_len * spd * 1.4).round() as usize).clamp(1, 8);
                     let step_dt = seg_len / (cycles as f32 * 2.0);
                     for c in 0..cycles {
@@ -713,11 +1157,31 @@ impl UnifiedScene {
                         let c1 = c0 + step_dt;
                         let c2 = c1 + step_dt;
                         let sign = if c % 2 == 0 { 1.0 } else { -1.0 };
-                        // Contralateral leg + arm swing returning smoothly toward neutral
+                        // Pelvis counter-twist + subtle hip bob
+                        push_op("pelvis", c0, c1, "rotate", [0.0, 0.0, pelvis_yaw * sign], "in_out_sine");
+                        push_op("pelvis", c1, c2, "rotate", [0.0, 0.0, -pelvis_yaw * sign], "in_out_sine");
+                        push_op("spine", c0, c1, "rotate", [0.0, 0.0, -pelvis_yaw * 0.7 * sign], "in_out_sine");
+                        push_op("spine", c1, c2, "rotate", [0.0, 0.0, pelvis_yaw * 0.7 * sign], "in_out_sine");
+                        // Contralateral thigh + real knee flexion (shin) + ankle heel/toe articulation (foot)
                         push_op("thigh_l", c0, c1, "rotate", [amp * sign, 0.0, 0.0], "in_out_sine");
                         push_op("thigh_l", c1, c2, "rotate", [-amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op("shin_l", c0, c1, "rotate", [-knee_amp * sign.max(0.0) - 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op("shin_l", c1, c2, "rotate", [knee_amp * sign.max(0.0) + 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op("foot_l", c0, c1, "rotate", [ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op("foot_l", c1, c2, "rotate", [-ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+
                         push_op("thigh_r", c0, c1, "rotate", [-amp * sign, 0.0, 0.0], "in_out_sine");
                         push_op("thigh_r", c1, c2, "rotate", [amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op("shin_r", c0, c1, "rotate", [-knee_amp * (-sign).max(0.0) - 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op("shin_r", c1, c2, "rotate", [knee_amp * (-sign).max(0.0) + 8.0, 0.0, 0.0], "in_out_sine");
+                        push_op("foot_r", c0, c1, "rotate", [-ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+                        push_op("foot_r", c1, c2, "rotate", [ankle_amp * sign, 0.0, 0.0], "in_out_sine");
+
+                        // Contralateral shoulder & arm swing
+                        push_op("shoulder_l", c0, c1, "rotate", [0.0, 0.0, -5.0 * sign], "in_out_sine");
+                        push_op("shoulder_l", c1, c2, "rotate", [0.0, 0.0, 5.0 * sign], "in_out_sine");
+                        push_op("shoulder_r", c0, c1, "rotate", [0.0, 0.0, 5.0 * sign], "in_out_sine");
+                        push_op("shoulder_r", c1, c2, "rotate", [0.0, 0.0, -5.0 * sign], "in_out_sine");
                         push_op(
                             "arm_l",
                             c0,
@@ -766,8 +1230,16 @@ impl UnifiedScene {
                         [root_pos.x, root_pos.y, root_pos.z],
                         "out_cubic",
                     );
+                    push_op("pelvis", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op("shin_l", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op("shin_r", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op("foot_l", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
+                    push_op("foot_r", t0, t1, "rotate", [0.0, 0.0, 0.0], "out_cubic");
                 }
                 CharacterActionKind::Turn => {
+                    push_op("neck", t0, mid, "rotate", [0.0, 0.0, 20.0], "in_out_sine");
+                    push_op("neck", mid, t1, "rotate", [0.0, 0.0, -20.0], "in_out_sine");
+                    push_op("pelvis", t0, t1, "rotate", [0.0, 0.0, 12.0], "in_out_cubic");
                     push_op("root", t0, t1, "rotate", [0.0, 0.0, 90.0], "in_out_cubic");
                 }
                 CharacterActionKind::LookAt => {
@@ -780,21 +1252,35 @@ impl UnifiedScene {
                         .atan2(tgt.z.abs().max(0.25))
                         .to_degrees()
                         .clamp(-65.0, 65.0);
-                    push_op("head", t0, t1, "rotate", [0.0, 0.0, yaw], "in_out_cubic");
+                    let pitch = (-tgt.y).atan2(tgt.x.hypot(tgt.z).max(0.25))
+                        .to_degrees()
+                        .clamp(-25.0, 25.0);
+                    push_op("neck", t0, t1, "rotate", [pitch * 0.35, 0.0, yaw * 0.35], "in_out_cubic");
+                    push_op("head", t0, t1, "rotate", [pitch * 0.65, 0.0, yaw * 0.65], "in_out_cubic");
                 }
                 CharacterActionKind::LookAround => {
                     let q1 = t0 + seg_len * 0.30;
                     let q2 = t0 + seg_len * 0.70;
-                    push_op("head", t0, q1, "rotate", [0.0, 0.0, -40.0], "in_out_sine");
-                    push_op("head", q1, q2, "rotate", [0.0, 0.0, 80.0], "in_out_sine");
-                    push_op("head", q2, t1, "rotate", [0.0, 0.0, -40.0], "in_out_sine");
+                    push_op("neck", t0, q1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
+                    push_op("neck", q1, q2, "rotate", [0.0, 0.0, 28.0], "in_out_sine");
+                    push_op("neck", q2, t1, "rotate", [0.0, 0.0, -14.0], "in_out_sine");
+                    push_op("head", t0, q1, "rotate", [0.0, 0.0, -32.0], "in_out_sine");
+                    push_op("head", q1, q2, "rotate", [0.0, 0.0, 64.0], "in_out_sine");
+                    push_op("head", q2, t1, "rotate", [0.0, 0.0, -32.0], "in_out_sine");
                 }
                 CharacterActionKind::RaiseHand => {
+                    push_op("shoulder_r", t0, t1, "rotate", [0.0, -16.0, 0.0], "in_out_cubic");
                     push_op("arm_r", t0, t1, "rotate", [-120.0, 0.0, -22.0], "in_out_cubic");
                 }
                 CharacterActionKind::Bend => {
-                    push_op("chest", t0, mid, "rotate", [35.0, 0.0, 0.0], "in_out_cubic");
-                    push_op("chest", mid, t1, "rotate", [-35.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("spine", t0, mid, "rotate", [16.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("spine", mid, t1, "rotate", [-16.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("chest", t0, mid, "rotate", [24.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("chest", mid, t1, "rotate", [-24.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_l", t0, mid, "rotate", [-12.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_l", mid, t1, "rotate", [12.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_r", t0, mid, "rotate", [-12.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_r", mid, t1, "rotate", [12.0, 0.0, 0.0], "in_out_cubic");
                 }
                 CharacterActionKind::Squat => {
                     push_op(
@@ -817,6 +1303,16 @@ impl UnifiedScene {
                     push_op("thigh_l", mid, t1, "rotate", [-48.0, 0.0, 0.0], "in_out_cubic");
                     push_op("thigh_r", t0, mid, "rotate", [48.0, 0.0, 0.0], "in_out_cubic");
                     push_op("thigh_r", mid, t1, "rotate", [-48.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_l", t0, mid, "rotate", [-76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_l", mid, t1, "rotate", [76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_r", t0, mid, "rotate", [-76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("shin_r", mid, t1, "rotate", [76.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("foot_l", t0, mid, "rotate", [28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("foot_l", mid, t1, "rotate", [-28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("foot_r", t0, mid, "rotate", [28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("foot_r", mid, t1, "rotate", [-28.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("chest", t0, mid, "rotate", [16.0, 0.0, 0.0], "in_out_cubic");
+                    push_op("chest", mid, t1, "rotate", [-16.0, 0.0, 0.0], "in_out_cubic");
                 }
             }
         }
@@ -828,12 +1324,21 @@ impl UnifiedScene {
             "duration": duration,
             "objects": [
                 { "id": "root", "domain": "object", "kind": "prop" },
+                { "id": "pelvis", "domain": "object", "kind": "prop" },
+                { "id": "spine", "domain": "object", "kind": "prop" },
                 { "id": "chest", "domain": "object", "kind": "prop" },
+                { "id": "neck", "domain": "object", "kind": "prop" },
                 { "id": "head", "domain": "object", "kind": "prop" },
+                { "id": "shoulder_l", "domain": "object", "kind": "prop" },
+                { "id": "shoulder_r", "domain": "object", "kind": "prop" },
                 { "id": "arm_l", "domain": "object", "kind": "prop" },
                 { "id": "arm_r", "domain": "object", "kind": "prop" },
                 { "id": "thigh_l", "domain": "object", "kind": "prop" },
-                { "id": "thigh_r", "domain": "object", "kind": "prop" }
+                { "id": "thigh_r", "domain": "object", "kind": "prop" },
+                { "id": "shin_l", "domain": "object", "kind": "prop" },
+                { "id": "shin_r", "domain": "object", "kind": "prop" },
+                { "id": "foot_l", "domain": "object", "kind": "prop" },
+                { "id": "foot_r", "domain": "object", "kind": "prop" }
             ],
             "timeline": timeline
         });

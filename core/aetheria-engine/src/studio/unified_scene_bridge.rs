@@ -9,6 +9,7 @@ use crate::studio::unified_scene::{
     BodyCapsuleSummary, CharacterActionKind, CharacterActionSequence, CharacterActionStep,
     ClothBindingSpec, RenderBackend, UnifiedScene,
 };
+use crate::studio::universal_construction::ConstructionIr;
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
 use aetheria_render::gltf_model::LoadedGltfModel;
@@ -29,6 +30,17 @@ const MAX_ACTIVE_UNIFIED_SCENES: usize = 16;
 fn scene_registry() -> &'static Mutex<BTreeMap<String, UnifiedScene>> {
     static REGISTRY: OnceLock<Mutex<BTreeMap<String, UnifiedScene>>> = OnceLock::new();
     REGISTRY.get_or_init(|| Mutex::new(BTreeMap::new()))
+}
+
+pub(crate) fn register_unified_scene(scene_id: String, scene: UnifiedScene) {
+    if let Ok(mut reg) = scene_registry().lock() {
+        if reg.len() >= MAX_ACTIVE_UNIFIED_SCENES && !reg.contains_key(&scene_id) {
+            if let Some(oldest_key) = reg.keys().next().cloned() {
+                reg.remove(&oldest_key);
+            }
+        }
+        reg.insert(scene_id, scene);
+    }
 }
 
 fn cached_rig_renderer() -> &'static Mutex<Option<RigRenderer>> {
@@ -94,6 +106,12 @@ fn default_true() -> bool {
 pub struct UnifiedBuildRequest {
     pub scene_id: Option<String>,
     pub object_id: Option<String>,
+    /// Optional structured `ConstructionIr` planned by AI/user (arbitrary character/creature/prop).
+    pub construction_ir: Option<ConstructionIr>,
+    /// Optional natural-language prompt compiled into `ConstructionIr` + `CharacterActionSequence`.
+    pub prompt: Option<String>,
+    /// Optional inline Material Core JSON document overriding auto-synthesized materials.
+    pub material_doc: Option<String>,
     #[serde(default = "default_true")]
     pub condition_torso: bool,
     #[serde(default = "default_true")]
@@ -252,7 +270,23 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
         .to_string();
 
     let result = tokio::task::spawn_blocking(move || -> Result<(UnifiedScene, UnifiedBuildResponse), String> {
-        let mut scene = UnifiedScene::build_canonical_humanoid(&object_id)?;
+        let (mut scene, planned_seq) = if let Some(ref ir) = req.construction_ir {
+            let s = UnifiedScene::from_construction_ir_with_auto_rig_and_materials(
+                ir,
+                req.material_doc.as_deref(),
+            )?;
+            (s, None)
+        } else if let Some(ref prompt) = req.prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
+            let (s, seq) = UnifiedScene::build_from_prompt(prompt, Some(&object_id))?;
+            (s, Some(seq))
+        } else {
+            (UnifiedScene::build_canonical_humanoid(&object_id)?, None)
+        };
+        if let Some(ref mat_doc) = req.material_doc {
+            if req.construction_ir.is_none() {
+                scene.set_material_doc(mat_doc)?;
+            }
+        }
         if req.condition_torso && scene.entities.contains_key("torso") {
             let _ = scene.condition_part_with_hullyeah(
                 "torso",
@@ -264,7 +298,8 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
         }
         let seq = req
             .sequence
-            .unwrap_or_else(|| default_mvc_action_sequence(&object_id));
+            .or(planned_seq)
+            .unwrap_or_else(|| default_mvc_action_sequence(&scene.object_id));
         let motion_frame_count = scene.apply_character_action_sequence(&seq)?;
         let baked_material_count = if req.bake_materials {
             scene.bake_materials()?

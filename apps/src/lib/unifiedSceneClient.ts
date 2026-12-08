@@ -279,6 +279,9 @@ async function unwrapEnvelope<T>(res: Response): Promise<T> {
 
 export async function buildUnifiedScene(opts?: {
   objectId?: string;
+  prompt?: string;
+  constructionIr?: Record<string, unknown>;
+  materialDoc?: string;
   conditionTorso?: boolean;
   bakeMaterials?: boolean;
   sequence?: CharacterActionSequence;
@@ -288,9 +291,12 @@ export async function buildUnifiedScene(opts?: {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({
       objectId: opts?.objectId ?? "hero_character",
+      prompt: opts?.prompt,
+      constructionIr: opts?.constructionIr,
+      materialDoc: opts?.materialDoc,
       conditionTorso: opts?.conditionTorso ?? true,
       bakeMaterials: opts?.bakeMaterials ?? true,
-      sequence: opts?.sequence ?? DEFAULT_CHARACTER_ACTIONS,
+      sequence: opts?.sequence ?? (opts?.prompt ? undefined : DEFAULT_CHARACTER_ACTIONS),
     }),
   });
   return unwrapEnvelope<UnifiedBuildResponse>(res);

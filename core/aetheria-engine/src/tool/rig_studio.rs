@@ -19,8 +19,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), and `universal_build` (compile structured `ConstructionIr` -> Construction Grammar -> Construction Planner -> Forma Kernel with full quality & constraint verification)."
+            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character"],
+            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), `universal_build`, and `unified_character` (full ConstructionIr/prompt -> Forma -> Hullyeah -> BoneDry/RigCore -> Motion/Jolt/XPBD -> Material Core -> wgpu/Jolteon -> GLB unified pipeline registered live for Studio)."
         },
         "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
         "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
@@ -105,7 +105,23 @@ pub fn rig_studio_tool_definition() -> Value {
         },
         "materialDoc": {
             "type": "string",
-            "description": "Optional inline `MaterialDocument` JSON string applied during `autoRig` material baking."
+            "description": "Optional inline `MaterialDocument` JSON string applied during `autoRig` or `unified_character` material baking."
+        },
+        "prompt": {
+            "type": "string",
+            "description": "For `unified_character`: natural-language character & action description (e.g., 'knight in blue cloak walking forward, stopping, looking around, and raising hand')."
+        },
+        "sequence": {
+            "type": "object",
+            "description": "For `unified_character`: explicit `CharacterActionSequence` JSON (`actor`, `duration`, `sequence`)."
+        },
+        "conditionTorso": {
+            "type": "boolean",
+            "description": "For `unified_character`: run Hullyeah conditioning on torso (default true)."
+        },
+        "bakeMaterials": {
+            "type": "boolean",
+            "description": "For `unified_character`: bake Material Core PBR maps (default true)."
         }
     }) {
         props.extend(extra_universal);
@@ -637,9 +653,10 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             execute_forma_studio_action(workspace_dir, &action, args)
         }
         "universal_build" => execute_universal_build_action(workspace_dir, args),
+        "unified_character" => execute_unified_character_action(workspace_dir, args),
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build | unified_character.", other)
         }),
     }
 }
@@ -1689,4 +1706,182 @@ mod tests {
 
         let _ = std::fs::remove_dir_all(&tmp);
     }
+
+    #[tokio::test]
+    async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb() {
+        let tmp = std::env::temp_dir().join(format!("aetheria_unified_tool_{}", now_ms()));
+        let _ = std::fs::create_dir_all(&tmp);
+        let ws = tmp.to_string_lossy().to_string();
+
+        let out = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "unified_character",
+                "prompt": "knight in blue cloak walking forward, stopping, looking around, and raising hand",
+                "bakeMaterials": false,
+                "outputPath": "exports/knight.glb"
+            }),
+        )
+        .await;
+        assert_eq!(out["ok"], true, "unified_character output: {out:?}");
+        assert!(out["sceneId"].as_str().unwrap_or("").starts_with("uscene_"));
+        assert!(out["entityCount"].as_u64().unwrap_or(0) >= 17);
+        assert_eq!(out["rigHygiene"]["passed"], true);
+        assert!(tmp.join("exports/knight.glb").exists());
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value {
+    use crate::paths::gen_id;
+    use crate::studio::unified_scene::{CharacterActionSequence, UnifiedScene};
+    use crate::studio::unified_scene_bridge::register_unified_scene;
+    use crate::studio::universal_construction::ConstructionIr;
+    use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
+
+    let object_id = forma_str_arg(args, "objectId")
+        .or_else(|| forma_str_arg(args, "actor"))
+        .unwrap_or("ai_character")
+        .to_string();
+    let material_doc = forma_str_arg(args, "materialDoc");
+    let prompt = forma_str_arg(args, "prompt");
+
+    let (mut scene, planned_seq) = if let Some(raw_ir) = args.get("constructionIr") {
+        let ir: ConstructionIr = match serde_json::from_value(raw_ir.clone()) {
+            Ok(v) => v,
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "errorCode": "INVALID_CONSTRUCTION_IR",
+                    "error": format!("Invalid `constructionIr`: {e}")
+                });
+            }
+        };
+        match UnifiedScene::from_construction_ir_with_auto_rig_and_materials(&ir, material_doc) {
+            Ok(s) => (s, None),
+            Err(e) => return json!({ "ok": false, "error": e }),
+        }
+    } else if let Some(p) = prompt {
+        match UnifiedScene::build_from_prompt(p, Some(&object_id)) {
+            Ok((s, seq)) => (s, Some(seq)),
+            Err(e) => return json!({ "ok": false, "error": e }),
+        }
+    } else {
+        match UnifiedScene::build_canonical_humanoid(&object_id) {
+            Ok(s) => (s, None),
+            Err(e) => return json!({ "ok": false, "error": e }),
+        }
+    };
+
+    if let Some(doc) = material_doc {
+        if args.get("constructionIr").is_none() {
+            if let Err(e) = scene.set_material_doc(doc) {
+                return json!({ "ok": false, "error": e });
+            }
+        }
+    }
+
+    let condition_torso = args
+        .get("conditionTorso")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    if condition_torso && scene.entities.contains_key("torso") {
+        if let Err(e) = scene.condition_part_with_hullyeah(
+            "torso",
+            ConditioningOp::Repair {
+                weld_eps: 1e-4,
+                max_hole_edges: 16,
+            },
+        ) {
+            return json!({ "ok": false, "error": e });
+        }
+    }
+
+    let explicit_seq: Option<CharacterActionSequence> = match args.get("sequence") {
+        Some(raw) => match serde_json::from_value(raw.clone()) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                return json!({
+                    "ok": false,
+                    "errorCode": "INVALID_ACTION_SEQUENCE",
+                    "error": format!("Invalid `sequence`: {e}")
+                });
+            }
+        },
+        None => None,
+    };
+
+    let motion_frames = if let Some(ref seq) = explicit_seq.or(planned_seq) {
+        match scene.apply_character_action_sequence(seq) {
+            Ok(n) => n,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        }
+    } else {
+        0
+    };
+
+    let bake_materials = args
+        .get("bakeMaterials")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let baked_material_count = if bake_materials {
+        match scene.bake_materials() {
+            Ok(n) => n,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        }
+    } else {
+        0
+    };
+
+    let (ground_state, foot_y) = match scene.step_jolt_physics(30, 1.0 / 60.0, glam::Vec3::ZERO) {
+        Ok((gs, fy, _)) => (format!("{gs:?}"), fy),
+        Err(_) => ("Disabled".to_string(), 0.0),
+    };
+    let cloth_max_displacement = scene.step_cloth(0.5, 10, 1.0 / 60.0).unwrap_or(0.0);
+    let rig_hygiene = match scene.lint_rig_hygiene() {
+        Ok(h) => h,
+        Err(e) => return json!({ "ok": false, "error": e }),
+    };
+
+    let mut exported_path: Option<String> = None;
+    if let Some(rel_out) = forma_str_arg(args, "outputPath") {
+        let target = match resolve_writable_isolated_path(workspace_dir, rel_out) {
+            Ok(p) => p,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        let bytes = match scene.export_glb_bytes() {
+            Ok(b) => b,
+            Err(e) => return json!({ "ok": false, "error": e }),
+        };
+        if let Some(parent) = target.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        if let Err(e) = std::fs::write(&target, &bytes) {
+            return json!({ "ok": false, "error": format!("Failed to write GLB: {e}") });
+        }
+        exported_path = Some(target.to_string_lossy().to_string());
+    }
+
+    let scene_id = gen_id("uscene");
+    let entity_count = scene.entities.len();
+    let duration_sec = scene.motion_duration_s;
+    let obj_id_out = scene.object_id.clone();
+    register_unified_scene(scene_id.clone(), scene);
+
+    json!({
+        "ok": true,
+        "sceneId": scene_id,
+        "objectId": obj_id_out,
+        "entityCount": entity_count,
+        "durationSec": duration_sec,
+        "motionFrames": motion_frames,
+        "bakedMaterialCount": baked_material_count,
+        "groundState": ground_state,
+        "footY": foot_y,
+        "clothMaxDisplacement": cloth_max_displacement,
+        "rigHygiene": rig_hygiene,
+        "exportedGlbPath": exported_path,
+        "output": format!("Built unified 3D character '{}' (sceneId={}, {} parts, {} baked PBR, ground={}).", obj_id_out, scene_id, entity_count, baked_material_count, ground_state)
+    })
 }
