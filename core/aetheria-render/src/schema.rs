@@ -523,9 +523,12 @@ pub struct ActorSpec {
     /// Optional per-bone angular pendulum spring overrides (defaults to natural Head + ForeArm follow-through).
     #[serde(default, alias = "springBones")]
     pub spring_bones: Vec<BoneSpringSpec>,
-    /// Optional body proportion override (`"chibi"` or `"anime"` / `"hero"`).
+    /// Optional body proportion preset override (`"chibi"` or `"anime"` / `"hero"`).
     #[serde(default)]
     pub proportions: Option<String>,
+    /// Optional continuous data-driven proportion overrides (height, headToBody, per-bone lengths).
+    #[serde(default, alias = "proportionsOverride")]
+    pub proportions_override: Option<crate::skeleton::RigProportionsOverride>,
     /// Optional 2.5D animated sprite clip directory map (e.g. `{ "walk": "sprites/aria-walk", "run": "sprites/aria-run" }`)
     /// produced by `POST /api/studio/rig/sprite-ingest` (video2dsprite pipeline).
     /// Optional workspace-relative path to a real 3D anime `.glb` / `.gltf` / `.vrm` character model

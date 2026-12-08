@@ -3,6 +3,7 @@
 
 use crate::ik::{apply_ground_lock, rotation_from_limb_axis, solve_two_bone_ik};
 use glam::{Mat4, Quat, Vec3};
+use serde::{Deserialize, Serialize};
 
 pub const BONE_COUNT: usize = 22;
 
@@ -208,7 +209,141 @@ impl Default for RigProportions {
     }
 }
 
+/// Continuous, data-driven proportional overrides for [`RigProportions`].
+/// Allows driving any skeleton scale, head-to-body ratio, or individual bone length
+/// directly from specification data without fixed preset profiles.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RigProportionsOverride {
+    #[serde(default, alias = "height_m")]
+    pub height_m: Option<f32>,
+    #[serde(default, alias = "head_to_body")]
+    pub head_to_body: Option<f32>,
+    #[serde(default, alias = "pelvis_height")]
+    pub pelvis_height: Option<f32>,
+    #[serde(default, alias = "hip_half_width")]
+    pub hip_half_width: Option<f32>,
+    #[serde(default, alias = "thigh_len")]
+    pub thigh_len: Option<f32>,
+    #[serde(default, alias = "shin_len")]
+    pub shin_len: Option<f32>,
+    #[serde(default, alias = "ankle_height")]
+    pub ankle_height: Option<f32>,
+    #[serde(default, alias = "foot_len")]
+    pub foot_len: Option<f32>,
+    #[serde(default, alias = "spine_lower_len")]
+    pub spine_lower_len: Option<f32>,
+    #[serde(default, alias = "spine_upper_len")]
+    pub spine_upper_len: Option<f32>,
+    #[serde(default, alias = "neck_len")]
+    pub neck_len: Option<f32>,
+    #[serde(default, alias = "head_radius")]
+    pub head_radius: Option<f32>,
+    #[serde(default, alias = "shoulder_half_width")]
+    pub shoulder_half_width: Option<f32>,
+    #[serde(default, alias = "upper_arm_len")]
+    pub upper_arm_len: Option<f32>,
+    #[serde(default, alias = "fore_arm_len")]
+    pub fore_arm_len: Option<f32>,
+}
+
 impl RigProportions {
+    /// Derives continuous skeleton proportions purely from height and head-to-body ratio.
+    pub fn from_continuous(height_m: f32, head_to_body: f32) -> Self {
+        let h = height_m.clamp(0.45, 2.8);
+        let ratio = head_to_body.clamp(2.2, 8.5);
+        let head_h = h / ratio;
+        let head_radius = (head_h * 0.50).clamp(0.06, 0.35);
+        let body_h = (h - head_h).max(0.25);
+        let is_compact = ratio < 3.4;
+        let leg_frac = if is_compact { 0.45 } else { 0.51 };
+        let pelvis_height = body_h * leg_frac;
+        let ankle_height = (pelvis_height * 0.085).clamp(0.03, 0.11);
+        let leg_span = (pelvis_height - ankle_height).max(0.12);
+        let thigh_len = leg_span * 0.505;
+        let shin_len = leg_span * 0.495;
+        let torso_span = (body_h - pelvis_height).max(0.14);
+        let spine_lower_len = torso_span * 0.38;
+        let spine_upper_len = torso_span * 0.48;
+        let neck_len = (torso_span * 0.14).clamp(0.03, 0.12);
+        let shoulder_half_width = (body_h * 0.145).clamp(0.09, 0.30);
+        let hip_half_width = (shoulder_half_width * 0.62).clamp(0.06, 0.22);
+        let arm_span = torso_span * 1.08;
+        Self {
+            pelvis_height,
+            hip_half_width,
+            thigh_len,
+            shin_len,
+            ankle_height,
+            foot_len: (head_radius * 1.15).clamp(0.09, 0.26),
+            spine_lower_len,
+            spine_upper_len,
+            neck_len,
+            head_radius,
+            shoulder_half_width,
+            upper_arm_len: arm_span * 0.52,
+            fore_arm_len: arm_span * 0.48,
+        }
+    }
+
+    /// Applies continuous data-driven [`RigProportionsOverride`] fields on top of `self`.
+    pub fn with_override(self, ov: &RigProportionsOverride) -> Self {
+        let mut out = if ov.height_m.is_some() || ov.head_to_body.is_some() {
+            let cur_h = self.pelvis_height
+                + self.spine_lower_len
+                + self.spine_upper_len
+                + self.neck_len
+                + self.head_radius * 2.0;
+            let cur_ratio = (cur_h / (self.head_radius * 2.0).max(0.05)).clamp(2.2, 8.5);
+            Self::from_continuous(
+                ov.height_m.unwrap_or(cur_h),
+                ov.head_to_body.unwrap_or(cur_ratio),
+            )
+        } else {
+            self
+        };
+        if let Some(v) = ov.pelvis_height.filter(|v| v.is_finite() && *v > 0.05) {
+            out.pelvis_height = v;
+        }
+        if let Some(v) = ov.hip_half_width.filter(|v| v.is_finite() && *v > 0.02) {
+            out.hip_half_width = v;
+        }
+        if let Some(v) = ov.thigh_len.filter(|v| v.is_finite() && *v > 0.04) {
+            out.thigh_len = v;
+        }
+        if let Some(v) = ov.shin_len.filter(|v| v.is_finite() && *v > 0.04) {
+            out.shin_len = v;
+        }
+        if let Some(v) = ov.ankle_height.filter(|v| v.is_finite() && *v > 0.01) {
+            out.ankle_height = v;
+        }
+        if let Some(v) = ov.foot_len.filter(|v| v.is_finite() && *v > 0.03) {
+            out.foot_len = v;
+        }
+        if let Some(v) = ov.spine_lower_len.filter(|v| v.is_finite() && *v > 0.03) {
+            out.spine_lower_len = v;
+        }
+        if let Some(v) = ov.spine_upper_len.filter(|v| v.is_finite() && *v > 0.03) {
+            out.spine_upper_len = v;
+        }
+        if let Some(v) = ov.neck_len.filter(|v| v.is_finite() && *v > 0.01) {
+            out.neck_len = v;
+        }
+        if let Some(v) = ov.head_radius.filter(|v| v.is_finite() && *v > 0.03) {
+            out.head_radius = v;
+        }
+        if let Some(v) = ov.shoulder_half_width.filter(|v| v.is_finite() && *v > 0.04) {
+            out.shoulder_half_width = v;
+        }
+        if let Some(v) = ov.upper_arm_len.filter(|v| v.is_finite() && *v > 0.04) {
+            out.upper_arm_len = v;
+        }
+        if let Some(v) = ov.fore_arm_len.filter(|v| v.is_finite() && *v > 0.04) {
+            out.fore_arm_len = v;
+        }
+        out
+    }
+
     /// 6.5-head stylized Anime Hero proportions (like Aria: athletic long legs, slim waist,
     /// refined head scale ~1.66 m tall) for action/fantasy/anime characters.
     pub fn anime_hero() -> Self {

@@ -16,10 +16,11 @@ use base64::prelude::*;
 use serde::{Deserialize, Serialize};
 
 pub use character_spec::{
-    builtin_archetype_names, compile_character_spec, load_builtin_archetype,
-    BodyProportionSpec, CharacterPaletteSpec, CharacterSpecIr, CompiledCharacterSpec,
-    FootwearStyle, HairBackStyle, HairStyleSpec, HeadpieceStyle, LowerGarmentStyle, OutfitSpec,
-    SleeveStyle, TorsoGarmentStyle, VisualStyleSpec,
+    compile_character_spec, interpret_prompt_to_character_spec, validate_character_spec,
+    AdaptiveRigSpec, AnatomySpec, AppearanceSpec, AttachmentShape, CharacterIdentitySpec,
+    CharacterPaletteSpec, CharacterSpecIr, CompiledCharacterSpec, EquipmentAttachmentSpec,
+    GarmentProfileSpec, HairVolumeSpec, HeadAnatomySpec, LimbAnatomySpec, SpeciesTopology,
+    TorsoAnatomySpec, VisualStyleSpec, CHARACTER_SPEC_VERSION,
 };
 
 pub use ir::{

@@ -108,10 +108,8 @@ pub struct UnifiedBuildRequest {
     pub object_id: Option<String>,
     /// Optional structured `ConstructionIr` planned by AI/user (arbitrary character/creature/prop).
     pub construction_ir: Option<ConstructionIr>,
-    /// Optional declarative `CharacterSpecIr` JSON (proportions, hair, outfit, palette, style).
+    /// Optional declarative `CharacterSpecIr` JSON (continuous anatomy, species, garments, style).
     pub character_spec: Option<CharacterSpecIr>,
-    /// Optional built-in character archetype name (`stylized_adventurer`, `chibi_adventurer`, `canonical_humanoid`).
-    pub archetype: Option<String>,
     /// Optional natural-language prompt compiled into `CharacterSpecIr` + `CharacterActionSequence`.
     pub prompt: Option<String>,
     /// Optional inline Material Core JSON document overriding auto-synthesized materials.
@@ -505,9 +503,7 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
             )?;
             (s, None)
         } else if let Some(ref spec) = req.character_spec {
-            (UnifiedScene::build_from_blueprint(spec, &object_id)?, None)
-        } else if let Some(ref arch) = req.archetype.as_deref().map(str::trim).filter(|a| !a.is_empty()) {
-            (UnifiedScene::build_from_archetype(arch, &object_id)?, None)
+            (UnifiedScene::build_from_spec(spec, &object_id)?, None)
         } else if let Some(ref prompt) = req.prompt.as_deref().map(str::trim).filter(|p| !p.is_empty()) {
             let (s, seq) = UnifiedScene::build_from_prompt(prompt, Some(&object_id))?;
             (s, Some(seq))

@@ -183,9 +183,14 @@ impl RigScene {
         self.props_rig
     }
 
-    /// Resolves per-actor proportions (e.g. Chibi 3D-stickman vs 6.5-head Anime Hero `aria`).
+    /// Resolves per-actor proportions, applying continuous data-driven `proportions_override` when present.
     pub fn actor_props(&self, actor: &ActorSpec) -> RigProportions {
-        RigProportions::for_preset(&actor.preset, actor.proportions.as_deref())
+        let base = RigProportions::for_preset(&actor.preset, actor.proportions.as_deref());
+        if let Some(ref ov) = actor.proportions_override {
+            base.with_override(ov)
+        } else {
+            base
+        }
     }
 
     /// Public pose evaluator used by the pure-CPU motion QA verifier (`crate::qa`).

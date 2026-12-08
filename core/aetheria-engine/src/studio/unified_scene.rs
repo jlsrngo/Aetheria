@@ -10,9 +10,8 @@
 
 use crate::studio::forma_texture_painter::bake_part_with_material_system;
 use crate::studio::universal_construction::{
-    compile_character_spec, load_builtin_archetype, plan_and_build_session,
-    CharacterSpecIr, ConstructionBuildResult, ConstructionIr, FootwearStyle, HairBackStyle,
-    HeadpieceStyle, LowerGarmentStyle, SleeveStyle, TorsoGarmentStyle, VisualStyleSpec,
+    compile_character_spec, interpret_prompt_to_character_spec, plan_and_build_session,
+    CharacterSpecIr, ConstructionBuildResult, ConstructionIr, VisualStyleSpec,
 };
 use aetheria_render::camera::Camera3D;
 use aetheria_render::jolteon_bridge::render_glb_bytes_offline_cpu_with_camera_and_bg;
@@ -281,9 +280,10 @@ impl UnifiedScene {
         })
     }
 
-    /// Builds a complete articulated character from any declarative data-driven
-    /// [`CharacterSpecIr`] (compiled via Construction -> Forma -> Rig Core -> Material Core).
-    pub fn build_from_blueprint(
+    /// Builds a complete articulated character from any validated, generative
+    /// [`CharacterSpecIr`] (Construction -> Forma -> Adaptive Rig Core -> Material Core).
+    /// Returns an explicit `[CHECK]` error on invalid/incomplete specifications (zero silent fallback).
+    pub fn build_from_spec(
         spec: &CharacterSpecIr,
         object_id: &str,
     ) -> Result<Self, String> {
@@ -299,17 +299,11 @@ impl UnifiedScene {
         Ok(scene)
     }
 
-    /// Builds a complete character from a named built-in JSON archetype (`stylized_adventurer`,
-    /// `chibi_adventurer`, `canonical_humanoid`).
-    pub fn build_from_archetype(archetype: &str, object_id: &str) -> Result<Self, String> {
-        let spec = load_builtin_archetype(archetype)?;
-        Self::build_from_blueprint(&spec, object_id)
-    }
-
-    /// Builds the default 17-part canonical humanoid from `presets/characters/canonical_humanoid.json`
-    /// (zero hardcoded geometry — compiled via Construction -> Forma -> Rig Core -> Material Core).
+    /// Builds a neutral 17-part articulated humanoid fixture (`AT-01..AT-12`) from an explicit
+    /// inline [`CharacterSpecIr`] without any embedded character preset catalog.
     pub fn build_canonical_humanoid(object_id: &str) -> Result<Self, String> {
-        Self::build_from_archetype("canonical_humanoid", object_id)
+        let spec = CharacterSpecIr::neutral_humanoid_spec();
+        Self::build_from_spec(&spec, object_id)
     }
 
     /// Builds a full [`UnifiedScene`] from ANY domain-agnostic [`ConstructionIr`] (humanoid or arbitrary
@@ -587,7 +581,7 @@ impl UnifiedScene {
         Ok(scene)
     }
 
-    /// Deterministic natural-language prompt planner -> data-driven [`CharacterSpecIr`]
+    /// Deterministic natural-language prompt planner -> generative [`CharacterSpecIr`]
     /// + `CharacterActionSequence` -> full [`UnifiedScene`] (`MVC §2.1 & §3`).
     pub fn build_from_prompt(
         prompt: &str,
@@ -600,107 +594,8 @@ impl UnifiedScene {
             .unwrap_or("prompted_character")
             .to_string();
 
-        // Select base JSON archetype from semantic prompt intent (never hardcoded geometry)
-        let base_archetype = if lower.contains("chibi") || lower.contains("mini") {
-            "chibi_adventurer"
-        } else if lower.contains("stylized")
-            || lower.contains("anime")
-            || lower.contains("storybook")
-            || lower.contains("girl")
-            || lower.contains("adventurer")
-            || lower.contains("dress")
-            || lower.contains("braid")
-            || lower.contains("flower")
-            || lower.contains("puff")
-            || lower.contains("satchel")
-        {
-            "stylized_adventurer"
-        } else {
-            "canonical_humanoid"
-        };
-        let mut bp = load_builtin_archetype(base_archetype)?;
-
-        let pick_color = |default: [f64; 3], keywords: &[(&str, [f64; 3])]| -> [f64; 3] {
-            for &(kw, col) in keywords {
-                if lower.contains(kw) {
-                    return col;
-                }
-            }
-            default
-        };
-
-        bp.palette.cloak = pick_color(
-            bp.palette.cloak,
-            &[
-                ("blue cloak", [0.16, 0.30, 0.68]),
-                ("blue cape", [0.16, 0.30, 0.68]),
-                ("green cloak", [0.16, 0.48, 0.26]),
-                ("gold cloak", [0.82, 0.64, 0.18]),
-                ("white cloak", [0.88, 0.89, 0.92]),
-                ("black cloak", [0.10, 0.11, 0.14]),
-                ("red cloak", [0.72, 0.14, 0.18]),
-            ],
-        );
-        bp.palette.primary_cloth = pick_color(
-            bp.palette.primary_cloth,
-            &[
-                ("emerald", [0.16, 0.54, 0.44]),
-                ("green dress", [0.16, 0.54, 0.44]),
-                ("green tunic", [0.16, 0.54, 0.44]),
-                ("white shirt", [0.88, 0.89, 0.91]),
-                ("blue shirt", [0.18, 0.36, 0.68]),
-                ("blue dress", [0.18, 0.40, 0.74]),
-                ("red dress", [0.72, 0.18, 0.22]),
-                ("red shirt", [0.68, 0.16, 0.18]),
-                ("green shirt", [0.18, 0.46, 0.28]),
-                ("armor", [0.58, 0.62, 0.68]),
-                ("knight", [0.46, 0.50, 0.58]),
-            ],
-        );
-        bp.palette.hair = pick_color(
-            bp.palette.hair,
-            &[
-                ("blonde", [0.92, 0.72, 0.44]),
-                ("silver hair", [0.82, 0.84, 0.88]),
-                ("white hair", [0.90, 0.91, 0.94]),
-                ("red hair", [0.68, 0.20, 0.14]),
-                ("blue hair", [0.18, 0.38, 0.78]),
-                ("pink hair", [0.92, 0.58, 0.72]),
-                ("brown hair", [0.36, 0.22, 0.14]),
-            ],
-        );
-
-        // Modular garment/hair overrides from prompt keywords
-        if lower.contains("armor") || lower.contains("knight") || lower.contains("mecha") {
-            bp.outfit.torso_style = TorsoGarmentStyle::ArmorPlate;
-        }
-        if lower.contains("dress") || lower.contains("skirt") {
-            bp.outfit.torso_style = TorsoGarmentStyle::ALineDress;
-            bp.outfit.lower_style = LowerGarmentStyle::BareLegs;
-        }
-        if lower.contains("puff") {
-            bp.outfit.sleeve_style = SleeveStyle::PuffSleeves;
-        }
-        if lower.contains("braid") {
-            bp.hair.back_style = HairBackStyle::TwinBraids;
-        }
-        if lower.contains("flower crown") || lower.contains("wreath") {
-            bp.hair.headpiece = HeadpieceStyle::FlowerCrown;
-        }
-        if lower.contains("satchel") || lower.contains("bag") {
-            bp.outfit.crossbody_satchel = true;
-        }
-        if lower.contains("belt") {
-            bp.outfit.waist_belt = true;
-        }
-        if lower.contains("boot") {
-            bp.outfit.footwear = FootwearStyle::LacedBoots;
-        }
-        if lower.contains("cloak") || lower.contains("cape") {
-            bp.outfit.back_cloak = true;
-        }
-
-        let mut scene = Self::build_from_blueprint(&bp, &obj_id)?;
+        let spec = interpret_prompt_to_character_spec(prompt)?;
+        let mut scene = Self::build_from_spec(&spec, &obj_id)?;
 
         // Parse action verbs in chronological order from natural-language prompt
         fn push_step(
