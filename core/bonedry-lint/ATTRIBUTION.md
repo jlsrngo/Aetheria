@@ -1,4 +1,4 @@
-﻿# Upstream Provenance — BoneDry Rig & Motion Hygiene Linter
+# Upstream Provenance — BoneDry Rig & Motion Hygiene Linter
 
 - Upstream repository: https://github.com/wrong-nebula/bonedry
 - Pinned commit SHA: a2cc2080ae9579c3edbedaa7efab5283cbfd6b0f

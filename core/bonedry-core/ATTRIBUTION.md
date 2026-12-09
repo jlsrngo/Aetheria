@@ -1,4 +1,4 @@
-﻿# Upstream Provenance — BoneDry Core Library
+# Upstream Provenance — BoneDry Core Library
 
 - Upstream repository: https://github.com/wrong-nebula/bonedry
 - Pinned commit SHA: a2cc2080ae9579c3edbedaa7efab5283cbfd6b0f
