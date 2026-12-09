@@ -7,31 +7,6 @@
 use serde_json::Value;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum McpScope {
-    ReadOnly,
-    StudioAuthor,
-    StudioRender,
-}
-
-impl McpScope {
-    pub fn from_str_lossy(raw: &str) -> Self {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "readonly" | "read_only" | "read" => Self::ReadOnly,
-            "render" | "studio_render" | "studiorender" | "full" => Self::StudioRender,
-            _ => Self::StudioAuthor,
-        }
-    }
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ReadOnly => "mcp-readonly",
-            Self::StudioAuthor => "mcp-studio",
-            Self::StudioRender => "mcp-render",
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ToolProfile {
     Director { include_render: bool },
     MotionDesigner,
@@ -41,7 +16,6 @@ pub enum ToolProfile {
     GeneralChat,
     GeneralCode,
     General,
-    McpScoped(McpScope),
 }
 
 impl ToolProfile {
@@ -55,7 +29,6 @@ impl ToolProfile {
             ToolProfile::GeneralChat => "general-chat",
             ToolProfile::GeneralCode => "general-code",
             ToolProfile::General => "general",
-            ToolProfile::McpScoped(scope) => scope.as_str(),
         }
     }
 
@@ -97,11 +70,6 @@ pub fn check_tool_allowed_runtime(profile: ToolProfile, tool_name: &str) -> Resu
         ToolProfile::GeneralChat => {
             "Mutation and execution tools are disabled in chat Q&A mode."
         }
-        ToolProfile::McpScoped(scope) => match scope {
-            McpScope::ReadOnly => "MCP read-only scope blocks mutation, execution, and rendering tools.",
-            McpScope::StudioAuthor => "MCP studio scope blocks render_video and shell/network execution tools (bash/codemode/task/webfetch).",
-            McpScope::StudioRender => "MCP render scope blocks shell/network execution tools (bash/codemode/task/webfetch).",
-        },
         _ => "Use only tools exposed in the active profile.",
     };
     Err(format!(
@@ -235,54 +203,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "task"
         ),
         "general" => !matches!(name, "voicebox_speak" | "generate_smart_sfx"),
-        "mcp-readonly" => matches!(
-            name,
-            "read"
-                | "glob"
-                | "grep"
-                | "get_project_context"
-                | "read_filmstrip"
-                | "inspect_ref_frame"
-                | "sample_ref_region"
-                | "visual_search"
-                | "search_references"
-        ),
-        "mcp-studio" | "mcp-render" => {
-            if matches!(name, "bash" | "codemode" | "task" | "webfetch") {
-                return false;
-            }
-            let base = matches!(
-                name,
-                "read"
-                    | "write"
-                    | "edit"
-                    | "apply_patch"
-                    | "glob"
-                    | "grep"
-                    | "film_audio"
-                    | "get_project_context"
-                    | "rig_studio"
-                    | "mesh_process"
-                    | "universal_motion"
-                    | "physics_intent"
-                    | "generate_image"
-                    | "image_to_3d"
-                    | "extract_video_reference"
-                    | "read_filmstrip"
-                    | "inspect_ref_frame"
-                    | "sample_ref_region"
-                    | "visual_search"
-                    | "search_references"
-                    | "add_reference"
-                    | "get_reference"
-                    | "set_reference_info"
-                    | "get_style_rules"
-                    | "voicebox_speak"
-                    | "generate_smart_sfx"
-                    | "produce_video"
-            );
-            base || (role == "mcp-render" && name == "render_video")
-        }
         _ => true,
     }
 }
@@ -696,7 +616,6 @@ mod tests {
                 "get_project_context",
                 "glob",
                 "grep",
-                "physics_intent",
                 "question",
                 "read",
                 "rig_studio",
@@ -722,7 +641,6 @@ mod tests {
                 "get_project_context",
                 "glob",
                 "grep",
-                "physics_intent",
                 "question",
                 "read",
                 "render_video",
@@ -746,7 +664,6 @@ mod tests {
                 "get_project_context",
                 "glob",
                 "grep",
-                "physics_intent",
                 "read",
                 "rig_studio",
                 "universal_motion",
@@ -766,7 +683,6 @@ mod tests {
                 "get_project_context",
                 "glob",
                 "grep",
-                "physics_intent",
                 "read",
                 "rig_studio",
                 "universal_motion",

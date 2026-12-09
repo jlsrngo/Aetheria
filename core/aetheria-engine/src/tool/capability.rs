@@ -5,7 +5,8 @@ use crate::paths::{contains_path, now_ms};
 use crate::session::agent_turn::project_context::{
     compute_workspace_revision, ProjectContextSlice, ProjectContextSnapshot,
 };
-use crate::tool::profiles::{is_tool_allowed_in_role, McpScope};
+#[cfg(test)]
+use crate::tool::profiles::{is_tool_allowed_in_role, ToolProfile};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{HashMap, HashSet};
@@ -460,18 +461,6 @@ pub fn capability_catalog() -> Vec<ToolCapability> {
         .collect()
 }
 
-pub fn permission_allowed_in_scope(perm: Permission, scope: McpScope) -> bool {
-    match perm {
-        Permission::ReadProjectAsset => true,
-        Permission::ModifySceneAnimationCamera => {
-            matches!(scope, McpScope::StudioAuthor | McpScope::StudioRender)
-        }
-        Permission::RenderExport => matches!(scope, McpScope::StudioRender),
-        Permission::DestructiveDelete => false,
-        Permission::ShellNetwork => false,
-    }
-}
-
 fn check_type_matches(expected: &str, val: &Value) -> bool {
     match expected {
         "string" => val.is_string(),
@@ -743,39 +732,6 @@ fn validate_tool_args_and_preconditions(
     }
 
     Ok(())
-}
-
-/// Validates a tool invocation against MCP scope permissions, required params, JSON primitive types,
-/// and project context preconditions.
-pub fn validate_tool_call(
-    capability: &ToolCapability,
-    args: &Value,
-    context: &ProjectContextSnapshot,
-    scope: McpScope,
-) -> Result<(), ToolValidationError> {
-    if !is_tool_allowed_in_role(
-        scope.as_str(),
-        &capability.name,
-        scope == McpScope::StudioRender,
-    ) {
-        return Err(ToolValidationError::PermissionDenied(format!(
-            "Tool '{}' is blocked under MCP scope '{}'",
-            capability.name,
-            scope.as_str()
-        )));
-    }
-    for perm in &capability.required_permissions {
-        if !permission_allowed_in_scope(*perm, scope) {
-            return Err(ToolValidationError::PermissionDenied(format!(
-                "Permission '{:?}' required by '{}' is denied in scope '{}'",
-                perm,
-                capability.name,
-                scope.as_str()
-            )));
-        }
-    }
-
-    validate_tool_args_and_preconditions(capability, args, context)
 }
 
 /// Validates an internal agent-turn tool call against its `ToolProfile` role, required params,
@@ -1247,59 +1203,91 @@ mod tests {
             .unwrap();
         let render_cap = caps.iter().find(|c| c.name == "render_video").unwrap();
 
-        // Scope denial
+        // Role denial
         assert!(matches!(
-            validate_tool_call(
+            validate_tool_call_for_profile(
                 write_cap,
                 &json!({"filePath": "a.txt", "content": "x"}),
                 &open_ctx,
-                McpScope::ReadOnly
+                ToolProfile::Explore
             ),
             Err(ToolValidationError::PermissionDenied(_))
         ));
         assert!(matches!(
-            validate_tool_call(render_cap, &json!({}), &open_ctx, McpScope::StudioAuthor),
+            validate_tool_call_for_profile(
+                render_cap,
+                &json!({}),
+                &open_ctx,
+                ToolProfile::Director {
+                    include_render: false
+                }
+            ),
             Err(ToolValidationError::PermissionDenied(_))
         ));
 
         // Precondition failure
         assert!(matches!(
-            validate_tool_call(
+            validate_tool_call_for_profile(
                 write_cap,
                 &json!({"filePath": "a.txt", "content": "x"}),
                 &closed_ctx,
-                McpScope::StudioAuthor
+                ToolProfile::Director {
+                    include_render: false
+                }
             ),
             Err(ToolValidationError::PreconditionFailed(_))
         ));
 
         // MissingParam
         assert!(matches!(
-            validate_tool_call(
+            validate_tool_call_for_profile(
                 write_cap,
                 &json!({"content": "x"}),
                 &open_ctx,
-                McpScope::StudioAuthor
+                ToolProfile::Director {
+                    include_render: false
+                }
             ),
             Err(ToolValidationError::MissingParam(_))
         ));
 
         // InvalidType (strict integer check, no silent coercion)
         assert!(matches!(
-            validate_tool_call(ctx_cap, &json!({"maxTokens": "not_an_int"}), &open_ctx, McpScope::ReadOnly),
+            validate_tool_call_for_profile(
+                ctx_cap,
+                &json!({"maxTokens": "not_an_int"}),
+                &open_ctx,
+                ToolProfile::Director {
+                    include_render: false
+                }
+            ),
             Err(ToolValidationError::InvalidType { field, .. }) if field == "maxTokens"
         ));
 
         // UnknownEntity
         assert!(matches!(
-            validate_tool_call(ctx_cap, &json!({"sceneId": "missing_scene"}), &open_ctx, McpScope::ReadOnly),
+            validate_tool_call_for_profile(
+                ctx_cap,
+                &json!({"sceneId": "missing_scene"}),
+                &open_ctx,
+                ToolProfile::Director {
+                    include_render: false
+                }
+            ),
             Err(ToolValidationError::UnknownEntity { kind, id }) if kind == "scene" && id == "missing_scene"
         ));
 
         // Enum validation
         let rig_cap = caps.iter().find(|c| c.name == "rig_studio").unwrap();
         assert!(matches!(
-            validate_tool_call(rig_cap, &json!({"action": "bogus_action"}), &open_ctx, McpScope::StudioAuthor),
+            validate_tool_call_for_profile(
+                rig_cap,
+                &json!({"action": "bogus_action"}),
+                &open_ctx,
+                ToolProfile::Director {
+                    include_render: false
+                }
+            ),
             Err(ToolValidationError::InvalidEnum { field, .. }) if field == "action"
         ));
 
@@ -1311,7 +1299,7 @@ mod tests {
         let caps = capability_catalog();
         let readonly_caps: Vec<_> = caps
             .iter()
-            .filter(|c| is_tool_allowed_in_role("mcp-readonly", &c.name, false))
+            .filter(|c| is_tool_allowed_in_role("explore", &c.name, false))
             .cloned()
             .collect();
         let empty_ctx = build_project_context("Z:/no_such_dir_xyz");

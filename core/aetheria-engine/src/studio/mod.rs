@@ -68,14 +68,6 @@ pub fn router() -> Router {
             "/api/studio/kernels/evaluate",
             post(crate::engine::compositional_kernel::handle_evaluate_compositional_scene),
         )
-        .route(
-            "/api/studio/physics/intent",
-            post(crate::engine::physics_bridge::handle_physics_intent),
-        )
-        .route(
-            "/api/studio/physics/bake",
-            post(crate::engine::physics_bridge::handle_physics_bake),
-        )
         // 2. Workspace Assets, Media Streaming, GPU Telemetry & Studio Presets/Skills
         .route(
             "/api/get-static-files",

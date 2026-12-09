@@ -15,7 +15,6 @@ pub mod compositional_kernel;
 pub mod construction;
 pub mod demo_fixtures;
 pub mod material_painter;
-pub mod physics_bridge;
 pub mod style_pack;
 pub mod unified_scene;
 pub mod video_export;

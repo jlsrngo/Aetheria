@@ -6,9 +6,8 @@
 use serde_json::Value;
 
 use super::{
-    apply_patch, bash, edit, film_audio, generate_image, glob, grep, physics_intent_tool,
-    project_context, question, read, render, rig_studio, sfx, universal_motion_tool, voicebox,
-    write,
+    apply_patch, bash, edit, film_audio, generate_image, glob, grep, project_context, question,
+    read, render, rig_studio, sfx, universal_motion_tool, voicebox, write,
 };
 
 pub fn is_greeting_prompt(prompt_text: &str) -> bool {
@@ -66,7 +65,6 @@ pub fn build_tool_definitions() -> Vec<Value> {
         render::render_video_tool_definition(),
         rig_studio::rig_studio_tool_definition(),
         universal_motion_tool::universal_motion_tool_definition(),
-        physics_intent_tool::physics_intent_tool_definition(),
         generate_image::generate_image_tool_definition(),
         voicebox::voicebox_tool_definition(),
         sfx::sfx_tool_definition(),

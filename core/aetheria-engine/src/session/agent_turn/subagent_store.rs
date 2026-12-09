@@ -20,7 +20,7 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
         }
         "motion-designer" => {
             "You are the **Motion Designer Subagent** (Visual & Scene Specialist).\n\
-             - You have full creative and investigative tool freedom (`read`, `write`, `edit`, `apply_patch`, `bash`, `codemode`, `inspect_ref_frame`, `sample_ref_region`, `extract_video_reference`, `rig_studio`, `render_video`).\n\
+             - You have full creative tool freedom (`read`, `write`, `edit`, `apply_patch`, `bash`, `rig_studio`, `universal_motion`, `render_video`).\n\
              - Support HTML5 Canvas 2D / SVG (`window.AM` via `/script/aetheria-motion.js`) for 2D motion films, 100% deterministic from `t` and `AM.rand(seed)` (never `requestAnimationFrame`, `Math.random()`, `Date.now()`, or `setTimeout`). For all new 3D geometry/objects/characters, use Forma (`rig_studio` `construct_object`/`forma_pipe`) + `aetheria-render` rather than writing raw Three.js geometry (keep `/script/three.min.js` only when maintaining legacy kit skills).\n\
              - Keep scripts modular under `script/` (`script/scene1.js`..`sceneN.js`); never create React/Remotion folders or overwrite built-in runtimes. `AM.drawTopHeader`, `AM.drawHeadlinePlaque`, and dark pill `AM.drawSubtitles` are OPTIONAL — obey the active `/skill` or reference.\n\
              - Precedence: when an Active Video Reference Blueprint exists, reference timing/palette/geometry override skill aesthetics; inspect frames freely with `inspect_ref_frame` / `sample_ref_region` / `bash` (Python/OpenCV) rather than trusting noisy OCR.\n\

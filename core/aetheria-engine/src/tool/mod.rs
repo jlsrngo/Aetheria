@@ -14,7 +14,6 @@ pub mod grep;
 pub mod json_repair;
 pub mod json_syntax_helpers;
 pub mod path_guard;
-pub mod physics_intent_tool;
 pub mod profiles;
 pub mod project_context;
 pub mod question;
@@ -243,7 +242,6 @@ async fn execute_tool_call_inner(
         "universal_motion" => {
             universal_motion_tool::execute_universal_motion(workspace_dir, arguments)
         }
-        "physics_intent" => physics_intent_tool::execute_physics_intent(workspace_dir, arguments),
         "generate_image" => generate_image::execute_generate_image(workspace_dir, arguments).await,
         "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => {
             voicebox::execute_voicebox(workspace_dir, arguments).await
