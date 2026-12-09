@@ -13,7 +13,7 @@ Secara fondasi, seluruh komponen padanan mesin Blender sudah tersedia di masing-
 
 | Domain Blender | Otoritas di Aetheria | Fondasi yang Sudah Ada |
 |---|---|---|
-| **Modeling, Sculpt & Geometry Nodes** | `core/forma-core` (`src/enhanced/*`), `core/forma-lang`, `core/hullyeah-core` | `PolyMesh` presisi `f64`, CSG BVH, loft/sheet/sweep, SDF, `quad.rs`, `repair.rs`, `remesh.rs`, `uv.rs` |
+| **Modeling, Sculpt & Geometry Nodes** | `core/geometry` (`src/core/*`, `src/lang/*`), `core/conditioning` | `PolyMesh` presisi `f64`, CSG BVH, loft/sheet/sweep, SDF, `quad.rs`, `repair.rs`, `remesh.rs`, `uv.rs` |
 | **Rigging, Deformasi & Animasi** | `core/bonedry-*`, `core/rig-core`, `core/motion-core` | Auto-rig, GVB, CoR, DQS/LBS, `constraints.rs`, `skin_metrics.rs`, JoltPhysics, XPBD cloth |
 | **Shader, Baking & Rendering** | `core/material-core`, `core/aetheria-render`, `core/jolteon-cpu` | Material IR DAG, `paint.rs`, `bake.rs`, 7 WGSL shader (`toon`, `shadow_25d`, `outline`), `path_cycles.rs`, `fast_eevee.rs` |
 | **Viewport & Direct Editing** | `apps/` + `core/aetheria-engine/src/studio/` | `StudioPreview`, `RigStudioPanel`, `UnifiedCharacterStudioPanel`, `RigMannequinModal`, `Timeline`, `MotionEditorSuite` |
@@ -22,18 +22,18 @@ Agar kualitas dan fleksibilitas produksinya mendekati Blender, pengembangan difo
 
 ---
 
-## 1. Perdalam Modeling, Sculpt & Retopology (`core/forma-core/src/enhanced/*`, `core/forma-lang`, `core/hullyeah-core`)
+## 1. Perdalam Modeling, Sculpt & Retopology (`core/geometry`, `core/conditioning`)
 
 **Tujuan:** Meningkatkan kualitas bentuk organik, detail mekanikal/hard-surface, pemodelan non-destruktif, dan topologi quad siap animasi.
 
-### A. Operasi Organik & Hard-Surface Tingkat Tinggi (`core/forma-core/src/enhanced/*`)
-- **Anatomi & Organik (`surfaces.rs`, `loft.rs`, `sdf.rs`):**
+### A. Operasi Organik & Hard-Surface Tingkat Tinggi (`core/geometry/src/core/`)
+- **Anatomi & Organik (`surfaces.rs`, `primitives.rs`, `sdf.rs`):**
   - Tambahkan primitif/kompositor organik parametrik dengan transisi mulus (otot/limb blend, lipatan sendi, fillet SDF adaptif, dan *variable-radius blending*).
-  - Perkuat *declarative sculpting* (`deform.rs` + `enhanced/*`) dengan brush volume-preserving (clay strips, pinch lipatan tajam, cloth/crease fold, dan symmetrize topologi).
-- **Garment & Lipatan Kain (`sheet.rs`, `surfaces.rs`):**
+  - Perkuat *declarative sculpting* (`deform.rs`) dengan brush volume-preserving (clay strips, pinch lipatan tajam, cloth/crease fold, dan symmetrize topologi).
+- **Garment & Lipatan Kain (`primitives.rs`, `surfaces.rs`):**
   - Tambahkan generator panel pola kain (*garment panels*), keliman (*seam/hem*), ketebalan (*solidify* dengan bevel tepi), dan lipatan prosedural terarah.
 - **Hard-Surface Detail:**
-  - Perkuat bevel variabel/chamfer multi-segmen tahan artefak di sudut valensi tinggi, array/mirror/lattice/curve-deform presisi, dan boolean berbasis `SoS` (`enhanced/boolean.rs`) untuk potongan panel kompleks.
+  - Perkuat bevel variabel/chamfer multi-segmen tahan artefak di sudut valensi tinggi, array/mirror/lattice/curve-deform presisi, dan boolean berbasis `SoS` (`boolean.rs`) untuk potongan panel kompleks.
 
 ### B. Modifier Stack Non-Destruktif di `core/forma-lang`
 - Kembangkan `core/forma-lang/src/pipeline.rs` dan `session.rs` agar mendukung graf/tumpukan modifier non-destruktif (mirip konsep *Modifier Stack* / *Geometry Nodes* di Blender):
@@ -76,7 +76,7 @@ Agar kualitas dan fleksibilitas produksinya mendekati Blender, pengembangan difo
 
 ### A. Material Graph Prosedural & 3D Baking (`core/material-core`)
 - Perkaya `core/material-core/src/{ir.rs,procedural.rs,generators.rs,filters.rs,bake.rs}`:
-  - Tambah node prosedural baru (Worley/Voronoi 3D, Musgrave/ridge noise, triplanar projection, curvature/AO/thickness-driven smart masks memakai `forma-core::enhanced::surface_signals`).
+  - Tambah node prosedural baru (Worley/Voronoi 3D, Musgrave/ridge noise, triplanar projection, curvature/AO/thickness-driven smart masks memakai `geometry::surface_signals`).
   - Dukung baking peta lengkap resolusi tinggi (Albedo, Normal tangent-space, Roughness, Metallic, AO, Emissive, serta SDF Shadow/MatCap masks khusus gaya *Smooth Anime Film*).
   - Manfaatkan `core/material-core/src/paint.rs` sebagai fondasi *3D texture painting* berbasis UV/surface-view.
 
@@ -102,7 +102,7 @@ Agar kualitas dan fleksibilitas produksinya mendekati Blender, pengembangan difo
   - Mengirim delta edit terstruktur ke backend `studio/unified_scene_bridge.rs` agar tersimpan balik ke state IR (`Forma` / `Rig` / `Motion`) lengkap dengan undo/redo transaksional.
 
 ### B. Sculpt Brush & Edit Topologi Lokal di Viewport
-- Bangun mode *Direct Sculpt* ringan di UI yang meneruskan titik raycast BVH (`jolteon-bvh` / `forma-core::enhanced::bvh`) + radius/kekuatan kuas menjadi operasi sculpt deklaratif (`Forma` `deform.rs` / `enhanced`) sehingga hasil pahatan mouse tetap terekam dalam riwayat transaksi IR.
+- Bangun mode *Direct Sculpt* ringan di UI yang meneruskan titik raycast BVH (`render-cpu` / `geometry::bvh`) + radius/kekuatan kuas menjadi operasi sculpt deklaratif (`geometry::deform`) sehingga hasil pahatan mouse tetap terekam dalam riwayat transaksi IR.
 
 ### C. Weight Painting & Material/Texture Painting Interaktif
 - **Weight Paint Mode:** tampilkan heatmap bobot tulang langsung di mesh dan izinkan sapuan kuas tambah/kurang/smooth weight yang memodifikasi data skinning `rig-core` + dicek ulang lewat `bonedry-lint` / `skin_metrics`.

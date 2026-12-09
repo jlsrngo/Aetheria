@@ -1,8 +1,9 @@
-# Rencana Kerja Penghapusan `src/enhanced/` di `forma-core`
+# Rencana Kerja Penghapusan `src/enhanced/` di `forma-core` (`core/geometry`)
 
 **Tanggal:** 9 Desember 2026  
+**Status:** SELESAI (Stage 1–5 Tuntas, 0 Error, Terverifikasi Penuh)  
 **Acuan Aturan:** `docs/ACCEPTANCE.md` (wajib validasi manusia *Before vs. After* sebelum promosi ke kode inti)  
-**Tujuan:** Menghilangkan folder `core/forma-core/src/enhanced/` dan cabang `KernelProfile::Upstream` vs `KernelProfile::Enhanced` sehingga seluruh kemampuan geometri yang sudah tervalidasi hidup langsung sebagai satu-satunya implementasi inti di `core/forma-core/src/`.
+**Tujuan:** Menghilangkan folder `core/forma-core/src/enhanced/` (pada struktur konsolidasi saat ini: `core/geometry/src/core/enhanced/`) dan cabang `KernelProfile::Upstream` vs `KernelProfile::Enhanced` sehingga seluruh kemampuan geometri yang sudah tervalidasi hidup langsung sebagai satu-satunya implementasi inti di `core/geometry/src/core/`.
 
 ---
 
@@ -101,3 +102,40 @@ Setelah seluruh modul Kelompok A disetujui manusia dan semua import Kelompok B p
 4. `npm run build:wasm` — **PASS** (`apps/public/wasm/forma.wasm` ter-build bersih).
 5. `npm run test:fast` (dan spec visual `apps/src/lib/forma/formaRuntime.test.ts`) — **PASS**.
 6. Seluruh 5 modul Kelompok A memiliki catatan validasi manusia *Before vs. After* sesuai `docs/ACCEPTANCE.md`.
+
+---
+
+## 4. Hasil Eksekusi Aktual & Verifikasi (9 Desember 2026)
+
+### Rekonsiliasi Path Konsolidasi
+Sebelum eksekusi, repo berada pada struktur workspace 11-unit pasca-konsolidasi:
+- `core/forma-core/` + `core/forma-lang/` → `core/geometry/` (`src/core/`, `src/lang/`)
+- `core/forma-wasm/` → `core/geometry/wasm/` (`geometry.wasm`)
+- `core/material-core/` → `core/material/`
+- `core/motion-core/` → `core/motion/`
+- `core/aetheria-engine/src/engine/` → `core/scene-core/src/`
+- `apps/src/lib/forma/` → `apps/src/lib/geometry/`
+- `scripts/forma-sync.mjs` & `core/forma-patches/` sudah dihapus sebelumnya (commit `1f166c0b`).
+
+### Checklist Pelaksanaan Stage 1–5
+- [x] **Tahap 1 & 2 (Kelompok A — Promosi + Validasi Manusia):** Dihasilkan 45 render 4-view (`quad`) & wireframe serta metrik di `scratch/enhanced_acceptance/REPORT.md` untuk 5 modul (`loft`, `sheet`, `remesh`, `boolean`, `repair`), seluruhnya disetujui pengguna (`Visual-Validated-By: User`):
+  - `loft_vase`: `max_r_err 0.0376 -> 0.0180`, `max_dihedral 57.78° -> 45.87°` (`WT=true, NM=0`)
+  - `loft_sphere`: `max_rad_err 0.0156 -> 0.0021`, `max_dihedral 21.77° -> 14.23°` (`WT=true, NM=0`)
+  - `sheet_sincos`: `max_z_err 0.0151 -> 0.0046`, `max_dihedral 10.37° -> 6.01°` (`WT=true, NM=0`)
+  - `sheet_wrap_u`: `max_dihedral 22.29° -> 6.29°` (`WT=true, NM=0`)
+  - `remesh_box` / `remesh_plate`: `worst_corner_err 3.95% -> 0.00%` dan `68.01% -> 0.02%` (QEF clamped `0.45 * h` + rollback self-intersection; `issue_130` lulus)
+  - `boolean_coplanar`: `topo_clean false -> true`, `WT=true, BE=0, NM=0` (SoS micro-perturbation + fallback `repair_topology(..., fill_open_holes: true, ...)` dengan guard `is_clean_solid && !has_self_intersections`; `issue_80` lulus)
+  - `repair_damaged_box` & `repair_fair_sphere`: `WT false -> true`, `NM 3 -> 0`, `BE 5 -> 0`, `max_dihedral 25.66° -> 21.42°`
+- [x] **Tahap 3 (Kelompok B):** 10 modul aditif (`bvh`, `uv_gbuffer`, `tangents`, `surface_view`, `transfer`, `surface_signals`, `surfaces`, `sdf`, `sweep`, `quality`) + `repair.rs` dipindahkan langsung ke `core/geometry/src/core/`; `adaptive_face_budget` & `mesh_deterministic_hash` dipindahkan ke `core/geometry/src/core/verify.rs`; seluruh caller di `core/{geometry,material,motion,scene-core}` dimigrasikan ke `geometry::*`.
+- [x] **Tahap 4 (Penghapusan `KernelProfile`, `src/core/enhanced/`, WASM/TS API):**
+  - Folder `core/geometry/src/core/enhanced/` dihapus permanen.
+  - `KernelProfile`, `Scene.kernel_profile`, `*_profiled`, `repair_topology_enhanced`, `forma_session_set_profile`, `FormaKernelProfile`, dan `setProfile()` dihapus penuh dari Rust, WASM C-ABI (`core/geometry/wasm/src/lib.rs`), worker & TypeScript client (`apps/src/lib/geometry/`).
+- [x] **Tahap 5 (Dokumentasi & Audit Mandiri):** Memperbarui `AGENTS.md`, `docs/{ACCEPTANCE,GEOMETRY,HOW-LLM,MATERIAL,PROJECT-VISION,README}.md`, `core/geometry/ATTRIBUTION.md`, `LAPORAN-ROADMAP-KEMAMPUAN-BLENDER-AETHERIA.md`, dan header komentar modul `core/geometry/src/core/*.rs`.
+
+### Hasil Gerbang Verifikasi (0 Error)
+1. **Audit Grep & Struktur:** `core/geometry/src/core/enhanced` tidak ada (`False`); `git grep` untuk `enhanced::`, `src/enhanced`, `core/enhanced`, `KernelProfile`, `kernel_profile`, `forma_session_set_profile`, `repair_topology_enhanced`, `_profiled` hanya tersisa pada guard negatif (`lang_prompt31_guards.rs`, `geometryRuntime.test.ts`), ledger histori `core/geometry/ATTRIBUTION.md`, dan riwayat penutupan di `docs/ACCEPTANCE.md`.
+2. **`cargo check --workspace --tests -j 1`:** PASS (`Finished` tanpa error/warning).
+3. **`npm run build:wasm`:** PASS (`geometry_wasm.wasm` -> `apps/public/wasm/geometry.wasm`).
+4. **`cargo test -j 1 -p geometry`:** PASS (393/393 test di seluruh binary unit & integration test lulus).
+5. **`cargo test -j 1 -p material -p motion -p rigging -p conditioning -p scene-core`:** PASS (195/195 test lulus).
+6. **`npm run test:fast -- --allow-dirty`:** GATE LULUS (`node-test-gate-plan.test.mjs` 6/6, `cargo-workspace` seluruh crate lulus 0 failed, `vitest` 30 files / 101 tests termasuk `geometryRuntime.test.ts` 4/4 lulus tanpa skip, `typecheck` PASS, `vite-build` PASS, `build-engine` PASS, `visual-regression` 12/12 `native_3d_pipeline_regression` PASS).

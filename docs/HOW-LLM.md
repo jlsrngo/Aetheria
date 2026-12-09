@@ -45,7 +45,7 @@ User Instruction
 2. **Respect single-authority ownership.** If a defect belongs to geometry (`core/geometry`), conditioning (`core/conditioning`), rigging (`core/rigging`), motion (`core/motion`), material (`core/material`), CPU oracle (`core/render-cpu`), GPU rendering (`core/render-gpu`), audio (`core/audio`), or scene runtime (`core/scene-core`), route the fix strictly to that owner. See [ARCHITECTURE.md](ARCHITECTURE.md).
 3. **Never skip validation before rendering.** Validate motion docs (`universal_motion(validate)`), check strict watertightness (`forma_pipe` `strict: true`), inspect previews/metrics before reporting success, and only invoke `render_video` when the user explicitly requests video/MP4 export.
 4. **Preserve workspace isolation.** Never read or write outside the active workspace sandbox (`contains_path`, `resolve_isolated_path`). Keep `workspace/` and `benchmarks/` assets unbundled from the engine.
-5. **Follow the Before-vs-After gate for kernel changes.** Coding agents upgrading core math or shaders must follow [ACCEPTANCE.md](ACCEPTANCE.md) (no new `enhanced/` splits; human Before-vs-After validation before retiring existing `core/geometry/src/core/enhanced/*`).
+5. **Follow the Before-vs-After gate for kernel changes.** Coding agents upgrading core math or shaders must follow [ACCEPTANCE.md](ACCEPTANCE.md) (no `enhanced/` splits; direct human Before-vs-After validation on core patches).
 6. **Verify with real execution, never guess.** Report only observed command outputs, file paths, and symbol names. If a check fails or is skipped, state it explicitly.
 
 ---

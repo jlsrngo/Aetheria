@@ -45,7 +45,7 @@ General rules for AI agents (and humans) working in this repository (**Windows-f
   - `core/rigging` + `grammar/aetheria_rig.gbnf` form the Arbitrary Compositional Rigging, IK, Skinning, Shape-Key & Quality-Metrics Kernel (pure CPU, free from humanoid preset lock-in, fully transactional, DQS/LBS directly onto `geometry::PolyMesh`).
   - Generic rigging/IK/skinning math must not be mixed with GPU code in `core/render-gpu`.
 * **Material (MANDATORY):** [`docs/MATERIAL.md`](docs/MATERIAL.md)
-  - `core/material` + `grammar/aetheria_material.gbnf` form the Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker using `geometry::core::enhanced::surface_signals`, object-noun-free JSON presets, and transactional selectors).
+  - `core/material` + `grammar/aetheria_material.gbnf` form the Material & Texture Synthesis Kernel (Material IR DAG, 3D geometry-aware baker using `geometry::core::surface_signals`, object-noun-free JSON presets, and transactional selectors).
 * **Render (MANDATORY):** [`docs/RENDER.md`](docs/RENDER.md)
   - `core/render-gpu` is the sole pure-leaf GPU renderer (`wgpu` + WGSL, zero internal domain-kernel dependencies; priority #1 **Smooth Anime Film akin to Genshin**, followed by Stylized 3D & Semi-Realistic) — forbidden to add a second renderer or compute physics/geometry/rigging inside the renderer.
 * **Studio, Agent Runtime & Audio/Export (MANDATORY):** [`docs/STUDIO.md`](docs/STUDIO.md)

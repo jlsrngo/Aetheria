@@ -40,7 +40,7 @@ Companion geometry-pipeline authorities:
 
 | Improvement / Fix Needed | Exact Place to Implement | Notes |
 |---|---|---|
-| Core modeling, loft/sweep/surface, SDF/sculpt, deformation, modifiers, stroke FX, or surface-signal ops | `core/geometry/src/{core,modifiers,stroke_fx}/` + expose op in `core/geometry/src/lang/` & `grammar/forma_pipe.gbnf` | Follow [ACCEPTANCE.md](ACCEPTANCE.md) before retiring any remaining `core/enhanced/*` overlay. |
+| Core modeling, loft/sweep/surface, SDF/sculpt, deformation, modifiers, stroke FX, or surface-signal ops | `core/geometry/src/{core,modifiers,stroke_fx}/` + expose op in `core/geometry/src/lang/` & `grammar/forma_pipe.gbnf` | Follow [ACCEPTANCE.md](ACCEPTANCE.md) (no `enhanced/` splits; direct core patches with human Before-vs-After validation). |
 | Mesh repair, watertightness, remesh, quad retopo, or UV packing speed/quality | `core/conditioning/src/` (wired via `core/scene-core/src/bridges/hullyeah_bridge.rs`) | Never duplicate mesh repair/remesh outside `core/conditioning`. |
 | Ray-picking speed / BVH acceleration | `core/render-cpu/src/bvh/` (wired via `core/scene-core/src/bridges/jolteon_bridge.rs`) | Never write brute-force ray-triangle loops in `core/scene-core`. |
 | Translating user/LLM intent into multi-part assembly plans | `core/scene-core/src/construction/` (`ConstructionIr` -> `FormaSession`) | Plans & composes Forma ops; never emits raw vertices outside `core/geometry`. |
@@ -49,7 +49,7 @@ Companion geometry-pipeline authorities:
 
 - **Construction** plans *what* parts, spatial relations, and constraints exist and translates them into Forma calls; **`core/geometry`** executes all geometry operations.
 - **`core/rigging`** binds skeletons and deforms `geometry::PolyMesh` via `rig_core_bridge`.
-- **`core/material`** consumes UVs, normals, positions, and `geometry::core::enhanced::surface_signals` to bake PBR/NPR maps.
+- **`core/material`** consumes UVs, normals, positions, and `geometry::core::surface_signals` to bake PBR/NPR maps.
 - **`core/render-gpu`** receives converted Y-up `MeshData` through explicit bridges (`forma_bridge` / `rig_core_bridge` / `unified_scene`).
 
 ## 6. Geometry Conventions & Validation
@@ -59,9 +59,9 @@ Companion geometry-pipeline authorities:
 
 ## 7. Implementation Reference (Current `main`)
 
-- **Crates:** `core/geometry` (`core/`, `core/enhanced/`, `modifiers/`, `stroke_fx/`, `lang/`, `print/`, `verify.rs`), `core/geometry/wasm`, `core/conditioning`, `core/render-cpu`.
+- **Crates:** `core/geometry` (`core/`, `modifiers/`, `stroke_fx/`, `lang/`, `print/`, `verify.rs`), `core/geometry/wasm`, `core/conditioning`, `core/render-cpu`.
 - **Engine bridges:** `core/scene-core/src/bridges/{forma_bridge,hullyeah_bridge,jolteon_bridge}.rs`.
-- **Browser WASM:** `core/geometry/wasm` -> `apps/public/wasm/geometry.wasm` (tested by `apps/src/lib/forma/formaRuntime.test.ts`).
+- **Browser WASM:** `core/geometry/wasm` -> `apps/public/wasm/geometry.wasm` (tested by `apps/src/lib/geometry/geometryRuntime.test.ts`).
 - **Tests:** `cargo test -p geometry -p conditioning` and `cargo test -p scene-core --test forma_integration_tests`.
 
 ## 8. Governing Rule

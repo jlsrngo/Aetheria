@@ -18,7 +18,7 @@ This folder contains the canonical architecture contracts and live runtime refer
 - [RUNTIME-AUTHORITY.md](RUNTIME-AUTHORITY.md) — authoritative 3D runtime (`UnifiedScene`), production HTTP/tool entry points, single-authority enforcement matrix, and 11-unit layout.
 - [HOW-LLM.md](HOW-LLM.md) — canonical LLM & Agent execution contract (production loop, GBNF grammars, and anti-drift guardrails).
 - [PROJECT-VISION.md](PROJECT-VISION.md) — product goal, 9-stage 3D animation production pipeline, and hard architectural rules.
-- [ACCEPTANCE.md](ACCEPTANCE.md) — staged kernel patch acceptance, mandatory Before-vs-After human validation gate, and retirement policy for `enhanced/` overlays.
+- [ACCEPTANCE.md](ACCEPTANCE.md) — staged kernel patch acceptance, mandatory Before-vs-After human validation gate, and zero-`enhanced/` single-authority policy.
 
 ## Governance Rule
 

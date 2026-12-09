@@ -13,7 +13,7 @@
 `core/material` is the sole authoritative owner within Aetheria for:
 - object-noun-free Material IR DAG & declarative grammar (`core/material/src/lang/`, `grammar/aetheria_material.gbnf`);
 - procedural generators, blend modes, filters, micro-detail synthesis, and smart masks (`core/material/src/`);
-- 3D geometry-aware baking consuming `geometry::core::enhanced::surface_signals` (curvature, AO, thickness, UV space, 2D dilation padding);
+- 3D geometry-aware baking consuming `geometry::core::surface_signals` (curvature, AO, thickness, UV space, 2D dilation padding);
 - channel packing (`ORM`: Occlusion/Roughness/Metallic), sRGB/linear conversion discipline, and deterministic texture output;
 - data-driven lookdev presets (`core/scene-core/assets/style_packs.json`, `face_presets.json` via `core/scene-core/src/{style_pack,material_painter}.rs`).
 
@@ -33,7 +33,7 @@
 | Improvement / Fix Needed | Exact Place to Implement | Notes |
 |---|---|---|
 | New procedural noise/pattern/filter/smart-mask node or baking algorithm | `core/material/src/` (and expose node in `core/material/src/lang/` + `grammar/aetheria_material.gbnf`) | Pure CPU, deterministic, WASM-safe. |
-| Better 3D surface-signal inputs (curvature, cavity AO, thickness, tangent frames) | `core/geometry/src/core/enhanced/surface_signals.rs` (consumed by `core/material`) | Geometry signals live in `core/geometry`; baking logic lives in `core/material`. |
+| Better 3D surface-signal inputs (curvature, cavity AO, thickness, tangent frames) | `core/geometry/src/core/surface_signals.rs` (consumed by `core/material`) | Geometry signals live in `core/geometry`; baking logic lives in `core/material`. |
 | Better UV layout / dilation seams before baking | `core/conditioning/src/uv.rs` (near-linear packer) + `core/material/src/bake.rs` | Keep UV packing in `core/conditioning` and texel dilation in `core/material`. |
 | Multi-style lookdev palettes (Anime Film / Stylized 3D / Semi-Realistic) & facial decals | `core/scene-core/assets/{style_packs,face_presets}.json` + `core/scene-core/src/{style_pack,material_painter}.rs` | Strictly data-driven; never hardcode character-specific colors in code. |
 | GPU shader response to baked maps (cel ramp, rim light, outline, normal/ORM sampling) | `core/render-gpu/src/` + WGSL shaders | Render executes maps; it never synthesizes or overrides Material authoring. |

@@ -101,13 +101,9 @@ An enhancement **must be rejected** (not merged to core) if any of the following
 
 ---
 
-## 6. Retirement Path for Existing `enhanced/` Modules
+## 6. Retirement of Legacy `enhanced/` Modules (Completed)
 
-Existing modules in `core/geometry/src/core/enhanced/*` are grandfathered only until audited and promoted into core:
-
-1. **Freeze growth:** No unrelated new features may be added to `src/core/enhanced/` just to bypass core review.
-2. **Module-by-module promotion:** Each `core/enhanced/*` capability (`loft`, `sheet`, `remesh`, `boolean`, `repair`, `sdf`, `sweep`, `surfaces`, `surface_signals`, `bvh`, `tangents`, `transfer`, `uv_gbuffer`, `quality`) is promoted into the core module only after a Before-vs-After human validation check confirms superiority and stability over the legacy baseline.
-3. **Decommission switch:** Once all capabilities pass validation and are promoted directly into core, remove `KernelProfile::Upstream` vs `KernelProfile::Enhanced` branching and delete the `src/core/enhanced/` directory cleanly.
+All modules formerly staged under `core/geometry/src/core/enhanced/*` (`loft`, `sheet`, `remesh`, `boolean`, `repair`, `sdf`, `sweep`, `surfaces`, `surface_signals`, `bvh`, `tangents`, `transfer`, `uv_gbuffer`, `quality`) have been validated Before-vs-After, promoted directly into `core/geometry/src/core/`, and both `KernelProfile::Upstream`/`Enhanced` branching and `src/core/enhanced/` have been permanently removed. Going forward, no `enhanced/` directory or `KernelProfile` fork may ever be reintroduced.
 
 ---
 

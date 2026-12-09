@@ -21,7 +21,7 @@ Fundamental difference from traditional 3D tools:
 | # | Pipeline Stage | Authoritative Owner (Implement Improvements Here) |
 |---|---|---|
 | **1** | **Semantic Construction Planning** | `core/scene-core/src/construction/` (`ConstructionIr`, grammar, dependency planner) |
-| **2** | **3D Modeling, Modifiers & Stroke FX** | `core/geometry` (`src/core/`, `src/core/enhanced/*`, `src/modifiers/`, `src/stroke_fx/`, `src/lang/`, `src/print/`) + `core/geometry/wasm` |
+| **2** | **3D Modeling, Modifiers & Stroke FX** | `core/geometry` (`src/core/`, `src/modifiers/`, `src/stroke_fx/`, `src/lang/`, `src/print/`) + `core/geometry/wasm` |
 | **3** | **Mesh Conditioning & UV Packing** | `core/conditioning` (repair, remesh, quadrify, near-linear UV pack via `hullyeah_bridge.rs`) |
 | **4** | **Material Graph & 3D Texture Baking** | `core/material` (Material IR, evaluator, 3D baker) + `core/scene-core/src/{style_pack,material_painter}.rs` |
 | **5** | **Rigging, IK, Skinning & Shape Keys** | `core/rigging` (BoneDry GVB/CoR/DQS/LBS, FABRIK IK, hygiene lint, `ShapeKeyBank` pose drivers & lip-sync) |

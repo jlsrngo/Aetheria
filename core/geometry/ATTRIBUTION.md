@@ -1,6 +1,6 @@
-# Attribution & License Notice — Forma
+# Attribution & License Notice — Geometry (`core/geometry`)
 
-Generated automatically by `scripts/forma-sync.mjs` from `core/forma-upstream.lock.json`.
+> **Consolidation Note:** `core/forma-core`, `core/forma-lang`, `core/forma-print`, and `core/forma-wasm` were consolidated into `core/geometry`, and both `core/forma-patches/` and the `enhanced/` staging split (`KernelProfile`) have been retired and merged directly into `core/geometry/src/core/`. The ledger below is preserved strictly as historical provenance for upstream `sculta` and third-party MIT/Apache-2.0 attributions.
 
 - **Upstream Repository:** https://github.com/wrong-nebula/sculta.git
 - **Pinned Commit SHA:** `afcc929145b9e225f439472562b7a4cecd4c4e9e`
