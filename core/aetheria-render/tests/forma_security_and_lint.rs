@@ -2,7 +2,6 @@ use aetheria_render::mesh::box_mesh;
 use aetheria_render::parametric::forma_bridge::{
     forma_mesh_to_glb, FormaSceneSession, MAX_FORMA_SCRIPT_BYTES,
 };
-use aetheria_render::parametric::grammar::facade_division;
 use forma_lang::Dialect;
 use std::path::{Path, PathBuf};
 
@@ -77,12 +76,6 @@ fn g9_forma_scene_sandbox_blocks_fs_import_size_and_triangle_abuse() {
         err_tri.contains("MAX_GENERATED_TRIS") || err_tri.contains("exceeds"),
         "expected triangle budget error, got: {err_tri}"
     );
-}
-
-#[test]
-fn m1_facade_division_propagates_errors_without_silent_empty_fallback() {
-    assert!(facade_division(0.0, 3.0, 4, 2, 0.1, 0.1).is_err());
-    assert!(facade_division(4.0, -1.0, 4, 2, 0.1, 0.1).is_err());
 }
 
 #[test]

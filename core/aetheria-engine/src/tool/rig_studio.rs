@@ -259,7 +259,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 }
                 if topic.eq_ignore_ascii_case("props") {
                     let kinds = aetheria_render::world_catalog::PropCatalog::cached().all_kinds();
-                    return json!({ "ok": true, "topic": "props", "usage": "Use kind from catalog, *.prop.json, sdf_mesh:<glb>, or PropSpec.generator", "kinds": kinds });
+                    return json!({ "ok": true, "topic": "props", "usage": "Use kind from catalog, *.prop.json, sdf_mesh:<glb>, or Construction IR -> Sculta", "kinds": kinds });
                 }
                 if topic.eq_ignore_ascii_case("plan") {
                     return json!({ "ok": true, "topic": "plan", "schema": "SceneMotionIntent.scenePlan", "fields": ["actors[{id,preset|blueprintPath,pos,yaw}]", "props[{id,kind,pos,color}]", "beats[{id,t,actor,base,intent,expression}]", "camera", "physics", "style"] });

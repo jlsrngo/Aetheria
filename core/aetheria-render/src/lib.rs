@@ -74,7 +74,6 @@ pub mod silhouette_qa;
 pub mod skeleton;
 pub mod skin25d;
 pub mod stage;
-pub mod unified_anime_base;
 pub mod universal_motion;
 pub mod view_compare;
 pub mod vrm_extensions;

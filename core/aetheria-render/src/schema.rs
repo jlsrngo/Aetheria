@@ -293,9 +293,6 @@ impl RigFilmSpec {
                     ));
                 }
             }
-            if let Some(ref morphs) = a.morphs {
-                morphs.validate(&format!("Actor '{}'.morphs", a.id))?;
-            }
             if let Some(ref ps) = a.palette_swap {
                 crate::part_tree::validate_palette_swap(
                     ps,
@@ -546,9 +543,6 @@ pub struct PropSpec {
     pub keys: Vec<crate::universal_motion::PropTransformKey>,
     #[serde(default, alias = "attachTo")]
     pub attach_to: Option<crate::universal_motion::PropAttachmentSpec>,
-    /// Optional universal parametric generator (`Part 10/19`).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub generator: Option<crate::parametric::generator::ParametricGeneratorSpec>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -630,9 +624,6 @@ pub struct ActorSpec {
     /// Optional Blender-Lite skinning mode (`"mannequin"` default or `"unified"` continuous DQS anime base).
     #[serde(default, alias = "skinMode")]
     pub skin_mode: Option<String>,
-    /// Optional anime shape-key morphs when `skinMode == "unified"`.
-    #[serde(default)]
-    pub morphs: Option<crate::unified_anime_base::AnimeMorphSpec>,
     /// Optional workspace-relative path to external `.gltf`/`.glb` skeletal animation clip retargeted via hip-height ratio.
     #[serde(default, alias = "retargetClipPath")]
     pub retarget_clip_path: Option<String>,

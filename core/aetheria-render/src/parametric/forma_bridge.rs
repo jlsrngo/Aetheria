@@ -11,7 +11,7 @@
 //! - Exact manifold/watertight `MeshInvariants` verification
 
 use crate::mesh::{MeshData, Vertex};
-use crate::parametric::generator::MAX_GENERATED_TRIS;
+use forma_lang::session::MAX_GENERATED_TRIS;
 use forma_core::boolean::{boolean_op, BoolOp};
 use forma_core::export::write_glb_bytes;
 use forma_core::invariants::MeshInvariants;
@@ -283,7 +283,7 @@ pub fn forma_mesh_to_glb(mesh: &MeshData) -> Result<Vec<u8>, String> {
 mod full_forma_bridge {
     use super::{mesh_data_to_poly_mesh, poly_mesh_to_mesh_data, y_up_to_z_up, z_up_to_y_up};
     use crate::mesh::MeshData;
-    use crate::parametric::generator::MAX_GENERATED_TRIS;
+    use forma_lang::session::MAX_GENERATED_TRIS;
     use forma_core::deform::{deform_simple, solidify_mesh};
     use forma_core::export::export_mesh_bytes_with_unit;
     use forma_core::features::extract_features;

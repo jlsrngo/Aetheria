@@ -4,8 +4,6 @@ use aetheria_render::parametric::forma_bridge::{
     forma_repeat_grid, forma_shell, forma_subsurf_catmull_clark, forma_transform_mesh,
     FormaSceneSession,
 };
-use aetheria_render::parametric::generator::{ParametricFamily, ParametricGeneratorSpec};
-use aetheria_render::parametric::qa_loop::lint_parametric_mesh_with_forma;
 use forma_core::boolean::BoolOp;
 use glam::{Mat4, Vec3};
 
@@ -63,15 +61,14 @@ fn forma_polyhedral_ops_bevel_shell_extrude_inset_subsurf_and_selectors() {
     let subsurf = forma_subsurf_catmull_clark(&box_m, 1, Some(60.0)).expect("subsurf");
     assert!(subsurf.indices.len() > box_m.indices.len());
 
-    // Combined pipeline + Forma QA check
+    // Combined pipeline + Forma invariant check
     let combined = forma_extrude_faces(&inset, "top", 0.2).expect("combined extrude after inset");
-    let spec = ParametricGeneratorSpec {
-        id: "combined_forma".into(),
-        family: ParametricFamily::Primitive,
-        ..Default::default()
-    };
-    let qa = lint_parametric_mesh_with_forma(&spec, &combined, 0.0, false, true);
-    assert!(qa.ok, "combined QA failed: {:?}", qa.findings);
+    let inv_combined = forma_check_invariants(&combined);
+    assert!(
+        inv_combined.watertight && inv_combined.non_manifold_edges == 0,
+        "combined mesh invariants failed: {:?}",
+        inv_combined
+    );
 }
 
 #[test]

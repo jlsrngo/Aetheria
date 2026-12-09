@@ -347,7 +347,6 @@ pub fn universal_motion_to_rig_film(
                     .map(str::to_string),
                 keys,
                 attach_to,
-                generator: None,
             }
         })
         .collect();

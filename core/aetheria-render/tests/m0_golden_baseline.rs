@@ -1,8 +1,6 @@
 use aetheria_render::mesh::{box_mesh, capsule, tapered_limb, uv_sphere, MeshData};
 use aetheria_render::mesh_modifiers::{apply_modifiers, ModifierSpec};
 use aetheria_render::parametric::forma_bridge::{forma_check_invariants, poly_mesh_to_mesh_data};
-use aetheria_render::skeleton::RigProportions;
-use aetheria_render::unified_anime_base::{AnimeMorphSpec, UnifiedAnimeRig};
 use serde::Serialize;
 use std::path::PathBuf;
 use std::time::Instant;
@@ -109,13 +107,12 @@ fn capture_m0_golden_geometry_baseline() {
         ));
     }
 
-    // Character build median 20-run timing
+    // Canonical Sculta/Forma loft + sweep build median 20-run timing
     let mut times_ms = Vec::with_capacity(20);
-    let props = RigProportions::anime_hero();
-    let morphs = AnimeMorphSpec::default();
     for _ in 0..20 {
         let t0 = Instant::now();
-        let _rig = UnifiedAnimeRig::build("golden_aria", props, &morphs);
+        let _body = forma_core::primitives::make_sphere(0.25, 16, 12, 1);
+        let _limb = forma_core::enhanced::surfaces::make_tapered_capsule(0.08, 0.05, 0.5, 12, 6, 2);
         times_ms.push(t0.elapsed().as_secs_f64() * 1000.0);
     }
     times_ms.sort_by(|a, b| a.partial_cmp(b).unwrap());

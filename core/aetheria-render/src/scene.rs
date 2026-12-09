@@ -54,7 +54,6 @@ pub struct RigScene {
     beat_intents_cache: HashMap<usize, Vec<(f32, crate::channel_motion::CompiledChannelMotion)>>,
     pub(crate) beat_intent_warnings: Vec<String>,
     part_sets_cache: HashMap<String, PreparedPartSet>,
-    unified_rigs_cache: HashMap<String, crate::unified_anime_base::UnifiedAnimeRig>,
     retargeted_clips_cache: HashMap<String, GltfAnimClip>,
     union_fit_cameras: HashMap<usize, Camera3D>,
     vo_lipsync: Option<LipSyncTrack>,
@@ -81,7 +80,6 @@ impl RigScene {
             beat_intents_cache: caches.beat_intents_cache,
             beat_intent_warnings: caches.beat_intent_warnings,
             part_sets_cache: caches.part_sets_cache,
-            unified_rigs_cache: caches.unified_rigs_cache,
             retargeted_clips_cache: caches.retargeted_clips_cache,
             union_fit_cameras: HashMap::new(),
             vo_lipsync: caches.vo_lipsync,
@@ -1321,13 +1319,7 @@ impl RigScene {
                 .or(actor.palette_swap.as_ref());
 
             if !actor.hide_mannequin_body {
-                if let (Some(unified), Some(style)) = (
-                    self.unified_rigs_cache.get(&actor.id),
-                    self.actor_styles.get(&actor.id),
-                ) {
-                    unified
-                        .emit_draw_items(&actor.id, skel, style, [false; 4], renderer, &mut items);
-                } else if let Some(style) = self.actor_styles.get(&actor.id) {
+                if let Some(style) = self.actor_styles.get(&actor.id) {
                     build_character_draw_items_with_hands(
                         skel, style, *hair_off, *bt_off, *face_key, hand_l, hand_r, &mut items,
                     );

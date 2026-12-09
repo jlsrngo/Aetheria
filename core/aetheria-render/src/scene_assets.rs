@@ -15,8 +15,6 @@ use crate::motion_clip_def::MotionClipDef;
 use crate::motion_library::MotionLibrary;
 use crate::part_attach::{prepare_part_set_with_palette, PreparedPartSet};
 use crate::schema::RigFilmSpec;
-use crate::skeleton::RigProportions;
-use crate::unified_anime_base::UnifiedAnimeRig;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -29,7 +27,6 @@ pub(crate) struct SceneAssetCaches {
     pub beat_intents_cache: HashMap<usize, Vec<(f32, CompiledChannelMotion)>>,
     pub beat_intent_warnings: Vec<String>,
     pub part_sets_cache: HashMap<String, PreparedPartSet>,
-    pub unified_rigs_cache: HashMap<String, UnifiedAnimeRig>,
     pub retargeted_clips_cache: HashMap<String, GltfAnimClip>,
     pub vo_lipsync: Option<LipSyncTrack>,
 }
@@ -432,21 +429,6 @@ pub(crate) fn preload_scene_assets(
         }
     }
 
-    let mut unified_rigs_cache = HashMap::new();
-    for a in &spec.actors {
-        if matches!(
-            a.skin_mode
-                .as_deref()
-                .map(|s| s.trim().to_ascii_lowercase())
-                .as_deref(),
-            Some("unified" | "unified_anime")
-        ) {
-            let props = RigProportions::for_preset(&a.preset, a.proportions.as_deref());
-            let morphs = a.morphs.clone().unwrap_or_default();
-            unified_rigs_cache.insert(a.id.clone(), UnifiedAnimeRig::build(&a.id, props, &morphs));
-        }
-    }
-
     let vo_lipsync = project_root.and_then(|root| {
         let vo_rel = spec.audio.as_ref()?.vo.as_deref()?;
         let vo_path = root.join(vo_rel);
@@ -466,7 +448,6 @@ pub(crate) fn preload_scene_assets(
         beat_intents_cache,
         beat_intent_warnings,
         part_sets_cache,
-        unified_rigs_cache,
         retargeted_clips_cache,
         vo_lipsync,
     })
