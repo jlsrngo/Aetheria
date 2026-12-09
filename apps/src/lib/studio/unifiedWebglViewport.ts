@@ -470,21 +470,6 @@ export class UnifiedWebglViewport {
     }
   }
 
-  /** Streams live `TinyNedoClothAdapter` deformed positions directly into the cloth GPU mesh. */
-  updateClothGeometry(entityId: string, positionsXyz: Float32Array, indices: Uint32Array) {
-    const gpu = this.parts.get(entityId);
-    if (!gpu) return;
-    const gl = this.gl;
-    const normals = recomputeSmoothNormals(positionsXyz, indices);
-    gpu.indexCount = indices.length;
-    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.posBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, positionsXyz, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ARRAY_BUFFER, gpu.nrmBuf);
-    gl.bufferData(gl.ARRAY_BUFFER, normals, gl.DYNAMIC_DRAW);
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, gpu.idxBuf);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.DYNAMIC_DRAW);
-  }
-
   getEntityCentroid(entityId: string | null): Vec3Tuple | null {
     if (!entityId) return null;
     return this.parts.get(entityId)?.centroid ?? null;

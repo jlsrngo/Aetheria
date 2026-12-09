@@ -30,7 +30,6 @@ test('validateManifests passes on repository manifests and pins', () => {
     'bonedry',
     'jolteon',
     'texturecraft',
-    'tinyNeDO',
     'joltphysics',
     'loverocks',
   ]);
@@ -166,7 +165,7 @@ test('CLI entrypoint executes main() when invoked via workspace/symlink path', (
     encoding: 'utf8',
   });
   assert.equal(res.status, 0, `stderr=${res.stderr}`);
-  assert.match(res.stdout, /validate OK: sources=8/);
+  assert.match(res.stdout, /validate OK: sources=7/);
 });
 
 test('extractRustPublicApi and diffRustPublicApi detect added, removed, and changed signatures', () => {

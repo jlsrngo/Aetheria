@@ -77,7 +77,7 @@ function printUsage() {
       `  --only-new           With --watch, only print repos that have new commits or errors\n` +
       `  --no-commits         With --watch, skip GitHub compare commit summary lookup\n` +
       `  --compare            Dry-run commit/diff/rename/conflict report using local cache or --fetch\n` +
-      `  --repo <id>          Filter to one source id (e.g. sculta, hullyeah, bonedry, jolteon, texturecraft, tinyNeDO, joltphysics, loverocks)\n` +
+      `  --repo <id>          Filter to one source id (e.g. sculta, hullyeah, bonedry, jolteon, texturecraft, joltphysics, loverocks)\n` +
       `  --src <dir>          Local git clone path for --compare (single --repo)\n` +
       `  --target <ref>       Target git ref for --compare (default: origin/<branch>)\n` +
       `  --fetch              Clone/fetch into .cache/upstream/<id> (read-only cache; never modifies core/ or apps/)\n` +

@@ -25,7 +25,6 @@ import {
 import {
   buildUnifiedScene,
   clampUnifiedTime,
-  createClothPreviewSolver,
   DEFAULT_CHARACTER_ACTIONS,
   editUnifiedScene,
   evaluateUnifiedScene,
@@ -127,8 +126,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [boneKeyframes, setBoneKeyframes] = useState<BoneKeyframe[]>([]);
   const [kfBone, setKfBone] = useState("head");
   const [kfYawDeg, setKfYawDeg] = useState(25);
-  const [clothSimDisp, setClothSimDisp] = useState<number>(0);
-  const [clothBackendLabel, setClothBackendLabel] = useState<string>("cpu-xpbd-fallback");
   const [previewSrc, setPreviewSrc] = useState<string | null>(null);
   const [renderMeta, setRenderMeta] = useState<string | null>(null);
   const [exportResult, setExportResult] = useState<UnifiedExportResponse | null>(null);
@@ -141,9 +138,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   const [matPreset, setMatPreset] = useState("woven_plain");
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  const clothSolverRef = useRef<ReturnType<typeof createClothPreviewSolver> | null>(null);
-  const bodyCapsulesRef = useRef<UnifiedEvaluateResponse["bodyCapsules"]>(undefined);
-  const clothPinTargetsRef = useRef<Record<string, [number, number, number][]>>({});
   const viewportImgRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const glViewportRef = useRef<UnifiedWebglViewport | null>(null);
@@ -155,8 +149,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
   selectedEntityRef.current = selectedEntityId;
   const activeGizmoAxisRef = useRef<GizmoAxis | null>(activeGizmoAxis);
   activeGizmoAxisRef.current = activeGizmoAxis;
-  const clothEnabledRef = useRef<boolean>(clothEnabled);
-  clothEnabledRef.current = clothEnabled;
   const transparentBgRef = useRef<boolean>(transparentBg);
   transparentBgRef.current = transparentBg;
 
@@ -194,18 +186,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         setActionSequence(built.sequence);
       }
       setSelectedEntityId(built.entities[0]?.id ?? null);
-      clothSolverRef.current?.adapter.dispose();
-      clothSolverRef.current = null;
-      if (built.clothBindings.length > 0) {
-        const solver = createClothPreviewSolver(built.clothBindings[0]);
-        clothSolverRef.current = solver;
-        setClothBackendLabel(solver.adapter.backend);
-        void solver.adapter.initWebGPU().then((ok) => {
-          if (ok && clothSolverRef.current === solver) {
-            setClothBackendLabel(solver.adapter.backend);
-          }
-        });
-      }
       const ev = await evaluateUnifiedScene({
         sceneId: built.sceneId,
         timeS: 0.8,
@@ -213,7 +193,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         stepCloth: true,
       });
       setEvalState(ev);
-      bodyCapsulesRef.current = ev.bodyCapsules;
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Gagal membangun Unified 3D Character");
     } finally {
@@ -223,10 +202,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   useEffect(() => {
     void handleBuild();
-    return () => {
-      clothSolverRef.current?.adapter.dispose();
-      clothSolverRef.current = null;
-    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
@@ -241,7 +216,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
   const duration = scene?.durationSec ?? actionSequence.duration;
 
-  // Mount/unmount 60fps WebGL2 client viewport + live tinyNeDO cloth streaming
+  // Mount/unmount 60fps WebGL2 client viewport rendering authoritative Rust UnifiedScene meshes
   useEffect(() => {
     if (backend !== "webgl2" || !canvasRef.current) return;
     let vp: UnifiedWebglViewport;
@@ -255,26 +230,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
     }
 
     let rafId = 0;
-    let prev = performance.now();
-    let frameCounter = 0;
-    const loop = (now: number) => {
-      const dt = Math.min((now - prev) / 1000, 0.05);
-      prev = now;
-      if (clothEnabledRef.current && clothSolverRef.current) {
-        const solver = clothSolverRef.current;
-        const pins = clothPinTargetsRef.current[solver.entityId];
-        const st = solver.stepPreview(
-          dt,
-          Math.sin(now * 0.0025) * 0.35,
-          bodyCapsulesRef.current,
-          pins
-        );
-        vp.updateClothGeometry(solver.entityId, st.positions, solver.indices);
-        frameCounter++;
-        if (frameCounter % 12 === 0) {
-          setClothSimDisp(st.maxDisplacement);
-        }
-      }
+    const loop = () => {
       vp.render({
         camera: cameraStateRef.current,
         selectedEntityId: selectedEntityRef.current,
@@ -285,7 +241,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       rafId = window.requestAnimationFrame(loop);
     };
     rafId = window.requestAnimationFrame(loop);
-    setRenderMeta("WEBGL2 60FPS · LIVE TINY-NEDO");
+    setRenderMeta("WEBGL2 60FPS · MOTION-CORE XPBD");
 
     return () => {
       window.cancelAnimationFrame(rafId);
@@ -306,7 +262,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             sceneId: scene.sceneId,
             timeS: safeT,
             stepPhysics: ragdollEnabled,
-            stepCloth: false,
+            stepCloth: clothEnabled,
           }),
           fetchUnifiedSceneMesh({
             sceneId: scene.sceneId,
@@ -316,8 +272,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         ]);
         if (ctrl.signal.aborted) return;
         setEvalState(ev);
-        bodyCapsulesRef.current = mesh.bodyCapsules;
-        clothPinTargetsRef.current = mesh.clothPinTargets;
         glViewportRef.current?.uploadParts(mesh.parts);
       } catch (err) {
         if (!ctrl.signal.aborted) {
@@ -330,7 +284,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
       ctrl.abort();
       window.clearTimeout(timer);
     };
-  }, [scene, timeSec, duration, backend, isPlaying, renderBump, ragdollEnabled]);
+  }, [scene, timeSec, duration, backend, isPlaying, renderBump, ragdollEnabled, clothEnabled]);
 
   // Timeline playback loop (`AT-11`)
   useEffect(() => {
@@ -344,19 +298,11 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         const next = t + dt;
         return next >= duration ? 0 : next;
       });
-      if (backend !== "webgl2" && clothEnabled && clothSolverRef.current) {
-        const st = clothSolverRef.current.stepPreview(
-          dt,
-          Math.sin(now * 0.003) * 0.25,
-          bodyCapsulesRef.current
-        );
-        setClothSimDisp(st.maxDisplacement);
-      }
       rafId = window.requestAnimationFrame(tick);
     };
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, scene, duration, clothEnabled, backend]);
+  }, [isPlaying, scene, duration]);
 
   // Server-rendered PNG sync for `wgpu` GPU Final & `Jolteon` CPU backends
   useEffect(() => {
@@ -390,7 +336,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
         ]);
         if (ctrl.signal.aborted) return;
         setEvalState(ev);
-        bodyCapsulesRef.current = ev.bodyCapsules;
         setPreviewSrc(`data:image/png;base64,${rendered.pngBase64}`);
         setRenderMeta(
           `${rendered.backend.toUpperCase()} · ${rendered.width}x${rendered.height} · ${rendered.renderMs}ms`
@@ -544,11 +489,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
               : prev
           );
           if (res.clothBindings && res.clothBindings.length > 0 && selectedEntityId === res.clothBindings[0].entityId) {
-            clothSolverRef.current?.adapter.dispose();
-            const solver = createClothPreviewSolver(res.clothBindings[0]);
-            clothSolverRef.current = solver;
-            setClothBackendLabel(solver.adapter.backend);
-            void solver.adapter.initWebGPU();
+            // Cloth bindings updated authoritatively on Rust motion-core
           }
           setRenderBump((n) => n + 1);
         } catch (err) {
@@ -627,17 +568,6 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
             }
           : prev
       );
-      if (res.clothBindings && res.clothBindings.length > 0) {
-        clothSolverRef.current?.adapter.dispose();
-        const solver = createClothPreviewSolver(res.clothBindings[0]);
-        clothSolverRef.current = solver;
-        setClothBackendLabel(solver.adapter.backend);
-        void solver.adapter.initWebGPU().then((ok) => {
-          if (ok && clothSolverRef.current === solver) {
-            setClothBackendLabel(solver.adapter.backend);
-          }
-        });
-      }
       setRenderBump((n) => n + 1);
     } catch (err) {
       setErrorMsg(err instanceof Error ? err.message : "Transform gizmo gagal");
@@ -841,7 +771,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
               onChange={(e) => setBackend(e.target.value as UnifiedRenderBackend)}
               className="h-7 px-2 rounded-[var(--radius-control)] border border-[var(--border-color)] bg-[var(--bg-card)] text-[11px] text-[var(--text-primary)]"
             >
-              <option value="webgl2">WebGL2 60fps + tinyNeDO</option>
+              <option value="webgl2">WebGL2 60fps</option>
               <option value="wgpu">wgpu GPU Final</option>
               <option value="jolteon">Jolteon CPU</option>
             </select>
@@ -854,7 +784,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                   ? "border-[#cf6613]/60 bg-[#cf6613]/15 text-[var(--text-primary)]"
                   : "border-[var(--border-color)] bg-[var(--bg-card)] text-[var(--text-secondary)]"
               }`}
-              title={`Cloth adapter: ${clothBackendLabel}`}
+              title="Cloth solver: motion-core XPBD"
             >
               <Wind className="w-3 h-3" />
               <span>Cloth</span>
@@ -956,7 +886,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
 
       {/* Main Split: Interactive 3D Viewport + Inspector */}
       <div className="flex-1 min-h-[280px] grid grid-cols-1 lg:grid-cols-[1fr_290px] gap-2.5">
-        {/* Interactive Viewport (WebGL2 60fps Canvas + Live tinyNeDO + 3D Gizmo OR Server wgpu/Jolteon PNG) */}
+        {/* Interactive Viewport (WebGL2 60fps Canvas + 3D Gizmo OR Server wgpu/Jolteon PNG) */}
         <div
           onPointerDown={handleViewportPointerDown}
           onPointerMove={handleViewportPointerMove}
@@ -1041,7 +971,7 @@ export const UnifiedCharacterStudioPanel: React.FC = () => {
                 Jolt: {ragdollEnabled ? "RAGDOLL" : evalState.groundState} (y={evalState.footY.toFixed(2)})
               </div>
               <div>
-                Cloth ({clothBackendLabel}): {Math.max(evalState.clothMaxDisplacement, clothSimDisp).toFixed(3)}m
+                Cloth (motion-core XPBD): {evalState.clothMaxDisplacement.toFixed(3)}m
               </div>
               <div>Active Bones: {evalState.motionAppliedBones.length}</div>
             </div>

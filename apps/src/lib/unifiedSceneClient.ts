@@ -1,16 +1,11 @@
 /**
  * Typed Studio client for Aetheria's Unified 3D Character Engine (`/api/studio/unified/*`).
  *
- * Connects Studio's Viewport, Timeline, Entity/Material/Provenance Inspector, Export UI,
- * and `TinyNedoClothAdapter` (`AT-11` & `AT-12`) to the authoritative Rust `UnifiedScene`.
+ * Connects Studio's Viewport, Timeline, Entity/Material/Provenance Inspector, and Export UI
+ * to the authoritative Rust `UnifiedScene` (with `motion-core::XpbdSoftBody` as sole cloth solver).
  */
 
 import { API_BASE, activeDirectory, apiFetch } from "./api";
-import {
-  TinyNedoClothAdapter,
-  type ClothBindingSpec,
-  type SoftBodyFrameState,
-} from "./physics/tinyNedoAdapter";
 
 export type CharacterActionKind =
   | "idle"
@@ -247,121 +242,6 @@ export function stepUnifiedFrame(
   const maxFrame = Math.max(1, Math.round(Math.max(0.1, durationSec) * safeFps));
   const nextFrame = Math.max(0, Math.min(maxFrame, curFrame + deltaFrames));
   return Number((nextFrame / safeFps).toFixed(4));
-}
-
-export function toClothBindingSpec(raw: RawClothBindingSpec): ClothBindingSpec {
-  return {
-    entityId: raw.entityId,
-    parentBone: raw.parentBone,
-    pinnedVertices: raw.pinnedVertices,
-    gravity: raw.gravity,
-    damping: raw.damping,
-    stiffness: raw.stiffness,
-  };
-}
-
-/**
- * Builds a live `TinyNedoClothAdapter` preview solver from a Rust-emitted `ClothBindingSpec`
- * (using WebGPU when available or deterministic CPU XPBD fallback cleanly).
- */
-export function createClothPreviewSolver(raw: RawClothBindingSpec): {
-  adapter: TinyNedoClothAdapter;
-  entityId: string;
-  indices: Uint32Array;
-  pinnedVertices: number[];
-  stepPreview: (
-    dt: number,
-    windX?: number,
-    capsules?: BodyCapsuleSummary[],
-    pinTargetsList?: [number, number, number][]
-  ) => SoftBodyFrameState;
-} {
-  const spec = toClothBindingSpec(raw);
-  let positions: Float32Array;
-  let indices: Uint32Array;
-  let pinnedVertices = spec.pinnedVertices;
-
-  if (
-    raw.restPositionsYup &&
-    raw.restPositionsYup.length >= 3 &&
-    raw.indices &&
-    raw.indices.length >= 3
-  ) {
-    // Use authoritative Forma cloth mesh exported directly from Rust UnifiedScene.
-    positions = new Float32Array(raw.restPositionsYup.length * 3);
-    for (let i = 0; i < raw.restPositionsYup.length; i++) {
-      const p = raw.restPositionsYup[i];
-      positions[i * 3] = p[0];
-      positions[i * 3 + 1] = p[1];
-      positions[i * 3 + 2] = p[2];
-    }
-    indices = new Uint32Array(raw.indices);
-    if (pinnedVertices.length === 0) {
-      pinnedVertices = [0];
-    }
-  } else {
-    // Fallback procedural cloth grid only when caller omits Forma mesh geometry.
-    const cols = 4;
-    const rows = 5;
-    positions = new Float32Array(cols * rows * 3);
-    const idxList: number[] = [];
-    const topPins: number[] = [];
-    for (let r = 0; r < rows; r++) {
-      for (let c = 0; c < cols; c++) {
-        const idx = r * cols + c;
-        positions[idx * 3] = (c / (cols - 1) - 0.5) * 0.44;
-        positions[idx * 3 + 1] = 1.38 - (r / (rows - 1)) * 0.68;
-        positions[idx * 3 + 2] = -0.22;
-        if (r === 0) topPins.push(idx);
-      }
-    }
-    for (let r = 0; r < rows - 1; r++) {
-      for (let c = 0; c < cols - 1; c++) {
-        const a = r * cols + c;
-        const b = a + 1;
-        const d = (r + 1) * cols + c;
-        const e = d + 1;
-        idxList.push(a, d, b, b, d, e);
-      }
-    }
-    indices = new Uint32Array(idxList);
-    pinnedVertices = topPins;
-  }
-
-  const adapter = new TinyNedoClothAdapter(
-    { ...spec, pinnedVertices },
-    positions,
-    indices
-  );
-  return {
-    adapter,
-    entityId: spec.entityId,
-    indices,
-    pinnedVertices,
-    stepPreview: (
-      dt: number,
-      windX = 0.0,
-      capsules?: BodyCapsuleSummary[],
-      pinTargetsList?: [number, number, number][]
-    ) => {
-      let pinMap: Map<number, [number, number, number]> | undefined;
-      if (pinTargetsList && pinTargetsList.length > 0) {
-        pinMap = new Map<number, [number, number, number]>();
-        const count = Math.min(pinnedVertices.length, pinTargetsList.length);
-        for (let i = 0; i < count; i++) {
-          pinMap.set(pinnedVertices[i], pinTargetsList[i]);
-        }
-      }
-      return adapter.step(
-        dt,
-        pinMap,
-        capsules && capsules.length > 0
-          ? capsules
-          : [{ a: [0, 0.9, 0], b: [0, 1.4, 0], radius: 0.16 }],
-        [windX, 0, -0.35]
-      );
-    },
-  };
 }
 
 async function unwrapEnvelope<T>(res: Response): Promise<T> {

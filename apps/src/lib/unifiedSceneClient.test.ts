@@ -2,7 +2,6 @@ import { describe, expect, it, vi, beforeEach } from "vitest";
 import {
   buildUnifiedScene,
   clampUnifiedTime,
-  createClothPreviewSolver,
   DEFAULT_CHARACTER_ACTIONS,
   editUnifiedScene,
   evaluateUnifiedScene,
@@ -12,7 +11,6 @@ import {
   pickUnifiedSceneEntity,
   renderUnifiedSceneFrame,
   stepUnifiedFrame,
-  type RawClothBindingSpec,
 } from "./unifiedSceneClient";
 
 const apiFetchMock = vi.fn();
@@ -192,36 +190,6 @@ describe("unifiedSceneClient", () => {
     expect(exported.validated).toBe(true);
     expect(exported.savedPath).toContain("hero.glb");
     expect(apiFetchMock).toHaveBeenCalledTimes(4);
-  });
-
-  it("wires Rust camelCase ClothBindingSpec with real Forma cloak mesh & body capsules into TinyNedoClothAdapter", () => {
-    const raw: RawClothBindingSpec = {
-      entityId: "cloak",
-      parentBone: "chest",
-      pinnedVertices: [0, 1],
-      gravity: [0, -9.81, 0],
-      damping: 0.985,
-      stiffness: 0.85,
-      restPositionsYup: [
-        [-0.2, 1.4, -0.2],
-        [0.2, 1.4, -0.2],
-        [-0.22, 0.7, -0.24],
-        [0.22, 0.7, -0.24],
-      ],
-      indices: [0, 2, 1, 1, 2, 3],
-    };
-    const { adapter, stepPreview } = createClothPreviewSolver(raw);
-    expect(adapter.backend).toBe("cpu-xpbd-fallback");
-    expect(adapter.meshData.positions.length).toBe(4 * 4);
-    const capsules = [{ a: [0, 0.9, 0] as [number, number, number], b: [0, 1.4, 0] as [number, number, number], radius: 0.16 }];
-    let frame = stepPreview(1 / 60, 0.2, capsules);
-    for (let i = 0; i < 20; i++) {
-      frame = stepPreview(1 / 60, 0.2, capsules);
-    }
-    expect(frame.entityId).toBe("cloak");
-    expect(frame.maxDisplacement).toBeGreaterThan(0.005);
-    expect(Number.isFinite(frame.maxDisplacement)).toBe(true);
-    adapter.dispose();
   });
 
   it("supports 3D viewport ray picking and live transform/material/track edits", async () => {

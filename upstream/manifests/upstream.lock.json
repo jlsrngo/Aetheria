@@ -159,28 +159,6 @@
       "cacheDir": ".cache/texturecraft"
     },
     {
-      "id": "tinyNeDO",
-      "displayName": "tinyNeDO",
-      "repo": "https://github.com/wrong-nebula/tinyNeDO.git",
-      "branch": "main",
-      "pinnedSha": "7e0f80577c93d63c5cb5951d7b4c3e28057270ac",
-      "pinnedVersion": null,
-      "license": "Apache-2.0",
-      "vendoringModel": "vendored-runtime",
-      "attributionFiles": [
-        "apps/src/lib/physics/tinyNedo/AETHERIA-PROVENANCE.md"
-      ],
-      "localPaths": [
-        "apps/src/lib/physics/tinyNedo"
-      ],
-      "relevantUpstreamPrefixes": [
-        "src/",
-        "shaders/",
-        "weights/"
-      ],
-      "ignoredUpstreamPrefixes": []
-    },
-    {
       "id": "joltphysics",
       "displayName": "JoltPhysics (pure-Rust clean-room port)",
       "repo": "https://github.com/wrong-nebula/JoltPhysics.git",
