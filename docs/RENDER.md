@@ -1,107 +1,55 @@
-# Aetheria Render — Rendering Contract
+# Aetheria Render — GPU Rendering & Lookdev Execution Contract
 
 **Document type:** Stable subsystem architecture contract  
 **Status:** Foundational  
-**Owner:** Aetheria Render
+**Owner:** Aetheria Render (`core/aetheria-render`) + Jolteon Offline CPU Oracle (`core/jolteon-cpu`)
 
 ## 1. Purpose
 
-Aetheria Render is the authoritative visual execution subsystem. It
-prepares scene data for GPU execution and produces rendered images from
-geometry, transforms, deformation, materials, lighting, and camera
-state.
+Aetheria Render is Aetheria’s sole GPU rendering engine (`wgpu` + WGSL). It is a **pure leaf GPU execution crate** that accepts render-ready `MeshData`, baked textures, `Camera3D`, and `NprV3Settings` and produces final RGBA frames across Aetheria’s target visual styles:
+1. **Priority #1:** Smooth Anime Film (Genshin-grade cel/toon shading, clean outlines, hair specular, soft rim lighting).
+2. **Priority #2:** Stylized 3D.
+3. **Priority #3:** Semi-Realistic PBR.
 
-It answers: **how is the evaluated scene converted into the final visual
-result?**
+For offline CPU ground-truth rendering and visual oracle comparison, `core/jolteon-cpu` (OpenPBR) is invoked via `engine/bridges/jolteon_bridge.rs`.
 
-## 2. Stable responsibilities
+## 2. Stable Responsibilities
 
-Render owns: - render-scene ingestion and preparation; - GPU resource
-representation and lifecycle; - rendering passes and frame execution; -
-camera and lighting execution; - visibility, depth, shading, and
-compositing operations within the renderer; - GPU-facing geometry,
-deformation, and material consumption; - renderer diagnostics and visual
-validation.
+Aetheria Render is the sole authoritative owner within Aetheria for:
+- `wgpu` GPU device/pipeline/buffer/texture lifecycle;
+- G-Buffer, NPR/MToon/PBR shading, shadow, outline, bloom/post-process, and compositing WGSL passes;
+- camera projection, lighting execution, and OKLab color-space math (`oklab.rs`);
+- headless RGBA frame readback for Studio previews and native FFmpeg MP4 export (`engine/video_export.rs`).
 
-Specific APIs, graphics backends, pass structures, and shader
-implementations may evolve.
+## 3. Explicit Non-Responsibilities (Zero Domain-Kernel Dependencies)
 
-## 3. Explicit non-responsibilities
+`core/aetheria-render` holds **ZERO** Cargo dependencies on internal domain kernels (`forma-*`, `hullyeah-core`, `bonedry-*`, `rig-*`, `motion-core`, `material-core`, `jolteon-*`, `gltf`). It must NEVER own:
+- geometry construction, mesh repair, or procedural asset generators;
+- skeleton/IK/skinning/deformation math;
+- animation timelines, motion blending, or physics/cloth simulation;
+- material graph evaluation or CPU texture baking;
+- asset catalogs, VRM/glTF loaders, or Studio UI workflows.
 
-Render does not own: - semantic object construction planning; -
-authoritative geometry construction; - skeleton authoring or rig
-semantics; - authoritative motion grammar or runtime; - material
-authoring semantics and procedural material generation; - Studio’s
-user-facing workflow.
+## 4. Where to Implement Rendering & Visual Quality Improvements (Never Build a Tandingan)
 
-Render may contain adapters and GPU representations, but not competing
-domain kernels.
+**Hard rule:** Never add a second GPU renderer (no Three.js, no browser WebGL2 authoring replacement, no Chrome/Edge CDP screen capture). Route visual fixes strictly by root cause:
 
-## 4. Input contracts
+| Visual Issue / Improvement Needed | Exact Place to Implement | Why |
+|---|---|---|
+| Shading, cel-ramp smoothness, shadow bias, outline thickness/artifacts, rim light, bloom, tone-mapping, MSAA, or GPU pass speed | `core/aetheria-render/src/{renderer,gbuffer_pass,render_settings,camera,oklab,mesh}.rs` + `core/aetheria-render/src/*.wgsl` | Render owns GPU visual execution and lookdev shaders. |
+| Offline CPU path-traced / OpenPBR reference rendering | `core/jolteon-cpu/src/` (wired via `engine/bridges/jolteon_bridge.rs`) | Single authoritative CPU visual oracle. |
+| Blocky/rough silhouettes, bad topology, or seam artifacts | `core/forma-core/src/enhanced/*` (geometry) & `core/hullyeah-core/src/` (conditioning/UVs) | Do NOT try to hide bad geometry inside a shader hack. |
+| Flat or muddy textures / wrong colors / missing AO | `core/material-core/src/` & `core/aetheria-engine/assets/style_packs.json` | Textures & palettes belong to Material Core / StylePacks. |
+| Stretched joints / broken skinning in poses | `core/bonedry-bind/src/` & `core/rig-core/src/` | Deformation belongs to Rig Core / BoneDry. |
+| Stiff motion or clipping cloth | `core/motion-core/src/{jolt_physics,xpbd_softbody,interpolation}.rs` | Physics & motion belong to Motion Core. |
 
-Render consumes evaluated outputs from domain systems. Interfaces should
-define, as applicable: - scene identity and object lifetime; - geometry
-and attribute formats; - coordinate and unit conventions; - object,
-world, view, and projection spaces; - evaluated transforms and
-deformation data; - material parameters and texture resources; -
-lighting and camera state; - visibility and render-layer state; -
-synchronization and resource ownership.
+## 5. Implementation Reference (Current `main`)
 
-The actual supported contract must be documented from source and tests.
+- **Pure leaf crate:** `core/aetheria-render/src/` — exactly 7 Rust modules (`camera.rs`, `gbuffer_pass.rs`, `lib.rs`, `mesh.rs`, `oklab.rs`, `render_settings.rs`, `renderer.rs`) + 7 WGSL shaders.
+- **CPU Oracle:** `core/jolteon-cpu` (`138fa41`) via `core/aetheria-engine/src/engine/bridges/jolteon_bridge.rs`.
+- **Video output:** `core/aetheria-engine/src/engine/video_export.rs` pipes rendered RGBA frames from `UnifiedScene::render_frame_with_backend` + Voicebox audio directly into FFmpeg H.264/AAC MP4.
+- **Tests:** `cargo test -p aetheria-render` and `core/aetheria-engine/tests/{unified_kernel_e2e,universal_pipeline_e2e,runtime_authority_and_character_benchmark_e2e}.rs`.
 
-## 5. Domain integration
+## 6. Governing Rule
 
-- Forma provides authoritative geometry data.
-- Rig provides or participates in evaluated deformation output.
-- Motion provides evaluated movement and scene state, often through Rig
-  or scene transforms.
-- Material Core provides material semantics and processed material data.
-- Engine and Studio coordinate scene lifecycle and user workflows.
-
-Render should consume these outputs through explicit adapters and stable
-contracts.
-
-## 6. Renderer-specific representations
-
-GPU buffers, bind groups, textures, shader structures, caches, and
-render graphs are legitimate renderer-owned execution representations.
-
-They must remain derived from authoritative domain data. They must not
-become independent authoring truth for geometry, rig, motion, or
-materials.
-
-## 7. Quality and validation
-
-Rendering validation should include, where supported: - correctness of
-asset ingestion; - geometry and attribute preservation; - normal and
-tangent behavior; - material and texture parity; - transparency and
-alpha handling; - lighting and shadow correctness; - deformation and
-animation integration; - deterministic image regression where
-practical; - GPU resource lifecycle and error handling; - performance on
-representative scenes.
-
-Unit tests of material or scene contracts do not replace image-based
-visual regression.
-
-## 8. Extensibility rules
-
-New rendering features belong in Render when they concern visual
-execution, GPU resource handling, or render-pass behavior.
-
-If a feature changes geometry semantics, motion meaning, rig behavior,
-or material authoring semantics, its authoritative implementation
-belongs in the corresponding domain subsystem.
-
-## 9. Implementation reference — evolving
-
-Maintain current: - renderer crate and module paths; - graphics backend
-and device lifecycle; - scene ingestion and asset adapters; - render
-passes and shader interfaces; - geometry, Rig, Motion, and Material
-integration; - supported formats and sidecar behavior; - visual
-regression tests and benchmarks.
-
-## 10. Governing rule
-
-**Render owns visual execution, not the upstream meaning of the scene.**
-It renders authoritative domain outputs and may maintain derived GPU
-representations for that purpose.
+**Aetheria Render owns GPU visual execution, never upstream domain semantics.** Keep `aetheria-render` a pure leaf crate with zero competing renderers.

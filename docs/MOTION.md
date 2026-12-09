@@ -1,180 +1,62 @@
-# Motion — Movement Representation and Evaluation Contract
+# Motion — Movement, Kinematics, and Physics Contract
 
 **Document type:** Stable subsystem architecture contract  
 **Status:** Foundational  
-**Owner:** Motion
+**Owner:** Motion (`motion-core` + `motion-lang`)
 
 ## 1. Purpose
 
-Motion is Aetheria’s authoritative subsystem for representing,
-evaluating, and coordinating movement over time. It turns declared
-movement intent and simulation inputs into evaluated motion state that
-can be applied to scene objects and articulated structures.
+Motion is Aetheria’s sole authoritative subsystem for representing, evaluating, and simulating movement over time: deterministic motion timelines (`aetheria.universal-motion/v1`), kinematic interpolation, rigid-body physics, character ground-contact physics, ragdolls, secondary springs, particles, and XPBD cloth/soft-body simulation.
 
-Motion answers: **what movement is intended, how does it evolve over
-time, and what evaluated state should be produced?**
+**Central principle:** The Agent/LLM expresses movement intent via Universal Motion JSON; Motion Core validates, plans, simulates, and evaluates it deterministically.
 
-## 2. Central design principle
+## 2. Stable Responsibilities
 
-**AI describes the intended movement; Aetheria Motion interprets,
-validates, evaluates, and executes it.**
+Motion is the sole authoritative owner within Aetheria for:
+- motion grammar & IR (`core/motion-lang`, `grammar/aetheria_motion.gbnf`, `UniversalMotionDoc` -> `MotionIrProgram`);
+- deterministic time sampling, easing, blending, and channel conflict coordination (`SimulationWorld::sample_interpolated`, `coordinator.rs`);
+- pure-Rust, WASM-safe JoltPhysics rigid bodies, broadphase/narrowphase collision, sequential impulse constraints, `JoltCharacterVirtual`, and `JoltRagdoll` (`core/motion-core/src/jolt_physics.rs`);
+- authoritative XPBD cloth & hair/strand dynamics (`core/motion-core/src/xpbd_softbody.rs`) and secondary spring dynamics (`core/motion-core/src/secondary_physics.rs`);
+- particle emitters (`assets/fx/*.emitter.json`);
+- exporting evaluated world/bone snapshots (`WorldSnapshot`, `snapshot_to_pose_map`) for `UnifiedScene` and `Rig Core`.
 
-An AI system should not need to generate the complete animation engine,
-low-level runtime code, or a manually implemented frame-by-frame
-animation system for every request.
+## 3. Explicit Non-Responsibilities
 
-AI-generated data is an input contract, not the runtime itself. Motion
-owns the semantics and execution of that input.
+Motion does not own:
+- geometry construction or mesh conditioning (**Forma** / **Hullyeah**);
+- skeleton definition, skin binding, or duplicate IK solvers (**BoneDry / Rig Core** — `motion-core/src/kernel.rs` delegates FABRIK IK to `bonedry-solve`);
+- material evaluation or GPU rendering (**Material Core** / **Aetheria Render**);
+- browser-side 2D/JS animation or cloth engines (all legacy 2D HTML5 `window.AM` runtimes and duplicate browser cloth solvers are permanently retired).
 
-## 3. Stable responsibilities
+## 4. Where to Implement Motion & Physics Improvements (Never Build a Tandingan)
 
-Motion owns: - motion vocabulary and grammar; - motion intermediate
-representation; - motion operation semantics; - time-dependent movement
-evaluation; - motion constraints and blending where supported; -
-movement and simulation orchestration; - motion runtime state and
-evaluation lifecycle; - motion-level diagnostics and validation.
+**Hard rule:** Never compute physics, springs, cloth, ragdolls, or procedural 3D locomotion inside `aetheria-render`, `aetheria-engine`, or `apps/`. Every motion/physics upgrade belongs strictly in `motion-core` / `motion-lang`:
 
-The exact grammar, IR schema, operation set, solver choices, and runtime
-architecture may evolve.
+| Improvement / Fix Needed | Exact Place to Implement | Forbidden Alternative |
+|---|---|---|
+| New motion operation, curve/easing, track blending, or conflict rules | `core/motion-core/src/{motion_ir,interpolation,coordinator,kernel,world}.rs` + `core/motion-lang/src/` + `grammar/aetheria_motion.gbnf` | Never add a meta-orchestrator or duplicate timeline interpreter in `aetheria-engine` or `apps/`. |
+| Rigid bodies, collision shapes, joint constraints, character ground contact, or ragdolls | `core/motion-core/src/jolt_physics.rs` | Never build a toy `physics_bridge` solver in `aetheria-engine` or `aetheria-render`. |
+| Cloth, cape, hair strands, or soft-body deformation | `core/motion-core/src/xpbd_softbody.rs` & `secondary_physics.rs` | Never add a browser JS/TS cloth solver in `apps/`. |
+| Particle FX emitters | `core/motion-core/src/particles.rs` + data-driven `assets/fx/*.emitter.json` | Never hardcode particle loops in `aetheria-render` or HTML scripts. |
+| IK accuracy inside kinematic chains | `core/bonedry-solve/src/` (invoked from `motion-core/src/kernel.rs`) | Never re-implement FABRIK/CCD inside `motion-core`. |
 
-## 4. Explicit non-responsibilities
+## 5. Relationship with Rig, UnifiedScene, and Render
 
-Motion does not own: - general geometry construction or mesh editing; -
-skeleton definition, rig controls, skin binding, or deformation
-algorithms; - material authoring; - GPU rendering; - Studio timeline
-UI; - application-level semantic orchestration beyond its motion domain.
-
-Forma owns geometry. Rig owns articulation and deformation. Studio may
-provide authoring controls but is not the authoritative motion runtime.
-
-## 5. Conceptual motion pipeline
-
-``` text
-User / AI Movement Intent
-          |
-          v
-     Motion Grammar
-          |
-          v
-        Motion IR
-          |
-          v
-  Validation / Planning
-   (if implemented)
-          |
-          v
-      Motion Kernel
-          |
-          v
-     Motion Runtime
-          |
-          v
-  Evaluated Motion State
-          |
-          +------> Rig / Scene Transforms
-          |
-          v
-    Aetheria Render
+```text
+Universal Motion JSON -> motion-lang -> MotionIrProgram -> SimulationWorld
+    + JoltPhysicsSystem + XpbdSoftBody
+    -> UnifiedScene::evaluate_at(time_s)
+    -> RigSystem::apply_bone_poses + DQS/LBS + XPBD vertex overlay
+    -> Aetheria Render (wgpu / JolteonCpu) & Native FFmpeg MP4 Export
 ```
 
-This diagram defines conceptual responsibilities, not guaranteed current
-modules. If planning, compilation, or a specific stage does not exist in
-source, document it as missing or partial.
+## 6. Implementation Reference (Current `main`)
 
-## 6. Motion representation principles
+- **Crates:** `core/motion-core` (`world.rs`, `kernel.rs`, `motion_ir.rs`, `contract.rs`, `coordinator.rs`, `interpolation.rs`, `jolt_physics.rs`, `xpbd_softbody.rs`, `secondary_physics.rs`, `particles.rs`), `core/motion-lang` (`SPEC_MOTION_GBNF`, `eval_motion_json`).
+- **Upstream reference:** JoltPhysics (`33df8bc`, `v5.7.0`).
+- **Engine tool & runtime integration:** `core/aetheria-engine/src/tool/universal_motion_tool.rs` and `core/aetheria-engine/src/engine/unified_scene.rs`.
+- **Tests:** `cargo test -p motion-core -p motion-lang` and `core/aetheria-engine/tests/runtime_authority_and_character_benchmark_e2e.rs`.
 
-A motion description should express semantic movement rather than
-implementation code. Depending on the supported contract, it may
-describe: - target object or articulated subject; - movement intent and
-operation; - time interval or temporal constraints; - target transforms,
-paths, or spatial constraints; - reference coordinate space; - easing or
-temporal profile; - contact, limits, or physical constraints; -
-relationships between simultaneous or sequential actions; - required
-evaluation outputs.
+## 7. Governing Rule
 
-The actual schema must be documented from source. Do not invent a
-universal JSON schema and present it as implemented.
-
-## 7. Evaluation principles
-
-A motion evaluation system should define: - deterministic time and
-sampling semantics; - coordinate and transform spaces; - operation
-ordering; - dependency resolution; - constraint handling; - blending and
-composition rules; - simulation stepping and state lifecycle; - reset,
-seek, and replay behavior; - error handling and invalid-input behavior.
-
-If deterministic evaluation is a target but not yet guaranteed, label it
-as a target.
-
-## 8. Relationship with Rig
-
-Motion produces or coordinates time-varying movement state. Rig
-interprets applicable pose/control state through skeleton hierarchy,
-constraints, skin binding, and deformation.
-
-The boundary must remain explicit. Motion must not implement a duplicate
-skeleton or skinning system. Rig must not absorb the semantic meaning
-and scheduling of all motion operations.
-
-## 9. Relationship with Forma and Render
-
-- Motion may request object transforms or other scene changes, but it
-  does not become a geometry kernel.
-- Motion may drive Rig, which produces evaluated deformation.
-- Render consumes evaluated transforms and deformation outputs for
-  visual presentation.
-- Rendering interpolation or GPU execution must not silently become the
-  authoritative motion semantics.
-
-## 10. Simulation and physical behavior
-
-Physics and secondary motion may be part of the Motion domain when they
-describe time-evolving behavior. Solver implementation details may be
-delegated to specialized libraries or modules, but Motion remains
-responsible for the movement-level contract and orchestration.
-
-The existence of a physics module does not prove complete character
-animation, contact handling, or physically plausible behavior.
-
-## 11. Quality and validation
-
-Motion validation should include, where supported: - temporal
-continuity; - transform-space correctness; - deterministic evaluation
-and seeking; - constraint satisfaction; - collision and contact
-behavior; - foot planting and sliding; - balance and weight transfer; -
-motion blending; - secondary motion; - simulation stability; -
-performance at representative scene complexity.
-
-Tests should include both isolated operations and end-to-end movement
-through Motion, Rig, and Render.
-
-## 12. Extensibility rules
-
-New motion operations must have defined semantics, input/output
-contracts, time behavior, composition rules, and tests.
-
-Do not add operation types merely to increase feature count. Prefer a
-coherent grammar and composable semantics over a large collection of
-unrelated commands.
-
-Do not move the motion runtime into Studio or create a parallel
-animation engine in UI technologies.
-
-## 13. Implementation reference — evolving
-
-Maintain current: - Motion crates and module paths; - grammar and IR
-definitions; - operation kinds and kernel behavior; - runtime and
-coordinator flow; - physics and simulation integration; - Rig and Render
-interfaces; - tests, benchmarks, and known gaps.
-
-Current **Implemented** modules & contracts:
-
-- `core/motion-core` (`world.rs`, `kernel.rs`, `motion_ir.rs`, `contract.rs`) + `core/motion-lang` (`SPEC_MOTION_GBNF`, `eval_motion_json`): authoritative causal motion & simulation runtime (`UniversalMotionDoc` -> `MotionIrProgram` -> `SimulationWorld`).
-- `SimulationWorld::step_fixed()` evaluates `self.chains` (`KinematicChain` FK & FABRIK IK via `chain_targets` / `MotionOpKind::Constrain`) and exports chain joint transforms to `WorldSnapshot.transforms` (`F7`).
-- `SimulationWorld::sample_interpolated(t)` provides smooth frame interpolation (`Quat::slerp`, position/scale lerp) and `SimulationWorld::snapshot_to_pose_map(&snap)` bridges evaluated transforms into `RigSystem::apply_bone_poses` inside `UnifiedScene::evaluate_at` and `compositional_kernel::evaluate_compositional_scene`.
-
-## 14. Governing rule
-
-**Motion owns movement semantics and evaluation over time.** AI
-expresses intent; Motion evaluates it; Rig resolves articulation and
-deformation; Render displays the evaluated result.
+**Motion Core owns movement semantics, deterministic timeline evaluation, and physics/cloth simulation.** Never build parallel motion or physics engines in Render, Engine, or Studio UI.

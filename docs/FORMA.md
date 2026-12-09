@@ -2,120 +2,70 @@
 
 **Document type:** Stable subsystem architecture contract  
 **Status:** Foundational  
-**Owner:** Forma
+**Owner:** Forma (`Sculta/Forma` + `Hullyeah` conditioning + `Jolteon` spatial acceleration)
 
 ## 1. Purpose
 
-Forma is Aetheria’s authoritative geometry subsystem. It owns the
-representation, construction, modification, analysis, and validation of
-geometric data.
+Forma is Aetheria’s sole authoritative geometry subsystem. It owns the representation, construction, modification, surface analysis, and validation of all 3D geometric data.
 
-Forma is a domain kernel, not the semantic system that decides what an
-object means or the application layer that coordinates an entire
-creative workflow.
+Forma is a pure-CPU domain kernel, not the semantic planner that decides what an object means (`Construction`) and not the application orchestrator (`aetheria-engine`).
 
-## 2. Stable responsibilities
+## 2. Stable Responsibilities
 
-Forma is the sole authoritative owner within Aetheria for: - geometric
-representations and geometry-level attributes; - mesh and surface
-construction; - geometry operations and geometric transformations; -
-topology-aware modification and repair; - geometry queries and spatial
-acceleration structures; - geometry-level validation and quality
-measurements; - geometry interchange at the kernel boundary.
+Forma is the sole authoritative owner within Aetheria for:
+- geometric representations (`PolyMesh`) and geometry-level attributes;
+- primitive, organic, loft, sweep, revolve, NURBS/surface, Boolean, SDF, and declarative sculpting operations;
+- topology-aware modification, bevel/extrude/inset/shell/subdivision, and deformation;
+- geometry surface signals (curvature, thickness, AO, geodesic/UV signals) and spatial BVH queries;
+- transactional script evaluation (**Forma-Pipe** / **Forma-Lang** / `grammar/aetheria_forma.gbnf`);
+- geometry-level validation and interchange (`GLB`, `OBJ`, `STL`, `STEP`, `3MF`).
 
-The exact supported operation set is an implementation reference and may
-evolve.
+Companion geometry-pipeline authorities:
+- **Hullyeah (`core/hullyeah-core`)**: post-construction mesh conditioning (manifold repair, remeshing, decimation, quadrification, near-linear UV packing). It conditions Forma output; it never replaces Forma as the authoring geometry kernel.
+- **Jolteon (`core/jolteon-{ir,bvh,cpu}`)**: SIMD BVH4 spatial ray-picking and offline CPU OpenPBR visual oracle.
 
-## 3. Explicit non-responsibilities
+## 3. Explicit Non-Responsibilities
 
-Forma does not own: - high-level semantic interpretation of user or AI
-intent; - domain-specific object meaning and assembly planning; -
-skeleton design, rig controls, or skinning policy; - motion intent,
-animation scheduling, or character behavior; - material authoring
-semantics and procedural material design; - GPU rendering and
-application UI.
+Forma does not own:
+- high-level semantic interpretation or object-assembly planning (`Construction`);
+- skeleton design, IK, skinning, or rig constraints (`BoneDry` / `Rig Core`);
+- animation timelines, motion evaluation, or physics (`Motion Core`);
+- material graphs or texture baking (`Material Core`);
+- GPU rendering (`Aetheria Render`) or Studio UI (`apps/`).
 
-Other subsystems may request Forma operations through defined
-interfaces. They must not create competing authoritative geometry
-kernels.
+## 4. Where to Implement Geometry Improvements & Updates (Never Build a Tandingan)
 
-## 4. Relationship with Construction
+**Hard rule:** If a 3D shape, silhouette, Boolean, organic sculpt, loft/sweep, UV unwrap, mesh repair, or deformation looks wrong or lacks a capability, **never** create a separate mesh generator, character builder, or procedural geometry module inside `aetheria-engine`, `aetheria-render`, `construction`, or `apps/`. Implement the upgrade strictly in the owning crate:
 
-Construction determines what geometric result is needed, interprets
-semantic components and relationships, and plans the operations.
+| Improvement / Fix Needed | Exact Place to Implement | Notes |
+|---|---|---|
+| New organic modeling, loft/sweep/surface, SDF/sculpt, deformation, tangent/UV G-Buffer, or surface-signal ops | `core/forma-core/src/enhanced/*` + expose op in `core/forma-lang/src/` & `grammar/aetheria_forma.gbnf` | Official Aetheria overlay inside Forma; preserves upstream sync cleanliness. |
+| Patch to upstream Sculta/Forma core ops | Edit in `core/forma-{core,lang,print,wasm}` and record/sync via `core/forma-patches/` & `scripts/forma-sync.mjs` | Always verify with `node scripts/upstream-manager.mjs --validate`. |
+| Mesh repair, watertightness, remesh, quad retopo, or UV packing speed/quality | `core/hullyeah-core/src/` (wired via `core/aetheria-engine/src/engine/bridges/hullyeah_bridge.rs`) | Pull upstream fixes via `scripts/upstream-manager.mjs` before writing custom code. |
+| Ray-picking speed / BVH acceleration | `core/jolteon-bvh/src/` (wired via `core/aetheria-engine/src/engine/bridges/jolteon_bridge.rs`) | Never write brute-force ray-triangle loops in `aetheria-engine`. |
+| Translating user/LLM intent into multi-part assembly plans | `core/aetheria-engine/src/engine/construction/` (`ConstructionIr` -> `FormaSession`) | Plans & composes Forma ops; never emits raw vertices outside Forma. |
 
-Forma executes the geometry operations and owns the resulting geometry
-data.
+## 5. Relationship with Other Subsystems
 
-Construction may contain domain knowledge such as garment components,
-product features, anatomical parts, or mechanical assemblies. That
-knowledge does not authorize Construction to implement an independent
-mesh kernel.
+- **Construction** plans *what* parts, spatial relations, and constraints exist and translates them into Forma calls; **Forma** executes all geometry operations.
+- **Rig** binds skeletons and deforms Forma `PolyMesh` via `rig_core_bridge`.
+- **Material Core** consumes Forma UVs, normals, positions, and `forma_core::enhanced::surface_signals` to bake PBR/NPR maps.
+- **Render** receives converted Y-up `MeshData` through explicit bridges (`forma_bridge` / `rig_core_bridge` / `unified_scene`).
 
-## 5. Relationship with Rig, Motion, Material, and Render
+## 6. Geometry Conventions & Validation
 
-- Rig may reference or consume geometry for binding and deformation.
-- Motion may request scene or object transformations and coordinate
-  simulation outputs.
-- Material Core may use geometry attributes, UVs, positions, and surface
-  signals as inputs to material workflows.
-- Render consumes geometry prepared through authoritative geometry
-  interfaces.
+- **Coordinate space:** Right-handed **Z-up** in meters (`1.0 = 1.0 m`). Conversion to Render Y-up (`(x, z, -y)`) occurs strictly at explicit bridges.
+- **Validation:** Check index validity, manifoldness, normal winding, UV bounds, and watertightness (`core/forma-core/src/verify.rs` + `core/aetheria-engine/tests/forma_integration_tests.rs`).
 
-Any mutation of authoritative geometry must have explicit ownership and
-lifecycle semantics. Consumers must not maintain conflicting copies as
-competing sources of truth.
+## 7. Implementation Reference (Current `main`)
 
-## 6. Geometry contract
+- **Crates:** `core/forma-core`, `core/forma-lang`, `core/forma-print`, `core/forma-wasm`, `core/forma-patches`, `core/hullyeah-core`, `core/jolteon-{ir,bvh,cpu}`.
+- **Upstream pins:** Sculta `afcc929` (`v0.4.6`), Loverocks `2b0d00c`, Hullyeah `da43dee` (`v0.4.0`), Jolteon `138fa41` (`v0.1.0-baseline`).
+- **Aetheria overlays:** 15 modules in `core/forma-core/src/enhanced/*`, `core/forma-core/src/verify.rs`, `core/forma-lang/src/{session,workflow}.rs`.
+- **Engine bridges:** `core/aetheria-engine/src/engine/bridges/{forma_bridge,hullyeah_bridge,jolteon_bridge}.rs`.
+- **Browser WASM:** `core/forma-wasm` -> `apps/public/wasm/forma.wasm` (tested by `apps/src/lib/forma/formaRuntime.test.ts`).
+- **Tests:** `cargo test -p forma-core -p forma-lang -p hullyeah-core` and `cargo test -p aetheria-engine --test forma_integration_tests`.
 
-A geometry-facing interface should make explicit, as applicable: -
-coordinate system and unit conventions; - topology and index validity; -
-attribute semantics and interpolation; - normal and tangent
-conventions; - UV channel conventions; - transform spaces; - ownership,
-mutability, and lifetime; - error and validation behavior.
+## 8. Governing Rule
 
-These conventions must be documented from actual implementation. They
-must not be guessed or silently standardized by a consumer.
-
-## 7. Quality and validation
-
-Geometry correctness is not established merely because an operation
-returns a mesh.
-
-Validation should be selected according to the operation and asset
-class. Relevant measures may include: - index and attribute validity; -
-manifoldness and boundary analysis; - self-intersection checks where
-supported; - normal consistency; - surface deviation and continuity; -
-UV distortion and seam behavior; - geometric tolerance and dimensional
-accuracy; - stability under repeated operations.
-
-A validation result must state which checks ran and which were not
-available.
-
-## 8. Extensibility rules
-
-New geometry capabilities should: 1. belong in Forma when they are
-general geometry operations; 2. expose explicit inputs, outputs,
-invariants, and failure modes; 3. include focused tests and
-representative asset tests; 4. preserve compatibility where required; 5.
-avoid duplicating existing kernel capabilities without a documented
-reason.
-
-A domain-specific planner may compose Forma operations but must not
-quietly replace them.
-
-## 9. Implementation reference — evolving
-
-Maintain this section against the current repository: - current crate
-and module paths; - public geometry types and operation interfaces; -
-upstream version and commit pin; - Aetheria-specific patches and
-overlays; - supported formats and interchange paths; - test and
-benchmark locations.
-
-These details may change without changing this contract.
-
-## 10. Governing rule
-
-**Forma owns geometry execution and geometry truth.** Higher-level
-systems may describe, plan, constrain, or consume geometry, but they do
-not establish a second authoritative geometry kernel.
+**Forma owns geometry execution and geometry truth.** Higher-level systems may describe, plan, condition, bind, or render geometry, but they never establish a second authoritative geometry kernel.

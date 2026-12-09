@@ -1,110 +1,50 @@
-# Material Core — Material and Texture Contract
+# Material Core — Material Graph and Texture Synthesis Contract
 
 **Document type:** Stable subsystem architecture contract  
 **Status:** Foundational  
-**Owner:** Material Core
+**Owner:** Material Core (`material-core` + `material-lang`)
 
 ## 1. Purpose
 
-Material Core is Aetheria’s authoritative subsystem for material
-semantics and material/texture processing. It defines material data,
-evaluates material descriptions, generates or processes texture data,
-and prepares material outputs for downstream rendering.
+Material Core is Aetheria’s sole authoritative subsystem for material semantics, procedural material graphs, smart masks, and 3D geometry-aware texture baking. It transforms declarative **Material IR JSON** and **StylePacks** into renderer-ready PBR/NPR texture maps (`albedo`, `normal`, `orm`, `emissive`, `ramp`).
 
-It answers: **what is the surface made to look and behave like, and what
-material data is required to represent it?**
+## 2. Stable Responsibilities
 
-## 2. Stable responsibilities
+Material Core is the sole authoritative owner within Aetheria for:
+- object-noun-free Material IR DAG & declarative grammar (`core/material-lang`, `grammar/aetheria_material.gbnf`);
+- procedural generators, blend modes, filters, micro-detail synthesis, and smart masks (`core/material-core`);
+- 3D geometry-aware baking consuming `forma-core::enhanced::surface_signals` (curvature, AO, thickness, UV space, 2D dilation padding);
+- channel packing (`ORM`: Occlusion/Roughness/Metallic), sRGB/linear conversion discipline, and deterministic texture output;
+- data-driven lookdev presets (`core/aetheria-engine/assets/style_packs.json`, `face_presets.json` via `engine/style_pack.rs` & `engine/material_painter.rs`).
 
-Material Core owns: - material vocabulary, representation, and semantic
-rules; - material graph or equivalent evaluation model; - procedural
-material and texture generation; - texture baking and material
-processing; - material-related masks and painting workflows at the
-domain level; - material map semantics and conventions; - material
-validation, serialization, and interchange contracts.
+## 3. Explicit Non-Responsibilities
 
-Specific graph models, generators, map sets, and algorithms may evolve.
+Material Core does not own:
+- geometry construction or UV mesh unwrapping/packing (**Forma** / **Hullyeah**);
+- skeleton rigging or deformation (**BoneDry / Rig Core**);
+- animation or physics (**Motion Core**);
+- GPU shader pass execution (**Aetheria Render**);
+- hardcoded object-noun material classification hacks (retired).
 
-## 3. Explicit non-responsibilities
+## 4. Where to Implement Material & Texture Improvements (Never Build a Tandingan)
 
-Material Core does not own: - geometry construction and topology; -
-skeleton or deformation systems; - motion evaluation; - GPU rendering
-execution; - Studio UI and application orchestration.
+**Hard rule:** Never build a second texture baker, procedural painter, or material-graph evaluator inside `aetheria-render` or `apps/`. Every material/texture improvement belongs strictly here:
 
-Forma owns geometry. Rig owns deformation. Motion owns movement. Render
-owns GPU execution.
+| Improvement / Fix Needed | Exact Place to Implement | Notes |
+|---|---|---|
+| New procedural noise/pattern/filter/smart-mask node or baking algorithm | `core/material-core/src/` (and expose node in `core/material-lang/src/` + `grammar/aetheria_material.gbnf`) | Pure CPU, deterministic, WASM-safe (TextureCraft CPU algorithm port). |
+| Better 3D surface-signal inputs (curvature, cavity AO, thickness, tangent frames) | `core/forma-core/src/enhanced/surface_signals.rs` (consumed by `material-core`) | Geometry signals live in Forma; baking logic lives in Material Core. |
+| Better UV layout / dilation seams before baking | `core/hullyeah-core/src/uv.rs` (near-linear packer) + `core/material-core/src/bake.rs` | Keep UV packing in Hullyeah and texel dilation in Material Core. |
+| Multi-style lookdev palettes (Anime Film / Stylized 3D / Semi-Realistic) & facial decals | `core/aetheria-engine/assets/{style_packs,face_presets}.json` + `engine/{style_pack,material_painter}.rs` | Strictly data-driven; never hardcode character-specific colors in code. |
+| GPU shader response to baked maps (cel ramp, rim light, outline, normal/ORM sampling) | `core/aetheria-render/src/` + WGSL shaders | Render executes maps; it never synthesizes or overrides Material Core authoring. |
 
-## 4. Material contract
+## 5. Implementation Reference (Current `main`)
 
-Material interfaces should explicitly define, as applicable: - material
-identity and parameters; - shader or surface model semantics; - texture
-slots and map meaning; - color space and value ranges; - UV channel and
-coordinate assumptions; - tangent-space and normal-map conventions; -
-texture resolution and mip behavior; - alpha and transparency
-semantics; - units and physical parameter conventions; - serialization
-and version compatibility.
+- **Crates:** `core/material-core` (`ir.rs`, `evaluator.rs`, `bake.rs`, `pack.rs`, `presets.rs`, `maps.rs`, `layers.rs`), `core/material-lang` (`SPEC_MATERIAL_GBNF`, `eval_material_doc`, `resolve_binding`, `load_sidecar_material_system`).
+- **Upstream reference:** TextureCraft CPU baking algorithms (`13aef20`, `v0.7.2`).
+- **Engine integration:** `core/aetheria-engine/src/engine/{unified_scene.rs, style_pack.rs, material_painter.rs, compositional_kernel.rs}`.
+- **Tests:** `cargo test -p material-core -p material-lang` and `core/aetheria-engine/tests/unified_kernel_e2e.rs`.
 
-Never infer conventions from a filename or visual appearance alone.
-Document them from the actual implementation and interchange
-specification.
+## 6. Governing Rule
 
-## 5. Relationship with Forma
-
-Material Core may consume geometry-derived data such as UVs, normals,
-positions, identifiers, and surface signals. Forma remains authoritative
-for geometry and geometry attributes.
-
-Material Core may associate material assignments with geometry faces or
-components through explicit identifiers, but it must not create a
-parallel geometry representation.
-
-## 6. Relationship with Render
-
-Material Core defines and processes material data. Render maps supported
-material contracts to GPU resources, shaders, and rendering passes.
-
-Render may have GPU-specific representations or caches, but these are
-execution representations, not competing authoring sources of truth.
-
-Unsupported material features must be reported or handled through
-documented fallback behavior rather than silently misrepresented.
-
-## 7. Quality and validation
-
-Material validation should include, where supported: - graph and
-parameter validity; - texture channel and color-space correctness; - UV
-and tangent-space compatibility; - normal-map orientation and mip
-correctness; - alpha and transparency behavior; - texture seam and
-dilation behavior; - baking consistency; - interchange round-trip
-preservation; - renderer parity for supported material features.
-
-A valid material data structure does not prove visual correctness in the
-renderer.
-
-## 8. Extensibility rules
-
-New material features should define their semantics independently of a
-particular renderer implementation. Renderer-specific limitations belong
-in the Render integration contract.
-
-Do not duplicate material authoring or procedural generation inside
-Render.
-
-## 9. Implementation reference — evolving
-
-Maintain current: - Material Core crates and module paths; - grammar,
-IR, evaluator, and graph model; - procedural generators and baking
-pipeline; - map types and conventions; - painting and smart-mask
-integrations; - serialization and GLB/sidecar paths; - Render
-integration and regression tests.
-
-Current **Implemented** modules & contracts:
-
-- `core/material-core` (`ir.rs`, `evaluator.rs`, `bake.rs`, `pack.rs`, `presets.rs`) + `core/material-lang` (`SPEC_MATERIAL_GBNF`, `eval_material_doc`, `resolve_binding`, `load_sidecar_material_system`).
-- `core/aetheria-engine/src/engine/unified_scene.rs::UnifiedScene::bake_materials` triggers `forma_core::uv::unwrap_lscm` on missing part UVs and bakes Material Core `albedo`/`normal`/`orm`/`emissive` textures into GPU `RigRenderer` via `DrawItem`; `engine/compositional_kernel.rs` exposes `material_gbnf` and consumes `material_doc` (`F9`).
-- Resolved Material/PBR integration fixes: `F-03` (omit redundant `opacity_png` when `albedo_png` already carries alpha in `character_preview.rs`), `F-05` (alpha blend on untextured low-alpha Forma parts in `character_preview.rs`), `F-10` (support `outputPaths` + `contains_path` check in `rig_studio.rs::forma_resolve_material_system`), `F-11` (sync combined procedural+raytraced AO into `ao_map` & `orm` in `forma_texture_painter.rs`), `F-19` (respect `has_explicit_pbr_factors` alongside MToon `shade_color` in `gltf_actor.rs`), and `F-25` (sRGB->linear fallback `base_color` in `forma_texture_painter.rs`).
-
-## 10. Governing rule
-
-**Material Core owns material meaning and material processing; Render
-owns GPU execution of supported material outputs.**
+**Material Core owns material semantics, procedural graphs, and texture baking; Aetheria Render owns GPU execution of those maps.**

@@ -1,177 +1,100 @@
 # Aetheria — Architecture Contract
 
 **Document type:** Stable architecture contract  
-**Status:** Foundational  
-**Change policy:** Changes to this contract require an explicit
-architecture decision.
+**Status:** Foundational (aligned with current `main`)  
+**Change policy:** Changes to ownership boundaries require an explicit architecture decision.
 
 ## 1. Purpose
 
-Aetheria is a modular 3D creation and motion system. Its architecture
-separates semantic intent, construction planning, geometry, rigging,
-motion, materials, rendering, and the user-facing production
-environment.
+Aetheria is an **AI-native 3D animation-production engine** built around two tightly integrated pillars:
 
-The purpose of this document is to define enduring ownership boundaries
-and integration principles. It is not a claim that every described
-capability is already implemented.
+1. **Agent / LLM Production Runtime** (`core/aetheria-engine/src/{session,provider,bridge,cred_store,mcp,tool}`): understands user instructions, plans production, generates/edits JSON & Animation IR, invokes production tools, evaluates rendered previews, and iterates.
+2. **Single-Authority 6-Engine 3D Production Pipeline** (`UnifiedScene` + 6 Core Engines + `aetheria-render` + `core/voicebox` + native FFmpeg MP4/AAC export).
 
-## 2. Foundational principles
+## 2. Foundational Principles
 
-1.  **Single authority:** Each domain has one authoritative subsystem
-    responsible for its core data and operations.
-2.  **Intent is not execution:** AI or user-facing systems express
-    intent and constraints; domain systems validate, interpret, and
-    execute them.
-3.  **No duplicate kernels:** A subsystem must not silently recreate
-    another subsystem’s authoritative kernel.
-4.  **Explicit contracts:** Cross-subsystem communication uses
-    documented data contracts and stable interfaces, not hidden
-    knowledge of internal implementation.
-5.  **Layered responsibility:** Semantic planning, domain computation,
-    rendering, and UI remain distinct concerns.
-6.  **Evidence-based status:** Documentation distinguishes implemented,
-    partial, planned, and unverified capabilities.
-7.  **Replaceable implementation:** Internal algorithms and data
-    structures may evolve while preserving the subsystem’s
-    responsibility and external contracts.
+1. **Single authority:** Every domain has exactly one authoritative engine/crate responsible for its core data and algorithms.
+2. **No competing engines or silent fallbacks:** Never create an alternative geometry generator, second rig/IK/skinning solver, parallel physics/motion runtime, duplicate material baker, or hardcoded character fallback anywhere in the repo.
+3. **Fix at the owner:** Whenever visual quality, topology, rigging, physics, shading, audio, or render speed needs improvement, **implement the fix or feature directly in the owning core engine** (or sync/patch its upstream crate via `scripts/upstream-manager.mjs`), never as a workaround wrapper outside the owner.
+4. **Intent is not execution:** The Agent/LLM and Studio express intent and JSON/IR contracts (`ConstructionIr`, Forma-Pipe, Rig-Pipe, Universal Motion JSON, Material IR); domain kernels validate and execute them deterministically.
+5. **Explicit contracts & layered isolation:** Semantic planning, CPU domain computation, GPU rendering, audio synthesis, and Studio UI stay strictly separated.
+6. **Workspace isolation:** The engine and IDE stay strictly isolated from user workspaces via `contains_path` and `resolve_isolated_path`.
 
-## 3. Canonical subsystem ownership
+## 3. Canonical Subsystem Ownership & Where to Implement Improvements
 
-| Subsystem       | Authoritative responsibility                                                                                                |
-|-----------------|-----------------------------------------------------------------------------------------------------------------------------|
-| Aetheria Engine | Application-level orchestration, semantic interpretation, planning coordination, and lifecycle                              |
-| Construction    | Semantic construction knowledge, construction representation, dependency planning, and translation into geometry operations |
-| Forma           | Authoritative geometry representation and geometry operations                                                               |
-| Rig             | Skeletons, rig controls, joint constraints, skin binding, and deformation                                                   |
-| Motion          | Motion representation, evaluation, movement logic, and simulation orchestration                                             |
-| Material Core   | Material representation, material evaluation, texture generation, and material processing                                   |
-| Aetheria Render | GPU-facing scene preparation and visual rendering                                                                           |
-| Aetheria Studio | User-facing authoring and production workflow                                                                               |
+| Domain | Authoritative Owner (Implement Updates Here) | Upstream / Sync Path | Strictly Forbidden Elsewhere |
+|---|---|---|---|
+| **Semantic Construction Planning** | `core/aetheria-engine/src/engine/construction/{ir,grammar,planner,mod}.rs` | Native Aetheria | Never build mesh vertices/Booleans/lofting here — emit `FormaSession` operations only. |
+| **Geometry & Surfaces** | `core/forma-core`, `core/forma-lang`, `core/forma-print`, `core/forma-wasm` (Sculta + Enhanced overlays in `forma-core/src/enhanced/*`) | `wrong-nebula/forma` (`scripts/forma-sync.mjs`, `core/forma-patches/`) | Never build parallel mesh/character/prop generators in `aetheria-engine`, `aetheria-render`, or `apps/`. |
+| **Mesh Conditioning & UV Packing** | `core/hullyeah-core` (bridged via `engine/bridges/hullyeah_bridge.rs`) | `wrong-nebula/hullyeah` (`scripts/upstream-manager.mjs`) | Never write hand-rolled mesh repair, remeshing, or UV packers outside `hullyeah-core`. |
+| **Rigging, IK, Skinning & Quality Metrics** | `core/bonedry-{core,bind,solve,lint}` + `core/rig-core` + `core/rig-lang` (`grammar/aetheria_rig.gbnf`; bridged via `engine/bridges/rig_core_bridge.rs`) | `wrong-nebula/bonedry` (`scripts/upstream-manager.mjs`) | Never add local IK solvers, auto-weighters, or LBS/DQS math in `aetheria-render`, `motion-core`, or `apps/`. |
+| **Motion, Kinematics & Physics / Cloth** | `core/motion-core` + `core/motion-lang` (`grammar/aetheria_motion.gbnf`, pure-Rust `jolt_physics.rs`, `xpbd_softbody.rs`, `secondary_physics.rs`) | Native Aetheria + JoltPhysics (`33df8bc`) | Never compute physics, springs, cloth, or procedural 3D locomotion in `aetheria-render` or browser JS. |
+| **Materials, Smart Masks & Texture Baking** | `core/material-core` + `core/material-lang` (`grammar/aetheria_material.gbnf`) + `engine/{style_pack,material_painter}.rs` | TextureCraft CPU port (`13aef20`) | Never add duplicate texture bakers or object-noun material hacks in `aetheria-render`. |
+| **Spatial BVH & Offline CPU Oracle** | `core/jolteon-{ir,bvh,cpu}` (bridged via `engine/bridges/jolteon_bridge.rs`) | `wrong-nebula/jolteon` (`scripts/upstream-manager.mjs`) | Never write brute-force raycast loops or a second CPU raytracer in `aetheria-engine` or `apps/`. |
+| **GPU Rendering (`wgpu`)** | `core/aetheria-render` (pure leaf GPU crate: 7 `.rs` modules + 7 `.wgsl` shaders, zero domain-kernel dependencies) | Native Aetheria | Never add a second GPU renderer, and never pull domain kernels or physics/rigging into `aetheria-render`. |
+| **Voiceover, TTS & SFX Audio** | `core/voicebox/` + `core/aetheria-engine/src/tool/{film_audio,voicebox,sfx}.rs` | Native Aetheria | Never reintroduce legacy browser HTML `<audio>` / 2D stage audio workarounds for MP4 export. |
+| **Agent Runtime, Scene Orchestration & Export** | `core/aetheria-engine/src/{session,provider,bridge,cred_store,mcp,tool}` + `engine/{unified_scene,compositional_kernel,video_export}.rs` | Native Aetheria | Never duplicate core domain math inside `aetheria-engine`; orchestrate via bridges and native FFmpeg RGBA+AAC muxing. |
+| **Studio UI & Authoring Shell** | `apps/` (`StudioPreview`, `RigStudioPanel`, `UnifiedCharacterStudioPanel`, `Timeline`, `RigMannequinModal`) + thin HTTP bridge `core/aetheria-engine/src/studio/` | Native Aetheria | Never implement geometry, rigging, motion/physics, or legacy 2D HTML/Chrome-CDP stage runtimes in UI. |
 
-These ownership statements are architectural contracts. They do not
-imply that all integrations are complete in the current codebase.
+## 4. Production Data Flow
 
-## 4. Conceptual data flow
-
-``` text
-User / AI Intent
+```text
+User Instruction
        |
        v
-Aetheria Engine
+Agent Runtime (session / agent_turn / planning / JSON & IR tools)
        |
-       +----> Construction ----> Forma
+       v
+Construction IR & Planner (engine/construction)
        |
-       +----> Motion ----------> Rig / Scene State
+       v
+Sculta / Forma (forma-core + forma-lang)      [Geometry Authority]
        |
-       +----> Material Core
-                    |
-                    v
-              Aetheria Render
-                    |
-                    v
-              Aetheria Studio
+       v
+Hullyeah (hullyeah-core)                      [Mesh Conditioning & UV Pack]
+       |
+       v
+BoneDry / Rig Core (bonedry-* + rig-*)        [Skeleton, IK, GVB, DQS/LBS]
+       |
+       v
+Motion Core (motion-core + motion-lang)       [Animation, JoltPhysics, XPBD]
+       |
+       v
+Material Core (material-core + material-lang) [Material Graph & 3D Map Baking]
+       |
+       v
+UnifiedScene (engine/unified_scene.rs)        [Single 3D Scene State Owner]
+       |
+       +---> Aetheria Render (wgpu) / Jolteon CPU (jolteon-cpu)
+       +---> Voicebox Audio (TTS / SFX / BGM)
+       |
+       v
+Native Video Export (engine/video_export.rs -> FFmpeg H.264/AAC MP4) & Studio UI
 ```
 
-This is a responsibility map, not a mandatory linear execution sequence.
-Actual runtime scheduling may be asynchronous, iterative, or
-scene-dependent.
+## 5. Implemented Cross-Kernel Contracts
 
-## 5. Integration principles
+- **Transactional Forma geometry:** `core/forma-lang/src/session.rs` (`FormaSession`) wrapped by `core/aetheria-engine/src/engine/bridges/forma_bridge.rs` (`FormaSceneSession`).
+- **Unified 3D Scene Runtime:** `core/aetheria-engine/src/engine/unified_scene.rs` (`UnifiedScene`, `SceneEntity`, `EvaluatedSceneFrame`) + `engine/compositional_kernel.rs` + `engine/style_pack.rs` + `engine/video_export.rs`, exposed via `studio/unified_scene_bridge.rs` (`/api/studio/unified/{build,evaluate,mesh,render,pick,edit,export}`).
+- **Pure leaf GPU renderer:** `core/aetheria-render` holds **zero** internal domain-kernel dependencies (`forma-*`, `hullyeah-core`, `rig-*`, `motion-core`, `material-core`, `jolteon-*`, `gltf`). It consists solely of 7 `.rs` modules (`camera`, `gbuffer_pass`, `lib`, `mesh`, `oklab`, `render_settings`, `renderer`) and 7 `.wgsl` shaders.
+- **Coordinate System, Units & Determinism:**
+  - **Units:** Meters (`1.0` = `1.0 m`) everywhere.
+  - **Handedness:** Right-handed **Z-up** in `forma-core::PolyMesh`, `ConstructionIr`, and `RigSkeleton`; right-handed **Y-up** in `aetheria-render::MeshData`, glTF 2.0 `.glb`, `Jolteon`, `JoltPhysicsSystem`, and `XpbdSoftBody`. Exact conversions `(x, y, z)_Zup <-> (x, z, -y)_Yup` happen strictly at explicit bridge boundaries (`forma_bridge`, `rig_core_bridge`, `unified_scene`).
+  - **Transforms & Time:** Column-major `glam::Mat4` (TRS), 3×3 cofactor normal matrix in WGSL, continuous seconds (`f32`), fixed physics step (`dt = 1/60 s`), non-mutating pose evaluation (`RigSystem::evaluate(&self)`).
 
-- Construction describes what must be built and plans the required
-  operations; Forma performs geometry operations.
-- Motion describes and evaluates movement; Rig owns skeleton and
-  deformation semantics.
-- Material Core defines and processes material data; Render translates
-  supported material data into GPU execution.
-- Render consumes authoritative outputs from domain systems. It must not
-  become a second geometry, rigging, motion, or material authoring
-  kernel.
-- Studio presents and coordinates workflows. UI technologies may change
-  without changing domain ownership.
-- Engine coordinates workflows but must not absorb every domain’s
-  specialized computation.
+## 6. Change Control & Governing Rule
 
-## 6. Change control
+An architectural change modifies subsystem ownership, dependency direction, or cross-subsystem contracts and requires updating this document, affected domain docs, and E2E guard tests (`core/aetheria-engine/tests/runtime_authority_and_character_benchmark_e2e.rs`).
 
-A change is architectural when it changes any of the following:
+When source code and documentation disagree, record the discrepancy from code evidence and resolve it explicitly rather than silently creating a parallel path.
 
-- subsystem ownership;
-- authoritative data model;
-- dependency direction;
-- cross-subsystem contract;
-- responsibility for a core computation;
-- the existence or removal of a domain subsystem.
+## 7. Canonical Domain Contracts
 
-Architectural changes require: 1. a written rationale; 2. affected
-subsystem contracts to be identified; 3. migration and compatibility
-implications; 4. updates to this document and affected subsystem
-documents; 5. tests or validation appropriate to the changed contract.
-
-Internal refactors, algorithm replacements, performance work, and file
-reorganizations are not automatically architectural changes if contracts
-and ownership remain intact.
-
-## 7. Implementation status policy
-
-Every implementation-specific statement must be classified where
-relevant:
-
-- **Implemented:** supported by current source code.
-- **Partially implemented:** only part of the described behavior exists.
-- **Planned:** an explicit future target, not current capability.
-- **Unverified:** insufficient evidence to establish status.
-
-Never describe a planned feature as implemented. Never infer runtime
-quality from the existence of a type, module, or test alone.
-
-## 8. Canonical documentation
-
-- [Forma](FORMA.md)
+- [Forma & Geometry](FORMA.md)
 - [Construction](CONSTRUCTION.md)
-- [Rig](RIG.md)
-- [Motion](MOTION.md)
+- [Rig & BoneDry](RIG.md)
+- [Motion & Physics](MOTION.md)
 - [Material Core](MATERIAL.md)
-- [Render](RENDER.md)
-- [Studio](STUDIO.md)
-
-Each document owns the stable contract for its subsystem. Implementation
-paths and API references are maintained as evolving references.
-
-Current cross-kernel orchestration contracts (**Implemented**):
-
-- Pure-CPU transactional geometry sessions live in `core/forma-lang/src/session.rs` (`FormaSession`, `new_sandboxed_forma_scene`, `eval_sandboxed_script`), while `core/aetheria-engine/src/engine/bridges/forma_bridge.rs::FormaSceneSession` acts as the official engine bridge preserving `MeshData` & `forma-print` adapters.
-- Scene entity graphs linking Construction -> Forma -> Hullyeah -> BoneDry/RigCore -> Motion/Jolt/XPBD -> Material Core -> Render (`wgpu` / `Jolteon` CPU) / GLB without duplicating any domain kernel live in `core/aetheria-engine/src/engine/unified_scene.rs` (`UnifiedScene`, `SceneEntity`, `EvaluatedSceneFrame`, `CharacterActionSequence`) alongside `core/aetheria-engine/src/engine/compositional_kernel.rs` (`evaluate_compositional_scene`), `core/aetheria-engine/src/engine/style_pack.rs` (`StylePackCatalog`, `FaceLook`), and the thin Studio HTTP bridge `core/aetheria-engine/src/studio/unified_scene_bridge.rs` (`/api/studio/unified/{build,evaluate,render,pick,edit,export}`).
-- Pure leaf GPU renderer (`core/aetheria-render`): holds **zero** internal domain-kernel dependencies (`forma-*`, `hullyeah-core`, `rig-*`, `motion-core`, `material-core`, `jolteon-*`, `gltf`) and consists solely of 7 Rust modules (`camera`, `gbuffer_pass`, `lib`, `mesh`, `oklab`, `render_settings`, `renderer`) + 7 WGSL shaders accepting render-ready `MeshData`, textures, `Camera3D`, and `NprV3Settings`.
-- Adapter contracts (**Implemented**):
-  - **Hullyeah conditioning:** `core/aetheria-engine/src/engine/bridges/hullyeah_bridge.rs` (`ConditioningOp`, `ConditioningProvenance`, `hullyeah_condition_forma_mesh`) preserves Forma ownership, UVs, normals, material slots, face tags, and auto-rebinds skin weights on topology change.
-  - **BoneDry rigging & hygiene:** `core/rig-core/src/bonedry_bridge.rs` (`RigHygieneReport`, `lint_rig_with_bonedry`), `RigSystem::lint_hygiene()`, `core/aetheria-engine/src/engine/bridges/rig_core_bridge.rs`, and `bind_gvb` in `core/rig-lang/src/lib.rs` + `grammar/aetheria_rig.gbnf`.
-  - **JoltPhysics & XPBD cloth (pure-Rust, WASM-safe):** `core/motion-core/src/jolt_physics.rs` (`JoltPhysicsSystem`, `JoltCharacterVirtual`, `JoltRagdoll`, `PhysicsAdapter`) and `core/motion-core/src/xpbd_softbody.rs` (`XpbdSoftBody`, `XpbdStrandParams`, `evaluate_xpbd_strand_chain`) provide rigid bodies, broadphase/narrowphase collision, sequential impulse solver, 5 joint constraints, ground-contact character physics, and authoritative cloth/strand simulation with zero C++ dependency and zero duplicate browser cloth solver.
-  - **Jolteon spatial BVH4 & offline CPU renderer / visual oracle:** `core/aetheria-engine/src/engine/bridges/jolteon_bridge.rs` (`pick_meshes_with_jolteon_bvh`, `render_glb_bytes_offline_cpu_with_camera_and_bg`) exposed via `/api/studio/unified/pick` and `UnifiedScene::render_frame_with_backend(RenderBackend::JolteonCpu { .. })`.
-
-### Coordinate System, Units, Transform Order & Time Conventions (**Implemented**)
-
-- **Units:** Meters (`1.0` unit = `1.0 m`) across geometry, rigging, physics, cloth, and rendering.
-- **Coordinate system & handedness:**
-  - **Forma (`forma-core::PolyMesh`, `ConstructionIr`, `RigSkeleton`):** Right-handed **Z-up** (`+X` right, `+Y` forward, `+Z` up).
-  - **Render (`aetheria-render::MeshData`, glTF 2.0 `.glb`, `RigRenderer`, `Jolteon`) & Physics (`JoltPhysicsSystem`, `XpbdSoftBody`):** Right-handed **Y-up** (`+X` right, `+Y` up, `+Z` forward).
-  - Deterministic conversions `(x, y, z)_Zup -> (x, z, -y)_Yup` and inverse `(x, y, z)_Yup -> (x, -z, y)_Zup` occur strictly at explicit bridge boundaries (`forma_bridge`, `rig_core_bridge`, `unified_scene`).
-- **Transform order & normals:** Column-major `glam::Mat4` with TRS composition (`scale -> quaternion rotate -> translate`); non-uniform normal transforms use exact 3×3 cofactor matrices (`normal_matrix_3x3` in WGSL shaders).
-- **Time & determinism:** Continuous timeline seconds (`f32`), deterministic fixed-timestep physics (`dt = 1/60 s`), and non-mutating pose evaluation (`RigSystem::evaluate(&self)`) so forward/backward scrubbing never accumulates transform or driver offsets.
-
-## 9. Non-goals
-
-This document does not prescribe: - a permanent programming language or
-framework; - a fixed directory layout; - specific algorithms where
-multiple implementations may satisfy the contract; - performance or
-visual-quality claims without benchmarks; - a guarantee that current
-code already conforms to the target architecture.
-
-## 10. Governing rule
-
-When source code and documentation disagree, do not silently assume
-either is correct. Record the discrepancy, establish the current
-implementation from evidence, and resolve the architectural question
-through an explicit decision. Update implementation references without
-casually weakening the stable contract.
+- [Aetheria Render](RENDER.md)
+- [Studio & Audio/Export](STUDIO.md)
+- [Runtime Authority](RUNTIME-AUTHORITY.md)

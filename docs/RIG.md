@@ -1,115 +1,56 @@
-# Rig — Character Structure and Deformation Contract
+# Rig — Articulation, IK, and Skinning Contract
 
 **Document type:** Stable subsystem architecture contract  
 **Status:** Foundational  
-**Owner:** Rig
+**Owner:** Rig (`BoneDry` + `rig-core` + `rig-lang`)
 
 ## 1. Purpose
 
-Rig owns the structural and computational systems that connect a
-character’s control structure to its deformable geometry. It defines
-skeletons, joints, rig controls, constraints, skin binding, and
-deformation evaluation.
+Rig owns the pure-CPU structural and computational systems that connect any articulated 3D structure (humanoid, creature, mechanical, prop) to its deformable `forma-core::PolyMesh` geometry: skeletons, joints, constraints, IK solvers, skin binding (GVB / CoR / heat / harmonic), deformation (DQS / LBS), and skinning quality metrics.
 
-Rig answers: **what is the character’s articulated structure, how is it
-controlled, and how does that structure deform bound geometry?**
+## 2. Stable Responsibilities
 
-## 2. Stable responsibilities
+Rig is the sole authoritative owner within Aetheria for:
+- arbitrary compositional skeleton DAGs (`SkeletonDag`, free from humanoid preset lock-in);
+- rig controls, aim/orient/parent constraints, and IK solvers (delegated to `bonedry-solve`);
+- geodesic voxel binding (`bind_gvb`), Center-of-Rotation (CoR), and LBS/DQS skinning (`bonedry-bind` + `rig-core`);
+- rig hygiene linting (`bonedry-lint`) and objective skinning quality metrics (`bonedry-bind::skin_metrics`);
+- declarative rigging grammar (**Rig-Pipe** / `core/rig-lang` / `grammar/aetheria_rig.gbnf`);
+- non-mutating, idempotent frame pose evaluation (`RigSystem::evaluate(&self)`).
 
-Rig owns: - skeleton and joint representations; - hierarchy and
-articulation relationships; - rig controls and drivers; - joint and rig
-constraints; - skin binding and deformation weights; - deformation
-algorithms and evaluation; - rig-level validation and diagnostics; -
-interfaces for applying evaluated rig state to geometry and rendering.
+## 3. Explicit Non-Responsibilities
 
-Specific algorithms and data layouts may change.
+Rig does not own:
+- geometry construction or mesh conditioning (**Forma** / **Hullyeah**);
+- semantic assembly planning (**Construction**);
+- timeline scheduling, motion blending, or physics/cloth simulation (**Motion Core**);
+- material evaluation or texture baking (**Material Core**);
+- GPU rendering (`Aetheria Render`) or Studio UI (`apps/`).
 
-## 3. Explicit non-responsibilities
+## 4. Where to Implement Rigging Improvements & Updates (Never Build a Tandingan)
 
-Rig does not own: - high-level user intent interpretation; - semantic
-construction planning; - general-purpose geometry construction; - motion
-authoring intent or the overall motion timeline; - material authoring or
-texture generation; - GPU rendering; - application UI.
+**Hard rule:** Never implement a second IK solver, custom auto-weighter, or local skinning math inside `aetheria-render`, `motion-core`, `aetheria-engine`, or `apps/`. Every rigging upgrade belongs strictly in the owning crate:
 
-Forma remains the geometry authority. Motion remains the motion
-authority.
+| Improvement / Fix Needed | Exact Place to Implement | Notes |
+|---|---|---|
+| Core weight binding (GVB, harmonic, CoR), inertia, LBS/DQS math, or skinning quality metrics | `core/bonedry-bind/src/` (or sync upstream `wrong-nebula/bonedry` via `scripts/upstream-manager.mjs`) | Includes `skin_metrics.rs` (`skin_quality`, `motion_preservation`, `sample_skin_poses`). |
+| IK solvers (FABRIK, CCD, limits) | `core/bonedry-solve/src/` | Both `rig-core` and `motion-core` delegate IK here; never duplicate IK elsewhere. |
+| Skeleton/rig hygiene checks & validation rules | `core/bonedry-lint/src/` + `core/rig-core/src/bonedry_bridge.rs` | Exposed via `RigSystem::lint_hygiene()`. |
+| Compositional rig DAG, drivers, facial/blend controls, or non-humanoid rigging | `core/rig-core/src/` + `core/rig-lang/src/` + `grammar/aetheria_rig.gbnf` | Pure CPU, transactional, WASM-safe. |
+| Z-up ↔ Y-up mesh skinning conversion, smooth normals/tangents, or GLB skin export | `core/aetheria-engine/src/engine/bridges/rig_core_bridge.rs` | Explicit adapter boundary only; no solver logic here. |
 
-## 4. Relationship with Motion
+## 5. Relationship with Other Subsystems
 
-Motion describes and evaluates intended movement over time, including
-applicable constraints and simulation behavior.
+- **Forma** supplies `PolyMesh`; **Construction** supplies semantic `rig_groups`; **Rig** binds and deforms them without creating a parallel mesh kernel.
+- **Motion Core** evaluates time-varying bone/joint transforms and physics deltas and feeds them into `RigSystem::apply_bone_poses(&mut self, poses)` inside `UnifiedScene::evaluate_at(time_s)`.
+- **Aetheria Render** consumes already-skinned Y-up `MeshData` from `rig_core_bridge`; `aetheria-render` holds zero rigging crate dependencies.
 
-Rig defines the articulated structure and evaluates how a pose/control
-state affects joints and bound geometry.
+## 6. Implementation Reference (Current `main`)
 
-The intended separation is: - Motion supplies or coordinates
-time-varying movement and pose intent. - Rig resolves rig controls,
-joint relationships, constraints, and deformation. - Render consumes the
-resulting evaluated scene state.
+- **Crates:** `core/bonedry-core`, `core/bonedry-bind`, `core/bonedry-solve`, `core/bonedry-lint` (upstream pin `b5e2333`, `v0.1.0`), `core/rig-core`, `core/rig-lang`.
+- **Engine bridge:** `core/aetheria-engine/src/engine/bridges/rig_core_bridge.rs` (`build_skinned_mesh_data_with_poses`, `eval_rig_pipe_to_render_meshes`, `export_arbitrary_rig_glb_bytes`).
+- **Tests:** `cargo test -p bonedry-core -p bonedry-bind -p bonedry-solve -p bonedry-lint -p rig-core -p rig-lang` and `core/aetheria-engine/tests/unified_kernel_e2e.rs`.
 
-The exact call direction, data contract, and scheduling must be verified
-against the runtime implementation.
+## 7. Governing Rule
 
-## 5. Relationship with Forma
-
-Rig consumes or references geometry through explicit interfaces for
-binding and deformation. It must not become an alternative geometry
-kernel.
-
-Deformation may update vertex positions or provide evaluated transforms,
-but ownership, caching, and mutation rules must be explicit so that Rig
-and Forma do not maintain conflicting authoritative geometry states.
-
-## 6. Rig contract
-
-Interfaces should make explicit, as applicable: - joint identity and
-hierarchy; - local, parent, and world transform spaces; - rest and pose
-state; - constraint inputs and outputs; - control and driver evaluation
-order; - skinning method and weight semantics; - bind-space
-conventions; - geometry reference and deformation output; - numerical
-validity and failure behavior.
-
-Coordinate conventions must be sourced from implementation and
-documented explicitly.
-
-## 7. Quality and validation
-
-Rig validation should use representative articulated assets and include,
-where supported: - hierarchy integrity; - constraint validity and
-stability; - weight normalization and binding validity; - deformation
-continuity; - joint-volume preservation; - twist behavior; - shoulder,
-elbow, wrist, hip, knee, and finger articulation; - face or other
-specialized rigs where supported; - performance under realistic
-character complexity.
-
-The presence of a skinning algorithm does not by itself establish
-deformation quality.
-
-## 8. Extensibility rules
-
-New rig features should preserve a clear distinction between: - rig
-structure and controls; - motion generation and scheduling; - geometry
-construction; - final rendering.
-
-Do not place core rigging mathematics in Render merely because Render
-currently evaluates or displays the result.
-
-## 9. Implementation reference — evolving
-
-Maintain current: - rig crates and module paths; - skeleton, joint,
-control, and constraint types; - binding and deformation
-implementations; - supported skinning algorithms; - bridges to Motion,
-Forma, and Render; - validation assets, tests, and known limitations.
-
-Current **Implemented** modules & contracts:
-
-- `core/rig-core` + `core/rig-lang`: pure-CPU arbitrary compositional rigging (`RigSystem`, `SkeletonDag`, DQS/LBS skinning, IK/aim/driver constraints).
-- `RigSystem::evaluate(&self) -> Result<BTreeMap<String, BoneWorldPose>, String>` (`core/rig-core/src/rig_scene.rs`) is non-mutating and idempotent via transient skeleton cloning (`F1`), with `apply_bone_poses(&mut self, poses)` and `reset_pose(&mut self)` applying external Motion poses.
-- `core/aetheria-render/src/rig_core_bridge.rs`: `build_skinned_mesh_data_with_poses` converts Forma Z-up positions to Aetheria Y-up, preserves split face-corner UVs, and recomputes welded smooth normals & `compute_uv_tangents` (`F12`); `eval_rig_pipe_to_render_meshes` evaluates `rig.evaluate()` once per frame (`F10`); `export_arbitrary_rig_glb_bytes` emits `TEXCOORD_0`, `TANGENT`, and glTF `materials` with sRGB->linear `baseColorFactor` (`F-26`).
-- `core/aetheria-engine/src/studio/character_preview.rs`: `forma_auto_rig_scene_with_groups` wires explicit `ConstructionBuildResult::rig_groups` into bone binding inference.
-
-## 10. Governing rule
-
-**Rig owns articulation and deformation.** Motion determines how
-movement evolves; Rig determines how the articulated structure and bound
-geometry respond.
+**Rig (BoneDry + Rig Core) owns articulation, IK, skinning, and deformation.** Motion drives poses over time; Forma owns geometry; Render displays the evaluated mesh.

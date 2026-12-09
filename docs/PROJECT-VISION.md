@@ -1,71 +1,59 @@
-# Project Vision & Final Direction — AetheriaNexus
+# Project Vision & Final Direction — Aetheria
 
-This document summarizes the **final product goal**, the **9-stage 3D animation studio pipeline**, **hard architecture rules**, and **module cleanup & roadmap status** in AetheriaNexus.
-
----
-
-## 1. Final Product Goal
-
-**AetheriaNexus** is an **LLM-native 3D Animation Film Editor & Production Studio** — a unified desktop application (Tauri v2 + Rust + React) where humans and LLM agents build animated films from concept/script to ready-to-publish MP4 video.
-
-Fundamental difference from Blender:
-- **Blender** is designed for *human operators* (interactive click/drag workflows, thousands of menus/modifiers).
-- **AetheriaNexus** is designed **LLM-native & declaratively**: the entire production pipeline from 3D modeling to final film export can be driven deterministically by LLMs through compact text/JSON contracts, while remaining inspectable and editable by humans in the studio UI.
+This document summarizes Aetheria’s **single product focus**, the **9-stage 3D animation production pipeline**, and the **non-negotiable architectural rules** governing all future improvements.
 
 ---
 
-## 2. Core 9-Stage 3D Animation Studio Pipeline
+## 1. Product Goal
 
-The entire AetheriaNexus architecture is dedicated to the following **9 core stages of 3D animated film production**:
+**Aetheria** is an **AI-Native 3D Animation Production Engine & Studio** (Tauri v2 + Rust + React) focused on one clear end-to-end production loop:
 
-| # | Pipeline Stage | Authoritative Crate / Core Modules |
+> **Create 3D assets -> rig & animate them with physics -> synthesize & integrate voiceover/SFX audio -> render high-quality video output.**
+
+Fundamental difference from traditional 3D tools:
+- Traditional tools (e.g., Blender) are built for manual click-and-drag editing.
+- **Aetheria** pairs an autonomous **Agent / LLM Runtime** with **6 deterministic, pure-CPU Core Engines + 1 pure GPU Renderer (`wgpu`) + Voicebox Audio + FFmpeg MP4/AAC export**, driven through compact, inspectable JSON/IR contracts (`ConstructionIr`, Forma-Pipe, Rig-Pipe, Universal Motion JSON, Material IR) that humans can also refine directly in Studio.
+
+---
+
+## 2. Core 9-Stage 3D Animation Production Pipeline
+
+| # | Pipeline Stage | Authoritative Owner (Implement Improvements Here) |
 |---|---|---|
-| **1** | **Modeling** | `core/forma-core`, `core/forma-lang` |
-| **2** | **Sculpting (Declarative / Field-Based)** | `core/forma-core` |
-| **3** | **UV & Shading / Material** | `core/forma-core` (`uv`, `surface_signals`), `core/material-core`, `core/material-lang`, `core/aetheria-render` (NPR/MToon/PBR GPU shading) |
-| **4** | **Rigging** | `core/rig-core`, `core/rig-lang` (arbitrary DAG, constraints, IK, DQS/LBS skinning), `core/aetheria-render` (`rig_core_bridge`, `gltf_skinning`, `rigged_glb` runtime/interchange) |
-| **5** | **Animation & Physics** | `core/motion-core`, `core/motion-lang` (motion IR/kernel, physics, XPBD soft-body/cloth, constraints), `core/aetheria-render` (runtime playback & GPU bridges) |
-| **6** | **Camera & GPU Rendering** | `core/aetheria-render` (`renderer`, `gbuffer_pass`, `camera`, `scene`, `stage` — `wgpu` + WGSL) |
-| **7** | **Compositing** | `core/aetheria-render` / `core/aetheria-engine` (post-process, color grading, bloom, DOF, overlay) |
-| **8** | **Video Sequence Editor (Timeline) + Audio** | `apps/` (`Timeline`, `StudioPreview`, `RigStudioPanel`, `SceneAudioSync`), `core/aetheria-engine` (`film_timeline_ops`, `subtitles`, `sfx`, `voicebox`), `core/voicebox` |
-| **9** | **MP4 Export via FFmpeg** | `core/aetheria-engine` (`ffmpeg_pipeline`, `media_stream`, `render_cache`) |
+| **1** | **Semantic Construction Planning** | `core/aetheria-engine/src/engine/construction/` (`ConstructionIr`, grammar, dependency planner) |
+| **2** | **3D Modeling & Declarative Sculpting** | `core/forma-core`, `core/forma-lang`, `core/forma-print`, `core/forma-wasm` (**Sculta / Forma** + `enhanced/*` + Loverocks) |
+| **3** | **Mesh Conditioning & UV Packing** | `core/hullyeah-core` (repair, remesh, quadrify, near-linear UV pack via `hullyeah_bridge.rs`) |
+| **4** | **Material Graph & 3D Texture Baking** | `core/material-core`, `core/material-lang` (TextureCraft CPU port) + `engine/{style_pack,material_painter}.rs` |
+| **5** | **Rigging, IK, Skinning & Quality Metrics** | `core/bonedry-{core,bind,solve,lint}` + `core/rig-core`, `core/rig-lang` (GVB, CoR, DQS/LBS, FABRIK IK, `skin_metrics`) |
+| **6** | **Animation, Motion Evaluation & Physics / Cloth** | `core/motion-core`, `core/motion-lang` (Universal Motion IR, JoltPhysics rigid bodies/ragdolls/character, XPBD cloth/strands, secondary springs, particles) |
+| **7** | **Spatial BVH & GPU / Offline Rendering** | `core/aetheria-render` (`wgpu` + WGSL: Anime Film #1, Stylized 3D, Semi-Realistic PBR) + `core/jolteon-{ir,bvh,cpu}` (BVH4 picking & OpenPBR CPU oracle) |
+| **8** | **Voiceover, Lip-Sync, SFX & Timeline Authoring** | `core/voicebox/` + `tool/{film_audio,voicebox,sfx}.rs` + Studio UI (`apps/src/components/studio/{StudioPreview,RigStudioPanel,Timeline,RigMannequinModal}.tsx`) |
+| **9** | **Native H.264 / AAC MP4 Export** | `core/aetheria-engine/src/engine/video_export.rs` (`UnifiedScene` RGBA pipe + Voicebox audio -> FFmpeg MP4/AAC) |
 
 ---
 
 ## 3. Hard Architecture Rules
 
-1. **Single Geometry Kernel (`core/forma-core`).**
-   No alternative geometry engines, parallel modeling systems, or separate mesh generators in other crates may replace Forma. Full ownership details are defined in [`docs/FORMA.md`](FORMA.md) and [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).
-2. **4 Pure-CPU Domain Kernels + 1 GPU Renderer.**
-   Geometry (`forma-core`/`forma-lang`), Rigging (`rig-core`/`rig-lang`), Motion & Physics (`motion-core`/`motion-lang`), and Material & Texture Synthesis (`material-core`/`material-lang`) remain deterministic, pure-CPU, WASM-safe domain kernels governed by [`docs/ARCHITECTURE.md`](ARCHITECTURE.md).
-3. **LLM Contracts & Grammars Stay Intact.**
-   LLM ↔ kernel communication (**Forma-Pipe**, **Rig-Pipe**, **Motion IR**, **Material-Pipe**, and `grammar/*.gbnf`) and transactional execution remain intact; capability upgrades strengthen internal kernel algorithms while preserving backward-compatible contracts.
-4. **No Additional LLMs.**
-   Asset and film quality are raised through deterministic engine algorithms, not by adding extra AI model chains.
-5. **Render on GPU, Encode via FFmpeg.**
-   `core/aetheria-render` is the sole GPU renderer (`wgpu` + WGSL); FFmpeg is used only at the final stage to mux rendered RGBA frames and audio into MP4 video.
+1. **Zero Competing Engines — Fix at the Owner:**
+   Whenever a capability gap, visual artifact, or performance bottleneck is found, **upgrade the owning engine crate** from the table above (or sync its upstream via `scripts/upstream-manager.mjs`). Never build a second geometry generator, local IK/skinning solver, parallel physics engine, duplicate material baker, or fallback character template.
+2. **Six Core Engines + Pure Leaf GPU Renderer:**
+   - Geometry (`Sculta/Forma`), Conditioning (`Hullyeah`), Rigging (`BoneDry` + `Rig Core`), Spatial/CPU Oracle (`Jolteon`), Motion/Physics (`Motion Core`), and Materials (`Material Core`) are pure-CPU, deterministic domain engines.
+   - `core/aetheria-render` is a pure leaf `wgpu` GPU renderer with zero internal domain-kernel dependencies.
+3. **Agent Runtime Specialization:**
+   `core/aetheria-engine/src/{session,provider,bridge,cred_store,mcp,tool}` provides full agent reasoning, planning, transactions, snapshots, MCP, and the 9 core production/system tools (`read`, `write`, `edit`, `apply_patch`, `glob`, `grep`, `bash`, `codemode`, `lsp`) specialized for the 3D animation production workflow:
+   `User Instruction -> Understanding -> Production Planning -> JSON / Animation IR -> 6-Engine Execution -> Evaluation -> Iteration -> Render / Export`.
+4. **No Retired Legacy Paths:**
+   Legacy 2D HTML5 / Three.js / `window.AM` film runtimes, Chrome/Edge CDP renderers, Remotion wrappers, Office/document sidecars (`aetheria-docs`), and hardcoded character fallback generators are permanently retired and must not be reintroduced.
+5. **Workspace Isolation:**
+   Engine and Studio remain strictly isolated from user workspaces via `contains_path` and `resolve_isolated_path`.
 
 ---
 
-## 4. Repository Cleanliness Map (Retained vs Retired)
+## 4. Development Focus Going Forward
 
-### Retained & Excluded from Deletion
-- **Forma companion crates (#5):** `core/forma-print`, `core/forma-wasm`, `core/forma-patches` — retained as part of the Forma kernel package.
-- **Future supporting tools (#6 — `[PLANNED FOR EXPANSION]`):**
-  - **Social publishing (`social_publisher.rs` + `scheduler.rs`):** kept optional behind `#[cfg(feature = "social")]` in `core/aetheria-engine/Cargo.toml` (skipped in default builds; re-enable with `--features social`).
-  - **Other tools:** `ai_benchmark.rs`, `tool/codemode.rs`, `tool/lsp.rs`, `tool/visual_search.rs`, `tool/fetch_web_image.rs` — retained for future development.
-
-### Retired & Removed (Outside the 9-Stage Pipeline)
-1. **Group #1 — HTML5/Keynote/Collage/Story Motion Graphics Linters (removed):** `collage_lint.rs`, `generic_kit_lint.rs`, `keynote_lint.rs`, `story_camera_lint.rs`, `story_checks.rs`, `story_dialect.rs`, `story_lint.rs`, `story_characterization_tests.rs`. *(Note: `core/aetheria-motion` holds the `UniversalMotionDoc` schema for Stages 5/8 and is kept; legacy `HtmlFilmStage`/`html_renderer` UI remains frozen as compatibility until the Stage 8 3D Video Sequence Editor fully supersedes it.)*
-2. **Group #2 — Python Video Reference Clone (`ref_extractor`, removed):** `core/ref_extractor/`, `tool/ref_extractor.rs`, `tool/ref_probe.rs`, `tool/ref_filmstrip.rs`, `studio/reference_compare.rs`, `studio/video_reference.rs`, `aetheria-render/src/marker_solver.rs`.
-3. **Group #3 — 2D / 2.5D Sprite & Spine Pipeline (removed):** `sprite_actor.rs`, `sprite_clip.rs`, `spine_importer.rs`, `warp25d.rs`, `raster_vectorize*.rs`, `sheet_split.rs`, `turnaround_bake.rs`. *(Note: `skin25d.rs` is kept because it holds 3D DQS `BoneInfluence`/`DualQuat` types used in 3D rigging.)*
-4. **Group #4 — Parallel 3D Geometry Generators in `aetheria-engine` (removed):** `artist_3d.rs`, `artist_3d_knowledge.rs`, `character_sculpt.rs`, `construction_ir.rs`, `image_contour.rs`, `image_to_3d_workflow.rs`, `visual_understanding.rs`, `tool/image_to_3d.rs`, `tool/mesh_process.rs`. *(Note: older internal preset generators in `aetheria-render` remain frozen for legacy regression until all scenes use full `forma-core` assets.)*
-
----
-
-## 5. Execution Sequence
-
-1. **Stage 0 — Repository Cleanup (Completed):** Legacy groups #1–#4 removed in tested batches to focus the workspace on the 9-stage pipeline.
-2. **Phase 1 — Domain Kernel Hardening (`forma-core`, `rig-core`, `motion-core`, `material-core`):** Pure-CPU geometry modeling/BVH/signals, arbitrary compositional rigging & DQS/LBS, deterministic motion/XPBD physics, and 3D geometry-aware material synthesis & baking.
-3. **Phase 2 — Lookdev & GPU Runtime Integration (`core/aetheria-render`):** Multi-style lookdev (Smooth Anime Film priority #1, Stylized 3D, Semi-Realistic PBR-lite), glTF/VRM & PBR channel parity, and GPU character runtime.
-4. **Phase 3 — Studio Film Editor, Compositing, Audio & MP4 Export (`apps/` + `core/aetheria-engine`):** Interactive Studio authoring workflows, timeline/compositing/audio sync, and deterministic MP4 export.
+With legacy cleanup complete, all ongoing work focuses directly on raising production quality inside the authoritative owners:
+1. **Geometry & Sculpt Fidelity (`forma-core/src/enhanced/*` + `hullyeah-core`):** Higher-craft organic/anatomical/garment/hard-surface modeling ops and clean UV/retopology conditioning.
+2. **Rigging & Deformation Quality (`bonedry-*` + `rig-core`):** Using `bonedry-bind::skin_metrics` to continuously benchmark and improve joint volume preservation, twist handling, and facial rigs.
+3. **Motion & Physics Realism (`motion-core`):** Richer multi-track animation blending, ground contact, secondary cloth/hair dynamics, and camera choreography.
+4. **Lookdev & Rendering (`material-core` + `aetheria-render`):** Genshin-grade Smooth Anime Film shading, clean NPR outlines, PBR/MToon parity, and fast GPU frame output.
+5. **Audio & Export (`voicebox` + `video_export.rs`):** Expressive voiceovers, tight lip-sync/SFX timing, and smooth native MP4 export.
