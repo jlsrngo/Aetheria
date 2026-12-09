@@ -14,9 +14,7 @@ pub use bonedry_bridge::{
     compute_forma_polyhedral_inertia, forma_poly_to_bonedry_mesh, lint_rig_with_bonedry,
     solve_cone_limited_fabrik_chain, solve_two_bone_analytic_ik, RigHygieneReport,
 };
-pub use constraints::{
-    evaluate_rig_constraints, solve_ccd_ik_chain, CcdJointLimits, DriverChannel, RigConstraint,
-};
+pub use constraints::{evaluate_rig_constraints, DriverChannel, RigConstraint};
 pub use gvb::{
     bind_forma_mesh_geodesic_voxel, compute_cor_centers, detect_skin_collapse,
     evaluate_cor_skinning, SkinCollapseReport,

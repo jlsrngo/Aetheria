@@ -121,7 +121,6 @@ pub use gltf_variant::{
     MaterialRecolorSpec, ProportionExperimentReport,
 };
 pub use hand_rig::HandPose;
-pub use ik::{solve_ccd_ik_chain, JointLimits};
 pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f32, LipSyncTrack};
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};
 pub use mesh::{MeshData, Vertex};

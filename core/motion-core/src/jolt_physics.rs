@@ -168,6 +168,9 @@ pub struct BodyCreationSettings {
     pub linear_damping: f32,
     pub angular_damping: f32,
     pub gravity_factor: f32,
+    /// Optional exact polyhedral inverse inertia diagonal (e.g. Blow & Binstock from Forma mesh).
+    #[serde(default)]
+    pub local_inv_inertia_override: Option<Vec3>,
 }
 
 impl BodyCreationSettings {
@@ -188,6 +191,7 @@ impl BodyCreationSettings {
             linear_damping: 0.0,
             angular_damping: 0.0,
             gravity_factor: 0.0,
+            local_inv_inertia_override: None,
         }
     }
 
@@ -205,6 +209,7 @@ impl BodyCreationSettings {
             linear_damping: 0.0,
             angular_damping: 0.0,
             gravity_factor: 0.0,
+            local_inv_inertia_override: None,
         }
     }
 
@@ -227,6 +232,7 @@ impl BodyCreationSettings {
             linear_damping: 0.05,
             angular_damping: 0.08,
             gravity_factor: 1.0,
+            local_inv_inertia_override: None,
         }
     }
 
@@ -249,6 +255,7 @@ impl BodyCreationSettings {
             linear_damping: 0.05,
             angular_damping: 0.08,
             gravity_factor: 1.0,
+            local_inv_inertia_override: None,
         }
     }
 
@@ -275,6 +282,7 @@ impl BodyCreationSettings {
             linear_damping: 0.06,
             angular_damping: 0.12,
             gravity_factor: 1.0,
+            local_inv_inertia_override: None,
         }
     }
 }
@@ -594,7 +602,10 @@ impl JoltPhysicsSystem {
         let (inv_mass, local_inv_inertia) = match settings.motion_type {
             MotionType::Dynamic => (
                 1.0 / settings.mass.max(1e-4),
-                settings.shape.local_inv_inertia(settings.mass),
+                settings
+                    .local_inv_inertia_override
+                    .filter(|v| v.length_squared() > 0.0)
+                    .unwrap_or_else(|| settings.shape.local_inv_inertia(settings.mass)),
             ),
             MotionType::Static | MotionType::Kinematic => (0.0, Vec3::ZERO),
         };
@@ -644,60 +655,6 @@ impl JoltPhysicsSystem {
 
     pub fn remove_bodies_by_label(&mut self, label: &str) {
         self.bodies.retain(|_, b| b.label != label);
-    }
-
-    /// Registers a `forma_bridge::rigid_body_from_forma_mesh` [`crate::physics::RigidBodyState`]
-    /// directly inside this authoritative `JoltPhysicsSystem`, preserving exact polyhedral mass & inertia.
-    pub fn add_rigid_body_state(&mut self, rb: crate::physics::RigidBodyState) -> JoltBodyId {
-        let shape = match rb.collider {
-            crate::physics::ColliderShape::Sphere { radius } => JoltShape::Sphere { radius },
-            crate::physics::ColliderShape::Box { half_extents } => {
-                JoltShape::Box { half_extents }
-            }
-            crate::physics::ColliderShape::Plane { normal, offset } => {
-                JoltShape::Plane { normal, offset }
-            }
-            crate::physics::ColliderShape::TriangleMesh {
-                tris,
-                aabb_min,
-                aabb_max,
-            } => JoltShape::TriangleMesh {
-                tris,
-                aabb_min,
-                aabb_max,
-            },
-        };
-        let settings = BodyCreationSettings {
-            label: rb.id,
-            shape,
-            position: rb.pos,
-            rotation: rb.rot,
-            motion_type: if rb.is_static {
-                MotionType::Static
-            } else {
-                MotionType::Dynamic
-            },
-            layer: if rb.is_static {
-                BroadPhaseLayer::NonMoving
-            } else {
-                BroadPhaseLayer::Moving
-            },
-            mass: rb.mass,
-            friction: rb.friction,
-            restitution: rb.restitution,
-            linear_damping: rb.linear_damping,
-            angular_damping: rb.angular_damping,
-            gravity_factor: if rb.is_static { 0.0 } else { 1.0 },
-        };
-        let id = self.add_body(settings);
-        if let Some(b) = self.bodies.get_mut(&id) {
-            b.linear_velocity = rb.linear_vel;
-            b.angular_velocity = rb.angular_vel;
-            if !rb.is_static && rb.inv_inertia.length_squared() > 0.0 {
-                b.local_inv_inertia = rb.inv_inertia;
-            }
-        }
-        id
     }
 
     pub fn set_linear_velocity(&mut self, id: JoltBodyId, vel: Vec3) {

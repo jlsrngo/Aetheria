@@ -2,15 +2,15 @@
 //!
 //! Preserves strict separation of responsibilities:
 //! - Forma Core constructs & validates 3D geometry (`PolyMesh`).
-//! - Aetheria Motion converts a Forma `PolyMesh` into physical colliders (`TriangleMesh` / `Box`)
-//!   and mass-calibrated `RigidBodyState` entities inside `SimulationWorld`.
+//! - Aetheria Motion converts a Forma `PolyMesh` directly into `JoltShape::TriangleMesh`
+//!   and mass-calibrated `BodyCreationSettings` inside `JoltPhysicsSystem`.
 
-use crate::physics::{ColliderShape, RigidBodyState};
+use crate::jolt_physics::{BodyCreationSettings, BroadPhaseLayer, JoltShape, MotionType};
 use forma_core::PolyMesh;
 use glam::{Quat, Vec3};
 
-/// Builds a `ColliderShape::TriangleMesh` + tight AABB directly from a Forma `PolyMesh`.
-pub fn collider_from_forma_mesh(mesh: &PolyMesh) -> Result<ColliderShape, String> {
+/// Builds a `JoltShape::TriangleMesh` + tight AABB directly from a Forma `PolyMesh`.
+pub fn collider_from_forma_mesh(mesh: &PolyMesh) -> Result<JoltShape, String> {
     if mesh.verts.is_empty() || mesh.faces.is_empty() {
         return Err("collider_from_forma_mesh: empty Forma PolyMesh".into());
     }
@@ -30,7 +30,7 @@ pub fn collider_from_forma_mesh(mesh: &PolyMesh) -> Result<ColliderShape, String
             tris.push([v0, v1, v2]);
         }
     }
-    Ok(ColliderShape::TriangleMesh {
+    Ok(JoltShape::TriangleMesh {
         tris,
         aabb_min: mn,
         aabb_max: mx,
@@ -95,19 +95,20 @@ fn exact_polyhedral_mass_inertia(mesh: &PolyMesh, density: f64) -> Option<(f64, 
     Some((mass, [ix, iy, iz]))
 }
 
-/// Converts a Forma `PolyMesh` into a live `RigidBodyState` (static collider or dynamic rigid body),
-/// computing exact Blow & Binstock (2004) polyhedral mass and inertia tensor directly from `PolyMesh`.
+/// Converts a Forma `PolyMesh` directly into a `BodyCreationSettings` (static collider or dynamic
+/// rigid body) for `JoltPhysicsSystem`, computing exact Blow & Binstock (2004) polyhedral mass and
+/// inertia tensor directly from `PolyMesh`.
 pub fn rigid_body_from_forma_mesh(
     id: impl Into<String>,
     mesh: &PolyMesh,
     density: f32,
     initial_pos: Vec3,
     is_static: bool,
-) -> Result<RigidBodyState, String> {
-    let collider = collider_from_forma_mesh(mesh)?;
+) -> Result<BodyCreationSettings, String> {
+    let shape = collider_from_forma_mesh(mesh)?;
     let dens = density.max(1e-3) as f64;
     let (mass, inv_inertia) = if is_static {
-        (0.0, Vec3::ZERO)
+        (0.0, None)
     } else if let Some((m_exact, i_diag)) = exact_polyhedral_mass_inertia(mesh, dens) {
         let m = (m_exact as f32).max(0.05);
         let inv_i = Vec3::new(
@@ -115,7 +116,7 @@ pub fn rigid_body_from_forma_mesh(
             1.0 / (i_diag[1] as f32).max(1e-6),
             1.0 / (i_diag[2] as f32).max(1e-6),
         );
-        (m, inv_i)
+        (m, Some(inv_i))
     } else {
         let inv = forma_core::MeshInvariants::compute(mesh);
         let vol = (inv.volume as f32).max(1e-5);
@@ -129,36 +130,36 @@ pub fn rigid_body_from_forma_mesh(
         let iz = (m / 12.0) * (sx * sx + sy * sy);
         (
             m,
-            Vec3::new(1.0 / ix.max(1e-6), 1.0 / iy.max(1e-6), 1.0 / iz.max(1e-6)),
+            Some(Vec3::new(
+                1.0 / ix.max(1e-6),
+                1.0 / iy.max(1e-6),
+                1.0 / iz.max(1e-6),
+            )),
         )
     };
-    Ok(RigidBodyState {
-        id: id.into(),
-        pos: initial_pos,
-        rot: Quat::IDENTITY,
-        linear_vel: Vec3::ZERO,
-        angular_vel: Vec3::ZERO,
-        force: Vec3::ZERO,
-        torque: Vec3::ZERO,
+    Ok(BodyCreationSettings {
+        label: id.into(),
+        shape,
+        position: initial_pos,
+        rotation: Quat::IDENTITY,
+        motion_type: if is_static {
+            MotionType::Static
+        } else {
+            MotionType::Dynamic
+        },
+        layer: if is_static {
+            BroadPhaseLayer::NonMoving
+        } else {
+            BroadPhaseLayer::Moving
+        },
         mass,
-        inv_mass: if is_static { 0.0 } else { 1.0 / mass },
-        inv_inertia,
-        restitution: 0.35,
         friction: 0.55,
+        restitution: 0.35,
         linear_damping: 0.01,
         angular_damping: 0.03,
-        is_static,
-        collider,
+        gravity_factor: if is_static { 0.0 } else { 1.0 },
+        local_inv_inertia_override: inv_inertia,
     })
-}
-
-/// Converts any Forma `PolyMesh` into a live XPBD Soft-Body / Cloth simulation inside `motion-core`.
-pub fn soft_body_from_forma_mesh(
-    mesh: &PolyMesh,
-    pinned_vertices: &[usize],
-    config: crate::xpbd_softbody::XpbdSoftBodyConfig,
-) -> crate::xpbd_softbody::XpbdSoftBody {
-    crate::xpbd_softbody::XpbdSoftBody::from_forma_mesh(mesh, pinned_vertices, config)
 }
 
 #[cfg(test)]
@@ -180,9 +181,12 @@ mod tests {
         // Ix = M*(b^2+c^2)/12 = 1000*(1 + 0.25)/12 = 104.1667
         // Iy = M*(a^2+c^2)/12 = 1000*(4 + 0.25)/12 = 354.1667
         // Iz = M*(a^2+b^2)/12 = 1000*(4 + 1)/12    = 416.6667
-        let ix = 1.0 / rb.inv_inertia.x;
-        let iy = 1.0 / rb.inv_inertia.y;
-        let iz = 1.0 / rb.inv_inertia.z;
+        let inv_i = rb
+            .local_inv_inertia_override
+            .expect("polyhedral inv inertia");
+        let ix = 1.0 / inv_i.x;
+        let iy = 1.0 / inv_i.y;
+        let iz = 1.0 / inv_i.z;
         assert!((ix - 104.1667).abs() < 1.5, "ix={ix}");
         assert!((iy - 354.1667).abs() < 2.0, "iy={iy}");
         assert!((iz - 416.6667).abs() < 2.5, "iz={iz}");

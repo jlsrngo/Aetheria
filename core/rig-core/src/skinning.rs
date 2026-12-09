@@ -218,40 +218,14 @@ pub fn bind_forma_mesh_auto(
     })
 }
 
-/// Evaluates Linear Blend Skinning (LBS) on a Forma `PolyMesh`.
+/// Evaluates Linear Blend Skinning (LBS) on a Forma `PolyMesh` by delegating directly to
+/// `bonedry_bind::deform_lbs`.
 pub fn evaluate_lbs_skinning(
     mesh: &PolyMesh,
     poses: &BTreeMap<String, BoneWorldPose>,
     binding: &SkinBinding,
 ) -> Result<Vec<Vec3>, String> {
-    if binding.vertex_weights.len() != mesh.verts.len() {
-        return Err("LBS skinning: vertex count mismatch with SkinBinding".into());
-    }
-    let mats: Vec<glam::Mat4> = binding
-        .bone_names
-        .iter()
-        .map(|id| {
-            poses
-                .get(id)
-                .map(|p| p.skin_mat)
-                .ok_or_else(|| format!("LBS skinning: missing pose for bone '{id}'"))
-        })
-        .collect::<Result<_, _>>()?;
-
-    let mut out = Vec::with_capacity(mesh.verts.len());
-    for (vi, v) in mesh.verts.iter().enumerate() {
-        let p = Vec3::new(v.x as f32, v.y as f32, v.z as f32);
-        let vw = binding.vertex_weights[vi];
-        let mut acc = Vec3::ZERO;
-        for slot in 0..4 {
-            let w = vw.weights[slot];
-            if w > 0.0 {
-                acc += mats[vw.bones[slot]].transform_point3(p) * w;
-            }
-        }
-        out.push(acc);
-    }
-    Ok(out)
+    crate::gvb::evaluate_lbs_skinning_bonedry(mesh, poses, binding)
 }
 
 /// Authoritative Rigid-Transform Dual Quaternion (`rot + epsilon * dual`) for volume-preserving

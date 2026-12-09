@@ -1,13 +1,13 @@
 //! Modular VRM / glTF retarget extensions:
 //! - VRM `leftEye` / `rightEye` bone look conjugation
 //! - `HandPose` declarative finger curling reusing `hand_rig::finger_profile`
-//! - Profile-driven multi-segment articulated chain CCD IK via `ik::solve_ccd_ik_chain`
+//! - Profile-driven multi-segment articulated chain IK via `rig_core::solve_cone_limited_fabrik_chain` (`bonedry-solve`)
 //! - Post-smoothing 2-bone leg IK grounding preventing floor hover/penetration
 
 use crate::face_atlas::FaceState;
 use crate::gltf_model::LoadedGltfModel;
 use crate::hand_rig::{finger_profile, HandPose};
-use crate::ik::{solve_ccd_ik_chain, solve_two_bone_ik, JointLimits};
+use crate::ik::solve_two_bone_ik;
 use crate::skeleton::{BoneId, WorldSkeleton};
 use glam::{EulerRot, Mat4, Quat, Vec3};
 
@@ -191,21 +191,9 @@ pub(crate) fn apply_profile_chain_ccd_ik<F>(
             0.055 + phase.sin() * reach_amp * 0.65,
         );
 
-    let limits = [
-        JointLimits {
-            min_pitch: -0.95,
-            max_pitch: 0.95,
-            min_yaw: -0.85,
-            max_yaw: 0.85,
-        },
-        JointLimits {
-            min_pitch: -1.15,
-            max_pitch: 0.85,
-            min_yaw: -0.65,
-            max_yaw: 0.65,
-        },
-    ];
-    let (_rots, solved_pos) = solve_ccd_ik_chain(p0, &[o0, o1], &limits, target, 8);
+    let chain_pts = [p0, p0 + o0, p0 + o0 + o1];
+    let (solved_pos, _, _) =
+        rig_core::solve_cone_limited_fabrik_chain(&chain_pts, target, Some(1.05), 8);
     if solved_pos.len() < 3 {
         return;
     }

@@ -314,6 +314,45 @@ pub fn compute_auto_skin_weights_geodesic(
         .collect()
 }
 
+/// Precomputes Le & Hodgins (SIGGRAPH 2016) Optimized Centers of Rotation (`p*_i`) once at
+/// bind/build time so `skin_mesh_cor_general_with_centers` avoids per-frame triangle-adjacency BFS.
+pub fn precompute_cor_centers_general(
+    rest_mesh: &MeshData,
+    weights: &[Vec<BoneInfluence>],
+    rest_mats: &[Mat4],
+) -> Vec<Vec3> {
+    if rest_mesh.vertices.is_empty() || rest_mats.is_empty() {
+        return Vec::new();
+    }
+    let (poly, _skel, _poses, binding) =
+        build_rig_core_skin_inputs(rest_mesh, weights, rest_mats, rest_mats);
+    rig_core::compute_cor_centers(&poly, &binding, 0.15)
+}
+
+/// Deforms a rest `MeshData` using precomputed Le & Hodgins (SIGGRAPH 2016) Centers of Rotation
+/// via `rig_core::gvb::evaluate_cor_skinning` (`bonedry_bind::deform_cor`).
+pub fn skin_mesh_cor_general_with_centers(
+    rest_mesh: &MeshData,
+    weights: &[Vec<BoneInfluence>],
+    rest_mats: &[Mat4],
+    posed_mats: &[Mat4],
+    cor_centers: &[Vec3],
+) -> MeshData {
+    let nb = rest_mats.len().min(posed_mats.len());
+    if rest_mesh.vertices.is_empty() || nb == 0 {
+        return rest_mesh.clone();
+    }
+    let (poly, skel, poses, binding) =
+        build_rig_core_skin_inputs(rest_mesh, weights, rest_mats, posed_mats);
+    match rig_core::evaluate_cor_skinning(&poly, &poses, &binding, cor_centers) {
+        Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
+        Err(_) => match rig_core::evaluate_dqs_skinning(&poly, &skel, &poses, &binding) {
+            Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
+            Err(_) => rest_mesh.clone(),
+        },
+    }
+}
+
 /// Deforms a rest `MeshData` using Le & Hodgins (SIGGRAPH 2016) Optimized Centers of Rotation (CoR)
 /// skinning via `rig_core::gvb::{compute_cor_centers, evaluate_cor_skinning}`.
 /// Eliminates both LBS candy-wrapper collapse and DQS joint bulging.
@@ -323,20 +362,8 @@ pub fn skin_mesh_cor_general(
     rest_mats: &[Mat4],
     posed_mats: &[Mat4],
 ) -> MeshData {
-    let nb = rest_mats.len().min(posed_mats.len());
-    if rest_mesh.vertices.is_empty() || nb == 0 {
-        return rest_mesh.clone();
-    }
-    let (poly, skel, poses, binding) =
-        build_rig_core_skin_inputs(rest_mesh, weights, rest_mats, posed_mats);
-    let centers = rig_core::compute_cor_centers(&poly, &binding, 0.15);
-    match rig_core::evaluate_cor_skinning(&poly, &poses, &binding, &centers) {
-        Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
-        Err(_) => match rig_core::evaluate_dqs_skinning(&poly, &skel, &poses, &binding) {
-            Ok(deformed) => rebuild_deformed_mesh_data(rest_mesh, &deformed),
-            Err(_) => rest_mesh.clone(),
-        },
-    }
+    let centers = precompute_cor_centers_general(rest_mesh, weights, rest_mats);
+    skin_mesh_cor_general_with_centers(rest_mesh, weights, rest_mats, posed_mats, &centers)
 }
 
 #[cfg(test)]

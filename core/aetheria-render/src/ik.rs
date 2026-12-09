@@ -100,22 +100,6 @@ pub fn apply_ground_lock(target: Vec3, floor_y: f32, ankle_height: f32, locked: 
     }
 }
 
-/// Anatomical angular limits for a single joint in a multi-bone CCD IK chain (radians),
-/// re-exported directly from `rig_core::CcdJointLimits`.
-pub type JointLimits = rig_core::CcdJointLimits;
-
-/// Cyclic Coordinate Descent (CCD) IK solver delegating directly to `rig_core::solve_ccd_ik_chain`
-/// (single authoritative IK kernel — zero duplicate IK math inside `aetheria-render`).
-pub fn solve_ccd_ik_chain(
-    root: Vec3,
-    bone_offsets: &[Vec3],
-    limits: &[JointLimits],
-    target: Vec3,
-    max_iters: usize,
-) -> (Vec<Quat>, Vec<Vec3>) {
-    rig_core::solve_ccd_ik_chain(root, bone_offsets, limits, target, max_iters)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -150,29 +134,6 @@ mod tests {
                 res.mid_pos,
                 chord_mid
             );
-        }
-    }
-
-    #[test]
-    fn ccd_ik_chain_reaches_target_within_joint_limits() {
-        let offsets = [
-            Vec3::new(0.0, 0.20, 0.0),
-            Vec3::new(0.0, 0.20, 0.0),
-            Vec3::new(0.0, 0.20, 0.0),
-        ];
-        let limits = [JointLimits::default(); 3];
-        let target = Vec3::new(0.18, 0.48, 0.24);
-        let (rots, positions) = solve_ccd_ik_chain(Vec3::ZERO, &offsets, &limits, target, 24);
-        let err = positions[3].distance(target);
-        assert!(
-            err < 0.015,
-            "expected CCD tip error < 15mm, got {:.4}m",
-            err
-        );
-        for (r, lim) in rots.iter().zip(limits.iter()) {
-            let (yaw, pitch, _) = r.to_euler(glam::EulerRot::YXZ);
-            assert!(pitch >= lim.min_pitch - 1e-3 && pitch <= lim.max_pitch + 1e-3);
-            assert!(yaw >= lim.min_yaw - 1e-3 && yaw <= lim.max_yaw + 1e-3);
         }
     }
 }

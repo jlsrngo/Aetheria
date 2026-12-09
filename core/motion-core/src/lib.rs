@@ -13,6 +13,7 @@ pub mod jolt_physics;
 pub mod kernel;
 pub mod motion_ir;
 pub mod overlay;
+pub mod particles;
 pub mod physics;
 pub mod registry;
 pub mod runtime;
@@ -39,9 +40,7 @@ pub use effects::{
     validate_effects, DeferredPassSpec, EffectExecutionStep, EffectMoves, EffectPrefixCache,
     EffectSpec, EffectStackEvaluation, EvaluatedEffectSample, PrefixCacheKey,
 };
-pub use forma_bridge::{
-    collider_from_forma_mesh, rigid_body_from_forma_mesh, soft_body_from_forma_mesh,
-};
+pub use forma_bridge::{collider_from_forma_mesh, rigid_body_from_forma_mesh};
 pub use interaction::{
     evaluate_partner_handoff, resolve_local_anchor, AnchorKind, AttachmentEdge, AttachmentGraph,
     HandoffPhase, InteractionActionKind, InteractionEvent, PartnerHandoffSpec, PartnerHandoffState,
@@ -70,7 +69,11 @@ pub use overlay::{
     evaluate_character_layer_stack, BlendMode, EvaluatedCharacterPose, LayerStage, MotionLayer,
     MotionPersonalitySpec, RootMotionState,
 };
-pub use physics::{ClothSim, ColliderShape, ContactEvent, RigidBodyState};
+pub use particles::{
+    available_emitter_ids, evaluate_emitter_particles, load_emitter_preset, validate_emitter_spec,
+    EmitterSourceShape, EmitterSpecV1, Particle3dSample, GRAVITY_Y, MAX_PARTICLES_3D,
+};
+pub use physics::{ClothSim, ContactEvent};
 pub use registry::{
     ChannelDomainMeta, ChannelEvaluatorFn, ChannelMeta, ChannelRegistry, ChannelValueType,
     CustomBoneBinding,

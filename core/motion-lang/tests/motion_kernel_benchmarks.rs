@@ -503,8 +503,8 @@ fn bench_10_forma_core_mesh_as_collider_and_rigid_body() {
 
     let mut world = SimulationWorld::default();
     world.enable_jolt_physics(0.0);
-    world.jolt.add_rigid_body_state(ramp_body);
-    world.jolt.add_rigid_body_state(crate_body);
+    world.jolt.add_body(ramp_body);
+    world.jolt.add_body(crate_body);
     world.jolt.add_body(BodyCreationSettings::dynamic_sphere(
         "ball",
         Vec3::new(0.0, 2.5, 0.0),

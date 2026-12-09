@@ -13,7 +13,7 @@ use crate::skeleton::{BoneWorldPose, RigSkeleton};
 use crate::skinning::{SkinBinding, VertexWeights};
 use bonedry_bind::{
     bind_geodesic_voxel as bd_bind_gvb, compute_cor_centers as bd_compute_cor_centers,
-    deform_cor as bd_deform_cor, GvbConfig,
+    deform_cor as bd_deform_cor, deform_lbs as bd_deform_lbs, GvbConfig,
 };
 use bonedry_core::{
     DeformMode, LinkId, Quat as BQuat, RigGraph, SkinnedMesh, Transform as BTransform,
@@ -208,6 +208,35 @@ pub fn evaluate_cor_skinning(
 
     let skinned = build_bonedry_skinned_mesh(mesh, binding, Some(cor_centers));
     Ok(bd_deform_cor(&skinned, &bone_world_tfs)
+        .into_iter()
+        .map(from_bvec3)
+        .collect())
+}
+
+/// Evaluates Linear Blend Skinning (LBS) on a Forma `PolyMesh` by delegating directly to
+/// `bonedry_bind::deform_lbs` (single-authority BoneDry LBS kernel).
+pub(crate) fn evaluate_lbs_skinning_bonedry(
+    mesh: &PolyMesh,
+    poses: &BTreeMap<String, BoneWorldPose>,
+    binding: &SkinBinding,
+) -> Result<Vec<Vec3>, String> {
+    if binding.vertex_weights.len() != mesh.verts.len() {
+        return Err("LBS skinning: vertex count mismatch with SkinBinding".into());
+    }
+    let mut bone_world_tfs = Vec::with_capacity(binding.bone_names.len());
+    for id in &binding.bone_names {
+        let pose = poses
+            .get(id)
+            .ok_or_else(|| format!("LBS skinning: missing pose for bone '{id}'"))?;
+        let (_s, rot, trans) = pose.skin_mat.to_scale_rotation_translation();
+        let q = rot.normalize();
+        bone_world_tfs.push(BTransform::from_pos_rot(
+            to_bvec3(trans),
+            BQuat::from_xyzw(q.x as f64, q.y as f64, q.z as f64, q.w as f64),
+        ));
+    }
+    let skinned = build_bonedry_skinned_mesh(mesh, binding, None);
+    Ok(bd_deform_lbs(&skinned, &bone_world_tfs)
         .into_iter()
         .map(from_bvec3)
         .collect())
