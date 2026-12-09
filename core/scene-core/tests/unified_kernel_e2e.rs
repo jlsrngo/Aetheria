@@ -809,6 +809,30 @@ fn fase5_modifier_strokefx_shapekey_brush_sequencer_compositor_wiring() {
         d_sk > 0.02,
         "ShapeKeyBank pose driver + RMS lip-sync must deform torso mesh, delta={d_sk}"
     );
+    // Verify ShapeKeyBank applies to PolyMesh Z-up vertices pre-skinning (all face-corners sharing a vertex shift identically, no seams torn)
+    let rest_poly = scene.effective_poly_part("torso").unwrap();
+    let v1_zup = rest_poly.verts[1];
+    let v1_yup = scene_core::bridges::forma_bridge::z_up_to_y_up(v1_zup);
+    if let Some(ref mut rig) = scene.rig {
+        if let Some(bank) = rig.shape_keys.get_mut("torso") {
+            bank.pose_drivers.clear();
+            bank.set_weight("spine_puff", 1.0);
+        }
+    }
+    scene.bone_keyframes.clear();
+    scene.lipsync_rms_track.clear();
+    let f_sk_only = scene.evaluate_at(0.0).expect("eval rest + explicit shape key");
+    let shifted_corners: Vec<[f32; 3]> = f_sk_only.parts["torso"]
+        .mesh_data
+        .vertices
+        .iter()
+        .filter(|v| (v.pos[1] - v1_yup[1]).abs() < 1e-4 && (v.pos[2] - v1_yup[2]).abs() < 1e-4)
+        .map(|v| v.pos)
+        .collect();
+    assert!(
+        shifted_corners.iter().any(|p| (p[0] - (v1_yup[0] + 0.04)).abs() < 1e-3),
+        "ShapeKeyBank must shift PolyMesh Z-up vertex pre-skinning so face-corners stay welded"
+    );
 
     // 3. Viewport brush tools (sculpt, weight_paint, texture_paint)
     let before_v0 = scene.session.get_poly_part("torso").unwrap().verts[0];

@@ -1142,10 +1142,6 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             scene.set_part_baked_material(&eid, maps, toon_ov);
         }
 
-        if need_rebake {
-            let _ = scene.bake_materials()?;
-        }
-
         if let Some(ref stack) = req.modifier_stack {
             let eid = req.entity_id.as_deref().ok_or_else(|| {
                 "[CHECK] modifierStack edit requires entityId".to_string()
@@ -1153,10 +1149,12 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
             scene.set_entity_modifier_stack(eid, stack.clone())?;
         }
 
+        let mut skip_post_rebake = false;
         if let Some(ref brush) = req.brush {
             let eid = req.entity_id.as_deref().ok_or_else(|| {
                 "[CHECK] brush edit requires entityId".to_string()
             })?;
+            skip_post_rebake = brush.mode.trim().eq_ignore_ascii_case("texture_paint");
             scene.apply_viewport_brush(
                 eid,
                 &brush.mode,
@@ -1208,6 +1206,10 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                     )?;
                 }
             }
+        }
+
+        if need_rebake && !skip_post_rebake {
+            let _ = scene.bake_materials()?;
         }
 
         if let Some(ref rms_track) = req.lipsync_rms_track {

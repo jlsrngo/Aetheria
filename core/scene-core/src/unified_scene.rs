@@ -365,10 +365,14 @@ impl UnifiedScene {
             if let Ok(poly) = scene.effective_poly_part(&id) {
                 let new_hash = mesh_deterministic_hash(&poly);
                 let new_bounds = poly_bbox(&poly);
+                let has_uvs = poly_has_uvs(&poly);
                 if let Some(ent) = scene.entities.get_mut(&id) {
                     ent.bounds = new_bounds;
                 }
                 scene.depsgraph.mark_part_geometry_dirty(&id, new_hash);
+                if has_uvs {
+                    scene.depsgraph.mark_part_uv_clean(&id, new_hash, false);
+                }
             }
         }
         Ok(scene)
@@ -1164,7 +1168,7 @@ impl UnifiedScene {
                 Ok(())
             }
             "weight_paint" => {
-                let poly = self.session.get_poly_part(&forma_part)?;
+                let poly = self.effective_poly_part(entity_id)?;
                 let rig = self
                     .rig
                     .as_mut()
@@ -1252,15 +1256,25 @@ impl UnifiedScene {
                 Ok(())
             }
             "texture_paint" => {
-                let mut poly = (*self.session.get_poly_part(&forma_part)?).clone();
-                let missing_uvs = poly.faces.is_empty()
+                let base_poly = self.session.get_poly_part(&forma_part)?;
+                let base_missing_uvs = base_poly.faces.is_empty()
+                    || base_poly
+                        .faces
+                        .iter()
+                        .any(|f| f.uvs.is_empty() || f.uvs.len() != f.verts.len());
+                if base_missing_uvs {
+                    let mut unwrapped = (*base_poly).clone();
+                    let _ = geometry::core::uv::unwrap_lscm(&mut unwrapped, 45.0, 0.015);
+                    self.session.set_poly_part(&forma_part, unwrapped)?;
+                }
+                let mut poly = (*self.effective_poly_part(entity_id)?).clone();
+                let eff_missing_uvs = poly.faces.is_empty()
                     || poly
                         .faces
                         .iter()
                         .any(|f| f.uvs.is_empty() || f.uvs.len() != f.verts.len());
-                if missing_uvs {
+                if eff_missing_uvs {
                     let _ = geometry::core::uv::unwrap_lscm(&mut poly, 45.0, 0.015);
-                    self.session.set_poly_part(&forma_part, poly.clone())?;
                 }
                 if !self.baked_materials.contains_key(entity_id) && self.material_system.is_some() {
                     let _ = self.bake_materials();
@@ -1532,7 +1546,24 @@ impl UnifiedScene {
             for m in &stack.modifiers {
                 h.write_str(&m.id);
                 h.write_u64(u64::from(m.enabled));
+                if let Ok(kind_json) = serde_json::to_string(&m.kind) {
+                    h.write_str(&kind_json);
+                }
             }
+        }
+        if let Some(ref rig) = self.rig {
+            h.write_u64(rig.shape_keys.len() as u64);
+            for (part, bank) in &rig.shape_keys {
+                h.write_str(part);
+                h.write_u64(bank.targets.len() as u64);
+                for (tname, tgt) in &bank.targets {
+                    h.write_str(tname);
+                    h.write_f32(tgt.weight);
+                }
+                h.write_u64(bank.pose_drivers.len() as u64);
+            }
+        } else {
+            h.write_u64(0);
         }
         h.write_u64(self.lipsync_rms_track.len() as u64);
         h.write_f32(self.lipsync_smile_bias);
@@ -2373,26 +2404,49 @@ impl UnifiedScene {
                 continue;
             };
             let poly = self.effective_poly_part(&ent.id)?;
-            let (base_color, metallic, roughness, emissive) = poly
+            let active_bank = working_rig
+                .as_ref()
+                .and_then(|r| r.shape_keys.get(&ent.forma_part))
+                .filter(|b| b.targets.values().any(|t| t.weight.clamp(0.0, 1.0) > 1e-6));
+            let morphed_poly_opt: Option<PolyMesh> = active_bank.map(|bank| {
+                let mut cloned = (*poly).clone();
+                let mut pos_buf: Vec<[f32; 3]> = cloned
+                    .verts
+                    .iter()
+                    .map(|v| [v.x as f32, v.y as f32, v.z as f32])
+                    .collect();
+                bank.apply_in_place(&mut pos_buf);
+                for (v, np) in cloned.verts.iter_mut().zip(pos_buf.into_iter()) {
+                    v.x = np[0] as f64;
+                    v.y = np[1] as f64;
+                    v.z = np[2] as f64;
+                }
+                cloned
+            });
+            let eval_poly: &PolyMesh = morphed_poly_opt.as_ref().unwrap_or(poly.as_ref());
+
+            let (base_color, metallic, roughness, emissive) = eval_poly
                 .faces
                 .first()
-                .and_then(|f| poly.materials.get(f.mat_id as usize))
-                .or_else(|| poly.materials.first())
+                .and_then(|f| eval_poly.materials.get(f.mat_id as usize))
+                .or_else(|| eval_poly.materials.first())
                 .map(|m| (m.color, m.metallic, m.roughness, m.emissive))
                 .unwrap_or(([0.78, 0.78, 0.80, 1.0], 0.05, 0.55, [0.0; 3]));
 
-            let mut mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
-                let simulated = sb.to_forma_mesh(&poly);
+            let mesh_data = if let Some(sb) = self.active_cloths.get(&ent.id) {
+                let simulated = sb.to_forma_mesh(eval_poly);
                 poly_mesh_to_mesh_data(&simulated)
             } else if let Some(ref rig) = working_rig {
                 if rig.bindings.contains_key(&ent.forma_part) {
-                    build_skinned_mesh_data_with_poses(rig_mesh_ref(&poly), rig, &poses, &ent.forma_part, true)?
+                    build_skinned_mesh_data_with_poses(eval_poly, rig, &poses, &ent.forma_part, true)?
+                } else if morphed_poly_opt.is_some() {
+                    poly_mesh_to_mesh_data(eval_poly)
                 } else {
-                    let geom_hash = mesh_deterministic_hash(&poly);
+                    let geom_hash = mesh_deterministic_hash(eval_poly);
                     let (cached_mesh, hit) = self.datablocks.get_or_build_rest_mesh(
                         &ent.id,
                         geom_hash,
-                        || poly_mesh_to_mesh_data(&poly),
+                        || poly_mesh_to_mesh_data(eval_poly),
                     );
                     if hit {
                         self.depsgraph.record_mesh_view_hit();
@@ -2401,12 +2455,14 @@ impl UnifiedScene {
                     }
                     (*cached_mesh).clone()
                 }
+            } else if morphed_poly_opt.is_some() {
+                poly_mesh_to_mesh_data(eval_poly)
             } else {
-                let geom_hash = mesh_deterministic_hash(&poly);
+                let geom_hash = mesh_deterministic_hash(eval_poly);
                 let (cached_mesh, hit) = self.datablocks.get_or_build_rest_mesh(
                     &ent.id,
                     geom_hash,
-                    || poly_mesh_to_mesh_data(&poly),
+                    || poly_mesh_to_mesh_data(eval_poly),
                 );
                 if hit {
                     self.depsgraph.record_mesh_view_hit();
@@ -2415,17 +2471,6 @@ impl UnifiedScene {
                 }
                 (*cached_mesh).clone()
             };
-
-            if let Some(ref rig) = working_rig {
-                if let Some(bank) = rig.shape_keys.get(&ent.forma_part) {
-                    let mut pos_buf: Vec<[f32; 3]> =
-                        mesh_data.vertices.iter().map(|v| v.pos).collect();
-                    bank.apply_in_place(&mut pos_buf);
-                    for (v, np) in mesh_data.vertices.iter_mut().zip(pos_buf.into_iter()) {
-                        v.pos = np;
-                    }
-                }
-            }
 
             parts.insert(
                 ent.id.clone(),
@@ -2860,8 +2905,4 @@ impl UnifiedScene {
     ) -> Result<crate::video_export::UnifiedVideoRenderResult, String> {
         crate::video_export::render_unified_scene_to_mp4(self, renderer, req)
     }
-}
-
-fn rig_mesh_ref(poly: &std::sync::Arc<PolyMesh>) -> &PolyMesh {
-    poly.as_ref()
 }

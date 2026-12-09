@@ -299,7 +299,7 @@ pub fn resolve_active_project_note(workspace_dir: &str) -> Option<String> {
     let proj = state.projects.into_iter().find(|p| p.id == slug)?;
     Some(format!(
         "ACTIVE VIDEO PROJECT SUBFOLDER: {rel}/ (Title: \"{title}\")\n\
-        - Write ALL files for this video inside `{rel}/` (e.g. `{rel}/audio/scene1.wav`, `{rel}/audio/scene1.words.json`, `{rel}/audio/sfx_*.json`, `{rel}/index.html`, `{rel}/script/scene1.js`).\n\
+        - Write ALL files for this video inside `{rel}/` (e.g. `{rel}/scene.construction.json`, `{rel}/motion.json`, `{rel}/audio/scene1.wav`, `{rel}/audio/scene1.words.json`, `{rel}/audio/sfx_*.json`, `{rel}/renders/output.mp4`).\n\
         - Do NOT write scene or audio files into the workspace root.",
         rel = proj.relative_path,
         title = proj.title
