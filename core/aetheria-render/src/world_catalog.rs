@@ -1,6 +1,6 @@
 //! Data-driven Prop, Set (`*.set.json`), and Style Pack (`aetheria.style/v1`) catalogs (Prompt 25 M3 — U5, U6).
 
-use crate::character::{MESH_BOX_UNIT, MESH_SPHERE};
+use crate::mesh::{MESH_BOX_UNIT, MESH_SPHERE};
 use crate::mesh::MeshData;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{parse_hex_rgba, NprV3Settings, PropSpec, RigFilmSpec};
@@ -528,7 +528,7 @@ pub fn emit_data_prop(
 
     if let Some([sx, sz]) = def.contact_shadow {
         out.push(DrawItem {
-            mesh_key: crate::character::MESH_GROUND_QUAD,
+            mesh_key: crate::mesh::MESH_GROUND_QUAD,
             model: Mat4::from_scale_rotation_translation(
                 Vec3::new(sx * s, 1.0, sz * s),
                 rot,

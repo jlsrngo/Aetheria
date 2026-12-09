@@ -3,7 +3,7 @@
 
 use crate::camera::Camera3D;
 use crate::catalog_meta::{CatalogMeta, StageMetaEntry};
-use crate::character::{MESH_GROUND_QUAD, MESH_QUAD_25D};
+use crate::mesh::{MESH_GROUND_QUAD, MESH_QUAD_25D};
 use crate::renderer::{DrawItem, DrawKind, RigRenderer, TextureColorSpace};
 use crate::schema::{derive_cel_shadow, parse_hex_rgba, PropSpec, StageSpec};
 use crate::{

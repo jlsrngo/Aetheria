@@ -5,7 +5,7 @@
 //! files (`gltf_profile.rs`). Without a profile, retargeting is 100% generic from `humanoid_map`
 //! and `spring_chains`.
 
-use crate::character::MESH_GROUND_QUAD;
+use crate::mesh::MESH_GROUND_QUAD;
 use crate::face_atlas::FaceState;
 use crate::gbuffer_pass::compute_connected_component_ids;
 use crate::gltf_cloth::{

@@ -259,7 +259,6 @@ impl RigFilmSpec {
                 ("model_profile", a.model_profile.as_deref()),
                 ("channel_motion_path", a.channel_motion_path.as_deref()),
                 ("part_set", a.part_set.as_deref()),
-                ("character_def", a.character_def.as_deref()),
                 ("retarget_clip_path", a.retarget_clip_path.as_deref()),
             ] {
                 if let Some(mp) = path_opt {
@@ -274,9 +273,6 @@ impl RigFilmSpec {
             }
             if let Some(ref ps) = a.inline_part_set {
                 crate::part_spec::validate_part_set(ps)?;
-            }
-            if let Some(ref cdef) = a.inline_character_def {
-                cdef.validate_against(crate::character_def::CharacterCatalog::load_embedded())?;
             }
             if let Some(ref cm) = a.inline_channel_motion {
                 cm.compile(crate::control_channels::ControlChannels::load_embedded())?;
@@ -609,12 +605,6 @@ pub struct ActorSpec {
     /// Optional inline Blender-Lite 3D accessory `PartSetSpec` attached to this actor's bones.
     #[serde(default, alias = "inlinePartSet")]
     pub inline_part_set: Option<crate::part_spec::PartSetSpec>,
-    /// Optional workspace-relative path to a custom open-authoring `CharacterDef` JSON (`characters/*.json`).
-    #[serde(default, alias = "characterDef")]
-    pub character_def: Option<String>,
-    /// Optional inline open-authoring `CharacterDef` overriding `preset` lookup.
-    #[serde(default, alias = "inlineCharacterDef")]
-    pub inline_character_def: Option<crate::character_def::CharacterDef>,
     /// Optional workspace-relative path to a `.vrm`/`.glb` `ModelProfileSpec` JSON (`profiles/*.profile.json`).
     #[serde(default, alias = "modelProfile")]
     pub model_profile: Option<String>,
@@ -773,9 +763,7 @@ pub struct ManualPoseKeyframe {
 }
 
 fn default_preset() -> String {
-    crate::character_def::CharacterCatalog::load_embedded()
-        .default_character
-        .clone()
+    "default".to_string()
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

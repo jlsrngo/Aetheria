@@ -5,7 +5,6 @@ use crate::catalog_meta::CatalogMeta;
 use crate::channel_motion::{
     ChannelFollowSpec, ChannelMotionDoc, ChannelOscSpec, ChannelRateSpec, ChannelTrack,
 };
-use crate::character_def::CharacterCatalog;
 use crate::control_channels::ControlChannels;
 use crate::control_rig::{ArmControl, ControlRigKeyframe, LegControl};
 use crate::motion_library::MotionLibrary;

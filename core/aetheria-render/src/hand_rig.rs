@@ -2,7 +2,7 @@
 //! supporting declarative LLM hand poses (`relaxed`, `open`/`wave`, `fist`/`grip`, `point`,
 //! `peace`, `clasp`) on top of the existing `MESH_SPHERE` & `MESH_LIMB_UNIT` cel-shaded meshes.
 
-use crate::character::{MESH_LIMB_UNIT, MESH_SPHERE};
+use crate::mesh::{MESH_LIMB_UNIT, MESH_SPHERE};
 use crate::renderer::{DrawItem, DrawKind};
 use crate::schema::derive_cel_shadow;
 use crate::skeleton::WorldSkeleton;

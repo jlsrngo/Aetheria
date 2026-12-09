@@ -7,15 +7,6 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
     let tables = SchemaKeyTables::build();
     let reg = ControlChannels::load_embedded();
     let recipes = RecipeCatalog::load_embedded();
-    let char_presets = crate::character::list_character_presets();
-    let char_cat = CharacterCatalog::load_embedded();
-    let palette_slots: Vec<String> = char_cat
-        .characters
-        .iter()
-        .flat_map(|c| c.palette.keys().cloned())
-        .collect::<BTreeSet<_>>()
-        .into_iter()
-        .collect();
     let meta = CatalogMeta::load_embedded();
     let clip_ids: Vec<String> = MotionLibrary::load_embedded()
         .map(|l| l.clips.into_iter().map(|c| c.id).collect())
@@ -81,7 +72,6 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
         }
     }
 
-    let valid_preset_refs: Vec<&str> = char_presets.iter().map(|c| c.id.as_str()).collect();
     if let Some(Value::Array(actors)) = root.get_mut("actors") {
         for (ai, av) in actors.iter_mut().enumerate() {
             let ap = format!("/actors/{ai}");
@@ -99,28 +89,6 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                     patch: None,
                 }),
             }
-            if let Some(preset) = ao.get("preset").and_then(Value::as_str) {
-                if !valid_preset_refs.contains(&preset) {
-                    let cands = closest_candidates(preset, valid_preset_refs.iter().copied(), 3);
-                    let patch = cands.first().map(|b| {
-                        vec![Rfc6902Op {
-                            op: "replace".into(),
-                            path: format!("{ap}/preset"),
-                            value: Some(Value::String(b.clone())),
-                        }]
-                    });
-                    out.suggestions.push(FeedbackSuggestion {
-                        code: "UNKNOWN_CHARACTER".into(),
-                        path: format!("{ap}/preset"),
-                        message: format!(
-                            "[CHECK] Unknown character '{preset}' (valid: [{}])",
-                            valid_preset_refs.join(", ")
-                        ),
-                        candidates: cands,
-                        patch,
-                    });
-                }
-            }
             if let Some(so) = ao.get_mut("styleOverride").and_then(Value::as_object_mut) {
                 check_unknown_obj_keys(
                     so,
@@ -128,36 +96,6 @@ pub fn inspect_rig_film_raw(raw_val: &Value) -> TolerantInspection {
                     &format!("{ap}/styleOverride"),
                     &mut out.unknown_keys,
                 );
-                if let Some(pal) = so.get("palette").and_then(Value::as_object) {
-                    let slot_refs: Vec<&str> = palette_slots.iter().map(String::as_str).collect();
-                    for (sk, sv) in pal {
-                        if !palette_slots.iter().any(|p| p == sk) {
-                            let cands = closest_candidates(sk, slot_refs.iter().copied(), 3);
-                            let kp = format!("{ap}/styleOverride/palette/{sk}");
-                            let patch = cands.first().map(|b| {
-                                vec![
-                                    Rfc6902Op {
-                                        op: "add".into(),
-                                        path: format!("{ap}/styleOverride/palette/{b}"),
-                                        value: Some(sv.clone()),
-                                    },
-                                    Rfc6902Op {
-                                        op: "remove".into(),
-                                        path: kp.clone(),
-                                        value: None,
-                                    },
-                                ]
-                            });
-                            out.suggestions.push(FeedbackSuggestion {
-                                code: "UNKNOWN_SLOT".into(),
-                                path: kp,
-                                message: format!("[CHECK] Unknown palette slot '{sk}'"),
-                                candidates: cands,
-                                patch,
-                            });
-                        }
-                    }
-                }
             }
             if let Some(Value::Array(crk)) = ao.get("controlRigKeys") {
                 for (ki, kv) in crk.iter().enumerate() {

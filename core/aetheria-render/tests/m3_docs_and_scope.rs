@@ -74,12 +74,6 @@ fn m3_rig_api_md_is_under_16kib_and_all_json_examples_pass_validators() {
     film.validate().expect("RigFilmSpec::validate");
     RigScene::new(film, None).expect("RigScene::new on RIG_API.md example");
 
-    // 2. CharacterDef example
-    let cdef: aetheria_render::CharacterDef =
-        serde_json::from_str(&blocks[2]).expect("parse CharacterDef example");
-    cdef.validate_against(aetheria_render::CharacterCatalog::load_embedded())
-        .expect("CharacterDef::validate_against");
-
     // 3. MotionClipDef example
     let clip = MotionClipDef::from_json_str(&blocks[3]).expect("MotionClipDef example valid");
     assert!(blocks[3].len() <= 4096);

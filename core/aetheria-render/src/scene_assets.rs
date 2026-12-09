@@ -3,8 +3,6 @@
 
 use crate::bvh::BvhClip;
 use crate::channel_motion::{ChannelMotionDoc, CompiledChannelMotion};
-use crate::character::{resolve_character_from_def, resolve_character_style, CharacterStyle};
-use crate::character_def::{CharacterCatalog, CharacterDef};
 use crate::control_channels::ControlChannels;
 use crate::gltf_clip_retarget::retarget_gltf_clip_to_target;
 use crate::gltf_model::{GltfAnimClip, LoadedGltfModel};
@@ -64,52 +62,9 @@ pub(crate) fn resolve_isolated_file(
     Ok(canon_file)
 }
 
-/// Resolves per-actor `CharacterStyle` from `inline_character_def`, workspace `character_def` JSON,
-/// or embedded `catalog.json` `preset` (failing loudly on unknown IDs).
-pub(crate) fn resolve_actor_styles(
-    spec: &RigFilmSpec,
-    project_root: Option<&Path>,
-) -> Result<HashMap<String, CharacterStyle>, String> {
-    let embedded = CharacterCatalog::load_embedded();
-    let mut actor_styles = HashMap::new();
-    for a in &spec.actors {
-        let st = if let Some(ref inline_def) = a.inline_character_def {
-            inline_def.validate_against(embedded)?;
-            resolve_character_from_def(inline_def, a.style_override.as_ref())?
-        } else if let Some(ref rel_def) = a
-            .character_def
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-        {
-            let canon = resolve_isolated_file(
-                project_root,
-                rel_def,
-                &format!("Actor '{}'", a.id),
-                "character_def",
-            )?;
-            let raw = std::fs::read_to_string(&canon)
-                .map_err(|e| format!("[CHECK] Failed to read character_def '{}': {}", rel_def, e))?;
-            let def: CharacterDef = serde_json::from_str(&raw).map_err(|e| {
-                format!(
-                    "[CHECK] Invalid character_def JSON '{}': {}",
-                    rel_def, e
-                )
-            })?;
-            def.validate_against(embedded)?;
-            resolve_character_from_def(&def, a.style_override.as_ref())?
-        } else {
-            resolve_character_style(&a.preset, a.style_override.as_ref())?
-        };
-        actor_styles.insert(a.id.clone(), st);
-    }
-    Ok(actor_styles)
-}
-
 pub(crate) fn preload_scene_assets(
     spec: &RigFilmSpec,
     project_root: Option<&Path>,
-    actor_styles: &HashMap<String, CharacterStyle>,
 ) -> Result<SceneAssetCaches, String> {
     let mut bvh_cache = HashMap::new();
 
@@ -391,13 +346,28 @@ pub(crate) fn preload_scene_assets(
         beat_intents_cache.insert(bi, compiled_list);
     }
 
-    let empty_palette = HashMap::new();
     let mut part_sets_cache = HashMap::new();
     for a in &spec.actors {
-        let palette = actor_styles
-            .get(&a.id)
-            .map(|st| &st.palette)
-            .unwrap_or(&empty_palette);
+        let mut palette = HashMap::new();
+        if let Some(ref ov) = a.style_override {
+            for (k, v) in &ov.palette {
+                palette.insert(k.clone(), v.clone());
+            }
+            for (slot, val) in [
+                ("skin", ov.skin.as_ref()),
+                ("hair", ov.hair.as_ref()),
+                ("shirt", ov.shirt.as_ref()),
+                ("bowtie", ov.bowtie.as_ref()),
+                ("pants", ov.pants.as_ref()),
+                ("shoes", ov.shoes.as_ref()),
+                ("outline", ov.outline.as_ref()),
+            ] {
+                if let Some(hex) = val {
+                    palette.insert(slot.to_string(), hex.clone());
+                }
+            }
+        }
+        let palette = &palette;
         if let Some(ref rel_ps) = a.part_set {
             let rel = rel_ps.trim();
             if !rel.is_empty() {

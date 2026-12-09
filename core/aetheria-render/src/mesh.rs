@@ -261,3 +261,36 @@ pub fn quad_25d(width: f32, height: f32) -> MeshData {
     }
     poly_mesh_to_mesh_data(&poly)
 }
+
+pub const MESH_SPHERE: u64 = 1001;
+pub const MESH_LIMB_UNIT: u64 = 1003;
+pub const MESH_BOX_UNIT: u64 = 1004;
+pub const MESH_FACE_PATCH: u64 = 1005;
+pub const MESH_GROUND_QUAD: u64 = 1006;
+pub const MESH_QUAD_25D: u64 = 1007;
+
+/// Uploads the shared Forma-generated primitive meshes used by stages, attachments, and glTF shadows
+/// once per `RigRenderer`.
+pub fn ensure_shared_meshes(renderer: &mut crate::renderer::RigRenderer) {
+    if !renderer.has_mesh(MESH_SPHERE) {
+        renderer.upload_mesh(MESH_SPHERE, &uv_sphere(1.0, 20, 28));
+    }
+    if !renderer.has_mesh(MESH_LIMB_UNIT) {
+        renderer.upload_mesh(MESH_LIMB_UNIT, &tapered_limb(0.52, 0.44, 1.0, 16));
+    }
+    if !renderer.has_mesh(MESH_BOX_UNIT) {
+        renderer.upload_mesh(MESH_BOX_UNIT, &box_mesh([0.5, 0.5, 0.5]));
+    }
+    if !renderer.has_mesh(MESH_FACE_PATCH) {
+        renderer.upload_mesh(
+            MESH_FACE_PATCH,
+            &curved_face_patch(1.0, 0.94, 0.78, 18, 18),
+        );
+    }
+    if !renderer.has_mesh(MESH_GROUND_QUAD) {
+        renderer.upload_mesh(MESH_GROUND_QUAD, &ground_quad(0.5, 0.5));
+    }
+    if !renderer.has_mesh(MESH_QUAD_25D) {
+        renderer.upload_mesh(MESH_QUAD_25D, &quad_25d(1.0, 1.0));
+    }
+}

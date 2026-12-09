@@ -1,24 +1,16 @@
-//! Runtime end-to-end wiring tests for Prompt 20 & Prompt 21:
-//! - Workspace `characterDef` / `inlineCharacterDef` + `@palette.<slot>` & `spring` in `PartSpec`
+//! Runtime end-to-end wiring tests:
+//! - `@palette.<slot>` & `spring` in `PartSpec` via `styleOverride`
 //! - Workspace `motionClip` (`*.motion.json`) in `TimelineBeat`
 //! - Data-driven `stage.rs` validation (`[CHECK]` on unknown stage preset)
 //! - VRM `modelProfile`, `variant` recolor, and VRM-joint `partSet` in `RigScene`
-//! - G5 4-angle smoke render of the 3 JSON-only characters (`mika_witch`, `kuro_ninja`, `budi_explorer`)
 
-use aetheria_render::camera::Camera3D;
-use aetheria_render::character::{
-    build_character_draw_items, ensure_shared_meshes, resolve_character_from_catalog,
-};
-use aetheria_render::character_def::CharacterCatalog;
-use aetheria_render::face_atlas::{rasterize_face_rgba, FaceState, FACE_TEX_SIZE};
 use aetheria_render::gltf_variant::{GltfVariantSpec, MaterialRecolorSpec};
 use aetheria_render::part_spec::{PartSetSpec, PartSpec};
-use aetheria_render::renderer::{DrawItem, RigRenderer};
+use aetheria_render::renderer::RigRenderer;
 use aetheria_render::scene::{demo_12s_film_spec, RigScene};
 use aetheria_render::schema::{ActorSpec, RigFilmSpec};
-use aetheria_render::skeleton::{BoneId, RigProportions, SkeletonPose, WorldSkeleton};
+use aetheria_render::skeleton::{BoneId, WorldSkeleton};
 use aetheria_render::stage::{resolve_stage_environment, validate_stage_preset};
-use glam::Vec3;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -30,40 +22,19 @@ fn unique_temp_dir(tag: &str) -> PathBuf {
 }
 
 #[test]
-fn runtime_wires_character_def_motion_clip_palette_spring_and_data_stage() {
+fn runtime_wires_motion_clip_palette_spring_and_data_stage() {
     let tmp = unique_temp_dir("wiring");
-    let chars_dir = tmp.join("characters");
     let clips_dir = tmp.join("clips");
-    std::fs::create_dir_all(&chars_dir).expect("chars dir");
     std::fs::create_dir_all(&clips_dir).expect("clips dir");
 
-    // 1. Write custom workspace CharacterDef JSON
-    let custom_def_json = r##"{
-        "version": 1,
-        "id": "luna_custom",
-        "label": "Luna Custom",
-        "include": ["ponytail"],
-        "glasses": "round",
-        "palette": {
-            "skin": "#f5d6be",
-            "hair": "#3b2c66",
-            "shirt": "#2e7d6b",
-            "pants": "#222938",
-            "shoes": "#1e1a18",
-            "outline": "#1a141c"
-        }
-    }"##;
-    std::fs::write(chars_dir.join("luna.json"), custom_def_json).expect("write luna.json");
-
-    // 2. Copy jump_squash.motion.json into temp workspace
+    // 1. Copy jump_squash.motion.json into temp workspace
     let clip_src =
         PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/clips/jump_squash.motion.json");
     std::fs::copy(&clip_src, clips_dir.join("jump_squash.motion.json")).expect("copy clip");
 
-    // 3. Build RigFilmSpec using workspace characterDef + motionClip + @palette + spring PartSpec
+    // 2. Build RigFilmSpec using styleOverride palette + motionClip + @palette + spring PartSpec
     let mut spec = demo_12s_film_spec();
     spec.stage.preset = Some("kafe_hangat".into());
-    spec.actors[0].character_def = Some("characters/luna.json".into());
     spec.actors[0].inline_part_set = Some(PartSetSpec {
         version: 1,
         parts: vec![PartSpec {
@@ -279,108 +250,4 @@ fn runtime_wires_vrm_profile_variant_and_vrm_joint_part_set() {
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
-}
-
-#[test]
-fn g5_smoke_render_4_angles_for_3_json_only_characters() {
-    let raw = std::fs::read_to_string(
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets/characters/g5_expansion.json"),
-    )
-    .expect("read g5_expansion.json");
-    let cat: CharacterCatalog = serde_json::from_str(&raw).expect("parse g5_expansion.json");
-    cat.validate().expect("validate g5_expansion.json");
-    assert_eq!(cat.characters.len(), 3);
-
-    let mut renderer = RigRenderer::new().expect("wgpu init");
-    ensure_shared_meshes(&mut renderer);
-
-    let cell_w = 240u32;
-    let cell_h = 280u32;
-    let angles_deg = [0.0f32, 90.0, 180.0, 270.0];
-    let sheet_w = cell_w * angles_deg.len() as u32;
-    let sheet_h = cell_h * cat.characters.len() as u32;
-    let mut sheet = image::RgbaImage::new(sheet_w, sheet_h);
-
-    let props = RigProportions::default();
-    let pose = SkeletonPose::default();
-    let skel = WorldSkeleton::solve(&pose, props, 1.0);
-    let clear = [0.94, 0.96, 0.98, 1.0];
-    let light_dir = Vec3::new(0.55, 0.90, 0.65);
-
-    let mut char_hashes = Vec::new();
-    for (row, cdef) in cat.characters.iter().enumerate() {
-        let style = resolve_character_from_catalog(&cat, cdef, None).expect("resolve g5 character");
-        let face_state = FaceState {
-            expr: "senang".into(),
-            glasses: style.glasses,
-            ..Default::default()
-        };
-        let face_key = face_state.cache_key();
-        if !renderer.has_texture(face_key) {
-            let rgba = rasterize_face_rgba(&face_state);
-            renderer.upload_rgba_texture(face_key, FACE_TEX_SIZE, FACE_TEX_SIZE, &rgba);
-        }
-
-        let mut items: Vec<DrawItem> = Vec::new();
-        build_character_draw_items(&skel, &style, Vec3::ZERO, Vec3::ZERO, face_key, &mut items);
-        assert!(
-            items.len() >= 10,
-            "character '{}' must emit body + module meshes",
-            cdef.id
-        );
-
-        let mut row_hash = 0xcbf2_9ce4_8422_2325u64;
-        for (col, &ang) in angles_deg.iter().enumerate() {
-            let rad = ang.to_radians();
-            let dist = 2.65f32;
-            let cam = Camera3D {
-                eye: Vec3::new(rad.sin() * dist, 0.92, rad.cos() * dist),
-                target: Vec3::new(0.0, 0.78, 0.0),
-                up: Vec3::Y,
-                fov_deg: 36.0,
-                near: 0.05,
-                far: 100.0,
-                roll_deg: 0.0,
-                ..Default::default()
-            };
-            let rgba = renderer
-                .render_frame_rgba(cell_w, cell_h, clear, light_dir, &cam, &items)
-                .expect("render g5 cell");
-            for &b in &rgba {
-                row_hash ^= b as u64;
-                row_hash = row_hash.wrapping_mul(0x0100_0000_01b3);
-            }
-            for y in 0..cell_h {
-                for x in 0..cell_w {
-                    let i = ((y * cell_w + x) * 4) as usize;
-                    sheet.put_pixel(
-                        col as u32 * cell_w + x,
-                        row as u32 * cell_h + y,
-                        image::Rgba([rgba[i], rgba[i + 1], rgba[i + 2], rgba[i + 3]]),
-                    );
-                }
-            }
-        }
-        char_hashes.push((cdef.id.clone(), row_hash));
-    }
-
-    // All 3 JSON-only characters must render visually distinct pixel sheets
-    assert_ne!(char_hashes[0].1, char_hashes[1].1);
-    assert_ne!(char_hashes[1].1, char_hashes[2].1);
-    assert_ne!(char_hashes[0].1, char_hashes[2].1);
-
-    let out_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../scratch/vrm_test");
-    if out_dir.is_dir() {
-        let out_path = out_dir.join("g5_new_characters_smoke.png");
-        sheet
-            .save(&out_path)
-            .expect("save g5_new_characters_smoke.png");
-        eprintln!(
-            "[G5 SMOKE] saved {} ({}x{}) hashes={:?}",
-            out_path.display(),
-            sheet_w,
-            sheet_h,
-            char_hashes
-        );
-    }
 }

@@ -3,9 +3,9 @@
 //! rendered PNG frames & motion QA strips via vision, ingest 2D SpriteClips, and export MP4.
 
 use aetheria_render::{
-    evaluate_rig_channel_qa, evaluate_rig_motion_qa, list_character_presets,
-    render_travel_qa_strip_png, supported_expressions, CatalogMeta, CharacterCatalog,
-    ControlChannels, MotionLibrary, RigFilmSpec, RigRenderer, RigScene,
+    evaluate_rig_channel_qa, evaluate_rig_motion_qa, render_travel_qa_strip_png,
+    supported_expressions, CatalogMeta, ControlChannels, MotionLibrary, RigFilmSpec, RigRenderer,
+    RigScene,
 };
 use base64::prelude::*;
 use serde_json::{json, Value};
@@ -304,24 +304,13 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             }
             let meta = CatalogMeta::load_embedded();
             let reg = ControlChannels::load_embedded();
-            let cat = CharacterCatalog::load_embedded();
-            let mut mods_by_cat: std::collections::BTreeMap<String, Vec<String>> =
-                std::collections::BTreeMap::new();
-            for m in &cat.modules {
-                mods_by_cat
-                    .entry(m.category.clone())
-                    .or_default()
-                    .push(m.id.clone());
-            }
             let clips = MotionLibrary::load_embedded()
                 .map(|l| l.to_llm_catalog())
                 .unwrap_or_default();
             let recipe_ids = aetheria_render::recipe::RecipeCatalog::load_embedded().ids();
             json!({
                 "ok": true,
-                "defaultCharacter": cat.default_character,
-                "characters": list_character_presets(),
-                "modulesByCategory": mods_by_cat,
+                "characterAuthoring": "Use UnifiedScene (universal_build / Construction IR -> Sculta)",
                 "stages": meta.stage_ids(),
                 "actionsBase": meta.actions_base,
                 "actionsUpper": meta.actions_upper,
@@ -341,7 +330,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             let meta = CatalogMeta::load_embedded();
             json!({
                 "ok": true,
-                "characters": list_character_presets(),
+                "characterAuthoring": "Use UnifiedScene (universal_build / Construction IR -> Sculta)",
                 "expressions": supported_expressions(),
                 "stages": meta.stage_ids(),
                 "actionsBase": meta.actions_base,
@@ -1533,9 +1522,12 @@ mod tests {
 
         let presets = execute_rig_studio(&ws, &json!({ "action": "presets" })).await;
         assert_eq!(presets["ok"], true);
-        assert!(presets["characters"]
+        assert!(presets["characterAuthoring"]
+            .as_str()
+            .is_some_and(|s| s.contains("UnifiedScene")));
+        assert!(presets["stages"]
             .as_array()
-            .is_some_and(|a| a.len() >= 8));
+            .is_some_and(|a| !a.is_empty()));
         assert!(presets["fcurvePresets"]
             .as_array()
             .is_some_and(|a| a.len() >= 6));

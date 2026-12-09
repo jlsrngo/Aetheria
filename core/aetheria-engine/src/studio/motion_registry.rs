@@ -441,7 +441,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.facial_lipsync".to_string(),
                 name: "Formant WAV Lip-Sync & Face Atlas".to_string(),
-                adapter_entrypoint: "aetheria_render::{lipsync,face_atlas,character_head}".to_string(),
+                adapter_entrypoint: "aetheria_render::{lipsync,face_atlas}".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::FacialExpression,
                     MotionCapabilityId::LipSync,

@@ -86,8 +86,6 @@ pub fn demo_12s_film_spec() -> RigFilmSpec {
             inline_channel_motion: None,
             part_set: None,
             inline_part_set: None,
-            character_def: None,
-            inline_character_def: None,
             model_profile: None,
             variant: None,
             ..Default::default()

@@ -6,10 +6,7 @@ use crate::animation_state::{AnimationState, EvaluatedClipExtras, TrackPlayOptio
 use crate::bvh::BvhClip;
 use crate::camera::{evaluate_camera_with_overrides, Camera3D};
 use crate::camera_fit::{accumulate_skeleton_aabb, solve_union_fit_camera, WorldAabb};
-use crate::character::{
-    build_character_draw_items_with_hands, build_forma_cloth_draw_items, ensure_shared_meshes,
-    resolve_character_style, CharacterStyle,
-};
+use crate::mesh::ensure_shared_meshes;
 use crate::control_rig::sample_control_rig_meta;
 use crate::face_atlas::{rasterize_face_rgba, FaceState, Viseme, FACE_TEX_SIZE};
 use crate::gltf_actor::{emit_gltf_actor_with_profile_and_clip, GltfPoseSmoother};
@@ -23,10 +20,9 @@ use crate::mannequin::{
 use crate::motion::{evaluate_actor_timeline, organic_blink_at};
 use crate::motion_clip_def::MotionClipDef;
 use crate::part_attach::PreparedPartSet;
-use crate::physics::{evaluate_verlet_chain, VerletChainParams};
 use crate::procedural::build_procedural_pose;
 use crate::renderer::{DrawItem, RigRenderer};
-use crate::scene_assets::{preload_scene_assets, resolve_actor_styles};
+use crate::scene_assets::preload_scene_assets;
 use crate::schema::{ActorSpec, PropSpec, RigFilmSpec};
 use crate::skeleton::{BoneId, RigProportions, WorldSkeleton};
 use motion_core::secondary_physics::{evaluate_stateless_spring, SpringParams};
@@ -44,7 +40,6 @@ pub struct RigScene {
     pub spec: RigFilmSpec,
     pub project_root: Option<PathBuf>,
     props_rig: RigProportions,
-    actor_styles: HashMap<String, CharacterStyle>,
     bvh_cache: HashMap<String, BvhClip>,
     motion_clips_cache: HashMap<String, MotionClipDef>,
     gltf_models_cache: HashMap<String, LoadedGltfModel>,
@@ -63,14 +58,12 @@ impl RigScene {
     pub fn new(mut spec: RigFilmSpec, project_root: Option<PathBuf>) -> Result<Self, String> {
         crate::world_catalog::apply_style_pack_to_spec(&mut spec, project_root.as_deref())?;
         spec.validate()?;
-        let actor_styles = resolve_actor_styles(&spec, project_root.as_deref())?;
-        let caches = preload_scene_assets(&spec, project_root.as_deref(), &actor_styles)?;
+        let caches = preload_scene_assets(&spec, project_root.as_deref())?;
 
         let mut scene = Self {
             spec,
             project_root,
             props_rig: RigProportions::default(),
-            actor_styles,
             bvh_cache: caches.bvh_cache,
             motion_clips_cache: caches.motion_clips_cache,
             gltf_models_cache: caches.gltf_models_cache,
@@ -936,10 +929,7 @@ impl RigScene {
             WorldSkeleton,
             Vec3,
             Vec3,
-            Vec<Vec3>,
-            Vec<Vec3>,
             FaceState,
-            u64,
         )> = Vec::with_capacity(base_evals.len());
 
         for (actor, mut tl, mut pose, auto_vo, head_locked) in base_evals {
@@ -993,17 +983,19 @@ impl RigScene {
             );
             let skel = WorldSkeleton::solve(&pose, a_props, actor.scale);
 
-            // Stateless deterministic spring-bone bounce for hair & bowtie (params from character data)
-            let style_ref = self.actor_styles.get(&actor.id);
-            let hair_params = style_ref
-                .map(|s| s.hair_spring)
-                .unwrap_or(SpringParams::DEFAULT_SECONDARY);
-            let hair_offset = evaluate_stateless_spring(t_pose, fps, hair_params, 10, |tau| {
-                let (_, p_tau, _, _) =
-                    self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
-                let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
-                w_tau.bone_pos(BoneId::Head)
-            });
+            // Stateless deterministic spring-bone bounce for hair & bowtie attachments
+            let hair_offset = evaluate_stateless_spring(
+                t_pose,
+                fps,
+                SpringParams::DEFAULT_SECONDARY,
+                10,
+                |tau| {
+                    let (_, p_tau, _, _) =
+                        self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
+                    let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
+                    w_tau.bone_pos(BoneId::Head)
+                },
+            );
             let bowtie_offset =
                 evaluate_stateless_spring(t_pose, fps, SpringParams::BOWTIE, 8, |tau| {
                     let (_, p_tau, _, _) =
@@ -1011,55 +1003,6 @@ impl RigScene {
                     let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
                     w_tau.bone_pos(BoneId::Neck)
                 });
-
-            // Stateless deterministic Verlet cloth chains (scarf & cape) driven by `style.cloth`
-            let (scarf_nodes, cape_nodes) = if style_ref.is_some_and(|s| s.cloth.is_some()) {
-                let scarf = evaluate_verlet_chain(
-                    t_pose,
-                    fps,
-                    VerletChainParams::hero_scarf(actor.scale),
-                    |tau| {
-                        let (_, p_tau, _, _) =
-                            self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
-                        let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
-                        let neck_p = w_tau.bone_pos(BoneId::Neck);
-                        let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
-                        let back = -(chest_r * Vec3::Z).normalize_or_zero();
-                        let right = (chest_r * Vec3::X).normalize_or_zero();
-                        (neck_p + back * (0.09 * actor.scale), back, right)
-                    },
-                );
-                let cape = evaluate_verlet_chain(
-                    t_pose,
-                    fps,
-                    VerletChainParams::hero_cape(actor.scale),
-                    |tau| {
-                        let (_, p_tau, _, _) =
-                            self.eval_actor_pose_inner(actor, &prop_map, None, false, tau, None);
-                        let w_tau = WorldSkeleton::solve(&p_tau, a_props, actor.scale);
-                        let neck_p = w_tau.bone_pos(BoneId::Neck);
-                        let chest_r = w_tau.bone_rot(BoneId::SpineUpper);
-                        let back = -(chest_r * Vec3::Z).normalize_or_zero();
-                        let right = (chest_r * Vec3::X).normalize_or_zero();
-                        (
-                            neck_p
-                                + back * (0.11 * actor.scale)
-                                + Vec3::new(0.0, -0.04 * actor.scale, 0.0),
-                            back,
-                            right,
-                        )
-                    },
-                );
-                (scarf, cape)
-            } else {
-                (Vec::new(), Vec::new())
-            };
-
-            // Face atlas lookup/rasterize (cached in GPU texture map)
-            let style = match self.actor_styles.get(&actor.id) {
-                Some(st) => st.clone(),
-                None => resolve_character_style(&actor.preset, actor.style_override.as_ref())?,
-            };
 
             let (mouth_open, viseme) = if let Some((mo, v)) = auto_vo {
                 (mo, v)
@@ -1084,17 +1027,33 @@ impl RigScene {
                 .as_ref()
                 .and_then(|o| o.face_style.as_ref())
                 .map(|fs| fs.to_face_look());
+            let outline_rgba = actor
+                .style_override
+                .as_ref()
+                .and_then(|o| o.outline.as_deref())
+                .map(|hex| crate::schema::parse_hex_rgba(hex, [0.16, 0.12, 0.10, 1.0]))
+                .unwrap_or([0.16, 0.12, 0.10, 1.0]);
+            let glasses = if actor
+                .style_override
+                .as_ref()
+                .and_then(|o| o.glasses)
+                .unwrap_or(false)
+            {
+                crate::face_atlas::GlassesStyle::Round
+            } else {
+                crate::face_atlas::GlassesStyle::None
+            };
             let face_state = FaceState {
                 expr: tl.expr.clone(),
                 blink: organic_blink_at(&actor.id, t_pose),
                 look: tl.look_at,
                 mouth_open,
                 viseme,
-                glasses: style.glasses,
+                glasses,
                 ink_rgb: [
-                    (style.outline[0] * 255.0) as u8,
-                    (style.outline[1] * 255.0) as u8,
-                    (style.outline[2] * 255.0) as u8,
+                    (outline_rgba[0] * 255.0) as u8,
+                    (outline_rgba[1] * 255.0) as u8,
+                    (outline_rgba[2] * 255.0) as u8,
                 ],
                 look_style,
             };
@@ -1110,10 +1069,7 @@ impl RigScene {
                 skel,
                 hair_offset,
                 bowtie_offset,
-                scarf_nodes,
-                cape_nodes,
                 face_state,
-                face_key,
             ));
         }
 
@@ -1170,10 +1126,8 @@ impl RigScene {
             )?;
         }
 
-        // 3. Emit 2.5D SpriteClip OR .glb/.vrm MToon Anime model OR 3D toon character meshes + attachments
-        for (actor, tl, skel, hair_off, bt_off, scarf_nodes, cape_nodes, face_state, face_key) in
-            &solved_actors
-        {
+        // 3. Emit .glb/.vrm MToon Anime models and Sculta/Forma attachments
+        for (actor, tl, skel, hair_off, bt_off, face_state) in &solved_actors {
             let hands_dist = skel
                 .bone_pos(BoneId::HandL)
                 .distance(skel.bone_pos(BoneId::HandR));
@@ -1318,24 +1272,6 @@ impl RigScene {
                 .and_then(|b| b.palette_swap.as_ref())
                 .or(actor.palette_swap.as_ref());
 
-            if !actor.hide_mannequin_body {
-                if let Some(style) = self.actor_styles.get(&actor.id) {
-                    build_character_draw_items_with_hands(
-                        skel, style, *hair_off, *bt_off, *face_key, hand_l, hand_r, &mut items,
-                    );
-                    if style.cloth.is_some() {
-                        build_forma_cloth_draw_items(
-                            &actor.id,
-                            skel,
-                            style,
-                            scarf_nodes,
-                            cape_nodes,
-                            renderer,
-                            &mut items,
-                        );
-                    }
-                }
-            }
             append_actor_attachments(
                 actor,
                 skel,

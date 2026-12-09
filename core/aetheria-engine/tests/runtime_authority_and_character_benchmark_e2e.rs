@@ -87,6 +87,28 @@ fn single_3d_runtime_architecture_guard_and_cross_kernel_causality() {
         !core_dir.join("aetheria-render/src/vector2d.rs").exists(),
         "retired non-Forma aetheria-render::vector2d geometry bypass must not return"
     );
+    for retired in [
+        "aetheria-render/src/parametric/domains.rs",
+        "aetheria-render/src/parametric/generator.rs",
+        "aetheria-render/src/parametric/scene_desc.rs",
+        "aetheria-render/src/parametric/style_desc.rs",
+        "aetheria-render/src/parametric/grammar.rs",
+        "aetheria-render/src/parametric/cache.rs",
+        "aetheria-render/src/parametric/qa_loop.rs",
+        "aetheria-render/src/unified_anime_base.rs",
+        "aetheria-render/src/character.rs",
+        "aetheria-render/src/character_head.rs",
+        "aetheria-render/src/character_limbs.rs",
+        "aetheria-render/src/character_cloth.rs",
+        "aetheria-render/src/character_presets.rs",
+        "aetheria-render/src/character_def.rs",
+        "aetheria-render/assets/characters/catalog.json",
+    ] {
+        assert!(
+            !core_dir.join(retired).exists(),
+            "retired legacy engine file must not return: {retired}"
+        );
+    }
     assert!(
         !core_dir.parent().expect("repo root").join("apps/src/lib/physics/tinyNedo").exists(),
         "retired non-whitelist tinyNeDO duplicate cloth runtime must not return"

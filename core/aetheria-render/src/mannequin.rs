@@ -5,7 +5,7 @@
 //! - Exact 3D -> 2D screen-space projection of joints & pointers for the interactive UI popup and LLM consumers.
 
 use crate::camera::Camera3D;
-use crate::character::MESH_QUAD_25D;
+use crate::mesh::MESH_QUAD_25D;
 use crate::fcurve::eval_fcurve_ease;
 use crate::renderer::{DrawItem, DrawKind, RigRenderer};
 use crate::schema::{ActorSpec, ManualPoseKeyframe, RigPointerSpec};

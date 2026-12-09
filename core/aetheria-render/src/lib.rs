@@ -11,12 +11,6 @@ pub mod camera_fit;
 pub mod catalog_meta;
 pub mod channel_motion;
 mod channel_motion_parse;
-pub mod character;
-pub mod character_cloth;
-pub mod character_def;
-mod character_head;
-mod character_limbs;
-pub mod character_presets;
 pub mod control_channels;
 pub mod control_rig;
 pub mod custom_bone_channels;
@@ -90,12 +84,6 @@ pub use channel_motion::{
     ChannelOscSpec, ChannelRateSpec, ChannelTrack, CompiledChannelMotion, EventValue,
     TimeValueTuple,
 };
-pub use character::{
-    build_character_draw_items, build_verlet_cloth_draw_items, ensure_shared_meshes,
-    list_character_presets, resolve_character_from_def, resolve_character_style,
-    CharacterPresetInfo, CharacterStyle,
-};
-pub use character_def::{CharacterCatalog, CharacterDef, CharacterModule};
 pub use control_channels::{ChannelAnchor, ChannelDef, ControlChannels};
 pub use control_rig::{
     evaluate_control_rig_pose, sample_control_rig_meta, solve_control_rig_pose, ArmControl,
@@ -122,7 +110,7 @@ pub use gltf_variant::{
 pub use hand_rig::HandPose;
 pub use lipsync::{analyze_pcm_lipsync, load_wav_lipsync_track, parse_wav_mono_f32, LipSyncTrack};
 pub use mannequin::{ProjectedActorRig, ProjectedJointDot};
-pub use mesh::{MeshData, Vertex};
+pub use mesh::{ensure_shared_meshes, MeshData, Vertex};
 pub use motion_adapter::{rig_film_to_universal_motion, universal_motion_to_rig_film};
 pub use motion_clip_def::MotionClipDef;
 pub use motion_library::{LlmClipView, MotionClipEntry, MotionLibrary};
@@ -462,7 +450,7 @@ mod tests {
         };
 
         for idx in 0..6 {
-            let (preset_id, pose, face_st) = make_pose(idx);
+            let (_preset_id, pose, face_st) = make_pose(idx);
             let skel = WorldSkeleton::solve(&pose, props, 1.0);
             // Assert ground-lock accuracy < 1mm on all ground-locked feet
             if let Some(fl) = pose.foot_ik_l {
@@ -476,9 +464,6 @@ mod tests {
                 }
             }
 
-            let style = resolve_character_style(preset_id, None).expect("valid preset");
-            let mut face_st = face_st;
-            face_st.glasses = style.glasses;
             let fkey = face_st.cache_key();
             if !renderer.has_texture(fkey) {
                 let frgba = rasterize_face_rgba(&face_st);
@@ -493,7 +478,7 @@ mod tests {
             let mut items = Vec::new();
             // Warm cream studio ground floor
             items.push(DrawItem {
-                mesh_key: character::MESH_GROUND_QUAD,
+                mesh_key: mesh::MESH_GROUND_QUAD,
                 model: Mat4::from_scale_rotation_translation(
                     Vec3::new(8.0, 1.0, 8.0),
                     Quat::IDENTITY,
@@ -509,7 +494,23 @@ mod tests {
                 kind: DrawKind::ToonNoOutline,
                 ..Default::default()
             });
-            build_character_draw_items(&skel, &style, Vec3::ZERO, Vec3::ZERO, fkey, &mut items);
+            items.push(DrawItem {
+                mesh_key: mesh::MESH_SPHERE,
+                model: Mat4::from_scale_rotation_translation(
+                    Vec3::splat(0.18),
+                    skel.bone_rot(BoneId::Head),
+                    skel.bone_pos(BoneId::Head),
+                ),
+                base_color: [0.95, 0.84, 0.76, 1.0],
+                shadow_color: [0.82, 0.68, 0.60, 1.0],
+                outline_color: [0.16, 0.12, 0.10, 1.0],
+                outline_width: 0.012,
+                rim_strength: 0.45,
+                fog_strength: 0.15,
+                texture_key: Some(fkey),
+                kind: DrawKind::Toon,
+                ..Default::default()
+            });
 
             let rgba = renderer
                 .render_frame_rgba(
