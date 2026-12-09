@@ -23,8 +23,8 @@ use std::collections::HashMap;
 use super::feature_selector::{
     select_motion_features, FeatureSelectionPlan, SceneActorIntent, SceneMotionIntent,
 };
-use super::motion_registry::{discover_motion_engines, MotionCapabilityId};
-use super::universal_interpreter::{
+use crate::engine::motion_registry::{discover_motion_engines, MotionCapabilityId};
+use crate::film::universal_interpreter::{
     compile_universal_motion_to_workspace, CompiledUniversalProject,
 };
 
@@ -711,7 +711,7 @@ pub async fn handle_motion_orchestrate(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::feature_selector::ScenePropIntent;
+    use crate::engine::feature_selector::ScenePropIntent;
 
     #[test]
     fn orchestrates_mixed_scene_through_single_pipeline_and_runtime() {

@@ -59,7 +59,7 @@ pub fn capture_film_preview_tool_definition() -> Value {
 }
 
 fn build_preview_vision_images_with_labels(
-    frames: &[crate::studio::preview_capture::PreviewFrameCapture],
+    frames: &[crate::film::preview_capture::PreviewFrameCapture],
     comparison_strip_data_url: Option<String>,
     comparison_strip_label: Option<&str>,
     reference_comparison: Option<&Value>,
@@ -118,7 +118,7 @@ fn build_preview_vision_images_with_labels(
 
 #[allow(dead_code)] // Retained for backward-compatible unit tests while runtime uses `build_preview_vision_images_with_labels`.
 fn build_preview_vision_images(
-    frames: &[crate::studio::preview_capture::PreviewFrameCapture],
+    frames: &[crate::film::preview_capture::PreviewFrameCapture],
     comparison_strip_data_url: Option<String>,
     reference_comparison: Option<&Value>,
     story_contact_sheet_data_url: Option<String>,
@@ -150,13 +150,13 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                 .get("sceneIndex")
                 .and_then(Value::as_u64)
                 .map(|n| n as usize);
-            let film_meta_opt = crate::studio::motion::resolve_active_html_film_path(Some(
+            let film_meta_opt = crate::film::motion::resolve_active_html_film_path(Some(
                 workspace_dir,
             ))
             .map(|hp| {
                 (
                     hp.clone(),
-                    crate::studio::film_inspector::inspect_workspace_film(&hp),
+                    crate::film::film_inspector::inspect_workspace_film(&hp),
                 )
             });
             if s0.is_none() || s1.is_none() {
@@ -233,7 +233,7 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
             .unwrap_or_default();
         if !target_scenes.is_empty() {
             if let Some(html_path) =
-                crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir))
+                crate::film::motion::resolve_active_html_film_path(Some(workspace_dir))
             {
                 if let Some(film_root) = html_path.parent() {
                     let _ = (workspace_dir, film_root, &target_scenes, &html_path);
@@ -265,10 +265,10 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
         .filter(|s| !s.is_empty())
         .map(str::to_string);
 
-    match crate::studio::preview_capture::capture_film_preview_with_full_options(
+    match crate::film::preview_capture::capture_film_preview_with_full_options(
         workspace_dir,
         timestamps,
-        crate::studio::preview_capture::PreviewCaptureOptions {
+        crate::film::preview_capture::PreviewCaptureOptions {
             compare_to_reference,
             pass_threshold,
             visual_inspect_only,
@@ -632,13 +632,13 @@ pub async fn execute_capture_film_preview(workspace_dir: &str, arguments: &Value
                 .and_then(Value::as_bool)
                 .unwrap_or(false);
             let domains = resolve_preview_eval_domains(workspace_dir, arguments);
-            let eval = crate::studio::visual_eval::evaluate_preview_payload(
+            let eval = crate::film::visual_eval::evaluate_preview_payload(
                 eval_turn_id,
                 "capture_film_preview",
                 eval_attempt,
                 &result,
                 &domains,
-                &crate::studio::visual_eval::CorrectionPolicy::default(),
+                &crate::film::visual_eval::CorrectionPolicy::default(),
                 vision_available,
             );
             result["evaluation"] = serde_json::to_value(&eval).unwrap_or(Value::Null);
@@ -686,7 +686,7 @@ fn resolve_preview_eval_domains(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::preview_capture::PreviewFrameCapture;
+    use crate::film::preview_capture::PreviewFrameCapture;
 
     #[test]
     fn build_preview_vision_images_respects_include_full_res_frames() {

@@ -5,13 +5,51 @@
 //! `Required | Optional | Irrelevant | Unavailable` rather than blindly
 //! activating every solver in `MotionEngineRegistry`.
 
-use super::motion_registry::{
+use crate::engine::motion_registry::{
     discover_motion_engines, EngineReadiness, MotionCapabilityId, MotionEngineRegistry,
     SpecializedEngineDescriptor,
 };
-use aetheria_render::intent_feedback::{closest_candidates, levenshtein};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+fn levenshtein(a: &str, b: &str) -> usize {
+    let ac: Vec<char> = a.chars().collect();
+    let bc: Vec<char> = b.chars().collect();
+    if ac.is_empty() {
+        return bc.len();
+    }
+    if bc.is_empty() {
+        return ac.len();
+    }
+    let mut prev: Vec<usize> = (0..=bc.len()).collect();
+    let mut curr = vec![0usize; bc.len() + 1];
+    for (i, &ca) in ac.iter().enumerate() {
+        curr[0] = i + 1;
+        for (j, &cb) in bc.iter().enumerate() {
+            let cost = usize::from(ca != cb);
+            curr[j + 1] = (prev[j + 1] + 1).min(curr[j] + 1).min(prev[j] + cost);
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev[bc.len()]
+}
+
+fn closest_candidates<'a, I>(query: &str, candidates: I, limit: usize) -> Vec<String>
+where
+    I: IntoIterator<Item = &'a str>,
+{
+    let q = query.trim().to_ascii_lowercase();
+    let mut scored: Vec<(usize, &'a str)> = candidates
+        .into_iter()
+        .map(|c| (levenshtein(&q, &c.to_ascii_lowercase()), c))
+        .collect();
+    scored.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1)));
+    scored
+        .into_iter()
+        .take(limit)
+        .map(|(_, c)| c.to_string())
+        .collect()
+}
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]

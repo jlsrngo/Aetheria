@@ -177,7 +177,7 @@ fn apply_preview_visual_eval_and_correction(
     tx_guard: &mut TurnTxGuard,
     prev_eval_scores: &mut Vec<f64>,
     correction_attempt: &mut u32,
-    correction_policy: &crate::studio::visual_eval::CorrectionPolicy,
+    correction_policy: &crate::film::visual_eval::CorrectionPolicy,
     chat_messages: &mut Vec<Value>,
 ) {
     let Some(preview_out) = content_parts.iter().rev().find_map(|part| {
@@ -206,7 +206,7 @@ fn apply_preview_visual_eval_and_correction(
     }
 
     let attempt = correction_attempt.saturating_add(1);
-    let eval = crate::studio::visual_eval::evaluate_preview_payload(
+    let eval = crate::film::visual_eval::evaluate_preview_payload(
         assistant_msg_id,
         "capture_preview",
         attempt,
@@ -216,7 +216,7 @@ fn apply_preview_visual_eval_and_correction(
         step_vision_enabled,
     );
 
-    if eval.verdict == crate::studio::visual_eval::EvalVerdict::Pass {
+    if eval.verdict == crate::film::visual_eval::EvalVerdict::Pass {
         prev_eval_scores.push(eval.overall);
         tx_guard.mark_latest_checkpoint_safe();
         if let Some(ref mut pe) = plan_exec {
@@ -226,7 +226,7 @@ fn apply_preview_visual_eval_and_correction(
     }
 
     let correction = plan_exec.as_ref().and_then(|pe| {
-        crate::studio::visual_eval::plan_correction(
+        crate::film::visual_eval::plan_correction(
             &eval,
             prev_eval_scores,
             &pe.plan,
@@ -407,7 +407,7 @@ pub async fn run_agent_turn(
         build_turn_plan_executor(workspace_dir, prompt_text, is_greeting, has_document_tools);
     let mut prev_eval_scores: Vec<f64> = Vec::new();
     let mut correction_attempt: u32 = 0;
-    let correction_policy = crate::studio::visual_eval::CorrectionPolicy::default();
+    let correction_policy = crate::film::visual_eval::CorrectionPolicy::default();
     const MAX_TURN_WALL_CLOCK_MS: u64 = 30 * 60 * 1000;
     let mut step = 0usize;
     let mut overflow_compacted_this_step = false;
@@ -1035,20 +1035,20 @@ async fn prepare_initial_chat_messages(
         let is_first_session_turn = !history
             .iter()
             .any(|m| m.get("type").and_then(|v| v.as_str()) == Some("assistant"));
-        if crate::studio::project_registry::has_active_project_selection(ws_path)
-            || crate::studio::project_registry::is_new_video_creation_prompt(prompt_text)
+        if crate::film::project_registry::has_active_project_selection(ws_path)
+            || crate::film::project_registry::is_new_video_creation_prompt(prompt_text)
         {
             if let Some(html_name) = first_html_or_svg_attachment_name(files) {
-                let _ = crate::studio::project_registry::ensure_project_for_uploaded_file(
+                let _ = crate::film::project_registry::ensure_project_for_uploaded_file(
                     ws_path, &html_name,
                 );
             } else if is_first_session_turn
                 && !is_greeting_prompt(prompt_text)
-                && !crate::studio::project_registry::is_revision_or_style_adjustment_prompt(
+                && !crate::film::project_registry::is_revision_or_style_adjustment_prompt(
                     prompt_text,
                 )
             {
-                let _ = crate::studio::project_registry::ensure_project_for_prompt(
+                let _ = crate::film::project_registry::ensure_project_for_prompt(
                     ws_path,
                     prompt_text,
                 );
@@ -2570,7 +2570,7 @@ mod tests {
         let mut tx_guard = TurnTxGuard::new(None);
         let mut scores = Vec::new();
         let mut attempt = 0u32;
-        let policy = crate::studio::visual_eval::CorrectionPolicy::default();
+        let policy = crate::film::visual_eval::CorrectionPolicy::default();
         let mut msgs = Vec::new();
 
         let bad_parts = vec![json!({

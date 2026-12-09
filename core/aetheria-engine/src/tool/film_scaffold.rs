@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 
 use crate::paths::contains_path;
 use crate::session::message::emit_event;
-use crate::studio::film_inspector::inspect_workspace_film;
-use crate::studio::project_registry::{
+use crate::film::film_inspector::inspect_workspace_film;
+use crate::film::project_registry::{
     create_studio_project, resolve_active_project_or_film_root, PROJECTS_DIR_NAME,
 };
 

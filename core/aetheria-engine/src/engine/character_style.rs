@@ -1,14 +1,25 @@
-//! Data-driven character style table (`character_style.json`, Prompt 30 D2) and shared
-//! material-class classifier used by both `forma_texture_painter` and `character_preview`.
+//! Data-driven character style table (`character_style.json`) for lookdev material shading.
 
 use aetheria_render::oklab::{
     clamp_oklab_to_gamut, linear_rgb_to_oklab, oklab_to_linear_rgb, Oklab,
 };
-use aetheria_render::rigged_glb::RiggedMToonSpec;
 use glam::Vec3;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
+
+#[derive(Debug, Clone)]
+pub struct MaterialToonSpec {
+    pub shade_color: [f32; 3],
+    pub shading_shift: f32,
+    pub shading_toony: f32,
+    pub rim_color: [f32; 3],
+    pub rim_power: f32,
+    pub rim_lift: f32,
+    pub outline_width: f32,
+    pub shade_exact: bool,
+    pub surface_mode: u8,
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MaterialClass {
@@ -156,7 +167,7 @@ pub fn build_mtoon_spec_for_part(
     emissive: [f32; 3],
     has_texture: bool,
     style: Option<&str>,
-) -> RiggedMToonSpec {
+) -> MaterialToonSpec {
     let entry = style_entry(style);
     // Physical-property baseline (object-noun-free); Material IR `ToonOverride` refines per-material look.
     let class = if emissive.iter().any(|e| *e > 0.05) {
@@ -222,7 +233,7 @@ pub fn build_mtoon_spec_for_part(
     };
 
     let rim_v = (spec.rim_strength / 0.72).clamp(0.05, 1.0);
-    RiggedMToonSpec {
+    MaterialToonSpec {
         shade_color: shade_factor,
         shading_shift: spec.shift,
         shading_toony: spec.toony,
@@ -236,7 +247,7 @@ pub fn build_mtoon_spec_for_part(
 }
 
 /// Applies explicit `material-core::ToonOverride` parameters from an IR graph over the style table default.
-pub fn apply_toon_override(spec: &mut RiggedMToonSpec, ovr: &material_core::ToonOverride) {
+pub fn apply_toon_override(spec: &mut MaterialToonSpec, ovr: &material_core::ToonOverride) {
     if let Some(s) = ovr.shade_shift {
         spec.shading_shift = s;
         spec.shade_exact = true;

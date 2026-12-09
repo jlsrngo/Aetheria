@@ -1,62 +1,26 @@
-//! Agent tool `rig_studio` â€” exposes Aetheria's pure-Rust 3D/2.5D anime rigging & GPU render
-//! engine directly to the LLM so the agent can drive characters via `rig-film.json`, inspect
-//! rendered PNG frames & motion QA strips via vision, ingest 2D SpriteClips, and export MP4.
+//! Agent tool `rig_studio` — exposes Aetheria's single-authority 3D engine pipeline
+//! (`ConstructionIr` -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core ->
+//! Material Core -> Jolteon/wgpu Render -> GLB) directly to the LLM agent.
 
-use aetheria_render::{
-    evaluate_rig_channel_qa, evaluate_rig_motion_qa, render_travel_qa_strip_png,
-    supported_expressions, CatalogMeta, ControlChannels, MotionLibrary, RigFilmSpec, RigRenderer,
-    RigScene,
-};
-use base64::prelude::*;
 use serde_json::{json, Value};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use crate::paths::{contains_path, now_ms};
-use crate::studio::rig_bridge::{render_rig_film_mp4_sync, render_rig_preview_png_sync};
+#[cfg(test)]
+use crate::paths::now_ms;
 use crate::tool::path_guard::{resolve_isolated_path, resolve_writable_isolated_path};
 
 pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "presets", "list_clips", "design_preview", "preview", "qa", "render", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character"],
-            "description": "Operation: `describe`, `presets`, `list_clips`, `design_preview`, `preview`, `qa`, `render`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), `universal_build`, and `unified_character` (full ConstructionIr/prompt -> Forma -> Hullyeah -> BoneDry/RigCore -> Motion/Jolt/XPBD -> Material Core -> wgpu/Jolteon -> GLB unified pipeline registered live for Studio)."
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), `universal_build`, and `unified_character` (full ConstructionIr -> Sculta -> Hullyeah -> BoneDry -> Motion/Jolt/XPBD -> Material Core -> Jolteon/wgpu -> GLB unified pipeline registered live for Studio)."
         },
-        "specPath": { "type": "string", "description": "Workspace-relative path to `rig-film.json` (default: `rig-film.json`)." },
-        "topic": { "type": "string", "enum": ["recipes", "channels", "semantics", "errors", "capabilities", "styles", "props", "plan", "geometry_ops", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact topic (`<= 2 KiB` or Forma progressive spec topic)." },
-        "timestamps": { "type": "array", "items": { "type": "number" }, "description": "For `preview`: 1..4 timestamps in seconds (defaults to [0.5, mid, 85%] of duration)." },
-        "outputName": { "type": "string", "description": "For `render`: output MP4 filename saved inside workspace `output/`." },
-        "writeStripPath": { "type": "string", "description": "For `qa`: workspace-relative PNG path for contact-travel review strip." },
-        "inputVideoPath": { "type": "string", "description": "For `sprite_ingest`: workspace-relative video/GIF path." },
-        "outputDir": { "type": "string", "description": "Workspace-relative output directory for sprite/sheet/turnaround packages." },
-        "mode": { "type": "string", "enum": ["loop", "one_shot"], "description": "For `sprite_ingest`: `loop` or `one_shot`." },
-        "fps": { "type": "integer", "description": "For `sprite_ingest`: sample FPS (6..30, default 12)." },
-        "keyColor": { "type": "string", "description": "For `sprite_ingest` or `sheet_split`: `auto` or `#RRGGBB` chroma key." },
-        "inputImagePath": { "type": "string", "description": "For `sheet_split`: workspace-relative model sheet PNG path." },
-        "propPath": { "type": "string", "description": "For `bake_turnaround`: workspace-relative `.glb` path." },
-        "glbPath": { "type": "string", "description": "Workspace-relative `.glb` path." },
-        "tSec": { "type": "number", "description": "Optional animation evaluation timestamp in seconds." },
-        "margin": { "type": "number", "description": "Framing padding ratio." },
-        "turnaroundFrames": { "type": "integer", "description": "Turnaround angle frame count." }
+        "topic": { "type": "string", "enum": ["capabilities", "styles", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic or Forma progressive spec topic." }
     }) {
         Value::Object(map) => map,
         _ => serde_json::Map::new(),
     };
-    if let Value::Object(extra2) = json!({
-        "frameCount": { "type": "integer", "description": "For `bake_turnaround`: number of angles (4..64)." },
-        "frameWidth": { "type": "integer", "description": "Turnaround tile width in px (32..1024, default 256)." },
-        "frameHeight": { "type": "integer", "description": "Turnaround tile height in px (32..1024, default 256)." },
-        "angleOffsetDeg": { "type": "number", "description": "Starting yaw angle offset in degrees." },
-        "pitchDeg": { "type": "number", "description": "Elevation pitch angle in degrees." },
-        "ortho": { "type": "boolean", "description": "Use locked orthographic projection." },
-        "pixelQuantize": { "type": "object", "description": "Optional `{ targetW, targetH, maxColors }` pixel-art grid & OKLab quantization pass." },
-        "outputPrefix": { "type": "string", "description": "For `bake_turnaround`: output filename prefix inside `outputDir`." },
-        "saveFrames": { "type": "boolean", "description": "For `bake_turnaround`: also write individual `<prefix>_frame_XX.png` files." },
-        "expectedViews": { "type": "integer", "description": "For `sheet_split`: expected horizontal character view columns." },
-        "separateProps": { "type": "boolean", "description": "For `sheet_split`: save secondary disconnected props into `props/`." }
-    }) {
-        props.extend(extra2);
-    }
     if let Value::Object(extra_forma) = json!({
         "script": { "type": "string", "description": "For `forma_pipe` / `forma_export` / `forma_dfm`: Forma-Pipe (`Dialect::Pipe`) or Compact DSL (`Dialect::Compact`) script." },
         "dialect": { "type": "string", "enum": ["pipe", "compact"], "description": "For `forma_pipe`: DSL dialect (`pipe` default)." },
@@ -70,16 +34,16 @@ pub fn rig_studio_tool_definition() -> Value {
         "part": { "type": "string", "description": "Optional part name to inspect/export from Forma scene." },
         "inputPath": { "type": "string", "description": "Workspace-relative `.glb`/`.obj`/`.stl` file for `forma_inspect`, `forma_export`, or `forma_dfm`." },
         "referencePath": { "type": "string", "description": "Optional workspace-relative reference `.glb`/`.obj`/`.stl` for `forma_inspect` quantitative comparison (Chamfer, Hausdorff, Volumetric IoU, Normal Consistency)." },
-        "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `forma_dfm` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`)." },
+        "outputPath": { "type": "string", "description": "Workspace-relative destination file for `forma_export` / `forma_dfm` / `unified_character` (`.glb`, `.obj`, `.stl`, `.step`, `.3mf`, `.svg`, `.png`, `.blend`)." },
         "outputPaths": { "type": "array", "items": { "type": "string" }, "description": "Batch workspace-relative destination files for `forma_pipe` / `forma_export`." },
         "outputFormat": { "type": "string", "enum": ["glb", "obj", "stl", "step", "3mf", "svg", "png", "blend"], "description": "Target export format for `forma_export` or `forma_pipe`." },
-        "printOp": { "type": "string", "enum": ["check", "prep", "orient", "export", "profiles"], "description": "For `forma_dfm`: `check` (default DFM audit), `prep`/`orient` (auto-orient + re-audit), `export` (slicer-ready 3mf/step/stl/obj/glb), or `profiles` (list printers/materials/heat-inserts)." },
+        "printOp": { "type": "string", "enum": ["check", "prep", "orient", "export", "profiles"], "description": "For `forma_dfm`: `check`, `prep`, `orient`, `export`, or `profiles`." },
         "tech": { "type": "string", "enum": ["fdm", "sla", "msla", "sls"], "description": "Optional print technology filter for `forma_dfm` `profiles`." },
-        "heatmapPath": { "type": "string", "description": "Optional workspace-relative PNG output path for DFM diagnostic heatmap (`forma_dfm` `check`/`prep`)." },
+        "heatmapPath": { "type": "string", "description": "Optional workspace-relative PNG output path for DFM diagnostic heatmap." },
         "orient": { "type": "boolean", "description": "For `forma_dfm` `export`: auto-orient before exporting (default false)." },
         "scale": { "type": "number", "description": "Optional positive scale multiplier for `forma_dfm` unit resolution." },
-        "printerId": { "type": "string", "description": "Optional printer profile ID for `forma_dfm` or `3mf` export (e.g. `bambu_p1s`)." },
-        "materialId": { "type": "string", "description": "Optional material profile ID for `forma_dfm` (e.g. `pla_basic`)." },
+        "printerId": { "type": "string", "description": "Optional printer profile ID for `forma_dfm` or `3mf` export." },
+        "materialId": { "type": "string", "description": "Optional material profile ID for `forma_dfm`." },
         "unit": { "type": "string", "enum": ["m", "cm", "mm", "um", "in", "ft"], "description": "Model unit for Forma inspection/export (default `m`)." },
         "size": { "type": "integer", "description": "Optional PNG preview resolution for `forma_export` / `forma_pipe` (default 256)." },
         "view": { "type": "string", "description": "Optional preview view angle (`iso`, `front`, `top`, `side`) for `forma_export`." }
@@ -89,27 +53,23 @@ pub fn rig_studio_tool_definition() -> Value {
     if let Value::Object(extra_universal) = json!({
         "constructionIr": {
             "type": "object",
-            "description": "For `universal_build`: structured domain-agnostic `ConstructionIr` JSON (`objectId`, `description`, `unit`, `materials`, `components`, `constraints`, optional `referenceHints`). Compiled deterministically to Forma-Pipe and executed on Forma (`KernelProfile::Enhanced`)."
-        },
-        "autoRig": {
-            "type": "boolean",
-            "description": "For `forma_pipe` / `universal_build`: automatically bind all named scene parts using Aetheria's mature `rig-core` + `BoneDry` GVB/auto skinning kernel + Material Core PBR baking into an animated skinned `.glb`."
-        },
-        "style": {
-            "type": "string",
-            "description": "Optional character proportion preset (`chibi` | `anime` | `hero`) for `forma_pipe(autoRig=true)` or `universal_build(autoRig=true)`."
+            "description": "Required for `universal_build` and production `unified_character`: structured domain-agnostic `ConstructionIr` JSON (`objectId`, `description`, `unit`, `materials`, `components`, `constraints`, optional `referenceHints`)."
         },
         "materialPath": {
             "type": "string",
-            "description": "Optional workspace-relative `.material.json` document applied during `autoRig` material baking."
+            "description": "Optional workspace-relative `.material.json` document applied during material baking."
         },
         "materialDoc": {
             "type": "string",
-            "description": "Optional inline `MaterialDocument` JSON string applied during `autoRig` or `unified_character` material baking."
+            "description": "Optional inline `MaterialDocument` JSON string applied during `unified_character` material baking."
         },
         "prompt": {
             "type": "string",
-            "description": "For `unified_character`: natural-language character & action description (e.g., 'knight in blue cloak walking forward, stopping, looking around, and raising hand')."
+            "description": "For `unified_character`: natural-language action description applied on top of `constructionIr`."
+        },
+        "useDemoFixture": {
+            "type": "boolean",
+            "description": "For `unified_character`: explicit opt-in (`false` by default) to build the isolated 17-part humanoid demo fixture when `constructionIr` is omitted."
         },
         "sequence": {
             "type": "object",
@@ -130,7 +90,7 @@ pub fn rig_studio_tool_definition() -> Value {
         "type": "function",
         "function": {
             "name": "rig_studio",
-            "description": "Drives Aetheria's headless GPU character rigging & anime animation engine from declarative `rig-film.json` (`.vrm`/`.glb` MToon + VRM SpringBone + pose-driven cloth folds, `.bvh` grounded mocap, LLM-directed Anatomical Control Rig `controlRigKeys` with 360-deg turns/crouch/arms/legs/anti-clipping, Prompted Motion Capture Markers `markerTrackPath`, 2D SpriteClip, Blender Bezier F-Curves, 9:16 TikTok framing). Use `preview` or `qa` to visually inspect rendered PNG frames and foot-lock metrics before `render`.",
+            "description": "Drives Aetheria's single-authority 3D engine pipeline (ConstructionIr -> Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core -> Jolteon/wgpu Render -> GLB).",
             "parameters": {
                 "type": "object",
                 "properties": Value::Object(props),
@@ -140,101 +100,13 @@ pub fn rig_studio_tool_definition() -> Value {
     })
 }
 
-fn load_workspace_rig_spec_tolerant(
-    ws_dir: &str,
-    spec_rel: &str,
-) -> Result<
-    (
-        RigFilmSpec,
-        PathBuf,
-        aetheria_render::intent_feedback::TolerantInspection,
-    ),
-    (
-        String,
-        Option<aetheria_render::intent_feedback::TolerantInspection>,
-    ),
-> {
-    let ws_root = Path::new(ws_dir);
-    let full = resolve_isolated_path(ws_dir, spec_rel).map_err(|e| (e, None))?;
-    if !contains_path(ws_root, &full) {
-        return Err((
-            format!("specPath '{}' escapes isolated workspace", spec_rel),
-            None,
-        ));
-    }
-    let raw = std::fs::read_to_string(&full)
-        .map_err(|e| (format!("Failed reading '{}': {}", spec_rel, e), None))?;
-    let raw_val: Value = serde_json::from_str(&raw)
-        .map_err(|e| (format!("Invalid JSON in '{}': {}", spec_rel, e), None))?;
-    let tol = aetheria_render::intent_feedback::inspect_rig_film_raw(&raw_val);
-    let spec: RigFilmSpec = serde_json::from_value(tol.normalized_doc.clone()).map_err(|e| {
-        (
-            format!("[CHECK] Invalid schema '{}': {}", spec_rel, e),
-            Some(tol.clone()),
-        )
-    })?;
-    spec.validate().map_err(|e| (e, Some(tol.clone())))?;
-    let proj_root = full.parent().unwrap_or(ws_root).to_path_buf();
-    Ok((spec, proj_root, tol))
-}
-
-fn attach_tolerant_feedback(
-    resp: &mut Value,
-    tol: &aetheria_render::intent_feedback::TolerantInspection,
-) {
-    if !tol.unknown_keys.is_empty() {
-        resp["unknownKeys"] = json!(tol.unknown_keys);
-    }
-    if !tol.normalized.is_empty() {
-        resp["normalized"] = json!(tol.normalized);
-    }
-}
-
-fn load_workspace_rig_spec(ws_dir: &str, spec_rel: &str) -> Result<(RigFilmSpec, PathBuf), String> {
-    let ws_root = Path::new(ws_dir);
-    let full = resolve_isolated_path(ws_dir, spec_rel)?;
-    if !contains_path(ws_root, &full) {
-        return Err(format!(
-            "specPath '{}' escapes isolated workspace",
-            spec_rel
-        ));
-    }
-    let raw = std::fs::read_to_string(&full)
-        .map_err(|e| format!("Failed reading '{}': {}", spec_rel, e))?;
-    let spec: RigFilmSpec =
-        serde_json::from_str(&raw).map_err(|e| format!("Invalid JSON in '{}': {}", spec_rel, e))?;
-    spec.validate()?;
-    let proj_root = full.parent().unwrap_or(ws_root).to_path_buf();
-    Ok((spec, proj_root))
-}
-
-fn preview_dimensions(spec: &RigFilmSpec) -> (u32, u32) {
-    if spec.height > spec.width {
-        let h = 640u32;
-        let w = ((spec.width as f32 / spec.height.max(1) as f32) * h as f32).round() as u32;
-        ((w / 2 * 2).clamp(160, 640), h)
-    } else {
-        let w = 640u32;
-        let h = ((spec.height as f32 / spec.width.max(1) as f32) * w as f32).round() as u32;
-        (w, (h / 2 * 2).clamp(160, 640))
-    }
-}
-
 pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
     let action = args
         .get("action")
         .and_then(Value::as_str)
-        .unwrap_or("preview")
+        .unwrap_or("describe")
         .trim()
         .to_ascii_lowercase();
-    let spec_rel = args
-        .get("specPath")
-        .or_else(|| args.get("spec_path"))
-        .and_then(Value::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .unwrap_or("rig-film.json")
-        .to_string();
 
     match action.as_str() {
         "describe" => {
@@ -245,7 +117,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                 .filter(|s| !s.is_empty())
             {
                 if topic.eq_ignore_ascii_case("capabilities") {
-                    return crate::studio::motion_registry::discover_motion_engines()
+                    return crate::engine::motion_registry::discover_motion_engines()
                         .describe_capabilities_compact();
                 }
                 if topic.eq_ignore_ascii_case("styles") {
@@ -255,11 +127,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                             .into_iter()
                             .map(|s| s.id)
                             .collect();
-                    return json!({ "ok": true, "topic": "styles", "schema": "aetheria.style/v1", "usage": "Set RigFilmSpec.style or scenePlan.style to an id or *.style.json path", "styles": styles });
-                }
-                if topic.eq_ignore_ascii_case("props") {
-                    let kinds = aetheria_render::world_catalog::PropCatalog::cached().all_kinds();
-                    return json!({ "ok": true, "topic": "props", "usage": "Use kind from catalog, *.prop.json, sdf_mesh:<glb>, or Construction IR -> Sculta", "kinds": kinds });
+                    return json!({ "ok": true, "topic": "styles", "schema": "aetheria.style/v1", "styles": styles });
                 }
                 if topic.eq_ignore_ascii_case("plan") {
                     return json!({ "ok": true, "topic": "plan", "schema": "SceneMotionIntent.scenePlan", "fields": ["actors[{id,preset|blueprintPath,pos,yaw}]", "props[{id,kind,pos,color}]", "beats[{id,t,actor,base,intent,expression}]", "camera", "physics", "style"] });
@@ -268,15 +136,14 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                     return json!({
                         "ok": true,
                         "topic": "forma_pipe",
-                        "spec": aetheria_render::parametric::forma_bridge::SPEC_PIPE,
-                        "characterHint": "For high-detail stylized 3D characters, call describe(topic='character_forma') and pass `autoRig: true` to `forma_pipe`."
+                        "spec": aetheria_render::parametric::forma_bridge::SPEC_PIPE
                     });
                 }
                 if topic.eq_ignore_ascii_case("character_forma") {
                     return json!({
                         "ok": true,
                         "topic": "character_forma",
-                        "guide": "Forma-Pipe Organic 3D Character Recipe (Z-up, -Y=front, +Z=up, feet at z=0, pass `autoRig: true, scene: true`):\n1. Define reusable ring helper: `def ring(rx, ry, oy=0, n=24) = [(rx*cos(2*pi*i/n), oy+ry*sin(2*pi*i/n)) for i in range(n)]`.\n2. Head & 3D Anime Face (NEVER project flat 2D stickers): `head = loft([...], segs=24) | subsurf(1) | smooth(65)` + `ear_l/r` + layered 3D eyes (`eye_white_l/r`, `eye_iris_l/r` with subtle `emissive`, `eye_pupil_l/r`, `eye_hi_l/r` white specular dots) + `lash_l/r = tube(bezier([...]), r=...)` + `brow_l/r = tube(bezier([...]), r=...)` + flattened `blush_l/r`, `nose`, `mouth`.\n3. Sculpted Hair: `hair_dome = loft(...) | subsurf(1)` + parted bangs & curls via `sweep(curl_prof, bezier([...]), scale_end=0.35, twist=50)` rooted INSIDE `hair_dome` (zero detached balls) + `hair_back = loft(...) | subsurf(1)`.\n4. Clothing & Draped Cloak: `torso` & A-line `tunic_skirt` via `loft(...)` + `skirt_trim` gold hem + `hood_collar = loft(..., t=0.016)` + `brooch_gold`/`brooch_gem` + `belt_main`/`belt_sash`/`pouch_r` + billowing cloak via `sheet([[... for u in range(21)] for v in range(8)], t=0.02, closed=false)` + bell `sleeve_l/r` with fitted gold `torus` cuffs.\n5. Boots & Props: grounded `boot_l/r` (`z=0`) + `cuff_l/r`; held staffs/weapons via `tube(bezier([...]))`, `revolve(...)` brass collar, `sweep(..., bezier(...))` crook, and `sphere(...) | mat(..., emissive=(...))` glowing crystal orb.\n6. Export rigged 22-bone `.glb` + preview PNG by passing `autoRig: true, style: 'chibi'|'anime', outputPaths: ['output/char.glb', 'output/char_quad.png']` (or `view: 'mtoon'` for GPU cel-shaded 3-view)."
+                        "guide": "Use ConstructionIr + UnifiedScene (`unified_character` / `universal_build`) so geometry executes through Sculta/Forma -> Hullyeah -> BoneDry/RigCore -> Motion Core -> Material Core."
                     });
                 }
                 if topic.eq_ignore_ascii_case("forma_compact") {
@@ -293,350 +160,19 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
                         "gbnf": material_lang::SPEC_MATERIAL_GBNF
                     });
                 }
-                if let Ok(forma_doc) = aetheria_render::parametric::forma_bridge::spec_topic(topic)
-                {
+                if let Ok(forma_doc) = aetheria_render::parametric::forma_bridge::spec_topic(topic) {
                     return json!({ "ok": true, "topic": topic, "spec": forma_doc });
                 }
-                return match aetheria_render::intent_feedback::describe_topic_compact(topic) {
-                    Ok(v) => v,
-                    Err(e) => json!({ "ok": false, "error": e }),
-                };
+                return json!({
+                    "ok": false,
+                    "error": format!("[CHECK] Unknown describe topic '{topic}'. Use capabilities | styles | plan | forma_pipe | character_forma | forma_compact | forma_gbnf | material | deform | curves | uv | remesh | scene | print.")
+                });
             }
-            let meta = CatalogMeta::load_embedded();
-            let reg = ControlChannels::load_embedded();
-            let clips = MotionLibrary::load_embedded()
-                .map(|l| l.to_llm_catalog())
-                .unwrap_or_default();
-            let recipe_ids = aetheria_render::recipe::RecipeCatalog::load_embedded().ids();
             json!({
                 "ok": true,
-                "characterAuthoring": "Use UnifiedScene (universal_build / Construction IR -> Sculta)",
-                "stages": meta.stage_ids(),
-                "actionsBase": meta.actions_base,
-                "actionsUpper": meta.actions_upper,
-                "fcurvePresets": meta.fcurve_presets,
-                "bones": meta.bones,
-                "controlRigRanges": reg.ranges_map(),
-                "controlChannels": {
-                    "channels": &reg.channels,
-                    "discreteChannels": &reg.discrete_channels
-                },
-                "recipes": recipe_ids,
-                "clips": clips,
-                "referenceDoc": ".aetheria/reference/RIG_API.md"
+                "architecture": "Single-Authority 6-Engine Pipeline (Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core -> UnifiedScene)",
+                "actions": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character"]
             })
-        }
-        "presets" => {
-            let meta = CatalogMeta::load_embedded();
-            json!({
-                "ok": true,
-                "characterAuthoring": "Use UnifiedScene (universal_build / Construction IR -> Sculta)",
-                "expressions": supported_expressions(),
-                "stages": meta.stage_ids(),
-                "actionsBase": meta.actions_base,
-                "actionsUpper": meta.actions_upper,
-                "fcurvePresets": meta.fcurve_presets,
-                "referenceDoc": ".aetheria/reference/RIG_API.md"
-            })
-        }
-        "design_preview" => {
-            let (spec, proj_root, tol) =
-                match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
-                    Ok(v) => v,
-                    Err((e, tol_opt)) => {
-                        let mut err_resp = json!({ "ok": false, "error": e });
-                        if let Some(ref t) = tol_opt {
-                            attach_tolerant_feedback(&mut err_resp, t);
-                            if !t.suggestions.is_empty() {
-                                err_resp["suggestions"] = json!(t.suggestions);
-                            }
-                        }
-                        return err_resp;
-                    }
-                };
-            let scene = match RigScene::new(spec.clone(), Some(proj_root.clone())) {
-                Ok(s) => s,
-                Err(e) => {
-                    let mut err_resp = json!({ "ok": false, "error": e });
-                    attach_tolerant_feedback(&mut err_resp, &tol);
-                    if !tol.suggestions.is_empty() {
-                        err_resp["suggestions"] = json!(tol.suggestions);
-                    }
-                    return err_resp;
-                }
-            };
-            let digest = aetheria_render::intent_feedback::build_scene_digest(&scene);
-            let qa_report = evaluate_rig_motion_qa(&scene, Some(12));
-            let qa_v2 = evaluate_rig_channel_qa(&scene, Some(12));
-            let mut combined_sugg = tol.suggestions.clone();
-            combined_sugg.extend(qa_v2.suggestions.clone());
-            combined_sugg.truncate(6);
-            let mut resp = json!({
-                "ok": true,
-                "specPath": spec_rel,
-                "durationSec": spec.duration_sec(),
-                "actorCount": spec.actors.len(),
-                "digest": digest,
-                "qa": qa_report,
-                "qaV2": qa_v2,
-            });
-            attach_tolerant_feedback(&mut resp, &tol);
-            if !combined_sugg.is_empty() {
-                resp["suggestions"] = json!(combined_sugg);
-            }
-            let include_images = args
-                .get("includeImages")
-                .and_then(Value::as_bool)
-                .unwrap_or(false);
-            if include_images {
-                let dur = spec.duration_sec();
-                let ts = [0.0f32, (dur * 0.5).min(dur), (dur * 0.9).min(dur)];
-                let mut b64s = Vec::new();
-                for t in ts {
-                    if let Ok(png) = render_rig_preview_png_sync(
-                        spec.clone(),
-                        Some(proj_root.clone()),
-                        t,
-                        360,
-                        640,
-                    ) {
-                        b64s.push(json!({
-                            "t": t,
-                            "dataUrl": format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png))
-                        }));
-                    }
-                }
-                resp["frames"] = Value::Array(b64s);
-            }
-            resp
-        }
-        "list_clips" => match MotionLibrary::load_embedded() {
-            Ok(lib) => json!({
-                "ok": true,
-                "allowedTags": lib.allowed_tags,
-                "clips": lib.to_llm_catalog(),
-            }),
-            Err(e) => json!({ "ok": false, "error": e }),
-        },
-        "preview" => {
-            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
-                Ok(v) => v,
-                Err(e) => return json!({ "ok": false, "error": e }),
-            };
-            let dur = spec.duration_sec();
-            let mut times: Vec<f32> = args
-                .get("timestamps")
-                .and_then(Value::as_array)
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(Value::as_f64)
-                        .map(|v| (v as f32).clamp(0.0, dur))
-                        .take(4)
-                        .collect()
-                })
-                .unwrap_or_default();
-            if times.is_empty() {
-                times = vec![(dur * 0.15).min(0.5), dur * 0.5, dur * 0.85];
-            }
-            let (w, h) = preview_dimensions(&spec);
-            let out_dir = match resolve_isolated_path(workspace_dir, ".aetheria/rig-preview") {
-                Ok(p) => p,
-                Err(e) => return json!({ "ok": false, "error": e }),
-            };
-            let res = tokio::task::spawn_blocking(
-                move || -> Result<(Vec<Value>, Vec<Value>, Vec<String>), String> {
-                    std::fs::create_dir_all(&out_dir)
-                        .map_err(|e| format!("Failed creating rig preview dir: {}", e))?;
-                    let mut imgs = Vec::new();
-                    let mut labels = Vec::new();
-                    let mut files = Vec::new();
-                    for (i, t) in times.into_iter().enumerate() {
-                        let png = render_rig_preview_png_sync(
-                            spec.clone(),
-                            Some(proj_root.clone()),
-                            t,
-                            w,
-                            h,
-                        )?;
-                        let fname = format!("rig_preview_{}.png", i);
-                        let fpath = out_dir.join(&fname);
-                        std::fs::write(&fpath, &png)
-                            .map_err(|e| format!("Failed writing preview PNG: {}", e))?;
-                        imgs.push(Value::String(format!(
-                            "data:image/png;base64,{}",
-                            BASE64_STANDARD.encode(&png)
-                        )));
-                        labels.push(json!(format!("{} @ t={:.2}s ({}x{})", fname, t, w, h)));
-                        files.push(format!(".aetheria/rig-preview/{}", fname));
-                    }
-                    Ok((imgs, labels, files))
-                },
-            )
-            .await;
-
-            match res {
-                Ok(Ok((imgs, labels, files))) => json!({
-                    "ok": true,
-                    "specPath": spec_rel,
-                    "width": w,
-                    "height": h,
-                    "files": files,
-                    "output": format!("Rendered {} rig preview frame(s) ({}x{}) and attached to vision context.", files.len(), w, h),
-                    "_vision_images": imgs,
-                    "_vision_image_labels": labels,
-                }),
-                Ok(Err(e)) => json!({ "ok": false, "error": e }),
-                Err(e) => {
-                    json!({ "ok": false, "error": format!("Rig preview worker failed: {}", e) })
-                }
-            }
-        }
-        "qa" => {
-            let (spec, proj_root, tol) =
-                match load_workspace_rig_spec_tolerant(workspace_dir, &spec_rel) {
-                    Ok(v) => v,
-                    Err((e, tol_opt)) => {
-                        let mut err_resp = json!({ "ok": false, "error": e });
-                        if let Some(ref t) = tol_opt {
-                            attach_tolerant_feedback(&mut err_resp, t);
-                            if !t.suggestions.is_empty() {
-                                err_resp["suggestions"] = json!(t.suggestions);
-                            }
-                        }
-                        return err_resp;
-                    }
-                };
-            let strip_rel = args
-                .get("writeStripPath")
-                .or_else(|| args.get("write_strip_path"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .unwrap_or("output/rig-qa-strip.png")
-                .to_string();
-            let ws_root = Path::new(workspace_dir);
-            let strip_full = match resolve_isolated_path(workspace_dir, &strip_rel) {
-                Ok(p) if contains_path(ws_root, &p) => p,
-                Ok(_) => {
-                    return json!({ "ok": false, "error": "writeStripPath escapes isolated workspace" })
-                }
-                Err(e) => return json!({ "ok": false, "error": e }),
-            };
-            let strip_rel_clone = strip_rel.clone();
-            let res = tokio::task::spawn_blocking(
-                move || -> Result<(String, Value, Value, Value, String), String> {
-                    let mut scene = RigScene::new(spec, Some(proj_root))?;
-                    let digest = aetheria_render::intent_feedback::build_scene_digest(&scene);
-                    let report = evaluate_rig_motion_qa(&scene, None);
-                    let gate_report =
-                        aetheria_render::motion_qa::evaluate_rig_qa_gate(&report, None);
-                    let qa_v2 = evaluate_rig_channel_qa(&scene, None);
-                    if let Some(parent) = strip_full.parent() {
-                        std::fs::create_dir_all(parent)
-                            .map_err(|e| format!("Failed creating QA strip dir: {}", e))?;
-                    }
-                    let mut renderer = RigRenderer::new()?;
-                    renderer.apply_spec_render_settings(
-                        scene.spec.render_profile.as_deref(),
-                        scene.spec.painterly_strength,
-                        aetheria_render::RenderProfile::NprV2,
-                    );
-                    let dur = scene.spec.duration_sec();
-                    let png = render_travel_qa_strip_png(
-                        &mut scene,
-                        &mut renderer,
-                        0.0,
-                        dur,
-                        4,
-                        2,
-                        320,
-                        180,
-                    )?;
-                    std::fs::write(&strip_full, &png).map_err(|e| {
-                        format!("Failed writing QA strip '{}': {}", strip_rel_clone, e)
-                    })?;
-                    let data_url =
-                        format!("data:image/png;base64,{}", BASE64_STANDARD.encode(&png));
-                    let report_val = serde_json::to_value(report).map_err(|e| e.to_string())?;
-                    let gate_val = serde_json::to_value(gate_report).map_err(|e| e.to_string())?;
-                    let qa_v2_val = serde_json::to_value(qa_v2).map_err(|e| e.to_string())?;
-                    Ok((digest, report_val, gate_val, qa_v2_val, data_url))
-                },
-            )
-            .await;
-
-            match res {
-                Ok(Ok((digest, report, gate_report, qa_v2, data_url))) => {
-                    let mut out = json!({
-                        "ok": true,
-                        "digest": digest,
-                        "report": report,
-                        "gateReport": gate_report,
-                        "qaV2": qa_v2,
-                        "stripPath": strip_rel,
-                        "output": format!("Rig motion QA completed and attached contact-travel strip ({}) to vision context.", strip_rel),
-                        "_vision_images": [data_url],
-                        "_vision_image_labels": [format!("{} (green=planted foot, amber=swing)", strip_rel)],
-                    });
-                    attach_tolerant_feedback(&mut out, &tol);
-                    if !tol.suggestions.is_empty() {
-                        out["suggestions"] = json!(tol.suggestions);
-                    }
-                    out
-                }
-                Ok(Err(e)) => {
-                    let mut out = json!({ "ok": false, "error": e });
-                    attach_tolerant_feedback(&mut out, &tol);
-                    out
-                }
-                Err(e) => json!({ "ok": false, "error": format!("Rig QA worker failed: {}", e) }),
-            }
-        }
-        "render" => {
-            let (spec, proj_root) = match load_workspace_rig_spec(workspace_dir, &spec_rel) {
-                Ok(v) => v,
-                Err(e) => return json!({ "ok": false, "error": e }),
-            };
-            let out_name = args
-                .get("outputName")
-                .or_else(|| args.get("output_name"))
-                .and_then(Value::as_str)
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .map(|s| {
-                    if s.ends_with(".mp4") {
-                        s.to_string()
-                    } else {
-                        format!("{}.mp4", s)
-                    }
-                })
-                .unwrap_or_else(|| format!("rig-{}.mp4", now_ms()));
-            let ws_root = Path::new(workspace_dir);
-            let out_full = match resolve_isolated_path(
-                workspace_dir,
-                &format!("output/{}", out_name),
-            ) {
-                Ok(p) if contains_path(ws_root, &p) => p,
-                Ok(_) => {
-                    return json!({ "ok": false, "error": "outputName escapes isolated workspace" })
-                }
-                Err(e) => return json!({ "ok": false, "error": e }),
-            };
-            match tokio::task::spawn_blocking(move || {
-                render_rig_film_mp4_sync(spec, Some(proj_root), &out_full)
-            })
-            .await
-            {
-                Ok(Ok(r)) => json!({
-                    "ok": true,
-                    "result": r,
-                    "output": format!("Rendered {} ({}x{} @ {}fps, {} frames in {}ms).", out_name, r.width, r.height, r.fps, r.total_frames, r.render_ms),
-                }),
-                Ok(Err(e)) => json!({ "ok": false, "error": e }),
-                Err(e) => {
-                    json!({ "ok": false, "error": format!("Rig render worker failed: {}", e) })
-                }
-            }
         }
         "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" | "forma_dfm" => {
             execute_forma_studio_action(workspace_dir, &action, args)
@@ -645,7 +181,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         "unified_character" => execute_unified_character_action(workspace_dir, args),
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | design_preview | presets | list_clips | preview | qa | render | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build | unified_character.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build | unified_character.", other)
         }),
     }
 }
@@ -728,57 +264,6 @@ fn forma_collect_output_paths(args: &Value) -> Result<Vec<String>, Value> {
     Ok(paths)
 }
 
-/// Resolves an optional workspace `.material.json` or inline `materialDoc` JSON into a transactional `MaterialSystem`.
-fn forma_resolve_material_system(
-    workspace_dir: &str,
-    args: &Value,
-) -> Result<Option<material_lang::MaterialSystem>, String> {
-    let mut sys = material_lang::MaterialSystem::new();
-    let registry = material_core::PresetRegistry::builtin();
-    let mut has_any = false;
-    if let Some(rel) = forma_str_arg(args, "materialPath") {
-        let abs = resolve_isolated_path(workspace_dir, rel)?;
-        let src = std::fs::read_to_string(&abs)
-            .map_err(|e| format!("[CHECK] failed reading '{}': {e}", rel))?;
-        material_lang::eval_material_doc(&mut sys, &registry, &src)?;
-        has_any = true;
-    }
-    if let Some(doc_json) = forma_str_arg(args, "materialDoc") {
-        material_lang::eval_material_doc(&mut sys, &registry, doc_json)?;
-        has_any = true;
-    }
-    if !has_any {
-        let ws_root = Path::new(workspace_dir);
-        let mut candidates: Vec<&str> = Vec::new();
-        for key in ["inputPath", "scriptPath", "outputPath"] {
-            if let Some(rel) = forma_str_arg(args, key) {
-                candidates.push(rel);
-            }
-        }
-        if let Some(arr) = args.get("outputPaths").and_then(Value::as_array) {
-            for v in arr {
-                if let Some(s) = v.as_str().map(str::trim).filter(|s| !s.is_empty()) {
-                    candidates.push(s);
-                }
-            }
-        }
-        for rel in candidates {
-            let abs = resolve_isolated_path(workspace_dir, rel)
-                .or_else(|_| resolve_writable_isolated_path(workspace_dir, rel));
-            if let Ok(abs) = abs {
-                if contains_path(ws_root, &abs) {
-                    if let Some(sidecar) =
-                        material_lang::load_sidecar_material_system(&abs, &registry)?
-                    {
-                        return Ok(Some(sidecar));
-                    }
-                }
-            }
-        }
-    }
-    Ok(if has_any { Some(sys) } else { None })
-}
-
 /// Exports the session (part or full scene) to every requested workspace path.
 /// Supports `glb|obj|stl|step|stp|3mf|svg|png|blend`.
 fn forma_export_session_outputs(
@@ -800,28 +285,6 @@ fn forma_export_session_outputs(
         .get("scene")
         .and_then(Value::as_bool)
         .unwrap_or(part.is_none() && sess.scene.part_names().len() > 1);
-    let auto_rig = args
-        .get("autoRig")
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
-    let style_hint = forma_str_arg(args, "style");
-    let mut cached_rig: Option<(
-        Vec<u8>,
-        aetheria_render::rigged_glb::RiggedGlbVerification,
-        aetheria_render::WorldSkeleton,
-        f32,
-    )> = None;
-    if auto_rig {
-        let mat_sys = forma_resolve_material_system(workspace_dir, args)
-            .map_err(|e| json!({ "ok": false, "errorCode": "MATERIAL_DOC_ERROR", "error": e }))?;
-        let rigged = crate::studio::character_preview::forma_auto_rig_scene_with_materials(
-            sess,
-            style_hint,
-            mat_sys.as_ref(),
-        )
-        .map_err(|e| json!({ "ok": false, "errorCode": "FORMA_AUTORIG_ERROR", "error": e }))?;
-        cached_rig = Some(rigged);
-    }
 
     let mut out = Vec::with_capacity(paths.len());
     for rel in paths {
@@ -837,47 +300,6 @@ fn forma_export_session_outputs(
                     .map(str::to_ascii_lowercase)
             })
             .unwrap_or_else(|| "glb".to_string());
-        if auto_rig && fmt == "glb" {
-            if let Some((ref glb_bytes, ref ver, ..)) = cached_rig {
-                forma_write_workspace_file(&out_abs, glb_bytes).map_err(|e| {
-                    json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel })
-                })?;
-                out.push(json!({
-                    "outputPath": rel,
-                    "format": "glb",
-                    "bytes": glb_bytes.len(),
-                    "scene": true,
-                    "autoRig": true,
-                    "rigging": ver,
-                }));
-                continue;
-            }
-        }
-        if auto_rig && fmt == "png" && view.eq_ignore_ascii_case("mtoon") {
-            if let Some((ref glb_bytes, _, ref rest_skel, total_h)) = cached_rig {
-                if let Ok(png_bytes) =
-                    crate::studio::character_preview::render_rigged_character_preview_png(
-                        glb_bytes,
-                        rest_skel,
-                        total_h,
-                        (size as u32).clamp(256, 1024),
-                        &[0.0, 35.0, 160.0],
-                    )
-                {
-                    forma_write_workspace_file(&out_abs, &png_bytes).map_err(|e| {
-                        json!({ "ok": false, "errorCode": "WRITE_ERROR", "error": e, "outputPath": rel })
-                    })?;
-                    out.push(json!({
-                        "outputPath": rel,
-                        "format": "png",
-                        "bytes": png_bytes.len(),
-                        "scene": true,
-                        "previewRenderer": "mtoon_gpu_rigged_glb",
-                    }));
-                    continue;
-                }
-            }
-        }
         if fmt == "blend" {
             let n = sess
                 .export_blend_to_path(part, is_scene, &out_abs)
@@ -1409,7 +831,7 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
             "error": "`universal_build` requires `constructionIr` JSON object."
         });
     };
-    let ir: crate::studio::universal_construction::ConstructionIr =
+    let ir: crate::engine::universal_construction::ConstructionIr =
         match serde_json::from_value(raw_ir.clone()) {
             Ok(v) => v,
             Err(e) => {
@@ -1421,7 +843,7 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
             }
         };
 
-    let (build, session) = match crate::studio::universal_construction::plan_and_build(&ir) {
+    let (build, session) = match crate::engine::universal_construction::plan_and_build(&ir) {
         Ok(pair) => pair,
         Err(e) => {
             return json!({
@@ -1460,7 +882,7 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
                         .and_then(|p| std::fs::read_to_string(p).ok())
                 })
             });
-            crate::studio::unified_scene::UnifiedScene::from_construction_ir_with_auto_rig_and_materials(
+            crate::engine::unified_scene::UnifiedScene::from_construction_ir_with_auto_rig_and_materials(
                 &ir,
                 inline_mat_doc.as_deref(),
             )
@@ -1510,220 +932,89 @@ fn execute_universal_build_action(workspace_dir: &str, args: &Value) -> Value {
     })
 }
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[tokio::test]
-    async fn rig_studio_tool_executes_presets_preview_qa_and_blocks_traversal() {
-        let tmp = std::env::temp_dir().join(format!("aetheria_render_tool_test_{}", now_ms()));
-        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
-        let ws = tmp.to_string_lossy().to_string();
-
-        let presets = execute_rig_studio(&ws, &json!({ "action": "presets" })).await;
-        assert_eq!(presets["ok"], true);
-        assert!(presets["characterAuthoring"]
-            .as_str()
-            .is_some_and(|s| s.contains("UnifiedScene")));
-        assert!(presets["stages"]
-            .as_array()
-            .is_some_and(|a| !a.is_empty()));
-        assert!(presets["fcurvePresets"]
-            .as_array()
-            .is_some_and(|a| a.len() >= 6));
-
-        let desc = execute_rig_studio(&ws, &json!({ "action": "describe" })).await;
-        assert_eq!(desc["ok"], true);
-        assert_eq!(
-            desc["controlChannels"]["channels"]
-                .as_array()
-                .map(|a| a.len()),
-            Some(33)
-        );
-        assert_eq!(desc["controlRigRanges"]["jumpHeight"], json!([0.0, 2.0]));
-
-        let clips = execute_rig_studio(&ws, &json!({ "action": "list_clips" })).await;
-        assert_eq!(clips["ok"], true);
-        assert!(clips["clips"].as_array().is_some_and(|a| a.len() >= 7));
-        let clips_str = clips.to_string();
-        assert!(
-            !clips_str.contains(".bvh"),
-            "LLM view must never expose raw .bvh paths"
-        );
-
-        // Write valid 9:16 rig-film.json inside temp workspace
-        let mut spec = aetheria_render::demo_12s_film_spec();
-        spec.width = 540;
-        spec.height = 960;
-        spec.anime_stepped_fps = Some(12);
-        std::fs::write(
-            tmp.join("rig-film.json"),
-            serde_json::to_string_pretty(&spec).expect("json"),
-        )
-        .expect("write spec");
-
-        let prev =
-            execute_rig_studio(&ws, &json!({ "action": "preview", "timestamps": [0.5] })).await;
-        assert_eq!(prev["ok"], true, "preview failed: {:?}", prev);
-        assert_eq!(prev["_vision_images"].as_array().map(|a| a.len()), Some(1));
-        assert!(tmp
-            .join(".aetheria/rig-preview/rig_preview_0.png")
-            .is_file());
-
-        let dp = execute_rig_studio(&ws, &json!({ "action": "design_preview" })).await;
-        assert_eq!(dp["ok"], true);
-        assert_eq!(dp["qaV2"]["schema"], "aetheria.channel_qa.v1");
-
-        let qa = execute_rig_studio(&ws, &json!({ "action": "qa" })).await;
-        assert_eq!(qa["ok"], true, "qa failed: {:?}", qa);
-        assert_eq!(qa["report"]["schema"], "aetheria.rig_qa.v1");
-        assert_eq!(qa["qaV2"]["schema"], "aetheria.channel_qa.v1");
-        assert!(tmp.join("output/rig-qa-strip.png").is_file());
-
-        // Unknown clip_id must be rejected cleanly by [CHECK]
-        let mut bad_clip_spec = aetheria_render::demo_12s_film_spec();
-        bad_clip_spec.timeline[0].clip_id = Some("wild_unknown_backflip".to_string());
-        std::fs::write(
-            tmp.join("bad-clip.json"),
-            serde_json::to_string(&bad_clip_spec).expect("json"),
-        )
-        .expect("write bad spec");
-        let bad_clip =
-            execute_rig_studio(&ws, &json!({ "action": "qa", "specPath": "bad-clip.json" })).await;
-        assert_eq!(bad_clip["ok"], false);
-        assert!(bad_clip["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("[CHECK]"));
-
-        // Path traversal must be rejected cleanly
-        let bad = execute_rig_studio(
-            &ws,
-            &json!({ "action": "preview", "specPath": "../../outside.json" }),
-        )
-        .await;
-        assert_eq!(bad["ok"], false);
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
-    #[tokio::test]
-    async fn m2_and_m3_describe_intent_and_tolerant_patch_e2e_twice() {
-        let tmp = std::env::temp_dir().join("aetheria_p23_rig_studio_e2e");
-        let _ = std::fs::remove_dir_all(&tmp);
-        std::fs::create_dir_all(&tmp).expect("mkdir tmp");
-        let ws = tmp.to_string_lossy().to_string();
-
-        for topic in ["recipes", "channels", "semantics", "errors"] {
-            let td =
-                execute_rig_studio(&ws, &json!({ "action": "describe", "topic": topic })).await;
-            assert_eq!(td["ok"], true, "topic {topic} failed: {td:?}");
-            assert!(td.to_string().len() <= 2048, "topic {topic} exceeded 2 KiB");
-        }
-        let bad_topic =
-            execute_rig_studio(&ws, &json!({ "action": "describe", "topic": "nope" })).await;
-        assert_eq!(bad_topic["ok"], false);
-        assert!(bad_topic["error"]
-            .as_str()
-            .unwrap_or("")
-            .contains("[CHECK]"));
-
-        for pass_idx in 0..2 {
-            // M2 pass + M2 fail
-            std::fs::write(
-                tmp.join("ok-wave.json"),
-                r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","intent":[{"recipe":"wave","params":{"side":"right","intensity":0.7}}]}]}"#,
-            ).unwrap();
-            let ok_dp = execute_rig_studio(
-                &ws,
-                &json!({ "action": "design_preview", "specPath": "ok-wave.json" }),
-            )
-            .await;
-            assert_eq!(ok_dp["ok"], true, "run {pass_idx}: {ok_dp:?}");
-            assert!(ok_dp["digest"].as_str().unwrap_or("").contains("wave("));
-
-            std::fs::write(
-                tmp.join("bad-param.json"),
-                r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","intent":[{"recipe":"wave","params":{"intensity":9.0}}]}]}"#,
-            ).unwrap();
-            let bad_dp = execute_rig_studio(
-                &ws,
-                &json!({ "action": "design_preview", "specPath": "bad-param.json" }),
-            )
-            .await;
-            assert_eq!(bad_dp["ok"], false);
-            assert!(bad_dp["error"].as_str().unwrap_or("").contains("[CHECK]"));
-            assert!(!bad_dp["suggestions"].as_array().unwrap().is_empty());
-
-            // M3 fail -> apply RFC 6902 patch -> pass
-            let broken_raw = r#"{"actors":[{"id":"hero","preset":"aria"}],"timeline":[{"t":[0,2],"actor":"hero","yawTO":45.0,"intent":[{"recipe":"wve"}]}]}"#;
-            std::fs::write(tmp.join("typo.json"), broken_raw).unwrap();
-            let fail_dp = execute_rig_studio(
-                &ws,
-                &json!({ "action": "design_preview", "specPath": "typo.json" }),
-            )
-            .await;
-            assert_eq!(fail_dp["ok"], false);
-            assert!(!fail_dp["unknownKeys"].as_array().unwrap().is_empty());
-            let mut doc: Value = serde_json::from_str(broken_raw).unwrap();
-            let mut ops: Vec<aetheria_render::intent_feedback::Rfc6902Op> = Vec::new();
-            for item in fail_dp["unknownKeys"].as_array().unwrap() {
-                if let Ok(p) = serde_json::from_value::<
-                    Vec<aetheria_render::intent_feedback::Rfc6902Op>,
-                >(item["patch"].clone())
-                {
-                    ops.extend(p);
-                }
-            }
-            for item in fail_dp["suggestions"].as_array().unwrap() {
-                if let Ok(p) = serde_json::from_value::<
-                    Vec<aetheria_render::intent_feedback::Rfc6902Op>,
-                >(item["patch"].clone())
-                {
-                    ops.extend(p);
-                }
-            }
-            aetheria_render::intent_feedback::apply_rfc6902_patch(&mut doc, &ops).unwrap();
-            std::fs::write(
-                tmp.join("fixed.json"),
-                serde_json::to_string_pretty(&doc).unwrap(),
-            )
-            .unwrap();
-            let fixed_dp = execute_rig_studio(
-                &ws,
-                &json!({ "action": "design_preview", "specPath": "fixed.json" }),
-            )
-            .await;
-            assert_eq!(fixed_dp["ok"], true, "fixed run {pass_idx}: {fixed_dp:?}");
-            assert!(fixed_dp["digest"]
-                .as_str()
-                .unwrap_or("")
-                .contains("yawTo=45deg"));
-        }
-
-        let _ = std::fs::remove_dir_all(&tmp);
-    }
-
     #[tokio::test]
     async fn rig_studio_unified_character_action_builds_from_prompt_and_exports_glb() {
         let tmp = std::env::temp_dir().join(format!("aetheria_unified_tool_{}", now_ms()));
         let _ = std::fs::create_dir_all(&tmp);
         let ws = tmp.to_string_lossy().to_string();
 
-        let out = execute_rig_studio(
+        // 1. Prompt-only without `constructionIr` and without `useDemoFixture: true` must fail cleanly
+        let rejected = execute_rig_studio(
             &ws,
             &json!({
                 "action": "unified_character",
+                "prompt": "knight walking forward",
+                "bakeMaterials": false
+            }),
+        )
+        .await;
+        assert_eq!(rejected["ok"], false, "prompt-only without constructionIr must be rejected: {rejected:?}");
+        assert_eq!(rejected["errorCode"], "MISSING_CONSTRUCTION_IR");
+
+        // 2. Production build with explicit `constructionIr` + `prompt` succeeds and exports custom GLB
+        let out_custom = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "unified_character",
+                "objectId": "automaton_unit",
+                "constructionIr": {
+                    "objectId": "automaton_unit",
+                    "description": "2-part articulated automaton",
+                    "unit": "m",
+                    "materials": {
+                        "steel": { "color": [0.62, 0.66, 0.72], "metallic": 0.8, "roughness": 0.3 }
+                    },
+                    "components": [
+                        {
+                            "id": "chassis",
+                            "role": "torso",
+                            "geometry": { "kind": "primitive", "primitive": "box", "dims": [0.40, 0.28, 0.55] },
+                            "placement": { "mode": "absolute", "position": [0.0, 0.0, 0.60] },
+                            "material": "steel",
+                            "rigGroup": "spine"
+                        },
+                        {
+                            "id": "sensor_head",
+                            "role": "head",
+                            "parent": "chassis",
+                            "geometry": { "kind": "primitive", "primitive": "sphere", "dims": [0.22, 0.22, 0.22], "segments": 12 },
+                            "placement": { "mode": "onTopOf", "target": "chassis", "gap": 0.02 },
+                            "material": "steel",
+                            "rigGroup": "head"
+                        }
+                    ]
+                },
+                "prompt": "walking forward, stopping, looking around",
+                "bakeMaterials": false,
+                "outputPath": "exports/automaton.glb"
+            }),
+        )
+        .await;
+        assert_eq!(out_custom["ok"], true, "unified_character custom IR output: {out_custom:?}");
+        assert!(out_custom["sceneId"].as_str().unwrap_or("").starts_with("uscene_"));
+        assert_eq!(out_custom["entityCount"].as_u64().unwrap_or(0), 2);
+        assert_eq!(out_custom["rigHygiene"]["passed"], true);
+        assert!(tmp.join("exports/automaton.glb").exists());
+
+        // 3. Explicit opt-in demo fixture (`useDemoFixture: true`) still works for demos/benchmarks
+        let out_demo = execute_rig_studio(
+            &ws,
+            &json!({
+                "action": "unified_character",
+                "useDemoFixture": true,
                 "prompt": "knight in blue cloak walking forward, stopping, looking around, and raising hand",
                 "bakeMaterials": false,
                 "outputPath": "exports/knight.glb"
             }),
         )
         .await;
-        assert_eq!(out["ok"], true, "unified_character output: {out:?}");
-        assert!(out["sceneId"].as_str().unwrap_or("").starts_with("uscene_"));
-        assert!(out["entityCount"].as_u64().unwrap_or(0) >= 17);
-        assert_eq!(out["rigHygiene"]["passed"], true);
+        assert_eq!(out_demo["ok"], true, "unified_character demo output: {out_demo:?}");
+        assert!(out_demo["entityCount"].as_u64().unwrap_or(0) >= 17);
+        assert_eq!(out_demo["rigHygiene"]["passed"], true);
         assert!(tmp.join("exports/knight.glb").exists());
 
         let _ = std::fs::remove_dir_all(&tmp);
@@ -1732,9 +1023,11 @@ mod tests {
 
 fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value {
     use crate::paths::gen_id;
-    use crate::studio::unified_scene::{CharacterActionSequence, UnifiedScene};
+    use crate::engine::demo_fixtures::build_canonical_humanoid_fixture;
+    use crate::engine::unified_scene::{CharacterActionSequence, UnifiedScene};
     use crate::studio::unified_scene_bridge::register_unified_scene;
-    use crate::studio::universal_construction::ConstructionIr;
+    use crate::engine::universal_construction::grammar::validate_and_order_ir;
+    use crate::engine::universal_construction::ConstructionIr;
     use aetheria_render::parametric::hullyeah_bridge::ConditioningOp;
 
     let object_id = forma_str_arg(args, "objectId")
@@ -1743,6 +1036,10 @@ fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value 
         .to_string();
     let material_doc = forma_str_arg(args, "materialDoc");
     let prompt = forma_str_arg(args, "prompt");
+    let use_demo_fixture = args
+        .get("useDemoFixture")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
 
     let (mut scene, planned_seq) = if let Some(raw_ir) = args.get("constructionIr") {
         let ir: ConstructionIr = match serde_json::from_value(raw_ir.clone()) {
@@ -1755,27 +1052,38 @@ fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value 
                 });
             }
         };
+        if let Err(e) = validate_and_order_ir(&ir) {
+            return json!({
+                "ok": false,
+                "errorCode": "INVALID_CONSTRUCTION_IR",
+                "error": e
+            });
+        }
         match UnifiedScene::from_construction_ir_with_auto_rig_and_materials(&ir, material_doc) {
-            Ok(s) => (s, None),
+            Ok(s) => {
+                let seq = prompt.map(|p| UnifiedScene::parse_action_sequence_from_prompt(p, &s.object_id));
+                (s, seq)
+            }
             Err(e) => return json!({ "ok": false, "error": e }),
         }
-    } else if let Some(p) = prompt {
-        match UnifiedScene::build_canonical_humanoid(&object_id) {
-            Ok(s) => (
-                s,
-                Some(UnifiedScene::parse_action_sequence_from_prompt(p, &object_id)),
-            ),
+    } else if use_demo_fixture {
+        match build_canonical_humanoid_fixture(&object_id) {
+            Ok(s) => {
+                let seq = prompt.map(|p| UnifiedScene::parse_action_sequence_from_prompt(p, &s.object_id));
+                (s, seq)
+            }
             Err(e) => return json!({ "ok": false, "error": e }),
         }
     } else {
-        match UnifiedScene::build_canonical_humanoid(&object_id) {
-            Ok(s) => (s, None),
-            Err(e) => return json!({ "ok": false, "error": e }),
-        }
+        return json!({
+            "ok": false,
+            "errorCode": "MISSING_CONSTRUCTION_IR",
+            "error": "[CHECK] `unified_character` requires a valid `constructionIr` (silent hardcoded canonical humanoid fallback is disabled; pass `useDemoFixture: true` only for explicit demo/benchmark fixtures)."
+        });
     };
 
     if let Some(doc) = material_doc {
-        if args.get("constructionIr").is_none() {
+        if args.get("constructionIr").is_none() && use_demo_fixture {
             if let Err(e) = scene.set_material_doc(doc) {
                 return json!({ "ok": false, "error": e });
             }

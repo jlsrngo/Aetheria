@@ -8,7 +8,7 @@ pub use super::render_command::{
     optimal_render_concurrency, resolve_render_output_path, RenderOptions, DEFAULT_COMPOSITION,
 };
 use crate::session::message::emit_event;
-use crate::studio::html_renderer::{render_active_html_film, HtmlRenderParams};
+use crate::film::html_renderer::{render_active_html_film, HtmlRenderParams};
 
 pub fn render_video_tool_definition() -> Value {
     json!({
@@ -138,7 +138,7 @@ pub async fn execute_render_video_with_progress(
     match result {
         Ok(done) => {
             let final_output = done.output_path.to_string_lossy().to_string();
-            crate::studio::compositions::register_rendered_composition(
+            crate::film::compositions::register_rendered_composition(
                 composition_id,
                 Some(&final_output),
             );

@@ -1,10 +1,10 @@
-//! Cross-Domain Universal Motion Interpreter (`aetheria-motion` -> `aetheria-render` & HTML5/`window.AM` Studio).
+//! Cross-Domain Universal Motion Interpreter (`motion-core` -> HTML5/`window.AM` 2D/SVG Film).
 //!
 //! Parses & validates `aetheria.universal-motion/v1` JSON, evaluates frames through
-//! `UniversalMotionRuntime`, routes `Rig`/`Object`/`Camera` to `aetheria-render` (`RigFilmSpec`),
-//! and compiles `Html2d`/`Svg`/`Text`/`Shape`/`Effects` into synchronized `film.json` + `index.html` + `script/scene1.js`.
+//! `UniversalMotionRuntime`, and compiles `Html2d`/`Svg`/`Text`/`Shape`/`Effects` into
+//! synchronized `film.json` + `index.html` + `script/scene1.js`. (3D scenes run exclusively
+//! through `crate::engine::unified_scene::UnifiedScene`.)
 
-use aetheria_render::universal_motion_to_rig_film;
 use axum::{
     extract::Query,
     http::{HeaderMap, StatusCode},
@@ -20,8 +20,8 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 
 use crate::paths::contains_path;
-use crate::studio::motion::resolve_active_dir_from_request;
-use crate::studio::project_registry::resolve_active_film_root;
+use crate::film::motion::resolve_active_dir_from_request;
+use crate::film::project_registry::resolve_active_film_root;
 use crate::tool::path_guard::resolve_isolated_path;
 
 #[derive(Debug, Deserialize)]
@@ -327,21 +327,9 @@ pub fn compile_universal_motion_to_workspace(
     std::fs::write(&universal_json_path, u_bytes)
         .map_err(|e| format!("Failed to write universal-motion.json: {e}"))?;
 
-    let has_rig_or_3d = !doc.actors.is_empty()
-        || doc
-            .objects
-            .iter()
-            .any(|o| o.domain == UniversalDomain::Object);
-    let rig_film_path = if has_rig_or_3d {
-        let rig_spec = universal_motion_to_rig_film(&doc, width.max(320), height.max(320))?;
-        let p = proj_dir.join("rig-film.json");
-        let r_bytes = serde_json::to_vec_pretty(&rig_spec)
-            .map_err(|e| format!("Serialize rig-film error: {e}"))?;
-        std::fs::write(&p, r_bytes).map_err(|e| format!("Failed to write rig-film.json: {e}"))?;
-        Some(p.to_string_lossy().to_string())
-    } else {
-        None
-    };
+    // 3D Rig/Object scenes run exclusively through `crate::engine::unified_scene::UnifiedScene`;
+    // legacy `rig-film.json` generation has been retired.
+    let rig_film_path: Option<String> = None;
 
     let script_path = proj_dir.join("script").join("scene1.js");
     std::fs::write(&script_path, generate_html2d_scene_js(&doc))
@@ -522,10 +510,10 @@ mod tests {
             1280,
         )
         .expect("compile multi-domain doc");
-        assert!(res
-            .rig_film_path
-            .as_ref()
-            .is_some_and(|p| PathBuf::from(p).exists()));
+        assert!(
+            res.rig_film_path.is_none(),
+            "legacy rig-film.json export is retired; 3D scenes execute via UnifiedScene"
+        );
         assert!(PathBuf::from(&res.film_json_path).exists());
         assert!(PathBuf::from(&res.index_html_path).exists());
         assert!(PathBuf::from(&res.script_path).exists());

@@ -3,9 +3,9 @@
 //! `.aetheria/reference-library.json`, and workspace diagnostics without duplicating persistence.
 
 use crate::paths::{contains_path, now_ms};
-use crate::studio::film_inspector::inspect_workspace_film;
-use crate::studio::motion::resolve_active_html_film_path;
-use crate::studio::project_registry::{list_studio_projects, resolve_active_film_root};
+use crate::film::film_inspector::inspect_workspace_film;
+use crate::film::motion::resolve_active_html_film_path;
+use crate::film::project_registry::{list_studio_projects, resolve_active_film_root};
 use crate::tool::film_state::collect_film_scene_progress;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};

@@ -571,8 +571,8 @@ pub async fn format_ffmpeg_failure(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::film_inspector::FilmSceneSpec;
-    use crate::studio::motion_linter::FilmLintReport;
+    use crate::film::film_inspector::FilmSceneSpec;
+    use crate::film::motion_linter::FilmLintReport;
 
     fn sample_meta() -> FilmMeta {
         FilmMeta {

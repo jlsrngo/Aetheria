@@ -283,7 +283,7 @@ fn process_attached_files_inner(
                 if is_standalone_html_or_svg_attachment(&lower_name, uri, mime) {
                     let (target_prefix, target_dir) = if !workspace_dir.trim().is_empty() {
                         let ws_path = Path::new(workspace_dir);
-                        let state = crate::studio::project_registry::list_studio_projects(ws_path);
+                        let state = crate::film::project_registry::list_studio_projects(ws_path);
                         match state.active_project {
                             Some(slug) => (
                                 format!("projects/{}/", slug),
@@ -295,7 +295,7 @@ fn process_attached_files_inner(
                         (String::new(), PathBuf::from("."))
                     };
                     let pre_extracted = if !workspace_dir.trim().is_empty() {
-                        crate::studio::stage_extractor::extract_and_write_uploaded_stage(
+                        crate::film::stage_extractor::extract_and_write_uploaded_stage(
                             workspace_dir,
                             &target_dir,
                             &decoded_text,

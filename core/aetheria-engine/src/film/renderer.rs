@@ -2,7 +2,7 @@
 
 use super::html_renderer::{render_active_html_film, HtmlRenderParams};
 use super::motion::resolve_active_dir_from_request;
-use super::types::{ProgressQuery, RenderJob, RenderMediaPayload};
+use crate::studio::types::{ProgressQuery, RenderJob, RenderMediaPayload};
 use crate::paths::{gen_id, now_ms};
 use axum::{extract::Query, http::HeaderMap, response::IntoResponse, Json};
 use serde_json::json;

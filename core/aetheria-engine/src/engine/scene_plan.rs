@@ -3,7 +3,7 @@
 //! Compiles LLM concept plans (`beats[]`, actors, props, camera, `physics_intent`, `recipe` intents)
 //! losslessly into `UniversalMotionDoc` without fabricating undeclared actors, positions, or actions.
 
-use crate::studio::physics_bridge::evaluate_intent_with_shared_cache;
+use crate::engine::physics_bridge::evaluate_intent_with_shared_cache;
 use motion_core::{
     validate_universal_motion_doc, MotionExtensionsSpec, TransformSpec, UniversalAction,
     UniversalActor, UniversalCamera, UniversalDomain, UniversalMotionDoc, UniversalObject,

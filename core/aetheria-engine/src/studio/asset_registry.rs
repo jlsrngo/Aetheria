@@ -456,7 +456,7 @@ pub fn inspect_asset_file(
         .unwrap_or_else(default_pivot);
 
     let vfp = if valid && (kind == "raster" || kind == "raster_cutout") {
-        crate::studio::visual_hash::compute_visual_fingerprint_bytes(&bytes)
+        crate::film::visual_hash::compute_visual_fingerprint_bytes(&bytes)
     } else {
         None
     };
@@ -685,7 +685,7 @@ fn resolve_asset_film_root(workspace_dir: Option<&str>) -> Result<PathBuf, Strin
         {
             return Ok(candidate);
         }
-        if let Some(html_path) = super::motion::resolve_active_html_film_path(Some(&norm)) {
+        if let Some(html_path) = crate::film::motion::resolve_active_html_film_path(Some(&norm)) {
             if let Some(parent) = html_path.parent() {
                 if !is_forbidden_asset_root(parent) {
                     return Ok(parent.to_path_buf());
@@ -694,7 +694,7 @@ fn resolve_asset_film_root(workspace_dir: Option<&str>) -> Result<PathBuf, Strin
         }
         return Ok(candidate);
     }
-    let resolved = super::motion::resolve_active_html_film_path(None)
+    let resolved = crate::film::motion::resolve_active_html_film_path(None)
         .and_then(|p| p.parent().map(Path::to_path_buf))
         .ok_or_else(|| "No active HTML motion film project found.".to_string())?;
     if is_forbidden_asset_root(&resolved) {

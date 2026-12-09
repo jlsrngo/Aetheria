@@ -1,7 +1,7 @@
 //! Unified Multi-Strategy Reference Search (`search_references`) Combining Text + Visual Hash (`Pilar 15` — Fase 6).
 
 use crate::paths::{contains_path, resolve_workspace_root};
-use crate::studio::visual_hash::{
+use crate::film::visual_hash::{
     compute_visual_fingerprint_bytes, visual_similarity, VisualFingerprint,
 };
 use crate::tool::path_guard::resolve_isolated_path;

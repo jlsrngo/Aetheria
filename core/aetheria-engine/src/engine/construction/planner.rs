@@ -6,11 +6,11 @@
 //! `KernelProfile::Enhanced`, verifies geometry quality (`GeometryQualityReport`) and semantic
 //! constraints (contact, grounding, symmetry, proportion ratios), and optionally exports GLB.
 
-use crate::studio::universal_construction::grammar::{
+use crate::engine::universal_construction::grammar::{
     emit_geometry_expr, emit_material_stage, emit_modifier_stage_opt,
     materialize_direct_geometry_intent, validate_and_order_ir,
 };
-use crate::studio::universal_construction::ir::{
+use crate::engine::universal_construction::ir::{
     ConditioningStage, ConstructionIr, ModifierOp, SemanticConstraint, SpatialRelation,
 };
 use aetheria_render::parametric::forma_bridge::FormaSceneSession;

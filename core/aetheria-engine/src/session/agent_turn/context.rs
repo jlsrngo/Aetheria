@@ -117,7 +117,7 @@ pub fn should_inject_am_api_reference(
     }
     if !workspace_dir.trim().is_empty() {
         if let Some(html_path) =
-            crate::studio::motion::resolve_active_html_film_path(Some(workspace_dir))
+            crate::film::motion::resolve_active_html_film_path(Some(workspace_dir))
         {
             if let Ok(html) = std::fs::read_to_string(&html_path) {
                 if html.to_ascii_lowercase().contains("aetheria-motion.js") {

@@ -142,7 +142,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
     if action == "discover_capabilities" {
         return json!({
             "success": true,
-            "catalog": crate::studio::motion_registry::discover_motion_engines().describe_capabilities_json(),
+            "catalog": crate::engine::motion_registry::discover_motion_engines().describe_capabilities_json(),
         });
     }
 
@@ -150,14 +150,14 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
         let Some(intent_val) = arguments.get("intent").cloned() else {
             return json!({ "success": false, "error": "[CHECK] Parameter 'intent' (SceneMotionIntent) is required for action='orchestrate'" });
         };
-        let intent: crate::studio::feature_selector::SceneMotionIntent =
+        let intent: crate::engine::feature_selector::SceneMotionIntent =
             match serde_json::from_value(intent_val) {
                 Ok(i) => i,
                 Err(e) => {
                     return json!({ "success": false, "error": format!("[CHECK] Invalid intent: {e}") })
                 }
             };
-        let req = crate::studio::motion_orchestrator::OrchestrateMotionRequest {
+        let req = crate::engine::motion_orchestrator::OrchestrateMotionRequest {
             intent,
             duration_sec: arguments
                 .get("durationSec")
@@ -184,7 +184,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
                 .get("height")
                 .and_then(Value::as_u64)
                 .unwrap_or(1920) as u32;
-            match crate::studio::motion_orchestrator::orchestrate_and_compile_to_workspace(
+            match crate::engine::motion_orchestrator::orchestrate_and_compile_to_workspace(
                 workspace_dir,
                 project,
                 req,
@@ -199,7 +199,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
                 Err(e) => json!({ "success": false, "error": e }),
             }
         } else {
-            match crate::studio::motion_orchestrator::orchestrate_motion(req) {
+            match crate::engine::motion_orchestrator::orchestrate_motion(req) {
                 Ok(orchestrated) => json!({ "success": true, "orchestrated": orchestrated }),
                 Err(e) => json!({ "success": false, "error": e }),
             }
@@ -219,16 +219,16 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
                 "schemaVersion": doc.schema_version,
                 "duration": doc.duration,
                 "fps": doc.fps,
-                "domains": crate::studio::universal_interpreter::domain_summary(&doc),
+                "domains": crate::film::universal_interpreter::domain_summary(&doc),
             }),
             Err(e) => json!({ "success": false, "error": e }),
         },
         "evaluate" => {
             let t = arguments.get("t").and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            match crate::studio::universal_interpreter::evaluate_universal_motion_json(doc_val, t) {
+            match crate::film::universal_interpreter::evaluate_universal_motion_json(doc_val, t) {
                 Ok((doc, snapshot)) => json!({
                     "success": true,
-                    "domains": crate::studio::universal_interpreter::domain_summary(&doc),
+                    "domains": crate::film::universal_interpreter::domain_summary(&doc),
                     "snapshot": snapshot,
                 }),
                 Err(e) => json!({ "success": false, "error": e }),
@@ -244,7 +244,7 @@ pub fn execute_universal_motion(workspace_dir: &str, arguments: &Value) -> Value
                 .get("height")
                 .and_then(Value::as_u64)
                 .unwrap_or(1920) as u32;
-            match crate::studio::universal_interpreter::compile_universal_motion_to_workspace(
+            match crate::film::universal_interpreter::compile_universal_motion_to_workspace(
                 workspace_dir,
                 project,
                 doc_val,

@@ -663,7 +663,7 @@ pub fn resolve_coordinator_profile(
                     || history_used_video_tools(history)
                     || history_has_video_user_turn(history))));
 
-    if crate::studio::project_registry::is_hypothetical_or_planning_question(prompt_text) {
+    if crate::film::project_registry::is_hypothetical_or_planning_question(prompt_text) {
         return ToolProfile::GeneralChat;
     }
 

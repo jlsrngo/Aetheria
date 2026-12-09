@@ -4,7 +4,7 @@
 //! 100% of 3D Forma -> Rig -> Motion -> Skinning -> Material evaluation to the single
 //! authoritative [`UnifiedScene`] runtime (`docs/RUNTIME-AUTHORITY.md`).
 
-use crate::studio::unified_scene::UnifiedScene;
+use crate::engine::unified_scene::UnifiedScene;
 use axum::{http::StatusCode, response::IntoResponse, Json};
 use forma_lang::SPEC_PIPE_GBNF;
 use material_lang::SPEC_MATERIAL_GBNF;

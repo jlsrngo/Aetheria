@@ -12,7 +12,7 @@ use tokio::process::Command;
 
 use crate::paths::{contains_path, project_root};
 use crate::session::message::emit_event;
-use crate::studio::project_registry::{
+use crate::film::project_registry::{
     create_studio_project, resolve_active_project_or_film_root, PROJECTS_DIR_NAME,
 };
 

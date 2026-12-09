@@ -2,7 +2,7 @@
 
 use super::film_inspector::inspect_workspace_film;
 use super::motion::resolve_film_html_in_dir;
-use super::types::CompositionPreset;
+use crate::studio::types::CompositionPreset;
 use serde_json::json;
 use std::path::Path;
 

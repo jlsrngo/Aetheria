@@ -177,7 +177,7 @@ pub fn evaluate_film_qc(
     // Level 1b: Validate shot-level UniversalMotionDoc through Unified Motion Coordinator
     for shot in &bundle.shots {
         if let Some(ref um_doc) = shot.universal_motion {
-            if let Err(err) = super::motion_orchestrator::validate_orchestrated_doc(um_doc) {
+            if let Err(err) = crate::engine::motion_orchestrator::validate_orchestrated_doc(um_doc) {
                 defects.push(FilmQcDefect {
                     level: FilmQcLevel::Animation,
                     severity: "error".into(),
@@ -394,7 +394,7 @@ pub fn evaluate_film_qc(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::film_project::tests::sample_two_scene_four_shot_bundle;
+    use crate::film::film_project::tests::sample_two_scene_four_shot_bundle;
 
     fn write_test_wav(path: &Path, amp: f64, sr: u32, dur_sec: f64) {
         if let Some(p) = path.parent() {

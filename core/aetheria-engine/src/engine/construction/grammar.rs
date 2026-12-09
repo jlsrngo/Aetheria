@@ -4,7 +4,7 @@
 //! relational placement, and material assignment into deterministic, valid **Forma-Pipe** code.
 //! Zero hardcoded per-object templates; works identically across all 3D domains.
 
-use crate::studio::universal_construction::ir::{
+use crate::engine::universal_construction::ir::{
     BooleanOpKind, ConstructionIr, GeometryIntent, LoftSectionSpec, MaterialSpec, ModifierOp,
     PrimitiveKind, SpatialRelation,
 };

@@ -4,8 +4,8 @@
 //! rather than volatile LLM `todowrite` lists.
 
 use crate::paths::{contains_path, now_ms};
-use crate::studio::film_inspector::inspect_workspace_film;
-use crate::studio::motion::resolve_active_html_film_path;
+use crate::film::film_inspector::inspect_workspace_film;
+use crate::film::motion::resolve_active_html_film_path;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -190,13 +190,13 @@ fn collect_scene_specs(film_dir: &Path) -> Option<Vec<(String, String)>> {
             .into_iter()
             .filter(|rel| {
                 !rel.eq_ignore_ascii_case("script/aetheria-motion.js")
-                    && !crate::studio::builtin_runtime::is_builtin_post_path(rel)
-                    && !crate::studio::builtin_runtime::is_builtin_stage_path(rel)
-                    && !crate::studio::builtin_runtime::is_builtin_tracks_path(rel)
-                    && !crate::studio::builtin_runtime::is_builtin_behaviors_path(rel)
-                    && !crate::studio::builtin_runtime::is_builtin_shapes_text_path(rel)
-                    && !crate::studio::builtin_runtime::is_builtin_story_camera_path(rel)
-                    && !crate::studio::builtin_runtime::is_builtin_three_path(rel)
+                    && !crate::film::builtin_runtime::is_builtin_post_path(rel)
+                    && !crate::film::builtin_runtime::is_builtin_stage_path(rel)
+                    && !crate::film::builtin_runtime::is_builtin_tracks_path(rel)
+                    && !crate::film::builtin_runtime::is_builtin_behaviors_path(rel)
+                    && !crate::film::builtin_runtime::is_builtin_shapes_text_path(rel)
+                    && !crate::film::builtin_runtime::is_builtin_story_camera_path(rel)
+                    && !crate::film::builtin_runtime::is_builtin_three_path(rel)
             })
             .collect();
         if !meta.scenes.is_empty() && !script_srcs.is_empty() {
@@ -267,7 +267,7 @@ pub fn record_preview_state(film_dir: &Path, runtime_errors_count: usize) {
                 };
                 if !name.ends_with(".js")
                     || name.eq_ignore_ascii_case("aetheria-motion.js")
-                    || crate::studio::builtin_runtime::is_vendor_script_name(name)
+                    || crate::film::builtin_runtime::is_vendor_script_name(name)
                 {
                     continue;
                 }

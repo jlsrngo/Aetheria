@@ -492,7 +492,7 @@ fn apply_http_timeline_op(dir: &Path, payload: &TimelineOpPayload) -> axum::resp
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::film_project::tests::sample_two_scene_four_shot_bundle;
+    use crate::film::film_project::tests::sample_two_scene_four_shot_bundle;
 
     #[test]
     fn timeline_ops_undo_redo_and_checkpoint_rollback_work() {

@@ -5,14 +5,19 @@
 //! with strict `contains_path` / `resolve_isolated_path` workspace isolation.
 
 use crate::paths::{contains_path, gen_id, resolve_workspace_root};
-use crate::studio::unified_scene::{
-    BodyCapsuleSummary, BoneKeyframe, CharacterActionKind, CharacterActionSequence,
-    CharacterActionStep, ClothBindingSpec, RenderBackend, UnifiedScene,
+use crate::engine::demo_fixtures::{
+    build_canonical_humanoid_fixture_with_style, default_mvc_action_sequence,
 };
-use crate::studio::universal_construction::ConstructionIr;
+use crate::engine::unified_scene::{
+    BodyCapsuleSummary, BoneKeyframe, CharacterActionSequence, ClothBindingSpec, RenderBackend,
+    UnifiedScene,
+};
+use crate::engine::universal_construction::grammar::validate_and_order_ir;
+use crate::engine::universal_construction::ConstructionIr;
 use crate::tool::path_guard::resolve_isolated_path;
 use aetheria_render::camera::Camera3D;
 use aetheria_render::gltf_model::LoadedGltfModel;
+use aetheria_render::jolteon_bridge::pick_meshes_with_jolteon_bvh;
 use aetheria_render::parametric::hullyeah_bridge::{ConditioningOp, ConditioningProvenance};
 use aetheria_render::renderer::{RenderProfile, RigRenderer};
 use axum::{http::StatusCode, response::IntoResponse, Json};
@@ -48,55 +53,6 @@ fn cached_rig_renderer() -> &'static Mutex<Option<RigRenderer>> {
     RENDERER.get_or_init(|| Mutex::new(None))
 }
 
-fn default_mvc_action_sequence(actor: &str) -> CharacterActionSequence {
-    CharacterActionSequence {
-        actor: actor.to_string(),
-        duration: 4.0,
-        sequence: vec![
-            CharacterActionStep {
-                action: CharacterActionKind::Idle,
-                start: 0.0,
-                end: 0.6,
-                speed: None,
-                direction: None,
-                target_direction: None,
-            },
-            CharacterActionStep {
-                action: CharacterActionKind::Walk,
-                start: 0.6,
-                end: 2.0,
-                speed: Some(1.15),
-                direction: Some([0.0, -1.0, 0.0]),
-                target_direction: None,
-            },
-            CharacterActionStep {
-                action: CharacterActionKind::Stop,
-                start: 2.0,
-                end: 2.5,
-                speed: None,
-                direction: None,
-                target_direction: None,
-            },
-            CharacterActionStep {
-                action: CharacterActionKind::LookAt,
-                start: 2.5,
-                end: 3.2,
-                speed: None,
-                direction: None,
-                target_direction: Some([1.0, 0.0, 0.25]),
-            },
-            CharacterActionStep {
-                action: CharacterActionKind::RaiseHand,
-                start: 3.2,
-                end: 4.0,
-                speed: None,
-                direction: None,
-                target_direction: None,
-            },
-        ],
-    }
-}
-
 fn default_true() -> bool {
     true
 }
@@ -106,8 +62,13 @@ fn default_true() -> bool {
 pub struct UnifiedBuildRequest {
     pub scene_id: Option<String>,
     pub object_id: Option<String>,
-    /// Optional structured `ConstructionIr` planned by AI/user (arbitrary character/creature/prop).
+    /// Required structured `ConstructionIr` planned by AI/user (arbitrary character/creature/prop)
+    /// for production construction. Must be present unless `use_demo_fixture` is explicitly `true`.
     pub construction_ir: Option<ConstructionIr>,
+    /// Explicit opt-in flag (`false` by default) to build the isolated 17-part humanoid demo/benchmark
+    /// fixture when `construction_ir` is omitted. Never enabled silently in production.
+    #[serde(default)]
+    pub use_demo_fixture: bool,
     /// Optional explicit Rig-Lang script used alongside `constructionIr` on the single Universal path.
     pub rig_script: Option<String>,
     /// Optional StylePack ID or workspace `*.style.json` path applied to the scene.
@@ -359,7 +320,7 @@ pub struct UnifiedExportResponse {
 }
 
 fn compute_frame_target_yup(
-    frame: &crate::studio::unified_scene::EvaluatedSceneFrame,
+    frame: &crate::engine::unified_scene::EvaluatedSceneFrame,
 ) -> Vec3 {
     let mut min_v = Vec3::splat(f32::INFINITY);
     let mut max_v = Vec3::splat(f32::NEG_INFINITY);
@@ -452,33 +413,6 @@ fn summarize_entities(scene: &UnifiedScene) -> Vec<UnifiedEntitySummary> {
         .collect()
 }
 
-fn ray_triangle_intersect(orig: Vec3, dir: Vec3, v0: Vec3, v1: Vec3, v2: Vec3) -> Option<f32> {
-    let e1 = v1 - v0;
-    let e2 = v2 - v0;
-    let h = dir.cross(e2);
-    let a = e1.dot(h);
-    if a.abs() < 1e-7 {
-        return None;
-    }
-    let f = 1.0 / a;
-    let s = orig - v0;
-    let u = f * s.dot(h);
-    if !(0.0..=1.0).contains(&u) {
-        return None;
-    }
-    let q = s.cross(e1);
-    let v = f * dir.dot(q);
-    if v < 0.0 || u + v > 1.0 {
-        return None;
-    }
-    let t = f * e2.dot(q);
-    if t > 1e-4 {
-        Some(t)
-    } else {
-        None
-    }
-}
-
 /// `POST /api/studio/unified/build` — Constructs a stateful [`UnifiedScene`] with full
 /// Forma + Hullyeah + BoneDry/RigCore + Motion + Material Core + Jolt + XPBD cloth wiring.
 pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl IntoResponse {
@@ -498,7 +432,10 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
         .to_string();
 
     let result = tokio::task::spawn_blocking(move || -> Result<(UnifiedScene, UnifiedBuildResponse), String> {
+        let is_demo_fixture = req.construction_ir.is_none() && req.use_demo_fixture;
         let (mut scene, planned_seq) = if let Some(ref ir) = req.construction_ir {
+            // Validate ConstructionIr upfront before invoking the Universal planner/Sculta pipeline
+            let _ = validate_and_order_ir(ir)?;
             let mut s = if let Some(ref rs) = req.rig_script.as_deref().map(str::trim).filter(|r| !r.is_empty()) {
                 UnifiedScene::from_universal_scene(
                     ir,
@@ -524,8 +461,8 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
                 .filter(|p| !p.is_empty())
                 .map(|p| UnifiedScene::parse_action_sequence_from_prompt(p, &s.object_id));
             (s, seq)
-        } else {
-            let s = UnifiedScene::build_canonical_humanoid_with_style(
+        } else if req.use_demo_fixture {
+            let s = build_canonical_humanoid_fixture_with_style(
                 &object_id,
                 req.style_pack.as_deref(),
                 None,
@@ -537,9 +474,14 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
                 .filter(|p| !p.is_empty())
                 .map(|p| UnifiedScene::parse_action_sequence_from_prompt(p, &s.object_id));
             (s, seq)
+        } else {
+            return Err(
+                "[CHECK] missing required `constructionIr`: production `/api/studio/unified/build` requires a valid `ConstructionIr` (silent hardcoded canonical humanoid fallback is disabled; pass `useDemoFixture: true` only for explicit demo/benchmark fixtures)."
+                    .to_string(),
+            );
         };
         if let Some(ref mat_doc) = req.material_doc {
-            if req.construction_ir.is_none() {
+            if is_demo_fixture {
                 scene.set_material_doc(mat_doc)?;
             }
         }
@@ -552,11 +494,26 @@ pub async fn handle_unified_build(Json(req): Json<UnifiedBuildRequest>) -> impl 
                 },
             )?;
         }
-        let seq = req
-            .sequence
-            .or(planned_seq)
-            .unwrap_or_else(|| default_mvc_action_sequence(&scene.object_id));
-        let motion_frame_count = scene.apply_character_action_sequence(&seq)?;
+        let (seq, motion_frame_count) = match req.sequence.or(planned_seq) {
+            Some(active_seq) if !active_seq.sequence.is_empty() => {
+                let frames = scene.apply_character_action_sequence(&active_seq)?;
+                (active_seq, frames)
+            }
+            Some(empty_seq) => (empty_seq, 0),
+            None if is_demo_fixture => {
+                let demo_seq = default_mvc_action_sequence(&scene.object_id);
+                let frames = scene.apply_character_action_sequence(&demo_seq)?;
+                (demo_seq, frames)
+            }
+            None => (
+                CharacterActionSequence {
+                    actor: scene.object_id.clone(),
+                    duration: 0.0,
+                    sequence: Vec::new(),
+                },
+                0,
+            ),
+        };
         let baked_material_count = if req.bake_materials {
             if scene.baked_materials.is_empty() {
                 scene.bake_materials()?
@@ -953,38 +910,24 @@ pub async fn handle_unified_pick(Json(req): Json<UnifiedPickRequest>) -> impl In
         let ndc_y = 1.0 - req.v.clamp(0.0, 1.0) * 2.0;
         let ray_dir = (forward + right * (ndc_x * half_w) + up * (ndc_y * half_h)).normalize();
 
-        let mut best_t = f32::INFINITY;
-        let mut best_id: Option<String> = None;
-        for id in &scene.build_order {
-            let Some(part) = frame.parts.get(id) else {
-                continue;
-            };
-            let verts = &part.mesh_data.vertices;
-            for tri in part.mesh_data.indices.chunks_exact(3) {
-                let (a, b, c) = (tri[0] as usize, tri[1] as usize, tri[2] as usize);
-                if a >= verts.len() || b >= verts.len() || c >= verts.len() {
-                    continue;
-                }
-                if let Some(t) = ray_triangle_intersect(
-                    camera.eye,
-                    ray_dir,
-                    Vec3::from_array(verts[a].pos),
-                    Vec3::from_array(verts[b].pos),
-                    Vec3::from_array(verts[c].pos),
-                ) {
-                    if t < best_t {
-                        best_t = t;
-                        best_id = Some(id.clone());
-                    }
-                }
-            }
-        }
-
-        let hit_point = best_id.as_ref().map(|_| (camera.eye + ray_dir * best_t).to_array());
+        let named_meshes: Vec<(&str, &aetheria_render::mesh::MeshData)> = scene
+            .build_order
+            .iter()
+            .filter_map(|id| frame.parts.get(id).map(|p| (id.as_str(), &p.mesh_data)))
+            .collect();
+        let hit = pick_meshes_with_jolteon_bvh(&named_meshes, camera.eye, ray_dir);
+        let (best_id, hit_point, distance) = match hit {
+            Some((id, t)) => (
+                Some(id),
+                Some((camera.eye + ray_dir * t).to_array()),
+                Some(t),
+            ),
+            None => (None, None, None),
+        };
         Ok(UnifiedPickResponse {
             entity_id: best_id,
             hit_point,
-            distance: hit_point.map(|_| best_t),
+            distance,
         })
     })
     .await;
@@ -1144,7 +1087,7 @@ pub async fn handle_unified_edit(Json(req): Json<UnifiedEditRequest>) -> impl In
                 let registry = material_core::PresetRegistry::builtin();
                 if material_lang::eval_material_doc(&mut patch_sys, &registry, &patch_doc.to_string()).is_ok() {
                     if let Ok(Some((mut maps, toon_ov))) =
-                        crate::studio::forma_texture_painter::bake_part_with_material_system(
+                        crate::engine::forma_texture_painter::bake_part_with_material_system(
                             eid,
                             scene.entities.get(eid).and_then(|e| e.rig_group.as_deref()),
                             &poly,
@@ -1397,9 +1340,91 @@ mod tests {
 
     #[tokio::test]
     async fn unified_studio_http_build_evaluate_render_export_and_isolation() {
-        // 1. Build canonical humanoid with Hullyeah conditioning + fast no-bake smoke
+        // 0. Production guard: missing `constructionIr` without `useDemoFixture: true` MUST be rejected
+        // (zero silent fallback to hardcoded canonical humanoid).
+        let missing_ir_payload = serde_json::json!({
+            "objectId": "studio_hero",
+            "conditionTorso": true,
+            "bakeMaterials": false
+        });
+        let (st_missing, _, body_missing) = handle_local_request(
+            "POST",
+            "/api/studio/unified/build",
+            json_auth_headers(),
+            Some(missing_ir_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(
+            st_missing,
+            400,
+            "production build without constructionIr must return 400: {}",
+            String::from_utf8_lossy(&body_missing)
+        );
+        let err_json: serde_json::Value = serde_json::from_slice(&body_missing).unwrap();
+        assert_eq!(err_json["success"], false);
+        assert!(
+            err_json["error"]
+                .as_str()
+                .unwrap_or("")
+                .contains("constructionIr"),
+            "error must explicitly mention missing constructionIr: {err_json}"
+        );
+
+        // 0b. Production build with an explicit non-humanoid ConstructionIr succeeds with exact custom parts
+        // and does NOT inject a default humanoid walk sequence.
+        let custom_ir_payload = serde_json::json!({
+            "objectId": "studio_beacon",
+            "bakeMaterials": false,
+            "constructionIr": {
+                "objectId": "studio_beacon",
+                "description": "Custom 2-part geometric beacon",
+                "unit": "m",
+                "materials": {
+                    "alloy": { "color": [0.7, 0.72, 0.78], "metallic": 0.85, "roughness": 0.25 }
+                },
+                "components": [
+                    {
+                        "id": "base",
+                        "role": "base",
+                        "geometry": { "kind": "primitive", "primitive": "cylinder", "dims": [0.35, 0.35, 0.20], "segments": 16 },
+                        "placement": { "mode": "absolute", "position": [0.0, 0.0, 0.10] },
+                        "material": "alloy",
+                        "rigGroup": "root"
+                    },
+                    {
+                        "id": "spire",
+                        "role": "spire",
+                        "parent": "base",
+                        "geometry": { "kind": "primitive", "primitive": { "cone": { "top_ratio": 0.2 } }, "dims": [0.18, 0.18, 0.75], "segments": 16 },
+                        "placement": { "mode": "onTopOf", "target": "base", "gap": 0.0 },
+                        "material": "alloy",
+                        "rigGroup": "spire"
+                    }
+                ]
+            }
+        });
+        let (st_custom, _, body_custom) = handle_local_request(
+            "POST",
+            "/api/studio/unified/build",
+            json_auth_headers(),
+            Some(custom_ir_payload.to_string().into_bytes()),
+        )
+        .await;
+        assert_eq!(
+            st_custom,
+            200,
+            "custom ConstructionIr build failed: {}",
+            String::from_utf8_lossy(&body_custom)
+        );
+        let custom_json: serde_json::Value = serde_json::from_slice(&body_custom).unwrap();
+        assert_eq!(custom_json["data"]["entities"].as_array().unwrap().len(), 2);
+        assert_eq!(custom_json["data"]["motionFrameCount"].as_u64().unwrap(), 0);
+        assert!(custom_json["data"]["sequence"]["sequence"].as_array().unwrap().is_empty());
+
+        // 1. Explicit opt-in demo fixture (`useDemoFixture: true`) with Hullyeah conditioning + fast no-bake smoke
         let build_payload = serde_json::json!({
             "objectId": "studio_hero",
+            "useDemoFixture": true,
             "conditionTorso": true,
             "bakeMaterials": false
         });

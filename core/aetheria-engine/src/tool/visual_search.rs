@@ -1,7 +1,7 @@
 //! `visual_search` — Zero-ML 256-bit Silhouette + Top-64 Palette Visual Reference Search tool.
 
 use crate::paths::resolve_workspace_root;
-use crate::studio::visual_hash::search_visual_references;
+use crate::film::visual_hash::search_visual_references;
 use crate::tool::path_guard::resolve_isolated_path;
 use serde_json::{json, Value};
 

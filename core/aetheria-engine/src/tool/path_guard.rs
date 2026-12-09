@@ -47,7 +47,7 @@ pub fn resolve_isolated_path(workspace_dir: &str, raw_file: &str) -> Result<Path
         let trimmed_norm = clean_norm.trim_start_matches('/');
         if is_film_artifact_rel(trimmed_norm) {
             if let Some(film_root) =
-                crate::studio::project_registry::resolve_active_project_or_film_root(base)
+                crate::film::project_registry::resolve_active_project_or_film_root(base)
             {
                 if contains_path(base, &film_root) {
                     film_root.join(trimmed_norm)
@@ -97,7 +97,7 @@ pub fn resolve_film_display_info(workspace_dir: &str, resolved: &Path) -> (Strin
         .filter(|s| !s.is_empty())
         .unwrap_or_else(|| resolved.to_string_lossy().replace('\\', "/"));
 
-    let film_root = crate::studio::project_registry::resolve_active_project_or_film_root(ws)
+    let film_root = crate::film::project_registry::resolve_active_project_or_film_root(ws)
         .and_then(|root| root.strip_prefix(ws).ok().map(|p| p.to_path_buf()))
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .filter(|s| !s.is_empty());
@@ -229,7 +229,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
 
         let proj =
-            crate::studio::project_registry::create_studio_project(&dir, "Globe Hero").unwrap();
+            crate::film::project_registry::create_studio_project(&dir, "Globe Hero").unwrap();
         let ws = dir.to_string_lossy().to_string();
 
         let scene_p = resolve_isolated_path(&ws, "script/scene1.js").unwrap();

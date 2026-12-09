@@ -68,7 +68,7 @@ pub fn physics_intent_tool_definition() -> Value {
 }
 
 pub fn execute_physics_intent(_workspace_dir: &str, arguments: &Value) -> Value {
-    match crate::studio::physics_bridge::evaluate_intent_with_shared_cache(arguments.clone()) {
+    match crate::engine::physics_bridge::evaluate_intent_with_shared_cache(arguments.clone()) {
         Ok(val) => {
             let mut obj = match val {
                 Value::Object(m) => m,

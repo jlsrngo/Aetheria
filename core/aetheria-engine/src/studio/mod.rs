@@ -1,137 +1,32 @@
-//! Aetheria Nexus Render Backend Engine (Pure Rust)
+//! Aetheria Studio — Thin UI ↔ Engine HTTP/IPC Bridge (`crate::studio`).
 //!
-//! Submodules:
-//! - `types`: All studio data structures, presets, telemetry, and request payloads.
-//! - `compositions` & `composition_scanner`: Composition preset storage and TSX `<Composition>` discovery.
-//! - `renderer`: Video render job background execution and stdout streaming.
-//! - `assets` & `media_stream`: Static files scanner, CRUD, media vault, and HTTP 206 video streamer.
-//! - `gpu`: Hardware accelerator detection (NVENC / AMF / QSV) and telemetry.
-//! - `presets`: Voicebox preset studio.
-//! - `motion`, `motion_linter` & `film_inspector`: HTML motion film routes, determinism linter, and project inspector.
-//! - `film_static_server`, `ffmpeg_pipeline`, `cdp_ws` & `html_renderer`: Pure-Rust headless browser CDP + FFmpeg renderer.
+//! Strictly connects Studio UI (`apps/`) to:
+//! - Core 3D Engine Orchestrator (`crate::engine`: `UnifiedScene`, Construction IR, Motion, Physics, Kernels)
+//! - 2D/HTML Film & Video Pipeline (`crate::film`)
+//! - Workspace assets, media streaming, GPU telemetry, and Studio presets/skills.
+//!
+//! Contains ZERO domain kernels (geometry, rigging, motion, physics, material, rendering).
 
-pub mod ai_benchmark;
 pub mod asset_registry;
 pub mod assets;
-pub mod builtin_runtime;
-pub(crate) mod cdp_pool;
-pub mod cdp_ws;
-pub mod character_preview;
-pub mod character_style;
-pub mod composition_scanner;
-pub mod compositional_kernel;
-pub mod compositions;
-pub mod feature_selector;
-pub mod ffmpeg_pipeline;
-pub mod fidelity_guard;
-pub mod film_continuity;
-pub mod film_inspector;
-pub mod film_project;
-pub mod film_qc;
-pub mod film_static_server;
-pub mod film_timeline_ops;
-pub mod forma_texture_painter;
 pub mod gpu;
-pub mod html_renderer;
 pub mod media_stream;
-pub mod motion;
-pub(crate) mod motion_blur;
-pub mod motion_linter;
-pub mod motion_orchestrator;
-pub mod motion_registry;
-pub mod physics_bridge;
 pub mod presets;
-pub(crate) mod preview_browser;
-pub mod preview_capture;
-pub mod project_registry;
-pub mod proxy_preview;
-pub mod render_cache;
-pub mod renderer;
-pub mod rig_bridge;
-pub mod scene_plan;
-pub mod stage_extractor;
 pub mod styles;
 pub mod types;
-pub mod unified_scene;
 pub mod unified_scene_bridge;
-pub mod universal_construction;
-pub mod universal_interpreter;
-pub mod visual_eval;
-pub mod visual_hash;
 
 use axum::{
     routing::{get, post},
     Router,
 };
 
-pub use compositions::default_presets;
-pub use types::{
-    CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, SubtitleCue,
-};
+pub use crate::film::compositions::default_presets;
+pub use types::{CompositionPreset, GpuTelemetry, NexusStaticFile, RenderJob, SubtitleCue};
 
 pub fn router() -> Router {
-    let router = Router::new()
-        .route(
-            "/api/get-compositions",
-            post(compositions::handle_get_compositions).get(compositions::handle_get_compositions),
-        )
-        .route(
-            "/api/get-static-files",
-            post(assets::handle_get_static_files).get(assets::handle_get_static_files),
-        )
-        .route(
-            "/api/studio/asset-registry",
-            get(asset_registry::handle_asset_registry).post(asset_registry::handle_asset_registry),
-        )
-        .route(
-            "/api/update-default-props",
-            post(compositions::handle_update_default_props),
-        )
-        .route(
-            "/api/save-default-props",
-            post(compositions::handle_save_default_props),
-        )
-        .route("/api/render-media", post(renderer::handle_render_media))
-        .route(
-            "/api/render-progress",
-            post(renderer::handle_render_progress).get(renderer::handle_render_progress),
-        )
-        .route(
-            "/api/write-static-file",
-            post(assets::handle_write_static_file),
-        )
-        .route(
-            "/api/delete-static-file",
-            post(assets::handle_delete_static_file),
-        )
-        // 1. GPU Telemetry & Hardware Accelerator
-        .route(
-            "/api/studio/gpu-telemetry",
-            post(gpu::handle_gpu_telemetry).get(gpu::handle_gpu_telemetry),
-        )
-        // 2. Native Rust GPU Video Streamer (HTTP 206 Partial Content)
-        .route(
-            "/api/studio/stream-video",
-            get(media_stream::handle_stream_video),
-        )
-        // Aetheria Render (wgpu 3D/2.5D GPU Renderer)
-        .route(
-            "/api/studio/rig/preview",
-            get(rig_bridge::handle_rig_preview).post(rig_bridge::handle_rig_preview_post),
-        )
-        .route(
-            "/api/studio/rig/render",
-            post(rig_bridge::handle_rig_render),
-        )
-        .route(
-            "/api/studio/rig/joints",
-            post(rig_bridge::handle_rig_joints),
-        )
-        .route(
-            "/api/studio/rig/spec",
-            get(rig_bridge::handle_rig_spec_get).post(rig_bridge::handle_rig_spec_save),
-        )
-        // Unified 3D Character Studio Bridge (Construction -> Forma -> Hullyeah -> Rig -> Motion/Jolt/Cloth -> Material -> Render/Export)
+    Router::new()
+        // 1. Unified 3D Engine Bridge (Construction -> Sculta -> Hullyeah -> BoneDry -> Motion -> Material -> Jolteon/wgpu Render -> GLB)
         .route(
             "/api/studio/unified/build",
             post(unified_scene_bridge::handle_unified_build),
@@ -160,7 +55,63 @@ pub fn router() -> Router {
             "/api/studio/unified/mesh",
             post(unified_scene_bridge::handle_unified_mesh),
         )
-        // 6. Voicebox Preset & Video Reference Studio
+        .route(
+            "/api/studio/construction/build",
+            post(crate::engine::construction::handle_universal_construction_build),
+        )
+        .route(
+            "/api/studio/kernels/grammars",
+            get(crate::engine::compositional_kernel::handle_get_kernel_grammars),
+        )
+        .route(
+            "/api/studio/kernels/evaluate",
+            post(crate::engine::compositional_kernel::handle_evaluate_compositional_scene),
+        )
+        .route(
+            "/api/studio/motion/capabilities",
+            get(crate::engine::motion_orchestrator::handle_motion_capabilities),
+        )
+        .route(
+            "/api/studio/motion/orchestrate",
+            post(crate::engine::motion_orchestrator::handle_motion_orchestrate),
+        )
+        .route(
+            "/api/studio/physics/intent",
+            post(crate::engine::physics_bridge::handle_physics_intent),
+        )
+        .route(
+            "/api/studio/physics/bake",
+            post(crate::engine::physics_bridge::handle_physics_bake),
+        )
+        // 2. Workspace Assets, Media Streaming, GPU Telemetry & Studio Presets/Skills
+        .route(
+            "/api/get-static-files",
+            post(assets::handle_get_static_files).get(assets::handle_get_static_files),
+        )
+        .route(
+            "/api/write-static-file",
+            post(assets::handle_write_static_file),
+        )
+        .route(
+            "/api/delete-static-file",
+            post(assets::handle_delete_static_file),
+        )
+        .route(
+            "/api/studio/ws-asset/*relpath",
+            get(assets::handle_ws_asset),
+        )
+        .route(
+            "/api/studio/asset-registry",
+            get(asset_registry::handle_asset_registry).post(asset_registry::handle_asset_registry),
+        )
+        .route(
+            "/api/studio/gpu-telemetry",
+            post(gpu::handle_gpu_telemetry).get(gpu::handle_gpu_telemetry),
+        )
+        .route(
+            "/api/studio/stream-video",
+            get(media_stream::handle_stream_video),
+        )
         .route(
             "/api/studio/voice-presets",
             post(presets::handle_get_voice_presets).get(presets::handle_get_voice_presets),
@@ -173,7 +124,6 @@ pub fn router() -> Router {
             "/api/studio/voice-presets/test",
             post(presets::handle_test_voice_preset),
         )
-        // 8. Isolated Skill Manager (/add skill, /menu, slash skills in .aetheria/skills)
         .route(
             "/api/skills",
             get(styles::handle_list_styles).post(styles::handle_list_styles),
@@ -183,91 +133,80 @@ pub fn router() -> Router {
             "/api/skills/:id",
             axum::routing::delete(styles::handle_delete_skill),
         )
-        // 9. Aetheria Motion Engine (Single-File HTML Canvas/SVG Film Inspector, Bundle & Isolated Assets)
+        // 3. 2D/HTML Motion Film & Video Pipeline Routes
+        .route(
+            "/api/get-compositions",
+            post(crate::film::compositions::handle_get_compositions)
+                .get(crate::film::compositions::handle_get_compositions),
+        )
+        .route(
+            "/api/update-default-props",
+            post(crate::film::compositions::handle_update_default_props),
+        )
+        .route(
+            "/api/save-default-props",
+            post(crate::film::compositions::handle_save_default_props),
+        )
+        .route(
+            "/api/render-media",
+            post(crate::film::renderer::handle_render_media),
+        )
+        .route(
+            "/api/render-progress",
+            post(crate::film::renderer::handle_render_progress)
+                .get(crate::film::renderer::handle_render_progress),
+        )
         .route(
             "/api/studio/projects",
-            get(project_registry::handle_list_projects),
+            get(crate::film::project_registry::handle_list_projects),
         )
         .route(
             "/api/studio/projects/select",
-            post(project_registry::handle_select_project),
+            post(crate::film::project_registry::handle_select_project),
         )
         .route(
             "/api/studio/projects/create",
-            post(project_registry::handle_create_project),
+            post(crate::film::project_registry::handle_create_project),
         )
         .route(
             "/api/studio/projects/delete",
-            post(project_registry::handle_delete_project),
+            post(crate::film::project_registry::handle_delete_project),
         )
         .route(
             "/api/studio/proxy-preview",
-            get(proxy_preview::handle_get_proxy_preview),
+            get(crate::film::proxy_preview::handle_get_proxy_preview),
         )
         .route(
             "/api/studio/proxy-preview/build",
-            post(proxy_preview::handle_build_proxy_preview),
+            post(crate::film::proxy_preview::handle_build_proxy_preview),
         )
         .route(
             "/api/studio/film-meta",
-            get(motion::handle_film_meta).post(motion::handle_film_meta),
-        )
-        .route(
-            "/api/studio/motion/capabilities",
-            get(motion_orchestrator::handle_motion_capabilities),
-        )
-        .route(
-            "/api/studio/motion/orchestrate",
-            post(motion_orchestrator::handle_motion_orchestrate),
-        )
-        .route(
-            "/api/studio/construction/build",
-            post(universal_construction::handle_universal_construction_build),
+            get(crate::film::motion::handle_film_meta).post(crate::film::motion::handle_film_meta),
         )
         .route(
             "/api/studio/film-bundle",
-            get(motion::handle_film_bundle).post(motion::handle_film_bundle),
+            get(crate::film::motion::handle_film_bundle)
+                .post(crate::film::motion::handle_film_bundle),
         )
         .route(
             "/api/studio/universal-motion/validate",
-            post(universal_interpreter::handle_validate_universal_motion),
+            post(crate::film::universal_interpreter::handle_validate_universal_motion),
         )
         .route(
             "/api/studio/universal-motion/evaluate",
-            post(universal_interpreter::handle_evaluate_universal_motion),
+            post(crate::film::universal_interpreter::handle_evaluate_universal_motion),
         )
         .route(
             "/api/studio/universal-motion/compile",
-            post(universal_interpreter::handle_compile_universal_motion),
-        )
-        .route(
-            "/api/studio/physics/intent",
-            post(physics_bridge::handle_physics_intent),
-        )
-        .route(
-            "/api/studio/physics/bake",
-            post(physics_bridge::handle_physics_bake),
-        )
-        .route(
-            "/api/studio/ws-asset/*relpath",
-            get(assets::handle_ws_asset),
+            post(crate::film::universal_interpreter::handle_compile_universal_motion),
         )
         .route(
             "/api/studio/film-project",
-            get(film_timeline_ops::handle_get_film_project),
+            get(crate::film::film_timeline_ops::handle_get_film_project),
         )
         .route(
             "/api/studio/film-project/timeline/op",
-            post(film_timeline_ops::handle_timeline_op),
+            post(crate::film::film_timeline_ops::handle_timeline_op),
         )
-        .route(
-            "/api/studio/kernels/grammars",
-            get(compositional_kernel::handle_get_kernel_grammars),
-        )
-        .route(
-            "/api/studio/kernels/evaluate",
-            post(compositional_kernel::handle_evaluate_compositional_scene),
-        );
-
-    router
 }

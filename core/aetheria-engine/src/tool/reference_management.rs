@@ -1,7 +1,7 @@
 //! Workspace-local visual reference library, schema v2 enrichment, & extracted style-rule reader (`Pilar 15` — Fase 6).
 
 use crate::paths::resolve_workspace_root;
-use crate::studio::visual_hash::compute_visual_fingerprint_bytes;
+use crate::film::visual_hash::compute_visual_fingerprint_bytes;
 use crate::tool::path_guard::resolve_isolated_path;
 use base64::prelude::*;
 use serde::{Deserialize, Serialize};

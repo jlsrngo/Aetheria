@@ -10,7 +10,7 @@ use crate::session::agent_turn::project_context::{
     ContextQuery,
 };
 use crate::session::agent_turn::transaction::{redo_last_turn, undo_last_turn, AiTurnTransaction};
-use crate::studio::visual_eval::{
+use crate::film::visual_eval::{
     evaluate_preview_payload, plan_correction, CorrectionPolicy, EvalVerdict,
 };
 use crate::tool::capability::{capability_catalog, select_skills, validate_tool_call};

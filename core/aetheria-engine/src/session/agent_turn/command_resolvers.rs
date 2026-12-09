@@ -216,7 +216,7 @@ pub fn resolve_reference_report_for_prompt(
     }
 
     if sections.is_empty() {
-        if !crate::studio::project_registry::is_hypothetical_or_planning_question(prompt_text) {
+        if !crate::film::project_registry::is_hypothetical_or_planning_question(prompt_text) {
             let ref_dir = ws_path.join("ref");
             let saved_refs: Vec<String> = [
                 "ref_pinterest.mp4",
@@ -241,7 +241,7 @@ pub fn resolve_reference_report_for_prompt(
         return None;
     }
 
-    if crate::studio::project_registry::is_hypothetical_or_planning_question(prompt_text) {
+    if crate::film::project_registry::is_hypothetical_or_planning_question(prompt_text) {
         return Some(format!(
             "[Active Video Reference Analysis (Read-Only Context)]:\n\"\"\"\n{}\n\"\"\"\n\
             [NOTE: The user is asking a planning/methodology question — answer directly in text using the extracted metrics above. Do NOT create files, scaffold projects, or generate audio until the user asks you to build.]",
@@ -307,7 +307,7 @@ pub fn resolve_active_project_note(workspace_dir: &str) -> Option<String> {
     if workspace_dir.trim().is_empty() {
         return None;
     }
-    let state = crate::studio::project_registry::list_studio_projects(Path::new(workspace_dir));
+    let state = crate::film::project_registry::list_studio_projects(Path::new(workspace_dir));
     let slug = state.active_project?;
     let proj = state.projects.into_iter().find(|p| p.id == slug)?;
     Some(format!(
@@ -523,14 +523,14 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                 let examples_section = collect_skill_examples(&path);
                                 let active_project = if !workspace_dir.trim().is_empty() {
                                     if create_project {
-                                        crate::studio::project_registry::ensure_project_for_prompt(
+                                        crate::film::project_registry::ensure_project_for_prompt(
                                             Path::new(workspace_dir),
                                             prompt_text,
                                         )
                                         .ok()
                                     } else {
                                         let state =
-                                            crate::studio::project_registry::list_studio_projects(
+                                            crate::film::project_registry::list_studio_projects(
                                                 Path::new(workspace_dir),
                                             );
                                         state.active_project.and_then(|slug| {

@@ -35,14 +35,14 @@ pub async fn render_nexus_video(
         .unwrap_or("h264")
         .to_string();
 
-    let params = aetheria_engine::studio::html_renderer::HtmlRenderParams {
+    let params = aetheria_engine::film::html_renderer::HtmlRenderParams {
         workspace_dir,
         output_path: resolved_output.clone(),
         codec,
         frame_range: None,
     };
 
-    let done = aetheria_engine::studio::html_renderer::render_active_html_film(
+    let done = aetheria_engine::film::html_renderer::render_active_html_film(
         params,
         |_, _| {},
         |_, _, _| {},

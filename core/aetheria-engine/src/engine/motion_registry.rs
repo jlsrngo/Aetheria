@@ -323,7 +323,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.locomotion".to_string(),
                 name: "Procedural Bipedal Locomotion".to_string(),
-                adapter_entrypoint: "aetheria_render::procedural_locomotion".to_string(),
+                adapter_entrypoint: "motion_core::locomotion".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::Locomotion,
                     MotionCapabilityId::GaitBlending,
@@ -343,7 +343,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.ik".to_string(),
                 name: "2-Bone Analytic IK & Bone Constraints".to_string(),
-                adapter_entrypoint: "aetheria_render::{ik,constraints}".to_string(),
+                adapter_entrypoint: "rig_core::bonedry_bridge".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::TwoBoneIk,
                     MotionCapabilityId::FootLock,
@@ -381,7 +381,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.mocap_retarget".to_string(),
                 name: "BVH/glTF Mocap Retarget & Marker Tracker".to_string(),
-                adapter_entrypoint: "aetheria_render::{bvh_retarget,gltf_clip_retarget,motion_qa}".to_string(),
+                adapter_entrypoint: "motion_core::retarget".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::BvhRetarget,
                     MotionCapabilityId::GltfRetarget,
@@ -402,7 +402,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.vrm_spring".to_string(),
                 name: "VRM SpringBone & Angular Secondary Dynamics".to_string(),
-                adapter_entrypoint: "aetheria_render::{vrm_spring,angular_spring}".to_string(),
+                adapter_entrypoint: "motion_core::secondary_physics".to_string(),
                 provides_capabilities: vec![MotionCapabilityId::SpringSecondary],
                 supported_domains: vec![UniversalDomain::Rig],
                 depends_on: vec![],
@@ -429,7 +429,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.particles_3d".to_string(),
                 name: "Closed-Form 3D Stylized Particle Emitter".to_string(),
-                adapter_entrypoint: "aetheria_render::particle_3d".to_string(),
+                adapter_entrypoint: "motion_core::particles".to_string(),
                 provides_capabilities: vec![MotionCapabilityId::ParticleEmitter3d],
                 supported_domains: vec![UniversalDomain::Object, UniversalDomain::Rig],
                 depends_on: vec![],
@@ -441,7 +441,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
             SpecializedEngineDescriptor {
                 id: "engine.facial_lipsync".to_string(),
                 name: "Formant WAV Lip-Sync & Face Atlas".to_string(),
-                adapter_entrypoint: "aetheria_render::{lipsync,face_atlas}".to_string(),
+                adapter_entrypoint: "material_core::visage".to_string(),
                 provides_capabilities: vec![
                     MotionCapabilityId::FacialExpression,
                     MotionCapabilityId::LipSync,
@@ -531,7 +531,7 @@ pub fn discover_motion_engines() -> MotionEngineRegistry {
 /// Generates a compact (`<= 2 KiB`) physics capability & emitter summary from the live registry and data presets.
 pub fn describe_physics_topic() -> String {
     let reg = discover_motion_engines();
-    let emitters = aetheria_render::available_emitter_ids();
+    let emitters = motion_core::particles::available_emitter_ids();
     let mut lines = vec![
         "Physics & 3D FX (declarative only — no inline vertices/keyframes):".to_string(),
         format!("Emitters (aetheria.emitter/v1): {}", emitters.join(", ")),

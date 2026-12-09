@@ -1280,7 +1280,7 @@ mod tests {
         )
         .unwrap();
         let scenes = vec![
-            crate::studio::film_inspector::FilmSceneSpec {
+            crate::film::film_inspector::FilmSceneSpec {
                 id: "scene1".into(),
                 title: "S1".into(),
                 start: 0.0,
@@ -1291,7 +1291,7 @@ mod tests {
                 sfx: None,
                 words: None,
             },
-            crate::studio::film_inspector::FilmSceneSpec {
+            crate::film::film_inspector::FilmSceneSpec {
                 id: "scene2".into(),
                 title: "S2".into(),
                 start: 2.0,

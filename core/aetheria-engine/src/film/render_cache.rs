@@ -196,7 +196,7 @@ pub fn prune_stale_shot_cache(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::film_project::tests::sample_two_scene_four_shot_bundle;
+    use crate::film::film_project::tests::sample_two_scene_four_shot_bundle;
 
     #[test]
     fn partial_render_hits_unchanged_shots_and_invalidates_only_edited_shot() {
