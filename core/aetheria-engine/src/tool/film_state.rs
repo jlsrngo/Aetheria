@@ -521,7 +521,7 @@ pub fn collect_film_completion_blockers(workspace_dir: &str) -> Vec<String> {
         }
     }
 
-    if crate::studio::microstock::active_microstock_lock(workspace_dir).is_none() {
+    {
         let manifest_path = film_dir.join("film.json");
         if contains_path(&film_dir, &manifest_path) && manifest_path.is_file() {
             if let Ok(raw) = std::fs::read_to_string(&manifest_path) {

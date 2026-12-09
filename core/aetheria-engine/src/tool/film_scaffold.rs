@@ -12,7 +12,6 @@ use std::path::{Path, PathBuf};
 use crate::paths::contains_path;
 use crate::session::message::emit_event;
 use crate::studio::film_inspector::inspect_workspace_film;
-use crate::studio::microstock::active_microstock_lock;
 use crate::studio::project_registry::{
     create_studio_project, resolve_active_project_or_film_root, PROJECTS_DIR_NAME,
 };
@@ -790,32 +789,6 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
         }
     };
 
-    let disable_microstock = arguments
-        .get("disableMicrostock")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if disable_microstock {
-        if let Some(prev_lock) = active_microstock_lock(workspace_dir) {
-            let _ = crate::studio::microstock::manifest::save_workspace_mode(
-                ws_root,
-                false,
-                &prev_lock.preset_id,
-                prev_lock.fps,
-            );
-            if let Ok(mut m) =
-                crate::studio::microstock::manifest::load_manifest(ws_root, &prev_lock.project_dir)
-            {
-                m.enabled = false;
-                let _ = crate::studio::microstock::manifest::save_manifest(
-                    ws_root,
-                    &prev_lock.project_dir,
-                    &m,
-                );
-            }
-        }
-    }
-
-    let lock = active_microstock_lock(workspace_dir);
     let preset = arguments
         .get("preset")
         .and_then(|v| v.as_str())
@@ -848,21 +821,7 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
         .and_then(|v| v.as_bool())
         .unwrap_or(false);
 
-    let (width, height, fps) = if let Some(ref lk) = lock {
-        if let (Some(w), Some(h)) = (req_w, req_h) {
-            if w != lk.width || h != lk.height {
-                return json!({
-                    "ok": false,
-                    "code": "MICROSTOCK_RATIO_MISMATCH",
-                    "error": format!(
-                        "Adobe Stock Mode ('M') locks dimensions to {}x{} ({}), cannot scaffold {}x{}. Omit width/height, pass {}x{}, or pass disableMicrostock: true if the user requested a portrait/narrated video.",
-                        lk.width, lk.height, lk.ratio, w, h, lk.width, lk.height
-                    )
-                });
-            }
-        }
-        (lk.width, lk.height, req_fps.unwrap_or(lk.fps).max(1))
-    } else {
+    let (width, height, fps) = {
         let w = req_w
             .or_else(|| ref_defaults.map(|d| d.0))
             .unwrap_or(1080)
@@ -999,40 +958,19 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
         }
 
         let prev = existing_by_id.get(&clean_id);
-        let audio = normalize_asset_ref(parsed.audio).or_else(|| {
-            if lock.is_none() {
-                prev.and_then(|p| p.audio.clone())
-            } else {
-                None
-            }
-        });
+        let audio = normalize_asset_ref(parsed.audio).or_else(|| prev.and_then(|p| p.audio.clone()));
         let sfx = normalize_asset_ref(parsed.sfx).or_else(|| {
-            if lock.is_none() {
-                prev.and_then(|p| p.sfx.clone()).or_else(|| {
-                    let auto_rel = format!("audio/sfx_{}.wav", clean_id);
-                    if film_dir.join(&auto_rel).is_file() {
-                        Some(auto_rel)
-                    } else {
-                        None
-                    }
-                })
-            } else {
-                None
-            }
+            prev.and_then(|p| p.sfx.clone()).or_else(|| {
+                let auto_rel = format!("audio/sfx_{}.wav", clean_id);
+                if film_dir.join(&auto_rel).is_file() {
+                    Some(auto_rel)
+                } else {
+                    None
+                }
+            })
         });
         let words =
             normalize_asset_ref(parsed.words).or_else(|| prev.and_then(|p| p.words.clone()));
-
-        if lock.is_some() && (audio.is_some() || sfx.is_some()) {
-            return json!({
-                "ok": false,
-                "code": "MICROSTOCK_AUDIO_FORBIDDEN",
-                "error": format!(
-                    "Adobe Stock Mode ('M') requires silent video (-an); remove audio/sfx from scene '{}'.",
-                    clean_id
-                )
-            });
-        }
 
         let resolved_duration = match parsed.duration {
             Some(d) => {
@@ -1254,7 +1192,7 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
     let mut wrote_hybrid_starter = false;
     if is_hybrid_mode {
         if !index_path.is_file() || overwrite_index {
-            let html = render_hybrid_starter_index_html(&manifest, lock.is_some());
+            let html = render_hybrid_starter_index_html(&manifest, false);
             if let Err(e) = std::fs::write(&index_path, &html) {
                 return json!({
                     "ok": false,
@@ -1272,7 +1210,7 @@ pub fn execute_film_scaffold(session_id: &str, workspace_dir: &str, arguments: &
             );
         }
     } else if effective_manage_index {
-        let html = render_managed_index_html(&manifest, lock.is_some());
+        let html = render_managed_index_html(&manifest, false);
         if let Err(e) = std::fs::write(&index_path, &html) {
             return json!({
                 "ok": false,

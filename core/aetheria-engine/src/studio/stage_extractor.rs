@@ -461,64 +461,18 @@ pub fn extract_standalone_html_stage(
     })
 }
 
-/// Extracts a standalone HTML stage and writes `index.html`, `script/scene1.js`, and (if Microstock
-/// Mode `'M'` is enabled) initializes `microstock/manifest.json` inside `target_project_dir`.
+/// Extracts a standalone HTML stage and writes `index.html` and `script/scene1.js` inside `target_project_dir`.
 pub fn extract_and_write_uploaded_stage(
     workspace_dir: &str,
     target_project_dir: &Path,
     raw_html: &str,
 ) -> Option<ExtractedStage> {
-    let lock = crate::studio::microstock::active_microstock_lock(workspace_dir);
-    let (width, height, fps) = match lock.as_ref() {
-        Some(l) => (l.width, l.height, l.fps),
-        None => (1920, 1080, 30),
-    };
-    let extracted = extract_standalone_html_stage(raw_html, width, height, fps, 10)?;
+    let extracted = extract_standalone_html_stage(raw_html, 1920, 1080, 30, 10)?;
 
     let script_dir = target_project_dir.join("script");
     let _ = std::fs::create_dir_all(&script_dir);
     std::fs::write(target_project_dir.join("index.html"), &extracted.index_html).ok()?;
     std::fs::write(script_dir.join("scene1.js"), &extracted.scene1_js).ok()?;
-
-    let ws_root = Path::new(workspace_dir);
-    let slug = target_project_dir
-        .file_name()
-        .and_then(|n| n.to_str())
-        .unwrap_or("motion-project");
-    let mut manifest =
-        crate::studio::microstock::manifest::load_manifest(ws_root, target_project_dir)
-            .unwrap_or_default();
-    if let Some(l) = lock {
-        manifest.enabled = true;
-        manifest.preset = l.preset_id;
-        manifest.fps = l.fps;
-        manifest.codec = l.codec;
-    }
-    if manifest.provenance.ai_declared.is_none() {
-        manifest.provenance.ai_declared = Some(false);
-        manifest.provenance.declared_at = Some(crate::paths::now_iso());
-    }
-    manifest.checklist.no_logos_or_brands = true;
-    manifest.checklist.no_artist_or_ip_names = true;
-    manifest.checklist.no_identifiable_people_or_property = true;
-    manifest
-        .checklist
-        .no_third_party_fonts_or_graphics_without_license = true;
-    if manifest.metadata.title.trim().is_empty() {
-        manifest.metadata.title = extracted.title.clone();
-    }
-    if manifest.metadata.category.trim().is_empty() {
-        manifest.metadata.category = "Graphic resources".to_string();
-    }
-    if manifest.metadata.keywords.len() < 5 {
-        manifest.metadata.keywords =
-            crate::studio::microstock::manifest::derive_keywords_from_title_and_slug(
-                &manifest.metadata.title,
-                slug,
-            );
-    }
-    let _ =
-        crate::studio::microstock::manifest::save_manifest(ws_root, target_project_dir, &manifest);
 
     crate::session::message::emit_event(
         workspace_dir,
@@ -529,11 +483,6 @@ pub fn extract_and_write_uploaded_stage(
         workspace_dir,
         "file.edited",
         serde_json::json!({ "file": "script/scene1.js" }),
-    );
-    crate::session::message::emit_event(
-        workspace_dir,
-        "file.edited",
-        serde_json::json!({ "file": "microstock/manifest.json" }),
     );
 
     Some(extracted)

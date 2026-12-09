@@ -641,7 +641,7 @@ fn history_has_video_user_turn(history: &[Value]) -> bool {
 /// Selects `Director` on video-production turns, or narrows non-video turns to
 /// `General` (plugins), `GeneralCode` (workspace editing/commands), or `GeneralChat` (lightweight Q&A).
 pub fn resolve_coordinator_profile(
-    workspace_dir: &str,
+    _workspace_dir: &str,
     prompt_text: &str,
     history: &[Value],
 ) -> ToolProfile {
@@ -660,8 +660,6 @@ pub fn resolve_coordinator_profile(
             || (!explicitly_non_video
                 && (has_slash_media
                     || has_video_keywords
-                    || crate::studio::microstock::active_microstock_lock(workspace_dir)
-                        .is_some()
                     || history_used_video_tools(history)
                     || history_has_video_user_turn(history))));
 

@@ -170,12 +170,6 @@ pub fn execute_subagent<'a>(
             subagent_type.trim().to_ascii_lowercase().as_str(),
             "motion-designer" | "qa-verifier"
         ) {
-            if let Some(ms_override) =
-                crate::studio::microstock::build_microstock_hard_override_block(workspace_dir)
-            {
-                sys_prompt.push_str("\n\n");
-                sys_prompt.push_str(&ms_override);
-            }
             let scope_text = format!("{}\n{}", description, prompt);
             let raw_target_scenes =
                 super::subagent_scene_scope::extract_target_scene_indices(&scope_text);

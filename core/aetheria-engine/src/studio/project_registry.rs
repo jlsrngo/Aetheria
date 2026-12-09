@@ -611,31 +611,10 @@ pub fn ensure_project_for_prompt(
             })?;
         }
         write_active_project_slug(ws_root, Some(&base_slug))?;
-        if is_explicit_social_or_narrated_video_prompt(prompt) {
-            clear_microstock_lock_for_project(ws_root, &existing);
-        }
         return Ok(inspect_project_dir(&existing, &base_slug));
     }
     let created = create_studio_project(ws_root, &title)?;
-    if is_explicit_social_or_narrated_video_prompt(prompt) {
-        let proj_dir = ws_root.join(PROJECTS_DIR_NAME).join(&created.id);
-        clear_microstock_lock_for_project(ws_root, &proj_dir);
-    }
     Ok(created)
-}
-
-fn clear_microstock_lock_for_project(ws_root: &Path, project_dir: &Path) {
-    let _ =
-        crate::studio::microstock::manifest::save_workspace_mode(ws_root, false, "1920x1080", 30);
-    if let Ok(mut manifest) =
-        crate::studio::microstock::manifest::load_manifest(ws_root, project_dir)
-    {
-        if manifest.enabled {
-            manifest.enabled = false;
-            let _ =
-                crate::studio::microstock::manifest::save_manifest(ws_root, project_dir, &manifest);
-        }
-    }
 }
 
 /// Returns true when the workspace has an active project selection or existing `projects/` subfolders.
@@ -965,28 +944,17 @@ mod tests {
     }
 
     #[test]
-    fn tiktok_storyline_with_reference_url_creates_new_project_and_clears_stale_microstock_lock() {
+    fn tiktok_storyline_with_reference_url_creates_new_project_cleanly() {
         let ws = make_temp_ws("aetheria_proj_tiktok_vs_ms");
-        let old_ms = create_studio_project(&ws, "buat animasinya ini untuk micsrostock").unwrap();
-        let old_dir = ws.join("projects").join(&old_ms.id);
-        let mut ms_manifest = crate::studio::microstock::manifest::MicrostockManifest::default();
-        ms_manifest.enabled = true;
-        ms_manifest.preset = "3840x2160".to_string();
-        crate::studio::microstock::manifest::save_manifest(&ws, &old_dir, &ms_manifest).unwrap();
-        crate::studio::microstock::manifest::save_workspace_mode(&ws, true, "3840x2160", 30)
-            .unwrap();
+        let old_proj = create_studio_project(&ws, "animasi lama").unwrap();
 
         let prompt = "ini contohnya https://pin.it/3L9k7puLg\n\nBuatkan video profil produk tentang \"Aetheria (ArunakiNexus)\" untuk format TikTok / Reels (9:16, 1080x1920, 30fps, durasi sekitar 30–35 detik).\n\nScene 1 — Hook\nScene 2 — Solusi dan kartu fitur yang rapi dengan rasio portrait.";
         assert!(!is_revision_or_style_adjustment_prompt(prompt));
 
         let created = ensure_project_for_prompt(&ws, prompt).unwrap();
-        assert_ne!(created.id, old_ms.id);
+        assert_ne!(created.id, old_proj.id);
         assert!(created.id.contains("aetheria"));
         assert!(!created.id.contains("pin-it"));
-        assert!(
-            crate::studio::microstock::active_microstock_lock(&ws.to_string_lossy()).is_none(),
-            "new TikTok project must not inherit stale Adobe Stock lock"
-        );
 
         let _ = std::fs::remove_dir_all(&ws);
     }

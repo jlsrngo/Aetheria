@@ -647,42 +647,7 @@ fn resolve_dynamic_style_or_skill_command_inner(
                                 } else {
                                     "script/clay-*.js or script/story-runtime.js".to_string()
                                 };
-                                let microstock_override =
-                                    crate::studio::microstock::build_microstock_hard_override_block(
-                                        workspace_dir,
-                                    );
-                                let rules_block = if let Some(ref ms_override) = microstock_override
-                                {
-                                    if has_story_kit {
-                                        format!(
-                                        "MANDATORY RULES FOR THIS GENERATION (DECLARATIVE STORY KIT — MICROSTOCK MODE 'M' LOCKED):\n\
-                                        1. Write ONLY `{project_rel_prefix}story.json` (<= 150 lines) matching `SKILL.md` with `captions: {{ \"enabled\": false }}` and the locked Microstock canvas dimensions. Do NOT hand-write `index.html` or `script/scene*.js` and DO NOT overwrite seeded {kit_glob_hint}.\n\
-                                        2. DO NOT call `film_audio`, `audio-director`, `voicebox_speak`, or `generate_smart_sfx` (Adobe Stock requires silent `-an` streams).\n\
-                                        3. Call `film_scaffold(..., {{ storyMode: true, useThree: {scaffold_three_flag} }})` to generate managed `index.html` and verify `storyLint.valid == true` (0 errors), then call `capture_film_preview` to inspect `contact_sheet.jpg` & `storyQa` (at most 1 targeted correction pass if any shot fails framing).\n\
-                                        4. Update `{project_rel_prefix}microstock/manifest.json` metadata.\n\n\
-                                        {ms_override}"
-                                    )
-                                    } else if has_custom_stage_kit {
-                                        format!(
-                                        "MANDATORY RULES FOR THIS GENERATION (MICROSTOCK MODE 'M' LOCKED):\n\
-                                        1. Delegate modular scene scripts (`{project_rel_prefix}script/scene1.js`..`sceneN.js`) + `{project_rel_prefix}index.html` (`manageIndexHtml: false` with `examples/index.html` dual-canvas template) to `task(subagent_type: \"motion-designer\")`. DO NOT call `audio-director`, `voicebox_speak`, or `generate_smart_sfx` (Adobe Stock requires silent `-an` streams).\n\
-                                        2. Pass the active skill path (`{path_display}`) and target project subfolder (`{project_rel_prefix}`) to `motion-designer`, keeping ONLY its 3D Three.js + `ClayKit` / lighting / pastel material aesthetic adapted cleanly to the locked Microstock canvas dimensions.\n\
-                                        3. If `script/*-kit.js` (e.g. `clay-kit.js`) is already seeded in `{project_rel_prefix}script/`, DO NOT overwrite it — load it alongside `/script/three.min.js` and `/script/aetheria-motion.js`, and pass the Microstock-locked `width, height` to `ClayKit.initStage(canvas, width, height)`.\n\
-                                        4. Enforce ZERO subtitles (`AM.drawSubtitles`), ZERO `fillText`/`strokeText`/DOM text, and update `{project_rel_prefix}microstock/manifest.json` metadata.\n\n\
-                                        {ms_override}",
-                                        path_display = path.display()
-                                    )
-                                    } else {
-                                        format!(
-                                        "MANDATORY RULES FOR THIS GENERATION (MICROSTOCK MODE 'M' LOCKED):\n\
-                                        1. Call `film_scaffold` FIRST so `{project_rel_prefix}film.json` and `{project_rel_prefix}index.html` use the locked Microstock dimensions; delegate `script/scene1.js`..`sceneN.js` to `task(subagent_type: \"motion-designer\")`.\n\
-                                        2. DO NOT call `audio-director`, `voicebox_speak`, or `generate_smart_sfx` (Adobe Stock requires silent `-an` streams).\n\
-                                        3. Pass the active skill path (`{path_display}`) and target project subfolder (`{project_rel_prefix}`) to `motion-designer`, enforcing ZERO subtitles (`AM.drawSubtitles`), ZERO `fillText`/`strokeText`/DOM text, and updating `{project_rel_prefix}microstock/manifest.json` metadata.\n\n\
-                                        {ms_override}",
-                                        path_display = path.display()
-                                    )
-                                    }
-                                } else if has_story_kit {
+                                let rules_block = if has_story_kit {
                                     format!(
                                     "MANDATORY RULES FOR THIS GENERATION (DECLARATIVE STORY KIT — SINGLE SOURCE OF TRUTH):\n\
                                     1. Generate narrated voiceover/SFX directly via `film_audio` from the coordinator so shot durations derive cleanly from WAV (or omit audio if silent).\n\

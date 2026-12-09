@@ -12,7 +12,6 @@ use tokio::process::Command;
 
 use crate::paths::{contains_path, project_root};
 use crate::session::message::emit_event;
-use crate::studio::microstock::active_microstock_lock;
 use crate::studio::project_registry::{
     create_studio_project, resolve_active_project_or_film_root, PROJECTS_DIR_NAME,
 };
@@ -672,31 +671,6 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         }
     };
 
-    let disable_microstock = arguments
-        .get("disableMicrostock")
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-    if disable_microstock {
-        if let Some(prev_lock) = active_microstock_lock(workspace_dir) {
-            let _ = crate::studio::microstock::manifest::save_workspace_mode(
-                ws_root,
-                false,
-                &prev_lock.preset_id,
-                prev_lock.fps,
-            );
-            if let Ok(mut m) =
-                crate::studio::microstock::manifest::load_manifest(ws_root, &prev_lock.project_dir)
-            {
-                m.enabled = false;
-                let _ = crate::studio::microstock::manifest::save_manifest(
-                    ws_root,
-                    &prev_lock.project_dir,
-                    &m,
-                );
-            }
-        }
-    }
-
     let ref_style_val: Option<Value> = [
         ws_root.join("ref").join("extracted").join("style.json"),
         ws_root.join("ref").join("style.json"),
@@ -760,7 +734,6 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
         })
         .unwrap_or(if music_mood.is_some() { 0.0 } else { 120.0 });
 
-    let lock = active_microstock_lock(workspace_dir);
     let mut seen_ids = HashSet::new();
     for (idx, item) in raw_scenes.iter().enumerate() {
         let raw_id = item.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -769,16 +742,6 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
             return json!({
                 "ok": false,
                 "error": format!("Scene at index {} has an empty or invalid 'id'.", idx)
-            });
-        }
-        if lock.is_some() {
-            return json!({
-                "ok": false,
-                "code": "MICROSTOCK_AUDIO_FORBIDDEN",
-                "error": format!(
-                    "Adobe Stock Mode ('M') requires silent video (-an); remove audio/sfx from scene '{}' (or pass disableMicrostock: true to film_audio if the user requested a narrated video).",
-                    clean_id
-                )
             });
         }
         if !seen_ids.insert(clean_id.clone()) {
@@ -1406,10 +1369,6 @@ pub async fn execute_film_audio(session_id: &str, workspace_dir: &str, arguments
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::studio::microstock::{handle_toggle_mode, ToggleModePayload};
-    use axum::extract::Query;
-    use axum::http::HeaderMap;
-    use axum::Json;
 
     fn write_test_pcm_wav(path: &Path, duration_sec: f64, sr: u32) {
         let num_samples = (duration_sec * sr as f64).round() as usize;
@@ -1479,43 +1438,6 @@ mod tests {
         let warnings = validate_scenes_audio_durations(&dir, &too_long, 2.0).unwrap();
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings[0]["code"], "AUDIO_SCENE_TOO_LONG");
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[tokio::test]
-    async fn film_audio_rejects_in_microstock_mode() {
-        let dir = std::env::temp_dir().join(format!("aetheria_audio_ms_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let ws = dir.to_string_lossy().to_string();
-        let _ = handle_toggle_mode(
-            Query(std::collections::HashMap::new()),
-            HeaderMap::new(),
-            Json(ToggleModePayload {
-                directory: Some(ws.clone()),
-                project: None,
-                enabled: true,
-                preset: Some("1920x1080".to_string()),
-                fps: Some(30),
-            }),
-        )
-        .await;
-
-        let res = execute_film_audio(
-            "ses_ms",
-            &ws,
-            &json!({
-                "scenes": [{ "id": "scene1", "narration": "Test narration" }]
-            }),
-        )
-        .await;
-        assert_eq!(res["ok"], false);
-        assert_eq!(res["code"], "MICROSTOCK_AUDIO_FORBIDDEN");
-        assert!(res["error"]
-            .as_str()
-            .unwrap()
-            .contains("Adobe Stock Mode ('M') requires silent video (-an)"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

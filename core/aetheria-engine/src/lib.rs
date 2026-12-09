@@ -12,7 +12,6 @@ pub mod files;
 pub mod http_guard;
 pub mod knowledge;
 pub mod mcp;
-pub mod messaging;
 pub mod network;
 pub mod paths;
 pub mod provider;
@@ -104,8 +103,7 @@ pub async fn init_engine_and_bind(
         }
     }
 
-    // 3. Start background Telegram bot polling & active folder ingestion watcher
-    messaging::start_telegram_worker();
+    // 3. Start active folder ingestion watcher
     session::watcher::start_folder_watcher_daemon();
 
     // 4. Credentials were initialized at step 0; bind TCP listener next
@@ -168,7 +166,6 @@ pub fn build_router() -> Router {
         .merge(diff::router())
         .merge(files::router())
         .merge(provider::router())
-        .merge(messaging::router())
         .merge(session::router())
         .merge(tasks::router())
         .merge(question::router())

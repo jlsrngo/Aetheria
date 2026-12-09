@@ -179,7 +179,6 @@ pub fn try_serve_static_asset(uri_path: &str) -> Option<Response> {
     if uri_path.starts_with("/api/")
         || uri_path.starts_with("/session")
         || uri_path.starts_with("/provider")
-        || uri_path.starts_with("/messaging")
         || uri_path.starts_with("/knowledge")
     {
         return None;

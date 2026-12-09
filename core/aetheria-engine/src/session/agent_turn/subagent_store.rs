@@ -60,12 +60,6 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
                 s.push_str("\n</am_runtime_api_reference>");
             }
         }
-        if let Some(ms_block) =
-            crate::studio::microstock::build_active_microstock_prompt_block(workspace_dir)
-        {
-            s.push_str("\n\n");
-            s.push_str(&ms_block);
-        }
         s
     } else {
         String::new()

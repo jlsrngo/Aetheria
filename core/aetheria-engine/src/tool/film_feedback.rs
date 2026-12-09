@@ -393,70 +393,6 @@ fn summarize_film_meta(meta: &FilmMeta) -> Value {
     })
 }
 
-fn has_forbidden_external_url(lower_html: &str) -> bool {
-    for scheme in ["http://", "https://"] {
-        let mut rest = lower_html;
-        while let Some(idx) = rest.find(scheme) {
-            let after_scheme = &rest[idx + scheme.len()..];
-            let allowed = after_scheme.starts_with("www.w3.org/")
-                || after_scheme.starts_with("w3.org/")
-                || after_scheme.starts_with("fonts.googleapis.com")
-                || after_scheme.starts_with("fonts.gstatic.com")
-                || after_scheme.starts_with("127.0.0.1")
-                || after_scheme.starts_with("localhost");
-            if !allowed {
-                return true;
-            }
-            rest = after_scheme;
-        }
-    }
-    false
-}
-
-fn check_microstock_js_diagnostics(
-    workspace_dir: &str,
-    file_name: &str,
-    content: &str,
-    feedback: &mut FileFeedback,
-) {
-    let Some(lock) = crate::studio::microstock::active_microstock_lock(workspace_dir) else {
-        return;
-    };
-    let lower_name = file_name.to_ascii_lowercase();
-    if lower_name == "aetheria-motion.js"
-        || lower_name == "aetheria-post.js"
-        || lower_name == "aetheria-stage.js"
-        || lower_name == "aetheria-tracks.js"
-        || lower_name == "aetheria-behaviors.js"
-        || lower_name == "aetheria-shapes-text.js"
-        || lower_name == "story-camera.js"
-        || lower_name == "three.min.js"
-    {
-        return;
-    }
-    if content.contains("fillText(")
-        || content.contains("strokeText(")
-        || content.contains("drawSubtitles(")
-    {
-        feedback.has_errors = true;
-        feedback.diagnostics.push(format!(
-            "ERROR (MICROSTOCK_TEXT_FORBIDDEN): Adobe Stock Mode ('M') forbids text/subtitle rendering in '{}' (found fillText/strokeText/drawSubtitles). Remove all text overlays.",
-            file_name
-        ));
-    }
-    if lock.width > lock.height
-        && (content.contains("1080 / 1920")
-            || content.contains("1080/1920")
-            || content.contains("1080, 1920"))
-    {
-        feedback.has_errors = true;
-        feedback.diagnostics.push(format!(
-            "ERROR (MICROSTOCK_RATIO_MISMATCH): Adobe Stock Mode ('M') is locked to {}x{} ({}), but '{}' still references Portrait 1080x1920 dimensions/aspect.",
-            lock.width, lock.height, lock.ratio, file_name
-        ));
-    }
-}
-
 fn is_dark_or_empty_css_color(raw: &str) -> bool {
     let norm = raw.trim().trim_end_matches(';').trim().to_ascii_lowercase();
     norm.is_empty()
@@ -707,7 +643,6 @@ pub fn collect_file_feedback(workspace_dir: &str, target: &Path) -> FileFeedback
                 .extend(find_short_hex_mix_warnings(&content));
             check_webgl_diagnostics(target, &content, file_name, &mut feedback);
             check_claykit_diagnostics(target, file_name, &content, &mut feedback);
-            check_microstock_js_diagnostics(workspace_dir, file_name, &content, &mut feedback);
             check_js_scene_wiring(target, file_name, &content, &mut feedback);
         }
         "html" | "htm" => {
@@ -747,41 +682,6 @@ pub fn collect_file_feedback(workspace_dir: &str, target: &Path) -> FileFeedback
                     "ERROR (SUSPICIOUS_DIMENSIONS): Engine parsed film dimensions as {}x{}. Ensure window.__filmMeta specifies explicit integer width and height (e.g. 1080x1920).",
                     meta.width, meta.height
                 ));
-            }
-
-            if let Some(lock) = crate::studio::microstock::active_microstock_lock(workspace_dir) {
-                if meta.width != lock.width || meta.height != lock.height {
-                    feedback.has_errors = true;
-                    feedback.diagnostics.push(format!(
-                        "ERROR (MICROSTOCK_RATIO_MISMATCH): Adobe Stock Mode ('M') is locked to {}x{} ({}), but {} declares {}x{}. Update <canvas> width/height, CSS stage dimensions, and window.__filmMeta to width={}, height={} immediately.",
-                        lock.width, lock.height, lock.ratio, file_name, meta.width, meta.height, lock.width, lock.height
-                    ));
-                }
-                if meta
-                    .scenes
-                    .iter()
-                    .any(|s| s.audio.is_some() || s.sfx.is_some())
-                {
-                    feedback.has_errors = true;
-                    feedback.diagnostics.push(
-                        "ERROR (MICROSTOCK_AUDIO_FORBIDDEN): Adobe Stock Mode ('M') requires silent video (-an). Remove all `audio` and `sfx` entries from SCENES."
-                            .to_string(),
-                    );
-                }
-                let lower_html = content.to_ascii_lowercase();
-                if lower_html.contains("<text") || lower_html.contains("<tspan") {
-                    feedback.diagnostics.push(format!(
-                        "WARNING (MICROSTOCK_TEXT_FORBIDDEN): Adobe Stock Mode ('M') recommends avoiding added SVG <text>/<tspan> elements in '{}' unless part of an uploaded greeting card stage.",
-                        file_name
-                    ));
-                }
-                if has_forbidden_external_url(&lower_html) {
-                    feedback.has_errors = true;
-                    feedback.diagnostics.push(format!(
-                        "ERROR (MICROSTOCK_EXTERNAL_URL): Adobe Stock Mode ('M') forbids external http(s):// URLs (CDNs, Google Fonts) in '{}'. Remove external links and use inline CSS/offline scripts.",
-                        file_name
-                    ));
-                }
             }
 
             let audio_files_on_disk = count_audio_files_on_disk(film_dir, ws_root);
@@ -1082,59 +982,6 @@ mod tests {
             "builtin /script/three.min.js should never report MISSING_SCRIPT_FILE: {:?}",
             fb_html.diagnostics
         );
-
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn microstock_lock_flags_portrait_mismatch_audio_and_text() {
-        let dir = std::env::temp_dir().join(format!("aetheria_fb_ms_{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(dir.join("script")).unwrap();
-        crate::studio::microstock::manifest::save_workspace_mode(&dir, true, "1920x1080", 30)
-            .unwrap();
-
-        let js_path = dir.join("script").join("scene1.js");
-        std::fs::write(
-            &js_path,
-            "function r(ctx,w){ AM.drawSubtitles(ctx, w, 0); }\n",
-        )
-        .unwrap();
-        let fb_js = collect_file_feedback(&dir.to_string_lossy(), &js_path);
-        assert!(fb_js.has_errors);
-        assert!(fb_js
-            .diagnostics
-            .iter()
-            .any(|d| d.contains("MICROSTOCK_TEXT_FORBIDDEN")));
-
-        let html_path = dir.join("index.html");
-        std::fs::write(
-            &html_path,
-            r#"<!DOCTYPE html><html><head><script src="https://cdn.tailwindcss.com"></script><script src="/script/scene1.js"></script></head><body><svg xmlns="http://www.w3.org/2000/svg"><text>Merry</text></svg><canvas width="1080" height="1920"></canvas><script>
-            var SCENES = [{ id: "scene1", duration: 6, audio: "audio/scene1.wav" }];
-            window.__filmMeta = { title: "Bad", width: 1080, height: 1920, fps: 30, duration: 6, scenes: SCENES };
-            window.renderAt = function(t){}; window.__ready = true;
-            </script></body></html>"#,
-        )
-        .unwrap();
-        let fb_html = collect_file_feedback(&dir.to_string_lossy(), &html_path);
-        assert!(fb_html.has_errors);
-        assert!(fb_html
-            .diagnostics
-            .iter()
-            .any(|d| d.contains("MICROSTOCK_RATIO_MISMATCH")));
-        assert!(fb_html
-            .diagnostics
-            .iter()
-            .any(|d| d.contains("MICROSTOCK_AUDIO_FORBIDDEN")));
-        assert!(fb_html
-            .diagnostics
-            .iter()
-            .any(|d| d.contains("MICROSTOCK_TEXT_FORBIDDEN")));
-        assert!(fb_html
-            .diagnostics
-            .iter()
-            .any(|d| d.contains("MICROSTOCK_EXTERNAL_URL")));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

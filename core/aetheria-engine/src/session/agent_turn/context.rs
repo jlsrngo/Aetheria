@@ -101,9 +101,7 @@ pub fn should_inject_am_api_reference(
     if crate::tool::catalog::is_greeting_prompt(prompt_text) {
         return false;
     }
-    if has_explicit_skill
-        || crate::studio::microstock::active_microstock_lock(workspace_dir).is_some()
-    {
+    if has_explicit_skill {
         return true;
     }
     let lower = prompt_text.to_ascii_lowercase();
@@ -336,13 +334,6 @@ pub fn assemble_static_system_prompt_for_turn(workspace_dir: &str, prompt_text: 
             sys_prompt.push_str("\n\n");
             sys_prompt.push_str(block);
         }
-    }
-
-    if let Some(ms_block) =
-        crate::studio::microstock::build_active_microstock_prompt_block(workspace_dir)
-    {
-        sys_prompt.push_str("\n\n");
-        sys_prompt.push_str(&ms_block);
     }
 
     sys_prompt

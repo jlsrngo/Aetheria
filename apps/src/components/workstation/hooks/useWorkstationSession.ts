@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { useSearchParams } from "react-router-dom";
 import { toast } from "sonner";
-import { engineFetch, getSession, listSessions } from "../../../lib/engine";
+import { getSession, listSessions } from "../../../lib/engine";
 
 export interface WorkspaceFolder {
   id: string;
@@ -184,12 +184,6 @@ export function useWorkstationSession({ isWorkstationRoute }: UseWorkstationSess
       localStorage.setItem("aetheria_active_chat_id", activeChatId);
       if (activeFolder) {
         localStorage.setItem(`aetheria_active_chat_id_${activeFolder}`, activeChatId);
-        // Sync active session with messaging gateway so incoming Telegram prompts route directly into this desktop chat
-        engineFetch("/api/messaging/active-session", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ sessionID: activeChatId, directory: activeFolder }),
-        }).catch(() => { });
       }
     } else {
       localStorage.removeItem("aetheria_active_chat_id");
