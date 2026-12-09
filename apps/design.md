@@ -9,7 +9,7 @@ Atmospheric studio workstation — hybrid Chat + HTML5/3D Motion Studio (Activit
 ## Macrostructure Family
 - Actual app routes (`apps/src/pages/`):
   - `UnifiedWorkstationPage`: 4-panel workspace (Activity Bar | Explorer / Script / Render Queue / Search | Preview Stage + Timeline + Editor Tabs | Right AI Chat)
-  - `AnalyticsPage`, `SchedulePage`, `StockVaultPage`, `SettingsPage`
+  - `SettingsPage`: Model Providers, CLI Bridges, MCP, and Account & Telemetry
 
 ## Theme Tokens (from `apps/src/index.css`)
 - **Surfaces:** `--bg-app`, `--bg-main`, `--bg-header`, `--bg-panel`, `--bg-panel-sub`, `--bg-editor`, `--bg-card`, `--bg-elevated`, `--bg-hover`, `--bg-active`, `--bg-input`
@@ -21,7 +21,7 @@ Atmospheric studio workstation — hybrid Chat + HTML5/3D Motion Studio (Activit
   - Completed / ready status: `--status-done-bg` (`#0284c7`), `--status-done-border` (`#38bdf8`), `--status-done-bar` (`#06b6d4`)
   - Warning / active progress: `--status-warn-bar` (`#f59e0b`)
   - Error status: `--status-error-bg` (`#be123c`), `--status-error-border` (`#f43f5e`), `--status-error-bar` (`#e11d48`)
-- **Strict Color Policy:** Green/emerald (`emerald-*`, `green-*`, emerald tokens, or green hex codes) is strictly prohibited across all app UI surfaces (`e2e/no-green-ui-style.spec.ts`, `docs/agents/UI-AND-SKILLS.md`).
+- **Strict Color Policy:** Green/emerald (`emerald-*`, `green-*`, emerald tokens, or green hex codes) is strictly prohibited across all app UI surfaces (`e2e/no-green-ui-style.spec.ts`).
 
 ## Typography & Radii
 - **Display & Body:** `'Inter', -apple-system, BlinkMacSystemFont, sans-serif`
