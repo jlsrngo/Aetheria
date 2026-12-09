@@ -16,7 +16,6 @@ import {
   mapEngineEvent,
   getMessages,
   getSession,
-  getSessionCanvases,
   switchSessionModel,
   replySessionQuestion,
   isSessionActive,
@@ -335,37 +334,6 @@ export function useWorkstationChat({
     };
   }, [isStreaming, activeChatId, queryClient, clearWatchdog]);
 
-  // 5. Restore Canvas from history on session load via Rust engine::session::canvas_extractor
-  const hasRestoredCanvasRef = useRef<string | null>(null);
-  useEffect(() => {
-    if (!activeChatId || isStreaming || chatMessages.length === 0) return;
-    if (hasRestoredCanvasRef.current === activeChatId) return;
-    hasRestoredCanvasRef.current = activeChatId;
-
-    let cancelled = false;
-    getSessionCanvases(activeChatId).then(({ latestCanvasText, recentCanvases }) => {
-      if (cancelled) return;
-      if (recentCanvases.length > 0 && setRecentCanvases) {
-        const top5 = recentCanvases.slice(0, 5).map((c) => ({
-          ...c,
-          timeStr: c.timeStr || new Date(c.createdAt || Date.now()).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }),
-        }));
-        setRecentCanvases(top5);
-        try {
-          localStorage.setItem(`aetheria_recent_canvases_${activeChatId}`, JSON.stringify(top5));
-        } catch {}
-      }
-
-      if (latestCanvasText) {
-        upsertCanvasTab(latestCanvasText, false);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [activeChatId, chatMessages.length, isStreaming, upsertCanvasTab, setRecentCanvases]);
-
   const handleSubagentSettled = useCallback(() => {
     refetchFiles();
     reloadOpenTabsContent();
@@ -427,7 +395,6 @@ export function useWorkstationChat({
     setStreamingState(false);
     setLiveStatus(null);
     setOptimisticMessages([]);
-    hasRestoredCanvasRef.current = null;
     setRecentCanvases?.([]);
 
     // Immediately clear chat to blank state for instant feedback with 0 flicker

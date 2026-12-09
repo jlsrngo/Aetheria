@@ -1,11 +1,9 @@
 //! Unified, Versioned Project Context Snapshot, Task-Scoped Retrieval & Freshness (`Pilar 9`).
-//! Aggregates facts from `project_registry`, `film_state`, `film_inspector`, `.aetheria/rig*`,
+//! Aggregates facts from `project_registry`, `scene.json` / `film.json`, `.aetheria/rig*`,
 //! `.aetheria/reference-library.json`, and workspace diagnostics without duplicating persistence.
 
-use crate::paths::{contains_path, now_ms};
-use crate::film::film_inspector::inspect_workspace_film;
-use crate::film::motion::resolve_active_html_film_path;
 use crate::film::project_registry::{list_studio_projects, resolve_active_film_root};
+use crate::paths::{contains_path, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
@@ -630,9 +628,17 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     let mut diagnostics = Vec::new();
     let mut evidence = Vec::new();
 
+    let scene_json_path = active_film_dir.join("scene.json");
     let film_json_path = active_film_dir.join("film.json");
-    let film_json_val: Option<Value> = if film_json_path.is_file() {
-        match std::fs::read_to_string(&film_json_path)
+    let manifest_path = if scene_json_path.is_file() {
+        Some((&scene_json_path, "scene.json"))
+    } else if film_json_path.is_file() {
+        Some((&film_json_path, "film.json"))
+    } else {
+        None
+    };
+    let film_json_val: Option<Value> = if let Some((path, label)) = manifest_path {
+        match std::fs::read_to_string(path)
             .ok()
             .and_then(|s| serde_json::from_str::<Value>(&s).ok())
         {
@@ -641,8 +647,8 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
                 diagnostics.push(ContextDiagnostic {
                     code: "corruptFilmJson".to_string(),
                     severity: "error".to_string(),
-                    message: "film.json exists but could not be parsed as valid JSON.".to_string(),
-                    source: Some("film.json".to_string()),
+                    message: format!("{} exists but could not be parsed as valid JSON.", label),
+                    source: Some(label.to_string()),
                 });
                 None
             }
@@ -651,41 +657,8 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
         None
     };
 
-    let html_path = resolve_active_html_film_path(active_film_dir.to_str());
-    let meta = html_path.as_deref().map(inspect_workspace_film);
-
     let mut scenes = Vec::new();
-    if let Some(ref fm) = meta {
-        for s in &fm.scenes {
-            evidence.push(ContextEvidence {
-                fact: format!("scene.{}.status", s.id),
-                source: "film_inspector".to_string(),
-                object_id: Some(s.id.clone()),
-                value: json!({ "status": "present", "duration": s.duration }),
-                confidence: EvidenceConfidence::Verified,
-                revision,
-            });
-            scenes.push(SceneContext {
-                id: s.id.clone(),
-                title: s.title.clone(),
-                script: String::new(),
-                status: "present".to_string(),
-                start_sec: s.start,
-                duration_sec: s.duration,
-                start_frame: s.start_frame,
-                duration_frames: s.duration_frames,
-                has_audio: s.audio.is_some(),
-            });
-        }
-        for issue in &fm.lint.issues {
-            diagnostics.push(ContextDiagnostic {
-                code: issue.code.clone(),
-                severity: issue.severity.clone(),
-                message: issue.message.clone(),
-                source: Some("index.html".to_string()),
-            });
-        }
-    } else if let Some(arr) = film_json_val
+    if let Some(arr) = film_json_val
         .as_ref()
         .and_then(|v| v.get("scenes"))
         .and_then(Value::as_array)
@@ -709,6 +682,17 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
             {
                 "drafted".to_string()
             } else {
+                if !script.is_empty() {
+                    diagnostics.push(ContextDiagnostic {
+                        code: "missingSceneScript".to_string(),
+                        severity: "warning".to_string(),
+                        message: format!(
+                            "Scene '{}' references '{}' which does not exist in the workspace.",
+                            sid, script
+                        ),
+                        source: Some(script.clone()),
+                    });
+                }
                 "missing".to_string()
             };
             scenes.push(SceneContext {
@@ -722,23 +706,43 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
                 status,
                 start_sec: item.get("start").and_then(Value::as_f64).unwrap_or(0.0),
                 duration_sec: item.get("duration").and_then(Value::as_f64).unwrap_or(0.0),
-                start_frame: 0,
-                duration_frames: 0,
+                start_frame: item
+                    .get("startFrame")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32,
+                duration_frames: item
+                    .get("durationFrames")
+                    .and_then(Value::as_u64)
+                    .unwrap_or(0) as u32,
                 has_audio: item.get("audio").is_some(),
             });
         }
     }
 
-    let (width, height, fps, duration_sec, total_frames) = match &meta {
-        Some(m) => (
-            m.width.max(16),
-            m.height.max(16),
-            m.fps.max(1),
-            m.duration,
-            m.total_frames,
-        ),
-        None => (1080, 1920, 30, 0.0, 0),
-    };
+    let width = film_json_val
+        .as_ref()
+        .and_then(|v| v.get("width").and_then(Value::as_u64))
+        .map(|v| (v as u32).max(16))
+        .unwrap_or(1080);
+    let height = film_json_val
+        .as_ref()
+        .and_then(|v| v.get("height").and_then(Value::as_u64))
+        .map(|v| (v as u32).max(16))
+        .unwrap_or(1920);
+    let fps = film_json_val
+        .as_ref()
+        .and_then(|v| v.get("fps").and_then(Value::as_u64))
+        .map(|v| (v as u32).max(1))
+        .unwrap_or(30);
+    let duration_sec = film_json_val
+        .as_ref()
+        .and_then(|v| v.get("duration").and_then(Value::as_f64))
+        .unwrap_or(0.0);
+    let total_frames = film_json_val
+        .as_ref()
+        .and_then(|v| v.get("totalFrames").and_then(Value::as_u64))
+        .map(|v| v as u32)
+        .unwrap_or_else(|| (duration_sec * fps as f64).round().max(0.0) as u32);
     let ratio = if width == 1920 && height == 1080 {
         "16:9"
     } else if width == height {
@@ -776,9 +780,12 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
     let proj_name = active_proj
         .map(|p| p.title.clone())
         .or_else(|| {
-            meta.as_ref()
-                .map(|m| m.title.clone())
+            film_json_val
+                .as_ref()
+                .and_then(|v| v.get("title").and_then(Value::as_str))
+                .map(str::trim)
                 .filter(|t| !t.is_empty())
+                .map(str::to_string)
         })
         .or_else(|| {
             ws_root
@@ -786,10 +793,10 @@ pub fn build_project_context(workspace_dir: &str) -> ProjectContextSnapshot {
                 .and_then(|s| s.to_str())
                 .map(str::to_string)
         });
-    let comp_id = if meta.is_some() {
-        "HtmlMotionFilm".to_string()
-    } else if !rigs.is_empty() {
+    let comp_id = if !rigs.is_empty() {
         rigs[0].id.clone()
+    } else if film_json_val.is_some() {
+        "Unified3DScene".to_string()
     } else {
         "WorkspaceDraft".to_string()
     };

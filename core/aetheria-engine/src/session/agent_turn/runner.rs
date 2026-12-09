@@ -1012,26 +1012,6 @@ async fn prepare_initial_chat_messages(
                 extra_context.push(ref_report);
             }
         }
-        let already_injected_am_api = chat_messages.iter().any(|m| match m.get("content") {
-            Some(Value::String(s)) => s.contains("<am_runtime_api_reference>"),
-            Some(Value::Array(arr)) => arr.iter().any(|item| {
-                item.get("text")
-                    .and_then(|v| v.as_str())
-                    .is_some_and(|t| t.contains("<am_runtime_api_reference>"))
-            }),
-            _ => false,
-        });
-        if !already_injected_am_api
-            && super::context::should_inject_am_api_reference(workspace_dir, prompt_text)
-        {
-            let am_ref = super::context::load_am_api_reference(workspace_dir);
-            if !am_ref.trim().is_empty() {
-                extra_context.push(format!(
-                    "<am_runtime_api_reference>\n{}\n</am_runtime_api_reference>",
-                    am_ref.trim()
-                ));
-            }
-        }
     }
 
     let user_msg = build_user_message_from_preextracted_with_vision_fallback(

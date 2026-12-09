@@ -105,7 +105,7 @@ pub fn router() -> Router {
             "/api/studio/voice-presets/test",
             post(presets::handle_test_voice_preset),
         )
-        // 3. Workspace Project Registry & Read-Only Film Preview Routes
+        // 3. Workspace Project Registry Routes
         .route(
             "/api/studio/projects",
             get(crate::film::project_registry::handle_list_projects),
@@ -121,22 +121,5 @@ pub fn router() -> Router {
         .route(
             "/api/studio/projects/delete",
             post(crate::film::project_registry::handle_delete_project),
-        )
-        .route(
-            "/api/studio/proxy-preview",
-            get(crate::film::proxy_preview::handle_get_proxy_preview),
-        )
-        .route(
-            "/api/studio/proxy-preview/build",
-            post(crate::film::proxy_preview::handle_build_proxy_preview),
-        )
-        .route(
-            "/api/studio/film-meta",
-            get(crate::film::motion::handle_film_meta).post(crate::film::motion::handle_film_meta),
-        )
-        .route(
-            "/api/studio/film-bundle",
-            get(crate::film::motion::handle_film_bundle)
-                .post(crate::film::motion::handle_film_bundle),
         )
 }

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { HtmlFilmScene } from "./htmlStageBundle";
+import type { HtmlFilmScene } from "../../lib/workspaceAssetUrl";
 import { appendEngineAuthToken } from "../../lib/api";
 import {
   appendAudioRevision,

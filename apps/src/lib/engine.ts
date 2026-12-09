@@ -118,23 +118,6 @@ export async function getSession(sessionID: string) {
   return json.data;
 }
 
-export async function getSessionCanvases(sessionID: string): Promise<{
-  latestCanvasText?: string;
-  recentCanvases: Array<{ id: string; title: string; content: string; createdAt: string; timeStr?: string }>;
-}> {
-  try {
-    const res = await engineFetch(`/api/session/${sessionID}/canvases`);
-    if (res.ok) {
-      const json = await res.json();
-      return {
-        latestCanvasText: json.latestCanvasText || undefined,
-        recentCanvases: Array.isArray(json.recentCanvases) ? json.recentCanvases : [],
-      };
-    }
-  } catch {}
-  return { recentCanvases: [] };
-}
-
 export async function deleteSession(sessionID: string): Promise<boolean> {
   let res = await engineFetch(`/session/${sessionID}`, { method: "DELETE" });
   if (!res.ok) {
@@ -803,23 +786,6 @@ export function mapEngineEvent(
       return { type: "subagent_completed", data: payload };
     default:
       return null;
-  }
-}
-
-// --- Spreadsheet & Table Formula Engine ---
-
-export async function parseTableAndStats(content: string) {
-  try {
-    const res = await engineFetch("/api/files/table/parse-and-stats", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
-    });
-    if (!res.ok) return null;
-    const json = await res.json();
-    return json;
-  } catch {
-    return null;
   }
 }
 

@@ -71,22 +71,12 @@ pub fn execute_lsp(workspace_dir: &str, arguments: &Value) -> Value {
             })
         }
         "html" | "htm" => {
-            let meta = crate::film::film_inspector::inspect_workspace_film(&target);
-            let diags: Vec<String> = meta
-                .lint
-                .issues
-                .iter()
-                .map(|i| format!("{}: {} ({})", i.severity.to_uppercase(), i.message, i.code))
-                .collect();
-            let has_err = meta.lint.issues.iter().any(|i| i.severity == "error");
+            let content = std::fs::read_to_string(&target).unwrap_or_default();
+            let line_count = content.lines().count();
             json!({
-                "ok": !has_err,
-                "diagnostics": diags,
-                "output": if diags.is_empty() {
-                    "HTML inspection passed (0 issues).".to_string()
-                } else {
-                    format!("HTML inspection reported {} diagnostic(s).", diags.len())
-                }
+                "ok": true,
+                "diagnostics": [],
+                "output": format!("HTML file readable ({} lines).", line_count)
             })
         }
         _ => {

@@ -10,60 +10,6 @@ pub use super::command_resolvers::{
 };
 
 use crate::knowledge::get_active_knowledge_for_workspace;
-use std::path::Path;
-
-const EMBEDDED_AM_API_REFERENCE: &str =
-    include_str!("../../../assets/am_api_reference.md");
-
-/// Returns the `window.AM` runtime reference document for video / motion-designer turns.
-pub fn load_am_api_reference(workspace_dir: &str) -> String {
-    if !workspace_dir.trim().is_empty() {
-        let ws_override = Path::new(workspace_dir)
-            .join(".aetheria")
-            .join("reference")
-            .join("AM_API.md");
-        if ws_override.is_file() {
-            if let Ok(content) = std::fs::read_to_string(&ws_override) {
-                if !content.trim().is_empty() {
-                    return content;
-                }
-            }
-        }
-    }
-    EMBEDDED_AM_API_REFERENCE.to_string()
-}
-
-/// Returns `true` only when the turn explicitly uses `window.AM` / `film_scaffold`
-/// or an existing `aetheria-motion.js` film on disk.
-/// Unstyled video/showreel/reference turns stay lean without Canvas-2D API bias.
-pub fn should_inject_am_api_reference(workspace_dir: &str, prompt_text: &str) -> bool {
-    if crate::tool::catalog::is_greeting_prompt(prompt_text) {
-        return false;
-    }
-    let lower = prompt_text.to_ascii_lowercase();
-    const AM_EXPLICIT_HINTS: &[&str] = &[
-        "aetheria-motion",
-        "window.am",
-        "am.",
-        "registerscene",
-        "film_scaffold",
-    ];
-    if AM_EXPLICIT_HINTS.iter().any(|k| lower.contains(k)) {
-        return true;
-    }
-    if !workspace_dir.trim().is_empty() {
-        if let Some(html_path) =
-            crate::film::motion::resolve_active_html_film_path(Some(workspace_dir))
-        {
-            if let Ok(html) = std::fs::read_to_string(&html_path) {
-                if html.to_ascii_lowercase().contains("aetheria-motion.js") {
-                    return true;
-                }
-            }
-        }
-    }
-    false
-}
 
 /// Assembles complete system prompt with environment block, living memory, knowledge base, skills, and plugin rules.
 pub fn assemble_system_prompt(workspace_dir: &str) -> String {
@@ -312,38 +258,12 @@ mod tests {
     }
 
     #[test]
-    fn default_txt_deduped_and_am_api_selective() {
+    fn default_txt_is_pure_3d_production_pipeline() {
         let prompt = include_str!("../prompt/default.txt");
         assert!(!prompt.contains("Lightweight Stage Orchestrator Contract"));
-        assert!(prompt.contains("AM.registerScene"));
-        assert!(prompt.contains("Math.random()"));
-        assert!(prompt.contains("requestAnimationFrame"));
-
-        let tmp = std::env::temp_dir().join("aetheria_am_select_test");
-        let _ = std::fs::create_dir_all(&tmp);
-        let ws = tmp.to_string_lossy();
-        assert!(!super::should_inject_am_api_reference(&ws, "halo"));
-        assert!(!super::should_inject_am_api_reference(
-            &ws,
-            "explain Rust lifetimes and borrow checker",
-        ));
-        assert!(!super::should_inject_am_api_reference(
-            &ws,
-            "buatkan video showreel animasi dari referensi",
-        ));
-        assert!(super::should_inject_am_api_reference(
-            &ws,
-            "edit scene1 pakai window.AM",
-        ));
-        std::fs::write(
-            tmp.join("index.html"),
-            "<!doctype html><script src=\"/script/aetheria-motion.js\"></script>",
-        )
-        .unwrap();
-        assert!(super::should_inject_am_api_reference(
-            &ws,
-            "perbarui warna latar",
-        ));
-        let _ = std::fs::remove_dir_all(&tmp);
+        assert!(!prompt.contains("AM.registerScene"));
+        assert!(prompt.contains("Sculta/Forma"));
+        assert!(prompt.contains("UnifiedScene"));
+        assert!(prompt.contains("render_video"));
     }
 }

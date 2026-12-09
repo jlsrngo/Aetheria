@@ -211,7 +211,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "webfetch"
                 | "websearch"
                 | "question"
-                | "manage_operational_tasks"
                 | "task"
         ),
         "general-code" => matches!(
@@ -228,8 +227,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "snapshot"
                 | "get_project_context"
                 | "question"
-                | "todowrite"
-                | "manage_operational_tasks"
                 | "webfetch"
                 | "websearch"
                 | "task"

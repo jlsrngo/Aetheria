@@ -6,7 +6,7 @@ import { useTheme } from "../../../lib/theme";
 import {
   fetchWorkspaceImageDataUrl,
   resolveWorkspaceAssetUrl,
-} from "../../studio/htmlStageBundle";
+} from "../../../lib/workspaceAssetUrl";
 import { getFileIcon } from "../../workspace/tree-utils";
 import { MessageThoughtBadge, type StepItem } from "../LiveExecutionBadge";
 import { ChatMessageContent } from "./ChatMessageContent";

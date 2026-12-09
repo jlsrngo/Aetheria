@@ -1,4 +1,4 @@
-import { resolveWorkspaceAssetUrl } from "../../studio/htmlStageBundle";
+import { resolveWorkspaceAssetUrl } from "../../../lib/workspaceAssetUrl";
 
 export type TabPreviewKind =
   | "image"

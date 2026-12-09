@@ -371,15 +371,7 @@ fn classify_tool_meta(
             false,
             true,
         ),
-        "manage_operational_tasks" => (
-            ToolDomain::System,
-            vec![Permission::ModifySceneAnimationCamera],
-            vec![Precondition::ActiveProjectOpen],
-            vec![SideEffect::WritesWorkspaceFiles],
-            true,
-            true,
-        ),
-        "todowrite" | "question" => (
+        "question" => (
             ToolDomain::System,
             vec![Permission::ReadProjectAsset],
             vec![],

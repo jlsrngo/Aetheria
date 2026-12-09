@@ -231,7 +231,7 @@ async fn execute_tool_call_inner(
         "get_project_context" | "project_context" => {
             project_context::execute_get_project_context(workspace_dir, arguments)
         }
-        "render_video" | "remotion_render" | "export_video" | "render_nexus_video" => {
+        "render_video" | "export_video" | "render_nexus_video" => {
             render::execute_render_video_with_progress(
                 session_id,
                 assistant_msg_id,

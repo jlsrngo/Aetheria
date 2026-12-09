@@ -1,6 +1,5 @@
 //! Session module — module declarations, re-exports, and Axum router wiring.
 pub mod agent_turn;
-pub mod canvas_extractor;
 pub mod compaction;
 pub mod compaction_budget;
 pub mod compaction_emergency;
@@ -87,14 +86,6 @@ pub fn router() -> Router {
         )
         .route("/api/session/:id/model", post(handle_switch_model))
         .route("/session/:id/model", post(handle_switch_model))
-        .route(
-            "/api/session/:id/canvases",
-            get(routes::handle_session_canvases),
-        )
-        .route(
-            "/session/:id/canvases",
-            get(routes::handle_session_canvases),
-        )
         .route(
             "/api/session/:id/summarize",
             post(summary::handle_summarize),

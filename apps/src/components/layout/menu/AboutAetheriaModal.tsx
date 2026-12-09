@@ -25,7 +25,7 @@ export const AboutAetheriaModal = memo(function AboutAetheriaModal({
     runtime?: string;
     engine?: string;
     desktop?: string;
-    docs?: string;
+    engines?: string;
     os?: string;
   } | null>(null);
   const [checkingUpdate, setCheckingUpdate] = useState(false);
@@ -173,7 +173,7 @@ export const AboutAetheriaModal = memo(function AboutAetheriaModal({
       { label: "Runtime", value: info.runtime || "Native Rust Hybrid" },
       { label: "Desktop Shell", value: info.desktop || "Tauri v2 + Microsoft Edge WebView2" },
       { label: "AI Engine", value: info.engine || "Axum v0.7 + Tokio v1.40" },
-      { label: "Document Sidecar", value: info.docs || "Native Win32 COM (aetheria-docs)" },
+      { label: "Core Engines", value: info.engines || "Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core" },
       { label: "Web Renderer", value: `Microsoft Edge WebView2 (Chromium ${chromeMatch?.[1] || "system"})` },
       { label: "OS", value: info.os || sys?.os || "Windows_NT x64" },
       { label: t("isolation", "Isolation"), value: t("activeFolderSandbox", "Active Folder Sandbox") },

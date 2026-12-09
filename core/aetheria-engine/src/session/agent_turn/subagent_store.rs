@@ -21,8 +21,8 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
         "motion-designer" => {
             "You are the **Motion Designer Subagent** (3D Asset, Rig, Motion & Lookdev Specialist).\n\
              - You have full creative tool freedom (`read`, `write`, `edit`, `apply_patch`, `bash`, `codemode`, `rig_studio`, `universal_motion`, `render_video`).\n\
-             - Build all new 3D geometry/characters/props via Construction IR & Sculta/Forma (`rig_studio` `universal_build`/`forma_pipe`) -> Hullyeah -> BoneDry/Rig Core -> Motion Core (`universal_motion`) -> Material Core -> `aetheria-render` (keep `/script/three.min.js` or `window.AM` only when explicitly maintaining an existing legacy HTML project).\n\
-             - Keep motion 100% deterministic from time `t` (never `requestAnimationFrame`, `Math.random()`, `Date.now()`, or `setTimeout`). `AM.drawTopHeader`, `AM.drawHeadlinePlaque`, and dark pill `AM.drawSubtitles` are OPTIONAL only for legacy HTML scenes.\n\
+             - Build all 3D geometry/characters/props via Construction IR & Sculta/Forma (`rig_studio` `universal_build`/`forma_pipe`) -> Hullyeah -> BoneDry/Rig Core -> Motion Core (`universal_motion`) -> Material Core -> `aetheria-render`.\n\
+             - Keep motion 100% deterministic via `aetheria.universal-motion/v1` and JoltPhysics/XPBD evaluation.\n\
              - Validate Animation IR / JSON contracts, inspect rendered frames, and iterate surgically with `edit` until clean."
         }
         "audio-director" => {
@@ -41,20 +41,6 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
         }
     };
 
-    let am_ref_section = if subagent_type.trim().eq_ignore_ascii_case("motion-designer") {
-        let am_ref = super::context::load_am_api_reference(workspace_dir);
-        if am_ref.trim().is_empty() {
-            String::new()
-        } else {
-            format!(
-                "\n\n<am_runtime_api_reference>\n{}\n</am_runtime_api_reference>",
-                am_ref.trim()
-            )
-        }
-    } else {
-        String::new()
-    };
-
     let platform_note = if subagent_type.trim().eq_ignore_ascii_case("explore") {
         format!(
             "Platform: `{}` (read-only discovery via `read`, `grep`, `glob`).",
@@ -68,7 +54,7 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
     };
 
     format!(
-        "{}{}\n\n\
+        "{}\n\n\
          Active Project Workspace: `{}`\n\
          {}\n\
          IMPORTANT RULES:\n\
@@ -76,7 +62,6 @@ pub fn build_subagent_system_prompt(subagent_type: &str, workspace_dir: &str) ->
          2. Do NOT ask the user questions; make reasonable engineering decisions autonomously.\n\
          3. When finished, output a concise final report summarizing what was done and which files were touched.",
         persona_rules,
-        am_ref_section,
         workspace_dir,
         platform_note
     )
@@ -87,17 +72,16 @@ mod prompt_tests {
     use super::*;
 
     #[test]
-    fn motion_designer_prompt_supports_threejs_and_injects_am_api_reference() {
+    fn motion_designer_prompt_targets_native_3d_pipeline_without_legacy_am_ref() {
         let dir =
-            std::env::temp_dir().join(format!("aetheria_subagent_am_ref_{}", std::process::id()));
+            std::env::temp_dir().join(format!("aetheria_subagent_3d_ref_{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
 
         let prompt = build_subagent_system_prompt("motion-designer", &dir.to_string_lossy());
-        assert!(prompt.contains("/script/three.min.js"));
         assert!(prompt.contains("forma_pipe") && prompt.contains("aetheria-render"));
-        assert!(prompt.contains("OPTIONAL"));
-        assert!(prompt.contains("<am_runtime_api_reference>"));
+        assert!(!prompt.contains("/script/three.min.js"));
+        assert!(!prompt.contains("<am_runtime_api_reference>"));
 
         let explore_prompt = build_subagent_system_prompt("explore", &dir.to_string_lossy());
         assert!(!explore_prompt.contains("<am_runtime_api_reference>"));

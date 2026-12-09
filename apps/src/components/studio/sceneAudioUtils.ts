@@ -1,4 +1,4 @@
-import { type HtmlFilmScene, resolveWorkspaceAssetUrl } from "./htmlStageBundle";
+import { type HtmlFilmScene, resolveWorkspaceAssetUrl } from "../../lib/workspaceAssetUrl";
 
 export interface ResolvedAudioTrack {
   scene: HtmlFilmScene;

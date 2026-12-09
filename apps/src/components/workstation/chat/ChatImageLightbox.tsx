@@ -3,7 +3,7 @@ import { Sparkles, X } from "lucide-react";
 import {
   fetchWorkspaceImageDataUrl,
   resolveWorkspaceAssetUrl,
-} from "../../studio/htmlStageBundle";
+} from "../../../lib/workspaceAssetUrl";
 
 interface ChatImageLightboxProps {
   url: string | null;

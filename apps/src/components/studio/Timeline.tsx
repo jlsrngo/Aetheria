@@ -1,7 +1,6 @@
 import { useMemo, useState } from "react";
 import { toast } from "sonner";
 import { useStudioCurrentFrame, useStudioStore } from "../../hooks/useStudioStore";
-import { useTimelineFilmMeta } from "../../hooks/useTimelineFilmMeta";
 import { useTimelineActions } from "../../hooks/useTimelineActions";
 import { useTimelineInteractions } from "../../hooks/useTimelineInteractions";
 import { type VideoLayerSpec } from "../../types/video";
@@ -9,7 +8,6 @@ import { ClipEditModal } from "./ClipEditModal";
 import { TimelineHeaderToolbar } from "./timeline/TimelineHeaderToolbar";
 import { TimelineTrackSidebar } from "./timeline/TimelineTrackSidebar";
 import { TimelineClipLanes } from "./timeline/TimelineClipLanes";
-import { buildDynamicHtmlSceneLayers } from "./timeline/timelineLayerUtils";
 import { MotionEditorSuite } from "./timeline/MotionEditorSuite";
 import {
   buildDefaultFcurveChannels,
@@ -54,14 +52,10 @@ export const Timeline: React.FC<TimelineProps> = ({
   const [modalLayer, setModalLayer] = useState<VideoLayerSpec | null>(null);
   const [editorMode, setEditorMode] = useState<StudioTimelineEditorMode>("tracks");
 
-  const activeFilmMeta = useTimelineFilmMeta(activeComposition.id);
   const lastFrame = Math.max(0, durationInFrames - 1);
   const progress = lastFrame === 0 ? 0 : currentFrame / lastFrame;
 
-  const baseLayers = useMemo(() => {
-    const dynamicLayers = buildDynamicHtmlSceneLayers(activeFilmMeta, durationInFrames);
-    return dynamicLayers ?? [];
-  }, [activeFilmMeta, durationInFrames]);
+  const baseLayers = useMemo<VideoLayerSpec[]>(() => [], []);
 
   const timelineActions = useTimelineActions({
     activeComposition,

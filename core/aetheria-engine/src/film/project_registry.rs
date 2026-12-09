@@ -1,11 +1,8 @@
 //! Per-video project subfolder registry (`<workspace>/projects/<slug>/`).
 //!
-//! Keeps each generated video (`index.html`, `script/`, `audio/`, `output/`, `.aetheria/`)
-//! isolated in its own subfolder while remaining backwards-compatible with legacy workspaces
-//! that place `index.html` directly in the workspace root.
+//! Keeps each generated 3D animation project (`scene.json`, `audio/`, `output/`, `.aetheria/`)
+//! isolated in its own subfolder while remaining backwards-compatible with existing project directories.
 
-use super::film_inspector::inspect_workspace_film;
-use super::motion::resolve_active_dir_from_request;
 use crate::paths::contains_path;
 use crate::tool::path_guard::resolve_isolated_path;
 use axum::{
@@ -19,6 +16,35 @@ use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
+
+/// Resolves the explicitly active project directory without falling back to the engine source repo.
+pub fn resolve_active_dir_from_request(
+    q: &HashMap<String, String>,
+    headers: &HeaderMap,
+) -> Option<PathBuf> {
+    if let Some(dir) = q.get("directory").or_else(|| q.get("workspacePath")) {
+        if !dir.trim().is_empty() {
+            let norm = crate::paths::normalize_workspace_path(dir);
+            crate::desktop::set_active_workspace_root(&norm);
+            return Some(PathBuf::from(norm));
+        }
+    }
+    if let Some(hdr) = headers
+        .get("x-aetheria-directory")
+        .or_else(|| headers.get("x-opencode-directory"))
+        .and_then(|v| v.to_str().ok())
+    {
+        if !hdr.trim().is_empty() {
+            let decoded = crate::files::urlencoding_decode(hdr);
+            let norm = crate::paths::normalize_workspace_path(&decoded);
+            crate::desktop::set_active_workspace_root(&norm);
+            return Some(PathBuf::from(norm));
+        }
+    }
+    crate::desktop::get_active_workspace_root()
+        .filter(|s| !s.trim().is_empty())
+        .map(PathBuf::from)
+}
 
 pub(crate) const PROJECTS_DIR_NAME: &str = "projects";
 const ACTIVE_PROJECT_REL: &str = ".aetheria/active-project.json";
@@ -380,55 +406,33 @@ fn inspect_project_dir(dir: &Path, slug: &str) -> StudioProjectInfo {
     let index_path = dir.join("index.html");
     let scene_json_path = dir.join("scene.json");
     let film_json_path = dir.join("film.json");
-    let has_index = index_path.is_file();
-    let meta = if has_index {
-        inspect_workspace_film(&index_path)
-    } else {
-        inspect_workspace_film(Path::new(""))
-    };
-    let manifest_val: Option<serde_json::Value> = if !has_index {
-        std::fs::read_to_string(&scene_json_path)
-            .or_else(|_| std::fs::read_to_string(&film_json_path))
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-    } else {
-        None
-    };
-    let title = if !meta.title.trim().is_empty() {
-        meta.title.clone()
-    } else if let Some(t) = manifest_val
+    let has_index = index_path.is_file() || scene_json_path.is_file() || film_json_path.is_file();
+    let manifest_val: Option<serde_json::Value> = std::fs::read_to_string(&scene_json_path)
+        .or_else(|_| std::fs::read_to_string(&film_json_path))
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let title = manifest_val
         .as_ref()
         .and_then(|v| v.get("title").and_then(|x| x.as_str()))
         .map(str::trim)
         .filter(|s| !s.is_empty())
-    {
-        t.to_string()
-    } else {
-        slug.replace('-', " ")
-    };
-    let scene_count = if has_index {
-        meta.scenes.len()
-    } else {
-        manifest_val
-            .as_ref()
-            .and_then(|v| v.get("scenes").and_then(|x| x.as_array()))
-            .map(Vec::len)
-            .unwrap_or(0)
-    };
-    let duration = if has_index {
-        meta.duration
-    } else {
-        manifest_val
-            .as_ref()
-            .and_then(|v| v.get("duration").and_then(|x| x.as_f64()))
-            .unwrap_or(0.0)
-    };
-    let updated_at_ms = if has_index {
-        dir_updated_ms(&index_path)
-    } else if scene_json_path.is_file() {
+        .map(str::to_string)
+        .unwrap_or_else(|| slug.replace('-', " "));
+    let scene_count = manifest_val
+        .as_ref()
+        .and_then(|v| v.get("scenes").and_then(|x| x.as_array()))
+        .map(Vec::len)
+        .unwrap_or(0);
+    let duration = manifest_val
+        .as_ref()
+        .and_then(|v| v.get("duration").and_then(|x| x.as_f64()))
+        .unwrap_or(0.0);
+    let updated_at_ms = if scene_json_path.is_file() {
         dir_updated_ms(&scene_json_path)
     } else if film_json_path.is_file() {
         dir_updated_ms(&film_json_path)
+    } else if index_path.is_file() {
+        dir_updated_ms(&index_path)
     } else {
         dir_updated_ms(dir)
     };

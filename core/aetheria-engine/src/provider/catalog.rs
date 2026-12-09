@@ -184,7 +184,7 @@ pub async fn handle_agent_get(AxumPath(id): AxumPath<String>) -> Response {
     Json(json!({
         "data": {
             "id": id,
-            "description": "AetheriaNexus Remotion React Video Studio Agent",
+            "description": "Aetheria Native 3D Animation Production Agent",
             "request": { "headers": {}, "body": {} },
             "mode": "primary",
             "hidden": false,

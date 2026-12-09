@@ -14,8 +14,7 @@ use std::path::PathBuf;
 use std::sync::Mutex;
 
 use super::{
-    canvas_extractor, default_model_ref, emit_event, save_store, stats, ui_mapper, with_store,
-    ACTIVE_RUNS,
+    default_model_ref, emit_event, save_store, stats, ui_mapper, with_store, ACTIVE_RUNS,
 };
 
 fn resolve_dir(q: &HashMap<String, String>, headers: &HeaderMap) -> String {
@@ -296,24 +295,6 @@ pub(crate) async fn handle_messages(
         "data": slice,
         "total": total,
         "cursor": { "next": next_cursor }
-    }))
-    .into_response()
-}
-
-pub(crate) async fn handle_session_canvases(AxumPath(id): AxumPath<String>) -> Response {
-    let (latest, recent) = with_store(|store| {
-        let msgs = store.messages.get(&id);
-        if let Some(m) = msgs {
-            canvas_extractor::extract_session_canvases(m)
-        } else {
-            (None, Vec::new())
-        }
-    });
-
-    Json(json!({
-        "ok": true,
-        "latestCanvasText": latest,
-        "recentCanvases": recent
     }))
     .into_response()
 }

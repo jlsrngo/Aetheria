@@ -40,9 +40,7 @@ pub fn canonicalize_tool_name(raw_name: &str) -> &str {
             "spawn_subagent" | "delegate_task" | "delegate_subagent" | "run_subagent"
             | "subagent" => "task",
             "film_audio" | "audio_film" | "generate_film_audio" => "film_audio",
-            "render_video" | "remotion_render" | "export_video" | "render_nexus_video" => {
-                "render_video"
-            }
+            "render_video" | "export_video" | "render_nexus_video" => "render_video",
             "voicebox_speak" | "voicebox" | "generate_speech" | "tts" => "voicebox_speak",
             "generate_smart_sfx" | "smart_sfx" | "sfx_cues" | "sfx" => "generate_smart_sfx",
             "extract_video_reference" | "extract_reference" | "ref_extract" => {

@@ -4,7 +4,7 @@ import { CenterTab } from "./types";
 import { CanvasItem } from "../canvas/types";
 import { extractCanvasTitle } from "../canvas/canvas";
 import { engineFetch } from "../../../lib/engine";
-import { resolveWorkspaceAssetUrl } from "../../studio/htmlStageBundle";
+import { resolveWorkspaceAssetUrl } from "../../../lib/workspaceAssetUrl";
 import {
   getFileExtension,
   inferMimeType,

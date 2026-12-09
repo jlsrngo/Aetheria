@@ -1,5 +1,5 @@
 import type { VideoLayerSpec } from "../../../types/video";
-import type { HtmlFilmScene } from "../HtmlFilmStage";
+import type { HtmlFilmScene } from "../../../lib/workspaceAssetUrl";
 
 const SCENE_COLORS = ["amber", "sky", "violet", "indigo", "rose", "cyan"] as const;
 

@@ -3,7 +3,9 @@
 pub use super::media_stream::{handle_stream_video, StreamVideoQuery};
 
 use super::media_stream::serve_ranged_file;
-use crate::film::motion::{resolve_active_dir_from_request, resolve_film_html_in_dir};
+use crate::film::project_registry::{
+    resolve_active_dir_from_request, resolve_active_film_root,
+};
 use super::types::{format_file_size, DeleteFilePayload, NexusStaticFile, WriteFilePayload};
 use crate::paths::{contains_path, gen_id, project_root};
 use axum::{
@@ -53,7 +55,7 @@ fn build_asset_entry(root: &Path, path: &Path, bytes: u64) -> Option<NexusStatic
     })
 }
 
-/// GET /api/studio/ws-asset/*relpath — serves assets strictly from active project folder (plus builtin runtime scripts).
+/// GET /api/studio/ws-asset/*relpath — serves assets strictly from active project folder (plus bundled SFX).
 pub async fn handle_ws_asset(
     AxumPath(raw_rel): AxumPath<String>,
     Query(q): Query<HashMap<String, String>>,
@@ -66,11 +68,9 @@ pub async fn handle_ws_asset(
 
     if let Some(active_root) = resolve_active_dir_from_request(&q, &headers) {
         let mut search_roots = vec![active_root.clone()];
-        if let Some(film_html) = resolve_film_html_in_dir(&active_root) {
-            if let Some(film_dir) = film_html.parent() {
-                if film_dir != active_root {
-                    search_roots.insert(0, film_dir.to_path_buf());
-                }
+        if let Some(film_dir) = resolve_active_film_root(&active_root) {
+            if film_dir != active_root {
+                search_roots.insert(0, film_dir);
             }
         }
         let pub_dir = active_root.join("public");
@@ -92,114 +92,6 @@ pub async fn handle_ws_asset(
                 return serve_ranged_file(&headers, &candidate).await;
             }
         }
-    }
-
-    // Engine builtin shared helper fallback (runtime library & bundled SFX only)
-    if crate::film::builtin_runtime::is_builtin_three_path(&clean_rel) {
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            crate::film::builtin_runtime::THREE_MIN_JS,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_motion_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_motion_runtime_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_post_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_post_runtime_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_stage_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_stage_runtime_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_tracks_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_tracks_runtime_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_behaviors_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_behaviors_runtime_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_shapes_text_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_shapes_text_runtime_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_story_core_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_story_core_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
-    }
-
-    if crate::film::builtin_runtime::is_builtin_story_camera_path(&clean_rel) {
-        let code = crate::film::builtin_runtime::resolve_story_camera_code(&project_root());
-        return (
-            [(
-                axum::http::header::CONTENT_TYPE,
-                "application/javascript; charset=utf-8",
-            )],
-            code,
-        )
-            .into_response();
     }
 
     if clean_rel.starts_with("sfx/") {
@@ -226,11 +118,9 @@ pub async fn handle_get_static_files(
         };
 
         let mut scan_roots = vec![workspace.clone()];
-        if let Some(html_path) = resolve_film_html_in_dir(&workspace) {
-            if let Some(film_dir) = html_path.parent() {
-                if film_dir != workspace {
-                    scan_roots.push(film_dir.to_path_buf());
-                }
+        if let Some(film_dir) = resolve_active_film_root(&workspace) {
+            if film_dir != workspace {
+                scan_roots.push(film_dir);
             }
         }
 

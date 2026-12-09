@@ -7,7 +7,7 @@ import { useI18n } from "../../../lib/i18n";
 import {
   fetchWorkspaceImageDataUrl,
   resolveWorkspaceAssetUrl,
-} from "../../studio/htmlStageBundle";
+} from "../../../lib/workspaceAssetUrl";
 
 export interface TableBlock {
   type: "table";

@@ -52,7 +52,7 @@ export interface DesktopEngineInfo {
   runtime?: string;
   engine?: string;
   desktop?: string;
-  docs?: string;
+  engines?: string;
   os?: string;
   port?: number;
   host?: string;
@@ -147,7 +147,7 @@ export interface DesktopSystemInfo {
   runtime?: string;
   engine?: string;
   desktop?: string;
-  docs?: string;
+  engines?: string;
   os?: string;
 }
 
