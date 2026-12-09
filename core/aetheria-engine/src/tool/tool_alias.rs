@@ -53,7 +53,6 @@ pub fn canonicalize_tool_name(raw_name: &str) -> &str {
                 "extract_video_reference"
             }
             "search_references" | "reference_search" | "find_references" => "search_references",
-            "fetch_web_image" | "download_image" | "search_image" => "fetch_web_image",
             "manage_operational_tasks"
             | "manage_tasks"
             | "update_task_status"

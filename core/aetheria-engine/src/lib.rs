@@ -105,10 +105,7 @@ pub async fn init_engine_and_bind(
         }
     }
 
-    // 3. Start active folder ingestion watcher
-    session::watcher::start_folder_watcher_daemon();
-
-    // 4. Credentials were initialized at step 0; bind TCP listener next
+    // 3. Credentials were initialized at step 0; bind TCP listener next
     let bind_addr = format!("{}:{}", hostname, port);
     let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
         Ok(l) => l,

@@ -332,7 +332,6 @@ fn classify_tool_meta(
         ),
         "generate_image"
         | "image_to_3d"
-        | "fetch_web_image"
         | "add_reference"
         | "set_reference_info"
         | "extract_video_reference" => (

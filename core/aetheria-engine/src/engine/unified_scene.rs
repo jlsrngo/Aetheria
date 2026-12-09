@@ -2352,6 +2352,17 @@ impl UnifiedScene {
         )?;
         Ok((frame, rgba))
     }
+
+    /// Renders this animated 3D `UnifiedScene` across `0..duration_s` at `fps` directly into an
+    /// H.264 MP4 file via `aetheria-render` (`wgpu`) or `jolteon-cpu`, muxing optional generic
+    /// audio/SFX tracks natively through FFmpeg (zero HTML/JS or browser CDP).
+    pub fn render_video_mp4(
+        &mut self,
+        renderer: Option<&mut RigRenderer>,
+        req: &crate::engine::video_export::UnifiedVideoRenderRequest,
+    ) -> Result<crate::engine::video_export::UnifiedVideoRenderResult, String> {
+        crate::engine::video_export::render_unified_scene_to_mp4(self, renderer, req)
+    }
 }
 
 fn rig_mesh_ref(poly: &std::sync::Arc<PolyMesh>) -> &PolyMesh {

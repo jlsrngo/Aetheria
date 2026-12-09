@@ -22,6 +22,7 @@ pub mod physics_bridge;
 pub mod scene_plan;
 pub mod style_pack;
 pub mod unified_scene;
+pub mod video_export;
 
 pub use construction as universal_construction;
 pub use material_painter as forma_texture_painter;

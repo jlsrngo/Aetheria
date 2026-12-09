@@ -179,6 +179,44 @@ pub struct UnifiedRenderRequest {
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UnifiedAudioTrackInput {
+    pub path: String,
+    #[serde(default)]
+    pub start_s: f32,
+    #[serde(default = "default_track_volume")]
+    pub volume: f32,
+}
+
+fn default_track_volume() -> f32 {
+    1.0
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnifiedRenderVideoRequest {
+    pub scene_id: String,
+    pub output_path: String,
+    pub workspace_dir: Option<String>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub fps: Option<u32>,
+    pub duration_s: Option<f32>,
+    pub backend: Option<String>,
+    #[serde(default)]
+    pub path_traced: bool,
+    pub spp: Option<u32>,
+    #[serde(default)]
+    pub camera_orbit_deg: f32,
+    pub camera_end_orbit_deg: Option<f32>,
+    pub camera_pitch_deg: Option<f32>,
+    pub camera_distance: Option<f32>,
+    pub camera_pan: Option<[f32; 2]>,
+    #[serde(default)]
+    pub audio_tracks: Vec<UnifiedAudioTrackInput>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UnifiedPickRequest {
     pub scene_id: String,
     #[serde(default)]
@@ -765,6 +803,153 @@ pub async fn handle_unified_render(Json(req): Json<UnifiedRenderRequest>) -> imp
         Err(join_err) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "success": false, "error": format!("Unified render worker failed: {join_err}") })),
+        )
+            .into_response(),
+    }
+}
+
+/// Shared synchronous 3D -> FFmpeg MP4 video exporter for both HTTP `/api/studio/unified/render-video`
+/// and LLM tool `rig_studio(action: "unified_render_video")`, enforcing strict workspace isolation.
+pub fn render_registered_scene_video_sync(
+    req: UnifiedRenderVideoRequest,
+) -> Result<crate::engine::video_export::UnifiedVideoRenderResult, (StatusCode, String)> {
+    let ws_root = resolve_workspace_root(req.workspace_dir.as_deref())
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let ws_str = ws_root.to_string_lossy().to_string();
+
+    let rel_out = req.output_path.trim();
+    if rel_out.is_empty() {
+        return Err((
+            StatusCode::BAD_REQUEST,
+            "[CHECK] outputPath is required for 3D MP4 export".to_string(),
+        ));
+    }
+    let output_path = resolve_isolated_path(&ws_str, rel_out)
+        .ok()
+        .filter(|p| contains_path(&ws_root, p))
+        .ok_or_else(|| {
+            (
+                StatusCode::FORBIDDEN,
+                format!("Export path '{}' escapes isolated workspace", rel_out),
+            )
+        })?;
+
+    let mut audio_tracks = Vec::with_capacity(req.audio_tracks.len());
+    for tr in &req.audio_tracks {
+        let p = resolve_isolated_path(&ws_str, tr.path.trim())
+            .ok()
+            .filter(|p| contains_path(&ws_root, p))
+            .ok_or_else(|| {
+                (
+                    StatusCode::FORBIDDEN,
+                    format!("Audio track path '{}' escapes isolated workspace", tr.path),
+                )
+            })?;
+        audio_tracks.push(crate::engine::video_export::AudioTrackSpec {
+            path: p,
+            start_s: tr.start_s,
+            volume: tr.volume,
+        });
+    }
+
+    let use_jolteon = req
+        .backend
+        .as_deref()
+        .is_some_and(|b| b.eq_ignore_ascii_case("jolteon") || b.eq_ignore_ascii_case("jolteon_cpu"));
+    let backend = if use_jolteon {
+        RenderBackend::JolteonCpu {
+            path_traced: req.path_traced,
+            spp: req.spp.unwrap_or(1).clamp(1, 32),
+        }
+    } else {
+        RenderBackend::AetheriaWgpu
+    };
+
+    let mut reg = scene_registry()
+        .lock()
+        .map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Unified scene registry lock poisoned".to_string()))?;
+    let scene = reg.get_mut(&req.scene_id).ok_or_else(|| {
+        (
+            StatusCode::NOT_FOUND,
+            format!("Unknown unified sceneId '{}'", req.scene_id),
+        )
+    })?;
+
+    let frame0 = scene
+        .evaluate_at(0.0)
+        .map_err(|e| (StatusCode::BAD_REQUEST, e))?;
+    let auto_target = compute_frame_target_yup(&frame0);
+    let camera_start = build_studio_camera(
+        req.camera_orbit_deg,
+        req.camera_pitch_deg,
+        req.camera_distance,
+        req.camera_pan,
+        auto_target,
+    );
+    let camera_end = req.camera_end_orbit_deg.map(|end_orbit| {
+        build_studio_camera(
+            end_orbit,
+            req.camera_pitch_deg,
+            req.camera_distance,
+            req.camera_pan,
+            auto_target,
+        )
+    });
+
+    let vreq = crate::engine::video_export::UnifiedVideoRenderRequest {
+        width: req.width.unwrap_or(720),
+        height: req.height.unwrap_or(720),
+        fps: req.fps.unwrap_or(24),
+        duration_s: req.duration_s.unwrap_or(scene.motion_duration_s.max(2.0)),
+        backend,
+        clear_color: scene.visual_style.background_color,
+        light_dir: Vec3::new(0.42, 0.74, 0.54).normalize(),
+        camera_start,
+        camera_end,
+        audio_tracks,
+        output_path,
+    };
+
+    if use_jolteon {
+        scene
+            .render_video_mp4(None, &vreq)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    } else {
+        let mut renderer_guard = cached_rig_renderer().lock().map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unified wgpu renderer lock poisoned".to_string(),
+            )
+        })?;
+        if renderer_guard.is_none() {
+            let mut r = RigRenderer::new().map_err(|e| (StatusCode::INTERNAL_SERVER_ERROR, e))?;
+            r.set_render_profile(RenderProfile::NprV2);
+            *renderer_guard = Some(r);
+        }
+        let renderer = renderer_guard.as_mut().ok_or_else(|| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Unified wgpu renderer unavailable".to_string(),
+            )
+        })?;
+        scene
+            .render_video_mp4(Some(renderer), &vreq)
+            .map_err(|e| (StatusCode::BAD_REQUEST, e))
+    }
+}
+
+/// `POST /api/studio/unified/render-video` — Renders an animated 3D `UnifiedScene` directly to an
+/// H.264 MP4 video via `aetheria-render` (`wgpu`) or `jolteon-cpu` + FFmpeg (+ optional audio tracks).
+pub async fn handle_unified_render_video(
+    Json(req): Json<UnifiedRenderVideoRequest>,
+) -> impl IntoResponse {
+    let result = tokio::task::spawn_blocking(move || render_registered_scene_video_sync(req)).await;
+    match result {
+        Ok(Ok(data)) => (StatusCode::OK, Json(json!({ "success": true, "data": data }))).into_response(),
+        Ok(Err((status, err))) => (status, Json(json!({ "success": false, "error": err }))).into_response(),
+        Err(join_err) => (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "success": false, "error": format!("Unified 3D video worker failed: {join_err}") })),
         )
             .into_response(),
     }

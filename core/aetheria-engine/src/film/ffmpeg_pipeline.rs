@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::{Mutex, OnceLock};
 use tokio::io::AsyncReadExt;
 
-fn select_h264_encoder(ffmpeg_bin: &Path) -> &'static str {
+pub(crate) fn select_h264_encoder(ffmpeg_bin: &Path) -> &'static str {
     if !ffmpeg_bin.is_file() {
         return "libx264";
     }

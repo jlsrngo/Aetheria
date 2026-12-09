@@ -32,8 +32,6 @@ pub mod title;
 pub mod tool_label_formatter;
 pub mod ui_mapper;
 pub mod usage;
-pub mod watcher;
-pub mod watcher_classifier;
 
 pub use message::*;
 pub use prompt::*;

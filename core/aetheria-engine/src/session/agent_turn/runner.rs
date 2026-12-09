@@ -39,7 +39,6 @@ use super::turn_finalize::{
 };
 use super::vision::{
     find_ffmpeg_bin, process_attached_files, process_attached_files_and_blueprints,
-    process_social_links,
 };
 use super::xml_tool_parser::extract_xml_tool_calls;
 
@@ -1092,14 +1091,8 @@ async fn prepare_initial_chat_messages(
         history_supports_vision,
     );
     let ffmpeg_bin = find_ffmpeg_bin();
-    let (social_transcriptions, social_images) =
-        process_social_links(workspace_dir, prompt_text, ffmpeg_bin.as_deref()).await;
-    let (file_transcriptions, mut attached_images) =
+    let (mut extra_context, attached_images) =
         process_attached_files_and_blueprints(workspace_dir, files, ffmpeg_bin.as_deref()).await;
-
-    let mut extra_context = social_transcriptions;
-    extra_context.extend(file_transcriptions);
-    attached_images.extend(social_images);
 
     let lower_prompt = prompt_text.trim().to_lowercase();
     if !is_greeting {

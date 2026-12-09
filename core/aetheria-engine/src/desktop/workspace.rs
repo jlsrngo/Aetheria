@@ -45,7 +45,6 @@ pub fn set_active_workspace_root(dir: &str) {
         .get_or_init(|| Mutex::new(None))
         .lock()
     {
-        crate::session::watcher::seed_baseline_snapshot(&norm);
         *guard = Some(norm);
     }
 }

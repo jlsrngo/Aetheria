@@ -13,8 +13,8 @@ pub fn rig_studio_tool_definition() -> Value {
     let mut props = match json!({
         "action": {
             "type": "string",
-            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character"],
-            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), `universal_build`, and `unified_character` (full ConstructionIr -> Sculta -> Hullyeah -> BoneDry -> Motion/Jolt/XPBD -> Material Core -> Jolteon/wgpu -> GLB unified pipeline registered live for Studio)."
+            "enum": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character", "unified_render_video"],
+            "description": "Operation: `describe`, Forma tools (`forma_pipe`, `forma_tx`, `forma_inspect`, `forma_export`, `forma_dfm`), `universal_build`, `unified_character` (full 6-engine pipeline), and `unified_render_video` (native 3D scene -> wgpu/Jolteon frame loop -> FFmpeg H.264 MP4 + optional audio/SFX tracks)."
         },
         "topic": { "type": "string", "enum": ["capabilities", "styles", "plan", "forma_pipe", "character_forma", "forma_compact", "forma_gbnf", "material", "deform", "curves", "uv", "remesh", "scene", "print"], "description": "For `describe`: compact engine topic or Forma progressive spec topic." }
     }) {
@@ -82,6 +82,30 @@ pub fn rig_studio_tool_definition() -> Value {
         "bakeMaterials": {
             "type": "boolean",
             "description": "For `unified_character`: bake Material Core PBR maps (default true)."
+        },
+        "sceneId": {
+            "type": "string",
+            "description": "For `unified_render_video`: registered `UnifiedScene` ID returned by `unified_character` or `/api/studio/unified/build`."
+        },
+        "width": { "type": "integer", "description": "For `unified_render_video`: video width in pixels (default 720, even)." },
+        "height": { "type": "integer", "description": "For `unified_render_video`: video height in pixels (default 720, even)." },
+        "fps": { "type": "integer", "description": "For `unified_render_video`: frame rate (default 24, max 60)." },
+        "duration": { "type": "number", "description": "For `unified_render_video`: clip duration in seconds (default scene motion duration)." },
+        "backend": { "type": "string", "enum": ["wgpu", "jolteon_cpu"], "description": "For `unified_render_video`: 3D render backend (`wgpu` fast GPU default or `jolteon_cpu` offline OpenPBR)." },
+        "cameraOrbitDeg": { "type": "number", "description": "For `unified_render_video`: starting camera orbit angle in degrees (default 0)." },
+        "cameraEndOrbitDeg": { "type": "number", "description": "For `unified_render_video`: optional ending camera orbit angle in degrees for smooth turntable/camera motion." },
+        "audioTracks": {
+            "type": "array",
+            "description": "For `unified_render_video`: optional workspace-relative audio/SFX/voice tracks (`[{ path, startS, volume }]`) muxed directly into the MP4.",
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "startS": { "type": "number" },
+                    "volume": { "type": "number" }
+                },
+                "required": ["path"]
+            }
         }
     }) {
         props.extend(extra_universal);
@@ -171,7 +195,7 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
             json!({
                 "ok": true,
                 "architecture": "Single-Authority 6-Engine Pipeline (Sculta + Hullyeah + BoneDry + Jolteon + Motion Core + Material Core -> UnifiedScene)",
-                "actions": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character"]
+                "actions": ["describe", "forma_pipe", "forma_tx", "forma_inspect", "forma_export", "forma_dfm", "universal_build", "unified_character", "unified_render_video"]
             })
         }
         "forma_pipe" | "forma_tx" | "forma_inspect" | "forma_export" | "forma_dfm" => {
@@ -179,9 +203,10 @@ pub async fn execute_rig_studio(workspace_dir: &str, args: &Value) -> Value {
         }
         "universal_build" => execute_universal_build_action(workspace_dir, args),
         "unified_character" => execute_unified_character_action(workspace_dir, args),
+        "unified_render_video" => execute_unified_render_video_action(workspace_dir, args),
         other => json!({
             "ok": false,
-            "error": format!("Unknown rig_studio action '{}'. Use describe | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build | unified_character.", other)
+            "error": format!("Unknown rig_studio action '{}'. Use describe | forma_pipe | forma_tx | forma_inspect | forma_export | forma_dfm | universal_build | unified_character | unified_render_video.", other)
         }),
     }
 }
@@ -1192,4 +1217,66 @@ fn execute_unified_character_action(workspace_dir: &str, args: &Value) -> Value 
         "exportedGlbPath": exported_path,
         "output": format!("Built unified 3D character '{}' (sceneId={}, {} parts, {} baked PBR, ground={}).", obj_id_out, scene_id, entity_count, baked_material_count, ground_state)
     })
+}
+
+fn execute_unified_render_video_action(workspace_dir: &str, args: &Value) -> Value {
+    let Some(scene_id) = forma_str_arg(args, "sceneId") else {
+        return json!({ "ok": false, "error": "[CHECK] `unified_render_video` requires `sceneId`" });
+    };
+    let output_path = forma_str_arg(args, "outputPath")
+        .unwrap_or("output/unified_3d.mp4")
+        .to_string();
+    let audio_tracks: Vec<crate::studio::unified_scene_bridge::UnifiedAudioTrackInput> = args
+        .get("audioTracks")
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or_default();
+
+    let req = crate::studio::unified_scene_bridge::UnifiedRenderVideoRequest {
+        scene_id: scene_id.to_string(),
+        output_path,
+        workspace_dir: Some(workspace_dir.to_string()),
+        width: args.get("width").and_then(Value::as_u64).map(|v| v as u32),
+        height: args.get("height").and_then(Value::as_u64).map(|v| v as u32),
+        fps: args.get("fps").and_then(Value::as_u64).map(|v| v as u32),
+        duration_s: args
+            .get("duration")
+            .or_else(|| args.get("durationS"))
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        backend: forma_str_arg(args, "backend").map(str::to_string),
+        path_traced: args
+            .get("pathTraced")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        spp: args.get("spp").and_then(Value::as_u64).map(|v| v as u32),
+        camera_orbit_deg: args
+            .get("cameraOrbitDeg")
+            .and_then(Value::as_f64)
+            .unwrap_or(0.0) as f32,
+        camera_end_orbit_deg: args
+            .get("cameraEndOrbitDeg")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        camera_pitch_deg: args
+            .get("cameraPitchDeg")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        camera_distance: args
+            .get("cameraDistance")
+            .and_then(Value::as_f64)
+            .map(|v| v as f32),
+        camera_pan: None,
+        audio_tracks,
+    };
+
+    match crate::studio::unified_scene_bridge::render_registered_scene_video_sync(req) {
+        Ok(res) => json!({
+            "ok": true,
+            "data": res
+        }),
+        Err((_, err)) => json!({
+            "ok": false,
+            "error": err
+        }),
+    }
 }

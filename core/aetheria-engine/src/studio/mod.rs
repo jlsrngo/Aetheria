@@ -39,6 +39,10 @@ pub fn router() -> Router {
             post(unified_scene_bridge::handle_unified_render),
         )
         .route(
+            "/api/studio/unified/render-video",
+            post(unified_scene_bridge::handle_unified_render_video),
+        )
+        .route(
             "/api/studio/unified/export",
             post(unified_scene_bridge::handle_unified_export),
         )

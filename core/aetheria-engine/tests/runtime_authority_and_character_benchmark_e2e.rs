@@ -881,3 +881,244 @@ fn single_authority_e2e_construction_ir_to_export_without_legacy_fallback() {
         .sum();
     assert_eq!(eval_prim_count, 3);
 }
+
+fn write_test_sine_wav(path: &Path, duration_s: f32, sample_rate: u32) {
+    let n_samples = (duration_s * sample_rate as f32).round() as usize;
+    let data_bytes = (n_samples * 2) as u32;
+    let mut buf = Vec::with_capacity(44 + data_bytes as usize);
+    buf.extend_from_slice(b"RIFF");
+    buf.extend_from_slice(&(36 + data_bytes).to_le_bytes());
+    buf.extend_from_slice(b"WAVE");
+    buf.extend_from_slice(b"fmt ");
+    buf.extend_from_slice(&16u32.to_le_bytes());
+    buf.extend_from_slice(&1u16.to_le_bytes()); // PCM
+    buf.extend_from_slice(&1u16.to_le_bytes()); // mono
+    buf.extend_from_slice(&sample_rate.to_le_bytes());
+    buf.extend_from_slice(&(sample_rate * 2).to_le_bytes());
+    buf.extend_from_slice(&2u16.to_le_bytes());
+    buf.extend_from_slice(&16u16.to_le_bytes());
+    buf.extend_from_slice(b"data");
+    buf.extend_from_slice(&data_bytes.to_le_bytes());
+    for i in 0..n_samples {
+        let t = (i as f32) / (sample_rate as f32);
+        let sample = ((2.0 * std::f32::consts::PI * 440.0 * t).sin() * 12000.0) as i16;
+        buf.extend_from_slice(&sample.to_le_bytes());
+    }
+    std::fs::write(path, &buf).expect("write test sine wav");
+}
+
+/// Proves native 3D -> FFmpeg MP4 + Audio/SFX rendering directly from `UnifiedScene`
+/// (`aetheria-render` wgpu frame loop -> FFmpeg H.264/AAC) with ZERO HTML/JS or browser CDP.
+#[test]
+fn unified_3d_scene_renders_animated_mp4_with_audio_without_html_or_cdp() {
+    use aetheria_engine::engine::video_export::{AudioTrackSpec, UnifiedVideoRenderRequest};
+    use aetheria_engine::studio::unified_scene_bridge::{
+        render_registered_scene_video_sync, UnifiedRenderVideoRequest,
+    };
+
+    let Some(ffmpeg_bin) = aetheria_engine::session::agent_turn::vision::find_ffmpeg_bin() else {
+        panic!("FFmpeg binary must be available for 3D MP4 export verification");
+    };
+
+    let tmp_dir = std::env::temp_dir().join(format!(
+        "aetheria_3d_mp4_e2e_{}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+    std::fs::create_dir_all(&tmp_dir).expect("create temp dir");
+
+    // 1. Workspace isolation guard: path escape must be rejected with FORBIDDEN
+    let escape_err = render_registered_scene_video_sync(UnifiedRenderVideoRequest {
+        scene_id: "nonexistent".into(),
+        output_path: "../outside.mp4".into(),
+        workspace_dir: Some(tmp_dir.to_string_lossy().to_string()),
+        width: Some(320),
+        height: Some(240),
+        fps: Some(12),
+        duration_s: Some(0.5),
+        backend: Some("wgpu".into()),
+        path_traced: false,
+        spp: None,
+        camera_orbit_deg: 0.0,
+        camera_end_orbit_deg: None,
+        camera_pitch_deg: None,
+        camera_distance: None,
+        camera_pan: None,
+        audio_tracks: vec![],
+    })
+    .expect_err("path traversal must be rejected");
+    assert_eq!(escape_err.0, axum::http::StatusCode::FORBIDDEN);
+
+    // 2. Build a real ConstructionIr -> Sculta -> Rig -> Motion -> Material 3D scene
+    let mut mats = BTreeMap::new();
+    mats.insert(
+        "chassis".into(),
+        MaterialSpec {
+            color: [0.18, 0.42, 0.72],
+            metallic: 0.6,
+            roughness: 0.3,
+            alpha: 1.0,
+            double_sided: false,
+        },
+    );
+    mats.insert(
+        "rotor".into(),
+        MaterialSpec {
+            color: [0.92, 0.56, 0.14],
+            metallic: 0.4,
+            roughness: 0.25,
+            alpha: 1.0,
+            double_sided: false,
+        },
+    );
+    let ir = ConstructionIr {
+        object_id: "turntable_beacon_3d".into(),
+        description: "Animated 3D mechanical beacon for native MP4 render test".into(),
+        unit: "m".into(),
+        overall_bounds: None,
+        reference_hints: None,
+        materials: mats,
+        components: vec![
+            ComponentNode {
+                id: "base".into(),
+                role: "support".into(),
+                parent: None,
+                geometry: GeometryIntent::Primitive {
+                    primitive: PrimitiveKind::Cylinder,
+                    dims: [0.44, 0.44, 0.14],
+                    segments: Some(18),
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::Absolute {
+                    position: [0.0, 0.0, 0.07],
+                },
+                material: Some("chassis".into()),
+                rig_group: Some("root".into()),
+            },
+            ComponentNode {
+                id: "mast".into(),
+                role: "shaft".into(),
+                parent: Some("base".into()),
+                geometry: GeometryIntent::Primitive {
+                    primitive: PrimitiveKind::Box,
+                    dims: [0.12, 0.12, 0.42],
+                    segments: None,
+                },
+                modifiers: vec![],
+                placement: SpatialRelation::OnTopOf {
+                    target: "base".into(),
+                    gap: -0.01,
+                    xy_offset: [0.0, 0.0],
+                },
+                material: Some("rotor".into()),
+                rig_group: Some("rotor_joint".into()),
+            },
+        ],
+        constraints: vec![],
+    };
+    let mut scene = UnifiedScene::from_construction_ir(&ir).expect("build beacon UnifiedScene");
+    scene
+        .set_rig_script(
+            r#"
+            bone("root", head=(0, 0, 0.0), tail=(0, 0, 0.14))
+            bone("rotor_joint", parent="root", head=(0, 0, 0.14), tail=(0, 0, 0.56))
+            bind_rigid("base", "root")
+            bind_rigid("mast", "rotor_joint")
+            "#,
+        )
+        .expect("bind beacon rig");
+    scene
+        .set_motion_doc(
+            &serde_json::json!({
+                "schema": "aetheria.universal-motion/v1",
+                "schemaVersion": 1,
+                "fps": 24,
+                "duration": 1.0,
+                "objects": [{ "id": "rotor_joint", "domain": "object", "kind": "prop" }],
+                "timeline": [{
+                    "id": "spin_mast",
+                    "targetId": "rotor_joint",
+                    "domain": "object",
+                    "t": [0.0, 1.0],
+                    "action": { "name": "rotate", "params": { "vec": [0.0, 35.0, 0.0] } }
+                }]
+            })
+            .to_string(),
+            1.0,
+        )
+        .expect("set beacon motion");
+
+    // 3. Create a real 1-second PCM WAV track and render 12 animated 3D frames directly to MP4
+    let wav_path = tmp_dir.join("beacon_sfx.wav");
+    write_test_sine_wav(&wav_path, 1.0, 24000);
+    let mp4_path = tmp_dir.join("beacon_3d.mp4");
+
+    let mut renderer = RigRenderer::new().expect("wgpu RigRenderer");
+    let cam_start = Camera3D {
+        eye: Vec3::new(0.85, 0.55, 1.15),
+        target: Vec3::new(0.0, 0.28, 0.0),
+        fov_deg: 38.0,
+        ..Default::default()
+    };
+    let cam_end = Camera3D {
+        eye: Vec3::new(-0.75, 0.62, 1.20),
+        target: Vec3::new(0.0, 0.28, 0.0),
+        fov_deg: 38.0,
+        ..Default::default()
+    };
+    let res = scene
+        .render_video_mp4(
+            Some(&mut renderer),
+            &UnifiedVideoRenderRequest {
+                width: 320,
+                height: 240,
+                fps: 12,
+                duration_s: 1.0,
+                backend: RenderBackend::AetheriaWgpu,
+                clear_color: [0.08, 0.10, 0.14, 1.0],
+                light_dir: Vec3::new(0.45, 0.80, 0.55).normalize(),
+                camera_start: cam_start,
+                camera_end: Some(cam_end),
+                audio_tracks: vec![AudioTrackSpec {
+                    path: wav_path.clone(),
+                    start_s: 0.0,
+                    volume: 0.9,
+                }],
+                output_path: mp4_path.clone(),
+            },
+        )
+        .expect("native 3D MP4 render with audio");
+
+    assert_eq!(res.width, 320);
+    assert_eq!(res.height, 240);
+    assert_eq!(res.fps, 12);
+    assert_eq!(res.frame_count, 12);
+    assert_eq!(res.audio_tracks_muxed, 1);
+    assert_eq!(res.backend, "wgpu");
+    assert!(res.file_bytes > 1000, "MP4 too small: {}", res.file_bytes);
+
+    let mp4_bytes = std::fs::read(&mp4_path).expect("read rendered mp4");
+    assert_eq!(
+        &mp4_bytes[4..8],
+        b"ftyp",
+        "rendered file must be a valid ISO BMFF MP4 container"
+    );
+
+    // 4. Probe generated MP4 with FFmpeg and verify BOTH H.264 video + AAC audio streams exist
+    let probe = std::process::Command::new(&ffmpeg_bin)
+        .args(["-hide_banner", "-i"])
+        .arg(&mp4_path)
+        .output()
+        .expect("probe rendered mp4");
+    let stderr = String::from_utf8_lossy(&probe.stderr);
+    assert!(
+        stderr.contains("Video:") && stderr.contains("320x240"),
+        "MP4 missing 320x240 video stream:\n{stderr}"
+    );
+    assert!(
+        stderr.contains("Audio:") && stderr.contains("aac"),
+        "MP4 missing muxed AAC audio stream:\n{stderr}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp_dir);
+}

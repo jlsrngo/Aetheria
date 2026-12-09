@@ -8,7 +8,6 @@ pub mod catalog;
 pub mod codemode;
 pub mod edit;
 pub mod edit_matchers;
-pub mod fetch_web_image;
 pub mod film_audio;
 pub mod film_feedback;
 pub mod film_scaffold;
@@ -312,9 +311,6 @@ async fn execute_tool_call_inner(
         "grep" | "search" | "search_files" => grep::execute_grep(workspace_dir, arguments),
         "todowrite" | "todo" => todo::execute_todowrite(session_id, workspace_dir, arguments),
         "websearch" => websearch::execute_websearch(arguments).await,
-        "fetch_web_image" | "download_image" | "search_image" => {
-            fetch_web_image::execute_fetch_web_image(workspace_dir, arguments).await
-        }
         "question" => {
             question::execute_question(
                 session_id,

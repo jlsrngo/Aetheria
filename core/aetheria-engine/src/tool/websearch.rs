@@ -3,8 +3,6 @@
 
 use serde_json::{json, Value};
 
-pub use super::fetch_web_image::{execute_fetch_web_image, fetch_web_image_tool_definition};
-
 pub(crate) fn encode_query(s: &str) -> String {
     let mut out = String::new();
     for b in s.bytes() {

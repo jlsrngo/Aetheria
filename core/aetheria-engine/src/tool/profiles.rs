@@ -146,7 +146,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "get_reference"
                     | "set_reference_info"
                     | "get_style_rules"
-                    | "fetch_web_image"
                     | "websearch"
                     | "webfetch"
             ) || (include_render && name == "render_video")
@@ -169,7 +168,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "sample_ref_region"
                 | "visual_search"
                 | "search_references"
-                | "fetch_web_image"
                 | "capture_film_preview"
                 | "rig_studio"
                 | "mesh_process"
@@ -240,7 +238,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                 | "manage_operational_tasks"
                 | "webfetch"
                 | "websearch"
-                | "fetch_web_image"
                 | "task"
         ),
         "general" => !matches!(name, "voicebox_speak" | "generate_smart_sfx"),
@@ -288,7 +285,6 @@ pub fn is_tool_allowed_in_role(role: &str, name: &str, include_render: bool) -> 
                     | "get_reference"
                     | "set_reference_info"
                     | "get_style_rules"
-                    | "fetch_web_image"
                     | "voicebox_speak"
                     | "generate_smart_sfx"
                     | "produce_video"
@@ -706,7 +702,6 @@ mod tests {
                 "capture_film_preview",
                 "codemode",
                 "edit",
-                "fetch_web_image",
                 "film_audio",
                 "film_scaffold",
                 "generate_image",
@@ -744,7 +739,6 @@ mod tests {
                 "capture_film_preview",
                 "codemode",
                 "edit",
-                "fetch_web_image",
                 "film_audio",
                 "film_scaffold",
                 "generate_image",
@@ -780,7 +774,6 @@ mod tests {
                 "capture_film_preview",
                 "codemode",
                 "edit",
-                "fetch_web_image",
                 "film_scaffold",
                 "generate_image",
                 "get_project_context",

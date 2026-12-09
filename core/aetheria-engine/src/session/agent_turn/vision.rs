@@ -596,8 +596,6 @@ pub(crate) fn append_tool_vision_message(
     );
 }
 
-pub use super::social_links::process_social_links;
-
 #[cfg(test)]
 mod tests {
     use super::*;
